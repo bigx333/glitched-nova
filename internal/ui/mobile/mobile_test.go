@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/client"
@@ -419,8 +420,8 @@ func tapByLabel(t *testing.T, tt *ui.Tester, label string) {
 }
 
 func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
-	tt := ui.NewTester(func(c *ui.Context) {
-		RootView(c, st, s)
+	tt := ui.NewTester(func() {
+		RootView(st, s)
 	}, 390, 844)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.Frame()
@@ -794,7 +795,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default to use pure black dark canvas without custom overrides")
 	}
-	if st.ResolvedAccentColor() != ui.Hex("#8b7cf6") {
+	if st.ResolvedAccentColor() != style.Hex("#8b7cf6") {
 		t.Fatalf("expected Glitched default accent #8b7cf6, got %v", st.ResolvedAccentColor())
 	}
 	be.mu.Lock()
@@ -1432,8 +1433,8 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := ui.NewTester(func(c *ui.Context) {
-		RootView(c, st, sh)
+	tt := ui.NewTester(func() {
+		RootView(st, sh)
 	}, 393, 852)
 
 	// Open New Captain sheet with 1 configured sandbox provider -> shows single "Cloud" pill.
@@ -1763,8 +1764,8 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 	sh.DataDir = dataDir
 
 	// 1. First frame hydrates cached providers without setting ProvidersLoading = true.
-	tt := ui.NewTester(func(c *ui.Context) {
-		RootView(c, st, sh)
+	tt := ui.NewTester(func() {
+		RootView(st, sh)
 	}, 390, 844)
 	tt.Frame()
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -15,10 +16,10 @@ import (
 
 func renderSummary(t *testing.T, st *state.AppState, rl protocol.ProviderRateLimits) *ui.Tester {
 	t.Helper()
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		ui.Column(c).Width(280).Padding(12).Gap(10).Children(func() {
-			usage.ProviderSummary(c, "sum", st, theme.Current(c), rl, now)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		ui.Column().Style(s.Width(280), s.Padding(12), s.Gap(10)).Children(func() {
+			usage.ProviderSummary("sum", st, theme.Current(), rl, now)
 		})
 	}, 400, 400)
 	tt.Frame()

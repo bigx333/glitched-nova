@@ -111,7 +111,7 @@ func TestInlineMathStreaming(t *testing.T) {
 	o := m.options()
 	o.Reveal = &Reveal{Unit: AtOnce, Fade: -1}
 	src := "Costs $5, so $x_i"
-	tt := ui.NewTester(func(c *ui.Context) { Stream(c, src, o) }, 600, 400)
+	tt := ui.NewTester(func() { Stream(src, o) }, 600, 400)
 	tt.Frame()
 	if len(m.asked) == 0 || m.asked[len(m.asked)-1] != "x_i" || strings.Contains(strings.Join(m.asked, " "), "5") {
 		t.Errorf("asked for %q", m.asked)

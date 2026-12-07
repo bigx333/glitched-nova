@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
@@ -34,8 +35,8 @@ func assertNonEmptyRGBA(t *testing.T, img *image.RGBA) {
 }
 
 func TestPalettesAccentsAndParseHex(t *testing.T) {
-	light := theme.LightPalette(ui.Color{})
-	dark := theme.DarkPalette(ui.Color{})
+	light := theme.LightPalette(s.Color{})
+	dark := theme.DarkPalette(s.Color{})
 	if light.Dark || !dark.Dark {
 		t.Fatalf("unexpected dark flags: light=%v dark=%v", light.Dark, dark.Dark)
 	}
@@ -43,32 +44,32 @@ func TestPalettesAccentsAndParseHex(t *testing.T) {
 		t.Fatal("expected distinct light and dark panel/chrome colors")
 	}
 	// Light surface ladder: chrome under the panel, card and popover on it.
-	wantLight := [5]ui.Color{ui.Hex("#f3f3f5"), ui.Hex("#ffffff"), ui.Hex("#fafafb"), ui.Hex("#ffffff"), ui.Hex("#ffffff")}
-	if got := [5]ui.Color{light.Chrome, light.Panel, light.Card, light.SurfaceElevated, light.Popover}; got != wantLight {
+	wantLight := [5]s.Color{s.Hex("#f3f3f5"), s.Hex("#ffffff"), s.Hex("#fafafb"), s.Hex("#ffffff"), s.Hex("#ffffff")}
+	if got := [5]s.Color{light.Chrome, light.Panel, light.Card, light.SurfaceElevated, light.Popover}; got != wantLight {
 		t.Fatalf("light ladder = %v, want %v", got, wantLight)
 	}
-	if light.Text != ui.Hex("#18181b") || light.TextSecondary != ui.Hex("#4b4b55") || light.TextMuted != ui.Hex("#686872") || light.TextFaint != ui.Hex("#878791") {
+	if light.Text != s.Hex("#18181b") || light.TextSecondary != s.Hex("#4b4b55") || light.TextMuted != s.Hex("#686872") || light.TextFaint != s.Hex("#878791") {
 		t.Fatalf("unexpected light text ranks: text=%v secondary=%v muted=%v faint=%v", light.Text, light.TextSecondary, light.TextMuted, light.TextFaint)
 	}
-	if light.Green != ui.Hex("#16a34a") || light.Red != ui.Hex("#dc2626") || light.Amber != ui.Hex("#d97706") || light.Blue != ui.Hex("#2563eb") {
+	if light.Green != s.Hex("#16a34a") || light.Red != s.Hex("#dc2626") || light.Amber != s.Hex("#d97706") || light.Blue != s.Hex("#2563eb") {
 		t.Fatalf("unexpected light semantic tokens")
 	}
-	if light.Danger != light.Red || light.DangerDeep != ui.Hex("#dc2626") {
+	if light.Danger != light.Red || light.DangerDeep != s.Hex("#dc2626") {
 		t.Fatalf("unexpected light danger tokens: danger=%v deep=%v", light.Danger, light.DangerDeep)
 	}
 
 	// Dark surface ladder: each step is lighter than the one below it.
-	wantDark := [5]ui.Color{ui.Hex("#0a0a0c"), ui.Hex("#111114"), ui.Hex("#17171b"), ui.Hex("#1d1d22"), ui.Hex("#202026")}
-	if got := [5]ui.Color{dark.Chrome, dark.Panel, dark.Card, dark.SurfaceElevated, dark.Popover}; got != wantDark {
+	wantDark := [5]s.Color{s.Hex("#0a0a0c"), s.Hex("#111114"), s.Hex("#17171b"), s.Hex("#1d1d22"), s.Hex("#202026")}
+	if got := [5]s.Color{dark.Chrome, dark.Panel, dark.Card, dark.SurfaceElevated, dark.Popover}; got != wantDark {
 		t.Fatalf("dark ladder = %v, want %v", got, wantDark)
 	}
-	if dark.Text != ui.Hex("#ededf0") || dark.TextSecondary != ui.Hex("#adadb8") || dark.TextMuted != ui.Hex("#878792") || dark.TextFaint != ui.Hex("#6c6c76") {
+	if dark.Text != s.Hex("#ededf0") || dark.TextSecondary != s.Hex("#adadb8") || dark.TextMuted != s.Hex("#878792") || dark.TextFaint != s.Hex("#6c6c76") {
 		t.Fatalf("unexpected dark text ranks: text=%v secondary=%v muted=%v faint=%v", dark.Text, dark.TextSecondary, dark.TextMuted, dark.TextFaint)
 	}
-	if dark.Green != ui.Hex("#4ade80") || dark.Red != ui.Hex("#f87171") || dark.Amber != ui.Hex("#fbbf24") || dark.Blue != ui.Hex("#60a5fa") {
+	if dark.Green != s.Hex("#4ade80") || dark.Red != s.Hex("#f87171") || dark.Amber != s.Hex("#fbbf24") || dark.Blue != s.Hex("#60a5fa") {
 		t.Fatalf("unexpected dark semantic tokens")
 	}
-	if dark.Danger != dark.Red || dark.DangerDeep != ui.Hex("#dc2626") {
+	if dark.Danger != dark.Red || dark.DangerDeep != s.Hex("#dc2626") {
 		t.Fatalf("unexpected dark danger tokens: danger=%v deep=%v", dark.Danger, dark.DangerDeep)
 	}
 	for _, p := range []theme.Palette{light, dark} {
@@ -78,17 +79,17 @@ func TestPalettesAccentsAndParseHex(t *testing.T) {
 	}
 
 	// Default Violet accent
-	violet := ui.Hex("#8b7cf6")
+	violet := s.Hex("#8b7cf6")
 	if light.Accent != violet || dark.Accent != violet {
 		t.Fatalf("unexpected default accent tokens: light=%v dark=%v", light.Accent, dark.Accent)
 	}
 	if len(theme.Accents) != 5 {
 		t.Fatalf("expected 5 curated Glitched accents, got %d", len(theme.Accents))
 	}
-	if got := theme.AccentByName("Teal"); got != ui.Hex("#14b8a6") {
+	if got := theme.AccentByName("Teal"); got != s.Hex("#14b8a6") {
 		t.Fatalf("AccentByName(Teal) = %v", got)
 	}
-	if got := theme.AccentByName("accent-pink"); got != ui.Hex("#ec4899") {
+	if got := theme.AccentByName("accent-pink"); got != s.Hex("#ec4899") {
 		t.Fatalf("AccentByName(accent-pink) = %v", got)
 	}
 	if got := theme.AccentByName("unknown"); got != violet {
@@ -96,7 +97,7 @@ func TestPalettesAccentsAndParseHex(t *testing.T) {
 	}
 
 	tinted := theme.WithAccent(dark, "Orange")
-	if tinted.Accent != ui.Hex("#f97316") || tinted.Selection != ui.Hex("#f97316").Alpha(0.35) || tinted.FocusRing != ui.Hex("#f97316").Alpha(0.7) {
+	if tinted.Accent != s.Hex("#f97316") || tinted.Selection != s.Hex("#f97316").Alpha(0.35) || tinted.FocusRing != s.Hex("#f97316").Alpha(0.7) {
 		t.Fatalf("WithAccent(dark, Orange) did not recompute accent tokens: accent=%v sel=%v focus=%v", tinted.Accent, tinted.Selection, tinted.FocusRing)
 	}
 
@@ -131,44 +132,48 @@ func TestSoundPlayer(t *testing.T) {
 }
 
 func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
-	render := func(c *ui.Context) {
-		p := theme.ApplyTheme(c, c.Theme().Dark, theme.AccentByName("Violet"))
-		root := ui.Column(c).Fill().Background(p.Canvas).Padding(16).Gap(10)
+	render := func() {
+		c := ui.Current()
+		p := theme.ApplyTheme(c.Theme().Dark, theme.AccentByName("Violet"))
+		// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Canvas), s.Padding(16), s.Gap(10))
 		theme.NoteGPU(root)
 		root.Children(func() {
-			theme.AmbientGlow(c, p.Accent)
-			theme.SectionHeader(c, "COMPONENTS", func() {
-				theme.Kbd(c, p, "⌘", "K")
+			theme.AmbientGlow(p.Accent)
+			theme.SectionHeader("COMPONENTS", func() {
+				theme.Kbd(p, "⌘", "K")
 			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				theme.Icon(c, "sparkles", 16, p.Accent)
-				theme.IconFilled(c, "pin", 14, p.Warning)
-				theme.Spinner(c, 14, p.Accent)
-				theme.ThinkingDots(c, 10, p.Accent)
-				theme.Badge(c, "42", p.Accent, p.AccentSoft)
-				theme.Pill(c, "checkmark", "Ready", p.Success, p.SuccessSoft)
-				theme.IconButton(c, "gearshape", "Settings", true)
-				theme.GhostButton(c, "ghost-demo", p, false).Children(func() {
-					ui.Text(c, "Ghost Action").FontSize(12)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				theme.Icon("sparkles", 16, p.Accent)
+				theme.IconFilled("pin", 14, p.Warning)
+				theme.Spinner(14, p.Accent)
+				theme.ThinkingDots(10, p.Accent)
+				theme.Badge("42", p.Accent, p.AccentSoft)
+				theme.Pill("checkmark", "Ready", p.Success, p.SuccessSoft)
+				theme.IconButton("gearshape", "Settings", true)
+				theme.GhostButton("ghost-demo", p, false).Children(func() {
+					ui.Text("Ghost Action").Style(s.FontSize(12))
 				})
-				theme.ProviderTile(c, "claude", 22)
-				theme.ProviderTile(c, "codex", 22)
-				theme.ProviderTile(c, "antigravity", 22)
-				theme.ProviderTile(c, "custom", 22)
+				theme.ProviderTile("claude", 22)
+				theme.ProviderTile("codex", 22)
+				theme.ProviderTile("antigravity", 22)
+				theme.ProviderTile("custom", 22)
 			})
-			theme.Divider(c)
-			card := theme.Frosted(c, ui.Column(c).FillWidth().Radius(14).Padding(12).Gap(6), p)
+			theme.Divider()
+			card := theme.Frosted(ui.Column().Style(s.Width(s.Fill), s.Radius(14), s.Padding(12), s.Gap(6)), p)
 			card.Children(func() {
-				theme.WorkingGlow(c, card, true, 14, p.Accent)
-				ui.Text(c, "Glitched Frosted Surface").TextColor(p.Text)
-				ui.Row(c).FillWidth().Children(func() {
-					theme.ShimmerText(c, "Working on Glitched Nova…", 13, p.TextMuted, p.Text)
+				theme.WorkingGlow(card, true, 14, p.Accent)
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("Glitched Frosted Surface").Style(s.TextColor(p.Text))
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
+					theme.ShimmerText("Working on Glitched Nova…", 13, p.TextMuted, p.Text)
 				})
 			})
-			theme.GlassPanel(c, 10).Padding(12).Children(func() {
-				ui.Text(c, "Native Liquid Glass Surface").TextColor(p.Text)
+			theme.GlassPanel(10).Padding(12).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("Native Liquid Glass Surface").Style(s.TextColor(p.Text))
 			})
-			theme.EmptyState(c, "folder", "No files open", "Select a file from the workspace tree.", nil)
+			theme.EmptyState("folder", "No files open", "Select a file from the workspace tree.", nil)
 		})
 	}
 
@@ -223,30 +228,31 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 		t.Fatal("missing emerald-pine preset")
 	}
 	wantBg, ok := theme.ParseHex(forest.BgHex)
-	if !ok || wantBg != ui.Hex("#111917") {
+	if !ok || wantBg != s.Hex("#111917") {
 		t.Fatalf("unexpected Forest Pine bg: %q -> %v (ok=%v)", forest.BgHex, wantBg, ok)
 	}
 	wantSurf, ok := theme.ParseHex(forest.SurfaceHex)
-	if !ok || wantSurf != ui.Hex("#18221F") {
+	if !ok || wantSurf != s.Hex("#18221F") {
 		t.Fatalf("unexpected Forest Pine surface: %q -> %v (ok=%v)", forest.SurfaceHex, wantSurf, ok)
 	}
 	wantAcc, ok := theme.ParseHex(forest.AccentHex)
-	if !ok || wantAcc != ui.Hex("#10B981") {
+	if !ok || wantAcc != s.Hex("#10B981") {
 		t.Fatalf("unexpected Forest Pine accent: %q -> %v (ok=%v)", forest.AccentHex, wantAcc, ok)
 	}
 
 	var applied, fromCurrent theme.Palette
-	var ctxBg, ctxSurf ui.Color
-	tt := ui.NewTester(func(c *ui.Context) {
-		applied = theme.ApplyThemeWithOverrides(c, true, theme.Overrides{
+	var ctxBg, ctxSurf s.Color
+	tt := ui.NewTester(func() {
+		applied = theme.ApplyThemeWithOverrides(true, theme.Overrides{
 			Accent:     wantAcc,
 			Background: wantBg,
 			Surface:    wantSurf,
 		})
-		ctxBg = c.Theme().Background
-		ctxSurf = c.Theme().Surface
-		fromCurrent = theme.Current(c)
-		ui.Box(c).Fill().Background(fromCurrent.Canvas)
+		ctxBg = s.Palette.Background
+		ctxSurf = s.Palette.Surface
+		fromCurrent = theme.Current()
+		// TODO(mygo 1.0): .Background(fromCurrent.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(fromCurrent.Canvas))
 	}, 200, 120)
 
 	if ctxBg != wantBg {
@@ -285,14 +291,14 @@ func TestLabHelpersAndGlitchedSVGs(t *testing.T) {
 		id       string
 		name     string
 		subtitle string
-		color    ui.Color
+		color    s.Color
 	}{
-		{"claude", "Anthropic", "Claude", ui.Hex("#d97757")},
-		{"codex", "OpenAI", "Codex", ui.Hex("#10a37f")},
-		{"antigravity", "Google", "Antigravity", ui.Hex("#1a73e8")},
-		{"gemini", "Google", "Gemini", ui.Hex("#4f7cf7")},
-		{"grok", "xAI", "Grok", ui.Hex("#2c2c31")},
-		{"custom", "Custom", "Custom", ui.Hex("#6b7280")},
+		{"claude", "Anthropic", "Claude", s.Hex("#d97757")},
+		{"codex", "OpenAI", "Codex", s.Hex("#10a37f")},
+		{"antigravity", "Google", "Antigravity", s.Hex("#1a73e8")},
+		{"gemini", "Google", "Gemini", s.Hex("#4f7cf7")},
+		{"grok", "xAI", "Grok", s.Hex("#2c2c31")},
+		{"custom", "Custom", "Custom", s.Hex("#6b7280")},
 	}
 	for _, tc := range cases {
 		if got := theme.LabName(tc.id); got != tc.name {
@@ -330,35 +336,41 @@ func TestLabHelpersAndGlitchedSVGs(t *testing.T) {
 }
 
 func TestElectricBorderAndFXHelpersHeadless(t *testing.T) {
-	if theme.ElectricBlue != ui.Hex("#60c3ff") ||
-		theme.BoltGlow != ui.Hex("#3b9eff") ||
-		theme.BoltCore != ui.Hex("#e8f7ff") ||
-		theme.BoltCool != ui.Hex("#7a4dff") ||
-		theme.UltrafastColor != ui.Hex("#d946ef") ||
-		theme.UltraHot != ui.Hex("#fff5ff") ||
-		theme.UltraCool != ui.Hex("#a21caf") {
+	if theme.ElectricBlue != s.Hex("#60c3ff") ||
+		theme.BoltGlow != s.Hex("#3b9eff") ||
+		theme.BoltCore != s.Hex("#e8f7ff") ||
+		theme.BoltCool != s.Hex("#7a4dff") ||
+		theme.UltrafastColor != s.Hex("#d946ef") ||
+		theme.UltraHot != s.Hex("#fff5ff") ||
+		theme.UltraCool != s.Hex("#a21caf") {
 		t.Fatal("unexpected exported electric color tokens")
 	}
 
 	since := time.Now().Add(-50 * time.Millisecond)
-	render := func(c *ui.Context) {
-		p := theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		ui.Column(c).Fill().Background(p.Canvas).Padding(24).Gap(16).Children(func() {
-			ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(120, 32).Radius(7).Background(p.Surface).Center().Children(func() {
-					theme.ElectricBorder(c, "fast", since, 7)
-					ui.Icon(c, theme.ZapSVG(true)).FontSize(14).TextColor(theme.ElectricBlue)
+	render := func() {
+		c := ui.Current()
+		p := theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Canvas), s.Padding(24), s.Gap(16)).Children(func() {
+			ui.Row().Style(s.Gap(20), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Size(120, 32).Style(s.Radius(7), s.Background(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					theme.ElectricBorder("fast", since, 7)
+					ui.Icon(theme.ZapSVG(true)).Style(s.FontSize(14), s.TextColor(theme.ElectricBlue))
 				})
-				ui.Box(c).Size(120, 32).Radius(7).Background(p.Surface).Center().Children(func() {
-					theme.ElectricBorder(c, "ultrafast", since, 7)
-					ui.Icon(c, theme.ZapSVG(true)).FontSize(14).TextColor(theme.UltrafastColor)
+				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Size(120, 32).Style(s.Radius(7), s.Background(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					theme.ElectricBorder("ultrafast", since, 7)
+					ui.Icon(theme.ZapSVG(true)).Style(s.FontSize(14), s.TextColor(theme.UltrafastColor))
 				})
-				ui.Box(c).Size(80, 32).Radius(7).Background(p.Surface).Center().Children(func() {
-					theme.ElectricBorder(c, "standard", since, 7)
-					theme.ProviderTile(c, "grok", 22)
+				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Size(80, 32).Style(s.Radius(7), s.Background(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					theme.ElectricBorder("standard", since, 7)
+					theme.ProviderTile("grok", 22)
 				})
 			})
-			ui.Box(c).Size(240, 140).Background(p.Surface).Draw(func(p *ui.Painter, r ui.Rect) {
+			// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Size(240, 140).Style(s.Background(p.Surface)).Draw(func(p *ui.Painter, r ui.Rect) {
 				theme.DrawGlowDot(p, r.X+40, r.Y+70, 24, theme.BoltGlow, 0.7)
 				theme.DrawBoltStrike(p, r.X+90, r.Y+70, 16, 0.05, false)
 				theme.DrawBoltStrike(p, r.X+140, r.Y+70, 16, 0.05, true)
@@ -389,11 +401,13 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 		t.Fatal("AppLogoBitmap() should return the same lazily decoded bitmap instance")
 	}
 
-	render := func(c *ui.Context) {
-		p := theme.ApplyTheme(c, c.Theme().Dark, theme.AccentByName("Violet"))
-		ui.Column(c).Fill().Background(p.Canvas).Padding(24).Gap(12).Children(func() {
-			theme.AmbientGlow(c, p.Accent)
-			theme.AppLogo(c, 48)
+	render := func() {
+		c := ui.Current()
+		p := theme.ApplyTheme(c.Theme().Dark, theme.AccentByName("Violet"))
+		// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Canvas), s.Padding(24), s.Gap(12)).Children(func() {
+			theme.AmbientGlow(p.Accent)
+			theme.AppLogo(48)
 		})
 	}
 
@@ -402,7 +416,7 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 	lightImg := tt.Image()
 	assertNonEmptyRGBA(t, lightImg)
 	lightBg := lightImg.RGBAAt(150, 12)
-	wantLight := ui.Hex("#ffffff")
+	wantLight := s.Hex("#ffffff")
 	if lightBg.R != wantLight.R || lightBg.G != wantLight.G || lightBg.B != wantLight.B {
 		t.Fatalf("light top canvas pixel = (%d,%d,%d), want pure white (%d,%d,%d) without gradient wash",
 			lightBg.R, lightBg.G, lightBg.B, wantLight.R, wantLight.G, wantLight.B)
@@ -414,7 +428,7 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 	darkImg := tt.Image()
 	assertNonEmptyRGBA(t, darkImg)
 	darkBg := darkImg.RGBAAt(150, 12)
-	wantDark := theme.DarkPalette(ui.Color{}).Canvas
+	wantDark := theme.DarkPalette(s.Color{}).Canvas
 	if darkBg.R != wantDark.R || darkBg.G != wantDark.G || darkBg.B != wantDark.B {
 		t.Fatalf("dark top canvas pixel = (%d,%d,%d), want pure dark (%d,%d,%d) without gradient wash",
 			darkBg.R, darkBg.G, darkBg.B, wantDark.R, wantDark.G, wantDark.B)

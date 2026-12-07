@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -31,9 +32,9 @@ func headerRenameTester(t *testing.T, kind protocol.ThreadKind, title string) (*
 	st.UpsertThread(protocol.Thread{ID: id, Kind: kind, Title: title, Status: protocol.ThreadStatusIdle})
 	// A message keeps the empty-state (which repeats the title) out of the way.
 	st.ActiveMessages[id] = []protocol.Message{{ID: "m1", ThreadID: id, Role: protocol.RoleUser, Status: "complete", Text: "hello crew"}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		thread.ChatView(c, st, id)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, style.Color{})
+		thread.ChatView(st, id)
 	}, 980, 760)
 	tt.SetDark(true)
 	tt.Frame()
@@ -107,9 +108,9 @@ func TestCaptainHeaderRenameCancelsOnThreadSwitch(t *testing.T) {
 	st.UpsertThread(protocol.Thread{ID: "cap-a", Kind: protocol.ThreadKindCaptain, Title: "Captain A", Status: protocol.ThreadStatusIdle})
 	st.UpsertThread(protocol.Thread{ID: "cap-b", Kind: protocol.ThreadKindCaptain, Title: "Captain B", Status: protocol.ThreadStatusIdle})
 	shown := "cap-a"
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		thread.ChatView(c, st, shown)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, style.Color{})
+		thread.ChatView(st, shown)
 	}, 980, 760)
 	tt.Frame()
 	st.BeginThreadRename("cap-a", state.RenameSurfaceHeader)

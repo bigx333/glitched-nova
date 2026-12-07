@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -20,9 +21,10 @@ func TestDiffCommentBoxAddToChat(t *testing.T) {
 	if err := m.SetDiffPatch(tid, tab.ID, quotePatch); err != nil {
 		t.Fatalf("SetDiffPatch: %v", err)
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		m.RenderPane(c, st, tid, tab, "side", true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		m.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
 
 	// Across hunks: the heading lists each hunk's lines and the quote splits.
@@ -54,9 +56,10 @@ func TestDiffHeaderCommentOnDeletedFileQuotesOldSide(t *testing.T) {
 	if err := m.SetDiffPatch(tid, tab.ID, deletedFilePatch); err != nil {
 		t.Fatalf("SetDiffPatch: %v", err)
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		m.RenderPane(c, st, tid, tab, "side", true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		m.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
 	tt.Frame()
 

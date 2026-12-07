@@ -26,9 +26,9 @@ func TestOpenSystemPermissionSettingsNotificationsMacOS(t *testing.T) {
 
 	st := state.NewAppState(nil)
 	pg := NewPages()
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, theme.AccentByName(theme.DefaultAccentName))
-		pg.RenderSettings(c, st, "notifications")
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+		pg.RenderSettings(st, "notifications")
 	}, 1024, 900)
 	tt.Frame()
 

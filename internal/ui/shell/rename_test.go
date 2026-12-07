@@ -44,7 +44,7 @@ func renameSidebarTester(t *testing.T, be *renameBackend) (*ui.Tester, *state.Ap
 	st.Sound.SetMuted(true)
 	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Old Captain", Status: protocol.ThreadStatusIdle, CaptainMeta: &protocol.CaptainMeta{Alias: "nova"}})
 	st.UpsertThread(protocol.Thread{ID: "thr-1", Title: "Plain thread", Status: protocol.ThreadStatusIdle})
-	tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, shell.RouteRenderer{}) }, 1280, 800)
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 800)
 	tt.SetDark(true)
 	tt.Frame()
 	return tt, st

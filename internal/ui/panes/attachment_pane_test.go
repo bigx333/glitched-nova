@@ -80,8 +80,8 @@ func renderAttachmentPane(t *testing.T, st *state.AppState, tab state.PaneTab, d
 	t.Helper()
 	mgr := panes.NewManager()
 	t.Cleanup(mgr.Close)
-	tt := ui.NewTester(func(c *ui.Context) {
-		mgr.RenderPane(c, st, "thread-att", tab, "side", true)
+	tt := ui.NewTester(func() {
+		mgr.RenderPane(st, "thread-att", tab, "side", true)
 	}, 1000, 700)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

@@ -15,16 +15,17 @@ func sharedView(t *testing.T) (*ui.Tester, func() (outer, inner *viewState)) {
 	var outerO, innerO Options
 	innerO.ShareSelection = true
 	var outer, inner *viewState
-	outerO.Block = func(c *ui.Context, d *parser.Document, i int) bool {
+	outerO.Block = func(d *parser.Document, i int) bool {
 		if d.Block(i).Kind != parser.Quote {
 			return false
 		}
-		el := View(c, "Read [the guide](https://example.test/guide)", &innerO)
+		el := View("Read [the guide](https://example.test/guide)", &innerO)
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 		inner = *ui.Local(el, stateKey{}, newState)
 		return true
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		el := View(c, src, &outerO)
+	tt := ui.NewTester(func() {
+		el := View(src, &outerO)
 		outer = *ui.Local(el, stateKey{}, newState)
 	}, 400, 300)
 	tt.Frame()

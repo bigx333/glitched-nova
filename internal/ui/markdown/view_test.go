@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,7 +16,7 @@ const sample = "# Title\n\nSome **bold** and a [link](https://go.dev), `code`.\n
 	"- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```go\nfunc main() {}\n```\n\nLast [bad](javascript:alert(1)) one.\n"
 
 func TestViewShows(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, sample, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(sample, nil) }, 600, 800)
 	for _, s := range []string{"Title", "Some bold and a link, code.", "one", "two", "a", "b", "1", "2", "func main() {}", "Copy", "go"} {
 		if !tt.HasText(s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -24,7 +25,7 @@ func TestViewShows(t *testing.T) {
 }
 
 func TestViewLinks(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, sample, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(sample, nil) }, 600, 800)
 	if err := tt.Click("link"); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +37,7 @@ func TestViewLinks(t *testing.T) {
 	}
 	var clicked []string
 	o := &Options{OnLink: func(url string) { clicked = append(clicked, url) }}
-	tt = ui.NewTester(func(c *ui.Context) { View(c, sample, o) }, 600, 800)
+	tt = ui.NewTester(func() { View(sample, o) }, 600, 800)
 	tt.Click("bad")
 	if !slices.Equal(clicked, []string{"javascript:alert(1)"}) || len(tt.OpenedURLs()) > 0 {
 		t.Errorf("OnLink got %q, opened %q", clicked, tt.OpenedURLs())
@@ -47,7 +48,7 @@ func TestViewLinks(t *testing.T) {
 // shows what is inside it as a cell does, still named by its text.
 func TestViewTableHeaderLinks(t *testing.T) {
 	src := "| [Name](https://go.dev) | Size |\n|---|---|\n| a.txt | 1 KB |\n"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 400)
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 400)
 	for _, name := range []string{"Name", "Size"} {
 		if _, ok := tt.AccessByRole(ui.RoleColumnHeader, name); !ok {
 			t.Errorf("no column header named %q", name)
@@ -59,7 +60,7 @@ func TestViewTableHeaderLinks(t *testing.T) {
 }
 
 func TestViewCopyButton(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, sample, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(sample, nil) }, 600, 800)
 	if err := tt.Click("Copy"); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestViewCopyButton(t *testing.T) {
 
 func TestViewCopySelection(t *testing.T) {
 	src := "# Title\n\nFirst **para**.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 800)
 	r, _ := tt.Find("First para.")
 	tt.ClickAt(r.X+2, r.Y+r.H/2)
 	tt.Command("selectAll")
@@ -90,7 +91,7 @@ func TestViewCopySelection(t *testing.T) {
 
 func TestViewCopyMarkdownPartial(t *testing.T) {
 	src := "Some **bold text**"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 400)
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 400)
 	r, _ := tt.Find("Some bold text")
 	w := float32(50) // within "bold", in the system font of 14 DIPs
 	// Drag from inside "bold" past the end.
@@ -122,11 +123,11 @@ func TestStreamMatchesView(t *testing.T) {
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
 	var text string
 	done := false
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		if done {
-			View(c, text, o)
+			View(text, o)
 		} else {
-			Stream(c, text, o)
+			Stream(text, o)
 		}
 	}, 700, 3000)
 	for i := 0; i < len(src); {
@@ -139,7 +140,7 @@ func TestStreamMatchesView(t *testing.T) {
 	}
 	done = true
 	tt.Frame()
-	whole := ui.NewTester(func(c *ui.Context) { View(c, src, o) }, 700, 3000)
+	whole := ui.NewTester(func() { View(src, o) }, 700, 3000)
 	if got, want := tt.Texts(), whole.Texts(); !slices.Equal(got, want) {
 		t.Errorf("streamed shows\n%q\nwhole shows\n%q", got, want)
 	}
@@ -151,11 +152,11 @@ func TestRevealPaces(t *testing.T) {
 	text := ""
 	done := false
 	o := &Options{}
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		if done {
-			View(c, text, o)
+			View(text, o)
 		} else {
-			Stream(c, text, o)
+			Stream(text, o)
 		}
 	}, 600, 400)
 	text = strings.Repeat("word ", 200)
@@ -184,7 +185,7 @@ func TestRevealPaces(t *testing.T) {
 func TestSelectionSurvivesStreaming(t *testing.T) {
 	text := "First paragraph here.\n\nSecond one is being"
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
-	tt := ui.NewTester(func(c *ui.Context) { Stream(c, text, o) }, 600, 400)
+	tt := ui.NewTester(func() { Stream(text, o) }, 600, 400)
 	r, _ := tt.Find("First paragraph here.")
 	tt.ClickAt(r.X+2, r.Y+r.H/2)
 	tt.Command("selectAll")
@@ -197,7 +198,7 @@ func TestSelectionSurvivesStreaming(t *testing.T) {
 }
 
 func TestThemeOverrides(t *testing.T) {
-	th := &Theme{Link: ui.RGB(255, 0, 0), FontSize: 20}
+	th := &Theme{Link: style.RGB(255, 0, 0), FontSize: 20}
 	def := DefaultTheme(ui.LightTheme())
 	got := resolve(th, def)
 	if got.Link != th.Link || got.FontSize != 20 || got.Text != def.Text || got.Headings[0].Size != def.Headings[0].Size {
@@ -212,8 +213,9 @@ func TestThemeLinkSpans(t *testing.T) {
 	o := &Options{Theme: &Theme{LinkWeight: 500}}
 	th := resolve(o.Theme, DefaultTheme(ui.LightTheme()))
 	var st *viewState
-	ui.NewTester(func(c *ui.Context) {
-		st = *ui.Local(View(c, "Read [the `x.go` docs](https://example.com) and `y.go`.", o), stateKey{}, newState)
+	ui.NewTester(func() {
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
+		st = *ui.Local(View("Read [the `x.go` docs](https://example.com) and `y.go`.", o), stateKey{}, newState)
 	}, 400, 100)
 	var link, linkCode, code *ui.Span
 	for i := range st.paras {
@@ -247,8 +249,8 @@ func TestThemeLinkSpans(t *testing.T) {
 // TestThemeLink checks that links draw in Theme.Link, not the window
 // theme's accent.
 func TestThemeLink(t *testing.T) {
-	o := &Options{Theme: &Theme{Link: ui.RGB(255, 0, 0)}}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, "plain [a link](https://example.com)", o) }, 300, 80)
+	o := &Options{Theme: &Theme{Link: style.RGB(255, 0, 0)}}
+	tt := ui.NewTester(func() { View("plain [a link](https://example.com)", o) }, 300, 80)
 	img := tt.Image()
 	acc := ui.LightTheme().Accent
 	reds, accent := 0, 0
@@ -298,13 +300,14 @@ func TestFadeReplayed(t *testing.T) {
 	text, done := src, true
 	o := &Options{Reveal: &Reveal{Unit: ByParagraph}}
 	var st *viewState
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		var root ui.Element
 		if done {
-			root = View(c, text, o)
+			root = View(text, o)
 		} else {
-			root = Stream(c, text, o)
+			root = Stream(text, o)
 		}
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 		st = *ui.Local(root, stateKey{}, newState)
 	}, 600, 400)
 	text, done = "", false
@@ -375,8 +378,8 @@ func TestRevealCJKByWord(t *testing.T) {
 	zh := []rune(strings.Repeat("今天天气很好，我们去公园散步，看到了很多鸟在树上唱歌。", 4))
 	const burst = 30
 	text := ""
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(10).Children(func() { Stream(c, text, &Options{}) })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() { Stream(text, &Options{}) })
 	}, 600, 400)
 	tt.Frame()
 	shown, steps, biggest := 0, 0, 0
@@ -403,11 +406,11 @@ func TestRevealCJKByWord(t *testing.T) {
 func TestRevealBySentence(t *testing.T) {
 	text, done := "", false
 	o := &Options{Reveal: &Reveal{Unit: BySentence, CatchUp: time.Millisecond}}
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		if done {
-			View(c, text, o)
+			View(text, o)
 		} else {
-			Stream(c, text, o)
+			Stream(text, o)
 		}
 	}, 600, 400)
 	text = "First sentence here. Second one is still"

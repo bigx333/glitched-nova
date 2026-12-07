@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -14,6 +15,8 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type memoryPageState struct {
 	ScopeFilter   string // "" | "user" | "project_user" | "project"
 	ShowForgotten bool
@@ -36,19 +39,19 @@ func newMemoryPageState() memoryPageState {
 
 // RenderMemory delegates legacy RouteMemory navigation to the unified Drive
 // page with the Memory tab selected.
-func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
-	return p.RenderDrive(c, st, state.Route{Kind: state.RouteDrive, Section: "memory"})
+func (p *Pages) RenderMemory(st *state.AppState) ui.Element {
+	return p.RenderDrive(st, state.Route{Kind: state.RouteDrive, Section: "memory"})
 }
 
 // renderDriveMemoryTab renders Nova's inspectable/editable local agent Memory
 // tab inside Drive with scope filters, searchable topic list, inline Markdown
 // editor + live preview, Save, Forget, Undo/Restore, and source thread links.
-func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
-	pal := theme.Current(c)
+func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
+	pal := theme.Current()
 	ms := &p.Memory
 
-	pageToolbar(c, "memory-toolbar", func() {
-		ui.Row(c).Height(theme.PageBarHeight).AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Children(func() {
+	pageToolbar("memory-toolbar", func() {
+		ui.Row().Style(style.Height(theme.PageBarHeight), style.Align(style.Stretch), style.Gap(theme.Space4), style.Margin(0, 0, 0, -theme.Space8)).Children(func() {
 			for _, sc := range []struct{ key, label, scope string }{
 				{"mem-scope-all", "All", ""},
 				{"mem-scope-user", "User", string(protocol.MemoryScopeUser)},
@@ -56,7 +59,7 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 				{"mem-scope-proj", "Project", string(protocol.MemoryScopeProject)},
 			} {
 				scope := sc.scope
-				pageTab(c, pageTabSpec{
+				pageTab(pageTabSpec{
 					Key: sc.key, Group: "memory-scope", Label: sc.label,
 					Count:  fmt.Sprintf("%d", countMemory(st.MemoryTopics, scope, ms.ShowForgotten)),
 					Active: ms.ScopeFilter == scope, OnClick: func() { ms.ScopeFilter = scope },
@@ -64,15 +67,15 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 			}
 		})
 
-		toolbarGroup(c, func() {
-			pageSearch(c, "mem-search", &ms.Search, &ms.SearchHandle, "Search memory topics...", 240)
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Padding(0, theme.Space4).Children(func() {
-				renderCheckToggle(c, "mem-show-forgotten", ms.ShowForgotten, func() {
+		toolbarGroup(func() {
+			pageSearch("mem-search", &ms.Search, &ms.SearchHandle, "Search memory topics...", 240)
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
+				renderCheckToggle("mem-show-forgotten", ms.ShowForgotten, func() {
 					ms.ShowForgotten = !ms.ShowForgotten
 				})
-				theme.Small.Apply(ui.Text(c, "Show forgotten")).TextColor(pal.TextSecondary)
+				theme.Small.Apply(ui.Text("Show forgotten")).TextColor(pal.TextSecondary)
 			})
-			primaryActionButton(c, "mem-new-btn", "plus", "New Topic", func() {
+			primaryActionButton("mem-new-btn", "plus", "New Topic", func() {
 				now := time.Now()
 				scope := protocol.MemoryScopeUser
 				if ms.ScopeFilter != "" {
@@ -100,29 +103,27 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 		ms.SelectedID = filtered[0].ID
 	}
 
-	hairlineH(c)
-	ui.Row(c.Key("memory-body")).Grow(1).FillWidth().Clip().Children(func() {
+	hairlineH()
+	ui.Row().Key("memory-body").Style(style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
 		// Left list of memory topics
-		ui.Column(c.Key("memory-list-col")).
-			Width(320).
-			FillHeight().
-			Background(pal.Panel).
-			Padding(theme.Space8).
-			Shrink(0).
+		// TODO(mygo 1.0): .Background(pal.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Key("memory-list-col").
+			Style(style.Width(320), style.Height(style.Fill), style.Background(pal.Panel), style.Padding(theme.Space8), style.NoShrink(true)).
 			Children(func() {
 				if len(filtered) == 0 {
-					theme.EmptyStateWith(c, theme.EmptyStateSpec{
+					theme.EmptyStateWith(theme.EmptyStateSpec{
 						Icon:  "brain",
 						Title: "No memory topics",
 						Body:  "Memory holds what agents should keep in mind across threads. Add a topic, or let Nova save preferences from a thread.",
 					})
 					return
 				}
-				ui.Scroll(c.Key("mem-list-scroll")).TrackScroll(&ms.ListScroll).Grow(1).FillWidth().Children(func() {
+				ui.ScrollView().Key("mem-list-scroll").TrackScroll(&ms.ListScroll).Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, t := range filtered {
 						topic := t
 						isSel := ms.SelectedID == topic.ID
-						row := theme.ListRow(c, "mem-row-"+topic.ID, theme.ListRowSpec{Height: 56, Selected: isSel, AccentBar: isSel}).
+						row := theme.ListRow("mem-row-"+topic.ID, theme.ListRowSpec{Height: 56, Selected: isSel, AccentBar: isSel}).
 							Padding(0, theme.Space12).
 							Label(topic.Title)
 						row.OnClick(func() {
@@ -130,17 +131,17 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 							ms.DraftLoadedID = ""
 						})
 						row.Children(func() {
-							ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-									rowTitle(c, nonEmpty(topic.Title, topic.File)).Grow(1)
+							ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+									rowTitle(nonEmpty(topic.Title, topic.File)).Style(style.Grow(1))
 									if topic.Forgotten {
-										theme.TonalChip(c, theme.ToneWarning, "Forgotten")
+										theme.TonalChip(theme.ToneWarning, "Forgotten")
 									}
-									theme.Tabular(theme.Small.Apply(ui.Text(c, formatRelTime(topic.UpdatedAt)))).TextColor(pal.TextFaint).SingleLine()
+									theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(topic.UpdatedAt)))).TextColor(pal.TextFaint).SingleLine()
 								})
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-									theme.Small.Apply(ui.Text(c, nonEmpty(topic.Description, topic.File))).TextColor(pal.TextMuted).SingleLine().Grow(1)
-									theme.Small.Apply(ui.Text(c, memoryScopeLabel(topic.Scope))).TextColor(pal.TextFaint).SingleLine()
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+									theme.Small.Apply(ui.Text(nonEmpty(topic.Description, topic.File))).TextColor(pal.TextMuted).SingleLine().Grow(1)
+									theme.Small.Apply(ui.Text(memoryScopeLabel(topic.Scope))).TextColor(pal.TextFaint).SingleLine()
 								})
 							})
 						})
@@ -148,7 +149,7 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 				})
 			})
 
-		hairlineV(c)
+		hairlineV()
 
 		// Right side detail panel with inline Markdown editor + live preview
 		var active *protocol.MemoryTopic
@@ -159,15 +160,16 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 			}
 		}
 		if active == nil {
-			theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "brain", Title: "Select a memory topic", Body: "Inspect, edit, forget, or restore local agent memory files."})
+			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "brain", Title: "Select a memory topic", Body: "Inspect, edit, forget, or restore local agent memory files."})
 			return
 		}
-		p.renderMemoryDetail(c, st, ms, active)
+		p.renderMemoryDetail(st, ms, active)
 	})
 }
 
-func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memoryPageState, topic *protocol.MemoryTopic) {
-	pal := theme.Current(c)
+func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, topic *protocol.MemoryTopic) {
+	c := ui.Current()
+	pal := theme.Current()
 	if ms.DraftLoadedID != topic.ID {
 		ms.DraftLoadedID = topic.ID
 		ms.DraftTitle = topic.Title
@@ -176,25 +178,27 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 	}
 	tid := topic.ID
 
-	ui.Column(c.Key("mem-detail-" + tid)).Grow(1).FillHeight().Background(pal.Panel).Clip().Children(func() {
+	// TODO(mygo 1.0): .Background(pal.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("mem-detail-"+tid).Style(style.Grow(1), style.Height(style.Fill), style.Background(pal.Panel), style.Overflow(style.Clip)).Children(func() {
 		// Action header
-		ui.Row(c).FillWidth().Height(theme.PageBarHeight).Padding(0, theme.Space16, 0, theme.Space24).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Panel).Shrink(0).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				theme.Tabular(theme.Mono.Apply(ui.Text(c, topic.File))).TextColor(pal.TextMuted).SingleLine()
+		// TODO(mygo 1.0): .Background(pal.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Width(style.Fill), style.Height(theme.PageBarHeight), style.Padding(0, theme.Space16, 0, theme.Space24), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Background(pal.Panel), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+				theme.Tabular(theme.Mono.Apply(ui.Text(topic.File))).TextColor(pal.TextMuted).SingleLine()
 				if topic.Forgotten {
-					theme.TonalChip(c, theme.ToneWarning, "Forgotten")
+					theme.TonalChip(theme.ToneWarning, "Forgotten")
 				}
 			})
 
-			toolbarGroup(c, func() {
+			toolbarGroup(func() {
 				if topic.SourceThreadID != "" {
 					srcID := topic.SourceThreadID
-					ghostActionButton(c, "mem-src-thread", "bubble.left.and.bubble.right", "Source Thread", func() {
+					ghostActionButton("mem-src-thread", "bubble.left.and.bubble.right", "Source Thread", func() {
 						st.OpenOrFocusThread(srcID)
 					})
 				}
 				if topic.Forgotten {
-					subtleActionButton(c, "mem-restore-btn", "arrow.clockwise", "Undo / Restore", false, func() {
+					subtleActionButton("mem-restore-btn", "arrow.clockwise", "Undo / Restore", false, func() {
 						topic.Forgotten = false
 						topic.ForgottenAt = nil
 						topic.UpdatedAt = time.Now()
@@ -204,7 +208,7 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 						st.PushToast(state.ToastSuccess, "Memory restored", topic.Title)
 					})
 				} else {
-					subtleActionButton(c, "mem-forget-btn", "trash", "Forget", true, func() {
+					subtleActionButton("mem-forget-btn", "trash", "Forget", true, func() {
 						now := time.Now()
 						topic.Forgotten = true
 						topic.ForgottenAt = &now
@@ -215,7 +219,7 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 						st.PushToast(state.ToastInfo, "Memory forgotten", "Enable 'Show forgotten' to undo/restore.")
 					})
 				}
-				primaryActionButton(c, "mem-save-btn", "checkmark", "Save", func() {
+				primaryActionButton("mem-save-btn", "checkmark", "Save", func() {
 					topic.Title = strings.TrimSpace(ms.DraftTitle)
 					topic.Description = strings.TrimSpace(ms.DraftDesc)
 					topic.Body = ms.DraftBody
@@ -238,40 +242,42 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 			})
 		})
 
-		ui.Scroll(c.Key("mem-det-scroll")).TrackScroll(&ms.DetailScroll).Grow(1).FillWidth().Padding(theme.Space4, theme.Space24, theme.Space24, theme.Space24).Gap(theme.Space16).Children(func() {
-			theme.Heading.Apply(ui.Text(c, nonEmpty(ms.DraftTitle, "Untitled topic"))).TextColor(pal.Text).SingleLine()
-			ui.Column(c).FillWidth().Children(func() {
-				propRow(c, "Scope", func() {
-					theme.Body.Apply(ui.Text(c, memoryScopeLabel(topic.Scope))).TextColor(pal.TextSecondary)
+		ui.ScrollView().Key("mem-det-scroll").TrackScroll(&ms.DetailScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space4, theme.Space24, theme.Space24, theme.Space24), style.Gap(theme.Space16)).Children(func() {
+			theme.Heading.Apply(ui.Text(nonEmpty(ms.DraftTitle, "Untitled topic"))).TextColor(pal.Text).SingleLine()
+			ui.Column().Style(style.Width(style.Fill)).Children(func() {
+				propRow("Scope", func() {
+					theme.Body.Apply(ui.Text(memoryScopeLabel(topic.Scope))).TextColor(pal.TextSecondary)
 				})
-				propRow(c, "Updated", func() {
-					theme.Tabular(theme.Body.Apply(ui.Text(c, formatRelTime(topic.UpdatedAt)))).TextColor(pal.TextSecondary)
+				propRow("Updated", func() {
+					theme.Tabular(theme.Body.Apply(ui.Text(formatRelTime(topic.UpdatedAt)))).TextColor(pal.TextSecondary)
 				})
 			})
-			ui.Row(c).FillWidth().Gap(theme.Space12).Children(func() {
-				ui.Column(c).Grow(1).Basis(0).Children(func() {
-					formLabel(c, "Title")
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
+					formLabel("Title")
+					// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 					theme.Field(c.Key("mem-ed-title"), &ms.DraftTitle, theme.FieldSpec{}).FillWidth().Margin(theme.Space6, 0, 0, 0)
 				})
-				ui.Column(c).Grow(1).Basis(0).Children(func() {
-					formLabel(c, "Description")
+				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
+					formLabel("Description")
 					theme.Field(c.Key("mem-ed-desc"), &ms.DraftDesc, theme.FieldSpec{}).FillWidth().Margin(theme.Space6, 0, 0, 0)
 				})
 			})
 
 			// Side-by-side Markdown Editor + Live Preview
-			ui.Row(c.Key("mem-split-edit")).FillWidth().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
-				ui.Column(c).Grow(1).Basis(0).Gap(theme.Space6).Children(func() {
-					formLabel(c, "Markdown Source")
-					ui.TextArea(c.Key("mem-ed-body"), &ms.DraftBody).
-						FillWidth().
-						Height(320).
-						Placeholder("Write memory notes in Markdown...")
+			ui.Row().Key("mem-split-edit").Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.Gap(theme.Space6)).Children(func() {
+					formLabel("Markdown Source")
+					// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep ms.DraftBody in a *ui.Signal and pass it
+					ui.TextArea(&ms.DraftBody).
+						Placeholder("Write memory notes in Markdown...").Key("mem-ed-body").
+						Style(style.Width(style.Fill), style.Height(320))
+
 				})
 
-				ui.Column(c).Grow(1).Basis(0).Gap(theme.Space6).Children(func() {
-					formLabel(c, "Live Preview")
-					theme.CardSurface(ui.Column(c.Key("mem-preview-box")), pal).
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.Gap(theme.Space6)).Children(func() {
+					formLabel("Live Preview")
+					theme.CardSurface(ui.Column().Key("mem-preview-box"), pal).
 						FillWidth().
 						MinHeight(320).
 						Padding(theme.Space12, theme.Space16).Children(func() {

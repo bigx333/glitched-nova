@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -33,7 +34,7 @@ func SupportsLimits(providerID string) bool {
 
 // LevelColor maps a state.RateLimitLevel to a colour: normal below the
 // warning threshold, amber above it, and danger near the limit.
-func LevelColor(p theme.Palette, level int, normal ui.Color) ui.Color {
+func LevelColor(p theme.Palette, level int, normal s.Color) s.Color {
 	switch level {
 	case 2:
 		return p.Tone(theme.ToneDanger).Solid
@@ -63,7 +64,7 @@ func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
 // WindowRows renders each window as a label and value, a thin usage bar,
 // and its reset time. Unknown or stale percentages render as "—" with an
 // empty bar, never 0%.
-func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
+func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
 	for _, w := range rl.Windows {
 		pct, known := state.RateLimitWindowPercent(rl, w, now)
 		level := 0
@@ -87,10 +88,10 @@ func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.Provider
 		} else if level == 2 {
 			valCol = p.Tone(theme.ToneDanger).Ink
 		}
-		ui.Column(c.Key(key + "-w-" + w.ID)).FillWidth().Gap(theme.Space6).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-				theme.Label(c, theme.Small, w.Label, p.TextSecondary).SingleLine()
-				theme.Tabular(theme.Label(c, theme.SmallStrong, valueText, valCol)).SingleLine()
+		ui.Column().Key(key+"-w-"+w.ID).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+				theme.Label(theme.Small, w.Label, p.TextSecondary).SingleLine()
+				theme.Tabular(theme.Label(theme.SmallStrong, valueText, valCol)).SingleLine()
 			})
 			bar := float32(0)
 			if known {
@@ -102,13 +103,15 @@ func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.Provider
 			if rejected {
 				bar = 100
 			}
-			ui.Row(c).FillWidth().Height(4).Radius(theme.PillRadius).Background(p.Hover).Clip().Children(func() {
+			// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(s.Width(s.Fill), s.Height(4), s.Radius(theme.PillRadius), s.Background(p.Hover), s.Overflow(s.Clip)).Children(func() {
 				if bar > 0 {
-					ui.Box(c).WidthPercent(min(bar, 100)).FillHeight().Radius(theme.PillRadius).Background(fill)
+					// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(s.Width(s.Percent(min(bar, 100))), s.Height(s.Fill), s.Radius(theme.PillRadius), s.Background(fill))
 				}
 			})
 			if reset := state.FormatResetsIn(w.ResetsAt, now); reset != "" {
-				theme.Tabular(theme.Label(c, theme.Small, reset+resetClock(w.ResetsAt, now), p.TextFaint)).SingleLine()
+				theme.Tabular(theme.Label(theme.Small, reset+resetClock(w.ResetsAt, now), p.TextFaint)).SingleLine()
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/browse"
@@ -37,9 +38,9 @@ func TestMain(m *testing.M) {
 	code := 0
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{Title: "Nova engine conformance", Width: 900, Height: 640,
-			Content: ui.View(func(c *ui.Context) {
+			Content: ui.View(func() {
 				if shown != nil {
-					shown.Show(c).Fill()
+					shown.Show().Style(s.Width(s.Fill), s.Height(s.Fill))
 				}
 			})})
 		go func() {
@@ -72,6 +73,7 @@ func TestConformance(t *testing.T) {
 		Do:   do,
 		Show: func(p browse.Page) {
 			shown = p
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			win.Invalidate()
 		},
 	})

@@ -4,6 +4,7 @@ import (
 	"image"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
@@ -32,22 +33,22 @@ func TestTileSurfaceRenderSplitAndExpand(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "thread-tile"
 
-	renderer := func(c *ui.Context, tab state.PaneTab, leafID string, active bool) ui.Element {
-		p := theme.Current(c)
-		return ui.Column(c.Key("content-"+leafID+"-"+tab.ID)).
-			Grow(1).
-			FillWidth().
-			Padding(16).
-			Gap(6).
+	renderer := func(tab state.PaneTab, leafID string, active bool) ui.Element {
+		p := theme.Current()
+		return ui.Column().Key("content-"+leafID+"-"+tab.ID).
+			Style(s.Grow(1), s.Width(s.Fill), s.Padding(16), s.Gap(6)).
 			Children(func() {
-				ui.Text(c, "Rendered: "+tab.Title).Bold().TextColor(p.Text)
-				ui.Text(c, "Leaf: "+leafID).FontSize(12).TextColor(p.TextMuted)
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("Rendered: "+tab.Title).Style(s.FontWeight(s.Bold), s.TextColor(p.Text))
+				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("Leaf: "+leafID).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			})
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		tile.Surface(c, st, tid, renderer)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		tile.Surface(st, tid, renderer)
 	}
 
 	tt := ui.NewTester(view, 1200, 760)
@@ -97,9 +98,9 @@ func TestTileSurfaceRenderSplitAndExpand(t *testing.T) {
 
 func TestTileSurfaceDefaultPlaceholder(t *testing.T) {
 	st := state.NewAppState(nil)
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		tile.Surface(c, st, "thread-default", nil)
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, "thread-default", nil)
 	}
 	tt := ui.NewTester(view, 960, 600)
 	if !tt.HasText("Chat") || !tt.HasText("Overview") {
@@ -111,9 +112,9 @@ func TestTileSurfaceDefaultPlaceholder(t *testing.T) {
 func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "thread-divider"
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		tile.Surface(c, st, tid, nil)
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, nil)
 	}
 	tt := ui.NewTester(view, 1000, 600)
 	// Second frame ensures containerHandle bounds are committed for the 8px divider grip.
@@ -153,9 +154,9 @@ func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
 func TestTileMiddleClickClosesPaneTab(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "thread-middle-click"
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		tile.Surface(c, st, tid, nil)
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, nil)
 	}
 	tt := ui.NewTester(view, 1200, 600)
 	// Second frame commits the tab bounds the middle-click handler reads.
@@ -232,9 +233,9 @@ func TestTileMiddleClickClosesPaneTab(t *testing.T) {
 // of an inactive pane tab: it is drawn while focused.
 func TestInactivePaneTabCloseShowsUnderKeyboardFocus(t *testing.T) {
 	st := state.NewAppState(nil)
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		tile.Surface(c, st, "thread-close-focus", nil)
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, "thread-close-focus", nil)
 	}
 	tt := ui.NewTester(view, 1200, 600)
 	tt.Frame()

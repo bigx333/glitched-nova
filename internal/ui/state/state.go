@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -75,6 +76,8 @@ func DefaultNavPages() []NavPage {
 	}
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // SidebarState holds all persistent left-sidebar layout and filter state.
 type SidebarState struct {
 	Open                  bool
@@ -107,6 +110,8 @@ const (
 	CmdModeCompose CommandPaletteMode = "compose"
 )
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // CommandPaletteState tracks the Cmd+K command palette overlay.
 type CommandPaletteState struct {
 	Open          bool
@@ -230,9 +235,9 @@ type AppState struct {
 	DarkMode        bool
 	ThemeMode       string // "system" | "light" | "dark"
 	Accent          string // "Violet" | "Blue" | "Teal" | "Orange" | "Pink" (empty when custom)
-	AccentColor     ui.Color
-	BackgroundColor ui.Color
-	SurfaceColor    ui.Color
+	AccentColor     style.Color
+	BackgroundColor style.Color
+	SurfaceColor    style.Color
 	BackgroundHex   string
 	SurfaceHex      string
 	WindSeed        uint32
@@ -276,9 +281,9 @@ type AppState struct {
 	HubSwitching bool
 
 	// Synced Domain Caches
-	Projects        []protocol.Project
-	Worktrees       []protocol.Worktree
-	Threads         []protocol.Thread
+	Projects  []protocol.Project
+	Worktrees []protocol.Worktree
+	Threads   []protocol.Thread
 	// ThreadsSeq increments every time Threads is refreshed from the hub, so
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
@@ -298,18 +303,18 @@ type AppState struct {
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]string
-	PreviewURLs     map[string]string
-	Folders         []protocol.Folder
-	Tags            []protocol.Tag
-	Captains        []protocol.Thread
-	Issues          []protocol.Issue
-	IssueStates     []protocol.IssueState
-	IssueLabels     []protocol.IssueLabel
-	Pulls           []protocol.PullRequest
-	Automations     []protocol.Automation
-	AutomationRuns  map[string][]protocol.AutomationRun
-	DriveVolumes    []protocol.DriveVolume
-	MemoryTopics    []protocol.MemoryTopic
+	PreviewURLs             map[string]string
+	Folders                 []protocol.Folder
+	Tags                    []protocol.Tag
+	Captains                []protocol.Thread
+	Issues                  []protocol.Issue
+	IssueStates             []protocol.IssueState
+	IssueLabels             []protocol.IssueLabel
+	Pulls                   []protocol.PullRequest
+	Automations             []protocol.Automation
+	AutomationRuns          map[string][]protocol.AutomationRun
+	DriveVolumes            []protocol.DriveVolume
+	MemoryTopics            []protocol.MemoryTopic
 	Skills                  []protocol.Skill
 	SkillRegistryResults    []protocol.SkillRegistryItem
 	SkillRegistryQuery      string
@@ -332,29 +337,29 @@ type AppState struct {
 	CLIUpdateNeedsIdle      map[string]bool // keyed by hostId|provider
 	CLIUpdateOutput         map[string]string
 	CLIUpdateError          map[string]string
-	Hosts            []protocol.Host
-	SandboxProviders []protocol.SandboxProviderInfo
-	Sandboxes        []protocol.SandboxInstance
-	CustomThemes     []protocol.CustomTheme
-	Preferences      protocol.AppPreferences
-	DaemonInfo       *protocol.DaemonInfo
-	Usage           *protocol.UsageSummary
+	Hosts                   []protocol.Host
+	SandboxProviders        []protocol.SandboxProviderInfo
+	Sandboxes               []protocol.SandboxInstance
+	CustomThemes            []protocol.CustomTheme
+	Preferences             protocol.AppPreferences
+	DaemonInfo              *protocol.DaemonInfo
+	Usage                   *protocol.UsageSummary
 	// RateLimits holds the latest subscription usage per provider account,
 	// keyed by RateLimitKey(hostID, providerID).
 	RateLimits          map[string]protocol.ProviderRateLimits
 	rateLimitsFetchedAt time.Time
 	rateLimitsFailedAt  time.Time
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
-	rateLimitClock func() time.Time
-	rateLimitsLoading   bool
-	threadUsage         map[string]protocol.UsageThreadResult
-	threadUsageLoading  map[string]bool
-	threadUsageAt       map[string]time.Time
-	rateLimitGen        int
+	rateLimitClock     func() time.Time
+	rateLimitsLoading  bool
+	threadUsage        map[string]protocol.UsageThreadResult
+	threadUsageLoading map[string]bool
+	threadUsageAt      map[string]time.Time
+	rateLimitGen       int
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
-	pullsGen     uint64
-	projectPulls map[string]*ProjectPullsSync
-	pullsCreated uint64
+	pullsGen        uint64
+	projectPulls    map[string]*ProjectPullsSync
+	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
 
@@ -395,28 +400,28 @@ func NewAppState(backend Backend) *AppState {
 			ActiveSettingsSection: "general",
 			CollapsedGroups:       make(map[string]bool),
 		},
-		Layouts:            make(map[string]*ThreadLayout),
-		PendingLaunches:    make(map[string]*PendingLaunch),
-		ThreadErrors:       make(map[string]string),
-		ActiveMessages:     make(map[string][]protocol.Message),
-		ActiveTurnItems:    make(map[string][]protocol.TurnItem),
+		Layouts:                    make(map[string]*ThreadLayout),
+		PendingLaunches:            make(map[string]*PendingLaunch),
+		ThreadErrors:               make(map[string]string),
+		ActiveMessages:             make(map[string][]protocol.Message),
+		ActiveTurnItems:            make(map[string][]protocol.TurnItem),
 		ActiveRequests:             make(map[string][]protocol.RuntimeRequest),
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
 		CommandOutputs:             make(map[string]string),
-		PreviewURLs:        make(map[string]string),
-		AutomationRuns:     make(map[string][]protocol.AutomationRun),
-		HostProviders:      make(map[string][]protocol.ProviderInfo),
-		SkillInstallBusy:   make(map[string]bool),
-		SkillUpdateBusy:    make(map[string]bool),
-		CLIUpdateDismissed: make(map[string]bool),
-		CLIUpdateBusy:      make(map[string]bool),
-		CLIUpdateNeedsIdle: make(map[string]bool),
-		CLIUpdateOutput:    make(map[string]string),
-		CLIUpdateError:     make(map[string]string),
-		toastedNotifIDs:    make(map[string]bool),
-		DirtyTables:        make(map[string]int64),
+		PreviewURLs:                make(map[string]string),
+		AutomationRuns:             make(map[string][]protocol.AutomationRun),
+		HostProviders:              make(map[string][]protocol.ProviderInfo),
+		SkillInstallBusy:           make(map[string]bool),
+		SkillUpdateBusy:            make(map[string]bool),
+		CLIUpdateDismissed:         make(map[string]bool),
+		CLIUpdateBusy:              make(map[string]bool),
+		CLIUpdateNeedsIdle:         make(map[string]bool),
+		CLIUpdateOutput:            make(map[string]string),
+		CLIUpdateError:             make(map[string]string),
+		toastedNotifIDs:            make(map[string]bool),
+		DirtyTables:                make(map[string]int64),
 		Preferences: protocol.AppPreferences{
 			SidebarOpen:         true,
 			SidebarWidth:        theme.SidebarDefaultWidth,
@@ -2811,14 +2816,14 @@ func (s *AppState) DismissCLIUpdatePopup() {
 // ResolvedAccentColor returns the effective UI accent color for this AppState:
 // the curated Glitched swatch named by s.Accent when set, else s.AccentColor,
 // else Glitched's default Violet (#8b7cf6).
-func (s *AppState) ResolvedAccentColor() ui.Color {
+func (s *AppState) ResolvedAccentColor() style.Color {
 	if s == nil {
 		return theme.AccentByName(theme.DefaultAccentName)
 	}
 	if s.Accent != "" {
 		return theme.AccentByName(s.Accent)
 	}
-	if s.AccentColor != (ui.Color{}) {
+	if s.AccentColor != (style.Color{}) {
 		return s.AccentColor
 	}
 	return theme.AccentByName(theme.DefaultAccentName)
@@ -2834,10 +2839,10 @@ func (s *AppState) ResolvedThemeOverrides() theme.Overrides {
 	ov := theme.Overrides{
 		Accent: s.ResolvedAccentColor(),
 	}
-	if s.BackgroundColor != (ui.Color{}) && theme.IsColorDark(s.BackgroundColor) == s.DarkMode {
+	if s.BackgroundColor != (style.Color{}) && theme.IsColorDark(s.BackgroundColor) == s.DarkMode {
 		ov.Background = s.BackgroundColor
 	}
-	if s.SurfaceColor != (ui.Color{}) && theme.IsColorDark(s.SurfaceColor) == s.DarkMode {
+	if s.SurfaceColor != (style.Color{}) && theme.IsColorDark(s.SurfaceColor) == s.DarkMode {
 		ov.Surface = s.SurfaceColor
 	}
 	return ov
@@ -2849,7 +2854,7 @@ func (s *AppState) HasCustomThemeColors() bool {
 	if s == nil {
 		return false
 	}
-	return s.BackgroundColor != (ui.Color{}) || s.SurfaceColor != (ui.Color{})
+	return s.BackgroundColor != (style.Color{}) || s.SurfaceColor != (style.Color{})
 }
 
 // ClearCustomThemeColors removes active background and surface overrides,
@@ -2858,8 +2863,8 @@ func (s *AppState) ClearCustomThemeColors() {
 	if s == nil {
 		return
 	}
-	s.BackgroundColor = ui.Color{}
-	s.SurfaceColor = ui.Color{}
+	s.BackgroundColor = style.Color{}
+	s.SurfaceColor = style.Color{}
 	s.BackgroundHex = ""
 	s.SurfaceHex = ""
 }
@@ -2896,10 +2901,10 @@ func (s *AppState) SetThemeMode(mode string) {
 
 func (s *AppState) clearConflictingThemeColors(targetDark bool) {
 	conflict := false
-	if s.BackgroundColor != (ui.Color{}) && theme.IsColorDark(s.BackgroundColor) != targetDark {
+	if s.BackgroundColor != (style.Color{}) && theme.IsColorDark(s.BackgroundColor) != targetDark {
 		conflict = true
 	}
-	if s.SurfaceColor != (ui.Color{}) && theme.IsColorDark(s.SurfaceColor) != targetDark {
+	if s.SurfaceColor != (style.Color{}) && theme.IsColorDark(s.SurfaceColor) != targetDark {
 		conflict = true
 	}
 	if !conflict {
@@ -2997,14 +3002,14 @@ func (s *AppState) applyThemeTokens(appearance, accentHex, bgHex, surfaceHex str
 		s.BackgroundColor = col
 		s.BackgroundHex = strings.TrimSpace(bgHex)
 	} else {
-		s.BackgroundColor = ui.Color{}
+		s.BackgroundColor = style.Color{}
 		s.BackgroundHex = ""
 	}
 	if col, ok := theme.ParseHex(surfaceHex); ok {
 		s.SurfaceColor = col
 		s.SurfaceHex = strings.TrimSpace(surfaceHex)
 	} else {
-		s.SurfaceColor = ui.Color{}
+		s.SurfaceColor = style.Color{}
 		s.SurfaceHex = ""
 	}
 }

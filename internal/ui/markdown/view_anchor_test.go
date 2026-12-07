@@ -4,17 +4,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 func TestViewAnchorInitialAndRepeated(t *testing.T) {
+	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 	var scroll ui.ScrollState
 	o := Options{Anchor: "#target"}
 	source := "# Intro\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.DisableAnimations()
-		ui.Scroll(c).Fill().TrackScroll(&scroll).Children(func() { View(c, source, &o) })
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&scroll).Children(func() { View(source, &o) })
 	}, 400, 160)
 	if scroll.Y <= 0 {
 		t.Fatal("initial anchor did not reveal the heading")
@@ -40,6 +43,7 @@ func TestViewAnchorInitialAndRepeated(t *testing.T) {
 // TestViewOnLinkSetsAnchor checks that OnLink keeps getting #a-heading
 // links, and scrolls the view to the heading by setting Anchor.
 func TestViewOnLinkSetsAnchor(t *testing.T) {
+	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 	var scroll ui.ScrollState
 	var clicked []string
 	var o Options
@@ -50,9 +54,10 @@ func TestViewOnLinkSetsAnchor(t *testing.T) {
 		}
 	}
 	source := "[Jump](#target) [File](next.md)\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.DisableAnimations()
-		ui.Scroll(c).Fill().TrackScroll(&scroll).Children(func() { View(c, source, &o) })
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&scroll).Children(func() { View(source, &o) })
 	}, 400, 160)
 	if err := tt.Click("File"); err != nil {
 		t.Fatal(err)
@@ -100,10 +105,12 @@ func blockIDs(asked *[]string) func(d *parser.Document, name string) int {
 // returns the Tester, whether it shows text s whole, and a function that
 // scrolls back to the top, where it shows none of the anchors' blocks.
 func anchorView(t *testing.T, source *string, o *Options) (*ui.Tester, func(s string) bool, func()) {
+	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 	var scroll ui.ScrollState
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.DisableAnimations()
-		ui.Scroll(c).Fill().TrackScroll(&scroll).Children(func() { View(c, *source, o) })
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&scroll).Children(func() { View(*source, o) })
 	}, 400, 160)
 	shows := func(s string) bool {
 		r, ok := tt.Find(s)

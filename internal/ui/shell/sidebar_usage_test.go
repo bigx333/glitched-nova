@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -58,10 +59,10 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	st.SetRateLimits(limits)
 	pal := new(theme.Palette)
 	frames := new(int)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		*frames++
-		shell.RootView(c, st, shell.RouteRenderer{})
-		*pal = theme.Current(c)
+		shell.RootView(st, shell.RouteRenderer{})
+		*pal = theme.Current()
 	}, 1280, height)
 	tt.SetDark(true)
 	settleFrame(tt)
@@ -116,7 +117,7 @@ func usageButtonLabel(t *testing.T, tt *ui.Tester) (string, ui.Rect) {
 
 // iconHas reports whether the button paints a pixel tinted with want
 // (accounting for antialiased alpha blending over the button's background).
-func iconHas(tt *ui.Tester, r ui.Rect, want ui.Color) bool {
+func iconHas(tt *ui.Tester, r ui.Rect, want s.Color) bool {
 	img := tt.Image()
 	scale := float32(img.Bounds().Dx()) / 1280
 	x0, y0 := int(r.X*scale), int(r.Y*scale)

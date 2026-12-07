@@ -1,10 +1,13 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// PanelSurface styles el as the content panel: one step above the chrome,
+	// radius 12, a quiet edge, and a top highlight in dark or a soft shadow in
+	// light.
+)
 
-// PanelSurface styles el as the content panel: one step above the chrome,
-// radius 12, a quiet edge, and a top highlight in dark or a soft shadow in
-// light.
 func PanelSurface(el ui.Element, p Palette) ui.Element {
 	el.Background(p.Panel).Radius(PanelRadius).Border(HairlineWidth, p.PanelBorder)
 	if p.PanelHighlight.A > 0 {
@@ -22,28 +25,34 @@ func CardSurface(el ui.Element, p Palette) ui.Element {
 }
 
 // Card builds a column styled as a card. Add padding and children.
-func Card(c *ui.Context) ui.Element {
-	return CardSurface(ui.Column(c), Current(c))
+func Card() ui.Element {
+	return CardSurface(ui.Column(), Current())
 }
 
 // CardButton builds a clickable card that lifts to CardHover under the
 // pointer. Ask Clicked on the result. A nil key keeps the positional identity.
-func CardButton(c *ui.Context, key any) ui.Element {
-	p := Current(c)
+func CardButton(key any) ui.Element {
+	c := ui.Current()
+	p := Current()
 	if key != nil {
+		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 		c = c.Key(key)
 	}
-	b := ui.ButtonBase(c).
-		AlignItems(ui.Stretch).
-		Justify(ui.Start).
-		Cursor(ui.CursorPointer)
+	b := ui.ButtonBase().
+		Style(s.Align(s.Stretch), s.Justify(s.Start), s.Cursor(s.CursorPointer))
 	CardSurface(b, p)
+	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case b.Pressed():
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		b.Background(Over(p.SurfacePressed, p.Card))
 	case b.Hovered():
+		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		b.Background(p.CardHover).BorderColor(p.BorderStrong)
 	}
+	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
 	return b.Transition(HoverFade)
 }
 

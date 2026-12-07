@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,16 +32,16 @@ func TestViewLinkMenu(t *testing.T) {
 				m.EditItems()
 			},
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Padding(10).Selectable().ContextMenu(func(m *ui.Menu) {
+		tt := ui.NewTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Selectable().ContextMenu(func(m *ui.Menu) {
 				m.Item("Quote")
 				m.Separator()
 				m.EditItems()
 			}).Children(func() {
 				if stream {
-					Stream(c, src, o)
+					Stream(src, o)
 				} else {
-					View(c, src, o)
+					View(src, o)
 				}
 			})
 		}, 600, 400)

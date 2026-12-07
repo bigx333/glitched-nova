@@ -6,6 +6,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -157,8 +158,8 @@ type InlineObject struct {
 // Windows), as Markdown's text. o may be nil.
 //
 //	markdown.View(c, app.readme, &app.md)
-func View(c *ui.Context, src string, o *Options) ui.Element {
-	return build(c, src, o, false)
+func View(src string, o *Options) ui.Element {
+	return build(src, o, false)
 }
 
 // Stream shows src, Markdown still being written, as a language model's
@@ -174,8 +175,8 @@ func View(c *ui.Context, src string, o *Options) ui.Element {
 //	} else {
 //		markdown.Stream(c, msg.text, &app.md)
 //	}
-func Stream(c *ui.Context, src string, o *Options) ui.Element {
-	return build(c, src, o, true)
+func Stream(src string, o *Options) ui.Element {
+	return build(src, o, true)
 }
 
 // Revealed reports whether el, a view View or Stream returned this frame,
@@ -206,6 +207,7 @@ func Stream(c *ui.Context, src string, o *Options) ui.Element {
 // held back for a sentence, a line or a paragraph to end keeps it false
 // until View shows it. It is false for an element neither returned.
 func Revealed(el ui.Element) bool {
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	st := ui.Local(el, stateKey{}, func() *viewState { return nil })
 	return st != nil && *st != nil && (*st).reveal.revealed()
 }
@@ -266,25 +268,25 @@ var building struct {
 }
 
 // outerView returns the view whose blocks are being built in c.
-func outerView(c *ui.Context) *viewState {
+func outerView() *viewState {
 	building.Lock()
 	defer building.Unlock()
-	return building.m[unsafe.Pointer(c)]
+	return building.m[unsafe.Pointer()]
 }
 
 // setBuilding notes st as the view whose blocks are being built in c,
 // or that none is when st is nil.
-func setBuilding(c *ui.Context, st *viewState) {
+func setBuilding(st *viewState) {
 	building.Lock()
 	defer building.Unlock()
 	if st == nil {
-		delete(building.m, unsafe.Pointer(c))
+		delete(building.m, unsafe.Pointer())
 		return
 	}
 	if building.m == nil {
 		building.m = map[unsafe.Pointer]*viewState{}
 	}
-	building.m[unsafe.Pointer(c)] = st
+	building.m[unsafe.Pointer()] = st
 }
 
 type paraCache struct {
@@ -304,11 +306,13 @@ type elemInfo struct {
 
 func newState() *viewState { return &viewState{scrollTo: -1} }
 
-func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
+func build(src string, o *Options, streaming bool) ui.Element {
+	c := ui.Current()
 	if o == nil {
 		o = &defaultOptions
 	}
-	root := ui.Column(c)
+	root := ui.Column()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	st := *ui.Local(root, stateKey{}, newState)
 	st.o = o
 	ext := o.Extensions
@@ -320,10 +324,10 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		st.doc, st.ext = parser.New(ext), ext
 		st.paras, st.tasks = st.paras[:0], st.tasks[:0]
 	}
-	st.theme(c)
+	st.theme()
 	th := &st.th
 
-	shown, revealing := st.reveal.step(c, src, streaming, o.Reveal)
+	shown, revealing := st.reveal.step(src, streaming, o.Reveal)
 	st.doc.SetStreaming(streaming || revealing)
 	if !strings.HasPrefix(src[:shown], st.doc.Source()) {
 		// Another text, not more of it: blocks where blocks were may
@@ -336,14 +340,18 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		st.scrollTo = st.anchorNamed(strings.TrimPrefix(o.Anchor, "#"))
 	}
 	st.anchor, st.anchorVersion = o.Anchor, o.AnchorVersion
-	st.fade = st.reveal.fader(c, o.Reveal)
+	st.fade = st.reveal.fader(o.Reveal)
 
+	// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .LineHeight is an attribute now: put s.LineHeight(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .FontSize is an attribute now: put s.FontSize(…) in the element's Style, given a signal or a function of the state
 	root.FontSize(th.FontSize).LineHeight(th.LineHeight).TextColor(th.Text)
 	if th.Font != "" {
+		// TODO(mygo 1.0): .Font is an attribute now: put s.Font(…) in the element's Style, given a signal or a function of the state
 		root.Font(th.Font)
 	}
 	if o.ShareSelection {
-		if outer := outerView(c); outer != nil {
+		if outer := outerView(); outer != nil {
 			outer.nested = append(outer.nested, nestedView{st, outer.cur})
 		}
 	} else {
@@ -352,6 +360,7 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		root.ContextMenu(func(m *ui.Menu) {
 			m.EditItems()
 			if m.Item(l10nIn(c.Locale()).CopyAsMarkdown()).Chosen() {
+				// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 				c.Services().WriteClipboardData(markdownData(st.copyMarkdown(root.SelectedTexts())))
 			}
 			if o.SelectionMenu != nil && len(root.SelectedTexts()) > 0 {
@@ -361,6 +370,7 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 				})
 			}
 		})
+		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 		if root.FocusWithin() && root.Shortcut(ui.Cmd|ui.Shift, ui.KeyC) {
 			c.Services().WriteClipboardData(markdownData(st.copyMarkdown(root.SelectedTexts())))
 		}
@@ -370,13 +380,14 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 	st.nested, st.cur = st.nested[:0], 0
 	st.numberNotes()
 	root.Children(func() {
-		prev := outerView(c)
-		setBuilding(c, st)
+		prev := outerView()
+		setBuilding(st)
 		defer setBuilding(c, prev)
-		st.blocks(c, 0, false, spanStyle{})
-		st.footnotes(c)
+		st.blocks(0, false, spanStyle{})
+		st.footnotes()
 	})
 	if revealing || st.reveal.fading() {
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
 	return root
@@ -385,7 +396,8 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 var defaultOptions Options
 
 // theme resolves the theme of the frame.
-func (st *viewState) theme(c *ui.Context) {
+func (st *viewState) theme() {
+	c := ui.Current()
 	t := c.Theme()
 	if st.def == nil || st.uiTh != *t {
 		st.uiTh = *t
@@ -416,7 +428,7 @@ func (st *viewState) note(id uint64, block, line int) {
 
 // blocks builds the children of block parent, spaced; tight tells the
 // items of a tight list.
-func (st *viewState) blocks(c *ui.Context, parent int, tight bool, base spanStyle) {
+func (st *viewState) blocks(parent int, tight bool, base spanStyle) {
 	d := st.doc
 	th := &st.th
 	first := true
@@ -440,12 +452,14 @@ func (st *viewState) blocks(c *ui.Context, parent int, tight bool, base spanStyl
 				top = max(top, th.em(th.Headings[b.Level-1].Top))
 			}
 		}
-		el := st.block(c, j, tight, base)
+		el := st.block(j, tight, base)
 		st.fadeIn(el, b)
 		if top > 0 {
+			// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 			el.Margin(top, 0, 0, 0)
 		}
 		if st.scrollTo == j {
+			// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 			el.ScrollIntoView()
 			st.scrollTo = -1
 		}
@@ -458,102 +472,127 @@ func (st *viewState) blocks(c *ui.Context, parent int, tight bool, base spanStyl
 }
 
 // block builds block i.
-func (st *viewState) block(c *ui.Context, i int, tight bool, base spanStyle) ui.Element {
+func (st *viewState) block(i int, tight bool, base spanStyle) ui.Element {
 	d := st.doc
 	o := st.o
 	th := &st.th
 	b := d.Block(i)
 	defer func(prev int) { st.cur = prev }(st.cur)
 	st.cur = i
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if o.Block != nil {
-		box := ui.Column(c)
+		box := ui.Column()
 		done := false
-		box.Children(func() { done = o.Block(c, d, i) })
+		box.Children(func() { done = o.Block(d, i) })
 		if done {
 			return box
 		}
-		return box.Children(func() { st.defaultBlock(c, i, tight, base) })
+		return box.Children(func() { st.defaultBlock(i, tight, base) })
 	}
 	_ = b
 	_ = th
-	return st.defaultBlock(c, i, tight, base)
+	return st.defaultBlock(i, tight, base)
 }
 
-func (st *viewState) defaultBlock(c *ui.Context, i int, tight bool, base spanStyle) ui.Element {
+func (st *viewState) defaultBlock(i int, tight bool, base spanStyle) ui.Element {
 	d := st.doc
 	th := &st.th
 	b := d.Block(i)
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch b.Kind {
 	case parser.Paragraph:
 		if imagesOnly(d.Inlines(i)) {
-			return st.images(c, i)
+			return st.images(i)
 		}
-		return st.paragraph(c, i, base)
+		return st.paragraph(i, base)
 	case parser.Heading:
 		h := th.Headings[b.Level-1]
 		s := base
 		s.weight, s.size, s.color = h.Weight, th.em(h.Size), h.Color
-		el := st.paragraph(c, i, s).Role(ui.RoleHeading).Level(b.Level)
+		el := st.paragraph(i, s).Role(ui.RoleHeading).Level(b.Level)
 		if h.Rule {
+			// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
 			el.BorderWidth(0, 0, 1, 0).BorderColor(th.Rule).Padding(0, 0, th.em(0.3), 0)
 		}
 		return el
 	case parser.ThematicBreak:
-		return ui.Box(c).Height(1).Background(th.Rule).AlignSelf(ui.Stretch).Margin(th.em(0.25), 0)
+		// TODO(mygo 1.0): .Background(th.Rule) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Margin(th.em(0.25)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		return ui.Box().Style(style.Height(1), style.Background(th.Rule), style.AlignSelf(style.Stretch), style.Margin(th.em(0.25), 0))
 	case parser.CodeBlock:
-		return st.codeBlock(c, i)
+		return st.codeBlock(i)
 	case parser.HTMLBlock:
 		html := strings.TrimRight(d.Lines(i), "\n")
 		if st.o.HTML != nil {
-			box := ui.Column(c)
-			return box.Children(func() { st.o.HTML(c, html) })
+			box := ui.Column()
+			return box.Children(func() { st.o.HTML(html) })
 		}
-		el := ui.Text(c, html).Font(th.CodeFont).FontSize(th.em(th.CodeSize)).TextColor(th.Muted)
+		// TODO(mygo 1.0): .Font(th.CodeFont) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .FontSize(th.em(th.CodeSize)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(th.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		el := ui.Text(html).Style(style.Font(th.CodeFont), style.FontSize(th.em(th.CodeSize)), style.TextColor(th.Muted))
 		st.note(el.ID(), i, 0)
 		return el
 	case parser.MathBlock:
 		tex := strings.TrimRight(d.Lines(i), "\n")
 		if st.o.Math != nil {
-			box := ui.Column(c)
-			return box.Children(func() { st.o.Math(c, tex) })
+			box := ui.Column()
+			return box.Children(func() { st.o.Math(tex) })
 		}
-		box := ui.ScrollHorizontal(c).AlignSelf(ui.Stretch)
+		box := ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.AlignSelf(style.Stretch))
 		return box.Children(func() {
-			el := ui.Text(c, tex).Font(th.CodeFont).FontSize(th.em(th.CodeSize)).TextColor(th.Muted).NoWrap().Margin(0, ui.Auto)
+			// TODO(mygo 1.0): .Font(th.CodeFont) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .FontSize(th.em(th.CodeSize)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(th.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			el := ui.Text(tex).Style(style.Font(th.CodeFont), style.FontSize(th.em(th.CodeSize)), style.TextColor(th.Muted), style.NoWrap(true), style.Margin(0, style.AutoMargin))
 			st.note(el.ID(), i, 0)
 		})
 	case parser.Quote:
 		if b.Alert != parser.NoAlert {
-			return st.alert(c, i, b.Alert, base)
+			return st.alert(i, b.Alert, base)
 		}
 		s := base
 		s.color = th.QuoteText
 		// The bar on the side lines start: the right right to left.
-		q := ui.Column(c).BorderStartWidth(th.QuoteBarWidth).BorderColor(th.QuoteBar).PaddingStart(th.em(0.85)).TextColor(th.QuoteText)
-		return q.Children(func() { st.blocks(c, i, false, s) })
+		// TODO(mygo 1.0): .BorderColor(th.QuoteBar) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .PaddingStart(th.em(0.85)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PaddingStart(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(th.QuoteText) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): a border's sides are an attribute in 1.0: s.BorderWidth(s.Pad(top, end, bottom, start).Logical()) for sides that swap right to left
+		q := ui.Column().BorderStartWidth(th.QuoteBarWidth).Style(style.BorderColor(th.QuoteBar), style.PaddingStart(th.em(0.85)), style.TextColor(th.QuoteText))
+		return q.Children(func() { st.blocks(i, false, s) })
 	case parser.List:
-		return st.list(c, i, base)
+		return st.list(i, base)
 	case parser.Table:
-		return st.table(c, i, base)
+		return st.table(i, base)
 	}
-	return ui.Box(c)
+	return ui.Box()
 }
 
 // alert builds a GitHub alert: a quote whose bar, icon and title take
 // its kind's color, its text the color of text.
-func (st *viewState) alert(c *ui.Context, i int, a parser.Alert, base spanStyle) ui.Element {
+func (st *viewState) alert(i int, a parser.Alert, base spanStyle) ui.Element {
 	th := &st.th
 	color := th.Alerts[a-1]
-	q := ui.Column(c).BorderStartWidth(th.QuoteBarWidth).BorderColor(color).PaddingStart(th.em(0.85))
+	// TODO(mygo 1.0): .BorderColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .PaddingStart(th.em(0.85)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PaddingStart(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): a border's sides are an attribute in 1.0: s.BorderWidth(s.Pad(top, end, bottom, start).Logical()) for sides that swap right to left
+	q := ui.Column().BorderStartWidth(th.QuoteBarWidth).Style(style.BorderColor(color), style.PaddingStart(th.em(0.85)))
 	return q.Children(func() {
-		title := ui.Row(c).AlignItems(ui.Center).Gap(th.em(0.5)).TextColor(color).Margin(0, 0, th.em(th.ItemSpacing*2), 0)
+		// TODO(mygo 1.0): .Gap(th.em(0.5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Margin(th.em(th.ItemSpacing * 2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		title := ui.Row().Style(style.Align(style.Center), style.Gap(th.em(0.5)), style.TextColor(color), style.Margin(0, 0, th.em(th.ItemSpacing*2), 0))
 		title.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if icon := alertIcon(a); icon != nil {
-				ui.Icon(c, icon)
+				ui.Icon(icon)
 			}
-			ui.Text(c, a.String()).FontWeight(th.StrongWeight)
+			// TODO(mygo 1.0): .FontWeight(th.StrongWeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(a.String()).Style(style.FontWeight(style.Weight(th.StrongWeight)))
 		})
-		st.blocks(c, i, false, base)
+		st.blocks(i, false, base)
 	})
 }
 
@@ -569,7 +608,7 @@ func (st *viewState) fadeIn(el ui.Element, b *parser.Block) {
 		return
 	}
 	if a := st.fade(b.Start); a < 1 {
-		el.Opacity(a)
+		el.Style(ui.LiveOpacity(a))
 	}
 }
 
@@ -656,23 +695,24 @@ func (st *viewState) sameResolved(i int, p *para) bool {
 }
 
 // paragraph builds the text of block i: a paragraph, a heading or a cell.
-func (st *viewState) paragraph(c *ui.Context, i int, base spanStyle) ui.Element {
+func (st *viewState) paragraph(i int, base spanStyle) ui.Element {
 	p := st.para(i, base)
 	ps := p.pieces
 	var el ui.Element
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case len(ps) == 0:
-		el = ui.Text(c, "")
+		el = ui.Text("")
 	case ps[0].link == -1:
-		el = ui.RichText(c, ps[0].spans...)
+		el = ui.Spans(ps[0].spans)
 		ps = ps[1:]
 	default:
-		el = ui.RichText(c)
+		el = ui.RichText(func() {})
 	}
 	if len(ps) > 0 {
 		el.Children(func() {
 			for k := range ps {
-				st.piece(c, i, &ps[k])
+				st.piece(i, &ps[k])
 			}
 		})
 	}
@@ -688,20 +728,22 @@ func (st *viewState) paragraph(c *ui.Context, i int, base spanStyle) ui.Element 
 }
 
 // piece builds a link, or text after one, within a paragraph.
-func (st *viewState) piece(c *ui.Context, block int, pc *piece) {
+func (st *viewState) piece(block int, pc *piece) {
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case pc.link == -1:
-		ui.RichText(c, pc.spans...)
+		ui.Spans(pc.spans)
 	case pc.link < -1:
 		// A footnote reference: it scrolls to the footnote.
 		in := st.doc.Inlines(block)[-2-pc.link]
-		l := ui.Link(c, "", "")
-		l.Children(func() { ui.RichText(c, pc.spans...) })
-		if l.Clicked() {
+		l := ui.Link("", "")
+		l.Children(func() { ui.Spans(pc.spans) })
+		// TODO(mygo 1.0): this handler changes st.scrollTo, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		l.OnClick(func() {
 			if i, ok := st.doc.Footnote(in.Text); ok {
 				st.scrollTo = i
 			}
-		}
+		})
 	default:
 		in := st.doc.Inlines(block)[pc.link]
 		if pc.dest != "" {
@@ -709,31 +751,34 @@ func (st *viewState) piece(c *ui.Context, block int, pc *piece) {
 			// or code, which Options.CodeLink did.
 			in.Dest, in.Auto = pc.dest, true
 		}
-		st.link(c, &in, func() { ui.RichText(c, pc.spans...) })
+		st.link(&in, func() { ui.Spans(pc.spans) })
 	}
 }
 
 // link builds a link to in.Dest whose text children builds.
-func (st *viewState) link(c *ui.Context, in *parser.Inline, children func()) {
+func (st *viewState) link(in *parser.Inline, children func()) {
+	c := ui.Current()
 	dest := in.Dest
 	var l ui.Element
+	// TODO(mygo 1.0): c.Router is gone: keep the *ui.Router you made, or use the *ui.Route a page's function gets
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case in.Pending:
-		l = ui.Link(c, "", "")
+		l = ui.Link("", "")
 	case st.o.OnLink != nil:
-		l = ui.Link(c, "", "")
+		l = ui.Link("", "")
 		if l.Clicked() {
 			st.o.OnLink(dest)
 		}
 	case strings.HasPrefix(dest, "#"):
-		l = ui.Link(c, "", "")
+		l = ui.Link("", "")
 		if l.Clicked() {
 			st.scrollTo = st.anchorNamed(dest[1:])
 		}
 	case linkAllowed(dest, c.Router() != nil):
-		l = ui.Link(c, "", dest)
+		l = ui.Link("", dest)
 	default:
-		l = ui.Link(c, "", "")
+		l = ui.Link("", "")
 	}
 	if st.o.LinkMenu != nil && !in.Pending && dest != "" && !strings.HasPrefix(dest, "#") {
 		l.ContextMenu(func(m *ui.Menu) { st.o.LinkMenu(m, dest) })
@@ -745,12 +790,14 @@ func (st *viewState) link(c *ui.Context, in *parser.Inline, children func()) {
 	if tip == "" && !in.Auto && !in.Pending && dest != "" && !strings.HasPrefix(dest, "#") {
 		tip = dest
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.o.Preview != nil && !in.Pending && dest != "" {
-		if fill := st.o.Preview(c, dest); fill != nil {
+		if fill := st.o.Preview(dest); fill != nil {
 			if tip != "" {
 				l.Description(tip)
 			}
-			ui.TooltipBase(c, l, fill)
+			// TODO(mygo 1.0): ui.TooltipBase takes the tip's text in 1.0, which also names the anchor for assistive technology: ui.TooltipBase(anchor, text, fn)
+			ui.TooltipBase(l, fill)
 			return
 		}
 	}
@@ -817,7 +864,8 @@ func Slug(text string) string {
 }
 
 // list builds a list.
-func (st *viewState) list(c *ui.Context, i int, base spanStyle) ui.Element {
+func (st *viewState) list(i int, base spanStyle) ui.Element {
+	c := ui.Current()
 	d := st.doc
 	th := &st.th
 	b := d.Block(i)
@@ -830,31 +878,35 @@ func (st *viewState) list(c *ui.Context, i int, base spanStyle) ui.Element {
 	width := th.em(th.ListIndent)
 	if b.Ordered {
 		last := b.Number + max(0, st.countChildren(i)-1)
-		w, _ := c.MeasureText(0, ui.Span{Text: itoa(last) + string(b.Marker), Font: th.Font, Size: th.FontSize})
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		w, _ := c.MeasureText(0, ui.Span{Text: itoa(last) + string(b.Marker), Style: style.Of(style.Font(th.Font), style.FontSize(th.FontSize))})
 		width = max(width, w+th.em(0.5))
 	}
-	col := ui.Column(c).Role(ui.RoleList)
+	col := ui.Column().Role(ui.RoleList)
 	return col.Children(func() {
 		n := b.Number
 		first := true
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for j := i + 1; j < d.Block(i).Next; j = d.Block(j).Next {
-			row := ui.Row(c).AlignItems(ui.Start).Role(ui.RoleListItem)
+			row := ui.Row().Style(style.Align(style.Start)).Role(ui.RoleListItem)
 			if !first {
 				gap := th.BlockSpacing
 				if b.Tight {
 					gap = th.ItemSpacing
 				}
+				// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 				row.Margin(th.em(gap), 0, 0, 0)
 			}
 			if st.scrollTo == j {
 				// An item an anchor named (Options.AnchorBlock).
+				// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 				row.ScrollIntoView()
 				st.scrollTo = -1
 			}
 			num := n
 			row.Children(func() {
-				st.marker(c, b, j, num, depth, width)
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() { st.blocks(c, j, b.Tight, base) })
+				st.marker(b, j, num, depth, width)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() { st.blocks(j, b.Tight, base) })
 			})
 			n++
 			first = false
@@ -872,48 +924,58 @@ func (st *viewState) countChildren(i int) int {
 
 // marker builds the marker of item j of list: a bullet, its number, or its
 // check box.
-func (st *viewState) marker(c *ui.Context, list *parser.Block, j, n, depth int, width float32) {
+func (st *viewState) marker(list *parser.Block, j, n, depth int, width float32) {
 	th := &st.th
 	item := st.doc.Block(j)
-	box := ui.Row(c).Width(width).Shrink(0).Unselectable()
+	box := ui.Row().Style(style.Width(width), style.NoShrink(true)).Unselectable()
 	if st.fade != nil {
 		if a := st.fade(item.Start); a < 1 {
-			box.Opacity(a)
+			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+			box.Style(ui.LiveOpacity(a))
 		}
 	}
 	box.Children(func() {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case item.Task != parser.NoTask:
 			size := th.em(0.95)
 			lineH := th.FontSize * th.LineHeight * 1.2
 			checked := item.Task == parser.Checked
-			cb := ui.Box(c).Size(size, size).Radius(max(3, size/5)).Margin(max(0, (lineH-size)/2-1), 0, 0, 0).Role(ui.RoleCheckBox).Checked(checked)
+			// TODO(mygo 1.0): .Radius(max(3, size/5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Margin(max(0, (lineH-size)/2-1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			cb := ui.Box().Size(size, size).Style(style.Radius(max(3, size/5)), style.Margin(max(0, (lineH-size)/2-1), 0, 0, 0)).Role(ui.RoleCheckBox).Checked(checked)
 			if onTask := st.o.OnTask; onTask != nil {
 				// A control, named by its task, which asks the app for
 				// the other state: the source decides what it shows.
 				cb.Focusable().Label(st.taskName(j))
-				if cb.Clicked() {
+				cb.OnClick(func() {
 					onTask(lineAt(st.doc.Source(), item.Start), !checked)
-				}
+				})
 			} else {
 				cb.ReadOnly(true)
 			}
 			if checked {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				cb.Background(th.Checkbox).Draw(func(p *ui.Painter, r ui.Rect) {
 					path := &ui.Path{}
 					path.MoveTo(r.X+r.W*0.25, r.Y+r.H*0.52)
 					path.LineTo(r.X+r.W*0.43, r.Y+r.H*0.7)
 					path.LineTo(r.X+r.W*0.76, r.Y+r.H*0.32)
-					p.StrokePath(path, max(1.5, r.W/9), ui.RGB(255, 255, 255))
+					p.StrokePath(path, max(1.5, r.W/9), style.RGB(255, 255, 255))
 				})
 			} else {
+				// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 				cb.Border(1.5, th.Muted)
 			}
 		case list.Ordered:
-			ui.Text(c, itoa(n)+string(list.Marker)).TextColor(th.Muted).Width(width - th.em(0.4)).TextAlign(ui.End).FontFeatures("tnum")
+			// TODO(mygo 1.0): .TextColor(th.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(width - th.em(0.4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(itoa(n)+string(list.Marker)).Style(style.TextColor(th.Muted), style.Width(width-th.em(0.4)), style.TextAlign(style.End), style.FontFeatures("tnum"))
 		default:
 			bullets := [...]string{"•", "◦", "▪"}
-			ui.Text(c, bullets[min(depth, 2)]).TextColor(th.Muted).Width(width - th.em(0.5)).TextAlign(ui.Center)
+			// TODO(mygo 1.0): .TextColor(th.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(width - th.em(0.5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(bullets[min(depth, 2)]).Style(style.TextColor(th.Muted), style.Width(width-th.em(0.5)), style.TextAlign(style.Center))
 		}
 	})
 }
@@ -982,28 +1044,37 @@ func (st *viewState) numberNotes() {
 func (st *viewState) noteNumber(label string) int { return st.notes[parser.NormalizeLabel(label)] }
 
 // footnotes builds the footnotes, below a rule, in order.
-func (st *viewState) footnotes(c *ui.Context) {
+func (st *viewState) footnotes() {
 	if len(st.notes) == 0 {
 		return
 	}
 	d := st.doc
 	th := &st.th
-	ui.Box(c).Height(1).Background(th.Rule).AlignSelf(ui.Stretch).Margin(th.em(1.2), 0, th.em(0.6), 0)
+	// TODO(mygo 1.0): .Background(th.Rule) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Margin(th.em(1.2)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Height(1), style.Background(th.Rule), style.AlignSelf(style.Stretch), style.Margin(th.em(1.2), 0, th.em(0.6), 0))
 	base := spanStyle{color: th.Muted, size: th.em(0.875)}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i := 1; i < d.Len(); i++ {
 		b := d.Block(i)
 		if b.Kind != parser.FootnoteDefinition {
 			continue
 		}
 		num := st.notes[parser.NormalizeLabel(b.Label())]
-		row := ui.Row(c).AlignItems(ui.Start).Margin(th.em(0.25), 0, 0, 0)
+		// TODO(mygo 1.0): .Margin(th.em(0.25)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		row := ui.Row().Style(style.Align(style.Start), style.Margin(th.em(0.25), 0, 0, 0))
 		if st.scrollTo == i {
+			// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 			row.ScrollIntoView()
 			st.scrollTo = -1
 		}
 		row.Children(func() {
-			ui.Text(c, itoa(num)+".").TextColor(th.Muted).FontSize(th.em(0.875)).Width(th.em(1.6)).Shrink(0).Unselectable()
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).TextColor(th.Muted).Children(func() { st.blocks(c, i, false, base) })
+			// TODO(mygo 1.0): .TextColor(th.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .FontSize(th.em(0.875)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Width(th.em(1.6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(itoa(num)+".").Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875)), style.Width(th.em(1.6)), style.NoShrink(true)).Unselectable()
+			// TODO(mygo 1.0): .TextColor(th.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.TextColor(th.Muted)).Children(func() { st.blocks(i, false, base) })
 		})
 	}
 }

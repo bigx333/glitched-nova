@@ -32,7 +32,7 @@ func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 	)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, routes) }, 1440, 1280)
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
 	pg.Pulls.SelectedPullID = ""

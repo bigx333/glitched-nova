@@ -1,8 +1,11 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// FieldSpec describes a text field.
+)
 
-// FieldSpec describes a text field.
 type FieldSpec struct {
 	Size Size
 	Bare bool // no fill, edge or ring: the surface around it is the field
@@ -14,19 +17,24 @@ type FieldSpec struct {
 // result. It has a card fill, a surface edge, and an accent edge plus a soft
 // ring while focused. A bare field is only the text, for the command palette
 // and other surfaces that are the field themselves.
-func Field(c *ui.Context, value *string, spec FieldSpec) ui.Element {
-	p := Current(c)
+func Field(value *string, spec FieldSpec) ui.Element {
+	p := Current()
 	sz := sizeTable[spec.Size]
 	style := Body
 	if spec.Mono {
 		style = Mono
 	}
 	if spec.Bare {
-		in := ui.TextInputBase(c, value).Height(sz.height)
-		return style.Apply(in).TextColor(p.Text).PlaceholderColor(p.TextMuted)
+		// TODO(mygo 1.0): .Height(sz.height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		in := ui.TextInputBase(value).Style(s.Height(sz.height))
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .PlaceholderColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PlaceholderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		return style.Apply(in).Style(s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted))
 	}
-	in := ui.TextInput(c, value)
-	style.Apply(in).TextColor(p.Text).PlaceholderColor(p.TextMuted)
+	in := ui.TextInput(value)
+	// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .PlaceholderColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PlaceholderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	style.Apply(in).Style(s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted))
 	return FieldFrame(in, p, spec.Size, in.Focused())
 }
 

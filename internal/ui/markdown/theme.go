@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -84,7 +85,7 @@ type Theme struct {
 }
 
 // Color is a color of ui.
-type Color = ui.Color
+type Color = style.Color
 
 // HeadingStyle is how headings of one level look.
 type HeadingStyle struct {
@@ -136,7 +137,7 @@ func DefaultTheme(t *ui.Theme) *Theme {
 		TableHeader:         t.Text.Alpha(0.04),
 		TableCellPadding:    [2]float32{0.6, 0.4},
 		TableMaxColumn:      24,
-		Mark:                ui.RGBA(250, 204, 21, 0.35),
+		Mark:                style.RGBA(250, 204, 21, 0.35),
 		Checkbox:            t.Accent,
 	}
 	if t.FontSize == 0 {
@@ -235,7 +236,7 @@ func (th *Theme) em(v float32) float32 { return v * th.FontSize }
 // done, attention and danger), in light or dark.
 func alertColors(dark bool) [5]Color {
 	if dark {
-		return [5]Color{ui.Hex("#4493f8"), ui.Hex("#3fb950"), ui.Hex("#ab7df8"), ui.Hex("#d29922"), ui.Hex("#f85149")}
+		return [5]Color{style.Hex("#4493f8"), style.Hex("#3fb950"), style.Hex("#ab7df8"), style.Hex("#d29922"), style.Hex("#f85149")}
 	}
-	return [5]Color{ui.Hex("#0969da"), ui.Hex("#1a7f37"), ui.Hex("#8250df"), ui.Hex("#9a6700"), ui.Hex("#d1242f")}
+	return [5]Color{style.Hex("#0969da"), style.Hex("#1a7f37"), style.Hex("#8250df"), style.Hex("#9a6700"), style.Hex("#d1242f")}
 }

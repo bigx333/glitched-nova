@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -11,12 +12,15 @@ import (
 // rather than snapping off or holding, and then rests.
 func TestDangerChargeReversesFromMidCharge(t *testing.T) {
 	var charge float32
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		ui.Box(c).Padding(40).Children(func() {
-			p := Current(c)
-			b := ui.ButtonBase(c.Key("charged")).Size(120, 24).Label("Charged")
-			charge = dangerCharge(c, b, p, buttonFaceOf(p, ButtonDangerCharged), b.Hovered(), b.Pressed())
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		ApplyTheme(c.Theme().Dark, s.Color{})
+		ui.Box().Style(s.Padding(40)).Children(func() {
+			p := Current()
+			b := ui.ButtonBase().Key("charged").Size(120, 24).Label("Charged")
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+			// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+			charge = dangerCharge(b, p, buttonFaceOf(p, ButtonDangerCharged), b.Hovered(), b.Pressed())
 		})
 	}, 320, 140)
 	tt.Advance(time.Second)

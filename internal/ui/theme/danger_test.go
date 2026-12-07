@@ -5,16 +5,18 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
 )
 
 func chargedButtonTester(clicks *int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		ui.Box(c).Padding(40).Children(func() {
-			if theme.Button(c, "interrupt", theme.ButtonSpec{
+	return ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		ui.Box().Style(s.Padding(40)).Children(func() {
+			if theme.Button("interrupt", theme.ButtonSpec{
 				Variant: theme.ButtonDangerCharged,
 				Size:    theme.SizeCompact,
 				Icon:    "bolt",

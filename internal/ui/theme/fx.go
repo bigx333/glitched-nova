@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,7 +39,7 @@ func fxStrobe(k float32) float32 {
 }
 
 var (
-	glowMu     sync.RWMutex
+	glowMu      sync.RWMutex
 	glowBitmaps = map[int]*ui.Bitmap{}
 )
 
@@ -46,7 +47,7 @@ const glowAlphaSteps = 32
 
 // DrawGlowDot draws a soft radial Gaussian glow of color col and opacity alpha,
 // radius r DIPs, centered on (cx, cy).
-func DrawGlowDot(p *ui.Painter, cx, cy, r float32, col ui.Color, alpha float32) {
+func DrawGlowDot(p *ui.Painter, cx, cy, r float32, col s.Color, alpha float32) {
 	if p == nil || r <= 0 || alpha <= 0 {
 		return
 	}
@@ -87,7 +88,7 @@ func DrawGlowDot(p *ui.Painter, cx, cy, r float32, col ui.Color, alpha float32) 
 	p.Image(bmp, ui.Rect{X: cx - r, Y: cy - r, W: 2 * r, H: 2 * r}, ui.FillBox)
 }
 
-func drawBoltColored(p *ui.Painter, x, y, angle, length, width float32, seed int, a float32, glow, core ui.Color) {
+func drawBoltColored(p *ui.Painter, x, y, angle, length, width float32, seed int, a float32, glow, core s.Color) {
 	if a <= 0.02 || length < 3 {
 		return
 	}
@@ -140,7 +141,7 @@ func DrawBoltStrike(p *ui.Painter, cx, cy, size, k float32, ultrafast bool) {
 }
 
 // drawStrike is DrawBoltStrike in any colors, with bolts bolts.
-func drawStrike(p *ui.Painter, cx, cy, size, k float32, bolts int, glow, core ui.Color) {
+func drawStrike(p *ui.Painter, cx, cy, size, k float32, bolts int, glow, core s.Color) {
 	lit := fxStrobe(k)
 	if lit <= 0.01 {
 		return
@@ -153,17 +154,17 @@ func drawStrike(p *ui.Painter, cx, cy, size, k float32, bolts int, glow, core ui
 	}
 }
 
-var defaultConfettiColors = []ui.Color{
-	ui.Hex("#8b7cf6"),
-	ui.Hex("#60c3ff"),
-	ui.Hex("#4ade80"),
-	ui.Hex("#fbbf24"),
-	ui.Hex("#ec4899"),
+var defaultConfettiColors = []s.Color{
+	s.Hex("#8b7cf6"),
+	s.Hex("#60c3ff"),
+	s.Hex("#4ade80"),
+	s.Hex("#fbbf24"),
+	s.Hex("#ec4899"),
 }
 
 // DrawConfettiBurst draws Glitched's eased-out confetti particle burst centered
 // on (cx, cy) at progress k in (0, 1), expanding up to radius DIPs.
-func DrawConfettiBurst(p *ui.Painter, cx, cy, count, radius, k float32, colors []ui.Color) {
+func DrawConfettiBurst(p *ui.Painter, cx, cy, count, radius, k float32, colors []s.Color) {
 	if p == nil || radius <= 0 || k <= 0 || k >= 1 {
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,8 +20,8 @@ func llm(b *testing.B) string {
 // window of 800 by 1000, as nothing changes.
 func BenchmarkViewSteady(b *testing.B) {
 	src := llm(b)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { View(c, src, nil) })
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { View(src, nil) })
 	}, 800, 1000)
 	b.ReportAllocs()
 	for b.Loop() {
@@ -35,8 +36,8 @@ func BenchmarkViewStream(b *testing.B) {
 	src := llm(b)
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
 	n := 0
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { Stream(c, src[:n], o) })
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { Stream(src[:n], o) })
 	}, 800, 1000)
 	b.ReportAllocs()
 	for b.Loop() {

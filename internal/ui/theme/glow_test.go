@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,11 +16,11 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 	t.Cleanup(func() { gpuAccelerated.Store(was) })
 
 	builds := 0
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		builds++
-		card := ui.Box(c).Size(200, 80)
+		card := ui.Box().Size(200, 80)
 		card.Children(func() {
-			WorkingGlow(c, card, true, 12, ui.Color{})
+			WorkingGlow(card, true, 12, s.Color{})
 		})
 	}, 300, 200)
 

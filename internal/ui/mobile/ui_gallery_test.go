@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	umobile "github.com/egoist/mygo/ui/mobile"
 
@@ -328,156 +329,156 @@ func kitchenSink(page int) func(c *ui.Context) {
 		path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
 		path.MoveTo(cx, cy-7).LineTo(cx, cy+7)
 	})
-	section := func(c *ui.Context, title string, body func()) {
-		ui.Column(c).FillWidth().Children(func() {
-			SectionLabel(c, theme.SectionLabelSpec{Title: title})
+	section := func(title string, body func()) {
+		ui.Column().Style(style.Width(style.Fill)).Children(func() {
+			SectionLabel(theme.SectionLabelSpec{Title: title})
 			body()
 		})
 	}
-	row := func(c *ui.Context, body func()) {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(body)
+	row := func(body func()) {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(body)
 	}
-	return func(c *ui.Context) {
-		p := theme.Current(c)
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(12, ScreenMargin, 24, ScreenMargin).Gap(GroupGap).Children(func() {
+	return func() {
+		p := theme.Current()
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 24, ScreenMargin), style.Gap(GroupGap)).Children(func() {
 				switch page {
 				case sinkControls:
-					section(c, "Buttons", func() {
-						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							Button(c, nil, ButtonSpec{Variant: ButtonPrimary, Label: "Primary"}).FillWidth()
-							ui.Row(c).FillWidth().Gap(8).Children(func() {
-								Button(c, nil, ButtonSpec{Variant: ButtonPrimary, Label: "Pressed"}).Grow(1).Basis(0)
-								Button(c, nil, ButtonSpec{Variant: ButtonPrimary, Label: "Connecting…", Loading: true, Disabled: true}).Grow(1).Basis(0)
+					section("Buttons", func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+							Button(nil, ButtonSpec{Variant: ButtonPrimary, Label: "Primary"}).Style(style.Width(style.Fill))
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								Button(nil, ButtonSpec{Variant: ButtonPrimary, Label: "Pressed"}).Style(style.Grow(1), style.Basis(0))
+								Button(nil, ButtonSpec{Variant: ButtonPrimary, Label: "Connecting…", Loading: true, Disabled: true}).Style(style.Grow(1), style.Basis(0))
 							})
-							ui.Row(c).FillWidth().Gap(8).Children(func() {
-								Button(c, nil, ButtonSpec{Label: "Secondary"}).Grow(1).Basis(0)
-								Button(c, nil, ButtonSpec{Variant: ButtonTonal, Icon: "sparkles", Label: "Tonal"}).Grow(1).Basis(0)
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								Button(nil, ButtonSpec{Label: "Secondary"}).Style(style.Grow(1), style.Basis(0))
+								Button(nil, ButtonSpec{Variant: ButtonTonal, Icon: "sparkles", Label: "Tonal"}).Style(style.Grow(1), style.Basis(0))
 							})
-							ui.Row(c).FillWidth().Gap(8).Children(func() {
-								Button(c, nil, ButtonSpec{Variant: ButtonGhost, Label: "Ghost"}).Grow(1).Basis(0)
-								Button(c, nil, ButtonSpec{Variant: ButtonDanger, Label: "Danger"}).Grow(1).Basis(0)
-								Button(c, nil, ButtonSpec{Variant: ButtonDangerFilled, Label: "Delete"}).Grow(1).Basis(0)
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								Button(nil, ButtonSpec{Variant: ButtonGhost, Label: "Ghost"}).Style(style.Grow(1), style.Basis(0))
+								Button(nil, ButtonSpec{Variant: ButtonDanger, Label: "Danger"}).Style(style.Grow(1), style.Basis(0))
+								Button(nil, ButtonSpec{Variant: ButtonDangerFilled, Label: "Delete"}).Style(style.Grow(1), style.Basis(0))
 							})
 						})
 					})
-					section(c, "Compact buttons", func() {
-						row(c, func() {
-							Button(c, nil, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: "Update"})
-							Button(c, nil, ButtonSpec{Variant: ButtonTonal, Tone: theme.ToneWarning, Compact: true, Label: "When idle"})
-							Button(c, nil, ButtonSpec{Compact: true, Label: "Copy"})
-							Button(c, nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Show"})
-							Button(c, nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"})
-							Button(c, nil, ButtonSpec{Compact: true, Icon: "plus", AccessLabel: "Add"})
+					section("Compact buttons", func() {
+						row(func() {
+							Button(nil, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: "Update"})
+							Button(nil, ButtonSpec{Variant: ButtonTonal, Tone: theme.ToneWarning, Compact: true, Label: "When idle"})
+							Button(nil, ButtonSpec{Compact: true, Label: "Copy"})
+							Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Show"})
+							Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"})
+							Button(nil, ButtonSpec{Compact: true, Icon: "plus", AccessLabel: "Add"})
 						})
 					})
-					section(c, "Segmented", func() {
-						ui.Column(c).FillWidth().Gap(4).Children(func() {
-							Segmented(c, "sink-mode", mode, []Segment{{Label: "Pair with code"}, {Label: "URL + Token"}}, func(i int) { mode = i })
-							Segmented(c, "sink-bucket", bucket, []Segment{
+					section("Segmented", func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							Segmented("sink-mode", mode, []Segment{{Label: "Pair with code"}, {Label: "URL + Token"}}, func(i int) { mode = i })
+							Segmented("sink-bucket", bucket, []Segment{
 								{Label: "Inbox", Count: "7"}, {Label: "Working", Count: "6"}, {Label: "Snoozed", Count: "2"}, {Label: "Settled", Count: "14"},
 							}, func(i int) { bucket = i })
 						})
 					})
-					section(c, "Choice chips", func() {
-						row(c, func() {
-							ChoiceChip(c, nil, ChoiceChipSpec{Label: "Nova VPS", Selected: true})
-							ChoiceChip(c, nil, ChoiceChipSpec{Label: "gpu-node"})
-							ChoiceChip(c, nil, ChoiceChipSpec{Label: "Anthropic", Leading: func() { theme.ProviderTile(c, "claude", 18) }})
-							ChoiceChip(c, nil, ChoiceChipSpec{Label: "Cloud"})
+					section("Choice chips", func() {
+						row(func() {
+							ChoiceChip(nil, ChoiceChipSpec{Label: "Nova VPS", Selected: true})
+							ChoiceChip(nil, ChoiceChipSpec{Label: "gpu-node"})
+							ChoiceChip(nil, ChoiceChipSpec{Label: "Anthropic", Leading: func() { theme.ProviderTile("claude", 18) }})
+							ChoiceChip(nil, ChoiceChipSpec{Label: "Cloud"})
 						})
 					})
-					section(c, "Chips", func() {
-						row(c, func() {
-							Chip(c, theme.ChipSpec{Tone: theme.ToneAccent, Label: "High"})
-							Chip(c, theme.ChipSpec{Tone: theme.ToneSuccess, Label: "Added"})
-							Chip(c, theme.ChipSpec{Tone: theme.ToneWarning, Label: "Needs you"})
-							Chip(c, theme.ChipSpec{Tone: theme.ToneDanger, Label: "Failed"})
-							Chip(c, theme.ChipSpec{Hue: theme.BoltGlow, Icon: "bolt", Label: "Fast"})
-							Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Label: "12"})
-							Chip(c, theme.ChipSpec{Kind: theme.ChipDot, Tone: theme.ToneInfo, Label: "backend"})
+					section("Chips", func() {
+						row(func() {
+							Chip(theme.ChipSpec{Tone: theme.ToneAccent, Label: "High"})
+							Chip(theme.ChipSpec{Tone: theme.ToneSuccess, Label: "Added"})
+							Chip(theme.ChipSpec{Tone: theme.ToneWarning, Label: "Needs you"})
+							Chip(theme.ChipSpec{Tone: theme.ToneDanger, Label: "Failed"})
+							Chip(theme.ChipSpec{Hue: theme.BoltGlow, Icon: "bolt", Label: "Fast"})
+							Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: "12"})
+							Chip(theme.ChipSpec{Kind: theme.ChipDot, Tone: theme.ToneInfo, Label: "backend"})
 						})
 					})
 				case sinkRows:
-					section(c, "Group", func() {
-						Group(c, func() {
-							GroupRow(c, nil, GroupRowSpec{Leading: func() { IconTile(c, "folder", nil) }, Title: "glitched-nova", Subtitle: "~/code/glitched-nova · main", Chevron: true})
-							GroupRow(c, nil, GroupRowSpec{Leading: func() { theme.ProviderTile(c, "claude", 28) }, Title: "Claude Opus 4.6", Subtitle: "Anthropic", Checked: true})
-							GroupRow(c, nil, GroupRowSpec{Leading: func() { StatusGlyph(c, StatusNeedsYou) }, Title: "Deploy Captain", Value: "Waiting"})
-							GroupRow(c, nil, GroupRowSpec{Title: "Check for CLI updates", Subtitle: "Check connected machines for provider CLI updates once a day.", Static: true, Trailing: func() { umobile.Switch(c, &on) }})
-							GroupRow(c, nil, GroupRowSpec{Title: "acme/widget", Subtitle: "Updated 2h ago", Static: true, Trailing: func() {
-								Button(c, nil, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: "Clone"})
+					section("Group", func() {
+						Group(func() {
+							GroupRow(nil, GroupRowSpec{Leading: func() { IconTile("folder", nil) }, Title: "glitched-nova", Subtitle: "~/code/glitched-nova · main", Chevron: true})
+							GroupRow(nil, GroupRowSpec{Leading: func() { theme.ProviderTile("claude", 28) }, Title: "Claude Opus 4.6", Subtitle: "Anthropic", Checked: true})
+							GroupRow(nil, GroupRowSpec{Leading: func() { StatusGlyph(StatusNeedsYou) }, Title: "Deploy Captain", Value: "Waiting"})
+							GroupRow(nil, GroupRowSpec{Title: "Check for CLI updates", Subtitle: "Check connected machines for provider CLI updates once a day.", Static: true, Trailing: func() { umobile.Switch(&on) }})
+							GroupRow(nil, GroupRowSpec{Title: "acme/widget", Subtitle: "Updated 2h ago", Static: true, Trailing: func() {
+								Button(nil, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: "Clone"})
 							}})
 						})
 					})
-					section(c, "Status glyphs and floating button", func() {
-						ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
+					section("Status glyphs and floating button", func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center)).Children(func() {
 							for s := StatusIdle; s <= StatusFailed; s++ {
-								StatusGlyph(c, s)
+								StatusGlyph(s)
 							}
-							ui.Box(c).Grow(1)
-							FloatingButton(c, "New thread", plus)
+							ui.Box().Style(style.Grow(1))
+							FloatingButton("New thread", plus)
 						})
 					})
-					section(c, "Type", func() {
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							Label(c, LargeTitle, "LargeTitle 28", ui.Color{})
-							Label(c, SheetTitle, "SheetTitle 20", ui.Color{})
-							Label(c, NavTitle, "NavTitle 17", ui.Color{})
-							Label(c, RowTitle, "RowTitle 16", ui.Color{})
-							Label(c, Body, "Body 15: descriptions and running text", ui.Color{})
-							Label(c, Meta, "Meta 13: meta lines", ui.Color{})
-							Label(c, MetaStrong, "MetaStrong 13: chips and compact buttons", ui.Color{})
-							Label(c, Caption, "Caption 12: section labels", ui.Color{})
-							Label(c, Mono, "Mono 13.5: brew upgrade nova", ui.Color{})
+					section("Type", func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							Label(LargeTitle, "LargeTitle 28", style.Color{})
+							Label(SheetTitle, "SheetTitle 20", style.Color{})
+							Label(NavTitle, "NavTitle 17", style.Color{})
+							Label(RowTitle, "RowTitle 16", style.Color{})
+							Label(Body, "Body 15: descriptions and running text", style.Color{})
+							Label(Meta, "Meta 13: meta lines", style.Color{})
+							Label(MetaStrong, "MetaStrong 13: chips and compact buttons", style.Color{})
+							Label(Caption, "Caption 12: section labels", style.Color{})
+							Label(Mono, "Mono 13.5: brew upgrade nova", style.Color{})
 						})
 					})
 				case sinkFields:
-					section(c, "Fields", func() {
-						ui.Column(c).FillWidth().Gap(16).Children(func() {
-							Field(c, "sink-empty", &empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
-							Field(c, "sink-url", &url, FieldSpec{Label: "Hub URL"})
-							Field(c, "sink-focused", &focused, FieldSpec{Label: "Focused"})
-							Field(c, "sink-token", &token, FieldSpec{Label: "Access token", Trailing: func() {
-								Button(c, nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Show"})
-							}}).Password()
-							Field(c, "sink-search", &query, FieldSpec{
-								Leading: func() { theme.Icon(c, "magnifyingglass", 18, p.TextMuted) },
+					section("Fields", func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+							Field("sink-empty", &empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
+							Field("sink-url", &url, FieldSpec{Label: "Hub URL"})
+							Field("sink-focused", &focused, FieldSpec{Label: "Focused"})
+							Field("sink-token", &token, FieldSpec{Label: "Access token", Trailing: func() {
+								Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Show"})
+							}}).Password(true)
+							Field("sink-search", &query, FieldSpec{
+								Leading: func() { theme.Icon("magnifyingglass", 18, p.TextMuted) },
 								Trailing: func() {
-									Button(c, nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear"})
+									Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear"})
 								},
 							}).Placeholder("Search threads")
 						})
 					})
-					section(c, "Notices", func() {
-						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							Notice(c, theme.ToneDanger, "Enter your NOVA-XXXX-XXXX pairing code.")
-							Notice(c, theme.ToneWarning, "Runs are active on this server. Schedule the update for when it is idle.")
-							Notice(c, theme.ToneSuccess, "Connected to Nova VPS.")
+					section("Notices", func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+							Notice(theme.ToneDanger, "Enter your NOVA-XXXX-XXXX pairing code.")
+							Notice(theme.ToneWarning, "Runs are active on this server. Schedule the update for when it is idle.")
+							Notice(theme.ToneSuccess, "Connected to Nova VPS.")
 						})
 					})
 				case sinkSheet:
-					EmptyState(c, theme.EmptyStateSpec{
+					EmptyState(theme.EmptyStateSpec{
 						Icon:  "bubble.left.and.bubble.right",
 						Title: "Inbox zero",
 						Body:  "Nothing needs you. Start a thread and it shows up here.",
 						Action: func() {
-							Button(c, nil, ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "Start a thread"})
+							Button(nil, ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "Start a thread"})
 						},
 					})
 				}
 			})
 		})
 		if page == sinkSheet {
-			Sheet(c, &sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
-				ui.Column(c).Fill().Padding(0, ScreenMargin, 16, ScreenMargin).Gap(16).Children(func() {
-					Group(c, func() {
-						GroupRow(c, nil, GroupRowSpec{Title: "Later today", Value: "6:00 PM"})
-						GroupRow(c, nil, GroupRowSpec{Title: "Tomorrow", Value: "9:00 AM", Checked: true})
+			Sheet(&sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 16, ScreenMargin), style.Gap(16)).Children(func() {
+					Group(func() {
+						GroupRow(nil, GroupRowSpec{Title: "Later today", Value: "6:00 PM"})
+						GroupRow(nil, GroupRowSpec{Title: "Tomorrow", Value: "9:00 AM", Checked: true})
 					})
-					ui.Row(c).FillWidth().Gap(8).Children(func() {
-						Button(c, nil, ButtonSpec{Variant: ButtonGhost, Label: "Cancel"}).Grow(1).Basis(0)
-						Button(c, nil, ButtonSpec{Variant: ButtonPrimary, Label: "Snooze"}).Grow(1).Basis(0)
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+						Button(nil, ButtonSpec{Variant: ButtonGhost, Label: "Cancel"}).Style(style.Grow(1), style.Basis(0))
+						Button(nil, ButtonSpec{Variant: ButtonPrimary, Label: "Snooze"}).Style(style.Grow(1), style.Basis(0))
 					})
 				})
 			})
@@ -546,12 +547,15 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func(c *ui.Co
 	// fixture stays empty.
 	sh.MachinesFetched = true
 
-	root := func(c *ui.Context) { RootView(c, st, sh) }
+	root := func() { RootView(st, sh) }
 	if view != nil {
-		root = func(c *ui.Context) {
-			p := theme.ApplyThemeWithOverrides(c, dark, theme.Overrides{})
-			c.Root().Background(p.Canvas)
-			ui.Column(c).Fill().Background(p.Canvas).Children(func() { view(c) })
+		root = func() {
+			c := ui.Current()
+			p := theme.ApplyThemeWithOverrides(dark, theme.Overrides{})
+			// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			c.Root().Style(style.Background(p.Canvas))
+			// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Canvas)).Children(func() { view() })
 		}
 	}
 	tt := ui.NewTester(root, galWidth, galHeight)
@@ -584,6 +588,7 @@ func (g *mobileGallery) tap(label string) {
 	tapRect(g.tt, r)
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // scrollTo scrolls the first text starting with prefix to just under the top
 // bar. It works for any scroll view tracked by sc.
 func (g *mobileGallery) scrollTo(sc *ui.ScrollState, prefix string) {

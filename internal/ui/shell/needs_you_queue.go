@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -141,7 +142,7 @@ func needsYouDisplayTitle(th protocol.Thread) string {
 // whenever one or more Captains or threads need user attention. Clicking opens
 // an anchored popover menu listing every waiting Captain/thread with its exact
 // attention label and a quick "Jump to next" ring action.
-func NeedsYouPill(c *ui.Context, st *state.AppState) ui.Element {
+func NeedsYouPill(st *state.AppState) ui.Element {
 	if st == nil {
 		return ui.Element{}
 	}
@@ -150,31 +151,29 @@ func NeedsYouPill(c *ui.Context, st *state.AppState) ui.Element {
 		return ui.Element{}
 	}
 
-	p := theme.Current(c)
+	p := theme.Current()
 	tone := p.Tone(theme.ToneWarning)
 	label := fmt.Sprintf("%d Needs you", len(queue))
 	tooltip := fmt.Sprintf("%s — click to jump or press ⇧⌘U", needsYouCountSubtitle(len(queue)))
 
-	pill := ui.ButtonBase(c.Key("needs-you-pill")).
-		Height(theme.SizeCompact.Height()).
-		Padding(0, theme.Space6, 0, theme.Space8).
-		AlignItems(ui.Center).
-		Gap(theme.Space4).
-		Radius(theme.PillRadius).
-		Background(tone.Soft).
-		Cursor(ui.CursorPointer).
-		Transition(theme.HoverFade).
+	// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(tone.Soft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+	pill := ui.ButtonBase().Key("needs-you-pill").
+		Style(s.Height(theme.SizeCompact.Height()), s.Padding(0, theme.Space6, 0, theme.Space8), s.Align(s.Center), s.Gap(theme.Space4), s.Radius(theme.PillRadius), s.Background(tone.Soft), s.Cursor(s.CursorPointer), s.NoShrink(true)).Transition(theme.HoverFade).
 		Tooltip(tooltip).
-		Label(label).
-		Shrink(0)
+		Label(label)
 
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 	if pill.Hovered() || pill.Pressed() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		pill.Background(tone.Solid.Alpha(0.2))
 	}
 
 	pill.Children(func() {
-		theme.Tabular(theme.Label(c, theme.SmallStrong, label, tone.Ink)).SingleLine()
-		theme.Icon(c, "chevron.down", 9, tone.Ink)
+		theme.Tabular(theme.Label(theme.SmallStrong, label, tone.Ink)).SingleLine()
+		theme.Icon("chevron.down", 9, tone.Ink)
 	})
 
 	nextMods, nextKey, hasShortcut := ResolveShortcut(st, "thread.nextNeedsYou")
@@ -209,8 +208,8 @@ func NeedsYouPill(c *ui.Context, st *state.AppState) ui.Element {
 			JumpToNextNeedsYou(st)
 		}
 	}, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorBottomEnd,
-		Self: ui.AnchorTopEnd,
+		At:   s.AnchorBottomEnd,
+		Self: s.AnchorTopEnd,
 	})
 
 	return pill

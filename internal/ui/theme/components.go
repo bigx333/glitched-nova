@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/plugins/sfsymbols"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,39 +24,39 @@ func initFallbacks() {
 		}
 		defaultIcon = parse(`<circle cx="8" cy="8" r="5"/>`)
 		fallbackMap = map[string]*ui.SVG{
-			"sidebar.left":                parse(`<rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/>`),
-			"chevron.left":                parse(`<polyline points="10 3.5 5.5 8 10 12.5"/>`),
-			"chevron.right":               parse(`<polyline points="6 3.5 10.5 8 6 12.5"/>`),
-			"chevron.down":                parse(`<polyline points="3.5 6 8 10.5 12.5 6"/>`),
-			"plus":                        parse(`<line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/>`),
-			"xmark":                       parse(`<line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/>`),
-			"magnifyingglass":             parse(`<circle cx="7" cy="7" r="4.5"/><line x1="10.5" y1="10.5" x2="13.5" y2="13.5"/>`),
-			"square.and.pencil":           parse(`<path d="M11.5 2.5l2 2-7 7H4.5v-2l7-7z"/><path d="M3 13.5h10"/>`),
-			"pin":                         parse(`<path d="M5.5 3h5l-1 4 2 2H4.5l2-2-1-4z"/><line x1="8" y1="9" x2="8" y2="13.5"/>`),
-			"bubble.left.and.bubble.right": parse(`<rect x="2" y="3" width="8" height="6.5" rx="1.5"/><path d="M6 11h6.5a1.5 1.5 0 0 0 1.5-1.5V6"/>`),
-			"folder":                      parse(`<path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"/>`),
-			"doc.text":                    parse(`<path d="M4 2.5h5.5L13 6v7.5H4z"/><line x1="6" y1="8" x2="11" y2="8"/><line x1="6" y1="10.5" x2="9.5" y2="10.5"/>`),
-			"terminal":                    parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><polyline points="4.5 6.5 7 8.5 4.5 10.5"/><line x1="8.5" y1="10.5" x2="11.5" y2="10.5"/>`),
-			"gearshape":                   parse(`<circle cx="8" cy="8" r="2.5"/><circle cx="8" cy="8" r="5.5"/>`),
+			"sidebar.left":                       parse(`<rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/>`),
+			"chevron.left":                       parse(`<polyline points="10 3.5 5.5 8 10 12.5"/>`),
+			"chevron.right":                      parse(`<polyline points="6 3.5 10.5 8 6 12.5"/>`),
+			"chevron.down":                       parse(`<polyline points="3.5 6 8 10.5 12.5 6"/>`),
+			"plus":                               parse(`<line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/>`),
+			"xmark":                              parse(`<line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/>`),
+			"magnifyingglass":                    parse(`<circle cx="7" cy="7" r="4.5"/><line x1="10.5" y1="10.5" x2="13.5" y2="13.5"/>`),
+			"square.and.pencil":                  parse(`<path d="M11.5 2.5l2 2-7 7H4.5v-2l7-7z"/><path d="M3 13.5h10"/>`),
+			"pin":                                parse(`<path d="M5.5 3h5l-1 4 2 2H4.5l2-2-1-4z"/><line x1="8" y1="9" x2="8" y2="13.5"/>`),
+			"bubble.left.and.bubble.right":       parse(`<rect x="2" y="3" width="8" height="6.5" rx="1.5"/><path d="M6 11h6.5a1.5 1.5 0 0 0 1.5-1.5V6"/>`),
+			"folder":                             parse(`<path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"/>`),
+			"doc.text":                           parse(`<path d="M4 2.5h5.5L13 6v7.5H4z"/><line x1="6" y1="8" x2="11" y2="8"/><line x1="6" y1="10.5" x2="9.5" y2="10.5"/>`),
+			"terminal":                           parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><polyline points="4.5 6.5 7 8.5 4.5 10.5"/><line x1="8.5" y1="10.5" x2="11.5" y2="10.5"/>`),
+			"gearshape":                          parse(`<circle cx="8" cy="8" r="2.5"/><circle cx="8" cy="8" r="5.5"/>`),
 			"arrow.up.left.and.arrow.down.right": parse(`<polyline points="9.5 3 13 3 13 6.5"/><line x1="8.5" y1="7.5" x2="13" y2="3"/><polyline points="6.5 13 3 13 3 9.5"/><line x1="7.5" y1="8.5" x2="3" y2="13"/>`),
 			"arrow.down.right.and.arrow.up.left": parse(`<polyline points="12.5 6.5 9 6.5 9 3"/><line x1="13" y1="2.5" x2="9" y2="6.5"/><polyline points="3.5 9.5 7 9.5 7 13"/><line x1="3" y1="13.5" x2="7" y2="9.5"/>`),
-			"sparkles":                    parse(`<path d="M8 2l1.4 4.2L13.5 8l-4.1 1.8L8 14l-1.4-4.2L2.5 8l4.1-1.8L8 2z"/>`),
-			"bolt":                        parse(`<polygon points="9 2 4 9 8 9 7 14 12 7 8 7 9 2"/>`),
-			"externaldrive":               parse(`<rect x="2" y="4" width="12" height="8" rx="2"/><line x1="2" y1="9.5" x2="14" y2="9.5"/>`),
-			"brain":                       parse(`<circle cx="6" cy="7" r="3.5"/><circle cx="10" cy="7" r="3.5"/><circle cx="8" cy="10" r="3"/>`),
-			"compass":                     parse(`<circle cx="8" cy="8" r="5.5"/><polygon points="6.5 6.5 10.5 5.5 9.5 9.5 5.5 10.5"/>`),
-			"circle.inset.filled":         parse(`<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/>`),
-			"arrow.triangle.pull":         parse(`<circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="12" r="1.5"/><line x1="4.5" y1="5.5" x2="4.5" y2="10.5"/><path d="M11.5 10.5V6.5a2 2 0 0 0-2-2H8"/>`),
-			"arrow.triangle.branch":       parse(`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><line x1="4.5" y1="5" x2="4.5" y2="11"/><path d="M11.5 7c0 2.5-2 3.5-7 4"/>`),
-			"ellipsis":                    parse(`<circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12" cy="8" r="1"/>`),
-			"checkmark":                   parse(`<polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/>`),
-			"exclamationmark.triangle":    parse(`<polygon points="8 2.5 14 13 2 13"/><line x1="8" y1="6.5" x2="8" y2="9.5"/>`),
-			"rectangle.split.2x1":         parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><line x1="8" y1="3" x2="8" y2="13"/>`),
-			"rectangle.split.1x2":         parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="8" x2="14" y2="8"/>`),
-			"globe":                       parse(`<circle cx="8" cy="8" r="5.5"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><ellipse cx="8" cy="8" rx="2.5" ry="5.5"/>`),
-			"person.crop.circle":          parse(`<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="6.5" r="1.8"/><path d="M4.5 12a4 4 0 0 1 7 0"/>`),
-			"shield":                      parse(`<path d="M8 2.5l5 2v3.5c0 3-2 4.8-5 5.8-3-1-5-2.8-5-5.8V4.5l5-2z"/>`),
-			"doc.on.doc":                  parse(`<rect x="5" y="4.5" width="7.5" height="9" rx="1.5"/><path d="M3.5 11.5V3.5A1.5 1.5 0 0 1 5 2h5.5"/>`),
+			"sparkles":                           parse(`<path d="M8 2l1.4 4.2L13.5 8l-4.1 1.8L8 14l-1.4-4.2L2.5 8l4.1-1.8L8 2z"/>`),
+			"bolt":                               parse(`<polygon points="9 2 4 9 8 9 7 14 12 7 8 7 9 2"/>`),
+			"externaldrive":                      parse(`<rect x="2" y="4" width="12" height="8" rx="2"/><line x1="2" y1="9.5" x2="14" y2="9.5"/>`),
+			"brain":                              parse(`<circle cx="6" cy="7" r="3.5"/><circle cx="10" cy="7" r="3.5"/><circle cx="8" cy="10" r="3"/>`),
+			"compass":                            parse(`<circle cx="8" cy="8" r="5.5"/><polygon points="6.5 6.5 10.5 5.5 9.5 9.5 5.5 10.5"/>`),
+			"circle.inset.filled":                parse(`<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/>`),
+			"arrow.triangle.pull":                parse(`<circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="12" r="1.5"/><line x1="4.5" y1="5.5" x2="4.5" y2="10.5"/><path d="M11.5 10.5V6.5a2 2 0 0 0-2-2H8"/>`),
+			"arrow.triangle.branch":              parse(`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><line x1="4.5" y1="5" x2="4.5" y2="11"/><path d="M11.5 7c0 2.5-2 3.5-7 4"/>`),
+			"ellipsis":                           parse(`<circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12" cy="8" r="1"/>`),
+			"checkmark":                          parse(`<polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/>`),
+			"exclamationmark.triangle":           parse(`<polygon points="8 2.5 14 13 2 13"/><line x1="8" y1="6.5" x2="8" y2="9.5"/>`),
+			"rectangle.split.2x1":                parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><line x1="8" y1="3" x2="8" y2="13"/>`),
+			"rectangle.split.1x2":                parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="8" x2="14" y2="8"/>`),
+			"globe":                              parse(`<circle cx="8" cy="8" r="5.5"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><ellipse cx="8" cy="8" rx="2.5" ry="5.5"/>`),
+			"person.crop.circle":                 parse(`<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="6.5" r="1.8"/><path d="M4.5 12a4 4 0 0 1 7 0"/>`),
+			"shield":                             parse(`<path d="M8 2.5l5 2v3.5c0 3-2 4.8-5 5.8-3-1-5-2.8-5-5.8V4.5l5-2z"/>`),
+			"doc.on.doc":                         parse(`<rect x="5" y="4.5" width="7.5" height="9" rx="1.5"/><path d="M3.5 11.5V3.5A1.5 1.5 0 0 1 5 2h5.5"/>`),
 		}
 	})
 }
@@ -70,14 +71,14 @@ func fallbackFor(name string) *ui.SVG {
 
 // Icon renders a crisp macOS SF Symbol via plugins/sfsymbols with a geometric
 // SVG fallback when running on non-macOS systems or for unmapped names.
-func Icon(c *ui.Context, sfName string, size float32, color ui.Color) ui.Element {
+func Icon(sfName string, size float32, color s.Color) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
-	if color == (ui.Color{}) {
-		color = Current(c).TextMuted
+	if color == (s.Color{}) {
+		color = Current().TextMuted
 	}
-	return sfsymbols.Symbol(c, sfName).
+	return sfsymbols.Symbol(sfName).
 		Size(size).
 		Color(color).
 		Weight(sfsymbols.Medium).
@@ -85,14 +86,14 @@ func Icon(c *ui.Context, sfName string, size float32, color ui.Color) ui.Element
 }
 
 // IconFilled renders the filled SF Symbol variant when available.
-func IconFilled(c *ui.Context, sfName string, size float32, color ui.Color) ui.Element {
+func IconFilled(sfName string, size float32, color s.Color) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
-	if color == (ui.Color{}) {
-		color = Current(c).Accent
+	if color == (s.Color{}) {
+		color = Current().Accent
 	}
-	return sfsymbols.Symbol(c, sfName).
+	return sfsymbols.Symbol(sfName).
 		Size(size).
 		Color(color).
 		Weight(sfsymbols.Medium).
@@ -101,14 +102,14 @@ func IconFilled(c *ui.Context, sfName string, size float32, color ui.Color) ui.E
 }
 
 // Spinner renders an animated native loading indicator via plugins/loading.
-func Spinner(c *ui.Context, size float32, color ui.Color) ui.Element {
+func Spinner(size float32, color s.Color) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
-	if color == (ui.Color{}) {
-		color = Current(c).Accent
+	if color == (s.Color{}) {
+		color = Current().Accent
 	}
-	return loading.Arc(c, loading.Options{
+	return loading.Arc(loading.Options{
 		Size:   size,
 		Color:  color,
 		Easing: loading.EaseInOut,
@@ -116,73 +117,63 @@ func Spinner(c *ui.Context, size float32, color ui.Color) ui.Element {
 }
 
 // ThinkingDots renders a subtle three-dot agent thinking indicator.
-func ThinkingDots(c *ui.Context, size float32, color ui.Color) ui.Element {
+func ThinkingDots(size float32, color s.Color) ui.Element {
 	if size <= 0 {
 		size = 10
 	}
-	if color == (ui.Color{}) {
-		color = Current(c).Accent
+	if color == (s.Color{}) {
+		color = Current().Accent
 	}
-	return loading.BouncingDots(c, loading.Options{
+	return loading.BouncingDots(loading.Options{
 		Size:  size,
 		Color: color,
 	})
 }
 
 // Divider builds a horizontal hairline separator inside a surface.
-func Divider(c *ui.Context) ui.Element {
-	return ui.Box(c).
-		FillWidth().
-		Height(HairlineWidth).
-		Background(Current(c).Hairline).
-		Shrink(0)
+func Divider() ui.Element {
+	// TODO(mygo 1.0): .Background(Current().Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Box().
+		Style(s.Width(s.Fill), s.Height(HairlineWidth), s.Background(Current().Hairline), s.NoShrink(true))
 }
 
 // VerticalDivider builds a vertical hairline separator inside a surface.
-func VerticalDivider(c *ui.Context) ui.Element {
-	return ui.Box(c).
-		Width(HairlineWidth).
-		FillHeight().
-		Background(Current(c).Hairline).
-		Shrink(0)
+func VerticalDivider() ui.Element {
+	// TODO(mygo 1.0): .Background(Current().Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Box().
+		Style(s.Width(HairlineWidth), s.Height(s.Fill), s.Background(Current().Hairline), s.NoShrink(true))
 }
 
 // Keycap builds one keyboard key cap, as "⌘K".
-func Keycap(c *ui.Context, label string) ui.Element {
-	p := Current(c)
-	return ui.Row(c).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Padding(0, 5).
-		Height(18).
-		MinWidth(18).
-		Radius(KbdRadius).
-		Background(p.Hover).
-		Border(HairlineWidth, p.Border).
-		Shrink(0).
+func Keycap(label string) ui.Element {
+	p := Current()
+	// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Row().
+		Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(0, 5), s.Height(18), s.MinWidth(18), s.Radius(KbdRadius), s.Background(p.Hover), s.BorderWidth(HairlineWidth), s.BorderColor(p.Border), s.NoShrink(true)).
 		Children(func() {
-			Caption.Apply(ui.Text(c, label)).TextColor(p.TextMuted).SingleLine()
+			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			Caption.Apply(ui.Text(label)).Style(s.TextColor(p.TextMuted), s.SingleLine(true))
 		})
 }
 
 // Kbd builds a row of key caps, one per key, as "⌘" and "K".
-func Kbd(c *ui.Context, _ Palette, keys ...string) ui.Element {
-	return ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+func Kbd(_ Palette, keys ...string) ui.Element {
+	return ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		for _, k := range keys {
-			Keycap(c, k)
+			Keycap(k)
 		}
 	})
 }
 
 // GlassPanel builds a Liquid Glass container using plugins/glass with a subtle hairline border.
-func GlassPanel(c *ui.Context, radius float32) ui.Element {
-	p := Current(c)
+func GlassPanel(radius float32) ui.Element {
+	p := Current()
 	if radius <= 0 {
 		radius = PanelRadius
 	}
-	return ui.Column(c).
-		Radius(radius).
-		Material(glass.Glass{Style: glass.Regular, Clarity: 0.35}).
-		Border(HairlineWidth, p.Border).
-		Clip()
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Column().
+		Style(s.Radius(radius), s.BorderWidth(HairlineWidth), s.BorderColor(p.Border), s.Overflow(s.Clip)).Material(glass.Glass{Style: glass.Regular, Clarity: 0.35})
+
 }

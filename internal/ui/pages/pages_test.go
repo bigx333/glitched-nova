@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/permissionflow"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -672,14 +673,14 @@ func (b *recordingBackend) CreateThread(_ context.Context, p protocol.ThreadCrea
 	b.createThreads = append(b.createThreads, p)
 	now := time.Now()
 	return protocol.Thread{
-		ID:         b.nextID("th"),
-		Kind:       p.Kind,
-		ProjectID:  p.ProjectID,
-		CaptainID:  p.CaptainID,
-		Title:      p.Title,
-		Status:     protocol.ThreadStatusIdle,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:        b.nextID("th"),
+		Kind:      p.Kind,
+		ProjectID: p.ProjectID,
+		CaptainID: p.CaptainID,
+		Title:     p.Title,
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}, nil
 }
 
@@ -1091,8 +1092,8 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	// 1. Threads Directory + Multi-select BulkBar + Grouping
@@ -1196,8 +1197,8 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	// New Issue modal renders cleanly
@@ -1258,8 +1259,8 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	// Open PR detail -> fetches pr.get, pr.checks, pr.comments with real RepoPath
@@ -1366,8 +1367,8 @@ func TestDriveRealRPCWiring(t *testing.T) {
 
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	st.Navigate(state.Route{Kind: state.RouteDrive})
@@ -1446,8 +1447,8 @@ func TestAutomationsRealRPCWiring(t *testing.T) {
 	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	st.Navigate(state.Route{Kind: state.RouteAutomationDetail, ID: "auto-1"})
@@ -1489,8 +1490,8 @@ func TestAutomationsAccessPicker(t *testing.T) {
 
 		pg := newTestPages()
 		routes := pg.RouteRenderer()
-		tt := ui.NewTester(func(c *ui.Context) {
-			shell.RootView(c, st, routes)
+		tt := ui.NewTester(func() {
+			shell.RootView(st, routes)
 		}, 1440, 1280)
 
 		st.Navigate(state.Route{Kind: state.RouteAutomations})
@@ -1583,8 +1584,8 @@ func TestAutomationsAccessPicker(t *testing.T) {
 
 		pg := newTestPages()
 		routes := pg.RouteRenderer()
-		tt := ui.NewTester(func(c *ui.Context) {
-			shell.RootView(c, st, routes)
+		tt := ui.NewTester(func() {
+			shell.RootView(st, routes)
 		}, 1440, 1280)
 
 		st.Navigate(state.Route{Kind: state.RouteAutomations})
@@ -1647,8 +1648,8 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	// Select issue -> fetches issue.comments
@@ -1738,8 +1739,8 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	bk.usageSummary = &protocol.UsageSummary{} // Zero runs/tokens -> empty state!
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	// 1. Explore MCP Probe inspects actual error response (does NOT force "ready")
@@ -1785,7 +1786,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if len(bk.updateSettings) <= beforeSettings {
 		t.Fatalf("expected UpdateSettings call on Theme preset click")
 	}
-	if st.Preferences.ActiveThemeID != "emerald-pine" || st.BackgroundColor != ui.Hex("#111917") || st.AccentColor != ui.Hex("#10B981") {
+	if st.Preferences.ActiveThemeID != "emerald-pine" || st.BackgroundColor != s.Hex("#111917") || st.AccentColor != s.Hex("#10B981") {
 		t.Fatalf("expected Forest Pine theme applied, got id=%q bg=%v accent=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.AccentColor)
 	}
 
@@ -1944,8 +1945,8 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	pg.Settings.DevicesFetched = true
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, pg.RouteRenderer())
+	tt := ui.NewTester(func() {
+		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 2200)
 
 	// 1. Verify Light & Dark rendering + all 5 BYOA/K sandbox providers (boat.dev first).
@@ -2288,8 +2289,8 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	}
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, pg.RouteRenderer())
+	tt := ui.NewTester(func() {
+		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 2200)
 
 	// 1. Active Hub card renders on top with local daemon active.
@@ -2400,15 +2401,15 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	routes := pg.RouteRenderer()
 
 	var (
-		capturedThemeBg   ui.Color
-		capturedThemeSurf ui.Color
+		capturedThemeBg   s.Color
+		capturedThemeSurf s.Color
 		capturedPal       theme.Palette
 	)
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
-		capturedThemeBg = c.Theme().Background
-		capturedThemeSurf = c.Theme().Surface
-		capturedPal = theme.Current(c)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+		capturedThemeBg = s.Palette.Background
+		capturedThemeSurf = s.Palette.Surface
+		capturedPal = theme.Current()
 	}, 1440, 1000)
 
 	// 1. Navigate to Settings -> Appearance and apply Forest Pine (#111917 bg / #18221F surface / #10B981 accent).
@@ -2433,9 +2434,9 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatalf("expected Active badge on selected Forest Pine theme card; texts=%q", tt.Texts())
 	}
 
-	wantBg := ui.Hex("#111917")
-	wantSurf := ui.Hex("#18221F")
-	wantAcc := ui.Hex("#10B981")
+	wantBg := s.Hex("#111917")
+	wantSurf := s.Hex("#18221F")
+	wantAcc := s.Hex("#10B981")
 
 	if st.BackgroundColor != wantBg || st.SurfaceColor != wantSurf || st.AccentColor != wantAcc {
 		t.Fatalf("AppState theme colors = (bg=%v, surf=%v, acc=%v), want (%v, %v, %v)",
@@ -2477,7 +2478,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected dark preset background/surface cleared on Light switch, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != ui.Hex("#ffffff") || capturedPal.Canvas != ui.Hex("#ffffff") {
+	if capturedThemeBg != s.Hex("#ffffff") || capturedPal.Canvas != s.Hex("#ffffff") {
 		t.Fatalf("expected clean Light canvas (#ffffff) after switching from dark preset, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
 	}
 
@@ -2509,8 +2510,8 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	}
 	tt.Frame()
 
-	oceanBg := ui.Hex("#0b192c")
-	oceanSurf := ui.Hex("#12263f")
+	oceanBg := s.Hex("#0b192c")
+	oceanSurf := s.Hex("#12263f")
 	if st.BackgroundColor != oceanBg || st.SurfaceColor != oceanSurf {
 		t.Fatalf("custom theme AppState = (bg=%v, surf=%v), want (%v, %v)", st.BackgroundColor, st.SurfaceColor, oceanBg, oceanSurf)
 	}
@@ -2530,7 +2531,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default restored without custom overrides, got id=%q bg=%v surf=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != ui.Hex("#111114") || capturedPal.Canvas != ui.Hex("#111114") || capturedPal.Accent != ui.Hex("#8b7cf6") {
+	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") || capturedPal.Accent != s.Hex("#8b7cf6") {
 		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
 	}
 	if pg.Settings.CustomThemeOpen {
@@ -2552,7 +2553,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected custom colors cleared after Reset to default, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != ui.Hex("#111114") || capturedPal.Canvas != ui.Hex("#111114") {
+	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") {
 		t.Fatalf("expected default dark canvas (#111114) after Reset to default, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
 	}
 
@@ -2613,8 +2614,8 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 	pg.Explore.ActiveTab = 0
 
 	// Use a tighter 1024px window width to verify Disable button is NEVER clipped.
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1024, 900)
 	tt.Frame()
 
@@ -2747,8 +2748,8 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 	})
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1400)
 
 	// 1. Appearance: Unified Background mode (Wind default, Color, Aurora, Dot Grid, Starfield, Image + browse/opacity; no "New wind" reseed button).
@@ -2874,8 +2875,8 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 2400)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
@@ -3031,8 +3032,8 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 	pg := newTestPages()
 	pg.Settings.DevicesFetched = true
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 2200)
 
 	// No providers configured yet -> Create new sandbox prompts user to configure one first.
@@ -3074,8 +3075,8 @@ func TestSettingsProjectsAddProjectModalAndCloneTargetBrowse(t *testing.T) {
 		cb("/Users/dev/PickedCloneDir")
 	}
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1200)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
@@ -3109,8 +3110,8 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1400)
 
 	// 1. General section shows "Suggest next prompt" row, defaults to enabled (true),
@@ -3233,8 +3234,8 @@ func TestManagedSandboxesLinkedCaptainLifecycleUI(t *testing.T) {
 	})
 
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 2200)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
@@ -3291,8 +3292,8 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	}
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 
 	// 1. Drive opens on Files tab and switches cleanly via tab clicks without being overwritten on subsequent frames.
@@ -3451,8 +3452,8 @@ func TestSettingsTailscalePairingModeEmptyState(t *testing.T) {
 	pg.Settings.DevicesFetched = true
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, pg.RouteRenderer())
+	tt := ui.NewTester(func() {
+		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 1600)
 	tt.Frame()
 
@@ -3472,8 +3473,8 @@ func TestSettingsUseRiftWorktreesToggleAndSearch(t *testing.T) {
 	st.DaemonInfo = &protocol.DaemonInfo{RiftAvailable: true}
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1400)
 
 	// 1. General section shows "Use Rift for worktrees" row with "rift installed" badge,
@@ -3586,8 +3587,8 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 	}
 
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1000)
 
 	// 1. Clicking [Crew Worker](nova://thread/th-crew-9) in Drive Markdown preview opens target thread.
@@ -3629,8 +3630,8 @@ func TestAutomationsClearsFilterForRemovedProject(t *testing.T) {
 	pg := newTestPages()
 	pg.Automations.ProjectFilter = "p2" // filter left on a project that has since been removed
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 	st.Navigate(state.Route{Kind: state.RouteAutomations})
 	tt.Frame()
@@ -3647,8 +3648,8 @@ func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
 	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
@@ -3671,8 +3672,8 @@ func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
 	pg := newTestPages()
 	pg.Settings.SelectedProjectID = "p2"
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
@@ -3706,8 +3707,8 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1600)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})

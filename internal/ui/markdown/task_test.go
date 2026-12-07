@@ -77,7 +77,7 @@ func TestTaskClickReportsLineAndState(t *testing.T) {
 		var got []taskCall
 		o := Options{OnTask: func(line int, checked bool) { got = append(got, taskCall{line, checked}) }}
 		src := lines(sep, note...)
-		tt := ui.NewTester(func(c *ui.Context) { View(c, src, &o) }, 500, 700)
+		tt := ui.NewTester(func() { View(src, &o) }, 500, 700)
 		boxes := checkBoxes(tt)
 		if len(boxes) != len(want) {
 			t.Fatalf("%q: %d check boxes, want %d", sep, len(boxes), len(want))
@@ -104,7 +104,7 @@ func TestTaskKeysToggle(t *testing.T) {
 		got = append(got, taskCall{line, checked})
 		src = toggleTask(src, line, checked)
 	}}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, &o) }, 400, 300)
+	tt := ui.NewTester(func() { View(src, &o) }, 400, 300)
 	focus := func(k int) {
 		t.Helper()
 		for range 5 {
@@ -144,7 +144,7 @@ func TestTaskKeysToggle(t *testing.T) {
 func TestTaskNameFollowsItsText(t *testing.T) {
 	src := "- [ ] milk\n- [ ] **oat** `milk`\n"
 	o := Options{OnTask: func(int, bool) {}}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, &o) }, 400, 200)
+	tt := ui.NewTester(func() { View(src, &o) }, 400, 200)
 	for _, edit := range []struct{ src, second string }{
 		{src, "oat milk"},
 		{"- [ ] milk\n- [ ] [silk][s]\n", "[silk][s]"},
@@ -165,7 +165,7 @@ func TestTaskNameFollowsItsText(t *testing.T) {
 func TestTasksWithoutOnTaskAreReadOnly(t *testing.T) {
 	src := "- [ ] milk\n- [x] eggs\n"
 	for _, o := range []*Options{nil, {OnLink: func(string) {}}} {
-		tt := ui.NewTester(func(c *ui.Context) { View(c, src, o) }, 400, 200)
+		tt := ui.NewTester(func() { View(src, o) }, 400, 200)
 		boxes := checkBoxes(tt)
 		if len(boxes) != 2 || boxes[0].Checked || !boxes[1].Checked {
 			t.Fatalf("boxes %+v, want milk unchecked and eggs checked", boxes)
@@ -224,7 +224,7 @@ func TestCodeBlockSourceLine(t *testing.T) {
 	want := map[string]int{"a": 1, "b": 6, "c": 9, "d": 15, "e": 19, "": 23, "f": 25}
 	for _, sep := range []string{"\n", "\r\n", "\r"} {
 		got := map[string]int{}
-		o := Options{CodeBlock: func(c *ui.Context, b *CodeBlockView) {
+		o := Options{CodeBlock: func(b *CodeBlockView) {
 			line := b.SourceLine()
 			got[b.Info] = line
 			// The code's first line is on the line after a fence, and on
@@ -236,10 +236,10 @@ func TestCodeBlockSourceLine(t *testing.T) {
 			if code := strings.SplitN(b.Code(), "\n", 2)[0]; !strings.HasSuffix(doc[first-1], code) {
 				t.Errorf("%q: the code of %q starts with %q, not line %d, %q", sep, b.Info, code, first, doc[first-1])
 			}
-			DefaultCodeBlock(c, b)
+			DefaultCodeBlock(b)
 		}}
 		src := strings.Join(doc, sep)
-		ui.NewTester(func(c *ui.Context) { View(c, src, &o) }, 500, 900)
+		ui.NewTester(func() { View(src, &o) }, 500, 900)
 		for info, line := range want {
 			if got[info] != line {
 				t.Errorf("%q: block %q starts on line %d, want %d", sep, info, got[info], line)
@@ -256,13 +256,13 @@ func TestNestedViewTasksMapToTheSource(t *testing.T) {
 	var inner Options
 	o := Options{
 		OnTask: func(line int, checked bool) { got = append(got, taskCall{line, checked}) },
-		Code: map[string]func(*ui.Context, *CodeBlockView){"tasks": func(c *ui.Context, b *CodeBlockView) {
+		Code: map[string]func(*ui.Context, *CodeBlockView){"tasks": func(b *CodeBlockView) {
 			start := b.SourceLine()
 			inner.OnTask = func(line int, checked bool) { got = append(got, taskCall{start + line, checked}) }
-			View(c, b.Code(), &inner)
+			View(b.Code(), &inner)
 		}},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, &o) }, 400, 400)
+	tt := ui.NewTester(func() { View(src, &o) }, 400, 400)
 	for _, a := range checkBoxes(tt) {
 		clickBox(tt, a)
 	}

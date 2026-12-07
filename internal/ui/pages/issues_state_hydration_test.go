@@ -24,8 +24,8 @@ func daemonIssueStates() []protocol.IssueState {
 func newIssuesStateTester(st *state.AppState) (*pages.Pages, *ui.Tester) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 	return pg, tt
 }

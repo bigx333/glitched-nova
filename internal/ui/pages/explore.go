@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -30,6 +31,8 @@ var starterMCPTemplates = []starterMCPTemplate{
 	{Name: "PostgreSQL", Description: "Read-only schema inspection and local SQL queries.", Transport: protocol.MCPTransportStdio, Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-postgres"}},
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type explorePageState struct {
 	ActiveTab       int // Legacy compat: 0=Skills, 1=MCP Servers (delegates to Drive)
 	SkillsSubTab    int // 0=Installed, 1=skills.sh Directory
@@ -81,16 +84,17 @@ func formatScopeLabel(scope string) string {
 // RenderExplore delegates legacy RouteExplore navigation to the unified Drive
 // page (Skills tab, or MCP Servers when Explore.ActiveTab == 1 for backward
 // compatibility). Themes live exclusively in Settings -> Appearance.
-func (p *Pages) RenderExplore(c *ui.Context, st *state.AppState) ui.Element {
+func (p *Pages) RenderExplore(st *state.AppState) ui.Element {
 	sec := "skills"
 	if p.Explore.ActiveTab == 1 {
 		sec = "mcp"
 	}
-	return p.RenderDrive(c, st, state.Route{Kind: state.RouteDrive, Section: sec})
+	return p.RenderDrive(st, state.Route{Kind: state.RouteDrive, Section: sec})
 }
 
-func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *explorePageState) {
-	pal := theme.Current(c)
+func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState) {
+	c := ui.Current()
+	pal := theme.Current()
 
 	if es.RegistryScope == "" {
 		es.RegistryScope = "global"
@@ -99,16 +103,16 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 	outdatedNames := outdatedSkillNames(st.SkillUpdates)
 
 	// Skills sub-toolbar: Installed / skills.sh Directory + Auto-update + Check updates + Update all
-	pageToolbar(c, "exp-skills-subbar", func() {
-		ui.Row(c).Height(theme.PageBarHeight).AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Shrink(0).Children(func() {
-			pageTab(c, pageTabSpec{Key: "exp-sk-sub-installed", Group: "skills-sub", Label: "Installed", Count: fmt.Sprintf("%d", len(st.Skills)), Active: es.SkillsSubTab == 0, OnClick: func() {
+	pageToolbar("exp-skills-subbar", func() {
+		ui.Row().Style(style.Height(theme.PageBarHeight), style.Align(style.Stretch), style.Gap(theme.Space4), style.Margin(0, 0, 0, -theme.Space8), style.NoShrink(true)).Children(func() {
+			pageTab(pageTabSpec{Key: "exp-sk-sub-installed", Group: "skills-sub", Label: "Installed", Count: fmt.Sprintf("%d", len(st.Skills)), Active: es.SkillsSubTab == 0, OnClick: func() {
 				es.SkillsSubTab = 0
 			}})
 			dirCount := ""
 			if len(st.SkillRegistryResults) > 0 {
 				dirCount = fmt.Sprintf("%d", len(st.SkillRegistryResults))
 			}
-			pageTab(c, pageTabSpec{Key: "exp-sk-sub-directory", Group: "skills-sub", Label: "skills.sh Directory", Count: dirCount, Active: es.SkillsSubTab == 1, OnClick: func() {
+			pageTab(pageTabSpec{Key: "exp-sk-sub-directory", Group: "skills-sub", Label: "skills.sh Directory", Count: dirCount, Active: es.SkillsSubTab == 1, OnClick: func() {
 				es.SkillsSubTab = 1
 				if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 					es.RegistryAutoLoaded = true
@@ -117,10 +121,14 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			}})
 		})
 
-		toolbarGroup(c, func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Padding(0, theme.Space4).Children(func() {
-				theme.Small.Apply(ui.Text(c, "Auto-update skills")).TextColor(pal.TextSecondary).SingleLine()
-				if ui.Switch(c.Key("exp-skills-autoupdate"), &st.Preferences.AutoUpdateSkills).Label("Toggle Auto-update skills").Changed() {
+		toolbarGroup(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
+				theme.Small.Apply(ui.Text("Auto-update skills")).TextColor(pal.TextSecondary).SingleLine()
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.AutoUpdateSkills in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(&st.Preferences.AutoUpdateSkills).Key("exp-skills-autoupdate").Label("Toggle Auto-update skills").Changed() {
 					persistPrefs(st)
 				}
 			})
@@ -129,7 +137,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			if st.SkillUpdateCheckLoading {
 				checkLbl = "Checking…"
 			}
-			checkBtn := ghostActionButton(c, "exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
+			checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
 				checkSkillUpdates(st)
 			})
 			if st.SkillUpdateCheckLoading {
@@ -141,7 +149,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 				if st.SkillUpdateBusy["__all__"] {
 					updAllLbl = "Updating…"
 				}
-				updAllBtn := primaryActionButton(c, "exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
+				updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
 					updateInstalledSkills(st, outdatedNames, "", "")
 				}).Label("Update all")
 				if st.SkillUpdateBusy["__all__"] {
@@ -150,10 +158,10 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			}
 		})
 	})
-	hairlineH(c)
+	hairlineH()
 
 	if es.SkillsSubTab == 1 {
-		renderExploreSkillsDirectory(c, st, es)
+		renderExploreSkillsDirectory(st, es)
 		return
 	}
 
@@ -168,8 +176,8 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 	}
 
 	if len(filtered) == 0 {
-		theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "sparkles", Title: "No local skills discovered", Body: "Add SKILL.md folders under .glitched-nova/skills, .agents/skills, .claude/skills, or browse skills.sh Directory.", Action: func() {
-			primaryActionButton(c, "exp-sk-empty-browse", "compass", "Browse skills.sh", func() {
+		theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "sparkles", Title: "No local skills discovered", Body: "Add SKILL.md folders under .glitched-nova/skills, .agents/skills, .claude/skills, or browse skills.sh Directory.", Action: func() {
+			primaryActionButton("exp-sk-empty-browse", "compass", "Browse skills.sh", func() {
 				es.SkillsSubTab = 1
 				if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 					es.RegistryAutoLoaded = true
@@ -180,48 +188,46 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 		return
 	}
 
-	ui.Row(c.Key("exp-skills-body")).Grow(1).FillWidth().Clip().Children(func() {
-		ui.Scroll(c.Key("exp-skills-list")).
+	ui.Row().Key("exp-skills-body").Style(style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
+		// TODO(mygo 1.0): .Background(pal.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.ScrollView().Key("exp-skills-list").
 			TrackScroll(&es.ListScroll).
-			Width(320).
-			FillHeight().
-			Background(pal.Panel).
-			Padding(theme.Space8).
-			Shrink(0).
+			Style(style.Width(320), style.Height(style.Fill), style.Background(pal.Panel), style.Padding(theme.Space8), style.NoShrink(true)).
 			Children(func() {
+				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for _, s := range filtered {
 					sk := s
 					isSel := es.SelectedSkillID == sk.ID
 					_, hasUpdate := findSkillUpdate(st.SkillUpdates, sk)
-					row := theme.ListRow(c, "exp-sk-"+sk.ID, theme.ListRowSpec{Height: 56, Selected: isSel, AccentBar: isSel}).
+					row := theme.ListRow("exp-sk-"+sk.ID, theme.ListRowSpec{Height: 56, Selected: isSel, AccentBar: isSel}).
 						Padding(0, theme.Space12).
 						Label(sk.Name)
 					row.OnClick(func() {
 						es.SelectedSkillID = sk.ID
 					})
 					row.Children(func() {
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								rowTitle(c, sk.Name).Grow(1).MinWidth(0)
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								rowTitle(sk.Name).Style(style.Grow(1), style.MinWidth(0))
 								if hasUpdate {
-									theme.TonalChip(c, theme.ToneWarning, "Update available")
+									theme.TonalChip(theme.ToneWarning, "Update available")
 								}
 								if !sk.Enabled {
-									theme.NeutralChip(c, "Disabled")
+									theme.NeutralChip("Disabled")
 								}
-								theme.Small.Apply(ui.Text(c, formatScopeLabel(sk.Scope))).TextColor(pal.TextFaint).SingleLine()
+								theme.Small.Apply(ui.Text(formatScopeLabel(sk.Scope))).TextColor(pal.TextFaint).SingleLine()
 							})
 							desc := sk.Description
 							if sk.AlwaysApply {
 								desc = "Always apply · " + desc
 							}
-							theme.Small.Apply(ui.Text(c, desc)).TextColor(pal.TextMuted).SingleLine()
+							theme.Small.Apply(ui.Text(desc)).TextColor(pal.TextMuted).SingleLine()
 						})
 					})
 				}
 			})
 
-		hairlineV(c)
+		hairlineV()
 
 		// Right frontmatter & content viewer
 		var active *protocol.Skill
@@ -232,29 +238,29 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			}
 		}
 		if active == nil {
-			theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "sparkles", Title: "Select a skill", Body: "Inspect SKILL.md frontmatter, scope, and prompt instructions."})
+			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "sparkles", Title: "Select a skill", Body: "Inspect SKILL.md frontmatter, scope, and prompt instructions."})
 			return
 		}
 		skID := active.ID
 		activeScope := nonEmpty(active.Scope, "project")
 		updInfo, hasUpd := findSkillUpdate(st.SkillUpdates, *active)
 
-		ui.Scroll(c.Key("exp-skill-detail")).TrackScroll(&es.DetailScroll).Grow(1).Shrink(1).MinWidth(0).FillHeight().Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24).Gap(theme.Space20).Children(func() {
-			ui.Row(c.Key("exp-sk-detail-hdr")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Wrap().Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(180).Gap(theme.Space4).Children(func() {
-					theme.Heading.Apply(ui.Text(c, active.Name)).TextColor(pal.Text).SingleLine()
+		ui.ScrollView().Key("exp-skill-detail").TrackScroll(&es.DetailScroll).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(style.Fill), style.Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24), style.Gap(theme.Space20)).Children(func() {
+			ui.Row().Key("exp-sk-detail-hdr").Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(180), style.Gap(theme.Space4)).Children(func() {
+					theme.Heading.Apply(ui.Text(active.Name)).TextColor(pal.Text).SingleLine()
 					if active.SourcePath != "" {
-						theme.Mono.Apply(ui.Text(c, active.SourcePath)).TextColor(pal.TextMuted).SingleLine()
+						theme.Mono.Apply(ui.Text(active.SourcePath)).TextColor(pal.TextMuted).SingleLine()
 					}
 				})
-				ui.Row(c.Key("exp-sk-detail-actions")).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Wrap().Children(func() {
+				ui.Row().Key("exp-sk-detail-actions").Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Wrap(true)).Children(func() {
 					if hasUpd {
 						updName := nonEmpty(updInfo.Name, active.Name)
 						updLbl := "Update"
 						if st.SkillUpdateBusy[updName] {
 							updLbl = "Updating…"
 						}
-						updBtn := subtleActionButton(c, "exp-sk-update-one", "arrow.down.circle", updLbl, false, func() {
+						updBtn := subtleActionButton("exp-sk-update-one", "arrow.down.circle", updLbl, false, func() {
 							updateInstalledSkills(st, []string{updName}, nonEmpty(updInfo.Scope, activeScope), active.ProjectID)
 						}).Label("Update " + active.Name)
 						if st.SkillUpdateBusy[updName] {
@@ -262,7 +268,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 						}
 					}
 
-					renderThreadFilterMenu(c, "exp-sk-scope", "Scope", activeScope, func(m *ui.Menu) {
+					renderThreadFilterMenu("exp-sk-scope", "Scope", activeScope, func(m *ui.Menu) {
 						for _, sc := range []string{"project", "global", "drive"} {
 							s := sc
 							if m.Item(formatScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).Chosen() {
@@ -305,7 +311,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 					if !active.Enabled {
 						toggleLbl = "Enable"
 					}
-					primaryActionButton(c, "exp-sk-toggle", "checkmark", toggleLbl, func() {
+					primaryActionButton("exp-sk-toggle", "checkmark", toggleLbl, func() {
 						active.Enabled = !active.Enabled
 						en := active.Enabled
 						runRPC(st, func(ctx context.Context) error {
@@ -316,74 +322,73 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			})
 
 			// Frontmatter metadata card
-			detailSection(c, "exp-sk-frontmatter", "Frontmatter", -1, nil, func() {
-				ui.Column(c).FillWidth().Children(func() {
-					propRow(c, "Scope", func() {
-						theme.Body.Apply(ui.Text(c, formatScopeLabel(activeScope))).TextColor(pal.TextSecondary)
+			detailSection("exp-sk-frontmatter", "Frontmatter", -1, nil, func() {
+				ui.Column().Style(style.Width(style.Fill)).Children(func() {
+					propRow("Scope", func() {
+						theme.Body.Apply(ui.Text(formatScopeLabel(activeScope))).TextColor(pal.TextSecondary)
 					})
-					propRow(c, "Status", func() {
+					propRow("Status", func() {
 						if active.Enabled {
-							theme.Body.Apply(ui.Text(c, "Enabled")).TextColor(pal.TextSecondary)
+							theme.Body.Apply(ui.Text("Enabled")).TextColor(pal.TextSecondary)
 						} else {
-							theme.NeutralChip(c, "Disabled")
+							theme.NeutralChip("Disabled")
 						}
 						if hasUpd {
-							theme.TonalChip(c, theme.ToneWarning, "Update available")
+							theme.TonalChip(theme.ToneWarning, "Update available")
 						}
 					})
-					propRow(c, "Always apply", func() {
-						theme.Tabular(theme.Mono.Apply(ui.Text(c, fmt.Sprintf("%t", active.AlwaysApply)))).TextColor(pal.TextSecondary)
+					propRow("Always apply", func() {
+						theme.Tabular(theme.Mono.Apply(ui.Textf("%t", active.AlwaysApply))).TextColor(pal.TextSecondary)
 					})
 					if len(active.Globs) > 0 {
-						propRow(c, "Globs", func() {
+						propRow("Globs", func() {
 							for _, g := range active.Globs {
-								theme.Mono.Apply(ui.Text(c, g)).TextColor(pal.TextSecondary)
+								theme.Mono.Apply(ui.Text(g)).TextColor(pal.TextSecondary)
 							}
 						})
 					}
 					if active.Description != "" {
-						propRow(c, "Description", func() {
-							theme.Body.Apply(ui.Text(c, active.Description)).TextColor(pal.TextSecondary)
+						propRow("Description", func() {
+							theme.Body.Apply(ui.Text(active.Description)).TextColor(pal.TextSecondary)
 						})
 					}
 				})
 			})
 
 			// Body Markdown viewer
-			detailSection(c, "exp-sk-body", "SKILL.md Instructions", -1, nil, func() {
+			detailSection("exp-sk-body", "SKILL.md Instructions", -1, nil, func() {
 				body := active.Content
 				if strings.TrimSpace(body) == "" {
 					body = "_No markdown body loaded for this skill._"
 				}
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				markdown.View(c.Key("exp-sk-md-"+skID), body, &p.MarkdownOpts).FillWidth()
 			})
 		})
 	})
 }
 
-func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explorePageState) {
-	pal := theme.Current(c)
+func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState) {
+	c := ui.Current()
+	pal := theme.Current()
 
 	if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 		es.RegistryAutoLoaded = true
 		searchSkillsRegistry(st, es.RegistryQuery)
 	}
 
-	ui.Scroll(c.Key("exp-skills-dir-scroll")).
+	ui.ScrollView().Key("exp-skills-dir-scroll").
 		TrackScroll(&es.RegistryScroll).
-		Grow(1).
-		FillWidth().
-		Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24).
-		Gap(theme.Space16).
+		Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24), style.Gap(theme.Space16)).
 		Children(func() {
 			// Search + direct install + target scope bar
-			ui.Column(c.Key("exp-reg-bar")).FillWidth().Gap(theme.Space12).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(200).Gap(theme.Space4).Children(func() {
-						theme.Title.Apply(ui.Text(c, "skills.sh Directory")).TextColor(pal.Text)
-						theme.Body.Apply(ui.Text(c, "Search community skills or paste an owner/repo or https://skills.sh/... URL to install directly.")).TextColor(pal.TextSecondary)
+			ui.Column().Key("exp-reg-bar").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(200), style.Gap(theme.Space4)).Children(func() {
+						theme.Title.Apply(ui.Text("skills.sh Directory")).TextColor(pal.Text)
+						theme.Body.Apply(ui.Text("Search community skills or paste an owner/repo or https://skills.sh/... URL to install directly.")).TextColor(pal.TextSecondary)
 					})
-					renderThreadFilterMenu(c, "exp-reg-scope", "Scope", es.RegistryScope, func(m *ui.Menu) {
+					renderThreadFilterMenu("exp-reg-scope", "Scope", es.RegistryScope, func(m *ui.Menu) {
 						for _, sc := range []string{"global", "project", "drive"} {
 							s := sc
 							if m.Item(formatScopeLabel(s)).Radio(es.RegistryScope == s).Chosen() {
@@ -393,7 +398,8 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 					}, formatScopeLabel(es.RegistryScope))
 				})
 
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Wrap().Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+					// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 					in := theme.Field(c.Key("exp-reg-query"), &es.RegistryQuery, theme.FieldSpec{}).
 						Bind(&es.RegistryHandle).
 						Grow(1).
@@ -412,7 +418,7 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 					if st.SkillSearchLoading {
 						searchLbl = "Searching…"
 					}
-					searchBtn := primaryActionButton(c, "exp-reg-search-btn", "magnifyingglass", searchLbl, func() {
+					searchBtn := primaryActionButton("exp-reg-search-btn", "magnifyingglass", searchLbl, func() {
 						searchSkillsRegistry(st, es.RegistryQuery)
 					}).Label("Search")
 					if st.SkillSearchLoading {
@@ -424,7 +430,7 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 					if directBusy {
 						directLbl = "Installing…"
 					}
-					directBtn := subtleActionButton(c, "exp-reg-direct-btn", "arrow.down.circle", directLbl, false, func() {
+					directBtn := subtleActionButton("exp-reg-direct-btn", "arrow.down.circle", directLbl, false, func() {
 						installDirectSkill(st, es.RegistryQuery, es.RegistryScope)
 					}).Label("Direct install")
 					if directBusy {
@@ -433,20 +439,22 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 				})
 			})
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
-				ui.Row(c.Key("exp-reg-loading")).FillWidth().Padding(theme.Space12, 0).Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-					theme.Spinner(c, theme.IconControl, pal.TextMuted)
-					theme.Body.Apply(ui.Text(c, "Loading skills from skills.sh…")).TextColor(pal.TextSecondary)
+				ui.Row().Key("exp-reg-loading").Style(style.Width(style.Fill), style.Padding(theme.Space12, 0), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+					theme.Spinner(theme.IconControl, pal.TextMuted)
+					theme.Body.Apply(ui.Text("Loading skills from skills.sh…")).TextColor(pal.TextSecondary)
 				})
 				return
 			}
 
 			if len(st.SkillRegistryResults) == 0 {
-				theme.EmptyState(c, "compass", "No skills found", "Try another search query or paste owner/repo or a https://skills.sh/... link to install directly.", nil)
+				theme.EmptyState("compass", "No skills found", "Try another search query or paste owner/repo or a https://skills.sh/... link to install directly.", nil)
 				return
 			}
 
-			ui.Row(c.Key("exp-reg-grid")).FillWidth().Wrap().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
+			ui.Row().Key("exp-reg-grid").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
+				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for i, item := range st.SkillRegistryResults {
 					it := item
 					itemKey := nonEmpty(it.ID, nonEmpty(it.SkillID, fmt.Sprintf("reg-%d", i)))
@@ -459,25 +467,26 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 						Padding(theme.Space12, theme.Space16).
 						Gap(theme.Space6).
 						Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-								rowTitle(c, nonEmpty(it.Name, it.SkillID)).Grow(1).MinWidth(0)
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+								rowTitle(nonEmpty(it.Name, it.SkillID)).Style(style.Grow(1), style.MinWidth(0))
 								if it.Installs > 0 {
-									theme.Tabular(theme.Small.Apply(ui.Text(c, formatCompactNumber(int64(it.Installs))+" installs"))).TextColor(pal.TextMuted).SingleLine()
+									theme.Tabular(theme.Small.Apply(ui.Text(formatCompactNumber(int64(it.Installs)) + " installs"))).TextColor(pal.TextMuted).SingleLine()
 								}
 							})
 							if it.Source != "" {
-								theme.Mono.Apply(ui.Text(c, it.Source)).TextColor(pal.TextMuted).SingleLine()
+								theme.Mono.Apply(ui.Text(it.Source)).TextColor(pal.TextMuted).SingleLine()
 							}
 							if it.Description != "" {
-								theme.Small.Apply(ui.Text(c, it.Description)).TextColor(pal.TextSecondary).LineHeight(1.4).MaxLines(2)
+								theme.Small.Apply(ui.Text(it.Description)).TextColor(pal.TextSecondary).LineHeight(1.4).MaxLines(2)
 							}
-							ui.Box(c).Grow(1)
-							ui.Row(c).FillWidth().MinHeight(theme.SizeCompact.Height()).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Margin(theme.Space4, 0, 0, 0).Children(func() {
+							ui.Box().Style(style.Grow(1))
+							// TODO(mygo 1.0): .MinHeight(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.SizeCompact.Height()), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Margin(theme.Space4, 0, 0, 0)).Children(func() {
 								if installed {
-									ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-										theme.TonalChip(c, theme.ToneSuccess, "Installed")
+									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+										theme.TonalChip(theme.ToneSuccess, "Installed")
 										if it.InstalledScope != "" {
-											theme.NeutralChip(c, formatScopeLabel(it.InstalledScope))
+											theme.NeutralChip(formatScopeLabel(it.InstalledScope))
 										}
 									})
 								} else {
@@ -485,7 +494,7 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 									if busy {
 										instLbl = "Installing…"
 									}
-									btn := theme.Button(c, "exp-reg-install-"+itemKey, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "arrow.down.circle", Label: instLbl}).OnClick(func() {
+									btn := theme.Button("exp-reg-install-"+itemKey, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "arrow.down.circle", Label: instLbl}).OnClick(func() {
 										installRegistrySkill(st, it, es.RegistryScope, busyKey)
 									}).Label("Install " + nonEmpty(it.Name, it.SkillID))
 									if busy {
@@ -812,26 +821,29 @@ func outdatedSkillNames(updates []protocol.SkillUpdateInfo) []string {
 	return out
 }
 
-func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState) {
-	pal := theme.Current(c)
-	ui.Scroll(c.Key("exp-mcp-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24).Gap(theme.Space24).Children(func() {
+func renderExploreMCPTab(st *state.AppState, es *explorePageState) {
+	c := ui.Current()
+	pal := theme.Current()
+	ui.ScrollView().Key("exp-mcp-scroll").TrackScroll(&es.ListScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24), style.Gap(theme.Space24)).Children(func() {
 		// 1. Custom "Add Local MCP Server" card
-		cardBox(c, "mcp-add-card").Children(func() {
-			theme.Title.Apply(ui.Text(c, "Add Local MCP Server")).TextColor(pal.Text)
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Wrap().Children(func() {
+		cardBox("mcp-add-card").Children(func() {
+			theme.Title.Apply(ui.Text("Add Local MCP Server")).TextColor(pal.Text)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.Field(c.Key("mcp-d-name"), &es.MCPDraftName, theme.FieldSpec{}).Width(220).Placeholder("Server name").Label("MCP Server name")
 				theme.Segmented(c.Key("mcp-d-trans"), &es.MCPDraftTransport, "stdio", "HTTP", "SSE").Label("MCP Transport")
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if es.MCPDraftTransport == 0 {
-				ui.Row(c).FillWidth().Gap(theme.Space8).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8)).Children(func() {
 					theme.Field(c.Key("mcp-d-cmd"), &es.MCPDraftCommand, theme.FieldSpec{Mono: true}).Width(160).Placeholder("npx").Label("MCP Command")
 					theme.Field(c.Key("mcp-d-args"), &es.MCPDraftArgs, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("-y @modelcontextprotocol/server-filesystem .").Label("MCP Arguments")
 				})
 			} else {
 				theme.Field(c.Key("mcp-d-url"), &es.MCPDraftURL, theme.FieldSpec{Mono: true}).FillWidth().Placeholder("http://127.0.0.1:8080/mcp").Label("MCP Server URL")
 			}
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				primaryActionButton(c, "mcp-add-btn", "plus", "Add MCP Server", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				primaryActionButton("mcp-add-btn", "plus", "Add MCP Server", func() {
 					name := strings.TrimSpace(es.MCPDraftName)
 					if name == "" {
 						return
@@ -875,15 +887,16 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 		})
 
 		// 2. Configured local MCP servers list
-		ui.Column(c.Key("exp-mcp-configured")).FillWidth().Gap(theme.Space4).Children(func() {
+		ui.Column().Key("exp-mcp-configured").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 			theme.SectionLabel(c.Key("exp-mcp-configured-hdr"), theme.SectionLabelSpec{Title: "Configured local MCP servers", Count: fmt.Sprintf("%d", len(st.MCPServers))}).Padding(0)
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(st.MCPServers) == 0 {
-				ui.Row(c.Key("exp-mcp-empty")).FillWidth().Padding(theme.Space8, 0).Children(func() {
-					theme.Small.Apply(ui.Text(c, "No MCP servers configured yet. Add a custom server above or pick from the local starter templates below.")).TextColor(pal.TextMuted)
+				ui.Row().Key("exp-mcp-empty").Style(style.Width(style.Fill), style.Padding(theme.Space8, 0)).Children(func() {
+					theme.Small.Apply(ui.Text("No MCP servers configured yet. Add a custom server above or pick from the local starter templates below.")).TextColor(pal.TextMuted)
 				})
 			} else {
-				theme.CardSurface(ui.Column(c), pal).FillWidth().Dividers(theme.HairlineWidth, pal.Hairline).Children(func() {
+				theme.CardSurface(ui.Column(), pal).FillWidth().Dividers(theme.HairlineWidth, pal.Hairline).Children(func() {
 					matched := 0
 					for i := range st.MCPServers {
 						srv := &st.MCPServers[i]
@@ -896,32 +909,30 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 						}
 						matched++
 						sid := srv.ID
-						ui.Column(c.Key("exp-mcp-row-"+sid)).
-							FillWidth().
-							Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16).
-							Gap(theme.Space8).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Children(func() {
-								ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space4).Children(func() {
-									ui.Row(c).AlignItems(ui.Center).Wrap().Gap(theme.Space8).Children(func() {
-										rowTitle(c, srv.Name)
-										mcpStatusMark(c, nonEmpty(srv.Status, "disconnected"))
-										theme.NeutralChip(c, string(srv.Transport))
-										theme.Tabular(theme.Small.Apply(ui.Text(c, fmt.Sprintf("%d tools", len(srv.Tools))))).TextColor(pal.TextMuted)
+						ui.Column().Key("exp-mcp-row-"+sid).
+							Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16), style.Gap(theme.Space8)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12)).Children(func() {
+								ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space8)).Children(func() {
+										rowTitle(srv.Name)
+										mcpStatusMark(nonEmpty(srv.Status, "disconnected"))
+										theme.NeutralChip(string(srv.Transport))
+										theme.Tabular(theme.Small.Apply(ui.Textf("%d tools", len(srv.Tools)))).TextColor(pal.TextMuted)
 									})
 									cmdLine := srv.URL
 									if srv.Command != "" {
 										cmdLine = strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
 									}
 									if cmdLine != "" {
-										theme.Mono.Apply(ui.Text(c, cmdLine)).TextColor(pal.TextMuted).SingleLine()
+										theme.Mono.Apply(ui.Text(cmdLine)).TextColor(pal.TextMuted).SingleLine()
 									}
 								})
 
-								ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
-									ghostActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
+									ghostActionButton("exp-mcp-probe-"+sid, "bolt", "Probe", func() {
 										probeMCPServer(st, sid)
 									})
-									subtleActionButton(c, "exp-mcp-del-"+sid, "trash", "Delete", true, func() {
+									subtleActionButton("exp-mcp-del-"+sid, "trash", "Delete", true, func() {
 										st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
 										runRPC(st, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: sid}, nil)
@@ -931,20 +942,20 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 							})
 
 							if srv.LastError != "" {
-								theme.Small.Apply(ui.Text(c, srv.LastError)).TextColor(pal.DangerInk)
+								theme.Small.Apply(ui.Text(srv.LastError)).TextColor(pal.DangerInk)
 							}
 							if len(srv.Tools) > 0 {
-								ui.Row(c).FillWidth().Wrap().Gap(theme.Space4).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space4)).Children(func() {
 									for _, tool := range srv.Tools {
-										theme.NeutralChip(c, tool.Name)
+										theme.NeutralChip(tool.Name)
 									}
 								})
 							}
 						})
 					}
 					if matched == 0 {
-						ui.Row(c.Key("exp-mcp-no-match")).FillWidth().Height(theme.RowHeightPage).Padding(0, theme.Space16).AlignItems(ui.Center).Children(func() {
-							theme.Small.Apply(ui.Text(c, "No configured MCP servers match your search.")).TextColor(pal.TextMuted)
+						ui.Row().Key("exp-mcp-no-match").Style(style.Width(style.Fill), style.Height(theme.RowHeightPage), style.Padding(0, theme.Space16), style.Align(style.Center)).Children(func() {
+							theme.Small.Apply(ui.Text("No configured MCP servers match your search.")).TextColor(pal.TextMuted)
 						})
 					}
 				})
@@ -952,9 +963,10 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 		})
 
 		// 3. Starter local MCP templates
-		ui.Column(c.Key("exp-mcp-templates-sec")).FillWidth().Gap(theme.Space4).Children(func() {
-			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Starter local MCP templates"}).Padding(0)
-			ui.Row(c.Key("exp-mcp-templates")).FillWidth().Wrap().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
+		ui.Column().Key("exp-mcp-templates-sec").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Starter local MCP templates"}).Padding(0)
+			ui.Row().Key("exp-mcp-templates").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
+				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for i, tmpl := range starterMCPTemplates {
 					if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command, strings.Join(tmpl.Args, " ")) {
 						continue
@@ -965,14 +977,14 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 						Padding(theme.Space12).
 						Gap(theme.Space6).
 						Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-								rowTitle(c, t.Name)
-								theme.NeutralChip(c, string(t.Transport))
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+								rowTitle(t.Name)
+								theme.NeutralChip(string(t.Transport))
 							})
-							theme.Small.Apply(ui.Text(c, t.Description)).TextColor(pal.TextSecondary).LineHeight(1.4)
-							theme.Mono.Apply(ui.Text(c, t.Command+" "+strings.Join(t.Args, " "))).TextColor(pal.TextMuted).SingleLine()
-							ui.Box(c).Grow(1)
-							theme.Button(c, fmt.Sprintf("exp-mcpt-add-%d", i), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Add & Probe"}).AlignSelf(ui.Start).Margin(theme.Space4, 0, 0, 0).OnClick(func() {
+							theme.Small.Apply(ui.Text(t.Description)).TextColor(pal.TextSecondary).LineHeight(1.4)
+							theme.Mono.Apply(ui.Text(t.Command + " " + strings.Join(t.Args, " "))).TextColor(pal.TextMuted).SingleLine()
+							ui.Box().Style(style.Grow(1))
+							theme.Button(fmt.Sprintf("exp-mcpt-add-%d", i), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Add & Probe"}).AlignSelf(style.Start).Margin(theme.Space4, 0, 0, 0).OnClick(func() {
 								req := protocol.MCPServer{
 									Name:      t.Name,
 									Scope:     "global",
@@ -1102,20 +1114,20 @@ func probeMCPServer(st *state.AppState, sid string) {
 
 // mcpStatusMark shows an MCP server status: a tonal chip on error, a dot and
 // Small text otherwise.
-func mcpStatusMark(c *ui.Context, status string) {
-	pal := theme.Current(c)
+func mcpStatusMark(status string) {
+	pal := theme.Current()
 	tone := theme.ToneNeutral
 	switch status {
 	case "ready":
 		tone = theme.ToneSuccess
 	case "error":
-		theme.TonalChip(c, theme.ToneDanger, status)
+		theme.TonalChip(theme.ToneDanger, status)
 		return
 	case "connecting":
 		tone = theme.ToneWarning
 	}
-	ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-		theme.Dot(c, pal.Tone(tone).Solid)
-		theme.Small.Apply(ui.Text(c, status)).TextColor(pal.TextSecondary)
+	ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+		theme.Dot(pal.Tone(tone).Solid)
+		theme.Small.Apply(ui.Text(status)).TextColor(pal.TextSecondary)
 	})
 }

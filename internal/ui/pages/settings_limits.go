@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -68,7 +69,8 @@ func subscriptionLimitCards(st *state.AppState) []limitsCard {
 
 // renderSubscriptionLimits renders a card per provider account with a bar
 // per usage window (Settings → Usage & cost).
-func renderSubscriptionLimits(c *ui.Context, st *state.AppState, now time.Time) {
+func renderSubscriptionLimits(st *state.AppState, now time.Time) {
+	c := ui.Current()
 	cards := subscriptionLimitCards(st)
 	if len(cards) == 0 {
 		return
@@ -80,14 +82,16 @@ func renderSubscriptionLimits(c *ui.Context, st *state.AppState, now time.Time) 
 		}
 	}
 	// Redraw for countdowns, resets and the next poll, never every frame.
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(st.RateLimitRefreshIn(now, shown...))
-	pal := theme.Current(c)
-	setGroupTitle(c, "Subscription limits", func() {
-		setAction(c, "usage-limits-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
+	pal := theme.Current()
+	setGroupTitle("Subscription limits", func() {
+		setAction("usage-limits-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
 			st.PollRateLimits(time.Now(), true, true)
 		})
 	})
-	ui.Row(c.Key("usage-limits-card")).FillWidth().Gap(theme.Space12).Wrap().AlignItems(ui.Start).Children(func() {
+	ui.Row().Key("usage-limits-card").Style(s.Width(s.Fill), s.Gap(theme.Space12), s.Wrap(true), s.Align(s.Start)).Children(func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, card := range cards {
 			key := "usage-limits-" + state.RateLimitKey(card.hostID, card.providerID)
 			rl, ok := st.RateLimitsFor(card.hostID, card.providerID)
@@ -95,26 +99,26 @@ func renderSubscriptionLimits(c *ui.Context, st *state.AppState, now time.Time) 
 			if plan == "" && ok {
 				plan = rl.PlanLabel
 			}
-			theme.CardSurface(ui.Column(c.Key(key)), pal).
+			theme.CardSurface(ui.Column().Key(key), pal).
 				Grow(1).
 				Basis(260).
 				Padding(theme.Space16).
 				Gap(theme.Space12).
 				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
 						name := usage.ProviderName(card.providerID)
 						if st.IsRemoteHost(card.hostID) {
 							name += " · " + st.HostDisplayName(card.hostID)
 						}
-						theme.Label(c, theme.BodyStrong, name, ui.Color{}).SingleLine()
+						theme.Label(theme.BodyStrong, name, s.Color{}).SingleLine()
 						if plan != "" {
-							theme.NeutralChip(c, plan)
+							theme.NeutralChip(plan)
 						}
 					})
 					if ok && len(rl.Windows) > 0 {
-						usage.WindowRows(c, key, pal, rl, now)
+						usage.WindowRows(key, pal, rl, now)
 					}
-					theme.Label(c, theme.Small, usage.StatusLine(rl, ok, now), pal.TextMuted)
+					theme.Label(theme.Small, usage.StatusLine(rl, ok, now), pal.TextMuted)
 				})
 		}
 	})

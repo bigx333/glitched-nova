@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/permissionflow"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
@@ -23,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type settingsPageState struct {
 	Scroll ui.ScrollState
 
@@ -32,9 +34,9 @@ type settingsPageState struct {
 	CustomThemeAccent       string
 	CustomThemeBackground   string
 	CustomThemeSurface      string
-	CustomThemeAccentCol    ui.Color
-	CustomThemeBgCol        ui.Color
-	CustomThemeSurfaceCol   ui.Color
+	CustomThemeAccentCol    style.Color
+	CustomThemeBgCol        style.Color
+	CustomThemeSurfaceCol   style.Color
 	customSyncedAccentHex   string
 	customSyncedBgHex       string
 	customSyncedSurfaceHex  string
@@ -181,9 +183,9 @@ func newSettingsPageState() settingsPageState {
 		CustomThemeAccent:      "#8b7cf6",
 		CustomThemeBackground:  "#111917",
 		CustomThemeSurface:     "#18221F",
-		CustomThemeAccentCol:   ui.Hex("#8b7cf6"),
-		CustomThemeBgCol:       ui.Hex("#111917"),
-		CustomThemeSurfaceCol:  ui.Hex("#18221F"),
+		CustomThemeAccentCol:   style.Hex("#8b7cf6"),
+		CustomThemeBgCol:       style.Hex("#111917"),
+		CustomThemeSurfaceCol:  style.Hex("#18221F"),
 		customSyncedAccentHex:  "#8b7cf6",
 		customSyncedBgHex:      "#111917",
 		customSyncedSurfaceHex: "#18221F",
@@ -206,9 +208,9 @@ func newSettingsPageState() settingsPageState {
 
 // RenderSettings renders the active local Settings section selected in
 // SettingsSidebar, honoring st.Sidebar.SettingsSearch highlight/filter.
-func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string) ui.Element {
-	p.ensureMarkdownLinks(c, st)
-	pal := theme.Current(c)
+func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
+	p.ensureMarkdownLinks(st)
+	pal := theme.Current()
 	ss := &p.Settings
 	if section == "" {
 		section = st.Sidebar.ActiveSettingsSection
@@ -218,64 +220,59 @@ func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string
 	}
 	searchQuery := strings.TrimSpace(st.Sidebar.SettingsSearch)
 
-	root := pageShell(c, "page-settings-"+section)
+	root := pageShell("page-settings-" + section)
 	root.Children(func() {
-		ui.Scroll(c.Key("settings-scroll-"+section)).
+		ui.ScrollView().Key("settings-scroll-"+section).
 			TrackScroll(&ss.Scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space32, theme.Space24, 48, theme.Space24).
+			Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space32, theme.Space24, 48, theme.Space24)).
 			Children(func() {
-				ui.Column(c.Key("settings-center-wrap")).
-					FillWidth().
-					AlignItems(ui.Center).
+				ui.Column().Key("settings-center-wrap").
+					Style(style.Width(style.Fill), style.Align(style.Center)).
 					Children(func() {
-						ui.Column(c.Key("settings-container")).
-							FillWidth().
-							MaxWidth(768).
-							Gap(theme.Space12).
+						ui.Column().Key("settings-container").
+							Style(style.Width(style.Fill), style.MaxWidth(768), style.Gap(theme.Space12)).
 							Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Padding(0, theme.Space4, theme.Space8, theme.Space4).Children(func() {
-									ui.Column(c).Gap(theme.Space4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-										theme.Label(c, theme.Heading, state.SettingsSectionTitle(section), ui.Color{})
-										theme.Label(c, theme.Body, settingsSectionSubtitle(section), pal.TextSecondary)
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Padding(0, theme.Space4, theme.Space8, theme.Space4)).Children(func() {
+									ui.Column().Style(style.Gap(theme.Space4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+										theme.Label(theme.Heading, state.SettingsSectionTitle(section), style.Color{})
+										theme.Label(theme.Body, settingsSectionSubtitle(section), pal.TextSecondary)
 									})
 									if searchQuery != "" {
-										theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Icon: "magnifyingglass", Label: "Filtering: " + searchQuery})
+										theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Icon: "magnifyingglass", Label: "Filtering: " + searchQuery})
 									}
 								})
 
 								switch section {
 								case "appearance":
-									p.renderSettingsAppearance(c, st, searchQuery)
+									p.renderSettingsAppearance(st, searchQuery)
 								case "profile":
-									p.renderSettingsProfile(c, st, searchQuery)
+									p.renderSettingsProfile(st, searchQuery)
 								case "notifications":
-									p.renderSettingsNotifications(c, st, searchQuery)
+									p.renderSettingsNotifications(st, searchQuery)
 								case "shortcuts":
-									p.renderSettingsShortcuts(c, st, searchQuery)
+									p.renderSettingsShortcuts(st, searchQuery)
 								case "models":
-									p.renderSettingsProvidersModels(c, st, searchQuery)
+									p.renderSettingsProvidersModels(st, searchQuery)
 								case "projects":
-									p.renderSettingsProjectsWorktrees(c, st, searchQuery)
+									p.renderSettingsProjectsWorktrees(st, searchQuery)
 								case "mcp", "skills":
-									renderSettingsMovedToDriveCard(c, st, section)
+									renderSettingsMovedToDriveCard(st, section)
 								case "devices":
-									p.renderSettingsMachinesAndSandboxes(c, st, searchQuery)
+									p.renderSettingsMachinesAndSandboxes(st, searchQuery)
 								case "import":
-									p.renderSettingsImport(c, st, searchQuery)
+									p.renderSettingsImport(st, searchQuery)
 								case "instructions":
-									p.renderSettingsInstructions(c, st, searchQuery)
+									p.renderSettingsInstructions(st, searchQuery)
 								case "threads":
-									p.renderSettingsThreads(c, st, searchQuery)
+									p.renderSettingsThreads(st, searchQuery)
 								case "git":
-									p.renderSettingsGit(c, st, searchQuery)
+									p.renderSettingsGit(st, searchQuery)
 								case "issue-states":
-									p.renderSettingsIssueStates(c, st, searchQuery)
+									p.renderSettingsIssueStates(st, searchQuery)
 								case "usage":
-									p.renderSettingsUsage(c, st, searchQuery)
+									p.renderSettingsUsage(st, searchQuery)
 								default:
-									p.renderSettingsGeneral(c, st, searchQuery)
+									p.renderSettingsGeneral(st, searchQuery)
 								}
 							})
 					})
@@ -325,41 +322,38 @@ func settingsSectionSubtitle(section string) string {
 // settingRowItem renders one row of a settings card: a BodyStrong label and
 // a Small description on the left, the control right-aligned and centered.
 // A row that matches the sidebar search gets a faint accent wash.
-func settingRowItem(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
-	pal := theme.Current(c)
+func settingRowItem(key, title, desc, keywords, searchQuery string, control func()) {
+	pal := theme.Current()
 	matched := searchQuery != "" && matchesQuery(searchQuery, title, desc, keywords)
 
-	row := ui.Row(c.Key("set-row-"+key)).
-		FillWidth().
-		MinHeight(56).
-		Padding(theme.Space12, theme.Space16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space24)
+	row := ui.Row().Key("set-row-"+key).
+		Style(style.Width(style.Fill), style.MinHeight(56), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space24))
 	if matched {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(pal.Accent.Alpha(0.07))
 	}
 	row.Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-				theme.Label(c, theme.BodyStrong, title, ui.Color{})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+				theme.Label(theme.BodyStrong, title, style.Color{})
 				if matched {
-					theme.TonalChip(c, theme.ToneAccent, "Match")
+					theme.TonalChip(theme.ToneAccent, "Match")
 				}
 			})
 			if desc != "" {
-				theme.Label(c, theme.Small, desc, pal.TextSecondary).MaxWidth(settingsDescWidth)
+				theme.Label(theme.Small, desc, pal.TextSecondary).MaxWidth(settingsDescWidth)
 			}
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if control != nil {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Children(control)
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(control)
 		}
 	})
 }
 
-func settingRowCard(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
-	setCard(c, "set-card-"+key, func() {
-		settingRowItem(c, key, title, desc, keywords, searchQuery, control)
+func settingRowCard(key, title, desc, keywords, searchQuery string, control func()) {
+	setCard("set-card-"+key, func() {
+		settingRowItem(key, title, desc, keywords, searchQuery, control)
 	})
 }
 
@@ -479,7 +473,7 @@ func (p *Pages) editorSnapshot(pref string) editorSnapshot {
 // will actually use and lists only installed editors. The first option,
 // "<Editor> (auto)", clears the preference so Nova picks the first
 // installed editor.
-func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q string) {
+func (p *Pages) renderExternalEditorSetting(st *state.AppState, q string) {
 	pref := strings.TrimSpace(st.Preferences.ExternalEditor)
 	snap := p.editorSnapshot(pref)
 
@@ -507,8 +501,11 @@ func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q
 		desc = fmt.Sprintf("%s is not installed; using %s.", pref, snap.effective.Editor.Name)
 	}
 
-	settingRowItem(c, "gen-ext-editor", "External editor", desc, "vscode code cursor zed windsurf editor", q, func() {
-		if ui.Select(c.Key("set-ext-editor"), &cur, options).Width(150).Height(28).Changed() {
+	settingRowItem("gen-ext-editor", "External editor", desc, "vscode code cursor zed windsurf editor", q, func() {
+		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep cur in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Select(&cur, options).Key("set-ext-editor").Style(style.Width(150), style.Height(28)).Changed() {
 			if cur == autoLabel {
 				st.Preferences.ExternalEditor = ""
 			} else {
@@ -519,14 +516,16 @@ func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q
 	})
 }
 
-func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q string) {
-	setGroupTitle(c, "Workspace & navigation", nil)
-	setCard(c, "set-gen-nav-card", func() {
+func (p *Pages) renderSettingsGeneral(st *state.AppState, q string) {
+	c := ui.Current()
+	setGroupTitle("Workspace & navigation", nil)
+	setCard("set-gen-nav-card", func() {
 		layoutIdx := 0
 		if st.Sidebar.Mode == state.SidebarSplit {
 			layoutIdx = 1
 		}
-		settingRowItem(c, "gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, func() {
+		settingRowItem("gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, func() {
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			if theme.Segmented(c.Key("set-sb-layout"), &layoutIdx, "Hybrid", "Split").Changed() {
 				if layoutIdx == 1 {
 					st.Preferences.SidebarLayout = string(state.SidebarSplit)
@@ -541,23 +540,23 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 		if st.Sidebar.NavPosition == state.NavTop {
 			navIdx = 1
 		}
-		settingRowItem(c, "gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, func() {
+		settingRowItem("gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, func() {
 			if theme.Segmented(c.Key("set-pages-pos"), &navIdx, "Bottom Bar", "Top List").Changed() {
 				st.Preferences.PagesAtTop = navIdx == 1
 				persistPrefs(st)
 			}
 		})
 
-		p.renderExternalEditorSetting(c, st, q)
+		p.renderExternalEditorSetting(st, q)
 	})
 
-	setGroupTitle(c, "Composer & runtime", nil)
-	setCard(c, "set-gen-run-card", func() {
+	setGroupTitle("Composer & runtime", nil)
+	setCard("set-gen-run-card", func() {
 		submitIdx := 0
 		if st.Preferences.SubmitBehavior == "cmd_enter" {
 			submitIdx = 1
 		}
-		settingRowItem(c, "gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, func() {
+		settingRowItem("gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, func() {
 			if theme.Segmented(c.Key("set-submit-mode"), &submitIdx, "Enter", "⌘+Enter").Changed() {
 				if submitIdx == 1 {
 					st.Preferences.SubmitBehavior = "cmd_enter"
@@ -568,14 +567,18 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			}
 		})
 
-		settingRowItem(c, "gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, func() {
-			if ui.Switch(c.Key("set-keep-awake"), &st.Preferences.KeepAwake).Changed() {
+		settingRowItem("gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.KeepAwake in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&st.Preferences.KeepAwake).Key("set-keep-awake").Changed() {
 				persistPrefs(st)
 			}
 		})
 
 		settingRowItem(
-			c,
+
 			"gen-compact-before-expire",
 			"Compact before cache expires",
 			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity).",
@@ -583,14 +586,17 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			q,
 			func() {
 				compactPtr := ensureBoolPref(&st.Preferences.CompactBeforeExpire, true)
-				if ui.Switch(c.Key("set-compact-before-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(compactPtr).Key("set-compact-before-expire").Label("Toggle Compact before cache expires").Changed() {
 					persistPrefs(st)
 				}
 			},
 		)
 
 		settingRowItem(
-			c,
+
 			"gen-prompt-suggestions",
 			"Suggest next prompt",
 			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn. Press Tab to fill, Esc to dismiss.",
@@ -598,14 +604,17 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			q,
 			func() {
 				sugPtr := ensureBoolPref(&st.Preferences.PromptSuggestions, true)
-				if ui.Switch(c.Key("set-prompt-suggestions"), sugPtr).Label("Toggle Suggest next prompt").Changed() {
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(sugPtr).Key("set-prompt-suggestions").Label("Toggle Suggest next prompt").Changed() {
 					persistPrefs(st)
 				}
 			},
 		)
 
 		settingRowItem(
-			c,
+
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
 			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
@@ -613,14 +622,17 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			q,
 			func() {
 				resumePtr := ensureBoolPref(&st.Preferences.AutoResumeAfterLimit, false)
-				if ui.Switch(c.Key("set-auto-resume-limit"), resumePtr).Label("Toggle Resume after usage limit resets").Changed() {
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(resumePtr).Key("set-auto-resume-limit").Label("Toggle Resume after usage limit resets").Changed() {
 					persistPrefs(st)
 				}
 			},
 		)
 
 		settingRowItem(
-			c,
+
 			"gen-cli-updates",
 			"Check for CLI updates",
 			"Check connected servers periodically for newer Anthropic, OpenAI, and Google CLI releases.",
@@ -628,14 +640,17 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			q,
 			func() {
 				checkPtr := ensureBoolPref(&st.Preferences.CheckCLIUpdates, true)
-				if ui.Switch(c.Key("set-check-cli-updates"), checkPtr).Label("Toggle Check for CLI updates").Changed() {
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(checkPtr).Key("set-check-cli-updates").Label("Toggle Check for CLI updates").Changed() {
 					persistPrefs(st)
 				}
 				checkLbl := "Check now"
 				if st.CLIUpdatesLoading {
 					checkLbl = "Checking…"
 				}
-				btn := setButton(c, "set-cli-check-now", "arrow.clockwise", checkLbl, false, func() {
+				btn := setButton("set-cli-check-now", "arrow.clockwise", checkLbl, false, func() {
 					checkCLIUpdatesNow(st)
 				}).Label("Check now")
 				if st.CLIUpdatesLoading {
@@ -644,16 +659,17 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			},
 		)
 
-		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, func() {
-			setField(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Placeholder("~/.glitched-nova/worktrees")
-			setButton(c, "set-wt-save", "checkmark", "Save", false, func() {
+		settingRowItem("gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.WorktreeFolder).Style(style.Width(220)).Placeholder("~/.glitched-nova/worktrees")
+			setButton("set-wt-save", "checkmark", "Save", false, func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
 			})
 		})
 
 		settingRowItem(
-			c,
+
 			"gen-use-rift-worktrees",
 			"Use Rift for worktrees",
 			"Create isolated copy-on-write workspaces with anomalyco/rift (APFS/btrfs/reflinks) instead of git worktree add. Requires the rift CLI (npm install -g rift-snapshot).",
@@ -662,12 +678,16 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			func() {
 				if st.DaemonInfo != nil {
 					if st.DaemonInfo.RiftAvailable {
-						theme.TonalChip(c, theme.ToneSuccess, "rift installed")
+						theme.TonalChip(theme.ToneSuccess, "rift installed")
 					} else {
-						theme.NeutralChip(c, "rift not found")
+						theme.NeutralChip("rift not found")
 					}
 				}
-				if ui.Switch(c.Key("set-use-rift-worktrees"), &st.Preferences.UseRiftWorktrees).Label("Toggle Use Rift for worktrees").Changed() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.UseRiftWorktrees in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(&st.Preferences.UseRiftWorktrees).Key("set-use-rift-worktrees").Label("Toggle Use Rift for worktrees").Changed() {
 					persistPrefs(st)
 				}
 			},
@@ -677,8 +697,8 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 // --- 2. Appearance ---
 
-func syncColorDraft(hexStr *string, syncedHex *string, col *ui.Color, fallback ui.Color) {
-	if *col == (ui.Color{}) {
+func syncColorDraft(hexStr *string, syncedHex *string, col *style.Color, fallback style.Color) {
+	if *col == (style.Color{}) {
 		*col = parseColorOr(*hexStr, fallback)
 	}
 	if *hexStr != *syncedHex {
@@ -689,8 +709,9 @@ func syncColorDraft(hexStr *string, syncedHex *string, col *ui.Color, fallback u
 	}
 }
 
-func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsAppearance(st *state.AppState, q string) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
 	syncColorDraft(&ss.CustomThemeAccent, &ss.customSyncedAccentHex, &ss.CustomThemeAccentCol, pal.Accent)
@@ -702,7 +723,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 	var resetAction func()
 	if st.HasCustomThemeColors() {
 		resetAction = func() {
-			setButton(c, "app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
+			setButton("app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
 				st.ClearCustomThemeColors()
 				st.Preferences.ActiveThemeID = theme.DefaultThemePresetID
 				st.Accent = theme.DefaultAccentName
@@ -715,12 +736,12 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 	}
 
 	// Coordinated Themes preset gallery with implicit Glitched default and folded Custom card
-	setGroupTitle(c, "Themes", resetAction)
-	ui.Column(c.Key("set-themes-card")).FillWidth().Gap(theme.Space12).Children(func() {
-		theme.Label(c, theme.Small, "Choose a coordinated canvas, surface, and accent palette, or create a custom theme.", pal.TextSecondary).
+	setGroupTitle("Themes", resetAction)
+	ui.Column().Key("set-themes-card").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+		theme.Label(theme.Small, "Choose a coordinated canvas, surface, and accent palette, or create a custom theme.", pal.TextSecondary).
 			Padding(0, theme.Space4)
 
-		ui.Row(c.Key("set-themes-grid")).FillWidth().Wrap().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
+		ui.Row().Key("set-themes-grid").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
 			for _, tp := range theme.BuiltInPresets {
 				preset := tp
 				isActive := strings.EqualFold(activePresetID, preset.ID)
@@ -728,7 +749,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
 				accCol := parseColorOr(preset.AccentHex, pal.Accent)
 				hexPreview := preset.BgHex + " · " + preset.AccentHex
-				renderSettingsThemeCard(c, preset.ID, preset.Name, preset.Tagline, hexPreview, preset.Appearance, bgCol, surfCol, accCol, isActive, func() {
+				renderSettingsThemeCard(preset.ID, preset.Name, preset.Tagline, hexPreview, preset.Appearance, bgCol, surfCol, accCol, isActive, func() {
 					ss.CustomThemeOpen = false
 					applyThemePreset(st, preset)
 				})
@@ -742,7 +763,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			}
 			customHexPreview := nonEmpty(strings.TrimSpace(ss.CustomThemeBackground), "#111917") + " · " + nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
 			renderSettingsThemeCard(
-				c,
+
 				"custom",
 				"Custom",
 				"Pick your own accent, background, and surface colors.",
@@ -759,14 +780,16 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		})
 
 		// Inline custom theme editor with native color wells.
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.CustomThemeOpen {
-			setBox(c, "app-custom-theme-inline").
+			setBox("app-custom-theme-inline").
 				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-						theme.Label(c, theme.BodyStrong, "Custom Theme", ui.Color{})
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+						theme.Label(theme.BodyStrong, "Custom Theme", style.Color{})
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 							theme.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
-							setPrimaryButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
+							setPrimaryButton("ct-apply", "checkmark", "Apply & Save", func() {
 								appMode := "light"
 								if ss.CustomThemeMode == 1 {
 									appMode = "dark"
@@ -805,21 +828,26 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 						})
 					})
 
-					setField(c.Key("ct-name"), &ss.CustomThemeName).
-						FillWidth().
+					// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+					setField(&ss.CustomThemeName).
+						Style(style.Width(style.Fill)).
 						Placeholder("Theme name").
 						Label("Custom theme name")
 
-					ui.Row(c).FillWidth().Gap(theme.Space12).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Grow(1).Gap(theme.Space4).Children(func() {
-							setFieldLabel(c, "Accent")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								if ui.ColorWell(c.Key("ct-accent-well"), &ss.CustomThemeAccentCol).Label("Accent color").Changed() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
+							setFieldLabel("Accent")
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								// TODO(mygo 1.0): ui.ColorWell takes a signal in 1.0, not a pointer: keep ss.CustomThemeAccentCol in a *ui.Signal and pass it
+								// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+								if ui.ColorWell(&ss.CustomThemeAccentCol).Key("ct-accent-well").Label("Accent color").Changed() {
 									ss.CustomThemeAccent = theme.FormatHex(ss.CustomThemeAccentCol)
 									ss.customSyncedAccentHex = ss.CustomThemeAccent
 								}
-								if setMonoField(c.Key("ct-accent"), &ss.CustomThemeAccent).
-									Grow(1).
+								// TODO(mygo 1.0): setMonoField no longer takes a context: give the key to the element it makes with .Key
+								// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+								if setMonoField(&ss.CustomThemeAccent).
+									Style(style.Grow(1)).
 									Placeholder("#8b7cf6").
 									Label("Accent hex").
 									Changed() {
@@ -831,15 +859,19 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 							})
 						})
 
-						ui.Column(c).Grow(1).Gap(theme.Space4).Children(func() {
-							setFieldLabel(c, "Background")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								if ui.ColorWell(c.Key("ct-bg-well"), &ss.CustomThemeBgCol).Label("Background color").Changed() {
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
+							setFieldLabel("Background")
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								// TODO(mygo 1.0): ui.ColorWell takes a signal in 1.0, not a pointer: keep ss.CustomThemeBgCol in a *ui.Signal and pass it
+								// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+								if ui.ColorWell(&ss.CustomThemeBgCol).Key("ct-bg-well").Label("Background color").Changed() {
 									ss.CustomThemeBackground = theme.FormatHex(ss.CustomThemeBgCol)
 									ss.customSyncedBgHex = ss.CustomThemeBackground
 								}
-								if setMonoField(c.Key("ct-bg"), &ss.CustomThemeBackground).
-									Grow(1).
+								// TODO(mygo 1.0): setMonoField no longer takes a context: give the key to the element it makes with .Key
+								// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+								if setMonoField(&ss.CustomThemeBackground).
+									Style(style.Grow(1)).
 									Placeholder("#111917").
 									Label("Background hex").
 									Changed() {
@@ -851,15 +883,19 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 							})
 						})
 
-						ui.Column(c).Grow(1).Gap(theme.Space4).Children(func() {
-							setFieldLabel(c, "Surface")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								if ui.ColorWell(c.Key("ct-surface-well"), &ss.CustomThemeSurfaceCol).Label("Surface color").Changed() {
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
+							setFieldLabel("Surface")
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								// TODO(mygo 1.0): ui.ColorWell takes a signal in 1.0, not a pointer: keep ss.CustomThemeSurfaceCol in a *ui.Signal and pass it
+								// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+								if ui.ColorWell(&ss.CustomThemeSurfaceCol).Key("ct-surface-well").Label("Surface color").Changed() {
 									ss.CustomThemeSurface = theme.FormatHex(ss.CustomThemeSurfaceCol)
 									ss.customSyncedSurfaceHex = ss.CustomThemeSurface
 								}
-								if setMonoField(c.Key("ct-surface"), &ss.CustomThemeSurface).
-									Grow(1).
+								// TODO(mygo 1.0): setMonoField no longer takes a context: give the key to the element it makes with .Key
+								// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+								if setMonoField(&ss.CustomThemeSurface).
+									Style(style.Grow(1)).
 									Placeholder("#18221F").
 									Label("Surface hex").
 									Changed() {
@@ -875,8 +911,8 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		}
 	})
 
-	setGroupTitle(c, "Appearance & typography", nil)
-	setCard(c, "set-app-card", func() {
+	setGroupTitle("Appearance & typography", nil)
+	setCard("set-app-card", func() {
 		modeIdx := 0
 		switch st.ThemeMode {
 		case "light":
@@ -884,7 +920,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		case "dark":
 			modeIdx = 2
 		}
-		settingRowItem(c, "app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, func() {
+		settingRowItem("app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, func() {
 			if theme.Segmented(c.Key("set-theme-mode"), &modeIdx, "System", "Light", "Dark").Changed() {
 				modes := []string{"system", "light", "dark"}
 				st.SetThemeMode(modes[modeIdx])
@@ -894,8 +930,11 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 
 		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
 		curSize := fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
-		settingRowItem(c, "app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, func() {
-			if ui.Select(c.Key("set-code-font"), &curSize, fontSizes).Width(90).Height(28).Changed() {
+		settingRowItem("app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curSize in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&curSize, fontSizes).Key("set-code-font").Style(style.Width(90), style.Height(28)).Changed() {
 				if v, err := strconv.ParseFloat(curSize, 32); err == nil {
 					st.Preferences.CodeFontSize = float32(v)
 					persistPrefs(st)
@@ -907,7 +946,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		if st.Preferences.DiffLayout == "unified" {
 			diffIdx = 1
 		}
-		settingRowItem(c, "app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, func() {
+		settingRowItem("app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, func() {
 			if theme.Segmented(c.Key("set-diff-layout"), &diffIdx, "Split", "Unified").Changed() {
 				if diffIdx == 1 {
 					st.Preferences.DiffLayout = "unified"
@@ -936,23 +975,22 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			}
 		}
 		bgMatched := q != "" && matchesQuery(q, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
-		bgBlock := ui.Column(c.Key("set-row-app-bg")).
-			FillWidth().
-			Padding(theme.Space12, theme.Space16).
-			Gap(theme.Space12)
+		bgBlock := ui.Column().Key("set-row-app-bg").
+			Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space12))
 		if bgMatched {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			bgBlock.Background(pal.Accent.Alpha(0.07))
 		}
 		bgBlock.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Wrap().Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).Basis(240).Gap(theme.Space2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-						theme.Label(c, theme.BodyStrong, "Background", ui.Color{})
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(240), style.Gap(theme.Space2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+						theme.Label(theme.BodyStrong, "Background", style.Color{})
 						if bgMatched {
-							theme.TonalChip(c, theme.ToneAccent, "Match")
+							theme.TonalChip(theme.ToneAccent, "Match")
 						}
 					})
-					theme.Label(c, theme.Small, "Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.", pal.TextSecondary).
+					theme.Label(theme.Small, "Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.", pal.TextSecondary).
 						MaxWidth(settingsDescWidth)
 				})
 				if theme.Segmented(c.Key("set-bg-mode"), &bgIdx, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
@@ -965,22 +1003,24 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				}
 			})
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if activeBg == theme.BgEffectImage {
 				if !ss.BackgroundOpacityLoaded {
 					ss.BackgroundOpacityDraft = float64(st.Preferences.EffectiveBackgroundImageOpacity())
 					ss.BackgroundOpacityLoaded = true
 				}
-				setInset(c, "set-bg-image-controls").
+				setInset("set-bg-image-controls").
 					Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-							imgIn := setMonoField(c.Key("set-bg-image-path"), &st.Preferences.BackgroundImage).
-								Grow(1).
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							// TODO(mygo 1.0): setMonoField no longer takes a context: give the key to the element it makes with .Key
+							imgIn := setMonoField(&st.Preferences.BackgroundImage).
+								Style(style.Grow(1)).
 								Placeholder("/path/to/wallpaper.png").
 								Label("Background image path")
-							if imgIn.Submitted() {
+							imgIn.OnSubmit(func() {
 								persistPrefs(st)
-							}
-							setButton(c, "set-bg-image-browse", "photo", "Browse…", false, func() {
+							})
+							setButton("set-bg-image-browse", "photo", "Browse…", false, func() {
 								pickFn := OnPickBackgroundImage
 								if pickFn == nil {
 									pickFn = p.OnBrowseFile
@@ -999,23 +1039,25 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 									st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
 								}
 							})
-							setButton(c, "set-bg-image-clear", "xmark", "Clear", false, func() {
+							setButton("set-bg-image-clear", "xmark", "Clear", false, func() {
 								st.Preferences.BackgroundImage = ""
 								persistPrefs(st)
 							})
 						})
 
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space12).Children(func() {
-							theme.Label(c, theme.SmallStrong, "Opacity", pal.TextSecondary)
-							if ui.Slider(c.Key("set-bg-image-opacity"), &ss.BackgroundOpacityDraft, 0.05, 0.85).
-								Grow(1).
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+							theme.Label(theme.SmallStrong, "Opacity", pal.TextSecondary)
+							// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep ss.BackgroundOpacityDraft in a *ui.Signal and pass it
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+							if ui.Slider(&ss.BackgroundOpacityDraft, 0.05, 0.85).Key("set-bg-image-opacity").
+								Style(style.Grow(1)).
 								Label("Background image opacity").
 								Changed() {
 								st.Preferences.BackgroundImageOpacity = float32(ss.BackgroundOpacityDraft)
 								persistPrefs(st)
 							}
 							pct := int(math.Round(ss.BackgroundOpacityDraft * 100))
-							theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d%%", pct), pal.TextSecondary)).Width(38)
+							theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d%%", pct), pal.TextSecondary)).Width(38)
 						})
 					})
 			}
@@ -1024,14 +1066,14 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 }
 
 func renderSettingsThemeCard(
-	c *ui.Context,
+
 	id, name, tagline, hexPreview, appearance string,
-	bgCol, surfCol, accCol ui.Color,
+	bgCol, surfCol, accCol style.Color,
 	isActive bool,
 	onClick func(),
 ) {
-	pal := theme.Current(c)
-	card := theme.CardButton(c, "set-theme-"+id).
+	pal := theme.Current()
+	card := theme.CardButton("set-theme-"+id).
 		Column().
 		Grow(1).
 		Basis(220).
@@ -1044,26 +1086,26 @@ func renderSettingsThemeCard(
 	}
 	card.OnClick(onClick)
 	card.Children(func() {
-		themeMiniature(c, appearance, bgCol, surfCol, accCol)
-		ui.Column(c).FillWidth().Gap(theme.Space2).Padding(0, theme.Space4).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-				theme.Label(c, theme.BodyStrong, name, ui.Color{}).SingleLine()
+		themeMiniature(appearance, bgCol, surfCol, accCol)
+		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2), style.Padding(0, theme.Space4)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+				theme.Label(theme.BodyStrong, name, style.Color{}).SingleLine()
 				mode := "dark"
 				if appearance == "light" {
 					mode = "light"
 				}
-				theme.Label(c, theme.Small, mode, pal.TextMuted).SingleLine()
+				theme.Label(theme.Small, mode, pal.TextMuted).SingleLine()
 			})
 			if tagline != "" {
-				theme.Label(c, theme.Small, tagline, pal.TextSecondary).MaxLines(2)
+				theme.Label(theme.Small, tagline, pal.TextSecondary).MaxLines(2)
 			}
 		})
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space6).Padding(0, theme.Space4).Children(func() {
-			theme.Label(c, theme.Small, hexPreview, pal.TextFaint).Font("monospace").SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
+			theme.Label(theme.Small, hexPreview, pal.TextFaint).Font("monospace").SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if isActive {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
-					theme.Icon(c, "checkmark.circle.fill", theme.IconControl, pal.Accent)
-					theme.Label(c, theme.SmallStrong, "Active", pal.AccentInk).SingleLine()
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
+					theme.Icon("checkmark.circle.fill", theme.IconControl, pal.Accent)
+					theme.Label(theme.SmallStrong, "Active", pal.AccentInk).SingleLine()
 				})
 			}
 		})
@@ -1072,50 +1114,42 @@ func renderSettingsThemeCard(
 
 // themeMiniature draws a small window in a preset's own palette: chrome with
 // a sidebar, the panel above it, a card with a line of text and the accent.
-func themeMiniature(c *ui.Context, appearance string, bgCol, surfCol, accCol ui.Color) {
+func themeMiniature(appearance string, bgCol, surfCol, accCol style.Color) {
 	base := theme.DarkPalette(accCol)
 	if appearance == "light" {
 		base = theme.LightPalette(accCol)
 	}
 	mp := theme.ApplyPaletteOverrides(base, theme.Overrides{Accent: accCol, Background: bgCol, Surface: surfCol})
-	ui.Row(c).
-		FillWidth().
-		Height(64).
-		Padding(theme.Space6).
-		Gap(theme.Space6).
-		Radius(theme.RowRadius).
-		Background(mp.Chrome).
-		Border(theme.HairlineWidth, mp.Border).
-		Clip().
+	// TODO(mygo 1.0): .Background(mp.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(mp.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().
+		Style(style.Width(style.Fill), style.Height(64), style.Padding(theme.Space6), style.Gap(theme.Space6), style.Radius(theme.RowRadius), style.Background(mp.Chrome), style.BorderWidth(theme.HairlineWidth), style.BorderColor(mp.Border), style.Overflow(style.Clip)).
 		Children(func() {
-			ui.Column(c).Width(26).Gap(theme.Space4).Padding(theme.Space4, theme.Space2).Children(func() {
-				ui.Box(c).FillWidth().Height(4).Radius(2).Background(mp.Accent)
+			ui.Column().Style(style.Width(26), style.Gap(theme.Space4), style.Padding(theme.Space4, theme.Space2)).Children(func() {
+				// TODO(mygo 1.0): .Background(mp.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(mp.Accent))
 				for _, w := range []float32{18, 14, 20} {
-					ui.Box(c).Width(w).Height(4).Radius(2).Background(mp.TextFaint.Alpha(0.6))
+					// TODO(mygo 1.0): .Width(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Background(mp.TextFaint.Alpha(0.6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Width(w), style.Height(4), style.Radius(2), style.Background(mp.TextFaint.Alpha(0.6)))
 				}
 			})
-			ui.Column(c).
-				Grow(1).
-				Padding(theme.Space6, theme.Space8).
-				Gap(theme.Space4).
-				Radius(theme.ControlRadius).
-				Background(mp.Panel).
-				Border(theme.HairlineWidth, mp.PanelBorder).
+			// TODO(mygo 1.0): .Background(mp.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(mp.PanelBorder) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().
+				Style(style.Grow(1), style.Padding(theme.Space6, theme.Space8), style.Gap(theme.Space4), style.Radius(theme.ControlRadius), style.Background(mp.Panel), style.BorderWidth(theme.HairlineWidth), style.BorderColor(mp.PanelBorder)).
 				Children(func() {
-					theme.Label(c, theme.SmallStrong, "Aa", mp.Text).SingleLine()
-					ui.Row(c).
-						FillWidth().
-						Height(18).
-						Padding(0, theme.Space6).
-						Gap(theme.Space6).
-						AlignItems(ui.Center).
-						Radius(theme.KbdRadius).
-						Background(mp.Card).
-						Border(theme.HairlineWidth, mp.Border).
+					theme.Label(theme.SmallStrong, "Aa", mp.Text).SingleLine()
+					// TODO(mygo 1.0): .Background(mp.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Border(mp.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Row().
+						Style(style.Width(style.Fill), style.Height(18), style.Padding(0, theme.Space6), style.Gap(theme.Space6), style.Align(style.Center), style.Radius(theme.KbdRadius), style.Background(mp.Card), style.BorderWidth(theme.HairlineWidth), style.BorderColor(mp.Border)).
 						Children(func() {
-							ui.Box(c).Width(40).Height(4).Radius(2).Background(mp.TextMuted.Alpha(0.7))
-							ui.Box(c).Grow(1)
-							ui.Box(c).Width(18).Height(10).Radius(theme.PillRadius).Background(mp.Accent)
+							// TODO(mygo 1.0): .Background(mp.TextMuted.Alpha(0.7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Width(40), style.Height(4), style.Radius(2), style.Background(mp.TextMuted.Alpha(0.7)))
+							ui.Box().Style(style.Grow(1))
+							// TODO(mygo 1.0): .Background(mp.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Width(18), style.Height(10), style.Radius(theme.PillRadius), style.Background(mp.Accent))
 						})
 				})
 		})
@@ -1123,15 +1157,17 @@ func themeMiniature(c *ui.Context, appearance string, bgCol, surfCol, accCol ui.
 
 // --- 3. Profile ---
 
-func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q string) {
-	setGroupTitle(c, "Local author identity", nil)
-	setCard(c, "set-prof-card", func() {
-		settingRowItem(c, "prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
-			setField(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Placeholder("Local Developer")
+func (p *Pages) renderSettingsProfile(st *state.AppState, q string) {
+	setGroupTitle("Local author identity", nil)
+	setCard("set-prof-card", func() {
+		settingRowItem("prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.UserName).Style(style.Width(240)).Placeholder("Local Developer")
 		})
-		settingRowItem(c, "prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, func() {
-			setField(c.Key("set-prof-email"), &st.Preferences.UserEmail).Width(240).Placeholder("dev@localhost")
-			setPrimaryButton(c, "set-prof-save", "checkmark", "Save", func() {
+		settingRowItem("prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.UserEmail).Style(style.Width(240)).Placeholder("dev@localhost")
+			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Profile saved", st.Preferences.UserName)
 			})
@@ -1141,17 +1177,21 @@ func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q strin
 
 // --- 4. Notifications & macOS Permissions (plugins/permissionflow) ---
 
-func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsNotifications(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 	if ss.PermStatuses == nil {
 		ss.PermStatuses = make(map[permissionflow.Permission]permissionflow.Status)
 	}
 
-	setGroupTitle(c, "Alerts & sound", nil)
-	setCard(c, "set-notif-card", func() {
-		settingRowItem(c, "notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, func() {
-			if ui.Switch(c.Key("set-sys-notif"), &st.Preferences.SystemNotifications).Changed() {
+	setGroupTitle("Alerts & sound", nil)
+	setCard("set-notif-card", func() {
+		settingRowItem("notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.SystemNotifications in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&st.Preferences.SystemNotifications).Key("set-sys-notif").Changed() {
 				persistPrefs(st)
 			}
 		})
@@ -1166,8 +1206,11 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 		if curSound == "" {
 			curSound = "none"
 		}
-		settingRowItem(c, "notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, func() {
-			if ui.Select(c.Key("set-comp-sound"), &curSound, soundOptions).Width(130).Height(28).Changed() {
+		settingRowItem("notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curSound in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&curSound, soundOptions).Key("set-comp-sound").Style(style.Width(130), style.Height(28)).Changed() {
 				if curSound == "none" {
 					st.Preferences.CompletionSound = ""
 				} else {
@@ -1175,7 +1218,7 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 				}
 				persistPrefs(st)
 			}
-			setButton(c, "set-test-sound", "bolt", "Test Sound", false, func() {
+			setButton("set-test-sound", "bolt", "Test Sound", false, func() {
 				name := st.Preferences.CompletionSound
 				if name == "" {
 					name = "chime"
@@ -1208,35 +1251,32 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 		ss.PermChecked = true
 	}
 
-	setGroupTitle(c, "macOS System Permissions", func() {
-		setButton(c, "perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
+	setGroupTitle("macOS System Permissions", func() {
+		setButton("perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
 			checkAll()
 			st.PushToast(state.ToastInfo, "Permissions checked", "Updated macOS TCC permission status")
 		})
 	})
-	setCard(c, "notif-permflow-card", func() {
+	setCard("notif-permflow-card", func() {
 		for _, perm := range perms {
 			pr := perm
 			status := ss.PermStatuses[pr]
 			tone := permissionTone(status)
 			fg := pal.Tone(tone).Solid
-			ui.Row(c.Key("perm-row-"+string(pr))).
-				FillWidth().
-				Padding(theme.Space12, theme.Space16).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
+			ui.Row().Key("perm-row-"+string(pr)).
+				Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween)).
 				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-						theme.Icon(c, "shield", theme.IconControl, fg)
-						theme.BodyStrong.Apply(ui.Text(c, pr.Title())).TextColor(pal.Text)
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						theme.Icon("shield", theme.IconControl, fg)
+						theme.BodyStrong.Apply(ui.Text(pr.Title())).TextColor(pal.Text)
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
 						label := status.String()
 						if !ss.PermChecked {
 							label = "not checked"
 						}
-						theme.TonalChip(c, tone, label)
-						setButton(c, "perm-open-"+string(pr), "gearshape", "System Settings", false, func() {
+						theme.TonalChip(tone, label)
+						setButton("perm-open-"+string(pr), "gearshape", "System Settings", false, func() {
 							if p.OpenPermSetting != nil {
 								_ = p.OpenPermSetting(pr)
 								return
@@ -1296,22 +1336,27 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 	}
 }
 
-func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsShortcuts(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 	if len(st.Preferences.Shortcuts) == 0 {
 		st.Preferences.Shortcuts = defaultShortcutsCatalog()
 	}
 
-	settingRowCard(c, "sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, func() {
-		if ui.Switch(c.Key("set-opt-meta"), &st.Preferences.OptionAsMeta).Changed() {
+	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, func() {
+		// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.OptionAsMeta in a *ui.Signal and pass it
+		// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Switch(&st.Preferences.OptionAsMeta).Key("set-opt-meta").Changed() {
 			persistPrefs(st)
 		}
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-		setField(c.Key("sc-search"), &ss.ShortcutSearch).Width(260).Placeholder("Search shortcuts...")
-		setButton(c, "sc-reset", "arrow.clockwise", "Reset Defaults", false, func() {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+		// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+		setField(&ss.ShortcutSearch).Style(style.Width(260)).Placeholder("Search shortcuts...")
+		setButton("sc-reset", "arrow.clockwise", "Reset Defaults", false, func() {
 			st.Preferences.Shortcuts = defaultShortcutsCatalog()
 			ss.RebindingAction = ""
 			persistPrefs(st)
@@ -1324,24 +1369,26 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 		filterQ = q
 	}
 
-	setCard(c, "sc-list-card", func() {
+	setCard("sc-list-card", func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i := range st.Preferences.Shortcuts {
 			sc := &st.Preferences.Shortcuts[i]
 			if filterQ != "" && !matchesQuery(filterQ, sc.Label, sc.Action, sc.Category, sc.Keys) {
 				continue
 			}
 			act := sc.Action
-			setListItem(c, "sc-row-"+act).
-				Padding(theme.Space6, theme.Space16).
+			setListItem("sc-row-" + act).
+				Style(style.Padding(theme.Space6, theme.Space16)).
 				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space12).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						theme.Label(c, theme.BodyStrong, sc.Label, ui.Color{}).SingleLine()
-						theme.Label(c, theme.Small, sc.Category, pal.TextMuted).SingleLine()
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).SingleLine()
+						theme.Label(theme.Small, sc.Category, pal.TextMuted).SingleLine()
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 						if ss.RebindingAction == act {
-							setField(c.Key("sc-rebind-in-"+act), &ss.RebindDraftKeys).Width(120)
-							setPrimaryButton(c, "sc-rebind-save-"+act, "checkmark", "Set", func() {
+							// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+							setField(&ss.RebindDraftKeys).Style(style.Width(120))
+							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if strings.TrimSpace(ss.RebindDraftKeys) != "" {
 									sc.Keys = strings.TrimSpace(ss.RebindDraftKeys)
 									persistPrefs(st)
@@ -1349,8 +1396,8 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 								ss.RebindingAction = ""
 							})
 						} else {
-							shortcutKeycaps(c, sc.Keys)
-							setAction(c, "sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
+							shortcutKeycaps(sc.Keys)
+							setAction("sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
 								ss.RebindingAction = act
 								ss.RebindDraftKeys = sc.Keys
 							})
@@ -1362,9 +1409,9 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 }
 
 // shortcutKeycaps draws "Cmd+Shift+T" as one keycap per key: ⌘ ⇧ T.
-func shortcutKeycaps(c *ui.Context, keys string) {
+func shortcutKeycaps(keys string) {
 	glyphs := map[string]string{"cmd": "⌘", "shift": "⇧", "alt": "⌥", "option": "⌥", "opt": "⌥", "ctrl": "⌃", "control": "⌃", "enter": "↵", "return": "↵"}
-	ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+	ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 		for _, k := range strings.Split(keys, "+") {
 			k = strings.TrimSpace(k)
 			if k == "" {
@@ -1373,7 +1420,7 @@ func shortcutKeycaps(c *ui.Context, keys string) {
 			if g, ok := glyphs[strings.ToLower(k)]; ok {
 				k = g
 			}
-			theme.Keycap(c, k)
+			theme.Keycap(k)
 		}
 	})
 }
@@ -1642,17 +1689,17 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 	})
 }
 
-func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 
 	providers := st.Providers
 
 	// Local CLI providers, probed live.
-	setGroupTitle(c, "Providers", nil)
-	setBox(c, "prov-cli-card").Children(func() {
-		setBoxHeader(c, "Local CLI Providers", "Live probe of Anthropic, OpenAI, and Google CLIs, login state, versions, and supported models.", func() {
-			setButton(c, "prov-reprobe", "arrow.clockwise", "Re-probe CLIs", false, func() {
+	setGroupTitle("Providers", nil)
+	setBox("prov-cli-card").Children(func() {
+		setBoxHeader("Local CLI Providers", "Live probe of Anthropic, OpenAI, and Google CLIs, login state, versions, and supported models.", func() {
+			setButton("prov-reprobe", "arrow.clockwise", "Re-probe CLIs", false, func() {
 				ss.ProbingProviders = true
 				refreshProvidersAndModels(st, func(err error) {
 					ss.ProbingProviders = false
@@ -1666,10 +1713,11 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		})
 
 		if len(providers) == 0 {
-			theme.Label(c, theme.Small, "No CLI providers probed yet. Click Re-probe CLIs to discover installed CLIs and live models.", pal.TextMuted)
+			theme.Label(theme.Small, "No CLI providers probed yet. Click Re-probe CLIs to discover installed CLIs and live models.", pal.TextMuted)
 		}
 
-		setRows(c, "prov-rows", func() {
+		setRows("prov-rows", func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, pr := range providers {
 				prov := pr
 				updInfo, hasUpdInfo := findProviderCLIUpdate(st.CLIUpdates, prov.ID)
@@ -1677,46 +1725,46 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 				labSub := theme.LabSubtitle(prov.ID)
 				versionStr := nonEmpty(prov.Version, updInfo.Installed)
 
-				setListItem(c, "prov-row-"+prov.ID).
-					Padding(theme.Space12, 0).
+				setListItem("prov-row-" + prov.ID).
+					Style(style.Padding(theme.Space12, 0)).
 					Children(func() {
-						ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(theme.Space12).Children(func() {
-							theme.ProviderTile(c, prov.ID, 28)
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space4).Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Wrap().Gap(theme.Space6).Children(func() {
-									theme.BodyStrong.Apply(ui.Text(c, labName)).TextColor(pal.Text).SingleLine()
+						ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+							theme.ProviderTile(prov.ID, 28)
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
+									theme.BodyStrong.Apply(ui.Text(labName)).TextColor(pal.Text).SingleLine()
 									if labSub != "" && !strings.EqualFold(labSub, labName) {
-										theme.Small.Apply(ui.Text(c, labSub)).TextColor(pal.TextMuted).SingleLine()
+										theme.Small.Apply(ui.Text(labSub)).TextColor(pal.TextMuted).SingleLine()
 									}
 									if versionStr != "" {
-										theme.NeutralChip(c, formatVersionTag(versionStr))
+										theme.NeutralChip(formatVersionTag(versionStr))
 									}
 									if hasUpdInfo && updInfo.Available {
 										updText := "Update available"
 										if updInfo.Latest != "" {
 											updText = "Update " + formatVersionTag(updInfo.Latest)
 										}
-										updBtn := ui.ButtonBase(c.Key("prov-upd-" + prov.ID)).
+										updBtn := ui.ButtonBase().Key("prov-upd-" + prov.ID).
 											Label(updText).
-											Cursor(ui.CursorPointer).
+											Style(style.Cursor(style.CursorPointer)).
 											OnClick(func() {
 												st.ShowCLIUpdatePopup = true
 											})
 										updBtn.Children(func() {
-											theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
+											theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
 										})
 									} else if hasUpdInfo && (!updInfo.Checked.IsZero() || updInfo.Latest != "") {
-										theme.TonalChip(c, theme.ToneSuccess, "Up to date")
+										theme.TonalChip(theme.ToneSuccess, "Up to date")
 									}
 									if prov.Available {
-										theme.TonalChip(c, theme.ToneSuccess, "Installed")
+										theme.TonalChip(theme.ToneSuccess, "Installed")
 									} else {
-										theme.TonalChip(c, theme.ToneDanger, "Not Found")
+										theme.TonalChip(theme.ToneDanger, "Not Found")
 									}
 									if prov.Authenticated {
-										theme.TonalChip(c, theme.ToneSuccess, "Logged In")
+										theme.TonalChip(theme.ToneSuccess, "Logged In")
 									} else {
-										theme.TonalChip(c, theme.ToneWarning, "Sign In Needed")
+										theme.TonalChip(theme.ToneWarning, "Sign In Needed")
 									}
 								})
 								meta := nonEmpty(prov.BinaryPath, prov.ID)
@@ -1726,11 +1774,11 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 								if plan := providerPlan(st, prov); plan != "" {
 									meta += " · " + plan
 								}
-								theme.Label(c, theme.Small, meta, pal.TextMuted).SingleLine()
+								theme.Label(theme.Small, meta, pal.TextMuted).SingleLine()
 							})
 						})
 						if prov.DefaultModel != "" {
-							theme.NeutralChip(c, prov.DefaultModel)
+							theme.NeutralChip(prov.DefaultModel)
 						}
 					})
 			}
@@ -1750,10 +1798,10 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		}
 	}
 
-	setGroupTitle(c, "Defaults", nil)
-	setCard(c, "set-mod-defaults-card", func() {
-		settingRowItem(c, "mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, func() {
-			ui.PopoverMenuButton(c.Key("set-def-prov"), "Provider: "+providerDisplayName(st, effectiveProv), func(m *ui.Menu) {
+	setGroupTitle("Defaults", nil)
+	setCard("set-mod-defaults-card", func() {
+		settingRowItem("mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, func() {
+			ui.PopoverMenuButton("Provider: "+providerDisplayName(st, effectiveProv), func(m *ui.Menu) {
 				groups := groupedPageProviders(st)
 				if len(groups) == 0 {
 					m.Item("No CLI providers discovered yet").Disabled(true)
@@ -1768,23 +1816,28 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 						persistPrefs(st)
 					}
 				}
-			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart}).Justify(ui.SpaceBetween)
+			}, ui.PopoverMenuButtonOptions{At: style.AnchorBottomStart, Self: style.AnchorTopStart}).Key("set-def-prov").
+				Style(style.Justify(style.SpaceBetween))
 		})
 
-		settingRowItem(c, "mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, func() {
-			ui.PopoverMenuButton(c.Key("set-def-model"), "Model: "+modelLabelOrFallback(st, effectiveProv, effectiveModel), func(m *ui.Menu) {
+		settingRowItem("mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, func() {
+			ui.PopoverMenuButton("Model: "+modelLabelOrFallback(st, effectiveProv, effectiveModel), func(m *ui.Menu) {
 				buildGroupedModelMenu(m, st, effectiveProv, effectiveModel, "", func(provID, modelID string) {
 					st.Preferences.DefaultProviderID = provID
 					st.Preferences.DefaultModelID = modelID
 					persistPrefs(st)
 				})
-			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart}).Justify(ui.SpaceBetween)
+			}, ui.PopoverMenuButtonOptions{At: style.AnchorBottomStart, Self: style.AnchorTopStart}).Key("set-def-model").
+				Style(style.Justify(style.SpaceBetween))
 		})
 
 		effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
 		curEff := nonEmpty(string(st.Preferences.DefaultEffort), "medium")
-		settingRowItem(c, "mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, func() {
-			if ui.Select(c.Key("set-def-effort"), &curEff, effortOpts).Width(130).Changed() {
+		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curEff in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&curEff, effortOpts).Key("set-def-effort").Style(style.Width(130)).Changed() {
 				st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEff)
 				persistPrefs(st)
 			}
@@ -1795,8 +1848,11 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		if st.Preferences.BusyDelivery == "queue" {
 			curBusy = busyDeliveryQueueLabel
 		}
-		settingRowItem(c, "mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, func() {
-			if ui.Select(c.Key("set-busy-delivery"), &curBusy, busyOpts).Width(230).Changed() {
+		settingRowItem("mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep curBusy in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&curBusy, busyOpts).Key("set-busy-delivery").Style(style.Width(230)).Changed() {
 				st.Preferences.BusyDelivery = ""
 				if curBusy == busyDeliveryQueueLabel {
 					st.Preferences.BusyDelivery = "queue"
@@ -1805,9 +1861,10 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 			}
 		})
 
-		settingRowItem(c, "mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, func() {
-			setField(c.Key("set-compact-at"), &ss.CompactThresholdStr).Width(120).Placeholder("120000")
-			setButton(c, "set-compact-save", "checkmark", "Apply", false, func() {
+		settingRowItem("mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.CompactThresholdStr).Style(style.Width(120)).Placeholder("120000")
+			setButton("set-compact-save", "checkmark", "Apply", false, func() {
 				if n, err := strconv.ParseInt(strings.TrimSpace(ss.CompactThresholdStr), 10, 64); err == nil && n > 0 {
 					if st.Preferences.CompactAtOverrides == nil {
 						st.Preferences.CompactAtOverrides = make(map[string]int64)
@@ -1821,10 +1878,10 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 	})
 
 	// Live discovered models & favorite toggles
-	setGroupTitle(c, "Models", nil)
-	setBox(c, "mod-favorites-card").Children(func() {
-		setBoxHeader(c, "Discovered CLI Models", "Favorite models appear first in the composer model picker.", func() {
-			setButton(c, "mod-favorites-refresh", "arrow.clockwise", "Refresh models", false, func() {
+	setGroupTitle("Models", nil)
+	setBox("mod-favorites-card").Children(func() {
+		setBoxHeader("Discovered CLI Models", "Favorite models appear first in the composer model picker.", func() {
+			setButton("mod-favorites-refresh", "arrow.clockwise", "Refresh models", false, func() {
 				refreshProvidersAndModels(st, func(err error) {
 					if err != nil {
 						st.PushToast(state.ToastError, "Model refresh failed", err.Error())
@@ -1835,20 +1892,21 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 			})
 		})
 		if len(st.Models) == 0 {
-			theme.Label(c, theme.Small, "No live models discovered yet. Sign in to Claude Code or Codex CLI and click Refresh models.", pal.TextMuted)
+			theme.Label(theme.Small, "No live models discovered yet. Sign in to Claude Code or Codex CLI and click Refresh models.", pal.TextMuted)
 			return
 		}
-		setRows(c, "mod-fav-rows", func() {
+		setRows("mod-fav-rows", func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i := range st.Models {
 				mod := &st.Models[i]
 				mid := mod.ID
-				setListItem(c, "mod-fav-"+mod.ProviderID+"-"+mid).MinHeight(theme.RowHeight).Padding(theme.Space4, 0).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-						theme.ProviderTile(c, mod.ProviderID, 18)
-						theme.Label(c, theme.BodyStrong, nonEmpty(mod.Name, mod.ID), ui.Color{})
-						theme.Label(c, theme.Small, theme.LabName(mod.ProviderID), pal.TextMuted)
+				setListItem("mod-fav-"+mod.ProviderID+"-"+mid).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, 0)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						theme.ProviderTile(mod.ProviderID, 18)
+						theme.Label(theme.BodyStrong, nonEmpty(mod.Name, mod.ID), style.Color{})
+						theme.Label(theme.Small, theme.LabName(mod.ProviderID), pal.TextMuted)
 					})
-					renderCheckToggle(c, "mod-fav-chk-"+mod.ProviderID+"-"+mid, mod.Favorite, func() {
+					renderCheckToggle("mod-fav-chk-"+mod.ProviderID+"-"+mid, mod.Favorite, func() {
 						mod.Favorite = !mod.Favorite
 						fav := mod.Favorite
 						provID := mod.ProviderID
@@ -1951,8 +2009,9 @@ func deriveProjectNameFromRepo(repoURL, clonedPath string) string {
 	return "project"
 }
 
-func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q string) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 	if ss.EnvVars == nil {
 		ss.EnvVars = make(map[string][]protocol.EnvVar)
@@ -2004,16 +2063,16 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	}
 
 	// Linked repositories + Enter path / Clone Git URL (hiding macOS Finder Browse when on a remote VPS hub)
-	setBox(c, "proj-repos-card").Children(func() {
+	setBox("proj-repos-card").Children(func() {
 		isRemoteHub := st.IsRemoteHub()
 		cardTitle := "Linked Local Repositories"
 		if isRemoteHub {
 			cardTitle = "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, cardTitle)).TextColor(pal.Text)
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				setPrimaryButton(c, "proj-open-add-modal", "plus", "+ Add Project", func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text(cardTitle)).TextColor(pal.Text)
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+				setPrimaryButton("proj-open-add-modal", "plus", "+ Add Project", func() {
 					st.OpenAddProjectModal("", "", func(proj protocol.Project) {
 						if proj.ID == "" {
 							return
@@ -2023,9 +2082,10 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						fetchSettingsWorktrees(st, ss, proj.ID, true)
 					})
 				})
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.Segmented(c.Key("proj-add-mode"), &ss.NewProjectMode, "Enter path", "Clone Git URL").Label("Project add mode")
 				if !isRemoteHub && ss.NewProjectMode == 0 {
-					setButton(c, "proj-browse-btn", "folder", "Browse Folder...", false, func() {
+					setButton("proj-browse-btn", "folder", "Browse Folder...", false, func() {
 						browse := p.OnBrowseFolder
 						if browse == nil {
 							browse = st.OnBrowseFolder
@@ -2044,15 +2104,18 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.NewProjectMode == 0 {
 			pathPlaceholder := "/Users/you/Projects/repo"
 			if isRemoteHub {
 				pathPlaceholder = "/srv/repos/my-project"
 			}
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("proj-add-name"), &ss.NewProjectName).Width(160).Placeholder("Project name").Label("Project name")
-				setField(c.Key("proj-add-path"), &ss.NewProjectPath).Grow(1).Placeholder(pathPlaceholder).Label("Project path")
-				setAction(c, "proj-add-submit", theme.ButtonSecondary, "plus", "Link Repo", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.NewProjectName).Style(style.Width(160)).Placeholder("Project name").Label("Project name")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.NewProjectPath).Style(style.Grow(1)).Placeholder(pathPlaceholder).Label("Project path")
+				setAction("proj-add-submit", theme.ButtonSecondary, "plus", "Link Repo", func() {
 					rootPath := strings.TrimSpace(ss.NewProjectPath)
 					if rootPath == "" {
 						return
@@ -2095,11 +2158,13 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			if ss.CloneBusy {
 				cloneLabel = "Cloning…"
 			}
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("proj-clone-url"), &ss.CloneRepoURL).Grow(1).Placeholder("https://github.com/org/repo.git").Label("Clone Git URL")
-				setField(c.Key("proj-clone-target"), &ss.CloneTargetDir).Width(200).Placeholder(targetPlaceholder).Label("Clone target folder")
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.CloneRepoURL).Style(style.Grow(1)).Placeholder("https://github.com/org/repo.git").Label("Clone Git URL")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.CloneTargetDir).Style(style.Width(200)).Placeholder(targetPlaceholder).Label("Clone target folder")
 				if !isRemoteHub {
-					setButton(c, "proj-clone-target-browse", "folder", "Browse…", false, func() {
+					setButton("proj-clone-target-browse", "folder", "Browse…", false, func() {
 						browse := p.OnBrowseFolder
 						if browse == nil {
 							browse = st.OnBrowseFolder
@@ -2115,7 +2180,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						}
 					})
 				}
-				btn := setAction(c, "proj-clone-submit", theme.ButtonSecondary, "arrow.down.circle", cloneLabel, func() {
+				btn := setAction("proj-clone-submit", theme.ButtonSecondary, "arrow.down.circle", cloneLabel, func() {
 					if ss.CloneBusy {
 						return
 					}
@@ -2172,11 +2237,12 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			})
 		}
 
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, pr := range st.Projects {
 			proj := pr
 			isSel := ss.SelectedProjectID == proj.ID
-			row := theme.ListRow(c, "set-proj-"+proj.ID, theme.ListRowSpec{Height: theme.RowHeightPage, Selected: isSel, AccentBar: true}).
-				Justify(ui.SpaceBetween).
+			row := theme.ListRow("set-proj-"+proj.ID, theme.ListRowSpec{Height: theme.RowHeightPage, Selected: isSel, AccentBar: true}).
+				Justify(style.SpaceBetween).
 				Label(proj.Name)
 			row.OnClick(func() {
 				ss.SelectedProjectID = proj.ID
@@ -2185,13 +2251,13 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 				fetchSettingsWorktrees(st, ss, proj.ID, true)
 			})
 			row.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					theme.Icon(c, "folder", theme.IconRow, pal.TextSecondary)
-					theme.Label(c, theme.BodyStrong, proj.Name, ui.Color{}).SingleLine().Shrink(0)
-					theme.Label(c, theme.Small, proj.RootPath, pal.TextMuted).Font("monospace").SingleLine().Shrink(1).MinWidth(0)
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					theme.Icon("folder", theme.IconRow, pal.TextSecondary)
+					theme.Label(theme.BodyStrong, proj.Name, style.Color{}).SingleLine().Shrink(0)
+					theme.Label(theme.Small, proj.RootPath, pal.TextMuted).Font("monospace").SingleLine().Shrink(1).MinWidth(0)
 				})
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-					theme.NeutralChip(c, nonEmpty(proj.DefaultBranch, "main"))
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+					theme.NeutralChip(nonEmpty(proj.DefaultBranch, "main"))
 					theme.IconButton(c.Key("set-proj-rm-"+proj.ID), "trash", "Remove project "+proj.Name, false).OnClick(func() {
 						shell.ConfirmRemoveProject(st, proj.ID)
 					})
@@ -2201,6 +2267,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	})
 
 	// Setup scripts & Project Env Vars for selected project
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ss.SelectedProjectID != "" {
 		pid := ss.SelectedProjectID
 		if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
@@ -2219,14 +2286,16 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			}
 		}
 
-		setBox(c, "proj-setup-card").Children(func() {
-			setBoxHeader(c, "Setup Scripts · "+projectName(st, pid), "", nil)
-			setFieldLabel(c, "Install Script (runs on new worktrees)")
-			ui.TextArea(c.Key("proj-install-script"), &ss.SetupInstallDraft).FillWidth().Height(60).Placeholder("go mod download && npm ci")
-			setFieldLabel(c, "Dev / Run Script")
-			ui.TextArea(c.Key("proj-run-script"), &ss.SetupRunDraft).FillWidth().Height(50).Placeholder("go run ./cmd/server")
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				setAction(c, "proj-setup-save", theme.ButtonSecondary, "checkmark", "Save Setup Scripts", func() {
+		setBox("proj-setup-card").Children(func() {
+			setBoxHeader("Setup Scripts · "+projectName(st, pid), "", nil)
+			setFieldLabel("Install Script (runs on new worktrees)")
+			// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep ss.SetupInstallDraft in a *ui.Signal and pass it
+			ui.TextArea(&ss.SetupInstallDraft).Placeholder("go mod download && npm ci").Key("proj-install-script").Style(style.Width(style.Fill), style.Height(60))
+			setFieldLabel("Dev / Run Script")
+			// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep ss.SetupRunDraft in a *ui.Signal and pass it
+			ui.TextArea(&ss.SetupRunDraft).Placeholder("go run ./cmd/server").Key("proj-run-script").Style(style.Width(style.Fill), style.Height(50))
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				setAction("proj-setup-save", theme.ButtonSecondary, "checkmark", "Save Setup Scripts", func() {
 					runRPC(st, func(ctx context.Context) error {
 						return st.Backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
 							ProjectID:     pid,
@@ -2239,17 +2308,20 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			})
 		})
 
-		setBox(c, "proj-env-card").Children(func() {
-			setBoxHeader(c, "Project Environment Variables", "", func() {
-				setAction(c, "env-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
+		setBox("proj-env-card").Children(func() {
+			setBoxHeader("Project Environment Variables", "", func() {
+				setAction("env-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
 					fetchProjectEnvVars(st, ss, pid, true)
 				})
 			})
-			ui.Row(c).FillWidth().Gap(theme.Space6).AlignItems(ui.Center).Children(func() {
-				setMonoField(c.Key("env-key"), &ss.NewEnvKey).Width(160).Placeholder("KEY")
-				setMonoField(c.Key("env-val"), &ss.NewEnvVal).Grow(1).Placeholder("value")
-				ui.Checkbox(c.Key("env-sec"), &ss.NewEnvSecret, "Secret")
-				setAction(c, "env-add", theme.ButtonSecondary, "plus", "Set", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space6), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setMonoField no longer takes a context: give the key to the element it makes with .Key
+				setMonoField(&ss.NewEnvKey).Style(style.Width(160)).Placeholder("KEY")
+				// TODO(mygo 1.0): setMonoField no longer takes a context: give the key to the element it makes with .Key
+				setMonoField(&ss.NewEnvVal).Style(style.Grow(1)).Placeholder("value")
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep ss.NewEnvSecret in a *ui.Signal and pass it
+				ui.Checkbox(&ss.NewEnvSecret, "Secret").Key("env-sec")
+				setAction("env-add", theme.ButtonSecondary, "plus", "Set", func() {
 					k := strings.TrimSpace(ss.NewEnvKey)
 					if k == "" {
 						return
@@ -2281,20 +2353,20 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 				})
 			})
 			if len(ss.EnvVars[pid]) == 0 {
-				theme.Small.Apply(ui.Text(c, "No project environment variables configured.")).TextColor(pal.TextFaint)
+				theme.Small.Apply(ui.Text("No project environment variables configured.")).TextColor(pal.TextFaint)
 			}
-			setRows(c, "env-rows", func() {
+			setRows("env-rows", func() {
 				for _, ev := range ss.EnvVars[pid] {
 					item := ev
 					rowKey := nonEmpty(item.ID, item.Key)
-					setListItem(c, "env-row-"+rowKey).MinHeight(theme.RowHeight).Padding(theme.Space2, 0).Children(func() {
+					setListItem("env-row-"+rowKey).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space2, 0)).Children(func() {
 						valDisp := item.Value
 						if item.Secret {
 							valDisp = "••••••••"
 						}
-						ui.Row(c).Gap(theme.Space8).Children(func() {
-							theme.Mono.Apply(ui.Text(c, item.Key)).TextColor(pal.Text)
-							theme.Mono.Apply(ui.Text(c, valDisp)).TextColor(pal.TextMuted)
+						ui.Row().Style(style.Gap(theme.Space8)).Children(func() {
+							theme.Mono.Apply(ui.Text(item.Key)).TextColor(pal.Text)
+							theme.Mono.Apply(ui.Text(valDisp)).TextColor(pal.TextMuted)
 						})
 						theme.IconButton(c.Key("env-del-"+rowKey), "xmark", "Delete env var", false).OnClick(func() {
 							key := item.Key
@@ -2319,36 +2391,38 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	}
 
 	// Worktrees list
-	setBox(c, "proj-worktrees-card").Children(func() {
-		setBoxHeader(c, "Managed Git Worktrees", "", func() {
-			setAction(c, "wt-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
+	setBox("proj-worktrees-card").Children(func() {
+		setBoxHeader("Managed Git Worktrees", "", func() {
+			setAction("wt-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
 				fetchSettingsWorktrees(st, ss, ss.SelectedProjectID, true)
 			})
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(ss.Worktrees) == 0 {
-			theme.Small.Apply(ui.Text(c, "No active Nova worktrees on disk yet.")).TextColor(pal.TextMuted)
+			theme.Small.Apply(ui.Text("No active Nova worktrees on disk yet.")).TextColor(pal.TextMuted)
 		}
-		setRows(c, "wt-rows", func() {
+		setRows("wt-rows", func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, wt := range ss.Worktrees {
 				w := wt
-				setListItem(c, "wt-row-"+w.ID).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-							theme.BodyStrong.Apply(ui.Text(c, w.Branch)).TextColor(pal.Text)
+				setListItem("wt-row-" + w.ID).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+							theme.BodyStrong.Apply(ui.Text(w.Branch)).TextColor(pal.Text)
 							if w.ArchivedAt != nil {
-								theme.NeutralChip(c, "Archived")
+								theme.NeutralChip("Archived")
 							} else if w.Dirty {
-								theme.TonalChip(c, theme.ToneWarning, "Dirty")
+								theme.TonalChip(theme.ToneWarning, "Dirty")
 							} else {
-								theme.TonalChip(c, theme.ToneSuccess, "Clean")
+								theme.TonalChip(theme.ToneSuccess, "Clean")
 							}
 						})
-						theme.Label(c, theme.Small, w.Path, pal.TextMuted).Font("monospace")
+						theme.Label(theme.Small, w.Path, pal.TextMuted).Font("monospace")
 					})
-					ui.Row(c).Gap(theme.Space6).Shrink(0).Children(func() {
+					ui.Row().Style(style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 						wid := w.ID
 						if w.ArchivedAt != nil {
-							setButton(c, "wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
+							setButton("wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
 								var updated protocol.Worktree
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodWorktreeRestore, protocol.IDParams{ID: wid}, &updated)
@@ -2371,7 +2445,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 								})
 							})
 						} else {
-							setButton(c, "wt-arch-"+wid, "tray.full", "Archive", false, func() {
+							setButton("wt-arch-"+wid, "tray.full", "Archive", false, func() {
 								var updated protocol.Worktree
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: wid}, &updated)
@@ -2395,7 +2469,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 								})
 							})
 						}
-						setButton(c, "wt-del-"+wid, "trash", "Delete", true, func() {
+						setButton("wt-del-"+wid, "trash", "Delete", true, func() {
 							confirmDeleteWorktree(st, ss, w)
 						})
 					})
@@ -2431,23 +2505,23 @@ func confirmDeleteWorktree(st *state.AppState, ss *settingsPageState, w protocol
 
 // --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---
 
-func renderSettingsMovedToDriveCard(c *ui.Context, st *state.AppState, section string) {
-	pal := theme.Current(c)
+func renderSettingsMovedToDriveCard(st *state.AppState, section string) {
+	pal := theme.Current()
 	targetSection := "skills"
 	ctaLabel := "Open Skills in Drive"
 	if section == "mcp" {
 		targetSection = "mcp"
 		ctaLabel = "Open MCP Servers in Drive"
 	}
-	setBox(c, "set-moved-drive-"+targetSection).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-			theme.Icon(c, "externaldrive", theme.IconRow, pal.TextSecondary)
-			theme.Label(c, theme.Title, "Skills & MCP Servers moved to Drive", ui.Color{})
+	setBox("set-moved-drive-" + targetSection).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+			theme.Icon("externaldrive", theme.IconRow, pal.TextSecondary)
+			theme.Label(theme.Title, "Skills & MCP Servers moved to Drive", style.Color{})
 		})
-		theme.Label(c, theme.Body, "Memory, Skills, and MCP Servers now live alongside your Drive volumes so everything that syncs stays in one place.", pal.TextSecondary).
+		theme.Label(theme.Body, "Memory, Skills, and MCP Servers now live alongside your Drive volumes so everything that syncs stays in one place.", pal.TextSecondary).
 			MaxWidth(settingsDescWidth)
-		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-			setPrimaryButton(c, "set-moved-drive-btn-"+targetSection, "externaldrive", ctaLabel, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Start)).Children(func() {
+			setPrimaryButton("set-moved-drive-btn-"+targetSection, "externaldrive", ctaLabel, func() {
 				st.Navigate(state.Route{Kind: state.RouteDrive, Section: targetSection})
 			})
 		})
@@ -2482,8 +2556,8 @@ func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool
 	})
 }
 
-func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsImport(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 	if ss.ImportSelected == nil {
 		ss.ImportSelected = make(map[string]bool)
@@ -2492,9 +2566,9 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 		scanImportCandidates(st, ss, false)
 	}
 
-	setBox(c, "imp-header-card").Children(func() {
-		setBoxHeader(c, "Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
-			setButton(c, "imp-scan", "magnifyingglass", "Scan Disk", false, func() {
+	setBox("imp-header-card").Children(func() {
+		setBoxHeader("Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
+			setButton("imp-scan", "magnifyingglass", "Scan Disk", false, func() {
 				scanImportCandidates(st, ss, true)
 			})
 
@@ -2504,7 +2578,7 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 					selIDs = append(selIDs, cand.ID)
 				}
 			}
-			setPrimaryButton(c, "imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", len(selIDs)), func() {
+			setPrimaryButton("imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", len(selIDs)), func() {
 				if len(selIDs) == 0 {
 					st.PushToast(state.ToastWarning, "Nothing selected", "Check one or more sessions to import.")
 					return
@@ -2560,46 +2634,50 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 			})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.ImportSummary != nil {
 			ok := pal.Tone(theme.ToneSuccess)
-			ui.Row(c).FillWidth().Padding(theme.Space8, theme.Space12).Radius(theme.ControlRadius).Background(ok.Soft).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				theme.Icon(c, "checkmark", theme.IconControl, ok.Solid)
-				theme.Label(c, theme.Small, fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount), ok.Ink)
+			// TODO(mygo 1.0): .Background(ok.Soft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space12), style.Radius(theme.ControlRadius), style.Background(ok.Soft), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+				theme.Icon("checkmark", theme.IconControl, ok.Solid)
+				theme.Label(theme.Small, fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount), ok.Ink)
 			})
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(ss.ImportCandidates) == 0 {
 			if ss.ImportScanning {
-				theme.Small.Apply(ui.Text(c, "Scanning local Claude Code and Codex session transcripts...")).TextColor(pal.TextMuted)
+				theme.Small.Apply(ui.Text("Scanning local Claude Code and Codex session transcripts...")).TextColor(pal.TextMuted)
 			} else {
-				theme.Small.Apply(ui.Text(c, "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.")).TextColor(pal.TextFaint)
+				theme.Small.Apply(ui.Text("No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.")).TextColor(pal.TextFaint)
 			}
 			return
 		}
 
-		setRows(c, "imp-rows", func() {
+		setRows("imp-rows", func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, cand := range ss.ImportCandidates {
 				item := cand
 				cid := item.ID
 				checked := ss.ImportSelected[cid]
-				setListItem(c, "imp-row-"+cid).
+				setListItem("imp-row-" + cid).
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-							renderCheckToggle(c, "imp-chk-"+cid, checked, func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+							renderCheckToggle("imp-chk-"+cid, checked, func() {
 								ss.ImportSelected[cid] = !ss.ImportSelected[cid]
 							})
-							ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-									theme.BodyStrong.Apply(ui.Text(c, item.Title)).TextColor(pal.Text)
-									theme.NeutralChip(c, item.Source)
+							ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+									theme.BodyStrong.Apply(ui.Text(item.Title)).TextColor(pal.Text)
+									theme.NeutralChip(item.Source)
 									if item.AlreadyImport {
-										theme.TonalChip(c, theme.ToneSuccess, "Imported")
+										theme.TonalChip(theme.ToneSuccess, "Imported")
 									}
 								})
-								theme.Label(c, theme.Small, item.SourcePath, pal.TextMuted).Font("monospace").SingleLine()
+								theme.Label(theme.Small, item.SourcePath, pal.TextMuted).Font("monospace").SingleLine()
 							})
 						})
-						theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt)), pal.TextFaint)).SingleLine().Shrink(0)
+						theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt)), pal.TextFaint)).SingleLine().Shrink(0)
 					})
 			}
 		})
@@ -2608,8 +2686,9 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 
 // --- 11. Agent: Instructions, Skills, Threads, Git ---
 
-func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsInstructions(st *state.AppState, q string) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
 	if !ss.CaptainPromptLoaded {
@@ -2629,66 +2708,66 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 		ss.CrewPromptLoaded = true
 	}
 
-	setBox(c, "inst-editor-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, "Global Instructions (AGENTS.md / CLAUDE.md)")).TextColor(pal.Text)
-			setPrimaryButton(c, "inst-save", "checkmark", "Save", func() {
+	setBox("inst-editor-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).TextColor(pal.Text)
+			setPrimaryButton("inst-save", "checkmark", "Save", func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
 			})
 		})
-		ui.TextArea(c.Key("inst-body"), &st.Preferences.GlobalInstructions).FillWidth().Height(150).Placeholder("Write global workspace instructions...")
-		theme.Divider(c)
-		setFieldLabel(c, "Live Context Preview")
+		// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep st.Preferences.GlobalInstructions in a *ui.Signal and pass it
+		ui.TextArea(&st.Preferences.GlobalInstructions).Placeholder("Write global workspace instructions...").Key("inst-body").Style(style.Width(style.Fill), style.Height(150))
+		theme.Divider()
+		setFieldLabel("Live Context Preview")
 		preview := st.Preferences.GlobalInstructions
 		if strings.TrimSpace(preview) == "" {
 			preview = "_No custom global instructions set. Workspace `AGENTS.md` and `CLAUDE.md` files are still discovered automatically._"
 		}
+		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 		markdown.View(c.Key("inst-preview-md"), preview, &p.MarkdownOpts).FillWidth()
 	})
 
-	setGroupTitle(c, "Captain & Crew prompts", nil)
+	setGroupTitle("Captain & Crew prompts", nil)
 
 	renderPromptPreviewBox := func(boxKey, mdKey, text, emptyNote string) {
 		preview := text
 		if strings.TrimSpace(preview) == "" {
 			preview = emptyNote
 		}
-		ui.Column(c.Key(boxKey)).
-			FillWidth().
-			Background(pal.Hover).
-			Border(theme.HairlineWidth, pal.Hairline).
-			Radius(theme.ControlRadius).
-			Padding(theme.Space12).
+		// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(pal.Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Key(boxKey).
+			Style(style.Width(style.Fill), style.Background(pal.Hover), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Hairline), style.Radius(theme.ControlRadius), style.Padding(theme.Space12)).
 			Children(func() {
 				markdown.View(c.Key(mdKey), preview, &p.MarkdownOpts).FillWidth()
 			})
 	}
 
 	// Captain prompt editor
-	setBox(c, "inst-captain-prompt-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					theme.BodyStrong.Apply(ui.Text(c, "Captain prompt")).TextColor(pal.Text)
+	setBox("inst-captain-prompt-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					theme.BodyStrong.Apply(ui.Text("Captain prompt")).TextColor(pal.Text)
 					if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
-						theme.TonalChip(c, theme.ToneAccent, "Custom")
+						theme.TonalChip(theme.ToneAccent, "Custom")
 					} else {
-						theme.NeutralChip(c, "Default")
+						theme.NeutralChip("Default")
 					}
 				})
-				theme.Small.Apply(ui.Text(c, "System prompt injected for persistent Captain orchestration threads.")).TextColor(pal.TextSecondary)
+				theme.Small.Apply(ui.Text("System prompt injected for persistent Captain orchestration threads.")).TextColor(pal.TextSecondary)
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 				theme.Segmented(c.Key("inst-captain-mode"), &ss.CaptainPromptMode, "Preview", "Edit").
 					Label("Captain prompt view mode")
-				setButton(c, "inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
+				setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CaptainPrompt = ""
 					ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
 					persistPrefs(st)
 					st.PushToast(state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
 				}).Label("Reset Captain prompt to default")
-				setAction(c, "inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+				setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 					trimmed := strings.TrimSpace(ss.CaptainPromptDraft)
 					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
 						st.Preferences.CaptainPrompt = ""
@@ -2702,44 +2781,45 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 			})
 		})
 		const captainEmptyNote = "_No custom Captain prompt set. Leave blank to restore the built-in Captain orchestration prompt._"
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.CaptainPromptMode == 0 {
 			renderPromptPreviewBox("inst-captain-preview-box", "inst-captain-preview-md", ss.CaptainPromptDraft, captainEmptyNote)
 		} else {
-			ui.TextArea(c.Key("inst-captain-body"), &ss.CaptainPromptDraft).
-				FillWidth().
-				Height(180).
-				Placeholder("Captain orchestration prompt...").
+			// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep ss.CaptainPromptDraft in a *ui.Signal and pass it
+			ui.TextArea(&ss.CaptainPromptDraft).
+				Placeholder("Captain orchestration prompt...").Key("inst-captain-body").
+				Style(style.Width(style.Fill), style.Height(180)).
 				Label("Captain prompt")
-			theme.Divider(c)
-			setFieldLabel(c, "Live Preview")
+			theme.Divider()
+			setFieldLabel("Live Preview")
 			renderPromptPreviewBox("inst-captain-live-preview-box", "inst-captain-live-preview-md", ss.CaptainPromptDraft, captainEmptyNote)
 		}
 	})
 
 	// Crew prompt editor
-	setBox(c, "inst-crew-prompt-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					theme.BodyStrong.Apply(ui.Text(c, "Crew prompt")).TextColor(pal.Text)
+	setBox("inst-crew-prompt-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					theme.BodyStrong.Apply(ui.Text("Crew prompt")).TextColor(pal.Text)
 					if strings.TrimSpace(st.Preferences.CrewPrompt) != "" {
-						theme.TonalChip(c, theme.ToneAccent, "Custom")
+						theme.TonalChip(theme.ToneAccent, "Custom")
 					} else {
-						theme.NeutralChip(c, "Default")
+						theme.NeutralChip("Default")
 					}
 				})
-				theme.Small.Apply(ui.Text(c, "System prompt injected for Crew worker threads spawned by a Captain.")).TextColor(pal.TextSecondary)
+				theme.Small.Apply(ui.Text("System prompt injected for Crew worker threads spawned by a Captain.")).TextColor(pal.TextSecondary)
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 				theme.Segmented(c.Key("inst-crew-mode"), &ss.CrewPromptMode, "Preview", "Edit").
 					Label("Crew prompt view mode")
-				setButton(c, "inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
+				setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CrewPrompt = ""
 					ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
 					persistPrefs(st)
 					st.PushToast(state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
 				}).Label("Reset Crew prompt to default")
-				setAction(c, "inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+				setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 					trimmed := strings.TrimSpace(ss.CrewPromptDraft)
 					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
 						st.Preferences.CrewPrompt = ""
@@ -2753,22 +2833,23 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 			})
 		})
 		const crewEmptyNote = "_No custom Crew prompt set. Leave blank to restore the built-in Crew worker prompt._"
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.CrewPromptMode == 0 {
 			renderPromptPreviewBox("inst-crew-preview-box", "inst-crew-preview-md", ss.CrewPromptDraft, crewEmptyNote)
 		} else {
-			ui.TextArea(c.Key("inst-crew-body"), &ss.CrewPromptDraft).
-				FillWidth().
-				Height(140).
-				Placeholder("Crew worker prompt...").
+			// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep ss.CrewPromptDraft in a *ui.Signal and pass it
+			ui.TextArea(&ss.CrewPromptDraft).
+				Placeholder("Crew worker prompt...").Key("inst-crew-body").
+				Style(style.Width(style.Fill), style.Height(140)).
 				Label("Crew prompt")
-			theme.Divider(c)
-			setFieldLabel(c, "Live Preview")
+			theme.Divider()
+			setFieldLabel("Live Preview")
 			renderPromptPreviewBox("inst-crew-live-preview-box", "inst-crew-live-preview-md", ss.CrewPromptDraft, crewEmptyNote)
 		}
 	})
 }
 
-func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q string) {
+func (p *Pages) renderSettingsThreads(st *state.AppState, q string) {
 	ss := &p.Settings
 	if !ss.ArchiveIdleLoaded {
 		ss.ArchiveIdleLoaded = true
@@ -2776,22 +2857,28 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 			ss.ArchiveIdleDays = strconv.FormatInt(days, 10)
 		}
 	}
-	setGroupTitle(c, "Thread behavior", nil)
-	setCard(c, "set-threads-card", func() {
-		settingRowItem(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
-			setField(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(260).Placeholder("Concise 3-5 word imperative title")
+	setGroupTitle("Thread behavior", nil)
+	setCard("set-threads-card", func() {
+		settingRowItem("th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.TitlePrompt).Style(style.Width(260)).Placeholder("Concise 3-5 word imperative title")
 		})
-		settingRowItem(c, "th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, func() {
-			setField(c.Key("set-idle-days"), &ss.ArchiveIdleDays).Width(90).Placeholder("30")
+		settingRowItem("th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.ArchiveIdleDays).Style(style.Width(90)).Placeholder("30")
 		})
-		settingRowItem(c, "th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, func() {
-			if ui.Switch(c.Key("set-switch-tab"), &st.Preferences.SwitchExistingTab).Changed() {
+		settingRowItem("th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.SwitchExistingTab in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&st.Preferences.SwitchExistingTab).Key("set-switch-tab").Changed() {
 				persistPrefs(st)
 			}
 		})
 	})
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		setPrimaryButton(c, "set-th-save", "checkmark", "Save Thread Settings", func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		setPrimaryButton("set-th-save", "checkmark", "Save Thread Settings", func() {
 			if days, err := strconv.ParseInt(strings.TrimSpace(ss.ArchiveIdleDays), 10, 64); err == nil && days > 0 {
 				if st.Preferences.CompactAtOverrides == nil {
 					st.Preferences.CompactAtOverrides = make(map[string]int64)
@@ -2804,26 +2891,33 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 	})
 }
 
-func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
-	setGroupTitle(c, "Commit & branch defaults", nil)
-	setCard(c, "set-git-card", func() {
-		settingRowItem(c, "git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, func() {
-			setField(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Placeholder("Your Name")
+func (p *Pages) renderSettingsGit(st *state.AppState, q string) {
+	setGroupTitle("Commit & branch defaults", nil)
+	setCard("set-git-card", func() {
+		settingRowItem("git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.UserName).Style(style.Width(220)).Placeholder("Your Name")
 		})
-		settingRowItem(c, "git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
-			setField(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Placeholder("you@example.com")
+		settingRowItem("git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.UserEmail).Style(style.Width(220)).Placeholder("you@example.com")
 		})
-		settingRowItem(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, func() {
-			setField(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Placeholder("glitched-nova/")
+		settingRowItem("git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.BranchPref).Style(style.Width(160)).Placeholder("glitched-nova/")
 		})
-		settingRowItem(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, func() {
-			if ui.Switch(c.Key("set-git-sign"), &st.Preferences.GitSign).Changed() {
+		settingRowItem("git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.GitSign in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&st.Preferences.GitSign).Key("set-git-sign").Changed() {
 				persistPrefs(st)
 			}
 		})
 	})
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		setPrimaryButton(c, "set-git-save", "checkmark", "Save Git Settings", func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
@@ -2832,38 +2926,42 @@ func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
 
 // --- 12. Issue States ---
 
-func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsIssueStates(st *state.AppState, q string) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
-	settingRowCard(c, "iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, func() {
-		setField(c.Key("set-iss-prefix"), &st.Preferences.IssuePrefix).Width(110).Placeholder("CAP")
-		setButton(c, "set-iss-pref-save", "checkmark", "Save", false, func() {
+	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, func() {
+		// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+		setField(&st.Preferences.IssuePrefix).Style(style.Width(110)).Placeholder("CAP")
+		setButton("set-iss-pref-save", "checkmark", "Save", false, func() {
 			st.Preferences.IssuePrefix = strings.ToUpper(strings.TrimSpace(st.Preferences.IssuePrefix))
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Prefix updated", st.Preferences.IssuePrefix)
 		})
 	})
 
-	setBox(c, "iss-states-crud").Children(func() {
-		setBoxHeader(c, "Kanban Workflow States", "", nil)
+	setBox("iss-states-crud").Children(func() {
+		setBoxHeader("Kanban Workflow States", "", nil)
 		if len(st.IssueStates) == 0 {
-			renderIssueStatesLoading(c)
+			renderIssueStatesLoading()
 			return
 		}
 
-		setRows(c, "ist-rows", func() {
+		setRows("ist-rows", func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i := range st.IssueStates {
 				idx := i
 				stDef := st.IssueStates[idx]
 				col := stateColor(pal, stDef)
-				setListItem(c, "set-ist-"+stDef.ID).
+				setListItem("set-ist-" + stDef.ID).
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-							theme.Dot(c, col)
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							theme.Dot(col)
 							if ss.EditingStateID == stDef.ID {
-								setField(c.Key("ist-edit-in-"+stDef.ID), &ss.EditingStateName).Width(160)
-								setAction(c, "ist-edit-save-"+stDef.ID, theme.ButtonSecondary, "checkmark", "Save", func() {
+								// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+								setField(&ss.EditingStateName).Style(style.Width(160))
+								setAction("ist-edit-save-"+stDef.ID, theme.ButtonSecondary, "checkmark", "Save", func() {
 									newName := strings.TrimSpace(ss.EditingStateName)
 									if newName == "" {
 										ss.EditingStateID = ""
@@ -2894,26 +2992,26 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 									})
 								})
 							} else {
-								theme.BodyStrong.Apply(ui.Text(c, stDef.Name)).TextColor(pal.Text)
+								theme.BodyStrong.Apply(ui.Text(stDef.Name)).TextColor(pal.Text)
 							}
-							theme.Label(c, theme.Small, string(stDef.Category), pal.TextMuted)
+							theme.Label(theme.Small, string(stDef.Category), pal.TextMuted)
 						})
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
 							if ss.EditingStateID != stDef.ID {
-								setAction(c, "ist-edit-"+stDef.ID, theme.ButtonGhost, "square.and.pencil", "Edit", func() {
+								setAction("ist-edit-"+stDef.ID, theme.ButtonGhost, "square.and.pencil", "Edit", func() {
 									ss.EditingStateID = stDef.ID
 									ss.EditingStateName = stDef.Name
 								})
 							}
 							if idx > 0 {
-								setAction(c, "ist-up-"+stDef.ID, theme.ButtonGhost, "", "↑", func() {
+								setAction("ist-up-"+stDef.ID, theme.ButtonGhost, "", "↑", func() {
 									st.IssueStates[idx-1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx-1]
 									normalizeIssueStatePositions(st.IssueStates)
 									persistIssueStateOrder(st)
 								})
 							}
 							if idx < len(st.IssueStates)-1 {
-								setAction(c, "ist-dn-"+stDef.ID, theme.ButtonGhost, "", "↓", func() {
+								setAction("ist-dn-"+stDef.ID, theme.ButtonGhost, "", "↓", func() {
 									st.IssueStates[idx+1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx+1]
 									normalizeIssueStatePositions(st.IssueStates)
 									persistIssueStateOrder(st)
@@ -2921,6 +3019,7 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 							}
 							if len(st.IssueStates) > 1 {
 								delID := stDef.ID
+								// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 								theme.IconButton(c.Key("ist-del-"+delID), "xmark", "Delete state", false).OnClick(func() {
 									runRPC(st, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
@@ -2940,10 +3039,11 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 		})
 
 		// Add new state row
-		ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-			setField(c.Key("ist-new-name"), &ss.NewStateName).Grow(1).Placeholder("New state name (e.g. In Review)")
+		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.NewStateName).Style(style.Grow(1)).Placeholder("New state name (e.g. In Review)")
 			theme.Segmented(c.Key("ist-new-cat"), &ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").Label("Category")
-			setPrimaryButton(c, "ist-new-add", "plus", "Add State", func() {
+			setPrimaryButton("ist-new-add", "plus", "Add State", func() {
 				name := strings.TrimSpace(ss.NewStateName)
 				if name == "" {
 					return
@@ -3026,8 +3126,9 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 	})
 }
 
-func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsUsage(st *state.AppState, q string) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
 	if st.Usage == nil && !ss.UsageFetched && !ss.UsageLoading {
@@ -3035,6 +3136,7 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 	}
 	// Auto-refresh the charts while the page is in front.
 	now := time.Now()
+	// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 	if c.WindowActive() && ss.UsageFetched && !ss.UsageLoading && now.Sub(ss.UsageFetchedAt) >= state.RateLimitPollInterval {
 		fetchUsageSummary(st, ss, true)
 	}
@@ -3045,15 +3147,17 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 		if wait <= 0 {
 			wait = state.RateLimitPollInterval
 		}
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(wait)
 	}
+	// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 	st.PollRateLimits(now, c.WindowActive(), false)
-	renderSubscriptionLimits(c, st, now)
+	renderSubscriptionLimits(st, now)
 
 	usage := st.Usage
 	if usage == nil || (usage.TotalRuns == 0 && usage.TotalTokens == 0 && len(usage.ByDay) == 0) {
-		theme.EmptyState(c, "chart.bar", "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost.", func() {
-			setButton(c, "usage-empty-refresh", "arrow.clockwise", "Refresh Usage", false, func() {
+		theme.EmptyState("chart.bar", "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost.", func() {
+			setButton("usage-empty-refresh", "arrow.clockwise", "Refresh Usage", false, func() {
 				fetchUsageSummary(st, ss, true)
 			})
 		})
@@ -3061,15 +3165,15 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 	}
 
 	// Summary KPI cards
-	setGroupTitle(c, "Activity", nil)
-	ui.Row(c.Key("usage-kpis")).FillWidth().Gap(theme.Space12).Children(func() {
-		renderUsageKPI(c, "kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns")
-		renderUsageKPI(c, "kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)))
+	setGroupTitle("Activity", nil)
+	ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+		renderUsageKPI("kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns")
+		renderUsageKPI("kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)))
 		costSub := "Local BYOK / CLI estimate"
 		if usage.UnpricedRuns > 0 {
 			costSub = fmt.Sprintf("Excludes %d unpriced runs (e.g. Codex)", usage.UnpricedRuns)
 		}
-		renderUsageKPI(c, "kpi-cost", "Estimated Cost", formatUsageCost(usage.EstimatedCostUSD, usage.TotalRuns, usage.UnpricedRuns), costSub)
+		renderUsageKPI("kpi-cost", "Estimated Cost", formatUsageCost(usage.EstimatedCostUSD, usage.TotalRuns, usage.UnpricedRuns), costSub)
 	})
 
 	days := usage.ByDay
@@ -3090,15 +3194,15 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 			}
 		}
 		tickLabel := func(_ chart.Side, tk chart.Tick) {
-			theme.Tabular(theme.Label(c, theme.Small, tk.Label, pal.TextFaint)).NoWrap()
+			theme.Tabular(theme.Label(theme.Small, tk.Label, pal.TextFaint)).NoWrap()
 		}
 
 		// Chart 1: daily tokens as bars.
-		setBox(c, "usage-tokens-chart-card").Children(func() {
-			setBoxHeader(c, "Daily Token Consumption", "", func() {
+		setBox("usage-tokens-chart-card").Children(func() {
+			setBoxHeader("Daily Token Consumption", "", func() {
 				if ss.SelectedDayIdx >= 0 && ss.SelectedDayIdx < len(days) {
 					sel := days[ss.SelectedDayIdx]
-					theme.NeutralChip(c, fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
+					theme.NeutralChip(fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
 				}
 			})
 
@@ -3111,6 +3215,7 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 				xs[i] = xBand.At(i)
 			}
 
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			chart.Plot(c.Key("usage-bar-plot"), chart.Axes{
 				Left:   yLinear.Ticks(4),
 				Bottom: xBand.Ticks(),
@@ -3122,7 +3227,7 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 						painter.Line(r.X, yy, r.X+r.W, yy, theme.HairlineWidth, pal.Hairline)
 					}
 				})
-				chart.Select(c, area, &ss.SelectedDayIdx, xs, func(i int) string {
+				chart.Select(area, &ss.SelectedDayIdx, xs, func(i int) string {
 					return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
 				})
 				for i, v := range tokenVals {
@@ -3130,19 +3235,19 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 					if i == ss.SelectedDayIdx {
 						barCol = pal.Accent
 					}
-					chart.Rect(c, xBand.Band(i), yLinear.Span(0, v)).
+					chart.Rect(xBand.Band(i), yLinear.Span(0, v)).
 						Background(barCol).
 						Radius(theme.KbdRadius)
 				}
 				if idx := ss.SelectedDayIdx; idx >= 0 && idx < len(xs) {
-					chart.RuleX(c, xs[idx], theme.HairlineWidth).Background(pal.BorderStrong)
+					chart.RuleX(xs[idx], theme.HairlineWidth).Background(pal.BorderStrong)
 				}
 			}).FillWidth().Height(190).Gap(theme.Space8)
 		})
 
 		// Chart 2: daily runs as a line over a soft area.
-		setBox(c, "usage-runs-chart-card").Children(func() {
-			setBoxHeader(c, "Agent Run Activity Trend", "", nil)
+		setBox("usage-runs-chart-card").Children(func() {
+			setBoxHeader("Agent Run Activity Trend", "", nil)
 
 			xBand := chart.NewBand(labels...).Padding(0.25, 0.15)
 			yRuns := chart.NewLinear(0, maxRuns).Nice(4)
@@ -3170,24 +3275,25 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 					}
 				})
 				for i := range xs {
-					chart.Point(c, xs[i], ys[i], 7, 7).Radius(theme.PillRadius).Background(line).Border(2, pal.Card)
+					chart.Point(xs[i], ys[i], 7, 7).Radius(theme.PillRadius).Background(line).Border(2, pal.Card)
 				}
 			}).FillWidth().Height(165).Gap(theme.Space8)
 		})
 	}
 
 	// Breakdown by model, in fixed right-aligned columns.
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(usage.ByModel) > 0 {
-		setBox(c, "usage-by-model").Children(func() {
-			setBoxHeader(c, "Breakdown by Model", "", nil)
-			setRows(c, "usage-by-model-rows", func() {
+		setBox("usage-by-model").Children(func() {
+			setBoxHeader("Breakdown by Model", "", nil)
+			setRows("usage-by-model-rows", func() {
 				for _, bm := range usage.ByModel {
-					setListItem(c, "umod-"+bm.Key).MinHeight(theme.RowHeight).Padding(theme.Space4, 0).Children(func() {
-						theme.Label(c, theme.BodyStrong, nonEmpty(bm.Label, bm.Key), ui.Color{}).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-						ui.Row(c).Gap(theme.Space16).AlignItems(ui.Center).Shrink(0).Children(func() {
-							usageCell(c, fmt.Sprintf("%d runs", bm.Runs), pal.TextMuted, 72)
-							usageCell(c, formatCompactNumber(bm.TotalTokens)+" tok", pal.TextSecondary, 88)
-							usageCell(c, formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns), pal.Text, 72)
+					setListItem("umod-"+bm.Key).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, 0)).Children(func() {
+						theme.Label(theme.BodyStrong, nonEmpty(bm.Label, bm.Key), style.Color{}).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Row().Style(style.Gap(theme.Space16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							usageCell(fmt.Sprintf("%d runs", bm.Runs), pal.TextMuted, 72)
+							usageCell(formatCompactNumber(bm.TotalTokens)+" tok", pal.TextSecondary, 88)
+							usageCell(formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns), pal.Text, 72)
 						})
 					})
 				}
@@ -3197,8 +3303,8 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 }
 
 // usageCell is one right-aligned tabular column of the model breakdown.
-func usageCell(c *ui.Context, text string, col ui.Color, width float32) {
-	theme.Tabular(theme.Label(c, theme.Small, text, col)).SingleLine().Width(width).TextAlign(ui.End)
+func usageCell(text string, col style.Color, width float32) {
+	theme.Tabular(theme.Label(theme.Small, text, col)).SingleLine().Width(width).TextAlign(style.End)
 }
 
 // formatUsageCost shows "n/a" when no run reported a cost, and marks a
@@ -3214,16 +3320,16 @@ func formatUsageCost(cost float64, runs, unpricedRuns int) string {
 	}
 }
 
-func renderUsageKPI(c *ui.Context, key, title, value, sub string) {
-	pal := theme.Current(c)
-	theme.CardSurface(ui.Column(c.Key(key)), pal).
+func renderUsageKPI(key, title, value, sub string) {
+	pal := theme.Current()
+	theme.CardSurface(ui.Column().Key(key), pal).
 		Grow(1).
 		Basis(0).
 		Padding(theme.Space16).
 		Gap(theme.Space4).
 		Children(func() {
-			theme.Label(c, theme.Caption, title, pal.TextMuted)
-			theme.Tabular(theme.Label(c, theme.Heading, value, ui.Color{})).SingleLine()
-			theme.Label(c, theme.Small, sub, pal.TextMuted).SingleLine()
+			theme.Label(theme.Caption, title, pal.TextMuted)
+			theme.Tabular(theme.Label(theme.Heading, value, style.Color{})).SingleLine()
+			theme.Label(theme.Small, sub, pal.TextMuted).SingleLine()
 		})
 }

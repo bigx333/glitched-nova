@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -15,7 +16,7 @@ import (
 
 // effortPillMeta returns the compact pill label and Glitched semantic tint for
 // a reasoning effort level, adapting contrast for both Dark and Light themes.
-func effortPillMeta(e protocol.ReasoningEffort, p theme.Palette) (pill string, col ui.Color) {
+func effortPillMeta(e protocol.ReasoningEffort, p theme.Palette) (pill string, col style.Color) {
 	info := effortInfoFor(e, p.Dark)
 	switch info.id {
 	case protocol.EffortLow:
@@ -165,8 +166,9 @@ func twoPaneModelsHeight(groups []providerModelGroup) float32 {
 // renderModelPickerButton renders the composer's model control and
 // opens its two-pane family+model popover with an integrated effort
 // and Fast/Superfast speed bar.
-func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := threadPalette(c, st)
+func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+	c := ui.Current()
+	p := threadPalette(st)
 	hostID := activeHostForComposer(st, cs, threadID)
 	groups := groupedProvidersForHost(st, hostID)
 	label := modelDisplayNameForHost(st, hostID, cs.ProviderID, cs.ModelID)
@@ -180,7 +182,7 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	}
 	hasSpeed := cs.Speed == protocol.ModelSpeedFast || cs.Speed == protocol.ModelSpeedUltrafast
 
-	btn := theme.ButtonFrame(c, keyPrefix+"-model-picker", theme.ButtonGhost, theme.SizeDefault, cs.ShowModelPop).
+	btn := theme.ButtonFrame(keyPrefix+"-model-picker", theme.ButtonGhost, theme.SizeDefault, cs.ShowModelPop).
 		Padding(0, theme.Space8).
 		Gap(theme.Space6).
 		Tooltip("Select provider, model, and reasoning effort").
@@ -203,23 +205,23 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	})
 
 	btn.Children(func() {
-		renderPickerEffortGlow(c, btn, activeEffort, hasSpeed)
+		renderPickerEffortGlow(btn, activeEffort, hasSpeed)
 		if hasSpeed {
-			theme.ElectricBorder(c, string(cs.Speed), cs.SpeedChangedAt, 10)
+			theme.ElectricBorder(string(cs.Speed), cs.SpeedChangedAt, 10)
 		}
-		theme.ProviderTile(c, activeProv, 18)
-		theme.Label(c, theme.BodyStrong, label, fg).SingleLine()
+		theme.ProviderTile(activeProv, 18)
+		theme.Label(theme.BodyStrong, label, fg).SingleLine()
 		if effPill != "" {
-			theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Hue: effColor, Label: effPill})
+			theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: effColor, Label: effPill})
 		}
 		if hasSpeed {
 			zapCol := theme.ElectricBlue
 			if cs.Speed == protocol.ModelSpeedUltrafast {
 				zapCol = theme.UltrafastColor
 			}
-			theme.ZapIcon(c, keyPrefix+"-trigger-zap", 12, cs.Speed == protocol.ModelSpeedUltrafast, true, zapCol, cs.SpeedChangedAt, true)
+			theme.ZapIcon(keyPrefix+"-trigger-zap", 12, cs.Speed == protocol.ModelSpeedUltrafast, true, zapCol, cs.SpeedChangedAt, true)
 		}
-		theme.Icon(c, "chevron.down", 10, p.TextFaint)
+		theme.Icon("chevron.down", 10, p.TextFaint)
 	})
 
 	persistSelection := func(provID, modID string) {
@@ -295,7 +297,8 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 		}
 	}
 
-	ui.PopoverBase(c.Key(keyPrefix+"-model-pop"), btn, &cs.ShowModelPop, func(panel ui.Element) {
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep cs.ShowModelPop in a *ui.Signal and pass it
+	ui.PopoverBase(btn, &cs.ShowModelPop, func(panel ui.Element) {
 		// Resolve active family for the right pane.
 		activeIdx := -1
 		for i, g := range groups {
@@ -321,32 +324,30 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 
 		paneH := twoPaneModelsHeight(groups) + modelPaneLabelH
 
-		panel.AttachTo(btn, ui.AnchorTopStart, ui.AnchorBottomStart).
+		panel.AttachTo(btn, style.AnchorTopStart, style.AnchorBottomStart).
 			Margin(0, 0, theme.Space8, -theme.Space4).
 			Width(512)
 
-		popoverPanel(c, panel, p).
+		popoverPanel(panel, p).
 			Children(func() {
-				ui.Column(c).FillWidth().Children(func() {
+				ui.Column().Style(style.Width(style.Fill)).Children(func() {
 					// Top two-pane family + model browser.
-					ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
 						// Left column: 156px provider families rail.
-						ui.Column(c.Key(keyPrefix+"-model-families")).
-							Width(172).
-							Height(paneH).
-							Padding(theme.Space6).
-							Gap(theme.Space2).
-							Shrink(0).
+						// TODO(mygo 1.0): .Height(paneH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Column().Key(keyPrefix+"-model-families").
+							Style(style.Width(172), style.Height(paneH), style.Padding(theme.Space6), style.Gap(theme.Space2), style.NoShrink(true)).
 							Children(func() {
-								theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Provider"})
+								theme.SectionLabel(theme.SectionLabelSpec{Title: "Provider"})
 								if len(groups) == 0 {
 									msg := "No providers"
 									if st != nil && st.ProvidersLoading {
 										msg = "Loading…"
 									}
-									theme.Label(c, theme.Small, msg, p.TextMuted).Padding(theme.Space8)
+									theme.Label(theme.Small, msg, p.TextMuted).Padding(theme.Space8)
 									return
 								}
+								// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 								for _, grp := range groups {
 									g := grp
 									labName := theme.LabName(g.ProviderID)
@@ -354,132 +355,135 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 										labName = g.ProviderName
 									}
 									isFamActive := activeIdx >= 0 && groups[activeIdx].ProviderID == g.ProviderID
-									famRow := theme.ListRow(c, keyPrefix+"-fam-"+g.ProviderID, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isFamActive}).
+									famRow := theme.ListRow(keyPrefix+"-fam-"+g.ProviderID, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isFamActive}).
 										Label(labName)
 									if famRow.Hovered() && cs.ActiveModelFamily != g.ProviderID {
 										cs.ActiveModelFamily = g.ProviderID
+										// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 										c.Invalidate()
 									}
 									famRow.OnClick(func() {
 										cs.ActiveModelFamily = g.ProviderID
 									})
 									famRow.Children(func() {
-										theme.ProviderTile(c, g.ProviderID, 22)
-										ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-											theme.Label(c, theme.BodyStrong, labName, p.Text).SingleLine()
-											theme.Label(c, theme.Small, familySubtitle(g), p.TextMuted).SingleLine()
+										theme.ProviderTile(g.ProviderID, 22)
+										ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+											theme.Label(theme.BodyStrong, labName, p.Text).SingleLine()
+											theme.Label(theme.Small, familySubtitle(g), p.TextMuted).SingleLine()
 										})
-										theme.Icon(c, "chevron.right", 10, p.TextFaint)
+										theme.Icon("chevron.right", 10, p.TextFaint)
 									})
 								}
 							})
 
-						theme.VerticalDivider(c)
+						theme.VerticalDivider()
 
 						// Right column: consistent-height scrollable models list.
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Height(paneH).Padding(theme.Space6).Children(func() {
-						theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Model"})
-						ui.Scroll(c.Key(keyPrefix+"-model-scroll")).
-							FillWidth().
-							Grow(1).
-							Children(func() {
-								ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
-									if activeIdx < 0 {
-										emptyMsg := "No CLI models found"
-										if st != nil && st.ProvidersLoading {
-											emptyMsg = "Loading CLI models…"
+						// TODO(mygo 1.0): .Height(paneH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(paneH), style.Padding(theme.Space6)).Children(func() {
+							theme.SectionLabel(theme.SectionLabelSpec{Title: "Model"})
+							ui.ScrollView().Key(keyPrefix+"-model-scroll").
+								Style(style.Width(style.Fill), style.Grow(1)).
+								Children(func() {
+									ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
+										if activeIdx < 0 {
+											emptyMsg := "No CLI models found"
+											if st != nil && st.ProvidersLoading {
+												emptyMsg = "Loading CLI models…"
+											}
+											theme.Label(theme.Small, emptyMsg, p.TextMuted).Padding(theme.Space8)
+											return
 										}
-										theme.Label(c, theme.Small, emptyMsg, p.TextMuted).Padding(theme.Space8)
-										return
-									}
-									g := groups[activeIdx]
-									labName := theme.LabName(g.ProviderID)
-									if labName == "" {
-										labName = g.ProviderName
-									}
-									if len(g.Models) == 0 {
-										if g.Available && g.Authenticated {
-											selected := cs.ProviderID == g.ProviderID && cs.ModelID == ""
-											defLabel := labName + " Default"
-											row := theme.ListRow(c, keyPrefix+"-mod-default-"+g.ProviderID, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: selected}).
-												Label(defLabel)
+										g := groups[activeIdx]
+										labName := theme.LabName(g.ProviderID)
+										if labName == "" {
+											labName = g.ProviderName
+										}
+										// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+										if len(g.Models) == 0 {
+											if g.Available && g.Authenticated {
+												selected := cs.ProviderID == g.ProviderID && cs.ModelID == ""
+												defLabel := labName + " Default"
+												row := theme.ListRow(keyPrefix+"-mod-default-"+g.ProviderID, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: selected}).
+													Label(defLabel)
+												row.OnClick(func() {
+													persistSelection(g.ProviderID, "")
+												})
+												row.Children(func() {
+													ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+														theme.Label(theme.BodyStrong, defLabel, p.Text).SingleLine()
+														theme.Label(theme.Small, "Use "+labName+"'s default model", p.TextMuted).SingleLine()
+													})
+													if selected {
+														theme.Icon("checkmark", 13, p.Accent)
+													}
+												})
+											} else if g.Available && !g.Authenticated {
+												if hint := unauthenticatedProviderHint(st, hostID, g.ProviderID); hint != "" {
+													theme.CardSurface(ui.Column().Key(keyPrefix+"-mod-auth-hint-"+g.ProviderID), p).
+														FillWidth().
+														Padding(theme.Space12).
+														Gap(theme.Space6).
+														Children(func() {
+															theme.Label(theme.BodyStrong, "Sign in to enable Gemini", p.Text)
+															theme.Label(theme.Small, hint, p.TextSecondary).LineHeight(1.45)
+														})
+												} else {
+													theme.Label(theme.Small, "No models available", p.TextMuted).Padding(theme.Space8)
+												}
+											} else {
+												theme.Label(theme.Small, "No models available", p.TextMuted).Padding(theme.Space8)
+											}
+											return
+										}
+
+										// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+										for _, model := range g.Models {
+											mod := model
+											shortName := mod.Name
+											if shortName == "" {
+												shortName = mod.ID
+											}
+											selected := cs.ModelID == mod.ID && (cs.ProviderID == "" || cs.ProviderID == g.ProviderID)
+											sub := modelRowSubtitle(g, mod)
+											rowH := theme.RowHeight
+											if sub != "" {
+												rowH = theme.RowHeightTwoLine
+											}
+											row := theme.ListRow(keyPrefix+"-mod-"+g.ProviderID+"-"+mod.ID, theme.ListRowSpec{Height: rowH, Selected: selected}).
+												Label(shortName)
 											row.OnClick(func() {
-												persistSelection(g.ProviderID, "")
+												persistSelection(g.ProviderID, mod.ID)
 											})
 											row.Children(func() {
-												ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-													theme.Label(c, theme.BodyStrong, defLabel, p.Text).SingleLine()
-													theme.Label(c, theme.Small, "Use "+labName+"'s default model", p.TextMuted).SingleLine()
+												ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+													theme.Label(theme.BodyStrong, shortName, p.Text).SingleLine()
+													if sub != "" {
+														theme.Label(theme.Small, sub, p.TextMuted).SingleLine()
+													}
 												})
 												if selected {
-													theme.Icon(c, "checkmark", 13, p.Accent)
+													theme.Icon("checkmark", 13, p.Accent)
 												}
 											})
-										} else if g.Available && !g.Authenticated {
-											if hint := unauthenticatedProviderHint(st, hostID, g.ProviderID); hint != "" {
-												theme.CardSurface(ui.Column(c.Key(keyPrefix+"-mod-auth-hint-"+g.ProviderID)), p).
-													FillWidth().
-													Padding(theme.Space12).
-													Gap(theme.Space6).
-													Children(func() {
-														theme.Label(c, theme.BodyStrong, "Sign in to enable Gemini", p.Text)
-														theme.Label(c, theme.Small, hint, p.TextSecondary).LineHeight(1.45)
-													})
-											} else {
-												theme.Label(c, theme.Small, "No models available", p.TextMuted).Padding(theme.Space8)
-											}
-										} else {
-											theme.Label(c, theme.Small, "No models available", p.TextMuted).Padding(theme.Space8)
 										}
-										return
-									}
-
-									for _, model := range g.Models {
-										mod := model
-										shortName := mod.Name
-										if shortName == "" {
-											shortName = mod.ID
-										}
-										selected := cs.ModelID == mod.ID && (cs.ProviderID == "" || cs.ProviderID == g.ProviderID)
-										sub := modelRowSubtitle(g, mod)
-										rowH := theme.RowHeight
-										if sub != "" {
-											rowH = theme.RowHeightTwoLine
-										}
-										row := theme.ListRow(c, keyPrefix+"-mod-"+g.ProviderID+"-"+mod.ID, theme.ListRowSpec{Height: rowH, Selected: selected}).
-											Label(shortName)
-										row.OnClick(func() {
-											persistSelection(g.ProviderID, mod.ID)
-										})
-										row.Children(func() {
-											ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-												theme.Label(c, theme.BodyStrong, shortName, p.Text).SingleLine()
-												if sub != "" {
-													theme.Label(c, theme.Small, sub, p.TextMuted).SingleLine()
-												}
-											})
-											if selected {
-												theme.Icon(c, "checkmark", 13, p.Accent)
-											}
-										})
-									}
+									})
 								})
-							})
 						})
 					})
 
-					theme.Divider(c)
+					theme.Divider()
 
 					// Glitched Effort Slider + right-aligned conditional Fast/Superfast toggles & CLI refresh.
-					renderEffortSlider(c, p, keyPrefix, efforts, cs.Effort, persistEffort, func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+					renderEffortSlider(p, keyPrefix, efforts, cs.Effort, persistEffort, func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 							for _, sp := range []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast} {
 								if slices.Contains(speeds, sp) {
-									renderSpeedToggle(c, p, keyPrefix, cs, sp, persistSpeed)
+									renderSpeedToggle(p, keyPrefix, cs, sp, persistSpeed)
 								}
 							}
 
-							refreshBtn := theme.ButtonFrame(c, keyPrefix+"-model-refresh", theme.ButtonGhost, theme.SizeCompact, false).
+							refreshBtn := theme.ButtonFrame(keyPrefix+"-model-refresh", theme.ButtonGhost, theme.SizeCompact, false).
 								Width(theme.SizeCompact.Height()).
 								Padding(0).
 								Tooltip("Re-probe installed CLI providers").
@@ -488,13 +492,14 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 								refreshComposerModels(st, hostID)
 							})
 							refreshBtn.Children(func() {
-								refreshIcon(c, 12.5, p.TextMuted)
+								refreshIcon(12.5, p.TextMuted)
 							})
 						})
 					})
 				})
 			})
-	})
+	}).Key(keyPrefix + "-model-pop")
+
 }
 
 // modelPaneLabelH is the room the Provider and Model section labels take.
@@ -503,13 +508,13 @@ const modelPaneLabelH float32 = 28
 // renderSpeedToggle draws the Fast or Superfast switch beside the effort
 // label: a ghost control that turns into a tonal chip of its speed's hue
 // when on, with its bolt strike kept.
-func renderSpeedToggle(c *ui.Context, p theme.Palette, keyPrefix string, cs *composerState, speed protocol.ModelSpeed, persist func(protocol.ModelSpeed)) {
+func renderSpeedToggle(p theme.Palette, keyPrefix string, cs *composerState, speed protocol.ModelSpeed, persist func(protocol.ModelSpeed)) {
 	on := cs.Speed == speed
 	key, zapKey, label, tip, hue := keyPrefix+"-speed-fast", keyPrefix+"-speed-fast-zap", "Fast", "Fast mode", theme.ElectricBlue
 	if speed == protocol.ModelSpeedUltrafast {
 		key, zapKey, label, tip, hue = keyPrefix+"-speed-ultrafast", keyPrefix+"-speed-ultra-zap", "Superfast", "Superfast mode", theme.UltrafastColor
 	}
-	b := theme.ButtonFrame(c, key, theme.ButtonGhost, theme.SizeCompact, false).
+	b := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, false).
 		Role(ui.RoleSwitch).
 		Checked(on).
 		Tooltip(tip).
@@ -531,7 +536,7 @@ func renderSpeedToggle(c *ui.Context, p theme.Palette, keyPrefix string, cs *com
 		}
 	})
 	b.Children(func() {
-		theme.ZapIcon(c, zapKey, 12, speed == protocol.ModelSpeedUltrafast, on, iconCol, cs.SpeedChangedAt, on)
-		theme.Label(c, theme.SmallStrong, label, ink).SingleLine()
+		theme.ZapIcon(zapKey, 12, speed == protocol.ModelSpeedUltrafast, on, iconCol, cs.SpeedChangedAt, on)
+		theme.Label(theme.SmallStrong, label, ink).SingleLine()
 	})
 }

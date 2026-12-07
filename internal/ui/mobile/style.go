@@ -47,6 +47,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo"
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	umobile "github.com/egoist/mygo/ui/mobile"
 
@@ -133,9 +134,9 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 // Label builds a text in style s and color col. A zero col takes the rank
 // the style reads at: Text for titles, TextSecondary for running text,
 // TextMuted for meta, caption and mono.
-func Label(c *ui.Context, s TextStyle, text string, col ui.Color) ui.Element {
-	if col == (ui.Color{}) {
-		p := theme.Current(c)
+func Label(s TextStyle, text string, col mygostyle.Color) ui.Element {
+	if col == (mygostyle.Color{}) {
+		p := theme.Current()
 		switch s {
 		case Body, Prose:
 			col = p.TextSecondary
@@ -145,7 +146,7 @@ func Label(c *ui.Context, s TextStyle, text string, col ui.Color) ui.Element {
 			col = p.Text
 		}
 	}
-	return s.Apply(ui.Text(c, text)).TextColor(col)
+	return s.Apply(ui.Text(text)).Style(mygostyle.TextColor(col))
 }
 
 // CardFill gives el the Card surface: the fill, and in light the one edge
@@ -168,12 +169,13 @@ func PressFill(el ui.Element, p theme.Palette) ui.Element {
 }
 
 // icon draws an SF Symbol name, or svg when it is set.
-func icon(c *ui.Context, name string, svg *ui.SVG, size float32, col ui.Color) {
+func icon(name string, svg *ui.SVG, size float32, col mygostyle.Color) {
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case svg != nil:
-		ui.Icon(c, svg).Size(size, size).TextColor(col).Shrink(0)
+		ui.Icon(svg).Size(size, size).Style(mygostyle.TextColor(col), mygostyle.NoShrink(true))
 	case name != "":
-		theme.Icon(c, name, size, col).Shrink(0)
+		theme.Icon(name, size, col).Shrink(0)
 	}
 }
 
@@ -181,22 +183,20 @@ func icon(c *ui.Context, name string, svg *ui.SVG, size float32, col ui.Color) {
 // wide around a drawn face h high. face styles the face and builds its
 // content. The face fills the hit area's width, so FillWidth or Grow on the
 // result widens the face.
-func tappable(c *ui.Context, key any, h float32, face func(face ui.Element, pressed bool)) ui.Element {
+func tappable(key any, h float32, face func(face ui.Element, pressed bool)) ui.Element {
+	c := ui.Current()
 	if key != nil {
+		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 		c = c.Key(key)
 	}
-	hit := ui.ButtonBase(c).
-		Height(max(h, HitMin)).
-		MinWidth(HitMin).
-		AlignItems(ui.Center).
-		Shrink(0)
+	hit := ui.ButtonBase().
+		Style(mygostyle.Height(max(h, HitMin)), mygostyle.MinWidth(HitMin), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true))
+	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 	pressed := hit.Pressed()
 	hit.Children(func() {
-		face(ui.Row(c).
-			Height(h).
-			Grow(1).
-			AlignItems(ui.Center).
-			Justify(ui.Center).
+		// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+		face(ui.Row().
+			Style(mygostyle.Height(h), mygostyle.Grow(1), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).
 			Transition(theme.PressFade), pressed)
 	})
 	return hit
@@ -241,7 +241,7 @@ type ButtonSpec struct {
 	Disabled    bool
 }
 
-type buttonFace struct{ fill, pressed, ink ui.Color }
+type buttonFace struct{ fill, pressed, ink mygostyle.Color }
 
 func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace {
 	switch v {
@@ -254,11 +254,11 @@ func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace 
 		t := p.Tone(tone)
 		return buttonFace{t.Solid.Alpha(tonalAlpha), t.Solid.Alpha(0.24), t.Ink}
 	case ButtonGhost:
-		return buttonFace{ui.Transparent, p.Active, p.TextSecondary}
+		return buttonFace{mygostyle.Transparent, p.Active, p.TextSecondary}
 	case ButtonDanger:
-		return buttonFace{ui.Transparent, p.DangerSoft, p.DangerInk}
+		return buttonFace{mygostyle.Transparent, p.DangerSoft, p.DangerInk}
 	case ButtonDangerFilled:
-		return buttonFace{p.DangerDeep, p.DangerDeep.Mix(ui.RGB(0, 0, 0), 0.12), ui.RGB(255, 255, 255)}
+		return buttonFace{p.DangerDeep, p.DangerDeep.Mix(mygostyle.RGB(0, 0, 0), 0.12), mygostyle.RGB(255, 255, 255)}
 	}
 	return buttonFace{p.Active, p.SurfacePressed, p.Text}
 }
@@ -275,31 +275,31 @@ func disabledFace(p theme.Palette) buttonFace {
 // ink color; texts inside inherit the label style and ink. Icon, Label and
 // Loading of spec are not drawn. Ask Clicked or set OnClick on the result. A
 // nil key keeps the positional identity.
-func ButtonFrame(c *ui.Context, key any, spec ButtonSpec, content func(ink ui.Color)) ui.Element {
-	return button(c, key, spec, false, content)
+func ButtonFrame(key any, spec ButtonSpec, content func(ink mygostyle.Color)) ui.Element {
+	return button(key, spec, false, content)
 }
 
 // Button builds a phone button from spec. Ask Clicked or set OnClick on the
 // result; add FillWidth or Grow for a wide button.
-func Button(c *ui.Context, key any, spec ButtonSpec) ui.Element {
+func Button(key any, spec ButtonSpec) ui.Element {
 	size := IconRow
 	if spec.Compact && spec.Label != "" {
 		size = 16
 	}
-	return button(c, key, spec, spec.Label == "", func(ink ui.Color) {
+	return button(key, spec, spec.Label == "", func(ink mygostyle.Color) {
 		if spec.Loading {
-			theme.Spinner(c, size, ink)
+			theme.Spinner(size, ink)
 		} else {
-			icon(c, spec.Icon, spec.SVG, size, ink)
+			icon(spec.Icon, spec.SVG, size, ink)
 		}
 		if spec.Label != "" {
-			ui.Text(c, spec.Label).SingleLine()
+			ui.Text(spec.Label).Style(mygostyle.SingleLine(true))
 		}
 	})
 }
 
-func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(ink ui.Color)) ui.Element {
-	p := theme.Current(c)
+func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Color)) ui.Element {
+	p := theme.Current()
 	f := buttonFaceOf(p, spec.Variant, spec.Tone)
 	if spec.Disabled {
 		f = disabledFace(p)
@@ -308,14 +308,16 @@ func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(i
 	if spec.Compact {
 		h, radius, padX, gap, style = CompactHeight, RadiusChip, 12, 6, MetaStrong
 	}
-	b := tappable(c, key, h, func(face ui.Element, pressed bool) {
+	b := tappable(key, h, func(face ui.Element, pressed bool) {
 		fill := f.fill
 		if pressed {
 			fill = f.pressed
 		}
-		style.Apply(face).Padding(0, padX).Gap(gap).Radius(radius).Background(fill).TextColor(f.ink)
+		// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(f.ink) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		style.Apply(face).Style(mygostyle.Padding(0, padX), mygostyle.Gap(gap), mygostyle.Radius(radius), mygostyle.Background(fill), mygostyle.TextColor(f.ink))
 		if !spec.Disabled && (spec.Variant == ButtonPrimary || spec.Variant == ButtonDangerFilled) {
-			face.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
+			face.InsetShadow(0, 1, 0, 0, mygostyle.RGBA(255, 255, 255, 0.18))
 		}
 		if square {
 			face.Padding(0).Width(h).Grow(0)
@@ -335,19 +337,21 @@ func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(i
 // FloatingButton builds the 56-point accent circle of a screen's one
 // floating action, with the accent glow as its shadow. Place it with
 // Absolute, 16 from the edges. draw paints the icon in a 24-point box.
-func FloatingButton(c *ui.Context, label string, draw func(pt *ui.Painter, r ui.Rect, color ui.Color)) ui.Element {
-	p := theme.Current(c)
+func FloatingButton(label string, draw func(pt *ui.Painter, r ui.Rect, color mygostyle.Color)) ui.Element {
+	p := theme.Current()
 	const size = FloatingButtonSize
-	b := ui.ButtonBase(c).
+	// TODO(mygo 1.0): .Background(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Shadow(p.AccentGlow) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Shadow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Shadow(p.ShadowKey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Shadow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+	b := ui.ButtonBase().
 		Size(size, size).
-		Radius(size/2).
-		Background(p.Accent).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18)).
-		Shadow(0, 8, 24, 0, p.AccentGlow).
-		Shadow(0, 2, 6, 0, p.ShadowKey).
+		Style(mygostyle.Radius(size/2), mygostyle.Background(p.Accent), mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: mygostyle.RGBA(255, 255, 255, 0.18), Inset: true}, mygostyle.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: p.AccentGlow}, mygostyle.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: 0, Color: p.ShadowKey})).
 		Label(label).
 		Transition(theme.PressFade)
+	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 	if b.Pressed() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		b.Background(p.AccentPressed)
 	}
 	ink := p.AccentText
@@ -374,21 +378,18 @@ type segmentedThumb struct{ key string }
 // equally wide: a quiet track and a raised neutral thumb that slides. The
 // thumb is never the accent. key names the control, selected is the chosen
 // index, and onSelect runs for a new choice, after the selection haptic.
-func Segmented(c *ui.Context, key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
-	p := theme.Current(c)
+func Segmented(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
+	p := theme.Current()
 	const inset = (HitMin - CompactHeight) / 2
-	slide := !theme.ReduceMotion(c)
-	return ui.Row(c.Key(key)).
-		FillWidth().
-		Height(HitMin).
-		Shrink(0).
+	slide := !theme.ReduceMotion()
+	return ui.Row().Key(key).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
 		Role(ui.RoleTabList).
 		Children(func() {
-			ui.Box(c).
-				Absolute().Top(inset).Bottom(inset).Left(0).Right(0).
-				Radius(RadiusChip).
-				Background(p.Hover).
-				PassThrough()
+			// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().
+				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(inset), mygostyle.Bottom(inset), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Radius(RadiusChip), mygostyle.Background(p.Hover)).
+				PassThrough(true)
 			for i, seg := range segments {
 				on := i == selected
 				segKey := seg.Key
@@ -399,13 +400,8 @@ func Segmented(c *ui.Context, key string, selected int, segments []Segment, onSe
 				if on {
 					ink = p.Text
 				}
-				ui.Row(c.Key(segKey)).
-					Grow(1).
-					Basis(0).
-					MinWidth(0).
-					FillHeight().
-					Center().
-					Gap(4).
+				ui.Row().Key(segKey).
+					Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(4)).
 					Role(ui.RoleTab).
 					Label(nonEmpty(seg.AccessLabel, seg.Label)).
 					Checked(on).
@@ -419,17 +415,18 @@ func Segmented(c *ui.Context, key string, selected int, segments []Segment, onSe
 					}).
 					Children(func() {
 						if on {
-							thumb := ui.Box(c).
-								Absolute().Top(inset+2).Bottom(inset+2).Left(2).Right(2).
-								ZIndex(-1).
-								PassThrough().
-								Radius(RadiusChip-2).
-								Background(p.Thumb).
-								Shadow(0, 1, 3, 0, p.CardShadow)
+							// TODO(mygo 1.0): .Background(p.Thumb) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							// TODO(mygo 1.0): .Shadow(p.CardShadow) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Shadow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							thumb := ui.Box().
+								Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(inset+2), mygostyle.Bottom(inset+2), mygostyle.Left(2), mygostyle.Right(2), mygostyle.ZIndex(-1), mygostyle.Radius(RadiusChip-2), mygostyle.Background(p.Thumb), mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.CardShadow})).PassThrough(true)
+
 							if !p.Dark {
+								// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 								thumb.Border(theme.HairlineWidth, p.Hairline)
 							}
 							if slide {
+								// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+								// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
 								thumb.Transition(ui.ElementTransition{
 									Match:    segmentedThumb{key},
 									Duration: theme.MotionBase,
@@ -437,9 +434,9 @@ func Segmented(c *ui.Context, key string, selected int, segments []Segment, onSe
 								})
 							}
 						}
-						Label(c, MetaStrong, seg.Label, ink).SingleLine()
+						Label(MetaStrong, seg.Label, ink).Style(mygostyle.SingleLine(true))
 						if seg.Count != "" {
-							theme.Tabular(Label(c, MetaStrong, seg.Count, p.TextFaint)).SingleLine().Shrink(0)
+							theme.Tabular(Label(MetaStrong, seg.Count, p.TextFaint)).SingleLine().Shrink(0)
 						}
 					})
 			}
@@ -460,22 +457,24 @@ type ChoiceChipSpec struct {
 // filter): a quiet fill at rest, the accent tint and accent ink when
 // selected. Put the chips in a ui.ScrollHorizontal or a wrapping row with a
 // gap of 8. Ask Clicked or set OnClick on the result.
-func ChoiceChip(c *ui.Context, key any, spec ChoiceChipSpec) ui.Element {
-	p := theme.Current(c)
+func ChoiceChip(key any, spec ChoiceChipSpec) ui.Element {
+	p := theme.Current()
 	fill, ink := p.Hover, p.TextSecondary
 	if spec.Selected {
 		fill, ink = p.Accent.Alpha(tonalAlpha), p.AccentInk
 	}
-	return tappable(c, key, CompactHeight, func(face ui.Element, pressed bool) {
+	return tappable(key, CompactHeight, func(face ui.Element, pressed bool) {
 		if pressed && !spec.Selected {
 			fill = p.Active
 		}
-		MetaStrong.Apply(face).Padding(0, 12).Gap(6).Radius(RadiusChip).Background(fill).TextColor(ink)
+		// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TextColor(ink) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		MetaStrong.Apply(face).Style(mygostyle.Padding(0, 12), mygostyle.Gap(6), mygostyle.Radius(RadiusChip), mygostyle.Background(fill), mygostyle.TextColor(ink))
 		face.Children(func() {
 			if spec.Leading != nil {
 				spec.Leading()
 			}
-			ui.Text(c, spec.Label).SingleLine()
+			ui.Text(spec.Label).Style(mygostyle.SingleLine(true))
 		})
 	}).Label(nonEmpty(spec.AccessLabel, spec.Label)).Checked(spec.Selected)
 }
@@ -483,32 +482,30 @@ func ChoiceChip(c *ui.Context, key any, spec ChoiceChipSpec) ui.Element {
 // Chip builds a status, count or tag at phone size from the theme's chip
 // spec: tonal for a status, neutral for a count or plain property, dot for a
 // label. It is not tappable; a tappable choice is a ChoiceChip.
-func Chip(c *ui.Context, spec theme.ChipSpec) ui.Element {
-	p := theme.Current(c)
+func Chip(spec theme.ChipSpec) ui.Element {
+	p := theme.Current()
 	tone := p.Tone(spec.Tone)
-	if spec.Hue != (ui.Color{}) {
+	if spec.Hue != (mygostyle.Color{}) {
 		tone = p.Tint(spec.Hue)
 	}
 	ink, fill := tone.Ink, tone.Solid.Alpha(tonalAlpha)
-	if spec.Kind != theme.ChipTonal || spec.Tone == theme.ToneNeutral && spec.Hue == (ui.Color{}) {
+	if spec.Kind != theme.ChipTonal || spec.Tone == theme.ToneNeutral && spec.Hue == (mygostyle.Color{}) {
 		ink, fill = p.TextSecondary, p.Hover
 	}
-	row := ui.Row(c).
-		Height(24).
-		AlignItems(ui.Center).
-		Gap(5).
-		Radius(theme.PillRadius).
-		Shrink(0)
+	row := ui.Row().
+		Style(mygostyle.Height(24), mygostyle.Align(mygostyle.Center), mygostyle.Gap(5), mygostyle.Radius(theme.PillRadius), mygostyle.NoShrink(true))
 	if spec.Kind != theme.ChipDot {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 		row.Padding(0, 9).Background(fill)
 	}
 	return row.Children(func() {
 		if spec.Kind == theme.ChipDot {
-			theme.Dot(c, tone.Solid)
+			theme.Dot(tone.Solid)
 		} else if spec.Icon != "" {
-			theme.Icon(c, spec.Icon, 13, ink)
+			theme.Icon(spec.Icon, 13, ink)
 		}
-		theme.Tabular(Label(c, MetaStrong, spec.Label, ink)).SingleLine()
+		theme.Tabular(Label(MetaStrong, spec.Label, ink)).SingleLine()
 	})
 }
 
@@ -520,10 +517,12 @@ type groupRowsKey struct{}
 
 // Group builds a list on a Card surface with radius 14. Its rows are
 // GroupRows, or custom rows that each start with RowSeparator.
-func Group(c *ui.Context, rows func()) ui.Element {
-	p := theme.Current(c)
+func Group(rows func()) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	count := ui.Local(c.Root(), groupRowsKey{}, func() groupRows { return groupRows{} })
-	g := ui.Column(c).FillWidth().Radius(RadiusGroup).Clip().Shrink(0)
+	g := ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(RadiusGroup), mygostyle.Overflow(mygostyle.Clip), mygostyle.NoShrink(true))
 	return CardFill(g, p).Children(func() {
 		count.n = 0
 		rows()
@@ -533,20 +532,23 @@ func Group(c *ui.Context, rows func()) ui.Element {
 // RowSeparator draws the hairline above a row in a Group, inset points from
 // the leading edge so it starts at the row's text. It draws nothing above
 // the first row. GroupRow calls it; call it first in a custom row.
-func RowSeparator(c *ui.Context, inset float32) {
+func RowSeparator(inset float32) {
+	c := ui.Current()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	count := ui.Local(c.Root(), groupRowsKey{}, func() groupRows { return groupRows{} })
 	count.n++
 	if count.n > 1 {
-		theme.Divider(c).Margin(0, 0, 0, inset)
+		theme.Divider().Margin(0, 0, 0, inset)
 	}
 }
 
 // IconTile builds the 28-point leading tile of a GroupRow: an SF Symbol
 // name, or svg when it is set, on a quiet fill.
-func IconTile(c *ui.Context, name string, svg *ui.SVG) ui.Element {
-	p := theme.Current(c)
-	return ui.Row(c).Size(leadingSlot, leadingSlot).Center().Radius(8).Background(p.Hover).Shrink(0).Children(func() {
-		icon(c, name, svg, 16, p.TextSecondary)
+func IconTile(name string, svg *ui.SVG) ui.Element {
+	p := theme.Current()
+	// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Row().Size(leadingSlot, leadingSlot).Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(p.Hover), mygostyle.NoShrink(true)).Children(func() {
+		icon(name, svg, 16, p.TextSecondary)
 	})
 }
 
@@ -578,26 +580,24 @@ type GroupRowSpec struct {
 // GroupRow builds a row in a Group: 52 high, or 64 with a subtitle. Ask
 // Clicked or set OnClick on the result. A nil key keeps the positional
 // identity.
-func GroupRow(c *ui.Context, key any, spec GroupRowSpec) ui.Element {
-	p := theme.Current(c)
+func GroupRow(key any, spec GroupRowSpec) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	inset := ScreenMargin
 	if spec.Leading != nil {
 		inset += leadingSlot + rowGap
 	}
-	RowSeparator(c, inset)
+	RowSeparator(inset)
 	if key != nil {
+		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 		c = c.Key(key)
 	}
 	minH := RowHeight
 	if spec.Subtitle != "" {
 		minH = RowHeightTwoLine
 	}
-	row := ui.Row(c).
-		FillWidth().
-		MinHeight(minH).
-		Padding(10, ScreenMargin).
-		Gap(rowGap).
-		AlignItems(ui.Center)
+	row := ui.Row().
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(minH), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center))
 	if !spec.Static {
 		label := spec.AccessLabel
 		if label == "" {
@@ -610,25 +610,25 @@ func GroupRow(c *ui.Context, key any, spec GroupRowSpec) ui.Element {
 	}
 	return row.Children(func() {
 		if spec.Leading != nil {
-			ui.Row(c).Width(leadingSlot).Center().Shrink(0).Children(spec.Leading)
+			ui.Row().Style(mygostyle.Width(leadingSlot), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(spec.Leading)
 		}
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-			Label(c, RowTitle, spec.Title, p.Text).SingleLine()
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+			Label(RowTitle, spec.Title, p.Text).Style(mygostyle.SingleLine(true))
 			if spec.Subtitle != "" {
-				Label(c, Meta, spec.Subtitle, p.TextMuted).MaxLines(3)
+				Label(Meta, spec.Subtitle, p.TextMuted).Style(mygostyle.MaxLines(3))
 			}
 		})
 		if spec.Value != "" {
-			theme.Tabular(Label(c, Meta, spec.Value, p.TextMuted)).SingleLine().Shrink(0)
+			theme.Tabular(Label(Meta, spec.Value, p.TextMuted)).SingleLine().Shrink(0)
 		}
 		if spec.Trailing != nil {
 			spec.Trailing()
 		}
 		if spec.Checked {
-			theme.Icon(c, "checkmark", 16, p.Accent).Shrink(0)
+			theme.Icon("checkmark", 16, p.Accent).Shrink(0)
 		}
 		if spec.Chevron {
-			theme.Icon(c, "chevron.right", 13, p.TextFaint).Shrink(0)
+			theme.Icon("chevron.right", 13, p.TextFaint).Shrink(0)
 		}
 	})
 }
@@ -637,25 +637,21 @@ func GroupRow(c *ui.Context, key any, spec GroupRowSpec) ui.Element {
 // optional count, optional trailing actions. It is inset 4 from the group
 // edge and sits 8 above the group; put it in the same column as the group
 // with no gap.
-func SectionLabel(c *ui.Context, spec theme.SectionLabelSpec) ui.Element {
-	p := theme.Current(c)
-	return ui.Row(c).
-		FillWidth().
-		AlignItems(ui.Center).
-		Padding(0, 4, LabelGap, 4).
-		Gap(6).
-		Shrink(0).
+func SectionLabel(spec theme.SectionLabelSpec) ui.Element {
+	p := theme.Current()
+	return ui.Row().
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, LabelGap, 4), mygostyle.Gap(6), mygostyle.NoShrink(true)).
 		Children(func() {
 			if spec.Dot.A > 0 {
-				theme.Dot(c, spec.Dot)
+				theme.Dot(spec.Dot)
 			}
-			Label(c, Caption, spec.Title, p.TextMuted).SingleLine()
+			Label(Caption, spec.Title, p.TextMuted).Style(mygostyle.SingleLine(true))
 			if spec.Count != "" {
-				theme.Tabular(Label(c, Caption, spec.Count, p.TextFaint)).SingleLine()
+				theme.Tabular(Label(Caption, spec.Count, p.TextFaint)).SingleLine()
 			}
 			if spec.Trailing != nil {
-				ui.Box(c).Grow(1)
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(spec.Trailing)
+				ui.Box().Style(mygostyle.Grow(1))
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(4), mygostyle.NoShrink(true)).Children(spec.Trailing)
 			}
 		})
 }
@@ -675,32 +671,29 @@ type FieldSpec struct {
 // the accent ring while focused. key names the input. The result is the
 // input itself: chain Placeholder, Keyboard, Password, Changed and Submitted
 // on it. The field fills the width of its parent.
-func Field(c *ui.Context, key any, value *string, spec FieldSpec) ui.Element {
-	p := theme.Current(c)
+func Field(key any, value *string, spec FieldSpec) ui.Element {
+	p := theme.Current()
 	var in ui.Element
-	ui.Column(c).FillWidth().Gap(LabelGap).Shrink(0).Children(func() {
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(LabelGap), mygostyle.NoShrink(true)).Children(func() {
 		if spec.Label != "" {
-			Label(c, Meta, spec.Label, p.TextMuted).Padding(0, 4)
+			Label(Meta, spec.Label, p.TextMuted).Style(mygostyle.Padding(0, 4))
 		}
-		frame := ui.Row(c).
-			FillWidth().
-			Height(FieldHeight).
-			Padding(0, 4, 0, 14).
-			Gap(10).
-			AlignItems(ui.Center).
-			Radius(RadiusControl)
+		frame := ui.Row().
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(FieldHeight), mygostyle.Padding(0, 4, 0, 14), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl))
+		// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
 		CardFill(frame, p).Transition(theme.PressFade)
 		frame.Children(func() {
 			if spec.Leading != nil {
 				spec.Leading()
 			}
-			in = ui.TextInputBase(c.Key(key), value).Grow(1).Basis(0).MinWidth(0).FillHeight()
+			in = ui.TextInputBase(value).Key(key).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Height(mygostyle.Fill))
 			if spec.Mono {
 				Mono.Apply(in)
 			} else {
 				// Typed text is content, so it has the size of a row
 				// title at the weight of running text.
-				RowTitle.Apply(in).FontWeight(typeScale[Body].Weight)
+				// TODO(mygo 1.0): .FontWeight(typeScale[Body].Weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				RowTitle.Apply(in).Style(mygostyle.FontWeight(mygostyle.Weight(typeScale[Body].Weight)))
 			}
 			in.TextColor(p.Text).PlaceholderColor(p.TextFaint)
 			if spec.Label != "" {
@@ -709,10 +702,12 @@ func Field(c *ui.Context, key any, value *string, spec FieldSpec) ui.Element {
 			if spec.Trailing != nil {
 				spec.Trailing()
 			} else {
-				ui.Box(c).Width(10)
+				ui.Box().Style(mygostyle.Width(10))
 			}
 		})
 		if frame.FocusWithin() {
+			// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 			frame.Border(theme.HairlineWidth, p.FocusRing).Shadow(0, 0, 0, 3, p.Accent.Alpha(0.16))
 		}
 	})
@@ -733,23 +728,24 @@ const (
 
 // StatusGlyph builds the leading status of a thread or agent row in a fixed
 // 20-point column, so titles line up down the list.
-func StatusGlyph(c *ui.Context, s Status) ui.Element {
-	p := theme.Current(c)
-	dot := func(col ui.Color, size float32) {
-		ui.Box(c).Size(size, size).Radius(size / 2).Background(col)
+func StatusGlyph(s Status) ui.Element {
+	p := theme.Current()
+	dot := func(col mygostyle.Color, size float32) {
+		ui.Box().Size(size, size).Style(mygostyle.Radius(size/2), mygostyle.Background(col))
 	}
-	return ui.Row(c).Size(IconRow, IconRow).Center().Shrink(0).Children(func() {
+	return ui.Row().Size(IconRow, IconRow).Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
 		switch s {
 		case StatusRunning:
-			theme.Spinner(c, 14, p.Accent)
+			theme.Spinner(14, p.Accent)
 		case StatusNeedsYou:
 			dot(p.Warning, 8)
 		case StatusSettled:
-			theme.Icon(c, "checkmark", 14, p.Success)
+			theme.Icon("checkmark", 14, p.Success)
 		case StatusFailed:
 			dot(p.Danger, 8)
 		case StatusUnread:
-			ui.Box(c).Size(8, 8).Radius(4).Border(1.5, p.TextMuted)
+			// TODO(mygo 1.0): .Border(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Size(8, 8).Style(mygostyle.Radius(4), mygostyle.BorderWidth(1.5), mygostyle.BorderColor(p.TextMuted))
 		default:
 			dot(p.TextFaint, 6)
 		}
@@ -759,28 +755,26 @@ func StatusGlyph(c *ui.Context, s Status) ui.Element {
 // Notice builds an inline status line: a small icon and Meta text in the
 // ink of tone. Danger and warning show a warning triangle, success a check.
 // Use it for a form error, a row warning, a result. It is never pure red.
-func Notice(c *ui.Context, tone theme.Tone, text string) ui.Element {
-	t := theme.Current(c).Tone(tone)
+func Notice(tone theme.Tone, text string) ui.Element {
+	t := theme.Current().Tone(tone)
 	name := "exclamationmark.triangle"
 	if tone == theme.ToneSuccess {
 		name = "checkmark"
 	}
-	return ui.Row(c).FillWidth().Gap(6).Padding(0, 4).Children(func() {
-		theme.Icon(c, name, 14, t.Ink).Shrink(0).Margin(2, 0, 0, 0)
-		Label(c, Meta, text, t.Ink).Grow(1).Basis(0)
+	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
+		theme.Icon(name, 14, t.Ink).Shrink(0).Margin(2, 0, 0, 0)
+		Label(Meta, text, t.Ink).Style(mygostyle.Grow(1), mygostyle.Basis(0))
 	})
 }
 
 // EmptyState builds a centered empty state at phone size from the theme's
 // spec: the icon in a circle over a soft accent glow, a title, one line, and
 // one action. Hints are for keyboards and are not drawn.
-func EmptyState(c *ui.Context, spec theme.EmptyStateSpec) ui.Element {
-	p := theme.Current(c)
+func EmptyState(spec theme.EmptyStateSpec) ui.Element {
+	p := theme.Current()
 	const badge = 64
-	return ui.Column(c).
-		FillWidth().
-		AlignItems(ui.Center).
-		Padding(48, 32).
+	return ui.Column().
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(48, 32)).
 		Children(func() {
 			if spec.Icon != "" {
 				glow := float32(0.22)
@@ -788,30 +782,25 @@ func EmptyState(c *ui.Context, spec theme.EmptyStateSpec) ui.Element {
 					glow = 0.14
 				}
 				accent := p.Accent
-				ui.Row(c).
+				ui.Row().
 					Size(badge, badge).
-					Center().
-					Margin(0, 0, 20, 0).
+					Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Margin(0, 0, 20, 0)).
 					Draw(func(pt *ui.Painter, r ui.Rect) {
 						theme.DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, badge*1.15, accent, glow)
 						pt.Fill(r, p.Card, badge/2)
-						pt.Stroke(r, p.Border, badge/2, theme.HairlineWidth)
+						pt.Border(r, p.Border, theme.HairlineWidth, badge/2)
 					}).
 					Children(func() {
-						theme.Icon(c, spec.Icon, IconTab, p.TextSecondary)
+						theme.Icon(spec.Icon, IconTab, p.TextSecondary)
 					})
 			}
-			Label(c, NavTitle, spec.Title, p.Text).TextAlign(ui.Center)
+			Label(NavTitle, spec.Title, p.Text).Style(mygostyle.TextAlign(mygostyle.Center))
 			if spec.Body != "" {
-				Label(c, Body, spec.Body, p.TextSecondary).
-					TextAlign(ui.Center).
-					LineHeight(1.4).
-					MaxWidth(300).
-					Balance().
-					Margin(6, 0, 0, 0)
+				Label(Body, spec.Body, p.TextSecondary).
+					Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.LineHeight(1.4), mygostyle.MaxWidth(300), mygostyle.Balance(true), mygostyle.Margin(6, 0, 0, 0))
 			}
 			if spec.Action != nil {
-				ui.Row(c).AlignItems(ui.Center).Margin(20, 0, 0, 0).Children(spec.Action)
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Margin(20, 0, 0, 0)).Children(spec.Action)
 			}
 		})
 }
@@ -832,10 +821,11 @@ type SheetSpec struct {
 // top radius of 20, the grabber, a scrim behind, and the optional title.
 // content fills the rest; give it a side padding of ScreenMargin. A sheet
 // has at most one ButtonPrimary.
-func Sheet(c *ui.Context, open *bool, spec SheetSpec, content func()) {
-	p := theme.Current(c)
-	clear := ui.Transparent
-	umobile.Sheet(c, open, umobile.SheetOptions{
+func Sheet(open *bool, spec SheetSpec, content func()) {
+	c := ui.Current()
+	p := theme.Current()
+	clear := mygostyle.Transparent
+	umobile.Sheet(open, umobile.SheetOptions{
 		Detents:    spec.Detents,
 		NoGrabber:  true,
 		Background: &clear,
@@ -843,10 +833,11 @@ func Sheet(c *ui.Context, open *bool, spec SheetSpec, content func()) {
 	}, func() {
 		// The sheet pads its content above the home indicator, so the
 		// surface is painted past it, down to the screen's edge.
+		// TODO(mygo 1.0): c.SafeArea() returns a ui.Reader[ui.Insets] in 1.0: read it with Get in a binding to follow it
 		_, _, bottom, _ := c.SafeArea()
 		radii := [4]float32{RadiusSheet, RadiusSheet, 0, 0}
-		ui.Column(c).
-			Fill().
+		ui.Column().
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).
 			Draw(func(pt *ui.Painter, r ui.Rect) {
 				r.H += bottom
 				pt.FillRadii(r, radii, theme.Over(p.PopoverBorder, p.Popover))
@@ -854,22 +845,19 @@ func Sheet(c *ui.Context, open *bool, spec SheetSpec, content func()) {
 				pt.FillRadii(r, radii, p.Popover)
 			}).
 			Children(func() {
-				ui.Box(c).
+				// TODO(mygo 1.0): .Background(p.TextFaint.Alpha(0.4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().
 					Size(36, 4).
-					Radius(2).
-					Background(p.TextFaint.Alpha(0.4)).
-					AlignSelf(ui.Center).
-					Margin(8, 0, 8, 0).
-					Shrink(0)
+					Style(mygostyle.Radius(2), mygostyle.Background(p.TextFaint.Alpha(0.4)), mygostyle.AlignSelf(mygostyle.Center), mygostyle.Margin(8, 0, 8, 0), mygostyle.NoShrink(true))
 				if spec.Title != "" {
-					ui.Column(c).FillWidth().Padding(4, ScreenMargin, 16, ScreenMargin).Gap(4).Shrink(0).Children(func() {
-						Label(c, SheetTitle, spec.Title, p.Text).Role(ui.RoleHeading).Level(1)
+					ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.Gap(4), mygostyle.NoShrink(true)).Children(func() {
+						Label(SheetTitle, spec.Title, p.Text).Role(ui.RoleHeading).Level(1)
 						if spec.Subtitle != "" {
-							Label(c, Body, spec.Subtitle, p.TextSecondary)
+							Label(Body, spec.Subtitle, p.TextSecondary)
 						}
 					})
 				}
-				ui.Column(c).Grow(1).Basis(0).FillWidth().Children(content)
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(content)
 			})
 	})
 }
@@ -880,6 +868,7 @@ const edgeFade float32 = 0.12
 
 type edgeScrollKey struct{}
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // edgeScrollState keeps a row's offset and the MaxX its last build used.
 type edgeScrollState struct {
 	scroll ui.ScrollState
@@ -889,45 +878,48 @@ type edgeScrollState struct {
 // edgeScroll fills scroll, a ui.ScrollHorizontal, with items in one row
 // inset by inset and spaced by gap. It fades an edge only while there is
 // more to scroll that way, so a cut chip reads as "scroll for more".
-func edgeScroll(c *ui.Context, scroll ui.Element, inset, gap float32, items func()) {
+func edgeScroll(scroll ui.Element, inset, gap float32, items func()) {
+	c := ui.Current()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	es := ui.Local(scroll, edgeScrollKey{}, func() edgeScrollState { return edgeScrollState{maxX: -1} })
 	sc := &es.scroll
 	// Layout writes MaxX after the build that read it: build once more
 	// whenever it changed, so the fade matches the content.
 	if sc.MaxX != es.maxX {
 		es.maxX = sc.MaxX
+		// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 		c.Invalidate()
 	}
 	scroll.TrackScroll(sc)
 	if sc.MaxX > 0.5 {
-		black := ui.RGB(0, 0, 0)
+		black := mygostyle.RGB(0, 0, 0)
 		lead, trail := black, black
 		if sc.X > 0.5 {
-			lead = ui.Transparent
+			lead = mygostyle.Transparent
 		}
 		if sc.X < sc.MaxX-0.5 {
-			trail = ui.Transparent
+			trail = mygostyle.Transparent
 		}
 		scroll.MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
 			{Color: lead, At: 0}, {Color: black, At: edgeFade}, {Color: black, At: 1 - edgeFade}, {Color: trail, At: 1},
 		}})
 	}
 	scroll.Children(func() {
-		ui.Row(c).Padding(0, inset).Gap(gap).AlignItems(ui.Center).Children(items)
+		ui.Row().Style(mygostyle.Padding(0, inset), mygostyle.Gap(gap), mygostyle.Align(mygostyle.Center)).Children(items)
 	})
 }
 
 // groupSection draws a SectionLabel over a Group, keyed by key. count is the
 // label's faint count, or "" for none.
-func groupSection(c *ui.Context, key, title, count string, rows func()) {
-	ui.Column(c.Key(key)).FillWidth().Shrink(0).Children(func() {
-		SectionLabel(c, theme.SectionLabelSpec{Title: title, Count: count})
-		Group(c, rows)
+func groupSection(key, title, count string, rows func()) {
+	ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Children(func() {
+		SectionLabel(theme.SectionLabelSpec{Title: title, Count: count})
+		Group(rows)
 	})
 }
 
 // sheetInset builds a column that holds sheet content at the screen margin.
 // Rows that scroll sideways sit outside it, so they run to the sheet's edges.
-func sheetInset(c *ui.Context) ui.Element {
-	return ui.Column(c).FillWidth().Padding(0, ScreenMargin).Shrink(0)
+func sheetInset() ui.Element {
+	return ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin), mygostyle.NoShrink(true))
 }

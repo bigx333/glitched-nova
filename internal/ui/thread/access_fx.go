@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -40,9 +41,9 @@ var accessModeSpecs = []accessModeSpec{
 }
 
 var (
-	accessCalmBlue   = ui.Hex("#60a5fa")
-	accessScanTeal   = ui.Hex("#2dd4bf")
-	accessDangerDeep = ui.Hex("#dc2626")
+	accessCalmBlue   = style.Hex("#60a5fa")
+	accessScanTeal   = style.Hex("#2dd4bf")
+	accessDangerDeep = style.Hex("#dc2626")
 )
 
 const (
@@ -87,7 +88,7 @@ func permissionModeLabel(mode protocol.PermissionMode) string {
 	}
 }
 
-func accessModeColor(mode protocol.PermissionMode, p theme.Palette) ui.Color {
+func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color {
 	switch normalizePermissionMode(mode) {
 	case protocol.PermissionAutoEdit:
 		return p.Green
@@ -177,14 +178,16 @@ func ApplyAccessEffects(card ui.Element, mode protocol.PermissionMode, changedAt
 	}
 }
 
-func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color, changedAt time.Time, changedMode protocol.PermissionMode) {
-	ic := ui.Icon(c, accessModeSVG(mode)).Size(13, 13).TextColor(col)
+func renderAccessIcon(mode protocol.PermissionMode, col style.Color, changedAt time.Time, changedMode protocol.PermissionMode) {
+	c := ui.Current()
+	ic := ui.Icon(accessModeSVG(mode)).Size(13, 13).Style(style.TextColor(col))
 	if changedAt.IsZero() || c.Preferences().ReduceMotion || normalizePermissionMode(changedMode) != normalizePermissionMode(mode) {
 		return
 	}
 	run := ui.KeyframeOptions{Run: uint64(changedAt.UnixNano())}
 	switch normalizePermissionMode(mode) {
 	case protocol.PermissionSupervised:
+		// TODO(mygo 1.0): animations keyed on an element are gone: ui.Keyframes(frames, options…), made once; play again with its Play (see docs/ui/migration.md#animation)
 		deg := ic.Keyframes("access-ic-wave", []ui.Keyframe{
 			{Value: 0},
 			{At: 90 * time.Millisecond, Value: -16, Ease: theme.EaseOut},
@@ -192,6 +195,8 @@ func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color,
 			{At: 310 * time.Millisecond, Value: -8, Ease: theme.EaseInOut},
 			{At: 420 * time.Millisecond, Value: 0, Ease: theme.EaseOut},
 		}, run)
+		// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+		// TODO(mygo 1.0): a transform's origin is an attribute in 1.0 (s.Origin(x, y), fractions of the box, its center when not set)
 		ic.TransformOrigin(0.5, 1).Rotate(deg)
 	case protocol.PermissionAutoEdit:
 		s := ic.Keyframes("access-ic-pop", []ui.Keyframe{
@@ -208,14 +213,15 @@ func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color,
 
 // renderPermissionModeButton renders the composer's ghost access picker and
 // its three-mode popover.
-func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := threadPalette(c, st)
+func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+	c := ui.Current()
+	p := threadPalette(st)
 	curMode := normalizePermissionMode(cs.PermissionMode)
 	label := permissionModeLabel(curMode)
 	modeColor := accessModeColor(curMode, p)
 	isFull := curMode == protocol.PermissionFullAccess
 
-	btn := theme.ButtonFrame(c, keyPrefix+"-perm-picker", theme.ButtonGhost, theme.SizeDefault, cs.ShowAccessPop).
+	btn := theme.ButtonFrame(keyPrefix+"-perm-picker", theme.ButtonGhost, theme.SizeDefault, cs.ShowAccessPop).
 		Padding(0, theme.Space8).
 		Gap(theme.Space6).
 		Tooltip("How freely the agent acts: " + label).
@@ -241,9 +247,9 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 	})
 
 	btn.Children(func() {
-		renderAccessIcon(c, curMode, modeColor, cs.AccessChangedAt, cs.AccessChangedMode)
-		theme.Label(c, theme.BodyStrong, label, fg).SingleLine().Shrink(1).MinWidth(0)
-		theme.Icon(c, "chevron.down", 10, p.TextFaint)
+		renderAccessIcon(curMode, modeColor, cs.AccessChangedAt, cs.AccessChangedMode)
+		theme.Label(theme.BodyStrong, label, fg).SingleLine().Shrink(1).MinWidth(0)
+		theme.Icon("chevron.down", 10, p.TextFaint)
 	})
 
 	selectMode := func(next protocol.PermissionMode) {
@@ -280,22 +286,24 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 		}
 	}
 
-	ui.PopoverBase(c.Key(keyPrefix+"-access-pop"), btn, &cs.ShowAccessPop, func(panel ui.Element) {
-		panel.AttachTo(btn, ui.AnchorTopStart, ui.AnchorBottomStart).
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep cs.ShowAccessPop in a *ui.Signal and pass it
+	ui.PopoverBase(btn, &cs.ShowAccessPop, func(panel ui.Element) {
+		panel.AttachTo(btn, style.AnchorTopStart, style.AnchorBottomStart).
 			Margin(0, 0, theme.Space8, -theme.Space4).
 			Width(420)
 
-		popoverPanel(c, panel, p).
+		popoverPanel(panel, p).
 			Children(func() {
-				ui.Column(c).FillWidth().Padding(theme.Space6).Gap(theme.Space2).Children(func() {
-					theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Permissions"})
+				ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space6), style.Gap(theme.Space2)).Children(func() {
+					theme.SectionLabel(theme.SectionLabelSpec{Title: "Permissions"})
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, spec := range accessModeSpecs {
 						item := spec
 						selected := curMode == item.mode
 						col := accessModeColor(item.mode, p)
 						isFullItem := item.mode == protocol.PermissionFullAccess
 
-						row := theme.ListRow(c, keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight, Selected: selected}).
+						row := theme.ListRow(keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight, Selected: selected}).
 							Padding(0, theme.Space8, 0, theme.Space8).
 							Gap(theme.Space12).
 							Label(item.name)
@@ -313,23 +321,25 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 						}
 
 						row.Children(func() {
-							ui.Icon(c, theme.GlitchedSVG(item.icon)).Size(theme.IconRow, theme.IconRow).TextColor(col)
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-								theme.Label(c, theme.BodyStrong, item.name, titleColor).SingleLine()
-								theme.Label(c, theme.Small, item.desc, p.TextMuted)
+							// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Icon(theme.GlitchedSVG(item.icon)).Size(theme.IconRow, theme.IconRow).Style(style.TextColor(col))
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+								theme.Label(theme.BodyStrong, item.name, titleColor).SingleLine()
+								theme.Label(theme.Small, item.desc, p.TextMuted)
 							})
 							if selected {
 								checkCol := p.Accent
 								if isFullItem {
 									checkCol = p.DangerInk
 								}
-								theme.Icon(c, "checkmark", theme.IconControl, checkCol)
+								theme.Icon("checkmark", theme.IconControl, checkCol)
 							}
 						})
 					}
 				})
 			})
-	})
+	}).Key(keyPrefix + "-access-pop")
+
 }
 
 // accessRowHeight fits a title and a description that wraps once.

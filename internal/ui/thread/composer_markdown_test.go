@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
@@ -13,12 +14,12 @@ import (
 )
 
 var testMDPal = composerMarkdownPalette{
-	Marker:   ui.Hex("#000001"),
-	Emphasis: ui.Hex("#000002"),
-	Code:     ui.Hex("#000003"),
-	Link:     ui.Hex("#000004"),
-	LinkURL:  ui.Hex("#000005"),
-	List:     ui.Hex("#000006"),
+	Marker:   s.Hex("#000001"),
+	Emphasis: s.Hex("#000002"),
+	Code:     s.Hex("#000003"),
+	Link:     s.Hex("#000004"),
+	LinkURL:  s.Hex("#000005"),
+	List:     s.Hex("#000006"),
 }
 
 // styleCodes resolves the ranges per rune, last range winning as in
@@ -28,7 +29,7 @@ var testMDPal = composerMarkdownPalette{
 func styleCodes(t *testing.T, text string, ranges []ui.TextRange) (string, string) {
 	t.Helper()
 	n := utf8.RuneCountInString(text)
-	colors := make([]ui.Color, n)
+	colors := make([]s.Color, n)
 	weights := make([]int, n)
 	for _, r := range ranges {
 		if r.Start < 0 || r.End > n || r.Start >= r.End {
@@ -43,7 +44,7 @@ func styleCodes(t *testing.T, text string, ranges []ui.TextRange) (string, strin
 			}
 		}
 	}
-	letter := map[ui.Color]byte{
+	letter := map[s.Color]byte{
 		testMDPal.Marker: 'm', testMDPal.Emphasis: 'i', testMDPal.Code: 'c',
 		testMDPal.Link: 'l', testMDPal.LinkURL: 'u', testMDPal.List: 'L',
 	}
@@ -170,9 +171,10 @@ func TestComposerAttachesMarkdownRanges(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	cs := &composerState{}
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		renderComposer(c, st, cs, composerOptions{KeyPrefix: "md-test", IsHome: true})
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		renderComposer(st, cs, composerOptions{KeyPrefix: "md-test", IsHome: true})
 	}
 	tt := ui.NewTester(view, 900, 500)
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {

@@ -36,8 +36,8 @@ func (p page) Reload()                  { p.crash.asked(); p.Page.Reload() }
 func (p page) GoBack()                  { p.crash.asked(); p.Page.GoBack() }
 func (p page) GoForward()               { p.crash.asked(); p.Page.GoForward() }
 
-func (p page) LoadHTML(html string)          { p.Page.LoadHTML(html, "") }
-func (p page) Show(c *ui.Context) ui.Element { return ui.WebView(c, p.view) }
+func (p page) LoadHTML(html string) { p.Page.LoadHTML(html, "") }
+func (p page) Show() ui.Element     { return ui.WebView(p.view) }
 
 func (p page) Close() {
 	*p.closed = true

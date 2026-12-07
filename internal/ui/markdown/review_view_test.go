@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -13,8 +14,9 @@ import (
 // state.
 func rvView(src *string, o *Options) (*ui.Tester, func() *viewState) {
 	var st *viewState
-	tt := ui.NewTester(func(c *ui.Context) {
-		root := View(c, *src, o)
+	tt := ui.NewTester(func() {
+		root := View(*src, o)
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 		st = *ui.Local(root, stateKey{}, newState)
 	}, 700, 3000)
 	return tt, func() *viewState { return st }
@@ -87,8 +89,10 @@ func TestReviewCopyMarkdownEndBeforeEmphasisDrag(t *testing.T) {
 
 func measure(t *testing.T, s string) (float32, float32) {
 	var w, h float32
-	ui.NewTester(func(c *ui.Context) {
-		w, h = c.MeasureText(0, ui.Span{Text: s, Size: 14})
+	ui.NewTester(func() {
+		c := ui.Current()
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		w, h = c.MeasureText(0, ui.Span{Text: s, Style: style.FontSize(14)})
 	}, 100, 100)
 	return w, h
 }
@@ -162,7 +166,7 @@ func TestReviewByLineFramesForever(t *testing.T) {
 	text := "Hello world, no newline yet"
 	o := &Options{Reveal: &Reveal{Unit: ByLine}}
 	frames := 0
-	tt := ui.NewTester(func(c *ui.Context) { frames++; Stream(c, text, o) }, 600, 400)
+	tt := ui.NewTester(func() { frames++; Stream(text, o) }, 600, 400)
 	tt.Advance(400 * time.Millisecond)
 	frames = 0
 	tt.Frame()
@@ -187,7 +191,7 @@ func TestReviewSchemelessLinkOpens(t *testing.T) {
 // than Theme.Text, as HeadingStyle.Color documents.
 func TestReviewHeadingColorFollowsText(t *testing.T) {
 	def := DefaultTheme(ui.LightTheme())
-	th := resolve(&Theme{Text: ui.RGB(200, 0, 0)}, def)
+	th := resolve(&Theme{Text: style.RGB(200, 0, 0)}, def)
 	if th.Headings[0].Color != th.Text {
 		t.Errorf("heading color %v, text %v", th.Headings[0].Color, th.Text)
 	}

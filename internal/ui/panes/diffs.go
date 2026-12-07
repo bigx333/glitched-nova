@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -136,6 +137,8 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type diffsPaneState struct {
 	scope        protocol.DiffScope
 	turnIdx      int // -1 for uncommitted/pr_preview, 0..N-1 for turns
@@ -687,8 +690,8 @@ func (m *Manager) runCreatePR(st *state.AppState, ds *diffsPaneState, threadID s
 	}()
 }
 
-func diffPrimaryButton(c *ui.Context, key, iconName, text, accessLabel string, disabled bool) ui.Element {
-	btn := theme.Button(c, key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Icon: iconName, Label: text, Disabled: disabled})
+func diffPrimaryButton(key, iconName, text, accessLabel string, disabled bool) ui.Element {
+	btn := theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Icon: iconName, Label: text, Disabled: disabled})
 	if accessLabel != "" {
 		btn.Label(accessLabel)
 	}
@@ -715,8 +718,9 @@ func diffTheme(p theme.Palette) *editor.Theme {
 	}
 }
 
-func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	ds := m.diffsStateFor(key)
 
@@ -727,21 +731,21 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 		m.loadDiffs(st, ds, threadID)
 	}
 
-	root := ui.Column(c.Key("pane-diffs-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("pane-diffs-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
 
 	root.Children(func() {
-		paneToolbar(c, "diffs-bar-"+key, func() {
-			renderTurnPicker(c, m, st, ds, threadID, key)
+		paneToolbar("diffs-bar-"+key, func() {
+			renderTurnPicker(m, st, ds, threadID, key)
 
-			ui.Spacer(c)
+			ui.Spacer()
 
 			ds.layoutSeg = 0
 			if ds.layout == editor.DiffUnified {
 				ds.layoutSeg = 1
 			}
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			seg := theme.SegmentedItems(c.Key("diff-layout-"+key), &ds.layoutSeg, theme.SizeCompact,
 				theme.SegmentedItem{Label: "Split"}, theme.SegmentedItem{Label: "Unified"})
 			if seg.Changed() {
@@ -758,7 +762,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 			if !ds.collapsed {
 				colLabel, colIcon = "Collapse", "rectangle.compress.vertical"
 			}
-			paneIconButton(c, "diff-collapse-"+key, colIcon, colLabel, false).
+			paneIconButton("diff-collapse-"+key, colIcon, colLabel, false).
 				OnClick(func() {
 					ds.collapsed = !ds.collapsed
 					for _, d := range ds.fileDiffs {
@@ -770,7 +774,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					}
 				})
 
-			paneIconButton(c, "diff-wrap-"+key, "text.alignleft", "Wrap", ds.wrap).
+			paneIconButton("diff-wrap-"+key, "text.alignleft", "Wrap", ds.wrap).
 				OnClick(func() {
 					ds.wrap = !ds.wrap
 					for _, d := range ds.fileDiffs {
@@ -778,19 +782,20 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					}
 				})
 
-			paneIconButton(c, "diff-sidebar-tog-"+key, "sidebar.left", "Toggle file list", ds.showSidebar).
+			paneIconButton("diff-sidebar-tog-"+key, "sidebar.left", "Toggle file list", ds.showSidebar).
 				OnClick(func() {
 					ds.showSidebar = !ds.showSidebar
 				})
 
-			paneIconButton(c, "diff-refresh-"+key, "arrow.clockwise", "Refresh diffs", false).
+			paneIconButton("diff-refresh-"+key, "arrow.clockwise", "Refresh diffs", false).
 				OnClick(func() {
 					m.loadDiffs(st, ds, threadID)
 				})
 
-			ui.Box(c).Width(theme.HairlineWidth).Height(16).Background(p.Hairline).Shrink(0).Margin(0, theme.Space2)
+			// TODO(mygo 1.0): .Background(p.Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Width(theme.HairlineWidth), style.Height(16), style.Background(p.Hairline), style.NoShrink(true), style.Margin(0, theme.Space2))
 
-			commitBtn := paneIconButton(c, "diff-git-commit-"+key, "checkmark.circle", "Commit", ds.gitPanel == "commit")
+			commitBtn := paneIconButton("diff-git-commit-"+key, "checkmark.circle", "Commit", ds.gitPanel == "commit")
 			if ds.gitBusy {
 				commitBtn.Disabled(true)
 			}
@@ -808,7 +813,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 			if pushing {
 				pushLabel = "Pushing…"
 			}
-			pushBtn := theme.Button(c, "diff-git-push-"+key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.up.circle", Tooltip: pushLabel, Loading: pushing})
+			pushBtn := theme.Button("diff-git-push-"+key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.up.circle", Tooltip: pushLabel, Loading: pushing})
 			if ds.gitBusy {
 				pushBtn.Disabled(true)
 			}
@@ -816,7 +821,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 				m.runGitPush(st, ds, threadID)
 			})
 
-			prBtn := paneIconButton(c, "diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", ds.gitPanel == "pr")
+			prBtn := paneIconButton("diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", ds.gitPanel == "pr")
 			if ds.gitBusy {
 				prBtn.Disabled(true)
 			}
@@ -837,56 +842,56 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 				}
 			})
 		})
-		theme.Divider(c)
+		theme.Divider()
 
 		// Contextual batch review strip when queued comments are pending
 		if len(ds.queuedComments) > 0 {
-			renderQueuedReviewStrip(c, m, st, ds, threadID, key)
+			renderQueuedReviewStrip(m, st, ds, threadID, key)
 		}
 
 		// Inline Commit or Open PR strip (mutually exclusive)
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch ds.gitPanel {
 		case "commit":
-			renderGitCommitStrip(c, m, st, ds, threadID, key)
+			renderGitCommitStrip(m, st, ds, threadID, key)
 		case "pr":
-			renderGitPRStrip(c, m, st, ds, threadID, key)
+			renderGitPRStrip(m, st, ds, threadID, key)
 		default:
 			if ds.gitActionErr != "" {
-				ui.Row(c.Key("diff-git-err-"+key)).
-					FillWidth().
-					Padding(6, 12).
-					AlignItems(ui.Center).
-					Gap(8).
-					Background(p.DangerSoft).
-					Shrink(0).
+				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Key("diff-git-err-"+key).
+					Style(style.Width(style.Fill), style.Padding(6, 12), style.Align(style.Center), style.Gap(8), style.Background(p.DangerSoft), style.NoShrink(true)).
 					Children(func() {
-						theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
-						theme.Label(c, theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
-						paneIconButton(c, "diff-git-err-dismiss-"+key, "xmark", "Dismiss error", false).
+						theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
+						theme.Label(theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
+						paneIconButton("diff-git-err-dismiss-"+key, "xmark", "Dismiss error", false).
 							OnClick(func() {
 								ds.gitActionErr = ""
 							})
 					})
-				theme.Divider(c)
+				theme.Divider()
 			}
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ds.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, ds.errMsg, p.DangerInk)
+			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12), style.Background(p.DangerSoft)).Children(func() {
+				theme.Label(theme.Small, ds.errMsg, p.DangerInk)
 			})
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(ds.files) == 0 {
 			if ds.loading {
-				ui.Column(c).Grow(1).Fill().Center().Gap(theme.Space8).Children(func() {
-					theme.Spinner(c, theme.IconEmpty, p.Accent)
-					theme.Label(c, theme.Small, "Computing diffs...", p.TextMuted)
+				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(theme.Space8)).Children(func() {
+					theme.Spinner(theme.IconEmpty, p.Accent)
+					theme.Label(theme.Small, "Computing diffs...", p.TextMuted)
 				})
 				return
 			}
-			theme.EmptyState(c, "doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
-				paneButton(c, "diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
+			theme.EmptyState("doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
+				paneButton("diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
 					m.loadDiffs(st, ds, threadID)
 				})
 			})
@@ -895,20 +900,24 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 
 		// Main body: optional left file list sidebar + editor.DiffView surface
 		renderBody := func() {
-			renderActiveDiffSurface(c, m, st, ds, threadID, leafID, key)
+			renderActiveDiffSurface(m, st, ds, threadID, leafID, key)
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ds.showSidebar {
 			if ds.sidebarW < 150 || ds.sidebarW > 380 {
 				ds.sidebarW = 220
 			}
+			// TODO(mygo 1.0): ui.Split takes a signal in 1.0, not a pointer: keep ds.sidebarW in a *ui.Signal and pass it
+			// TODO(mygo 1.0): SplitReset is a split's .Reset in 1.0, called before Style
 			ui.Split(
-				c.Key("diff-split-pane-"+key),
+
 				&ds.sidebarW,
 				func() {
-					renderDiffFileSidebar(c, ds, key)
+					renderDiffFileSidebar(ds, key)
 				},
 				renderBody,
-			).SplitReset(220).Grow(1).Fill()
+			).Key("diff-split-pane-"+key).
+				SplitReset(220).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 		} else {
 			renderBody()
 		}
@@ -917,8 +926,8 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 	return root
 }
 
-func renderQueuedReviewStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	p := theme.Current(c)
+func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	p := theme.Current()
 	n := len(ds.queuedComments)
 	files := make(map[string]struct{}, n)
 	for _, cm := range ds.queuedComments {
@@ -932,21 +941,17 @@ func renderQueuedReviewStrip(c *ui.Context, m *Manager, st *state.AppState, ds *
 		summary = fmt.Sprintf("%s across %d files", summary, len(files))
 	}
 
-	ui.Row(c.Key("diff-review-strip-"+key)).
-		FillWidth().
-		Padding(theme.Space6, theme.Space8).
-		AlignItems(ui.Center).
-		Gap(theme.Space8).
-		Shrink(0).
+	ui.Row().Key("diff-review-strip-"+key).
+		Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).
 		Children(func() {
-			theme.TonalChip(c, theme.ToneWarning, "Review")
-			theme.Label(c, theme.BodyStrong, summary, p.Text).SingleLine()
-			ui.Spacer(c)
-			compactButton(c, "diff-review-clear-"+key, "xmark", "Clear", false).
+			theme.TonalChip(theme.ToneWarning, "Review")
+			theme.Label(theme.BodyStrong, summary, p.Text).SingleLine()
+			ui.Spacer()
+			compactButton("diff-review-clear-"+key, "xmark", "Clear", false).
 				OnClick(func() {
 					ds.queuedComments = nil
 				})
-			diffPrimaryButton(c, "diff-review-send-"+key, "paperplane", fmt.Sprintf("Send Review (%d)", n), "", false).
+			diffPrimaryButton("diff-review-send-"+key, "paperplane", fmt.Sprintf("Send Review (%d)", n), "", false).
 				OnClick(func() {
 					if len(ds.queuedComments) == 0 {
 						return
@@ -963,11 +968,12 @@ func renderQueuedReviewStrip(c *ui.Context, m *Manager, st *state.AppState, ds *
 					st.PushToast(state.ToastSuccess, "Review sent", toastBody)
 				})
 		})
-	theme.Divider(c)
+	theme.Divider()
 }
 
-func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	p := theme.Current(c)
+func renderGitCommitStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	c := ui.Current()
+	p := theme.Current()
 	canCommit := !ds.gitBusy && strings.TrimSpace(ds.commitMsg) != ""
 
 	commitOnly := func() {
@@ -977,13 +983,11 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 		m.runGitCommit(st, ds, threadID, true)
 	}
 
-	ui.Column(c.Key("diff-commit-strip-"+key)).
-		FillWidth().
-		Padding(theme.Space8, theme.Space8).
-		Gap(theme.Space6).
-		Shrink(0).
+	ui.Column().Key("diff-commit-strip-"+key).
+		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				inp := theme.Field(c.Key("diff-commit-msg-"+key), &ds.commitMsg, theme.FieldSpec{Size: theme.SizeCompact}).
 					Bind(&ds.commitInput).
 					Label("Commit message").
@@ -998,20 +1002,20 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 				if ds.gitBusy && ds.gitBusyLabel == "Committing…" {
 					submitLabel = "Committing…"
 				}
-				diffPrimaryButton(c, "diff-commit-submit-"+key, "checkmark", submitLabel, "Submit commit", !canCommit).
+				diffPrimaryButton("diff-commit-submit-"+key, "checkmark", submitLabel, "Submit commit", !canCommit).
 					OnClick(commitOnly)
 
 				pushLabel := "Commit & Push"
 				if ds.gitBusy && ds.gitBusyLabel == "Committing & pushing…" {
 					pushLabel = "Pushing…"
 				}
-				cpBtn := paneButton(c, "diff-commit-push-"+key, theme.ButtonSecondary, "arrow.up", pushLabel, false)
+				cpBtn := paneButton("diff-commit-push-"+key, theme.ButtonSecondary, "arrow.up", pushLabel, false)
 				if !canCommit {
 					cpBtn.Disabled(true)
 				}
 				cpBtn.OnClick(commitAndPush)
 
-				cancelBtn := compactButton(c, "diff-commit-cancel-"+key, "xmark", "Cancel", false).Label("Cancel commit")
+				cancelBtn := compactButton("diff-commit-cancel-"+key, "xmark", "Cancel", false).Label("Cancel commit")
 				if ds.gitBusy {
 					cancelBtn.Disabled(true)
 				}
@@ -1020,31 +1024,32 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 					ds.gitActionErr = ""
 				})
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if ds.gitActionErr != "" {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(theme.Space4, theme.Space8).Radius(theme.ControlRadius).Background(p.DangerSoft).Children(func() {
-					theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
-					theme.Label(c, theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
+				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), style.Background(p.DangerSoft)).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
+					theme.Label(theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
 				})
 			}
 		})
-	theme.Divider(c)
+	theme.Divider()
 }
 
-func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	p := theme.Current(c)
+func renderGitPRStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	c := ui.Current()
+	p := theme.Current()
 	canCreate := !ds.gitBusy && strings.TrimSpace(ds.prTitle) != ""
 
 	createPR := func() {
 		m.runCreatePR(st, ds, threadID)
 	}
 
-	ui.Column(c.Key("diff-pr-strip-"+key)).
-		FillWidth().
-		Padding(theme.Space8, theme.Space8).
-		Gap(theme.Space6).
-		Shrink(0).
+	ui.Column().Key("diff-pr-strip-"+key).
+		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				titleInp := theme.Field(c.Key("diff-pr-title-"+key), &ds.prTitle, theme.FieldSpec{Size: theme.SizeCompact}).
 					Bind(&ds.prTitleInput).
 					Label("PR title").
@@ -1055,7 +1060,8 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 				}
 				titleInp.OnSubmit(createPR)
 
-				draftCB := ui.Checkbox(c.Key("diff-pr-draft-"+key), &ds.prDraft, "Draft")
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep ds.prDraft in a *ui.Signal and pass it
+				draftCB := ui.Checkbox(&ds.prDraft, "Draft").Key("diff-pr-draft-" + key)
 				if ds.gitBusy {
 					draftCB.Disabled(true)
 				}
@@ -1064,10 +1070,10 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 				if ds.gitBusy && ds.gitBusyLabel == "Creating PR…" {
 					createLabel = "Creating PR…"
 				}
-				diffPrimaryButton(c, "diff-pr-create-"+key, "arrow.triangle.pull", createLabel, "Create PR", !canCreate).
+				diffPrimaryButton("diff-pr-create-"+key, "arrow.triangle.pull", createLabel, "Create PR", !canCreate).
 					OnClick(createPR)
 
-				cancelBtn := compactButton(c, "diff-pr-cancel-"+key, "xmark", "Cancel", false).Label("Cancel PR")
+				cancelBtn := compactButton("diff-pr-cancel-"+key, "xmark", "Cancel", false).Label("Cancel PR")
 				if ds.gitBusy {
 					cancelBtn.Disabled(true)
 				}
@@ -1084,18 +1090,20 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 			if ds.gitBusy {
 				bodyInp.Disabled(true)
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if ds.gitActionErr != "" {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(theme.Space4, theme.Space8).Radius(theme.ControlRadius).Background(p.DangerSoft).Children(func() {
-					theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
-					theme.Label(c, theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
+				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), style.Background(p.DangerSoft)).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
+					theme.Label(theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
 				})
 			}
 		})
-	theme.Divider(c)
+	theme.Divider()
 }
 
-func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	p := theme.Current(c)
+func renderTurnPicker(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	p := theme.Current()
 
 	scopeLabel := "Uncommitted"
 	switch ds.scope {
@@ -1113,7 +1121,7 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 	canNext := len(ds.turns) > 0 && ds.scope == protocol.DiffScopeTurn
 
 	// Previous turn button
-	prevBtn := paneIconButton(c, "diff-turn-prev-"+key, "chevron.left", "Previous turn", false)
+	prevBtn := paneIconButton("diff-turn-prev-"+key, "chevron.left", "Previous turn", false)
 	if !canPrev {
 		prevBtn.Disabled(true)
 	}
@@ -1131,9 +1139,9 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 	})
 
 	// Scope & Turn dropdown button
-	picker := compactButton(c, "diff-turn-menu-"+key, "clock.arrow.circlepath", scopeLabel, false)
+	picker := compactButton("diff-turn-menu-"+key, "clock.arrow.circlepath", scopeLabel, false)
 	picker.Children(func() {
-		theme.Icon(c, "chevron.down", 10, p.TextMuted)
+		theme.Icon("chevron.down", 10, p.TextMuted)
 	})
 	picker.PopoverMenuButton(func(menu *ui.Menu) {
 		if menu.Item("Uncommitted changes").Checked(ds.scope == protocol.DiffScopeUncommitted).Chosen() {
@@ -1159,12 +1167,12 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 			}
 		}
 	}, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorBottomStart,
-		Self: ui.AnchorTopStart,
+		At:   style.AnchorBottomStart,
+		Self: style.AnchorTopStart,
 	})
 
 	// Next turn button
-	nextBtn := paneIconButton(c, "diff-turn-next-"+key, "chevron.right", "Next turn", false)
+	nextBtn := paneIconButton("diff-turn-next-"+key, "chevron.right", "Next turn", false)
 	if !canNext {
 		nextBtn.Disabled(true)
 	}
@@ -1183,54 +1191,52 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 
 }
 
-func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
-	p := theme.Current(c)
-	ui.Column(c.Key("diff-sidebar-" + key)).
-		Grow(1).
-		Fill().
+func renderDiffFileSidebar(ds *diffsPaneState, key string) {
+	p := theme.Current()
+	ui.Column().Key("diff-sidebar-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
-			ui.Box(c).Padding(theme.Space4, theme.Space4, 0, theme.Space4).FillWidth().Shrink(0).Children(func() {
+			ui.Box().Style(style.Padding(theme.Space4, theme.Space4, 0, theme.Space4), style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 				totalAdd, totalDel := 0, 0
 				for _, f := range ds.files {
 					totalAdd += f.Additions
 					totalDel += f.Deletions
 				}
-				theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.files)), Trailing: func() {
-					diffStat(c, totalAdd, totalDel)
+				theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.files)), Trailing: func() {
+					diffStat(totalAdd, totalDel)
 				}})
 			})
-			ui.Scroll(c.Key("diff-flist-"+key)).
+			ui.ScrollView().Key("diff-flist-"+key).
 				TrackScroll(&ds.fileListScroll).
-				Grow(1).
-				FillWidth().
-				Padding(0, theme.Space4, theme.Space4, theme.Space4).
-				Gap(1).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(0, theme.Space4, theme.Space4, theme.Space4), style.Gap(1)).
 				Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, f := range ds.files {
 						file := f
-						row := theme.ListRow(c, "df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == ds.selectedPath})
+						row := theme.ListRow("df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == ds.selectedPath})
 						row.OnClick(func() {
 							ds.selectedPath = file.Path
 						})
 						row.Children(func() {
-							ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
-								theme.Label(c, theme.BodyStrong, filepath.Base(file.Path), p.Text).SingleLine()
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(1)).Children(func() {
+								theme.Label(theme.BodyStrong, filepath.Base(file.Path), p.Text).SingleLine()
 								if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
-									theme.Label(c, theme.Small, dir, p.TextMuted).SingleLine()
+									theme.Label(theme.Small, dir, p.TextMuted).SingleLine()
 								}
 							})
 							if qCount := ds.queuedCountForFile(file.Path); qCount > 0 {
-								theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("%d", qCount))
+								theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", qCount))
 							}
-							diffStat(c, file.Additions, file.Deletions)
+							diffStat(file.Additions, file.Deletions)
 						})
 					}
 				})
 		})
 }
 
-func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, leafID, key string) {
-	p := theme.Current(c)
+func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, leafID, key string) {
+	c := ui.Current()
+	p := theme.Current()
 	var activeFile *protocol.DiffFile
 	for i := range ds.files {
 		if ds.files[i].Path == ds.selectedPath {
@@ -1239,13 +1245,13 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		}
 	}
 	if activeFile == nil {
-		theme.EmptyState(c, "doc.on.doc", "Select a file", "Pick a modified file on the left to inspect its diff.", nil)
+		theme.EmptyState("doc.on.doc", "Select a file", "Pick a modified file on the left to inspect its diff.", nil)
 		return
 	}
 
 	diffSt := ds.fileDiffs[activeFile.Path]
 	if diffSt == nil {
-		theme.EmptyState(c, "doc", activeFile.Path, "No diff data available.", nil)
+		theme.EmptyState("doc", activeFile.Path, "No diff data available.", nil)
 		return
 	}
 
@@ -1304,22 +1310,24 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		})
 	}
 	diffSt.Annotations = anns
-	diffSt.RenderAnnotation = func(ac *ui.Context, a editor.DiffAnnotation) {
-		ap := theme.Current(ac)
+	diffSt.RenderAnnotation = func(a editor.DiffAnnotation) {
+		ac := ui.Current()
+		ap := theme.Current()
 		k, _ := a.Key.(string)
 		if strings.HasPrefix(k, "posted:") {
 			id := strings.TrimPrefix(k, "posted:")
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, cm := range ds.postedComments {
 				if cm.ID == id {
-					theme.CardSurface(ui.Row(ac.Key("ann-posted-"+id)), ap).
+					theme.CardSurface(ui.Row().Key("ann-posted-"+id), ap).
 						FillWidth().
 						Padding(theme.Space8, theme.Space12).
 						Gap(theme.Space8).
-						AlignItems(ui.Center).
+						AlignItems(style.Center).
 						Children(func() {
-							theme.Icon(ac, "bubble.left.and.bubble.right", theme.IconControl, ap.TextMuted)
-							theme.Label(ac, theme.Body, cm.Body, ap.Text).Grow(1).Shrink(1)
-							theme.NeutralChip(ac, cm.lineBadge())
+							theme.Icon("bubble.left.and.bubble.right", theme.IconControl, ap.TextMuted)
+							theme.Label(theme.Body, cm.Body, ap.Text).Grow(1).Shrink(1)
+							theme.NeutralChip(cm.lineBadge())
 						})
 					return
 				}
@@ -1328,19 +1336,20 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		}
 		if strings.HasPrefix(k, "queued:") {
 			id := strings.TrimPrefix(k, "queued:")
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, cm := range ds.queuedComments {
 				if cm.ID == id {
 					item := cm
-					theme.CardSurface(ui.Row(ac.Key("ann-queued-"+id)), ap).
+					theme.CardSurface(ui.Row().Key("ann-queued-"+id), ap).
 						FillWidth().
 						Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12).
 						Gap(theme.Space8).
-						AlignItems(ui.Center).
+						AlignItems(style.Center).
 						Children(func() {
-							theme.TonalChip(ac, theme.ToneWarning, "Queued")
-							theme.Label(ac, theme.Body, item.Body, ap.Text).Grow(1).Shrink(1)
-							theme.NeutralChip(ac, item.lineBadge())
-							paneIconButton(ac,
+							theme.TonalChip(theme.ToneWarning, "Queued")
+							theme.Label(theme.Body, item.Body, ap.Text).Grow(1).Shrink(1)
+							theme.NeutralChip(item.lineBadge())
+							paneIconButton(
 								"ann-queued-rm-"+item.ID,
 								"xmark",
 								fmt.Sprintf("Remove queued comment %s", item.lineBadge()),
@@ -1358,17 +1367,18 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			startLine, endLine := normalizeDiffRange(ds.commentRange.Start, ds.commentRange.End)
 			spans := ds.selectionSpans(filePath, ds.commentRange)
 			fileLines := spanRanges(spans, ds.commentRange)
-			theme.CardSurface(ui.Column(ac.Key("ann-draft-"+key)), ap).
+			theme.CardSurface(ui.Column().Key("ann-draft-"+key), ap).
 				FillWidth().
 				Padding(theme.Space8, theme.Space8).
 				Gap(theme.Space6).
 				Children(func() {
-					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(0, theme.Space2).Children(func() {
-						theme.Icon(ac, "text.bubble", 12, ap.TextMuted)
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space2)).Children(func() {
+						theme.Icon("text.bubble", 12, ap.TextMuted)
 						rangeText := "Comment on " + filePath + ":" + formatLineRanges(fileLines)
-						theme.Label(ac, theme.Small, rangeText, ap.TextSecondary).Grow(1).SingleLine()
+						theme.Label(theme.Small, rangeText, ap.TextSecondary).Grow(1).SingleLine()
 					})
-					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+						// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 						inp := theme.Field(ac.Key("ann-draft-in-"+key), &ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 							Bind(&ds.commentInput).
 							Label("Review comment").
@@ -1413,18 +1423,18 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 							m.sendReviewComment(st, threadID, formatted)
 						}
 						inp.OnSubmit(sendFn)
-						paneButton(ac, "ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
-						paneButton(ac, "ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
+						paneButton("ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
+						paneButton("ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
 						// Only offered when the selection has lines to quote.
 						if quote := diffSelectionQuote(filePath, spans); quote != "" {
-							paneIconButton(ac, "ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
+							paneIconButton("ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
 								st.AddToChat(threadID, quote)
 								if strings.TrimSpace(ds.commentDraft) == "" {
 									ds.commenting = false
 								}
 							})
 						}
-						paneIconButton(ac, "ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
+						paneIconButton("ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
 							ds.commenting = false
 							ds.commentDraft = ""
 						})
@@ -1432,17 +1442,16 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 				})
 		}
 	}
-	ui.Column(c.Key("diff-body-" + key + "-" + filePath)).
-		Grow(1).
-		Fill().
+	ui.Column().Key("diff-body-"+key+"-"+filePath).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
-			paneFileHeader(c, "diff-fhdr-"+key, filePath, func() {
-				theme.NeutralChip(c, activeFile.Status)
-				diffStat(c, activeFile.Additions, activeFile.Deletions)
-				paneIconButton(c, "diff-open-file-"+key, "arrow.up.forward.square", "Open", false).OnClick(func() {
+			paneFileHeader("diff-fhdr-"+key, filePath, func() {
+				theme.NeutralChip(activeFile.Status)
+				diffStat(activeFile.Additions, activeFile.Deletions)
+				paneIconButton("diff-open-file-"+key, "arrow.up.forward.square", "Open", false).OnClick(func() {
 					m.openFileTab(st, threadID, leafID, filePath, 0)
 				})
-				paneIconButton(c, "diff-comment-btn-"+key, "plus.bubble", "Comment", ds.commenting && ds.commentPath == filePath).OnClick(func() {
+				paneIconButton("diff-comment-btn-"+key, "plus.bubble", "Comment", ds.commenting && ds.commentPath == filePath).OnClick(func() {
 					ds.commenting = !ds.commenting
 					ds.commentPath = filePath
 					ds.commentRange = ds.headerCommentRange(filePath)
@@ -1450,7 +1459,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			})
 
 			if activeFile.Binary {
-				theme.EmptyState(c, "doc", "Binary file changed", filePath, nil)
+				theme.EmptyState("doc", "Binary file changed", filePath, nil)
 				return
 			}
 			editor.DiffView(c.Key("diff-view-"+key+"-"+filePath), diffSt).Grow(1).Fill()

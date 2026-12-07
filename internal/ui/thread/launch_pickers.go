@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -36,7 +37,8 @@ type LaunchConfig struct {
 //
 // Updated values are written back into *cfg on every frame. Changing the Access
 // picker here never mutates global AppPreferences.DefaultPermissions.
-func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cfg *LaunchConfig, defaultPerm protocol.PermissionMode) {
+func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig, defaultPerm protocol.PermissionMode) {
+	c := ui.Current()
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
@@ -44,13 +46,13 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		keyPrefix = "launch"
 	}
 
-	p := threadPalette(c, st)
+	p := threadPalette(st)
 	reduceMotion := c.Preferences().ReduceMotion
 
-	root := ui.Column(c.Key(keyPrefix + "-launch-pickers")).
-		FillWidth().
-		Gap(8)
+	root := ui.Column().Key(keyPrefix+"-launch-pickers").
+		Style(s.Width(s.Fill), s.Gap(8))
 
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	cs := ui.Local(root, composerStateKey{}, func() composerState {
 		return composerState{}
 	})
@@ -153,10 +155,10 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 
 	root.Children(func() {
 		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | optional Access Picker
-		bar := theme.CardSurface(ui.Row(c.Key(keyPrefix+"-launch-bar")), p).
+		bar := theme.CardSurface(ui.Row().Key(keyPrefix+"-launch-bar"), p).
 			FillWidth().
 			Padding(theme.Space4, theme.Space6).
-			AlignItems(ui.Center).
+			AlignItems(s.Center).
 			Wrap().
 			Gap(theme.Space2)
 
@@ -169,14 +171,14 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		}
 
 		bar.Children(func() {
-			renderModelPickerButton(c, st, cs, keyPrefix, "")
+			renderModelPickerButton(st, cs, keyPrefix, "")
 			if !hidePerm {
-				renderPermissionModeButton(c, st, cs, keyPrefix, "")
+				renderPermissionModeButton(st, cs, keyPrefix, "")
 			}
 		})
 
 		// Row 2: Exact reused Host, Project (+ Add project…), Run on, and Branch pills
-		renderHomeControlBar(c, st, cs, keyPrefix)
+		renderHomeControlBar(st, cs, keyPrefix)
 	})
 
 	if cfg != nil {

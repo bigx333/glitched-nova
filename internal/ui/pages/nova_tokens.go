@@ -7,7 +7,7 @@ import (
 )
 
 // hairlineH builds a horizontal separator inside a surface.
-func hairlineH(c *ui.Context) ui.Element { return theme.Divider(c) }
+func hairlineH() ui.Element { return theme.Divider() }
 
 // hairlineV builds a vertical separator inside a surface.
-func hairlineV(c *ui.Context) ui.Element { return theme.VerticalDivider(c) }
+func hairlineV() ui.Element { return theme.VerticalDivider() }

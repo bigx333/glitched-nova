@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -244,41 +245,35 @@ func savePastedImage(png []byte) (string, error) {
 
 // renderAttachmentThumbs shows image attachments as previews, each with a
 // remove button; other attachments stay chips.
-func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, tk novaTokens) {
+func renderAttachmentThumbs(cs *composerState, keyPrefix string, tk novaTokens) {
 	if !slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb != nil }) {
 		return
 	}
-	ui.Row(c.Key(keyPrefix+"-thumbs")).
-		FillWidth().
-		Padding(theme.Space12, theme.Space12, 0, theme.Space12).
-		Wrap().
-		Gap(theme.Space8).
+	ui.Row().Key(keyPrefix+"-thumbs").
+		Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space12, 0, theme.Space12), s.Wrap(true), s.Gap(theme.Space8)).
 		Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, att := range cs.Attachments {
 				if att.Thumb == nil {
 					continue
 				}
 				a := att
-				attachmentThumbFrame(ui.Box(c.Key(keyPrefix+"-thumb-"+a.ID)), a.Filename, tk).
+				attachmentThumbFrame(ui.Box().Key(keyPrefix+"-thumb-"+a.ID), a.Filename, tk).
 					Children(func() {
-						attachmentThumbImage(c, a.Thumb, "Preview of "+a.Filename)
-						rm := ui.ButtonBase(c.Key(keyPrefix+"-rmatt-"+a.ID)).
-							Absolute().
-							Top(theme.Space4).
-							Right(theme.Space4).
-							Size(18, 18).
-							Center().
-							Radius(theme.PillRadius).
-							Background(ui.RGBA(0, 0, 0, 0.6)).
+						attachmentThumbImage(a.Thumb, "Preview of "+a.Filename)
+						rm := ui.ButtonBase().Key(keyPrefix+"-rmatt-"+a.ID).
+							Style(s.Position(s.Absolute), s.Top(theme.Space4), s.Right(theme.Space4), s.Align(s.Center), s.Justify(s.Center), s.Radius(theme.PillRadius), s.Background(s.RGBA(0, 0, 0, 0.6))).Size(18, 18).
 							Label("Remove " + a.Filename)
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if rm.Hovered() {
-							rm.Background(ui.RGBA(0, 0, 0, 0.8))
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+							rm.Background(s.RGBA(0, 0, 0, 0.8))
 						}
 						rm.OnClick(func() {
 							cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
 						})
 						rm.Children(func() {
-							theme.Icon(c, "xmark", 9, ui.RGB(255, 255, 255))
+							theme.Icon("xmark", 9, s.RGB(255, 255, 255))
 						})
 					})
 			}
@@ -298,8 +293,8 @@ func attachmentThumbFrame(el ui.Element, filename string, tk novaTokens) ui.Elem
 		Tooltip(filename)
 }
 
-func attachmentThumbImage(c *ui.Context, thumb *ui.Bitmap, label string) {
-	ui.Image(c, thumb).
+func attachmentThumbImage(thumb *ui.Bitmap, label string) {
+	ui.Image(thumb).
 		Fit(ui.Cover).
 		Size(attachmentThumbSize, attachmentThumbSize).
 		Label(label)
@@ -511,15 +506,17 @@ func readLimitedFile(path string) ([]byte, error) {
 
 // renderSentAttachmentThumb shows an image attachment on a sent message as a
 // thumbnail that opens the full image in an attachment pane.
-func renderSentAttachmentThumb(c *ui.Context, st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tk novaTokens) {
-	btn := attachmentThumbFrame(ui.ButtonBase(c.Key(key)), a.Filename, tk).
+func renderSentAttachmentThumb(st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tk novaTokens) {
+	btn := attachmentThumbFrame(ui.ButtonBase().Key(key), a.Filename, tk).
 		Label("Open " + a.Filename)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if btn.Hovered() {
+		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
 		btn.Border(1, tk.Border2)
 	}
 	btn.OnClick(func() { openAttachmentPane(st, threadID, a) })
 	btn.Children(func() {
-		attachmentThumbImage(c, thumb, "Image "+a.Filename)
+		attachmentThumbImage(thumb, "Image "+a.Filename)
 	})
 }
 

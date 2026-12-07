@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -84,8 +85,8 @@ func TestLinkIconWraps(t *testing.T) {
 		var clicked string
 		o := linkIcons(&icon)
 		o.OnLink = func(url string) { clicked = url }
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Width(260).Children(func() { View(c, src, o) })
+		tt := ui.NewTester(func() {
+			ui.Column().Style(style.Width(260)).Children(func() { View(src, o) })
 		}, 300, 200)
 		link, ok := tt.Find("\uFFFC\u2060Supercali")
 		if !ok {
@@ -116,7 +117,7 @@ func TestLinkIconNone(t *testing.T) {
 	}
 	stream := "See [do"
 	o := linkIcons(nil)
-	tt = ui.NewTester(func(c *ui.Context) { Stream(c, stream, o) }, 700, 300)
+	tt = ui.NewTester(func() { Stream(stream, o) }, 700, 300)
 	for _, s := range tt.Texts() {
 		if strings.ContainsRune(s, '\uFFFC') {
 			t.Errorf("a pending link has an icon in %q", s)

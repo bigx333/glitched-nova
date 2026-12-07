@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // takeoverUIState stores ephemeral user input state for pending RuntimeRequest cards.
 // Strictly plain Go values and ui.Handle — zero transient ui.* values.
 type takeoverUIState struct {
@@ -88,7 +90,7 @@ var clarifyDigitKeys = [9]ui.Key{
 
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
-func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -96,11 +98,10 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 	if len(pending) == 0 {
 		return ui.Element{}
 	}
-	container := ui.Column(c.Key("takeover-stack-" + threadID)).
-		FillWidth().
-		Gap(theme.Space6).
-		Shrink(0)
+	container := ui.Column().Key("takeover-stack-"+threadID).
+		Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
 
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	ts := ui.Local(container, takeoverStateKey{}, newTakeoverUIState)
 	if ts.ActiveIndex >= len(pending) {
 		ts.ActiveIndex = 0
@@ -113,31 +114,29 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 		activeReq := pending[ts.ActiveIndex]
 
 		if ts.Minimized {
-			renderTakeoverBar(c, ts, threadID, activeReq, ts.ActiveIndex, len(pending))
+			renderTakeoverBar(ts, threadID, activeReq, ts.ActiveIndex, len(pending))
 			return
 		}
 
 		// Multi-request switcher pills for non-Clarify cards when >1 pending request is queued.
 		// Clarify cards carry their own built-in Devin-style "Needs you 1/N" header with ^ / v cyclers.
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(pending) > 1 && activeReq.Kind != protocol.RequestKindClarify {
-			ui.Row(c.Key("takeover-tabs-" + threadID)).
-				FillWidth().
-				AlignItems(ui.Center).
-				Gap(6).
-				Wrap().
+			ui.Row().Key("takeover-tabs-"+threadID).
+				Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).
 				Children(func() {
-					theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("%d pending", len(pending)))
+					theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d pending", len(pending)))
 					for i, req := range pending {
 						idx := i
 						r := req
 						label := takeoverShortLabel(r, idx)
-						pill := theme.ButtonFrame(c, "tk-tab-"+r.ID, theme.ButtonGhost, theme.SizeCompact, idx == ts.ActiveIndex).
+						pill := theme.ButtonFrame("tk-tab-"+r.ID, theme.ButtonGhost, theme.SizeCompact, idx == ts.ActiveIndex).
 							Label(label)
 						pill.OnClick(func() {
 							ts.ActiveIndex = idx
 						})
 						pill.Children(func() {
-							ui.Text(c, label).SingleLine()
+							ui.Text(label).Style(s.SingleLine(true))
 						})
 					}
 				})
@@ -145,13 +144,13 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 
 		switch activeReq.Kind {
 		case protocol.RequestKindClarify:
-			renderClarifyTakeover(c, st, ts, threadID, activeReq, ts.ActiveIndex, len(pending))
+			renderClarifyTakeover(st, ts, threadID, activeReq, ts.ActiveIndex, len(pending))
 		case protocol.RequestKindPermission:
-			renderPermissionTakeover(c, st, ts, threadID, activeReq)
+			renderPermissionTakeover(st, ts, threadID, activeReq)
 		case protocol.RequestKindEnvRequest:
-			renderEnvRequestTakeover(c, st, ts, threadID, activeReq)
+			renderEnvRequestTakeover(st, ts, threadID, activeReq)
 		default:
-			renderPermissionTakeover(c, st, ts, threadID, activeReq)
+			renderPermissionTakeover(st, ts, threadID, activeReq)
 		}
 	})
 
@@ -160,43 +159,35 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 
 // renderTakeoverBar renders the minimized stack: one line reading
 // "● Needs you i/N · <title>". Clicking it or Expand restores the card.
-func renderTakeoverBar(c *ui.Context, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
-	p := theme.Current(c)
+func renderTakeoverBar(ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
+	p := theme.Current()
 	expand := func() { ts.Minimized = false }
 
-	bar := ui.Row(c.Key("takeover-bar-"+threadID)).
-		FillWidth().
-		Height(theme.SizeLarge.Height()+theme.Space4).
-		Padding(0, theme.Space6, 0, theme.Space12).
-		AlignItems(ui.Center).
-		Gap(theme.Space6)
+	// TODO(mygo 1.0): .Height(theme.SizeLarge.Height() + theme.Space4) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	bar := ui.Row().Key("takeover-bar-"+threadID).
+		Style(s.Width(s.Fill), s.Height(theme.SizeLarge.Height()+theme.Space4), s.Padding(0, theme.Space6, 0, theme.Space12), s.Align(s.Center), s.Gap(theme.Space6))
 	theme.PopoverSurface(bar, p)
 
 	bar.Children(func() {
 		title := takeoverBarTitle(req, idx)
-		body := ui.ButtonBase(c.Key("takeover-bar-open-" + threadID)).
-			Grow(1).
-			Shrink(1).
-			MinWidth(0).
-			Height(theme.SizeDefault.Height()).
-			AlignItems(ui.Center).
-			Gap(theme.Space6).
-			Cursor(ui.CursorPointer).
+		// TODO(mygo 1.0): .Height(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		body := ui.ButtonBase().Key("takeover-bar-open-"+threadID).
+			Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(theme.SizeDefault.Height()), s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(s.CursorPointer)).
 			Label("Needs you: " + title)
 		body.OnClick(expand)
 		body.Children(func() {
-			theme.Dot(c, p.Warning)
-			theme.Label(c, theme.SmallStrong, "Needs you", p.WarningInk).SingleLine().Shrink(0)
-			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).SingleLine().Shrink(0)
-			theme.Label(c, theme.Small, "·", p.TextFaint).SingleLine().Shrink(0)
-			theme.Label(c, theme.BodyStrong, title, p.Text).
+			theme.Dot(p.Warning)
+			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).SingleLine().Shrink(0)
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).SingleLine().Shrink(0)
+			theme.Label(theme.Small, "·", p.TextFaint).SingleLine().Shrink(0)
+			theme.Label(theme.BodyStrong, title, p.Text).
 				SingleLine().
 				Grow(1).
 				Shrink(1).
 				MinWidth(0)
 		})
-		takeoverHeaderButton(c, "takeover-bar-expand-"+threadID, "Expand", "Expand", func(fg ui.Color) {
-			ui.Icon(c, takeoverExpandSVG).Size(12, 12).TextColor(fg)
+		takeoverHeaderButton("takeover-bar-expand-"+threadID, "Expand", "Expand", func(fg s.Color) {
+			ui.Icon(takeoverExpandSVG).Size(12, 12).Style(s.TextColor(fg))
 		}, expand)
 	})
 }
@@ -216,9 +207,9 @@ func takeoverBarTitle(req protocol.RuntimeRequest, idx int) string {
 }
 
 // takeoverHeaderButton is the 24x24 icon button used in takeover headers.
-func takeoverHeaderButton(c *ui.Context, key, label, tooltip string, icon func(fg ui.Color), onClick func()) {
-	p := theme.Current(c)
-	btn := theme.ButtonFrame(c, key, theme.ButtonGhost, theme.SizeCompact, false).
+func takeoverHeaderButton(key, label, tooltip string, icon func(fg s.Color), onClick func()) {
+	p := theme.Current()
+	btn := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, false).
 		Width(theme.SizeCompact.Height()).
 		Padding(0).
 		Tooltip(tooltip).
@@ -236,24 +227,22 @@ const takeoverAccentWidth float32 = 3
 
 // takeoverCard builds a request card: the popover surface with an amber edge
 // along its start, and body padded inside it.
-func takeoverCard(c *ui.Context, key string, body func()) ui.Element {
-	p := theme.Current(c)
-	card := ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Stretch).Clip()
+func takeoverCard(key string, body func()) ui.Element {
+	p := theme.Current()
+	card := ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip))
 	theme.PopoverSurface(card, p)
 	return card.Children(func() {
-		ui.Box(c).Width(takeoverAccentWidth).Background(p.Warning).Shrink(0)
-		ui.Column(c).
-			Grow(1).
-			MinWidth(0).
-			Padding(theme.Space12, theme.Space16, theme.Space12, theme.Space12+theme.Space2).
-			Gap(theme.Space8).
+		// TODO(mygo 1.0): .Background(p.Warning) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(takeoverAccentWidth), s.Background(p.Warning), s.NoShrink(true))
+		ui.Column().
+			Style(s.Grow(1), s.MinWidth(0), s.Padding(theme.Space12, theme.Space16, theme.Space12, theme.Space12+theme.Space2), s.Gap(theme.Space8)).
 			Children(body)
 	})
 }
 
-func takeoverMinimizeButton(c *ui.Context, ts *takeoverUIState, reqID string) {
-	takeoverHeaderButton(c, "takeover-min-"+reqID, "Minimize", "Minimize", func(fg ui.Color) {
-		ui.Icon(c, takeoverMinimizeSVG).Size(12, 12).TextColor(fg)
+func takeoverMinimizeButton(ts *takeoverUIState, reqID string) {
+	takeoverHeaderButton("takeover-min-"+reqID, "Minimize", "Minimize", func(fg s.Color) {
+		ui.Icon(takeoverMinimizeSVG).Size(12, 12).Style(s.TextColor(fg))
 	}, func() { ts.Minimized = true })
 }
 
@@ -277,7 +266,7 @@ func takeoverShortLabel(req protocol.RuntimeRequest, idx int) string {
 // lettered A-Z / 1-9 options, Recommended inline badges, inline Other input,
 // Dismiss, and Confirm actions.
 func renderClarifyTakeover(
-	c *ui.Context,
+
 	st *state.AppState,
 	ts *takeoverUIState,
 	threadID string,
@@ -285,7 +274,8 @@ func renderClarifyTakeover(
 	pendingIdx int,
 	pendingCount int,
 ) {
-	p := theme.Current(c)
+	c := ui.Current()
+	p := theme.Current()
 	questions := req.Questions
 	if len(questions) == 0 {
 		questions = []protocol.ClarifyQuestion{
@@ -344,7 +334,7 @@ func renderClarifyTakeover(
 		if !q.MultiSelect {
 			ts.ClarifySelected[req.ID][q.ID] = nil
 		}
-		ts.OtherInputHandle.Focus(c)
+		ts.OtherInputHandle.Focus()
 	}
 
 	otherTrimmed := strings.TrimSpace(*otherPtr)
@@ -379,7 +369,7 @@ func renderClarifyTakeover(
 	}
 
 	// Register A-Z, 1-9, and Enter hotkeys when not typing into the custom "Other" text input.
-	if !ts.OtherInputHandle.Focused(c) {
+	if !ts.OtherInputHandle.Focused() {
 		for i := 0; i < len(q.Options); i++ {
 			optID := q.Options[i].ID
 			if optID == "" {
@@ -387,6 +377,7 @@ func renderClarifyTakeover(
 			}
 			id := optID
 			if i < len(clarifyLetterKeys) {
+				// TODO(mygo 1.0): c.OnWindowShortcut is gone: ui.Shortcut(mods, key, fn), for as long as the component is shown
 				c.OnWindowShortcut(0, clarifyLetterKeys[i], func() {
 					toggleOption(id)
 				})
@@ -463,99 +454,98 @@ func renderClarifyTakeover(
 	relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
 
 	optionRow := func(key, label, letter string, chosen bool, onClick func(), detail func()) {
-		row := ui.ButtonBase(c.Key(key)).
-			FillWidth().
-			Padding(theme.Space8, theme.Space8).
-			Radius(theme.RowRadius).
-			AlignItems(ui.Start).
-			Gap(theme.Space12).
-			Cursor(ui.CursorPointer).
+		// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+		row := ui.ButtonBase().Key(key).
+			Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space8), s.Radius(theme.RowRadius), s.Align(s.Start), s.Gap(theme.Space12), s.Cursor(s.CursorPointer)).
 			Transition(theme.HoverFade).
 			Label(label)
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		switch {
 		case chosen:
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			row.Background(p.AccentSoft)
 		case row.Hovered():
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			row.Background(p.Hover)
 		}
 		row.OnClick(onClick)
 		row.Children(func() {
-			kc := ui.Row(c).
+			kc := ui.Row().
 				Size(theme.SizeCompact.Height()-2, theme.SizeCompact.Height()-2).
-				Center().
-				Radius(theme.KbdRadius).
-				Shrink(0)
+				Style(s.Align(s.Center), s.Justify(s.Center), s.Radius(theme.KbdRadius), s.NoShrink(true))
 			kcFg := p.TextMuted
 			if chosen {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				kc.Background(p.Accent)
 				kcFg = p.AccentText
 			} else {
+				// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				kc.Background(p.Hover).Border(theme.HairlineWidth, p.Border)
 			}
 			kc.Children(func() {
-				theme.Label(c, theme.Caption, letter, kcFg).SingleLine()
+				theme.Label(theme.Caption, letter, kcFg).SingleLine()
 			})
 			// Grow so the label stays at the start (ButtonBase centers).
-			ui.Column(c).Grow(1).Gap(theme.Space2).Children(detail)
+			ui.Column().Style(s.Grow(1), s.Gap(theme.Space2)).Children(detail)
 		})
 	}
 
-	takeoverCard(c, "clarify-card-"+req.ID, func() {
+	takeoverCard("clarify-card-"+req.ID, func() {
 		// 1. Header: "Needs you" and the 1/N counter, then the cyclers,
 		// minimize and dismiss.
-		ui.Row(c.Key("clarify-hdr-" + req.ID)).
-			FillWidth().
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(theme.Space8).
+		ui.Row().Key("clarify-hdr-"+req.ID).
+			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					theme.Dot(c, p.Warning)
-					theme.Label(c, theme.SmallStrong, "Needs you", p.WarningInk).SingleLine()
-					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).SingleLine()
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					theme.Dot(p.Warning)
+					theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).SingleLine()
+					theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).SingleLine()
 				})
 
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Shrink(0).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2), s.NoShrink(true)).Children(func() {
 					if counterTotal > 1 {
-						takeoverHeaderButton(c, "clarify-cyc-prev-"+req.ID, "Previous", "Previous", func(fg ui.Color) {
-							ui.Icon(c, takeoverChevronUpSVG).Size(12, 12).TextColor(fg)
+						takeoverHeaderButton("clarify-cyc-prev-"+req.ID, "Previous", "Previous", func(fg s.Color) {
+							ui.Icon(takeoverChevronUpSVG).Size(12, 12).Style(s.TextColor(fg))
 						}, onPrev)
-						takeoverHeaderButton(c, "clarify-cyc-next-"+req.ID, "Next", "Next", func(fg ui.Color) {
-							ui.Icon(c, takeoverChevronDnSVG).Size(12, 12).TextColor(fg)
+						takeoverHeaderButton("clarify-cyc-next-"+req.ID, "Next", "Next", func(fg s.Color) {
+							ui.Icon(takeoverChevronDnSVG).Size(12, 12).Style(s.TextColor(fg))
 						}, onNext)
 					}
-					takeoverMinimizeButton(c, ts, req.ID)
-					takeoverHeaderButton(c, "clarify-close-"+req.ID, "Close", "Dismiss", func(fg ui.Color) {
-						theme.Icon(c, "xmark", 11, fg)
+					takeoverMinimizeButton(ts, req.ID)
+					takeoverHeaderButton("clarify-close-"+req.ID, "Close", "Dismiss", func(fg s.Color) {
+						theme.Icon("xmark", 11, fg)
 					}, dismissClarify)
 				})
 			})
 
 		// 2. Title and its age.
-		ui.Column(c.Key("clarify-title-blk-" + req.ID)).FillWidth().Gap(theme.Space2).Children(func() {
-			theme.Label(c, theme.Title, cardTitle, p.Text)
-			theme.Label(c, theme.Small, relTime, p.TextMuted).SingleLine()
+		ui.Column().Key("clarify-title-blk-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+			theme.Label(theme.Title, cardTitle, p.Text)
+			theme.Label(theme.Small, relTime, p.TextMuted).SingleLine()
 		})
 
 		// 3. Context: the description and a distinct question prompt.
 		desc := strings.TrimSpace(req.Description)
 		prompt := strings.TrimSpace(q.Prompt)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
-			ui.Column(c.Key("clarify-body-" + req.ID)).FillWidth().Gap(theme.Space4).Children(func() {
+			ui.Column().Key("clarify-body-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
 				if desc != "" && desc != cardTitle {
-					theme.Label(c, theme.Body, desc, p.TextSecondary)
+					theme.Label(theme.Body, desc, p.TextSecondary)
 				}
 				if prompt != "" && prompt != cardTitle && prompt != desc {
-					theme.Label(c, theme.BodyStrong, prompt, p.Text)
+					theme.Label(theme.BodyStrong, prompt, p.Text)
 				}
 				if q.MultiSelect {
-					theme.Label(c, theme.Small, "Select one or more options", p.TextMuted)
+					theme.Label(theme.Small, "Select one or more options", p.TextMuted)
 				}
 			})
 		}
 
 		// 4. Lettered options (A, B, C, ...) and the Other row.
-		ui.Column(c.Key("clarify-opts-" + req.ID + "-" + q.ID)).FillWidth().Gap(theme.Space2).Children(func() {
+		ui.Column().Key("clarify-opts-"+req.ID+"-"+q.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, opt := range q.Options {
 				o := opt
 				optID := o.ID
@@ -566,35 +556,38 @@ func renderClarifyTakeover(
 					slices.Contains(ts.ClarifySelected[req.ID][q.ID], optID),
 					func() { toggleOption(optID) },
 					func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(theme.Space6).Children(func() {
-							theme.Label(c, theme.BodyStrong, o.Label, p.Text)
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
+							theme.Label(theme.BodyStrong, o.Label, p.Text)
 							if o.Recommended {
-								theme.Label(c, theme.Small, "· Recommended", p.TextMuted).SingleLine()
+								theme.Label(theme.Small, "· Recommended", p.TextMuted).SingleLine()
 							}
 						})
 						if o.Description != "" {
-							theme.Label(c, theme.Small, o.Description, p.TextSecondary)
+							theme.Label(theme.Small, o.Description, p.TextSecondary)
 						}
 					})
 			}
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if allowOther {
 				optionRow("clarify-other-opt-"+req.ID+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOther, selectOther, func() {
-					theme.Label(c, theme.BodyStrong, "Other", p.Text)
+					theme.Label(theme.BodyStrong, "Other", p.Text)
 				})
 
 				if useOther {
-					ui.Row(c.Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID)).
-						FillWidth().
-						Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2).
+					// TODO(mygo 1.0): .Padding(theme.SizeCompact.Height() + theme.Space12 + theme.Space8 - 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Row().Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID).
+						Style(s.Width(s.Fill), s.Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2)).
 						Children(func() {
-							inp := ui.TextInput(c.Key("clarify-other-input-"+req.ID+"-"+q.ID), otherPtr).
+							// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+							inp := ui.TextInput(otherPtr).
+								Placeholder("Type a custom answer...").Key("clarify-other-input-" + req.ID + "-" + q.ID).
 								Bind(&ts.OtherInputHandle).
-								Grow(1).
-								Placeholder("Type a custom answer...").
+								Style(s.Grow(1)).
 								Label("Type a custom answer...")
 							theme.Body.Apply(inp).TextColor(p.Text).PlaceholderColor(p.TextMuted)
 							theme.FieldFrame(inp, p, theme.SizeLarge, inp.Focused())
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 							if inp.Changed() {
 								ts.ClarifyOther[req.ID][q.ID] = *otherPtr
 								if !q.MultiSelect && strings.TrimSpace(*otherPtr) != "" {
@@ -618,13 +611,10 @@ func renderClarifyTakeover(
 		})
 
 		// 5. Footer: Dismiss, then Next or Confirm as the one primary action.
-		ui.Row(c.Key("clarify-footer-" + req.ID)).
-			FillWidth().
-			AlignItems(ui.Center).
-			Justify(ui.End).
-			Gap(theme.Space6).
+		ui.Row().Key("clarify-footer-"+req.ID).
+			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6)).
 			Children(func() {
-				if theme.Button(c, "clarify-dismiss-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Dismiss"}).Clicked() {
+				if theme.Button("clarify-dismiss-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Dismiss"}).Clicked() {
 					dismissClarify()
 				}
 				key, label, text := "clarify-confirm-"+req.ID, "Confirm", "Confirm"
@@ -632,11 +622,11 @@ func renderClarifyTakeover(
 				if next {
 					key, label, text = "clarify-step-next-"+req.ID, "Next question", "Next"
 				}
-				b := theme.ButtonFrame(c, key, theme.ButtonPrimary, theme.SizeDefault, false).
+				b := theme.ButtonFrame(key, theme.ButtonPrimary, theme.SizeDefault, false).
 					Label(label).
 					Disabled(!canConfirm)
 				if !canConfirm {
-					b.Opacity(0.45)
+					b.Style(ui.LiveOpacity(0.45))
 				}
 				b.OnClick(func() {
 					switch {
@@ -648,7 +638,7 @@ func renderClarifyTakeover(
 					}
 				})
 				b.Children(func() {
-					ui.Text(c, text).SingleLine()
+					ui.Text(text).Style(s.SingleLine(true))
 				})
 			})
 	})
@@ -656,8 +646,9 @@ func renderClarifyTakeover(
 
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
-func renderPermissionTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
-	p := theme.Current(c)
+func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
+	c := ui.Current()
+	p := theme.Current()
 
 	allowNow := func() {
 		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
@@ -686,62 +677,56 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 	}
 
 	// Cmd+Enter approves the active permission request.
+	// TODO(mygo 1.0): c.OnWindowShortcut is gone: ui.Shortcut(mods, key, fn), for as long as the component is shown
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, allowNow)
 
-	takeoverCard(c, "perm-card-"+req.ID, func() {
+	takeoverCard("perm-card-"+req.ID, func() {
 		title := req.Title
 		if title == "" {
 			title = "Permission requested"
 		}
-		takeoverHeader(c, ts, req.ID, "shield", title, func() {
+		takeoverHeader(ts, req.ID, "shield", title, func() {
 			if req.ToolName != "" {
-				theme.NeutralChip(c, req.ToolName)
+				theme.NeutralChip(req.ToolName)
 			}
 		})
 
 		if req.Description != "" {
-			theme.Label(c, theme.Body, req.Description, p.TextSecondary)
+			theme.Label(theme.Body, req.Description, p.TextSecondary)
 		}
 
 		// The command or target in a mono well.
 		if req.Command != "" || req.TargetPath != "" {
-			ui.Column(c.Key("perm-cmd-"+req.ID)).
-				FillWidth().
-				Padding(theme.Space8, theme.Space12).
-				Gap(theme.Space4).
-				Radius(theme.ControlRadius).
-				Background(p.CodeBg).
+			// TODO(mygo 1.0): .Background(p.CodeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Key("perm-cmd-"+req.ID).
+				Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Gap(theme.Space4), s.Radius(theme.ControlRadius), s.Background(p.CodeBg)).
 				Children(func() {
 					if req.Command != "" {
-						theme.Label(c, theme.Mono, "$ "+req.Command, p.Text)
+						theme.Label(theme.Mono, "$ "+req.Command, p.Text)
 					}
 					if req.TargetPath != "" {
-						theme.Label(c, theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
+						theme.Label(theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
 					}
 				})
 		}
 
 		// Deny and Later on the start; Always allow and Allow (Cmd+Enter) on the end.
-		ui.Row(c.Key("perm-actions-" + req.ID)).
-			FillWidth().
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Wrap().
-			Gap(theme.Space8).
+		ui.Row().Key("perm-actions-"+req.ID).
+			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
-					if theme.Button(c, "perm-deny-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).Clicked() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
+					if theme.Button("perm-deny-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).Clicked() {
 						denyNow()
 					}
-					if theme.Button(c, "perm-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).Clicked() {
+					if theme.Button("perm-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).Clicked() {
 						deferLater()
 					}
 				})
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					if theme.Button(c, "perm-always-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).Clicked() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					if theme.Button("perm-always-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).Clicked() {
 						alwaysAllow()
 					}
-					if theme.Button(c, "perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).Clicked() {
+					if theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).Clicked() {
 						allowNow()
 					}
 				})
@@ -751,26 +736,27 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 
 // takeoverHeader is a request card's top row: an amber icon, the title, then
 // trailing chips and the minimize button.
-func takeoverHeader(c *ui.Context, ts *takeoverUIState, reqID, icon, title string, trailing func()) {
-	p := theme.Current(c)
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-			theme.Icon(c, icon, theme.IconRow, p.Warning).Shrink(0)
-			theme.Label(c, theme.Title, title, p.Text).SingleLine()
+func takeoverHeader(ts *takeoverUIState, reqID, icon, title string, trailing func()) {
+	p := theme.Current()
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.Grow(1), s.MinWidth(0)).Children(func() {
+			theme.Icon(icon, theme.IconRow, p.Warning).Shrink(0)
+			theme.Label(theme.Title, title, p.Text).SingleLine()
 		})
-		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
 			if trailing != nil {
 				trailing()
 			}
-			takeoverMinimizeButton(c, ts, reqID)
+			takeoverMinimizeButton(ts, reqID)
 		})
 	})
 }
 
 // renderEnvRequestTakeover prompts for missing environment variables with
 // "Save to Thread" and "Save to Project" actions.
-func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
-	p := theme.Current(c)
+func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
+	c := ui.Current()
+	p := theme.Current()
 	if ts.EnvValues[req.ID] == nil {
 		ts.EnvValues[req.ID] = make(map[string]string)
 		for _, f := range req.EnvFields {
@@ -793,29 +779,25 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 		})
 	}
 
-	takeoverCard(c, "env-card-"+req.ID, func() {
+	takeoverCard("env-card-"+req.ID, func() {
 		title := req.Title
 		if title == "" {
 			title = "Environment variables required"
 		}
-		takeoverHeader(c, ts, req.ID, "key", title, func() {
-			theme.NeutralChip(c, fmt.Sprintf("%d vars", len(req.EnvFields)))
+		takeoverHeader(ts, req.ID, "key", title, func() {
+			theme.NeutralChip(fmt.Sprintf("%d vars", len(req.EnvFields)))
 		})
 
 		if req.Description != "" {
-			theme.Label(c, theme.Body, req.Description, p.TextSecondary)
+			theme.Label(theme.Body, req.Description, p.TextSecondary)
 		}
 		if req.EnvFile != "" {
-			ui.Row(c.Key("env-file-note-"+req.ID)).
-				FillWidth().
-				Padding(theme.Space6, theme.Space8).
-				Radius(theme.ControlRadius).
-				Background(p.InfoSoft).
-				AlignItems(ui.Center).
-				Gap(theme.Space6).
+			// TODO(mygo 1.0): .Background(p.InfoSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Key("env-file-note-"+req.ID).
+				Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Radius(theme.ControlRadius), s.Background(p.InfoSoft), s.Align(s.Center), s.Gap(theme.Space6)).
 				Children(func() {
-					theme.Icon(c, "doc.text", 12, p.InfoInk)
-					theme.Label(c, theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
+					theme.Icon("doc.text", 12, p.InfoInk)
+					theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
 				})
 		}
 
@@ -824,14 +806,14 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 			val := ts.EnvValues[req.ID][f.Key]
 			revealed := ts.EnvReveals[req.ID][f.Key]
 
-			ui.Column(c.Key("env-field-" + req.ID + "-" + f.Key)).FillWidth().Gap(theme.Space4).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+			ui.Column().Key("env-field-"+req.ID+"-"+f.Key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
 					label := f.Key
 					if f.Required {
 						label += " *"
 					}
-					theme.Label(c, theme.Mono, label, p.Text).Shrink(0)
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+					theme.Label(theme.Mono, label, p.Text).Shrink(0)
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 						desc := f.Description
 						if f.URL != "" {
 							desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
@@ -840,31 +822,34 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 							}
 						}
 						if desc != "" {
-							theme.Label(c, theme.Small, desc, p.TextMuted)
+							theme.Label(theme.Small, desc, p.TextMuted)
 						}
 						if f.URL != "" {
 							urlTarget := f.URL
-							linkBtn := theme.ButtonFrame(c, "env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
+							linkBtn := theme.ButtonFrame("env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
 								Label(urlTarget)
 							linkBtn.OnClick(func() {
 								c.OpenURL(urlTarget)
 							})
 							linkBtn.Children(func() {
-								theme.Label(c, theme.Small, urlTarget, p.TextLink).SingleLine()
-								theme.Icon(c, "arrow.up.right.square", 10, p.TextLink)
+								theme.Label(theme.Small, urlTarget, p.TextLink).SingleLine()
+								theme.Icon("arrow.up.right.square", 10, p.TextLink)
 							})
 						}
 					})
 				})
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					inp := ui.TextInput(c.Key("env-in-"+req.ID+"-"+f.Key), &val).
-						Grow(1).
-						Placeholder("Enter " + f.Key)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep val in a *ui.Signal and pass it
+					inp := ui.TextInput(&val).
+						Placeholder("Enter " + f.Key).Key("env-in-" + req.ID + "-" + f.Key).
+						Style(s.Grow(1))
+
 					theme.Mono.Apply(inp).TextColor(p.Text).PlaceholderColor(p.TextMuted)
 					theme.FieldFrame(inp, p, theme.SizeDefault, inp.Focused())
 					if f.Secret && !revealed {
 						inp.Password()
 					}
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 					if inp.Changed() || val != ts.EnvValues[req.ID][f.Key] {
 						ts.EnvValues[req.ID][f.Key] = val
 					}
@@ -873,7 +858,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 						if revealed {
 							lbl = "Hide"
 						}
-						if theme.Button(c, "env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: lbl}).Clicked() {
+						if theme.Button("env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: lbl}).Clicked() {
 							ts.EnvReveals[req.ID][f.Key] = !revealed
 						}
 					}
@@ -881,23 +866,19 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 			})
 		}
 
-		ui.Row(c.Key("env-actions-" + req.ID)).
-			FillWidth().
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Wrap().
-			Gap(theme.Space8).
+		ui.Row().Key("env-actions-"+req.ID).
+			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
 			Children(func() {
-				if theme.Button(c, "env-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).Clicked() {
+				if theme.Button("env-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).Clicked() {
 					resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 						Decision: "later",
 					})
 				}
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					if theme.Button(c, "env-save-project-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).Clicked() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					if theme.Button("env-save-project-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).Clicked() {
 						saveEnv(protocol.EnvScopeProject)
 					}
-					if theme.Button(c, "env-save-thread-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).Clicked() {
+					if theme.Button("env-save-thread-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).Clicked() {
 						saveEnv(protocol.EnvScopeThread)
 					}
 				})

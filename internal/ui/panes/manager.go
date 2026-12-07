@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -33,6 +34,7 @@ import (
 // resolved daemon session ID, and any error.
 type TerminalOpener func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error)
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // Manager owns all persistent, non-transient widget state across open thread
 // panes (editors, diffs, file outlines, Ghostty terminals, web views, scroll
 // positions, and cached RPC payloads), and cleans up resources on pane close.
@@ -73,6 +75,7 @@ type Manager struct {
 
 // NewManager constructs an empty Manager ready to render panes inside tile.Surface.
 func NewManager() *Manager {
+	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 	return &Manager{
 		scrolls:   make(map[string]*ui.ScrollState),
 		overviews: make(map[string]*overviewPaneState),
@@ -112,6 +115,7 @@ func paneKey(threadID, tabID string) string {
 	return threadID + ":" + tabID
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 func (m *Manager) scrollFor(key string) *ui.ScrollState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -296,11 +300,11 @@ func (m *Manager) Close() {
 // RendererForThread returns a tile.PaneRenderer adapter bound to st and threadID.
 // When chatRenderer is non-nil, state.PaneChat tabs are delegated to it.
 func (m *Manager) RendererForThread(st *state.AppState, threadID string, chatRenderer tile.PaneRenderer) tile.PaneRenderer {
-	return func(c *ui.Context, tab state.PaneTab, leafID string, active bool) ui.Element {
+	return func(tab state.PaneTab, leafID string, active bool) ui.Element {
 		if tab.Kind == state.PaneChat && chatRenderer != nil {
-			return chatRenderer(c, tab, leafID, active)
+			return chatRenderer(tab, leafID, active)
 		}
-		return m.RenderPane(c, st, threadID, tab, leafID, active)
+		return m.RenderPane(st, threadID, tab, leafID, active)
 	}
 }
 
@@ -335,43 +339,43 @@ func (m *Manager) drainPending() {
 }
 
 // RenderPane dispatches a thread workspace PaneTab to its native MyGo pane renderer.
-func (m *Manager) RenderPane(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+func (m *Manager) RenderPane(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
 	m.drainPending()
 	switch tab.Kind {
 	case state.PaneOverview:
-		return m.renderOverview(c, st, threadID, tab, leafID, active)
+		return m.renderOverview(st, threadID, tab, leafID, active)
 	case state.PaneFiles:
-		return m.renderFiles(c, st, threadID, tab, leafID, active)
+		return m.renderFiles(st, threadID, tab, leafID, active)
 	case state.PaneFile, state.PaneDriveFile, state.PaneAttachment:
-		return m.renderFile(c, st, threadID, tab, leafID, active)
+		return m.renderFile(st, threadID, tab, leafID, active)
 	case state.PaneDiffs:
-		return m.renderDiffs(c, st, threadID, tab, leafID, active)
+		return m.renderDiffs(st, threadID, tab, leafID, active)
 	case state.PaneShell:
-		return m.renderShell(c, st, threadID, tab, leafID, active)
+		return m.renderShell(st, threadID, tab, leafID, active)
 	case state.PaneBrowser:
-		return m.renderBrowser(c, st, threadID, tab, leafID, active)
+		return m.renderBrowser(st, threadID, tab, leafID, active)
 	case state.PaneServicePreview:
-		return m.renderServicePreview(c, st, threadID, tab, leafID, active)
+		return m.renderServicePreview(st, threadID, tab, leafID, active)
 	case state.PaneSetup:
-		return m.renderSetup(c, st, threadID, tab, leafID, active)
+		return m.renderSetup(st, threadID, tab, leafID, active)
 	case state.PaneTask:
-		return m.renderTask(c, st, threadID, tab, leafID, active)
+		return m.renderTask(st, threadID, tab, leafID, active)
 	case state.PaneSideThread:
-		return m.renderSideThread(c, st, threadID, tab, leafID, active)
+		return m.renderSideThread(st, threadID, tab, leafID, active)
 	case state.PanePR:
-		return m.renderPR(c, st, threadID, tab, leafID, active)
+		return m.renderPR(st, threadID, tab, leafID, active)
 	case state.PaneIssue:
-		return m.renderIssue(c, st, threadID, tab, leafID, active)
+		return m.renderIssue(st, threadID, tab, leafID, active)
 	case state.PaneCaptainIssues:
-		return m.renderCaptainIssues(c, st, threadID, tab, leafID, active)
+		return m.renderCaptainIssues(st, threadID, tab, leafID, active)
 	case state.PaneChat:
-		return theme.EmptyState(c, "bubble.left.and.bubble.right", "Chat", "Route chat tabs to thread.ChatView in cmd/nova.", nil)
+		return theme.EmptyState("bubble.left.and.bubble.right", "Chat", "Route chat tabs to thread.ChatView in cmd/nova.", nil)
 	default:
 		label, icon := state.PaneKindMeta(tab.Kind)
-		return theme.EmptyState(c, icon, label, "Unsupported pane kind: "+string(tab.Kind), nil)
+		return theme.EmptyState(icon, label, "Unsupported pane kind: "+string(tab.Kind), nil)
 	}
 }
 
@@ -497,32 +501,27 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 }
 
 // paneToolbar renders a pane's 40px toolbar on the pane surface.
-func paneToolbar(c *ui.Context, key string, children func()) ui.Element {
-	return ui.Row(c.Key(key)).
-		FillWidth().
-		MinHeight(40).
-		Padding(theme.Space6, theme.Space8).
-		AlignItems(ui.Center).
-		Gap(theme.Space4).
-		Shrink(0).
+func paneToolbar(key string, children func()) ui.Element {
+	return ui.Row().Key(key).
+		Style(style.Width(style.Fill), style.MinHeight(40), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).
 		Children(children)
 }
 
 // compactButton renders a compact ghost button with an icon and a label.
 // Active marks a toggle that is on.
-func compactButton(c *ui.Context, key, iconName, label string, active bool) ui.Element {
-	return paneButton(c, key, theme.ButtonGhost, iconName, label, active)
+func compactButton(key, iconName, label string, active bool) ui.Element {
+	return paneButton(key, theme.ButtonGhost, iconName, label, active)
 }
 
 // paneButton renders a compact button of the given variant.
-func paneButton(c *ui.Context, key any, variant theme.ButtonVariant, iconName, label string, active bool) ui.Element {
-	return theme.Button(c, key, theme.ButtonSpec{Variant: variant, Size: theme.SizeCompact, Icon: iconName, Label: label, Active: active})
+func paneButton(key any, variant theme.ButtonVariant, iconName, label string, active bool) ui.Element {
+	return theme.Button(key, theme.ButtonSpec{Variant: variant, Size: theme.SizeCompact, Icon: iconName, Label: label, Active: active})
 }
 
 // paneIconButton renders a compact square ghost button whose tooltip is its
 // accessible name.
-func paneIconButton(c *ui.Context, key any, iconName, tooltip string, active bool) ui.Element {
-	return theme.Button(c, key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: iconName, Tooltip: tooltip, Active: active})
+func paneIconButton(key any, iconName, tooltip string, active bool) ui.Element {
+	return theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: iconName, Tooltip: tooltip, Active: active})
 }
 
 // Ensure compile-time reference to mygo.WebView and terminal.Terminal in manager.go.
@@ -532,40 +531,35 @@ var (
 )
 
 // diffStat renders "+n −n" in tabular figures, leaving out a zero side.
-func diffStat(c *ui.Context, additions, deletions int) ui.Element {
-	p := theme.Current(c)
-	return ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+func diffStat(additions, deletions int) ui.Element {
+	p := theme.Current()
+	return ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 		if additions > 0 {
-			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
 		}
 		if deletions > 0 {
-			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
 		}
 	})
 }
 
 // paneFileHeader renders the 36px header over a file or a diff: file icon,
 // name, directory, then trailing chips and actions, over a hairline.
-func paneFileHeader(c *ui.Context, key, path string, trailing func()) {
-	p := theme.Current(c)
-	ui.Row(c.Key(key)).
-		FillWidth().
-		Height(36).
-		Padding(0, theme.Space6, 0, theme.Space12).
-		AlignItems(ui.Center).
-		Gap(theme.Space8).
-		Shrink(0).
+func paneFileHeader(key, path string, trailing func()) {
+	p := theme.Current()
+	ui.Row().Key(key).
+		Style(style.Width(style.Fill), style.Height(36), style.Padding(0, theme.Space6, 0, theme.Space12), style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).
 		Children(func() {
-			theme.Icon(c, fileIconName(path, false), theme.IconControl, p.TextMuted)
-			ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Baseline).Gap(theme.Space6).Label(path).Children(func() {
-				theme.Label(c, theme.BodyStrong, filepath.Base(path), p.Text).SingleLine().Shrink(0)
+			theme.Icon(fileIconName(path, false), theme.IconControl, p.TextMuted)
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.Align(style.Baseline), style.Gap(theme.Space6)).Label(path).Children(func() {
+				theme.Label(theme.BodyStrong, filepath.Base(path), p.Text).SingleLine().Shrink(0)
 				if dir := filepath.Dir(path); dir != "." && dir != "" && dir != "/" {
-					theme.Label(c, theme.Small, dir, p.TextMuted).SingleLine().Shrink(1)
+					theme.Label(theme.Small, dir, p.TextMuted).SingleLine().Shrink(1)
 				}
 			})
 			if trailing != nil {
 				trailing()
 			}
 		})
-	theme.Divider(c)
+	theme.Divider()
 }

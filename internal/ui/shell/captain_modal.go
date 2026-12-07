@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -26,38 +27,43 @@ type captainModalState struct {
 
 // NewCaptainDialog renders the global compact 480px frosted Glitched New Captain
 // dialog whenever st.ShowNewCaptainModal is true, floating over any active route.
-func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
+func NewCaptainDialog(st *state.AppState) ui.Element {
+	c := ui.Current()
 	if st == nil || !st.ShowNewCaptainModal {
 		return ui.Element{}
 	}
 
-	pal := theme.Current(c)
+	pal := theme.Current()
 
-	return ui.DialogBase(c.Key("captain-modal"), &st.ShowNewCaptainModal, func(backdrop, panel ui.Element) {
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep st.ShowNewCaptainModal in a *ui.Signal and pass it
+	return ui.DialogBase(&st.ShowNewCaptainModal, func(backdrop, panel ui.Element) {
 		backdrop.Background(pal.Scrim).Center().Padding(theme.Space24)
 		theme.ModalSurface(panel, pal).
 			Width(480).
 			Padding(theme.Space20).
 			Gap(theme.Space12).
-			Transition(theme.Enter(c, theme.EnterPop))
+			Transition(theme.Enter(theme.EnterPop))
 
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 		ms := ui.Local(panel, captainModalStateKey{}, func() captainModalState {
 			return captainModalState{}
 		})
 
 		// Header: New Captain + quiet 1-line subtitle + close button
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Column(c).Gap(theme.Space4).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Gap(theme.Space4)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
 					if svg := theme.GlitchedSVG("sparkles"); svg != nil {
-						ui.Icon(c, svg).Size(theme.IconRow, theme.IconRow).TextColor(pal.AccentInk)
+						// TODO(mygo 1.0): .TextColor(pal.AccentInk) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Icon(svg).Size(theme.IconRow, theme.IconRow).Style(s.TextColor(pal.AccentInk))
 					} else {
-						theme.IconFilled(c, "sparkles", theme.IconRow, pal.AccentInk)
+						theme.IconFilled("sparkles", theme.IconRow, pal.AccentInk)
 					}
-					theme.Label(c, theme.Heading, "New Captain", pal.Text).SingleLine()
+					theme.Label(theme.Heading, "New Captain", pal.Text).SingleLine()
 				})
-				theme.Label(c, theme.Body, "Starts automatically with your Captain prompt.", pal.TextSecondary).SingleLine()
+				theme.Label(theme.Body, "Starts automatically with your Captain prompt.", pal.TextSecondary).SingleLine()
 			})
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			theme.IconButton(c.Key("cap-mod-close"), "xmark", "Close New Captain", false).
 				OnClick(func() {
 					st.CloseNewCaptainModal()
@@ -73,30 +79,27 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 		// Exact reused New Thread Model, Host, Project, Run on, and Branch pickers (Captains always run with Full access and require a project)
 		ms.Launch.HidePermissionPicker = true
 		ms.Launch.RequireProject = true
-		thread.RenderLaunchPickers(c, st, "captain-new", &ms.Launch, protocol.PermissionFullAccess)
+		thread.RenderLaunchPickers(st, "captain-new", &ms.Launch, protocol.PermissionFullAccess)
 
 		missingProject := strings.TrimSpace(ms.Launch.ProjectID) == ""
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if isLocalCaptainHost(st, ms.Launch.HostID) {
-			ui.Row(c.Key("cap-local-sandbox-note")).
-				FillWidth().
-				Padding(theme.Space8, 10).
-				Radius(theme.RowRadius).
-				Background(pal.WarningSoft).
-				AlignItems(ui.Center).
-				Gap(theme.Space8).
+			// TODO(mygo 1.0): .Background(pal.WarningSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Key("cap-local-sandbox-note").
+				Style(s.Width(s.Fill), s.Padding(theme.Space8, 10), s.Radius(theme.RowRadius), s.Background(pal.WarningSoft), s.Align(s.Center), s.Gap(theme.Space8)).
 				Children(func() {
-					theme.Icon(c, "shield", theme.IconControl, pal.Warning).Shrink(0)
-					theme.Label(c, theme.Small, "Captains run with full autonomous access. We recommend a sandbox.", pal.TextSecondary).
+					theme.Icon("shield", theme.IconControl, pal.Warning).Shrink(0)
+					theme.Label(theme.Small, "Captains run with full autonomous access. We recommend a sandbox.", pal.TextSecondary).
 						Grow(1)
 				})
 		}
 
-		theme.Divider(c)
+		theme.Divider()
 
 		// Footer: Cancel + Launch Captain
-		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
-			theme.Button(c, "cap-mod-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Cancel"}).OnClick(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+			theme.Button("cap-mod-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Cancel"}).OnClick(func() {
 				st.CloseNewCaptainModal()
 			})
 			launchLbl := "Launch Captain"
@@ -104,7 +107,7 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 				launchLbl = "Launching…"
 			}
 			launchDisabled := ms.Launching || missingProject
-			launchBtn := theme.Button(c, "cap-mod-submit", theme.ButtonSpec{
+			launchBtn := theme.Button("cap-mod-submit", theme.ButtonSpec{
 				Variant:  theme.ButtonPrimary,
 				Icon:     "sparkles",
 				Label:    launchLbl,
@@ -117,13 +120,14 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 				submitNewCaptain(st, ms)
 			})
 			if launchDisabled {
-				launchBtn.Opacity(0.55)
+				launchBtn.Style(ui.LiveOpacity(0.55))
 			}
 			if missingProject {
 				launchBtn.Tooltip("Select or add a project to launch a Captain")
 			}
 		})
-	})
+	}).Key("captain-modal")
+
 }
 
 func isLocalCaptainHost(st *state.AppState, hostID string) bool {

@@ -16,7 +16,7 @@ func TestViewCodeLink(t *testing.T) {
 		OnLink:   func(url string) { opened = append(opened, url) },
 	}
 	src := "See `src/app.go:12` and `go test`, and @octocat."
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, o) }, 600, 400)
+	tt := ui.NewTester(func() { View(src, o) }, 600, 400)
 	if err := tt.Click("src/app.go:12"); err != nil {
 		t.Fatalf("%v in %q", err, tt.Texts())
 	}
@@ -53,7 +53,7 @@ func TestViewCodeLinkStreaming(t *testing.T) {
 		return "file:" + code, strings.Contains(code, "/")
 	}}
 	var src string
-	tt := ui.NewTester(func(c *ui.Context) { Stream(c, src, o) }, 600, 400)
+	tt := ui.NewTester(func() { Stream(src, o) }, 600, 400)
 	for _, part := range []string{"Open `a/b", ".go` now", " and `c/d.go`."} {
 		src += part
 		tt.Frame()

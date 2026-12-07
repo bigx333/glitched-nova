@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -76,15 +77,16 @@ func assertValidShellImage(t *testing.T, img *image.RGBA) {
 func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 	st := seedTestState()
 	routes := shell.RouteRenderer{
-		RenderPane: func(c *ui.Context, tab state.PaneTab, leafID string, active bool) ui.Element {
-			p := theme.Current(c)
-			return ui.Column(c.Key("test-pane-"+leafID+"-"+tab.ID)).Grow(1).Padding(16).Children(func() {
-				ui.Text(c, "PaneBody:"+tab.Title).Bold().TextColor(p.Text)
+		RenderPane: func(tab state.PaneTab, leafID string, active bool) ui.Element {
+			p := theme.Current()
+			return ui.Column().Key("test-pane-"+leafID+"-"+tab.ID).Style(s.Grow(1), s.Padding(16)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("PaneBody:"+tab.Title).Style(s.FontWeight(s.Bold), s.TextColor(p.Text))
 			})
 		},
 	}
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	view := func() {
+		shell.RootView(st, routes)
 	}
 
 	tt := ui.NewTester(view, 1440, 900)
@@ -300,8 +302,8 @@ func TestParseShortcutAndDynamicRebinding(t *testing.T) {
 		{Action: "commandMenu.toggle", Keys: "Cmd+Shift+O"},
 	}
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1280, 800)
 
@@ -642,8 +644,8 @@ func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
 	st.Folders = append(st.Folders, protocol.Folder{ID: "fld-2", Name: "Backend"})
 	st.Sidebar.ThreadGrouping = state.GroupFolders
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
@@ -709,8 +711,8 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		t.Fatalf("expected default SidebarMode to be SidebarHybrid, got %q", st.Sidebar.Mode)
 	}
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
@@ -884,8 +886,8 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	st.Tabs[0].Pinned = true
 	st.NewTab(state.Route{Kind: state.RouteThreads})
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1280, 800)
 
@@ -919,11 +921,11 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	}
 
 	// Verify st.Accent updates active theme accent on every frame.
-	var seenAccent ui.Color
+	var seenAccent s.Color
 	st.Accent = "Teal"
-	ttAccent := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
-		seenAccent = c.Theme().Accent
+	ttAccent := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
+		seenAccent = s.Palette.Accent
 	}, 1280, 800)
 	ttAccent.Frame()
 	if seenAccent != theme.AccentByName("Teal") {
@@ -970,8 +972,8 @@ func TestSidebarThreadContextMenuMoveToProject(t *testing.T) {
 		DefaultBranch: "main",
 	})
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1280, 800)
 
@@ -1086,8 +1088,8 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 		UpdatedAt: time.Now(),
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	if !tt.HasText("boat-api") {
@@ -1126,8 +1128,8 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 	st := seedTestState()
 	st.Navigate(state.Route{Kind: state.RouteNew})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// 1. Local hub connected: shows "Local" pill; clicking navigates to Settings -> devices.
@@ -1323,8 +1325,8 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1440, 1000)
 
 	// 1. Open New Captain directly from sidebar "+" over RouteIssues without navigating away.
@@ -1555,8 +1557,8 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	})
 	st.OpenNewCaptainModal()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
@@ -1638,8 +1640,8 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 	})
 	st.OpenNewCaptainModal()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	if err := tt.Click("Host: This machine"); err != nil {
@@ -1717,8 +1719,8 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	})
 	st.OpenNewCaptainModal()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	if !tt.HasText("Gemini 3 Pro") {
@@ -1784,8 +1786,8 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	})
 	st.OpenNewCaptainModal()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	if tt.HasText("A project is required to launch a Captain.") {
@@ -1920,8 +1922,8 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 		{ID: "msg-u-1", ThreadID: capErr.ID, Role: protocol.RoleUser, Status: "complete", Text: "Boot captain"},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	// 1. Errored Captain displays error detail (and fallback when empty).
@@ -2055,8 +2057,8 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	})
 	st.OpenNewCaptainModal()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	if err := tt.Click("Launch Captain"); err != nil {
@@ -2183,8 +2185,8 @@ func TestSidebarCaptainAndThreadPendingRequestTitle(t *testing.T) {
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	if !tt.HasText("Release Captain") || !tt.HasText("Approve staging deploy") {
@@ -2203,8 +2205,8 @@ func TestAddProjectModalLabelsDockerNotCloud(t *testing.T) {
 	}
 	st.OpenAddProjectModal(state.CloudProviderHostID(protocol.SandboxProviderDocker), "url", nil)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 	tt.Frame()
 
@@ -2260,8 +2262,8 @@ func TestSidebarDeleteCaptainPrunesLinkedSandbox(t *testing.T) {
 	st.UpsertThread(capTh)
 	st.UpsertThread(crewTh)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 	tt.Frame()
 
@@ -2337,8 +2339,8 @@ func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
 
 	// 2. Command Palette fast navigation jumps directly to Drive Memory/Skills/MCP and Settings Themes.
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
 	cases := []struct {
@@ -2369,8 +2371,8 @@ func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
 
 func TestTabStripDisablesNewTabButtonWhenNewThreadOpen(t *testing.T) {
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// Starts with a single New thread tab: clicking "+" does nothing.

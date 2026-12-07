@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -102,9 +103,9 @@ func saveProof(t *testing.T, name string, img *image.RGBA) {
 
 func crewView(mgr *panes.Manager, st *state.AppState, tid string) func(c *ui.Context) {
 	tab := state.PaneTab{ID: "tab-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
-	return func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		mgr.RenderPane(c, st, tid, tab, "side", true)
+	return func() {
+		theme.ApplyTheme(true, s.Color{})
+		mgr.RenderPane(st, tid, tab, "side", true)
 	}
 }
 

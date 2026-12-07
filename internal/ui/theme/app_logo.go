@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,17 +32,16 @@ func AppLogoBitmap() *ui.Bitmap {
 
 // AppLogo renders the Glitched app logo at the requested square size with
 // rounded squircle corners. Safe in headless tests.
-func AppLogo(c *ui.Context, size float32) ui.Element {
+func AppLogo(size float32) ui.Element {
 	if size <= 0 {
 		size = 24
 	}
 	bmp := AppLogoBitmap()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bmp == nil {
-		return ui.Box(c).Size(size, size).Radius(size * 0.22).Shrink(0)
+		return ui.Box().Size(size, size).Style(s.Radius(size*0.22), s.NoShrink(true))
 	}
-	return ui.Image(c, bmp).
+	return ui.Image(bmp).
 		Size(size, size).
-		Radius(size * 0.22).
-		Clip().
-		Shrink(0)
+		Style(s.Radius(size*0.22), s.Overflow(s.Clip), s.NoShrink(true))
 }

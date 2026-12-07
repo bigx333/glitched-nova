@@ -1,8 +1,11 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// Shell and layout geometry (DIPs).
+)
 
-// Shell and layout geometry (DIPs).
 const (
 	TabStripHeight        float32 = 40
 	TrafficLightInset     float32 = 76
@@ -146,14 +149,14 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 // Label builds a text in style s and color col. A zero col takes the rank
 // the style reads at by default: Text for strong styles and titles,
 // TextSecondary for running text, TextMuted for small and caption text.
-func Label(c *ui.Context, s TextStyle, text string, col ui.Color) ui.Element {
-	if col == (ui.Color{}) {
-		col = s.defaultColor(Current(c))
+func Label(s TextStyle, text string, col style.Color) ui.Element {
+	if col == (style.Color{}) {
+		col = s.defaultColor(Current())
 	}
-	return s.Apply(ui.Text(c, text)).TextColor(col)
+	return s.Apply(ui.Text(text)).Style(style.TextColor(col))
 }
 
-func (s TextStyle) defaultColor(p Palette) ui.Color {
+func (s TextStyle) defaultColor(p Palette) style.Color {
 	switch s {
 	case Body, Prose:
 		return p.TextSecondary

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -63,9 +64,10 @@ func imageComposerFixture(t *testing.T, images bool) (*state.AppState, *mockUplo
 		ModelID:      "gpt-5",
 		WorktreePath: dir,
 	})
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}, 920, 760)
 	return st, ub, tt, dir
 }

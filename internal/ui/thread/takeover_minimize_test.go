@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -57,9 +58,9 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 		minimizeTestClarify(tid, "req-min-1", "Choose session token stores", now.Add(-3*time.Minute)),
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
 
@@ -195,9 +196,9 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 		{ID: "req-env", ThreadID: tid, Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending,
 			Title: "Add API key", CreatedAt: now, EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}}},
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 
 	if err := tt.Click("Minimize"); err != nil {

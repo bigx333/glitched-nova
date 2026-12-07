@@ -5,6 +5,7 @@
 package shell
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
@@ -53,7 +54,8 @@ type RouteRenderer struct {
 }
 
 // RootView builds the complete Nova application window UI tree.
-func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Element {
+func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
+	c := ui.Current()
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
@@ -67,30 +69,30 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		dark = false
 	}
 	st.DarkMode = dark
-	p := theme.ApplyThemeWithOverrides(c, dark, st.ResolvedThemeOverrides())
+	p := theme.ApplyThemeWithOverrides(dark, st.ResolvedThemeOverrides())
 
-	c.Root().Background(p.Chrome)
+	// TODO(mygo 1.0): .Background(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(s.Background(p.Chrome))
 
 	// Prune expired toasts and handle window-wide shortcuts.
 	st.PruneExpiredToasts(c.Now())
-	HandleGlobalShortcuts(c, st)
+	HandleGlobalShortcuts(st)
 
-	root := ui.Column(c.Key("nova-shell-root")).
-		Fill().
-		Background(p.Chrome)
+	// TODO(mygo 1.0): .Background(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("nova-shell-root").
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Chrome))
 	theme.NoteGPU(root)
 
 	root.Children(func() {
 		// 1. 40px Top Window Chrome Tab Strip
-		DesktopTabStrip(c, st)
+		DesktopTabStrip(st)
 
 		// 2. Main Body Row: Resizable bg-chrome LeftSidebar + Floating Inset bg-panel MainPanel
-		body := ui.Row(c.Key("nova-shell-body")).
-			Grow(1).
-			FillWidth().
-			AlignItems(ui.Stretch)
+		body := ui.Row().Key("nova-shell-body").
+			Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch))
 
 		body.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.Sidebar.Open {
 				if st.Sidebar.Width <= 0 {
 					st.Sidebar.Width = theme.SidebarDefaultWidth
@@ -102,31 +104,28 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 				}
 				sbWidth := st.Sidebar.Width
 
-				ui.Box(c.Key("nova-sidebar-slot")).
-					Width(sbWidth).
-					FillHeight().
-					Shrink(0).
-					Clip().
+				// TODO(mygo 1.0): .Width(sbWidth) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Key("nova-sidebar-slot").
+					Style(s.Width(sbWidth), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip)).
 					Children(func() {
-						LeftSidebar(c, st)
+						LeftSidebar(st)
 					})
 
-				renderMainPanel(c, st, routes, true)
+				renderMainPanel(st, routes, true)
 
 				// Crisp 5px Glitched resize edge straddling sidebar right boundary; lights up with accent on hover/drag.
-				rail := ui.Box(c.Key("nova-sidebar-rail")).
-					Absolute().
-					Left(sbWidth - 2.5).
-					Top(0).
-					Bottom(0).
-					Width(5).
-					Cursor(ui.CursorResizeEW).
+				// TODO(mygo 1.0): .Left(sbWidth - 2.5) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				rail := ui.Box().Key("nova-sidebar-rail").
+					Style(s.Position(s.Absolute), s.Left(sbWidth-2.5), s.Top(0), s.Bottom(0), s.Width(5), s.Cursor(s.CursorResizeEW)).
 					Focusable().
 					Role(ui.RoleSplitter).
 					Label("Resize sidebar")
 
+				// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 				rs := ui.Local(rail, sidebarResizeKey{}, func() sidebarResizeState { return sidebarResizeState{} })
+				// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
 				dx, _, held := rail.Dragged()
+				// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
 				if rail.DoubleClicked() {
 					st.Sidebar.Width = theme.SidebarDefaultWidth
 					rs.dragging = false
@@ -146,27 +145,31 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 					persistShellLayoutPrefs(st)
 				}
 
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+				// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 				if held || rail.Hovered() || rail.Pressed() {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					rail.Background(p.Accent.Alpha(0.5))
 				}
 			} else {
-				renderMainPanel(c, st, routes, false)
+				renderMainPanel(st, routes, false)
 			}
 		})
 
 		// 3. Global Overlays
-		CommandPalette(c, st)
-		NewCaptainDialog(c, st)
-		AddProjectDialog(c, st)
-		GlobalModal(c, st)
-		ToastStack(c, st)
+		CommandPalette(st)
+		NewCaptainDialog(st)
+		AddProjectDialog(st)
+		GlobalModal(st)
+		ToastStack(st)
 	})
 
 	return root
 }
 
-func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, sidebarOpen bool) ui.Element {
-	p := theme.Current(c)
+func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	route := st.ActiveRoute()
 
 	leftMargin := theme.Space8
@@ -176,7 +179,7 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 
 	// The content panel sits one step above the chrome, inset 8 from the
 	// window edges and flush under the tab strip, whose active tab joins it.
-	panel := theme.PanelSurface(ui.Column(c.Key("nova-main-panel")), p).
+	panel := theme.PanelSurface(ui.Column().Key("nova-main-panel"), p).
 		Grow(1).
 		FillHeight().
 		Margin(0, theme.Space8, theme.Space8, leftMargin).
@@ -184,19 +187,17 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 
 	panel.Children(func() {
 		// Optional global connection / status banner
-		renderGlobalBanner(c, st)
+		renderGlobalBanner(st)
 
 		// Slim page header on non-thread routes (threads use per-tile PaneTabStrip).
 		// No divider: a page toolbar directly below reads as one block with it.
 		if route.Kind != state.RouteThread {
-			AppTopBar(c, st, route)
+			AppTopBar(st, route)
 		}
 
 		// Active route outlet
-		outlet := ui.Column(c.Key("nova-route-outlet-"+string(route.Kind))).
-			Grow(1).
-			FillWidth().
-			Clip()
+		outlet := ui.Column().Key("nova-route-outlet-"+string(route.Kind)).
+			Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.Clip))
 
 		isCanvasRoute := route.Kind == state.RouteNew || route.Kind == state.RouteThread
 		bgMode := theme.BgEffectColor
@@ -206,11 +207,12 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 
 		var windTex *wind.Texture
 		if bgMode == theme.BgEffectWind {
-			windTex = syncWindLayer(c, st, panel, outlet)
+			windTex = syncWindLayer(st, panel, outlet)
 		}
 
 		ptrX, ptrY := float32(-1), float32(-1)
 		if bgMode == theme.BgEffectAurora || bgMode == theme.BgEffectDots || bgMode == theme.BgEffectStars {
+			// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 			if px, py, ok := outlet.PointerPosition(); ok {
 				ptrX, ptrY = px, py
 			}
@@ -222,37 +224,37 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 				if windTex != nil {
 					tex := windTex
 					isDark := p.Dark
-					ui.Box(c.Key("nova-wind-bg")).
-						Absolute().
-						Fill().
-						PassThrough().
+					ui.Box().Key("nova-wind-bg").
+						Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).
+						PassThrough(true).
 						Draw(func(painter *ui.Painter, r ui.Rect) {
 							tex.Draw(painter, r, isDark)
 						})
 				}
 			case theme.BgEffectImage:
-				theme.RenderBackgroundImage(c, st.Preferences.BackgroundImage, st.Preferences.EffectiveBackgroundImageOpacity(), p)
+				theme.RenderBackgroundImage(st.Preferences.BackgroundImage, st.Preferences.EffectiveBackgroundImageOpacity(), p)
 			case theme.BgEffectAurora, theme.BgEffectDots, theme.BgEffectStars:
 				mode := bgMode
 				pal := p
 				reduceMotion := c.Preferences().ReduceMotion
 				px, py := ptrX, ptrY
-				ui.Box(c.Key("nova-canvas-bg-" + mode)).
-					Absolute().
-					Fill().
-					PassThrough().
+				ui.Box().Key("nova-canvas-bg-"+mode).
+					Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).
+					PassThrough(true).
 					Draw(func(painter *ui.Painter, r ui.Rect) {
 						theme.DrawBackgroundEffect(painter, r, mode, pal, reduceMotion, px, py)
 					})
 			}
-			renderRouteContent(c, st, route, routes)
+			renderRouteContent(st, route, routes)
 		})
 	})
 
 	return panel
 }
 
-func syncWindLayer(c *ui.Context, st *state.AppState, host, workspace ui.Element) *wind.Texture {
+func syncWindLayer(st *state.AppState, host, workspace ui.Element) *wind.Texture {
+	c := ui.Current()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	wl := ui.Local(host, windLayerKey{}, func() windLayerState {
 		seed := st.WindSeed
 		if seed == 0 {
@@ -275,6 +277,7 @@ func syncWindLayer(c *ui.Context, st *state.AppState, host, workspace ui.Element
 	}
 
 	if win := st.Window(); win != nil {
+		// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 		svc := c.Services()
 		wl.tex.SetLater(func(fn func()) {
 			win.Update(func() {
@@ -307,6 +310,7 @@ func syncWindLayer(c *ui.Context, st *state.AppState, host, workspace ui.Element
 			wl.lastX = px
 			wl.lastY = py
 			if wl.tex.Move(px, py) {
+				// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 				c.AnimationFrame()
 			}
 		}
@@ -321,8 +325,9 @@ func syncWindLayer(c *ui.Context, st *state.AppState, host, workspace ui.Element
 	return wl.tex
 }
 
-func renderGlobalBanner(c *ui.Context, st *state.AppState) {
-	p := theme.Current(c)
+func renderGlobalBanner(st *state.AppState) {
+	c := ui.Current()
+	p := theme.Current()
 	var tone theme.ToneColors
 	var icon, text string
 	var spinning bool
@@ -367,29 +372,25 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 		return
 	}
 
-	ui.Row(c.Key("nova-global-banner")).
-		FillWidth().
-		Padding(theme.Space6, theme.Space12).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space8).
-		Background(tone.Soft).
-		Shrink(0).
+	// TODO(mygo 1.0): .Background(tone.Soft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("nova-global-banner").
+		Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space12), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8), s.Background(tone.Soft), s.NoShrink(true)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.Grow(1)).Children(func() {
 				if spinning {
-					theme.Spinner(c, 13, tone.Solid)
+					theme.Spinner(13, tone.Solid)
 				} else if icon != "" {
-					theme.Icon(c, icon, 13, tone.Solid)
+					theme.Icon(icon, 13, tone.Solid)
 				}
-				theme.Label(c, theme.SmallStrong, text, tone.Ink).SingleLine()
+				theme.Label(theme.SmallStrong, text, tone.Ink).SingleLine()
 			})
 			if st.Connection != state.ConnConnected && st.IsRemoteHub() {
-				theme.Button(c, "banner-manage-hubs", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Manage hubs"}).
+				theme.Button("banner-manage-hubs", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Manage hubs"}).
 					OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 					})
 			} else if st.BannerMessage != "" && st.Connection == state.ConnConnected {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.IconButton(c.Key("dismiss-banner"), "xmark", "Dismiss", false).
 					OnClick(func() {
 						st.BannerMessage = ""
@@ -400,43 +401,37 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 
 // AppTopBar renders Nova's sticky 44px page header bar with leading context,
 // route title, and trailing quick actions.
-func AppTopBar(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
-	p := theme.Current(c)
+func AppTopBar(st *state.AppState, route state.Route) ui.Element {
+	p := theme.Current()
 	title := route.DefaultTitle()
 	if tab := st.ActiveTab(); tab != nil && tab.Title != "" {
 		title = tab.Title
 	}
 
-	return ui.Row(c.Key("nova-app-topbar")).
-		FillWidth().
-		Height(appTopBarHeight).
-		Padding(0, theme.Space12, 0, theme.Space16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(10).
-		Shrink(0).
+	return ui.Row().Key("nova-app-topbar").
+		Style(s.Width(s.Fill), s.Height(appTopBarHeight), s.Padding(0, theme.Space12, 0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), s.NoShrink(true)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				theme.Icon(c, route.IconName(), theme.IconControl, p.TextMuted)
-				theme.Label(c, theme.BodyStrong, title, p.Text).SingleLine()
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+				theme.Icon(route.IconName(), theme.IconControl, p.TextMuted)
+				theme.Label(theme.BodyStrong, title, p.Text).SingleLine()
 				if route.Kind == state.RouteSettings && route.SubPath != "" {
-					theme.TonalChip(c, theme.ToneAccent, "#"+route.SubPath)
+					theme.TonalChip(theme.ToneAccent, "#"+route.SubPath)
 				}
 			})
 
-			searchBtn := theme.FieldFrame(ui.ButtonBase(c.Key("topbar-cmdk")), p, theme.SizeCompact, false).
+			searchBtn := theme.FieldFrame(ui.ButtonBase().Key("topbar-cmdk"), p, theme.SizeCompact, false).
 				Padding(0, theme.Space4, 0, theme.Space8).
-				AlignItems(ui.Center).
+				AlignItems(s.Center).
 				Gap(theme.Space6).
-				Cursor(ui.CursorPointer).
+				Cursor(s.CursorPointer).
 				Label("Command Palette")
 			searchBtn.OnClick(func() {
 				st.ToggleCommandPalette(state.CmdModeSearch)
 			})
 			searchBtn.Children(func() {
-				theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
-				theme.Label(c, theme.Small, "Jump to...", p.TextMuted).SingleLine().Margin(0, theme.Space12, 0, 0)
-				theme.Keycap(c, "⌘K")
+				theme.Icon("magnifyingglass", 12, p.TextMuted)
+				theme.Label(theme.Small, "Jump to...", p.TextMuted).SingleLine().Margin(0, theme.Space12, 0, 0)
+				theme.Keycap("⌘K")
 			})
 		})
 }
@@ -445,61 +440,61 @@ func AppTopBar(c *ui.Context, st *state.AppState, route state.Route) ui.Element 
 // row inside the panel, so the page toolbar under it reads as the same block.
 const appTopBarHeight float32 = 40
 
-func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, routes RouteRenderer) ui.Element {
+func renderRouteContent(st *state.AppState, route state.Route, routes RouteRenderer) ui.Element {
 	switch route.Kind {
 	case state.RouteNew:
 		if routes.RenderHome != nil {
-			return routes.RenderHome(c, st)
+			return routes.RenderHome(st)
 		}
-		return defaultRoutePlaceholder(c, st, "square.and.pencil", "Start a new thread", "Ask an agent to code, review, debug, or automate in a local repository.")
+		return defaultRoutePlaceholder(st, "square.and.pencil", "Start a new thread", "Ask an agent to code, review, debug, or automate in a local repository.")
 
 	case state.RouteThread:
 		if routes.RenderThread != nil {
-			return routes.RenderThread(c, st, route.ID)
+			return routes.RenderThread(st, route.ID)
 		}
-		return tile.Surface(c, st, route.ID, routes.RenderPane)
+		return tile.Surface(st, route.ID, routes.RenderPane)
 
 	case state.RouteThreads:
 		if routes.RenderThreads != nil {
-			return routes.RenderThreads(c, st)
+			return routes.RenderThreads(st)
 		}
-		return defaultRoutePlaceholder(c, st, "tray.full", "Threads", "Browse, filter, and organize local agent conversations.")
+		return defaultRoutePlaceholder(st, "tray.full", "Threads", "Browse, filter, and organize local agent conversations.")
 
 	case state.RouteIssues, state.RouteIssueDetail:
 		if routes.RenderIssues != nil {
-			return routes.RenderIssues(c, st, route)
+			return routes.RenderIssues(st, route)
 		}
-		return defaultRoutePlaceholder(c, st, "circle.inset.filled", "Issues", "Track local issues in List or Kanban board views.")
+		return defaultRoutePlaceholder(st, "circle.inset.filled", "Issues", "Track local issues in List or Kanban board views.")
 
 	case state.RoutePulls, state.RoutePullDetail:
 		if routes.RenderPulls != nil {
-			return routes.RenderPulls(c, st, route)
+			return routes.RenderPulls(st, route)
 		}
-		return defaultRoutePlaceholder(c, st, "arrow.triangle.pull", "Pull requests", "Review local and GitHub pull requests with inline diffs and checks.")
+		return defaultRoutePlaceholder(st, "arrow.triangle.pull", "Pull requests", "Review local and GitHub pull requests with inline diffs and checks.")
 
 	case state.RouteAutomations, state.RouteAutomationDetail:
 		if routes.RenderAutomations != nil {
-			return routes.RenderAutomations(c, st, route)
+			return routes.RenderAutomations(st, route)
 		}
-		return defaultRoutePlaceholder(c, st, "bolt", "Automations", "Schedule recurring cron workflows and manual agent runs.")
+		return defaultRoutePlaceholder(st, "bolt", "Automations", "Schedule recurring cron workflows and manual agent runs.")
 
 	case state.RouteDrive:
 		if routes.RenderDrive != nil {
-			return routes.RenderDrive(c, st, route)
+			return routes.RenderDrive(st, route)
 		}
-		return defaultRoutePlaceholder(c, st, "externaldrive", "Nova Drive", "Inspect and edit local versioned workspace, project, and user volumes.")
+		return defaultRoutePlaceholder(st, "externaldrive", "Nova Drive", "Inspect and edit local versioned workspace, project, and user volumes.")
 
 	case state.RouteMemory:
 		if routes.RenderMemory != nil {
-			return routes.RenderMemory(c, st)
+			return routes.RenderMemory(st)
 		}
-		return defaultRoutePlaceholder(c, st, "brain", "Memory", "Review, edit, or forget structured agent memory topics.")
+		return defaultRoutePlaceholder(st, "brain", "Memory", "Review, edit, or forget structured agent memory topics.")
 
 	case state.RouteExplore:
 		if routes.RenderExplore != nil {
-			return routes.RenderExplore(c, st)
+			return routes.RenderExplore(st)
 		}
-		return defaultRoutePlaceholder(c, st, "externaldrive", "Drive · Skills", "Manage local skills and MCP servers in Drive.")
+		return defaultRoutePlaceholder(st, "externaldrive", "Drive · Skills", "Manage local skills and MCP servers in Drive.")
 
 	case state.RouteSettings:
 		section := route.Section
@@ -510,18 +505,18 @@ func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, ro
 			section = "general"
 		}
 		if routes.RenderSettings != nil {
-			return routes.RenderSettings(c, st, section)
+			return routes.RenderSettings(st, section)
 		}
-		return defaultRoutePlaceholder(c, st, "gearshape", state.SettingsSectionTitle(section), "Configure local Nova preferences for "+state.SettingsSectionTitle(section)+".")
+		return defaultRoutePlaceholder(st, "gearshape", state.SettingsSectionTitle(section), "Configure local Nova preferences for "+state.SettingsSectionTitle(section)+".")
 
 	default:
-		return defaultRoutePlaceholder(c, st, "app", route.DefaultTitle(), "Select a route from the sidebar or press ⌘K.")
+		return defaultRoutePlaceholder(st, "app", route.DefaultTitle(), "Select a route from the sidebar or press ⌘K.")
 	}
 }
 
-func defaultRoutePlaceholder(c *ui.Context, st *state.AppState, icon, title, subtitle string) ui.Element {
-	return theme.EmptyState(c, icon, title, subtitle, func() {
-		theme.Button(c, "placeholder-new-thread", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "New Thread"}).
+func defaultRoutePlaceholder(st *state.AppState, icon, title, subtitle string) ui.Element {
+	return theme.EmptyState(icon, title, subtitle, func() {
+		theme.Button("placeholder-new-thread", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "New Thread"}).
 			OnClick(func() {
 				st.Navigate(state.Route{Kind: state.RouteNew})
 			})

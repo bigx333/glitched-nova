@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -87,10 +88,11 @@ func newOverviewRefreshHarnessShowing(t *testing.T, visible []string, setup ...f
 	h.m = NewManager()
 	t.Cleanup(h.m.Close)
 	tab := state.PaneTab{ID: "ov", Kind: state.PaneOverview, Title: "Overview"}
-	h.tt = ui.NewTester(func(c *ui.Context) {
-		ui.Row(c.Key("panes")).Fill().Children(func() {
+	h.tt = ui.NewTester(func() {
+		ui.Row().Key("panes").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			for _, id := range h.visible {
-				h.m.RenderPane(c.Key(id), h.st, id, tab, "side", true)
+				// TODO(mygo 1.0): RenderPane no longer takes a context: give the key to the element it makes with .Key
+				h.m.RenderPane(h.st, id, tab, "side", true)
 			}
 		})
 	}, 1800, 900)

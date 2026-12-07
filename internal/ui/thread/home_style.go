@@ -1,6 +1,7 @@
 package thread
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
@@ -24,25 +25,26 @@ func styleComposerCard(el ui.Element, p theme.Palette, k float32) ui.Element {
 
 // popoverPanel styles an attached picker panel: the popover surface with the
 // pop entrance, scaled from the trigger.
-func popoverPanel(c *ui.Context, panel ui.Element, p theme.Palette) ui.Element {
-	return theme.PopoverSurface(panel, p).Clip().AttachedOrigin().Transition(theme.Enter(c, theme.EnterPop))
+func popoverPanel(panel ui.Element, p theme.Palette) ui.Element {
+	return theme.PopoverSurface(panel, p).Clip().AttachedOrigin().Transition(theme.Enter(theme.EnterPop))
 }
 
 // envControl builds a quiet ghost control for the row under the composer:
 // Small text in TextMuted that lights to Text on hover. With menu false it
 // is a read-only display without hover or chevron.
-func envControl(c *ui.Context, iconName, text, label, tooltip string, menu bool) ui.Element {
-	p := theme.Current(c)
+func envControl(iconName, text, label, tooltip string, menu bool) ui.Element {
+	p := theme.Current()
 	var el ui.Element
 	if menu {
-		el = ui.ButtonBase(c).Cursor(ui.CursorPointer).Transition(theme.HoverFade)
+		// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+		el = ui.ButtonBase().Style(s.Cursor(s.CursorPointer)).Transition(theme.HoverFade)
 	} else {
-		el = ui.Row(c).Role(ui.RoleGroup)
+		el = ui.Row().Role(ui.RoleGroup)
 	}
 	el.Height(theme.SizeCompact.Height()).
 		Padding(0, theme.Space6).
 		Radius(theme.ControlRadius).
-		AlignItems(ui.Center).
+		AlignItems(s.Center).
 		Gap(theme.Space4).
 		Shrink(1).
 		MinWidth(0).
@@ -59,13 +61,13 @@ func envControl(c *ui.Context, iconName, text, label, tooltip string, menu bool)
 		el.Background(p.Hover)
 		fg = p.Text
 	default:
-		el.Background(ui.Transparent)
+		el.Background(s.Transparent)
 	}
 	return el.Children(func() {
-		theme.Icon(c, iconName, 12, fg)
-		theme.Label(c, theme.Small, text, fg).SingleLine().Shrink(1).MinWidth(0)
+		theme.Icon(iconName, 12, fg)
+		theme.Label(theme.Small, text, fg).SingleLine().Shrink(1).MinWidth(0)
 		if menu {
-			theme.Icon(c, "chevron.down", 9, p.TextFaint)
+			theme.Icon("chevron.down", 9, p.TextFaint)
 		}
 	})
 }

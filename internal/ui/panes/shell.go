@@ -9,12 +9,14 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type shellPaneState struct {
 	mu sync.Mutex
 
@@ -183,8 +185,9 @@ func (m *Manager) attachShell(st *state.AppState, sh *shellPaneState, threadID, 
 	}()
 }
 
-func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	sh := m.shellStateFor(key)
 	workspaceRoot := workspaceRootForThread(st, threadID)
@@ -210,21 +213,22 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 		m.attachShell(st, sh, threadID, leafID, workspaceRoot, sessionID)
 	}
 
-	root := ui.Column(c.Key("pane-shell-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("pane-shell-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
 
 	// Scoped Cmd+F toggles ShellFindBar; Esc closes it.
 	if active {
-		if c.Shortcut(ui.Cmd, ui.KeyF) {
+		// TODO(mygo 1.0): this handler changes sh.findOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 			sh.findOpen = !sh.findOpen
 			if sh.findOpen {
-				sh.findInput.Focus(c)
+				sh.findInput.Focus()
 			} else if term != nil {
 				term.EndSearch()
 			}
-		}
+		})
+		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 		if sh.findOpen && c.Shortcut(0, ui.KeyEscape) {
 			sh.findOpen = false
 			if term != nil {
@@ -235,45 +239,45 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 
 	root.Children(func() {
 		// Shell toolbar: cwd/session indicator, Find toggle, Reconnect/Restart, Clear
-		paneToolbar(c, "shell-bar-"+key, func() {
-			theme.Icon(c, "terminal", theme.IconControl, p.TextMuted)
+		paneToolbar("shell-bar-"+key, func() {
+			theme.Icon("terminal", theme.IconControl, p.TextMuted)
 			title := "Shell"
 			if term != nil && term.Title() != "" {
 				title = term.Title()
 			} else if workspaceRoot != "" {
 				title = filepath.Base(workspaceRoot)
 			}
-			theme.Label(c, theme.BodyStrong, title, p.Text).Shrink(1).SingleLine()
+			theme.Label(theme.BodyStrong, title, p.Text).Shrink(1).SingleLine()
 
 			if sessionID != "" {
-				theme.Label(c, theme.Mono, sessionID, p.TextMuted).Shrink(1).SingleLine()
+				theme.Label(theme.Mono, sessionID, p.TextMuted).Shrink(1).SingleLine()
 			}
 			switch {
 			case connecting:
-				theme.Spinner(c, 12, p.Accent)
-				theme.Label(c, theme.Small, "Connecting...", p.TextMuted).SingleLine()
+				theme.Spinner(12, p.Accent)
+				theme.Label(theme.Small, "Connecting...", p.TextMuted).SingleLine()
 			case exited:
-				theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("Exited (%d)", exitCode))
+				theme.TonalChip(theme.ToneWarning, fmt.Sprintf("Exited (%d)", exitCode))
 			case term != nil:
-				theme.Chip(c, theme.ChipSpec{Kind: theme.ChipDot, Tone: theme.ToneSuccess, Label: "Connected"})
+				theme.Chip(theme.ChipSpec{Kind: theme.ChipDot, Tone: theme.ToneSuccess, Label: "Connected"})
 			default:
-				theme.Chip(c, theme.ChipSpec{Kind: theme.ChipDot, Label: "Offline"})
+				theme.Chip(theme.ChipSpec{Kind: theme.ChipDot, Label: "Offline"})
 			}
 
-			ui.Spacer(c)
+			ui.Spacer()
 
-			paneIconButton(c, "shell-find-btn-"+key, "magnifyingglass", "Find", sh.findOpen).
+			paneIconButton("shell-find-btn-"+key, "magnifyingglass", "Find", sh.findOpen).
 				OnClick(func() {
 					sh.findOpen = !sh.findOpen
 					if sh.findOpen {
-						sh.findInput.Focus(c)
+						sh.findInput.Focus()
 					} else if term != nil {
 						term.EndSearch()
 					}
 				})
 
 			if term != nil {
-				paneIconButton(c, "shell-clear-"+key, "eraser", "Clear", false).OnClick(func() {
+				paneIconButton("shell-clear-"+key, "eraser", "Clear", false).OnClick(func() {
 					term.ClearScreen()
 				})
 			}
@@ -282,7 +286,7 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 			if term != nil && !exited {
 				reconnectLabel = "Restart"
 			}
-			paneIconButton(c, "shell-restart-"+key, "arrow.clockwise", reconnectLabel, false).
+			paneIconButton("shell-restart-"+key, "arrow.clockwise", reconnectLabel, false).
 				OnClick(func() {
 					sh.closeTerminal()
 					sh.mu.Lock()
@@ -292,16 +296,17 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 					m.attachShell(st, sh, threadID, leafID, workspaceRoot, "")
 				})
 		})
-		theme.Divider(c)
+		theme.Divider()
 
 		// Built-in ShellFindBar (MyGo v0.10.0 Search / SearchNext / SearchPrevious / EndSearch / SearchStatus)
 		if sh.findOpen {
-			renderShellFindBar(c, sh, term, key)
-			theme.Divider(c)
+			renderShellFindBar(sh, term, key)
+			theme.Divider()
 		}
 
 		// Terminal viewport or headless-safe fallback
 		if term != nil {
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			terminal.View(c.Key("ghostty-term-"+key), term).
 				Bind(&sh.terminalHandle).
 				Grow(1).
@@ -313,8 +318,8 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 			} else if workspaceRoot != "" {
 				subtitle = "Workspace: " + workspaceRoot
 			}
-			theme.EmptyState(c, "terminal", "Interactive Shell", subtitle, func() {
-				paneButton(c, "shell-connect-"+key, theme.ButtonPrimary, "arrow.clockwise", "Connect Shell", false).
+			theme.EmptyState("terminal", "Interactive Shell", subtitle, func() {
+				paneButton("shell-connect-"+key, theme.ButtonPrimary, "arrow.clockwise", "Connect Shell", false).
 					OnClick(func() {
 						sh.mu.Lock()
 						sh.attempted = false
@@ -328,16 +333,13 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 	return root
 }
 
-func renderShellFindBar(c *ui.Context, sh *shellPaneState, term *terminal.Terminal, key string) {
-	p := theme.Current(c)
-	ui.Row(c.Key("shell-find-bar-"+key)).
-		FillWidth().
-		Height(40).
-		Padding(theme.Space6, theme.Space8).
-		AlignItems(ui.Center).
-		Gap(theme.Space4).
-		Shrink(0).
+func renderShellFindBar(sh *shellPaneState, term *terminal.Terminal, key string) {
+	c := ui.Current()
+	p := theme.Current()
+	ui.Row().Key("shell-find-bar-"+key).
+		Style(style.Width(style.Fill), style.Height(40), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).
 		Children(func() {
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			inp := theme.Field(c.Key("shell-find-in-"+key), &sh.findQuery, theme.FieldSpec{Size: theme.SizeCompact}).
 				Bind(&sh.findInput).
 				Placeholder("Find in terminal scrollback...").
@@ -365,21 +367,21 @@ func renderShellFindBar(c *ui.Context, sh *shellPaneState, term *terminal.Termin
 			} else if sh.findQuery != "" {
 				statusText = "No matches"
 			}
-			theme.Tabular(theme.Label(c, theme.Small, statusText, p.TextMuted)).SingleLine().Padding(0, theme.Space4)
+			theme.Tabular(theme.Label(theme.Small, statusText, p.TextMuted)).SingleLine().Padding(0, theme.Space4)
 
-			paneIconButton(c, "shell-find-prev-"+key, "chevron.left", "Previous match", false).
+			paneIconButton("shell-find-prev-"+key, "chevron.left", "Previous match", false).
 				OnClick(func() {
 					if term != nil {
 						term.SearchPrevious()
 					}
 				})
-			paneIconButton(c, "shell-find-next-"+key, "chevron.right", "Next match", false).
+			paneIconButton("shell-find-next-"+key, "chevron.right", "Next match", false).
 				OnClick(func() {
 					if term != nil {
 						term.SearchNext()
 					}
 				})
-			paneIconButton(c, "shell-find-close-"+key, "xmark", "Close find bar", false).
+			paneIconButton("shell-find-close-"+key, "xmark", "Close find bar", false).
 				OnClick(func() {
 					sh.findOpen = false
 					sh.findQuery = ""

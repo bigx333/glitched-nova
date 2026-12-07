@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -23,6 +24,8 @@ const (
 	threadsTabArchived threadsViewTab = "archived"
 )
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type threadsPageState struct {
 	ViewTab       threadsViewTab
 	Search        string
@@ -45,7 +48,8 @@ func newThreadsPageState() threadsPageState {
 
 // RenderThreads renders Nova's full-page Threads directory with saved views,
 // rich filters, grouping modes, multi-select checkboxes, and BulkBar actions.
-func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
+func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
+	c := ui.Current()
 	ts := &p.Threads
 	if ts.Selected == nil {
 		ts.Selected = make(map[string]bool)
@@ -56,17 +60,18 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 	}
 
 	filtered := filterThreads(st.Threads, ts)
-	root := pageShell(c, "page-threads")
+	root := pageShell("page-threads")
 	root.Children(func() {
 		// Toolbar: grouping, search, filters, and the New Thread action.
-		pageToolbar(c, "threads-toolbar", func() {
-			toolbarLead(c, func() {
+		pageToolbar("threads-toolbar", func() {
+			toolbarLead(func() {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.Segmented(c.Key("th-grouping"), &ts.Grouping, "Flat", "Projects", "Folders").
 					Label("Group threads")
-				pageSearch(c, "th-search", &ts.Search, &ts.SearchHandle, "Search threads by title, code, branch...", 300)
+				pageSearch("th-search", &ts.Search, &ts.SearchHandle, "Search threads by title, code, branch...", 300)
 
-				toolbarFilters(c, func() {
-					renderThreadFilterMenu(c, "th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
+				toolbarFilters(func() {
+					renderThreadFilterMenu("th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
 						if m.Item("All projects").Radio(ts.ProjectFilter == "").Chosen() {
 							ts.ProjectFilter = ""
 						}
@@ -78,7 +83,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 						}
 					}, projectNameOrAll(st, ts.ProjectFilter))
 
-					renderThreadFilterMenu(c, "th-flt-prov", "Provider", ts.Provider, func(m *ui.Menu) {
+					renderThreadFilterMenu("th-flt-prov", "Provider", ts.Provider, func(m *ui.Menu) {
 						if m.Item("All providers").Radio(ts.Provider == "").Chosen() {
 							ts.Provider = ""
 						}
@@ -101,7 +106,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 						}
 					}, ts.Provider)
 
-					renderThreadFilterMenu(c, "th-flt-tag", "Tag", ts.TagFilter, func(m *ui.Menu) {
+					renderThreadFilterMenu("th-flt-tag", "Tag", ts.TagFilter, func(m *ui.Menu) {
 						if m.Item("All tags").Radio(ts.TagFilter == "").Chosen() {
 							ts.TagFilter = ""
 						}
@@ -113,7 +118,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 						}
 					}, ts.TagFilter)
 
-					renderThreadFilterMenu(c, "th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
+					renderThreadFilterMenu("th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
 						if m.Item("All folders").Radio(ts.FolderFilter == "").Chosen() {
 							ts.FolderFilter = ""
 						}
@@ -126,7 +131,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 					}, folderNameOrAll(st, ts.FolderFilter))
 
 					if ts.Search != "" || ts.ProjectFilter != "" || ts.Provider != "" || ts.TagFilter != "" || ts.FolderFilter != "" {
-						ghostActionButton(c, "th-flt-clear", "xmark", "Reset", func() {
+						ghostActionButton("th-flt-clear", "xmark", "Reset", func() {
 							ts.Search = ""
 							ts.ProjectFilter = ""
 							ts.Provider = ""
@@ -136,14 +141,14 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 					}
 				})
 			})
-			pageAction(c, "th-new-btn", "square.and.pencil", "New Thread", len(filtered) > 0, func() {
+			pageAction("th-new-btn", "square.and.pencil", "New Thread", len(filtered) > 0, func() {
 				st.Navigate(state.Route{Kind: state.RouteNew})
 			})
 		})
 
 		// Saved views as quiet text tabs.
 		counts := countThreadsByTab(st.Threads)
-		pageTabRow(c, "threads-tabs", func() {
+		pageTabRow("threads-tabs", func() {
 			for _, t := range []struct {
 				key, label string
 				tab        threadsViewTab
@@ -156,7 +161,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 				{"th-tab-archived", "Archived", threadsTabArchived, counts.archived},
 			} {
 				tab := t.tab
-				pageTab(c, pageTabSpec{
+				pageTab(pageTabSpec{
 					Key: t.key, Group: "threads", Label: t.label, Count: fmt.Sprintf("%d", t.n),
 					Active: ts.ViewTab == tab, OnClick: func() { ts.ViewTab = tab },
 				})
@@ -166,16 +171,16 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 		// BulkBar appears whenever 1+ threads are selected
 		selectedIDs := selectedThreadIDs(filtered, ts.Selected)
 		if len(selectedIDs) > 0 {
-			renderThreadsBulkBar(c, st, ts, selectedIDs, filtered)
+			renderThreadsBulkBar(st, ts, selectedIDs, filtered)
 		}
 
 		if len(filtered) == 0 {
-			renderThreadsEmpty(c, st, ts)
+			renderThreadsEmpty(st, ts)
 			return
 		}
 
 		allSelected := len(selectedIDs) == len(filtered)
-		listHeader(c, "th-list-hdr", "th-select-all", fmt.Sprintf("%d threads", len(filtered)), func() {
+		listHeader("th-list-hdr", "th-select-all", fmt.Sprintf("%d threads", len(filtered)), func() {
 			if allSelected {
 				clear(ts.Selected)
 			} else {
@@ -184,21 +189,21 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 				}
 			}
 		}, allSelected, func() {
-			columnTitle(c, "Project / Branch", colWhere)
-			columnTitle(c, "Changes", colDiff)
-			columnTitle(c, "Model", colModel)
-			columnTitle(c, "Updated", colDate)
+			columnTitle("Project / Branch", colWhere)
+			columnTitle("Changes", colDiff)
+			columnTitle("Model", colModel)
+			columnTitle("Updated", colDate)
 		})
 
 		anySelected := len(selectedIDs) > 0
-		pageList(c, "th-list-scroll", &ts.Scroll).Children(func() {
+		pageList("th-list-scroll", &ts.Scroll).Children(func() {
 			switch ts.Grouping {
 			case 1:
-				renderThreadsDirByProject(c, st, ts, filtered, anySelected)
+				renderThreadsDirByProject(st, ts, filtered, anySelected)
 			case 2:
-				renderThreadsDirByFolder(c, st, ts, filtered, anySelected)
+				renderThreadsDirByFolder(st, ts, filtered, anySelected)
 			default:
-				renderThreadGroup(c, st, ts, "flat", "", "Threads", filtered, anySelected)
+				renderThreadGroup(st, ts, "flat", "", "Threads", filtered, anySelected)
 			}
 		})
 	})
@@ -207,14 +212,14 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 
 // renderThreadsEmpty explains an empty directory: no threads at all, or none
 // that match the current view and filters.
-func renderThreadsEmpty(c *ui.Context, st *state.AppState, ts *threadsPageState) {
+func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 	filteredOut := len(st.Threads) > 0
 	spec := theme.EmptyStateSpec{
 		Icon:  "bubble.left.and.bubble.right",
 		Title: "No threads yet",
 		Body:  "A thread is one agent working on one task in a project. Start one and it shows up here.",
 		Action: func() {
-			primaryActionButton(c, "th-empty-new", "square.and.pencil", "New Thread", func() {
+			primaryActionButton("th-empty-new", "square.and.pencil", "New Thread", func() {
 				st.Navigate(state.Route{Kind: state.RouteNew})
 			})
 		},
@@ -229,7 +234,7 @@ func renderThreadsEmpty(c *ui.Context, st *state.AppState, ts *threadsPageState)
 		spec.Title = "No threads match"
 		spec.Body = "Nothing in this view matches the search and filters. Clear them to see every thread."
 		spec.Action = func() {
-			subtleActionButton(c, "th-empty-reset", "xmark", "Clear Filters", false, func() {
+			subtleActionButton("th-empty-reset", "xmark", "Clear Filters", false, func() {
 				ts.ViewTab = threadsTabAll
 				ts.Search = ""
 				ts.ProjectFilter = ""
@@ -237,13 +242,13 @@ func renderThreadsEmpty(c *ui.Context, st *state.AppState, ts *threadsPageState)
 				ts.TagFilter = ""
 				ts.FolderFilter = ""
 			})
-			primaryActionButton(c, "th-empty-new", "square.and.pencil", "New Thread", func() {
+			primaryActionButton("th-empty-new", "square.and.pencil", "New Thread", func() {
 				st.Navigate(state.Route{Kind: state.RouteNew})
 			})
 		}
 		spec.Hints = spec.Hints[:1]
 	}
-	theme.EmptyStateWith(c, spec)
+	theme.EmptyStateWith(spec)
 }
 
 type threadTabCounts struct {
@@ -327,8 +332,8 @@ func selectedThreadIDs(visible []protocol.Thread, sel map[string]bool) []string 
 	return out
 }
 
-func renderThreadFilterMenu(c *ui.Context, key, label, current string, build func(m *ui.Menu), display string) {
-	pal := theme.Current(c)
+func renderThreadFilterMenu(key, label, current string, build func(m *ui.Menu), display string) {
+	pal := theme.Current()
 	text := label
 	if display != "" {
 		text = label + ": " + display
@@ -337,43 +342,37 @@ func renderThreadFilterMenu(c *ui.Context, key, label, current string, build fun
 	if current != "" {
 		variant = theme.ButtonSecondary
 	}
-	btn := theme.ButtonFrame(c, key, variant, theme.SizeDefault, false).Label(text)
+	btn := theme.ButtonFrame(key, variant, theme.SizeDefault, false).Label(text)
 	btn.PopoverMenuButton(build, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorBottomStart,
-		Self: ui.AnchorTopStart,
+		At:   s.AnchorBottomStart,
+		Self: s.AnchorTopStart,
 	})
 	btn.Children(func() {
-		ui.Text(c, text).SingleLine()
-		theme.Icon(c, "chevron.down", 10, pal.TextFaint)
+		ui.Text(text).Style(s.SingleLine(true))
+		theme.Icon("chevron.down", 10, pal.TextFaint)
 	})
 }
 
 // bulkBar lays out the selection bar: the count and Clear on the left, the
 // actions on the right.
-func bulkBar(c *ui.Context, key, clearKey string, n int, onClear func(), actions func()) {
-	pal := theme.Current(c)
-	ui.Row(c.Key(key)).
-		FillWidth().
-		Height(theme.PageBarHeight).
-		Padding(0, theme.Space16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space8).
-		Background(pal.Card).
-		Shrink(0).
+func bulkBar(key, clearKey string, n int, onClear func(), actions func()) {
+	pal := theme.Current()
+	// TODO(mygo 1.0): .Background(pal.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key(key).
+		Style(s.Width(s.Fill), s.Height(theme.PageBarHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8), s.Background(pal.Card), s.NoShrink(true)).
 		Children(func() {
-			toolbarGroup(c, func() {
-				theme.TonalChip(c, theme.ToneAccent, fmt.Sprintf("%d selected", n))
-				ghostActionButton(c, clearKey, "xmark", "Clear", onClear)
+			toolbarGroup(func() {
+				theme.TonalChip(theme.ToneAccent, fmt.Sprintf("%d selected", n))
+				ghostActionButton(clearKey, "xmark", "Clear", onClear)
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(actions)
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(actions)
 		})
-	hairlineH(c)
+	hairlineH()
 }
 
-func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageState, ids []string, visible []protocol.Thread) {
-	bulkBar(c, "threads-bulk-bar", "bulk-clear", len(ids), func() { clear(ts.Selected) }, func() {
-		subtleActionButton(c, "bulk-read", "checkmark", "Mark Read", false, func() {
+func renderThreadsBulkBar(st *state.AppState, ts *threadsPageState, ids []string, visible []protocol.Thread) {
+	bulkBar("threads-bulk-bar", "bulk-clear", len(ids), func() { clear(ts.Selected) }, func() {
+		subtleActionButton("bulk-read", "checkmark", "Mark Read", false, func() {
 			for _, id := range ids {
 				if th, ok := st.FindThread(id); ok {
 					th.UnreadCount = 0
@@ -383,7 +382,7 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 			}
 			st.PushToast(state.ToastInfo, "Marked read", fmt.Sprintf("Updated %d threads", len(ids)))
 		})
-		subtleActionButton(c, "bulk-unread", "circle.inset.filled", "Mark Unread", false, func() {
+		subtleActionButton("bulk-unread", "circle.inset.filled", "Mark Unread", false, func() {
 			for _, id := range ids {
 				if th, ok := st.FindThread(id); ok && th.UnreadCount == 0 {
 					th.UnreadCount = 1
@@ -392,7 +391,7 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 				runRPC(st, func(ctx context.Context) error { return st.Backend.MarkThreadRead(ctx, tid, true) }, nil)
 			}
 		})
-		subtleActionButton(c, "bulk-settle", "checkmark", "Settle", false, func() {
+		subtleActionButton("bulk-settle", "checkmark", "Settle", false, func() {
 			for _, id := range ids {
 				if th, ok := st.FindThread(id); ok {
 					th.Settled = true
@@ -402,7 +401,7 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 			}
 			clear(ts.Selected)
 		})
-		subtleActionButton(c, "bulk-archive", "tray.full", "Archive", false, func() {
+		subtleActionButton("bulk-archive", "tray.full", "Archive", false, func() {
 			for _, id := range ids {
 				if th, ok := st.FindThread(id); ok {
 					th.Archived = true
@@ -415,7 +414,7 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 		})
 
 		// Add Tag popover menu
-		tagBtn := subtleActionButton(c, "bulk-tag", "tag", "Add Tag", false, nil)
+		tagBtn := subtleActionButton("bulk-tag", "tag", "Add Tag", false, nil)
 		tagBtn.PopoverMenuButton(func(m *ui.Menu) {
 			if len(st.Tags) == 0 {
 				m.Item("No tags defined").Disabled(true)
@@ -436,10 +435,10 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 					st.PushToast(state.ToastSuccess, "Tag added", fmt.Sprintf("Tagged %d threads with %s", len(ids), tag.Name))
 				}
 			}
-		}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+		}, ui.PopoverMenuButtonOptions{At: s.AnchorBottomEnd, Self: s.AnchorTopEnd})
 
 		// Move to Folder popover menu
-		fldBtn := subtleActionButton(c, "bulk-folder", "folder", "Move to Folder", false, nil)
+		fldBtn := subtleActionButton("bulk-folder", "folder", "Move to Folder", false, nil)
 		fldBtn.PopoverMenuButton(func(m *ui.Menu) {
 			if m.Item("Unfiled").Chosen() {
 				for _, id := range ids {
@@ -491,9 +490,9 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 					st.PushToast(state.ToastSuccess, "Moved to folder", fmt.Sprintf("Moved %d threads to %s", len(ids), f.Name))
 				}
 			}
-		}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+		}, ui.PopoverMenuButtonOptions{At: s.AnchorBottomEnd, Self: s.AnchorTopEnd})
 
-		subtleActionButton(c, "bulk-delete", "trash", "Delete", true, func() {
+		subtleActionButton("bulk-delete", "trash", "Delete", true, func() {
 			toDelete := append([]string(nil), ids...)
 			st.Modal = &state.ModalState{
 				Kind:         "confirm",
@@ -517,14 +516,14 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 	})
 }
 
-func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected bool) {
+func renderThreadsDirByProject(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected bool) {
 	byProj := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
 	}
 	for _, pr := range st.Projects {
 		if list := byProj[pr.ID]; len(list) > 0 {
-			renderThreadGroup(c, st, ts, "proj", "-"+pr.ID, pr.Name, list, anySelected)
+			renderThreadGroup(st, ts, "proj", "-"+pr.ID, pr.Name, list, anySelected)
 		}
 	}
 	// Threads of removed projects fall back to Scratch, in incoming order.
@@ -535,75 +534,75 @@ func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPag
 		}
 	}
 	if len(scratch) > 0 {
-		renderThreadGroup(c, st, ts, "proj", "-scratch", "Scratch", scratch, anySelected)
+		renderThreadGroup(st, ts, "proj", "-scratch", "Scratch", scratch, anySelected)
 	}
 }
 
-func renderThreadsDirByFolder(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected bool) {
+func renderThreadsDirByFolder(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected bool) {
 	byFld := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byFld[th.FolderID] = append(byFld[th.FolderID], th)
 	}
 	for _, fld := range st.Folders {
 		if list := byFld[fld.ID]; len(list) > 0 {
-			renderThreadGroup(c, st, ts, "fld", "-"+fld.ID, fld.Name, list, anySelected)
+			renderThreadGroup(st, ts, "fld", "-"+fld.ID, fld.Name, list, anySelected)
 		}
 	}
 	if unfiled := byFld[""]; len(unfiled) > 0 {
-		renderThreadGroup(c, st, ts, "fld", "-unfiled", "Unfiled", unfiled, anySelected)
+		renderThreadGroup(st, ts, "fld", "-unfiled", "Unfiled", unfiled, anySelected)
 	}
 }
 
 // renderThreadGroup builds one group: a section label and its rows, keyed
 // th-<kind>-grp<suffix>, th-<kind>-hdr<suffix> and th-<kind>-rows<suffix>.
-func renderThreadGroup(c *ui.Context, st *state.AppState, ts *threadsPageState, kind, suffix, title string, list []protocol.Thread, anySelected bool) {
-	ui.Column(c.Key("th-" + kind + "-grp" + suffix)).FillWidth().Children(func() {
+func renderThreadGroup(st *state.AppState, ts *threadsPageState, kind, suffix, title string, list []protocol.Thread, anySelected bool) {
+	ui.Column().Key("th-" + kind + "-grp" + suffix).Style(s.Width(s.Fill)).Children(func() {
 		if kind != "flat" {
-			groupLabel(c, "th-"+kind+"-hdr"+suffix, title, len(list), ui.Color{})
+			groupLabel("th-"+kind+"-hdr"+suffix, title, len(list), s.Color{})
 		}
-		ui.Column(c.Key("th-" + kind + "-rows" + suffix)).FillWidth().Children(func() {
+		ui.Column().Key("th-" + kind + "-rows" + suffix).Style(s.Width(s.Fill)).Children(func() {
 			for _, th := range list {
-				renderThreadDirectoryRow(c, st, ts, th, anySelected)
+				renderThreadDirectoryRow(st, ts, th, anySelected)
 			}
 		})
 	})
 }
 
 // threadStatusGlyph builds the 16px leading status column of a thread row.
-func threadStatusGlyph(c *ui.Context, th protocol.Thread) {
-	pal := theme.Current(c)
-	ui.Row(c).Size(theme.IconRow, theme.IconRow).Center().Shrink(0).Children(func() {
+func threadStatusGlyph(th protocol.Thread) {
+	pal := theme.Current()
+	ui.Row().Size(theme.IconRow, theme.IconRow).Style(s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 		switch {
 		case th.Status == protocol.ThreadStatusWorking:
-			theme.Spinner(c, 12, pal.Accent)
+			theme.Spinner(12, pal.Accent)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-			theme.Dot(c, pal.Tone(theme.ToneWarning).Solid)
+			theme.Dot(pal.Tone(theme.ToneWarning).Solid)
 		case th.Status == protocol.ThreadStatusError:
-			theme.Dot(c, pal.Tone(theme.ToneDanger).Solid)
+			theme.Dot(pal.Tone(theme.ToneDanger).Solid)
 		case th.Settled:
-			theme.Icon(c, "checkmark", 12, pal.Tone(theme.ToneSuccess).Solid)
+			theme.Icon("checkmark", 12, pal.Tone(theme.ToneSuccess).Solid)
 		case th.UnreadCount > 0:
-			hollowDot(c, pal.TextMuted)
+			hollowDot(pal.TextMuted)
 		default:
-			hollowDot(c, pal.TextFaint)
+			hollowDot(pal.TextFaint)
 		}
 	})
 }
 
-func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPageState, th protocol.Thread, anySelected bool) {
-	pal := theme.Current(c)
+func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th protocol.Thread, anySelected bool) {
+	pal := theme.Current()
 	checked := ts.Selected[th.ID]
 	tid := th.ID
 
 	row := theme.StyleListRow(
-		ui.Row(c.Key("th-dir-row-"+tid)).FillWidth().Padding(0, theme.Space8).Gap(theme.Space8).AlignItems(ui.Center).Shrink(0),
+		ui.Row().Key("th-dir-row-"+tid).Style(s.Width(s.Fill), s.Padding(0, theme.Space8), s.Gap(theme.Space8), s.Align(s.Center), s.NoShrink(true)),
 		pal,
 		theme.ListRowSpec{Height: theme.RowHeightPage, Selected: checked},
 	)
 	hovered := row.Hovered()
 
 	row.Children(func() {
-		rowCheck(c, "th-chk-"+tid, checked, hovered || anySelected, func() {
+		rowCheck("th-chk-"+tid, checked, hovered || anySelected, func() {
 			if ts.Selected[tid] {
 				delete(ts.Selected, tid)
 			} else {
@@ -615,61 +614,58 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 		if title == "" {
 			title = "Untitled thread"
 		}
-		openBtn := ui.ButtonBase(c.Key("th-open-" + tid)).
-			Grow(1).
-			FillHeight().
-			AlignItems(ui.Center).
-			Gap(theme.Space8).
-			Cursor(ui.CursorPointer).
+		openBtn := ui.ButtonBase().Key("th-open-"+tid).
+			Style(s.Grow(1), s.Height(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Cursor(s.CursorPointer)).
 			Label(th.Title)
 		openBtn.OnClick(func() {
 			st.OpenOrFocusThread(tid)
 		})
 		openBtn.Children(func() {
-			threadStatusGlyph(c, th)
-			codeCell(c, th.Code)
-			t := rowTitle(c, title)
+			threadStatusGlyph(th)
+			codeCell(th.Code)
+			t := rowTitle(title)
 			if th.UnreadCount == 0 && th.Settled {
+				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
 				t.TextColor(pal.TextSecondary)
 			}
 			switch {
 			case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-				theme.TonalChip(c, theme.ToneWarning, "Needs You")
+				theme.TonalChip(theme.ToneWarning, "Needs You")
 			case th.Status == protocol.ThreadStatusError:
-				theme.TonalChip(c, theme.ToneDanger, "Error")
+				theme.TonalChip(theme.ToneDanger, "Error")
 			}
 			if th.Pinned {
-				theme.Icon(c, "pin", 12, pal.TextMuted)
+				theme.Icon("pin", 12, pal.TextMuted)
 			}
 			for _, tg := range th.Tags {
-				theme.DotChip(c, threadTagColor(st, tg, pal), tg)
+				theme.DotChip(threadTagColor(st, tg, pal), tg)
 			}
-			ui.Box(c).Grow(1)
+			ui.Box().Style(s.Grow(1))
 
 			where := threadProjectLabel(st, th.ProjectID)
 			if th.Branch != "" {
 				where += " · " + th.Branch
 			}
 			// The branch gives way first, so the folder always shows.
-			ui.Row(c).Width(colWhere).Justify(ui.End).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
-				theme.Small.Apply(ui.Text(c, where)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
+			ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
+				theme.Small.Apply(ui.Text(where)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
 				if th.FolderID != "" {
-					theme.Small.Apply(ui.Text(c, "· "+folderName(st, th.FolderID))).TextColor(pal.TextMuted).SingleLine().MaxWidth(colWhere / 2).Shrink(0)
+					theme.Small.Apply(ui.Text("· " + folderName(st, th.FolderID))).TextColor(pal.TextMuted).SingleLine().MaxWidth(colWhere / 2).Shrink(0)
 				}
 			})
-			ui.Row(c).Width(colDiff).Justify(ui.End).Shrink(0).Children(func() {
+			ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 				if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-					diffStat(c, th.DiffStat.Additions, th.DiffStat.Deletions)
+					diffStat(th.DiffStat.Additions, th.DiffStat.Deletions)
 				}
 			})
-			cell(c, theme.Small, th.ModelID, pal.TextMuted, colModel)
-			dateCell(c, th.UpdatedAt)
+			cell(theme.Small, th.ModelID, pal.TextMuted, colModel)
+			dateCell(th.UpdatedAt)
 		})
 	})
 }
 
 // threadTagColor returns the tag's own color, or the info hue.
-func threadTagColor(st *state.AppState, name string, pal theme.Palette) ui.Color {
+func threadTagColor(st *state.AppState, name string, pal theme.Palette) s.Color {
 	for _, tg := range st.Tags {
 		if tg.Name == name || tg.ID == name {
 			return parseColorOr(tg.Color, pal.Info)
@@ -678,36 +674,41 @@ func threadTagColor(st *state.AppState, name string, pal theme.Palette) ui.Color
 	return pal.Info
 }
 
-func renderCheckToggle(c *ui.Context, key string, checked bool, onToggle func()) {
-	checkToggle(c, key, checked, onToggle)
+func renderCheckToggle(key string, checked bool, onToggle func()) {
+	checkToggle(key, checked, onToggle)
 }
 
 // checkToggle builds a 16px check box: accent when checked, a strong edge
 // otherwise.
-func checkToggle(c *ui.Context, key string, checked bool, onToggle func()) ui.Element {
-	pal := theme.Current(c)
-	box := ui.ButtonBase(c.Key(key)).
+func checkToggle(key string, checked bool, onToggle func()) ui.Element {
+	pal := theme.Current()
+	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+	box := ui.ButtonBase().Key(key).
 		Size(16, 16).
-		Center().
-		Radius(theme.KbdRadius).
-		Shrink(0).
-		Cursor(ui.CursorPointer).
+		Style(s.Align(s.Center), s.Justify(s.Center), s.Radius(theme.KbdRadius), s.NoShrink(true), s.Cursor(s.CursorPointer)).
 		Label("Toggle selection").
 		Transition(theme.HoverFade)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case checked:
+		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		box.Background(pal.Accent).Border(theme.HairlineWidth, pal.Accent)
 	case box.Hovered():
+		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		box.Background(pal.Hover).Border(theme.HairlineWidth, pal.TextMuted)
 	default:
-		box.Background(ui.Transparent).Border(theme.HairlineWidth, pal.BorderStrong)
+		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		box.Background(s.Transparent).Border(theme.HairlineWidth, pal.BorderStrong)
 	}
 	if onToggle != nil {
 		box.OnClick(onToggle)
 	}
 	return box.Children(func() {
 		if checked {
-			theme.Icon(c, "checkmark", 10, pal.AccentText)
+			theme.Icon("checkmark", 10, pal.AccentText)
 		}
 	})
 }

@@ -3,7 +3,7 @@ package theme
 import (
 	"math"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // WCAG 2.x contrast thresholds the palette guarantees for its text ranks.
@@ -21,13 +21,13 @@ func linearChannel(v uint8) float64 {
 }
 
 // Luminance returns the WCAG relative luminance of col, ignoring its alpha.
-func Luminance(col ui.Color) float64 {
+func Luminance(col style.Color) float64 {
 	return 0.2126*linearChannel(col.R) + 0.7152*linearChannel(col.G) + 0.0722*linearChannel(col.B)
 }
 
 // ContrastRatio returns the WCAG contrast ratio between two opaque colors,
 // from 1 (identical) to 21 (black on white).
-func ContrastRatio(a, b ui.Color) float64 {
+func ContrastRatio(a, b style.Color) float64 {
 	la, lb := Luminance(a), Luminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -36,18 +36,18 @@ func ContrastRatio(a, b ui.Color) float64 {
 }
 
 // Over composites a translucent color over an opaque base.
-func Over(top, base ui.Color) ui.Color {
+func Over(top, base style.Color) style.Color {
 	a := float32(top.A) / 255
 	mix := func(t, b uint8) uint8 { return uint8(float32(t)*a + float32(b)*(1-a) + 0.5) }
-	return ui.RGB(mix(top.R, base.R), mix(top.G, base.G), mix(top.B, base.B))
+	return style.RGB(mix(top.R, base.R), mix(top.G, base.G), mix(top.B, base.B))
 }
 
 // ensureContrast walks fg toward the far pole (white on dark surfaces, black
 // on light ones) until it reaches ratio against bg.
-func ensureContrast(fg, bg ui.Color, ratio float64) ui.Color {
-	pole := ui.Hex("#000000")
+func ensureContrast(fg, bg style.Color, ratio float64) style.Color {
+	pole := style.Hex("#000000")
 	if Luminance(bg) < 0.18 {
-		pole = ui.Hex("#ffffff")
+		pole = style.Hex("#ffffff")
 	}
 	fg = opaque(fg)
 	out := fg
@@ -57,10 +57,10 @@ func ensureContrast(fg, bg ui.Color, ratio float64) ui.Color {
 	return out
 }
 
-func opaque(col ui.Color) ui.Color { return ui.RGB(col.R, col.G, col.B) }
+func opaque(col style.Color) style.Color { return style.RGB(col.R, col.G, col.B) }
 
 // chromatic reports whether col carries a hue, as opposed to a neutral gray.
-func chromatic(col ui.Color) bool {
+func chromatic(col style.Color) bool {
 	hi := max(col.R, col.G, col.B)
 	lo := min(col.R, col.G, col.B)
 	return int(hi)-int(lo) >= 28

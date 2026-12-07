@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -239,7 +240,7 @@ func runHubOp(st *state.AppState, call func(ctx context.Context) error, onDone f
 	}()
 }
 
-func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppState, q string) {
+func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q string) {
 	ss := &p.Settings
 	if ss.HostTestResults == nil {
 		ss.HostTestResults = make(map[string]protocol.HostTestResult)
@@ -262,23 +263,23 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppS
 	}
 
 	// 0. Active Hub (Control Server) card
-	p.renderActiveHubCard(c, st, q)
+	p.renderActiveHubCard(st, q)
 
 	// 1. Local machine / Hub server card
-	p.renderLocalMachineCard(c, st, q)
+	p.renderLocalMachineCard(st, q)
 
 	// 2. Remote computers (Machines) card
-	p.renderRemoteMachinesCard(c, st, q)
+	p.renderRemoteMachinesCard(st, q)
 
 	// 3. Sandbox providers (BYOA/K) card
-	p.renderSandboxProvidersCard(c, st, q)
+	p.renderSandboxProvidersCard(st, q)
 
 	// 4. Managed sandboxes card
-	p.renderManagedSandboxesCard(c, st, q)
+	p.renderManagedSandboxesCard(st, q)
 }
 
-func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderActiveHubCard(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 
 	toggleLbl := "Connect to VPS / Remote Hub"
@@ -287,8 +288,8 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		toggleLbl = "Close form"
 		toggleIcon = "xmark"
 	}
-	setGroupTitle(c, "Active Hub (Control Server)", func() {
-		setAction(c, "hub-connect-toggle", theme.ButtonSecondary, toggleIcon, toggleLbl, func() {
+	setGroupTitle("Active Hub (Control Server)", func() {
+		setAction("hub-connect-toggle", theme.ButtonSecondary, toggleIcon, toggleLbl, func() {
 			ss.ShowConnectHub = !ss.ShowConnectHub
 			if !ss.ShowConnectHub {
 				ss.HubStatusMessage = ""
@@ -297,7 +298,7 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		})
 	})
 
-	setCard(c, "set-hub-card", func() {
+	setCard("set-hub-card", func() {
 		// Current active hub summary row
 		activeHub := st.ActiveHub
 		if activeHub.ID == "" {
@@ -325,38 +326,36 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		}
 
 		matched := q != "" && matchesQuery(q, activeName, activeHub.Address, activeHub.Hostname, kindLabel, "hub vps remote control server local daemon")
-		summaryRow := ui.Row(c.Key("hub-active-row")).
-			FillWidth().
-			Padding(theme.Space12, theme.Space16).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(theme.Space12)
+		summaryRow := ui.Row().Key("hub-active-row").
+			Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12))
 		if matched {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			summaryRow.Background(pal.Accent.Alpha(0.07))
 		}
 		summaryRow.Children(func() {
-			ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
-					theme.BodyStrong.Apply(ui.Text(c, activeName)).TextColor(pal.Text)
-					theme.NeutralChip(c, kindLabel)
-					theme.TonalChip(c, connTone, connLabel)
+			ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
+					theme.BodyStrong.Apply(ui.Text(activeName)).TextColor(pal.Text)
+					theme.NeutralChip(kindLabel)
+					theme.TonalChip(connTone, connLabel)
 					if activeHub.Platform != "" || activeHub.Arch != "" {
 						plat := strings.Trim(activeHub.Platform+"/"+activeHub.Arch, "/")
-						theme.NeutralChip(c, plat)
+						theme.NeutralChip(plat)
 					}
 					if activeHub.Version != "" {
-						theme.NeutralChip(c, activeHub.Version)
+						theme.NeutralChip(activeHub.Version)
 					}
 				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if isRemote && strings.TrimSpace(activeHub.Address) != "" {
-					theme.Mono.Apply(ui.Text(c, activeHub.Address)).TextColor(pal.TextMuted).SingleLine()
+					theme.Mono.Apply(ui.Text(activeHub.Address)).TextColor(pal.TextMuted).SingleLine()
 				}
 			})
 		})
 
 		// Collapsible Connect to VPS / Remote Hub form
 		if ss.ShowConnectHub {
-			p.renderConnectHubForm(c, st)
+			p.renderConnectHubForm(st)
 		}
 
 		// Saved hubs list (shown whenever multiple hubs or a remote hub exist)
@@ -364,43 +363,40 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		if !showSavedList && len(st.SavedHubs) == 1 && strings.EqualFold(st.SavedHubs[0].Kind, "remote") {
 			showSavedList = true
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if showSavedList {
 			for _, h := range st.SavedHubs {
 				hub := h
 				isCurrent := hub.Active || (hub.ID != "" && hub.ID == activeHub.ID)
 				isLocalHub := hub.ID == "local" || strings.EqualFold(hub.Kind, "local")
 				hubName := nonEmpty(hub.Name, nonEmpty(hub.Hostname, hub.ID))
-				row := ui.Row(c.Key("hub-saved-"+hub.ID)).
-					FillWidth().
-					Padding(theme.Space8, theme.Space16).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(theme.Space8)
+				row := ui.Row().Key("hub-saved-"+hub.ID).
+					Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
 				row.Children(func() {
-					ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
-							theme.BodyStrong.Apply(ui.Text(c, hubName)).TextColor(pal.Text)
+					ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
+							theme.BodyStrong.Apply(ui.Text(hubName)).TextColor(pal.Text)
 							if isLocalHub {
-								theme.NeutralChip(c, "Local")
+								theme.NeutralChip("Local")
 							} else {
-								theme.TonalChip(c, theme.ToneAccent, "VPS")
+								theme.TonalChip(theme.ToneAccent, "VPS")
 							}
 							if isCurrent {
-								theme.TonalChip(c, theme.ToneSuccess, "Active")
+								theme.TonalChip(theme.ToneSuccess, "Active")
 							}
 							if hub.Platform != "" || hub.Arch != "" {
 								plat := strings.Trim(hub.Platform+"/"+hub.Arch, "/")
-								theme.NeutralChip(c, plat)
+								theme.NeutralChip(plat)
 							}
 						})
 						if !isLocalHub && strings.TrimSpace(hub.Address) != "" {
-							theme.Mono.Apply(ui.Text(c, hub.Address)).TextColor(pal.TextMuted).SingleLine()
+							theme.Mono.Apply(ui.Text(hub.Address)).TextColor(pal.TextMuted).SingleLine()
 						}
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 						hid := hub.ID
 						hname := hubName
-						switchBtn := setButton(c, "hub-switch-"+hid, "arrow.left.arrow.right", "Switch", false, func() {
+						switchBtn := setButton("hub-switch-"+hid, "arrow.left.arrow.right", "Switch", false, func() {
 							if isCurrent || st.HubSwitching || ss.HubActionBusy || st.Hubs == nil {
 								return
 							}
@@ -425,11 +421,12 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 							})
 						}).Label("Switch to " + hname)
 						if isCurrent || st.HubSwitching || ss.HubActionBusy || st.Hubs == nil {
-							switchBtn.Disabled(true).Opacity(0.45)
+							// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+							switchBtn.Disabled(true).Style(ui.LiveOpacity(0.45))
 						}
 
 						if !isLocalHub {
-							remBtn := setButton(c, "hub-rem-"+hid, "trash", "Remove", true, func() {
+							remBtn := setButton("hub-rem-"+hid, "trash", "Remove", true, func() {
 								if ss.HubActionBusy || st.HubSwitching || st.Hubs == nil {
 									return
 								}
@@ -447,7 +444,8 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 								})
 							}).Label("Remove hub " + hname)
 							if ss.HubActionBusy || st.HubSwitching || st.Hubs == nil {
-								remBtn.Disabled(true).Opacity(0.45)
+								// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+								remBtn.Disabled(true).Style(ui.LiveOpacity(0.45))
 							}
 						}
 					})
@@ -457,8 +455,9 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 	})
 }
 
-func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
-	pal := theme.Current(c)
+func (p *Pages) renderConnectHubForm(st *state.AppState) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
 	buildParams := func(activate bool) state.HubConnectParams {
@@ -476,41 +475,50 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 		return params
 	}
 
-	ui.Column(c.Key("hub-connect-form")).FillWidth().Padding(theme.Space12, theme.Space16).Background(pal.Hover).Gap(theme.Space8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, "Connect to VPS / Remote Hub")).TextColor(pal.Text)
+	// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("hub-connect-form").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(pal.Hover), style.Gap(theme.Space8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text("Connect to VPS / Remote Hub")).TextColor(pal.Text)
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			theme.Segmented(c.Key("hub-connect-mode"), &ss.ConnectHubMode, "Pair with code", "URL + Token").Label("Hub auth mode")
 		})
 
-		ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-			setField(c.Key("hub-addr"), &ss.HubDraftAddress).Grow(1).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
-			setField(c.Key("hub-name"), &ss.HubDraftName).Width(170).Placeholder("my-vps (optional)").Label("Hub display name")
+		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.HubDraftAddress).Style(style.Grow(1)).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.HubDraftName).Style(style.Width(170)).Placeholder("my-vps (optional)").Label("Hub display name")
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.ConnectHubMode == 0 {
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.HubDraftPairingCode).Style(style.Grow(1)).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
 			})
 		} else {
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("hub-token"), &ss.HubDraftToken).Grow(1).Password().Placeholder("Bearer token").Label("Hub bearer token")
-				setField(c.Key("hub-token-header"), &ss.HubDraftTokenHeader).Width(190).Placeholder("Token header (optional)").Label("Hub token header")
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.HubDraftToken).Style(style.Grow(1)).Password(true).Placeholder("Bearer token").Label("Hub bearer token")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.HubDraftTokenHeader).Style(style.Width(190)).Placeholder("Token header (optional)").Label("Hub token header")
 			})
 		}
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-			ui.Box(c).Grow(1).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+			ui.Box().Style(style.Grow(1)).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if ss.HubStatusMessage != "" {
 					msgColor := pal.Success
 					if ss.HubStatusIsError {
 						msgColor = pal.Danger
 					}
-					theme.Small.Apply(ui.Text(c, ss.HubStatusMessage)).TextColor(msgColor)
+					theme.Small.Apply(ui.Text(ss.HubStatusMessage)).TextColor(msgColor)
 				}
 			})
 
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-				testBtn := setButton(c, "hub-test-btn", "checkmark", "Test", false, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+				testBtn := setButton("hub-test-btn", "checkmark", "Test", false, func() {
 					if ss.HubActionBusy || st.HubSwitching {
 						return
 					}
@@ -554,14 +562,15 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 					})
 				}).Label("Test hub")
 				if ss.HubActionBusy || st.HubSwitching {
-					testBtn.Disabled(true).Opacity(0.45)
+					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+					testBtn.Disabled(true).Style(ui.LiveOpacity(0.45))
 				}
 
 				connectLbl := "Connect & Switch"
 				if st.HubSwitching {
 					connectLbl = "Connecting…"
 				}
-				connBtn := setPrimaryButton(c, "hub-connect-btn", "bolt", connectLbl, func() {
+				connBtn := setPrimaryButton("hub-connect-btn", "bolt", connectLbl, func() {
 					if ss.HubActionBusy || st.HubSwitching {
 						return
 					}
@@ -617,15 +626,17 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 					})
 				}).Label("Connect & Switch")
 				if ss.HubActionBusy || st.HubSwitching {
-					connBtn.Disabled(true).Opacity(0.45)
+					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+					connBtn.Disabled(true).Style(ui.LiveOpacity(0.45))
 				}
 			})
 		})
 	})
 }
 
-func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderLocalMachineCard(st *state.AppState, q string) {
+	c := ui.Current()
+	pal := theme.Current()
 	isRemoteHub := st.IsRemoteHub()
 
 	sectionTitle := "Local machine"
@@ -637,13 +648,14 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 		sectionTitle = fmt.Sprintf("Hub server (%s)", hostName)
 	}
 
-	setGroupTitle(c, sectionTitle, nil)
+	setGroupTitle(sectionTitle, nil)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if isRemoteHub {
-		theme.Small.Apply(ui.Text(c, "Threads created on this host run directly on your connected VPS hub.")).
+		theme.Small.Apply(ui.Text("Threads created on this host run directly on your connected VPS hub.")).
 			TextColor(pal.TextSecondary).
 			Padding(0, 0, theme.Space4, 0)
 	}
-	setCard(c, "set-dev-card", func() {
+	setCard("set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
 		awakeSub := "Prevent macOS idle sleep while local agent runs are active."
 		clonePlaceholder := "~/Projects"
@@ -658,8 +670,12 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 			wtPlaceholder = "/var/lib/nova/worktrees"
 			savedToast = "Hub server settings updated"
 		}
-		settingRowItem(c, "dev-awake", awakeTitle, awakeSub, "keep awake sleep caffeinate hub", q, func() {
-			if ui.Switch(c.Key("set-dev-awake"), &st.Preferences.KeepAwake).Changed() {
+		settingRowItem("dev-awake", awakeTitle, awakeSub, "keep awake sleep caffeinate hub", q, func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep st.Preferences.KeepAwake in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&st.Preferences.KeepAwake).Key("set-dev-awake").Changed() {
 				persistPrefs(st)
 			}
 		})
@@ -673,13 +689,14 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 			}
 		}
 		settingRowItem(
-			c,
+
 			"dev-docker-auto-sleep",
 			"Docker auto-sleep",
 			"Sleep idle Docker sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
 			"docker auto sleep idle sandbox container captain wake",
 			q,
 			func() {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				if theme.Segmented(c.Key("set-docker-auto-sleep"), &dockerSleepIdx, "Off", "5 min", "15 min", "30 min", "60 min").Label("Docker auto-sleep").Changed() {
 					if dockerSleepIdx >= 0 && dockerSleepIdx < len(dockerSleepPresets) {
 						mins := dockerSleepPresets[dockerSleepIdx]
@@ -689,12 +706,14 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 				}
 			},
 		)
-		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
-			setField(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Placeholder(clonePlaceholder)
+		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.CloneFolder).Style(style.Width(240)).Placeholder(clonePlaceholder)
 		})
-		settingRowItem(c, "dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, func() {
-			setField(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Placeholder(wtPlaceholder)
-			setAction(c, "set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+		settingRowItem("dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&st.Preferences.WorktreeFolder).Style(style.Width(220)).Placeholder(wtPlaceholder)
+			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", savedToast)
 			})
@@ -702,8 +721,8 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 	})
 }
 
-func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderRemoteMachinesCard(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 
 	var machines []protocol.Host
@@ -753,13 +772,13 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		})
 	}
 
-	setGroupTitle(c, "Remote computers", func() {
+	setGroupTitle("Remote computers", func() {
 		if st.IsRemoteHub() && st.Hubs != nil {
 			peerLbl := "Pair this MacBook as a peer"
 			if ss.PeerJoinBusy {
 				peerLbl = "Pairing MacBook…"
 			}
-			peerBtn := setButton(c, "mach-join-peer", "laptopcomputer", peerLbl, false, func() {
+			peerBtn := setButton("mach-join-peer", "laptopcomputer", peerLbl, false, func() {
 				if ss.PeerJoinBusy || st.Hubs == nil {
 					return
 				}
@@ -782,14 +801,15 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 				})
 			}).Label("Pair this MacBook as a peer")
 			if ss.PeerJoinBusy {
-				peerBtn.Disabled(true).Opacity(0.45)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				peerBtn.Disabled(true).Style(ui.LiveOpacity(0.45))
 			}
 		}
 		discoverLbl := "Discover Tailscale"
 		if ss.TailscaleScanning {
 			discoverLbl = "Scanning…"
 		}
-		setButton(c, "mach-discover-ts", "globe", discoverLbl, false, func() {
+		setButton("mach-discover-ts", "globe", discoverLbl, false, func() {
 			runTailscaleDiscovery()
 		})
 		addLbl := "Add machine"
@@ -798,38 +818,40 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 			addLbl = "Close form"
 			addIcon = "xmark"
 		}
-		setAction(c, "mach-add-toggle", theme.ButtonSecondary, addIcon, addLbl, func() {
+		setAction("mach-add-toggle", theme.ButtonSecondary, addIcon, addLbl, func() {
 			ss.ShowAddMachine = !ss.ShowAddMachine
 		})
 	})
 
-	setCard(c, "set-machines-card", func() {
+	setCard("set-machines-card", func() {
 		// Inline Add Machine drawer/form
 		if ss.ShowAddMachine {
-			p.renderAddMachineForm(c, st)
+			p.renderAddMachineForm(st)
 		}
 
 		// Discovered Tailscale peers section
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.TailscaleScanned {
-			ui.Column(c.Key("mach-ts-results")).FillWidth().Padding(theme.Space12, theme.Space16).Background(pal.Hover).Gap(theme.Space8).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+			// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Key("mach-ts-results").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(pal.Hover), style.Gap(theme.Space8)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
 					title := "Tailscale peers"
 					if ss.TailscaleSelfDNS != "" {
 						title += " · " + ss.TailscaleSelfDNS
 					}
-					theme.BodyStrong.Apply(ui.Text(c, title)).TextColor(pal.Text)
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+					theme.BodyStrong.Apply(ui.Text(title)).TextColor(pal.Text)
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 						toggleLbl := "Show all peers"
 						if ss.TailscaleShowAll {
 							toggleLbl = "Pairing mode only"
 						}
-						setButton(c, "mach-ts-filter-toggle", "line.3.horizontal.decrease.circle", toggleLbl, false, func() {
+						setButton("mach-ts-filter-toggle", "line.3.horizontal.decrease.circle", toggleLbl, false, func() {
 							ss.TailscaleShowAll = !ss.TailscaleShowAll
 							ss.TailscalePairTargetID = ""
 							ss.TailscalePairCodeDraft = ""
 							runTailscaleDiscovery()
 						})
-						setButton(c, "mach-ts-dismiss", "xmark", "Hide", false, func() {
+						setButton("mach-ts-dismiss", "xmark", "Hide", false, func() {
 							ss.TailscaleScanned = false
 							ss.TailscalePairTargetID = ""
 							ss.TailscalePairCodeDraft = ""
@@ -837,7 +859,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					})
 				})
 				if ss.TailscaleWarning != "" {
-					theme.Small.Apply(ui.Text(c, ss.TailscaleWarning)).TextColor(pal.Warning)
+					theme.Small.Apply(ui.Text(ss.TailscaleWarning)).TextColor(pal.Warning)
 				}
 				if len(ss.TailscalePeers) == 0 {
 					emptyMsg := "No online Tailscale peers detected."
@@ -848,7 +870,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s)). Run novad pair on the remote machine to enable pairing mode.", ss.TailscaleTotalOnline)
 						}
 					}
-					theme.Small.Apply(ui.Text(c, emptyMsg)).TextColor(pal.TextSecondary)
+					theme.Small.Apply(ui.Text(emptyMsg)).TextColor(pal.TextSecondary)
 				}
 				for _, peer := range ss.TailscalePeers {
 					pr := peer
@@ -861,43 +883,37 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					peerKey := nonEmpty(pr.ID, nonEmpty(pr.HostName, pr.DNSName))
 					peerName := nonEmpty(pr.HostName, pr.DNSName)
 					isPairingOpen := pr.PairingMode && ss.TailscalePairTargetID == peerKey
-					ui.Column(c.Key("ts-peer-"+peerKey)).
-						FillWidth().
-						Padding(theme.Space8, theme.Space8).
-						Radius(theme.ControlRadius).
-						Background(pal.Card).
-						Border(theme.HairlineWidth, pal.Hairline).
-						Gap(theme.Space8).
+					// TODO(mygo 1.0): .Background(pal.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Border(pal.Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Column().Key("ts-peer-"+peerKey).
+						Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Radius(theme.ControlRadius), style.Background(pal.Card), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Hairline), style.Gap(theme.Space8)).
 						Children(func() {
-							ui.Row(c).
-								FillWidth().
-								AlignItems(ui.Center).
-								Justify(ui.SpaceBetween).
-								Gap(theme.Space8).
+							ui.Row().
+								Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
 								Children(func() {
-									ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-										ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
+									ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+										ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 											dotColor := pal.TextFaint
 											if pr.Online {
 												dotColor = pal.Success
 											}
-											theme.Dot(c, dotColor)
-											theme.BodyStrong.Apply(ui.Text(c, peerName)).TextColor(pal.Text)
+											theme.Dot(dotColor)
+											theme.BodyStrong.Apply(ui.Text(peerName)).TextColor(pal.Text)
 											if pr.PairingMode {
-												theme.TonalChip(c, theme.ToneSuccess, "Pairing mode")
+												theme.TonalChip(theme.ToneSuccess, "Pairing mode")
 											}
 											if pr.NovaDetected {
-												theme.TonalChip(c, theme.ToneAccent, "novad")
+												theme.TonalChip(theme.ToneAccent, "novad")
 											}
 											if pr.OS != "" {
-												theme.NeutralChip(c, pr.OS)
+												theme.NeutralChip(pr.OS)
 											}
 											if pr.Version != "" {
-												theme.NeutralChip(c, pr.Version)
+												theme.NeutralChip(pr.Version)
 											}
 										})
 										if addr != "" {
-											theme.Mono.Apply(ui.Text(c, addr)).TextColor(pal.TextMuted).SingleLine()
+											theme.Mono.Apply(ui.Text(addr)).TextColor(pal.TextMuted).SingleLine()
 										}
 									})
 									if pr.PairingMode {
@@ -905,7 +921,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 										if isPairingOpen {
 											pairBtnLbl = "Close"
 										}
-										setPrimaryButton(c, "ts-pair-"+peerKey, "link", pairBtnLbl, func() {
+										setPrimaryButton("ts-pair-"+peerKey, "link", pairBtnLbl, func() {
 											if ss.TailscalePairTargetID == peerKey {
 												ss.TailscalePairTargetID = ""
 												ss.TailscalePairCodeDraft = ""
@@ -915,7 +931,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 											}
 										}).Label("Pair " + peerName)
 									} else {
-										setButton(c, "ts-add-"+peerKey, "plus", "Add", false, func() {
+										setButton("ts-add-"+peerKey, "plus", "Add", false, func() {
 											var added protocol.Host
 											runRPC(st, func(ctx context.Context) error {
 												return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
@@ -945,9 +961,10 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 									}
 								})
 							if isPairingOpen {
-								ui.Row(c.Key("ts-pair-inline-" + peerKey)).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-									setField(c.Key("ts-pair-code-"+peerKey), &ss.TailscalePairCodeDraft).
-										Grow(1).
+								ui.Row().Key("ts-pair-inline-"+peerKey).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+									// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+									setField(&ss.TailscalePairCodeDraft).
+										Style(style.Grow(1)).
 										Placeholder("NOVA-XXXX-XXXX").
 										Label("Pairing code for " + peerName)
 									connLbl := "Connect"
@@ -955,7 +972,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 									if busy {
 										connLbl = "Connecting…"
 									}
-									connBtn := setPrimaryButton(c, "ts-pair-connect-"+peerKey, "bolt", connLbl, func() {
+									connBtn := setPrimaryButton("ts-pair-connect-"+peerKey, "bolt", connLbl, func() {
 										if ss.TailscalePairingBusyID == peerKey {
 											return
 										}
@@ -997,7 +1014,8 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 										})
 									}).Label("Connect " + peerName)
 									if busy {
-										connBtn.Disabled(true).Opacity(0.45)
+										// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+										connBtn.Disabled(true).Style(ui.LiveOpacity(0.45))
 									}
 								})
 							}
@@ -1008,8 +1026,8 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 
 		// Paired remote machines list
 		if len(machines) == 0 {
-			ui.Row(c.Key("mach-empty")).FillWidth().Padding(theme.Space16).Children(func() {
-				theme.Small.Apply(ui.Text(c, "No remote computers configured yet. Add a machine over SSH, direct URL, or Tailscale.")).TextColor(pal.TextSecondary)
+			ui.Row().Key("mach-empty").Style(style.Width(style.Fill), style.Padding(theme.Space16)).Children(func() {
+				theme.Small.Apply(ui.Text("No remote computers configured yet. Add a machine over SSH, direct URL, or Tailscale.")).TextColor(pal.TextSecondary)
 			})
 			return
 		}
@@ -1017,27 +1035,24 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		for _, h := range machines {
 			host := h
 			matched := q != "" && matchesQuery(q, host.Name, host.Address, host.Platform, host.Arch, string(host.Transport), "remote machine ssh tailscale")
-			row := ui.Row(c.Key("mach-row-"+host.ID)).
-				FillWidth().
-				Padding(theme.Space12, theme.Space16).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(theme.Space12)
+			row := ui.Row().Key("mach-row-"+host.ID).
+				Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12))
 			if matched {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				row.Background(pal.Accent.Alpha(0.07))
 			}
 			row.Children(func() {
-				ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 						stLabel, stTone := hostStatusDisplay(host.Status)
-						theme.BodyStrong.Apply(ui.Text(c, nonEmpty(host.Name, host.ID))).TextColor(pal.Text)
-						theme.TonalChip(c, stTone, stLabel)
+						theme.BodyStrong.Apply(ui.Text(nonEmpty(host.Name, host.ID))).TextColor(pal.Text)
+						theme.TonalChip(stTone, stLabel)
 						if host.Platform != "" || host.Arch != "" {
 							plat := strings.Trim(host.Platform+"/"+host.Arch, "/")
-							theme.NeutralChip(c, plat)
+							theme.NeutralChip(plat)
 						}
 						if host.Transport != "" {
-							theme.NeutralChip(c, strings.ToUpper(string(host.Transport)))
+							theme.NeutralChip(strings.ToUpper(string(host.Transport)))
 						}
 					})
 					detail := hostEndpointSummary(host)
@@ -1046,18 +1061,19 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					} else if host.LatencyMs > 0 {
 						detail += fmt.Sprintf(" · %dms", host.LatencyMs)
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if detail != "" {
-						theme.Mono.Apply(ui.Text(c, detail)).TextColor(pal.TextMuted).SingleLine()
+						theme.Mono.Apply(ui.Text(detail)).TextColor(pal.TextMuted).SingleLine()
 					}
 					if host.LastError != "" {
-						theme.Small.Apply(ui.Text(c, host.LastError)).TextColor(pal.Danger)
+						theme.Small.Apply(ui.Text(host.LastError)).TextColor(pal.Danger)
 					}
 				})
 
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 					hid := host.ID
 					hname := nonEmpty(host.Name, host.ID)
-					setButton(c, "mach-test-"+hid, "checkmark", "Test", false, func() {
+					setButton("mach-test-"+hid, "checkmark", "Test", false, func() {
 						var res protocol.HostTestResult
 						runRPC(st, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{ID: hid}, &res)
@@ -1092,7 +1108,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					}).Label("Test " + hname)
 
 					if host.Status == protocol.HostStatusOnline || host.Status == protocol.HostStatusConnecting {
-						setButton(c, "mach-disc-"+hid, "xmark", "Disconnect", false, func() {
+						setButton("mach-disc-"+hid, "xmark", "Disconnect", false, func() {
 							var updated protocol.Host
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodHostDisconnect, protocol.IDParams{ID: hid}, &updated)
@@ -1110,7 +1126,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 							})
 						}).Label("Disconnect " + hname)
 					} else {
-						setButton(c, "mach-conn-"+hid, "bolt", "Connect", false, func() {
+						setButton("mach-conn-"+hid, "bolt", "Connect", false, func() {
 							var updated protocol.Host
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hid}, &updated)
@@ -1133,7 +1149,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					if host.Kind == protocol.HostKindSandbox || host.Sandbox != nil {
 						linkedHostCaps = linkedCaptainsForHost(st, hid)
 					}
-					remBtn := setButton(c, "mach-rem-"+hid, "trash", "Remove", true, func() {
+					remBtn := setButton("mach-rem-"+hid, "trash", "Remove", true, func() {
 						if len(linkedHostCaps) > 0 {
 							return
 						}
@@ -1150,7 +1166,8 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					}).Label("Remove " + hname)
 					if len(linkedHostCaps) > 0 {
 						capTitle := nonEmpty(strings.TrimSpace(linkedHostCaps[0].Title), linkedHostCaps[0].ID)
-						remBtn.Disabled(true).Opacity(0.45).Tooltip("Linked to Captain " + capTitle + " — delete the Captain to remove this sandbox")
+						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+						remBtn.Disabled(true).Style(ui.LiveOpacity(0.45)).Tooltip("Linked to Captain " + capTitle + " — delete the Captain to remove this sandbox")
 					}
 				})
 			})
@@ -1158,27 +1175,35 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 	})
 }
 
-func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
-	pal := theme.Current(c)
+func (p *Pages) renderAddMachineForm(st *state.AppState) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
-	ui.Column(c.Key("mach-add-form")).FillWidth().Padding(theme.Space12, theme.Space16).Background(pal.Hover).Gap(theme.Space8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, "Add remote computer")).TextColor(pal.Text)
+	// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("mach-add-form").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(pal.Hover), style.Gap(theme.Space8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text("Add remote computer")).TextColor(pal.Text)
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			theme.Segmented(c.Key("mach-add-mode"), &ss.AddMachineMode, "SSH", "Direct / Tailscale").Label("Connection mode")
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ss.AddMachineMode == 0 {
 			// SSH transport form
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("mach-ssh-name"), &ss.MachineDraftName).Width(180).Placeholder("Name (e.g. linux-box)").Label("Machine name")
-				setField(c.Key("mach-ssh-target"), &ss.MachineDraftSSHTarget).Grow(1).Placeholder("user@host").Label("SSH target")
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftName).Style(style.Width(180)).Placeholder("Name (e.g. linux-box)").Label("Machine name")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftSSHTarget).Style(style.Grow(1)).Placeholder("user@host").Label("SSH target")
 			})
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("mach-ssh-port"), &ss.MachineDraftSSHPort).Width(120).Placeholder("SSH port (22)").Label("SSH port")
-				setField(c.Key("mach-ssh-rport"), &ss.MachineDraftRemotePort).Width(160).Placeholder("Remote port (47831)").Label("Remote port")
-				ui.Spacer(c)
-				setPrimaryButton(c, "mach-save-ssh", "plus", "Save machine", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftSSHPort).Style(style.Width(120)).Placeholder("SSH port (22)").Label("SSH port")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftRemotePort).Style(style.Width(160)).Placeholder("Remote port (47831)").Label("Remote port")
+				ui.Spacer()
+				setPrimaryButton("mach-save-ssh", "plus", "Save machine", func() {
 					target := strings.TrimSpace(ss.MachineDraftSSHTarget)
 					name := strings.TrimSpace(ss.MachineDraftName)
 					if target == "" {
@@ -1232,14 +1257,18 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 			})
 		} else {
 			// Direct / Tailscale transport form (supports token or pairing code)
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("mach-dir-name"), &ss.MachineDraftName).Width(180).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
-				setField(c.Key("mach-dir-addr"), &ss.MachineDraftAddress).Grow(1).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftName).Style(style.Width(180)).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftAddress).Style(style.Grow(1)).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
 			})
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
-				setField(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
-				setPrimaryButton(c, "mach-save-direct", "plus", "Save machine", func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftToken).Style(style.Grow(1)).Password(true).Placeholder("Remote token (optional with pair code)").Label("Remote token")
+				// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+				setField(&ss.MachineDraftPairCode).Style(style.Width(190)).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
+				setPrimaryButton("mach-save-direct", "plus", "Save machine", func() {
 					name := strings.TrimSpace(ss.MachineDraftName)
 					addr := strings.TrimSpace(ss.MachineDraftAddress)
 					tok := strings.TrimSpace(ss.MachineDraftToken)
@@ -1332,55 +1361,53 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 	})
 }
 
-func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 
 	providers := mergedSandboxProviders(st)
 
-	setGroupTitle(c, "Sandbox providers (BYOA/K)", nil)
-	setCard(c, "set-sb-providers-card", func() {
+	setGroupTitle("Sandbox providers (BYOA/K)", nil)
+	setCard("set-sb-providers-card", func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, sp := range providers {
 			prov := sp
 			dispName := sandboxProviderDisplayName(prov.ID, prov.Name)
 			expanded := ss.ExpandedSandboxProvider == prov.ID
 			matched := q != "" && matchesQuery(q, dispName, string(prov.ID), prov.Description, "sandbox byok api key provider")
 
-			rowWrap := ui.Column(c.Key("sb-prov-wrap-" + string(prov.ID))).FillWidth()
+			rowWrap := ui.Column().Key("sb-prov-wrap-" + string(prov.ID)).Style(style.Width(style.Fill))
 			if matched {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				rowWrap.Background(pal.Accent.Alpha(0.07))
 			}
 			rowWrap.Children(func() {
-				ui.Row(c.Key("sb-prov-row-"+string(prov.ID))).
-					FillWidth().
-					Padding(theme.Space12, theme.Space16).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(theme.Space16).
+				ui.Row().Key("sb-prov-row-"+string(prov.ID)).
+					Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space16)).
 					Children(func() {
-						ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
-								theme.BodyStrong.Apply(ui.Text(c, dispName)).TextColor(pal.Text)
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
+								theme.BodyStrong.Apply(ui.Text(dispName)).TextColor(pal.Text)
 								if prov.ID == protocol.SandboxProviderBoat {
-									theme.TonalChip(c, theme.ToneAccent, "Featured")
+									theme.TonalChip(theme.ToneAccent, "Featured")
 								}
 								if prov.Credentials.Configured {
-									theme.TonalChip(c, theme.ToneSuccess, "Configured")
+									theme.TonalChip(theme.ToneSuccess, "Configured")
 								} else {
-									theme.NeutralChip(c, "Not configured")
+									theme.NeutralChip("Not configured")
 								}
 								if prov.Credentials.Source != "" && prov.Credentials.Source != "none" {
-									theme.NeutralChip(c, prov.Credentials.Source)
+									theme.NeutralChip(prov.Credentials.Source)
 								}
 								if prov.Credentials.MaskedHint != "" {
-									theme.Mono.Apply(ui.Text(c, prov.Credentials.MaskedHint)).TextColor(pal.TextMuted).SingleLine()
+									theme.Mono.Apply(ui.Text(prov.Credentials.MaskedHint)).TextColor(pal.TextMuted).SingleLine()
 								}
 							})
 							if prov.Description != "" {
-								theme.Small.Apply(ui.Text(c, prov.Description)).TextColor(pal.TextSecondary)
+								theme.Small.Apply(ui.Text(prov.Description)).TextColor(pal.TextSecondary)
 							}
 							if prov.Credentials.Error != "" {
-								theme.Small.Apply(ui.Text(c, prov.Credentials.Error)).TextColor(pal.Danger)
+								theme.Small.Apply(ui.Text(prov.Credentials.Error)).TextColor(pal.Danger)
 							}
 						})
 
@@ -1388,7 +1415,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 						if expanded {
 							toggleLbl = "Hide"
 						}
-						setButton(c, "sb-prov-cfg-"+string(prov.ID), "key", toggleLbl, false, func() {
+						setButton("sb-prov-cfg-"+string(prov.ID), "key", toggleLbl, false, func() {
 							if ss.ExpandedSandboxProvider == prov.ID {
 								ss.ExpandedSandboxProvider = ""
 							} else {
@@ -1399,27 +1426,27 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 
 				if expanded {
 					draft := ss.draftForSandboxProvider(prov.ID, prov.Credentials.BaseURL)
-					ui.Column(c.Key("sb-prov-form-"+string(prov.ID))).
-						FillWidth().
-						Padding(theme.Space12, theme.Space16, theme.Space16, theme.Space16).
-						Background(pal.Hover).
-						Gap(theme.Space8).
+					// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Column().Key("sb-prov-form-"+string(prov.ID)).
+						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16, theme.Space16, theme.Space16), style.Background(pal.Hover), style.Gap(theme.Space8)).
 						Children(func() {
 							if prov.Capabilities.RequiresAPIKey {
 								keyPlaceholder := "API key (stored in 0600 secrets file)"
 								if prov.ID == protocol.SandboxProviderBoat {
 									keyPlaceholder = "boat.dev API key (BOAT_API_KEY)"
 								}
-								setField(c.Key("sb-key-"+string(prov.ID)), &draft.APIKey).
-									FillWidth().
-									Password().
+								// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+								setField(&draft.APIKey).
+									Style(style.Width(style.Fill)).
+									Password(true).
 									Placeholder(keyPlaceholder).
 									Label(dispName + " API key")
 							}
-							ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
 								if prov.ID == protocol.SandboxProviderBoat {
-									setField(c.Key("sb-org-"+string(prov.ID)), &draft.Org).
-										Width(200).
+									// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+									setField(&draft.Org).
+										Style(style.Width(200)).
 										Placeholder("Organization (optional)").
 										Label(dispName + " organization")
 								}
@@ -1428,14 +1455,15 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									if prov.ID == protocol.SandboxProviderDocker {
 										urlPH = "Docker socket path (auto-detected if blank)"
 									}
-									setField(c.Key("sb-url-"+string(prov.ID)), &draft.BaseURL).
-										Grow(1).
+									// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+									setField(&draft.BaseURL).
+										Style(style.Grow(1)).
 										Placeholder(urlPH).
 										Label(dispName + " base URL")
 								}
 							})
 
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(theme.Space6).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6)).Children(func() {
 								pid := prov.ID
 								buildExtra := func() map[string]string {
 									if strings.TrimSpace(draft.Org) != "" {
@@ -1445,7 +1473,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 								}
 
 								if prov.Credentials.Configured {
-									setButton(c, "sb-del-key-"+string(pid), "trash", "Remove Key", true, func() {
+									setButton("sb-del-key-"+string(pid), "trash", "Remove Key", true, func() {
 										runRPC(st, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodSandboxDeleteCredentials, protocol.SandboxDeleteCredentialsParams{
 												ProviderID: pid,
@@ -1464,7 +1492,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									}).Label("Remove Key " + dispName)
 								}
 
-								setButton(c, "sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
+								setButton("sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
 									var status protocol.SandboxCredentialStatus
 									runRPC(st, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
@@ -1487,7 +1515,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									})
 								}).Label("Test " + dispName)
 
-								setPrimaryButton(c, "sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
+								setPrimaryButton("sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
 									var status protocol.SandboxCredentialStatus
 									runRPC(st, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
@@ -1583,8 +1611,8 @@ func isSandboxRunning(st *state.AppState, sb protocol.SandboxInstance) bool {
 	return false
 }
 
-func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q string) {
+	pal := theme.Current()
 	ss := &p.Settings
 
 	runningSandboxes := make([]protocol.SandboxInstance, 0, len(st.Sandboxes))
@@ -1603,17 +1631,17 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 		visibleSandboxes = st.Sandboxes
 	}
 
-	setGroupTitle(c, "Managed sandboxes", func() {
+	setGroupTitle("Managed sandboxes", func() {
 		if stoppedCount > 0 {
 			toggleStoppedLbl := fmt.Sprintf("Show stopped (%d)", stoppedCount)
 			if ss.ShowStoppedSandboxes {
 				toggleStoppedLbl = fmt.Sprintf("Hide stopped (%d)", stoppedCount)
 			}
-			setButton(c, "sb-toggle-stopped", "eye", toggleStoppedLbl, false, func() {
+			setButton("sb-toggle-stopped", "eye", toggleStoppedLbl, false, func() {
 				ss.ShowStoppedSandboxes = !ss.ShowStoppedSandboxes
 			})
 		}
-		setButton(c, "sb-refresh", "arrow.clockwise", "Refresh", false, func() {
+		setButton("sb-refresh", "arrow.clockwise", "Refresh", false, func() {
 			fetchMachinesAndSandboxes(st, ss, true)
 		})
 		newLbl := "New sandbox"
@@ -1622,30 +1650,33 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 			newLbl = "Close"
 			newIcon = "xmark"
 		}
-		setAction(c, "sb-new-toggle", theme.ButtonSecondary, newIcon, newLbl, func() {
+		setAction("sb-new-toggle", theme.ButtonSecondary, newIcon, newLbl, func() {
 			ss.ShowNewSandbox = !ss.ShowNewSandbox
 		})
 	})
 
-	setCard(c, "set-sandboxes-card", func() {
+	setCard("set-sandboxes-card", func() {
 		if ss.ShowNewSandbox {
-			p.renderNewSandboxForm(c, st)
+			p.renderNewSandboxForm(st)
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.Sandboxes) == 0 {
-			ui.Row(c.Key("sb-empty")).FillWidth().Padding(theme.Space16).Children(func() {
-				theme.Small.Apply(ui.Text(c, "No managed sandboxes yet. Configure a sandbox provider above and click New sandbox.")).TextColor(pal.TextSecondary)
+			ui.Row().Key("sb-empty").Style(style.Width(style.Fill), style.Padding(theme.Space16)).Children(func() {
+				theme.Small.Apply(ui.Text("No managed sandboxes yet. Configure a sandbox provider above and click New sandbox.")).TextColor(pal.TextSecondary)
 			})
 			return
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(visibleSandboxes) == 0 {
-			ui.Row(c.Key("sb-no-running")).FillWidth().Padding(theme.Space16).Children(func() {
-				theme.Small.Apply(ui.Text(c, "No running sandboxes right now.")).TextColor(pal.TextSecondary)
+			ui.Row().Key("sb-no-running").Style(style.Width(style.Fill), style.Padding(theme.Space16)).Children(func() {
+				theme.Small.Apply(ui.Text("No running sandboxes right now.")).TextColor(pal.TextSecondary)
 			})
 			return
 		}
 
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, item := range visibleSandboxes {
 			sb := item
 			sbName := nonEmpty(sb.Name, sb.ID)
@@ -1659,31 +1690,28 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 			}
 			matched := q != "" && matchesQuery(q, sbName, sb.ID, provLabel, sb.State, sb.Size, sb.Image, linkedCapTitle, "sandbox")
 
-			row := ui.Row(c.Key("sb-row-"+sb.ID)).
-				FillWidth().
-				Padding(theme.Space12, theme.Space16).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(theme.Space12)
+			row := ui.Row().Key("sb-row-"+sb.ID).
+				Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12))
 			if matched {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				row.Background(pal.Accent.Alpha(0.07))
 			}
 			row.Children(func() {
 				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && strings.EqualFold(strings.TrimSpace(sb.State), "stopped")
-				ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
-						theme.BodyStrong.Apply(ui.Text(c, sbName)).TextColor(pal.Text)
-						theme.TonalChip(c, theme.ToneAccent, provLabel)
+				ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
+						theme.BodyStrong.Apply(ui.Text(sbName)).TextColor(pal.Text)
+						theme.TonalChip(theme.ToneAccent, provLabel)
 						stateLabel := nonEmpty(sb.State, "unknown")
 						if isSleepingDocker {
 							stateLabel = "Sleeping"
 						}
-						stateBadge := theme.TonalChip(c, sandboxStateTone(sb.State), stateLabel)
+						stateBadge := theme.TonalChip(sandboxStateTone(sb.State), stateLabel)
 						if isSleepingDocker {
 							stateBadge.Tooltip("Wakes automatically on message")
 						}
 						if sb.Size != "" {
-							theme.NeutralChip(c, sb.Size)
+							theme.NeutralChip(sb.Size)
 						}
 						if len(linkedCaps) > 0 {
 							pillText := "✦ Captain: " + linkedCapTitle
@@ -1691,16 +1719,15 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 								pillText = fmt.Sprintf("✦ Captain: %s (+%d)", linkedCapTitle, len(linkedCaps)-1)
 							}
 							capID := linkedCapID
-							capPill := ui.ButtonBase(c.Key("sb-cap-pill-" + sb.ID)).
-								Radius(theme.PillRadius).
-								Cursor(ui.CursorPointer).
+							capPill := ui.ButtonBase().Key("sb-cap-pill-"+sb.ID).
+								Style(style.Radius(theme.PillRadius), style.Cursor(style.CursorPointer)).
 								Tooltip("Open Captain " + linkedCapTitle).
 								Label(pillText)
 							capPill.OnClick(func() {
 								st.OpenOrFocusThread(capID)
 							})
 							capPill.Children(func() {
-								theme.TonalChip(c, theme.ToneAccent, pillText)
+								theme.TonalChip(theme.ToneAccent, pillText)
 							})
 						}
 					})
@@ -1718,14 +1745,14 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						metaParts = append(metaParts, strings.Trim(sb.Platform+"/"+sb.Arch, "/"))
 					}
 					if len(metaParts) > 0 {
-						theme.Label(c, theme.Small, strings.Join(metaParts, " · "), pal.TextMuted).Font("monospace").SingleLine()
+						theme.Label(theme.Small, strings.Join(metaParts, " · "), pal.TextMuted).Font("monospace").SingleLine()
 					}
 					if sb.LastError != "" {
-						theme.Small.Apply(ui.Text(c, sb.LastError)).TextColor(pal.Danger)
+						theme.Small.Apply(ui.Text(sb.LastError)).TextColor(pal.Danger)
 					}
 				})
 
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Wrap().Shrink(0).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.Wrap(true), style.NoShrink(true)).Children(func() {
 					sbID := sb.ID
 					sbProv := sb.ProviderID
 					sbHostID := sb.HostID
@@ -1740,7 +1767,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						if isSleepingDocker {
 							startBtnLbl = "Wake"
 						}
-						setButton(c, "sb-start-"+sbID, "play.fill", startBtnLbl, false, func() {
+						setButton("sb-start-"+sbID, "play.fill", startBtnLbl, false, func() {
 							var updated protocol.SandboxInstance
 							runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodSandboxStart, actionParams, &updated)
@@ -1761,7 +1788,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 							})
 						}).Label("Start " + sbName)
 					} else {
-						setButton(c, "sb-stop-"+sbID, "stop.fill", "Stop", false, func() {
+						setButton("sb-stop-"+sbID, "stop.fill", "Stop", false, func() {
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodSandboxStop, actionParams, nil)
 							}, func(err error) {
@@ -1780,7 +1807,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						}).Label("Stop " + sbName)
 					}
 
-					setButton(c, "sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
+					setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 						var res protocol.SandboxCreateResult
 						runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
@@ -1804,7 +1831,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						})
 					}).Label("Fork " + sbName)
 
-					setButton(c, "sb-snap-"+sbID, "camera", "Snapshot", false, func() {
+					setButton("sb-snap-"+sbID, "camera", "Snapshot", false, func() {
 						snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
 						var snap protocol.SandboxSnapshot
 						runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
@@ -1825,17 +1852,17 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 
 					if len(linkedCaps) > 0 {
 						capID := linkedCapID
-						setButton(c, "sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
+						setButton("sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
 							st.OpenOrFocusThread(capID)
 						}).Label("Open Captain " + linkedCapTitle)
 					} else {
-						setButton(c, "sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
+						setButton("sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
 							targetHost := nonEmpty(sbHostID, sbID)
 							st.Navigate(state.Route{Kind: state.RouteNew, ID: targetHost})
 						}).Label("Open Thread " + sbName)
 					}
 
-					delBtn := setButton(c, "sb-del-"+sbID, "trash", "Delete", true, func() {
+					delBtn := setButton("sb-del-"+sbID, "trash", "Delete", true, func() {
 						if len(linkedCaps) > 0 {
 							return
 						}
@@ -1854,7 +1881,8 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						})
 					}).Label("Delete " + sbName)
 					if len(linkedCaps) > 0 {
-						delBtn.Disabled(true).Opacity(0.45).Tooltip("Linked to Captain " + linkedCapTitle + " — delete the Captain to remove this sandbox")
+						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+						delBtn.Disabled(true).Style(ui.LiveOpacity(0.45)).Tooltip("Linked to Captain " + linkedCapTitle + " — delete the Captain to remove this sandbox")
 					}
 				})
 			})
@@ -1862,8 +1890,9 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 	})
 }
 
-func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
-	pal := theme.Current(c)
+func (p *Pages) renderNewSandboxForm(st *state.AppState) {
+	c := ui.Current()
+	pal := theme.Current()
 	ss := &p.Settings
 
 	configuredProviders := make([]protocol.SandboxProviderInfo, 0, len(canonicalSandboxOrder))
@@ -1873,10 +1902,12 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 		}
 	}
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(configuredProviders) == 0 {
-		ui.Column(c.Key("sb-new-form")).FillWidth().Padding(theme.Space12, theme.Space16).Background(pal.Hover).Gap(theme.Space8).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, "Create new sandbox")).TextColor(pal.Text)
-			theme.Small.Apply(ui.Text(c, "Configure a sandbox provider above first.")).TextColor(pal.TextSecondary)
+		// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Key("sb-new-form").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(pal.Hover), style.Gap(theme.Space8)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text("Create new sandbox")).TextColor(pal.Text)
+			theme.Small.Apply(ui.Text("Configure a sandbox provider above first.")).TextColor(pal.TextSecondary)
 		})
 		return
 	}
@@ -1893,37 +1924,41 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 		provLabels[i] = state.SandboxProviderShortName(sp.ID)
 	}
 
-	ui.Column(c.Key("sb-new-form")).FillWidth().Padding(theme.Space12, theme.Space16).Background(pal.Hover).Gap(theme.Space8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, "Create new sandbox")).TextColor(pal.Text)
+	// TODO(mygo 1.0): .Background(pal.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("sb-new-form").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(pal.Hover), style.Gap(theme.Space8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text("Create new sandbox")).TextColor(pal.Text)
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			theme.Segmented(c.Key("sb-new-prov"), &ss.NewSandboxProviderIdx, provLabels...).
 				Label("Sandbox provider")
 		})
-		ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Wrap().Children(func() {
-			setField(c.Key("sb-new-name"), &ss.NewSandboxName).
-				Grow(1).
-				MinWidth(180).
+		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.NewSandboxName).
+				Style(style.Grow(1), style.MinWidth(180)).
 				Placeholder("Sandbox name (e.g. api-dev)").
 				Label("Sandbox name")
 			theme.Segmented(c.Key("sb-new-size"), &ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
 				Label("Sandbox size")
 		})
-		ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-			setField(c.Key("sb-new-image"), &ss.NewSandboxImage).
-				Width(220).
+		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.NewSandboxImage).
+				Style(style.Width(220)).
 				Placeholder("Snapshot or image (optional)").
 				Label("Snapshot or image")
-			setField(c.Key("sb-new-repo"), &ss.NewSandboxRepoURL).
-				Grow(1).
+			// TODO(mygo 1.0): setField no longer takes a context: give the key to the element it makes with .Key
+			setField(&ss.NewSandboxRepoURL).
+				Style(style.Grow(1)).
 				Placeholder("Git repo URL to clone (optional)").
 				Label("Sandbox repo URL")
 		})
-		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 			btnLbl := "Create sandbox"
 			if ss.SandboxCreating {
 				btnLbl = "Creating…"
 			}
-			setPrimaryButton(c, "sb-create-submit", "plus", btnLbl, func() {
+			setPrimaryButton("sb-create-submit", "plus", btnLbl, func() {
 				if ss.SandboxCreating {
 					return
 				}

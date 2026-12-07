@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -33,9 +34,10 @@ func newLaunchBarState(t *testing.T, mb *mockBackend) *state.AppState {
 }
 
 func newHomeTester(st *state.AppState) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	return ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.HomeView(st)
 	}, 1280, 840)
 }
 

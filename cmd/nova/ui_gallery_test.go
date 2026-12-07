@@ -145,7 +145,7 @@ func dangerChargedScene(name string, press bool) galleryScene {
 	sink := theme.NewKitchenSinkState()
 	return galleryScene{
 		name:  name,
-		view:  func(c *ui.Context) { theme.KitchenSink(c, sink) },
+		view:  func() { theme.KitchenSink(sink) },
 		still: press,
 		setup: func(g *gallery) {
 			r, ok := g.tt.Find("Interrupt now")
@@ -171,7 +171,7 @@ func kitchenSinkScene() galleryScene {
 	sink := theme.NewKitchenSinkState()
 	return galleryScene{
 		name: "kitchen-sink",
-		view: func(c *ui.Context) { theme.KitchenSink(c, sink) },
+		view: func() { theme.KitchenSink(sink) },
 		setup: func(g *gallery) {
 			if err := g.tt.Click("Search issues"); err != nil {
 				g.t.Fatalf("focus field: %v", err)
@@ -241,9 +241,10 @@ func newGallery(t *testing.T, sc galleryScene, dark bool) *gallery {
 	paneMgr := panes.NewManager()
 	routes := buildRouteRenderer(paneMgr, pg)
 
-	view := func(c *ui.Context) {
+	view := func() {
+		c := ui.Current()
 		c.SetMenuPresentation(ui.PopoverMenus)
-		shell.RootView(c, st, routes)
+		shell.RootView(st, routes)
 	}
 	if sc.view != nil {
 		view = sc.view

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -37,9 +38,10 @@ func TestPendingSteerShowsWaitingAndInterruptsNow(t *testing.T) {
 		{ID: "msg-steer", ThreadID: tid, RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "Stop and check the logs instead", SteerPending: true, CreatedAt: now},
 	}})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
 	if !tt.HasText(pendingSteerNote) || !tt.HasText("Interrupt now") {
@@ -73,9 +75,10 @@ func TestTakenSteerShowsNoPendingState(t *testing.T) {
 		{ID: "msg-steer", ThreadID: tid, RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "Check the logs", CreatedAt: now},
 	}})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 	if !tt.HasText("Check the logs") {
 		t.Fatalf("message not rendered; texts=%q", tt.Texts())
@@ -97,9 +100,10 @@ func TestPendingSteerNoteRestoredWhenStillPending(t *testing.T) {
 		{ID: "msg-steer", ThreadID: tid, RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "Check the logs", SteerPending: true, CreatedAt: now},
 	}})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 	if err := tt.Click("Interrupt now"); err != nil {
 		t.Fatalf("click Interrupt now: %v", err)
@@ -123,9 +127,10 @@ func TestPendingSteerNoteRestoredOnRPCError(t *testing.T) {
 		{ID: "msg-steer", ThreadID: tid, RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "Check the logs", SteerPending: true, CreatedAt: now},
 	}})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 	if err := tt.Click("Interrupt now"); err != nil {
 		t.Fatalf("click Interrupt now: %v", err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -17,7 +18,8 @@ import (
 // currently running, or the user explicitly opened the popover). Hovering shows
 // a crisp multi-line hover card with outdated CLIs, exact versions, and server
 // names; clicking opens a frosted anchored popover with zero full-screen scrim.
-func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
+func renderCLIUpdateIndicator(st *state.AppState) {
+	c := ui.Current()
 	if st == nil {
 		return
 	}
@@ -29,7 +31,8 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 		return
 	}
 
-	p := theme.Current(c)
+	p := theme.Current()
+	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 	svc := c.Services()
 
 	summaryItems := undismissed
@@ -53,7 +56,7 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 	descParts = append(descParts, footerHint)
 	descText := strings.Join(descParts, "\n")
 
-	btn := theme.ButtonFrame(c, "cli-upd-indicator", theme.ButtonGhost, theme.SizeCompact, st.ShowCLIUpdatePopup).
+	btn := theme.ButtonFrame("cli-upd-indicator", theme.ButtonGhost, theme.SizeCompact, st.ShowCLIUpdatePopup).
 		Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
 		Padding(0).
 		Label("CLI updates available").
@@ -68,26 +71,24 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 	})
 
 	btn.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if anyBusy {
-			theme.Spinner(c, 13, p.AccentInk)
+			theme.Spinner(13, p.AccentInk)
 		} else {
-			theme.Icon(c, "arrow.down.circle", theme.IconControl, p.AccentInk)
-			ui.Box(c.Key("cli-upd-dot")).
-				Absolute().
-				Top(3).
-				Right(3).
-				Size(6, 6).
-				Radius(3).
-				Background(p.Accent).
-				Border(theme.HairlineWidth, p.Chrome).
-				PassThrough()
+			theme.Icon("arrow.down.circle", theme.IconControl, p.AccentInk)
+			// TODO(mygo 1.0): .Background(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Key("cli-upd-dot").
+				Style(s.Position(s.Absolute), s.Top(3), s.Right(3), s.Radius(3), s.Background(p.Accent), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Chrome)).Size(6, 6).
+				PassThrough(true)
 		}
 	})
 
 	// Multi-line hover card showing outdated CLIs, exact versions, and servers.
-	ui.TooltipBase(c.Key("cli-upd-tooltip"), btn, func(tip ui.Element) {
+	// TODO(mygo 1.0): ui.TooltipBase takes the tip's text in 1.0, which also names the anchor for assistive technology: ui.TooltipBase(anchor, text, fn)
+	ui.TooltipBase(btn, func(tip ui.Element) {
 		tip.
-			AttachTo(btn, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+			AttachTo(btn, s.AnchorBottomEnd, s.AnchorTopEnd).
 			Margin(6, 0, 0, 0).
 			MinWidth(240).
 			MaxWidth(380).
@@ -95,13 +96,14 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 			Gap(theme.Space4)
 		theme.PopoverSurface(tip, p)
 		tip.Children(func() {
-			theme.Label(c, theme.BodyStrong, "CLI updates available", p.Text).SingleLine()
+			theme.Label(theme.BodyStrong, "CLI updates available", p.Text).SingleLine()
 			for i, line := range summaryLines {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.Tabular(theme.Label(c.Key(fmt.Sprintf("cli-upd-tip-line-%d", i)), theme.Mono, line, p.TextSecondary)).SingleLine()
 			}
-			theme.Label(c, theme.Small, footerHint, p.TextMuted).SingleLine()
+			theme.Label(theme.Small, footerHint, p.TextMuted).SingleLine()
 		})
-	})
+	}).Key("cli-upd-tooltip")
 
 	// Compact frosted anchored popover opened on explicit click (zero scrim).
 	if !st.ShowCLIUpdatePopup || len(outdated) == 0 {
@@ -122,53 +124,46 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 	}
 
 	open := true
-	ui.PopoverBase(c.Key("nova-cli-update-popover"), btn, &open, func(panel ui.Element) {
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	ui.PopoverBase(btn, &open, func(panel ui.Element) {
 		panel.
-			AttachTo(btn, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+			AttachTo(btn, s.AnchorBottomEnd, s.AnchorTopEnd).
 			Margin(6, 0, 0, 0).
 			Width(420).
 			MaxHeight(460).
 			Padding(theme.Space16).
 			Gap(theme.Space12).
-			Transition(theme.Enter(c, theme.EnterPop))
+			Transition(theme.Enter(theme.EnterPop))
 		theme.PopoverSurface(panel, p)
 
 		// Header
-		ui.Column(c.Key("cli-upd-header")).
-			FillWidth().
-			Gap(2).
-			Shrink(0).
+		ui.Column().Key("cli-upd-header").
+			Style(s.Width(s.Fill), s.Gap(2), s.NoShrink(true)).
 			Children(func() {
-				theme.Label(c, theme.Title, "CLI updates available", p.Text).SingleLine()
-				theme.Label(c, theme.Small, subtitle, p.TextSecondary).SingleLine()
+				theme.Label(theme.Title, "CLI updates available", p.Text).SingleLine()
+				theme.Label(theme.Small, subtitle, p.TextSecondary).SingleLine()
 			})
 
-		theme.Divider(c)
+		theme.Divider()
 
 		// Per-server CLI update rows
-		ui.Scroll(c.Key("cli-upd-list")).
-			FillWidth().
-			Grow(1).
-			MaxHeight(300).
-			Gap(8).
+		ui.ScrollView().Key("cli-upd-list").
+			Style(s.Width(s.Fill), s.Grow(1), s.MaxHeight(300), s.Gap(8)).
 			Children(func() {
 				for _, u := range outdated {
-					renderCLIUpdateRow(c, st, svc, u)
+					renderCLIUpdateRow(st, svc, u)
 				}
 			})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(autoUpdatable) >= 2 {
-			theme.Divider(c)
+			theme.Divider()
 
 			batch := autoUpdatable
-			ui.Row(c.Key("cli-upd-footer")).
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.End).
-				Gap(8).
-				Shrink(0).
+			ui.Row().Key("cli-upd-footer").
+				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.NoShrink(true)).
 				Children(func() {
-					theme.Button(c, "cli-upd-all", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Update all"}).
+					theme.Button("cli-upd-all", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Update all"}).
 						OnClick(func() {
 							for _, item := range batch {
 								k := st.CLIUpdateKey(item.HostID, item.Provider)
@@ -177,7 +172,7 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 						})
 				})
 		}
-	})
+	}).Key("nova-cli-update-popover")
 
 	// Closing via outside click or Escape hides the popover while keeping
 	// the quiet top-bar icon visible.
@@ -197,8 +192,10 @@ func cliUpdateHostLabel(st *state.AppState, u protocol.CLIUpdateStatus) string {
 	return "This machine"
 }
 
-func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u protocol.CLIUpdateStatus) {
-	p := theme.Current(c)
+// TODO(mygo 1.0): ui.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
+func renderCLIUpdateRow(st *state.AppState, svc ui.Services, u protocol.CLIUpdateStatus) {
+	c := ui.Current()
+	p := theme.Current()
 	key := st.CLIUpdateKey(u.HostID, u.Provider)
 	busy := st.CLIUpdateBusy[key]
 	needsIdle := st.CLIUpdateNeedsIdle[key]
@@ -208,66 +205,56 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 	labName := theme.LabName(u.Provider)
 	versionDiff := formatCLIVersionDiff(u.Installed, u.Latest)
 
-	ui.Column(c.Key("cli-upd-row-"+key)).
-		FillWidth().
-		Padding(10, theme.Space12).
-		Radius(theme.CardRadius).
-		Background(p.Card).
-		Border(theme.HairlineWidth, p.Border).
-		Gap(theme.Space6).
-		Shrink(0).
+	// TODO(mygo 1.0): .Background(p.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("cli-upd-row-"+key).
+		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Radius(theme.CardRadius), s.Background(p.Card), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Border), s.Gap(theme.Space6), s.NoShrink(true)).
 		Children(func() {
-			ui.Row(c).
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
+			ui.Row().
+				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).
 				Children(func() {
 					// Left: provider logo + lab name + host pill + version diff
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						theme.ProviderTile(c, u.Provider, 22)
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								theme.Label(c, theme.BodyStrong, labName, p.Text).SingleLine()
-								theme.NeutralChip(c, hostLabel)
+					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+						theme.ProviderTile(u.Provider, 22)
+						ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+								theme.Label(theme.BodyStrong, labName, p.Text).SingleLine()
+								theme.NeutralChip(hostLabel)
 							})
-							theme.Tabular(theme.Label(c, theme.Mono, versionDiff, p.TextMuted)).SingleLine()
+							theme.Tabular(theme.Label(theme.Mono, versionDiff, p.TextMuted)).SingleLine()
 						})
 					})
 
 					// Right: action control
 					item := u
+					// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					switch {
 					case item.Manual != "":
 						cmdText := manualCLICommand(item)
-						theme.Button(c, "cli-upd-copy-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Copy command"}).
+						theme.Button("cli-upd-copy-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Copy command"}).
 							OnClick(func() {
 								svc.WriteClipboard(cmdText)
 								st.PushToast(state.ToastSuccess, "Command copied", cmdText)
 							})
 
 					case busy:
-						ui.Row(c.Key("cli-upd-busy-"+key)).
-							Height(theme.SizeCompact.Height()).
-							Padding(0, theme.Space8).
-							Radius(theme.ControlRadius).
-							Background(p.Hover).
-							AlignItems(ui.Center).
-							Gap(theme.Space6).
-							Shrink(0).
+						// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Key("cli-upd-busy-"+key).
+							Style(s.Height(theme.SizeCompact.Height()), s.Padding(0, theme.Space8), s.Radius(theme.ControlRadius), s.Background(p.Hover), s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).
 							Children(func() {
-								theme.Spinner(c, 12, p.TextMuted)
-								theme.Label(c, theme.SmallStrong, "Updating…", p.TextMuted).SingleLine()
+								theme.Spinner(12, p.TextMuted)
+								theme.Label(theme.SmallStrong, "Updating…", p.TextMuted).SingleLine()
 							})
 
 					case needsIdle:
-						theme.Button(c, "cli-upd-when-idle-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Update when idle"}).
+						theme.Button("cli-upd-when-idle-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Update when idle"}).
 							OnClick(func() {
 								runCLIUpdate(st, item, true)
 							})
 
 					default:
-						theme.Button(c, "cli-upd-btn-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Update"}).
+						theme.Button("cli-upd-btn-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Update"}).
 							OnClick(func() {
 								runCLIUpdate(st, item, false)
 							})
@@ -275,19 +262,19 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 				})
 
 			// Active-turn notice when server replied Busy
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if needsIdle {
-				ui.Row(c.Key("cli-upd-idle-note-"+key)).
-					Padding(0, 0, 0, 30).
-					AlignItems(ui.Center).
-					Gap(6).
+				ui.Row().Key("cli-upd-idle-note-"+key).
+					Style(s.Padding(0, 0, 0, 30), s.Align(s.Center), s.Gap(6)).
 					Children(func() {
-						theme.TonalChip(c, theme.ToneWarning, "Turn running")
+						theme.TonalChip(theme.ToneWarning, "Turn running")
 						if errMsg != "" {
-							theme.Label(c, theme.Small, errMsg, p.TextMuted).SingleLine()
+							theme.Label(theme.Small, errMsg, p.TextMuted).SingleLine()
 						}
 					})
 			} else if errMsg != "" {
 				// Inline error notice
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.Label(c.Key("cli-upd-err-"+key), theme.Small, errMsg, p.DangerInk).
 					Padding(0, 0, 0, 30)
 			}
@@ -296,29 +283,24 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 			if u.Manual != "" {
 				manualText := strings.TrimSpace(u.Manual)
 				cmdText := manualCLICommand(u)
-				ui.Column(c.Key("cli-upd-manual-"+key)).
-					FillWidth().
-					Gap(4).
-					Padding(2, 0, 0, 30).
+				ui.Column().Key("cli-upd-manual-"+key).
+					Style(s.Width(s.Fill), s.Gap(4), s.Padding(2, 0, 0, 30)).
 					Children(func() {
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if cmdText != "" && cmdText != manualText {
-							theme.Label(c, theme.Small, manualText, p.TextMuted)
-							ui.Box(c).
-								FillWidth().
-								Padding(theme.Space4, theme.Space8).
-								Radius(theme.ControlRadius).
-								Background(p.CodeBg).
+							theme.Label(theme.Small, manualText, p.TextMuted)
+							// TODO(mygo 1.0): .Background(p.CodeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().
+								Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Radius(theme.ControlRadius), s.Background(p.CodeBg)).
 								Children(func() {
-									theme.Label(c, theme.Mono, cmdText, p.Text).Selectable()
+									theme.Label(theme.Mono, cmdText, p.Text).Selectable()
 								})
 						} else if cmdText != "" {
-							ui.Box(c).
-								FillWidth().
-								Padding(theme.Space4, theme.Space8).
-								Radius(theme.ControlRadius).
-								Background(p.CodeBg).
+							// TODO(mygo 1.0): .Background(p.CodeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().
+								Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Radius(theme.ControlRadius), s.Background(p.CodeBg)).
 								Children(func() {
-									theme.Label(c, theme.Mono, cmdText, p.Text).Selectable()
+									theme.Label(theme.Mono, cmdText, p.Text).Selectable()
 								})
 						}
 					})

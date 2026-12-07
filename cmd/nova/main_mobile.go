@@ -149,8 +149,8 @@ func main() {
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Glitched Nova",
-			Content: ui.View(func(c *ui.Context) {
-				mobile.RootView(c, st, sh)
+			Content: ui.View(func() {
+				mobile.RootView(st, sh)
 				snapshotKeptMobileState(kept, sh)
 			}),
 		})

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -36,9 +37,10 @@ func composerSubmitFixture(t *testing.T, submitBehavior string) (*state.AppState
 	st.SetProviders([]protocol.ProviderInfo{provider("vision", "Vision", true), provider("textonly", "TextOnly", false)})
 	cs := &composerState{}
 	var sent []string
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		renderComposer(c, st, cs, composerOptions{
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		renderComposer(st, cs, composerOptions{
 			KeyPrefix: "t",
 			IsHome:    true,
 			OnSubmit:  func(text string) { sent = append(sent, text) },

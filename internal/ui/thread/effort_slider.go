@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -25,6 +26,8 @@ const (
 	effortGlowRadius = 26
 )
 
+// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
+// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
 var (
 	// effortSnap carries the effort thumb to its level: a spring without bounce
 	// that inherits release velocity after a pointer drag.
@@ -42,12 +45,12 @@ var (
 	effortStops = theme.EffortSpectrum
 
 	// maxPixels are the pixel burst colors emitted around the thumb on arrival at Max.
-	maxPixels = []ui.Color{
-		ui.Hex("#fecaca"),
-		ui.Hex("#fda4af"),
-		ui.Hex("#ffffff"),
-		ui.Hex("#fca5a5"),
-		ui.Hex("#f9a8d4"),
+	maxPixels = []style.Color{
+		style.Hex("#fecaca"),
+		style.Hex("#fda4af"),
+		style.Hex("#ffffff"),
+		style.Hex("#fca5a5"),
+		style.Hex("#f9a8d4"),
 	}
 
 	defaultEffortIDs = []protocol.ReasoningEffort{
@@ -66,7 +69,7 @@ var (
 type effortInfo struct {
 	id    protocol.ReasoningEffort
 	label string
-	color ui.Color
+	color style.Color
 	glow  float32
 }
 
@@ -312,7 +315,7 @@ func stopsUpTo(stops []ui.GradientStop, f float32) []ui.GradientStop {
 
 // drawEffortBurst paints Glitched's 24-pixel ring bursting out of (cx, cy) on
 // arrival at Max effort.
-func drawEffortBurst(p *ui.Painter, cx, cy, r0, r1, k float32, colors []ui.Color) {
+func drawEffortBurst(p *ui.Painter, cx, cy, r0, r1, k float32, colors []style.Color) {
 	if p == nil || k <= 0 || k >= 1 || len(colors) == 0 {
 		return
 	}
@@ -331,7 +334,7 @@ func drawEffortBurst(p *ui.Painter, cx, cy, r0, r1, k float32, colors []ui.Color
 // drawEffortTrack paints Glitched's effort slider track, Oklab gradient fill,
 // flowing light fibre, stop dots, Max arrival glow/burst, and elevated white
 // circular thumb. Reports whether another animation frame is required.
-func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, level int, maxAt time.Time, flow *effortFlowState, reduceMotion bool, trackBg, stopMuted ui.Color) bool {
+func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, level int, maxAt time.Time, flow *effortFlowState, reduceMotion bool, trackBg, stopMuted style.Color) bool {
 	if p == nil || len(es) == 0 || r.W <= 0 || r.H <= 0 {
 		return false
 	}
@@ -369,7 +372,7 @@ func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, lev
 		x := x0 + (x1-x0)*float32(i)/steps
 		col := stopMuted
 		if float32(i) <= pos {
-			col = ui.RGBA(255, 255, 255, 0.6)
+			col = style.RGBA(255, 255, 255, 0.6)
 		}
 		p.Fill(ui.Rect{X: x - 1.5, Y: cy - 1.5, W: 3, H: 3}, col, 1.5)
 	}
@@ -382,7 +385,7 @@ func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, lev
 			if since >= 0 && since < effortBurstTime {
 				drawEffortBurst(p, tx, cy, effortThumbR+1, effortThumbR+16, float32(since)/float32(effortBurstTime), maxPixels)
 				if k := float32(since) / float32(effortFlashTime); k < 1 {
-					theme.DrawGlowDot(p, tx, cy, effortGlowRadius+8, ui.Hex("#fff7ed"), 0.7*(1-k)*(1-k))
+					theme.DrawGlowDot(p, tx, cy, effortGlowRadius+8, style.Hex("#fff7ed"), 0.7*(1-k)*(1-k))
 				}
 				animating = true
 			}
@@ -391,8 +394,8 @@ func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, lev
 
 	// Elevated white circular thumb with drop shadow and 6px active effort dot.
 	thumb := ui.Rect{X: tx - effortThumbR, Y: cy - effortThumbR, W: 2 * effortThumbR, H: 2 * effortThumbR}
-	p.Shadow(thumb, effortThumbR, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.35))
-	p.Fill(thumb, ui.Hex("#ffffff"), effortThumbR)
+	p.Shadow(thumb, effortThumbR, 0, 1, 4, 0, style.RGBA(0, 0, 0, 0.35))
+	p.Fill(thumb, style.Hex("#ffffff"), effortThumbR)
 	p.Fill(ui.Rect{X: tx - 3, Y: cy - 3, W: 6, H: 6}, es[level].color, 3)
 
 	return animating || (!reduceMotion && float32(level) != pos)
@@ -400,12 +403,12 @@ func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, lev
 
 // renderPickerEffortGlow paints the conic effort border around the model
 // trigger button at High, Extra high, and Max effort when no speed mode is on.
-func renderPickerEffortGlow(c *ui.Context, btn ui.Element, effort effortInfo, hasSpeed bool) {
+func renderPickerEffortGlow(btn ui.Element, effort effortInfo, hasSpeed bool) {
 	on := effort.glow
 	if hasSpeed {
 		on = 0
 	}
-	theme.EffortGlow(c, btn, on, effort.id == protocol.EffortMax, effortGPUSeen.Load(), theme.ControlRadius)
+	theme.EffortGlow(btn, on, effort.id == protocol.EffortMax, effortGPUSeen.Load(), theme.ControlRadius)
 }
 
 // renderEffortSlider renders Glitched's exact Effort Slider section:
@@ -413,7 +416,7 @@ func renderPickerEffortGlow(c *ui.Context, btn ui.Element, effort effortInfo, ha
 // interactive draggable ui.SliderBase track with Oklab gradient + light fibre + Max burst,
 // and "Faster" / "Smarter" footer labels.
 func renderEffortSlider(
-	c *ui.Context,
+
 	p theme.Palette,
 	keyPrefix string,
 	es []effortInfo,
@@ -421,6 +424,7 @@ func renderEffortSlider(
 	onSelect func(protocol.ReasoningEffort),
 	rightControls func(),
 ) {
+	c := ui.Current()
 	if len(es) == 0 {
 		return
 	}
@@ -428,11 +432,11 @@ func renderEffortSlider(
 	level := effortLevelIndex(es, current)
 	last := len(es) - 1
 
-	box := ui.Column(c.Key(keyPrefix+"-effort-slider")).
-		FillWidth().
-		Padding(theme.Space12, theme.Space12, theme.Space12).
-		Gap(theme.Space8)
+	// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+	box := ui.Column().Key(keyPrefix+"-effort-slider").
+		Style(style.Width(style.Fill), style.Gap(theme.Space8)).Padding(theme.Space12, theme.Space12, theme.Space12)
 
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	s := ui.Local(box, "effort-slider-state", func() effortSliderState {
 		return effortSliderState{lock: -1}
 	})
@@ -453,17 +457,17 @@ func renderEffortSlider(
 	box.Children(func() {
 		// Header row: "Effort" + animated colored level label on the left,
 		// Spacer + conditional Fast/Superfast speed buttons on the right.
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			theme.Label(c, theme.Caption, "Effort", p.TextMuted).SingleLine()
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+			theme.Label(theme.Caption, "Effort", p.TextMuted).SingleLine()
 			active := es[level]
-			lvlTxt := theme.SmallStrong.Apply(ui.Text(c.Key(keyPrefix+"-effort-lvl-"+string(active.id)), active.label)).
+			lvlTxt := theme.SmallStrong.Apply(ui.Text(active.label).Key(keyPrefix+"-effort-lvl-"+string(active.id))).
 				TextColor(p.Tint(active.color).Ink).
 				Margin(0, 0, 0, theme.Space8).
 				SingleLine()
 			if !reduceMotion {
 				lvlTxt.Transition(effortRiseIn)
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			if rightControls != nil {
 				rightControls()
 			}
@@ -472,12 +476,9 @@ func renderEffortSlider(
 		// Interactive draggable SliderBase track.
 		v := float64(level)
 		steps := float32(max(last, 1))
-		sb := ui.SliderBase(c.Key(keyPrefix+"-effort-track"), &v, 0, float64(steps)).
-			Step(1).
-			FillWidth().
-			Height(28).
-			Label("Effort").
-			Cursor(ui.CursorPointer)
+		// TODO(mygo 1.0): ui.SliderBase takes a signal in 1.0, not a pointer: keep v in a *ui.Signal and pass it
+		sb := ui.SliderBase(&v, 0, float64(steps), ui.SliderOptions{Step: 1}).Key(keyPrefix+"-effort-track").
+			Style(style.Width(style.Fill), style.Height(28), style.Cursor(style.CursorPointer)).Label("Effort")
 
 		setLevel := func(l int) {
 			l = min(max(l, 0), last)
@@ -493,6 +494,7 @@ func renderEffortSlider(
 			if onSelect != nil {
 				onSelect(es[l].id)
 			}
+			// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 			c.Invalidate()
 		}
 
@@ -504,12 +506,14 @@ func renderEffortSlider(
 		}
 
 		var pos float32
+		// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 		held := sb.Pressed()
 		void := s.void
 		if !held {
 			s.void = false
 		}
 		if w := sb.Bounds().W; held && !void && w > 2*effortStopInset {
+			// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 			x, _, _ := sb.PointerPosition()
 			at := min(max((x-effortStopInset)/(w-2*effortStopInset)*steps, 0), float32(last))
 			if !s.held {
@@ -520,6 +524,7 @@ func renderEffortSlider(
 				lock(int(nearest))
 				at = nearest
 			}
+			// TODO(mygo 1.0): animations keyed on an element are gone: Jump, Velocity and Settled are methods of the *ui.Animated made once (see docs/ui/migration.md#animation)
 			pos = sb.Jump("pos", at)
 		} else {
 			if s.held {
@@ -529,9 +534,11 @@ func renderEffortSlider(
 					lock(int(s.lastAt + 0.5))
 				}
 			}
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 			if sb.Changed() && !void {
 				setLevel(int(v + 0.5))
 			}
+			// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
 			pos = sb.AnimateTo("pos", float32(level), effortSnap)
 		}
 
@@ -547,9 +554,9 @@ func renderEffortSlider(
 		})
 
 		// Footer labels: "Faster" left-aligned, "Smarter" right-aligned.
-		ui.Row(c).FillWidth().Children(func() {
-			theme.Label(c, theme.Caption, "Faster", p.TextFaint).Grow(1).SingleLine()
-			theme.Label(c, theme.Caption, "Smarter", p.TextFaint).SingleLine()
+		ui.Row().Style(style.Width(style.Fill)).Children(func() {
+			theme.Label(theme.Caption, "Faster", p.TextFaint).Grow(1).SingleLine()
+			theme.Label(theme.Caption, "Smarter", p.TextFaint).SingleLine()
 		})
 	})
 }

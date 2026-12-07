@@ -43,7 +43,7 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 	m := NewManager()
 	defer m.Close()
 	tab := state.PaneTab{ID: "ov", Kind: state.PaneOverview, Title: "Overview"}
-	tt := ui.NewTester(func(c *ui.Context) { m.RenderPane(c, st, "t1", tab, "side", true) }, 900, 900)
+	tt := ui.NewTester(func() { m.RenderPane(st, "t1", tab, "side", true) }, 900, 900)
 	ps := st.ProjectPullsSync("proj")
 
 	waitFor := func(what string, cond func() bool) {

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
@@ -13,12 +14,12 @@ import (
 // Markdown a user types. The raw characters stay visible and editable; they
 // are only colored and bolded.
 type composerMarkdownPalette struct {
-	Marker   ui.Color // syntax characters: #, **, `, ```, [](), >
-	Emphasis ui.Color // *italic* text, which can't be drawn italic
-	Code     ui.Color // inline code and fenced blocks
-	Link     ui.Color // link text and bare URLs
-	LinkURL  ui.Color // the (url) part of [text](url)
-	List     ui.Color // list markers and task boxes
+	Marker   style.Color // syntax characters: #, **, `, ```, [](), >
+	Emphasis style.Color // *italic* text, which can't be drawn italic
+	Code     style.Color // inline code and fenced blocks
+	Link     style.Color // link text and bare URLs
+	LinkURL  style.Color // the (url) part of [text](url)
+	List     style.Color // list markers and task boxes
 }
 
 const composerMarkdownBold = 700
@@ -60,7 +61,7 @@ type mdScanner struct {
 
 const mdMaxLinkDepth = 8
 
-func (s *mdScanner) add(layer, start, end int, color ui.Color, weight int) {
+func (s *mdScanner) add(layer, start, end int, color style.Color, weight int) {
 	if end <= start {
 		return
 	}
@@ -178,7 +179,7 @@ func (s *mdScanner) line(start, end int) {
 			j++
 		}
 		if j-i <= 6 && (j == end || s.rs[j] == ' ' || s.rs[j] == '\t') {
-			s.add(mdLayerBlock, i, end, ui.Color{}, composerMarkdownBold)
+			s.add(mdLayerBlock, i, end, style.Color{}, composerMarkdownBold)
 			s.marker(i, j)
 			// A closing run of #s is markup too: "## Title ##".
 			k := end
@@ -394,7 +395,7 @@ func (s *mdScanner) emphasis(stack []delim, bottoms *openersBottom, d delim) []d
 			s.marker(inner-use, inner)
 			s.marker(innerEnd, innerEnd+use)
 			if use == 2 {
-				s.add(mdLayerEmphasis, inner, innerEnd, ui.Color{}, composerMarkdownBold)
+				s.add(mdLayerEmphasis, inner, innerEnd, style.Color{}, composerMarkdownBold)
 			} else {
 				s.add(mdLayerEmphasis, inner, innerEnd, s.pal.Emphasis, 0)
 			}

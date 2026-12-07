@@ -3,6 +3,7 @@ package theme_test
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
@@ -27,10 +28,10 @@ func presetPalette(t *testing.T, preset theme.Preset) theme.Palette {
 func TestTextRanksMeetContrastOnEveryBuiltInPreset(t *testing.T) {
 	for _, preset := range theme.BuiltInPresets {
 		p := presetPalette(t, preset)
-		surfaces := map[string]ui.Color{"chrome": p.Chrome, "panel": p.Panel, "card": p.Card}
+		surfaces := map[string]style.Color{"chrome": p.Chrome, "panel": p.Panel, "card": p.Card}
 		ranks := []struct {
 			name string
-			col  ui.Color
+			col  style.Color
 			min  float64
 		}{
 			{"Text", p.Text, theme.ContrastText},
@@ -58,7 +59,7 @@ func TestToneInksMeetContrastOnTheirTonalFill(t *testing.T) {
 	tones := []theme.Tone{theme.ToneAccent, theme.ToneSuccess, theme.ToneWarning, theme.ToneDanger, theme.ToneInfo, theme.ToneNeutral}
 	for _, preset := range theme.BuiltInPresets {
 		p := presetPalette(t, preset)
-		for _, surface := range []ui.Color{p.Panel, p.Card} {
+		for _, surface := range []style.Color{p.Panel, p.Card} {
 			for _, tone := range tones {
 				tc := p.Tone(tone)
 				fill := theme.Over(tc.Soft, surface)
@@ -82,9 +83,9 @@ func TestCustomThemeDerivesAnOrderedLadder(t *testing.T) {
 		{"surface only", false, "", "#eef2f7"},
 	}
 	for _, tc := range cases {
-		base := theme.LightPalette(ui.Color{})
+		base := theme.LightPalette(style.Color{})
 		if tc.dark {
-			base = theme.DarkPalette(ui.Color{})
+			base = theme.DarkPalette(style.Color{})
 		}
 		var ov theme.Overrides
 		ov.Background, _ = theme.ParseHex(tc.bg)
@@ -115,12 +116,12 @@ func TestCustomThemeDerivesAnOrderedLadder(t *testing.T) {
 }
 
 func TestCurrentRebuildsACustomThemeFromTheContext(t *testing.T) {
-	ov := theme.Overrides{Background: ui.Hex("#101820")} // no surface: the card is derived
+	ov := theme.Overrides{Background: style.Hex("#101820")} // no surface: the card is derived
 	var applied, current theme.Palette
-	ui.NewTester(func(c *ui.Context) {
-		applied = theme.ApplyThemeWithOverrides(c, true, ov)
-		current = theme.Current(c)
-		ui.Box(c).Fill()
+	ui.NewTester(func() {
+		applied = theme.ApplyThemeWithOverrides(true, ov)
+		current = theme.Current()
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 120, 80)
 	if applied != current {
 		t.Fatalf("Current(c) differs from the palette ApplyThemeWithOverrides returned:\napplied=%+v\ncurrent=%+v", applied, current)
@@ -155,24 +156,27 @@ func TestPrimitivesRespondToInput(t *testing.T) {
 		query    string
 		disabled int
 	)
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		ui.Column(c).Fill().Background(p.Panel).Padding(16).Gap(12).AlignItems(ui.Start).Children(func() {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		p := theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel), style.Padding(16), style.Gap(12), style.Align(style.Start)).Children(func() {
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			if theme.Segmented(c.Key("view"), &view, "List", "Board").Label("View").Changed() {
 				changed++
 			}
-			if theme.Button(c, "create", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "plus", Label: "Create"}).Clicked() {
+			if theme.Button("create", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "plus", Label: "Create"}).Clicked() {
 				clicks++
 			}
-			if theme.Button(c, "off", theme.ButtonSpec{Label: "Unavailable", Disabled: true}).Clicked() {
+			if theme.Button("off", theme.ButtonSpec{Label: "Unavailable", Disabled: true}).Clicked() {
 				disabled++
 			}
-			if theme.Button(c, "icon-only", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "gearshape", Tooltip: "Preferences"}).Clicked() {
+			if theme.Button("icon-only", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "gearshape", Tooltip: "Preferences"}).Clicked() {
 				clicks += 10
 			}
 			theme.Field(c.Key("query"), &query, theme.FieldSpec{}).Width(240).Placeholder("Search").Label("Search")
-			if theme.ListRow(c, "row", theme.ListRowSpec{Selected: true, AccentBar: true}).Children(func() {
-				theme.Label(c, theme.BodyStrong, "Relay reconnect backoff", p.Text)
+			if theme.ListRow("row", theme.ListRowSpec{Selected: true, AccentBar: true}).Children(func() {
+				theme.Label(theme.BodyStrong, "Relay reconnect backoff", p.Text)
 			}).Clicked() {
 				rowClick++
 			}
@@ -224,14 +228,15 @@ func TestPrimitivesRespondToInput(t *testing.T) {
 }
 
 func TestEmptyStateShowsItsActionAndAtMostThreeHints(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		theme.EmptyStateWith(c, theme.EmptyStateSpec{
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.EmptyStateWith(theme.EmptyStateSpec{
 			Icon:  "tray.full",
 			Title: "No threads yet",
 			Body:  "Start one from the composer.",
 			Action: func() {
-				theme.Button(c, "go", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "New thread"})
+				theme.Button("go", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "New thread"})
 			},
 			Hints: []theme.EmptyHint{
 				{Keys: []string{"⌘", "N"}, Text: "hint one"},
@@ -253,7 +258,7 @@ func TestEmptyStateShowsItsActionAndAtMostThreeHints(t *testing.T) {
 
 func TestKitchenSinkRendersInBothModes(t *testing.T) {
 	st := theme.NewKitchenSinkState()
-	tt := ui.NewTester(func(c *ui.Context) { theme.KitchenSink(c, st) }, 1440, 900)
+	tt := ui.NewTester(func() { theme.KitchenSink(st) }, 1440, 900)
 	for _, want := range []string{"Button", "Chip", "Segmented", "Field", "EmptyState", "Type scale"} {
 		if !tt.HasText(want) {
 			t.Fatalf("kitchen sink is missing section %q; texts=%q", want, tt.Texts())
@@ -271,11 +276,12 @@ func TestKitchenSinkRendersInBothModes(t *testing.T) {
 }
 
 func TestEnterOnlyFadesUnderReducedMotion(t *testing.T) {
+	// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
 	var pop, reduced ui.ElementTransition
 	view := func(dst *ui.ElementTransition) func(c *ui.Context) {
-		return func(c *ui.Context) {
-			*dst = theme.Enter(c, theme.EnterPop)
-			ui.Box(c).Fill()
+		return func() {
+			*dst = theme.Enter(theme.EnterPop)
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
 		}
 	}
 	ui.NewTester(view(&pop), 80, 60)
@@ -289,6 +295,7 @@ func TestEnterOnlyFadesUnderReducedMotion(t *testing.T) {
 	if pop.Duration != theme.MotionBase || pop.ExitDuration != theme.MotionFast {
 		t.Fatalf("EnterPop durations = %v in, %v out; want %v and %v", pop.Duration, pop.ExitDuration, theme.MotionBase, theme.MotionFast)
 	}
+	// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
 	if reduced.Enter == nil || *reduced.Enter != (ui.Motion{}) || *reduced.Exit != (ui.Motion{}) {
 		t.Fatalf("EnterPop under reduced motion = enter %+v exit %+v, want a plain fade", reduced.Enter, reduced.Exit)
 	}

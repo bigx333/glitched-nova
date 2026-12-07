@@ -11,7 +11,7 @@ import (
 )
 
 func TestViewAlert(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, "> [!WARNING]\n> Mind the gap.", nil) }, 600, 400)
+	tt := ui.NewTester(func() { View("> [!WARNING]\n> Mind the gap.", nil) }, 600, 400)
 	for _, s := range []string{"Warning", "Mind the gap."} {
 		if !tt.HasText(s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -21,7 +21,7 @@ func TestViewAlert(t *testing.T) {
 		t.Errorf("the marker shows: %q", tt.Texts())
 	}
 	// A marker alone in its paragraph shows nothing either.
-	tt = ui.NewTester(func(c *ui.Context) { View(c, "> [!TIP]\n>\n> - one", nil) }, 600, 400)
+	tt = ui.NewTester(func() { View("> [!TIP]\n>\n> - one", nil) }, 600, 400)
 	if !tt.HasText("Tip") || tt.HasText("[!TIP]") {
 		t.Errorf("got %q", tt.Texts())
 	}
@@ -50,7 +50,7 @@ func TestViewMentions(t *testing.T) {
 	var opened []string
 	o := &Options{Resolve: r.resolve, OnLink: func(url string) { opened = append(opened, url) }}
 	src := "Thanks @octocat and @nobody, see #12 and #13."
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, o) }, 600, 400)
+	tt := ui.NewTester(func() { View(src, o) }, 600, 400)
 	for _, s := range []string{"@octocat", "#12"} {
 		if err := tt.Click(s); err != nil {
 			t.Fatalf("%s: %v in %q", s, err, tt.Texts())
@@ -71,7 +71,7 @@ func TestViewMentions(t *testing.T) {
 	}
 	// Resolve set later makes them links, and cleared, text again.
 	var o2 Options
-	tt = ui.NewTester(func(c *ui.Context) { View(c, src, &o2) }, 600, 400)
+	tt = ui.NewTester(func() { View(src, &o2) }, 600, 400)
 	if err := tt.Click("@octocat"); err == nil {
 		t.Error("@octocat is a link without Resolve")
 	}
@@ -86,7 +86,7 @@ func TestViewMentions(t *testing.T) {
 		t.Error("@octocat is still a link once Resolve is cleared")
 	}
 	// Without Resolve, they are text.
-	tt = ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 400)
+	tt = ui.NewTester(func() { View(src, nil) }, 600, 400)
 	if !tt.HasText(src) {
 		t.Errorf("not one text: %q", tt.Texts())
 	}
@@ -95,16 +95,16 @@ func TestViewMentions(t *testing.T) {
 func TestViewPreview(t *testing.T) {
 	r := &resolver{known: []string{"octocat"}}
 	var asked []string
-	o := &Options{Resolve: r.resolve, Preview: func(c *ui.Context, dest string) func(tip ui.Element) {
+	o := &Options{Resolve: r.resolve, Preview: func(dest string) func(tip ui.Element) {
 		asked = append(asked, dest)
 		if !strings.HasPrefix(dest, "/users/") {
 			return nil
 		}
 		return func(tip ui.Element) {
-			tip.Padding(8).Children(func() { ui.Text(c, "The Octocat") })
+			tip.Padding(8).Children(func() { ui.Text("The Octocat") })
 		}
 	}}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, "Hi @octocat, see [docs](https://go.dev).", o) }, 600, 400)
+	tt := ui.NewTester(func() { View("Hi @octocat, see [docs](https://go.dev).", o) }, 600, 400)
 	at, ok := tt.Find("@octocat")
 	if !ok {
 		t.Fatalf("no @octocat in %q", tt.Texts())

@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -60,6 +61,7 @@ type composerEnvDraft struct {
 	Secret bool
 }
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // composerState holds persistent per-composer state stored via ui.Local.
 // All fields are plain Go types or non-transient ui.Handle values.
 type composerState struct {
@@ -68,17 +70,17 @@ type composerState struct {
 	UserPickedPerm         bool
 	UserPickedSpeed        bool
 	SkipPersistDefaultPerm bool
-	Draft           string
-	ProviderID      string
-	ModelID         string
-	Effort          protocol.ReasoningEffort
-	Speed           protocol.ModelSpeed
-	SpeedChangedAt  time.Time
-	PermissionMode  protocol.PermissionMode
-	Attachments     []composerAttachment
-	EnvVars         []composerEnvDraft
-	FolderID        string
-	TagIDs          []string
+	Draft                  string
+	ProviderID             string
+	ModelID                string
+	Effort                 protocol.ReasoningEffort
+	Speed                  protocol.ModelSpeed
+	SpeedChangedAt         time.Time
+	PermissionMode         protocol.PermissionMode
+	Attachments            []composerAttachment
+	EnvVars                []composerEnvDraft
+	FolderID               string
+	TagIDs                 []string
 
 	// HomeView-specific launch configuration
 	Launching               bool
@@ -648,7 +650,7 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 }
 
 // renderMessageQueue renders queued follow-up messages waiting while an agent run is active.
-func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -663,41 +665,37 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 	if len(queued) == 0 {
 		return ui.Element{}
 	}
-	p := theme.Current(c)
+	p := theme.Current()
 
-	box := theme.CardSurface(ui.Column(c.Key("msg-queue-"+threadID)), p).
+	box := theme.CardSurface(ui.Column().Key("msg-queue-"+threadID), p).
 		FillWidth().
 		Padding(theme.Space8, theme.Space8).
 		Gap(theme.Space4).
 		Shrink(0)
 
 	box.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(0, theme.Space4).Children(func() {
-			theme.Icon(c, "tray.full", 12, p.TextMuted)
-			theme.Label(c, theme.SmallStrong, fmt.Sprintf("Queued follow-ups (%d)", len(queued)), p.Text).SingleLine()
-			ui.Spacer(c)
-			theme.Label(c, theme.Small, "Runs next when current turn settles", p.TextMuted).SingleLine()
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
+			theme.Icon("tray.full", 12, p.TextMuted)
+			theme.Label(theme.SmallStrong, fmt.Sprintf("Queued follow-ups (%d)", len(queued)), p.Text).SingleLine()
+			ui.Spacer()
+			theme.Label(theme.Small, "Runs next when current turn settles", p.TextMuted).SingleLine()
 		})
 
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, item := range queued {
 			qm := item
 			idx := i
-			ui.Row(c.Key("qrow-"+qm.ID)).
-				FillWidth().
-				Height(theme.RowHeight).
-				Padding(0, theme.Space4).
-				Radius(theme.RowRadius).
-				AlignItems(ui.Center).
-				Gap(theme.Space8).
+			ui.Row().Key("qrow-"+qm.ID).
+				Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space4), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(theme.Space8)).
 				Children(func() {
-					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d", idx+1), p.TextFaint)).SingleLine().Width(14).Shrink(0)
-					theme.Label(c, theme.Body, strings.TrimSpace(qm.Text), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					theme.Button(c, "qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
+					theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d", idx+1), p.TextFaint)).SingleLine().Width(14).Shrink(0)
+					theme.Label(theme.Body, strings.TrimSpace(qm.Text), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
 						OnClick(func() { steerQueuedMessage(st, threadID, qm) })
-					cancelBtn := theme.ButtonFrame(c, "qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
+					cancelBtn := theme.ButtonFrame("qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
 						Label("Cancel queued message")
 					cancelBtn.OnClick(func() { cancelQueuedMessage(st, threadID, qm.ID) })
-					cancelBtn.Children(func() { ui.Text(c, "Cancel").SingleLine() })
+					cancelBtn.Children(func() { ui.Text("Cancel").Style(style.SingleLine(true)) })
 				})
 		}
 	})
@@ -792,8 +790,9 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 }
 
 // renderComposer builds the composer card shared by HomeView and ChatView.
-func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
-	p := threadPalette(c, st)
+func renderComposer(st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
+	c := ui.Current()
+	p := threadPalette(st)
 	tk := novaStyle(p)
 	reduceMotion := c.Preferences().ReduceMotion
 	resolveComposerDefaults(cs, st, opts.ThreadID)
@@ -813,6 +812,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 
 	// Cmd+. stops an active run in a thread.
 	if opts.IsRunning && opts.OnStop != nil {
+		// TODO(mygo 1.0): c.OnWindowShortcut is gone: ui.Shortcut(mods, key, fn), for as long as the component is shown
 		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, opts.OnStop)
 	}
 
@@ -884,49 +884,52 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 	}
 	submitNow := func(raw string) { submit(raw, func() {}) }
 
-	outer := ui.Column(c.Key(opts.KeyPrefix+"-composer-outer")).
-		FillWidth().
-		Gap(6).
-		Shrink(0)
+	outer := ui.Column().Key(opts.KeyPrefix+"-composer-outer").
+		Style(style.Width(style.Fill), style.Gap(6), style.NoShrink(true))
 
 	outer.Children(func() {
 		// Inline @ mention suggestion popup above composer
 		if query, active := activeMentionQuery(cs.Draft); active {
-			renderMentionPopup(c, st, cs, opts.KeyPrefix, opts.ThreadID, query)
+			renderMentionPopup(st, cs, opts.KeyPrefix, opts.ThreadID, query)
 		}
 
 		// Inline / slash command picker above composer
 		if prefix, active := activeSlashPrefix(cs.Draft); active {
-			renderSlashPopup(c, st, cs, opts, prefix)
+			renderSlashPopup(st, cs, opts, prefix)
 		}
 
 		// Optional inline attachment path adder
 		if cs.ShowAttachBar {
-			renderAttachBar(c, st, cs, opts)
+			renderAttachBar(st, cs, opts)
 		}
 
 		// Optional inline environment variables panel
 		if cs.ShowEnvPanel {
-			renderEnvDraftPanel(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+			renderEnvDraftPanel(st, cs, opts.KeyPrefix, opts.ThreadID)
 		}
 
 		// The composer card: card surface and edge, accent ring and glow on focus.
-		card := ui.Column(c.Key(opts.KeyPrefix + "-composer-card")).
-			FillWidth()
+		card := ui.Column().Key(opts.KeyPrefix + "-composer-card").
+			Style(style.Width(style.Fill))
 		if opts.IsHome {
+			// TODO(mygo 1.0): .MinHeight is an attribute now: put s.MinHeight(…) in the element's Style, given a signal or a function of the state
 			card.MinHeight(heroComposerMinH)
 		}
 
 		focus := float32(0)
-		if card.FocusWithin() || cs.InputHandle.Focused(c) {
+		if card.FocusWithin() || cs.InputHandle.Focused() {
 			focus = 1
 		}
+		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
 		styleComposerCard(card, p, card.AnimateTo("composer-focus", focus, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}))
 		if !opts.Disabled {
+			// TODO(mygo 1.0): DroppedFiles() is gone: use .OnFileDrop(func(files []string) { … })
 			if dropped := card.DroppedFiles(); len(dropped) > 0 {
 				attachLocalFiles(st, cs, opts.ThreadID, dropped)
 			}
+			// TODO(mygo 1.0): FileDragOver() is gone: use .OnFileDragOver(func(over bool) { … })
 			if card.FileDragOver() {
+				// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(…) in the element's Style, given a signal or a function of the state
 				card.Shadow(0, 0, 0, 2, p.Accent.Alpha(0.5))
 			}
 		}
@@ -939,22 +942,20 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			ApplyAccessEffects(card, fxMode, cs.AccessChangedAt, reduceMotion)
 		}
 
+		// TODO(mygo 1.0): .Clip is an attribute now: put s.Clip(…) in the element's Style, given a signal or a function of the state
 		card.
 			Clip().
 			Children(func() {
-				theme.WorkingGlow(c, card, opts.IsRunning, composerCardRadius, p.Accent)
+				theme.WorkingGlow(card, opts.IsRunning, composerCardRadius, p.Accent)
 
-				renderAttachmentThumbs(c, cs, opts.KeyPrefix, tk)
+				renderAttachmentThumbs(cs, opts.KeyPrefix, tk)
 
 				// Staged attachments / metadata chip strip
 				hasChipAttachments := slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb == nil })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if hasChipAttachments || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
-					ui.Row(c.Key(opts.KeyPrefix+"-chips")).
-						FillWidth().
-						Padding(theme.Space12, theme.Space12, 0, theme.Space12).
-						Wrap().
-						Gap(theme.Space6).
-						AlignItems(ui.Center).
+					ui.Row().Key(opts.KeyPrefix+"-chips").
+						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space12, 0, theme.Space12), style.Wrap(true), style.Gap(theme.Space6), style.Align(style.Center)).
 						Children(func() {
 							for _, att := range cs.Attachments {
 								if att.Thumb != nil {
@@ -962,40 +963,39 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								}
 								a := att
 								// A neutral chip with a remove button at its end.
-								ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
-									AlignItems(ui.Center).
-									Gap(theme.Space4).
-									Height(theme.SizeCompact.Height()).
-									Padding(0, theme.Space4, 0, theme.Space8).
-									Radius(theme.PillRadius).
-									Background(p.Hover).
+								// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								ui.Row().Key(opts.KeyPrefix+"-att-"+a.ID).
+									Style(style.Align(style.Center), style.Gap(theme.Space4), style.Height(theme.SizeCompact.Height()), style.Padding(0, theme.Space4, 0, theme.Space8), style.Radius(theme.PillRadius), style.Background(p.Hover)).
 									Children(func() {
-										theme.Icon(c, "doc.text", 12, p.TextMuted)
-										theme.Label(c, theme.SmallStrong, a.Filename, p.TextSecondary).SingleLine()
-										rm := ui.ButtonBase(c.Key(opts.KeyPrefix+"-rmatt-"+a.ID)).
+										theme.Icon("doc.text", 12, p.TextMuted)
+										theme.Label(theme.SmallStrong, a.Filename, p.TextSecondary).SingleLine()
+										// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+										rm := ui.ButtonBase().Key(opts.KeyPrefix+"-rmatt-"+a.ID).
 											Size(16, 16).
-											Center().
-											Radius(theme.PillRadius).
+											Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.PillRadius)).
 											Transition(theme.HoverFade).
 											Label("Remove " + a.Filename)
+										// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 										if rm.Hovered() {
+											// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 											rm.Background(p.Active)
 										}
 										rm.OnClick(func() {
 											cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
 										})
 										rm.Children(func() {
-											theme.Icon(c, "xmark", 9, p.TextMuted)
+											theme.Icon("xmark", 9, p.TextMuted)
 										})
 									})
 							}
 							if len(cs.EnvVars) > 0 {
-								theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneInfo, Icon: "bolt", Label: fmt.Sprintf("%d env", len(cs.EnvVars))})
+								theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneInfo, Icon: "bolt", Label: fmt.Sprintf("%d env", len(cs.EnvVars))})
 							}
 							if cs.FolderID != "" && st != nil {
 								for _, f := range st.Folders {
 									if f.ID == cs.FolderID {
-										theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "folder", Label: f.Name})
+										theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "folder", Label: f.Name})
 										break
 									}
 								}
@@ -1008,7 +1008,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 											if parsed, ok := theme.ParseHex(tag.Color); ok {
 												hue = parsed
 											}
-											theme.DotChip(c, hue, tag.Name)
+											theme.DotChip(hue, tag.Name)
 											break
 										}
 									}
@@ -1034,20 +1034,18 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					placeholderColor = p.TextMuted
 				}
 
-				ta := ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
-					Bind(&cs.InputHandle).
-					FillWidth().
-					MinHeight(64).
+				// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep cs.Draft in a *ui.Signal and pass it
+				// TODO(mygo 1.0): .PlaceholderColor(placeholderColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PlaceholderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+				ta := ui.TextArea(&cs.Draft).
 					Lines(2, 10).
-					Placeholder(placeholder).
-					PlaceholderColor(placeholderColor).
-					Background(ui.Transparent).
-					Border(0, ui.Transparent).
-					FocusRing(false).
-					Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16).
+					Placeholder(placeholder).Key(opts.KeyPrefix+"-textarea").
+					Bind(&cs.InputHandle).
+					Style(style.Width(style.Fill), style.MinHeight(64), style.PlaceholderColor(placeholderColor), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16)).FocusRing(false).
 					Label(placeholder)
 				theme.Prose.Apply(ta).TextColor(p.Text)
 				if opts.IsHome {
+					// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
 					ta.Grow(1)
 				}
 				if !ta.Composing() {
@@ -1058,9 +1056,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					n := utf8.RuneCountInString(cs.Draft)
 					ta.SetTextSelection(n, n)
 				}
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 				if ta.Changed() && st != nil {
 					st.WakeWind()
 				}
+				// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 				svc := c.Services()
 				ta.OnPaste(func(text string) bool {
 					clip := svc.ReadClipboardData(transfer.FileList, transfer.PNG)
@@ -1119,40 +1119,36 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 
 				// Inline prompt prediction hint bar right below the TextArea.
 				if offeredSuggestion != "" {
-					renderPromptSuggestionBar(c, st, cs, opts.KeyPrefix, opts.ThreadID, offeredSuggestion, p, tk)
+					renderPromptSuggestionBar(st, cs, opts.KeyPrefix, opts.ThreadID, offeredSuggestion, p, tk)
 				}
 
 				// Bottom controls row INSIDE the floating card.
-				ui.Row(c.Key(opts.KeyPrefix + "-toolbar")).
-					FillWidth().
-					Padding(theme.Space6, theme.Space8, theme.Space8, 0).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(theme.Space8).
+				ui.Row().Key(opts.KeyPrefix+"-toolbar").
+					Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
 					Children(func() {
 						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
 						// Shrinks before the right controls: on a narrow composer the
 						// access picker's label ellipsizes instead of running under them.
 						// The bar's left inset is this row's padding, so the clip
 						// leaves room for the model picker's effort glow.
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Padding(0, 0, 0, theme.Space8).Shrink(1).MinWidth(0).ClipX().Children(func() {
-							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Padding(0, 0, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+							renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
 							if !isCaptain {
-								renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+								renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID)
 							}
 						})
 
 						// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 							if !opts.IsHome && opts.ThreadID != "" {
-								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
+								renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
 							}
 
 							attachTip := "Attach files"
 							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
 								attachTip = "Attach files (images disabled: " + reason + ")"
 							}
-							attachBtn := theme.ButtonFrame(c, opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, cs.ShowAttachBar).
+							attachBtn := theme.ButtonFrame(opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, cs.ShowAttachBar).
 								Width(theme.SizeDefault.Height()).
 								Padding(0).
 								Tooltip(attachTip).
@@ -1170,11 +1166,12 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								cs.ShowAttachBar = !cs.ShowAttachBar
 							})
 							attachBtn.Children(func() {
-								paperclipIcon(c, 14, attachColor)
+								paperclipIcon(14, attachColor)
 							})
 
 							hasContent := !opts.Disabled && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
 							if opts.IsRunning && !opts.Disabled {
+								// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 								if hasContent {
 									// One send pill whose action follows Settings → "Messages sent
 									// while the agent is working" (steer by default).
@@ -1183,7 +1180,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									if steer {
 										label, tip = "Steer", "Send into the running turn"
 									}
-									busyBtn := theme.ButtonFrame(c, opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
+									busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
 										Height(composerSendSize).
 										Radius(theme.PillRadius).
 										Tooltip(tip).
@@ -1193,35 +1190,39 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									})
 									busyBtn.Children(func() {
 										if steer {
-											theme.Icon(c, "bolt", 12, p.TextMuted)
+											theme.Icon("bolt", 12, p.TextMuted)
 										} else {
-											clockIcon(c, 12, p.TextMuted)
+											clockIcon(12, p.TextMuted)
 										}
-										ui.Text(c, label).SingleLine()
+										ui.Text(label).Style(style.SingleLine(true))
 									})
 								}
 
-								stopBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-stop-btn")).
+								stopBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-stop-btn").
 									Size(composerSendSize, composerSendSize).
-									Center().
-									Radius(theme.PillRadius).
-									Shrink(0).
-									Cursor(ui.CursorPointer).
+									Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.PillRadius), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 									Tooltip("Stop run (⌘.)").
 									Label("Stop")
 								stopBg := p.Accent
+								// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+								// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 								if stopBtn.Pressed() {
 									stopBg = p.AccentPressed
 								} else if stopBtn.Hovered() {
 									stopBg = p.AccentHover
 								}
+								// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.InsetShadow(…) in the element's Style, given a signal or a function of the state
+								// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+								// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 								stopBtn.Background(stopBtn.AnimateColor("stop-bg", stopBg, composerSendAnim)).
-									InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
+									InsetShadow(0, 1, 0, 0, style.RGBA(255, 255, 255, 0.18))
 								if !reduceMotion {
-									pose := ui.Pose{}
+									pose := style.Transform{}
+									// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 									if stopBtn.Pressed() {
 										pose.Scale = 0.97
 									}
+									// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
 									stopBtn.AnimatePose(pose, composerSendAnim)
 								}
 								stopBtn.OnClick(func() {
@@ -1230,19 +1231,17 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									}
 								})
 								stopBtn.Children(func() {
-									ui.Box(c).Size(10, 10).Radius(theme.InnerRadius).Background(p.AccentText)
+									// TODO(mygo 1.0): .Background(p.AccentText) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+									ui.Box().Size(10, 10).Style(style.Radius(theme.InnerRadius), style.Background(p.AccentText))
 								})
 							} else {
 								submitLabel := opts.SubmitLabel
 								if submitLabel == "" {
 									submitLabel = "Send"
 								}
-								sendBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-send-btn")).
+								sendBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-send-btn").
 									Size(composerSendSize, composerSendSize).
-									Center().
-									Radius(theme.PillRadius).
-									Shrink(0).
-									Cursor(ui.CursorPointer).
+									Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.PillRadius), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 									Tooltip(submitLabel).
 									Label(submitLabel).
 									Disabled(!hasContent)
@@ -1250,6 +1249,8 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								// something to send, a quiet well otherwise.
 								sendBg := p.Accent
 								arrowCol := p.AccentText
+								// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+								// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 								switch {
 								case !hasContent:
 									sendBg = p.Active
@@ -1258,14 +1259,18 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									sendBg = p.AccentPressed
 								case sendBtn.Hovered():
 									sendBg = p.AccentHover
+									// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(…) in the element's Style, given a signal or a function of the state
 									sendBtn.Shadow(0, 4, 14, 0, p.AccentGlow)
 								}
+								// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 								sendBtn.Background(sendBtn.AnimateColor("send-bg", sendBg, composerSendAnim))
 								if hasContent {
-									sendBtn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
+									// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.InsetShadow(…) in the element's Style, given a signal or a function of the state
+									sendBtn.InsetShadow(0, 1, 0, 0, style.RGBA(255, 255, 255, 0.18))
 								}
 								if !reduceMotion {
-									pose := ui.Pose{}
+									pose := style.Transform{}
+									// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 									if sendBtn.Pressed() && hasContent {
 										pose.Scale = 0.97
 									}
@@ -1275,7 +1280,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									submitNow(cs.Draft)
 								})
 								sendBtn.Children(func() {
-									sendArrowIcon(c, arrowCol)
+									sendArrowIcon(arrowCol)
 								})
 							}
 						})
@@ -1398,7 +1403,7 @@ func activeComposerPromptSuggestion(st *state.AppState, cs *composerState, opts 
 }
 
 func renderPromptSuggestionBar(
-	c *ui.Context,
+
 	st *state.AppState,
 	cs *composerState,
 	keyPrefix string,
@@ -1407,49 +1412,42 @@ func renderPromptSuggestionBar(
 	p theme.Palette,
 	tk novaTokens,
 ) {
-	ui.Row(c.Key(keyPrefix+"-prompt-sug-bar")).
-		FillWidth().
-		Padding(0, theme.Space12, theme.Space2, theme.Space12).
-		AlignItems(ui.Center).
-		Gap(theme.Space6).
-		Shrink(0).
+	ui.Row().Key(keyPrefix+"-prompt-sug-bar").
+		Style(style.Width(style.Fill), style.Padding(0, theme.Space12, theme.Space2, theme.Space12), style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
-			acceptBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-accept")).
-				Height(theme.SizeCompact.Height()).
-				Padding(0, theme.Space8).
-				Radius(theme.PillRadius).
-				Background(p.AccentSoft).
-				AlignItems(ui.Center).
-				Gap(theme.Space4).
-				Shrink(0).
-				Cursor(ui.CursorPointer).
+			// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(p.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+			acceptBtn := ui.ButtonBase().Key(keyPrefix+"-prompt-sug-accept").
+				Style(style.Height(theme.SizeCompact.Height()), style.Padding(0, theme.Space8), style.Radius(theme.PillRadius), style.Background(p.AccentSoft), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 				Transition(theme.HoverFade).
 				Tooltip("Press Tab or click to insert suggested prompt").
 				Label("Accept suggested prompt")
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if acceptBtn.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				acceptBtn.Background(p.Accent.Alpha(0.20))
 			}
 			acceptBtn.OnClick(func() {
 				cs.Draft = suggestion
 				cs.PendingCaretEnd = true
-				cs.InputHandle.Focus(c)
+				cs.InputHandle.Focus()
 			})
 			acceptBtn.Children(func() {
-				theme.Icon(c, "sparkles", 11, p.AccentInk)
-				theme.Label(c, theme.SmallStrong, "⇥ Tab", p.AccentInk).SingleLine()
+				theme.Icon("sparkles", 11, p.AccentInk)
+				theme.Label(theme.SmallStrong, "⇥ Tab", p.AccentInk).SingleLine()
 			})
 
-			dismissBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-dismiss")).
+			dismissBtn := ui.ButtonBase().Key(keyPrefix+"-prompt-sug-dismiss").
 				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
-				Center().
-				Radius(theme.PillRadius).
-				Shrink(0).
-				Cursor(ui.CursorPointer).
+				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.PillRadius), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 				Transition(theme.HoverFade).
 				Tooltip("Dismiss suggestion (Esc)").
 				Label("Dismiss suggested prompt")
 			dismissCol := p.TextMuted
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if dismissBtn.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				dismissBtn.Background(p.Hover)
 				dismissCol = p.Text
 			}
@@ -1457,17 +1455,17 @@ func renderPromptSuggestionBar(
 				if st != nil {
 					st.DismissPromptSuggestion(threadID)
 				}
-				cs.InputHandle.Focus(c)
+				cs.InputHandle.Focus()
 			})
 			dismissBtn.Children(func() {
-				theme.Icon(c, "xmark", 10, dismissCol)
+				theme.Icon("xmark", 10, dismissCol)
 			})
 		})
 }
 
 // renderContextMeter renders the token-usage pill and breakdown popover with Compact button.
-func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, threadID string, onCompact func()) {
-	p := threadPalette(c, st)
+func renderContextMeter(st *state.AppState, cs *composerState, threadID string, onCompact func()) {
+	p := threadPalette(st)
 	var usage *protocol.ContextUsage
 	if st != nil {
 		if th, ok := st.FindThread(threadID); ok {
@@ -1504,7 +1502,7 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 		dot, fg = t.Solid, t.Ink
 	}
 
-	anchor := theme.ButtonFrame(c, "ctx-meter-"+threadID, theme.ButtonGhost, theme.SizeDefault, cs.ShowContextPop).
+	anchor := theme.ButtonFrame("ctx-meter-"+threadID, theme.ButtonGhost, theme.SizeDefault, cs.ShowContextPop).
 		Bind(&cs.ContextHandle).
 		Padding(0, theme.Space8).
 		Gap(theme.Space6).
@@ -1514,21 +1512,23 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 		cs.ShowContextPop = !cs.ShowContextPop
 	})
 	anchor.Children(func() {
-		theme.Dot(c, dot)
+		theme.Dot(dot)
 		short := formatCompactTokens(usage.UsedTokens)
 		if limitKnown {
 			short = fmt.Sprintf("%.0f%%", pct)
 		}
-		theme.Tabular(theme.Label(c, theme.SmallStrong, short, fg)).SingleLine()
+		theme.Tabular(theme.Label(theme.SmallStrong, short, fg)).SingleLine()
 	})
 
-	ui.Popover(c.Key("ctx-pop-"+threadID), anchor, &cs.ShowContextPop, func() {
-		ui.Column(c).Width(260).Padding(theme.Space12).Gap(theme.Space8).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				theme.Label(c, theme.BodyStrong, "Context Window", p.Text)
-				theme.Tabular(theme.Label(c, theme.Small, label, fg))
+	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep cs.ShowContextPop in a *ui.Signal and pass it
+	ui.Popover(anchor, &cs.ShowContextPop, func() {
+		ui.Column().Style(style.Width(260), style.Padding(theme.Space12), style.Gap(theme.Space8)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				theme.Label(theme.BodyStrong, "Context Window", p.Text)
+				theme.Tabular(theme.Label(theme.Small, label, fg))
 			})
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if limitKnown {
 				barPct := float32(pct)
 				if barPct > 100 {
@@ -1537,15 +1537,19 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 				if barPct < 2 && usage.UsedTokens > 0 {
 					barPct = 2
 				}
-				ui.Column(c).FillWidth().Height(10).Justify(ui.Center).Children(func() {
-					ui.Row(c).FillWidth().Height(6).Radius(theme.PillRadius).Background(p.Hover).Clip().
+				ui.Column().Style(style.Width(style.Fill), style.Height(10), style.Justify(style.Center)).Children(func() {
+					// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Row().Style(style.Width(style.Fill), style.Height(6), style.Radius(theme.PillRadius), style.Background(p.Hover), style.Overflow(style.Clip)).
 						Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
-						ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(dot)
+						// TODO(mygo 1.0): .Width(236 * barPct / 100) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Background(dot) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(style.Width(236*barPct/100), style.Height(style.Fill), style.Background(dot))
 					})
 					if tickFrac, ok := contextMeterCompactTickFraction(usage); ok {
-						ui.Box(c).Key("ctx-compact-tick-"+threadID).Absolute().
-							Left(min(max(236*tickFrac-0.75, 0), 234.5)).Top(0).Size(1.5, 10).Radius(0.75).
-							Background(p.Text.Alpha(0.7)).PassThrough().
+						// TODO(mygo 1.0): .Left(min(max(236*tickFrac-0.75, 0), 234.5)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						// TODO(mygo 1.0): .Background(p.Text.Alpha(0.7)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Key("ctx-compact-tick-"+threadID).Style(style.Position(style.Absolute), style.Left(min(max(236*tickFrac-0.75, 0), 234.5)), style.Top(0), style.Radius(0.75), style.Background(p.Text.Alpha(0.7))).Size(1.5, 10).
+							PassThrough(true).
 							Role(ui.RoleImage).Label("Auto-compact threshold")
 					}
 				})
@@ -1553,23 +1557,23 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 
 			// Segment breakdown
 			if len(usage.Segments) > 0 {
-				theme.Divider(c)
+				theme.Divider()
 				for _, seg := range usage.Segments {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						theme.Label(c, theme.Small, seg.Label, p.TextSecondary)
-						theme.Tabular(theme.Label(c, theme.Small, formatCompactTokens(seg.Tokens), p.TextMuted))
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+						theme.Label(theme.Small, seg.Label, p.TextSecondary)
+						theme.Tabular(theme.Label(theme.Small, formatCompactTokens(seg.Tokens), p.TextMuted))
 					})
 				}
 			}
 			if usage.CompactAtTokens > 0 {
-				theme.Label(c, theme.Small, "Auto-compact at "+formatCompactTokens(usage.CompactAtTokens), p.TextMuted)
+				theme.Label(theme.Small, "Auto-compact at "+formatCompactTokens(usage.CompactAtTokens), p.TextMuted)
 			}
 
-			renderThreadUsageSection(c, st, threadID)
+			renderThreadUsageSection(st, threadID)
 
-			theme.Divider(c)
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				theme.Button(c, "ctx-compact-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Compact"}).
+			theme.Divider()
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				theme.Button("ctx-compact-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Compact"}).
 					OnClick(func() {
 						cs.ShowContextPop = false
 						if onCompact != nil {
@@ -1578,7 +1582,8 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 					})
 			})
 		})
-	})
+	}).Key("ctx-pop-" + threadID)
+
 }
 
 // contextMeterCompactTickFraction places the auto-compact marker along a
@@ -1846,19 +1851,21 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	cs.ShowAttachBar = false
 }
 
-func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
-	p := theme.Current(c)
+func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions) {
+	c := ui.Current()
+	p := theme.Current()
 	keyPrefix := opts.KeyPrefix
 	submitAttach := func() {
 		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText)
 	}
-	theme.CardSurface(ui.Row(c.Key(keyPrefix+"-attach-bar")), p).
+	theme.CardSurface(ui.Row().Key(keyPrefix+"-attach-bar"), p).
 		FillWidth().
 		Padding(theme.Space8).
-		AlignItems(ui.Center).
+		AlignItems(style.Center).
 		Gap(theme.Space8).
 		Children(func() {
-			theme.Icon(c, "doc.text", theme.IconControl, p.TextMuted)
+			theme.Icon("doc.text", theme.IconControl, p.TextMuted)
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			inp := theme.Field(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText, theme.FieldSpec{Mono: true}).
 				Bind(&cs.AttachHandle).
 				Grow(1).
@@ -1869,40 +1876,39 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 			if cs.PendingUploads > 0 {
 				addLbl = "Uploading..."
 			}
-			addBtn := theme.Button(c, keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: addLbl, Disabled: cs.PendingUploads > 0})
+			addBtn := theme.Button(keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: addLbl, Disabled: cs.PendingUploads > 0})
 			addBtn.OnClick(submitAttach)
 			theme.IconButton(c.Key(keyPrefix+"-attach-close"), "xmark", "Close", false).
 				OnClick(func() { cs.ShowAttachBar = false })
 		})
 }
 
-func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := theme.Current(c)
-	theme.CardSurface(ui.Column(c.Key(keyPrefix+"-env-panel")), p).
+func renderEnvDraftPanel(st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+	c := ui.Current()
+	p := theme.Current()
+	theme.CardSurface(ui.Column().Key(keyPrefix+"-env-panel"), p).
 		FillWidth().
 		Padding(theme.Space8, theme.Space12).
 		Gap(theme.Space6).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				theme.Label(c, theme.BodyStrong, "Environment variables", p.Text)
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				theme.Label(theme.BodyStrong, "Environment variables", p.Text)
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.IconButton(c.Key(keyPrefix+"-env-close"), "xmark", "Close", false).
 					OnClick(func() { cs.ShowEnvPanel = false })
 			})
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, ev := range cs.EnvVars {
 				idx := i
 				valText := ev.Value
 				if ev.Secret {
 					valText = "••••••••"
 				}
-				ui.Row(c.Key(fmt.Sprintf("%s-env-%d", keyPrefix, idx))).
-					FillWidth().
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Padding(theme.Space2, theme.Space6).
-					Radius(theme.ControlRadius).
-					Background(p.Hover).
+				// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Key(fmt.Sprintf("%s-env-%d", keyPrefix, idx)).
+					Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Padding(theme.Space2, theme.Space6), style.Radius(theme.ControlRadius), style.Background(p.Hover)).
 					Children(func() {
-						theme.Label(c, theme.Mono, ev.Key+"="+valText, p.Text)
+						theme.Label(theme.Mono, ev.Key+"="+valText, p.Text)
 						theme.IconButton(c.Key(fmt.Sprintf("%s-rmenv-%d", keyPrefix, idx)), "xmark", "Remove", false).
 							OnClick(func() {
 								if idx >= 0 && idx < len(cs.EnvVars) {
@@ -1911,14 +1917,15 @@ func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, k
 							})
 					})
 			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 				theme.Field(c.Key(keyPrefix+"-env-key"), &cs.NewEnvKey, theme.FieldSpec{Mono: true}).Width(140).Placeholder("KEY")
 				valInput := theme.Field(c.Key(keyPrefix+"-env-val"), &cs.NewEnvVal, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("VALUE")
 				if cs.NewEnvSecret {
 					valInput.Password()
 				}
-				ui.Checkbox(c.Key(keyPrefix+"-env-sec"), &cs.NewEnvSecret, "Secret")
-				theme.Button(c, keyPrefix+"-env-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Add"}).OnClick(func() {
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep cs.NewEnvSecret in a *ui.Signal and pass it
+				ui.Checkbox(&cs.NewEnvSecret, "Secret").Key(keyPrefix + "-env-sec")
+				theme.Button(keyPrefix+"-env-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Add"}).OnClick(func() {
 					k := strings.TrimSpace(cs.NewEnvKey)
 					if k == "" {
 						return
@@ -2079,34 +2086,34 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, qu
 	return out
 }
 
-func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
+func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
 	root := composerWorkspaceRoot(st, cs, threadID)
 	ensureMentionSearch(st, cs, root, query)
 	items := mentionCandidates(st, cs, threadID, root, query)
 	if len(items) == 0 {
 		return
 	}
-	p := theme.Current(c)
-	theme.PopoverSurface(ui.Column(c.Key(keyPrefix+"-mention-pop")), p).
+	p := theme.Current()
+	theme.PopoverSurface(ui.Column().Key(keyPrefix+"-mention-pop"), p).
 		FillWidth().
 		Padding(theme.Space4).
-		Transition(theme.Enter(c, theme.EnterPop)).
+		Transition(theme.Enter(theme.EnterPop)).
 		Children(func() {
-			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
-				theme.Label(c, theme.Mono, "@"+query, p.AccentInk).SingleLine()
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
+				theme.Label(theme.Mono, "@"+query, p.AccentInk).SingleLine()
 			}})
 			for i, item := range items {
 				cand := item
-				row := theme.ListRow(c, fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
+				row := theme.ListRow(fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
 					Label("Mention " + cand.Label)
 				row.OnClick(func() {
 					replaceTrailingToken(&cs.Draft, "@"+cand.Value+" ")
-					cs.InputHandle.Focus(c)
+					cs.InputHandle.Focus()
 				})
 				row.Children(func() {
-					theme.Icon(c, cand.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(c, theme.Body, cand.Label, p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					theme.NeutralChip(c, cand.Kind)
+					theme.Icon(cand.Icon, theme.IconControl, p.TextMuted)
+					theme.Label(theme.Body, cand.Label, p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					theme.NeutralChip(cand.Kind)
 				})
 			}
 		})
@@ -2169,7 +2176,7 @@ func formatSkillPrompt(name, desc, content, extraArgs string) string {
 	return base
 }
 
-func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
+func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
 	all := availableSlashCommands(st, opts)
 	matches := make([]slashCommandSpec, 0, len(all))
 	for _, cmd := range all {
@@ -2180,26 +2187,26 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 	if len(matches) == 0 {
 		return
 	}
-	p := theme.Current(c)
-	theme.PopoverSurface(ui.Column(c.Key(opts.KeyPrefix+"-slash-pop")), p).
+	p := theme.Current()
+	theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-slash-pop"), p).
 		FillWidth().
 		Padding(theme.Space4).
-		Transition(theme.Enter(c, theme.EnterPop)).
+		Transition(theme.Enter(theme.EnterPop)).
 		Children(func() {
-			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Slash commands"})
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Slash commands"})
 			for _, cmd := range matches {
 				sc := cmd
-				row := theme.ListRow(c, opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
+				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
 					Label(sc.Command + " " + sc.Label)
 				row.OnClick(func() {
 					if sc.Command == "/review" {
 						cs.Draft = "Please review the current git diff for bugs, edge cases, and regressions."
-						cs.InputHandle.Focus(c)
+						cs.InputHandle.Focus()
 						return
 					}
 					if sc.IsSkill {
 						cs.Draft = formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, "")
-						cs.InputHandle.Focus(c)
+						cs.InputHandle.Focus()
 						return
 					}
 					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
@@ -2207,11 +2214,11 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 					}
 				})
 				row.Children(func() {
-					theme.Icon(c, sc.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(c, theme.Mono, sc.Command, p.Text).SingleLine().Shrink(0)
-					theme.Label(c, theme.Small, sc.Description, p.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					theme.Icon(sc.Icon, theme.IconControl, p.TextMuted)
+					theme.Label(theme.Mono, sc.Command, p.Text).SingleLine().Shrink(0)
+					theme.Label(theme.Small, sc.Description, p.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					if sc.IsSkill {
-						theme.TonalChip(c, theme.ToneAccent, "skill")
+						theme.TonalChip(theme.ToneAccent, "skill")
 					}
 				})
 			}
@@ -2696,8 +2703,8 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 // renderComposerFooter renders Glitched's subtle env-row directly below the
 // floating composer card: workspace/worktree, host, branch switcher, Move to
 // Machine / Sandbox menu, and clickable +N -M DiffStat strip.
-func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, threadID string) ui.Element {
-	p := threadPalette(c, st)
+func renderComposerFooter(st *state.AppState, cs *composerState, threadID string) ui.Element {
+	p := threadPalette(st)
 	var th *protocol.Thread
 	if st != nil {
 		th, _ = st.FindThread(threadID)
@@ -2779,17 +2786,12 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 	wsDisplay := truncateLabel(wsLabel, 24)
 	branchDisplay := truncateLabel(branch, 22)
 
-	return ui.Row(c.Key("composer-footer-"+threadID)).
-		FillWidth().
-		MinHeight(theme.SizeDefault.Height()).
-		Padding(theme.Space8, theme.Space6, 0, theme.Space6).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space8).
-		Shrink(0).
+	// TODO(mygo 1.0): .MinHeight(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Row().Key("composer-footer-"+threadID).
+		Style(style.Width(style.Fill), style.MinHeight(theme.SizeDefault.Height()), style.Padding(theme.Space8, theme.Space6, 0, theme.Space6), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.NoShrink(true)).
 		Children(func() {
 			// Left: quiet ghost controls for host, workspace and branch.
-			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Overflow(style.Clip), style.Align(style.Center), style.Gap(theme.Space2)).Children(func() {
 				if th != nil && st != nil && st.IsRemoteHost(th.HostID) {
 					hostIcon := "laptopcomputer"
 					if pid, ok := state.ParseCloudProviderHostID(th.HostID); ok {
@@ -2802,10 +2804,12 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 					}
 					hostName := st.HostDisplayName(th.HostID)
-					envControl(c.Key("footer-host-badge-"+threadID), hostIcon, hostName, "Host: "+hostName, "", false)
+					// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
+					envControl(hostIcon, hostName, "Host: "+hostName, "", false)
 				}
 
-				wsBtn := envControl(c.Key("footer-workspace-"+threadID), wsIcon, wsDisplay, "Workspace "+wsLabel, "Workspace: "+wsLabel, true)
+				// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
+				wsBtn := envControl(wsIcon, wsDisplay, "Workspace "+wsLabel, "Workspace: "+wsLabel, true)
 				wsBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if st != nil && len(st.Projects) > 0 {
 						for _, pr := range st.Projects {
@@ -2813,14 +2817,14 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 							wts := st.WorktreesForProject(proj.ID)
 							m.Submenu(proj.Name, func(sub *ui.Menu) {
 								isNewWT := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "worktree"
-								if sub.Item("New worktree in "+proj.Name).
+								if sub.Item("New worktree in " + proj.Name).
 									Subtitle("Create an isolated git worktree").
 									Radio(isNewWT).
 									Chosen() {
 									updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
 								}
 								isCheckout := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "checkout"
-								if sub.Item("Current checkout in "+proj.Name).
+								if sub.Item("Current checkout in " + proj.Name).
 									Subtitle(proj.RootPath).
 									Radio(isCheckout).
 									Chosen() {
@@ -2891,11 +2895,12 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 					}
 				}, ui.PopoverMenuButtonOptions{
-					At:   ui.AnchorTopStart,
-					Self: ui.AnchorBottomStart,
+					At:   style.AnchorTopStart,
+					Self: style.AnchorBottomStart,
 				})
 
-				branchBtn := envControl(c.Key("footer-branch-"+threadID), "arrow.triangle.pull", branchDisplay, "Branch "+branch, "Branch: "+branch, true)
+				// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
+				branchBtn := envControl("arrow.triangle.pull", branchDisplay, "Branch "+branch, "Branch: "+branch, true)
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
 					for _, b := range branchChoices {
 						br := b
@@ -2927,8 +2932,8 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 					}
 				}, ui.PopoverMenuButtonOptions{
-					At:   ui.AnchorTopStart,
-					Self: ui.AnchorBottomStart,
+					At:   style.AnchorTopStart,
+					Self: style.AnchorBottomStart,
 				})
 			})
 
@@ -2939,7 +2944,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				deletions = diffStat.Deletions
 				files = diffStat.FilesChanged
 			}
-			diffChip := theme.ButtonFrame(c, "footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
+			diffChip := theme.ButtonFrame("footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
 				Padding(0, theme.Space6).
 				Tooltip("Open Diffs pane (⌘D)").
 				Label(fmt.Sprintf("Diff stat +%d -%d", additions, deletions))
@@ -2953,14 +2958,14 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 			})
 			diffChip.Children(func() {
-				theme.Icon(c, "doc.on.doc", 12, p.TextMuted)
-				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
-				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
+				theme.Icon("doc.on.doc", 12, p.TextMuted)
+				theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
+				theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
 				if files > 0 {
-					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d files", files), p.TextMuted)).SingleLine()
+					theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d files", files), p.TextMuted)).SingleLine()
 				}
 			})
-			})
+		})
 }
 
 func truncateLabel(s string, maxRunes int) string {

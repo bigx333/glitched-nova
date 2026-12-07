@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -90,9 +91,10 @@ func TestFileTabFallsBackToCrewWorktree(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tab := state.PaneTab{ID: "tab-rec", Kind: state.PaneFile, Title: "recommendation.md", Path: "docs/recommendation.md", Closable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, captainID, tab, "side", true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		mgr.RenderPane(st, captainID, tab, "side", true)
 	}, 1000, 700)
 
 	waitUntil(t, tt, "file loaded from crew worktree", func() bool {
@@ -147,9 +149,10 @@ func TestFileTabKeepsErrorWhenNoCrewHasTheFile(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tab := state.PaneTab{ID: "tab-missing", Kind: state.PaneFile, Title: "missing.md", Path: "docs/missing.md", Closable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, "thr-cap", tab, "side", true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		mgr.RenderPane(st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
 	waitUntil(t, tt, "error shown", func() bool {
 		return tt.HasText("not_found: lstat /wt/cap/docs/missing.md: no such file or directory")
@@ -172,9 +175,10 @@ func TestFileTabDoesNotFallBackOnNonNotFoundErrors(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tab := state.PaneTab{ID: "tab-denied", Kind: state.PaneFile, Title: "plan.md", Path: "docs/plan.md", Closable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, "thr-cap", tab, "side", true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		mgr.RenderPane(st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
 	waitUntil(t, tt, "permission error shown", func() bool {
 		return tt.HasText("internal: open /wt/cap/docs/plan.md: permission denied")
@@ -204,9 +208,10 @@ func TestFileTabStopsOnNonNotFoundCrewError(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tab := state.PaneTab{ID: "tab-crew-denied", Kind: state.PaneFile, Title: "plan.md", Path: "docs/plan.md", Closable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, "thr-cap", tab, "side", true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		mgr.RenderPane(st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
 	waitUntil(t, tt, "crew permission error shown", func() bool {
 		return tt.HasText("internal: open /wt/new/docs/plan.md: permission denied")
@@ -251,9 +256,10 @@ func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
 		mgr := panes.NewManager()
 		defer mgr.Close()
 		tab := state.PaneTab{ID: "tab-sub-rec", Kind: state.PaneFile, Title: "rec.md", Path: "docs/rec.md", Closable: true}
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			mgr.RenderPane(c, st, captainID, tab, "side", true)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, s.Color{})
+			mgr.RenderPane(st, captainID, tab, "side", true)
 		}, 1000, 700)
 
 		waitUntil(t, tt, "file loaded from subagent crew worktree", func() bool {
@@ -281,9 +287,9 @@ func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
 
 	t.Run("non_captain_subagent_child_via_thread_children", func(t *testing.T) {
 		const (
-			parentID      = "thr-parent"
-			parentRoot    = "/wt/parent"
-			subChildRoot  = "/wt/subchild"
+			parentID     = "thr-parent"
+			parentRoot   = "/wt/parent"
+			subChildRoot = "/wt/subchild"
 		)
 		now := time.Now()
 		backend := &rootedFSBackend{
@@ -307,9 +313,10 @@ func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
 		mgr := panes.NewManager()
 		defer mgr.Close()
 		tab := state.PaneTab{ID: "tab-sub-child", Kind: state.PaneFile, Title: "notes.md", Path: "notes.md", Closable: true}
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			mgr.RenderPane(c, st, parentID, tab, "side", true)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, s.Color{})
+			mgr.RenderPane(st, parentID, tab, "side", true)
 		}, 1000, 700)
 
 		waitUntil(t, tt, "file loaded from subagent child worktree", func() bool {

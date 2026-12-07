@@ -14,9 +14,10 @@ import (
 )
 
 func homeTester(st *state.AppState) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.HomeView(c, st)
+	return ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(st)
 	}, 1280, 900)
 }
 

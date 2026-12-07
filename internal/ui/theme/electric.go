@@ -7,19 +7,20 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
 
 // Signature Fast & Superfast (Ultrafast) electric colors from Glitched.
 var (
-	ElectricBlue   = ui.Hex("#60c3ff")
-	BoltGlow       = ui.Hex("#3b9eff")
-	BoltCore       = ui.Hex("#e8f7ff")
-	BoltCool       = ui.Hex("#7a4dff")
-	UltrafastColor = ui.Hex("#d946ef")
-	UltraHot       = ui.Hex("#fff5ff")
-	UltraCool      = ui.Hex("#a21caf")
+	ElectricBlue   = s.Hex("#60c3ff")
+	BoltGlow       = s.Hex("#3b9eff")
+	BoltCore       = s.Hex("#e8f7ff")
+	BoltCool       = s.Hex("#7a4dff")
+	UltrafastColor = s.Hex("#d946ef")
+	UltraHot       = s.Hex("#fff5ff")
+	UltraCool      = s.Hex("#a21caf")
 )
 
 //go:embed electric.kage
@@ -223,7 +224,7 @@ func drawElectricity(p *ui.Painter, u *electricUniforms, r ui.Rect, radius float
 		Float(u.beads, e.beads).Float(u.intensity, a*elBrightness).
 		Floats(u.sparkAt, e.sparkAt[:]...).Floats(u.sparkLife, e.sparkLife[:]...).Floats(u.sparkWalk, e.sparkWalk[:]...)
 	tint, hot, cool := BoltGlow, BoltCore, BoltCool
-	lightHot := ui.Hex("#1d6fe0")
+	lightHot := s.Hex("#1d6fe0")
 	if ultra {
 		tint, hot, cool = UltrafastColor, UltraHot, UltraCool
 		lightHot = UltraCool
@@ -240,7 +241,8 @@ func drawElectricity(p *ui.Painter, u *electricUniforms, r ui.Rect, radius float
 // control drawing Glitched's live electric.kage shader for "fast" (electric
 // blue) and "ultrafast" (violet-magenta plasma). It honors ReduceMotion and
 // draws a crisp static colored hairline glow when not GPU-accelerated.
-func ElectricBorder(c *ui.Context, speed string, since time.Time, radius float32) ui.Element {
+func ElectricBorder(speed string, since time.Time, radius float32) ui.Element {
+	c := ui.Current()
 	mode := strings.ToLower(strings.TrimSpace(speed))
 	if mode != "fast" && mode != "ultrafast" {
 		return ui.Element{}
@@ -250,15 +252,11 @@ func ElectricBorder(c *ui.Context, speed string, since time.Time, radius float32
 		radius = 7
 	}
 	reduce := c.Preferences().ReduceMotion
-	dark := Current(c).Dark
+	dark := Current().Dark
 	m := float32(elMargin - 1)
-	return ui.Box(c).
-		Absolute().
-		Top(-m).
-		Left(-m).
-		Right(-m).
-		Bottom(-m).
-		PassThrough().
+	return ui.Box().
+		Style(s.Position(s.Absolute), s.Top(-m), s.Left(-m), s.Right(-m), s.Bottom(-m)).
+		PassThrough(true).
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			u := loadElectricShader()
 			if !p.Accelerated() || u == nil {
@@ -299,8 +297,8 @@ func drawStaticElectricBorder(p *ui.Painter, r ui.Rect, inset, radius float32, d
 			core = UltrafastColor
 		}
 	} else if !dark {
-		core = ui.Hex("#1d6fe0")
+		core = s.Hex("#1d6fe0")
 	}
-	p.Stroke(inner, glow.Alpha(0.28), radius+1, 3)
-	p.Stroke(inner, core.Alpha(0.92), radius, 1.25)
+	p.Border(inner, glow.Alpha(0.28), 3, radius+1)
+	p.Border(inner, core.Alpha(0.92), 1.25, radius)
 }

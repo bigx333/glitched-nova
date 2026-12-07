@@ -3,6 +3,7 @@ package wind_test
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/wind"
@@ -53,8 +54,8 @@ func TestTextureLifecycleAndHeadlessDraw(t *testing.T) {
 
 	// Headless software Draw must be a safe no-op without panicking in both themes.
 	dark := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.Hex("#111113")).Draw(func(p *ui.Painter, r ui.Rect) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#111113"))).Draw(func(p *ui.Painter, r ui.Rect) {
 			tex.Draw(p, r, dark)
 		})
 	}, 480, 320)

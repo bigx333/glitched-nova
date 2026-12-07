@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
@@ -212,7 +213,7 @@ func entityAt(source string, i int, text string) int {
 
 func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyle, link int, alpha float32) {
 	th := sb.th
-	sp := ui.Span{Text: text, Font: th.Font, Size: th.FontSize, Weight: s.weight, Italic: s.italic, Strikethrough: s.strike, Underline: s.underline}
+	sp := ui.Span{Text: text, Style: mygostyle.Of(mygostyle.Font(th.Font), mygostyle.FontSize(th.FontSize), mygostyle.FontWeight(mygostyle.Weight(s.weight)), mygostyle.Italic(s.italic), mygostyle.Strikethrough(s.strike), mygostyle.Underline(s.underline))}
 	if s.size != 0 {
 		sp.Size = s.size
 	}
@@ -434,7 +435,7 @@ func (sb *spanBuilder) addLinkIcon(n *parser.Inline, s spanStyle, k int) {
 	}
 	p := sb.p
 	p.objects = append(p.objects, mathObject{rune: p.runes, src: n.Start, end: n.Start, draw: o.Draw})
-	sp := ui.Span{Text: "\uFFFC", Size: size, ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0)}
+	sp := ui.Span{Text: "\uFFFC", ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0), Style: mygostyle.FontSize(size)}
 	if sb.fade != nil {
 		p.fading = p.fading || sb.fade(n.Start) < 1
 	}
@@ -464,7 +465,7 @@ func (sb *spanBuilder) mathObject(n *parser.Inline, s spanStyle, link int) bool 
 	}
 	p := sb.p
 	p.objects = append(p.objects, mathObject{rune: p.runes, src: n.Start, end: n.End, draw: o.Draw})
-	sp := ui.Span{Text: "\uFFFC", Size: size, ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0)}
+	sp := ui.Span{Text: "\uFFFC", ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0), Style: mygostyle.FontSize(size)}
 	if sb.fade != nil {
 		sb.p.fading = sb.p.fading || sb.fade(n.Start) < 1
 	}

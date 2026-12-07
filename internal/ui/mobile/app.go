@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -31,6 +32,9 @@ const (
 	TabMachines = 3
 )
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.RefreshState is gone: .PullToRefresh(refreshing *ui.Signal[bool], fn)
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
 // shell, composer, bottom sheets, onboarding/pairing form, and takeover drafts.
 // Strictly zero transient ui.Element or *ui.Context values are stored.
@@ -344,7 +348,8 @@ func (s *Shell) HydrateCachedProviders(st *state.AppState) bool {
 // RootView renders the complete Glitched Nova mobile experience: either the
 // first-launch Hub pairing onboarding flow or the 4-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
-func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
+func RootView(st *state.AppState, s *Shell) ui.Element {
+	c := ui.Current()
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
@@ -357,7 +362,7 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 			delete(s.TakeoverMinimized, tid)
 		}
 	}
-	s.ensureMarkdownLinks(c, st)
+	s.ensureMarkdownLinks(st)
 	if s.DataDir != "" && !st.ProvidersLoaded {
 		if hk := mobileHubCacheKey(st); hk != s.cachedHubKey {
 			s.cachedHubKey = hk
@@ -374,48 +379,50 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 	}
 	st.DarkMode = dark
 
-	p := theme.ApplyThemeWithOverrides(c, dark, st.ResolvedThemeOverrides())
+	p := theme.ApplyThemeWithOverrides(dark, st.ResolvedThemeOverrides())
 
-	c.Root().Background(p.Canvas)
+	// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(style.Background(p.Canvas))
 	st.PruneExpiredToasts(c.Now())
 
-	root := ui.Column(c.Key("mobile-root")).
-		Fill().
-		Background(p.Canvas)
+	// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("mobile-root").
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Canvas))
 	theme.NoteGPU(root)
 
 	root.Children(func() {
 		if !st.IsRemoteHub() && st.Connection != state.ConnConnected {
-			renderOnboarding(c, st, s, p)
-			renderMobileToast(c, st, p, false, 12)
+			renderOnboarding(st, s, p)
+			renderMobileToast(st, p, false, 12)
 			return
 		}
 
 		pushedChat := s.ActiveThreadID != "" || s.ComposingNew
 		if pushedChat {
-			renderPushedThreadScreen(c, st, s, p)
+			renderPushedThreadScreen(st, s, p)
 		} else {
-			renderTopLevelShell(c, st, s, p)
+			renderTopLevelShell(st, s, p)
 		}
 
 		top, offset := s.toastPlace()
-		renderMobileToast(c, st, p, top, offset)
+		renderMobileToast(st, p, top, offset)
 	})
 
 	// Global bottom sheets always mount cleanly at root level.
-	renderModelSheet(c, st, s, p)
-	renderAccessSheet(c, st, s, p)
-	renderProjectHostSheet(c, st, s, p)
-	renderHubPairSheet(c, st, s, p)
-	renderNewSandboxSheet(c, st, s, p)
-	renderNewCaptainSheet(c, st, s, p)
-	renderSnoozeSheet(c, st, s, p)
-	renderCLIUpdateSheet(c, st, s, p)
+	renderModelSheet(st, s, p)
+	renderAccessSheet(st, s, p)
+	renderProjectHostSheet(st, s, p)
+	renderHubPairSheet(st, s, p)
+	renderNewSandboxSheet(st, s, p)
+	renderNewCaptainSheet(st, s, p)
+	renderSnoozeSheet(st, s, p)
+	renderCLIUpdateSheet(st, s, p)
 
 	return root
 }
 
-func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+func renderPushedThreadScreen(st *state.AppState, s *Shell, p theme.Palette) {
+	c := ui.Current()
 	goBack := func() {
 		mygo.Haptics.Selection()
 		s.ActiveThreadID = ""
@@ -425,6 +432,7 @@ func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p the
 
 	// Bind Escape / Android system back when no bottom sheet is intercepting it.
 	if !s.anySheetOpen() {
+		// TODO(mygo 1.0): c.OnShortcut is gone: ui.Shortcut(mods, key, fn), for as long as the component is shown; for the keys while the focus is inside an element, el.OnShortcut(mods, key, fn)
 		c.OnShortcut(0, ui.KeyEscape, goBack)
 	}
 
@@ -439,31 +447,29 @@ func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p the
 		}
 	}
 
-	navBar(c, p, "mobile-pushed-header", title, func() {
-		navIconButton(c, "mobile-back-btn", "Back", func() {
-			theme.Icon(c, "chevron.left", IconNav, p.Text)
+	navBar(p, "mobile-pushed-header", title, func() {
+		navIconButton("mobile-back-btn", "Back", func() {
+			theme.Icon("chevron.left", IconNav, p.Text)
 		}).OnClick(goBack)
 	}, func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(0, 10, 0, 0).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Padding(0, 10, 0, 0)).Children(func() {
 			if working {
-				theme.Dot(c, p.Accent)
+				theme.Dot(p.Accent)
 			}
 			if hostName != "" {
-				Label(c, Meta, hostName, p.TextSecondary).SingleLine().MaxWidth(navSideMax)
+				Label(Meta, hostName, p.TextSecondary).Style(style.SingleLine(true), style.MaxWidth(navSideMax))
 			}
 		})
 	})
 
-	ui.Box(c.Key("mobile-pushed-body")).
-		Grow(1).
-		Basis(0).
-		FillWidth().
+	ui.Box().Key("mobile-pushed-body").
+		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
 		Children(func() {
-			renderChatView(c, st, s, p, s.ActiveThreadID, false)
+			renderChatView(st, s, p, s.ActiveThreadID, false)
 		})
 }
 
-func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+func renderTopLevelShell(st *state.AppState, s *Shell, p theme.Palette) {
 	tabTitles := []string{"Inbox", "Chat", "Agents", "Machines"}
 	if s.ActiveTab < 0 || s.ActiveTab >= len(tabTitles) {
 		s.ActiveTab = TabInbox
@@ -479,9 +485,10 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 		}
 	}
 
-	navBar(c, p, "mobile-top-header", headerTitle, func() {
+	navBar(p, "mobile-top-header", headerTitle, func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.ActiveTab == TabChat && s.chatTabThreadID(st) != "" {
-			Button(c, "mobile-chat-new-btn", ButtonSpec{
+			Button("mobile-chat-new-btn", ButtonSpec{
 				Variant:     ButtonGhost,
 				Compact:     true,
 				Icon:        "square.and.pencil",
@@ -493,35 +500,33 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 				s.DraftText = ""
 			})
 		} else {
-			ui.Row(c.Key("mobile-header-logo")).Size(HitMin, HitMin).Center().Children(func() {
-				theme.AppLogo(c, 24)
+			ui.Row().Key("mobile-header-logo").Size(HitMin, HitMin).Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				theme.AppLogo(24)
 			})
 		}
 	}, func() {
-		ui.Row(c.Key("mobile-top-trailing")).AlignItems(ui.Center).Children(func() {
-			renderMobileCLIUpdateIcon(c, st, s, p)
-			renderHubStatusPill(c, st, s, p)
+		ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
+			renderMobileCLIUpdateIcon(st, s, p)
+			renderHubStatusPill(st, s, p)
 		})
 	})
 
-	ui.Box(c.Key(fmt.Sprintf("mobile-tab-content-%d", s.ActiveTab))).
-		Grow(1).
-		Basis(0).
-		FillWidth().
+	ui.Box().Key(fmt.Sprintf("mobile-tab-content-%d", s.ActiveTab)).
+		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
 		Children(func() {
 			switch s.ActiveTab {
 			case TabInbox:
-				renderInboxTab(c, st, s, p)
+				renderInboxTab(st, s, p)
 			case TabChat:
-				renderChatView(c, st, s, p, s.chatTabThreadID(st), true)
+				renderChatView(st, s, p, s.chatTabThreadID(st), true)
 			case TabAgents:
-				renderAgentsTab(c, st, s, p)
+				renderAgentsTab(st, s, p)
 			case TabMachines:
-				renderMachinesTab(c, st, s, p)
+				renderMachinesTab(st, s, p)
 			}
 		})
 
-	if tabBar(c, p, &s.ActiveTab, tabItems(st)) {
+	if tabBar(p, &s.ActiveTab, tabItems(st)) {
 		mygo.Haptics.Selection()
 	}
 }
@@ -534,46 +539,46 @@ const navSideMax float32 = 116
 // single-line title between the leading and trailing slots, and one hairline
 // toward the content. A title that fits is centered on the screen; a longer
 // one takes the room between the slots.
-func navBar(c *ui.Context, p theme.Palette, key, title string, leading, trailing func()) {
+func navBar(p theme.Palette, key, title string, leading, trailing func()) {
+	c := ui.Current()
 	const pad, gap = 6, 8
-	ui.Column(c.Key(key)).FillWidth().Background(p.Panel).Shrink(0).Role(ui.RoleGroup).Children(func() {
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(p.Panel), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
-		ui.Row(c).FillWidth().Height(NavBarHeight).AlignItems(ui.Center).PaddingX(pad).Gap(gap).Children(func() {
-			left = ui.Row(c).Shrink(0).Children(func() {
-				lead = ui.Row(c).AlignItems(ui.Center).Children(leading)
+		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, pad, 0, pad), style.Gap(gap)).Children(func() {
+			left = ui.Row().Style(style.NoShrink(true)).Children(func() {
+				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})
-			Label(c, NavTitle, title, p.Text).
-				Grow(1).
-				Basis(0).
-				MinWidth(0).
-				TextAlign(ui.Center).
-				SingleLine().
+			Label(NavTitle, title, p.Text).
+				Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.Center), style.SingleLine(true)).
 				Role(ui.RoleHeading).
 				Level(1)
-			right = ui.Row(c).Shrink(0).Justify(ui.End).Children(func() {
-				trail = ui.Row(c).AlignItems(ui.Center).Children(trailing)
+			right = ui.Row().Style(style.NoShrink(true), style.Justify(style.End)).Children(func() {
+				trail = ui.Row().Style(style.Align(style.Center)).Children(trailing)
 			})
 		})
 		// Centering needs both slots as wide as the wider one, measured on
 		// the frame before.
 		spec := typeScale[NavTitle]
-		titleW, _ := c.MeasureText(0, ui.Span{Text: title, Size: spec.Size, Weight: spec.Weight})
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		titleW, _ := c.MeasureText(0, ui.Span{Text: title, Style: style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight)))})
+		// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 		barW, _ := c.Size()
 		if side := max(lead.Bounds().W, trail.Bounds().W); 2*(side+pad+gap)+titleW <= barW {
 			left.MinWidth(side)
 			right.MinWidth(side)
 		}
-		theme.Divider(c)
+		theme.Divider()
 	})
 }
 
 // navIconButton builds a ghost icon button for a nav bar: a 36-point face in
 // a 44-point hit area. content draws the icon at IconNav.
-func navIconButton(c *ui.Context, key, label string, content func()) ui.Element {
-	return button(c, key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: label}, true, func(ui.Color) { content() })
+func navIconButton(key, label string, content func()) ui.Element {
+	return button(key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: label}, true, func(style.Color) { content() })
 }
 
-func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell, p theme.Palette) {
 	if st == nil {
 		return
 	}
@@ -596,12 +601,12 @@ func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p th
 		desc += "\n" + strings.Join(lines, "\n")
 	}
 
-	navIconButton(c, "mobile-cli-update-icon", "CLI updates icon", func() {
+	navIconButton("mobile-cli-update-icon", "CLI updates icon", func() {
 		if anyBusy {
-			theme.Spinner(c, 16, p.Accent)
+			theme.Spinner(16, p.Accent)
 			return
 		}
-		ui.Box(c).Size(IconNav, IconNav).Draw(func(pt *ui.Painter, r ui.Rect) {
+		ui.Box().Size(IconNav, IconNav).Draw(func(pt *ui.Painter, r ui.Rect) {
 			var path ui.Path
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			path.MoveTo(cx, cy-6).LineTo(cx, cy+5)
@@ -609,15 +614,11 @@ func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p th
 			path.Join(ui.RoundJoin).Cap(ui.RoundCap)
 			pt.StrokePath(&path, 1.7, p.TextSecondary)
 		})
-		ui.Box(c.Key("mobile-cli-update-dot")).
-			Absolute().
-			Top(6).
-			Right(6).
-			Size(7, 7).
-			Radius(3.5).
-			Background(p.Accent).
-			Border(1.5, p.Panel).
-			PassThrough()
+		// TODO(mygo 1.0): .Background(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Key("mobile-cli-update-dot").
+			Style(style.Position(style.Absolute), style.Top(6), style.Right(6), style.Radius(3.5), style.Background(p.Accent), style.BorderWidth(1.5), style.BorderColor(p.Panel)).Size(7, 7).
+			PassThrough(true)
 	}).
 		Description(desc).
 		Tooltip(desc).
@@ -630,7 +631,7 @@ func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p th
 
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
 // the hub name, with no outline and no fill.
-func renderHubStatusPill(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+func renderHubStatusPill(st *state.AppState, s *Shell, p theme.Palette) {
 	dot := p.Success
 	switch st.Connection {
 	case state.ConnReconnecting:
@@ -639,14 +640,8 @@ func renderHubStatusPill(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 		dot = p.Danger
 	}
 	label := st.ActiveHubLabel()
-	pill := ui.Row(c.Key("mobile-hub-pill")).
-		MinHeight(HitMin).
-		MinWidth(HitMin).
-		Padding(0, 10).
-		Gap(6).
-		AlignItems(ui.Center).
-		Justify(ui.End).
-		Radius(RadiusChip).
+	pill := ui.Row().Key("mobile-hub-pill").
+		Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 10), style.Gap(6), style.Align(style.Center), style.Justify(style.End), style.Radius(RadiusChip)).
 		Role(ui.RoleButton).
 		Label("Hub " + label).
 		OnClick(func() {
@@ -654,8 +649,8 @@ func renderHubStatusPill(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 			s.ActiveTab = TabMachines
 		})
 	PressFill(pill, p).Children(func() {
-		theme.Dot(c, dot)
-		Label(c, Meta, label, p.TextSecondary).SingleLine().MaxWidth(navSideMax)
+		theme.Dot(dot)
+		Label(Meta, label, p.TextSecondary).Style(style.SingleLine(true), style.MaxWidth(navSideMax))
 	})
 }
 
@@ -664,7 +659,7 @@ type tabItem struct {
 	label string
 	badge string
 	tone  theme.Tone // of the badge: amber for "needs you", neutral for other counts
-	icon  func(pt *ui.Painter, r ui.Rect, color ui.Color)
+	icon  func(pt *ui.Painter, r ui.Rect, color style.Color)
 }
 
 const (
@@ -679,17 +674,18 @@ const (
 // screens: the screen surface under one hairline, a 24-point icon over a
 // caption each. The active tab has an accent icon and a Text label. It
 // reports a new choice.
-func tabBar(c *ui.Context, p theme.Palette, selected *int, items []tabItem) bool {
-	theme.Divider(c)
+func tabBar(p theme.Palette, selected *int, items []tabItem) bool {
+	c := ui.Current()
+	theme.Divider()
+	// TODO(mygo 1.0): c.SafeArea() returns a ui.Reader[ui.Insets] in 1.0: read it with Get in a binding to follow it
 	_, _, bottom, _ := c.SafeArea()
 	// Down to the screen's edge, under the system's bar: the window's root
 	// keeps its content above it.
-	bar := ui.Row(c).
-		FillWidth().
-		Background(p.Panel).
-		Padding(0, 0, bottom, 0).
-		Margin(0, 0, -bottom, 0).
-		Shrink(0).
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Padding(bottom) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Margin(-bottom) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	bar := ui.Row().
+		Style(style.Width(style.Fill), style.Background(p.Panel), style.Padding(0, 0, bottom, 0), style.Margin(0, 0, -bottom, 0), style.NoShrink(true)).
 		Role(ui.RoleTabList)
 	if bottom > keyboardInset {
 		bar.Hidden(true)
@@ -703,26 +699,22 @@ func tabBar(c *ui.Context, p theme.Palette, selected *int, items []tabItem) bool
 			if on {
 				iconCol, labelCol = p.Accent, p.Text
 			}
-			item := ui.Column(c.Key(i)).
-				Grow(1).
-				Basis(0).
-				Height(TabBarHeight).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Gap(3).
+			item := ui.Column().Key(i).
+				Style(style.Grow(1), style.Basis(0), style.Height(TabBarHeight), style.Align(style.Center), style.Justify(style.Center), style.Gap(3)).
 				Role(ui.RoleTab).
 				Label(it.label).
 				Checked(on)
 			item.Children(func() {
-				ui.Box(c).Size(IconTab, IconTab).
+				ui.Box().Size(IconTab, IconTab).
 					Draw(func(pt *ui.Painter, r ui.Rect) { it.icon(pt, r, iconCol) }).
 					Children(func() {
 						if it.badge != "" {
-							tabBadge(c, p, it)
+							tabBadge(p, it)
 						}
 					})
-				Label(c, Caption, it.label, labelCol).NoWrap()
+				Label(Caption, it.label, labelCol).Style(style.NoWrap(true))
 			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if item.Clicked() && !on {
 				*selected = i
 				changed = true
@@ -734,26 +726,19 @@ func tabBar(c *ui.Context, p theme.Palette, selected *int, items []tabItem) bool
 
 // tabBadge builds the count on a tab icon: an opaque tonal fill, ringed in
 // the bar's surface so it reads over the icon's strokes.
-func tabBadge(c *ui.Context, p theme.Palette, it tabItem) {
+func tabBadge(p theme.Palette, it tabItem) {
 	ink, fill := p.TextSecondary, theme.Over(p.SurfacePressed, p.Panel)
 	if it.tone != theme.ToneNeutral {
 		t := p.Tone(it.tone)
 		ink, fill = t.Ink, theme.Over(t.Solid.Alpha(0.2), p.Panel)
 	}
-	ui.Row(c).
-		Absolute().
-		Top(-6).
-		Left(IconTab-10).
-		Height(18).
-		MinWidth(18).
-		Padding(0, 4).
-		Center().
-		Radius(9).
-		Background(fill).
-		Border(1.5, p.Panel).
-		PassThrough().
+	// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().
+		Style(style.Position(style.Absolute), style.Top(-6), style.Left(IconTab-10), style.Height(18), style.MinWidth(18), style.Padding(0, 4), style.Align(style.Center), style.Justify(style.Center), style.Radius(9), style.Background(fill), style.BorderWidth(1.5), style.BorderColor(p.Panel)).
+		PassThrough(true).
 		Children(func() {
-			theme.Tabular(Caption.Apply(ui.Text(c, it.badge))).FontSize(badgeTextSize).LetterSpacing(0).TextColor(ink).NoWrap()
+			theme.Tabular(Caption.Apply(ui.Text(it.badge))).FontSize(badgeTextSize).LetterSpacing(0).TextColor(ink).NoWrap()
 		})
 }
 
@@ -835,8 +820,8 @@ func tabItems(st *state.AppState) []tabItem {
 	}
 }
 
-func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.Rect, color ui.Color) {
-	return func(pt *ui.Painter, r ui.Rect, color ui.Color) {
+func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.Rect, color style.Color) {
+	return func(pt *ui.Painter, r ui.Rect, color style.Color) {
 		var path ui.Path
 		build(&path, r)
 		path.Join(ui.RoundJoin).Cap(ui.RoundCap)
@@ -844,56 +829,52 @@ func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.
 	}
 }
 
-func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+func renderOnboarding(st *state.AppState, s *Shell, p theme.Palette) {
 	if !s.HubsFetched && st.Hubs != nil {
 		s.HubsFetched = true
 		st.RefreshHubs()
 	}
 
 	const logo = 56
-	ui.Box(c.Key("mobile-onboarding-wrap")).Fill().Children(func() {
-		ui.Scroll(c.Key("mobile-onboarding-scroll")).Fill().Children(func() {
-			ui.Column(c).
-				FillWidth().
-				AlignItems(ui.Center).
-				Padding(32, ScreenMargin, 32, ScreenMargin).
+	ui.Box().Key("mobile-onboarding-wrap").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.ScrollView().Key("mobile-onboarding-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().
+				Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(32, ScreenMargin, 32, ScreenMargin)).
 				Children(func() {
-					ui.Column(c).
-						FillWidth().
-						MaxWidth(440).
-						Gap(GroupGap).
+					ui.Column().
+						Style(style.Width(style.Fill), style.MaxWidth(440), style.Gap(GroupGap)).
 						Children(func() {
-							ui.Column(c).FillWidth().Padding(0, 4).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Padding(0, 4)).Children(func() {
 								glow := float32(0.3)
 								if !p.Dark {
 									glow = 0.2
 								}
 								accent := p.Accent
-								ui.Box(c).
+								ui.Box().
 									Size(logo, logo).
-									Margin(0, 0, 20, 0).
+									Style(style.Margin(0, 0, 20, 0)).
 									Draw(func(pt *ui.Painter, r ui.Rect) {
 										theme.DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, logo*1.5, accent, glow)
 									}).
 									Children(func() {
-										theme.AppLogo(c, logo)
+										theme.AppLogo(logo)
 									})
-								Label(c, LargeTitle, "Connect to Glitched Nova", p.Text).
+								Label(LargeTitle, "Connect to Glitched Nova", p.Text).
 									Role(ui.RoleHeading).
 									Level(1)
-								Label(c, Body, "Pair with your remote VPS or Mac hub to run agents from your phone.", p.TextSecondary).
-									LineHeight(1.4).
-									Margin(8, 0, 0, 0)
+								Label(Body, "Pair with your remote VPS or Mac hub to run agents from your phone.", p.TextSecondary).
+									Style(style.LineHeight(1.4), style.Margin(8, 0, 0, 0))
 							})
 
-							renderHubConnectForm(c, st, s, p, "onboard", false)
+							renderHubConnectForm(st, s, p, "onboard", false)
 
+							// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 							if len(st.SavedHubs) > 0 {
-								ui.Column(c).FillWidth().Margin(8, 0, 0, 0).Children(func() {
-									SectionLabel(c, theme.SectionLabelSpec{Title: "Saved hubs"})
-									Group(c, func() {
+								ui.Column().Style(style.Width(style.Fill), style.Margin(8, 0, 0, 0)).Children(func() {
+									SectionLabel(theme.SectionLabelSpec{Title: "Saved hubs"})
+									Group(func() {
 										for _, hub := range st.SavedHubs {
-											GroupRow(c, "onboard-saved-"+hub.ID, GroupRowSpec{
+											GroupRow("onboard-saved-"+hub.ID, GroupRowSpec{
 												Title:    nonEmpty(hub.Name, hub.ID),
 												Subtitle: nonEmpty(hub.Address, hub.Hostname),
 												Chevron:  true,
@@ -910,20 +891,20 @@ func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 	})
 }
 
-func renderHubConnectForm(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, prefix string, inSheet bool) {
-	ui.Column(c.Key(prefix + "-hub-form")).FillWidth().Gap(16).Children(func() {
-		renderSegmentedControl(c, prefix+"-mode", p, s.HubConnectMode, []string{"Pair with code", "URL + Token"}, func(idx int) {
+func renderHubConnectForm(st *state.AppState, s *Shell, p theme.Palette, prefix string, inSheet bool) {
+	ui.Column().Key(prefix+"-hub-form").Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+		renderSegmentedControl(prefix+"-mode", p, s.HubConnectMode, []string{"Pair with code", "URL + Token"}, func(idx int) {
 			s.HubConnectMode = idx
 		})
 
-		Field(c, prefix+"-url", &s.HubURL, FieldSpec{Label: "Hub URL"}).
+		Field(prefix+"-url", &s.HubURL, FieldSpec{Label: "Hub URL"}).
 			Placeholder("https://vps.tailnet:3773").
 			Keyboard(ui.KeyboardURL).
 			Capitalize(ui.CapitalizeNone).
 			Autocorrect(false)
 
 		if s.HubConnectMode == 0 {
-			Field(c, prefix+"-code", &s.HubPairingCode, FieldSpec{Label: "Pairing code"}).
+			Field(prefix+"-code", &s.HubPairingCode, FieldSpec{Label: "Pairing code"}).
 				Placeholder("NOVA-XXXX-XXXX").
 				Capitalize(ui.CapitalizeCharacters).
 				Autocorrect(false)
@@ -932,8 +913,8 @@ func renderHubConnectForm(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 			if s.HubTokenRevealed {
 				toggleLbl = "Hide"
 			}
-			tokIn := Field(c, prefix+"-token", &s.HubToken, FieldSpec{Label: "Access token", Trailing: func() {
-				Button(c, prefix+"-token-toggle", ButtonSpec{
+			tokIn := Field(prefix+"-token", &s.HubToken, FieldSpec{Label: "Access token", Trailing: func() {
+				Button(prefix+"-token-toggle", ButtonSpec{
 					Variant:     ButtonGhost,
 					Compact:     true,
 					Label:       toggleLbl,
@@ -950,7 +931,7 @@ func renderHubConnectForm(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 			}
 		}
 
-		Field(c, prefix+"-name", &s.HubName, FieldSpec{Label: "Hub name (optional)"}).
+		Field(prefix+"-name", &s.HubName, FieldSpec{Label: "Hub name (optional)"}).
 			Placeholder("Production VPS").
 			Label("Hub name")
 
@@ -959,21 +940,20 @@ func renderHubConnectForm(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 			if s.HubStatusIsErr {
 				tone = theme.ToneDanger
 			}
-			Notice(c, tone, s.HubStatusMsg)
+			Notice(tone, s.HubStatusMsg)
 		}
 
 		btnLabel := "Connect"
 		if s.HubConnectBusy {
 			btnLabel = "Connecting…"
 		}
-		Button(c, prefix+"-connect-btn", ButtonSpec{
+		Button(prefix+"-connect-btn", ButtonSpec{
 			Variant:  ButtonPrimary,
 			Label:    btnLabel,
 			Loading:  s.HubConnectBusy,
 			Disabled: s.HubConnectBusy,
 		}).
-			FillWidth().
-			Margin(4, 0, 0, 0).
+			Style(style.Width(style.Fill), style.Margin(4, 0, 0, 0)).
 			OnClick(func() {
 				submitHubConnect(st, s, inSheet)
 			})
@@ -1103,12 +1083,12 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 }
 
 // renderSegmentedControl builds the neutral Segmented from plain labels.
-func renderSegmentedControl(c *ui.Context, key string, _ theme.Palette, selected int, labels []string, onSelect func(int)) {
+func renderSegmentedControl(key string, _ theme.Palette, selected int, labels []string, onSelect func(int)) {
 	segments := make([]Segment, len(labels))
 	for i, lbl := range labels {
 		segments[i].Label = lbl
 	}
-	Segmented(c, key, selected, segments, onSelect)
+	Segmented(key, selected, segments, onSelect)
 }
 
 func (s *Shell) clarifyOtherPtr(key string) *string {
@@ -1144,13 +1124,15 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 
 // renderMobileToast builds the latest toast as a Popover pill, offset points
 // from the top or the bottom of the screen.
-func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette, top bool, offset float32) {
+func renderMobileToast(st *state.AppState, p theme.Palette, top bool, offset float32) {
+	c := ui.Current()
 	now := c.Now()
 
 	if len(st.Toasts) > 0 {
 		latest := st.Toasts[len(st.Toasts)-1]
 		if !latest.ExpiresAt.IsZero() {
 			if rem := latest.ExpiresAt.Sub(now); rem > 0 {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(rem)
 			}
 		}
@@ -1158,17 +1140,16 @@ func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette, top b
 
 	// Keep the pass-through toast slot mounted even when empty so enter and
 	// exit animations play cleanly for the first and last toast.
-	slot := ui.Column(c.Key("mobile-toast-slot")).
-		Absolute().
-		Left(ScreenMargin).
-		Right(ScreenMargin).
-		AlignItems(ui.Center).
-		PassThrough()
+	slot := ui.Column().Key("mobile-toast-slot").
+		Style(style.Position(style.Absolute), style.Left(ScreenMargin), style.Right(ScreenMargin), style.Align(style.Center)).
+		PassThrough(true)
 	from := float32(16)
 	if top {
+		// TODO(mygo 1.0): .Top is an attribute now: put s.Top(…) in the element's Style, given a signal or a function of the state
 		slot.Top(offset)
 		from = -from
 	} else {
+		// TODO(mygo 1.0): .Bottom is an attribute now: put s.Bottom(…) in the element's Style, given a signal or a function of the state
 		slot.Bottom(offset)
 	}
 	slot.Children(func() {
@@ -1185,16 +1166,16 @@ func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette, top b
 		case state.ToastError:
 			tone = theme.ToneDanger
 		}
-		toast := ui.Row(c.Key("mobile-toast-"+latest.ID)).
-			MinHeight(HitMin).
-			Padding(10, 20, 10, 16).
-			Gap(10).
-			AlignItems(ui.Center).
+		toast := ui.Row().Key("mobile-toast-"+latest.ID).
+			Style(style.MinHeight(HitMin), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
 			OnClick(func() {
 				st.DismissToast(latest.ID)
 			})
 		theme.PopoverSurface(toast, p).Radius(HitMin / 2)
-		if !theme.ReduceMotion(c) {
+		if !theme.ReduceMotion() {
+			// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+			// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
+			// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
 			toast.Transition(ui.ElementTransition{
 				Duration:     theme.MotionSlow,
 				Ease:         theme.EaseOut,
@@ -1205,13 +1186,13 @@ func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette, top b
 			})
 		}
 		toast.Children(func() {
-			theme.Dot(c, p.Tone(tone).Solid)
-			ui.Column(c).Shrink(1).MinWidth(0).Gap(1).Children(func() {
+			theme.Dot(p.Tone(tone).Solid)
+			ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 				if latest.Title != "" {
-					Label(c, Body, latest.Title, p.Text).MaxLines(1)
+					Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
 				}
 				if latest.Body != "" {
-					Label(c, Meta, latest.Body, p.TextSecondary).MaxLines(2)
+					Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
 				}
 			})
 		})
@@ -1224,7 +1205,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen
 }
 
-func (s *Shell) ensureMarkdownLinks(c *ui.Context, st *state.AppState) {
+func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
+	c := ui.Current()
 	if s == nil || st == nil {
 		return
 	}
@@ -1232,6 +1214,7 @@ func (s *Shell) ensureMarkdownLinks(c *ui.Context, st *state.AppState) {
 		return
 	}
 	s.markdownBoundState = st
+	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 	services := c.Services()
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
@@ -1650,22 +1633,24 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 	})
 }
 
-func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+func renderCLIUpdateSheet(st *state.AppState, s *Shell, p theme.Palette) {
+	c := ui.Current()
+	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 	services := c.Services()
 	outdated := st.OutdatedCLIUpdates()
 	wantOpen := st.ShowCLIUpdatePopup && len(outdated) > 0
 	s.CLIUpdateSheetOpen = wantOpen
 
-	Sheet(c, &s.CLIUpdateSheetOpen, SheetSpec{
+	Sheet(&s.CLIUpdateSheetOpen, SheetSpec{
 		Detents:  []float32{0.78},
 		Title:    "CLI updates available",
 		Subtitle: "Newer provider CLIs are available across your connected servers.",
 	}, func() {
-		ui.Scroll(c.Key("mobile-cli-updates-scroll")).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(0, ScreenMargin, 24, ScreenMargin).Children(func() {
-				Group(c, func() {
+		ui.ScrollView().Key("mobile-cli-updates-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin)).Children(func() {
+				Group(func() {
 					for _, u := range outdated {
-						renderCLIUpdateRow(c, st, p, services, u)
+						renderCLIUpdateRow(st, p, services, u)
 					}
 				})
 			})
@@ -1679,9 +1664,10 @@ func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 	}
 }
 
+// TODO(mygo 1.0): ui.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 // renderCLIUpdateRow builds one outdated CLI in the update sheet: what and
 // where it is, the version step, and its one action.
-func renderCLIUpdateRow(c *ui.Context, st *state.AppState, p theme.Palette, services ui.Services, u protocol.CLIUpdateStatus) {
+func renderCLIUpdateRow(st *state.AppState, p theme.Palette, services ui.Services, u protocol.CLIUpdateStatus) {
 	key := st.CLIUpdateKey(u.HostID, u.Provider)
 	busy := st.CLIUpdateBusy[key]
 	needsIdle := st.CLIUpdateNeedsIdle[key]
@@ -1692,10 +1678,10 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, p theme.Palette, serv
 		where += " · " + verDiff
 	}
 
-	ui.Column(c.Key("cli-upd-card-" + key)).FillWidth().Children(func() {
-		GroupRow(c, nil, GroupRowSpec{
+	ui.Column().Key("cli-upd-card-" + key).Style(style.Width(style.Fill)).Children(func() {
+		GroupRow(nil, GroupRowSpec{
 			Static:   true,
-			Leading:  func() { theme.ProviderTile(c, u.Provider, leadingSlot) },
+			Leading:  func() { theme.ProviderTile(u.Provider, leadingSlot) },
 			Title:    theme.LabName(u.Provider),
 			Subtitle: where,
 			Trailing: func() {
@@ -1706,7 +1692,7 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, p theme.Palette, serv
 				if busy {
 					lbl = "Updating…"
 				}
-				Button(c, "cli-upd-btn-"+key, ButtonSpec{
+				Button("cli-upd-btn-"+key, ButtonSpec{
 					Variant:     ButtonTonal,
 					Compact:     true,
 					Label:       lbl,
@@ -1722,23 +1708,16 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, p theme.Palette, serv
 		if u.Manual == "" && !needsIdle && errMsg == "" {
 			return
 		}
-		ui.Column(c).
-			FillWidth().
-			Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4).
-			Gap(8).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4), style.Gap(8)).
 			Children(func() {
 				if u.Manual != "" {
-					ui.Row(c).
-						FillWidth().
-						MinHeight(HitMin).
-						Padding(0, 0, 0, 12).
-						Margin(0, 0, 0, 4).
-						AlignItems(ui.Center).
-						Radius(RadiusChip).
-						Background(p.CodeBg).
+					// TODO(mygo 1.0): .Background(p.CodeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Row().
+						Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(0, 0, 0, 12), style.Margin(0, 0, 0, 4), style.Align(style.Center), style.Radius(RadiusChip), style.Background(p.CodeBg)).
 						Children(func() {
-							Label(c, Mono, u.Manual, p.TextSecondary).Grow(1).Basis(0).MinWidth(0).MaxLines(2)
-							Button(c, "cli-copy-"+key, ButtonSpec{
+							Label(Mono, u.Manual, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
+							Button("cli-copy-"+key, ButtonSpec{
 								Variant:     ButtonGhost,
 								Compact:     true,
 								Icon:        "doc.on.doc",
@@ -1751,18 +1730,19 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, p theme.Palette, serv
 						})
 				}
 				if needsIdle {
-					Notice(c, theme.ToneWarning, "Runs are active on this server. Schedule update when idle.")
+					Notice(theme.ToneWarning, "Runs are active on this server. Schedule update when idle.")
 				}
 				if errMsg != "" {
-					Notice(c, theme.ToneDanger, errMsg)
+					Notice(theme.ToneDanger, errMsg)
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if u.Manual == "" && needsIdle {
 					lbl := "Update when idle"
 					if busy {
 						lbl = "Scheduling…"
 					}
-					ui.Row(c).Children(func() {
-						Button(c, "cli-idle-"+key, ButtonSpec{
+					ui.Row().Children(func() {
+						Button("cli-idle-"+key, ButtonSpec{
 							Variant:     ButtonTonal,
 							Tone:        theme.ToneWarning,
 							Compact:     true,

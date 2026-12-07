@@ -3,21 +3,22 @@ package theme
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // EffortSpectrum is the Oklab effort ramp from blue (Low) through violet
 // (Medium) and magenta (High) to red (Max).
 var EffortSpectrum = []ui.GradientStop{
-	{Color: ui.Hex("#2563eb"), At: 0},
-	{Color: ui.Hex("#7c3aed"), At: 0.4},
-	{Color: ui.Hex("#db2777"), At: 0.72},
-	{Color: ui.Hex("#ef4444"), At: 1},
+	{Color: style.Hex("#2563eb"), At: 0},
+	{Color: style.Hex("#7c3aed"), At: 0.4},
+	{Color: style.Hex("#db2777"), At: 0.72},
+	{Color: style.Hex("#ef4444"), At: 1},
 }
 
 // EffortColor is the tint of a reasoning effort level, for its chip and its
 // slider stop. An unknown level takes the Medium violet.
-func EffortColor(effort string, dark bool) ui.Color {
+func EffortColor(effort string, dark bool) style.Color {
 	light, night := "#7c3aed", "#a78bfa"
 	switch effort {
 	case "instant":
@@ -32,9 +33,9 @@ func EffortColor(effort string, dark bool) ui.Color {
 		light, night = "#dc2626", "#f87171"
 	}
 	if dark {
-		return ui.Hex(night)
+		return style.Hex(night)
 	}
-	return ui.Hex(light)
+	return style.Hex(light)
 }
 
 // EffortGlowStrength is how strongly a model control glows at a reasoning
@@ -55,7 +56,8 @@ func EffortGlowStrength(effort string) float32 {
 // call it inside the control's children. host carries the fade and the turn;
 // strength 0 fades the border out. spin turns the gradient (Max effort) unless
 // reduce motion is on. blurred adds the soft glow layers, for GPU painters.
-func EffortGlow(c *ui.Context, host ui.Element, strength float32, spin, blurred bool, radius float32) {
+func EffortGlow(host ui.Element, strength float32, spin, blurred bool, radius float32) {
+	c := ui.Current()
 	k := host.AnimateTo("effort-glow", strength, ui.Animation{Duration: 250 * time.Millisecond, Ease: EaseOut})
 	if k < 0.01 {
 		return
@@ -80,18 +82,14 @@ func EffortGlow(c *ui.Context, host ui.Element, strength float32, spin, blurred 
 		layers = layers[:1]
 	}
 	for _, l := range layers {
-		ui.Box(c).
-			Absolute().
-			Top(-1).
-			Left(-1).
-			Right(-1).
-			Bottom(-1).
-			PassThrough().
-			Radius(radius+1).
-			Border(l.width, ui.Color{}).
+		// TODO(mygo 1.0): .Border(l.width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Opacity(k * l.alpha) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): a border's gradient is an attribute in 1.0 (ui.BorderGradient(ui.ConicGradient{…}))
+		ui.Box().
+			Style(style.Position(style.Absolute), style.Top(-1), style.Left(-1), style.Right(-1), style.Bottom(-1), style.Radius(radius+1), style.BorderWidth(l.width), style.BorderColor(style.Transparent), style.Opacity(k*l.alpha)).PassThrough(true).
 			BorderConicGradient(g).
-			Blur(l.blur).
-			Opacity(k * l.alpha)
+			Blur(l.blur)
+
 	}
 }
 
@@ -99,13 +97,13 @@ const zapStrikeTime = 450 * time.Millisecond
 
 // ZapIcon draws the speed bolt. With strike, a filled bolt flashes a
 // lightning strike for a moment after changedAt, unless reduce motion is on.
-func ZapIcon(c *ui.Context, key string, size float32, ultra, filled bool, col ui.Color, changedAt time.Time, strike bool) ui.Element {
-	box := ui.Box(c.Key(key)).
+func ZapIcon(key string, size float32, ultra, filled bool, col style.Color, changedAt time.Time, strike bool) ui.Element {
+	c := ui.Current()
+	box := ui.Box().Key(key).
 		Size(size+1, size+1).
-		Center().
-		Shrink(0).
+		Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 		Children(func() {
-			ui.Icon(c, ZapSVG(filled)).Size(size, size).TextColor(col)
+			ui.Icon(ZapSVG(filled)).Size(size, size).Style(style.TextColor(col))
 		})
 	if strike && filled && !c.Preferences().ReduceMotion && !changedAt.IsZero() && c.Now().Sub(changedAt) < zapStrikeTime {
 		box.DrawOver(func(p *ui.Painter, r ui.Rect) {

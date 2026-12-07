@@ -77,8 +77,8 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 	}
 
 	var tt *ui.Tester
-	tt = ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt = ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	now := tt.Now()
@@ -183,8 +183,8 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 		{ID: "th-done", Title: "Already done", Disposition: protocol.DispositionSettled, Settled: true},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	if !tt.HasText("Captains") || !tt.HasText("Ops Captain") {
@@ -254,8 +254,8 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 		{ID: "th-1", ProviderID: "claude", Title: "Triage alert", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// 1. Hover over the Inbox row -> quick actions appear; open Snooze popover and verify exact Glitched copy.
@@ -372,8 +372,8 @@ func TestWindBackgroundToggleReseedWakeAndHeadlessSafety(t *testing.T) {
 	st := seedTestState()
 	st.Preferences.WindBackground = false
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 	assertValidShellImage(t, tt.Image())
 
@@ -463,8 +463,8 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 		t.Fatal("expected HasUndismissedCLIUpdates()=true")
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	if tt.HasText("Update all") || tt.HasText("3 outdated CLIs across your connected servers") || tt.HasText("Dismiss") {
@@ -612,8 +612,8 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 
 func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// Push toast -> enters cleanly and animates across frames without panic.
@@ -651,8 +651,8 @@ func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 
 func TestSidebarExcludesThemeControlsAndKeepsSettings(t *testing.T) {
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// 1. Neither Light nor Dark mode renders a theme toggle in the left sidebar footer.

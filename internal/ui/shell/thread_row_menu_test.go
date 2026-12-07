@@ -12,8 +12,8 @@ import (
 // the pointer leaves the row on the way to an item and the menu must stay open.
 func TestSidebarThreadActionsMenuSurvivesPointerLeavingRow(t *testing.T) {
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1440, 900)
 
 	row, ok := tt.Find("Native shell foundation")

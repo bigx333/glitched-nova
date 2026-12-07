@@ -174,19 +174,19 @@ var keyTokenTable = map[string]ui.Key{
 	"=": ui.KeyEqual, "+": ui.KeyEqual, "equal": ui.KeyEqual, "equals": ui.KeyEqual, "plus": ui.KeyEqual,
 	"enter": ui.KeyEnter, "return": ui.KeyEnter, "↵": ui.KeyEnter, "↩": ui.KeyEnter,
 	"esc": ui.KeyEscape, "escape": ui.KeyEscape,
-	"tab":       ui.KeyTab,
-	"space":     ui.KeySpace, "spacebar": ui.KeySpace,
+	"tab":   ui.KeyTab,
+	"space": ui.KeySpace, "spacebar": ui.KeySpace,
 	"backspace": ui.KeyBackspace, "bksp": ui.KeyBackspace,
-	"delete":    ui.KeyDelete, "del": ui.KeyDelete,
-	"insert":    ui.KeyInsert, "ins": ui.KeyInsert,
-	"home":      ui.KeyHome,
-	"end":       ui.KeyEnd,
-	"pageup":    ui.KeyPageUp, "pgup": ui.KeyPageUp,
-	"pagedown":  ui.KeyPageDown, "pgdn": ui.KeyPageDown,
-	"left":      ui.KeyLeft, "arrowleft": ui.KeyLeft,
-	"right":     ui.KeyRight, "arrowright": ui.KeyRight,
-	"up":        ui.KeyUp, "arrowup": ui.KeyUp,
-	"down":      ui.KeyDown, "arrowdown": ui.KeyDown,
+	"delete": ui.KeyDelete, "del": ui.KeyDelete,
+	"insert": ui.KeyInsert, "ins": ui.KeyInsert,
+	"home":   ui.KeyHome,
+	"end":    ui.KeyEnd,
+	"pageup": ui.KeyPageUp, "pgup": ui.KeyPageUp,
+	"pagedown": ui.KeyPageDown, "pgdn": ui.KeyPageDown,
+	"left": ui.KeyLeft, "arrowleft": ui.KeyLeft,
+	"right": ui.KeyRight, "arrowright": ui.KeyRight,
+	"up": ui.KeyUp, "arrowup": ui.KeyUp,
+	"down": ui.KeyDown, "arrowdown": ui.KeyDown,
 	"f1": ui.KeyF1, "f2": ui.KeyF2, "f3": ui.KeyF3, "f4": ui.KeyF4,
 	"f5": ui.KeyF5, "f6": ui.KeyF6, "f7": ui.KeyF7, "f8": ui.KeyF8,
 	"f9": ui.KeyF9, "f10": ui.KeyF10, "f11": ui.KeyF11, "f12": ui.KeyF12,
@@ -227,9 +227,11 @@ func hasBlockingShellOverlay(st *state.AppState) bool {
 // HandleGlobalShortcuts dynamically binds Nova's macOS keyboard shortcuts from
 // st.Preferences.Shortcuts (falling back to defaultShortcutSpecs) so rebinding
 // a shortcut in Settings immediately takes effect in RootView.
-func HandleGlobalShortcuts(c *ui.Context, st *state.AppState) {
+func HandleGlobalShortcuts(st *state.AppState) {
+	c := ui.Current()
 	triggered := func(action string) bool {
 		mods, key, ok := ResolveShortcut(st, action)
+		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 		return ok && c.Shortcut(mods, key)
 	}
 

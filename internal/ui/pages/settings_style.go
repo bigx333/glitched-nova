@@ -1,6 +1,7 @@
 package pages
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
@@ -15,25 +16,22 @@ const settingsDescWidth float32 = 440
 
 // setGroupTitle builds the Title heading above a settings group, with
 // optional actions at its right edge.
-func setGroupTitle(c *ui.Context, title string, trailing func()) ui.Element {
-	return ui.Row(c).
-		FillWidth().
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Padding(theme.Space12, theme.Space4, 0, theme.Space4).
-		Gap(theme.Space8).
+func setGroupTitle(title string, trailing func()) ui.Element {
+	return ui.Row().
+		Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(theme.Space12, theme.Space4, 0, theme.Space4), s.Gap(theme.Space8)).
 		Children(func() {
-			theme.Label(c, theme.Title, title, ui.Color{}).SingleLine()
+			theme.Label(theme.Title, title, s.Color{}).SingleLine()
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if trailing != nil {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(trailing)
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(trailing)
 			}
 		})
 }
 
 // setCard builds a group card whose rows are separated by hairlines.
-func setCard(c *ui.Context, key string, children func()) ui.Element {
-	p := theme.Current(c)
-	return theme.CardSurface(ui.Column(c.Key(key)), p).
+func setCard(key string, children func()) ui.Element {
+	p := theme.Current()
+	return theme.CardSurface(ui.Column().Key(key), p).
 		FillWidth().
 		Dividers(theme.HairlineWidth, p.Hairline).
 		Clip().
@@ -41,59 +39,57 @@ func setCard(c *ui.Context, key string, children func()) ui.Element {
 }
 
 // setBox builds a padded card for free-form content: lists, charts, forms.
-func setBox(c *ui.Context, key string) ui.Element {
-	return theme.CardSurface(ui.Column(c.Key(key)), theme.Current(c)).
+func setBox(key string) ui.Element {
+	return theme.CardSurface(ui.Column().Key(key), theme.Current()).
 		FillWidth().
 		Padding(theme.Space16).
 		Gap(theme.Space12)
 }
 
 // setInset builds a well inside a card: a sub-form or a nested list.
-func setInset(c *ui.Context, key string) ui.Element {
-	p := theme.Current(c)
-	return ui.Column(c.Key(key)).
-		FillWidth().
-		Padding(theme.Space12).
-		Gap(theme.Space8).
-		Radius(theme.RowRadius).
-		Background(p.Hover).
-		Border(theme.HairlineWidth, p.Hairline)
+func setInset(key string) ui.Element {
+	p := theme.Current()
+	// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Column().Key(key).
+		Style(s.Width(s.Fill), s.Padding(theme.Space12), s.Gap(theme.Space8), s.Radius(theme.RowRadius), s.Background(p.Hover), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Hairline))
 }
 
 // setBoxHeader builds the title line of a setBox: a BodyStrong title, an
 // optional Small description, and actions on the right.
-func setBoxHeader(c *ui.Context, title, desc string, trailing func()) ui.Element {
-	return ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-			theme.Label(c, theme.BodyStrong, title, ui.Color{}).SingleLine()
+func setBoxHeader(title, desc string, trailing func()) ui.Element {
+	return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
+			theme.Label(theme.BodyStrong, title, s.Color{}).SingleLine()
 			if desc != "" {
-				theme.Label(c, theme.Small, desc, theme.Current(c).TextSecondary).MaxWidth(settingsDescWidth)
+				theme.Label(theme.Small, desc, theme.Current().TextSecondary).MaxWidth(settingsDescWidth)
 			}
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if trailing != nil {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Children(trailing)
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(trailing)
 		}
 	})
 }
 
 // setButton builds a secondary button, or a danger ghost button when danger
 // is set. A destructive action fills only on its final confirm.
-func setButton(c *ui.Context, key, icon, label string, danger bool, onClick func()) ui.Element {
+func setButton(key, icon, label string, danger bool, onClick func()) ui.Element {
 	v := theme.ButtonSecondary
 	if danger {
 		v = theme.ButtonDanger
 	}
-	return setAction(c, key, v, icon, label, onClick)
+	return setAction(key, v, icon, label, onClick)
 }
 
 // setPrimaryButton builds the accent button of a form or section.
-func setPrimaryButton(c *ui.Context, key, icon, label string, onClick func()) ui.Element {
-	return setAction(c, key, theme.ButtonPrimary, icon, label, onClick)
+func setPrimaryButton(key, icon, label string, onClick func()) ui.Element {
+	return setAction(key, theme.ButtonPrimary, icon, label, onClick)
 }
 
 // setAction builds a default-size button of any variant.
-func setAction(c *ui.Context, key string, v theme.ButtonVariant, icon, label string, onClick func()) ui.Element {
-	b := theme.Button(c, key, theme.ButtonSpec{Variant: v, Icon: icon, Label: label})
+func setAction(key string, v theme.ButtonVariant, icon, label string, onClick func()) ui.Element {
+	b := theme.Button(key, theme.ButtonSpec{Variant: v, Icon: icon, Label: label})
 	if onClick != nil {
 		b.OnClick(onClick)
 	}
@@ -101,37 +97,32 @@ func setAction(c *ui.Context, key string, v theme.ButtonVariant, icon, label str
 }
 
 // setField builds a settings text input; the key on c names it.
-func setField(c *ui.Context, value *string) ui.Element {
-	return theme.Field(c, value, theme.FieldSpec{})
+func setField(value *string) ui.Element {
+	return theme.Field(value, theme.FieldSpec{})
 }
 
 // setMonoField builds a text input for paths, commands and hex values.
-func setMonoField(c *ui.Context, value *string) ui.Element {
-	return theme.Field(c, value, theme.FieldSpec{Mono: true})
+func setMonoField(value *string) ui.Element {
+	return theme.Field(value, theme.FieldSpec{Mono: true})
 }
 
 // setFieldLabel builds the Caption label above a stacked form field.
-func setFieldLabel(c *ui.Context, text string) ui.Element {
-	return theme.Label(c, theme.Caption, text, ui.Color{})
+func setFieldLabel(text string) ui.Element {
+	return theme.Label(theme.Caption, text, s.Color{})
 }
 
 // setRows builds a list whose rows are separated by hairlines, for use
 // inside a setBox.
-func setRows(c *ui.Context, key string, children func()) ui.Element {
-	return ui.Column(c.Key(key)).
-		FillWidth().
-		Dividers(theme.HairlineWidth, theme.Current(c).Hairline).
+func setRows(key string, children func()) ui.Element {
+	return ui.Column().Key(key).
+		Style(s.Width(s.Fill)).
+		Dividers(s.Rule{Width: theme.HairlineWidth, Color: theme.Current().Hairline}).
 		Children(children)
 }
 
 // setListItem builds one row of a setRows list: content on the left,
 // trailing values and actions on the right.
-func setListItem(c *ui.Context, key string) ui.Element {
-	return ui.Row(c.Key(key)).
-		FillWidth().
-		MinHeight(theme.RowHeightPage).
-		Padding(theme.Space8, 0).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space12)
+func setListItem(key string) ui.Element {
+	return ui.Row().Key(key).
+		Style(s.Width(s.Fill), s.MinHeight(theme.RowHeightPage), s.Padding(theme.Space8, 0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12))
 }

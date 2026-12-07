@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -71,9 +72,10 @@ func TestComposerPromptSuggestionRegularThreadTabEscapeAndClick(t *testing.T) {
 		Text:     "Run the test suite",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
 
@@ -219,9 +221,10 @@ func TestComposerPromptSuggestionCaptainAndNeedsYouGuard(t *testing.T) {
 		Text:     "Check crew status",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, capID)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, capID)
 	}
 	tt := ui.NewTester(view, 980, 760)
 
@@ -292,9 +295,10 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 		Text:     "Inspect failing logs",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
 
@@ -429,9 +433,10 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		UpdatedAt: now,
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
 	// Pump extra frames to confirm hydration only runs once per thread/state key.
@@ -461,9 +466,10 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
-	ttErr := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, stErr, tidErr)
+	ttErr := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(stErr, tidErr)
 	}, 980, 760)
 	ttErr.Frame()
 	ttErr.Frame()
@@ -497,9 +503,10 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
-	ttOff := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, stOff, tidOff)
+	ttOff := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(stOff, tidOff)
 	}, 980, 760)
 	ttOff.Frame()
 

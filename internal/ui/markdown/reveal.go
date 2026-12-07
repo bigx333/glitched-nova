@@ -71,7 +71,8 @@ type revealMark struct {
 
 // step returns how much of src shows this frame, and whether more is to
 // come in.
-func (rs *revealState) step(c *ui.Context, src string, streaming bool, r *Reveal) (int, bool) {
+func (rs *revealState) step(src string, streaming bool, r *Reveal) (int, bool) {
+	c := ui.Current()
 	if r == nil {
 		r = &DefaultReveal
 	}
@@ -206,7 +207,8 @@ func unitEnd(src string, i, limit int, u RevealUnit) int {
 
 // fader returns the opacity of text at a source offset as it fades in,
 // or nil when nothing fades.
-func (rs *revealState) fader(c *ui.Context, r *Reveal) func(src int) float32 {
+func (rs *revealState) fader(r *Reveal) func(src int) float32 {
+	c := ui.Current()
 	return rs.fadeAt(c.Now(), c.Preferences().ReduceMotion, r)
 }
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -61,9 +62,10 @@ func limitsFixture(t *testing.T, providerID string, limits []protocol.ProviderRa
 	st.SetProviders([]protocol.ProviderInfo{{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, PlanLabel: "Claude Max"}})
 	// What the hub pushed before this view opened.
 	st.SetRateLimits(limits)
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	return st, ui.NewTester(view, 1100, 800), b, tid
 }
@@ -225,10 +227,11 @@ func countingLimitsView(t *testing.T, providerID string, limits []protocol.Provi
 	t.Helper()
 	st, _, _, tid := limitsFixture(t, providerID, limits)
 	frames := 0
-	view := func(c *ui.Context) {
+	view := func() {
+		c := ui.Current()
 		frames++
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 1100, 800)
 	tt.Frame()

@@ -246,8 +246,8 @@ func TestAddProjectModalHostTabsAndDefaults(t *testing.T) {
 	mb := &addProjectMockBackend{}
 	st := newAddProjectTestState(mb)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	// 1. Local Mac: defaults to Folder tab and shows all 3 tabs.
@@ -382,8 +382,8 @@ func TestAddProjectModalGitHubTabSearchAuthDuplicateCloneAndCloudAdd(t *testing.
 		cb("/Users/dev/CustomClones")
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	// 1. Open on Local Mac GitHub tab -> auto-loads recent repos, shows duplicate Added + Select.
@@ -573,8 +573,8 @@ func TestAddProjectModalFolderLocalInspectInitGitCheckoutsAndRemoteBrowser(t *te
 		cb("/Users/dev/new-idea")
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	// 1. Local Mac Folder tab: Choose Folder… -> inspectDir preview (non-git + stack) -> toggle InitGit -> Add Project.
@@ -669,8 +669,8 @@ func TestAddProjectModalURLTabCommandPaletteSidebarAndCaptainLayering(t *testing
 		cb("/Users/dev/URLClones")
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	// 1. Git URL tab on Local Mac: owner/repo shorthand + custom BaseDir -> Clone & Add.
@@ -795,8 +795,8 @@ func TestAddProjectModalCloneErrorSurfacesCleanly(t *testing.T) {
 		return protocol.ProjectCloneResult{}, errors.New("destination folder already exists")
 	}
 	st := newAddProjectTestState(mb)
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	st.OpenAddProjectModal("", "url", nil)
@@ -867,8 +867,8 @@ func TestAddProjectModalFolderAutoSuggestedSetupToggleAndApply(t *testing.T) {
 		cb(pickedPath)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	// 1. Folder tab shows auto-configure checkbox + script previews + note, and calls setupUpdate when checked (default).
@@ -1035,8 +1035,8 @@ func TestAddProjectModalCloneAutoInspectsAndConfiguresSetup(t *testing.T) {
 	}
 
 	st := newAddProjectTestState(mb)
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
 
 	// 1. GitHub tab Clone & Add on Local Mac inspects cloned path and calls project.setupUpdate automatically.

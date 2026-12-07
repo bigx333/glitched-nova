@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/browse"
@@ -20,6 +21,7 @@ import (
 
 // --- PaneBrowser ---
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browserTab struct {
 	id       int
 	key      string
@@ -470,8 +472,9 @@ func (m *Manager) reloadBrowserTab(st *state.AppState, bt *browserTab) {
 	_ = m.ensureBrowserPage(st, bt)
 }
 
-func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, active bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.PaneTab, _ string, active bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	br := m.browserTabForPane(threadID, tab.ID, tab.Path)
 	if active {
@@ -483,15 +486,14 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 	canFwd := br.canGoForward()
 	loading := br.isLoading()
 
-	root := ui.Column(c.Key("pane-browser-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("pane-browser-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
 
 	root.Children(func() {
 		// Omnibox toolbar: Back, Forward, Reload/Stop, URL input, Go, Open External
-		paneToolbar(c, "browser-bar-"+key, func() {
-			backBtn := paneIconButton(c, "br-back-"+key, "chevron.left", "Back", false)
+		paneToolbar("browser-bar-"+key, func() {
+			backBtn := paneIconButton("br-back-"+key, "chevron.left", "Back", false)
 			if !canBack {
 				backBtn.Disabled(true)
 			}
@@ -499,7 +501,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 				br.goBack()
 			})
 
-			fwdBtn := paneIconButton(c, "br-fwd-"+key, "chevron.right", "Forward", false)
+			fwdBtn := paneIconButton("br-fwd-"+key, "chevron.right", "Forward", false)
 			if !canFwd {
 				fwdBtn.Disabled(true)
 			}
@@ -508,17 +510,18 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 			})
 
 			if loading {
-				paneIconButton(c, "br-stop-"+key, "xmark", "Stop", false).
+				paneIconButton("br-stop-"+key, "xmark", "Stop", false).
 					OnClick(func() {
 						br.stop()
 					})
 			} else {
-				paneIconButton(c, "br-reload-"+key, "arrow.clockwise", "Reload", false).
+				paneIconButton("br-reload-"+key, "arrow.clockwise", "Reload", false).
 					OnClick(func() {
 						m.reloadBrowserTab(st, br)
 					})
 			}
 
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			inp := theme.Field(c.Key("br-omni-"+key), &br.urlInput, theme.FieldSpec{Size: theme.SizeCompact}).
 				Bind(&br.omniboxInput).
 				Placeholder("Enter URL (https://...)").
@@ -527,33 +530,33 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
-			paneIconButton(c, "br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
+			paneIconButton("br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
 				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
-			paneIconButton(c, "br-ext-"+key, "arrow.up.right.square", "Open in System Browser", false).
+			paneIconButton("br-ext-"+key, "arrow.up.right.square", "Open in System Browser", false).
 				OnClick(func() {
 					if br.url != "" {
 						c.OpenURL(br.url)
 					}
 				})
 		})
-		theme.Divider(c)
+		theme.Divider()
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if br.page != nil {
-			ui.Column(c.Key("br-page-" + key)).
-				Grow(1).
-				Fill().
+			ui.Column().Key("br-page-"+key).
+				Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
 				Children(func() {
-					br.page.Show(c).Grow(1).Fill()
+					br.page.Show().Grow(1).Fill()
 				})
 		} else {
 			subtitle := "Active URL: " + br.url
 			if br.errMsg != "" {
 				subtitle = br.errMsg
 			}
-			theme.EmptyState(c, "safari", "Embedded Browser", subtitle, func() {
-				paneButton(c, "br-empty-ext-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open External", false).
+			theme.EmptyState("safari", "Embedded Browser", subtitle, func() {
+				paneButton("br-empty-ext-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open External", false).
 					OnClick(func() {
 						c.OpenURL(br.url)
 					})
@@ -566,6 +569,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 
 // --- PaneServicePreview (Localhost listening ports strip + embedded WebView) ---
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type servicePreviewState struct {
 	webView       *mygo.WebView
 	webViewFailed bool
@@ -694,8 +698,9 @@ func (m *Manager) loadListeningPorts(st *state.AppState, ps *servicePreviewState
 	}()
 }
 
-func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	ps := m.previewStateFor(key)
 
@@ -724,16 +729,15 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 	}
 	ps.ensureWebView(st)
 
-	root := ui.Column(c.Key("pane-preview-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("pane-preview-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
 
 	root.Children(func() {
 		// Toolbar: visual artifact header OR localhost port input + Refresh/Reload + Open in Browser
-		paneToolbar(c, "prev-bar-"+key, func() {
+		paneToolbar("prev-bar-"+key, func() {
 			if isFilePreview {
-				theme.Icon(c, "sparkles", theme.IconControl, p.TextMuted)
+				theme.Icon("sparkles", theme.IconControl, p.TextMuted)
 				titleLabel := strings.TrimSpace(tab.Title)
 				if titleLabel == "" || titleLabel == "Preview" {
 					titleLabel = ps.activeURL
@@ -741,22 +745,23 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				if titleLabel == "" {
 					titleLabel = "Interactive Visual"
 				}
-				theme.Label(c, theme.BodyStrong, titleLabel, p.Text).Grow(1).Shrink(1).SingleLine()
+				theme.Label(theme.BodyStrong, titleLabel, p.Text).Grow(1).Shrink(1).SingleLine()
 
-				paneIconButton(c, "prev-refresh-"+key, "arrow.clockwise", "Reload visual", false).
+				paneIconButton("prev-refresh-"+key, "arrow.clockwise", "Reload visual", false).
 					OnClick(func() {
 						if ps.webView != nil && !ps.webView.IsDestroyed() {
 							ps.webView.Page().Reload()
 						}
 					})
 			} else {
-				theme.Icon(c, "globe", theme.IconControl, p.TextMuted)
+				theme.Icon("globe", theme.IconControl, p.TextMuted)
 				urlLabel := ps.activeURL
 				if urlLabel == "" {
 					urlLabel = "Localhost Preview"
 				}
-				theme.Label(c, theme.Mono, urlLabel, p.Text).Grow(1).Shrink(1).SingleLine()
+				theme.Label(theme.Mono, urlLabel, p.Text).Grow(1).Shrink(1).SingleLine()
 
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				inp := theme.Field(c.Key("prev-port-in-"+key), &ps.manualPort, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
 					Bind(&ps.portInput).
 					Placeholder("Port (e.g. 3000)").
@@ -769,9 +774,9 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 					}
 				}
 				inp.OnSubmit(connectManual)
-				paneIconButton(c, "prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
+				paneIconButton("prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
 
-				paneIconButton(c, "prev-refresh-"+key, "arrow.clockwise", "Refresh listening ports", false).
+				paneIconButton("prev-refresh-"+key, "arrow.clockwise", "Refresh listening ports", false).
 					OnClick(func() {
 						m.loadListeningPorts(st, ps, threadID)
 						if ps.webView != nil && !ps.webView.IsDestroyed() {
@@ -780,7 +785,7 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 					})
 			}
 
-			extBtn := paneIconButton(c, "prev-ext-"+key, "arrow.up.right.square", "Open in Browser", false)
+			extBtn := paneIconButton("prev-ext-"+key, "arrow.up.right.square", "Open in Browser", false)
 			if ps.activeURL == "" {
 				extBtn.Disabled(true)
 			}
@@ -790,21 +795,17 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				}
 			})
 		})
-		theme.Divider(c)
+		theme.Divider()
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !isFilePreview {
 			// Discovered listening ports strip
-			ui.Row(c.Key("prev-ports-strip-"+key)).
-				FillWidth().
-				Padding(theme.Space4, theme.Space8).
-				AlignItems(ui.Center).
-				Gap(theme.Space4).
-				Wrap().
-				Shrink(0).
+			ui.Row().Key("prev-ports-strip-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.Wrap(true), style.NoShrink(true)).
 				Children(func() {
-					theme.Label(c, theme.Caption, "Ports", p.TextMuted).Padding(0, theme.Space4)
+					theme.Label(theme.Caption, "Ports", p.TextMuted).Padding(0, theme.Space4)
 					if len(ps.ports) == 0 {
-						theme.Label(c, theme.Small, "No listening dev servers detected — enter a port above.", p.TextMuted)
+						theme.Label(theme.Small, "No listening dev servers detected — enter a port above.", p.TextMuted)
 					} else {
 						for _, lp := range ps.ports {
 							item := lp
@@ -813,36 +814,39 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 								label = fmt.Sprintf(":%d %s", item.Port, item.Command)
 							}
 							isSel := ps.activePort == item.Port
-							compactButton(c, fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", label, isSel).
+							compactButton(fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", label, isSel).
 								OnClick(func() {
 									ps.selectPort(item.Port, item.URL)
 								})
 						}
 					}
 				})
-			theme.Divider(c)
+			theme.Divider()
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ps.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, ps.errMsg, p.DangerInk)
+			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12), style.Background(p.DangerSoft)).Children(func() {
+				theme.Label(theme.Small, ps.errMsg, p.DangerInk)
 			})
 		}
 
 		if ps.activeURL == "" {
-			theme.EmptyState(c, "globe", "Service Preview", "Start a local dev server or enter a localhost port to preview it live.", nil)
+			theme.EmptyState("globe", "Service Preview", "Start a local dev server or enter a localhost port to preview it live.", nil)
 			return
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ps.webView != nil && !ps.webView.IsDestroyed() {
-			ui.WebView(c.Key("prev-wv-"+key), ps.webView).Grow(1).Fill()
+			ui.WebView(ps.webView).Key("prev-wv-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 		} else {
 			sub := fmt.Sprintf("Previewing %s (headless placeholder — mounts native WebView in app window)", ps.activeURL)
 			if ps.webViewErr != "" {
 				sub = ps.webViewErr
 			}
-			theme.EmptyState(c, "globe", ps.activeURL, sub, func() {
-				paneButton(c, "prev-open-browser-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open in Browser", false).
+			theme.EmptyState("globe", ps.activeURL, sub, func() {
+				paneButton("prev-open-browser-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open in Browser", false).
 					OnClick(func() {
 						c.OpenURL(ps.activeURL)
 					})

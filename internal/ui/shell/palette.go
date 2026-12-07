@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
@@ -23,12 +24,13 @@ type paletteItem struct {
 // CommandPalette renders Nova's Cmd+K modal overlay with fuzzy search across
 // threads, captains, issues, PRs, automations, settings rows, navigation, and
 // ">" action mode, plus structured key:value filter tokens and quick New Thread.
-func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
+func CommandPalette(st *state.AppState) ui.Element {
+	c := ui.Current()
 	if !st.CommandPalette.Open {
 		return ui.Element{}
 	}
 
-	p := theme.Current(c)
+	p := theme.Current()
 	items := buildPaletteItems(st)
 
 	if st.CommandPalette.SelectedIndex >= len(items) {
@@ -40,18 +42,19 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 
 	var toExecute func()
 
-	dlg := ui.DialogBase(c.Key("cmdk-dialog"), &st.CommandPalette.Open, func(backdrop, panel ui.Element) {
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep st.CommandPalette.Open in a *ui.Signal and pass it
+	dlg := ui.DialogBase(&st.CommandPalette.Open, func(backdrop, panel ui.Element) {
 		backdrop.
 			Background(p.Scrim).
-			Justify(ui.Start).
-			AlignItems(ui.Center).
+			Justify(s.Start).
+			AlignItems(s.Center).
 			Padding(72, theme.Space16, theme.Space16, theme.Space16)
 
 		theme.ModalSurface(panel, p).
 			Width(620).
 			MaxHeight(460).
 			Clip().
-			Transition(theme.Enter(c, theme.EnterPop))
+			Transition(theme.Enter(theme.EnterPop))
 
 		// Keyboard navigation inside Command Palette
 		if panel.OverlayShortcut(0, ui.KeyDown) && len(items) > 0 {
@@ -65,20 +68,16 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 		}
 
 		// Search field: the palette's own edge is its border.
-		ui.Row(c.Key("cmdk-header")).
-			FillWidth().
-			Height(48).
-			Padding(0, theme.Space16).
-			AlignItems(ui.Center).
-			Gap(10).
-			Shrink(0).
+		ui.Row().Key("cmdk-header").
+			Style(s.Width(s.Fill), s.Height(48), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).
 			Children(func() {
 				icon := "magnifyingglass"
 				if strings.HasPrefix(strings.TrimSpace(st.CommandPalette.Query), ">") {
 					icon = "chevron.right"
 				}
-				theme.Icon(c, icon, theme.IconRow, p.TextMuted)
+				theme.Icon(icon, theme.IconRow, p.TextMuted)
 
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				inp := theme.Field(c.Key("cmdk-input"), &st.CommandPalette.Query, theme.FieldSpec{Bare: true, Size: theme.SizeLarge}).
 					Bind(&st.CommandPalette.InputHandle).
 					Placeholder("Search threads, issues, PRs, settings, or type > for actions...").
@@ -95,20 +94,18 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 				if inp.Submitted() && len(items) > 0 {
 					toExecute = items[st.CommandPalette.SelectedIndex].Run
 				}
-				theme.Keycap(c, "ESC")
+				theme.Keycap("ESC")
 			})
 
-		theme.Divider(c)
+		theme.Divider()
 
 		// Results list
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(items) == 0 {
-			theme.EmptyState(c, "magnifyingglass", "No matches", "Try another search term, key:value filter (status:, kind:), or > for actions.", nil)
+			theme.EmptyState("magnifyingglass", "No matches", "Try another search term, key:value filter (status:, kind:), or > for actions.", nil)
 		} else {
-			ui.Scroll(c.Key("cmdk-results")).
-				Grow(1).
-				FillWidth().
-				Padding(theme.Space6).
-				Gap(1).
+			ui.ScrollView().Key("cmdk-results").
+				Style(s.Grow(1), s.Width(s.Fill), s.Padding(theme.Space6), s.Gap(1)).
 				Children(func() {
 					lastCat := ""
 					for idx, item := range items {
@@ -116,29 +113,26 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 						i := idx
 						if it.Category != lastCat {
 							if lastCat != "" {
-								ui.Box(c).Height(theme.Space4).Shrink(0)
+								ui.Box().Style(s.Height(theme.Space4), s.NoShrink(true))
 							}
 							lastCat = it.Category
-							theme.Label(c, theme.Caption, it.Category, p.TextMuted).
+							theme.Label(theme.Caption, it.Category, p.TextMuted).
 								Padding(theme.Space6, 10, theme.Space4, 10)
 						}
 						selected := i == st.CommandPalette.SelectedIndex
-						row := ui.ButtonBase(c.Key("cmdk-row-"+it.ID)).
-							FillWidth().
-							Height(36).
-							Padding(0, 10).
-							Radius(theme.RowRadius).
-							AlignItems(ui.Center).
-							Gap(10).
-							Shrink(0).
+						row := ui.ButtonBase().Key("cmdk-row-"+it.ID).
+							Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 10), s.Radius(theme.RowRadius), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).
 							Label(it.Title)
 
 						fg := p.TextSecondary
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						switch {
 						case selected:
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							row.Background(p.SurfaceElevated)
 							fg = p.Text
 						case row.Hovered():
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							row.Background(p.Hover)
 						}
 
@@ -150,45 +144,40 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 						})
 
 						row.Children(func() {
-							theme.Icon(c, it.Icon, theme.IconRow, fg)
-							theme.Label(c, theme.Body, it.Title, fg).SingleLine().Shrink(1)
+							theme.Icon(it.Icon, theme.IconRow, fg)
+							theme.Label(theme.Body, it.Title, fg).SingleLine().Shrink(1)
 							if it.Subtitle != "" {
-								theme.Label(c, theme.Small, it.Subtitle, p.TextMuted).SingleLine().Shrink(1)
+								theme.Label(theme.Small, it.Subtitle, p.TextMuted).SingleLine().Shrink(1)
 							}
-							ui.Box(c).Grow(1)
+							ui.Box().Style(s.Grow(1))
 							if it.Shortcut != "" {
-								theme.Keycap(c, it.Shortcut)
+								theme.Keycap(it.Shortcut)
 							}
 						})
 					}
 				})
 		}
 
-		theme.Divider(c)
+		theme.Divider()
 
 		// Footer hint bar
-		ui.Row(c.Key("cmdk-footer")).
-			FillWidth().
-			Height(36).
-			Padding(0, theme.Space16).
-			AlignItems(ui.Center).
-			Gap(theme.Space12).
-			Shrink(0).
+		ui.Row().Key("cmdk-footer").
+			Style(s.Width(s.Fill), s.Height(36), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space12), s.NoShrink(true)).
 			Children(func() {
 				hint := func(key, label string) {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-						theme.Keycap(c, key)
-						theme.Label(c, theme.Small, label, p.TextMuted).SingleLine()
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+						theme.Keycap(key)
+						theme.Label(theme.Small, label, p.TextMuted).SingleLine()
 					})
 				}
 				hint("↑↓", "Navigate")
 				hint("↵", "Open")
 				hint(">", "Actions")
-				theme.Label(c, theme.Small, "kind: status: project:", p.TextFaint).SingleLine()
-				ui.Box(c).Grow(1)
-				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d results", len(items)), p.TextFaint)).SingleLine()
+				theme.Label(theme.Small, "kind: status: project:", p.TextFaint).SingleLine()
+				ui.Box().Style(s.Grow(1))
+				theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d results", len(items)), p.TextFaint)).SingleLine()
 			})
-	})
+	}).Key("cmdk-dialog")
 
 	if toExecute != nil {
 		st.CloseCommandPalette()
@@ -397,11 +386,15 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 				},
 				paletteItem{
 					ID: "act-open-shell", Category: "Actions", Title: "Open Shell Terminal Pane", Icon: "terminal", Shortcut: "⌘J",
-					Run: func() { st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Icon: "terminal", Closable: true}) },
+					Run: func() {
+						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Icon: "terminal", Closable: true})
+					},
 				},
 				paletteItem{
 					ID: "act-open-diffs", Category: "Actions", Title: "Open Diffs Pane", Icon: "doc.on.doc", Shortcut: "⌘D",
-					Run: func() { st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Icon: "doc.on.doc", Closable: true}) },
+					Run: func() {
+						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Icon: "doc.on.doc", Closable: true})
+					},
 				},
 			)
 		}

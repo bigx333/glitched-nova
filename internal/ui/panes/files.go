@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -26,6 +27,8 @@ import (
 
 // --- PaneFiles (Workspace + Drive file tree with ui.Outline) ---
 
+// TODO(mygo 1.0): ui.OutlineState is gone: ui.Tree and ui.OutlineTable take the items, a key and their children; what is open is .Expanded(set), a *ui.Set of keys
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type filesPaneState struct {
 	outline       ui.OutlineState[string]
 	selectedIdx   int
@@ -237,8 +240,9 @@ func scanLocalEntries(root string, maxDepth, maxItems int) ([]protocol.FileEntry
 	return out, nil
 }
 
-func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	fs := m.filesStateFor(key)
 	rootPath := workspaceRootForThread(st, threadID)
@@ -254,35 +258,35 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 		m.loadFilesTree(st, fs, hostID, rootPath)
 	}
 
-	root := ui.Column(c.Key("pane-files-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("pane-files-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
 
 	root.Children(func() {
 		// Top toolbar: live filter + New File + Refresh + (local only) Finder + External Editor
-		paneToolbar(c, "files-bar-"+key, func() {
-			filter := ui.Row(c.Key("files-filter-box-" + key)).Grow(1).AlignItems(ui.Center).Gap(theme.Space6)
+		paneToolbar("files-bar-"+key, func() {
+			filter := ui.Row().Key("files-filter-box-"+key).Style(style.Grow(1), style.Align(style.Center), style.Gap(theme.Space6))
 			theme.FieldFrame(filter, p, theme.SizeCompact, filter.FocusWithin()).Children(func() {
-				theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
+				theme.Icon("magnifyingglass", 12, p.TextMuted)
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				theme.Field(c.Key("files-filter-"+key), &fs.filter, theme.FieldSpec{Size: theme.SizeCompact, Bare: true}).
 					Bind(&fs.filterHandle).
 					Placeholder("Filter files...").
 					Grow(1)
 			})
 
-			paneIconButton(c, "files-new-"+key, "plus", "New", fs.showNewFile).OnClick(func() {
+			paneIconButton("files-new-"+key, "plus", "New", fs.showNewFile).OnClick(func() {
 				fs.showNewFile = !fs.showNewFile
 				if fs.showNewFile {
-					fs.newFileHandle.Focus(c)
+					fs.newFileHandle.Focus()
 				}
 			})
-			paneIconButton(c, "files-refresh-"+key, "arrow.clockwise", "Refresh file tree", false).
+			paneIconButton("files-refresh-"+key, "arrow.clockwise", "Refresh file tree", false).
 				OnClick(func() {
 					m.loadFilesTree(st, fs, hostID, rootPath)
 				})
 			if !isRemote {
-				paneIconButton(c, "files-finder-"+key, "folder", "Reveal in Finder", false).
+				paneIconButton("files-finder-"+key, "folder", "Reveal in Finder", false).
 					OnClick(func() {
 						target := selectedAbsPath(fs, rootPath)
 						if target != "" {
@@ -291,7 +295,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 							st.PushToast(state.ToastInfo, "Reveal in Finder", "No local workspace path available.")
 						}
 					})
-				paneIconButton(c, "files-ext-"+key, "arrow.up.forward.square", "Open in External Editor", false).
+				paneIconButton("files-ext-"+key, "arrow.up.forward.square", "Open in External Editor", false).
 					OnClick(func() {
 						target := selectedAbsPath(fs, rootPath)
 						if target == "" {
@@ -305,15 +309,13 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 					})
 			}
 		})
-		theme.Divider(c)
+		theme.Divider()
 
 		// Optional inline New File bar
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if fs.showNewFile {
-			ui.Row(c.Key("files-new-row-"+key)).
-				FillWidth().
-				Padding(theme.Space6, theme.Space8).
-				Gap(theme.Space6).
-				AlignItems(ui.Center).
+			ui.Row().Key("files-new-row-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
 				Children(func() {
 					inp := theme.Field(c.Key("files-new-in-"+key), &fs.newFilePath, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
 						Bind(&fs.newFileHandle).
@@ -364,19 +366,22 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 						}
 					}
 					inp.OnSubmit(createFn)
-					paneButton(c, "files-new-ok-"+key, theme.ButtonPrimary, "checkmark", "Create", false).OnClick(createFn)
+					paneButton("files-new-ok-"+key, theme.ButtonPrimary, "checkmark", "Create", false).OnClick(createFn)
 				})
-			theme.Divider(c)
+			theme.Divider()
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if fs.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, fs.errMsg, p.DangerInk)
+			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12), style.Background(p.DangerSoft)).Children(func() {
+				theme.Label(theme.Small, fs.errMsg, p.DangerInk)
 			})
 		}
 
 		// Compute filtered roots/children when a live filter is typed.
 		filterQ := strings.ToLower(strings.TrimSpace(fs.filter))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if filterQ != "" {
 			var matches []string
 			for path, e := range fs.entries {
@@ -386,29 +391,29 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 			}
 			slices.Sort(matches)
 			if len(matches) == 0 {
-				theme.EmptyState(c, "magnifyingglass", "No matching files", "No workspace files match \""+fs.filter+"\".", nil)
+				theme.EmptyState("magnifyingglass", "No matching files", "No workspace files match \""+fs.filter+"\".", nil)
 			} else {
-				ui.Scroll(c.Key("files-filtered-" + key)).Grow(1).FillWidth().Padding(theme.Space4).Children(func() {
+				ui.ScrollView().Key("files-filtered-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space4)).Children(func() {
 					for _, path := range matches {
 						rel := path
 						entry := fs.entries[rel]
-						row := theme.ListRow(c, "ff-"+key+"-"+rel, theme.ListRowSpec{Height: theme.RowHeightTree}).Gap(theme.Space6)
+						row := theme.ListRow("ff-"+key+"-"+rel, theme.ListRowSpec{Height: theme.RowHeightTree}).Gap(theme.Space6)
 						row.OnClick(func() {
 							m.openFileTab(st, threadID, leafID, rel, 0)
 						})
 						row.Children(func() {
-							theme.Icon(c, fileIconName(rel, false), theme.IconControl, p.TextMuted)
-							theme.Label(c, theme.Body, rel, p.TextSecondary).Grow(1).Shrink(1).SingleLine()
+							theme.Icon(fileIconName(rel, false), theme.IconControl, p.TextMuted)
+							theme.Label(theme.Body, rel, p.TextSecondary).Grow(1).Shrink(1).SingleLine()
 							if entry.GitStatus != "" {
-								renderGitStatusBadge(c, p, entry.GitStatus)
+								renderGitStatusBadge(p, entry.GitStatus)
 							}
 						})
 					}
 				})
 			}
 		} else if len(fs.roots) == 0 && !fs.loading {
-			theme.EmptyState(c, "folder", "Workspace files", "No files loaded for this workspace yet.", func() {
-				paneButton(c, "files-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
+			theme.EmptyState("folder", "Workspace files", "No files loaded for this workspace yet.", func() {
+				paneButton("files-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
 					m.loadFilesTree(st, fs, hostID, rootPath)
 				})
 			})
@@ -419,9 +424,10 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 			if fs.selectedIdx >= 0 && fs.selectedIdx < fs.outline.Rows() {
 				selected = fs.outline.Item(fs.selectedIdx)
 			}
+			// TODO(mygo 1.0): ui.OutlineRow is ui.TreeRow in 1.0, the row function's second argument
 			fs.outline.Prefix = func(r ui.OutlineRow) {
 				for range r.Depth {
-					ui.Box(c).Size(fs.outline.Indent, theme.RowHeightTree).Shrink(0).Draw(func(pt *ui.Painter, b ui.Rect) {
+					ui.Box().Size(fs.outline.Indent, theme.RowHeightTree).Style(style.NoShrink(true)).Draw(func(pt *ui.Painter, b ui.Rect) {
 						x := b.X + b.W/2
 						pt.Line(x, b.Y, x, b.Y+b.H, theme.HairlineWidth, p.Hairline)
 					})
@@ -429,14 +435,15 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 				arrow := r.Arrow().Size(18, theme.RowHeightTree).Center().Shrink(0)
 				if r.Branch {
 					arrow.Children(func() {
-						chevron := theme.Icon(c, "chevron.right", 9, p.TextMuted)
+						chevron := theme.Icon("chevron.right", 9, p.TextMuted)
 						if r.Open {
 							chevron.Rotate(90)
 						}
 					})
 				}
 			}
-			ui.Outline(c.Key("files-outline-"+key), &fs.outline, fs.roots, func(path string) []string {
+			// TODO(mygo 1.0): ui.Outline is ui.Tree in 1.0: ui.Tree(roots, key, children, func(it T, r ui.TreeRow) { … }); what is open is .Expanded(set), a *ui.Set of keys
+			ui.Outline(&fs.outline, fs.roots, func(path string) []string {
 				e, ok := fs.entries[path]
 				if !ok || !e.IsDir {
 					return nil
@@ -449,12 +456,8 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 			}, func(path string) {
 				rel := path
 				entry := fs.entries[rel]
-				row := ui.Row(c.Key("file-row-"+key+"-"+rel)).
-					Grow(1).
-					Height(theme.RowHeightTree).
-					AlignItems(ui.Center).
-					Gap(theme.Space6).
-					Padding(0, theme.Space6, 0, theme.Space2)
+				row := ui.Row().Key("file-row-"+key+"-"+rel).
+					Style(style.Grow(1), style.Height(theme.RowHeightTree), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space6, 0, theme.Space2))
 				row.OnClick(func() {
 					if entry.IsDir {
 						if fs.outline.Open.Has(rel) {
@@ -471,29 +474,28 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 					if rel == selected {
 						fg = p.Text
 					}
-					theme.Icon(c, fileIconName(rel, entry.IsDir), theme.IconControl, fg)
-					theme.Label(c, theme.Body, entry.Name, fg).Grow(1).Shrink(1).SingleLine()
+					theme.Icon(fileIconName(rel, entry.IsDir), theme.IconControl, fg)
+					theme.Label(theme.Body, entry.Name, fg).Grow(1).Shrink(1).SingleLine()
 					if entry.GitStatus != "" {
-						renderGitStatusBadge(c, p, entry.GitStatus)
+						renderGitStatusBadge(p, entry.GitStatus)
 					}
 				})
-			}).Grow(1).FillWidth()
+			}).Key("files-outline-"+key).
+				Style(style.Grow(1), style.Width(style.Fill))
 		}
 
 		// Optional Drive volumes footer strip
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.DriveVolumes) > 0 {
-			theme.Divider(c)
-			ui.Column(c.Key("files-drive-foot-"+key)).
-				FillWidth().
-				Padding(theme.Space4, theme.Space8, theme.Space8, theme.Space8).
-				Gap(theme.Space2).
-				Shrink(0).
+			theme.Divider()
+			ui.Column().Key("files-drive-foot-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8, theme.Space8, theme.Space8), style.Gap(theme.Space2), style.NoShrink(true)).
 				Children(func() {
-					theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Drive volumes", Count: fmt.Sprintf("%d", len(st.DriveVolumes))})
-					ui.Row(c).FillWidth().Gap(theme.Space2).Wrap().Children(func() {
+					theme.SectionLabel(theme.SectionLabelSpec{Title: "Drive volumes", Count: fmt.Sprintf("%d", len(st.DriveVolumes))})
+					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space2), style.Wrap(true)).Children(func() {
 						for _, vol := range st.DriveVolumes {
 							v := vol
-							compactButton(c, "fdrv-"+key+"-"+v.ID, "externaldrive", v.Name, false).OnClick(func() {
+							compactButton("fdrv-"+key+"-"+v.ID, "externaldrive", v.Name, false).OnClick(func() {
 								st.OpenPaneTab(threadID, leafID, state.PaneTab{
 									Kind:       state.PaneDriveFile,
 									Title:      v.Name,
@@ -526,7 +528,7 @@ func selectedAbsPath(fs *filesPaneState, rootPath string) string {
 
 // renderGitStatusBadge shows a git status letter in its tone's ink, in a
 // fixed column so the letters line up down the tree.
-func renderGitStatusBadge(c *ui.Context, p theme.Palette, status string) {
+func renderGitStatusBadge(p theme.Palette, status string) {
 	fg := p.TextMuted
 	switch status {
 	case "M":
@@ -536,7 +538,7 @@ func renderGitStatusBadge(c *ui.Context, p theme.Palette, status string) {
 	case "D":
 		fg = p.DangerInk
 	}
-	theme.Tabular(theme.Label(c, theme.SmallStrong, status, fg)).Width(14).TextAlign(ui.Center).Shrink(0)
+	theme.Tabular(theme.Label(theme.SmallStrong, status, fg)).Width(14).TextAlign(style.Center).Shrink(0)
 }
 
 // --- PaneFile / PaneDriveFile / PaneAttachment (Code editor, Markdown preview, CSV table, Image/Binary) ---
@@ -549,6 +551,7 @@ const (
 	fileViewTable
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type filePaneState struct {
 	path     string
 	rootPath string // root the file was actually read from (and is saved to)
@@ -987,8 +990,9 @@ func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID st
 	}()
 }
 
-func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+	c := ui.Current()
+	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	fs := m.fileStateFor(key)
 	scroll := m.scrollFor(key)
@@ -1033,16 +1037,16 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 		fs.editorState.ReadOnly = tab.Kind == state.PaneAttachment
 	}
 
-	root := ui.Column(c.Key("pane-file-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Key("pane-file-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
 
 	// Scoped Cmd+S save shortcut when this file pane is active.
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if active && fs.fileKind != "binary" && tab.Kind != state.PaneAttachment {
-		if c.Shortcut(ui.Cmd, ui.KeyS) {
+		ui.Shortcut(ui.Cmd, ui.KeyS, func() {
 			m.saveFileContent(st, threadID, leafID, tab.ID, fs)
-		}
+		})
 	}
 
 	displayPath := tab.Path
@@ -1065,15 +1069,16 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 				fs.modeSeg = 1
 			}
 		}
-		paneFileHeader(c, "file-bar-"+key, displayPath, func() {
+		paneFileHeader("file-bar-"+key, displayPath, func() {
 			if dirty {
-				theme.TonalChip(c, theme.ToneWarning, "Modified")
+				theme.TonalChip(theme.ToneWarning, "Modified")
 			}
 			if fs.saving {
-				theme.Spinner(c, 12, p.Accent)
+				theme.Spinner(12, p.Accent)
 			}
 
 			if isMD {
+				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 				if theme.SegmentedItems(c.Key("file-md-mode-"+key), &fs.modeSeg, theme.SizeCompact,
 					theme.SegmentedItem{Label: "Code"}, theme.SegmentedItem{Label: "Preview"}).Changed() {
 					fs.viewMode = fileViewCode
@@ -1100,47 +1105,48 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 				if dirty {
 					variant = theme.ButtonPrimary
 				}
-				paneButton(c, "file-save-"+key, variant, "square.and.arrow.down", "Save", false).OnClick(func() {
+				paneButton("file-save-"+key, variant, "square.and.arrow.down", "Save", false).OnClick(func() {
 					m.saveFileContent(st, threadID, leafID, tab.ID, fs)
 				})
 			}
-			paneIconButton(c, "file-reload-"+key, "arrow.clockwise", "Reload file", false).
+			paneIconButton("file-reload-"+key, "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
 					fs.loaded = false
 					m.loadFileContent(st, fs, threadID, tab, hostID, rootPath)
 				})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if fs.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, fs.errMsg, p.DangerInk)
+			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12), style.Background(p.DangerSoft)).Children(func() {
+				theme.Label(theme.Small, fs.errMsg, p.DangerInk)
 			})
 		} else if fs.fromCrew != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Children(func() {
-				theme.Label(c, theme.Small, "From crew worktree: "+fs.fromCrew, p.TextMuted)
+			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
+				theme.Label(theme.Small, "From crew worktree: "+fs.fromCrew, p.TextMuted)
 			})
 		}
 
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case fs.loading && !fs.loaded:
-			ui.Column(c).Grow(1).Fill().Center().Gap(theme.Space8).Children(func() {
-				theme.Spinner(c, theme.IconEmpty, p.Accent)
-				theme.Label(c, theme.Small, "Loading "+filepath.Base(displayPath)+"...", p.TextMuted)
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(theme.Space8)).Children(func() {
+				theme.Spinner(theme.IconEmpty, p.Accent)
+				theme.Label(theme.Small, "Loading "+filepath.Base(displayPath)+"...", p.TextMuted)
 			})
 
 		case fs.fileKind == "binary":
-			renderBinaryOrMediaFile(c, p, fs, displayPath, fs.rootPath, key, isRemote)
+			renderBinaryOrMediaFile(p, fs, displayPath, fs.rootPath, key, isRemote)
 
 		case isMD && fs.viewMode == fileViewPreview:
 			src := ""
 			if fs.editorState != nil && fs.editorState.Buffer != nil {
 				src = fs.editorState.Buffer.String()
 			}
-			ui.Scroll(c.Key("file-md-scroll-"+key)).
+			ui.ScrollView().Key("file-md-scroll-"+key).
 				TrackScroll(scroll).
-				Grow(1).
-				FillWidth().
-				Padding(theme.Space16, theme.Space20).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space16, theme.Space20)).
 				Children(func() {
 					markdown.View(c.Key("file-md-view-"+key), src, &m.mdOpts).FillWidth()
 				})
@@ -1162,13 +1168,15 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 					Sortable: true,
 				}
 			}
-			ui.Table(c.Key("file-csv-table-"+key), &fs.tableState, cols, len(rows), func(rowIdx, colIdx int) {
+			// TODO(mygo 1.0): ui.Table takes the items and a key in 1.0, not a *ListState: ui.Table(items, key, columns, func(it T, col int) { … }); selection is .Select or .SelectMany
+			ui.Table(&fs.tableState, cols, len(rows), func(rowIdx, colIdx int) {
 				val := ""
 				if rowIdx >= 0 && rowIdx < len(rows) && colIdx >= 0 && colIdx < len(rows[rowIdx]) {
 					val = rows[rowIdx][colIdx]
 				}
-				theme.Label(c, theme.Small, val, p.Text).SingleLine()
-			}).Grow(1).Fill()
+				theme.Label(theme.Small, val, p.Text).SingleLine()
+			}).Key("file-csv-table-"+key).
+				Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 
 		default:
 			editor.View(c.Key("file-editor-"+key), fs.editorState).Grow(1).Fill()
@@ -1178,17 +1186,19 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 	return root
 }
 
-func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, displayPath, rootPath, key string, isRemote bool) {
+func renderBinaryOrMediaFile(p theme.Palette, fs *filePaneState, displayPath, rootPath, key string, isRemote bool) {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if fs.remoteURL != "" && isImagePath(displayPath) {
-		ui.Column(c.Key("file-netimg-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
-			netimage.Image(c, fs.remoteURL, netimage.Options{Fit: ui.Contain}).Grow(1).Fill()
+		ui.Column().Key("file-netimg-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
+			netimage.Image(fs.remoteURL, netimage.Options{Fit: ui.Contain}).Grow(1).Fill()
 		})
 		return
 	}
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if fs.imageSrc != nil {
-		ui.Column(c.Key("file-img-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
-			ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill().Label("Image " + filepath.Base(displayPath))
+		ui.Column().Key("file-img-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
+			ui.Image(fs.imageSrc).Fit(ui.Contain).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).Label("Image " + filepath.Base(displayPath))
 		})
 		return
 	}
@@ -1201,9 +1211,9 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 	if fs.tooLargeToPreview {
 		title = "Too large to preview"
 	}
-	theme.EmptyState(c, "doc", title, meta, func() {
+	theme.EmptyState("doc", title, meta, func() {
 		if !isRemote && fs.path != "" && (rootPath != "" || filepath.IsAbs(fs.path)) {
-			paneButton(c, "bin-reveal-"+key, theme.ButtonSecondary, "folder", "Reveal in Finder", false).OnClick(func() {
+			paneButton("bin-reveal-"+key, theme.ButtonSecondary, "folder", "Reveal in Finder", false).OnClick(func() {
 				fullPath := fs.path
 				if !filepath.IsAbs(fullPath) {
 					fullPath = filepath.Join(rootPath, filepath.FromSlash(fs.path))

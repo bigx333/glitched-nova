@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 APP_BUNDLE="${REPO_ROOT}/build/darwin-arm64/Glitched Nova.app"
 RESOURCES_DIR="${APP_BUNDLE}/Contents/Resources"
 
-# Official prebuilt Linux libSqlitecore.so artifacts from github.com/egoist/mygo@v0.10.0
+# Official prebuilt Linux libSqlitecore.so artifacts from github.com/egoist/mygo@v1.0.0-beta.4
 # (plugins/sqlite/internal/sqlitecore/mygo-plugin.json).
 SQLITECORE_AMD64_URL="https://github.com/egoist/mygo/releases/download/native-sqlitecore/Sqlitecore-linux-amd64-81aad721b6fd.so"
 SQLITECORE_AMD64_SHA256="81aad721b6fd3673bca25436d9521b2896e4b01e75fa6d41af1b52cd1485fd33"

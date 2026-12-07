@@ -198,8 +198,8 @@ func TestNeedsYouPillVisibilityPopoverAndClickJump(t *testing.T) {
 		{ID: "th-idle", Kind: protocol.ThreadKindThread, Title: "Working thread", Status: protocol.ThreadStatusWorking, UpdatedAt: base},
 	}
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
@@ -304,8 +304,8 @@ func TestCmdShiftUShortcutCyclingOverlayGuardAndEmptyToast(t *testing.T) {
 
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
@@ -376,8 +376,8 @@ func TestCommandPaletteNeedsYouSectionAndJumpAction(t *testing.T) {
 		{ID: "req-sec", ThreadID: "th-sec", Title: "Confirm key rotation", Status: protocol.RequestStatusPending},
 	}
 
-	view := func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	view := func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
 

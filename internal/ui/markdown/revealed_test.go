@@ -19,18 +19,20 @@ type revealChat struct {
 	st       *viewState // the view's state, to check it against
 }
 
-func (m *revealChat) view(c *ui.Context) {
-	ui.Column(c).Children(func() {
+func (m *revealChat) view() {
+	ui.Column().Children(func() {
 		var md ui.Element
 		if m.done {
-			md = View(c, m.text, m.o)
+			md = View(m.text, m.o)
 		} else {
-			md = Stream(c, m.text, m.o)
+			md = Stream(m.text, m.o)
 		}
 		m.revealed = Revealed(md)
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 		m.st = *ui.Local(md, stateKey{}, newState)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.done && m.revealed {
-			ui.Text(c, "12:04")
+			ui.Text("12:04")
 		}
 	})
 }
@@ -64,7 +66,7 @@ func TestRevealedChat(t *testing.T) {
 	if m.revealed || tt.HasText("12:04") {
 		t.Fatalf("revealed as the stream completes, showing %d of %d bytes", len(shows(tt)), len(src))
 	}
-	whole := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 800)
+	whole := ui.NewTester(func() { View(src, nil) }, 600, 800)
 	want := strings.Join(whole.Texts(), "")
 	var allAt time.Time
 	for range 300 {
@@ -221,8 +223,8 @@ func TestRevealedBySentence(t *testing.T) {
 // returned.
 func TestRevealedOtherElement(t *testing.T) {
 	var box, zero bool
-	ui.NewTester(func(c *ui.Context) {
-		box = Revealed(ui.Box(c))
+	ui.NewTester(func() {
+		box = Revealed(ui.Box())
 		zero = Revealed(ui.Element{})
 	}, 100, 100)
 	if box || zero {

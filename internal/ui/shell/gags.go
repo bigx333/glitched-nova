@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -41,18 +42,18 @@ const (
 )
 
 var (
-	activityTintInbox   = ui.Hex("#a78bfa")
-	activityTintWorking = ui.Hex("#60a5fa")
-	activityTintSnooze  = ui.Hex("#fbbf24")
-	activityTintSettle  = ui.Hex("#4ade80")
-	activityTintBack    = ui.Hex("#60a5fa")
+	activityTintInbox   = s.Hex("#a78bfa")
+	activityTintWorking = s.Hex("#60a5fa")
+	activityTintSnooze  = s.Hex("#fbbf24")
+	activityTintSettle  = s.Hex("#4ade80")
+	activityTintBack    = s.Hex("#60a5fa")
 
-	gagConfettiColors = []ui.Color{
-		ui.Hex("#4ade80"),
-		ui.Hex("#facc15"),
-		ui.Hex("#f472b6"),
-		ui.Hex("#60a5fa"),
-		ui.Hex("#ffffff"),
+	gagConfettiColors = []s.Color{
+		s.Hex("#4ade80"),
+		s.Hex("#facc15"),
+		s.Hex("#f472b6"),
+		s.Hex("#60a5fa"),
+		s.Hex("#ffffff"),
 	}
 )
 
@@ -97,7 +98,8 @@ func newRowGag(kind gagKind, at time.Time, from activityCategory) rowGagFx {
 }
 
 // playGag starts a Glitched micro-animation on threadID unless ReduceMotion is active.
-func playGag(c *ui.Context, act *sidebarActivityState, threadID string, kind gagKind, from activityCategory) {
+func playGag(act *sidebarActivityState, threadID string, kind gagKind, from activityCategory) {
+	c := ui.Current()
 	if c == nil || act == nil || threadID == "" || c.Preferences().ReduceMotion {
 		return
 	}
@@ -105,6 +107,7 @@ func playGag(c *ui.Context, act *sidebarActivityState, threadID string, kind gag
 		act.rowFx = make(map[string]rowGagFx)
 	}
 	act.rowFx[threadID] = newRowGag(kind, c.Now(), from)
+	// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 	c.AnimationFrame()
 }
 
@@ -126,7 +129,8 @@ func activeGag(act *sidebarActivityState, threadID string, now time.Time) (rowGa
 
 // pruneAndScheduleGags drops expired gags and requests a wakeup frame when a gag's
 // hold or animation ends so rows transition cleanly between Activity buckets.
-func pruneAndScheduleGags(c *ui.Context, act *sidebarActivityState, now time.Time) {
+func pruneAndScheduleGags(act *sidebarActivityState, now time.Time) {
+	c := ui.Current()
 	if c == nil || act == nil || len(act.rowFx) == 0 {
 		return
 	}
@@ -147,6 +151,7 @@ func pruneAndScheduleGags(c *ui.Context, act *sidebarActivityState, now time.Tim
 		}
 	}
 	if soonest > 0 {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(soonest)
 	}
 }
@@ -187,7 +192,7 @@ func applyTileGag(tile ui.Element, fx rowGagFx) {
 			{Value: 1},
 			{At: 300 * time.Millisecond, Value: 0.55, Ease: theme.EaseOut},
 		}, gagRunOpts(fx))
-		tile.TransformOrigin(0.5, 1).Rotate(deg).Opacity(dim)
+		tile.TransformOrigin(0.5, 1).Rotate(deg).Style(ui.LiveOpacity(dim))
 
 	case gagSettle:
 		sx := tile.Keyframes("phew-x", []ui.Keyframe{
@@ -215,51 +220,44 @@ func applyTileGag(tile ui.Element, fx rowGagFx) {
 
 // renderFloatGag renders Glitched's floating gag glyphs (staggered italic z's,
 // italic "phew.", or "jk!") positioned above the row's tile.
-func renderFloatGag(c *ui.Context, fx rowGagFx) {
+func renderFloatGag(fx rowGagFx) {
 	switch fx.kind {
 	case gagSnooze:
 		for i, size := range []float32{10, 13, 16} {
 			delay := time.Duration(i) * 150 * time.Millisecond
-			z := ui.Text(c.Key(fmt.Sprintf("gag-z-%d", i)), "z").
-				FontSize(size).
-				FontWeight(800).
-				Italic().
-				TextColor(activityTintSnooze).
-				NoWrap().
-				Absolute().
-				Left(18).
-				Top(-4).
-				PassThrough()
+			// TODO(mygo 1.0): .FontSize(size) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			z := ui.Text("z").Key(fmt.Sprintf("gag-z-%d", i)).
+				Style(s.FontSize(size), s.FontWeight(800), s.Italic(true), s.TextColor(activityTintSnooze), s.NoWrap(true), s.Position(s.Absolute), s.Left(18), s.Top(-4)).
+				PassThrough(true)
 			opts := gagRunOpts(fx)
 			opts.Delay += delay
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.Keyframes(frames, options…), made once; play again with its Play (see docs/ui/migration.md#animation)
 			k := z.Keyframes("rise", []ui.Keyframe{
 				{Value: 0},
 				{At: 600 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
 			}, opts)
 			sway := 2.5 * float32(math.Sin(float64(k)*math.Pi*2))
+			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
 			z.Translate(26*k+7*float32(i), -12*k-3*float32(i)+sway).
-				Opacity(gagRiseFade(k))
+				Style(ui.LiveOpacity(gagRiseFade(k)))
 		}
 	case gagSettle:
-		renderFloatGagWord(c, fx, "phew.", activityTintSettle, true, gagSettleLife)
+		renderFloatGagWord(fx, "phew.", activityTintSettle, true, gagSettleLife)
 	case gagUndo:
-		renderFloatGagWord(c, fx, "jk!", activityTintBack, false, gagUndoLife)
+		renderFloatGagWord(fx, "jk!", activityTintBack, false, gagUndoLife)
 	}
 }
 
-func renderFloatGagWord(c *ui.Context, fx rowGagFx, word string, col ui.Color, italic bool, life time.Duration) {
-	w := ui.Text(c.Key("gag-word-"+word), word).
-		FontSize(11).
-		FontWeight(700).
-		TextColor(col).
-		NoWrap().
-		Absolute().
-		Left(22).
-		Top(-8).
-		PassThrough()
+func renderFloatGagWord(fx rowGagFx, word string, col s.Color, italic bool, life time.Duration) {
+	w := ui.Text(word).Key("gag-word-"+word).
+		Style(s.FontSize(11), s.FontWeight(700), s.TextColor(col), s.NoWrap(true), s.Position(s.Absolute), s.Left(22), s.Top(-8)).
+		PassThrough(true)
 	if italic {
+		// TODO(mygo 1.0): .Italic is an attribute now: put s.Italic(…) in the element's Style, given a signal or a function of the state
 		w.Italic()
 	}
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.Keyframes(frames, options…), made once; play again with its Play (see docs/ui/migration.md#animation)
 	k := w.Keyframes("float", []ui.Keyframe{
 		{Value: 0},
 		{At: life, Value: 1, Ease: theme.EaseOut},
@@ -269,7 +267,10 @@ func renderFloatGagWord(c *ui.Context, fx rowGagFx, word string, col ui.Color, i
 		{At: 200 * time.Millisecond, Value: 1.15, Ease: theme.EaseOut},
 		{At: 380 * time.Millisecond, Value: 1, Ease: theme.EaseInOut},
 	}, gagRunOpts(fx))
-	w.TransformOrigin(0, 1).Scale(pop, pop).Translate(0, -14*k).Opacity(gagRiseFade(k))
+	// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+	// TODO(mygo 1.0): a transform's origin is an attribute in 1.0 (s.Origin(x, y), fractions of the box, its center when not set)
+	w.TransformOrigin(0, 1).Scale(pop, pop).Translate(0, -14*k).Style(ui.LiveOpacity(gagRiseFade(k)))
 }
 
 // applyBurstGag sprays Glitched's confetti particles out of the tile on Settle.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -51,22 +52,22 @@ func LimitHitText(w protocol.RateLimitWindow, now time.Time) string {
 // ProviderSummary renders one provider account's usage: its name and plan,
 // the account-wide window refusing requests if any, a bar per window and how
 // current the values are. A remote host's account names the host.
-func ProviderSummary(c *ui.Context, key string, st *state.AppState, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
+func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
 	title := ProviderName(rl.ProviderID) + " usage"
 	if st != nil && st.IsRemoteHost(rl.HostID) {
 		title += " · " + st.HostDisplayName(rl.HostID)
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-		theme.Label(c, theme.BodyStrong, title, p.Text).SingleLine()
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		theme.Label(theme.BodyStrong, title, p.Text).SingleLine()
 		if plan := planLabel(st, rl); plan != "" {
-			theme.Label(c, theme.Small, plan, p.TextMuted).SingleLine()
+			theme.Label(theme.Small, plan, p.TextMuted).SingleLine()
 		}
 	})
 	if w, rejected := rl.RejectedWindow(now, ""); rejected {
-		theme.Label(c, theme.Small, LimitHitText(w, now), p.Tone(theme.ToneDanger).Ink)
+		theme.Label(theme.Small, LimitHitText(w, now), p.Tone(theme.ToneDanger).Ink)
 	}
-	WindowRows(c, key, p, rl, now)
-	theme.Label(c, theme.Small, StatusLine(rl, true, now), p.TextMuted)
+	WindowRows(key, p, rl, now)
+	theme.Label(theme.Small, StatusLine(rl, true, now), p.TextMuted)
 }
 
 // Reporting returns every provider account with at least one usage window,

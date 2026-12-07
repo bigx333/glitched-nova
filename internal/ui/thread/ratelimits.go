@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -42,7 +43,8 @@ func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool
 
 // renderRateLimitBanner renders an inline banner above the composer while the
 // thread's provider refuses requests to its model for a usage limit.
-func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
+func renderRateLimitBanner(st *state.AppState, threadID string) {
+	c := ui.Current()
 	target, ok := threadLimitsTarget(st, threadID)
 	if !ok {
 		return
@@ -57,24 +59,21 @@ func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
 		return
 	}
 	// Drop the banner when the window resets or the rejection expires.
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(st.RateLimitRefreshIn(now, rl))
-	p := threadPalette(c, st)
+	p := threadPalette(st)
 	text := usage.ProviderName(target.providerID) + ": " + usage.LimitHitText(w, now)
 	if willAutoResume(st, target.thread, w) {
 		text += " · will resume automatically"
 	}
 	danger := p.Tone(theme.ToneDanger)
-	ui.Row(c.Key("limit-banner-"+threadID)).
-		FillWidth().
-		Padding(theme.Space8, theme.Space12).
-		Gap(theme.Space8).
-		Radius(theme.CardRadius).
-		AlignItems(ui.Center).
-		Background(danger.Soft).
+	// TODO(mygo 1.0): .Background(danger.Soft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("limit-banner-"+threadID).
+		Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Gap(theme.Space8), s.Radius(theme.CardRadius), s.Align(s.Center), s.Background(danger.Soft)).
 		Label(text).
 		Children(func() {
-			theme.Icon(c, "exclamationmark.octagon", theme.IconControl, danger.Solid)
-			theme.Label(c, theme.Body, text, danger.Ink).Grow(1)
+			theme.Icon("exclamationmark.octagon", theme.IconControl, danger.Solid)
+			theme.Label(theme.Body, text, danger.Ink).Grow(1)
 		})
 }
 
@@ -92,17 +91,17 @@ func willAutoResume(st *state.AppState, th protocol.Thread, w protocol.RateLimit
 
 // renderThreadUsageSection renders this thread's cumulative usage (tokens by
 // type, estimated cost, runs) from usage.thread inside the context popover.
-func renderThreadUsageSection(c *ui.Context, st *state.AppState, threadID string) {
+func renderThreadUsageSection(st *state.AppState, threadID string) {
 	if st == nil || threadID == "" {
 		return
 	}
 	st.FetchThreadUsage(threadID, nowFn())
-	p := threadPalette(c, st)
-	theme.Divider(c)
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		theme.Label(c, theme.BodyStrong, "This thread", p.Text)
+	p := threadPalette(st)
+	theme.Divider()
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		theme.Label(theme.BodyStrong, "This thread", p.Text)
 		if res, ok := st.ThreadUsage(threadID); ok {
-			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d %s", len(res.Runs), pluralRuns(len(res.Runs))), p.TextMuted))
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d %s", len(res.Runs), pluralRuns(len(res.Runs))), p.TextMuted))
 		}
 	})
 	res, ok := st.ThreadUsage(threadID)
@@ -111,14 +110,14 @@ func renderThreadUsageSection(c *ui.Context, st *state.AppState, threadID string
 		if !st.ThreadUsageLoading(threadID) {
 			msg = "Usage unavailable"
 		}
-		theme.Label(c, theme.Small, msg, p.TextMuted)
+		theme.Label(theme.Small, msg, p.TextMuted)
 		return
 	}
 	u := res.Usage
 	row := func(label, value string) {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			theme.Label(c, theme.Small, label, p.TextSecondary)
-			theme.Tabular(theme.Label(c, theme.Small, value, p.TextMuted))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			theme.Label(theme.Small, label, p.TextSecondary)
+			theme.Tabular(theme.Label(theme.Small, value, p.TextMuted))
 		})
 	}
 	row("Input", formatCompactTokens(u.InputTokens))
