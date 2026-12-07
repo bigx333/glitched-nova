@@ -463,7 +463,7 @@ func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attach
 		}
 		return nil
 	}
-	runBackendWithTimeout(st, sentThumbQueueTimeout, func(queueCtx context.Context) error {
+	work := func(queueCtx context.Context) error {
 		if localPath != "" {
 			release, err := takeSlot(queueCtx, sentThumbDecodeSlots)
 			if err != nil {
@@ -499,7 +499,8 @@ func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attach
 		}
 		defer releaseDecode()
 		return decode(data)
-	}, func(err error) {
+	}
+	recordResult := func(err error) {
 		sentThumbs.Lock()
 		if err != nil {
 			sentThumbs.m[a.ID] = sentThumb{
@@ -512,12 +513,40 @@ func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attach
 			sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
 		}
 		sentThumbs.Unlock()
-		if c != nil && st.Window() == nil {
-			c.Post(func() { sentThumbsRev.Set(sentThumbsRev.Peek() + 1) })
+	}
+	notifyRev := func() {
+		sentThumbsRev.Set(sentThumbsRev.Peek() + 1)
+	}
+
+	if st.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), sentThumbQueueTimeout)
+		err := work(ctx)
+		cancel()
+		recordResult(err)
+		if c != nil {
+			c.Post(notifyRev)
 		} else {
-			sentThumbsRev.Set(sentThumbsRev.Peek() + 1)
+			notifyRev()
 		}
-	})
+	} else {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), sentThumbQueueTimeout)
+			err := work(ctx)
+			cancel()
+			finish := func() {
+				recordResult(err)
+				notifyRev()
+			}
+			switch {
+			case st.Window() != nil:
+				st.Dispatch(finish)
+			case c != nil:
+				c.Post(finish)
+			default:
+				finish()
+			}
+		}()
+	}
 	sentThumbs.Lock()
 	defer sentThumbs.Unlock()
 	return sentThumbs.m[a.ID].bitmap

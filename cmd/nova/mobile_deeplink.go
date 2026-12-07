@@ -74,7 +74,6 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 	if err != nil || (!strings.EqualFold(u.Scheme, "nova") && !strings.EqualFold(u.Scheme, "glitched-nova")) {
 		return false
 	}
-	defer sh.Sync()
 
 	host := strings.ToLower(strings.TrimSpace(u.Host))
 	pathParts := strings.Split(strings.Trim(u.Path, "/"), "/")
@@ -90,37 +89,44 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 	case "", "new", "home":
 		sh.ActiveThreadID = ""
 		sh.ComposingNew = true
+		sh.Sync()
 		return true
 	case "thread", "t":
 		if id == "" {
 			sh.ActiveThreadID = ""
 			sh.ComposingNew = false
 			sh.ActiveTab = mobile.TabInbox
+			sh.Sync()
 			return true
 		}
 		sh.ActiveThreadID = id
 		sh.LastThreadID = id
 		sh.ComposingNew = false
+		sh.Sync()
 		return true
 	case "threads", "inbox":
 		sh.ActiveThreadID = ""
 		sh.ComposingNew = false
 		sh.ActiveTab = mobile.TabInbox
+		sh.Sync()
 		return true
 	case "chat":
 		sh.ActiveThreadID = ""
 		sh.ComposingNew = false
 		sh.ActiveTab = mobile.TabChat
+		sh.Sync()
 		return true
 	case "agents", "captains":
 		sh.ActiveThreadID = ""
 		sh.ComposingNew = false
 		sh.ActiveTab = mobile.TabAgents
+		sh.Sync()
 		return true
 	case "machines", "hosts", "hubs":
 		sh.ActiveThreadID = ""
 		sh.ComposingNew = false
 		sh.ActiveTab = mobile.TabMachines
+		sh.Sync()
 		return true
 	case "pair":
 		q := u.Query()
@@ -137,6 +143,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 				sh.HubStatusMsg = "Unsupported hub URL scheme (expected http or https)."
 				sh.HubStatusIsErr = true
 				sh.HubPairSheetOpen = true
+				sh.Sync()
 				return true
 			}
 			sh.HubURL = hubURL
@@ -163,12 +170,14 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 			sh.HubPairSheetOpen = true
 			sh.HubStatusMsg = "Review hub address and tap Connect to pair."
 			sh.HubStatusIsErr = false
+			sh.Sync()
 			return true
 		}
 
 		if alreadyConnected {
 			sh.HubPairSheetOpen = true
 		}
+		sh.Sync()
 		return true
 	default:
 		return false
