@@ -1,8 +1,6 @@
 package blockedit
 
 import (
-	"slices"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 )
@@ -70,27 +68,14 @@ func Editor(d *Doc, o Options) ui.Element {
 					return d.command(c, "paste", o)
 				}
 			}
-			// The keys it types are its own, as a text area's: a window's
-			// shortcut on one doesn't fire over the editor. Their text
-			// comes as typed text all the same.
-			return (mods == 0 || mods == ui.Shift) && slices.Contains(typedKeys, key)
+			// The keys that type are left unclaimed: on macOS a key the
+			// tree takes types nothing (only a TextClient keeps one to
+			// type), so window shortcuts on them are the app's to gate.
+			return false
 		},
 		OnCommand: func(name string) bool { return d.command(c, name, o) },
 	})
 }
-
-// typedKeys are the keys that type text, without modifiers or with Shift.
-var typedKeys = func() []ui.Key {
-	ks := []ui.Key{ui.KeySpace, ui.KeyMinus, ui.KeyEqual, ui.KeyComma, ui.KeyPeriod, ui.KeySlash,
-		ui.KeySemicolon, ui.KeyQuote, ui.KeyBracketLeft, ui.KeyBracketRight, ui.KeyBackslash, ui.KeyBackquote}
-	for k := ui.KeyA; k <= ui.KeyZ; k++ {
-		ks = append(ks, k)
-	}
-	for k := ui.Key0; k <= ui.Key9; k++ {
-		ks = append(ks, k)
-	}
-	return ks
-}()
 
 // formatShortcut reports whether a key is one of richtext's formatting
 // shortcuts, which a draft of prose and code has no use for.

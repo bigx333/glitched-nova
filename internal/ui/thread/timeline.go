@@ -497,7 +497,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					}, func() {
 						renderRateLimitBanner(st, threadID)
 					})
-					renderTakeoverStack(st, threadID)
+					renderTakeoverStack(st, threadID, cs.editorFocused.Get)
 					renderMessageQueue(st, threadID)
 
 					renderComposer(st, cs, composerOptions{

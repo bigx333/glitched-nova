@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,19 +15,26 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-// While the composer has the focus, a Needs you card's letter and Enter
-// hotkeys are the composer's typing: the card's option and its confirm
-// don't fire, the text goes into the draft and Enter sends it.
+// While the composer has the focus, a Needs you card's letter, digit and
+// Enter hotkeys are the composer's typing: the card's options and its
+// confirm don't fire, the text goes into the draft (on macOS a key a
+// shortcut took would type nothing) and Enter sends it.
 func TestClarifyHotkeysYieldToFocusedComposer(t *testing.T) {
-	st := state.NewAppState(&mockBackend{})
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	tid := "th-clarify-composer"
 	now := time.Now()
 	st.UpsertThread(protocol.Thread{ID: tid, Title: "Clarify and type", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
 	st.ActiveRequests[tid] = []protocol.RuntimeRequest{minimizeTestClarify(tid, "req-type", "Choose stores", now)}
+	keyLeft := false
 	tt := ui.NewTester(func() {
 		theme.ApplyTheme(true, s.Color{})
-		thread.ChatView(st, tid)
+		// Sees the keys the focused content leaves: on macOS only those
+		// type (a key the tree takes is Handled, its text dropped).
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).
+			OnKey(func(ui.KeyEvent) bool { keyLeft = true; return false }).
+			Children(func() { thread.ChatView(st, tid) })
 	}, 980, 900)
 	// An option picked, so the card's Enter would confirm it.
 	if err := tt.Click("Redis cluster"); err != nil {
@@ -36,15 +44,34 @@ func TestClarifyHotkeysYieldToFocusedComposer(t *testing.T) {
 		t.Fatalf("focus composer: %v", err)
 	}
 	tt.Type("hello")
-	tt.KeyPress(0, ui.KeyA)
-	tt.Type("a")
-	tt.KeyRelease(0, ui.KeyA)
+	// A and 2 are the card's hotkeys for its options.
+	for _, k := range []struct {
+		key  ui.Key
+		text string
+	}{{ui.KeyA, "a"}, {ui.Key2, "2"}} {
+		keyLeft = false
+		tt.KeyPress(0, k.key)
+		if keyLeft {
+			tt.Type(k.text)
+		}
+		tt.KeyRelease(0, k.key)
+	}
 	tt.Key(0, ui.KeyEnter)
 	if n := len(st.PendingRequestsFor(tid)); n != 1 {
 		t.Fatalf("the card's Enter confirmed it over the composer: %d pending", n)
 	}
 	msgs := st.ActiveMessages[tid]
-	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Text, "helloa") {
-		t.Fatalf("composer didn't send helloa: %+v", msgs)
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Text, "helloa2") {
+		t.Fatalf("composer didn't send helloa2: %+v", msgs)
+	}
+	// The card's options are as picked: the typing toggled none.
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatalf("click Confirm: %v", err)
+	}
+	if len(mb.resolvedRequests) != 1 {
+		t.Fatalf("expected the card confirmed, got %+v", mb.resolvedRequests)
+	}
+	if got := mb.resolvedRequests[0].Resolution.Answers["q-store"]; !slices.Equal(got, []string{"redis"}) {
+		t.Fatalf("typing in the composer toggled the card's options: answers %q", got)
 	}
 }

@@ -139,7 +139,9 @@ var clarifyDigitKeys = [9]ui.Key{
 
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
-func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
+// composerFocused reports the composer's editor focused, whose typing the
+// cards' letter, digit and Enter hotkeys leave to it.
+func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -225,7 +227,7 @@ func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
 
 				switch activeReq.Kind {
 				case protocol.RequestKindClarify:
-					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending))
+					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused)
 				case protocol.RequestKindPermission:
 					renderPermissionTakeover(st, ts, threadID, activeReq)
 				case protocol.RequestKindEnvRequest:
@@ -353,6 +355,7 @@ func renderClarifyTakeover(
 	req protocol.RuntimeRequest,
 	pendingIdx int,
 	pendingCount int,
+	composerFocused func() bool,
 ) {
 	c := ui.Current()
 	p := theme.Current()
@@ -557,8 +560,10 @@ func renderClarifyTakeover(
 			otherFocusedFn := func() bool {
 				return ts.OtherInput.Valid() && ts.OtherInput.Focused()
 			}
-			// Register A-Z, 1-9, and Enter hotkeys when not typing into the custom "Other" text input.
-			ui.Show(func() bool { return !otherFocusedFn() }, func() {
+			// Register A-Z, 1-9, and Enter hotkeys when not typing into the
+			// custom "Other" text input or the composer: a typing key the
+			// tree takes types nothing on macOS.
+			ui.Show(func() bool { return !otherFocusedFn() && !composerFocused() }, func() {
 				for i := 0; i < len(q.Options); i++ {
 					optID := q.Options[i].ID
 					if optID == "" {

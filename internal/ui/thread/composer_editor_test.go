@@ -445,26 +445,27 @@ func TestComposerCmdEnterModeEnterBreaksLine(t *testing.T) {
 	}
 }
 
-// The focused composer takes the keys it types from the window's
-// shortcuts, as the takeover's letters: typing goes into the draft and
-// Enter, which no window shortcut here takes, sends. (The takeover keeps
-// its Enter off a focused composer: TestClarifyHotkeysYieldToFocusedComposer.)
+// The composer's own keys beat the window's shortcuts: Enter sends over
+// a window Enter. Its typing is left to the input method, so on macOS
+// (typeKey) the text comes; window shortcuts on typing keys are gated
+// on its focus by their owners (TestClarifyHotkeysYieldToFocusedComposer).
 func TestComposerKeysBeatWindowShortcuts(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	cs := newComposerState()
 	var sent []string
 	shortcuts := 0
-	tt := ui.NewTester(func() {
+	tt := ui.NewTester(macRoot(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
-		ui.Shortcut(0, ui.KeyA, func() { shortcuts++ })
+		ui.Shortcut(0, ui.KeyEnter, func() { shortcuts++ })
 		renderComposer(st, cs, composerOptions{KeyPrefix: "sc", IsHome: true, OnSubmit: func(s string) { sent = append(sent, s) }})
-	}, 900, 500)
+	}), 900, 500)
 	typeDraft(t, tt, "hello")
 	typeKey(tt, 0, ui.KeyA, "a")
+	typeKey(tt, ui.Shift, ui.KeyB, "B")
 	tt.Key(0, ui.KeyEnter)
-	if shortcuts != 0 || len(sent) != 1 || sent[0] != "helloa" {
+	if shortcuts != 0 || len(sent) != 1 || sent[0] != "helloaB" {
 		t.Fatalf("shortcuts fired %d, sent %q", shortcuts, sent)
 	}
 }
@@ -718,10 +719,29 @@ func TestComposerArrowUpAboveLeadingBlock(t *testing.T) {
 	}
 }
 
-// typeKey presses key with mods, its text typed as it is down, as a
-// keyboard types a letter.
+// keyLeft is set as a key pressed reaches a macRoot, nothing with the
+// focus having taken it.
+var keyLeft bool
+
+// macRoot puts a test's content under an element seeing the keys what
+// has the focus leaves, for typeKey.
+func macRoot(fn func()) func() {
+	return func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).
+			OnKey(func(ui.KeyEvent) bool { keyLeft = true; return false }).
+			Children(fn)
+	}
+}
+
+// typeKey presses key with mods and types its text as macOS does: a key
+// the focused content took (KeyPressed Handled) never reaches the input
+// method, so its text never comes. The Tester sends the two apart, so it
+// can't see that alone. Needs the content under macRoot.
 func typeKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key, text string) {
+	keyLeft = false
 	tt.KeyPress(mods, key)
-	tt.Type(text)
+	if keyLeft {
+		tt.Type(text)
+	}
 	tt.KeyRelease(mods, key)
 }

@@ -101,6 +101,9 @@ type composerState struct {
 	editor     composerEditor
 	codeHL     composerCodeHighlighter
 	codePicker composerCodePicker
+	// editorFocused follows the editor's focus, for window shortcuts on
+	// keys that type to keep off it (the Needs you card's hotkeys).
+	editorFocused *ui.Signal[bool]
 
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
@@ -149,6 +152,9 @@ type composerState struct {
 func (cs *composerState) initSignals() {
 	if cs.Draft == nil {
 		cs.Draft = ui.NewSignal("")
+	}
+	if cs.editorFocused == nil {
+		cs.editorFocused = ui.NewSignal(false)
 	}
 	if cs.codePicker.heads == nil {
 		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
@@ -1606,6 +1612,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					if focused {
 						c.Post(func() { ed.Focus() })
 					}
+					ui.Watch(ed.Focused, func(on, _ bool) { cs.editorFocused.Set(on) })
+					ui.OnCleanup(func() { cs.editorFocused.Set(false) })
 				})
 				renderComposerCodeHeaders(cs, doc, opts.KeyPrefix, pFn)
 			})

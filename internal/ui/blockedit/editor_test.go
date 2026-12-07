@@ -3,6 +3,7 @@ package blockedit
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 )
@@ -100,19 +101,13 @@ func TestEditorPasteInCodeIsLiteral(t *testing.T) {
 	}
 }
 
-// The focused editor claims the keys it types, as a text area does: a
-// window's shortcuts on them don't fire and the text goes in. Enter is
-// the editor's where no window shortcut takes it, as with a text area (the
-// app keeps its Enter shortcuts off a focused composer).
-func TestEditorClaimsItsKeysFromWindowShortcuts(t *testing.T) {
+// The keys that type are left to the input method, so on macOS their
+// text comes: a key the tree takes types nothing there (typeKey). The
+// editor's own keys, as an app's Enter and Shift+Enter, are still taken.
+func TestEditorTypesUnderMacKeyRule(t *testing.T) {
 	d := New("")
-	shortcuts := 0
 	var sent []string
-	tt := ui.NewTester(func() {
-		for _, k := range []ui.Key{ui.KeyA, ui.Key1, ui.KeySpace} {
-			ui.Shortcut(0, k, func() { shortcuts++ })
-			ui.Shortcut(ui.Shift, k, func() { shortcuts++ })
-		}
+	tt := ui.NewTester(macRoot(func() {
 		Editor(d, Options{Label: "Draft", OnKey: func(k ui.Key, m ui.Modifiers) bool {
 			if k == ui.KeyEnter && m == 0 {
 				sent = append(sent, d.Markdown())
@@ -120,7 +115,7 @@ func TestEditorClaimsItsKeysFromWindowShortcuts(t *testing.T) {
 			}
 			return false
 		}})
-	}, 600, 400)
+	}), 600, 400)
 	if err := tt.Click("Draft"); err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +127,6 @@ func TestEditorClaimsItsKeysFromWindowShortcuts(t *testing.T) {
 	tt.Key(ui.Shift, ui.KeyEnter)
 	typeKey(tt, 0, ui.KeyA, "b")
 	tt.Key(0, ui.KeyEnter)
-	if shortcuts != 0 {
-		t.Fatalf("window shortcuts fired %d times over the focused editor", shortcuts)
-	}
 	if want := "helloaA 1\nb"; len(sent) != 1 || sent[0] != want {
 		t.Fatalf("sent %q, want %q", sent, want)
 	}
@@ -187,10 +179,29 @@ func TestEditorTakesEnterAsItComes(t *testing.T) {
 	}
 }
 
-// typeKey presses key with mods, its text typed as it is down, as a
-// keyboard types a letter.
+// keyLeft is set as a key pressed reaches a macRoot, nothing with the
+// focus having taken it.
+var keyLeft bool
+
+// macRoot puts a test's content under an element seeing the keys what
+// has the focus leaves, for typeKey.
+func macRoot(fn func()) func() {
+	return func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).
+			OnKey(func(ui.KeyEvent) bool { keyLeft = true; return false }).
+			Children(fn)
+	}
+}
+
+// typeKey presses key with mods and types its text as macOS does: a key
+// the focused content took (KeyPressed Handled) never reaches the input
+// method, so its text never comes. The Tester sends the two apart, so it
+// can't see that alone. Needs the content under macRoot.
 func typeKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key, text string) {
+	keyLeft = false
 	tt.KeyPress(mods, key)
-	tt.Type(text)
+	if keyLeft {
+		tt.Type(text)
+	}
 	tt.KeyRelease(mods, key)
 }
