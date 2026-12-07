@@ -460,7 +460,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 		{
 			name:  "Issues-Kanban",
 			route: state.Route{Kind: state.RouteIssues},
-			setup: func() { pg.Issues.ViewMode = 1 },
+			setup: func() { pg.Issues.SetViewMode(1) },
 		},
 		{name: "Pulls", route: state.Route{Kind: state.RoutePulls}},
 		{name: "Automations", route: state.Route{Kind: state.RouteAutomations}},
@@ -472,8 +472,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	}
 
 	for _, mode := range []string{"light", "dark"} {
-		st.ThemeMode = mode
-		st.DarkMode = (mode == "dark")
+		st.SetThemeMode(mode)
 
 		for _, tc := range allRoutes {
 			if tc.setup != nil {

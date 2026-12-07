@@ -36,10 +36,10 @@ type gallery struct {
 
 type galleryScene struct {
 	name  string
-	empty bool                // start from an empty AppState instead of the fixture
-	view  func(c *ui.Context) // renders in place of the app shell
-	setup func(g *gallery)    // runs after the first frame
-	still bool                // setup leaves a frame mid-animation; skip the final settle
+	empty bool             // start from an empty AppState instead of the fixture
+	view  func()           // renders in place of the app shell
+	setup func(g *gallery) // runs after the first frame
+	still bool             // setup leaves a frame mid-animation; skip the final settle
 }
 
 func nav(r state.Route) func(*gallery) {
@@ -66,7 +66,7 @@ func chatScrolledUp(steps int) func(*gallery) {
 		g.st.OpenOrFocusThread(galleryChatThread)
 		g.settle()
 		for range steps {
-			g.tt.Wheel(550, 400, 0, -300)
+			g.tt.Wheel(ui.Point{X: 550, Y: 400}, 0, -300, true, 0)
 			g.tt.Frame()
 		}
 	}
@@ -89,7 +89,7 @@ func galleryScenes() []galleryScene {
 		{name: "threads", setup: nav(state.Route{Kind: state.RouteThreads})},
 		{name: "issues-list", setup: nav(state.Route{Kind: state.RouteIssues})},
 		{name: "issues-board", setup: func(g *gallery) {
-			g.pg.Issues.ViewMode = 1
+			g.pg.Issues.SetViewMode(1)
 			g.st.Navigate(state.Route{Kind: state.RouteIssues})
 		}},
 		{name: "issue-detail", setup: nav(state.Route{Kind: state.RouteIssueDetail, ID: galleryIssueID})},
@@ -153,10 +153,11 @@ func dangerChargedScene(name string, press bool) galleryScene {
 				g.t.Fatal("kitchen sink has no Interrupt now button")
 			}
 			x, y := r.X+r.W/2, r.Y+r.H/2
-			g.tt.Move(x, y)
+			pt := ui.Point{X: x, Y: y}
+			g.tt.MoveTo(pt)
 			g.settle()
 			if press {
-				g.tt.Press(x, y)
+				g.tt.Press(pt, 0)
 				g.tt.Advance(40 * time.Millisecond)
 				g.tt.Frame()
 			}
@@ -180,7 +181,7 @@ func kitchenSinkScene() galleryScene {
 			if !ok {
 				g.t.Fatal("kitchen sink has no primary button")
 			}
-			g.tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			g.tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		},
 	}
 }

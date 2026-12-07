@@ -74,6 +74,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 	if err != nil || (!strings.EqualFold(u.Scheme, "nova") && !strings.EqualFold(u.Scheme, "glitched-nova")) {
 		return false
 	}
+	defer sh.Sync()
 
 	host := strings.ToLower(strings.TrimSpace(u.Host))
 	pathParts := strings.Split(strings.Trim(u.Path, "/"), "/")
@@ -203,7 +204,9 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 	sh.HubConnectBusy = true
 	sh.HubStatusMsg = "Pairing with hub…"
 	sh.HubStatusIsErr = false
+	sh.Sync()
 	st.HubSwitching = true
+	st.Touch(state.DomainConnection)
 
 	hubs := st.Hubs
 	dispatch := mobileAutoPairDispatch
@@ -211,6 +214,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 	go func() {
 		added, err := hubs.AddAndConnectHub(ctx, params)
 		dispatch(st, func() {
+			defer sh.Sync()
 			sh.HubConnectBusy = false
 			st.HubSwitching = false
 			if err != nil {
@@ -248,6 +252,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 			}
 			st.PushToast(state.ToastSuccess, "Connected to hub", label)
 			st.RefreshHubs()
+			st.Touch(state.DomainConnection, state.DomainData)
 		})
 	}()
 	return true

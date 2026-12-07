@@ -56,6 +56,7 @@ func applyKeptMobileState(sh *mobile.Shell, saved *mobileKeepState) {
 	}
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
+	sh.Sync()
 }
 
 func snapshotKeptMobileState(saved *mobileKeepState, sh *mobile.Shell) {
@@ -160,6 +161,7 @@ func main() {
 		var closeOnce sync.Once
 		cleanup := func() {
 			closeOnce.Do(func() {
+				snapshotKeptMobileState(kept, sh)
 				bgCancel()
 				hubMgr.Close()
 			})
@@ -178,7 +180,13 @@ func main() {
 				_ = hubMgr.Reconnect(rCtx)
 			}()
 		}
-		mygo.App.OnActivate(func(_ bool) {
+		mygo.App.OnActivate(func(active bool) {
+			if !active {
+				st.Dispatch(func() {
+					snapshotKeptMobileState(kept, sh)
+				})
+				return
+			}
 			reconnect()
 		})
 		mygo.App.OnDidBecomeActive(func() {
