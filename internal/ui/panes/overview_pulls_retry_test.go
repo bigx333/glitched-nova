@@ -11,6 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type flakyPullsBackend struct {
@@ -43,7 +44,12 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 	m := NewManager()
 	defer m.Close()
 	tab := state.PaneTab{ID: "ov", Kind: state.PaneOverview, Title: "Overview"}
-	tt := ui.NewTester(func() { m.RenderPane(st, "t1", tab, "side", true) }, 900, 900)
+	var ctx *ui.Context
+	tt := ui.NewTester(func() {
+		ctx = ui.Current()
+		theme.ApplySystemTheme(theme.Overrides{})
+		m.RenderPane(st, "t1", tab, "side", true)
+	}, 900, 900)
 	ps := st.ProjectPullsSync("proj")
 
 	waitFor := func(what string, cond func() bool) {
@@ -59,7 +65,7 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 	}
 
 	waitFor("failed fetch to be recorded", func() bool { return ps.Failures == 1 && !ps.Loading })
-	if !ps.RetryAt.After(time.Now()) {
+	if !ps.RetryAt.After(ctx.Now()) {
 		t.Fatalf("retry should be backed off, retryAt=%v", ps.RetryAt)
 	}
 	tt.Frame()
@@ -67,7 +73,8 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 		t.Fatalf("refetched during backoff: %d calls", n)
 	}
 
-	ps.RetryAt = time.Now().Add(-time.Second)
+	ps.RetryAt = ctx.Now().Add(-time.Second)
+	st.Touch(state.DomainData)
 	waitFor("retried fetch to land", func() bool { return tt.HasText("#1 Recovered") })
 	if n := backend.count(); n != 2 || ps.Failures != 0 {
 		t.Fatalf("want 2 calls and reset failures, got calls=%d failures=%d", n, ps.Failures)

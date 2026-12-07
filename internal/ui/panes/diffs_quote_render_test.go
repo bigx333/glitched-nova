@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -22,8 +21,7 @@ func TestDiffCommentBoxAddToChat(t *testing.T) {
 		t.Fatalf("SetDiffPatch: %v", err)
 	}
 	tt := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		m.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
 
@@ -57,8 +55,7 @@ func TestDiffHeaderCommentOnDeletedFileQuotesOldSide(t *testing.T) {
 		t.Fatalf("SetDiffPatch: %v", err)
 	}
 	tt := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		m.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
 	tt.Frame()

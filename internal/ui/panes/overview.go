@@ -22,24 +22,26 @@ type ThreadTodosUpdateParams struct {
 	Todos []protocol.TodoItem `json:"todos"`
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
 	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
-	showClosedPRs  bool
+	showClosedPRs  *ui.Signal[bool]
 	remoteChildren []protocol.Thread
 	// syncedSeq is the st.ThreadsSeq the side fetches below were taken at;
 	// a newer seq means some thread changed and children/crew are refetched.
 	syncedSeq uint64
 	// crew is the Captain roster from captain.crew.list. It includes
 	// kind=subagent crew, which the desktop thread list never carries.
-	crew        []protocol.Thread
-	crewLoaded  bool
-	crewErr     string
-	newTodoText string
-	showNewTodo bool
-	todoInput   ui.Handle
+	crew         []protocol.Thread
+	crewLoaded   bool
+	crewErr      string
+	crewRev      *ui.Signal[uint64]
+	pullsUIRrev  *ui.Signal[uint64]
+	pullsPollRev *ui.Signal[uint64]
+	newTodoText  *ui.Signal[string]
+	showNewTodo  *ui.Signal[bool]
+	todoInput    ui.Element
 }
 
 func (m *Manager) overviewStateFor(key string) *overviewPaneState {
@@ -48,68 +50,124 @@ func (m *Manager) overviewStateFor(key string) *overviewPaneState {
 	if s, ok := m.overviews[key]; ok {
 		return s
 	}
-	s := &overviewPaneState{}
+	s := &overviewPaneState{
+		showClosedPRs: ui.NewSignal(false),
+		crewRev:       ui.NewSignal(uint64(0)),
+		pullsUIRrev:   ui.NewSignal(uint64(0)),
+		pullsPollRev:  ui.NewSignal(uint64(0)),
+		newTodoText:   ui.NewSignal(""),
+		showNewTodo:   ui.NewSignal(false),
+	}
 	m.overviews[key] = s
 	return s
 }
 
 func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
-	p := theme.Current()
+	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	os := m.overviewStateFor(key)
-	scroll := m.scrollFor(key)
-	th, _ := st.FindThread(threadID)
 
 	// Fetch subagent children (and Captain crew) on open, then again whenever
 	// the hub reports a thread change, so crew status stays live.
-	isCaptain := th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
-	if !os.loading && st.Backend != nil && (!os.loadedChildren || os.syncedSeq != st.ThreadsSeq || (isCaptain && !os.crewLoaded && os.crewErr == "")) {
-		os.loading = true
-		backend := st.Backend
-		seq := st.ThreadsSeq
-		go func() {
-			// Separate deadlines so a slow children call can't starve the crew call.
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			var res protocol.ThreadChildrenResult
-			err := backend.Call(ctx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
-			cancel()
-			var crewRes protocol.ThreadListResult
-			var crewErr error
-			if isCaptain {
-				crewCtx, crewCancel := context.WithTimeout(context.Background(), 15*time.Second)
-				crewErr = backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes)
-				crewCancel()
-			}
-			m.postUI(st, func() {
-				os.loading = false
-				os.loadedChildren = true
-				os.syncedSeq = seq
-				if err == nil {
-					os.remoteChildren = res.Children
-				}
+	type crewWatchKey struct {
+		threadsRev uint64
+		dataRev    uint64
+		crewRev    uint64
+		threadsSeq uint64
+	}
+	ui.Watch(func() crewWatchKey {
+		return crewWatchKey{
+			threadsRev: st.Track(state.DomainThreads),
+			dataRev:    st.Track(state.DomainData),
+			crewRev:    os.crewRev.Get(),
+			threadsSeq: st.ThreadsSeq,
+		}
+	}, func(_, _ crewWatchKey) {
+		th, _ := st.FindThread(threadID)
+		isCaptain := th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+		if !os.loading && st.Backend != nil && (!os.loadedChildren || os.syncedSeq != st.ThreadsSeq || (isCaptain && !os.crewLoaded && os.crewErr == "")) {
+			os.loading = true
+			backend := st.Backend
+			seq := st.ThreadsSeq
+			go func() {
+				// Separate deadlines so a slow children call can't starve the crew call.
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				var res protocol.ThreadChildrenResult
+				err := backend.Call(ctx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
+				cancel()
+				var crewRes protocol.ThreadListResult
+				var crewErr error
 				if isCaptain {
-					if crewErr != nil {
-						os.crewErr = crewErr.Error()
-					} else {
-						os.crew = crewRes.Threads
-						os.crewErr = ""
-						os.crewLoaded = true
-					}
+					crewCtx, crewCancel := context.WithTimeout(context.Background(), 15*time.Second)
+					crewErr = backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes)
+					crewCancel()
 				}
-			})
-		}()
-	}
+				m.postUICtx(c, st, func() {
+					os.loading = false
+					os.loadedChildren = true
+					os.syncedSeq = seq
+					if err == nil {
+						os.remoteChildren = res.Children
+					}
+					if isCaptain {
+						if crewErr != nil {
+							os.crewErr = crewErr.Error()
+						} else {
+							os.crew = crewRes.Threads
+							os.crewErr = ""
+							os.crewLoaded = true
+						}
+					}
+					os.crewRev.Set(os.crewRev.Peek() + 1)
+				})
+			}()
+		}
+	})
 
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	scroll := m.scrollFor(key)
 	root := ui.Column().Key("pane-overview-"+key).
-		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
-	// The flag lives on the pane's root, so it starts over each time the
-	// pane is shown again (tab re-selected, thread switched back to).
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	shown := ui.Local(root, overviewShownKey{}, func() bool { return false })
-	if m.pollOverviewPulls(st, threadID, th, !*shown) {
-		*shown = true
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
+
+	// The flag lives on this mounted overview root, so it starts over each time
+	// the pane is shown again (tab re-selected, thread switched back to).
+	shown := false
+	var cancelPullsTimer func()
+	ui.OnCleanup(func() {
+		if cancelPullsTimer != nil {
+			cancelPullsTimer()
+			cancelPullsTimer = nil
+		}
+	})
+
+	type pullsPollKey struct {
+		winActive bool
+		pollRev   uint64
+		dataRev   uint64
+		threadRev uint64
+		connRev   uint64
 	}
+	ui.Watch(func() pullsPollKey {
+		return pullsPollKey{
+			winActive: c.WindowActive().Get(),
+			pollRev:   os.pullsPollRev.Get(),
+			dataRev:   st.Track(state.DomainData),
+			threadRev: st.Track(state.DomainThreads),
+			connRev:   st.Track(state.DomainConnection),
+		}
+	}, func(_, _ pullsPollKey) {
+		if cancelPullsTimer != nil {
+			cancelPullsTimer()
+			cancelPullsTimer = nil
+		}
+		th, _ := st.FindThread(threadID)
+		if m.pollOverviewPulls(c, st, os, threadID, th, !shown, c.WindowActive().Peek(), func(d time.Duration) {
+			cancelPullsTimer = c.After(d, func() {
+				os.pullsPollRev.Set(os.pullsPollRev.Peek() + 1)
+			})
+		}) {
+			shown = true
+		}
+	})
 
 	open := func(kind state.PaneKind, title string) func() {
 		return func() {
@@ -118,7 +176,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 	}
 	root.Children(func() {
 		paneToolbar("ov-bar-"+key, func() {
-			theme.Label(theme.SmallStrong, "Workspace Overview", p.TextMuted).Padding(0, theme.Space4).SingleLine()
+			theme.Label(theme.SmallStrong, "Workspace Overview", style.Color{}).Style(style.Padding(0, theme.Space4), style.SingleLine(true))
 			ui.Spacer()
 			paneIconButton("ov-act-files-"+key, "folder", "Files", false).OnClick(open(state.PaneFiles, "Files"))
 			paneIconButton("ov-act-diffs-"+key, "doc.on.doc", "Diffs", false).OnClick(open(state.PaneDiffs, "Diffs"))
@@ -132,21 +190,29 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 			TrackScroll(scroll).
 			Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space8), style.Gap(theme.Space12)).
 			Children(func() {
-				if th != nil {
-					renderOverviewSummaryCard(st, th, key)
-					theme.Divider()
-				}
-				m.renderOverviewTodos(st, threadID, th, os, key)
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					th, _ := st.FindThread(threadID)
+					if th != nil {
+						renderOverviewSummaryCard(st, th, key)
+						theme.Divider()
+					}
+				})
+				m.renderOverviewTodos(st, threadID, os, key)
 				theme.Divider()
 				renderOverviewSubagents(st, threadID, leafID, os, key)
-				if isCaptainThread(th) {
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads)
+					th, _ := st.FindThread(threadID)
+					return isCaptainThread(th)
+				}, func() {
 					theme.Divider()
-					renderOverviewCaptainCrew(st, threadID, leafID, th, os, key)
-				}
+					renderOverviewCaptainCrew(st, threadID, leafID, os, key)
+				})
 				theme.Divider()
-				renderOverviewLinkedPRs(st, threadID, leafID, th, os, key)
+				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
 				theme.Divider()
-				renderOverviewDriveSection(st, threadID, leafID, th, key)
+				renderOverviewDriveSection(st, threadID, leafID, key)
 			})
 	})
 
@@ -156,11 +222,10 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 // overviewSection lays out one Overview section: a quiet label, then its
 // rows, or one muted line when it is empty.
 func overviewSection(key string, label theme.SectionLabelSpec, empty string, rows func()) {
-	p := theme.Current()
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 		theme.SectionLabel(label)
 		if rows == nil {
-			theme.Label(theme.Small, empty, p.TextMuted).Padding(0, theme.Space8)
+			theme.Label(theme.Small, empty, style.Color{}).Style(style.Padding(0, theme.Space8))
 			return
 		}
 		rows()
@@ -170,11 +235,10 @@ func overviewSection(key string, label theme.SectionLabelSpec, empty string, row
 // overviewRow is a clickable Overview row: hover fill, title and trailing
 // meta laid out by the caller.
 func overviewRow(key string, indent float32) ui.Element {
-	return theme.ListRow(key, theme.ListRowSpec{}).Padding(0, theme.Space8, 0, theme.Space8+indent)
+	return theme.ListRow(key, theme.ListRowSpec{}).Style(style.Padding(0, theme.Space8, 0, theme.Space8+indent))
 }
 
 func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key string) {
-	p := theme.Current()
 	ui.Column().Key("ov-summary-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Gap(theme.Space8)).
 		Children(func() {
@@ -183,7 +247,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 				if title == "" {
 					title = "Untitled Thread"
 				}
-				theme.Label(theme.Title, title, p.Text).Grow(1).Shrink(1).SingleLine()
+				theme.Label(theme.Title, title, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
 				theme.TonalChip(threadStatusTone(th.Status), string(th.Status))
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
@@ -211,11 +275,17 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 				if pr := projectForThread(st, th.ID); pr != nil {
 					prop("folder", pr.Name)
 				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if ds := th.DiffStat; ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
-					// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Height(20), style.Padding(0, theme.Space8), style.Radius(theme.PillRadius), style.Background(p.Hover), style.NoShrink(true)).Children(func() {
-						theme.Tabular(theme.Label(theme.SmallStrong, fmt.Sprintf("%d files", ds.FilesChanged), p.TextSecondary)).SingleLine()
+					ui.Row().Style(
+						style.Align(style.Center),
+						style.Gap(theme.Space6),
+						style.Height(20),
+						style.Padding(0, theme.Space8),
+						style.Radius(theme.PillRadius),
+						style.Background(func() style.Color { return theme.Current().Hover }),
+						style.NoShrink(true),
+					).Children(func() {
+						theme.Tabular(dynLabel(theme.SmallStrong, fmt.Sprintf("%d files", ds.FilesChanged), func(p theme.Palette) style.Color { return p.TextSecondary })).Style(style.SingleLine(true))
 						diffStat(ds.Additions, ds.Deletions)
 					})
 				}
@@ -223,7 +293,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 		})
 }
 
-func (m *Manager) persistThreadTodos(st *state.AppState, threadID string, todos []protocol.TodoItem) {
+func (m *Manager) persistThreadTodos(c *ui.Context, st *state.AppState, threadID string, todos []protocol.TodoItem) {
 	if st == nil || st.Backend == nil || threadID == "" {
 		return
 	}
@@ -247,7 +317,17 @@ func (m *Manager) persistThreadTodos(st *state.AppState, threadID string, todos 
 			}
 		}
 	}
+	if st.Window() == nil && c == nil {
+		var updated protocol.Thread
+		err := backend.Call(context.Background(), protocol.MethodThreadUpdate, params, &updated)
+		apply(err, updated)
+		return
+	}
+	if c == nil && st.Window() == nil {
+		return
+	}
 	if st.Window() == nil {
+		// In headless ui.Tester, synchronous backends execute fast; still avoid blocking if async.
 		var updated protocol.Thread
 		err := backend.Call(context.Background(), protocol.MethodThreadUpdate, params, &updated)
 		apply(err, updated)
@@ -258,189 +338,226 @@ func (m *Manager) persistThreadTodos(st *state.AppState, threadID string, todos 
 		defer cancel()
 		var updated protocol.Thread
 		err := backend.Call(ctx, protocol.MethodThreadUpdate, params, &updated)
-		m.postUI(st, func() {
+		m.postUICtx(c, st, func() {
 			apply(err, updated)
 		})
 	}()
 }
 
-func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, th *protocol.Thread, os *overviewPaneState, key string) {
+func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneState, key string) {
 	c := ui.Current()
-	p := theme.Current()
-	var todos []protocol.TodoItem
-	if th != nil {
-		todos = th.Todos
-	}
-	doneCount := 0
-	for _, td := range todos {
-		if td.Status == "completed" {
-			doneCount++
+	todoRev := ui.NewSignal(uint64(0))
+	countText := ui.NewMemo(func() string {
+		_ = st.Track(state.DomainThreads)
+		_ = todoRev.Get()
+		th, _ := st.FindThread(threadID)
+		if th == nil || len(th.Todos) == 0 {
+			return ""
 		}
-	}
-	count := ""
-	if len(todos) > 0 {
-		count = fmt.Sprintf("%d/%d", doneCount, len(todos))
-	}
-	label := theme.SectionLabelSpec{Title: "Todos", Count: count, Trailing: func() {
-		paneIconButton("ov-add-todo-"+key, "plus", "Add", os.showNewTodo).OnClick(func() {
-			os.showNewTodo = !os.showNewTodo
-			if os.showNewTodo {
-				os.todoInput.Focus()
+		doneCount := 0
+		for _, td := range th.Todos {
+			if td.Status == "completed" {
+				doneCount++
 			}
-		})
-	}}
-	var rows func()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(todos) > 0 || os.showNewTodo {
-		rows = func() {
-			if os.showNewTodo {
-				ui.Row().Key("ov-todo-new-row-"+key).
-					Style(style.Width(style.Fill), style.Padding(theme.Space2, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
-					Children(func() {
-						// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-						inp := theme.Field(c.Key("ov-todo-input-"+key), &os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
-							Bind(&os.todoInput).
-							Placeholder("Add thread todo...").
-							Label("Add thread todo...").
-							Grow(1)
-						addFn := func() {
-							txt := strings.TrimSpace(os.newTodoText)
-							if txt == "" || th == nil {
-								return
-							}
-							th.Todos = append(th.Todos, protocol.TodoItem{
-								ID:     fmt.Sprintf("todo-%d", time.Now().UnixNano()),
-								Title:  txt,
-								Status: "pending",
-							})
-							os.newTodoText = ""
-							os.showNewTodo = false
-							m.persistThreadTodos(st, threadID, th.Todos)
+		}
+		return fmt.Sprintf("%d/%d", doneCount, len(th.Todos))
+	})
+
+	ui.Column().Key("ov-todos-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
+		ui.Dynamic(func() {
+			theme.SectionLabel(theme.SectionLabelSpec{
+				Title: "Todos",
+				Count: countText.Get(),
+				Trailing: func() {
+					paneIconButton("ov-add-todo-"+key, "plus", "Add", os.showNewTodo.Get()).OnClick(func() {
+						next := !os.showNewTodo.Peek()
+						os.showNewTodo.Set(next)
+						if next {
+							os.todoInput.Focus()
 						}
-						inp.OnSubmit(addFn)
-						paneButton("ov-todo-save-"+key, theme.ButtonPrimary, "checkmark", "Save", false).OnClick(addFn)
 					})
+				},
+			})
+		})
+
+		ui.Show(os.showNewTodo, func() {
+			ui.Row().Key("ov-todo-new-row-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space2, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
+				Children(func() {
+					addFn := func() {
+						txt := strings.TrimSpace(os.newTodoText.Peek())
+						th, _ := st.FindThread(threadID)
+						if txt == "" || th == nil {
+							return
+						}
+						th.Todos = append(th.Todos, protocol.TodoItem{
+							ID:     fmt.Sprintf("todo-%d", time.Now().UnixNano()),
+							Title:  txt,
+							Status: "pending",
+						})
+						os.newTodoText.Set("")
+						os.showNewTodo.Set(false)
+						todoRev.Set(todoRev.Peek() + 1)
+						m.persistThreadTodos(c, st, threadID, th.Todos)
+					}
+					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
+						Placeholder("Add thread todo...").
+						OnSubmit(addFn)
+					inp.Key("ov-todo-input-"+key).
+						Ref(&os.todoInput).
+						Label("Add thread todo...").
+						Style(style.Grow(1))
+					paneButton("ov-todo-save-"+key, theme.ButtonPrimary, "checkmark", "Save", false).OnClick(addFn)
+				})
+		})
+
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainThreads)
+			_ = todoRev.Get()
+			th, _ := st.FindThread(threadID)
+			var todos []protocol.TodoItem
+			if th != nil {
+				todos = th.Todos
+			}
+			if len(todos) == 0 {
+				ui.Show(func() bool { return !os.showNewTodo.Get() }, func() {
+					theme.Label(theme.Small, "No todos tracked for this thread yet.", style.Color{}).Style(style.Padding(0, theme.Space8))
+				})
+				return
 			}
 			for i := range todos {
 				idx := i
 				td := todos[i]
-				checked := td.Status == "completed"
-				// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-				row := ui.Row().Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID)).
-					Style(style.Width(style.Fill), style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, theme.Space4, theme.Space4, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8), style.Radius(theme.RowRadius)).
-					Transition(theme.HoverFade)
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				if row.Hovered() {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					row.Background(p.Hover)
-				}
-				row.Children(func() {
-					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep checked in a *ui.Signal and pass it
-					cb := ui.Checkbox(&checked, "").Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)).
-						Label("Toggle " + td.Title)
-					cb.OnClick(func() {
-						if th == nil || idx >= len(th.Todos) {
-							return
-						}
-						if th.Todos[idx].Status == "completed" {
-							th.Todos[idx].Status = "pending"
-						} else {
-							th.Todos[idx].Status = "completed"
-						}
-						m.persistThreadTodos(st, threadID, th.Todos)
-					})
-					textColor := p.Text
-					if checked {
-						textColor = p.TextMuted
+				checkedSig := ui.NewSignal(td.Status == "completed")
+				firstRun := true
+				ui.Watch(checkedSig.Get, func(on, _ bool) {
+					if firstRun {
+						firstRun = false
+						return
 					}
-					theme.Label(theme.Body, td.Title, textColor).Grow(1).Shrink(1)
+					tCur, _ := st.FindThread(threadID)
+					if tCur == nil || idx >= len(tCur.Todos) {
+						return
+					}
+					if on {
+						tCur.Todos[idx].Status = "completed"
+					} else {
+						tCur.Todos[idx].Status = "pending"
+					}
+					todoRev.Set(todoRev.Peek() + 1)
+					m.persistThreadTodos(c, st, threadID, tCur.Todos)
+				})
+				row := ui.Row().Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID)).
+					Style(
+						style.Width(style.Fill),
+						style.MinHeight(theme.RowHeight),
+						style.Padding(theme.Space4, theme.Space4, theme.Space4, theme.Space8),
+						style.Align(style.Center),
+						style.Gap(theme.Space8),
+						style.Radius(theme.RowRadius),
+						style.Hover(style.Background(style.Palette.SurfaceHover)),
+						theme.HoverFade,
+					)
+				row.Children(func() {
+					ui.Checkbox(checkedSig, "").Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)).
+						Label("Toggle " + td.Title)
+					dynLabel(theme.Body, td.Title, func(p theme.Palette) style.Color {
+						if checkedSig.Get() {
+							return p.TextMuted
+						}
+						return p.Text
+					}).Style(style.Grow(1), style.Shrink(1))
 					if td.Status == "in_progress" {
 						theme.TonalChip(theme.ToneAccent, "active")
 					}
 					paneIconButton(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
-						if th == nil || idx < 0 || idx >= len(th.Todos) {
+						tCur, _ := st.FindThread(threadID)
+						if tCur == nil || idx < 0 || idx >= len(tCur.Todos) {
 							return
 						}
-						th.Todos = slices.Delete(th.Todos, idx, idx+1)
-						m.persistThreadTodos(st, threadID, th.Todos)
+						tCur.Todos = slices.Delete(tCur.Todos, idx, idx+1)
+						todoRev.Set(todoRev.Peek() + 1)
+						m.persistThreadTodos(c, st, threadID, tCur.Todos)
 					})
 				})
 			}
-		}
-	}
-	overviewSection("ov-todos-"+key, label, "No todos tracked for this thread yet.", rows)
+		})
+	})
 }
 
 func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
-	p := theme.Current()
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainThreads)
+		_ = os.crewRev.Get()
 
-	var crewIDs []string
-	if th, ok := st.FindThread(threadID); ok && th.CaptainMeta != nil {
-		crewIDs = th.CaptainMeta.CrewIDs
-	}
-	roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, st.Threads, os.remoteChildren)
-	count := ""
-	if len(roots) > 0 {
-		count = fmt.Sprintf("%d", len(roots))
-	}
-	var rows func()
-	if len(roots) > 0 {
-		rows = func() {
-			var walk func(items []protocol.Thread, depth int)
-			walk = func(items []protocol.Thread, depth int) {
-				if depth > 3 {
-					return
-				}
-				for _, child := range items {
-					ch := child
-					row := overviewRow(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID), float32(depth)*theme.Space16)
-					row.OnClick(func() {
-						kind := state.PaneTask
-						if ch.Kind == protocol.ThreadKindSideThread {
-							kind = state.PaneSideThread
-						}
-						title := ch.Title
-						if title == "" {
-							title = "Task " + ch.ID
-						}
-						st.OpenPaneTab(threadID, leafID, state.PaneTab{
-							Kind:       kind,
-							Title:      title,
-							ResourceID: ch.ID,
-							Closable:   true,
+		var crewIDs []string
+		if th, ok := st.FindThread(threadID); ok && th.CaptainMeta != nil {
+			crewIDs = th.CaptainMeta.CrewIDs
+		}
+		roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, st.Threads, os.remoteChildren)
+		count := ""
+		if len(roots) > 0 {
+			count = fmt.Sprintf("%d", len(roots))
+		}
+		var rows func()
+		if len(roots) > 0 {
+			rows = func() {
+				var walk func(items []protocol.Thread, depth int)
+				walk = func(items []protocol.Thread, depth int) {
+					if depth > 3 {
+						return
+					}
+					for _, child := range items {
+						ch := child
+						row := overviewRow(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID), float32(depth)*theme.Space16)
+						row.OnClick(func() {
+							kind := state.PaneTask
+							if ch.Kind == protocol.ThreadKindSideThread {
+								kind = state.PaneSideThread
+							}
+							title := ch.Title
+							if title == "" {
+								title = "Task " + ch.ID
+							}
+							st.OpenPaneTab(threadID, leafID, state.PaneTab{
+								Kind:       kind,
+								Title:      title,
+								ResourceID: ch.ID,
+								Closable:   true,
+							})
 						})
-					})
-					row.Children(func() {
-						icon := "sparkles"
-						if ch.Kind == protocol.ThreadKindSideThread {
-							icon = "bubble.left.and.bubble.right"
-						}
-						if isCrewActive(ch) {
-							theme.Spinner(theme.IconControl, p.Accent)
-						} else {
-							theme.Icon(icon, theme.IconControl, p.TextMuted)
-						}
-						title := ch.Title
-						if title == "" {
-							title = ch.ID
-						}
-						theme.Label(theme.Body, title, p.Text).Grow(1).Shrink(1).SingleLine()
-						if st.IsRemoteHost(ch.HostID) {
-							theme.NeutralChip(st.HostDisplayName(ch.HostID))
-						}
-						theme.TonalChip(threadStatusTone(ch.Status), string(ch.Status))
-					})
-					if depth < 3 {
-						if grand := childrenOf(ch.ID); len(grand) > 0 {
-							walk(grand, depth+1)
+						row.Children(func() {
+							icon := "sparkles"
+							if ch.Kind == protocol.ThreadKindSideThread {
+								icon = "bubble.left.and.bubble.right"
+							}
+							if isCrewActive(ch) {
+								theme.Spinner(theme.IconControl, style.Palette.Accent)
+							} else {
+								theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
+							}
+							title := ch.Title
+							if title == "" {
+								title = ch.ID
+							}
+							dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+							if st.IsRemoteHost(ch.HostID) {
+								theme.NeutralChip(st.HostDisplayName(ch.HostID))
+							}
+							theme.TonalChip(threadStatusTone(ch.Status), string(ch.Status))
+						})
+						if depth < 3 {
+							if grand := childrenOf(ch.ID); len(grand) > 0 {
+								walk(grand, depth+1)
+							}
 						}
 					}
 				}
+				walk(roots, 0)
 			}
-			walk(roots, 0)
 		}
-	}
-	overviewSection("ov-subagents-"+key, theme.SectionLabelSpec{Title: "Subagents & tasks", Count: count}, "No nested subagents or side threads spawned.", rows)
+		overviewSection("ov-subagents-"+key, theme.SectionLabelSpec{Title: "Subagents & tasks", Count: count}, "No nested subagents or side threads spawned.", rows)
+	})
 }
 
 // overviewSubagents returns the direct children listed in a thread's
@@ -534,96 +651,103 @@ func isCrewActive(t protocol.Thread) bool {
 	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting
 }
 
-func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, th *protocol.Thread, os *overviewPaneState, key string) {
-	p := theme.Current()
-	var crewIDs []string
-	if th.CaptainMeta != nil {
-		crewIDs = th.CaptainMeta.CrewIDs
-	}
-	crew := mergeCaptainCrew(threadID, crewIDs, os.crew, st.Threads)
-	active := 0
-	for _, t := range crew {
-		if isCrewActive(t) {
-			active++
+func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainThreads)
+		_ = os.crewRev.Get()
+		th, _ := st.FindThread(threadID)
+		if th == nil {
+			return
 		}
-	}
-	// Still waiting on the first roster fetch while the Captain reports more
-	// crew than we can resolve (subagent crew only arrive via the roster).
-	pending := !os.crewLoaded && os.crewErr == "" && len(crewIDs) > len(crew)
-	retry := func() {
-		os.crewErr = ""
-		os.loadedChildren = false
-	}
-	var rows func()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if os.crewErr != "" || len(crew) > 0 || pending {
-		rows = func() {
-			// Errors are surfaced even when (possibly stale) rows exist.
-			if os.crewErr != "" {
-				ui.Row().Style(style.Width(style.Fill), style.Padding(0, theme.Space4, 0, theme.Space8), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-					theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
-					theme.Label(theme.Small, "Couldn't load crew: "+os.crewErr, p.DangerInk).Grow(1).Shrink(1).SingleLine()
-					compactButton("ov-crew-retry-"+key, "arrow.clockwise", "Retry", false).OnClick(retry)
-				})
+		var crewIDs []string
+		if th.CaptainMeta != nil {
+			crewIDs = th.CaptainMeta.CrewIDs
+		}
+		crew := mergeCaptainCrew(threadID, crewIDs, os.crew, st.Threads)
+		active := 0
+		for _, t := range crew {
+			if isCrewActive(t) {
+				active++
 			}
-			for _, member := range crew {
-				mb := member
-				title := mb.Title
-				if title == "" {
-					title = mb.ID
-				}
-				row := overviewRow("ov-crew-row-"+key+"-"+mb.ID, 0)
-				row.OnClick(func() {
-					kind := state.PaneTask
-					if mb.Kind == protocol.ThreadKindSideThread {
-						kind = state.PaneSideThread
-					}
-					st.OpenPaneTab(threadID, leafID, state.PaneTab{
-						Kind:       kind,
-						Title:      title,
-						ResourceID: mb.ID,
-						Closable:   true,
+		}
+		// Still waiting on the first roster fetch while the Captain reports more
+		// crew than we can resolve (subagent crew only arrive via the roster).
+		pending := !os.crewLoaded && os.crewErr == "" && len(crewIDs) > len(crew)
+		retry := func() {
+			os.crewErr = ""
+			os.loadedChildren = false
+			os.crewRev.Set(os.crewRev.Peek() + 1)
+		}
+		var rows func()
+		if os.crewErr != "" || len(crew) > 0 || pending {
+			rows = func() {
+				// Errors are surfaced even when (possibly stale) rows exist.
+				if os.crewErr != "" {
+					ui.Row().Style(style.Width(style.Fill), style.Padding(0, theme.Space4, 0, theme.Space8), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
+						dynLabel(theme.Small, "Couldn't load crew: "+os.crewErr, dangerTextColor).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						compactButton("ov-crew-retry-"+key, "arrow.clockwise", "Retry", false).OnClick(retry)
 					})
-				})
-				row.Children(func() {
-					if isCrewActive(mb) {
-						theme.Spinner(theme.IconControl, p.Accent)
-					} else {
-						theme.Icon("person.crop.circle", theme.IconControl, p.TextMuted)
+				}
+				for _, member := range crew {
+					mb := member
+					title := mb.Title
+					if title == "" {
+						title = mb.ID
 					}
-					theme.Label(theme.Body, title, p.Text).Grow(1).Shrink(1).SingleLine()
-					if st.IsRemoteHost(mb.HostID) {
-						theme.NeutralChip(st.HostDisplayName(mb.HostID))
-					}
-					theme.TonalChip(threadStatusTone(mb.Status), string(mb.Status))
-				})
-			}
-			if pending {
-				ui.Row().Style(style.Padding(0, theme.Space8), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-					theme.Spinner(12, p.TextMuted)
-					theme.Label(theme.Small, "Loading crew…", p.TextMuted)
-				})
+					row := overviewRow("ov-crew-row-"+key+"-"+mb.ID, 0)
+					row.OnClick(func() {
+						kind := state.PaneTask
+						if mb.Kind == protocol.ThreadKindSideThread {
+							kind = state.PaneSideThread
+						}
+						st.OpenPaneTab(threadID, leafID, state.PaneTab{
+							Kind:       kind,
+							Title:      title,
+							ResourceID: mb.ID,
+							Closable:   true,
+						})
+					})
+					row.Children(func() {
+						if isCrewActive(mb) {
+							theme.Spinner(theme.IconControl, style.Palette.Accent)
+						} else {
+							theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)
+						}
+						dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						if st.IsRemoteHost(mb.HostID) {
+							theme.NeutralChip(st.HostDisplayName(mb.HostID))
+						}
+						theme.TonalChip(threadStatusTone(mb.Status), string(mb.Status))
+					})
+				}
+				if pending {
+					ui.Row().Style(style.Padding(0, theme.Space8), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						theme.Spinner(12, style.Palette.TextMuted)
+						theme.Label(theme.Small, "Loading crew…", style.Color{})
+					})
+				}
 			}
 		}
-	}
-	count := ""
-	if !pending {
-		count = fmt.Sprintf("%d", len(crew))
-	}
-	label := theme.SectionLabelSpec{Title: "Captain crew", Count: count, Trailing: func() {
-		if active > 0 {
-			theme.TonalChip(theme.ToneAccent, fmt.Sprintf("%d working", active))
+		count := ""
+		if !pending {
+			count = fmt.Sprintf("%d", len(crew))
 		}
-		paneIconButton("ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
-			st.OpenPaneTab(threadID, leafID, state.PaneTab{
-				Kind:       state.PaneCaptainIssues,
-				Title:      "Captain issues",
-				ResourceID: threadID,
-				Closable:   true,
+		label := theme.SectionLabelSpec{Title: "Captain crew", Count: count, Trailing: func() {
+			if active > 0 {
+				theme.TonalChip(theme.ToneAccent, fmt.Sprintf("%d working", active))
+			}
+			paneIconButton("ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{
+					Kind:       state.PaneCaptainIssues,
+					Title:      "Captain issues",
+					ResourceID: threadID,
+					Closable:   true,
+				})
 			})
-		})
-	}}
-	overviewSection("ov-crew-"+key, label, "No crew threads assigned to this Captain yet.", rows)
+		}}
+		overviewSection("ov-crew-"+key, label, "No crew threads assigned to this Captain yet.", rows)
+	})
 }
 
 func isCaptainThread(th *protocol.Thread) bool {
@@ -718,123 +842,134 @@ func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *prot
 	return out
 }
 
-func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, th *protocol.Thread, os *overviewPaneState, key string) {
-	p := theme.Current()
-	var crew []protocol.Thread
-	if isCaptainThread(th) {
-		crew = captainPullOwners(th, st.Threads, os.remoteChildren, os.crew)
-	}
-	linked := overviewLinkedPulls(st.Pulls, threadID, th, crew)
-	// overviewLinkedPulls sorts open/draft first, so this splits the list.
-	nOpen := slices.IndexFunc(linked, func(lp linkedPull) bool { return !isPullOpen(lp.PR.State) })
-	if nOpen < 0 {
-		nOpen = len(linked)
-	}
-	open, closed := linked[:nOpen], linked[nOpen:]
-	renderRow := func(lp linkedPull) {
-		item := lp.PR
-		source := lp.Source
-		row := overviewRow("ov-pr-"+key+"-"+item.ID, 0)
-		row.OnClick(func() {
-			st.OpenPaneTab(threadID, leafID, state.PaneTab{
-				Kind:       state.PanePR,
-				Title:      fmt.Sprintf("PR #%d", item.Number),
-				ResourceID: item.ID,
-				Closable:   true,
-			})
-		})
-		row.Children(func() {
-			theme.Icon("arrow.triangle.pull", theme.IconControl, pullStateTone(p, item.State).Solid)
-			theme.Label(theme.Body, fmt.Sprintf("#%d %s", item.Number, item.Title), p.Text).Grow(1).Shrink(1).SingleLine()
-			if source != nil {
-				theme.Label(theme.Small, crewLabel(source), p.TextMuted).SingleLine().MaxWidth(160)
-			}
-			diffStat(item.Additions, item.Deletions)
-			pullStateChip(item.State)
-		})
-	}
+func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainData, state.DomainThreads)
+		_ = os.crewRev.Get()
+		_ = os.pullsUIRrev.Get()
+		th, _ := st.FindThread(threadID)
+		showClosed := os.showClosedPRs.Get()
 
-	var rows func()
-	if len(linked) > 0 {
-		rows = func() {
-			for _, lp := range open {
-				renderRow(lp)
-			}
-			if len(closed) == 0 {
-				return
-			}
-			label, icon := fmt.Sprintf("Show %d merged/closed", len(closed)), "chevron.right"
-			if os.showClosedPRs {
-				label, icon = "Hide merged/closed", "chevron.down"
-			}
-			toggle := overviewRow("ov-pr-toggle-"+key, 0).Style(style.Gap(theme.Space6))
-			toggle.OnClick(func() { os.showClosedPRs = !os.showClosedPRs })
-			toggle.Children(func() {
-				theme.Icon(icon, 11, p.TextMuted)
-				theme.Label(theme.Small, label, p.TextMuted).SingleLine()
+		var crew []protocol.Thread
+		if isCaptainThread(th) {
+			crew = captainPullOwners(th, st.Threads, os.remoteChildren, os.crew)
+		}
+		linked := overviewLinkedPulls(st.Pulls, threadID, th, crew)
+		// overviewLinkedPulls sorts open/draft first, so this splits the list.
+		nOpen := slices.IndexFunc(linked, func(lp linkedPull) bool { return !isPullOpen(lp.PR.State) })
+		if nOpen < 0 {
+			nOpen = len(linked)
+		}
+		open, closed := linked[:nOpen], linked[nOpen:]
+		renderRow := func(lp linkedPull) {
+			item := lp.PR
+			source := lp.Source
+			row := overviewRow("ov-pr-"+key+"-"+item.ID, 0)
+			row.OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{
+					Kind:       state.PanePR,
+					Title:      fmt.Sprintf("PR #%d", item.Number),
+					ResourceID: item.ID,
+					Closable:   true,
+				})
 			})
-			if os.showClosedPRs {
-				for _, lp := range closed {
+			row.Children(func() {
+				theme.Icon("arrow.triangle.pull", theme.IconControl, pullStateTone(theme.Current(), item.State).Solid)
+				dynLabel(theme.Body, fmt.Sprintf("#%d %s", item.Number, item.Title), func(p theme.Palette) style.Color { return p.Text }).
+					Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+				if source != nil {
+					theme.Label(theme.Small, crewLabel(source), style.Color{}).Style(style.SingleLine(true), style.MaxWidth(160))
+				}
+				diffStat(item.Additions, item.Deletions)
+				pullStateChip(item.State)
+			})
+		}
+
+		var rows func()
+		if len(linked) > 0 {
+			rows = func() {
+				for _, lp := range open {
 					renderRow(lp)
+				}
+				if len(closed) == 0 {
+					return
+				}
+				label, icon := fmt.Sprintf("Show %d merged/closed", len(closed)), "chevron.right"
+				if showClosed {
+					label, icon = "Hide merged/closed", "chevron.down"
+				}
+				toggle := overviewRow("ov-pr-toggle-"+key, 0).Style(style.Gap(theme.Space6))
+				toggle.OnClick(func() { os.showClosedPRs.Set(!os.showClosedPRs.Peek()) })
+				toggle.Children(func() {
+					theme.Icon(icon, 11, style.Palette.TextMuted)
+					theme.Label(theme.Small, label, style.Color{}).Style(style.SingleLine(true))
+				})
+				if showClosed {
+					for _, lp := range closed {
+						renderRow(lp)
+					}
 				}
 			}
 		}
-	}
-	// The count is of open and draft PRs; merged and closed are counted on the toggle row.
-	count := ""
-	if len(open) > 0 {
-		count = fmt.Sprintf("%d", len(open))
-	}
-	empty := "No pull requests linked to this branch."
-	if th != nil && th.ProjectID != "" {
-		if ps := st.ProjectPullsSync(th.ProjectID); ps.FetchedAt.IsZero() {
-			switch {
-			case ps.Loading:
-				empty = overviewPullsLoadingText
-			case ps.Failures > 0:
-				empty = overviewPullsFailedText
+		// The count is of open and draft PRs; merged and closed are counted on the toggle row.
+		count := ""
+		if len(open) > 0 {
+			count = fmt.Sprintf("%d", len(open))
+		}
+		empty := "No pull requests linked to this branch."
+		if th != nil && th.ProjectID != "" {
+			if ps := st.ProjectPullsSync(th.ProjectID); ps.FetchedAt.IsZero() {
+				switch {
+				case ps.Loading:
+					empty = overviewPullsLoadingText
+				case ps.Failures > 0:
+					empty = overviewPullsFailedText
+				}
 			}
 		}
-	}
-	overviewSection("ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, empty, rows)
+		overviewSection("ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, empty, rows)
+	})
 }
 
-func renderOverviewDriveSection(st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
-	p := theme.Current()
-	var vols []protocol.DriveVolume
-	for _, v := range st.DriveVolumes {
-		if v.ScopeID == threadID || (th != nil && th.ProjectID != "" && v.ScopeID == th.ProjectID) || v.Scope == protocol.DriveScopeUser {
-			vols = append(vols, v)
-		}
-	}
-
-	count := ""
-	if len(vols) > 0 {
-		count = fmt.Sprintf("%d", len(vols))
-	}
-	var rows func()
-	if len(vols) > 0 {
-		rows = func() {
-			for _, vol := range vols {
-				v := vol
-				row := overviewRow("ov-drv-"+key+"-"+v.ID, 0)
-				row.OnClick(func() {
-					st.OpenPaneTab(threadID, leafID, state.PaneTab{
-						Kind:       state.PaneFiles,
-						Title:      "Files",
-						ResourceID: v.ID,
-						Closable:   true,
-					})
-				})
-				row.Children(func() {
-					theme.Icon("externaldrive", theme.IconControl, p.TextMuted)
-					theme.Label(theme.Body, v.Name, p.Text).Grow(1).Shrink(1).SingleLine()
-					theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), p.TextMuted)).SingleLine()
-				})
+func renderOverviewDriveSection(st *state.AppState, threadID, leafID, key string) {
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainData, state.DomainThreads)
+		th, _ := st.FindThread(threadID)
+		var vols []protocol.DriveVolume
+		for _, v := range st.DriveVolumes {
+			if v.ScopeID == threadID || (th != nil && th.ProjectID != "" && v.ScopeID == th.ProjectID) || v.Scope == protocol.DriveScopeUser {
+				vols = append(vols, v)
 			}
 		}
-	}
-	overviewSection("ov-drive-"+key, theme.SectionLabelSpec{Title: "Recent Drive volumes", Count: count}, "No Drive volumes attached.", rows)
+
+		count := ""
+		if len(vols) > 0 {
+			count = fmt.Sprintf("%d", len(vols))
+		}
+		var rows func()
+		if len(vols) > 0 {
+			rows = func() {
+				for _, vol := range vols {
+					v := vol
+					row := overviewRow("ov-drv-"+key+"-"+v.ID, 0)
+					row.OnClick(func() {
+						st.OpenPaneTab(threadID, leafID, state.PaneTab{
+							Kind:       state.PaneFiles,
+							Title:      "Files",
+							ResourceID: v.ID,
+							Closable:   true,
+						})
+					})
+					row.Children(func() {
+						theme.Icon("externaldrive", theme.IconControl, style.Palette.TextMuted)
+						dynLabel(theme.Body, v.Name, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), style.Color{})).Style(style.SingleLine(true))
+					})
+				}
+			}
+		}
+		overviewSection("ov-drive-"+key, theme.SectionLabelSpec{Title: "Recent Drive volumes", Count: count}, "No Drive volumes attached.", rows)
+	})
 }
 
 func threadStatusTone(s protocol.ThreadStatus) theme.Tone {
@@ -915,22 +1050,7 @@ const (
 	overviewPullsFailedText = "Couldn't load pull requests."
 )
 
-type overviewShownKey struct{}
-
-// pollOverviewPulls keeps the Linked pull requests card current for local
-// threads; the hub links each PR to its owning thread. The poll is the
-// project's (st.ProjectPullsSync), shared by every pane showing one of its
-// threads, so they join one fetch. It runs only while a pane renders in the
-// active window: a pane shown anew fetches once the last fetch is
-// overviewPullsReshowMinAge old, and a visible one every
-// overviewPullsRefreshInterval. Failures back off from when they land, and
-// a permanent RPC error stops the poll until a hub switch. Activation
-// redraws a frame that read WindowActive, so no timer is kept while the
-// window is in the background; only a project's first load runs while it is
-// inactive. It reports false when a refresh waits for activation, so a
-// re-show is not used up meanwhile.
-func (m *Manager) pollOverviewPulls(st *state.AppState, threadID string, th *protocol.Thread, reshown bool) bool {
-	c := ui.Current()
+func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overviewPaneState, threadID string, th *protocol.Thread, reshown, winActive bool, schedule func(time.Duration)) bool {
 	if th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
 		return true
 	}
@@ -941,14 +1061,12 @@ func (m *Manager) pollOverviewPulls(st *state.AppState, threadID string, th *pro
 	}
 	// The first load runs whatever the window's state, since the card has
 	// nothing to show until it lands; refreshes wait for an active window.
-	// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-	if initial := ps.FetchedAt.IsZero() && ps.Failures == 0; !initial && !c.WindowActive() {
+	if initial := ps.FetchedAt.IsZero() && ps.Failures == 0; !initial && !winActive {
 		return false
 	}
 	now := c.Now()
 	if now.Before(ps.RetryAt) {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(ps.RetryAt.Sub(now))
+		schedule(ps.RetryAt.Sub(now))
 		return true
 	}
 	if ps.Failures == 0 && !ps.FetchedAt.IsZero() {
@@ -957,13 +1075,13 @@ func (m *Manager) pollOverviewPulls(st *state.AppState, threadID string, th *pro
 			minAge = overviewPullsReshowMinAge
 		}
 		if now.Sub(ps.FetchedAt) < minAge {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(ps.FetchedAt.Add(overviewPullsRefreshInterval).Sub(now))
+			schedule(ps.FetchedAt.Add(overviewPullsRefreshInterval).Sub(now))
 			return true
 		}
 	}
 
 	ps.Loading = true
+	os.pullsUIRrev.Set(os.pullsUIRrev.Peek() + 1)
 	backend := st.Backend
 	gen, created := st.PullsGen(), st.PullsCreated()
 	params := protocol.PRListParams{ProjectID: projectID}
@@ -973,7 +1091,7 @@ func (m *Manager) pollOverviewPulls(st *state.AppState, threadID string, th *pro
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		res, err := backend.ListPulls(ctx, params)
 		cancel()
-		m.postUI(st, func() {
+		m.postUICtx(c, st, func() {
 			// A hub switch since the call: the answer belongs to the old hub.
 			if gen != st.PullsGen() {
 				return
@@ -999,6 +1117,8 @@ func (m *Manager) pollOverviewPulls(st *state.AppState, threadID string, th *pro
 				ps.FetchedAt = applied
 				st.ReplaceRepoPulls(projectID, res.Pulls)
 			}
+			os.pullsUIRrev.Set(os.pullsUIRrev.Peek() + 1)
+			os.pullsPollRev.Set(os.pullsPollRev.Peek() + 1)
 		})
 	}()
 	return true

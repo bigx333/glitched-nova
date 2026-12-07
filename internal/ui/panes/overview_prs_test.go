@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -89,8 +88,7 @@ func renderOverviewFor(t *testing.T, st *state.AppState, threadID string) (*ui.T
 	t.Cleanup(mgr.Close)
 	tab := state.PaneTab{ID: "tab-ov-" + threadID, Kind: state.PaneOverview, Title: "Overview", Closable: true}
 	tt := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, threadID, tab, "side", true)
 	}, 1100, 1400)
 	tt.Frame()

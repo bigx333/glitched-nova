@@ -53,7 +53,7 @@ type mobileScene struct {
 	name    string
 	fixture galFixture
 	setup   func(g *mobileGallery) // runs after the first frame
-	view    func(c *ui.Context)    // replaces RootView, for a scene that is not a screen
+	view    func()                 // replaces RootView, for a scene that is not a screen
 }
 
 func openTab(tab int) func(*mobileGallery) {
@@ -73,7 +73,7 @@ func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
 		g.settle()
-		g.sh.ChatScroll.Y = math.MaxFloat32
+		g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 	}
 }
 
@@ -82,7 +82,7 @@ func openChat(id string) func(*mobileGallery) {
 func chatAt(prefix string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, galChat)
-		g.scrollTo(&g.sh.ChatScroll, prefix)
+		g.scrollTo(g.sh.ChatScroll, prefix)
 	}
 }
 
@@ -117,13 +117,13 @@ func swipeRow(title string, dx float32) func(*mobileGallery) {
 			g.t.Fatalf("no row %q; texts=%q", title, g.tt.Texts())
 		}
 		x, y := float32(galWidth)/2, r.Y+r.H/2
-		g.tt.FingerDown(x, y)
+		g.tt.FingerDown(ui.Point{X: x, Y: y})
 		g.tt.Frame()
 		for i := 1; i <= 10; i++ {
-			g.tt.FingerMove(x+dx*float32(i)/10, y)
+			g.tt.FingerMove(ui.Point{X: x + dx*float32(i)/10, Y: y})
 			g.tt.Advance(16 * time.Millisecond)
 		}
-		g.tt.FingerUp(x+dx, y)
+		g.tt.FingerUp(ui.Point{X: x + dx, Y: y})
 		g.tt.Frame()
 	}
 }
@@ -204,7 +204,7 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.LastThreadID = galChat
 			g.sh.ActiveTab = TabChat
 			g.settle()
-			g.sh.ChatScroll.Y = math.MaxFloat32
+			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
@@ -219,7 +219,7 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.tap("Crew completed: Smoke-test iOS build")
 			g.settle()
-			g.sh.ChatScroll.Y = math.MaxFloat32
+			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat-captain-error", setup: openChat(galCapError)},
 		{name: "composer-draft", setup: func(g *mobileGallery) {
@@ -271,11 +271,11 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "machines", setup: openTab(TabMachines)},
 		{name: "machines-appearance", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabMachines
-			g.scrollTo(&g.sh.MachinesScroll, "Appearance")
+			g.scrollTo(g.sh.MachinesScroll, "Appearance")
 		}},
 		{name: "machines-preferences", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabMachines
-			g.scrollTo(&g.sh.MachinesScroll, "Preferences")
+			g.scrollTo(g.sh.MachinesScroll, "Preferences")
 		}},
 		{name: "machines-empty", fixture: galEmpty, setup: openTab(TabMachines)},
 		{name: "hub-pair-sheet", setup: func(g *mobileGallery) {
@@ -300,7 +300,7 @@ func mobileGalleryScenes() []mobileScene {
 		// The phone primitives of style.go in their states.
 		{name: "kitchen-sink-controls", view: kitchenSink(sinkControls), setup: func(g *mobileGallery) {
 			r, _ := g.tt.Find("Pressed")
-			g.tt.FingerDown(r.X+r.W/2, r.Y+r.H/2)
+			g.tt.FingerDown(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		}},
 		{name: "kitchen-sink-rows", view: kitchenSink(sinkRows)},
 		{name: "kitchen-sink-fields", view: kitchenSink(sinkFields), setup: func(g *mobileGallery) {
@@ -320,10 +320,14 @@ const (
 
 // kitchenSink returns a view of one page of the phone kitchen sink: every
 // primitive of style.go in its states.
-func kitchenSink(page int) func(c *ui.Context) {
-	mode, bucket := 0, 1
-	empty, url, token, focused, query := "", "https://nova-vps.tailnet:3773", "nova_tok_3f9a7c21", "NOVA-8421", "relay"
-	on, sheet := true, true
+func kitchenSink(page int) func() {
+	mode, bucket := ui.NewSignal(0), ui.NewSignal(1)
+	empty := ui.NewSignal("")
+	url := ui.NewSignal("https://nova-vps.tailnet:3773")
+	token := ui.NewSignal("nova_tok_3f9a7c21")
+	focused := ui.NewSignal("NOVA-8421")
+	query := ui.NewSignal("relay")
+	on, sheet := ui.NewSignal(true), ui.NewSignal(true)
 	plus := strokeIcon(func(path *ui.Path, r ui.Rect) {
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
 		path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
@@ -374,10 +378,14 @@ func kitchenSink(page int) func(c *ui.Context) {
 					})
 					section("Segmented", func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-							Segmented("sink-mode", mode, []Segment{{Label: "Pair with code"}, {Label: "URL + Token"}}, func(i int) { mode = i })
-							Segmented("sink-bucket", bucket, []Segment{
-								{Label: "Inbox", Count: "7"}, {Label: "Working", Count: "6"}, {Label: "Snoozed", Count: "2"}, {Label: "Settled", Count: "14"},
-							}, func(i int) { bucket = i })
+							ui.DynamicOn(mode.Get, func(m int) {
+								Segmented("sink-mode", m, []Segment{{Label: "Pair with code"}, {Label: "URL + Token"}}, func(i int) { mode.Set(i) })
+							})
+							ui.DynamicOn(bucket.Get, func(b int) {
+								Segmented("sink-bucket", b, []Segment{
+									{Label: "Inbox", Count: "7"}, {Label: "Working", Count: "6"}, {Label: "Snoozed", Count: "2"}, {Label: "Settled", Count: "14"},
+								}, func(i int) { bucket.Set(i) })
+							})
 						})
 					})
 					section("Choice chips", func() {
@@ -405,7 +413,7 @@ func kitchenSink(page int) func(c *ui.Context) {
 							GroupRow(nil, GroupRowSpec{Leading: func() { IconTile("folder", nil) }, Title: "glitched-nova", Subtitle: "~/code/glitched-nova · main", Chevron: true})
 							GroupRow(nil, GroupRowSpec{Leading: func() { theme.ProviderTile("claude", 28) }, Title: "Claude Opus 4.6", Subtitle: "Anthropic", Checked: true})
 							GroupRow(nil, GroupRowSpec{Leading: func() { StatusGlyph(StatusNeedsYou) }, Title: "Deploy Captain", Value: "Waiting"})
-							GroupRow(nil, GroupRowSpec{Title: "Check for CLI updates", Subtitle: "Check connected machines for provider CLI updates once a day.", Static: true, Trailing: func() { umobile.Switch(&on) }})
+							GroupRow(nil, GroupRowSpec{Title: "Check for CLI updates", Subtitle: "Check connected machines for provider CLI updates once a day.", Static: true, Trailing: func() { umobile.Switch(on, "Check for CLI updates") }})
 							GroupRow(nil, GroupRowSpec{Title: "acme/widget", Subtitle: "Updated 2h ago", Static: true, Trailing: func() {
 								Button(nil, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: "Clone"})
 							}})
@@ -436,13 +444,13 @@ func kitchenSink(page int) func(c *ui.Context) {
 				case sinkFields:
 					section("Fields", func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
-							Field("sink-empty", &empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
-							Field("sink-url", &url, FieldSpec{Label: "Hub URL"})
-							Field("sink-focused", &focused, FieldSpec{Label: "Focused"})
-							Field("sink-token", &token, FieldSpec{Label: "Access token", Trailing: func() {
+							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
+							Field("sink-url", url, FieldSpec{Label: "Hub URL"})
+							Field("sink-focused", focused, FieldSpec{Label: "Focused"})
+							Field("sink-token", token, FieldSpec{Label: "Access token", Trailing: func() {
 								Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Show"})
 							}}).Password(true)
-							Field("sink-search", &query, FieldSpec{
+							Field("sink-search", query, FieldSpec{
 								Leading: func() { theme.Icon("magnifyingglass", 18, p.TextMuted) },
 								Trailing: func() {
 									Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear"})
@@ -470,7 +478,7 @@ func kitchenSink(page int) func(c *ui.Context) {
 			})
 		})
 		if page == sinkSheet {
-			Sheet(&sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
+			Sheet(sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 16, ScreenMargin), style.Gap(16)).Children(func() {
 					Group(func() {
 						GroupRow(nil, GroupRowSpec{Title: "Later today", Value: "6:00 PM"})
@@ -518,7 +526,7 @@ func TestMobileUIGallery(t *testing.T) {
 	}
 }
 
-func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func(c *ui.Context)) *mobileGallery {
+func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobileGallery {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := state.NewAppState(be)
@@ -551,11 +559,10 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func(c *ui.Co
 	if view != nil {
 		root = func() {
 			c := ui.Current()
-			p := theme.ApplyThemeWithOverrides(dark, theme.Overrides{})
-			// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			c.Root().Style(style.Background(p.Canvas))
-			// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Canvas)).Children(func() { view() })
+			_ = theme.ApplyThemeWithOverrides(dark, theme.Overrides{})
+			canvasFn := func() style.Color { return theme.Current().Canvas }
+			c.Root().Style(style.Background(canvasFn))
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(canvasFn)).Children(func() { view() })
 		}
 	}
 	tt := ui.NewTester(root, galWidth, galHeight)
@@ -571,6 +578,8 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func(c *ui.Co
 // scroll animations finish. Backend calls finish on goroutines, so give them
 // real time too.
 func (g *mobileGallery) settle() {
+	g.sh.Sync()
+	g.st.Notify()
 	for range 6 {
 		g.tt.Frame()
 		time.Sleep(5 * time.Millisecond)
@@ -588,7 +597,6 @@ func (g *mobileGallery) tap(label string) {
 	tapRect(g.tt, r)
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // scrollTo scrolls the first text starting with prefix to just under the top
 // bar. It works for any scroll view tracked by sc.
 func (g *mobileGallery) scrollTo(sc *ui.ScrollState, prefix string) {
@@ -603,7 +611,7 @@ func (g *mobileGallery) scrollTo(sc *ui.ScrollState, prefix string) {
 			continue
 		}
 		const top = 47 + 56 // status bar inset + top bar
-		sc.Y = max(sc.Y+r.Y-top-8, 0)
+		sc.ScrollTo(0, max(sc.Y()+r.Y-top-8, 0))
 		return
 	}
 	g.t.Fatalf("no text with prefix %q; texts=%q", prefix, g.tt.Texts())

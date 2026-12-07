@@ -69,6 +69,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 				s.MessagesLoaded[threadID] = true
 			}
 		}
+		st.Touch(state.DomainMessages, state.DomainData)
 	})
 }
 
@@ -113,99 +114,184 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 			return
 		}
 		st.SetPromptSuggestion(threadID, res.Suggestion)
+		st.Touch(state.DomainData)
 	})
 }
 
-func renderChatView(st *state.AppState, s *Shell, p theme.Palette, threadID string, bottomBarVisible bool) {
+func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
 	c := ui.Current()
 	s.ensureMarkdownLinks(st)
-	s.MarkdownOpts.Theme = mobileMarkdownTheme(p)
 	s.MarkdownOpts.CodeBlock = mobileCodeBlock
-	if threadID != "" {
-		ensureThreadMessages(st, s, threadID, false)
-	}
 
-	var th *protocol.Thread
-	if threadID != "" {
-		if found, ok := st.FindThread(threadID); ok {
-			th = found
+	ui.Watch(func() theme.Palette {
+		_ = st.Track(state.DomainTheme)
+		return theme.Current()
+	}, func(p, _ theme.Palette) {
+		s.MarkdownOpts.Theme = mobileMarkdownTheme(p)
+	})
+
+	ui.Watch(func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		if threadID == "" {
+			return false
 		}
+		th, ok := st.FindThread(threadID)
+		return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+	}, func(isWorking, _ bool) {
+		if threadID == "" {
+			return
+		}
+		ensureThreadMessages(st, s, threadID, false)
+		if st.PendingLaunch(threadID) == nil {
+			var th *protocol.Thread
+			if found, ok := st.FindThread(threadID); ok {
+				th = found
+			}
+			ensurePromptSuggestion(st, s, threadID, th, isWorking)
+		}
+	})
+
+	msgRowKeys := ui.NewMemoFunc(func() []string {
+		_ = st.Track(state.DomainMessages)
+		msgs := st.MessagesFor(threadID)
+		keys := make([]string, len(msgs))
+		for i, m := range msgs {
+			if m.ID != "" {
+				keys[i] = m.ID
+			} else {
+				keys[i] = fmt.Sprintf("msg-%d", i)
+			}
+		}
+		return keys
+	}, slices.Equal)
+
+	hasTimelineContent := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainMessages, state.DomainData)
+		pl := st.PendingLaunch(threadID)
+		msgs := st.MessagesFor(threadID)
+		items := st.TurnItemsFor(threadID)
+		th, ok := st.FindThread(threadID)
+		isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+		return pl != nil || len(msgs) > 0 || len(items) > 0 || isWorking
 	}
 
-	pl := st.PendingLaunch(threadID)
-	isWorking := th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-	if threadID != "" && pl == nil {
-		ensurePromptSuggestion(st, s, threadID, th, isWorking)
-	}
-	msgs := st.MessagesFor(threadID)
-	items := st.TurnItemsFor(threadID)
-	pendingReqs := st.PendingRequestsFor(threadID)
-
-	bgMode := st.ActiveBackgroundMode()
-	reduceMotion := c.Preferences().ReduceMotion
 	ui.Box().Key("mobile-chat-root-"+threadID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if bgMode == theme.BgEffectAurora {
-			pal := p
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainTheme, state.DomainData)
+			return st.ActiveBackgroundMode() == theme.BgEffectAurora
+		}, func() {
 			ui.Box().Key("mobile-chat-aurora-bg").
 				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).
 				PassThrough(true).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
-					theme.DrawBackgroundEffect(painter, r, theme.BgEffectAurora, pal, reduceMotion, -1, -1)
+					theme.DrawBackgroundEffect(painter, r, theme.BgEffectAurora, theme.Current(), c.Preferences().ReduceMotion, -1, -1)
 				})
-		} else {
-			theme.AmbientGlow(p.Accent)
-		}
+		}, func() {
+			theme.AmbientGlow(theme.Current().Accent)
+		})
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			// Scrollable conversation timeline
 			scroll := ui.ScrollView().Key("mobile-chat-scroll-"+threadID).
-				TrackScroll(&s.ChatScroll).
+				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill))
 
 			scroll.Children(func() {
 				ui.Column().
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin), mygostyle.Gap(16)).
 					Children(func() {
-						if pl == nil && len(msgs) == 0 && len(items) == 0 && !isWorking {
-							renderChatEmpty(st, s, p, th)
-							return
-						}
+						ui.Show(hasTimelineContent, func() {
+							ui.For(msgRowKeys, func(k string) string { return k }, func(k string) {
+								renderMessageItem(st, s, threadID, k)
+							})
 
-						for i, msg := range msgs {
-							renderMessageItem(s, p, i, msg)
-						}
+							ui.Dynamic(func() {
+								_ = st.Track(state.DomainThreads, state.DomainData)
+								if pl := st.PendingLaunch(threadID); pl != nil {
+									renderMobileSetupProgressCard(st, s, theme.Current(), pl)
+								}
+							})
 
-						if pl != nil {
-							renderMobileSetupProgressCard(st, s, p, pl)
-						}
+							ui.Dynamic(func() {
+								_ = st.Track(state.DomainMessages, state.DomainData)
+								_ = s.track()
+								if items := st.TurnItemsFor(threadID); len(items) > 0 {
+									renderToolActivityList(st, s, theme.Current(), threadID, items)
+								}
+							})
 
-						if len(items) > 0 {
-							renderToolActivityList(st, s, p, threadID, items)
-						}
-
-						if isWorking && pl == nil {
-							renderThinkingRow(p)
-						}
+							ui.Show(func() bool {
+								_ = st.Track(state.DomainThreads, state.DomainData)
+								pl := st.PendingLaunch(threadID)
+								th, ok := st.FindThread(threadID)
+								isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+								return isWorking && pl == nil
+							}, func() {
+								renderThinkingRow()
+							})
+						}, func() {
+							ui.Dynamic(func() {
+								_ = st.Track(state.DomainThreads, state.DomainData)
+								_ = s.track()
+								var th *protocol.Thread
+								if threadID != "" {
+									if found, ok := st.FindThread(threadID); ok {
+										th = found
+									}
+								}
+								renderChatEmpty(st, s, theme.Current(), th)
+							})
+						})
 					})
 			})
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
-			if th != nil && th.Status == protocol.ThreadStatusError && pl == nil {
-				renderMobileErrorBanner(st, s, p, th, threadID)
-			}
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				if threadID == "" || st.PendingLaunch(threadID) != nil {
+					return
+				}
+				if th, ok := st.FindThread(threadID); ok && th.Status == protocol.ThreadStatusError {
+					renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
+				}
+			})
 
 			// Interactive takeover card docked directly above the composer.
-			if len(pendingReqs) == 0 {
-				delete(s.TakeoverMinimized, threadID)
+			type takeoverKey struct {
+				reqID     string
+				kind      protocol.RuntimeRequestKind
+				minimized bool
+				activeIdx int
+				total     int
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if len(pendingReqs) > 0 {
+			ui.DynamicOn(func() takeoverKey {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				pendingReqs := st.PendingRequestsFor(threadID)
+				if len(pendingReqs) == 0 {
+					return takeoverKey{}
+				}
 				activeIdx := s.ClarifyActiveIdx[threadID]
 				if activeIdx < 0 || activeIdx >= len(pendingReqs) {
 					activeIdx = 0
-					s.ClarifyActiveIdx[threadID] = 0
 				}
+				return takeoverKey{
+					reqID:     pendingReqs[activeIdx].ID,
+					kind:      pendingReqs[activeIdx].Kind,
+					minimized: s.TakeoverMinimized[threadID],
+					activeIdx: activeIdx,
+					total:     len(pendingReqs),
+				}
+			}, func(tk takeoverKey) {
+				if tk.reqID == "" {
+					return
+				}
+				pendingReqs := st.PendingRequestsFor(threadID)
+				if tk.activeIdx < 0 || tk.activeIdx >= len(pendingReqs) {
+					return
+				}
+				req := pendingReqs[tk.activeIdx]
+				p := theme.Current()
 				// It shrinks and scrolls when the card does not fit above
 				// the composer, so the composer stays whole on a short phone.
 				// It reaches 24 under the dock, which draws over it, so the
@@ -214,18 +300,35 @@ func renderChatView(st *state.AppState, s *Shell, p theme.Palette, threadID stri
 					ui.Column().Key("mobile-takeovers-"+threadID).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, 12, 30, 12), mygostyle.Gap(10)).
 						Children(func() {
-							if s.TakeoverMinimized[threadID] {
-								renderMobileTakeoverBar(s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
+							if tk.minimized {
+								renderMobileTakeoverBar(s, p, threadID, req, tk.activeIdx, tk.total)
 								return
 							}
-							renderTakeoverCard(st, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
+							renderTakeoverCard(st, s, p, threadID, req, tk.activeIdx, tk.total)
 						})
 				})
-			}
+			})
 
-			renderTouchComposer(st, s, p, threadID, th, isWorking, bottomBarVisible)
+			renderTouchComposer(st, s, threadID, bottomBarVisible)
 		})
 	})
+}
+
+func findMessageByKey(st *state.AppState, threadID, key string) (protocol.Message, bool) {
+	if st == nil {
+		return protocol.Message{}, false
+	}
+	msgs := st.MessagesFor(threadID)
+	for i, m := range msgs {
+		k := m.ID
+		if k == "" {
+			k = fmt.Sprintf("msg-%d", i)
+		}
+		if k == key {
+			return m, true
+		}
+	}
+	return protocol.Message{}, false
 }
 
 // mobileMarkdownTheme is chat prose on the phone: the Prose step, headings on
@@ -257,9 +360,9 @@ func mobileMarkdownTheme(p theme.Palette) *markdown.Theme {
 		TableHeader:         p.Hover,
 		Checkbox:            p.Accent,
 	}
-	for i, style := range [6]TextStyle{SheetTitle, NavTitle, RowTitle, RowTitle, RowTitle, RowTitle} {
-		h := typeScale[style]
-		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: p.Text, Top: 1.2, Bottom: 0.4}
+	for i, ts := range [6]TextStyle{SheetTitle, NavTitle, RowTitle, RowTitle, RowTitle, RowTitle} {
+		h := typeScale[ts]
+		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: mygostyle.Weight(600), Color: p.Text, Top: 1.2, Bottom: 0.4}
 	}
 	th.Headings[3].Weight, th.Headings[4].Weight, th.Headings[5].Weight = 500, 500, 500
 	th.Headings[5].Color = p.TextMuted
@@ -271,39 +374,51 @@ func mobileMarkdownTheme(p theme.Palette) *markdown.Theme {
 // code surface.
 func mobileCodeBlock(b *markdown.CodeBlockView) {
 	c := ui.Current()
-	p := theme.Current()
-	// TODO(mygo 1.0): .Background(p.CodeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	box := ui.Column().Style(mygostyle.AlignSelf(mygostyle.Stretch), mygostyle.Radius(RadiusControl), mygostyle.Background(p.CodeBg), mygostyle.Overflow(mygostyle.Clip))
-	if !p.Dark {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
-		box.Border(theme.HairlineWidth, p.Hairline)
-	}
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	copiedAt := ui.Local(box, "copied", func() time.Time { return time.Time{} })
+	copied := ui.NewSignal(false)
+	stopCopy := func() {}
+	ui.OnCleanup(func() { stopCopy() })
+
+	box := ui.Column().Style(
+		mygostyle.AlignSelf(mygostyle.Stretch),
+		mygostyle.Radius(RadiusControl),
+		mygostyle.Background(func() mygostyle.Color { return theme.Current().CodeBg }),
+		mygostyle.BorderWidth(func() float32 {
+			if !theme.Current().Dark {
+				return theme.HairlineWidth
+			}
+			return 0
+		}),
+		mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().Hairline }),
+		mygostyle.Overflow(mygostyle.Clip),
+	)
 	lang := strings.TrimSpace(b.Language)
 	box.Role(ui.RoleGroup).Label(nonEmpty(strings.TrimSpace("Code "+lang), "Code"))
 	box.Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, 0, 14)).Children(func() {
-			Label(Caption, lang, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-			// TODO(mygo 1.0): .IsZero is not in 1.0: see docs/ui/migration.md
-			copied := !copiedAt.IsZero() && c.Now().Sub(*copiedAt) < 2*time.Second
-			icon, label := "doc.on.doc", "Copy"
-			if copied {
-				icon, label = "checkmark", "Copied"
-			}
-			Button(nil, ButtonSpec{
-				Variant:     ButtonGhost,
-				Compact:     true,
-				Icon:        icon,
-				Label:       label,
-				AccessLabel: "Copy code",
-				Disabled:    b.Open,
-			}).OnClick(func() {
-				mygo.Haptics.Selection()
-				c.WriteClipboard(b.Code())
-				*copiedAt = c.Now()
-				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-				c.After(2 * time.Second)
+			Label(Caption, lang, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			ui.Dynamic(func() {
+				isCopied := copied.Get()
+				isOpen := b.Open()
+				ic, label := "doc.on.doc", "Copy"
+				if isCopied {
+					ic, label = "checkmark", "Copied"
+				}
+				Button(nil, ButtonSpec{
+					Variant:     ButtonGhost,
+					Compact:     true,
+					Icon:        ic,
+					Label:       label,
+					AccessLabel: "Copy code",
+					Disabled:    isOpen,
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					c.WriteClipboard(b.Code())
+					copied.Set(true)
+					stopCopy()
+					stopCopy = c.After(2*time.Second, func() {
+						copied.Set(false)
+					})
+				})
 			})
 		})
 		b.Body()
@@ -365,7 +480,6 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 	}
 
 	const stepInset = ScreenMargin + IconRow + rowGap
-	// TODO(mygo 1.0): Group no longer takes a context: give the key to the element it makes with .Key
 	Group(func() {
 		// Header: status, title, elapsed, then the launch's properties.
 		RowSeparator(0)
@@ -378,7 +492,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 				StatusGlyph(status)
 				Label(RowTitle, title, ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 				if elapsed != "" {
-					theme.Tabular(Label(Meta, elapsed, p.TextFaint)).SingleLine().Shrink(0)
+					theme.Tabular(Label(Meta, elapsed, p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				}
 			})
 			if len(chips) > 0 {
@@ -393,7 +507,6 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 		})
 
 		// Step rows
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(pl.Steps) > 0 {
 			ui.Column().Key("mobile-setup-steps-" + pl.ID).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 				for _, step := range pl.Steps {
@@ -424,7 +537,6 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 		}
 
 		// Failure error + recovery hint + Retry / Dismiss buttons
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if pl.Failed {
 			errText := strings.TrimSpace(pl.Error)
 			if errText == "" {
@@ -463,15 +575,19 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 								s.ComposingNew = false
 								if isCaptain {
 									s.ActiveTab = TabAgents
+									s.activeTabSig.Set(TabAgents)
 								} else {
 									s.ActiveTab = TabInbox
+									s.activeTabSig.Set(TabInbox)
 								}
+								s.touch()
 							}
+							st.Touch(state.DomainThreads, state.DomainData)
 						})
 				})
 			})
 		}
-	})
+	}).Key("mobile-setup-card-" + pl.ID)
 }
 
 func renderChatEmpty(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread) {
@@ -499,16 +615,16 @@ func renderChatEmpty(st *state.AppState, s *Shell, p theme.Palette, th *protocol
 		})
 }
 
-func renderMessageItem(s *Shell, p theme.Palette, idx int, msg protocol.Message) {
-	c := ui.Current()
-	key := msg.ID
-	if key == "" {
-		key = fmt.Sprintf("msg-%d", idx)
+func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
+	msg, ok := findMessageByKey(st, threadID, key)
+	if !ok {
+		return
 	}
+	p := theme.Current()
 	switch msg.Role {
 	case protocol.RoleUser:
 		if state.IsCaptainBootstrapMessage(msg) {
-			renderMobileCaptainBootstrap(s, p, key, msg)
+			renderMobileCaptainBootstrap(s, key, msg)
 			return
 		}
 		ui.Row().Key("u-"+key).
@@ -517,76 +633,110 @@ func renderMessageItem(s *Shell, p theme.Palette, idx int, msg protocol.Message)
 				bubble := ui.Column().
 					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
 				CardFill(bubble, p).Children(func() {
-					// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-					markdown.View(c.Key("u-md-"+key), s.UserMarkdown.Text(key, msg.Text), &s.MarkdownOpts)
+					markdown.View(func() string {
+						_ = st.Track(state.DomainMessages)
+						m, _ := findMessageByKey(st, threadID, key)
+						return s.UserMarkdown.Text(key, m.Text)
+					}, &s.MarkdownOpts).Key("u-md-" + key)
 				})
 			})
 
 	case protocol.RoleSystem:
-		if isMobileErrorMessage(msg) {
-			renderMobileErrorBubble(p, key, msg)
-			return
-		}
-		ui.Row().Key("sys-"+key).
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(2, 12)).
-			Children(func() {
-				Label(Meta, msg.Text, p.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center))
-			})
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainMessages)
+			m, _ := findMessageByKey(st, threadID, key)
+			return isMobileErrorMessage(m)
+		}, func() {
+			m, _ := findMessageByKey(st, threadID, key)
+			renderMobileErrorBubble(theme.Current(), key, m)
+		}, func() {
+			ui.Row().Key("sys-"+key).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(2, 12)).
+				Children(func() {
+					LabelBind(Meta, func() string {
+						_ = st.Track(state.DomainMessages)
+						m, _ := findMessageByKey(st, threadID, key)
+						return m.Text
+					}, mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center))
+				})
+		})
 
 	default:
-		if isMobileErrorMessage(msg) {
-			renderMobileErrorBubble(p, key, msg)
-			return
-		}
-		ui.Column().Key("a-"+key).
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
-			Children(func() {
-				if strings.TrimSpace(msg.Text) != "" {
-					if msg.Status == "streaming" {
-						markdown.Stream(c.Key("md-"+key), msg.Text, &s.MarkdownOpts)
-					} else {
-						markdown.View(c.Key("md-"+key), msg.Text, &s.MarkdownOpts)
-					}
-				}
-				if msg.Status == "aborted" {
-					Label(Meta, "Stopped.", p.TextMuted)
-				}
-			})
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainMessages)
+			m, _ := findMessageByKey(st, threadID, key)
+			return isMobileErrorMessage(m)
+		}, func() {
+			m, _ := findMessageByKey(st, threadID, key)
+			renderMobileErrorBubble(theme.Current(), key, m)
+		}, func() {
+			src := func() string {
+				_ = st.Track(state.DomainMessages)
+				m, _ := findMessageByKey(st, threadID, key)
+				return m.Text
+			}
+			done := func() bool {
+				_ = st.Track(state.DomainMessages)
+				m, _ := findMessageByKey(st, threadID, key)
+				return m.Status != "streaming"
+			}
+			ui.Column().Key("a-"+key).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
+				Children(func() {
+					ui.Show(func() bool {
+						return strings.TrimSpace(src()) != ""
+					}, func() {
+						markdown.Stream(src, done, &s.MarkdownOpts).Key("md-" + key)
+					})
+					ui.Show(func() bool {
+						_ = st.Track(state.DomainMessages)
+						m, _ := findMessageByKey(st, threadID, key)
+						return m.Status == "aborted"
+					}, func() {
+						Label(Meta, "Stopped.", mygostyle.Color{})
+					})
+				})
+		})
 	}
 }
 
-func renderMobileCaptainBootstrap(s *Shell, p theme.Palette, key string, msg protocol.Message) {
+func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 	if s != nil {
 		s.ensureMaps()
 	}
 	stateKey := "captain-bootstrap-" + key
-	open := s != nil && s.ExpandedItems[stateKey]
-
-	toggleText := "✦ Captain initialized · Show instructions ▸"
-	action, chevron := "Show instructions", "chevron.right"
-	if open {
-		toggleText = "✦ Captain initialized · Hide instructions ▾"
-		action, chevron = "Hide instructions", "chevron.down"
+	isOpen := func() bool {
+		_ = s.track()
+		return s != nil && s.ExpandedItems[stateKey]
 	}
 
 	ui.Column().Key("mob-cap-boot-"+key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
 		Children(func() {
-			ButtonFrame("mob-cap-boot-toggle-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: toggleText}, func(mygostyle.Color) {
-				theme.Icon("sparkles", 14, p.AccentInk)
-				Label(MetaStrong, "Captain initialized", p.TextSecondary).Style(mygostyle.SingleLine(true))
-				Label(Meta, action, p.TextMuted).Style(mygostyle.SingleLine(true))
-				theme.Icon(chevron, 11, p.TextFaint)
-			}).OnClick(func() {
-				mygo.Haptics.Selection()
-				if s != nil {
-					s.ensureMaps()
-					s.ExpandedItems[stateKey] = !open
+			ui.DynamicOn(isOpen, func(open bool) {
+				p := theme.Current()
+				toggleText := "✦ Captain initialized · Show instructions ▸"
+				action, chevron := "Show instructions", "chevron.right"
+				if open {
+					toggleText = "✦ Captain initialized · Hide instructions ▾"
+					action, chevron = "Hide instructions", "chevron.down"
 				}
+				ButtonFrame("mob-cap-boot-toggle-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: toggleText}, func(mygostyle.Color) {
+					theme.Icon("sparkles", 14, p.AccentInk)
+					Label(MetaStrong, "Captain initialized", p.TextSecondary).Style(mygostyle.SingleLine(true))
+					Label(Meta, action, p.TextMuted).Style(mygostyle.SingleLine(true))
+					theme.Icon(chevron, 11, p.TextFaint)
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					if s != nil {
+						s.ensureMaps()
+						s.ExpandedItems[stateKey] = !open
+						s.touch()
+					}
+				})
 			})
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if open {
+			ui.Show(isOpen, func() {
 				body := strings.TrimSpace(msg.Text)
 				if body == "" {
 					for _, pt := range msg.Parts {
@@ -599,11 +749,14 @@ func renderMobileCaptainBootstrap(s *Shell, p theme.Palette, key string, msg pro
 				if body != "" {
 					well := ui.Column().Key("mob-cap-boot-body-"+key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Radius(RadiusGroup))
-					CardFill(well, p).Children(func() {
-						Label(Meta, body, p.TextSecondary).Style(mygostyle.LineHeight(1.45))
+					CardFill(well, theme.Current()).Children(func() {
+						Label(Meta, body, mygostyle.Color{}).Style(
+							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
+							mygostyle.LineHeight(1.45),
+						)
 					})
 				}
-			}
+			})
 		})
 }
 
@@ -638,8 +791,11 @@ func mobileErrorMessageDetail(msg protocol.Message) string {
 
 // dangerWell styles el as the danger message surface: danger at 10% behind
 // danger-ink titles and secondary body text, no border.
-func dangerWell(el ui.Element, p theme.Palette) ui.Element {
-	return el.Radius(RadiusGroup).Background(p.Danger.Alpha(0.10))
+func dangerWell(el ui.Element, _ theme.Palette) ui.Element {
+	return el.Style(
+		mygostyle.Radius(RadiusGroup),
+		mygostyle.Background(func() mygostyle.Color { return theme.Current().Danger.Alpha(0.10) }),
+	)
 }
 
 func renderMobileErrorBubble(p theme.Palette, key string, msg protocol.Message) {
@@ -648,7 +804,7 @@ func renderMobileErrorBubble(p theme.Palette, key string, msg protocol.Message) 
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Gap(6)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6)).Children(func() {
-				theme.Icon("exclamationmark.triangle", 14, p.DangerInk).Shrink(0)
+				theme.Icon("exclamationmark.triangle", 14, p.DangerInk).Style(mygostyle.NoShrink(true))
 				Label(MetaStrong, "Run ended with an error.", p.DangerInk)
 			})
 			Label(Body, detail, p.TextSecondary)
@@ -689,7 +845,7 @@ func renderMobileErrorBanner(
 				Children(func() {
 					ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
-							theme.Icon("exclamationmark.triangle", 16, p.DangerInk).Shrink(0)
+							theme.Icon("exclamationmark.triangle", 16, p.DangerInk).Style(mygostyle.NoShrink(true))
 							Label(RowTitle, title, p.DangerInk).Style(mygostyle.SingleLine(true))
 						})
 						Label(Body, detail, p.TextSecondary)
@@ -721,6 +877,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	delete(st.ThreadErrors, threadID)
 	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
+	st.Touch(state.DomainThreads, state.DomainToasts)
 
 	if msgID := st.LastUserMessageID(threadID); msgID != "" {
 		runBackend(st, func(ctx context.Context) error {
@@ -789,10 +946,14 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 		s.ComposingNew = false
 		if isCaptain {
 			s.ActiveTab = TabAgents
+			s.activeTabSig.Set(TabAgents)
 		} else {
 			s.ActiveTab = TabInbox
+			s.activeTabSig.Set(TabInbox)
 		}
+		s.touch()
 	}
+	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	if isPending {
 		return
 	}
@@ -890,7 +1051,7 @@ func renderToolActivityRow(p theme.Palette, key string, it protocol.TurnItem) {
 			case protocol.TurnPhaseDone:
 				StatusGlyph(StatusSettled)
 			case protocol.TurnPhaseFailed:
-				ui.Row().Size(IconRow, IconRow).Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+				ui.Row().Style(mygostyle.Width(IconRow), mygostyle.Height(IconRow), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
 					theme.Icon("xmark", 13, p.DangerInk)
 				})
 			default:
@@ -906,7 +1067,6 @@ func renderToolActivityRow(p theme.Palette, key string, it protocol.TurnItem) {
 }
 
 func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette, key string, it protocol.TurnItem) {
-	c := ui.Current()
 	if s != nil {
 		s.ensureMaps()
 	}
@@ -935,13 +1095,20 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 				if s != nil {
 					s.ensureMaps()
 					s.ExpandedItems[key] = !expanded
+					s.touch()
 				}
 			})
 		PressFill(hdr, p).Children(func() {
-			// TODO(mygo 1.0): .Background(tc.Solid.Alpha(tonalAlpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Size(leadingSlot, leadingSlot).Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(tc.Solid.Alpha(tonalAlpha)), mygostyle.NoShrink(true)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(tc.Ink) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(mobileNotifBellSVG).Size(16, 16).Style(mygostyle.TextColor(tc.Ink))
+			ui.Row().Style(
+				mygostyle.Width(leadingSlot),
+				mygostyle.Height(leadingSlot),
+				mygostyle.Align(mygostyle.Center),
+				mygostyle.Justify(mygostyle.Center),
+				mygostyle.Radius(8),
+				mygostyle.Background(tc.Solid.Alpha(tonalAlpha)),
+				mygostyle.NoShrink(true),
+			).Children(func() {
+				ui.Icon(mobileNotifBellSVG).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(tc.Ink))
 			})
 			Label(RowTitle, data.Title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Label: data.StatusLabel})
@@ -949,11 +1116,10 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			if expanded {
 				chev = "chevron.down"
 			}
-			theme.Icon(chev, 12, p.TextFaint).Shrink(0)
+			theme.Icon(chev, 12, p.TextFaint).Style(mygostyle.NoShrink(true))
 		})
 
 		bodyInset := float32(14 + leadingSlot + rowGap)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !expanded {
 			if data.Preview != "" {
 				var previews *state.PlainPreviewCache
@@ -971,8 +1137,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			mdOpts = &s.MarkdownOpts
 		}
 		ui.Column().Key("m-ntf-body-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10), mygostyle.Padding(0, 14, 14, 14)).Children(func() {
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			markdown.View(c.Key("m-ntf-md-"+key), data.FullBody, mdOpts).FillWidth()
+			markdown.View(data.FullBody, mdOpts).Key("m-ntf-md-" + key).Style(mygostyle.Width(mygostyle.Fill))
 			if data.FromThreadID != "" {
 				targetID := data.FromThreadID
 				Button("m-ntf-open-"+key, ButtonSpec{
@@ -991,18 +1156,22 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 
 func renderMobileHTMLVisualCard(st *state.AppState, p theme.Palette, threadID, key string, vis state.HTMLVisualData) {
 	c := ui.Current()
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	services := c.Services()
 	hasURL := strings.TrimSpace(vis.FileURL) != ""
 
 	card := ui.Column().Key("m-vis-"+key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(14), mygostyle.Gap(12), mygostyle.Radius(RadiusGroup))
 	CardFill(card, p).Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Start), mygostyle.Gap(rowGap)).Children(func() {
-			// TODO(mygo 1.0): .Background(p.Accent.Alpha(tonalAlpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().
-				Size(36, 36).
-				Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(10), mygostyle.Background(p.Accent.Alpha(tonalAlpha)), mygostyle.NoShrink(true)).
+				Style(
+					mygostyle.Width(36),
+					mygostyle.Height(36),
+					mygostyle.Align(mygostyle.Center),
+					mygostyle.Justify(mygostyle.Center),
+					mygostyle.Radius(10),
+					mygostyle.Background(p.Accent.Alpha(tonalAlpha)),
+					mygostyle.NoShrink(true),
+				).
 				Children(func() {
 					theme.Icon("sparkles", 18, p.AccentInk)
 				})
@@ -1027,20 +1196,26 @@ func renderMobileHTMLVisualCard(st *state.AppState, p theme.Palette, threadID, k
 			}
 			mygo.Haptics.Selection()
 			st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
-			services.OpenURL(vis.FileURL)
+			c.OpenURL(vis.FileURL)
 		})
 	})
 }
 
-func renderThinkingRow(p theme.Palette) {
+func renderThinkingRow() {
 	c := ui.Current()
+	p := theme.Current()
 	ui.Row().Key("mobile-thinking").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(2, 0)).
 		Children(func() {
-			// TODO(mygo 1.0): .Background(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Size(7, 7).Style(mygostyle.Radius(3.5), mygostyle.Background(p.Accent), mygostyle.NoShrink(true))
+			ui.Box().Style(
+				mygostyle.Width(7),
+				mygostyle.Height(7),
+				mygostyle.Radius(3.5),
+				mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent }),
+				mygostyle.NoShrink(true),
+			)
 			if c.Preferences().ReduceMotion {
-				Label(Meta, "Thinking…", p.TextMuted)
+				Label(Meta, "Thinking…", mygostyle.Color{})
 			} else {
 				theme.ShimmerText("Thinking…", typeScale[Meta].Size, p.TextMuted, p.Text)
 			}
@@ -1064,9 +1239,15 @@ func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID 
 // its shadow, and the amber bar on the left edge that says it needs you.
 func takeoverCard(key string, p theme.Palette, content func()) {
 	card := ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 12, 14, 16), mygostyle.Gap(12))
-	theme.PopoverSurface(card, p).Radius(takeoverRadius).Clip().Children(func() {
-		// TODO(mygo 1.0): .Background(p.Warning) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Bottom(0), mygostyle.Left(0), mygostyle.Width(3), mygostyle.Background(p.Warning)).PassThrough(true)
+	theme.PopoverSurface(card, p).Style(mygostyle.Radius(takeoverRadius), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
+		ui.Box().Style(
+			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Top(0),
+			mygostyle.Bottom(0),
+			mygostyle.Left(0),
+			mygostyle.Width(3),
+			mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
+		).PassThrough(true)
 		content()
 	})
 }
@@ -1075,7 +1256,7 @@ const takeoverRadius float32 = 16
 
 // takeoverTitle is a takeover's title: SheetTitle at 18.
 func takeoverTitle(text string) ui.Element {
-	return Label(SheetTitle, text, theme.Current().Text).Style(mygostyle.FontSize(18))
+	return Label(SheetTitle, text, mygostyle.Color{}).Style(mygostyle.FontSize(18))
 }
 
 // renderMobileTakeoverBar is the minimized takeover: "● Needs you i/N · <title>".
@@ -1084,21 +1265,27 @@ func renderMobileTakeoverBar(s *Shell, p theme.Palette, threadID string, req pro
 	expand := func() {
 		mygo.Haptics.Selection()
 		delete(s.TakeoverMinimized, threadID)
+		s.touch()
 	}
 	title := mobileTakeoverTitle(req)
 	bar := ui.Row().Key("m-takeover-bar-"+threadID).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(0, 4, 0, 16), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6))
-	theme.PopoverSurface(bar, p).Radius(theme.PillRadius).Children(func() {
+	theme.PopoverSurface(bar, p).Style(mygostyle.Radius(theme.PillRadius)).Children(func() {
 		ui.Row().Key("m-takeover-bar-open-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.MinHeight(HitMin), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
 			Role(ui.RoleButton).
 			Label("Needs you: " + title).
 			OnClick(expand).
 			Children(func() {
-				// TODO(mygo 1.0): .Background(p.Warning) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Size(8, 8).Style(mygostyle.Radius(4), mygostyle.Background(p.Warning), mygostyle.NoShrink(true))
+				ui.Box().Style(
+					mygostyle.Width(8),
+					mygostyle.Height(8),
+					mygostyle.Radius(4),
+					mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
+					mygostyle.NoShrink(true),
+				)
 				Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).SingleLine().Shrink(0)
+				theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				Label(Meta, "·", p.TextFaint).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				Label(Body, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 			})
@@ -1134,6 +1321,7 @@ func mobileTakeoverMinimizeButton(s *Shell, p theme.Palette, threadID, reqID str
 	mobileTakeoverIconButton("m-takeover-min-"+reqID, "Minimize", mobileMinimizeSVG, func() {
 		mygo.Haptics.Selection()
 		s.TakeoverMinimized[threadID] = true
+		s.touch()
 	})
 }
 
@@ -1156,12 +1344,15 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 			mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
 		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if summary != "" {
 			// The whole command shows: the takeover area scrolls a tall card.
-			// TODO(mygo 1.0): .Background(p.CodeBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(10, 12), mygostyle.Radius(RadiusChip), mygostyle.Background(p.CodeBg)).
+				Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.Padding(10, 12),
+					mygostyle.Radius(RadiusChip),
+					mygostyle.Background(func() mygostyle.Color { return theme.Current().CodeBg }),
+				).
 				Children(func() {
 					Label(Mono, summary, p.Text)
 				})
@@ -1205,279 +1396,336 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 		}
 	}
 
-	step := s.ClarifyStep[req.ID]
-	if step < 0 {
-		step = 0
-	}
-	if step >= len(questions) {
-		step = len(questions) - 1
-	}
-	q := questions[step]
-	qID := q.ID
-	if qID == "" {
-		qID = fmt.Sprintf("q-%d", step)
-	}
-	draftKey := req.ID + ":" + qID
-	selMap := s.ClarifySelected[draftKey]
-	if selMap == nil {
-		selMap = make(map[string]bool)
-		s.ClarifySelected[draftKey] = selMap
-	}
-
-	otherPtr := s.clarifyOtherPtr(draftKey)
-	allowOther := q.AllowOther || len(q.Options) == 0
-	useOther := s.ClarifyUseOther[draftKey] || len(q.Options) == 0
-
-	hasSelectedOpt := false
-	for _, opt := range q.Options {
-		oid := opt.ID
-		if oid == "" {
-			oid = opt.Label
-		}
-		if selMap[oid] {
-			hasSelectedOpt = true
-			break
-		}
-	}
-	canConfirm := hasSelectedOpt || (useOther && strings.TrimSpace(*otherPtr) != "")
-
-	counterIdx := 1
-	counterTotal := 1
-	var onPrev, onNext func()
-	if len(questions) > 1 {
-		counterIdx = step + 1
-		counterTotal = len(questions)
-		onPrev = func() {
-			if step > 0 {
-				s.ClarifyStep[req.ID] = step - 1
-			} else if pendingCount > 1 {
-				s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
-			} else {
-				s.ClarifyStep[req.ID] = len(questions) - 1
-			}
-		}
-		onNext = func() {
-			if step < len(questions)-1 {
-				s.ClarifyStep[req.ID] = step + 1
-			} else if pendingCount > 1 {
-				s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
-			} else {
-				s.ClarifyStep[req.ID] = 0
-			}
-		}
-	} else if pendingCount > 1 {
-		counterIdx = pendingIdx + 1
-		counterTotal = pendingCount
-		onPrev = func() {
-			s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
-		}
-		onNext = func() {
-			s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
-		}
-	}
-
-	cardTitle := nonEmpty(strings.TrimSpace(req.Title), nonEmpty(strings.TrimSpace(q.Prompt), "Clarification needed"))
-	relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
-
+	stepSig := ui.NewSignal(s.ClarifyStep[req.ID])
 	reqID := req.ID
-	dismissClarify := func() {
-		mygo.Haptics.Selection()
-		resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-			Decision: "dismiss",
-		})
-	}
-	confirmClarify := func() {
-		if !canConfirm {
-			return
+
+	ui.DynamicOn(func() int {
+		_ = s.track()
+		stVal := s.ClarifyStep[reqID]
+		if stVal < 0 {
+			stVal = 0
 		}
-		mygo.Haptics.Success()
-		answers := make(map[string][]string, len(questions))
-		for qi, qq := range questions {
-			qqID := qq.ID
-			if qqID == "" {
-				qqID = fmt.Sprintf("q-%d", qi)
-			}
-			dk := reqID + ":" + qqID
-			var vals []string
-			for _, opt := range qq.Options {
+		if stVal >= len(questions) {
+			stVal = len(questions) - 1
+		}
+		if stepSig.Peek() != stVal {
+			stepSig.Set(stVal)
+		}
+		return stVal
+	}, func(step int) {
+		q := questions[step]
+		qID := q.ID
+		if qID == "" {
+			qID = fmt.Sprintf("q-%d", step)
+		}
+		draftKey := reqID + ":" + qID
+		selMap := s.ClarifySelected[draftKey]
+		if selMap == nil {
+			selMap = make(map[string]bool)
+			s.ClarifySelected[draftKey] = selMap
+		}
+
+		otherPtr := s.clarifyOtherPtr(draftKey)
+		otherSig := s.clarifyOtherSig(draftKey)
+		allowOther := q.AllowOther || len(q.Options) == 0
+		useOtherFn := func() bool {
+			_ = s.track()
+			return s.ClarifyUseOther[draftKey] || len(q.Options) == 0
+		}
+		canConfirmFn := func() bool {
+			_ = s.track()
+			for _, opt := range q.Options {
 				oid := opt.ID
 				if oid == "" {
 					oid = opt.Label
 				}
-				if s.ClarifySelected[dk][oid] {
-					vals = append(vals, oid)
+				if selMap[oid] {
+					return true
 				}
 			}
-			if pOther := s.ClarifyOther[dk]; pOther != nil {
-				if other := strings.TrimSpace(*pOther); other != "" && (s.ClarifyUseOther[dk] || len(vals) == 0) {
-					vals = append(vals, other)
-				}
-			}
-			if len(vals) > 0 {
-				answers[qqID] = vals
-			}
-			delete(s.ClarifySelected, dk)
-			delete(s.ClarifyOther, dk)
-			delete(s.ClarifyUseOther, dk)
+			return useOtherFn() && strings.TrimSpace(otherSig.Get()) != ""
 		}
-		delete(s.ClarifyStep, reqID)
-		resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: "confirm",
-			Answers:  answers,
-		})
-	}
 
-	// choice draws one lettered answer row in the options group.
-	choice := func(key, label, letter, meta string, recommended, chosen bool, onClick func()) {
-		RowSeparator(ScreenMargin + leadingSlot + rowGap)
-		row := ui.Row().Key(key).
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Align(mygostyle.Center), mygostyle.Gap(rowGap)).
-			Role(ui.RoleButton).
-			Label(label).
-			Checked(chosen).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				onClick()
-			})
-		ink, tagFill, tagInk := p.Text, p.Hover, p.TextMuted
-		if chosen {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			row.Background(p.Accent.Alpha(tonalAlpha))
-			ink, tagFill, tagInk = p.AccentInk, p.Accent, p.AccentText
-		} else {
-			PressFill(row, p)
+		counterIdx := 1
+		counterTotal := 1
+		var onPrev, onNext func()
+		if len(questions) > 1 {
+			counterIdx = step + 1
+			counterTotal = len(questions)
+			onPrev = func() {
+				if step > 0 {
+					s.ClarifyStep[reqID] = step - 1
+				} else if pendingCount > 1 {
+					s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+				} else {
+					s.ClarifyStep[reqID] = len(questions) - 1
+				}
+				s.touch()
+			}
+			onNext = func() {
+				if step < len(questions)-1 {
+					s.ClarifyStep[reqID] = step + 1
+				} else if pendingCount > 1 {
+					s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+				} else {
+					s.ClarifyStep[reqID] = 0
+				}
+				s.touch()
+			}
+		} else if pendingCount > 1 {
+			counterIdx = pendingIdx + 1
+			counterTotal = pendingCount
+			onPrev = func() {
+				s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+				s.touch()
+			}
+			onNext = func() {
+				s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+				s.touch()
+			}
 		}
-		row.Children(func() {
-			// TODO(mygo 1.0): .Background(tagFill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Size(leadingSlot, leadingSlot).Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(tagFill), mygostyle.NoShrink(true)).Children(func() {
-				Label(MetaStrong, letter, tagInk).Style(mygostyle.SingleLine(true))
-			})
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Baseline), mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
-					Label(RowTitle, label, ink)
-					if recommended {
-						Label(Meta, "· Recommended", p.TextMuted).Style(mygostyle.SingleLine(true))
-					}
-				})
-				if meta != "" {
-					Label(Meta, meta, p.TextMuted).Style(mygostyle.MaxLines(2))
-				}
-			})
-		})
-	}
 
-	takeoverCard("clarify-card-"+req.ID, p, func() {
-		// 1. Header: "Needs you" + "1/N" | ^ / v cyclers, minimize, close
-		ui.Row().Key("m-clarify-hdr-"+req.ID).
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(4), mygostyle.Margin(-4, 0, -4, 0)).
-			Children(func() {
-				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-					// TODO(mygo 1.0): .Background(p.Warning) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Box().Size(8, 8).Style(mygostyle.Radius(4), mygostyle.Background(p.Warning), mygostyle.NoShrink(true))
-					Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true))
-					theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).SingleLine()
-				})
-				if counterTotal > 1 {
-					mobileTakeoverIconButton("m-clarify-prev-"+req.ID, "Previous", mobileChevronUpSVG, func() {
-						mygo.Haptics.Selection()
-						onPrev()
-					})
-					mobileTakeoverIconButton("m-clarify-next-"+req.ID, "Next", mobileChevronDnSVG, func() {
-						mygo.Haptics.Selection()
-						onNext()
-					})
-				}
-				mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
-				Button("m-clarify-close-"+req.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"}).
-					OnClick(dismissClarify)
-			})
+		cardTitle := nonEmpty(strings.TrimSpace(req.Title), nonEmpty(strings.TrimSpace(q.Prompt), "Clarification needed"))
+		relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
 
-		// 2. Title + relative timestamp, context, and a distinct prompt
-		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
-			takeoverTitle(cardTitle)
-			Label(Meta, relTime, p.TextFaint).Style(mygostyle.SingleLine(true))
-			desc := strings.TrimSpace(req.Description)
-			prompt := strings.TrimSpace(q.Prompt)
-			if desc != "" && desc != cardTitle {
-				Label(Body, desc, p.TextSecondary).Style(mygostyle.Margin(4, 0, 0, 0))
+		dismissClarify := func() {
+			mygo.Haptics.Selection()
+			resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+				Decision: "dismiss",
+			})
+		}
+		confirmClarify := func() {
+			if !canConfirmFn() {
+				return
 			}
-			if prompt != "" && prompt != cardTitle && prompt != desc {
-				Label(RowTitle, prompt, p.Text).Style(mygostyle.Margin(6, 0, 0, 0))
-			}
-		})
-
-		// 3. Lettered option rows ([A], [B], ..., [E] Other)
-		ui.Column().Key("clarify-q-"+draftKey).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-			Group(func() {
-				for idx, opt := range q.Options {
-					o := opt
-					oid := o.ID
+			mygo.Haptics.Success()
+			answers := make(map[string][]string, len(questions))
+			for qi, qq := range questions {
+				qqID := qq.ID
+				if qqID == "" {
+					qqID = fmt.Sprintf("q-%d", qi)
+				}
+				dk := reqID + ":" + qqID
+				var vals []string
+				for _, opt := range qq.Options {
+					oid := opt.ID
 					if oid == "" {
-						oid = o.Label
+						oid = opt.Label
 					}
-					choice("clarify-opt-"+draftKey+"-"+oid, o.Label, string(rune('A'+idx%26)), o.Description, o.Recommended, selMap[oid], func() {
-						if !q.MultiSelect {
-							for k := range selMap {
-								delete(selMap, k)
-							}
-							selMap[oid] = true
-							s.ClarifyUseOther[draftKey] = false
-						} else {
-							selMap[oid] = !selMap[oid]
-						}
-					})
+					if s.ClarifySelected[dk][oid] {
+						vals = append(vals, oid)
+					}
 				}
-				if allowOther {
-					choice("clarify-other-opt-"+draftKey, "Other", string(rune('A'+len(q.Options)%26)), "", false, useOther, func() {
-						s.ClarifyUseOther[draftKey] = true
-						if !q.MultiSelect {
-							for k := range selMap {
-								delete(selMap, k)
-							}
-						}
-					})
+				otherVal := ""
+				if pOther := s.ClarifyOther[dk]; pOther != nil {
+					otherVal = strings.TrimSpace(*pOther)
 				}
-			})
-			if allowOther && useOther {
-				Field("clarify-other-"+draftKey, otherPtr, FieldSpec{}).
-					Placeholder("Type a custom answer…").
-					Label("Other answer")
+				if sig, ok := s.clarifyOtherSigs[dk]; ok && sig != nil {
+					if sv := strings.TrimSpace(sig.Peek()); sv != "" {
+						otherVal = sv
+					}
+				}
+				if otherVal != "" && (s.ClarifyUseOther[dk] || len(vals) == 0) {
+					vals = append(vals, otherVal)
+				}
+				if len(vals) > 0 {
+					answers[qqID] = vals
+				}
+				delete(s.ClarifySelected, dk)
+				delete(s.ClarifyOther, dk)
+				delete(s.clarifyOtherSigs, dk)
+				delete(s.ClarifyUseOther, dk)
 			}
-		})
+			delete(s.ClarifyStep, reqID)
+			resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+				Decision: "confirm",
+				Answers:  answers,
+			})
+		}
 
-		// 4. Footer: Dismiss + the forward action
-		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.End), mygostyle.Gap(8)).Children(func() {
-			Button("clarify-dismiss-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Dismiss"}).
-				OnClick(dismissClarify)
-			if step < len(questions)-1 {
-				next := Button("clarify-step-next-"+reqID, ButtonSpec{
-					Variant:     ButtonPrimary,
-					Label:       "Next",
-					AccessLabel: "Next question",
-					Disabled:    !canConfirm,
-				}).Style(mygostyle.MinWidth(112))
-				next.OnClick(func() {
-					if canConfirm {
-						mygo.Haptics.Selection()
-						s.ClarifyStep[reqID] = step + 1
+		// choice draws one lettered answer row in the options group.
+		choice := func(key, label, letter, meta string, recommended, chosen bool, onClick func()) {
+			RowSeparator(ScreenMargin + leadingSlot + rowGap)
+			attrs := []mygostyle.Attr{
+				mygostyle.Width(mygostyle.Fill),
+				mygostyle.MinHeight(RowHeight),
+				mygostyle.Padding(10, ScreenMargin),
+				mygostyle.Align(mygostyle.Center),
+				mygostyle.Gap(rowGap),
+			}
+			ink, tagFill, tagInk := p.Text, p.Hover, p.TextMuted
+			if chosen {
+				attrs = append(attrs, mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(tonalAlpha) }))
+				ink, tagFill, tagInk = p.AccentInk, p.Accent, p.AccentText
+			}
+			row := ui.Row().Key(key).
+				Style(attrs...).
+				Role(ui.RoleButton).
+				Label(label).
+				Checked(chosen).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					onClick()
+					s.touch()
+				})
+			if !chosen {
+				PressFill(row, p)
+			}
+			row.Children(func() {
+				ui.Row().Style(
+					mygostyle.Width(leadingSlot),
+					mygostyle.Height(leadingSlot),
+					mygostyle.Align(mygostyle.Center),
+					mygostyle.Justify(mygostyle.Center),
+					mygostyle.Radius(8),
+					mygostyle.Background(tagFill),
+					mygostyle.NoShrink(true),
+				).Children(func() {
+					Label(MetaStrong, letter, tagInk).Style(mygostyle.SingleLine(true))
+				})
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Baseline), mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
+						Label(RowTitle, label, ink)
+						if recommended {
+							Label(Meta, "· Recommended", p.TextMuted).Style(mygostyle.SingleLine(true))
+						}
+					})
+					if meta != "" {
+						Label(Meta, meta, p.TextMuted).Style(mygostyle.MaxLines(2))
 					}
 				})
-			} else {
-				confirm := Button("clarify-confirm-"+reqID, ButtonSpec{
-					Variant:  ButtonPrimary,
-					Label:    "Confirm",
-					Disabled: !canConfirm,
-				}).Style(mygostyle.MinWidth(112))
-				confirm.OnClick(confirmClarify)
-			}
+			})
+		}
+
+		takeoverCard("clarify-card-"+req.ID, p, func() {
+			// 1. Header: "Needs you" + "1/N" | ^ / v cyclers, minimize, close
+			ui.Row().Key("m-clarify-hdr-"+req.ID).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(4), mygostyle.Margin(-4, 0, -4, 0)).
+				Children(func() {
+					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						ui.Box().Style(
+							mygostyle.Width(8),
+							mygostyle.Height(8),
+							mygostyle.Radius(4),
+							mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
+							mygostyle.NoShrink(true),
+						)
+						Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true))
+						theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).Style(mygostyle.SingleLine(true))
+					})
+					if counterTotal > 1 {
+						mobileTakeoverIconButton("m-clarify-prev-"+req.ID, "Previous", mobileChevronUpSVG, func() {
+							mygo.Haptics.Selection()
+							onPrev()
+						})
+						mobileTakeoverIconButton("m-clarify-next-"+req.ID, "Next", mobileChevronDnSVG, func() {
+							mygo.Haptics.Selection()
+							onNext()
+						})
+					}
+					mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
+					Button("m-clarify-close-"+req.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"}).
+						OnClick(dismissClarify)
+				})
+
+			// 2. Title + relative timestamp, context, and a distinct prompt
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
+				takeoverTitle(cardTitle)
+				Label(Meta, relTime, p.TextFaint).Style(mygostyle.SingleLine(true))
+				desc := strings.TrimSpace(req.Description)
+				prompt := strings.TrimSpace(q.Prompt)
+				if desc != "" && desc != cardTitle {
+					Label(Body, desc, p.TextSecondary).Style(mygostyle.Margin(4, 0, 0, 0))
+				}
+				if prompt != "" && prompt != cardTitle && prompt != desc {
+					Label(RowTitle, prompt, p.Text).Style(mygostyle.Margin(6, 0, 0, 0))
+				}
+			})
+
+			// 3. Lettered option rows ([A], [B], ..., [E] Other)
+			ui.Column().Key("clarify-q-"+draftKey).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+				ui.Dynamic(func() {
+					_ = s.track()
+					useOther := useOtherFn()
+					Group(func() {
+						for idx, opt := range q.Options {
+							o := opt
+							oid := o.ID
+							if oid == "" {
+								oid = o.Label
+							}
+							choice("clarify-opt-"+draftKey+"-"+oid, o.Label, string(rune('A'+idx%26)), o.Description, o.Recommended, selMap[oid], func() {
+								if !q.MultiSelect {
+									for k := range selMap {
+										delete(selMap, k)
+									}
+									selMap[oid] = true
+									s.ClarifyUseOther[draftKey] = false
+								} else {
+									selMap[oid] = !selMap[oid]
+								}
+							})
+						}
+						if allowOther {
+							choice("clarify-other-opt-"+draftKey, "Other", string(rune('A'+len(q.Options)%26)), "", false, useOther, func() {
+								s.ClarifyUseOther[draftKey] = true
+								if !q.MultiSelect {
+									for k := range selMap {
+										delete(selMap, k)
+									}
+								}
+							})
+						}
+					})
+				})
+				ui.Show(func() bool {
+					return allowOther && useOtherFn()
+				}, func() {
+					Field("clarify-other-"+draftKey, otherSig, FieldSpec{}).
+						Placeholder("Type a custom answer…").
+						OnChange(func() {
+							*otherPtr = otherSig.Peek()
+							s.touch()
+						}).
+						Label("Other answer")
+				})
+			})
+
+			// 4. Footer: Dismiss + the forward action
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.End), mygostyle.Gap(8)).Children(func() {
+				Button("clarify-dismiss-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Dismiss"}).
+					OnClick(dismissClarify)
+				ui.DynamicOn(canConfirmFn, func(canConfirm bool) {
+					if step < len(questions)-1 {
+						next := Button("clarify-step-next-"+reqID, ButtonSpec{
+							Variant:     ButtonPrimary,
+							Label:       "Next",
+							AccessLabel: "Next question",
+							Disabled:    !canConfirm,
+						}).Style(mygostyle.MinWidth(112))
+						next.OnClick(func() {
+							if canConfirm {
+								mygo.Haptics.Selection()
+								s.ClarifyStep[reqID] = step + 1
+								s.touch()
+							}
+						})
+					} else {
+						confirm := Button("clarify-confirm-"+reqID, ButtonSpec{
+							Variant:  ButtonPrimary,
+							Label:    "Confirm",
+							Disabled: !canConfirm,
+						}).Style(mygostyle.MinWidth(112))
+						confirm.OnClick(confirmClarify)
+					}
+				})
+			})
 		})
 	})
 }
 
 func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	c := ui.Current()
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	services := c.Services()
 	title := nonEmpty(req.Title, "Credentials needed")
 	envFile := nonEmpty(req.EnvFile, ".env")
 
@@ -1497,7 +1745,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			f := field
 			dKey := req.ID + ":" + f.Key
 			valPtr := s.envDraftPtr(dKey, f.DefaultVal)
-			revealed := s.EnvRevealed[dKey]
+			valSig := s.envDraftSig(dKey, f.DefaultVal)
 
 			ui.Column().Key("env-field-"+dKey).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).Children(func() {
 				Label(Mono, f.Key, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Padding(0, 4))
@@ -1517,7 +1765,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 							ui.Text("Get key").Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 							Label(Meta, "· "+dest, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
 						}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -8), mygostyle.Shrink(1)).OnClick(func() {
-							services.OpenURL(urlStr)
+							c.OpenURL(urlStr)
 						})
 					})
 				}
@@ -1527,29 +1775,41 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 
 				var trailing func()
 				if f.Secret {
-					toggleText := "Show"
-					if revealed {
-						toggleText = "Hide"
-					}
 					trailing = func() {
-						Button("env-eye-"+dKey, ButtonSpec{
-							Variant:     ButtonGhost,
-							Compact:     true,
-							Label:       toggleText,
-							AccessLabel: toggleText + " " + f.Key,
-						}).OnClick(func() {
-							s.EnvRevealed[dKey] = !s.EnvRevealed[dKey]
+						ui.DynamicOn(func() bool {
+							_ = s.track()
+							return s.EnvRevealed[dKey]
+						}, func(revealed bool) {
+							toggleText := "Show"
+							if revealed {
+								toggleText = "Hide"
+							}
+							Button("env-eye-"+dKey, ButtonSpec{
+								Variant:     ButtonGhost,
+								Compact:     true,
+								Label:       toggleText,
+								AccessLabel: toggleText + " " + f.Key,
+							}).OnClick(func() {
+								s.EnvRevealed[dKey] = !s.EnvRevealed[dKey]
+								s.touch()
+							})
 						})
 					}
 				}
-				in := Field("env-in-"+dKey, valPtr, FieldSpec{Mono: true, Trailing: trailing}).
+				in := Field("env-in-"+dKey, valSig, FieldSpec{Mono: true, Trailing: trailing}).
 					Placeholder("Enter " + f.Key).
 					Capitalize(ui.CapitalizeNone).
 					Autocorrect(false).
-					Label(f.Key)
-				if f.Secret && !revealed {
-					in.Password()
+					OnChange(func() {
+						*valPtr = valSig.Peek()
+					})
+				if f.Secret {
+					in.Password(func() bool {
+						_ = s.track()
+						return !s.EnvRevealed[dKey]
+					})
 				}
+				in.Label(f.Key)
 			})
 		}
 
@@ -1563,11 +1823,19 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 					savedKeys := make([]string, 0, len(req.EnvFields))
 					for _, f := range req.EnvFields {
 						dKey := reqID + ":" + f.Key
-						if vPtr := s.EnvDrafts[dKey]; vPtr != nil && *vPtr != "" {
-							vals[f.Key] = *vPtr
+						val := ""
+						if vPtr := s.EnvDrafts[dKey]; vPtr != nil {
+							val = *vPtr
+						}
+						if sig, ok := s.envDraftSigs[dKey]; ok && sig != nil && sig.Peek() != "" {
+							val = sig.Peek()
+						}
+						if val != "" {
+							vals[f.Key] = val
 							savedKeys = append(savedKeys, f.Key)
 						}
 						delete(s.EnvDrafts, dKey)
+						delete(s.envDraftSigs, dKey)
 						delete(s.EnvRevealed, dKey)
 					}
 					scope := s.EnvScopes[reqID]
@@ -1588,6 +1856,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 					for _, f := range req.EnvFields {
 						dKey := reqID + ":" + f.Key
 						delete(s.EnvDrafts, dKey)
+						delete(s.envDraftSigs, dKey)
 						delete(s.EnvRevealed, dKey)
 					}
 					resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
@@ -1640,6 +1909,7 @@ func resolveMobileRequest(
 		ID:         reqID,
 		Resolution: res,
 	}
+	st.Touch(state.DomainThreads, state.DomainData)
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.ResolveRequest(ctx, params)
 	}, func(err error) {
@@ -1652,75 +1922,105 @@ func resolveMobileRequest(
 // --- Glitched Touch Composer ---
 
 func renderTouchComposer(
-
 	st *state.AppState,
 	s *Shell,
-	p theme.Palette,
 	threadID string,
-	th *protocol.Thread,
-	isWorking bool,
 	bottomBarVisible bool,
 ) {
 	_ = bottomBarVisible
 
-	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
-	provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
-	if isCaptain {
-		perm = protocol.PermissionFullAccess
-	}
-
-	pl := st.PendingLaunch(threadID)
-	isPending := pl != nil
-	composerPlaceholder := "Message Glitched Nova…"
-	if isPending {
-		if pl.Failed {
-			composerPlaceholder = "Setup failed — retry or dismiss above"
-		} else {
-			composerPlaceholder = "Setting up environment…"
+	configOf := func() (
+		provID, modelID string,
+		effort protocol.ReasoningEffort,
+		speed protocol.ModelSpeed,
+		perm protocol.PermissionMode,
+		hostID, projID string,
+		th *protocol.Thread,
+		isCaptain, isPending, isWorking bool,
+	) {
+		if threadID != "" {
+			if found, ok := st.FindThread(threadID); ok {
+				th = found
+			}
 		}
+		isCaptain = th != nil && th.Kind == protocol.ThreadKindCaptain
+		provID, modelID, effort, speed, perm, hostID, projID = activeComposerConfig(st, s, th)
+		if isCaptain {
+			perm = protocol.PermissionFullAccess
+		}
+		isPending = st.PendingLaunch(threadID) != nil
+		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+		return provID, modelID, effort, speed, perm, hostID, projID, th, isCaptain, isPending, isWorking
 	}
 
 	ui.Column().Key("mobile-composer-dock").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
 		Children(func() {
 			// 1-tap prompt suggestion pill directly above the composer card.
-			if threadID != "" && !isPending && !isWorking && !s.Sending && strings.TrimSpace(s.DraftText) == "" {
-				if suggestedText, _, ok := st.ActivePromptSuggestion(threadID); ok {
-					renderMobilePromptSuggestionPill(st, s, p, threadID, suggestedText)
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				draft := s.draftTextSig.Get()
+				_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
+				if threadID != "" && !isPending && !isWorking && !s.Sending && strings.TrimSpace(draft) == "" {
+					if suggestedText, _, ok := st.ActivePromptSuggestion(threadID); ok {
+						renderMobilePromptSuggestionPill(st, s, theme.Current(), threadID, suggestedText)
+					}
 				}
-			}
+			})
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs.
+			p := theme.Current()
 			card := ui.Column().Key("mobile-composer-card").
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(RadiusComposer), mygostyle.Padding(8, 8, 8, 14), mygostyle.Gap(4))
+				Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.Radius(RadiusComposer),
+					mygostyle.Padding(8, 8, 8, 14),
+					mygostyle.Gap(4),
+					mygostyle.FocusWithin(
+						mygostyle.Shadow(
+							mygostyle.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.6)},
+							mygostyle.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.14)},
+						),
+					),
+					ui.Animate(&ui.Transition{Shadow: true, Animation: ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}}),
+				)
 			CardFill(card, p)
-			focus := float32(0)
-			if card.FocusWithin() || s.ComposerHandle.Focused() {
-				focus = 1
-			}
-			// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-			if k := card.AnimateTo("composer-focus", focus, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}); k > 0.01 {
-				// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(…) in the element's Style, given a signal or a function of the state
-				card.Shadow(0, 0, 0, 1, p.Accent.Alpha(0.6*k)).Shadow(0, 8, 30, 0, p.Accent.Alpha(0.14*k))
-			}
-			theme.WorkingGlow(card, isWorking && !isPending, RadiusComposer, p.Accent)
 
 			card.Children(func() {
-				// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep s.DraftText in a *ui.Signal and pass it
-				// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-				input := ui.TextArea(&s.DraftText).
-					Lines(1, 5).Key("mobile-composer-input").
-					Bind(&s.ComposerHandle).
-					Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.Padding(13, 6, 13, 0), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent))
-				// TODO(mygo 1.0): .FontWeight(typeScale[Body].Weight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontWeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				RowTitle.Apply(input).Style(mygostyle.FontWeight(mygostyle.Weight(typeScale[Body].Weight)))
-				// TODO(mygo 1.0): .PlaceholderColor is an attribute now: put s.PlaceholderColor(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-				input.TextColor(p.Text).
-					PlaceholderColor(p.TextFaint).
-					Placeholder(composerPlaceholder).
-					Label("Message")
+				theme.WorkingGlow(card, func() bool {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
+					return isWorking && !isPending
+				}, RadiusComposer, theme.Current().Accent)
+
+				placeholderFn := func() string {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					if pl := st.PendingLaunch(threadID); pl != nil {
+						if pl.Failed {
+							return "Setup failed — retry or dismiss above"
+						}
+						return "Setting up environment…"
+					}
+					return "Message Glitched Nova…"
+				}
+				input := ui.TextArea(s.draftTextSig).
+					Lines(1, 5).
+					Placeholder(placeholderFn).
+					Key("mobile-composer-input").
+					Ref(&s.ComposerEl)
+				RowTitle.Apply(input).Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.MinHeight(0),
+					mygostyle.Padding(13, 6, 13, 0),
+					mygostyle.Background(mygostyle.Transparent),
+					mygostyle.BorderWidth(0),
+					mygostyle.BorderColor(mygostyle.Transparent),
+					mygostyle.FontWeight(mygostyle.Weight(typeScale[Body].Weight)),
+					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
+					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextFaint }),
+				).Label("Message")
 
 				// Control row: model, speed and access chips in one row that
 				// scrolls sideways, then the send or stop button.
@@ -1729,32 +2029,55 @@ func renderTouchComposer(
 					Children(func() {
 						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
 						edgeScroll(chips, 0, 6, func() {
-							renderComposerChips(st, s, p, provID, modelID, hostID, effort, speed, perm, isCaptain)
+							ui.Dynamic(func() {
+								_ = st.Track(state.DomainThreads, state.DomainData)
+								_ = s.track()
+								provID, modelID, effort, speed, perm, hostID, _, _, isCaptain, _, _ := configOf()
+								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
+							})
 						})
-						renderComposerSendButton(st, s, p, threadID, isWorking, isPending, func() {
+						renderComposerSendButton(st, s, threadID, func() {
+							provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
 							sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
 						})
 					})
 			})
 
 			// Target line under the composer -> opens the Project & Host sheet.
-			hostName := st.HostDisplayName(hostID)
-			ctxText := hostName + " · Scratch workspace"
-			if projName := projectNameByID(st, projID); projName != "" {
-				ctxText = hostName + " · " + projName
+			ctxTextFn := func() string {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				_, _, _, _, _, hostID, projID, _, _, _, _ := configOf()
+				hostName := st.HostDisplayName(hostID)
+				if projName := projectNameByID(st, projID); projName != "" {
+					return hostName + " · " + projName
+				}
+				return hostName + " · Scratch workspace"
 			}
 			bar := ui.Row().Key("mobile-project-host-bar").
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
 				Role(ui.RoleButton).
-				Label("Project and host " + ctxText).
+				Label(func() string { return "Project and host " + ctxTextFn() }).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
+					s.projectSheetSig.Set(true)
+					s.touch()
 				})
-			PressFill(bar, p).Children(func() {
-				Label(Meta, ctxText, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-				Label(Meta, "Change", p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				theme.Icon("chevron.right", 11, p.TextFaint).Shrink(0)
+			PressFill(bar, theme.Current()).Children(func() {
+				LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(
+					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }),
+					mygostyle.SingleLine(true),
+					mygostyle.Grow(1),
+					mygostyle.Basis(0),
+					mygostyle.MinWidth(0),
+				)
+				Label(Meta, "Change", mygostyle.Color{}).Style(
+					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
+					mygostyle.SingleLine(true),
+					mygostyle.NoShrink(true),
+				)
+				theme.Icon("chevron.right", 11, theme.Current().TextFaint).Style(mygostyle.NoShrink(true))
 			})
 		})
 }
@@ -1763,26 +2086,44 @@ func renderTouchComposer(
 // the quiet hover fill, in a 44-point hit area, with no outline. fill
 // replaces the hover fill when it is set, as for a speed or access tint.
 func composerChip(key, label string, fill mygostyle.Color, content func(face ui.Element)) ui.Element {
-	p := theme.Current()
-	if fill == (mygostyle.Color{}) {
-		fill = p.Hover
-	}
 	hit := ui.ButtonBase().Key(key).Style(mygostyle.Height(HitMin), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Label(label)
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	if hit.Pressed() {
-		fill = theme.Over(p.Active, fill)
-	}
+	pressed := ui.NewSignal(false)
+	hit.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressed.Set(true)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
+		}
+	})
 	return hit.Children(func() {
-		// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
 		face := ui.Row().
-			Style(mygostyle.Height(CompactHeight), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusChip), mygostyle.Background(fill)).
-			Transition(theme.PressFade)
+			Style(
+				mygostyle.Height(CompactHeight),
+				mygostyle.Padding(0, 10),
+				mygostyle.Gap(6),
+				mygostyle.Align(mygostyle.Center),
+				mygostyle.Radius(RadiusChip),
+				mygostyle.Background(func() mygostyle.Color {
+					cur := theme.Current()
+					base := fill
+					if base == (mygostyle.Color{}) {
+						base = cur.Hover
+					}
+					if pressed.Get() {
+						return theme.Over(cur.Active, base)
+					}
+					return base
+				}),
+				theme.PressFade,
+			)
 		face.Children(func() { content(face) })
 	})
 }
 
 func renderComposerChips(
-
 	st *state.AppState,
 	s *Shell,
 	p theme.Palette,
@@ -1795,6 +2136,8 @@ func renderComposerChips(
 	openModel := func() {
 		mygo.Haptics.Selection()
 		s.ModelSheetOpen = true
+		s.modelSheetSig.Set(true)
+		s.touch()
 	}
 
 	// Model: provider tile, short name, effort as a tonal chip. As on the
@@ -1808,11 +2151,15 @@ func renderComposerChips(
 	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
 	spLabel, spFG, _ := speedModeVisuals(speed)
 	composerChip("mobile-model-pill", "Model "+label, mygostyle.Color{}, func(face ui.Element) {
-		glow := theme.EffortGlowStrength(string(effort))
-		if hasSpeed {
-			glow = 0
+		glowFn := func() float32 {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			if hasSpeed {
+				return 0
+			}
+			return theme.EffortGlowStrength(string(effort))
 		}
-		theme.EffortGlow(face, glow, effort == protocol.EffortMax, false, RadiusChip)
+		theme.EffortGlow(face, glowFn, func() bool { return effort == protocol.EffortMax }, false, RadiusChip)
 		if hasSpeed {
 			theme.ElectricBorder(string(speed), s.SpeedChangedAt, RadiusChip)
 		}
@@ -1834,15 +2181,15 @@ func renderComposerChips(
 			accFG, accBG = p.TextSecondary, mygostyle.Color{}
 		}
 		composerChip("mobile-access-pill", "Access "+accLabel, accBG, func(ui.Element) {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if accIcon != nil {
-				// TODO(mygo 1.0): .TextColor(accFG) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(accIcon).Size(16, 16).Style(mygostyle.TextColor(accFG))
+				ui.Icon(accIcon).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(accFG))
 			}
 			Label(MetaStrong, accLabel, accFG).Style(mygostyle.SingleLine(true))
 		}).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.AccessSheetOpen = true
+			s.accessSheetSig.Set(true)
+			s.touch()
 		})
 	}
 }
@@ -1850,64 +2197,106 @@ func renderComposerChips(
 // renderComposerSendButton is the 36-point send or stop circle in a 44-point
 // hit area: accent with text to send, raised and faint when empty, a danger
 // tint to stop a run.
-func renderComposerSendButton(st *state.AppState, s *Shell, p theme.Palette, threadID string, isWorking, isPending bool, send func()) {
+func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, send func()) {
 	const size = CompactHeight
-	if isWorking && !isPending {
+	isStopFn := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		if threadID == "" || st.PendingLaunch(threadID) != nil {
+			return false
+		}
+		th, ok := st.FindThread(threadID)
+		return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+	}
+	ui.Show(isStopFn, func() {
+		pressed := ui.NewSignal(false)
 		stop := ui.ButtonBase().Key("mobile-stop-btn").
-			Size(HitMin, HitMin).
-			Style(mygostyle.NoShrink(true)).
+			Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
 			Label("Stop run").
 			OnClick(func() {
 				mygo.Haptics.Medium()
 				stopMobileThread(st, threadID)
 			})
-		fill := p.Danger.Alpha(0.16)
-		// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-		if stop.Pressed() {
-			fill = p.Danger.Alpha(0.26)
-		}
-		ink := p.DangerInk
-		stop.Draw(func(pt *ui.Painter, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
-			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, ink, 3)
-		})
-		return
-	}
-	canSend := !isPending && strings.TrimSpace(s.DraftText) != "" && !s.Sending
-	off := disabledFace(p)
-	fill, ink := off.fill, off.ink
-	if canSend {
-		fill, ink = p.Accent, p.AccentText
-	}
-	btn := ui.ButtonBase().Key("mobile-send-btn").
-		Size(HitMin, HitMin).
-		Style(mygostyle.NoShrink(true)).
-		Label("Send message").
-		Disabled(!canSend).
-		DimDisabled(false).
-		OnClick(func() {
-			if canSend {
-				mygo.Haptics.Light()
-				send()
+		stop.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					pressed.Set(true)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
 			}
 		})
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	if canSend && btn.Pressed() {
-		fill = p.AccentPressed
-	}
-	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
-		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
-		var path ui.Path
-		path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
-		path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
-		pt.StrokePath(&path, 2, ink)
+		ui.Effect(func() {
+			_ = pressed.Get()
+			_ = st.Track(state.DomainTheme)
+			stop.Repaint()
+		})
+		stop.Draw(func(pt *ui.Painter, r ui.Rect) {
+			cur := theme.Current()
+			fill := cur.Danger.Alpha(0.16)
+			if pressed.Peek() {
+				fill = cur.Danger.Alpha(0.26)
+			}
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
+			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
+		})
+	}, func() {
+		canSendFn := func() bool {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			isPending := st.PendingLaunch(threadID) != nil
+			return !isPending && strings.TrimSpace(s.draftTextSig.Get()) != "" && !s.Sending
+		}
+		pressed := ui.NewSignal(false)
+		btn := ui.ButtonBase().Key("mobile-send-btn").
+			Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
+			Label("Send message").
+			Disabled(func() bool { return !canSendFn() }).
+			DimDisabled(false).
+			OnClick(func() {
+				if canSendFn() {
+					mygo.Haptics.Light()
+					send()
+				}
+			})
+		btn.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					pressed.Set(true)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		})
+		ui.Effect(func() {
+			_ = canSendFn()
+			_ = pressed.Get()
+			_ = st.Track(state.DomainTheme)
+			btn.Repaint()
+		})
+		btn.Draw(func(pt *ui.Painter, r ui.Rect) {
+			cur := theme.Current()
+			off := disabledFace(cur)
+			fill, ink := off.fill, off.ink
+			if ui.Untrack(canSendFn) {
+				fill, ink = cur.Accent, cur.AccentText
+				if pressed.Peek() {
+					fill = cur.AccentPressed
+				}
+			}
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
+			var path ui.Path
+			path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
+			path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
+			pt.StrokePath(&path, 2, ink)
+		})
 	})
 }
 
 func renderMobilePromptSuggestionPill(
-
 	st *state.AppState,
 	s *Shell,
 	p theme.Palette,
@@ -1916,7 +2305,7 @@ func renderMobilePromptSuggestionPill(
 ) {
 	pill := ui.Row().Key("mobile-prompt-suggestion-"+threadID).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true))
-	theme.PopoverSurface(pill, p).Radius(24).Clip().Children(func() {
+	theme.PopoverSurface(pill, p).Style(mygostyle.Radius(24), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
 		accept := ui.Row().Key("mobile-prompt-suggestion-accept-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(8, 4, 8, 16), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center)).
 			Role(ui.RoleButton).
@@ -1924,10 +2313,14 @@ func renderMobilePromptSuggestionPill(
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				s.DraftText = suggestedText
-				s.ComposerHandle.Focus()
+				s.draftTextSig.Set(suggestedText)
+				s.touch()
+				if s.ComposerEl != (ui.Element{}) {
+					s.ComposerEl.Focus()
+				}
 			})
 		PressFill(accept, p).Children(func() {
-			theme.Icon("sparkles", 16, p.AccentInk).Shrink(0)
+			theme.Icon("sparkles", 16, p.AccentInk).Style(mygostyle.NoShrink(true))
 			Label(Body, suggestedText, p.Text).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 		})
 		Button("mobile-prompt-suggestion-dismiss-"+threadID, ButtonSpec{
@@ -1938,6 +2331,7 @@ func renderMobilePromptSuggestionPill(
 		}).Style(mygostyle.Margin(0, 4, 0, 0)).OnClick(func() {
 			mygo.Haptics.Selection()
 			st.DismissPromptSuggestion(threadID)
+			st.Touch(state.DomainThreads, state.DomainData)
 		})
 	})
 }
@@ -2135,6 +2529,8 @@ func runMobileThreadLaunch(st *state.AppState, s *Shell, pendingID string, snap 
 			s.LastThreadID = created.ID
 		}
 		s.ComposingNew = false
+		s.touch()
+		st.Touch(state.DomainThreads, state.DomainData)
 	})
 }
 
@@ -2147,11 +2543,16 @@ func sendMobileMessage(
 	perm protocol.PermissionMode,
 	hostID, projectID string,
 ) {
-	text := strings.TrimSpace(s.DraftText)
+	text := strings.TrimSpace(s.draftTextSig.Peek())
+	if text == "" {
+		text = strings.TrimSpace(s.DraftText)
+	}
 	if text == "" || st == nil || st.Backend == nil || s.Sending || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	s.DraftText = ""
+	s.draftTextSig.Set("")
+	s.touch()
 
 	if threadID == "" {
 		// Create new thread immediately with a live PendingLaunch chat view.
@@ -2205,6 +2606,7 @@ func sendMobileMessage(
 		return
 	}
 	s.Sending = true
+	s.touch()
 
 	// Optimistically append user message to active thread timeline.
 	now := time.Now()
@@ -2217,6 +2619,7 @@ func sendMobileMessage(
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
+	st.Touch(state.DomainMessages, state.DomainData)
 
 	params := protocol.MessageSendParams{
 		ThreadID:       threadID,
@@ -2236,6 +2639,8 @@ func sendMobileMessage(
 		s.Sending = false
 		if err != nil {
 			s.DraftText = text
+			s.draftTextSig.Set(text)
+			s.touch()
 			st.PushToast(state.ToastError, "Send failed", err.Error())
 			return
 		}
@@ -2245,6 +2650,8 @@ func sendMobileMessage(
 				th.ActiveRunID = res.Run.ID
 			}
 		}
+		s.touch()
+		st.Touch(state.DomainThreads, state.DomainMessages, state.DomainData)
 	})
 }
 
@@ -2263,112 +2670,140 @@ func stopMobileThread(st *state.AppState, threadID string) {
 			th.Status = protocol.ThreadStatusIdle
 			th.ActiveRunID = ""
 		}
+		st.Touch(state.DomainThreads, state.DomainData)
 	})
 }
 
 // --- Model & Effort Bottom Sheet ---
 
-func renderModelSheet(st *state.AppState, s *Shell, p theme.Palette) {
-	Sheet(&s.ModelSheetOpen, SheetSpec{
+func renderModelSheet(st *state.AppState, s *Shell) {
+	Sheet(s.modelSheetSig, SheetSpec{
 		Detents: []float32{0.62, 0.9},
 		Title:   "Model & effort",
 		Label:   "Model and effort",
 	}, func() {
-		threadID := s.currentChatThreadID(st)
-		var th *protocol.Thread
-		if threadID != "" {
-			if found, ok := st.FindThread(threadID); ok {
-				th = found
+		configOf := func() (curProv, curModel string, curEffort protocol.ReasoningEffort, curSpeed protocol.ModelSpeed, hostID string, th *protocol.Thread) {
+			threadID := s.currentChatThreadID(st)
+			if threadID != "" {
+				if found, ok := st.FindThread(threadID); ok {
+					th = found
+				}
 			}
+			curProv, curModel, curEffort, curSpeed, _, hostID, _ = activeComposerConfig(st, s, th)
+			return curProv, curModel, curEffort, curSpeed, hostID, th
 		}
-		curProv, curModel, curEffort, curSpeed, _, hostID, _ := activeComposerConfig(st, s, th)
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			sheetInset().Style(mygostyle.Gap(16)).Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 					SectionLabel(theme.SectionLabelSpec{Title: "Reasoning effort"})
 					efforts := []protocol.ReasoningEffort{protocol.EffortLow, protocol.EffortMedium, protocol.EffortHigh, protocol.EffortMax}
-					selIdx := 1
-					for i, ef := range efforts {
-						if ef == curEffort {
-							selIdx = i
+					ui.DynamicOn(func() int {
+						_ = st.Track(state.DomainThreads, state.DomainData)
+						_ = s.track()
+						_, _, curEffort, _, _, _ := configOf()
+						selIdx := 1
+						for i, ef := range efforts {
+							if ef == curEffort {
+								selIdx = i
+							}
 						}
-					}
-					renderSegmentedControl("mobile-effort-seg", p, selIdx, []string{"Low", "Medium", "High", "Max"}, func(idx int) {
-						chosen := efforts[idx]
-						s.DraftEffort = chosen
-						if th != nil {
-							th.Effort = chosen
-							persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
-						}
+						return selIdx
+					}, func(selIdx int) {
+						renderSegmentedControl("mobile-effort-seg", selIdx, []string{"Low", "Medium", "High", "Max"}, func(idx int) {
+							chosen := efforts[idx]
+							s.DraftEffort = chosen
+							_, _, _, _, _, th := configOf()
+							if th != nil {
+								th.Effort = chosen
+								persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
+							}
+							s.touch()
+							st.Touch(state.DomainThreads, state.DomainData)
+						})
 					})
 				})
 
 				// Fast and Superfast show only when the selected model supports them.
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if curMod, ok := findMobileModelInfo(st, hostID, curProv, curModel); ok && modelHasAnySpeed(curMod) {
-					ui.Column().Key("mobile-speed-section").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
-						SectionLabel(theme.SectionLabelSpec{Title: "Speed"})
-						ui.Row().Key("mobile-speed-toggles").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-							renderSpeedChoiceButton(p, s, st, th, curSpeed, protocol.ModelSpeedStandard, "Standard")
-							if slices.Contains(curMod.Speeds, protocol.ModelSpeedFast) {
-								renderSpeedChoiceButton(p, s, st, th, curSpeed, protocol.ModelSpeedFast, "Fast")
-							}
-							if slices.Contains(curMod.Speeds, protocol.ModelSpeedUltrafast) {
-								renderSpeedChoiceButton(p, s, st, th, curSpeed, protocol.ModelSpeedUltrafast, "Superfast")
-							}
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					curProv, curModel, _, curSpeed, hostID, th := configOf()
+					if curMod, ok := findMobileModelInfo(st, hostID, curProv, curModel); ok && modelHasAnySpeed(curMod) {
+						ui.Column().Key("mobile-speed-section").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+							SectionLabel(theme.SectionLabelSpec{Title: "Speed"})
+							ui.Row().Key("mobile-speed-toggles").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+								renderSpeedChoiceButton(theme.Current(), s, st, th, curSpeed, protocol.ModelSpeedStandard, "Standard")
+								if slices.Contains(curMod.Speeds, protocol.ModelSpeedFast) {
+									renderSpeedChoiceButton(theme.Current(), s, st, th, curSpeed, protocol.ModelSpeedFast, "Fast")
+								}
+								if slices.Contains(curMod.Speeds, protocol.ModelSpeedUltrafast) {
+									renderSpeedChoiceButton(theme.Current(), s, st, th, curSpeed, protocol.ModelSpeedUltrafast, "Superfast")
+								}
+							})
 						})
-					})
-				}
+					}
+				})
 
 				SectionLabel(theme.SectionLabelSpec{Title: "Model"}).Style(mygostyle.Margin(0, 0, -4, 0))
 			})
 
 			edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-model-prov-tabs"), ScreenMargin, 8, func() {
-				renderProviderFilterPill(p, s, "", "All")
-				for _, pr := range availableProviders(st, hostID) {
-					renderProviderFilterPill(p, s, pr.ID, theme.LabName(pr.ID))
-				}
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					_, _, _, _, hostID, _ := configOf()
+					curP := theme.Current()
+					renderProviderFilterPill(curP, s, "", "All")
+					for _, pr := range availableProviders(st, hostID) {
+						renderProviderFilterPill(curP, s, pr.ID, theme.LabName(pr.ID))
+					}
+				})
 			})
 
-			models := availableModels(st, hostID, s.ModelProviderFilter)
 			ui.ScrollView().Key("mobile-models-scroll").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 				sheetInset().Style(mygostyle.Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-					Group(func() {
-						for _, m := range models {
-							mod := m
-							row := GroupRow("mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
-								Leading:  func() { theme.ProviderTile(mod.ProviderID, leadingSlot) },
-								Title:    nonEmpty(mod.Name, mod.ID),
-								Subtitle: mobileModelRowSubtitle(st, hostID, mod),
-								Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
-							})
-							// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-							if !row.Clicked() {
-								continue
-							}
-							mygo.Haptics.Selection()
-							s.DraftProviderID = mod.ProviderID
-							s.DraftModelID = mod.ID
-							nextSpeed := s.DraftSpeed
-							if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
-								nextSpeed = protocol.ModelSpeedStandard
-								s.DraftSpeed = nextSpeed
-							}
-							if th != nil {
-								th.ProviderID = mod.ProviderID
-								th.ModelID = mod.ID
-								th.Speed = nextSpeed
-								pID, mID, sp := mod.ProviderID, mod.ID, nextSpeed
-								persistThreadUpdate(st, protocol.ThreadUpdateParams{
-									ID:         th.ID,
-									ProviderID: &pID,
-									ModelID:    &mID,
-									Speed:      &sp,
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainThreads, state.DomainData)
+						_ = s.track()
+						curProv, curModel, _, _, hostID, th := configOf()
+						models := availableModels(st, hostID, s.ModelProviderFilter)
+						Group(func() {
+							for _, m := range models {
+								mod := m
+								GroupRow("mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
+									Leading:  func() { theme.ProviderTile(mod.ProviderID, leadingSlot) },
+									Title:    nonEmpty(mod.Name, mod.ID),
+									Subtitle: mobileModelRowSubtitle(st, hostID, mod),
+									Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
+								}).OnClick(func() {
+									mygo.Haptics.Selection()
+									s.DraftProviderID = mod.ProviderID
+									s.DraftModelID = mod.ID
+									nextSpeed := s.DraftSpeed
+									if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
+										nextSpeed = protocol.ModelSpeedStandard
+										s.DraftSpeed = nextSpeed
+									}
+									if th != nil {
+										th.ProviderID = mod.ProviderID
+										th.ModelID = mod.ID
+										th.Speed = nextSpeed
+										pID, mID, sp := mod.ProviderID, mod.ID, nextSpeed
+										persistThreadUpdate(st, protocol.ThreadUpdateParams{
+											ID:         th.ID,
+											ProviderID: &pID,
+											ModelID:    &mID,
+											Speed:      &sp,
+										})
+									}
+									s.ModelSheetOpen = false
+									s.modelSheetSig.Set(false)
+									s.touch()
+									st.Touch(state.DomainThreads, state.DomainData)
 								})
 							}
-							s.ModelSheetOpen = false
-						}
+						})
 					})
 				})
 			})
@@ -2383,7 +2818,6 @@ const sheetScrollBottom float32 = 32
 // renderSpeedChoiceButton draws one speed choice. Fast and Superfast keep
 // their electric hue as a tonal fill when selected; Standard is neutral.
 func renderSpeedChoiceButton(
-
 	p theme.Palette,
 	s *Shell,
 	st *state.AppState,
@@ -2391,7 +2825,6 @@ func renderSpeedChoiceButton(
 	curSpeed, speed protocol.ModelSpeed,
 	label string,
 ) {
-	c := ui.Current()
 	active := curSpeed == speed
 	electric := speed != protocol.ModelSpeedStandard
 	fill, ink, iconInk := p.Hover, p.TextSecondary, p.TextMuted
@@ -2403,18 +2836,22 @@ func renderSpeedChoiceButton(
 		}
 		iconInk = ink
 	}
-	now := c.Now()
-	tappable("speed-opt-"+label, CompactHeight, func(face ui.Element, pressed bool) {
-		if pressed && !active {
-			fill = p.Active
-		}
-		// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .TextColor(ink) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		MetaStrong.Apply(face).Style(mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Radius(RadiusChip), mygostyle.Background(fill), mygostyle.TextColor(ink))
+	tappable("speed-opt-"+label, CompactHeight, func(face ui.Element, pressed *ui.Signal[bool]) {
+		MetaStrong.Apply(face).Style(
+			mygostyle.Padding(0, 10),
+			mygostyle.Gap(6),
+			mygostyle.Radius(RadiusChip),
+			mygostyle.Background(func() mygostyle.Color {
+				if pressed.Get() && !active {
+					return theme.Current().Active
+				}
+				return fill
+			}),
+			mygostyle.TextColor(ink),
+		)
 		face.Children(func() {
 			if electric {
-				// TODO(mygo 1.0): .TextColor(iconInk) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Icon(theme.ZapSVG(active)).Size(14, 14).Style(mygostyle.TextColor(iconInk), mygostyle.NoShrink(true))
+				ui.Icon(theme.ZapSVG(active)).Style(mygostyle.Width(14), mygostyle.Height(14), mygostyle.TextColor(iconInk), mygostyle.NoShrink(true))
 			}
 			ui.Text(label).Style(mygostyle.SingleLine(true))
 		})
@@ -2425,16 +2862,18 @@ func renderSpeedChoiceButton(
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			s.DraftSpeed = speed
-			s.SpeedChangedAt = now
+			s.SpeedChangedAt = ui.Current().Now()
 			if th != nil {
 				th.Speed = speed
 				sp := speed
 				persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Speed: &sp})
 			}
+			s.touch()
+			st.Touch(state.DomainThreads, state.DomainData)
 		})
 }
 
-func renderProviderFilterPill(p theme.Palette, s *Shell, provID, label string) {
+func renderProviderFilterPill(_ theme.Palette, s *Shell, provID, label string) {
 	spec := ChoiceChipSpec{Label: label, Selected: s.ModelProviderFilter == provID}
 	if provID != "" {
 		spec.Leading = func() { theme.ProviderTile(provID, 18) }
@@ -2442,25 +2881,17 @@ func renderProviderFilterPill(p theme.Palette, s *Shell, provID, label string) {
 	ChoiceChip("prov-filter-"+provID, spec).OnClick(func() {
 		mygo.Haptics.Selection()
 		s.ModelProviderFilter = provID
+		s.touch()
 	})
 }
 
 // --- Access Permission Bottom Sheet ---
 
-func renderAccessSheet(st *state.AppState, s *Shell, p theme.Palette) {
-	Sheet(&s.AccessSheetOpen, SheetSpec{
+func renderAccessSheet(st *state.AppState, s *Shell) {
+	Sheet(s.accessSheetSig, SheetSpec{
 		Detents: []float32{0.5},
 		Title:   "Access mode",
 	}, func() {
-		threadID := s.currentChatThreadID(st)
-		var th *protocol.Thread
-		if threadID != "" {
-			if found, ok := st.FindThread(threadID); ok {
-				th = found
-			}
-		}
-		_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
-
 		options := []struct {
 			mode protocol.PermissionMode
 			name string
@@ -2473,34 +2904,48 @@ func renderAccessSheet(st *state.AppState, s *Shell, p theme.Palette) {
 
 		ui.ScrollView().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-				Group(func() {
-					for _, opt := range options {
-						o := opt
-						_, icon, fg, bg := accessModeVisuals(p, o.mode)
-						row := GroupRow("access-"+string(o.mode), GroupRowSpec{
-							Leading: func() {
-								// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-								ui.Row().Size(leadingSlot, leadingSlot).Style(mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(bg), mygostyle.NoShrink(true)).Children(func() {
-									// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-									ui.Icon(icon).Size(16, 16).Style(mygostyle.TextColor(fg))
-								})
-							},
-							Title:    o.name,
-							Subtitle: o.desc,
-							Checked:  curPerm == o.mode,
-						})
-						// TODO(mygo 1.0): this handler changes s.DraftPermission, th.PermissionMode, s.AccessSheetOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-						row.OnClick(func() {
-							mygo.Haptics.Selection()
-							s.DraftPermission = o.mode
-							if th != nil {
-								th.PermissionMode = o.mode
-								pm := o.mode
-								persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
-							}
-							s.AccessSheetOpen = false
-						})
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					curP := theme.Current()
+					threadID := s.currentChatThreadID(st)
+					var th *protocol.Thread
+					if threadID != "" {
+						if found, ok := st.FindThread(threadID); ok {
+							th = found
+						}
 					}
+					_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
+
+					Group(func() {
+						for _, opt := range options {
+							o := opt
+							_, icon, fg, bg := accessModeVisuals(curP, o.mode)
+							row := GroupRow("access-"+string(o.mode), GroupRowSpec{
+								Leading: func() {
+									ui.Row().Style(mygostyle.Width(leadingSlot), mygostyle.Height(leadingSlot), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(8), mygostyle.Background(bg), mygostyle.NoShrink(true)).Children(func() {
+										ui.Icon(icon).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(fg))
+									})
+								},
+								Title:    o.name,
+								Subtitle: o.desc,
+								Checked:  curPerm == o.mode,
+							})
+							row.OnClick(func() {
+								mygo.Haptics.Selection()
+								s.DraftPermission = o.mode
+								if th != nil {
+									th.PermissionMode = o.mode
+									pm := o.mode
+									persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
+								}
+								s.AccessSheetOpen = false
+								s.accessSheetSig.Set(false)
+								s.touch()
+								st.Touch(state.DomainThreads, state.DomainData)
+							})
+						}
+					})
 				})
 			})
 		})
@@ -2552,23 +2997,38 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectInspectResult = nil
 }
 
-func renderProjectHostSheet(st *state.AppState, s *Shell, p theme.Palette) {
-	Sheet(&s.ProjectSheetOpen, SheetSpec{
+func renderProjectHostSheet(st *state.AppState, s *Shell) {
+	Sheet(s.projectSheetSig, SheetSpec{
 		Detents: []float32{0.92},
 		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
-		threadID := s.currentChatThreadID(st)
-		var th *protocol.Thread
-		if threadID != "" {
-			if found, ok := st.FindThread(threadID); ok {
-				th = found
+		ui.Watch(func() string {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			if s.currentChatThreadID(st) == "" && s.DraftHostID != "" {
+				return st.NormalizeLaunchHostID(s.DraftHostID)
 			}
-		}
-		_, _, _, _, _, curHostID, curProjID := activeComposerConfig(st, s, th)
-		if th == nil && s.DraftHostID != "" {
-			s.DraftHostID = st.NormalizeLaunchHostID(s.DraftHostID)
-			curHostID = s.DraftHostID
+			return ""
+		}, func(norm, _ string) {
+			if norm != "" && norm != s.DraftHostID {
+				s.DraftHostID = norm
+				s.touch()
+			}
+		})
+
+		configOf := func() (curHostID, curProjID string, th *protocol.Thread) {
+			threadID := s.currentChatThreadID(st)
+			if threadID != "" {
+				if found, ok := st.FindThread(threadID); ok {
+					th = found
+				}
+			}
+			_, _, _, _, _, curHostID, curProjID = activeComposerConfig(st, s, th)
+			if th == nil && s.DraftHostID != "" {
+				curHostID = st.NormalizeLaunchHostID(s.DraftHostID)
+			}
+			return curHostID, curProjID, th
 		}
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
@@ -2576,218 +3036,281 @@ func renderProjectHostSheet(st *state.AppState, s *Shell, p theme.Palette) {
 				SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
 			})
 			edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
-				renderHostChoicePill(st, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
-				if th == nil {
-					for _, sp := range st.ConfiguredSandboxProviders() {
-						cloudID := state.CloudProviderHostID(sp.ID)
-						renderHostChoicePill(st, p, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					curP := theme.Current()
+					curHostID, _, th := configOf()
+					renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+					if th == nil {
+						for _, sp := range st.ConfiguredSandboxProviders() {
+							cloudID := state.CloudProviderHostID(sp.ID)
+							renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
+						}
 					}
-				}
-				for _, h := range st.Hosts {
-					if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-						continue
+					for _, h := range st.Hosts {
+						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+							continue
+						}
+						renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
 					}
-					renderHostChoicePill(st, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
-				}
+				})
 			})
-
-			if s.ProjectSheetMode < 0 || s.ProjectSheetMode > 3 {
-				s.ProjectSheetMode = 0
-			}
 
 			sheetInset().Style(mygostyle.Margin(12, 0, 4, 0)).Children(func() {
-				renderSegmentedControl("mobile-proj-mode", p, s.ProjectSheetMode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
-					s.ProjectSheetMode = idx
-					s.ProjectActionStatus = ""
-					s.ProjectActionIsErr = false
+				ui.DynamicOn(func() int {
+					_ = s.track()
+					mode := s.ProjectSheetMode
+					if mode < 0 || mode > 3 {
+						mode = 0
+					}
+					return mode
+				}, func(mode int) {
+					renderSegmentedControl("mobile-proj-mode", mode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
+						s.ProjectSheetMode = idx
+						s.ProjectActionStatus = ""
+						s.ProjectActionIsErr = false
+						s.touch()
+					})
 				})
 			})
 
-			switch s.ProjectSheetMode {
-			case 0:
-				renderProjectListTab(st, s, p, th, curHostID, curProjID)
-			case 1:
-				renderProjectGitHubTab(st, s, p, th, curHostID)
-			case 2:
-				renderProjectBrowseTab(st, s, p, th, curHostID)
-			case 3:
-				renderProjectCloneURLTab(st, s, p, th, curHostID)
+			type projectTabKey struct {
+				mode      int
+				curHostID string
+				threadID  string
 			}
-		})
-	})
-}
-
-func renderProjectListTab(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID, curProjID string) {
-	projects := st.ProjectsForHost(curHostID)
-	ui.ScrollView().Key("mobile-proj-list").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-		sheetInset().Style(mygostyle.Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-			Group(func() {
-				// TODO(mygo 1.0): this handler changes s.DraftProjectID, s.ProjectSheetOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				GroupRow("proj-scratch", GroupRowSpec{
-					Leading:  func() { IconTile("sparkles", nil) },
-					Title:    "Scratch workspace",
-					Subtitle: "Run without attaching a project directory",
-					Checked:  curProjID == "",
-				}).OnClick(func() {
-					mygo.Haptics.Selection()
-					s.DraftProjectID = ""
-					s.ProjectSheetOpen = false
-				})
-				for _, proj := range projects {
-					pr := proj
-					GroupRow("proj-"+pr.ID, GroupRowSpec{
-						Leading:  func() { IconTile("folder", nil) },
-						Title:    firstNonEmptyStr(pr.Name, pr.RootPath, pr.RepoIdentity),
-						Subtitle: firstNonEmptyStr(pr.RootPath, state.ProjectCloneURL(pr), pr.RepoIdentity),
-						Checked:  pr.ID == curProjID,
-					}).OnClick(func() {
-						mygo.Haptics.Selection()
-						selectProjectFromSheet(st, s, th, pr)
-					})
+			ui.DynamicOn(func() projectTabKey {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				curHostID, _, _ := configOf()
+				mode := s.ProjectSheetMode
+				if mode < 0 || mode > 3 {
+					mode = 0
+				}
+				return projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
+			}, func(k projectTabKey) {
+				var th *protocol.Thread
+				if k.threadID != "" {
+					if found, ok := st.FindThread(k.threadID); ok {
+						th = found
+					}
+				}
+				switch k.mode {
+				case 0:
+					renderProjectListTab(st, s, th, k.curHostID)
+				case 1:
+					renderProjectGitHubTab(st, s, th, k.curHostID)
+				case 2:
+					renderProjectBrowseTab(st, s, th, k.curHostID)
+				case 3:
+					renderProjectCloneURLTab(st, s, th, k.curHostID)
 				}
 			})
 		})
 	})
 }
 
-func renderProjectGitHubTab(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
+func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, curHostID string) {
+	ui.ScrollView().Key("mobile-proj-list").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
+		sheetInset().Style(mygostyle.Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				_, _, _, _, _, _, curProjID := activeComposerConfig(st, s, th)
+				projects := st.ProjectsForHost(curHostID)
+				Group(func() {
+					GroupRow("proj-scratch", GroupRowSpec{
+						Leading:  func() { IconTile("sparkles", nil) },
+						Title:    "Scratch workspace",
+						Subtitle: "Run without attaching a project directory",
+						Checked:  curProjID == "",
+					}).OnClick(func() {
+						mygo.Haptics.Selection()
+						s.DraftProjectID = ""
+						s.ProjectSheetOpen = false
+						s.projectSheetSig.Set(false)
+						s.touch()
+						st.Touch(state.DomainThreads, state.DomainData)
+					})
+					for _, proj := range projects {
+						pr := proj
+						GroupRow("proj-"+pr.ID, GroupRowSpec{
+							Leading:  func() { IconTile("folder", nil) },
+							Title:    firstNonEmptyStr(pr.Name, pr.RootPath, pr.RepoIdentity),
+							Subtitle: firstNonEmptyStr(pr.RootPath, state.ProjectCloneURL(pr), pr.RepoIdentity),
+							Checked:  pr.ID == curProjID,
+						}).OnClick(func() {
+							mygo.Haptics.Selection()
+							selectProjectFromSheet(st, s, th, pr)
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, curHostID string) {
 	isCloud := st.IsCloudProviderHost(curHostID)
 	ghHostID := projectRPCHostID(st, curHostID)
 
-	if s.ProjectSheetOpen && (!s.ProjectGHLoaded || s.ProjectGHHostID != ghHostID) && !s.ProjectGHLoading {
-		searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
-	}
+	ui.Watch(func() bool {
+		_ = s.track()
+		return s.projectSheetSig.Get() && (!s.ProjectGHLoaded || s.ProjectGHHostID != ghHostID) && !s.ProjectGHLoading
+	}, func(shouldFetch, _ bool) {
+		if shouldFetch {
+			searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.projectGHQuerySig.Peek()))
+		}
+	})
 	search := func() {
 		mygo.Haptics.Selection()
-		searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
+		searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.projectGHQuerySig.Peek()))
 	}
 
 	ui.Column().Key("mobile-gh-tab").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 		sheetInset().Style(mygostyle.Padding(8, ScreenMargin, 0, ScreenMargin), mygostyle.Gap(12)).Children(func() {
-			Field("mobile-gh-search-in", &s.ProjectGHQuery, FieldSpec{
-				Leading: func() { theme.Icon("magnifyingglass", IconRow, p.TextMuted) },
+			Field("mobile-gh-search-in", s.projectGHQuerySig, FieldSpec{
+				Leading: func() {
+					theme.Icon("magnifyingglass", IconRow, mygostyle.Color{}).Style(mygostyle.NoShrink(true))
+				},
 				Trailing: func() {
-					Button("mobile-gh-search-btn", ButtonSpec{
-						Variant:  ButtonTonal,
-						Compact:  true,
-						Label:    "Search",
-						Loading:  s.ProjectGHLoading,
-						Disabled: s.ProjectGHLoading,
-					}).OnClick(search)
+					ui.Dynamic(func() {
+						_ = s.track()
+						Button("mobile-gh-search-btn", ButtonSpec{
+							Variant:  ButtonTonal,
+							Compact:  true,
+							Label:    "Search",
+							Loading:  s.ProjectGHLoading,
+							Disabled: s.ProjectGHLoading,
+						}).OnClick(search)
+					})
 				},
 			}).
 				Placeholder("Search GitHub or owner/repo…").
 				Capitalize(ui.CapitalizeNone).
 				Autocorrect(false).
-				Label("Search GitHub repositories").
-				OnSubmit(func() { searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery)) })
+				OnSubmit(func() { searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.projectGHQuerySig.Peek())) }).
+				Label("Search GitHub repositories")
 
-			if s.ProjectGHLoaded && s.ProjectGHAuthenticated && s.ProjectGHAccount != "" {
-				Label(Meta, "Signed in as @"+s.ProjectGHAccount, p.TextMuted).Style(mygostyle.Padding(0, 4))
-			}
+			ui.Dynamic(func() {
+				_ = s.track()
+				if s.ProjectGHLoaded && s.ProjectGHAuthenticated && s.ProjectGHAccount != "" {
+					Label(Meta, "Signed in as @"+s.ProjectGHAccount, theme.Current().TextMuted).Style(mygostyle.Padding(0, 4))
+				}
+			})
 
 			if !isCloud {
-				Field("mobile-gh-basedir-in", &s.ProjectGHCloneBaseDir, FieldSpec{}).
-					Placeholder(cloneBaseDirPlaceholder(st)).
+				Field("mobile-gh-basedir-in", s.ghCloneBaseDirSig, FieldSpec{}).
+					Placeholder(func() string {
+						_ = st.Track(state.DomainData)
+						return cloneBaseDirPlaceholder(st)
+					}).
 					Capitalize(ui.CapitalizeNone).
 					Autocorrect(false).
 					Label("Clone folder (optional)")
 			}
 
-			renderProjectActionStatus(s, p)
+			ui.Dynamic(func() {
+				_ = s.track()
+				renderProjectActionStatus(s, theme.Current())
+			})
 		})
 
-		ui.ScrollView().Key("mobile-gh-list").TrackScroll(&s.ProjectGHScroll).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Margin(12, 0, 0, 0)).Children(func() {
+		ui.ScrollView().Key("mobile-gh-list").TrackScroll(s.ProjectGHScroll).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Margin(12, 0, 0, 0)).Children(func() {
 			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if s.ProjectGHLoading {
-					ui.Row().Style(mygostyle.Gap(8), mygostyle.Padding(0, 4), mygostyle.Align(mygostyle.Center)).Children(func() {
-						theme.Spinner(14, p.TextMuted)
-						Label(Meta, "Searching GitHub repositories…", p.TextMuted)
-					})
-					return
-				}
-				if s.ProjectGHLoaded && (!s.ProjectGHAvailable || !s.ProjectGHAuthenticated) {
-					hint := nonEmpty(s.ProjectGHError, "GitHub CLI (gh) is not signed in on this host. Run gh auth login or paste a Git URL.")
-					renderSheetCard("mobile-gh-unauth-card", "GitHub CLI not connected", hint, func() {
-						Button("mobile-gh-jump-clone", ButtonSpec{Variant: ButtonTonal, Label: "Use Clone URL"}).
-							Style(mygostyle.Width(mygostyle.Fill)).
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								s.ProjectSheetMode = 3
-								s.ProjectActionStatus = ""
-								s.ProjectActionIsErr = false
-							})
-					})
-					return
-				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if s.ProjectGHError != "" {
-					Group(func() {
-						ui.Column().Key("mobile-gh-err-card").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(16), mygostyle.Gap(12)).Children(func() {
-							Notice(theme.ToneDanger, s.ProjectGHError)
-							Button("mobile-gh-retry-btn", ButtonSpec{Label: "Retry", AccessLabel: "Retry search"}).
-								Style(mygostyle.Width(mygostyle.Fill)).
-								OnClick(search)
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainData)
+					_ = s.track()
+					curP := theme.Current()
+					if s.ProjectGHLoading {
+						ui.Row().Style(mygostyle.Gap(8), mygostyle.Padding(0, 4), mygostyle.Align(mygostyle.Center)).Children(func() {
+							theme.Spinner(14, curP.TextMuted)
+							Label(Meta, "Searching GitHub repositories…", curP.TextMuted)
 						})
-					})
-					return
-				}
-				if len(s.ProjectGHRepos) == 0 {
-					Label(Meta, "No matching GitHub repositories.", p.TextMuted).Style(mygostyle.Padding(0, 4))
-					return
-				}
-				Group(func() {
-					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-					for _, r := range s.ProjectGHRepos {
-						repo := r
-						name := nonEmpty(repo.FullName, repo.Name)
-						dupProj, isAdded := findDuplicateProjectForGitHubRepo(st, curHostID, repo)
-						actionText := "Clone"
-						if isAdded {
-							actionText = "Added"
-						} else if isCloud {
-							actionText = "Add"
-						}
-						var meta []string
-						if repo.Language != "" {
-							meta = append(meta, repo.Language)
-						}
-						if repo.Stars > 0 {
-							meta = append(meta, "★ "+formatStarCount(repo.Stars))
-						}
-						renderSheetActionRow("gh-repo-"+name, actionText+" "+name, s.ProjectActionBusy, func() {
-							mygo.Haptics.Selection()
+						return
+					}
+					if s.ProjectGHLoaded && (!s.ProjectGHAvailable || !s.ProjectGHAuthenticated) {
+						hint := nonEmpty(s.ProjectGHError, "GitHub CLI (gh) is not signed in on this host. Run gh auth login or paste a Git URL.")
+						renderSheetCard("mobile-gh-unauth-card", "GitHub CLI not connected", hint, func() {
+							Button("mobile-gh-jump-clone", ButtonSpec{Variant: ButtonTonal, Label: "Use Clone URL"}).
+								Style(mygostyle.Width(mygostyle.Fill)).
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									s.ProjectSheetMode = 3
+									s.ProjectActionStatus = ""
+									s.ProjectActionIsErr = false
+									s.touch()
+								})
+						})
+						return
+					}
+					if s.ProjectGHError != "" {
+						Group(func() {
+							ui.Column().Key("mobile-gh-err-card").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(16), mygostyle.Gap(12)).Children(func() {
+								Notice(theme.ToneDanger, s.ProjectGHError)
+								Button("mobile-gh-retry-btn", ButtonSpec{Label: "Retry", AccessLabel: "Retry search"}).
+									Style(mygostyle.Width(mygostyle.Fill)).
+									OnClick(search)
+							})
+						})
+						return
+					}
+					if len(s.ProjectGHRepos) == 0 {
+						Label(Meta, "No matching GitHub repositories.", curP.TextMuted).Style(mygostyle.Padding(0, 4))
+						return
+					}
+					Group(func() {
+						for _, r := range s.ProjectGHRepos {
+							repo := r
+							name := nonEmpty(repo.FullName, repo.Name)
+							dupProj, isAdded := findDuplicateProjectForGitHubRepo(st, curHostID, repo)
+							actionText := "Clone"
 							if isAdded {
-								selectProjectFromSheet(st, s, th, dupProj)
-								return
+								actionText = "Added"
+							} else if isCloud {
+								actionText = "Add"
 							}
-							if isCloud {
-								addCloudGitHubRepo(st, s, th, repo)
-								return
+							var meta []string
+							if repo.Language != "" {
+								meta = append(meta, repo.Language)
 							}
-							cloneGitHubRepo(st, s, th, curHostID, repo)
-						}, func() {
-							ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-								Label(RowTitle, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
-								if repo.Private {
-									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Private"})
+							if repo.Stars > 0 {
+								meta = append(meta, "★ "+formatStarCount(repo.Stars))
+							}
+							renderSheetActionRow("gh-repo-"+name, actionText+" "+name, s.ProjectActionBusy, func() {
+								mygo.Haptics.Selection()
+								if isAdded {
+									selectProjectFromSheet(st, s, th, dupProj)
+									return
+								}
+								if isCloud {
+									addCloudGitHubRepo(st, s, th, repo)
+									return
+								}
+								cloneGitHubRepo(st, s, th, curHostID, repo)
+							}, func() {
+								ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
+									Label(RowTitle, name, curP.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+									if repo.Private {
+										Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Private"})
+									}
+								})
+								if desc := strings.TrimSpace(repo.Description); desc != "" {
+									Label(Meta, desc, curP.TextMuted).Style(mygostyle.MaxLines(2))
+								}
+								if len(meta) > 0 {
+									theme.Tabular(Label(Meta, strings.Join(meta, " · "), curP.TextFaint)).Style(mygostyle.SingleLine(true))
+								}
+							}, func() {
+								if isAdded {
+									Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "checkmark", Label: actionText})
+								} else {
+									renderRowActionFace(curP, actionText)
 								}
 							})
-							if desc := strings.TrimSpace(repo.Description); desc != "" {
-								Label(Meta, desc, p.TextMuted).Style(mygostyle.MaxLines(2))
-							}
-							if len(meta) > 0 {
-								theme.Tabular(Label(Meta, strings.Join(meta, " · "), p.TextFaint)).SingleLine()
-							}
-						}, func() {
-							if isAdded {
-								Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "checkmark", Label: actionText})
-							} else {
-								renderRowActionFace(p, actionText)
-							}
-						})
-					}
+						}
+					})
 				})
 			})
 		})
@@ -2827,11 +3350,18 @@ func renderSheetActionRow(key, label string, disabled bool, onClick, body, trail
 
 // renderRowActionFace draws the face of a compact tonal button for a row
 // that is itself the button.
-func renderRowActionFace(p theme.Palette, label string) {
-	// TODO(mygo 1.0): .Background(p.Accent.Alpha(tonalAlpha)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .TextColor(p.AccentInk) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+func renderRowActionFace(_ theme.Palette, label string) {
 	MetaStrong.Apply(ui.Row()).
-		Style(mygostyle.Height(CompactHeight), mygostyle.Padding(0, 12), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(RadiusChip), mygostyle.Background(p.Accent.Alpha(tonalAlpha)), mygostyle.TextColor(p.AccentInk), mygostyle.NoShrink(true)).
+		Style(
+			mygostyle.Height(CompactHeight),
+			mygostyle.Padding(0, 12),
+			mygostyle.Align(mygostyle.Center),
+			mygostyle.Justify(mygostyle.Center),
+			mygostyle.Radius(RadiusChip),
+			mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(tonalAlpha) }),
+			mygostyle.TextColor(func() mygostyle.Color { return theme.Current().AccentInk }),
+			mygostyle.NoShrink(true),
+		).
 		Children(func() { ui.Text(label).Style(mygostyle.SingleLine(true)) })
 }
 
@@ -2853,8 +3383,7 @@ func renderShowAllRow(key, label string, onClick func()) {
 	})
 }
 
-func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
-	c := ui.Current()
+func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, curHostID string) {
 	if pid, ok := state.ParseCloudProviderHostID(curHostID); ok {
 		hintTitle := "Cloud sandboxes clone repositories on launch"
 		hintBody := "Select a repository from GitHub or paste a Git URL to attach it to Cloud."
@@ -2869,12 +3398,14 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 					OnClick(func() {
 						mygo.Haptics.Selection()
 						s.ProjectSheetMode = 1
+						s.touch()
 					})
 				Button("mobile-cloud-to-clone", ButtonSpec{Label: "Clone URL", AccessLabel: "Open Clone URL"}).
 					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 					OnClick(func() {
 						mygo.Haptics.Selection()
 						s.ProjectSheetMode = 3
+						s.touch()
 					})
 			})
 		})
@@ -2882,28 +3413,37 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 	}
 
 	rpcHostID := projectRPCHostID(st, curHostID)
-	if s.ProjectSheetOpen {
-		if (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading {
+	ui.Watch(func() bool {
+		_ = s.track()
+		return s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
+	}, func(shouldLoad, _ bool) {
+		if shouldLoad {
 			loadDiscoveredCheckouts(st, s, rpcHostID)
 		}
-		if (!s.ProjectBrowseLoaded || s.ProjectBrowseHostID != rpcHostID) && !s.ProjectBrowseLoading {
+	})
+	ui.Watch(func() bool {
+		_ = s.track()
+		return s.projectSheetSig.Get() && (!s.ProjectBrowseLoaded || s.ProjectBrowseHostID != rpcHostID) && !s.ProjectBrowseLoading
+	}, func(shouldBrowse, _ bool) {
+		if shouldBrowse {
 			browseProjectDirs(st, s, rpcHostID, "")
 		}
-	}
-
-	unlinked := unlinkedCheckouts(st, curHostID, s.ProjectCheckouts)
-	dupProj, hasDup := findDuplicateProjectByPath(st, curHostID, s.RemotePathInput)
+	})
 
 	const (
 		mobileBrowseDefaultLimit     = 6
 		mobileDiscoveredDefaultLimit = 5
 	)
 
-	ui.ScrollView().Key("mobile-browse-scroll").TrackScroll(&s.ProjectBrowseScroll).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
+	ui.ScrollView().Key("mobile-browse-scroll").TrackScroll(s.ProjectBrowseScroll).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(GroupGap), mygostyle.Padding(12, 0, sheetScrollBottom, 0)).Children(func() {
 			// 1. Folder browser, capped to six entries with Show all / Show less.
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if s.ProjectBrowseLoading || s.ProjectBrowsePath != "" || len(s.ProjectBrowseQuickRoots) > 0 || s.ProjectBrowseError != "" {
+			ui.Dynamic(func() {
+				_ = s.track()
+				curP := theme.Current()
+				if !(s.ProjectBrowseLoading || s.ProjectBrowsePath != "" || len(s.ProjectBrowseQuickRoots) > 0 || s.ProjectBrowseError != "") {
+					return
+				}
 				ui.Column().Key("mobile-browse-sec").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 					sheetInset().Children(func() {
 						SectionLabel(theme.SectionLabelSpec{Title: "Browse folders"})
@@ -2936,13 +3476,13 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 									mygo.Haptics.Selection()
 									browseProjectDirs(st, s, rpcHostID, s.ProjectBrowseParentPath)
 								})
-								Label(Mono, s.ProjectBrowsePath, p.TextMuted).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MaxLines(2))
+								Label(Mono, s.ProjectBrowsePath, curP.TextMuted).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MaxLines(2))
 							})
 						}
 
 						switch {
 						case s.ProjectBrowseLoading:
-							Label(Meta, "Loading folders…", p.TextMuted).Style(mygostyle.Padding(0, 4))
+							Label(Meta, "Loading folders…", curP.TextMuted).Style(mygostyle.Padding(0, 4))
 						case s.ProjectBrowseError != "":
 							Notice(theme.ToneDanger, s.ProjectBrowseError)
 						case len(s.ProjectBrowseEntries) > 0:
@@ -2977,6 +3517,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 										}
 										renderShowAllRow("mobile-browse-toggle-all", toggleLbl, func() {
 											s.ProjectBrowseShowAll = !s.ProjectBrowseShowAll
+											s.touch()
 										})
 									}
 								})
@@ -2989,53 +3530,62 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 								OnClick(func() {
 									mygo.Haptics.Selection()
 									s.RemotePathInput = s.ProjectBrowsePath
+									s.remotePathSig.Set(s.ProjectBrowsePath)
 									s.ProjectActionStatus = ""
 									s.ProjectActionIsErr = false
+									s.touch()
 									inspectProjectDir(st, s, rpcHostID, s.ProjectBrowsePath)
 								})
 						}
 					})
 				})
-			}
+			})
 
 			// 2. Manual path, inspection preview, git init toggle and attach.
-			// TODO(mygo 1.0): sheetInset no longer takes a context: give the key to the element it makes with .Key
-			sheetInset().Children(func() {
+			sheetInset().Key("mobile-browse-path-sec").Children(func() {
 				SectionLabel(theme.SectionLabelSpec{Title: "Path & options"})
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(12)).Children(func() {
-					Field("mobile-remote-path-in", &s.RemotePathInput, FieldSpec{Mono: true}).
+					Field("mobile-remote-path-in", s.remotePathSig, FieldSpec{Mono: true}).
 						Placeholder("/srv/repos/my-app").
 						Capitalize(ui.CapitalizeNone).
 						Autocorrect(false).
 						Label("Remote path")
 
-					inspected := s.ProjectInspectResult != nil &&
-						cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(s.RemotePathInput)
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-					if inspected && cleanProjectPath(s.ProjectInspectResult.Path) != "" {
-						insp := s.ProjectInspectResult
-						ui.Row().Key("mobile-inspect-badges").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
-							if insp.IsGitRepo {
-								lbl := "Git repo"
-								if insp.Branch != "" {
-									lbl += " · " + insp.Branch
+					ui.Dynamic(func() {
+						_ = s.track()
+						curPath := s.remotePathSig.Get()
+						inspected := s.ProjectInspectResult != nil &&
+							cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(curPath)
+						if inspected && cleanProjectPath(s.ProjectInspectResult.Path) != "" {
+							insp := s.ProjectInspectResult
+							ui.Row().Key("mobile-inspect-badges").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
+								if insp.IsGitRepo {
+									lbl := "Git repo"
+									if insp.Branch != "" {
+										lbl += " · " + insp.Branch
+									}
+									Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "arrow.triangle.branch", Label: lbl})
+								} else if insp.Exists && insp.IsDir {
+									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Not a Git repo"})
 								}
-								Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "arrow.triangle.branch", Label: lbl})
-							} else if insp.Exists && insp.IsDir {
-								Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Not a Git repo"})
-							}
-							for _, tech := range insp.DetectedStack {
-								Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
-							}
-						})
-					}
+								for _, tech := range insp.DetectedStack {
+									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
+								}
+							})
+						}
+					})
 
-					namePlaceholder := "Project name (optional)"
-					if inspected && s.ProjectInspectResult.SuggestedName != "" {
-						namePlaceholder = "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
-					}
-					Field("mobile-remote-name-in", &s.RemoteProjectName, FieldSpec{}).
-						Placeholder(namePlaceholder).
+					Field("mobile-remote-name-in", s.remoteProjNameSig, FieldSpec{}).
+						Placeholder(func() string {
+							_ = s.track()
+							curPath := s.remotePathSig.Get()
+							inspected := s.ProjectInspectResult != nil &&
+								cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(curPath)
+							if inspected && s.ProjectInspectResult.SuggestedName != "" {
+								return "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
+							}
+							return "Project name (optional)"
+						}).
 						Label("Project name")
 
 					Group(func() {
@@ -3044,58 +3594,73 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 							Subtitle: "Run git init if this folder is not a repo yet",
 							Static:   true,
 							Trailing: func() {
-								// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-								if umobile.Switch(c.Key("mobile-init-git-sw"), &s.ProjectInitGit).Label("Toggle Initialize Git repository").Changed() {
-									mygo.Haptics.Selection()
-								}
+								umobile.Switch(s.projectInitGitSig, "Toggle Initialize Git repository").Key("mobile-init-git-sw")
 							},
 						})
 					})
-
-					if hasDup {
-						Notice(theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
-					}
-
-					renderProjectActionStatus(s, p)
-
-					btnLbl := "Attach project"
-					if s.ProjectActionBusy {
-						btnLbl = "Attaching…"
-					} else if hasDup {
-						btnLbl = "Select existing project"
-					}
-					Button("mobile-attach-path-btn", ButtonSpec{
-						Variant:  ButtonTonal,
-						Label:    btnLbl,
-						Loading:  s.ProjectActionBusy,
-						Disabled: s.ProjectActionBusy,
-					}).
-						Style(mygostyle.Width(mygostyle.Fill)).
-						OnClick(func() {
+					ui.Watch(s.projectInitGitSig.Get, func(on, _ bool) {
+						if on != s.ProjectInitGit {
+							s.ProjectInitGit = on
 							mygo.Haptics.Selection()
-							attachRemotePath(st, s, th, curHostID)
-						})
+							s.touch()
+						}
+					})
+
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainData)
+						_ = s.track()
+						curP := theme.Current()
+						dupProj, hasDup := findDuplicateProjectByPath(st, curHostID, s.remotePathSig.Get())
+						if hasDup {
+							Notice(theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
+						}
+
+						renderProjectActionStatus(s, curP)
+
+						btnLbl := "Attach project"
+						if s.ProjectActionBusy {
+							btnLbl = "Attaching…"
+						} else if hasDup {
+							btnLbl = "Select existing project"
+						}
+						Button("mobile-attach-path-btn", ButtonSpec{
+							Variant:  ButtonTonal,
+							Label:    btnLbl,
+							Loading:  s.ProjectActionBusy,
+							Disabled: s.ProjectActionBusy,
+						}).
+							Style(mygostyle.Width(mygostyle.Fill)).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								attachRemotePath(st, s, th, curHostID)
+							})
+					})
 				})
 			})
 
 			// 3. Unlinked Git repositories found on the host, capped to five
 			// with Show all / Show less.
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if s.ProjectCheckoutsLoading || len(unlinked) > 0 {
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainData)
+				_ = s.track()
+				curP := theme.Current()
+				unlinked := unlinkedCheckouts(st, curHostID, s.ProjectCheckouts)
+				if !(s.ProjectCheckoutsLoading || len(unlinked) > 0) {
+					return
+				}
 				visibleUnlinked := unlinked
 				hasMoreCheckouts := len(visibleUnlinked) > mobileDiscoveredDefaultLimit
 				if hasMoreCheckouts && !s.ProjectCheckoutsShowAll {
 					visibleUnlinked = visibleUnlinked[:mobileDiscoveredDefaultLimit]
 				}
-				// TODO(mygo 1.0): sheetInset no longer takes a context: give the key to the element it makes with .Key
-				sheetInset().Children(func() {
+				sheetInset().Key("mobile-browse-disc-sec").Children(func() {
 					count := ""
 					if len(unlinked) > 0 {
 						count = fmt.Sprint(len(unlinked))
 					}
 					SectionLabel(theme.SectionLabelSpec{Title: "Discovered repositories", Count: count})
 					if s.ProjectCheckoutsLoading {
-						Label(Meta, "Scanning host for Git repos…", p.TextMuted).Style(mygostyle.Padding(0, 4, 8, 4))
+						Label(Meta, "Scanning host for Git repos…", curP.TextMuted).Style(mygostyle.Padding(0, 4, 8, 4))
 					}
 					if len(visibleUnlinked) == 0 {
 						return
@@ -3109,14 +3674,14 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 								attachDiscoveredCheckout(st, s, th, curHostID, checkout)
 							}, func() {
 								ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-									Label(RowTitle, displayName, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+									Label(RowTitle, displayName, curP.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 									if checkout.Branch != "" {
 										Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: checkout.Branch})
 									}
 								})
-								Label(Meta, checkout.Path, p.TextMuted).Style(mygostyle.SingleLine(true))
+								Label(Meta, checkout.Path, curP.TextMuted).Style(mygostyle.SingleLine(true))
 							}, func() {
-								renderRowActionFace(p, "Attach")
+								renderRowActionFace(curP, "Attach")
 							})
 						}
 						if hasMoreCheckouts {
@@ -3126,72 +3691,80 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, p theme.Palette, th *p
 							}
 							renderShowAllRow("mobile-discovered-toggle-all", toggleLbl, func() {
 								s.ProjectCheckoutsShowAll = !s.ProjectCheckoutsShowAll
+								s.touch()
 							})
 						}
 					})
 				})
-			}
+			})
 		})
 	})
 }
 
-func renderProjectCloneURLTab(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
+func renderProjectCloneURLTab(st *state.AppState, s *Shell, th *protocol.Thread, curHostID string) {
 	isCloud := st.IsCloudProviderHost(curHostID)
-	dupProj, hasDup := findDuplicateProjectByRemoteURL(st, curHostID, s.CloneURLInput)
 
 	ui.ScrollView().Key("mobile-clone-scroll").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-		// TODO(mygo 1.0): sheetInset no longer takes a context: give the key to the element it makes with .Key
-		sheetInset().Style(mygostyle.Padding(12, ScreenMargin, sheetScrollBottom, ScreenMargin), mygostyle.Gap(16)).Children(func() {
-			Field("mobile-clone-url-in", &s.CloneURLInput, FieldSpec{Label: "Git repository URL"}).
+		sheetInset().Key("mobile-clone-sec").Style(mygostyle.Padding(12, ScreenMargin, sheetScrollBottom, ScreenMargin), mygostyle.Gap(16)).Children(func() {
+			Field("mobile-clone-url-in", s.cloneURLSig, FieldSpec{Label: "Git repository URL"}).
 				Placeholder("owner/repo or https://github.com/org/repo.git").
 				Keyboard(ui.KeyboardURL).
 				Capitalize(ui.CapitalizeNone).
 				Autocorrect(false)
 
 			if !isCloud {
-				Field("mobile-clone-basedir-in", &s.CloneBaseDirInput, FieldSpec{Label: "Clone destination folder"}).
-					Placeholder(cloneBaseDirPlaceholder(st)).
+				Field("mobile-clone-basedir-in", s.cloneBaseDirSig, FieldSpec{Label: "Clone destination folder"}).
+					Placeholder(func() string {
+						_ = st.Track(state.DomainData)
+						return cloneBaseDirPlaceholder(st)
+					}).
 					Capitalize(ui.CapitalizeNone).
 					Autocorrect(false)
 			}
 
-			if hasDup {
-				Notice(theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
-			}
-
-			renderProjectActionStatus(s, p)
-
-			btnLbl := "Clone on host"
-			if s.ProjectActionBusy {
-				if isCloud {
-					btnLbl = "Adding…"
-				} else {
-					btnLbl = "Cloning…"
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainData)
+				_ = s.track()
+				curURL := s.cloneURLSig.Get()
+				dupProj, hasDup := findDuplicateProjectByRemoteURL(st, curHostID, curURL)
+				if hasDup {
+					Notice(theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
 				}
-			} else if hasDup {
-				btnLbl = "Select existing project"
-			} else if pid, ok := state.ParseCloudProviderHostID(curHostID); ok {
-				if state.SandboxProviderIsLocal(pid) {
-					btnLbl = "Add to Docker"
-				} else {
-					btnLbl = "Add to Cloud"
-				}
-			}
-			Button("mobile-clone-url-btn", ButtonSpec{
-				Variant:  ButtonPrimary,
-				Label:    btnLbl,
-				Loading:  s.ProjectActionBusy,
-				Disabled: s.ProjectActionBusy,
-			}).
-				Style(mygostyle.Width(mygostyle.Fill)).
-				OnClick(func() {
-					mygo.Haptics.Selection()
+
+				renderProjectActionStatus(s, theme.Current())
+
+				btnLbl := "Clone on host"
+				if s.ProjectActionBusy {
 					if isCloud {
-						addCloudRepoURL(st, s, th, curHostID, s.CloneURLInput)
-						return
+						btnLbl = "Adding…"
+					} else {
+						btnLbl = "Cloning…"
 					}
-					cloneRemoteRepo(st, s, th, curHostID)
-				})
+				} else if hasDup {
+					btnLbl = "Select existing project"
+				} else if pid, ok := state.ParseCloudProviderHostID(curHostID); ok {
+					if state.SandboxProviderIsLocal(pid) {
+						btnLbl = "Add to Docker"
+					} else {
+						btnLbl = "Add to Cloud"
+					}
+				}
+				Button("mobile-clone-url-btn", ButtonSpec{
+					Variant:  ButtonPrimary,
+					Label:    btnLbl,
+					Loading:  s.ProjectActionBusy,
+					Disabled: s.ProjectActionBusy,
+				}).
+					Style(mygostyle.Width(mygostyle.Fill)).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						if isCloud {
+							addCloudRepoURL(st, s, th, curHostID, s.cloneURLSig.Peek())
+							return
+						}
+						cloneRemoteRepo(st, s, th, curHostID)
+					})
+			})
 		})
 	})
 }
@@ -3230,6 +3803,7 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 				s.DraftModelID = models[0].ID
 			}
 		}
+		s.touch()
 	})
 }
 
@@ -3471,6 +4045,11 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.ProjectSheetOpen = false
+	s.projectSheetSig.Set(false)
+	s.touch()
+	if st != nil {
+		st.Touch(state.DomainThreads, state.DomainData)
+	}
 }
 
 func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project) {
@@ -3492,6 +4071,7 @@ func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
 		s.ProjectGHHostID = ghHostID
 		s.ProjectGHLoaded = true
 		s.ProjectGHLoading = false
+		s.touch()
 		return
 	}
 	s.ProjectGHRequestSeq++
@@ -3499,6 +4079,7 @@ func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
 	s.ProjectGHHostID = ghHostID
 	s.ProjectGHLoading = true
 	s.ProjectGHError = ""
+	s.touch()
 
 	var res protocol.ProjectSearchGitHubResult
 	runBackend(st, func(ctx context.Context) error {
@@ -3519,6 +4100,7 @@ func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
 			s.ProjectGHAuthenticated = true
 			s.ProjectGHError = err.Error()
 			s.ProjectGHRepos = nil
+			s.touch()
 			return
 		}
 		s.ProjectGHAvailable = res.GHAvailable
@@ -3526,6 +4108,7 @@ func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
 		s.ProjectGHAccount = res.Account
 		s.ProjectGHError = res.Error
 		s.ProjectGHRepos = res.Repos
+		s.touch()
 	})
 }
 
@@ -3537,6 +4120,7 @@ func loadDiscoveredCheckouts(st *state.AppState, s *Shell, rpcHostID string) {
 		s.ProjectCheckoutsHostID = rpcHostID
 		s.ProjectCheckoutsLoaded = true
 		s.ProjectCheckoutsLoading = false
+		s.touch()
 		return
 	}
 	s.ProjectCheckoutsRequestSeq++
@@ -3544,6 +4128,7 @@ func loadDiscoveredCheckouts(st *state.AppState, s *Shell, rpcHostID string) {
 	s.ProjectCheckoutsHostID = rpcHostID
 	s.ProjectCheckoutsLoading = true
 	s.ProjectCheckoutsError = ""
+	s.touch()
 
 	var res protocol.ProjectFindCheckoutsResult
 	runBackend(st, func(ctx context.Context) error {
@@ -3560,9 +4145,11 @@ func loadDiscoveredCheckouts(st *state.AppState, s *Shell, rpcHostID string) {
 		if err != nil {
 			s.ProjectCheckoutsError = err.Error()
 			s.ProjectCheckouts = nil
+			s.touch()
 			return
 		}
 		s.ProjectCheckouts = res.Checkouts
+		s.touch()
 	})
 }
 
@@ -3574,6 +4161,7 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 		s.ProjectBrowseHostID = rpcHostID
 		s.ProjectBrowseLoaded = true
 		s.ProjectBrowseLoading = false
+		s.touch()
 		return
 	}
 	s.ProjectBrowseRequestSeq++
@@ -3582,6 +4170,7 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	s.ProjectBrowseLoading = true
 	s.ProjectBrowseError = ""
 	s.ProjectBrowseShowAll = false
+	s.touch()
 
 	var res protocol.ProjectBrowseDirsResult
 	runBackend(st, func(ctx context.Context) error {
@@ -3598,6 +4187,7 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 		s.ProjectBrowseHostID = rpcHostID
 		if err != nil {
 			s.ProjectBrowseError = err.Error()
+			s.touch()
 			return
 		}
 		s.ProjectBrowsePath = res.Path
@@ -3605,6 +4195,7 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 		s.ProjectBrowseHomePath = res.HomePath
 		s.ProjectBrowseQuickRoots = res.QuickRoots
 		s.ProjectBrowseEntries = res.Entries
+		s.touch()
 	})
 }
 
@@ -3617,6 +4208,7 @@ func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	s.ProjectInspectHostID = rpcHostID
 	s.ProjectInspectPath = dirPath
 	s.ProjectInspectLoading = true
+	s.touch()
 
 	var res protocol.ProjectInspectDirResult
 	runBackend(st, func(ctx context.Context) error {
@@ -3630,10 +4222,12 @@ func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 		}
 		s.ProjectInspectLoading = false
 		if err != nil || res.Path == "" {
+			s.touch()
 			return
 		}
 		inspCopy := res
 		s.ProjectInspectResult = &inspCopy
+		s.touch()
 	})
 }
 
@@ -3654,11 +4248,13 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 	if repoURL == "" {
 		s.ProjectActionStatus = "Repository URL is missing."
 		s.ProjectActionIsErr = true
+		s.touch()
 		return
 	}
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	s.touch()
 
 	var created protocol.Project
 	runBackend(st, func(ctx context.Context) error {
@@ -3674,6 +4270,7 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		if err != nil {
 			s.ProjectActionStatus = err.Error()
 			s.ProjectActionIsErr = true
+			s.touch()
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
@@ -3691,13 +4288,18 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if repoURL == "" {
 		s.ProjectActionStatus = "Repository URL is missing."
 		s.ProjectActionIsErr = true
+		s.touch()
 		return
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
-	baseDir := strings.TrimSpace(s.ProjectGHCloneBaseDir)
+	baseDir := strings.TrimSpace(s.ghCloneBaseDirSig.Peek())
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(s.ProjectGHCloneBaseDir)
+	}
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	s.touch()
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
@@ -3724,6 +4326,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		if err != nil {
 			s.ProjectActionStatus = err.Error()
 			s.ProjectActionIsErr = true
+			s.touch()
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
@@ -3746,6 +4349,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	s.touch()
 
 	var created protocol.Project
 	runBackend(st, func(ctx context.Context) error {
@@ -3763,6 +4367,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		if err != nil {
 			s.ProjectActionStatus = err.Error()
 			s.ProjectActionIsErr = true
+			s.touch()
 			return
 		}
 		upsertAndSelectProject(st, s, th, created)
@@ -3773,17 +4378,24 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	if s.ProjectActionBusy {
 		return
 	}
-	rootPath := strings.TrimSpace(s.RemotePathInput)
+	rootPath := strings.TrimSpace(s.remotePathSig.Peek())
+	if rootPath == "" {
+		rootPath = strings.TrimSpace(s.RemotePathInput)
+	}
 	if rootPath == "" {
 		s.ProjectActionStatus = "Enter a path on the host."
 		s.ProjectActionIsErr = true
+		s.touch()
 		return
 	}
 	if existing, ok := findDuplicateProjectByPath(st, hostID, rootPath); ok {
 		selectProjectFromSheet(st, s, th, existing)
 		return
 	}
-	name := strings.TrimSpace(s.RemoteProjectName)
+	name := strings.TrimSpace(s.remoteProjNameSig.Peek())
+	if name == "" {
+		name = strings.TrimSpace(s.RemoteProjectName)
+	}
 	if name == "" {
 		if s.ProjectInspectResult != nil && cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(rootPath) && s.ProjectInspectResult.SuggestedName != "" {
 			name = s.ProjectInspectResult.SuggestedName
@@ -3792,10 +4404,11 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		}
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
-	initGit := s.ProjectInitGit
+	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	s.touch()
 
 	var created protocol.Project
 	runBackend(st, func(ctx context.Context) error {
@@ -3812,11 +4425,15 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		if err != nil {
 			s.ProjectActionStatus = err.Error()
 			s.ProjectActionIsErr = true
+			s.touch()
 			return
 		}
 		s.RemotePathInput = ""
 		s.RemoteProjectName = ""
 		s.ProjectInitGit = false
+		s.remotePathSig.Set("")
+		s.remoteProjNameSig.Set("")
+		s.projectInitGitSig.Set(false)
 		s.ProjectInspectResult = nil
 		upsertAndSelectProject(st, s, th, created)
 	})
@@ -3830,6 +4447,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 	if repoURL == "" {
 		s.ProjectActionStatus = "Enter a Git repository URL or owner/repo."
 		s.ProjectActionIsErr = true
+		s.touch()
 		return
 	}
 	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
@@ -3841,6 +4459,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	s.touch()
 
 	var created protocol.Project
 	runBackend(st, func(ctx context.Context) error {
@@ -3855,12 +4474,14 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 		if err != nil {
 			s.ProjectActionStatus = err.Error()
 			s.ProjectActionIsErr = true
+			s.touch()
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = normalized
 		}
 		s.CloneURLInput = ""
+		s.cloneURLSig.Set("")
 		upsertAndSelectProject(st, s, th, created)
 	})
 }
@@ -3869,10 +4490,14 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if s.ProjectActionBusy {
 		return
 	}
-	repoURL := strings.TrimSpace(s.CloneURLInput)
+	repoURL := strings.TrimSpace(s.cloneURLSig.Peek())
+	if repoURL == "" {
+		repoURL = strings.TrimSpace(s.CloneURLInput)
+	}
 	if repoURL == "" {
 		s.ProjectActionStatus = "Enter a Git repository URL or owner/repo."
 		s.ProjectActionIsErr = true
+		s.touch()
 		return
 	}
 	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
@@ -3880,10 +4505,14 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		return
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
-	baseDir := strings.TrimSpace(s.CloneBaseDirInput)
+	baseDir := strings.TrimSpace(s.cloneBaseDirSig.Peek())
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(s.CloneBaseDirInput)
+	}
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	s.touch()
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
@@ -3913,6 +4542,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		if err != nil {
 			s.ProjectActionStatus = err.Error()
 			s.ProjectActionIsErr = true
+			s.touch()
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
@@ -3920,6 +4550,8 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		}
 		s.CloneURLInput = ""
 		s.CloneBaseDirInput = ""
+		s.cloneURLSig.Set("")
+		s.cloneBaseDirSig.Set("")
 		upsertAndSelectProject(st, s, th, created)
 	})
 }

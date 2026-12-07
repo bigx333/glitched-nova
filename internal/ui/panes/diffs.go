@@ -137,57 +137,60 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type diffsPaneState struct {
 	scope        protocol.DiffScope
 	turnIdx      int // -1 for uncommitted/pr_preview, 0..N-1 for turns
 	turns        []protocol.TurnDiff
 	files        []protocol.DiffFile
-	selectedPath string
+	selectedPath *ui.Signal[string]
 
-	layout      editor.DiffLayout
-	layoutSeg   int // the Split/Unified segment, mirrored from layout
-	wrap        bool
-	collapsed   bool
-	showSidebar bool
-	sidebarW    float32
+	layout      *ui.Signal[editor.DiffLayout]
+	layoutSeg   *ui.Signal[int] // the Split/Unified segment, mirrored from layout
+	wrap        *ui.Signal[bool]
+	collapsed   *ui.Signal[bool]
+	showSidebar *ui.Signal[bool]
+	sidebarW    *ui.Signal[float32]
 
-	loading bool
-	loaded  bool
-	errMsg  string
+	loading *ui.Signal[bool]
+	loaded  *ui.Signal[bool]
+	errMsg  *ui.Signal[string]
+	dataRev *ui.Signal[uint64]
 
 	// One persistent *editor.DiffState per file path (non-transient).
 	fileDiffs map[string]*editor.DiffState
+	// diffFactories rebuilds a fresh DiffState when layout switches Split<->Unified
+	// so old and new DiffView mounts never overlap on the same DiffState during DynamicOn.
+	diffFactories map[string]func(editor.DiffLayout) *editor.DiffState
 	// filePatches holds the patch of each file whose view was made with
 	// SetPatch (hunks only), to map view lines to file lines.
 	filePatches map[string]*editor.FilePatch
 
 	// Inline selection-to-comment draft, queued batch review, and submitted annotations.
-	commenting     bool
-	commentPath    string
-	commentRange   editor.DiffLineRange
-	commentDraft   string
-	commentInput   ui.Handle
+	commenting     *ui.Signal[bool]
+	commentPath    *ui.Signal[string]
+	commentRange   *ui.Signal[editor.DiffLineRange]
+	commentDraft   *ui.Signal[string]
+	commentInput   ui.Element
 	queuedComments []diffCommentItem
 	postedComments []diffCommentItem
+	commentsRev    *ui.Signal[uint64]
 	nextCommentSeq int
-	fileListScroll ui.ScrollState
+	fileListScroll *ui.ScrollState
 
 	// Quick Git Commit / Push / Open PR toolbar state.
-	gitPanel     string // "" | "commit" | "pr"
-	gitBusy      bool
-	gitBusyLabel string
-	gitActionErr string
+	gitPanel     *ui.Signal[string] // "" | "commit" | "pr"
+	gitBusy      *ui.Signal[bool]
+	gitBusyLabel *ui.Signal[string]
+	gitActionErr *ui.Signal[string]
 
-	commitMsg   string
-	commitInput ui.Handle
+	commitMsg   *ui.Signal[string]
+	commitInput ui.Element
 
-	prTitle      string
-	prBody       string
-	prDraft      bool
-	prTitleInput ui.Handle
-	prBodyInput  ui.Handle
+	prTitle      *ui.Signal[string]
+	prBody       *ui.Signal[string]
+	prDraft      *ui.Signal[bool]
+	prTitleInput ui.Element
+	prBodyInput  ui.Element
 }
 
 func (m *Manager) diffsStateFor(key string) *diffsPaneState {
@@ -197,15 +200,138 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		return s
 	}
 	s := &diffsPaneState{
-		scope:       protocol.DiffScopeUncommitted,
-		turnIdx:     -1,
-		layout:      editor.DiffSplit,
-		showSidebar: true,
-		sidebarW:    220,
-		fileDiffs:   make(map[string]*editor.DiffState),
+		scope:          protocol.DiffScopeUncommitted,
+		turnIdx:        -1,
+		selectedPath:   ui.NewSignal(""),
+		layout:         ui.NewSignal(editor.DiffSplit),
+		layoutSeg:      ui.NewSignal(0),
+		wrap:           ui.NewSignal(false),
+		collapsed:      ui.NewSignal(false),
+		showSidebar:    ui.NewSignal(true),
+		sidebarW:       ui.NewSignal[float32](220),
+		loading:        ui.NewSignal(false),
+		loaded:         ui.NewSignal(false),
+		errMsg:         ui.NewSignal(""),
+		dataRev:        ui.NewSignal(uint64(0)),
+		fileDiffs:      make(map[string]*editor.DiffState),
+		diffFactories:  make(map[string]func(editor.DiffLayout) *editor.DiffState),
+		commenting:     ui.NewSignal(false),
+		commentPath:    ui.NewSignal(""),
+		commentRange:   ui.NewSignal(editor.DiffLineRange{}),
+		commentDraft:   ui.NewSignal(""),
+		commentsRev:    ui.NewSignal(uint64(0)),
+		fileListScroll: ui.NewScrollState(),
+		gitPanel:       ui.NewSignal(""),
+		gitBusy:        ui.NewSignal(false),
+		gitBusyLabel:   ui.NewSignal(""),
+		gitActionErr:   ui.NewSignal(""),
+		commitMsg:      ui.NewSignal(""),
+		prTitle:        ui.NewSignal(""),
+		prBody:         ui.NewSignal(""),
+		prDraft:        ui.NewSignal(false),
 	}
 	m.diffs[key] = s
 	return s
+}
+
+func (ds *diffsPaneState) bumpData() {
+	ds.dataRev.Set(ds.dataRev.Peek() + 1)
+}
+
+func (ds *diffsPaneState) bumpComments() {
+	ds.commentsRev.Set(ds.commentsRev.Peek() + 1)
+}
+
+func (ds *diffsPaneState) syncAnnotations(filePath string) {
+	diffSt := ds.fileDiffs[filePath]
+	if diffSt == nil {
+		return
+	}
+	var anns []editor.DiffAnnotation
+	for _, cm := range ds.postedComments {
+		if cm.Path == filePath {
+			anns = append(anns, editor.DiffAnnotation{
+				Side:   cm.Side,
+				Line:   cm.anchorLine(),
+				Height: 54,
+				Key:    "posted:" + cm.ID,
+			})
+		}
+	}
+	for _, cm := range ds.queuedComments {
+		if cm.Path == filePath {
+			anns = append(anns, editor.DiffAnnotation{
+				Side:   cm.Side,
+				Line:   cm.anchorLine(),
+				Height: 54,
+				Key:    "queued:" + cm.ID,
+			})
+		}
+	}
+	if ds.commenting.Peek() && ds.commentPath.Peek() == filePath {
+		r := ds.commentRange.Peek()
+		_, endLine := normalizeDiffRange(r.Start, r.End)
+		anns = append(anns, editor.DiffAnnotation{
+			Side:   r.Side,
+			Line:   endLine,
+			Height: 84,
+			Key:    "draft:" + filePath,
+		})
+	}
+	diffSt.Annotations = anns
+	diffSt.Refresh()
+}
+
+func newPatchDiffState(fp editor.FilePatch, layout editor.DiffLayout, wrap bool) *editor.DiffState {
+	diffSt := &editor.DiffState{
+		Layout:        layout,
+		Wrap:          wrap,
+		HunkActions:   true,
+		LineSelection: true,
+	}
+	if !fp.Binary {
+		diffSt.SetPatch(fp)
+	}
+	return diffSt
+}
+
+func newFileDiffState(f protocol.DiffFile, layout editor.DiffLayout, wrap bool) (*editor.DiffState, *editor.FilePatch) {
+	diffSt := &editor.DiffState{
+		Layout:        layout,
+		Wrap:          wrap,
+		HunkActions:   true,
+		LineSelection: true,
+	}
+	var patchOut *editor.FilePatch
+	if !f.Binary {
+		applied := false
+		if f.Patch != "" {
+			if parsed, err := editor.ParsePatch(f.Patch); err == nil && len(parsed) > 0 {
+				if f.OldContent != "" || f.NewContent != "" {
+					if err := diffSt.SetPatchFiles(parsed[0], f.OldContent, f.NewContent); err == nil {
+						applied = true
+					}
+				}
+				if !applied {
+					diffSt.SetPatch(parsed[0])
+					p := parsed[0]
+					patchOut = &p
+					applied = true
+				}
+			}
+		}
+		if !applied {
+			oldBuf := editor.NewBuffer(f.OldContent)
+			newBuf := editor.NewBuffer(f.NewContent)
+			if lang := editor.LanguageFor(f.Path); lang != nil {
+				oldBuf.SetLanguage(lang)
+				newBuf.SetLanguage(lang)
+			}
+			diffSt.Old = oldBuf
+			diffSt.New = newBuf
+		}
+	}
+	return diffSt, patchOut
 }
 
 // SetDiffPatch parses a unified git diff patch and populates PaneDiffs directly.
@@ -216,13 +342,16 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 		return err
 	}
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
-	ds.loaded = true
-	ds.loading = false
-	ds.errMsg = ""
+	ds.loaded.Set(true)
+	ds.loading.Set(false)
+	ds.errMsg.Set("")
 	ds.files = ds.files[:0]
 	ds.fileDiffs = make(map[string]*editor.DiffState, len(patches))
+	ds.diffFactories = make(map[string]func(editor.DiffLayout) *editor.DiffState, len(patches))
 	ds.filePatches = make(map[string]*editor.FilePatch, len(patches))
 
+	layout := ds.layout.Peek()
+	wrap := ds.wrap.Peek()
 	for _, fp := range patches {
 		name := fp.NewName
 		if name == "" {
@@ -247,24 +376,23 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 			Deletions: del,
 		})
 
-		diffSt := &editor.DiffState{
-			Layout:        ds.layout,
-			Wrap:          ds.wrap,
-			HunkActions:   true,
-			LineSelection: true,
-		}
-		if !fp.Binary {
-			diffSt.SetPatch(fp)
-			ds.filePatches[name] = &fp
+		fpCopy := fp
+		diffSt := newPatchDiffState(fpCopy, layout, wrap)
+		if !fpCopy.Binary {
+			ds.filePatches[name] = &fpCopy
 		}
 		ds.fileDiffs[name] = diffSt
+		ds.diffFactories[name] = func(l editor.DiffLayout) *editor.DiffState {
+			return newPatchDiffState(fpCopy, l, ds.wrap.Peek())
+		}
 	}
 
 	if len(ds.files) > 0 {
-		ds.selectedPath = ds.files[0].Path
+		ds.selectedPath.Set(ds.files[0].Path)
 	} else {
-		ds.selectedPath = ""
+		ds.selectedPath.Set("")
 	}
+	ds.bumpData()
 	return nil
 }
 
@@ -272,82 +400,68 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 // (using SetPatchFiles when full OldContent/NewContent and Patch are present).
 func (m *Manager) SetDiffFiles(threadID, tabID string, files []protocol.DiffFile, turns []protocol.TurnDiff) {
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
-	ds.loaded = true
-	ds.loading = false
-	ds.errMsg = ""
+	ds.loaded.Set(true)
+	ds.loading.Set(false)
+	ds.errMsg.Set("")
 	if turns != nil {
 		ds.turns = turns
 	}
 	ds.applyFiles(files)
+	ds.bumpData()
 }
 
 func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
 	ds.files = files
 	ds.fileDiffs = make(map[string]*editor.DiffState, len(files))
+	ds.diffFactories = make(map[string]func(editor.DiffLayout) *editor.DiffState, len(files))
 	ds.filePatches = make(map[string]*editor.FilePatch, len(files))
 
+	layout := ds.layout.Peek()
+	wrap := ds.wrap.Peek()
 	for _, f := range files {
-		diffSt := &editor.DiffState{
-			Layout:        ds.layout,
-			Wrap:          ds.wrap,
-			HunkActions:   true,
-			LineSelection: true,
+		fCopy := f
+		diffSt, patchOut := newFileDiffState(fCopy, layout, wrap)
+		if patchOut != nil {
+			ds.filePatches[fCopy.Path] = patchOut
 		}
-		if !f.Binary {
-			applied := false
-			if f.Patch != "" {
-				if parsed, err := editor.ParsePatch(f.Patch); err == nil && len(parsed) > 0 {
-					if f.OldContent != "" || f.NewContent != "" {
-						if err := diffSt.SetPatchFiles(parsed[0], f.OldContent, f.NewContent); err == nil {
-							applied = true
-						}
-					}
-					if !applied {
-						diffSt.SetPatch(parsed[0])
-						ds.filePatches[f.Path] = &parsed[0]
-						applied = true
-					}
-				}
-			}
-			if !applied {
-				oldBuf := editor.NewBuffer(f.OldContent)
-				newBuf := editor.NewBuffer(f.NewContent)
-				if lang := editor.LanguageFor(f.Path); lang != nil {
-					oldBuf.SetLanguage(lang)
-					newBuf.SetLanguage(lang)
-				}
-				diffSt.Old = oldBuf
-				diffSt.New = newBuf
-			}
+		ds.fileDiffs[fCopy.Path] = diffSt
+		ds.diffFactories[fCopy.Path] = func(l editor.DiffLayout) *editor.DiffState {
+			next, _ := newFileDiffState(fCopy, l, ds.wrap.Peek())
+			return next
 		}
-		ds.fileDiffs[f.Path] = diffSt
 	}
 
 	if len(files) == 0 {
-		ds.selectedPath = ""
+		ds.selectedPath.Set("")
 		return
 	}
+	cur := ds.selectedPath.Peek()
 	found := false
 	for _, f := range files {
-		if f.Path == ds.selectedPath {
+		if f.Path == cur {
 			found = true
 			break
 		}
 	}
 	if !found {
-		ds.selectedPath = files[0].Path
+		ds.selectedPath.Set(files[0].Path)
 	}
 }
 
 // DiffLayout returns the current split/unified layout for a PaneDiffs tab.
 func (m *Manager) DiffLayout(threadID, tabID string) editor.DiffLayout {
-	return m.diffsStateFor(paneKey(threadID, tabID)).layout
+	return m.diffsStateFor(paneKey(threadID, tabID)).layout.Peek()
 }
 
 // SetDiffLayout switches a PaneDiffs tab between editor.DiffSplit and editor.DiffUnified.
 func (m *Manager) SetDiffLayout(threadID, tabID string, layout editor.DiffLayout) {
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
-	ds.layout = layout
+	ds.layout.Set(layout)
+	if layout == editor.DiffUnified {
+		ds.layoutSeg.Set(1)
+	} else {
+		ds.layoutSeg.Set(0)
+	}
 	for _, d := range ds.fileDiffs {
 		d.Layout = layout
 	}
@@ -360,11 +474,14 @@ func (m *Manager) StartDiffComment(threadID, tabID, path string, r editor.DiffLi
 	start, end := normalizeDiffRange(r.Start, r.End)
 	r.Start, r.End = start, end
 	if path != "" {
-		ds.selectedPath = path
+		ds.selectedPath.Set(path)
 	}
-	ds.commenting = true
-	ds.commentPath = ds.selectedPath
-	ds.commentRange = r
+	sel := ds.selectedPath.Peek()
+	ds.commentPath.Set(sel)
+	ds.commentRange.Set(r)
+	ds.commenting.Set(true)
+	ds.syncAnnotations(sel)
+	ds.bumpComments()
 }
 
 func (ds *diffsPaneState) nextCommentID(prefix string) string {
@@ -435,12 +552,12 @@ func formatBatchReviewComments(comments []diffCommentItem) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (m *Manager) loadDiffs(st *state.AppState, ds *diffsPaneState, threadID string) {
-	if ds.loading {
+func (m *Manager) loadDiffs(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string) {
+	if ds.loading.Peek() {
 		return
 	}
-	ds.loading = true
-	ds.errMsg = ""
+	ds.loading.Set(true)
+	ds.errMsg.Set("")
 	backend := st.Backend
 	target := diffGitTargetFor(st, threadID)
 	scope := ds.scope
@@ -478,11 +595,11 @@ func (m *Manager) loadDiffs(st *state.AppState, ds *diffsPaneState, threadID str
 			}
 		}
 
-		m.postUI(st, func() {
-			ds.loading = false
-			ds.loaded = true
+		m.postUICtx(c, st, func() {
+			ds.loading.Set(false)
+			ds.loaded.Set(true)
 			if loadErr != nil {
-				ds.errMsg = loadErr.Error()
+				ds.errMsg.Set(loadErr.Error())
 				return
 			}
 			if len(turnsRes.Turns) > 0 {
@@ -491,33 +608,34 @@ func (m *Manager) loadDiffs(st *state.AppState, ds *diffsPaneState, threadID str
 			if diffOK || len(ds.files) == 0 {
 				ds.applyFiles(diffRes.Files)
 			}
+			ds.bumpData()
 		})
 	}()
 }
 
-func (m *Manager) runGitCommit(st *state.AppState, ds *diffsPaneState, threadID string, andPush bool) {
-	if ds.gitBusy {
+func (m *Manager) runGitCommit(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string, andPush bool) {
+	if ds.gitBusy.Peek() {
 		return
 	}
-	msg := strings.TrimSpace(ds.commitMsg)
+	msg := strings.TrimSpace(ds.commitMsg.Peek())
 	if msg == "" {
-		ds.gitActionErr = "Commit message is required."
+		ds.gitActionErr.Set("Commit message is required.")
 		return
 	}
 	backend := st.Backend
 	if backend == nil {
-		ds.gitActionErr = "Backend unavailable."
+		ds.gitActionErr.Set("Backend unavailable.")
 		st.PushToast(state.ToastError, "Commit failed", "Backend unavailable.")
 		return
 	}
 	target := diffGitTargetFor(st, threadID)
-	ds.gitBusy = true
+	ds.gitBusy.Set(true)
 	if andPush {
-		ds.gitBusyLabel = "Committing & pushing…"
+		ds.gitBusyLabel.Set("Committing & pushing…")
 	} else {
-		ds.gitBusyLabel = "Committing…"
+		ds.gitBusyLabel.Set("Committing…")
 	}
-	ds.gitActionErr = ""
+	ds.gitActionErr.Set("")
 
 	go func() {
 		var commitRes protocol.GitCommitResult
@@ -528,10 +646,10 @@ func (m *Manager) runGitCommit(st *state.AppState, ds *diffsPaneState, threadID 
 			Message:      msg,
 		}, &commitRes)
 		if commitErr != nil {
-			m.postUI(st, func() {
-				ds.gitBusy = false
-				ds.gitBusyLabel = ""
-				ds.gitActionErr = commitErr.Error()
+			m.postUICtx(c, st, func() {
+				ds.gitBusy.Set(false)
+				ds.gitBusyLabel.Set("")
+				ds.gitActionErr.Set(commitErr.Error())
 				st.PushToast(state.ToastError, "Commit failed", commitErr.Error())
 			})
 			return
@@ -548,28 +666,28 @@ func (m *Manager) runGitCommit(st *state.AppState, ds *diffsPaneState, threadID 
 				SetUpstream:  true,
 			}, &pushRes)
 			if pushErr != nil {
-				m.postUI(st, func() {
-					ds.gitBusy = false
-					ds.gitBusyLabel = ""
-					ds.commitMsg = ""
+				m.postUICtx(c, st, func() {
+					ds.gitBusy.Set(false)
+					ds.gitBusyLabel.Set("")
+					ds.commitMsg.Set("")
 					if shortSHA != "" {
-						ds.gitActionErr = fmt.Sprintf("Committed %s, push failed: %v", shortSHA, pushErr)
+						ds.gitActionErr.Set(fmt.Sprintf("Committed %s, push failed: %v", shortSHA, pushErr))
 					} else {
-						ds.gitActionErr = fmt.Sprintf("Commit succeeded, push failed: %v", pushErr)
+						ds.gitActionErr.Set(fmt.Sprintf("Commit succeeded, push failed: %v", pushErr))
 					}
 					st.PushToast(state.ToastError, "Push failed", pushErr.Error())
-					m.loadDiffs(st, ds, threadID)
+					m.loadDiffs(c, st, ds, threadID)
 				})
 				return
 			}
 		}
 
-		m.postUI(st, func() {
-			ds.gitBusy = false
-			ds.gitBusyLabel = ""
-			ds.gitActionErr = ""
-			ds.commitMsg = ""
-			ds.gitPanel = ""
+		m.postUICtx(c, st, func() {
+			ds.gitBusy.Set(false)
+			ds.gitBusyLabel.Set("")
+			ds.gitActionErr.Set("")
+			ds.commitMsg.Set("")
+			ds.gitPanel.Set("")
 			body := msg
 			if shortSHA != "" {
 				body = fmt.Sprintf("%s — %s", shortSHA, msg)
@@ -579,25 +697,25 @@ func (m *Manager) runGitCommit(st *state.AppState, ds *diffsPaneState, threadID 
 			} else {
 				st.PushToast(state.ToastSuccess, "Committed", body)
 			}
-			m.loadDiffs(st, ds, threadID)
+			m.loadDiffs(c, st, ds, threadID)
 		})
 	}()
 }
 
-func (m *Manager) runGitPush(st *state.AppState, ds *diffsPaneState, threadID string) {
-	if ds.gitBusy {
+func (m *Manager) runGitPush(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string) {
+	if ds.gitBusy.Peek() {
 		return
 	}
 	backend := st.Backend
 	if backend == nil {
-		ds.gitActionErr = "Backend unavailable."
+		ds.gitActionErr.Set("Backend unavailable.")
 		st.PushToast(state.ToastError, "Push failed", "Backend unavailable.")
 		return
 	}
 	target := diffGitTargetFor(st, threadID)
-	ds.gitBusy = true
-	ds.gitBusyLabel = "Pushing…"
-	ds.gitActionErr = ""
+	ds.gitBusy.Set(true)
+	ds.gitBusyLabel.Set("Pushing…")
+	ds.gitActionErr.Set("")
 
 	go func() {
 		var pushRes protocol.OKResult
@@ -608,15 +726,15 @@ func (m *Manager) runGitPush(st *state.AppState, ds *diffsPaneState, threadID st
 			Branch:       target.Branch,
 			SetUpstream:  true,
 		}, &pushRes)
-		m.postUI(st, func() {
-			ds.gitBusy = false
-			ds.gitBusyLabel = ""
+		m.postUICtx(c, st, func() {
+			ds.gitBusy.Set(false)
+			ds.gitBusyLabel.Set("")
 			if err != nil {
-				ds.gitActionErr = err.Error()
+				ds.gitActionErr.Set(err.Error())
 				st.PushToast(state.ToastError, "Push failed", err.Error())
 				return
 			}
-			ds.gitActionErr = ""
+			ds.gitActionErr.Set("")
 			body := "Pushed current branch to origin"
 			if target.Branch != "" {
 				body = fmt.Sprintf("Pushed %s to origin", target.Branch)
@@ -626,27 +744,27 @@ func (m *Manager) runGitPush(st *state.AppState, ds *diffsPaneState, threadID st
 	}()
 }
 
-func (m *Manager) runCreatePR(st *state.AppState, ds *diffsPaneState, threadID string) {
-	if ds.gitBusy {
+func (m *Manager) runCreatePR(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string) {
+	if ds.gitBusy.Peek() {
 		return
 	}
-	title := strings.TrimSpace(ds.prTitle)
+	title := strings.TrimSpace(ds.prTitle.Peek())
 	if title == "" {
-		ds.gitActionErr = "Pull request title is required."
+		ds.gitActionErr.Set("Pull request title is required.")
 		return
 	}
-	body := strings.TrimSpace(ds.prBody)
-	draft := ds.prDraft
+	body := strings.TrimSpace(ds.prBody.Peek())
+	draft := ds.prDraft.Peek()
 	backend := st.Backend
 	if backend == nil {
-		ds.gitActionErr = "Backend unavailable."
+		ds.gitActionErr.Set("Backend unavailable.")
 		st.PushToast(state.ToastError, "Create PR failed", "Backend unavailable.")
 		return
 	}
 	target := diffGitTargetFor(st, threadID)
-	ds.gitBusy = true
-	ds.gitBusyLabel = "Creating PR…"
-	ds.gitActionErr = ""
+	ds.gitBusy.Set(true)
+	ds.gitBusyLabel.Set("Creating PR…")
+	ds.gitActionErr.Set("")
 
 	go func() {
 		var created protocol.PullRequest
@@ -659,18 +777,18 @@ func (m *Manager) runCreatePR(st *state.AppState, ds *diffsPaneState, threadID s
 			Draft:      draft,
 			ThreadID:   target.ThreadID,
 		}, &created)
-		m.postUI(st, func() {
-			ds.gitBusy = false
-			ds.gitBusyLabel = ""
+		m.postUICtx(c, st, func() {
+			ds.gitBusy.Set(false)
+			ds.gitBusyLabel.Set("")
 			if err != nil {
-				ds.gitActionErr = err.Error()
+				ds.gitActionErr.Set(err.Error())
 				st.PushToast(state.ToastError, "Create PR failed", err.Error())
 				return
 			}
-			ds.gitActionErr = ""
-			ds.prTitle = ""
-			ds.prBody = ""
-			ds.gitPanel = ""
+			ds.gitActionErr.Set("")
+			ds.prTitle.Set("")
+			ds.prBody.Set("")
+			ds.gitPanel.Set("")
 			if created.ID != "" {
 				st.AddCreatedPull(created)
 			}
@@ -720,214 +838,230 @@ func diffTheme(p theme.Palette) *editor.Theme {
 
 func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	c := ui.Current()
-	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	ds := m.diffsStateFor(key)
 
-	if !ds.loaded && !ds.loading {
+	if !ds.loaded.Peek() && !ds.loading.Peek() {
 		if st.Preferences.DiffLayout == "unified" {
-			ds.layout = editor.DiffUnified
+			ds.layout.Set(editor.DiffUnified)
+			ds.layoutSeg.Set(1)
 		}
-		m.loadDiffs(st, ds, threadID)
+		m.loadDiffs(c, st, ds, threadID)
 	}
 
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Watch(ds.layoutSeg.Get, func(seg, _ int) {
+		layout := editor.DiffSplit
+		if seg == 1 {
+			layout = editor.DiffUnified
+		}
+		if ds.layout.Peek() != layout {
+			ds.layout.Set(layout)
+		}
+	})
+
 	root := ui.Column().Key("pane-diffs-"+key).
-		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
 		paneToolbar("diffs-bar-"+key, func() {
-			renderTurnPicker(m, st, ds, threadID, key)
+			renderTurnPicker(c, m, st, ds, threadID, key)
 
 			ui.Spacer()
 
-			ds.layoutSeg = 0
-			if ds.layout == editor.DiffUnified {
-				ds.layoutSeg = 1
-			}
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			seg := theme.SegmentedItems(c.Key("diff-layout-"+key), &ds.layoutSeg, theme.SizeCompact,
-				theme.SegmentedItem{Label: "Split"}, theme.SegmentedItem{Label: "Unified"})
-			if seg.Changed() {
-				ds.layout = editor.DiffSplit
-				if ds.layoutSeg == 1 {
-					ds.layout = editor.DiffUnified
-				}
-				for _, d := range ds.fileDiffs {
-					d.Layout = ds.layout
-				}
-			}
+			theme.SegmentedItems(ds.layoutSeg, theme.SizeCompact,
+				theme.SegmentedItem{Label: "Split"}, theme.SegmentedItem{Label: "Unified"}).
+				Key("diff-layout-" + key)
 
-			colLabel, colIcon := "Expand", "rectangle.expand.vertical"
-			if !ds.collapsed {
-				colLabel, colIcon = "Collapse", "rectangle.compress.vertical"
-			}
-			paneIconButton("diff-collapse-"+key, colIcon, colLabel, false).
-				OnClick(func() {
-					ds.collapsed = !ds.collapsed
-					for _, d := range ds.fileDiffs {
-						if ds.collapsed {
-							d.CollapseAll()
-						} else {
-							d.ExpandAll()
+			ui.DynamicOn(ds.collapsed.Get, func(collapsed bool) {
+				colLabel, colIcon := "Expand", "rectangle.expand.vertical"
+				if !collapsed {
+					colLabel, colIcon = "Collapse", "rectangle.compress.vertical"
+				}
+				paneIconButton("diff-collapse-"+key, colIcon, colLabel, false).
+					OnClick(func() {
+						next := !ds.collapsed.Peek()
+						ds.collapsed.Set(next)
+						for _, d := range ds.fileDiffs {
+							if next {
+								d.CollapseAll()
+							} else {
+								d.ExpandAll()
+							}
 						}
-					}
-				})
+					})
+			})
 
-			paneIconButton("diff-wrap-"+key, "text.alignleft", "Wrap", ds.wrap).
-				OnClick(func() {
-					ds.wrap = !ds.wrap
-					for _, d := range ds.fileDiffs {
-						d.Wrap = ds.wrap
-					}
-				})
+			ui.DynamicOn(ds.wrap.Get, func(wrap bool) {
+				paneIconButton("diff-wrap-"+key, "text.alignleft", "Wrap", wrap).
+					OnClick(func() {
+						next := !ds.wrap.Peek()
+						ds.wrap.Set(next)
+						for _, d := range ds.fileDiffs {
+							d.Wrap = next
+							d.Refresh()
+						}
+					})
+			})
 
-			paneIconButton("diff-sidebar-tog-"+key, "sidebar.left", "Toggle file list", ds.showSidebar).
-				OnClick(func() {
-					ds.showSidebar = !ds.showSidebar
-				})
+			ui.DynamicOn(ds.showSidebar.Get, func(show bool) {
+				paneIconButton("diff-sidebar-tog-"+key, "sidebar.left", "Toggle file list", show).
+					OnClick(func() {
+						ds.showSidebar.Set(!ds.showSidebar.Peek())
+					})
+			})
 
 			paneIconButton("diff-refresh-"+key, "arrow.clockwise", "Refresh diffs", false).
 				OnClick(func() {
-					m.loadDiffs(st, ds, threadID)
+					m.loadDiffs(c, st, ds, threadID)
 				})
 
-			// TODO(mygo 1.0): .Background(p.Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Width(theme.HairlineWidth), style.Height(16), style.Background(p.Hairline), style.NoShrink(true), style.Margin(0, theme.Space2))
+			ui.Box().Style(
+				style.Width(theme.HairlineWidth),
+				style.Height(16),
+				style.Background(func() style.Color { return theme.Current().Hairline }),
+				style.NoShrink(true),
+				style.Margin(0, theme.Space2),
+			)
 
-			commitBtn := paneIconButton("diff-git-commit-"+key, "checkmark.circle", "Commit", ds.gitPanel == "commit")
-			if ds.gitBusy {
-				commitBtn.Disabled(true)
-			}
-			commitBtn.OnClick(func() {
-				ds.gitActionErr = ""
-				if ds.gitPanel == "commit" {
-					ds.gitPanel = ""
-				} else {
-					ds.gitPanel = "commit"
-				}
+			ui.DynamicOn(func() bool { return ds.gitPanel.Get() == "commit" }, func(active bool) {
+				paneIconButton("diff-git-commit-"+key, "checkmark.circle", "Commit", active).
+					Disabled(ds.gitBusy).
+					OnClick(func() {
+						ds.gitActionErr.Set("")
+						if ds.gitPanel.Peek() == "commit" {
+							ds.gitPanel.Set("")
+						} else {
+							ds.gitPanel.Set("commit")
+						}
+					})
 			})
 
-			pushing := ds.gitBusy && ds.gitBusyLabel == "Pushing…"
-			pushLabel := "Push"
-			if pushing {
-				pushLabel = "Pushing…"
-			}
-			pushBtn := theme.Button("diff-git-push-"+key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.up.circle", Tooltip: pushLabel, Loading: pushing})
-			if ds.gitBusy {
-				pushBtn.Disabled(true)
-			}
-			pushBtn.OnClick(func() {
-				m.runGitPush(st, ds, threadID)
+			ui.DynamicOn(func() bool {
+				return ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Pushing…"
+			}, func(pushing bool) {
+				pushLabel := "Push"
+				if pushing {
+					pushLabel = "Pushing…"
+				}
+				theme.Button("diff-git-push-"+key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.up.circle", Tooltip: pushLabel, Loading: pushing}).
+					Disabled(ds.gitBusy).
+					OnClick(func() {
+						m.runGitPush(c, st, ds, threadID)
+					})
 			})
 
-			prBtn := paneIconButton("diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", ds.gitPanel == "pr")
-			if ds.gitBusy {
-				prBtn.Disabled(true)
-			}
-			prBtn.OnClick(func() {
-				ds.gitActionErr = ""
-				if ds.gitPanel == "pr" {
-					ds.gitPanel = ""
-					return
-				}
-				ds.gitPanel = "pr"
-				if strings.TrimSpace(ds.prTitle) == "" {
-					target := diffGitTargetFor(st, threadID)
-					if target.ThreadTitle != "" {
-						ds.prTitle = target.ThreadTitle
-					} else if target.Branch != "" {
-						ds.prTitle = target.Branch
-					}
-				}
+			ui.DynamicOn(func() bool { return ds.gitPanel.Get() == "pr" }, func(active bool) {
+				paneIconButton("diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", active).
+					Disabled(ds.gitBusy).
+					OnClick(func() {
+						ds.gitActionErr.Set("")
+						if ds.gitPanel.Peek() == "pr" {
+							ds.gitPanel.Set("")
+							return
+						}
+						ds.gitPanel.Set("pr")
+						if strings.TrimSpace(ds.prTitle.Peek()) == "" {
+							target := diffGitTargetFor(st, threadID)
+							if target.ThreadTitle != "" {
+								ds.prTitle.Set(target.ThreadTitle)
+							} else if target.Branch != "" {
+								ds.prTitle.Set(target.Branch)
+							}
+						}
+					})
 			})
 		})
 		theme.Divider()
 
 		// Contextual batch review strip when queued comments are pending
-		if len(ds.queuedComments) > 0 {
-			renderQueuedReviewStrip(m, st, ds, threadID, key)
-		}
+		ui.DynamicOn(func() int {
+			_ = ds.commentsRev.Get()
+			return len(ds.queuedComments)
+		}, func(n int) {
+			if n > 0 {
+				renderQueuedReviewStrip(m, st, ds, threadID, key)
+			}
+		})
 
 		// Inline Commit or Open PR strip (mutually exclusive)
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		switch ds.gitPanel {
-		case "commit":
-			renderGitCommitStrip(m, st, ds, threadID, key)
-		case "pr":
-			renderGitPRStrip(m, st, ds, threadID, key)
-		default:
-			if ds.gitActionErr != "" {
-				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.DynamicOn(func() string {
+			panel := ds.gitPanel.Get()
+			if panel == "" && ds.gitActionErr.Get() != "" {
+				return "err"
+			}
+			return panel
+		}, func(mode string) {
+			switch mode {
+			case "commit":
+				renderGitCommitStrip(c, m, st, ds, threadID, key)
+			case "pr":
+				renderGitPRStrip(c, m, st, ds, threadID, key)
+			case "err":
 				ui.Row().Key("diff-git-err-"+key).
-					Style(style.Width(style.Fill), style.Padding(6, 12), style.Align(style.Center), style.Gap(8), style.Background(p.DangerSoft), style.NoShrink(true)).
+					Style(style.Width(style.Fill), style.Padding(6, 12), style.Align(style.Center), style.Gap(8), dangerSoftBg(), style.NoShrink(true)).
 					Children(func() {
-						theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
-						theme.Label(theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
+						theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
+						dynLabel(theme.Small, ds.gitActionErr, dangerTextColor).Style(style.Grow(1))
 						paneIconButton("diff-git-err-dismiss-"+key, "xmark", "Dismiss error", false).
 							OnClick(func() {
-								ds.gitActionErr = ""
+								ds.gitActionErr.Set("")
 							})
 					})
 				theme.Divider()
 			}
-		}
+		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ds.errMsg != "" {
-			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12), style.Background(p.DangerSoft)).Children(func() {
-				theme.Label(theme.Small, ds.errMsg, p.DangerInk)
-			})
-		}
+		ui.Show(func() bool { return ds.errMsg.Get() != "" }, func() {
+			paneErrorBanner(ds.errMsg)
+		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if len(ds.files) == 0 {
-			if ds.loading {
+		ui.DynamicOn(func() string {
+			_ = ds.dataRev.Get()
+			if len(ds.files) == 0 {
+				if ds.loading.Get() {
+					return "loading"
+				}
+				return "empty"
+			}
+			if ds.showSidebar.Get() {
+				return "split"
+			}
+			return "single"
+		}, func(mode string) {
+			switch mode {
+			case "loading":
 				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(theme.Space8)).Children(func() {
-					theme.Spinner(theme.IconEmpty, p.Accent)
-					theme.Label(theme.Small, "Computing diffs...", p.TextMuted)
+					theme.Spinner(theme.IconEmpty, style.Palette.Accent)
+					theme.Label(theme.Small, "Computing diffs...", style.Color{})
 				})
-				return
-			}
-			theme.EmptyState("doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
-				paneButton("diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
-					m.loadDiffs(st, ds, threadID)
+			case "empty":
+				theme.EmptyState("doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
+					paneButton("diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
+						m.loadDiffs(c, st, ds, threadID)
+					})
 				})
-			})
-			return
-		}
-
-		// Main body: optional left file list sidebar + editor.DiffView surface
-		renderBody := func() {
-			renderActiveDiffSurface(m, st, ds, threadID, leafID, key)
-		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ds.showSidebar {
-			if ds.sidebarW < 150 || ds.sidebarW > 380 {
-				ds.sidebarW = 220
+			case "split":
+				ui.Split(
+					ds.sidebarW,
+					func() {
+						renderDiffFileSidebar(ds, key)
+					},
+					func() {
+						renderActiveDiffSurface(m, st, ds, threadID, leafID, key)
+					},
+				).Limits(ui.SplitLimits{FirstMin: 150, FirstMax: 380}).Reset(220).
+					Key("diff-split-pane-"+key).
+					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+			case "single":
+				renderActiveDiffSurface(m, st, ds, threadID, leafID, key)
 			}
-			// TODO(mygo 1.0): ui.Split takes a signal in 1.0, not a pointer: keep ds.sidebarW in a *ui.Signal and pass it
-			// TODO(mygo 1.0): SplitReset is a split's .Reset in 1.0, called before Style
-			ui.Split(
-
-				&ds.sidebarW,
-				func() {
-					renderDiffFileSidebar(ds, key)
-				},
-				renderBody,
-			).Key("diff-split-pane-"+key).
-				SplitReset(220).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
-		} else {
-			renderBody()
-		}
+		})
 	})
 
 	return root
 }
 
 func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	p := theme.Current()
 	n := len(ds.queuedComments)
 	files := make(map[string]struct{}, n)
 	for _, cm := range ds.queuedComments {
@@ -945,11 +1079,13 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 		Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).
 		Children(func() {
 			theme.TonalChip(theme.ToneWarning, "Review")
-			theme.Label(theme.BodyStrong, summary, p.Text).SingleLine()
+			theme.Label(theme.BodyStrong, summary, style.Color{}).Style(style.SingleLine(true))
 			ui.Spacer()
 			compactButton("diff-review-clear-"+key, "xmark", "Clear", false).
 				OnClick(func() {
 					ds.queuedComments = nil
+					ds.syncAnnotations(ds.selectedPath.Peek())
+					ds.bumpComments()
 				})
 			diffPrimaryButton("diff-review-send-"+key, "paperplane", fmt.Sprintf("Send Review (%d)", n), "", false).
 				OnClick(func() {
@@ -960,6 +1096,8 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					formatted := formatBatchReviewComments(ds.queuedComments)
 					ds.postedComments = append(ds.postedComments, ds.queuedComments...)
 					ds.queuedComments = nil
+					ds.syncAnnotations(ds.selectedPath.Peek())
+					ds.bumpComments()
 					m.sendReviewComment(st, threadID, formatted)
 					toastBody := fmt.Sprintf("%d inline comments sent to agent", count)
 					if count == 1 {
@@ -971,499 +1109,543 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 	theme.Divider()
 }
 
-func renderGitCommitStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	c := ui.Current()
-	p := theme.Current()
-	canCommit := !ds.gitBusy && strings.TrimSpace(ds.commitMsg) != ""
+func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	canCommit := ui.NewMemo(func() bool {
+		return !ds.gitBusy.Get() && strings.TrimSpace(ds.commitMsg.Get()) != ""
+	})
 
 	commitOnly := func() {
-		m.runGitCommit(st, ds, threadID, false)
+		m.runGitCommit(c, st, ds, threadID, false)
 	}
 	commitAndPush := func() {
-		m.runGitCommit(st, ds, threadID, true)
+		m.runGitCommit(c, st, ds, threadID, true)
 	}
 
 	ui.Column().Key("diff-commit-strip-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-				inp := theme.Field(c.Key("diff-commit-msg-"+key), &ds.commitMsg, theme.FieldSpec{Size: theme.SizeCompact}).
-					Bind(&ds.commitInput).
-					Label("Commit message").
+				inp := theme.Field(ds.commitMsg, theme.FieldSpec{Size: theme.SizeCompact}).
 					Placeholder("Commit message (e.g. feat: add diff review bar)").
-					Grow(1)
-				if ds.gitBusy {
-					inp.Disabled(true)
-				}
-				inp.OnSubmit(commitOnly)
+					OnSubmit(commitOnly)
+				inp.Disabled(ds.gitBusy).
+					Key("diff-commit-msg-"+key).
+					Ref(&ds.commitInput).
+					Label("Commit message").
+					Style(style.Grow(1))
 
-				submitLabel := "Commit"
-				if ds.gitBusy && ds.gitBusyLabel == "Committing…" {
-					submitLabel = "Committing…"
-				}
-				diffPrimaryButton("diff-commit-submit-"+key, "checkmark", submitLabel, "Submit commit", !canCommit).
-					OnClick(commitOnly)
+				ui.DynamicOn(func() string {
+					if ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Committing…" {
+						return "Committing…"
+					}
+					return "Commit"
+				}, func(submitLabel string) {
+					diffPrimaryButton("diff-commit-submit-"+key, "checkmark", submitLabel, "Submit commit", false).
+						Disabled(func() bool { return !canCommit.Get() }).
+						OnClick(commitOnly)
+				})
 
-				pushLabel := "Commit & Push"
-				if ds.gitBusy && ds.gitBusyLabel == "Committing & pushing…" {
-					pushLabel = "Pushing…"
-				}
-				cpBtn := paneButton("diff-commit-push-"+key, theme.ButtonSecondary, "arrow.up", pushLabel, false)
-				if !canCommit {
-					cpBtn.Disabled(true)
-				}
-				cpBtn.OnClick(commitAndPush)
+				ui.DynamicOn(func() string {
+					if ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Committing & pushing…" {
+						return "Pushing…"
+					}
+					return "Commit & Push"
+				}, func(pushLabel string) {
+					paneButton("diff-commit-push-"+key, theme.ButtonSecondary, "arrow.up", pushLabel, false).
+						Disabled(func() bool { return !canCommit.Get() }).
+						OnClick(commitAndPush)
+				})
 
-				cancelBtn := compactButton("diff-commit-cancel-"+key, "xmark", "Cancel", false).Label("Cancel commit")
-				if ds.gitBusy {
-					cancelBtn.Disabled(true)
-				}
-				cancelBtn.OnClick(func() {
-					ds.gitPanel = ""
-					ds.gitActionErr = ""
+				compactButton("diff-commit-cancel-"+key, "xmark", "Cancel", false).
+					Label("Cancel commit").
+					Disabled(ds.gitBusy).
+					OnClick(func() {
+						ds.gitPanel.Set("")
+						ds.gitActionErr.Set("")
+					})
+			})
+			ui.Show(func() bool { return ds.gitActionErr.Get() != "" }, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), dangerSoftBg()).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
+					dynLabel(theme.Small, ds.gitActionErr, dangerTextColor).Style(style.Grow(1))
 				})
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ds.gitActionErr != "" {
-				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), style.Background(p.DangerSoft)).Children(func() {
-					theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
-					theme.Label(theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
-				})
-			}
 		})
 	theme.Divider()
 }
 
-func renderGitPRStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	c := ui.Current()
-	p := theme.Current()
-	canCreate := !ds.gitBusy && strings.TrimSpace(ds.prTitle) != ""
+func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	canCreate := ui.NewMemo(func() bool {
+		return !ds.gitBusy.Get() && strings.TrimSpace(ds.prTitle.Get()) != ""
+	})
 
 	createPR := func() {
-		m.runCreatePR(st, ds, threadID)
+		m.runCreatePR(c, st, ds, threadID)
 	}
 
 	ui.Column().Key("diff-pr-strip-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-				titleInp := theme.Field(c.Key("diff-pr-title-"+key), &ds.prTitle, theme.FieldSpec{Size: theme.SizeCompact}).
-					Bind(&ds.prTitleInput).
-					Label("PR title").
+				titleInp := theme.Field(ds.prTitle, theme.FieldSpec{Size: theme.SizeCompact}).
 					Placeholder("Pull request title...").
-					Grow(1)
-				if ds.gitBusy {
-					titleInp.Disabled(true)
-				}
-				titleInp.OnSubmit(createPR)
+					OnSubmit(createPR)
+				titleInp.Disabled(ds.gitBusy).
+					Key("diff-pr-title-"+key).
+					Ref(&ds.prTitleInput).
+					Label("PR title").
+					Style(style.Grow(1))
 
-				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep ds.prDraft in a *ui.Signal and pass it
-				draftCB := ui.Checkbox(&ds.prDraft, "Draft").Key("diff-pr-draft-" + key)
-				if ds.gitBusy {
-					draftCB.Disabled(true)
-				}
+				ui.Checkbox(ds.prDraft, "Draft").
+					Disabled(ds.gitBusy).
+					Key("diff-pr-draft-" + key)
 
-				createLabel := "Create PR"
-				if ds.gitBusy && ds.gitBusyLabel == "Creating PR…" {
-					createLabel = "Creating PR…"
-				}
-				diffPrimaryButton("diff-pr-create-"+key, "arrow.triangle.pull", createLabel, "Create PR", !canCreate).
-					OnClick(createPR)
+				ui.DynamicOn(func() string {
+					if ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Creating PR…" {
+						return "Creating PR…"
+					}
+					return "Create PR"
+				}, func(createLabel string) {
+					diffPrimaryButton("diff-pr-create-"+key, "arrow.triangle.pull", createLabel, "Create PR", false).
+						Disabled(func() bool { return !canCreate.Get() }).
+						OnClick(createPR)
+				})
 
-				cancelBtn := compactButton("diff-pr-cancel-"+key, "xmark", "Cancel", false).Label("Cancel PR")
-				if ds.gitBusy {
-					cancelBtn.Disabled(true)
-				}
-				cancelBtn.OnClick(func() {
-					ds.gitPanel = ""
-					ds.gitActionErr = ""
+				compactButton("diff-pr-cancel-"+key, "xmark", "Cancel", false).
+					Label("Cancel PR").
+					Disabled(ds.gitBusy).
+					OnClick(func() {
+						ds.gitPanel.Set("")
+						ds.gitActionErr.Set("")
+					})
+			})
+			bodyInp := theme.Field(ds.prBody, theme.FieldSpec{Size: theme.SizeCompact}).
+				Placeholder("Optional description / summary...")
+			bodyInp.Disabled(ds.gitBusy).
+				Key("diff-pr-body-"+key).
+				Ref(&ds.prBodyInput).
+				Label("PR description").
+				Style(style.Width(style.Fill))
+
+			ui.Show(func() bool { return ds.gitActionErr.Get() != "" }, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), dangerSoftBg()).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
+					dynLabel(theme.Small, ds.gitActionErr, dangerTextColor).Style(style.Grow(1))
 				})
 			})
-			bodyInp := theme.Field(c.Key("diff-pr-body-"+key), &ds.prBody, theme.FieldSpec{Size: theme.SizeCompact}).
-				Bind(&ds.prBodyInput).
-				Label("PR description").
-				Placeholder("Optional description / summary...").
-				FillWidth()
-			if ds.gitBusy {
-				bodyInp.Disabled(true)
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ds.gitActionErr != "" {
-				// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), style.Background(p.DangerSoft)).Children(func() {
-					theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
-					theme.Label(theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
-				})
-			}
 		})
 	theme.Divider()
 }
 
-func renderTurnPicker(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	p := theme.Current()
+func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	ui.Dynamic(func() {
+		_ = ds.dataRev.Get()
 
-	scopeLabel := "Uncommitted"
-	switch ds.scope {
-	case protocol.DiffScopePRPreview:
-		scopeLabel = "PR Preview"
-	case protocol.DiffScopeTurn:
-		if ds.turnIdx >= 0 && ds.turnIdx < len(ds.turns) {
-			scopeLabel = fmt.Sprintf("Turn #%d", ds.turns[ds.turnIdx].TurnIndex)
-		} else {
-			scopeLabel = "Turn"
-		}
-	}
-
-	canPrev := len(ds.turns) > 0 && (ds.scope != protocol.DiffScopeTurn || ds.turnIdx > 0)
-	canNext := len(ds.turns) > 0 && ds.scope == protocol.DiffScopeTurn
-
-	// Previous turn button
-	prevBtn := paneIconButton("diff-turn-prev-"+key, "chevron.left", "Previous turn", false)
-	if !canPrev {
-		prevBtn.Disabled(true)
-	}
-	prevBtn.OnClick(func() {
-		if len(ds.turns) == 0 {
-			return
-		}
-		if ds.scope != protocol.DiffScopeTurn {
-			ds.scope = protocol.DiffScopeTurn
-			ds.turnIdx = len(ds.turns) - 1
-		} else if ds.turnIdx > 0 {
-			ds.turnIdx--
-		}
-		m.loadDiffs(st, ds, threadID)
-	})
-
-	// Scope & Turn dropdown button
-	picker := compactButton("diff-turn-menu-"+key, "clock.arrow.circlepath", scopeLabel, false)
-	picker.Children(func() {
-		theme.Icon("chevron.down", 10, p.TextMuted)
-	})
-	picker.PopoverMenuButton(func(menu *ui.Menu) {
-		if menu.Item("Uncommitted changes").Checked(ds.scope == protocol.DiffScopeUncommitted).Chosen() {
-			ds.scope = protocol.DiffScopeUncommitted
-			ds.turnIdx = -1
-			m.loadDiffs(st, ds, threadID)
-		}
-		if menu.Item("PR Preview").Checked(ds.scope == protocol.DiffScopePRPreview).Chosen() {
-			ds.scope = protocol.DiffScopePRPreview
-			ds.turnIdx = -1
-			m.loadDiffs(st, ds, threadID)
-		}
-		if len(ds.turns) > 0 {
-			menu.Separator()
-			for i, tr := range ds.turns {
-				idx := i
-				lbl := fmt.Sprintf("Turn #%d (+%d -%d)", tr.TurnIndex, tr.Stats.Additions, tr.Stats.Deletions)
-				if menu.Item(lbl).Checked(ds.scope == protocol.DiffScopeTurn && ds.turnIdx == idx).Chosen() {
-					ds.scope = protocol.DiffScopeTurn
-					ds.turnIdx = idx
-					m.loadDiffs(st, ds, threadID)
-				}
+		scopeLabel := "Uncommitted"
+		switch ds.scope {
+		case protocol.DiffScopePRPreview:
+			scopeLabel = "PR Preview"
+		case protocol.DiffScopeTurn:
+			if ds.turnIdx >= 0 && ds.turnIdx < len(ds.turns) {
+				scopeLabel = fmt.Sprintf("Turn #%d", ds.turns[ds.turnIdx].TurnIndex)
+			} else {
+				scopeLabel = "Turn"
 			}
 		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   style.AnchorBottomStart,
-		Self: style.AnchorTopStart,
-	})
 
-	// Next turn button
-	nextBtn := paneIconButton("diff-turn-next-"+key, "chevron.right", "Next turn", false)
-	if !canNext {
-		nextBtn.Disabled(true)
-	}
-	nextBtn.OnClick(func() {
-		if ds.scope != protocol.DiffScopeTurn {
-			return
-		}
-		if ds.turnIdx+1 < len(ds.turns) {
-			ds.turnIdx++
-		} else {
-			ds.scope = protocol.DiffScopeUncommitted
-			ds.turnIdx = -1
-		}
-		m.loadDiffs(st, ds, threadID)
-	})
+		canPrev := len(ds.turns) > 0 && (ds.scope != protocol.DiffScopeTurn || ds.turnIdx > 0)
+		canNext := len(ds.turns) > 0 && ds.scope == protocol.DiffScopeTurn
 
+		// Previous turn button
+		paneIconButton("diff-turn-prev-"+key, "chevron.left", "Previous turn", false).
+			Disabled(!canPrev).
+			OnClick(func() {
+				if len(ds.turns) == 0 {
+					return
+				}
+				if ds.scope != protocol.DiffScopeTurn {
+					ds.scope = protocol.DiffScopeTurn
+					ds.turnIdx = len(ds.turns) - 1
+				} else if ds.turnIdx > 0 {
+					ds.turnIdx--
+				}
+				m.loadDiffs(c, st, ds, threadID)
+			})
+
+		// Scope & Turn dropdown button
+		picker := compactButton("diff-turn-menu-"+key, "clock.arrow.circlepath", scopeLabel, false)
+		picker.Children(func() {
+			theme.Icon("chevron.down", 10, style.Palette.TextMuted)
+		})
+		picker.PopoverMenuButton(func(menu *ui.Menu) {
+			menu.Item("Uncommitted changes").
+				Checked(ds.scope == protocol.DiffScopeUncommitted).
+				OnClick(func() {
+					ds.scope = protocol.DiffScopeUncommitted
+					ds.turnIdx = -1
+					m.loadDiffs(c, st, ds, threadID)
+				})
+			menu.Item("PR Preview").
+				Checked(ds.scope == protocol.DiffScopePRPreview).
+				OnClick(func() {
+					ds.scope = protocol.DiffScopePRPreview
+					ds.turnIdx = -1
+					m.loadDiffs(c, st, ds, threadID)
+				})
+			if len(ds.turns) > 0 {
+				menu.Separator()
+				for i, tr := range ds.turns {
+					idx := i
+					lbl := fmt.Sprintf("Turn #%d (+%d -%d)", tr.TurnIndex, tr.Stats.Additions, tr.Stats.Deletions)
+					menu.Item(lbl).
+						Checked(ds.scope == protocol.DiffScopeTurn && ds.turnIdx == idx).
+						OnClick(func() {
+							ds.scope = protocol.DiffScopeTurn
+							ds.turnIdx = idx
+							m.loadDiffs(c, st, ds, threadID)
+						})
+				}
+			}
+		}, ui.PopoverMenuButtonOptions{
+			Placement: ui.Placement{Side: ui.SideBottom, Align: style.Start},
+		})
+
+		// Next turn button
+		paneIconButton("diff-turn-next-"+key, "chevron.right", "Next turn", false).
+			Disabled(!canNext).
+			OnClick(func() {
+				if ds.scope != protocol.DiffScopeTurn {
+					return
+				}
+				if ds.turnIdx+1 < len(ds.turns) {
+					ds.turnIdx++
+				} else {
+					ds.scope = protocol.DiffScopeUncommitted
+					ds.turnIdx = -1
+				}
+				m.loadDiffs(c, st, ds, threadID)
+			})
+	})
 }
 
 func renderDiffFileSidebar(ds *diffsPaneState, key string) {
-	p := theme.Current()
 	ui.Column().Key("diff-sidebar-"+key).
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			ui.Box().Style(style.Padding(theme.Space4, theme.Space4, 0, theme.Space4), style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-				totalAdd, totalDel := 0, 0
-				for _, f := range ds.files {
-					totalAdd += f.Additions
-					totalDel += f.Deletions
-				}
-				theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.files)), Trailing: func() {
-					diffStat(totalAdd, totalDel)
-				}})
+				ui.Dynamic(func() {
+					_ = ds.dataRev.Get()
+					totalAdd, totalDel := 0, 0
+					for _, f := range ds.files {
+						totalAdd += f.Additions
+						totalDel += f.Deletions
+					}
+					theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.files)), Trailing: func() {
+						diffStat(totalAdd, totalDel)
+					}})
+				})
 			})
 			ui.ScrollView().Key("diff-flist-"+key).
-				TrackScroll(&ds.fileListScroll).
+				TrackScroll(ds.fileListScroll).
 				Style(style.Grow(1), style.Width(style.Fill), style.Padding(0, theme.Space4, theme.Space4, theme.Space4), style.Gap(1)).
 				Children(func() {
-					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-					for _, f := range ds.files {
-						file := f
-						row := theme.ListRow("df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == ds.selectedPath})
-						row.OnClick(func() {
-							ds.selectedPath = file.Path
-						})
-						row.Children(func() {
-							ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(1)).Children(func() {
-								theme.Label(theme.BodyStrong, filepath.Base(file.Path), p.Text).SingleLine()
-								if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
-									theme.Label(theme.Small, dir, p.TextMuted).SingleLine()
-								}
+					ui.Dynamic(func() {
+						_ = ds.dataRev.Get()
+						_ = ds.commentsRev.Get()
+						sel := ds.selectedPath.Get()
+						for _, f := range ds.files {
+							file := f
+							row := theme.ListRow("df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == sel})
+							row.OnClick(func() {
+								ds.selectedPath.Set(file.Path)
 							})
-							if qCount := ds.queuedCountForFile(file.Path); qCount > 0 {
-								theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", qCount))
-							}
-							diffStat(file.Additions, file.Deletions)
-						})
-					}
+							row.Children(func() {
+								ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(1)).Children(func() {
+									theme.Label(theme.BodyStrong, filepath.Base(file.Path), style.Color{}).Style(style.SingleLine(true))
+									if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
+										theme.Label(theme.Small, dir, style.Color{}).Style(style.SingleLine(true))
+									}
+								})
+								if qCount := ds.queuedCountForFile(file.Path); qCount > 0 {
+									theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", qCount))
+								}
+								diffStat(file.Additions, file.Deletions)
+							})
+						}
+					})
 				})
 		})
 }
 
 func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, leafID, key string) {
-	c := ui.Current()
-	p := theme.Current()
-	var activeFile *protocol.DiffFile
-	for i := range ds.files {
-		if ds.files[i].Path == ds.selectedPath {
-			activeFile = &ds.files[i]
-			break
+	type activeDiffKey struct {
+		path    string
+		dataRev uint64
+	}
+	ui.DynamicOn(func() activeDiffKey {
+		return activeDiffKey{
+			path:    ds.selectedPath.Get(),
+			dataRev: ds.dataRev.Get(),
 		}
-	}
-	if activeFile == nil {
-		theme.EmptyState("doc.on.doc", "Select a file", "Pick a modified file on the left to inspect its diff.", nil)
-		return
-	}
-
-	diffSt := ds.fileDiffs[activeFile.Path]
-	if diffSt == nil {
-		theme.EmptyState("doc", activeFile.Path, "No diff data available.", nil)
-		return
-	}
-
-	// Sync display options and inline review annotation callbacks.
-	diffSt.Layout = ds.layout
-	diffSt.Wrap = ds.wrap
-	diffSt.HunkActions = true
-	diffSt.LineSelection = true
-	fontSize := st.Preferences.CodeFontSize
-	if fontSize <= 0 {
-		fontSize = 13
-	}
-	diffSt.Font = ui.Font{Family: "monospace", Size: fontSize}
-	diffSt.Theme = diffTheme(p)
-
-	filePath := activeFile.Path
-	startComment := func(r editor.DiffLineRange) {
-		start, end := normalizeDiffRange(r.Start, r.End)
-		r.Start, r.End = start, end
-		ds.commenting = true
-		ds.commentPath = filePath
-		ds.commentRange = r
-	}
-	diffSt.OnGutterButton = startComment
-	diffSt.OnLineSelection = startComment
-
-	// Build annotations for posted comments, queued comments, and the active inline composer.
-	var anns []editor.DiffAnnotation
-	for _, cm := range ds.postedComments {
-		if cm.Path == filePath {
-			anns = append(anns, editor.DiffAnnotation{
-				Side:   cm.Side,
-				Line:   cm.anchorLine(),
-				Height: 54,
-				Key:    "posted:" + cm.ID,
-			})
-		}
-	}
-	for _, cm := range ds.queuedComments {
-		if cm.Path == filePath {
-			anns = append(anns, editor.DiffAnnotation{
-				Side:   cm.Side,
-				Line:   cm.anchorLine(),
-				Height: 54,
-				Key:    "queued:" + cm.ID,
-			})
-		}
-	}
-	if ds.commenting && ds.commentPath == filePath {
-		_, endLine := normalizeDiffRange(ds.commentRange.Start, ds.commentRange.End)
-		anns = append(anns, editor.DiffAnnotation{
-			Side:   ds.commentRange.Side,
-			Line:   endLine,
-			Height: 84,
-			Key:    "draft:" + filePath,
-		})
-	}
-	diffSt.Annotations = anns
-	diffSt.RenderAnnotation = func(a editor.DiffAnnotation) {
-		ac := ui.Current()
-		ap := theme.Current()
-		k, _ := a.Key.(string)
-		if strings.HasPrefix(k, "posted:") {
-			id := strings.TrimPrefix(k, "posted:")
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			for _, cm := range ds.postedComments {
-				if cm.ID == id {
-					theme.CardSurface(ui.Row().Key("ann-posted-"+id), ap).
-						FillWidth().
-						Padding(theme.Space8, theme.Space12).
-						Gap(theme.Space8).
-						AlignItems(style.Center).
-						Children(func() {
-							theme.Icon("bubble.left.and.bubble.right", theme.IconControl, ap.TextMuted)
-							theme.Label(theme.Body, cm.Body, ap.Text).Grow(1).Shrink(1)
-							theme.NeutralChip(cm.lineBadge())
-						})
-					return
-				}
+	}, func(ak activeDiffKey) {
+		var activeFile *protocol.DiffFile
+		for i := range ds.files {
+			if ds.files[i].Path == ak.path {
+				activeFile = &ds.files[i]
+				break
 			}
+		}
+		if activeFile == nil {
+			theme.EmptyState("doc.on.doc", "Select a file", "Pick a modified file on the left to inspect its diff.", nil)
 			return
 		}
-		if strings.HasPrefix(k, "queued:") {
-			id := strings.TrimPrefix(k, "queued:")
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			for _, cm := range ds.queuedComments {
-				if cm.ID == id {
-					item := cm
-					theme.CardSurface(ui.Row().Key("ann-queued-"+id), ap).
-						FillWidth().
-						Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12).
-						Gap(theme.Space8).
-						AlignItems(style.Center).
-						Children(func() {
-							theme.TonalChip(theme.ToneWarning, "Queued")
-							theme.Label(theme.Body, item.Body, ap.Text).Grow(1).Shrink(1)
-							theme.NeutralChip(item.lineBadge())
-							paneIconButton(
-								"ann-queued-rm-"+item.ID,
-								"xmark",
-								fmt.Sprintf("Remove queued comment %s", item.lineBadge()),
-								false,
-							).OnClick(func() {
-								ds.removeQueuedComment(item.ID)
-							})
-						})
-					return
-				}
-			}
+
+		diffSt := ds.fileDiffs[activeFile.Path]
+		if diffSt == nil {
+			theme.EmptyState("doc", activeFile.Path, "No diff data available.", nil)
 			return
 		}
-		if strings.HasPrefix(k, "draft:") {
-			startLine, endLine := normalizeDiffRange(ds.commentRange.Start, ds.commentRange.End)
-			spans := ds.selectionSpans(filePath, ds.commentRange)
-			fileLines := spanRanges(spans, ds.commentRange)
-			theme.CardSurface(ui.Column().Key("ann-draft-"+key), ap).
-				FillWidth().
-				Padding(theme.Space8, theme.Space8).
-				Gap(theme.Space6).
-				Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space2)).Children(func() {
-						theme.Icon("text.bubble", 12, ap.TextMuted)
-						rangeText := "Comment on " + filePath + ":" + formatLineRanges(fileLines)
-						theme.Label(theme.Small, rangeText, ap.TextSecondary).Grow(1).SingleLine()
-					})
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
-						// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-						inp := theme.Field(ac.Key("ann-draft-in-"+key), &ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
-							Bind(&ds.commentInput).
-							Label("Review comment").
-							Placeholder("Write a review comment for the agent...").
-							Grow(1).
-							MinWidth(120)
-						queueFn := func() {
-							body := strings.TrimSpace(ds.commentDraft)
-							if body == "" {
-								return
-							}
-							ds.queuedComments = append(ds.queuedComments, diffCommentItem{
-								ID:        ds.nextCommentID("q"),
-								Path:      filePath,
-								Side:      ds.commentRange.Side,
-								StartLine: startLine,
-								EndLine:   endLine,
-								FileLines: fileLines,
-								Body:      body,
-							})
-							ds.commentDraft = ""
-							ds.commenting = false
-						}
-						sendFn := func() {
-							body := strings.TrimSpace(ds.commentDraft)
-							if body == "" {
-								return
-							}
-							item := diffCommentItem{
-								ID:        ds.nextCommentID("c"),
-								Path:      filePath,
-								Side:      ds.commentRange.Side,
-								StartLine: startLine,
-								EndLine:   endLine,
-								FileLines: fileLines,
-								Body:      body,
-							}
-							formatted := fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), body)
-							ds.postedComments = append(ds.postedComments, item)
-							ds.commentDraft = ""
-							ds.commenting = false
-							m.sendReviewComment(st, threadID, formatted)
-						}
-						inp.OnSubmit(sendFn)
-						paneButton("ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
-						paneButton("ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
-						// Only offered when the selection has lines to quote.
-						if quote := diffSelectionQuote(filePath, spans); quote != "" {
-							paneIconButton("ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
-								st.AddToChat(threadID, quote)
-								if strings.TrimSpace(ds.commentDraft) == "" {
-									ds.commenting = false
-								}
-							})
-						}
-						paneIconButton("ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
-							ds.commenting = false
-							ds.commentDraft = ""
-						})
-					})
-				})
-		}
-	}
-	ui.Column().Key("diff-body-"+key+"-"+filePath).
-		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
-		Children(func() {
-			paneFileHeader("diff-fhdr-"+key, filePath, func() {
-				theme.NeutralChip(activeFile.Status)
-				diffStat(activeFile.Additions, activeFile.Deletions)
-				paneIconButton("diff-open-file-"+key, "arrow.up.forward.square", "Open", false).OnClick(func() {
-					m.openFileTab(st, threadID, leafID, filePath, 0)
-				})
-				paneIconButton("diff-comment-btn-"+key, "plus.bubble", "Comment", ds.commenting && ds.commentPath == filePath).OnClick(func() {
-					ds.commenting = !ds.commenting
-					ds.commentPath = filePath
-					ds.commentRange = ds.headerCommentRange(filePath)
-				})
-			})
 
-			if activeFile.Binary {
-				theme.EmptyState("doc", "Binary file changed", filePath, nil)
+		filePath := activeFile.Path
+		startComment := func(r editor.DiffLineRange) {
+			start, end := normalizeDiffRange(r.Start, r.End)
+			r.Start, r.End = start, end
+			ds.commentPath.Set(filePath)
+			ds.commentRange.Set(r)
+			ds.commenting.Set(true)
+			ds.syncAnnotations(filePath)
+			ds.bumpComments()
+		}
+		renderAnnotation := func(a editor.DiffAnnotation) {
+			ap := theme.Current()
+			k, _ := a.Key.(string)
+			if strings.HasPrefix(k, "posted:") {
+				id := strings.TrimPrefix(k, "posted:")
+				for _, cm := range ds.postedComments {
+					if cm.ID == id {
+						theme.CardSurface(ui.Row().Key("ann-posted-"+id), ap).
+							Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space12), style.Gap(theme.Space8), style.Align(style.Center)).
+							Children(func() {
+								theme.Icon("bubble.left.and.bubble.right", theme.IconControl, style.Palette.TextMuted)
+								dynLabel(theme.Body, cm.Body, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1))
+								theme.NeutralChip(cm.lineBadge())
+							})
+						return
+					}
+				}
 				return
 			}
-			editor.DiffView(c.Key("diff-view-"+key+"-"+filePath), diffSt).Grow(1).Fill()
-		})
+			if strings.HasPrefix(k, "queued:") {
+				id := strings.TrimPrefix(k, "queued:")
+				for _, cm := range ds.queuedComments {
+					if cm.ID == id {
+						item := cm
+						theme.CardSurface(ui.Row().Key("ann-queued-"+id), ap).
+							Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12), style.Gap(theme.Space8), style.Align(style.Center)).
+							Children(func() {
+								theme.TonalChip(theme.ToneWarning, "Queued")
+								dynLabel(theme.Body, item.Body, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1))
+								theme.NeutralChip(item.lineBadge())
+								paneIconButton(
+									"ann-queued-rm-"+item.ID,
+									"xmark",
+									fmt.Sprintf("Remove queued comment %s", item.lineBadge()),
+									false,
+								).OnClick(func() {
+									ds.removeQueuedComment(item.ID)
+									ds.syncAnnotations(filePath)
+									ds.bumpComments()
+								})
+							})
+						return
+					}
+				}
+				return
+			}
+			if strings.HasPrefix(k, "draft:") {
+				theme.CardSurface(ui.Column().Key("ann-draft-"+key), ap).
+					Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6)).
+					Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space2)).Children(func() {
+							theme.Icon("text.bubble", 12, style.Palette.TextMuted)
+							dynLabel(theme.Small, func() string {
+								r := ds.commentRange.Get()
+								spans := ds.selectionSpans(filePath, r)
+								fileLines := spanRanges(spans, r)
+								return "Comment on " + filePath + ":" + formatLineRanges(fileLines)
+							}, func(p theme.Palette) style.Color { return p.TextSecondary }).Style(style.Grow(1), style.SingleLine(true))
+						})
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+							queueFn := func() {
+								body := strings.TrimSpace(ds.commentDraft.Peek())
+								if body == "" {
+									return
+								}
+								r := ds.commentRange.Peek()
+								startLine, endLine := normalizeDiffRange(r.Start, r.End)
+								spans := ds.selectionSpans(filePath, r)
+								fileLines := spanRanges(spans, r)
+								ds.queuedComments = append(ds.queuedComments, diffCommentItem{
+									ID:        ds.nextCommentID("q"),
+									Path:      filePath,
+									Side:      r.Side,
+									StartLine: startLine,
+									EndLine:   endLine,
+									FileLines: fileLines,
+									Body:      body,
+								})
+								ds.commentDraft.Set("")
+								ds.commenting.Set(false)
+								ds.syncAnnotations(filePath)
+								ds.bumpComments()
+							}
+							sendFn := func() {
+								body := strings.TrimSpace(ds.commentDraft.Peek())
+								if body == "" {
+									return
+								}
+								r := ds.commentRange.Peek()
+								startLine, endLine := normalizeDiffRange(r.Start, r.End)
+								spans := ds.selectionSpans(filePath, r)
+								fileLines := spanRanges(spans, r)
+								item := diffCommentItem{
+									ID:        ds.nextCommentID("c"),
+									Path:      filePath,
+									Side:      r.Side,
+									StartLine: startLine,
+									EndLine:   endLine,
+									FileLines: fileLines,
+									Body:      body,
+								}
+								formatted := fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), body)
+								ds.postedComments = append(ds.postedComments, item)
+								ds.commentDraft.Set("")
+								ds.commenting.Set(false)
+								ds.syncAnnotations(filePath)
+								ds.bumpComments()
+								m.sendReviewComment(st, threadID, formatted)
+							}
+							inp := theme.Field(ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
+								Placeholder("Write a review comment for the agent...").
+								OnSubmit(sendFn)
+							inp.Key("ann-draft-in-"+key).
+								Ref(&ds.commentInput).
+								Label("Review comment").
+								Style(style.Grow(1), style.MinWidth(120))
+							paneButton("ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
+							paneButton("ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
+							// Only offered when the selection has lines to quote.
+							ui.Show(func() bool {
+								return diffSelectionQuote(filePath, ds.selectionSpans(filePath, ds.commentRange.Get())) != ""
+							}, func() {
+								paneIconButton("ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
+									quote := diffSelectionQuote(filePath, ds.selectionSpans(filePath, ds.commentRange.Peek()))
+									if quote == "" {
+										return
+									}
+									st.AddToChat(threadID, quote)
+									if strings.TrimSpace(ds.commentDraft.Peek()) == "" {
+										ds.commenting.Set(false)
+										ds.syncAnnotations(filePath)
+										ds.bumpComments()
+									}
+								})
+							})
+							paneIconButton("ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
+								ds.commenting.Set(false)
+								ds.commentDraft.Set("")
+								ds.syncAnnotations(filePath)
+								ds.bumpComments()
+							})
+						})
+					})
+			}
+		}
+
+		// Sync display options, font, theme, and annotations reactively.
+		type diffConfigKey struct {
+			dark     bool
+			fontSize float32
+			wrap     bool
+		}
+		bindDiffState := func(cur *editor.DiffState, layout editor.DiffLayout) {
+			cur.Layout = layout
+			cur.OnGutterButton = startComment
+			cur.OnLineSelection = startComment
+			cur.RenderAnnotation = renderAnnotation
+			ui.Watch(func() diffConfigKey {
+				_ = st.Track(state.DomainTheme)
+				p := theme.Current()
+				fontSize := st.Preferences.CodeFontSize
+				if fontSize <= 0 {
+					fontSize = 13
+				}
+				return diffConfigKey{
+					dark:     p.Dark,
+					fontSize: fontSize,
+					wrap:     ds.wrap.Get(),
+				}
+			}, func(cfg, _ diffConfigKey) {
+				cur.Wrap = cfg.wrap
+				cur.HunkActions = true
+				cur.LineSelection = true
+				cur.Font = editor.Font{Family: "monospace", Size: cfg.fontSize}
+				cur.Theme = diffTheme(theme.Current())
+				ds.syncAnnotations(filePath)
+			})
+		}
+
+		ui.Column().Key("diff-body-"+key+"-"+filePath).
+			Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
+			Children(func() {
+				paneFileHeader("diff-fhdr-"+key, filePath, func() {
+					theme.NeutralChip(activeFile.Status)
+					diffStat(activeFile.Additions, activeFile.Deletions)
+					paneIconButton("diff-open-file-"+key, "arrow.up.forward.square", "Open", false).OnClick(func() {
+						m.openFileTab(st, threadID, leafID, filePath, 0)
+					})
+					ui.DynamicOn(func() bool {
+						return ds.commenting.Get() && ds.commentPath.Get() == filePath
+					}, func(active bool) {
+						paneIconButton("diff-comment-btn-"+key, "plus.bubble", "Comment", active).OnClick(func() {
+							next := !ds.commenting.Peek()
+							ds.commenting.Set(next)
+							ds.commentPath.Set(filePath)
+							ds.commentRange.Set(ds.headerCommentRange(filePath))
+							ds.syncAnnotations(filePath)
+							ds.bumpComments()
+						})
+					})
+				})
+
+				if activeFile.Binary {
+					theme.EmptyState("doc", "Binary file changed", filePath, nil)
+					return
+				}
+				// Remount DiffView with a fresh DiffState when Layout switches between Split and Unified.
+				firstMount := true
+				ui.DynamicOn(ds.layout.Get, func(layout editor.DiffLayout) {
+					cur := ds.fileDiffs[filePath]
+					if cur == nil {
+						return
+					}
+					if !firstMount {
+						if factory := ds.diffFactories[filePath]; factory != nil {
+							next := factory(layout)
+							next.SplitPercent = cur.SplitPercent
+							next.Annotations = slices.Clone(cur.Annotations)
+							ds.fileDiffs[filePath] = next
+							cur = next
+						}
+					}
+					firstMount = false
+					bindDiffState(cur, layout)
+					editor.DiffView(cur).
+						Key("diff-view-"+key+"-"+filePath).
+						Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+				})
+			})
+	})
 }
 
 func countPatchStats(fp editor.FilePatch) (added, deleted int) {

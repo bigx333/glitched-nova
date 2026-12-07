@@ -21,7 +21,6 @@ import (
 
 // --- PaneBrowser ---
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browserTab struct {
 	id       int
 	key      string
@@ -35,20 +34,54 @@ type browserTab struct {
 
 	title      string
 	url        string
-	urlInput   string
 	loading    bool
 	history    []string
 	historyIdx int
 
-	omniboxInput ui.Handle
+	urlInput     *ui.Signal[string]
+	navGen       *ui.Signal[uint64]
+	pageGen      *ui.Signal[uint64]
+	omniboxInput ui.Element
+}
+
+func (b *browserTab) bumpNav() {
+	if b.navGen != nil {
+		b.navGen.Set(b.navGen.Peek() + 1)
+	}
+}
+
+func (b *browserTab) bumpPage() {
+	if b.pageGen != nil {
+		b.pageGen.Set(b.pageGen.Peek() + 1)
+	}
+}
+
+func newBrowserTab(id int, key, threadID, tabID, u string) *browserTab {
+	return &browserTab{
+		id:         id,
+		key:        key,
+		threadID:   threadID,
+		tabID:      tabID,
+		url:        u,
+		history:    []string{u},
+		historyIdx: 0,
+		urlInput:   ui.NewSignal(u),
+		navGen:     ui.NewSignal(uint64(0)),
+		pageGen:    ui.NewSignal(uint64(0)),
+	}
 }
 
 func (b *browserTab) closePage() {
+	hadPage := b.page != nil
 	if b.page != nil {
 		b.page.Close()
 		b.page = nil
 	}
 	b.loading = false
+	if hadPage {
+		b.bumpPage()
+	}
+	b.bumpNav()
 }
 
 func (b *browserTab) canGoBack() bool {
@@ -76,12 +109,14 @@ func (b *browserTab) goBack() {
 	if b.page != nil {
 		b.page.GoBack()
 		b.loading = b.page.IsLoading()
+		b.bumpNav()
 		return
 	}
 	if b.historyIdx > 0 {
 		b.historyIdx--
 		b.url = b.history[b.historyIdx]
-		b.urlInput = b.url
+		b.urlInput.Set(b.url)
+		b.bumpNav()
 	}
 }
 
@@ -89,12 +124,14 @@ func (b *browserTab) goForward() {
 	if b.page != nil {
 		b.page.GoForward()
 		b.loading = b.page.IsLoading()
+		b.bumpNav()
 		return
 	}
 	if b.historyIdx+1 < len(b.history) {
 		b.historyIdx++
 		b.url = b.history[b.historyIdx]
-		b.urlInput = b.url
+		b.urlInput.Set(b.url)
+		b.bumpNav()
 	}
 }
 
@@ -105,6 +142,7 @@ func (b *browserTab) stop() {
 	} else {
 		b.loading = false
 	}
+	b.bumpNav()
 }
 
 func (b *browserTab) recordHistory(u string) {
@@ -148,16 +186,7 @@ func (m *Manager) browserTabForPane(threadID, tabID, initialURL string) *browser
 		u = "https://example.com"
 	}
 	m.nextBrowserTabID++
-	s := &browserTab{
-		id:         m.nextBrowserTabID,
-		key:        key,
-		threadID:   threadID,
-		tabID:      tabID,
-		url:        u,
-		urlInput:   u,
-		history:    []string{u},
-		historyIdx: 0,
-	}
+	s := newBrowserTab(m.nextBrowserTabID, key, threadID, tabID, u)
 	m.browsers[key] = s
 	m.browserOrder = append(m.browserOrder, s)
 	if m.activeBrowserID == 0 {
@@ -225,16 +254,7 @@ func (m *Manager) openBrowserTab(st *state.AppState, threadID, rawURL string) *b
 		})
 	}
 	key := paneKey(threadID, tabID)
-	bt := &browserTab{
-		id:         id,
-		key:        key,
-		threadID:   threadID,
-		tabID:      tabID,
-		url:        u,
-		urlInput:   u,
-		history:    []string{u},
-		historyIdx: 0,
-	}
+	bt := newBrowserTab(id, key, threadID, tabID, u)
 	m.mu.Lock()
 	m.browsers[key] = bt
 	m.browserOrder = append(m.browserOrder, bt)
@@ -308,11 +328,12 @@ func (m *Manager) browserTabNavigated(st *state.AppState, bt *browserTab, u stri
 		return
 	}
 	bt.url = u
-	bt.urlInput = u
+	bt.urlInput.Set(u)
 	bt.failed = false
 	bt.errMsg = ""
 	bt.recordHistory(u)
 	m.syncBrowserPaneTabMeta(st, bt)
+	bt.bumpNav()
 }
 
 func (m *Manager) browserTabTitled(st *state.AppState, bt *browserTab, title string) {
@@ -321,6 +342,7 @@ func (m *Manager) browserTabTitled(st *state.AppState, bt *browserTab, title str
 	}
 	bt.title = strings.TrimSpace(title)
 	m.syncBrowserPaneTabMeta(st, bt)
+	bt.bumpNav()
 }
 
 func (m *Manager) syncBrowserPaneTabMeta(st *state.AppState, bt *browserTab) {
@@ -340,6 +362,7 @@ func (m *Manager) syncBrowserPaneTabMeta(st *state.AppState, bt *browserTab) {
 		if leaf.Tabs[i].ID == bt.tabID {
 			leaf.Tabs[i].Title = label
 			leaf.Tabs[i].Path = bt.url
+			st.Touch(state.DomainTiles)
 			break
 		}
 	}
@@ -400,6 +423,7 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 			bt.failed = true
 			bt.errMsg = why
 			bt.loading = false
+			bt.bumpNav()
 		},
 		Opened: func(u string) {
 			if !m.isBrowserTabOpen(bt) {
@@ -418,11 +442,13 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 			if bt.page != nil {
 				bt.loading = bt.page.IsLoading()
 			}
+			bt.bumpNav()
 		},
 	})
 	if err != nil {
 		bt.pageFailed = true
 		bt.errMsg = err.Error()
+		bt.bumpNav()
 		return nil
 	}
 	bt.page = page
@@ -430,6 +456,8 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 	bt.failed = false
 	bt.errMsg = ""
 	bt.loading = page.IsLoading()
+	bt.bumpPage()
+	bt.bumpNav()
 	return page
 }
 
@@ -439,7 +467,7 @@ func (m *Manager) navigateBrowserTab(st *state.AppState, bt *browserTab, raw str
 		return
 	}
 	bt.url = u
-	bt.urlInput = u
+	bt.urlInput.Set(u)
 	bt.failed = false
 	bt.errMsg = ""
 	bt.recordHistory(u)
@@ -451,10 +479,12 @@ func (m *Manager) navigateBrowserTab(st *state.AppState, bt *browserTab, raw str
 		} else {
 			bt.loading = bt.page.IsLoading()
 		}
+		bt.bumpNav()
 		return
 	}
 	bt.pageFailed = false
 	_ = m.ensureBrowserPage(st, bt)
+	bt.bumpNav()
 }
 
 func (m *Manager) reloadBrowserTab(st *state.AppState, bt *browserTab) {
@@ -466,15 +496,16 @@ func (m *Manager) reloadBrowserTab(st *state.AppState, bt *browserTab) {
 	if bt.page != nil {
 		bt.page.Reload()
 		bt.loading = bt.page.IsLoading()
+		bt.bumpNav()
 		return
 	}
 	bt.pageFailed = false
 	_ = m.ensureBrowserPage(st, bt)
+	bt.bumpNav()
 }
 
 func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.PaneTab, _ string, active bool) ui.Element {
 	c := ui.Current()
-	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	br := m.browserTabForPane(threadID, tab.ID, tab.Path)
 	if active {
@@ -482,56 +513,56 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 	}
 	m.ensureBrowserPage(st, br)
 
-	canBack := br.canGoBack()
-	canFwd := br.canGoForward()
-	loading := br.isLoading()
-
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	root := ui.Column().Key("pane-browser-"+key).
-		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
 		// Omnibox toolbar: Back, Forward, Reload/Stop, URL input, Go, Open External
 		paneToolbar("browser-bar-"+key, func() {
-			backBtn := paneIconButton("br-back-"+key, "chevron.left", "Back", false)
-			if !canBack {
-				backBtn.Disabled(true)
-			}
-			backBtn.OnClick(func() {
-				br.goBack()
-			})
+			paneIconButton("br-back-"+key, "chevron.left", "Back", false).
+				Disabled(func() bool {
+					_ = br.navGen.Get()
+					return !br.canGoBack()
+				}).
+				OnClick(func() {
+					br.goBack()
+				})
 
-			fwdBtn := paneIconButton("br-fwd-"+key, "chevron.right", "Forward", false)
-			if !canFwd {
-				fwdBtn.Disabled(true)
-			}
-			fwdBtn.OnClick(func() {
-				br.goForward()
-			})
+			paneIconButton("br-fwd-"+key, "chevron.right", "Forward", false).
+				Disabled(func() bool {
+					_ = br.navGen.Get()
+					return !br.canGoForward()
+				}).
+				OnClick(func() {
+					br.goForward()
+				})
 
-			if loading {
+			ui.Show(func() bool {
+				_ = br.navGen.Get()
+				return br.isLoading()
+			}, func() {
 				paneIconButton("br-stop-"+key, "xmark", "Stop", false).
 					OnClick(func() {
 						br.stop()
 					})
-			} else {
+			}, func() {
 				paneIconButton("br-reload-"+key, "arrow.clockwise", "Reload", false).
 					OnClick(func() {
 						m.reloadBrowserTab(st, br)
 					})
-			}
-
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			inp := theme.Field(c.Key("br-omni-"+key), &br.urlInput, theme.FieldSpec{Size: theme.SizeCompact}).
-				Bind(&br.omniboxInput).
-				Placeholder("Enter URL (https://...)").
-				Grow(1)
-			inp.OnSubmit(func() {
-				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
+			inp := theme.Field(br.urlInput, theme.FieldSpec{Size: theme.SizeCompact}).
+				Placeholder("Enter URL (https://...)").
+				OnSubmit(func() {
+					m.navigateBrowserTab(st, br, br.urlInput.Peek())
+				})
+			inp.Key("br-omni-"+key).
+				Ref(&br.omniboxInput).
+				Style(style.Grow(1))
+
 			paneIconButton("br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
-				m.navigateBrowserTab(st, br, br.urlInput)
+				m.navigateBrowserTab(st, br, br.urlInput.Peek())
 			})
 
 			paneIconButton("br-ext-"+key, "arrow.up.right.square", "Open in System Browser", false).
@@ -543,25 +574,30 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 		})
 		theme.Divider()
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if br.page != nil {
-			ui.Column().Key("br-page-"+key).
-				Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
-				Children(func() {
-					br.page.Show().Grow(1).Fill()
-				})
-		} else {
-			subtitle := "Active URL: " + br.url
-			if br.errMsg != "" {
-				subtitle = br.errMsg
-			}
-			theme.EmptyState("safari", "Embedded Browser", subtitle, func() {
-				paneButton("br-empty-ext-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open External", false).
-					OnClick(func() {
-						c.OpenURL(br.url)
+		// Persistent web page container: only remounts when br.page is created or closed.
+		ui.DynamicOn(func() uint64 { return br.pageGen.Get() }, func(_ uint64) {
+			if br.page != nil {
+				ui.Column().Key("br-page-"+key).
+					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
+					Children(func() {
+						br.page.Show().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 					})
+				return
+			}
+			ui.Dynamic(func() {
+				_ = br.navGen.Get()
+				subtitle := "Active URL: " + br.url
+				if br.errMsg != "" {
+					subtitle = br.errMsg
+				}
+				theme.EmptyState("safari", "Embedded Browser", subtitle, func() {
+					paneButton("br-empty-ext-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open External", false).
+						OnClick(func() {
+							c.OpenURL(br.url)
+						})
+				})
 			})
-		}
+		})
 	})
 
 	return root
@@ -569,21 +605,21 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 
 // --- PaneServicePreview (Localhost listening ports strip + embedded WebView) ---
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type servicePreviewState struct {
 	webView       *mygo.WebView
 	webViewFailed bool
-	webViewErr    string
+	webViewReady  *ui.Signal[bool]
+	webViewErr    *ui.Signal[string]
 
-	ports       []protocol.ListeningPort
-	activePort  int
-	activeURL   string
+	ports       *ui.Signal[[]protocol.ListeningPort]
+	activePort  *ui.Signal[int]
+	activeURL   *ui.Signal[string]
 	lastTabPath string
-	manualPort  string
-	portInput   ui.Handle
+	manualPort  *ui.Signal[string]
+	portInput   ui.Element
 	loading     bool
 	loaded      bool
-	errMsg      string
+	errMsg      *ui.Signal[string]
 }
 
 func (m *Manager) previewStateFor(key string) *servicePreviewState {
@@ -592,7 +628,15 @@ func (m *Manager) previewStateFor(key string) *servicePreviewState {
 	if s, ok := m.previews[key]; ok {
 		return s
 	}
-	s := &servicePreviewState{}
+	s := &servicePreviewState{
+		webViewReady: ui.NewSignal(false),
+		webViewErr:   ui.NewSignal(""),
+		ports:        ui.NewSignalFunc[[]protocol.ListeningPort](nil, nil),
+		activePort:   ui.NewSignal(0),
+		activeURL:    ui.NewSignal(""),
+		manualPort:   ui.NewSignal(""),
+		errMsg:       ui.NewSignal(""),
+	}
 	m.previews[key] = s
 	return s
 }
@@ -601,24 +645,24 @@ func (m *Manager) previewStateFor(key string) *servicePreviewState {
 // PaneServicePreview tab (useful for tests and instant updates).
 func (m *Manager) SetServicePorts(threadID, tabID string, ports []protocol.ListeningPort) {
 	ps := m.previewStateFor(paneKey(threadID, tabID))
-	ps.ports = ports
+	ps.ports.Set(ports)
 	ps.loaded = true
 	ps.loading = false
-	ps.errMsg = ""
-	if ps.activePort == 0 && ps.activeURL == "" && len(ports) > 0 {
+	ps.errMsg.Set("")
+	if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" && len(ports) > 0 {
 		ps.selectPort(ports[0].Port, ports[0].URL)
 	}
 }
 
 func (ps *servicePreviewState) setDirectURL(u string) {
 	u = strings.TrimSpace(u)
-	if u == "" || u == ps.activeURL {
+	if u == "" || u == ps.activeURL.Peek() {
 		return
 	}
-	ps.activePort = 0
-	ps.activeURL = u
+	ps.activePort.Set(0)
+	ps.activeURL.Set(u)
 	if ps.webView != nil && !ps.webView.IsDestroyed() {
-		_ = ps.webView.Page().LoadURL(ps.activeURL)
+		_ = ps.webView.Page().LoadURL(u)
 	}
 }
 
@@ -626,22 +670,26 @@ func (ps *servicePreviewState) selectPort(port int, customURL string) {
 	if port <= 0 {
 		return
 	}
-	ps.activePort = port
+	ps.activePort.Set(port)
+	var u string
 	if strings.TrimSpace(customURL) != "" {
-		ps.activeURL = customURL
+		u = customURL
 	} else {
-		ps.activeURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+		u = fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
+	ps.activeURL.Set(u)
 	if ps.webView != nil && !ps.webView.IsDestroyed() {
-		_ = ps.webView.Page().LoadURL(ps.activeURL)
+		_ = ps.webView.Page().LoadURL(u)
 	}
 }
 
 func (ps *servicePreviewState) ensureWebView(st *state.AppState) {
-	if ps.activeURL == "" {
+	u := ps.activeURL.Peek()
+	if u == "" {
 		return
 	}
 	if ps.webView != nil && !ps.webView.IsDestroyed() {
+		ps.webViewReady.Set(true)
 		return
 	}
 	if ps.webViewFailed {
@@ -651,21 +699,22 @@ func (ps *servicePreviewState) ensureWebView(st *state.AppState) {
 	if win == nil {
 		return
 	}
-	wv, err := win.NewWebView(mygo.WebViewOptions{URL: ps.activeURL})
+	wv, err := win.NewWebView(mygo.WebViewOptions{URL: u})
 	if err != nil {
 		ps.webViewFailed = true
-		ps.webViewErr = err.Error()
+		ps.webViewErr.Set(err.Error())
 		return
 	}
 	ps.webView = wv
+	ps.webViewReady.Set(true)
 }
 
-func (m *Manager) loadListeningPorts(st *state.AppState, ps *servicePreviewState, threadID string) {
+func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *servicePreviewState, threadID string) {
 	if ps.loading {
 		return
 	}
 	ps.loading = true
-	ps.errMsg = ""
+	ps.errMsg.Set("")
 	backend := st.Backend
 	worktree := workspaceRootForThread(st, threadID)
 
@@ -681,16 +730,16 @@ func (m *Manager) loadListeningPorts(st *state.AppState, ps *servicePreviewState
 				loadErr = err
 			}
 		}
-		m.postUI(st, func() {
+		m.postUICtx(c, st, func() {
 			ps.loading = false
 			ps.loaded = true
 			if loadErr != nil {
-				ps.errMsg = loadErr.Error()
+				ps.errMsg.Set(loadErr.Error())
 				return
 			}
 			if len(res.Ports) > 0 {
-				ps.ports = res.Ports
-				if ps.activePort == 0 && ps.activeURL == "" {
+				ps.ports.Set(res.Ports)
+				if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" {
 					ps.selectPort(res.Ports[0].Port, res.Ports[0].URL)
 				}
 			}
@@ -700,52 +749,61 @@ func (m *Manager) loadListeningPorts(st *state.AppState, ps *servicePreviewState
 
 func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
 	c := ui.Current()
-	p := theme.Current()
 	key := paneKey(threadID, tab.ID)
 	ps := m.previewStateFor(key)
 
-	tabPath := strings.TrimSpace(tab.Path)
-	if tabPath == "" && st != nil && st.PreviewURLs != nil && !ps.loaded {
-		tabPath = strings.TrimSpace(st.PreviewURLs[threadID])
-	}
-	if tabPath != "" && tabPath != ps.lastTabPath {
-		ps.lastTabPath = tabPath
-		if port, err := strconv.Atoi(strings.TrimPrefix(tabPath, ":")); err == nil && port > 0 {
-			ps.selectPort(port, "")
-		} else if isSupportedPreviewURL(tabPath) {
-			ps.setDirectURL(tabPath)
-		} else if normalized := state.NormalizeVisualURL(tabPath); isSupportedPreviewURL(normalized) {
-			ps.setDirectURL(normalized)
+	applyTabPath := func(tabPath string) {
+		tabPath = strings.TrimSpace(tabPath)
+		if tabPath == "" && st != nil && st.PreviewURLs != nil && !ps.loaded {
+			tabPath = strings.TrimSpace(st.PreviewURLs[threadID])
+		}
+		if tabPath != "" && tabPath != ps.lastTabPath {
+			ps.lastTabPath = tabPath
+			if port, err := strconv.Atoi(strings.TrimPrefix(tabPath, ":")); err == nil && port > 0 {
+				ps.selectPort(port, "")
+			} else if isSupportedPreviewURL(tabPath) {
+				ps.setDirectURL(tabPath)
+			} else if normalized := state.NormalizeVisualURL(tabPath); isSupportedPreviewURL(normalized) {
+				ps.setDirectURL(normalized)
+			}
 		}
 	}
 
-	isFilePreview := strings.HasPrefix(strings.ToLower(ps.activeURL), "file://") || tab.ResourceID == "visual"
+	applyTabPath(tab.Path)
+	isFilePreview := ui.NewMemo(func() bool {
+		return strings.HasPrefix(strings.ToLower(ps.activeURL.Get()), "file://") || tab.ResourceID == "visual"
+	})
+
 	if !ps.loaded && !ps.loading {
-		if isFilePreview {
+		if isFilePreview.Peek() {
 			ps.loaded = true
 		} else {
-			m.loadListeningPorts(st, ps, threadID)
+			m.loadListeningPorts(c, st, ps, threadID)
 		}
 	}
 	ps.ensureWebView(st)
+	ui.Watch(ps.activeURL.Get, func(_, _ string) {
+		ps.ensureWebView(st)
+	})
 
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	root := ui.Column().Key("pane-preview-"+key).
-		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel))
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
 		// Toolbar: visual artifact header OR localhost port input + Refresh/Reload + Open in Browser
 		paneToolbar("prev-bar-"+key, func() {
-			if isFilePreview {
-				theme.Icon("sparkles", theme.IconControl, p.TextMuted)
-				titleLabel := strings.TrimSpace(tab.Title)
-				if titleLabel == "" || titleLabel == "Preview" {
-					titleLabel = ps.activeURL
-				}
-				if titleLabel == "" {
-					titleLabel = "Interactive Visual"
-				}
-				theme.Label(theme.BodyStrong, titleLabel, p.Text).Grow(1).Shrink(1).SingleLine()
+			ui.Show(isFilePreview, func() {
+				theme.Icon("sparkles", theme.IconControl, style.Palette.TextMuted)
+				dynLabel(theme.BodyStrong, func() string {
+					titleLabel := strings.TrimSpace(tab.Title)
+					if titleLabel == "" || titleLabel == "Preview" {
+						titleLabel = ps.activeURL.Get()
+					}
+					if titleLabel == "" {
+						titleLabel = "Interactive Visual"
+					}
+					return titleLabel
+				}, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
 
 				paneIconButton("prev-refresh-"+key, "arrow.clockwise", "Reload visual", false).
 					OnClick(func() {
@@ -753,105 +811,115 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 							ps.webView.Page().Reload()
 						}
 					})
-			} else {
-				theme.Icon("globe", theme.IconControl, p.TextMuted)
-				urlLabel := ps.activeURL
-				if urlLabel == "" {
-					urlLabel = "Localhost Preview"
-				}
-				theme.Label(theme.Mono, urlLabel, p.Text).Grow(1).Shrink(1).SingleLine()
+			}, func() {
+				theme.Icon("globe", theme.IconControl, style.Palette.TextMuted)
+				dynLabel(theme.Mono, func() string {
+					urlLabel := ps.activeURL.Get()
+					if urlLabel == "" {
+						return "Localhost Preview"
+					}
+					return urlLabel
+				}, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
 
-				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-				inp := theme.Field(c.Key("prev-port-in-"+key), &ps.manualPort, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
-					Bind(&ps.portInput).
-					Placeholder("Port (e.g. 3000)").
-					Width(120)
 				connectManual := func() {
-					raw := strings.TrimSpace(strings.TrimPrefix(ps.manualPort, ":"))
+					raw := strings.TrimSpace(strings.TrimPrefix(ps.manualPort.Peek(), ":"))
 					if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
 						ps.selectPort(port, "")
-						ps.manualPort = ""
+						ps.manualPort.Set("")
 					}
 				}
-				inp.OnSubmit(connectManual)
+				inp := theme.Field(ps.manualPort, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
+					Placeholder("Port (e.g. 3000)").
+					OnSubmit(connectManual)
+				inp.Key("prev-port-in-"+key).
+					Ref(&ps.portInput).
+					Style(style.Width(120))
 				paneIconButton("prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
 
 				paneIconButton("prev-refresh-"+key, "arrow.clockwise", "Refresh listening ports", false).
 					OnClick(func() {
-						m.loadListeningPorts(st, ps, threadID)
+						m.loadListeningPorts(c, st, ps, threadID)
 						if ps.webView != nil && !ps.webView.IsDestroyed() {
 							ps.webView.Page().Reload()
 						}
 					})
-			}
-
-			extBtn := paneIconButton("prev-ext-"+key, "arrow.up.right.square", "Open in Browser", false)
-			if ps.activeURL == "" {
-				extBtn.Disabled(true)
-			}
-			extBtn.OnClick(func() {
-				if ps.activeURL != "" {
-					c.OpenURL(ps.activeURL)
-				}
 			})
+
+			paneIconButton("prev-ext-"+key, "arrow.up.right.square", "Open in Browser", false).
+				Disabled(func() bool { return ps.activeURL.Get() == "" }).
+				OnClick(func() {
+					if u := ps.activeURL.Peek(); u != "" {
+						c.OpenURL(u)
+					}
+				})
 		})
 		theme.Divider()
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if !isFilePreview {
+		ui.Show(func() bool { return !isFilePreview.Get() }, func() {
 			// Discovered listening ports strip
 			ui.Row().Key("prev-ports-strip-"+key).
 				Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.Wrap(true), style.NoShrink(true)).
 				Children(func() {
-					theme.Label(theme.Caption, "Ports", p.TextMuted).Padding(0, theme.Space4)
-					if len(ps.ports) == 0 {
-						theme.Label(theme.Small, "No listening dev servers detected — enter a port above.", p.TextMuted)
-					} else {
-						for _, lp := range ps.ports {
+					theme.Label(theme.Caption, "Ports", style.Color{}).Style(style.Padding(0, theme.Space4))
+					ui.Dynamic(func() {
+						ports := ps.ports.Get()
+						activePort := ps.activePort.Get()
+						if len(ports) == 0 {
+							theme.Label(theme.Small, "No listening dev servers detected — enter a port above.", style.Color{})
+							return
+						}
+						for _, lp := range ports {
 							item := lp
 							label := fmt.Sprintf(":%d", item.Port)
 							if item.Command != "" {
 								label = fmt.Sprintf(":%d %s", item.Port, item.Command)
 							}
-							isSel := ps.activePort == item.Port
+							isSel := activePort == item.Port
 							compactButton(fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", label, isSel).
 								OnClick(func() {
 									ps.selectPort(item.Port, item.URL)
 								})
 						}
-					}
+					})
 				})
 			theme.Divider()
-		}
+		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ps.errMsg != "" {
-			// TODO(mygo 1.0): .Background(p.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12), style.Background(p.DangerSoft)).Children(func() {
-				theme.Label(theme.Small, ps.errMsg, p.DangerInk)
-			})
-		}
+		ui.Show(func() bool { return ps.errMsg.Get() != "" }, func() {
+			paneErrorBanner(ps.errMsg)
+		})
 
-		if ps.activeURL == "" {
-			theme.EmptyState("globe", "Service Preview", "Start a local dev server or enter a localhost port to preview it live.", nil)
-			return
-		}
-
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ps.webView != nil && !ps.webView.IsDestroyed() {
-			ui.WebView(ps.webView).Key("prev-wv-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
-		} else {
-			sub := fmt.Sprintf("Previewing %s (headless placeholder — mounts native WebView in app window)", ps.activeURL)
-			if ps.webViewErr != "" {
-				sub = ps.webViewErr
+		// Persistent WebView or headless/empty placeholder
+		ui.DynamicOn(func() string {
+			u := ps.activeURL.Get()
+			if u == "" {
+				return "empty"
 			}
-			theme.EmptyState("globe", ps.activeURL, sub, func() {
+			if ps.webViewReady.Get() && ps.webView != nil && !ps.webView.IsDestroyed() {
+				return "wv"
+			}
+			return "placeholder:" + u + "|" + ps.webViewErr.Get()
+		}, func(mode string) {
+			if mode == "empty" {
+				theme.EmptyState("globe", "Service Preview", "Start a local dev server or enter a localhost port to preview it live.", nil)
+				return
+			}
+			if mode == "wv" {
+				ui.WebView(ps.webView).Key("prev-wv-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+				return
+			}
+			activeURL := ps.activeURL.Peek()
+			sub := fmt.Sprintf("Previewing %s (headless placeholder — mounts native WebView in app window)", activeURL)
+			if errStr := ps.webViewErr.Peek(); errStr != "" {
+				sub = errStr
+			}
+			theme.EmptyState("globe", activeURL, sub, func() {
 				paneButton("prev-open-browser-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open in Browser", false).
 					OnClick(func() {
-						c.OpenURL(ps.activeURL)
+						c.OpenURL(ps.activeURL.Peek())
 					})
 			})
-		}
+		})
 	})
 
 	return root

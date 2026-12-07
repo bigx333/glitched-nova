@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -222,8 +221,7 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 	}
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
@@ -418,8 +416,7 @@ func TestDiffImmediateSendReviewCommentStillWorks(t *testing.T) {
 	}
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
@@ -467,8 +464,7 @@ func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
 			t.Fatalf("SetDiffPatch failed: %v", err)
 		}
 		tt := ui.NewTester(func() {
-			c := ui.Current()
-			theme.ApplyTheme(c.Theme().Dark, s.Color{})
+			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, tid, diffTab, "side", true)
 		}, 1200, 760)
 
@@ -530,8 +526,7 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 	}
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
@@ -642,8 +637,7 @@ func TestDiffGitPushBusyAndError(t *testing.T) {
 	mgr.SetDiffFiles(tid, diffTab.ID, nil, nil)
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
@@ -743,8 +737,7 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	mgr.SetDiffFiles(tid, diffTab.ID, nil, nil)
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)

@@ -115,7 +115,7 @@ func assertValidRGBA(t *testing.T, img *image.RGBA) {
 	t.Fatalf("rendered image is uniform %v", first)
 }
 
-func renderInBothModes(t *testing.T, view func(c *ui.Context)) (*ui.Tester, *image.RGBA, *image.RGBA) {
+func renderInBothModes(t *testing.T, view func()) (*ui.Tester, *image.RGBA, *image.RGBA) {
 	t.Helper()
 	tt := ui.NewTester(view, 1100, 720)
 	lightImg := tt.Image()
@@ -186,8 +186,7 @@ func TestPaneOverviewHierarchyTodosCrewAndPRs(t *testing.T) {
 
 	tab := state.PaneTab{ID: "tab-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, tab, "side", true)
 	}
 
@@ -233,8 +232,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 
 	// 1. Test PaneFiles outline tree and file click -> PaneFile tab
 	filesView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, filesTab, "side", true)
 	}
 	ttFiles, _, _ := renderInBothModes(t, filesView)
@@ -257,8 +255,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 		"sha-123",
 	)
 	codeView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, codeTab, "side", true)
 	}
 	ttCode, _, _ := renderInBothModes(t, codeView)
@@ -270,8 +267,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	mdTab := state.PaneTab{ID: "tab-md", Kind: state.PaneFile, Title: "README.md", Path: "README.md", Closable: true}
 	mgr.SetFileContent(tid, mdTab.ID, "README.md", "# Nova Workspace\n\nNative **MyGo** panes.\n", "", "sha-md")
 	mdView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, mdTab, "side", true)
 	}
 	ttMD, _, _ := renderInBothModes(t, mdView)
@@ -286,8 +282,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	csvTab := state.PaneTab{ID: "tab-csv", Kind: state.PaneFile, Title: "metrics.csv", Path: "metrics.csv", Closable: true}
 	mgr.SetFileContent(tid, csvTab.ID, "metrics.csv", "Pane,LatencyMs\nDiffs,1.2\nShell,0.8\n", "", "sha-csv")
 	csvView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, csvTab, "side", true)
 	}
 	ttCSV, _, _ := renderInBothModes(t, csvView)
@@ -328,8 +323,7 @@ func TestPaneDiffsPatchSplitAndUnified(t *testing.T) {
 	}
 
 	diffView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 
@@ -372,8 +366,7 @@ func TestPaneShellFallbackAndFindBarToggle(t *testing.T) {
 
 	shellTab := state.PaneTab{ID: "tab-shell", Kind: state.PaneShell, Title: "Shell", Closable: true}
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, shellTab, "side", true)
 	}
 
@@ -416,8 +409,7 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 	// 1. PaneBrowser headless placeholder + omnibox
 	brTab := state.PaneTab{ID: "tab-br", Kind: state.PaneBrowser, Title: "Browser", Path: "https://nova.local/docs", Closable: true}
 	brView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, brTab, "side", true)
 	}
 	ttBr, _, _ := renderInBothModes(t, brView)
@@ -432,8 +424,7 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 		{Port: 8080, Host: "127.0.0.1", URL: "http://127.0.0.1:8080", PID: 5678, Command: "novad"},
 	})
 	spView := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, spTab, "side", true)
 	}
 	ttSp, _, _ := renderInBothModes(t, spView)
@@ -512,8 +503,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 		LastLog:       "==> Running go mod download\nok",
 	})
 	ttSetup, _, _ := renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, setupTab, "side", true)
 	})
 	if !ttSetup.HasText("go mod download") || !ttSetup.HasText("Run Setup again") {
@@ -523,8 +513,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	// 2. PaneTask
 	taskTab := state.PaneTab{ID: "tab-task", Kind: state.PaneTask, Title: "Build Diffs", ResourceID: "task-1", Closable: true}
 	ttTask, _, _ := renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, taskTab, "side", true)
 	})
 	if !ttTask.HasText("Please wire DiffView") || !ttTask.HasText("Open as Tab") {
@@ -534,16 +523,14 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	// 3. PaneSideThread
 	sideTab := state.PaneTab{ID: "tab-side", Kind: state.PaneSideThread, Title: "Explore API", ResourceID: "side-1", Closable: true}
 	renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, sideTab, "side", true)
 	})
 
 	// 4. PanePR + Open Full Page navigation
 	prTab := state.PaneTab{ID: "tab-pr", Kind: state.PanePR, Title: "PR #77", ResourceID: "org/nova#77", Closable: true}
 	ttPR, _, _ := renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, prTab, "side", true)
 	})
 	if !ttPR.HasText("go test") || !ttPR.HasText("Open Full Page") {
@@ -559,8 +546,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	// 5. PaneIssue
 	issTab := state.PaneTab{ID: "tab-iss", Kind: state.PaneIssue, Title: "CAP-19", ResourceID: "iss-1", Closable: true}
 	ttIss, _, _ := renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, issTab, "side", true)
 	})
 	if !ttIss.HasText("CAP-19 · Support CSV table viewer") || !ttIss.HasText("In Progress") {
@@ -570,8 +556,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	// 6. PaneCaptainIssues
 	capTab := state.PaneTab{ID: "tab-cap-iss", Kind: state.PaneCaptainIssues, Title: "Captain issues", ResourceID: tid, Closable: true}
 	ttCap, _, _ := renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, capTab, "side", true)
 	})
 	if !ttCap.HasText("Support CSV table viewer") {
@@ -655,8 +640,7 @@ func TestOverviewTodosPersistenceAddToggleDelete(t *testing.T) {
 
 	tab := state.PaneTab{ID: "tab-ov-persist", Kind: state.PaneOverview, Title: "Overview", Closable: true}
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, tab, "side", true)
 	}
 	tt := ui.NewTester(view, 960, 720)
@@ -703,8 +687,7 @@ func TestCSVTableColumnSortingAscendingAndDescending(t *testing.T) {
 	mgr.SetFileContent(tid, csvTab.ID, "bench.csv", "Pane,LatencyMs\nDiffs,12.5\nShell,0.8\nFiles,2.4\n", "", "sha-bench")
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, csvTab, "side", true)
 	}
 	tt := ui.NewTester(view, 960, 640)
@@ -775,8 +758,7 @@ func TestPanePreviewAcceptsFileURLVisualArtifact(t *testing.T) {
 	tab := *leaf.ActiveTab()
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, tab, leaf.ID, true)
 	}
 	tt, _, _ := renderInBothModes(t, view)
@@ -856,8 +838,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	// 1. PaneFiles forwards HostID on fs.list and renders remote entries cleanly.
 	filesTab := state.PaneTab{ID: "tab-docker-files", Kind: state.PaneFiles, Title: "Files", Closable: true}
 	ttFiles := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, filesTab, "side", true)
 	}, 1000, 700)
 
@@ -914,8 +895,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	// 3. Opening PaneFile forwards HostID on fs.read and on Save (fs.write).
 	fileTab := state.PaneTab{ID: "tab-docker-main", Kind: state.PaneFile, Title: "main.go", Path: "src/main.go", Closable: true}
 	ttFile := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, fileTab, "side", true)
 	}, 1000, 700)
 
@@ -955,6 +935,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	const dockerRoot2 = "/root/.glitched-nova/scratch/scratch-xyz"
 	st.Threads[0].HostID = dockerHostID2
 	st.Threads[0].WorktreePath = dockerRoot2
+	st.Touch(state.DomainThreads)
 	waitUntil(t, ttFiles, "fs.list reload after switching host/root", func() bool {
 		backend.mu.Lock()
 		defer backend.mu.Unlock()
@@ -1021,8 +1002,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	ovTab := state.PaneTab{ID: "tab-docker-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
 	st.Threads[0].HostID = dockerHostID
 	ttOv, _, _ := renderInBothModes(t, func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, ovTab, "side", true)
 	})
 	if !ttOv.HasText("Docker Sandbox") {

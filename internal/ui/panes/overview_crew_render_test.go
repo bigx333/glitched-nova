@@ -101,7 +101,7 @@ func saveProof(t *testing.T, name string, img *image.RGBA) {
 	}
 }
 
-func crewView(mgr *panes.Manager, st *state.AppState, tid string) func(c *ui.Context) {
+func crewView(mgr *panes.Manager, st *state.AppState, tid string) func() {
 	tab := state.PaneTab{ID: "tab-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
 	return func() {
 		theme.ApplyTheme(true, s.Color{})
@@ -148,6 +148,7 @@ func TestOverviewShowsSubagentCrewLive(t *testing.T) {
 	be.crew[0].Status = protocol.ThreadStatusIdle
 	be.mu.Unlock()
 	st.ThreadsSeq++
+	st.Touch(state.DomainThreads)
 	pump(tt, func() bool { return !tt.HasText("1 working") })
 	// The "working" status badge only exists on the crew row (Captain is idle).
 	if tt.HasText("1 working") || tt.HasText("working") {
@@ -160,6 +161,7 @@ func TestOverviewShowsSubagentCrewLive(t *testing.T) {
 	be.crewErr = errors.New("hub unreachable")
 	be.mu.Unlock()
 	st.ThreadsSeq++
+	st.Touch(state.DomainThreads)
 	pump(tt, func() bool { return tt.HasText("Couldn't load crew: hub unreachable") })
 	if !tt.HasText("Couldn't load crew: hub unreachable") || !tt.HasText("OK-215: fix deferred minors (no push)") {
 		t.Fatalf("expected error shown with stale row; texts=%q", tt.Texts())

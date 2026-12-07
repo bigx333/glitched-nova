@@ -12,6 +12,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // scriptedPullsBackend answers pr.list with the current pulls or error, and
@@ -61,8 +62,9 @@ type overviewRefreshHarness struct {
 	backend *scriptedPullsBackend
 	m       *Manager
 	tt      *ui.Tester
+	ctx     *ui.Context
 	// visible lists the threads whose Overview renders, side by side.
-	visible []string
+	visible *ui.Signal[[]string]
 }
 
 // newOverviewRefreshHarness renders t1's Overview (t1 and t2 share project
@@ -77,7 +79,7 @@ func newOverviewRefreshHarness(t *testing.T, setup ...func(b *scriptedPullsBacke
 // given threads' Overviews visible at the first frame.
 func newOverviewRefreshHarnessShowing(t *testing.T, visible []string, setup ...func(b *scriptedPullsBackend)) *overviewRefreshHarness {
 	t.Helper()
-	h := &overviewRefreshHarness{t: t, visible: visible}
+	h := &overviewRefreshHarness{t: t, visible: ui.NewSignalFunc(visible, nil)}
 	h.st = state.NewAppState(nil)
 	h.st.Threads = testThreads()
 	h.backend = &scriptedPullsBackend{pulls: []protocol.PullRequest{testPull(protocol.PullStateOpen)}}
@@ -89,11 +91,12 @@ func newOverviewRefreshHarnessShowing(t *testing.T, visible []string, setup ...f
 	t.Cleanup(h.m.Close)
 	tab := state.PaneTab{ID: "ov", Kind: state.PaneOverview, Title: "Overview"}
 	h.tt = ui.NewTester(func() {
+		h.ctx = ui.Current()
+		theme.ApplySystemTheme(theme.Overrides{})
 		ui.Row().Key("panes").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			for _, id := range h.visible {
-				// TODO(mygo 1.0): RenderPane no longer takes a context: give the key to the element it makes with .Key
-				h.m.RenderPane(h.st, id, tab, "side", true)
-			}
+			ui.For(h.visible.Get, func(id string) string { return id }, func(id string) {
+				h.m.RenderPane(h.st, id, tab, "side", true).Key(id)
+			})
 		})
 	}, 1800, 900)
 	return h
@@ -107,7 +110,7 @@ func testThreads() []protocol.Thread {
 }
 
 func (h *overviewRefreshHarness) show(ids ...string) {
-	h.visible = ids
+	h.visible.Set(ids)
 	h.tt.Frame()
 }
 
@@ -142,7 +145,7 @@ func (h *overviewRefreshHarness) wantCalls(n int, what string) {
 // advanceTo moves the clock to off past at; negative off stops short of it.
 // Answers are stamped when they land, so tests time from those stamps.
 func (h *overviewRefreshHarness) advanceTo(at time.Time, off time.Duration) {
-	h.tt.Advance(at.Add(off).Sub(h.tt.Now()))
+	h.tt.Advance(at.Add(off).Sub(h.ctx.Now()))
 }
 
 // sinceFetch moves the clock to d (plus off) after the project's last success.
@@ -310,7 +313,7 @@ func TestOverviewLinkedPRsNoRefreshWhileWindowInactive(t *testing.T) {
 	h.setPull(protocol.PullStateMerged)
 	h.tt.Advance(10 * time.Minute)
 	h.wantCalls(1, "window inactive")
-	if h.tt.FramePending() {
+	if h.tt.FrameRequested() {
 		t.Fatal("inactive window still has a frame scheduled")
 	}
 
@@ -353,7 +356,7 @@ func TestOverviewLinkedPRsInitialLoadWhileInactive(t *testing.T) {
 
 	close(gate)
 	h.waitFor("linked PR without activation", func() bool { return h.tt.HasText("#7 Feature") })
-	if h.tt.FramePending() {
+	if h.tt.FrameRequested() {
 		t.Fatal("inactive window scheduled a refresh after the initial load")
 	}
 	h.tt.Advance(10 * time.Minute)
@@ -376,7 +379,7 @@ func TestOverviewLinkedPRsFailedInitialLoadWhileInactive(t *testing.T) {
 
 	h.advanceTo(h.st.ProjectPullsSync("proj").RetryAt, 10*time.Second)
 	h.wantCalls(1, "retry while inactive")
-	if h.tt.FramePending() {
+	if h.tt.FrameRequested() {
 		t.Fatal("inactive window scheduled a retry")
 	}
 
@@ -475,6 +478,7 @@ func TestOverviewLinkedPRsResetOnHubSwitch(t *testing.T) {
 	// A new hub may answer: the stopped state does not carry over.
 	h.st.ResetForHubSwitch()
 	h.st.Threads = testThreads()
+	h.st.Touch(state.DomainData, state.DomainThreads)
 	gate := make(chan struct{})
 	h.backend.set(func(b *scriptedPullsBackend) { b.err = nil; b.gate = gate })
 	h.tt.Frame()
