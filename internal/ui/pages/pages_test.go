@@ -1099,40 +1099,46 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	// 1. Threads Directory + Multi-select BulkBar + Grouping
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	renderBothModes(t, tt, st, "Threads Directory", "Native shell foundation")
-	pg.Threads.Selected["th-1"] = true
-	pg.Threads.Grouping = 1
+	pg.Threads.Selected.Add("th-1")
+	if err := tt.Click("Projects"); err != nil {
+		t.Fatalf("click Projects grouping: %v", err)
+	}
 	renderBothModes(t, tt, st, "Threads BulkBar+Projects", "1 selected")
-	pg.Threads.Grouping = 2
+	if err := tt.Click("Folders"); err != nil {
+		t.Fatalf("click Folders grouping: %v", err)
+	}
 	tt.Frame()
 
 	// 2. Issues: List View + BulkBar + Slide-in Detail Panel + Kanban Board View
 	st.Navigate(state.Route{Kind: state.RouteIssues})
-	pg.Issues.ViewMode = 0
+	pg.Issues.SetViewMode(0)
 	renderBothModes(t, tt, st, "Issues List", "Build Kanban drag and drop")
 
-	pg.Issues.Selected["iss-1"] = true
+	pg.Issues.Selected.Add("iss-1")
 	renderBothModes(t, tt, st, "Issues BulkBar", "Set Status")
-	clear(pg.Issues.Selected)
+	pg.Issues.Selected.Clear()
 
-	pg.Issues.SelectedIssueID = "iss-1"
+	pg.Issues.SelectedIssueID.Set("iss-1")
 	renderBothModes(t, tt, st, "Issues Detail Panel", "Issue Detail")
 
-	pg.Issues.ViewMode = 1
+	if err := tt.Click("Board"); err != nil {
+		t.Fatalf("click Board view mode: %v", err)
+	}
 	renderBothModes(t, tt, st, "Issues Kanban Board", "In Progress")
 
 	// 3. Pull Requests: List View + Detail (Overview, Guide, Diff + ChatWithNova)
 	st.Navigate(state.Route{Kind: state.RoutePulls})
-	pg.Pulls.SelectedPullID = ""
+	pg.Pulls.SelectedPullID.Set("")
 	renderBothModes(t, tt, st, "Pulls List", "feat: native full-parity pages")
 
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	renderBothModes(t, tt, st, "Pull Detail Overview", "Squash & Merge")
 
-	pg.Pulls.DetailTab = "guide"
+	pg.Pulls.DetailTab.Set("guide")
 	renderBothModes(t, tt, st, "Pull Detail Guide", "Structured PR Walkthrough")
 
-	pg.Pulls.DetailTab = "diff"
-	pg.Pulls.ChatPanelOpen = true
+	pg.Pulls.DetailTab.Set("diff")
+	pg.Pulls.ChatPanelOpen.Set(true)
 	renderBothModes(t, tt, st, "Pull Detail Diff+Chat", "internal/ui/pages/pulls.go")
 
 	// 4. Automations: List + Templates + AutomationEditor + Run History
@@ -1145,16 +1151,18 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	// 5. Unified Drive: Files, Memory, Skills, MCP Servers + legacy RouteMemory & RouteExplore delegation
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	renderBothModes(t, tt, st, "Drive Editor+History", "Volume History")
-	pg.Drive.PreviewMode = true
+	pg.Drive.PreviewMode.Set(true)
 	tt.Frame()
 
 	st.Navigate(state.Route{Kind: state.RouteMemory})
 	renderBothModes(t, tt, st, "Legacy RouteMemory -> Drive Memory", "Go & MyGo Coding Style")
 
-	st.Navigate(state.Route{Kind: state.RouteExplore})
 	pg.Explore.ActiveTab = 0
+	st.Navigate(state.Route{Kind: state.RouteExplore})
 	renderBothModes(t, tt, st, "Legacy RouteExplore -> Drive Skills", "mygo-maintenance")
-	pg.Explore.ActiveTab = 1
+	if err := tt.Click("MCP Servers (1)"); err != nil {
+		t.Fatalf("click Drive MCP Servers: %v", err)
+	}
 	renderBothModes(t, tt, st, "Legacy RouteExplore -> Drive MCP", "Starter local MCP templates")
 
 	// 9. Settings sections (mcp & skills redirect cleanly to Drive; Themes live in Appearance)
@@ -1188,7 +1196,22 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	// Verify SettingsSearch highlighting works cleanly without panics
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	st.Sidebar.SettingsSearch = "editor"
+	st.Touch(state.DomainSidebar)
 	renderBothModes(t, tt, st, "Settings/search-highlight", "Filtering: editor")
+	assertReactiveHygiene(t, tt)
+}
+
+func assertReactiveHygiene(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
 }
 
 func TestPagesInteractiveModalsAndFlows(t *testing.T) {
@@ -1203,31 +1226,31 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 
 	// New Issue modal renders cleanly
 	st.Navigate(state.Route{Kind: state.RouteIssues})
-	pg.Issues.NewModalOpen = true
+	pg.Issues.NewModalOpen.Set(true)
 	tt.Frame()
 	if !tt.HasText("Create Issue") {
 		t.Fatalf("expected New Issue modal to render; texts=%q", tt.Texts())
 	}
-	pg.Issues.NewModalOpen = false
+	pg.Issues.NewModalOpen.Set(false)
 
 	// New PR modal renders cleanly
 	st.Navigate(state.Route{Kind: state.RoutePulls})
-	pg.Pulls.NewModalOpen = true
+	pg.Pulls.NewModalOpen.Set(true)
 	tt.Frame()
 	if !tt.HasText("Open as Draft PR") {
 		t.Fatalf("expected New PR modal to render; texts=%q", tt.Texts())
 	}
-	pg.Pulls.NewModalOpen = false
+	pg.Pulls.NewModalOpen.Set(false)
 
 	// Drive New File modal renders cleanly
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	tt.Frame()
-	pg.Drive.NewFileModal = true
+	pg.Drive.NewFileModal.Set(true)
 	tt.Frame()
 	if !tt.HasText("Create File") {
 		t.Fatalf("expected New Drive File modal to render; texts=%q", tt.Texts())
 	}
-	pg.Drive.NewFileModal = false
+	pg.Drive.NewFileModal.Set(false)
 
 	// Clicking Check Permissions in Notifications exercises permissionflow hook
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "notifications"})
@@ -1246,7 +1269,7 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 
 	// Usage chart selection renders real data when populated
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
-	pg.Settings.SelectedDayIdx = 3
+	pg.Settings.SelectedDayIdx.Set(3)
 	tt.Frame()
 	if !tt.HasText("Thu: 410.0K tokens ($1.44)") {
 		t.Fatalf("expected selected day summary badge in Usage chart; texts=%q", tt.Texts())
@@ -1310,8 +1333,10 @@ func TestPullsRealRPCWiring(t *testing.T) {
 
 	// Submit Approve review -> pr.review with RepoPath
 	st.Toasts = nil
-	pg.Pulls.ReviewEvent = 1 // Approve
-	pg.Pulls.ReviewDraft = "LGTM"
+	if err := tt.Click("Approve"); err != nil {
+		t.Fatalf("click Approve review event: %v", err)
+	}
+	pg.Pulls.ReviewDraft.Set("LGTM")
 	tt.Frame()
 	if err := tt.Click("Submit Review"); err != nil {
 		t.Fatalf("click Submit Review: %v", err)
@@ -1322,8 +1347,8 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	}
 
 	// ChatWithNova -> real CreateThread using daemon-returned Thread.ID
-	pg.Pulls.ChatPanelOpen = true
-	pg.Pulls.ChatPromptDraft = "Check edge cases"
+	pg.Pulls.ChatPanelOpen.Set(true)
+	pg.Pulls.ChatPromptDraft.Set("Check edge cases")
 	tt.Frame()
 	if err := tt.Click("Open in Thread"); err != nil {
 		t.Fatalf("click Open in Thread: %v", err)
@@ -1337,10 +1362,10 @@ func TestPullsRealRPCWiring(t *testing.T) {
 
 	// New PR -> pr.create with RepoPath + ListPulls refresh + daemon PR ID
 	st.Navigate(state.Route{Kind: state.RoutePulls})
-	pg.Pulls.SelectedPullID = ""
-	pg.Pulls.NewModalOpen = true
-	pg.Pulls.NewTitle = "fix: real PR creation"
-	pg.Pulls.NewHead = "fix/pr"
+	pg.Pulls.SelectedPullID.Set("")
+	pg.Pulls.NewModalOpen.Set(true)
+	pg.Pulls.NewTitle.Set("fix: real PR creation")
+	pg.Pulls.NewHead.Set("fix/pr")
 	tt.Frame()
 	if err := tt.Click("Create PR"); err != nil {
 		t.Fatalf("click Create PR: %v", err)
@@ -1352,8 +1377,8 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if len(bk.listPulls) == 0 {
 		t.Fatalf("expected ListPulls refresh after pr.create")
 	}
-	if pg.Pulls.SelectedPullID != "org/nova#99" {
-		t.Fatalf("expected daemon-returned PR ID org/nova#99, got %q", pg.Pulls.SelectedPullID)
+	if pg.Pulls.SelectedPullID.Peek() != "org/nova#99" {
+		t.Fatalf("expected daemon-returned PR ID org/nova#99, got %q", pg.Pulls.SelectedPullID.Peek())
 	}
 }
 
@@ -1408,6 +1433,7 @@ func TestDriveRealRPCWiring(t *testing.T) {
 	}
 	st.DriveVolumes[0].CurrentVersion = 2
 	pg.Drive.Versions["vol-user-1"] = bk.driveVersions["vol-user-1"]
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if err := tt.Click("Restore"); err != nil {
 		t.Fatalf("click Restore: %v", err)
@@ -1428,8 +1454,8 @@ func TestDriveRealRPCWiring(t *testing.T) {
 	}
 
 	// New Volume uses daemon-returned volume ID
-	pg.Drive.NewVolModal = true
-	pg.Drive.NewVolName = "Specs Drive"
+	pg.Drive.NewVolModal.Set(true)
+	pg.Drive.NewVolName.Set("Specs Drive")
 	tt.Frame()
 	if err := tt.Click("Create"); err != nil {
 		t.Fatalf("click Create volume: %v", err)
@@ -1437,8 +1463,8 @@ func TestDriveRealRPCWiring(t *testing.T) {
 	if !bk.hasCall(protocol.MethodDriveVolumeCreate) {
 		t.Fatalf("expected drive.volumeCreate RPC call")
 	}
-	if len(pg.Drive.SelectedVolID) < 11 || pg.Drive.SelectedVolID[:11] != "vol-daemon-" {
-		t.Fatalf("expected daemon-returned volume ID, got %q", pg.Drive.SelectedVolID)
+	if selVol := pg.Drive.SelectedVolID.Peek(); len(selVol) < 11 || selVol[:11] != "vol-daemon-" {
+		t.Fatalf("expected daemon-returned volume ID, got %q", selVol)
 	}
 }
 
@@ -1480,6 +1506,7 @@ func TestAutomationsRealRPCWiring(t *testing.T) {
 	if !bk.hasCall(protocol.MethodAutomationCancelRun) {
 		t.Fatalf("expected automation.cancelRun RPC call")
 	}
+	assertReactiveHygiene(t, tt)
 }
 
 func TestAutomationsAccessPicker(t *testing.T) {
@@ -1602,7 +1629,7 @@ func TestAutomationsAccessPicker(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected Name label in new automation editor; texts=%q", tt.Texts())
 		}
-		tt.ClickAt(nameRect.X+40, nameRect.Y+nameRect.H+16)
+		tt.ClickAt(ui.Point{X: nameRect.X + 40, Y: nameRect.Y + nameRect.H + 16})
 		tt.Type("Nightly Security Audit")
 		tt.Frame()
 
@@ -1663,7 +1690,7 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add comment -> calls issue.addComment and appends daemon ID
-	pg.Issues.CommentDraft = "New daemon comment"
+	pg.Issues.CommentDraft.Set("New daemon comment")
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatalf("click Comment: %v", err)
@@ -1673,8 +1700,8 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add relation -> calls issue.relationAdd
-	pg.Issues.NewRelationTargetID = "iss-2"
-	pg.Issues.NewRelationKind = protocol.IssueRelationRelated
+	pg.Issues.NewRelationTargetID.Set("iss-2")
+	pg.Issues.NewRelationKind.Set(protocol.IssueRelationRelated)
 	tt.Frame()
 	if err := tt.Click("Add Relation"); err != nil {
 		t.Fatalf("click Add Relation: %v", err)
@@ -1692,9 +1719,9 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// New Issue -> uses daemon-returned Issue ID & Code
-	pg.Issues.SelectedIssueID = ""
-	pg.Issues.NewModalOpen = true
-	pg.Issues.NewTitle = "Daemon backed issue"
+	pg.Issues.SelectedIssueID.Set("")
+	pg.Issues.NewModalOpen.Set(true)
+	pg.Issues.NewTitle.Set("Daemon backed issue")
 	tt.Frame()
 	if err := tt.Click("Create Issue"); err != nil {
 		t.Fatalf("click Create Issue: %v", err)
@@ -1702,14 +1729,14 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	if !bk.hasCall(protocol.MethodIssueCreate) {
 		t.Fatalf("expected issue.create RPC call")
 	}
-	if pg.Issues.SelectedIssueID[:11] != "iss-daemon-" {
-		t.Fatalf("expected daemon-returned issue ID, got %q", pg.Issues.SelectedIssueID)
+	if selIss := pg.Issues.SelectedIssueID.Peek(); len(selIss) < 11 || selIss[:11] != "iss-daemon-" {
+		t.Fatalf("expected daemon-returned issue ID, got %q", selIss)
 	}
 
 	// BulkBar in List view -> Archive invokes daemon RPC
-	pg.Issues.SelectedIssueID = ""
-	pg.Issues.ViewMode = 0
-	pg.Issues.Selected["iss-1"] = true
+	pg.Issues.SelectedIssueID.Set("")
+	pg.Issues.SetViewMode(0)
+	pg.Issues.Selected.Add("iss-1")
 	tt.Frame()
 	if err := tt.Click("Archive"); err != nil {
 		t.Fatalf("click IssuesBulkBar Archive: %v", err)
@@ -1744,8 +1771,8 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	}, 1440, 1280)
 
 	// 1. Explore MCP Probe inspects actual error response (does NOT force "ready")
-	st.Navigate(state.Route{Kind: state.RouteExplore})
 	pg.Explore.ActiveTab = 1
+	st.Navigate(state.Route{Kind: state.RouteExplore})
 	tt.Frame()
 	if err := tt.Click("Probe"); err != nil {
 		t.Fatalf("click Explore Probe: %v", err)
@@ -1824,6 +1851,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	st.Modal.OnConfirm()
 	st.Modal = nil
 	st.Toasts = nil
+	st.Touch(state.DomainModal, state.DomainToasts)
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodWorktreeDelete) {
 		t.Fatalf("expected worktree.delete RPC call after confirm")
@@ -1844,7 +1872,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if tt.HasText("Refactor local daemon IPC") || !tt.HasText("Real scanned session") {
 		t.Fatalf("expected only scanned sessions, no hardcoded demo rows; texts=%q", tt.Texts())
 	}
-	pg.Settings.ImportSelected["cand-real-1"] = true
+	pg.Settings.ImportSelected.Add("cand-real-1")
 	tt.Frame()
 	if err := tt.Click("Import Selected (1)"); err != nil {
 		t.Fatalf("click Import Selected: %v", err)
@@ -1875,7 +1903,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 
 	// 6. Settings Threads ArchiveIdleDays persists via UpdateSettings
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "threads"})
-	pg.Settings.ArchiveIdleDays = "14"
+	pg.Settings.ArchiveIdleDays.Set("14")
 	tt.Frame()
 	beforeSettings = len(bk.updateSettings)
 	if err := tt.Click("Save Thread Settings"); err != nil {
@@ -1887,7 +1915,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 
 	// 7. Settings Issue States create/delete persists via daemon RPCs
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "issue-states"})
-	pg.Settings.NewStateName = "In Review"
+	pg.Settings.NewStateName.Set("In Review")
 	tt.Frame()
 	if err := tt.Click("Add State"); err != nil {
 		t.Fatalf("click Add State: %v", err)
@@ -1914,7 +1942,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 
 	// 9. Threads BulkBar "Unfiled" persists via folder.unassignThread
 	st.Navigate(state.Route{Kind: state.RouteThreads})
-	pg.Threads.Selected["th-1"] = true
+	pg.Threads.Selected.Add("th-1")
 	tt.Frame()
 	if err := tt.Click("Move to Folder"); err != nil {
 		t.Fatalf("click Move to Folder: %v", err)
@@ -2097,7 +2125,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if _, ok := tt.Find("Sandbox provider"); !ok {
 		t.Fatalf("expected Sandbox provider selector in Create new sandbox; texts=%q", tt.Texts())
 	}
-	pg.Settings.NewSandboxName = "boat-api"
+	pg.Settings.NewSandboxName.Set("boat-api")
 	tt.Frame()
 	if err := tt.Click("Create sandbox"); err != nil {
 		t.Fatalf("click Create sandbox: %v", err)
@@ -2303,9 +2331,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 		t.Fatalf("click Connect to VPS / Remote Hub: %v", err)
 	}
 	tt.Frame()
-	pg.Settings.HubDraftAddress = "https://vps.tailnet:3773"
-	pg.Settings.HubDraftName = "prod-vps"
-	pg.Settings.HubDraftPairingCode = "NOVA-1234-5678"
+	pg.Settings.HubDraftAddress.Set("https://vps.tailnet:3773")
+	pg.Settings.HubDraftName.Set("prod-vps")
+	pg.Settings.HubDraftPairingCode.Set("NOVA-1234-5678")
 	tt.Frame()
 
 	if err := tt.Click("Test hub"); err != nil {
@@ -2359,8 +2387,10 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if browseCalled {
 		t.Fatalf("OnBrowseFolder must never be invoked on remote VPS hub")
 	}
-	pg.Settings.NewProjectMode = 1
-	pg.Settings.CloneRepoURL = "https://github.com/org/vps-app.git"
+	if err := tt.Click("Clone Git URL"); err != nil {
+		t.Fatalf("click Clone Git URL: %v", err)
+	}
+	pg.Settings.CloneRepoURL.Set("https://github.com/org/vps-app.git")
 	tt.Frame()
 	if err := tt.Click("Clone & Link"); err != nil {
 		t.Fatalf("click Clone & Link: %v", err)
@@ -2406,10 +2436,15 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		capturedPal       theme.Palette
 	)
 	tt := ui.NewTester(func() {
+		c := ui.Current()
 		shell.RootView(st, routes)
-		capturedThemeBg = s.Palette.Background
-		capturedThemeSurf = s.Palette.Surface
-		capturedPal = theme.Current()
+		ui.Effect(func() {
+			_ = st.Track(state.DomainTheme)
+			t := c.Theme()
+			capturedThemeBg = t.Background
+			capturedThemeSurf = t.Surface
+			capturedPal = theme.Current()
+		})
 	}, 1440, 1000)
 
 	// 1. Navigate to Settings -> Appearance and apply Forest Pine (#111917 bg / #18221F surface / #10B981 accent).
@@ -2498,11 +2533,11 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 			t.Fatalf("expected native ColorWell %q inside folded Custom theme panel; texts=%q", wellLabel, tt.Texts())
 		}
 	}
-	pg.Settings.CustomThemeName = "Deep Ocean"
-	pg.Settings.CustomThemeAccent = "#38bdf8"
-	pg.Settings.CustomThemeBackground = "#0b192c"
-	pg.Settings.CustomThemeSurface = "#12263f"
-	pg.Settings.CustomThemeMode = 1
+	pg.Settings.CustomThemeName.Set("Deep Ocean")
+	pg.Settings.CustomThemeAccent.Set("#38bdf8")
+	pg.Settings.CustomThemeBackground.Set("#0b192c")
+	pg.Settings.CustomThemeSurface.Set("#12263f")
+	pg.Settings.CustomThemeMode.Set(1)
 	tt.Frame()
 
 	if err := tt.Click("Apply & Save"); err != nil {
@@ -2534,7 +2569,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") || capturedPal.Accent != s.Hex("#8b7cf6") {
 		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
 	}
-	if pg.Settings.CustomThemeOpen {
+	if pg.Settings.CustomThemeOpen.Peek() {
 		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched preset")
 	}
 
@@ -2701,7 +2736,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 		t.Fatalf("expected skills.sh result card details; texts=%q", tt.Texts())
 	}
 
-	pg.Explore.RegistryQuery = "react"
+	pg.Explore.RegistryQuery.Set("react")
 	tt.Frame()
 	if err := tt.Click("Search"); err != nil {
 		t.Fatalf("click Search: %v", err)
@@ -2723,7 +2758,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 	}
 
 	// 7. Direct install via skills.sh URL.
-	pg.Explore.RegistryQuery = "https://skills.sh/acme/tools/lint-guard"
+	pg.Explore.RegistryQuery.Set("https://skills.sh/acme/tools/lint-guard")
 	tt.Frame()
 	if err := tt.Click("Direct install"); err != nil {
 		t.Fatalf("click Direct install: %v", err)
@@ -2887,22 +2922,22 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 			t.Fatalf("expected %q in Settings -> Instructions; texts=%q", want, tt.Texts())
 		}
 	}
-	if pg.Settings.CaptainPromptDraft != protocol.DefaultCaptainRolePrompt {
-		t.Fatalf("expected default CaptainPromptDraft loaded, got %q", pg.Settings.CaptainPromptDraft)
+	if pg.Settings.CaptainPromptDraft.Peek() != protocol.DefaultCaptainRolePrompt {
+		t.Fatalf("expected default CaptainPromptDraft loaded, got %q", pg.Settings.CaptainPromptDraft.Peek())
 	}
-	if pg.Settings.CrewPromptDraft != protocol.DefaultCrewRolePrompt {
-		t.Fatalf("expected default CrewPromptDraft loaded, got %q", pg.Settings.CrewPromptDraft)
+	if pg.Settings.CrewPromptDraft.Peek() != protocol.DefaultCrewRolePrompt {
+		t.Fatalf("expected default CrewPromptDraft loaded, got %q", pg.Settings.CrewPromptDraft.Peek())
 	}
 
 	// Default mode is rendered Markdown Preview (no raw "## " heading syntax, no TextArea yet).
-	if pg.Settings.CaptainPromptMode != 0 || pg.Settings.CrewPromptMode != 0 {
-		t.Fatalf("expected Preview mode (0) by default, got cap=%d crew=%d", pg.Settings.CaptainPromptMode, pg.Settings.CrewPromptMode)
+	if pg.Settings.CaptainPromptMode.Peek() != 0 || pg.Settings.CrewPromptMode.Peek() != 0 {
+		t.Fatalf("expected Preview mode (0) by default, got cap=%d crew=%d", pg.Settings.CaptainPromptMode.Peek(), pg.Settings.CrewPromptMode.Peek())
 	}
-	capToggle, ok := tt.Access("Captain prompt view mode")
+	capToggle, ok := tt.AccessNamed("Captain prompt view mode")
 	if !ok {
 		t.Fatalf("expected Captain prompt view mode segmented control")
 	}
-	crewToggle, ok := tt.Access("Crew prompt view mode")
+	crewToggle, ok := tt.AccessNamed("Crew prompt view mode")
 	if !ok {
 		t.Fatalf("expected Crew prompt view mode segmented control")
 	}
@@ -2924,19 +2959,19 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	}
 
 	// Switch both Captain and Crew cards to Edit mode via their segmented toggles.
-	tt.ClickAt(capToggle.Bounds.X+capToggle.Bounds.W*0.75, capToggle.Bounds.Y+capToggle.Bounds.H*0.5)
+	tt.ClickAt(ui.Point{X: capToggle.Bounds.X + capToggle.Bounds.W*0.75, Y: capToggle.Bounds.Y + capToggle.Bounds.H*0.5})
 	tt.Frame()
-	if pg.Settings.CaptainPromptMode != 1 {
-		t.Fatalf("expected CaptainPromptMode=1 (Edit) after clicking Edit segment, got %d", pg.Settings.CaptainPromptMode)
+	if pg.Settings.CaptainPromptMode.Peek() != 1 {
+		t.Fatalf("expected CaptainPromptMode=1 (Edit) after clicking Edit segment, got %d", pg.Settings.CaptainPromptMode.Peek())
 	}
-	crewToggle, ok = tt.Access("Crew prompt view mode")
+	crewToggle, ok = tt.AccessNamed("Crew prompt view mode")
 	if !ok {
 		t.Fatalf("expected Crew prompt view mode segmented control after Captain switch")
 	}
-	tt.ClickAt(crewToggle.Bounds.X+crewToggle.Bounds.W*0.75, crewToggle.Bounds.Y+crewToggle.Bounds.H*0.5)
+	tt.ClickAt(ui.Point{X: crewToggle.Bounds.X + crewToggle.Bounds.W*0.75, Y: crewToggle.Bounds.Y + crewToggle.Bounds.H*0.5})
 	tt.Frame()
-	if pg.Settings.CrewPromptMode != 1 {
-		t.Fatalf("expected CrewPromptMode=1 (Edit) after clicking Edit segment, got %d", pg.Settings.CrewPromptMode)
+	if pg.Settings.CrewPromptMode.Peek() != 1 {
+		t.Fatalf("expected CrewPromptMode=1 (Edit) after clicking Edit segment, got %d", pg.Settings.CrewPromptMode.Peek())
 	}
 
 	// Edit mode exposes both TextAreas AND live Markdown previews below them.
@@ -2951,8 +2986,8 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	}
 
 	// Save custom Markdown Captain & Crew prompts and verify live preview + UpdateSettings persistence.
-	pg.Settings.CaptainPromptDraft = "## Custom Captain Policy\nDelegate **aggressively**."
-	pg.Settings.CrewPromptDraft = "## Custom Crew Policy\nVerify **every build**."
+	pg.Settings.CaptainPromptDraft.Set("## Custom Captain Policy\nDelegate **aggressively**.")
+	pg.Settings.CrewPromptDraft.Set("## Custom Crew Policy\nVerify **every build**.")
 	tt.Frame()
 	for _, want := range []string{"Custom Captain Policy", "Custom Crew Policy"} {
 		if !tt.HasText(want) {
@@ -2987,11 +3022,11 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	}
 
 	// Switch back to Preview mode and verify rendered Markdown without TextArea.
-	capToggle, _ = tt.Access("Captain prompt view mode")
-	tt.ClickAt(capToggle.Bounds.X+capToggle.Bounds.W*0.25, capToggle.Bounds.Y+capToggle.Bounds.H*0.5)
+	capToggle, _ = tt.AccessNamed("Captain prompt view mode")
+	tt.ClickAt(ui.Point{X: capToggle.Bounds.X + capToggle.Bounds.W*0.25, Y: capToggle.Bounds.Y + capToggle.Bounds.H*0.5})
 	tt.Frame()
-	if pg.Settings.CaptainPromptMode != 0 {
-		t.Fatalf("expected CaptainPromptMode=0 (Preview) after clicking Preview segment, got %d", pg.Settings.CaptainPromptMode)
+	if pg.Settings.CaptainPromptMode.Peek() != 0 {
+		t.Fatalf("expected CaptainPromptMode=0 (Preview) after clicking Preview segment, got %d", pg.Settings.CaptainPromptMode.Peek())
 	}
 	if _, ok := tt.AccessByRole(ui.RoleTextField, "Captain prompt"); ok {
 		t.Fatalf("expected Captain prompt TextArea hidden after switching back to Preview")
@@ -3011,7 +3046,7 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	if st.Preferences.CaptainPrompt != "" || st.Preferences.CrewPrompt != "" {
 		t.Fatalf("expected prompt overrides cleared on reset, got cap=%q crew=%q", st.Preferences.CaptainPrompt, st.Preferences.CrewPrompt)
 	}
-	if pg.Settings.CaptainPromptDraft != protocol.DefaultCaptainRolePrompt || pg.Settings.CrewPromptDraft != protocol.DefaultCrewRolePrompt {
+	if pg.Settings.CaptainPromptDraft.Peek() != protocol.DefaultCaptainRolePrompt || pg.Settings.CrewPromptDraft.Peek() != protocol.DefaultCrewRolePrompt {
 		t.Fatalf("expected drafts restored to defaults after reset")
 	}
 	bk.mu.Lock()
@@ -3038,7 +3073,7 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 
 	// No providers configured yet -> Create new sandbox prompts user to configure one first.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-	pg.Settings.ShowNewSandbox = true
+	pg.Settings.ShowNewSandbox.Set(true)
 	tt.Frame()
 	if !tt.HasText("Configure a sandbox provider above first.") {
 		t.Fatalf("expected empty configured-provider guidance; texts=%q", tt.Texts())
@@ -3049,6 +3084,7 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 		{ID: protocol.SandboxProviderE2B, Name: "E2B", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 	}
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if tt.HasText("Configure a sandbox provider above first.") {
 		t.Fatalf("expected Create new sandbox form once providers are configured; texts=%q", tt.Texts())
@@ -3094,14 +3130,16 @@ func TestSettingsProjectsAddProjectModalAndCloneTargetBrowse(t *testing.T) {
 	tt.Frame()
 
 	// 2. Switching to Clone Git URL mode on Local Mac shows "Browse…" next to Clone target folder.
-	pg.Settings.NewProjectMode = 1
+	if err := tt.Click("Clone Git URL"); err != nil {
+		t.Fatalf("click Clone Git URL: %v", err)
+	}
 	tt.Frame()
 	if err := tt.Click("Browse…"); err != nil {
 		t.Fatalf("click Browse… next to Clone target folder: %v", err)
 	}
 	tt.Frame()
-	if pg.Settings.CloneTargetDir != "/Users/dev/PickedCloneDir" {
-		t.Fatalf("expected CloneTargetDir updated via Browse…, got %q", pg.Settings.CloneTargetDir)
+	if pg.Settings.CloneTargetDir.Peek() != "/Users/dev/PickedCloneDir" {
+		t.Fatalf("expected CloneTargetDir updated via Browse…, got %q", pg.Settings.CloneTargetDir.Peek())
 	}
 }
 
@@ -3159,6 +3197,7 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 	// 2. Settings sidebar search for "predict" surfaces "Suggest next prompt" and jumps to gen-prompt-suggestions.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	st.Sidebar.SettingsSearch = "predict"
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 
 	if !tt.HasText("Suggest next prompt") {
@@ -3321,8 +3360,8 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 		t.Fatalf("click Memory New Topic: %v", err)
 	}
 	tt.Frame()
-	pg.Memory.DraftTitle = "Drive Memory Topic"
-	pg.Memory.DraftBody = "## Synced Notes\n\n- Stored in Drive"
+	pg.Memory.DraftTitle.Set("Drive Memory Topic")
+	pg.Memory.DraftBody.Set("## Synced Notes\n\n- Stored in Drive")
 	tt.Frame()
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("click Memory Save: %v", err)
@@ -3372,10 +3411,10 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	}
 
 	// Custom Add Local MCP Server calls mcp.upsert and updates server list.
-	pg.Explore.MCPDraftName = "local-docs"
-	pg.Explore.MCPDraftTransport = 0
-	pg.Explore.MCPDraftCommand = "npx"
-	pg.Explore.MCPDraftArgs = "-y @example/docs-mcp"
+	pg.Explore.MCPDraftName.Set("local-docs")
+	pg.Explore.MCPDraftTransport.Set(0)
+	pg.Explore.MCPDraftCommand.Set("npx")
+	pg.Explore.MCPDraftArgs.Set("-y @example/docs-mcp")
 	tt.Frame()
 	if err := tt.Click("Add MCP Server"); err != nil {
 		t.Fatalf("click Add MCP Server: %v", err)
@@ -3400,22 +3439,22 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	// Deep link with RouteDrive ID/SubPath switches back to Files tab.
 	st.Navigate(state.Route{Kind: state.RouteDrive, ID: "vol-1", SubPath: "README.md"})
 	tt.Frame()
-	if pg.Drive.ActiveTab != "files" || !tt.HasText("Volume History") {
-		t.Fatalf("expected RouteDrive with ID/SubPath to open Files tab, got tab=%q", pg.Drive.ActiveTab)
+	if pg.Drive.ActiveTab.Peek() != "files" || !tt.HasText("Volume History") {
+		t.Fatalf("expected RouteDrive with ID/SubPath to open Files tab, got tab=%q", pg.Drive.ActiveTab.Peek())
 	}
 
 	// 2. Legacy routes: RouteMemory -> Drive Memory, RouteExplore -> Drive Skills (never Themes).
 	st.Navigate(state.Route{Kind: state.RouteMemory})
 	tt.Frame()
-	if pg.Drive.ActiveTab != "memory" || !tt.HasText("New Topic") {
-		t.Fatalf("expected legacy RouteMemory to delegate to Drive -> Memory, got tab=%q", pg.Drive.ActiveTab)
+	if pg.Drive.ActiveTab.Peek() != "memory" || !tt.HasText("New Topic") {
+		t.Fatalf("expected legacy RouteMemory to delegate to Drive -> Memory, got tab=%q", pg.Drive.ActiveTab.Peek())
 	}
 
 	pg.Explore.ActiveTab = 2 // Old Themes index must NOT render a Themes tab.
 	st.Navigate(state.Route{Kind: state.RouteExplore})
 	tt.Frame()
-	if pg.Drive.ActiveTab != "skills" || !tt.HasText("mygo-maintenance") {
-		t.Fatalf("expected legacy RouteExplore (even ActiveTab=2) to delegate to Drive -> Skills, got tab=%q", pg.Drive.ActiveTab)
+	if pg.Drive.ActiveTab.Peek() != "skills" || !tt.HasText("mygo-maintenance") {
+		t.Fatalf("expected legacy RouteExplore (even ActiveTab=2) to delegate to Drive -> Skills, got tab=%q", pg.Drive.ActiveTab.Peek())
 	}
 	if tt.HasText("Color theme gallery") {
 		t.Fatalf("expected Explore Themes gallery completely removed; texts=%q", tt.Texts())
@@ -3434,8 +3473,8 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	if got := st.ActiveRoute(); got.Kind != state.RouteDrive || got.Section != "mcp" {
 		t.Fatalf("expected redirect to Drive/mcp, got %+v", got)
 	}
-	if pg.Drive.ActiveTab != "mcp" || !tt.HasText("Add Local MCP Server") {
-		t.Fatalf("expected Drive MCP Servers tab active after redirect, got tab=%q", pg.Drive.ActiveTab)
+	if pg.Drive.ActiveTab.Peek() != "mcp" || !tt.HasText("Add Local MCP Server") {
+		t.Fatalf("expected Drive MCP Servers tab active after redirect, got tab=%q", pg.Drive.ActiveTab.Peek())
 	}
 }
 
@@ -3511,6 +3550,7 @@ func TestSettingsUseRiftWorktreesToggleAndSearch(t *testing.T) {
 
 	// Verify badge updates to "rift not found" when DaemonInfo.RiftAvailable is false.
 	st.DaemonInfo = &protocol.DaemonInfo{RiftAvailable: false}
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if !tt.HasText("rift not found") {
 		t.Fatalf("expected 'rift not found' status badge when DaemonInfo.RiftAvailable=false; texts=%q", tt.Texts())
@@ -3532,6 +3572,7 @@ func TestSettingsUseRiftWorktreesToggleAndSearch(t *testing.T) {
 	// 2. Settings sidebar search for "rift" surfaces "Use Rift for worktrees" and jumps to gen-use-rift-worktrees.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	st.Sidebar.SettingsSearch = "rift"
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 
 	if !tt.HasText("Use Rift for worktrees") {
@@ -3564,9 +3605,9 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 	})
 
 	pg := newTestPages()
-	pg.Drive.SelectedVolID = "vol-user-1"
-	pg.Drive.SelectedPath = "NOTES.md"
-	pg.Drive.PreviewMode = true
+	pg.Drive.SelectedVolID.Set("vol-user-1")
+	pg.Drive.SelectedPath.Set("NOTES.md")
+	pg.Drive.PreviewMode.Set(true)
 	pg.Drive.Entries["vol-user-1"] = []protocol.DriveEntry{
 		{VolumeID: "vol-user-1", Path: "NOTES.md", IsDir: false},
 	}
@@ -3591,12 +3632,19 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 		shell.RootView(st, routes)
 	}, 1440, 1000)
 
+	clickMDLink := func(name string) {
+		t.Helper()
+		a, ok := tt.AccessByRole(ui.RoleLink, name)
+		if !ok {
+			t.Fatalf("no link %q in %q", name, tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: a.Bounds.X + a.Bounds.W/2, Y: a.Bounds.Y + a.Bounds.H/2})
+	}
+
 	// 1. Clicking [Crew Worker](nova://thread/th-crew-9) in Drive Markdown preview opens target thread.
 	st.Navigate(state.Route{Kind: state.RouteDrive, ID: "vol-user-1", SubPath: "NOTES.md"})
 	tt.Frame()
-	if err := tt.Click("Crew Worker"); err != nil {
-		t.Fatalf("click Crew Worker in Drive preview: %v in %q", err, tt.Texts())
-	}
+	clickMDLink("Crew Worker")
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
 		t.Fatalf("expected RouteThread %q after clicking Drive thread link, got %+v", targetID, got)
 	}
@@ -3604,20 +3652,16 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 	// 2. Clicking inline code `THR-9` in Drive Markdown preview resolves Code -> canonical thread ID.
 	st.Navigate(state.Route{Kind: state.RouteDrive, ID: "vol-user-1", SubPath: "NOTES.md"})
 	tt.Frame()
-	if err := tt.Click("THR-9"); err != nil {
-		t.Fatalf("click inline THR-9 in Drive preview: %v in %q", err, tt.Texts())
-	}
+	clickMDLink("THR-9")
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
 		t.Fatalf("expected RouteThread %q after clicking inline THR-9, got %+v", targetID, got)
 	}
 
 	// 3. Clicking a thread link inside Memory Live Preview opens target thread.
-	pg.Memory.SelectedID = "mem-link-1"
+	pg.Memory.SelectedID.Set("mem-link-1")
 	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"})
 	tt.Frame()
-	if err := tt.Click("Handoff Worker"); err != nil {
-		t.Fatalf("click Handoff Worker in Memory preview: %v in %q", err, tt.Texts())
-	}
+	clickMDLink("Handoff Worker")
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
 		t.Fatalf("expected RouteThread %q after clicking Memory thread link, got %+v", targetID, got)
 	}
@@ -3628,15 +3672,15 @@ func TestAutomationsClearsFilterForRemovedProject(t *testing.T) {
 	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}}
 	st.Automations = []protocol.Automation{{ID: "a1", Name: "Nightly sweep", ProjectID: "p2"}}
 	pg := newTestPages()
-	pg.Automations.ProjectFilter = "p2" // filter left on a project that has since been removed
+	pg.Automations.ProjectFilter.Set("p2") // filter left on a project that has since been removed
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
 	st.Navigate(state.Route{Kind: state.RouteAutomations})
 	tt.Frame()
-	if pg.Automations.ProjectFilter != "" {
-		t.Fatalf("expected stale project filter cleared, got %q", pg.Automations.ProjectFilter)
+	if pg.Automations.ProjectFilter.Peek() != "" {
+		t.Fatalf("expected stale project filter cleared, got %q", pg.Automations.ProjectFilter.Peek())
 	}
 	if !tt.HasText("Nightly sweep") {
 		t.Fatalf("expected automation listed after clearing the filter; texts=%q", tt.Texts())
@@ -3653,16 +3697,16 @@ func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
 	}, 1440, 1280)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
-	if pg.Settings.SelectedProjectID != "p1" {
-		t.Fatalf("expected first project selected by default, got %q", pg.Settings.SelectedProjectID)
+	if pg.Settings.SelectedProjectID.Peek() != "p1" {
+		t.Fatalf("expected first project selected by default, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 
 	// The sidebar's "Project settings…" on Beta asks Settings to select it.
 	st.Sidebar.SettingsProjectID = "p2"
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
-	if pg.Settings.SelectedProjectID != "p2" || st.Sidebar.SettingsProjectID != "" {
-		t.Fatalf("expected Beta selected and request cleared, got selected=%q pending=%q", pg.Settings.SelectedProjectID, st.Sidebar.SettingsProjectID)
+	if pg.Settings.SelectedProjectID.Peek() != "p2" || st.Sidebar.SettingsProjectID != "" {
+		t.Fatalf("expected Beta selected and request cleared, got selected=%q pending=%q", pg.Settings.SelectedProjectID.Peek(), st.Sidebar.SettingsProjectID)
 	}
 }
 
@@ -3670,7 +3714,7 @@ func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
 	st := state.NewAppState(newRecordingBackend())
 	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}, {ID: "p3", Name: "Gamma"}}
 	pg := newTestPages()
-	pg.Settings.SelectedProjectID = "p2"
+	pg.Settings.SelectedProjectID.Set("p2")
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
@@ -3681,24 +3725,24 @@ func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
 	// Removed from anywhere (e.g. the sidebar): Settings falls back to the first project.
 	removed, idx, _ := st.RemoveProject("p2")
 	tt.Frame()
-	if pg.Settings.SelectedProjectID != "p1" {
-		t.Fatalf("expected fallback to Alpha after removal, got %q", pg.Settings.SelectedProjectID)
+	if pg.Settings.SelectedProjectID.Peek() != "p1" {
+		t.Fatalf("expected fallback to Alpha after removal, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 	// The hub rejects the removal (or the user hits Undo): Beta comes back selected.
 	st.RestoreProjectAt(removed, idx)
 	tt.Frame()
-	if pg.Settings.SelectedProjectID != "p2" {
-		t.Fatalf("expected Beta re-selected when it comes back, got %q", pg.Settings.SelectedProjectID)
+	if pg.Settings.SelectedProjectID.Peek() != "p2" {
+		t.Fatalf("expected Beta re-selected when it comes back, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 
 	// If the user picked another project meanwhile, keep their choice.
 	removed, idx, _ = st.RemoveProject("p2")
 	tt.Frame()
-	pg.Settings.SelectedProjectID = "p3"
+	pg.Settings.SelectedProjectID.Set("p3")
 	st.RestoreProjectAt(removed, idx)
 	tt.Frame()
-	if pg.Settings.SelectedProjectID != "p3" {
-		t.Fatalf("expected the user's pick Gamma kept, got %q", pg.Settings.SelectedProjectID)
+	if pg.Settings.SelectedProjectID.Peek() != "p3" {
+		t.Fatalf("expected the user's pick Gamma kept, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 }
 

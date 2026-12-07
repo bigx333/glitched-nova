@@ -53,7 +53,7 @@ func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 				}
 			}
 
-			tt.SetSize(1440, 900)
+			tt.Resize(1440, 900)
 			tt.Frame()
 			boxes = toolbarBoxes(t, tt, pg.controls)
 			for i, b := range boxes {
@@ -69,7 +69,7 @@ func toolbarBoxes(t *testing.T, tt *ui.Tester, names []string) []ui.Rect {
 	t.Helper()
 	boxes := make([]ui.Rect, len(names))
 	for i, n := range names {
-		a, ok := tt.Access(n)
+		a, ok := tt.AccessNamed(n)
 		if !ok {
 			t.Fatalf("no control named %q", n)
 		}

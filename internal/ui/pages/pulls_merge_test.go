@@ -35,7 +35,7 @@ func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
-	pg.Pulls.SelectedPullID = ""
+	pg.Pulls.SelectedPullID.Set("")
 	tt.Frame()
 	if err := tt.Click("Refresh"); err != nil {
 		t.Fatalf("click Refresh: %v", err)

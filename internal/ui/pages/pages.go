@@ -38,7 +38,7 @@ var OnPickBackgroundImage func(cb func(path string))
 // scroll state across all Nova full-screen pages.
 //
 // Every field is plain Go state or a persistent MyGo state struct
-// (ui.ScrollState, ui.Handle, ui.OutlineState, editor.State, editor.DiffState,
+// (*ui.ScrollState, *ui.Signal, *ui.Set, ui.Element, editor.State, editor.DiffState,
 // markdown.Options). No transient ui.* build values are ever stored.
 type Pages struct {
 	// Optional desktop integration hooks supplied by cmd/nova.
@@ -52,6 +52,7 @@ type Pages struct {
 	// Shared Markdown rendering options (reused across pages).
 	MarkdownOpts       markdown.Options
 	markdownBoundState *state.AppState
+	markdownBoundCtx   *ui.Context
 
 	// Per-page persistent states.
 	Threads     threadsPageState
@@ -111,12 +112,11 @@ func (p *Pages) ensureMarkdownLinks(st *state.AppState) {
 	if p == nil || st == nil {
 		return
 	}
-	if p.markdownBoundState == st && p.MarkdownOpts.CodeLink != nil && p.MarkdownOpts.OnLink != nil {
+	if p.markdownBoundState == st && p.markdownBoundCtx == c && p.MarkdownOpts.CodeLink != nil && p.MarkdownOpts.OnLink != nil {
 		return
 	}
 	p.markdownBoundState = st
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	services := c.Services()
+	p.markdownBoundCtx = c
 	p.MarkdownOpts.CodeLink = func(code string) (string, bool) {
 		if ref, ok := state.ParseThreadLink(code); ok {
 			return "thread:" + ref, true
@@ -140,7 +140,9 @@ func (p *Pages) ensureMarkdownLinks(st *state.AppState) {
 			return
 		}
 		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
-			services.OpenURL(dest)
+			if c != nil {
+				c.OpenURL(dest)
+			}
 		}
 	}
 }
@@ -202,12 +204,48 @@ const (
 	propLabelW  float32 = 104
 )
 
+// paletteFromContext resolves the active theme.Palette from c.Theme() without
+// calling ui.Current(), so reactive style bindings can evaluate safely.
+func paletteFromContext(c *ui.Context) theme.Palette {
+	if c == nil {
+		return theme.LightPalette(s.Color{})
+	}
+	t := c.Theme()
+	if t == nil {
+		return theme.LightPalette(s.Color{})
+	}
+	var base theme.Palette
+	if t.Dark {
+		base = theme.DarkPalette(t.Accent)
+	} else {
+		base = theme.LightPalette(t.Accent)
+	}
+	var ov theme.Overrides
+	if t.Background != (s.Color{}) && t.Background != base.Panel {
+		ov.Background, ov.Surface = t.Background, t.Surface
+	} else if t.Surface != (s.Color{}) && t.Surface != base.Card {
+		ov.Surface = t.Surface
+	}
+	return theme.ApplyPaletteOverrides(base, ov)
+}
+
+// pagePalette returns a memoized theme.Palette that tracks both st's theme
+// domain and the window context's Theme without calling ui.Current() inside
+// reactive closures.
+func pagePalette(st *state.AppState) *ui.Memo[theme.Palette] {
+	c := ui.Current()
+	return ui.NewMemo(func() theme.Palette {
+		if st != nil {
+			_ = st.Track(state.DomainTheme)
+		}
+		return paletteFromContext(c)
+	})
+}
+
 // pageShell creates a full-bleed column container for a page inside MainPanel.
-func pageShell(key string) ui.Element {
-	p := theme.Current()
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+func pageShell(key string, pal *ui.Memo[theme.Palette]) ui.Element {
 	return ui.Column().Key(key).
-		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Panel), s.Overflow(s.Clip))
+		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Panel }), s.Overflow(s.Clip))
 }
 
 // pageToolbar builds the page's one bar under the shell's title row: view
@@ -215,11 +253,9 @@ func pageShell(key string) ui.Element {
 // It has no edges, so the title row and the bar read as one block; the page
 // closes the block with a hairline. When the window is too narrow for one
 // line, the trailing group wraps under the first.
-func pageToolbar(key string, build func()) {
-	p := theme.Current()
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+func pageToolbar(key string, pal *ui.Memo[theme.Palette], build func()) {
 	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.MinHeight(theme.PageBarHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8), s.GapY(0), s.Background(p.Panel), s.NoShrink(true)).
+		Style(s.Width(s.Fill), s.MinHeight(theme.PageBarHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8), s.GapY(0), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
 		Children(build)
 }
 
@@ -243,20 +279,18 @@ func toolbarFilters(build func()) ui.Element {
 	return ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(build)
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // pageSearch builds the toolbar search field: a magnifying glass and a bare
 // field inside one field frame. The key names the input.
-func pageSearch(key string, value *string, handle *ui.Handle, placeholder string, width float32) ui.Element {
-	c := ui.Current()
+func pageSearch(key string, value *ui.Signal[string], ref *ui.Element, placeholder string, width float32) ui.Element {
 	p := theme.Current()
 	box := ui.Row().Style(s.Width(width), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space6), s.Shrink(1))
-	theme.FieldFrame(box, p, theme.SizeDefault, box.FocusWithin())
+	theme.FieldFrame(box, p, theme.SizeDefault)
 	return box.Children(func() {
-		theme.Icon("magnifyingglass", theme.IconControl, p.TextMuted)
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		in := theme.Field(c.Key(key), value, theme.FieldSpec{Bare: true}).Grow(1).Placeholder(placeholder).Label(placeholder)
-		if handle != nil {
-			in.Bind(handle)
+		theme.Icon("magnifyingglass", theme.IconControl, s.Palette.TextMuted)
+		in := theme.Field(value, theme.FieldSpec{Bare: true}).Placeholder(placeholder)
+		in.Key(key).Label(placeholder).Style(s.Grow(1))
+		if ref != nil {
+			in.Ref(ref)
 		}
 	})
 }
@@ -271,78 +305,138 @@ type pageTabSpec struct {
 	Key, Group  string
 	Icon, Label string
 	Name        string
-	Count       string
-	Active      bool
+	NameFn      func() string
+	Count       func() string
+	Active      func() bool
 	OnClick     func()
 }
 
 // pageTabRow lays out a row of quiet text tabs under the toolbar and closes
 // the page header with a hairline.
-func pageTabRow(key string, build func()) {
-	p := theme.Current()
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+func pageTabRow(key string, pal *ui.Memo[theme.Palette], build func()) {
 	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.Height(pageTabsH), s.Padding(0, theme.Space8), s.Align(s.Stretch), s.Gap(theme.Space4), s.Background(p.Panel), s.NoShrink(true)).
+		Style(s.Width(s.Fill), s.Height(pageTabsH), s.Padding(0, theme.Space8), s.Align(s.Stretch), s.Gap(theme.Space4), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
 		Children(build)
 	hairlineH()
 }
 
 // pageTab builds a quiet text tab: muted text, the active one in Text over a
 // 2px accent underline that slides between tabs.
-func pageTab(t pageTabSpec) ui.Element {
-	p := theme.Current()
+func pageTab(t pageTabSpec, pal *ui.Memo[theme.Palette]) ui.Element {
+	activeFn := t.Active
+	if activeFn == nil {
+		activeFn = func() bool { return false }
+	}
+	hovered := ui.NewSignal(false)
 	btn := ui.ButtonBase().Key(t.Key).
 		Style(s.Padding(0, theme.Space8), s.Gap(theme.Space6), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).
-		Label(nonEmpty(t.Name, t.Label))
-	fg := p.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case t.Active:
-		fg = p.Text
-	case btn.Hovered():
-		fg = p.TextSecondary
+		OnHover(func(in bool) { hovered.Set(in) })
+	if t.NameFn != nil {
+		btn.Label(t.NameFn)
+	} else {
+		btn.Label(nonEmpty(t.Name, t.Label))
 	}
 	if t.OnClick != nil {
 		btn.OnClick(t.OnClick)
 	}
+	fg := func() s.Color {
+		p := pal.Get()
+		if activeFn() {
+			return p.Text
+		}
+		if hovered.Get() {
+			return p.TextSecondary
+		}
+		return p.TextMuted
+	}
 	return btn.Children(func() {
 		if t.Icon != "" {
-			theme.Icon(t.Icon, theme.IconControl, fg)
+			ui.DynamicOn(func() bool { return activeFn() || hovered.Get() }, func(lit bool) {
+				col := s.Palette.TextMuted
+				if lit {
+					col = s.Palette.Text
+				}
+				theme.Icon(t.Icon, theme.IconControl, col)
+			})
 		}
-		theme.SmallStrong.Apply(ui.Text(t.Label)).TextColor(fg).SingleLine()
-		if t.Count != "" {
-			theme.NeutralChip(t.Count)
+		theme.SmallStrong.Apply(ui.Text(t.Label)).Style(s.TextColor(fg), s.SingleLine(true))
+		if t.Count != nil {
+			ui.Show(func() bool { return t.Count() != "" }, func() {
+				ui.Row().
+					Style(
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Height(20), s.MinWidth(20), s.Padding(0, theme.Space8),
+						s.Radius(theme.PillRadius),
+						s.Background(func() s.Color { return pal.Get().Hover }),
+						s.NoShrink(true),
+					).
+					Children(func() {
+						theme.Tabular(theme.SmallStrong.Apply(ui.Text(t.Count))).
+							Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.SingleLine(true))
+					})
+			})
 		}
-		if t.Active {
-			// TODO(mygo 1.0): .Background(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			bar := ui.Box().
-				Style(s.Position(s.Absolute), s.Left(theme.Space8), s.Right(theme.Space8), s.Bottom(0), s.Height(2), s.Radius(1), s.Background(p.Accent)).
-				PassThrough(true)
-			if !theme.ReduceMotion() {
-				// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-				// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
-				bar.Transition(ui.ElementTransition{
-					Match:    pageTabIndicator{t.Group},
-					Duration: theme.MotionBase,
-					Ease:     theme.EaseOut,
-				})
+		ui.Show(activeFn, func() {
+			attrs := []s.Attr{
+				s.Position(s.Absolute), s.Left(theme.Space8), s.Right(theme.Space8), s.Bottom(0), s.Height(2), s.Radius(1),
+				s.Background(func() s.Color { return pal.Get().Accent }),
 			}
-		}
+			if !theme.ReduceMotion() {
+				attrs = append(attrs, ui.Animate(&ui.Transition{
+					Match:     pageTabIndicator{t.Group},
+					Position:  true,
+					Size:      true,
+					Animation: ui.Animation{Duration: theme.MotionBase, Ease: theme.EaseOut},
+				}))
+			}
+			ui.Box().Style(attrs...).PassThrough(true)
+		})
 	})
 }
 
 // filterChip builds a compact ghost toggle with an optional neutral count,
 // for filters and presets that sit inline with other controls. The active
 // one takes the selected fill.
-func filterChip(key, label string, count int, active bool, onClick func()) ui.Element {
-	btn := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, active).Label(label)
+func filterChip(key, label string, count func() int, active func() bool, onClick func(), pal *ui.Memo[theme.Palette]) ui.Element {
+	if active == nil {
+		active = func() bool { return false }
+	}
+	btn := ui.ButtonBase().Key(key).Label(label).
+		Style(
+			s.Height(theme.SizeCompact.Height()),
+			s.Padding(0, theme.Space8),
+			s.Gap(5),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(theme.ControlRadius),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			theme.SmallStrong.StyleAttr(),
+			theme.PressFade,
+			s.Dynamic(func() s.Attr {
+				p := pal.Get()
+				if active() {
+					return s.Of(s.Background(p.Active), s.TextColor(p.Text))
+				}
+				return s.Of(
+					s.Background(s.Transparent),
+					s.TextColor(p.TextSecondary),
+					s.Hover(s.Background(p.Hover), s.TextColor(p.Text)),
+					s.Pressed(s.Background(p.SurfacePressed), s.TextColor(p.Text)),
+				)
+			}),
+		)
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
 	return btn.Children(func() {
 		ui.Text(label).Style(s.SingleLine(true))
-		if count >= 0 {
-			theme.Tabular(theme.Caption.Apply(ui.Textf("%d", count))).TextColor(theme.Current().TextMuted).SingleLine()
+		if count != nil {
+			ui.Show(func() bool { return count() >= 0 }, func() {
+				theme.Tabular(theme.Caption.Apply(ui.Text(func() string {
+					return fmt.Sprintf("%d", count())
+				}))).Style(s.TextColor(func() s.Color { return pal.Get().TextMuted }), s.SingleLine(true))
+			})
 		}
 	})
 }
@@ -350,16 +444,13 @@ func filterChip(key, label string, count int, active bool, onClick func()) ui.El
 // groupLabel builds a group heading on the panel: caption, optional status
 // dot, and the count.
 func groupLabel(key, title string, count int, dot s.Color) ui.Element {
-	c := ui.Current()
 	spec := theme.SectionLabelSpec{Title: title, Dot: dot}
 	if count >= 0 {
 		spec.Count = fmt.Sprintf("%d", count)
 	}
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	return theme.SectionLabel(c.Key(key), spec)
+	return theme.SectionLabel(spec).Key(key)
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // pageList is the scrolling body of a list page.
 func pageList(key string, scroll *ui.ScrollState) ui.Element {
 	return ui.ScrollView().Key(key).
@@ -369,18 +460,16 @@ func pageList(key string, scroll *ui.ScrollState) ui.Element {
 
 // listHeader builds the quiet row above a list: select-all, the count, and
 // the column titles over the fixed-width trailing columns.
-func listHeader(key, selectKey, count string, selectAll func(), allSelected bool, columns func()) {
-	p := theme.Current()
-	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+func listHeader(key, selectKey string, count func() string, selectAll func(), allSelected func() bool, columns func(), pal *ui.Memo[theme.Palette]) {
 	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.Height(theme.RowHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.Background(p.Panel), s.NoShrink(true)).
+		Style(s.Width(s.Fill), s.Height(theme.RowHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
 		Children(func() {
 			if selectAll != nil {
-				renderCheckToggle(selectKey, allSelected, selectAll)
+				renderCheckToggle(selectKey, allSelected, selectAll, pal)
 			}
-			theme.Tabular(theme.Caption.Apply(ui.Text(count))).TextColor(p.TextMuted).SingleLine()
+			theme.Tabular(theme.Caption.Apply(ui.Text(count))).
+				Style(s.TextColor(func() s.Color { return pal.Get().TextMuted }), s.SingleLine(true))
 			ui.Box().Style(s.Grow(1))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if columns != nil {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(columns)
 			}
@@ -390,12 +479,12 @@ func listHeader(key, selectKey, count string, selectAll func(), allSelected bool
 
 // columnTitle builds a column header over a trailing column of width w.
 func columnTitle(title string, w float32) {
-	theme.Caption.Apply(ui.Text(title)).TextColor(theme.Current().TextFaint).Width(w).TextAlign(s.End).SingleLine()
+	theme.Caption.Apply(ui.Text(title)).Style(s.TextColor(s.Palette.TextMuted), s.Width(w), s.TextAlign(s.End), s.SingleLine(true))
 }
 
 // cell builds a fixed-width, right-aligned trailing column value.
-func cell(style theme.TextStyle, text string, col s.Color, w float32) ui.Element {
-	return theme.Tabular(style.Apply(ui.Text(text))).TextColor(col).Width(w).TextAlign(s.End).SingleLine().Shrink(0)
+func cell(ts theme.TextStyle, text string, col s.Color, w float32) ui.Element {
+	return theme.Tabular(ts.Apply(ui.Text(text))).Style(s.TextColor(col), s.Width(w), s.TextAlign(s.End), s.SingleLine(true), s.NoShrink(true))
 }
 
 // dateCell builds the date column: faint, tabular, right-aligned.
@@ -405,20 +494,20 @@ func dateCell(t time.Time) ui.Element {
 
 // codeCell builds the fixed-width code column before a row title.
 func codeCell(code string) ui.Element {
-	return theme.Tabular(theme.Mono.Apply(ui.Text(code))).TextColor(theme.Current().TextMuted).Width(colCode).SingleLine().Shrink(0)
+	return theme.Tabular(theme.Mono.Apply(ui.Text(code))).Style(s.TextColor(s.Palette.TextMuted), s.Width(colCode), s.SingleLine(true), s.NoShrink(true))
 }
 
 // rowTitle builds the one Text-ranked string of a row.
 func rowTitle(title string) ui.Element {
-	return theme.BodyStrong.Apply(ui.Text(title)).TextColor(theme.Current().Text).SingleLine().Shrink(1)
+	return theme.BodyStrong.Apply(ui.Text(title)).Style(s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1))
 }
 
 // diffStat builds a tabular +a −d pair.
 func diffStat(add, del int) ui.Element {
 	p := theme.Current()
 	return ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
-		theme.Tabular(theme.Small.Apply(ui.Textf("+%d", add))).TextColor(p.DiffAdd).SingleLine()
-		theme.Tabular(theme.Small.Apply(ui.Textf("−%d", del))).TextColor(p.DiffDel).SingleLine()
+		theme.Tabular(theme.Small.Apply(ui.Textf("+%d", add))).Style(s.TextColor(p.DiffAdd), s.SingleLine(true))
+		theme.Tabular(theme.Small.Apply(ui.Textf("−%d", del))).Style(s.TextColor(p.DiffDel), s.SingleLine(true))
 	})
 }
 
@@ -436,39 +525,39 @@ func dotChips(names []string, hues []s.Color) {
 // rowCheck builds a row's selection box, shown while the row is hovered,
 // any row is selected, or the box has the focus. Hidden, it stays built so
 // assistive technology and tests still find it.
-func rowCheck(key string, checked, show bool, onToggle func()) {
-	box := checkToggle(key, checked, onToggle)
-	if !show && !checked && !box.Focused() {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		box.Style(ui.LiveOpacity(0))
-	}
+func rowCheck(key string, checked, show func() bool, onToggle func(), pal *ui.Memo[theme.Palette]) {
+	box := checkToggle(key, checked, onToggle, pal)
+	box.Style(s.Opacity(func() float32 {
+		if show() || checked() || box.Focused() {
+			return 1
+		}
+		return 0
+	}))
 }
 
 // hollowDot builds the idle status glyph: a 7px ring.
 func hollowDot(col s.Color) ui.Element {
-	return ui.Box().Size(7, 7).Style(s.Radius(3.5), s.BorderWidth(1.5), s.BorderColor(col), s.NoShrink(true))
+	return ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.BorderWidth(1.5), s.BorderColor(col), s.NoShrink(true))
 }
 
 // propRow builds one line of a detail view's quiet two-column property list.
 func propRow(label string, value func()) {
-	p := theme.Current()
 	ui.Row().Style(s.Width(s.Fill), s.MinHeight(theme.RowHeight), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
-		theme.Small.Apply(ui.Text(label)).TextColor(p.TextMuted).Width(propLabelW).SingleLine().Shrink(0)
+		theme.Small.Apply(ui.Text(label)).Style(s.TextColor(s.Palette.TextMuted), s.Width(propLabelW), s.SingleLine(true), s.NoShrink(true))
 		ui.Row().Style(s.Grow(1), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space6)).Children(value)
 	})
 }
 
 // propMenu builds the value of a property row as a quiet menu button: only
 // the value shows, and the accessible name keeps the "label: value" form.
-func propMenu(key, label, display string, build func(m *ui.Menu)) {
-	pal := theme.Current()
+func propMenu(key, label string, display func() string, build func(m *ui.Menu), pal *ui.Memo[theme.Palette]) {
 	btn := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeDefault, false).
-		Margin(0, 0, 0, -theme.Space8).
-		Label(label + ": " + display)
-	btn.PopoverMenuButton(build, ui.PopoverMenuButtonOptions{At: s.AnchorBottomStart, Self: s.AnchorTopStart})
+		Style(s.Margin(0, 0, 0, -theme.Space8)).
+		Label(func() string { return label + ": " + display() })
+	btn.PopoverMenuButton(build)
 	btn.Children(func() {
-		theme.Body.Apply(ui.Text(display)).TextColor(pal.TextSecondary).SingleLine()
-		theme.Icon("chevron.down", 10, pal.TextFaint)
+		theme.Body.Apply(ui.Text(display)).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.SingleLine(true))
+		theme.Icon("chevron.down", 10, s.Palette.TextMuted)
 	})
 }
 
@@ -480,7 +569,7 @@ func detailSection(key, title string, count int, trailing func(), body func()) {
 		if count >= 0 {
 			spec.Count = fmt.Sprintf("%d", count)
 		}
-		theme.SectionLabel(spec).Padding(0)
+		theme.SectionLabel(spec).Style(s.Padding(0))
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space8)).Children(body)
 	})
 }
@@ -488,10 +577,10 @@ func detailSection(key, title string, count int, trailing func(), body func()) {
 // commentCard builds one comment: author, age, and the body in prose.
 func commentCard(key, author string, at time.Time, body func()) {
 	p := theme.Current()
-	theme.CardSurface(ui.Column().Key(key), p).FillWidth().Padding(theme.Space12).Gap(theme.Space6).Children(func() {
+	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).Style(s.Width(s.Fill), s.Padding(theme.Space12), s.Gap(theme.Space6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(author)).TextColor(p.Text).SingleLine()
-			theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(at)))).TextColor(p.TextFaint).SingleLine()
+			theme.BodyStrong.Apply(ui.Text(author)).Style(s.TextColor(s.Palette.Text), s.SingleLine(true))
+			theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(at)))).Style(s.TextColor(p.TextFaint), s.SingleLine(true))
 		})
 		body()
 	})
@@ -499,10 +588,8 @@ func commentCard(key, author string, at time.Time, body func()) {
 
 // cardBox builds a card column with standard padding.
 func cardBox(key string) ui.Element {
-	return theme.CardSurface(ui.Column().Key(key), theme.Current()).
-		FillWidth().
-		Padding(theme.Space16).
-		Gap(theme.Space12)
+	return theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+		Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12))
 }
 
 // subtleActionButton builds a secondary button, or a danger ghost button.
@@ -530,14 +617,22 @@ func ghostActionButton(key, icon, label string, onClick func()) ui.Element {
 // pageAction builds a page's main action: primary, or secondary while an
 // empty state below holds the one primary button. It stays on the bar's
 // first line when the controls before it wrap.
-func pageAction(key, icon, label string, primary bool, onClick func()) ui.Element {
-	var btn ui.Element
-	if primary {
-		btn = primaryActionButton(key, icon, label, onClick)
-	} else {
-		btn = subtleActionButton(key, icon, label, false, onClick)
+func pageAction(key, icon, label string, primary func() bool, onClick func()) ui.Element {
+	if primary == nil {
+		primary = func() bool { return true }
 	}
-	return btn.AlignSelf(s.Start).Margin(toolbarInset, 0, 0, 0)
+	box := ui.Box().Style(s.AlignSelf(s.Start), s.Margin(toolbarInset, 0, 0, 0), s.NoShrink(true))
+	return box.Children(func() {
+		ui.DynamicOn(primary, func(isPrimary bool) {
+			var btn ui.Element
+			if isPrimary {
+				btn = primaryActionButton(key, icon, label, onClick)
+			} else {
+				btn = subtleActionButton(key, icon, label, false, onClick)
+			}
+			_ = btn
+		})
+	})
 }
 
 // primaryActionButton builds the view's one primary button.
@@ -658,7 +753,7 @@ func editorStateFor(bufText, filename string, readOnly bool, fontSize float32) *
 		Buffer:      buf,
 		ReadOnly:    readOnly,
 		SoftWrap:    true,
-		Font:        ui.Font{Family: "monospace", Size: fontSize},
+		Font:        editor.Font{Family: "monospace", Size: fontSize},
 		LineHeight:  1.45,
 		NoFolding:   false,
 		Placeholder: "Empty file",
