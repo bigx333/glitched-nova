@@ -46,6 +46,7 @@ func (s *shellPaneState) closeTerminal() {
 	s.termPtr = nil
 	s.mu.Unlock()
 	s.term.Set(nil)
+	s.connecting.Set(false)
 	if t != nil {
 		_ = t.Close()
 	}

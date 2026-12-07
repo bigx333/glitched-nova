@@ -210,6 +210,67 @@ func TestClosingConnectingShellClosesOpenedConn(t *testing.T) {
 	}
 	t.Fatal("late terminal connection was not closed after pane close")
 }
+
+func TestReconnectWhileConnectingStartsNewAttempt(t *testing.T) {
+	st := state.NewAppState(nil)
+	const tid = "thread-shell-reconnect"
+	st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneShell, Title: "Terminal"})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+	var firstConn atomic.Pointer[trackingConn]
+	secondOpened := make(chan struct{})
+
+	mgr.TerminalOpener = func(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+		n := calls.Add(1)
+		a, b := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, b) }()
+		if n == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			tc := &trackingConn{ReadWriteCloser: a}
+			firstConn.Store(tc)
+			return tc, "sess-1", nil
+		}
+		close(secondOpened)
+		return a, "sess-2", nil
+	}
+
+	tt := surfaceTester(st, mgr, tid)
+	tt.Frame()
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first terminal attach did not start")
+	}
+
+	// Click Reconnect while the first attach is still in flight.
+	if err := tt.Click("Reconnect"); err != nil {
+		t.Fatalf("click Reconnect: %v", err)
+	}
+	tt.Frame()
+	select {
+	case <-secondOpened:
+	case <-time.After(time.Second):
+		t.Fatal("Reconnect did not start a second attach while connecting")
+	}
+
+	// Unblock the first attach; it must close cleanly and not strand the pane.
+	close(releaseFirst)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if fc := firstConn.Load(); fc != nil && fc.closed.Load() && !tt.HasText("Connecting") {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("pane did not finish reconnecting cleanly (firstClosed=%v, texts=%q)",
+		firstConn.Load() != nil && firstConn.Load().closed.Load(), tt.Texts())
+}
 func pipeTerminal(context.Context, string, string) (io.ReadWriteCloser, string, error) {
 	a, b := net.Pipe()
 	go func() { _, _ = io.Copy(io.Discard, b) }()
