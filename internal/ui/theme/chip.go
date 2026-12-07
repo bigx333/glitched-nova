@@ -37,18 +37,43 @@ const (
 
 // Chip builds a chip from spec.
 func Chip(spec ChipSpec) ui.Element {
-	p := Current()
-	tone := p.Tone(spec.Tone)
-	if spec.Hue != (style.Color{}) {
-		tone = p.Tint(spec.Hue)
+	toneOf := func(p Palette) ToneColors {
+		if spec.Hue != (style.Color{}) {
+			return p.Tint(spec.Hue)
+		}
+		return p.Tone(spec.Tone)
 	}
 	switch spec.Kind {
 	case ChipNeutral:
-		return chip(spec.Icon, spec.Label, p.TextSecondary, p.Hover, style.Color{})
+		return liveChip(spec.Icon, spec.Label, style.Palette.TextMuted,
+			func() style.Color { return Current().TextSecondary },
+			func() style.Color { return Current().Hover },
+			nil,
+		)
 	case ChipDot:
-		return chip("", spec.Label, p.TextSecondary, style.Color{}, tone.Solid)
+		return liveChip("", spec.Label, style.Palette.TextMuted,
+			func() style.Color { return Current().TextSecondary },
+			nil,
+			func() style.Color { return toneOf(Current()).Solid },
+		)
 	}
-	return chip(spec.Icon, spec.Label, tone.Ink, tone.Soft, style.Color{})
+	iconTok := style.Palette.Accent
+	switch spec.Tone {
+	case ToneSuccess:
+		iconTok = style.Palette.Success
+	case ToneWarning:
+		iconTok = style.Palette.Warning
+	case ToneDanger:
+		iconTok = style.Palette.Danger
+	}
+	if spec.Hue != (style.Color{}) {
+		iconTok = spec.Hue
+	}
+	return liveChip(spec.Icon, spec.Label, iconTok,
+		func() style.Color { return toneOf(Current()).Ink },
+		func() style.Color { return toneOf(Current()).Soft },
+		nil,
+	)
 }
 
 // TonalChip builds a status chip in tone.
@@ -74,6 +99,34 @@ func CountChip(n int) ui.Element {
 // Dot builds a 6px status dot.
 func Dot(col style.Color) ui.Element {
 	return ui.Box().Style(style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(col), style.NoShrink(true))
+}
+
+func liveChip(icon, label string, iconCol style.Color, ink, fill, dot func() style.Color) ui.Element {
+	attrs := []style.Attr{
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Gap(5),
+		style.Height(chipHeight),
+		style.MinWidth(chipHeight),
+		style.Radius(PillRadius),
+		style.NoShrink(true),
+	}
+	if fill != nil {
+		attrs = append(attrs, style.Background(fill), style.Padding(0, Space8))
+	}
+	return ui.Row().
+		Style(attrs...).
+		Children(func() {
+			if dot != nil {
+				ui.Box().Style(style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(dot), style.NoShrink(true))
+			}
+			if icon != "" {
+				Icon(icon, 12, iconCol)
+			}
+			if label != "" {
+				Tabular(SmallStrong.Apply(ui.Text(label))).Style(style.TextColor(ink), style.SingleLine(true))
+			}
+		})
 }
 
 // chip is the one chip layout. A zero fill draws no background and takes no

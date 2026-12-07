@@ -56,13 +56,12 @@ func CardSurface(el ui.Element, p Palette) ui.Element {
 
 // Card builds a column styled as a card. Add padding and children.
 func Card() ui.Element {
-	return CardSurface(ui.Column(), Current())
+	return CardSurface(ui.Column(), Palette{})
 }
 
 // CardButton builds a clickable card that lifts to CardHover under the
 // pointer. Use OnClick on the result. A nil key keeps the positional identity.
 func CardButton(key any) ui.Element {
-	p := Current()
 	b := ui.ButtonBase()
 	if key != nil {
 		b.Key(key)
@@ -71,12 +70,12 @@ func CardButton(key any) ui.Element {
 		s.Align(s.Stretch),
 		s.Justify(s.Start),
 		s.Cursor(s.CursorPointer),
-		s.Background(p.Card),
+		s.Background(s.Palette.Surface),
 		s.Radius(CardRadius),
 		s.BorderWidth(HairlineWidth),
-		s.BorderColor(p.Border),
-		s.Hover(s.Background(p.CardHover), s.BorderColor(p.BorderStrong)),
-		s.Pressed(s.Background(Over(p.SurfacePressed, p.Card))),
+		s.BorderColor(s.Palette.Border),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
 		HoverFade,
 	)
 }

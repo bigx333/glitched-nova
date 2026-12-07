@@ -21,12 +21,13 @@ func ListRow(key any, spec ListRowSpec) ui.Element {
 		row.Key(key)
 	}
 	row.Style(s.Width(s.Fill), s.Padding(0, Space8), s.Gap(Space8), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.NoShrink(true))
-	return StyleListRow(row, Current(), spec)
+	return StyleListRow(row, Palette{}, spec)
 }
 
 // StyleListRow gives the row look to an element the caller built itself, as
 // a row that is a drag source or a tree item.
 func StyleListRow(el ui.Element, p Palette, spec ListRowSpec) ui.Element {
+	live := p == (Palette{}) || p == ui.Untrack(Current)
 	h := spec.Height
 	if h <= 0 {
 		h = RowHeight
@@ -37,7 +38,17 @@ func StyleListRow(el ui.Element, p Palette, spec ListRowSpec) ui.Element {
 		HoverFade,
 	}
 	if spec.Selected {
-		attrs = append(attrs, s.Background(p.Active))
+		if live {
+			attrs = append(attrs, s.Background(func() s.Color { return Current().Active }))
+		} else {
+			attrs = append(attrs, s.Background(p.Active))
+		}
+	} else if live {
+		attrs = append(attrs,
+			s.Background(s.Transparent),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		)
 	} else {
 		attrs = append(attrs,
 			s.Background(s.Transparent),
@@ -49,8 +60,12 @@ func StyleListRow(el ui.Element, p Palette, spec ListRowSpec) ui.Element {
 	if spec.Selected && spec.AccentBar {
 		accent := p.Accent
 		el.Draw(func(pt *ui.Painter, r ui.Rect) {
+			col := accent
+			if live {
+				col = pt.Theme().Accent
+			}
 			barH := max(r.H-16, min(r.H, 12))
-			pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-barH)/2, W: 2, H: barH}, accent, 1)
+			pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-barH)/2, W: 2, H: barH}, col, 1)
 		})
 	}
 	return el

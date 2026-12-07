@@ -75,18 +75,29 @@ func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Elem
 }
 
 func buttonFrame(key any, variant ButtonVariant, size Size, active bool) (ui.Element, s.Color) {
-	p := Current()
 	sz := sizeTable[size]
-	face := buttonFaceOf(p, variant)
 	b := ui.ButtonBase()
 	if key != nil {
 		b.Key(key)
 	}
 
-	bg, fg := face.bg, face.fg
-	if active {
-		bg, fg = p.Active, p.Text
+	bgFn := func() s.Color {
+		p := Current()
+		if active {
+			return p.Active
+		}
+		return buttonFaceOf(p, variant).bg
 	}
+	fgFn := func() s.Color {
+		p := Current()
+		if active {
+			return p.Text
+		}
+		return buttonFaceOf(p, variant).fg
+	}
+
+	hasBorder := variant == ButtonSecondary || variant == ButtonDangerCharged
+	raised := variant == ButtonPrimary || variant == ButtonDangerFilled
 
 	attrs := []s.Attr{
 		s.Height(sz.height),
@@ -98,35 +109,59 @@ func buttonFrame(key any, variant ButtonVariant, size Size, active bool) (ui.Ele
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 		sz.text.StyleAttr(),
-		s.Background(bg),
-		s.TextColor(fg),
+		s.Background(bgFn),
+		s.TextColor(fgFn),
 		PressFade,
 	}
-	if face.border.A > 0 {
-		attrs = append(attrs, s.BorderWidth(HairlineWidth), s.BorderColor(face.border))
+	if hasBorder {
+		attrs = append(attrs, s.BorderWidth(HairlineWidth), s.BorderColor(s.Palette.Border))
 	}
-	if face.raised {
+	if raised {
 		attrs = append(attrs, s.Shadow(s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.18), Inset: true}))
 	}
 
-	hoverAttrs := []s.Attr{s.Background(face.hover), s.TextColor(face.fgHover)}
-	if face.raised && variant == ButtonPrimary {
+	// State attributes cannot take closures; use palette tokens so mounted
+	// buttons follow Light/Dark and custom theme switches.
+	var hoverBg, pressedBg, hoverFg, fgToken s.Color
+	switch variant {
+	case ButtonPrimary:
+		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.AccentHover, s.Palette.AccentPressed, s.Palette.AccentText, s.Palette.AccentText
+	case ButtonGhost:
+		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Palette.Text, s.Palette.TextMuted
+	case ButtonDanger:
+		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.Danger.Alpha(0.12), s.Palette.Danger.Alpha(0.20), s.Palette.Danger, s.Palette.Danger
+	case ButtonDangerFilled:
+		white := s.Hex("#ffffff")
+		p := ui.Untrack(Current)
+		f := buttonFaceOf(p, variant)
+		hoverBg, pressedBg, hoverFg, fgToken = f.hover, f.pressed, white, white
+	case ButtonDangerCharged:
+		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.Danger.Alpha(0.12), s.Palette.Danger.Alpha(0.22), s.Palette.Danger, s.Palette.Text
+	default:
+		hoverBg, pressedBg, hoverFg, fgToken = s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Palette.Text, s.Palette.Text
+	}
+	if active {
+		fgToken = s.Palette.Text
+	}
+
+	hoverAttrs := []s.Attr{s.Background(hoverBg), s.TextColor(hoverFg)}
+	if raised && variant == ButtonPrimary {
 		hoverAttrs = append(hoverAttrs, s.Shadow(
 			s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.18), Inset: true},
-			s.BoxShadow{Y: 4, Blur: 14, Color: p.AccentGlow},
+			s.BoxShadow{Y: 4, Blur: 14, Color: s.Palette.Accent.Alpha(0.32)},
 		))
 	}
-	pressedAttrs := []s.Attr{s.Background(face.pressed), s.TextColor(face.fgHover)}
-	if face.raised && !ReduceMotion() {
+	pressedAttrs := []s.Attr{s.Background(pressedBg), s.TextColor(hoverFg)}
+	if raised && !ReduceMotion() {
 		pressedAttrs = append(pressedAttrs, s.Scale(0.97))
 	}
 	attrs = append(attrs, s.Hover(hoverAttrs...), s.Pressed(pressedAttrs...))
 	b.Style(attrs...)
 
 	if variant == ButtonDangerCharged {
-		dangerCharge(b, p)
+		dangerCharge(b, ui.Untrack(Current))
 	}
-	return b, fg
+	return b, fgToken
 }
 
 // Button builds a standard button from spec. Attach OnClick on the result.
@@ -183,10 +218,7 @@ func IconButton(sfName, tooltip string, active bool) ui.Element {
 
 // GhostButton builds a ghost button frame with free-form content, kept for
 // existing callers. New code uses Button or ButtonFrame.
-func GhostButton(key any, p Palette, active bool) ui.Element {
-	if p.Text == (s.Color{}) {
-		p = Current()
-	}
+func GhostButton(key any, _ Palette, active bool) ui.Element {
 	b := ui.ButtonBase()
 	if key != nil {
 		b.Key(key)
@@ -201,13 +233,16 @@ func GhostButton(key any, p Palette, active bool) ui.Element {
 		HoverFade,
 	}
 	if active {
-		attrs = append(attrs, s.Background(p.Active), s.TextColor(p.Text))
+		attrs = append(attrs,
+			s.Background(func() s.Color { return Current().Active }),
+			s.TextColor(func() s.Color { return Current().Text }),
+		)
 	} else {
 		attrs = append(attrs,
 			s.Background(s.Transparent),
-			s.TextColor(p.TextSecondary),
-			s.Hover(s.Background(p.Hover), s.TextColor(p.Text)),
-			s.Pressed(s.Background(p.SurfacePressed), s.TextColor(p.Text)),
+			s.TextColor(func() s.Color { return Current().TextSecondary }),
+			s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text)),
 		)
 	}
 	return b.Style(attrs...)

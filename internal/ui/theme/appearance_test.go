@@ -68,3 +68,59 @@ func TestApplySystemThemeReturnsThePaletteShowing(t *testing.T) {
 		t.Fatalf("system palette Dark=%v, window theme Dark=%v", got.Dark, showingDark)
 	}
 }
+
+// Mounted CardButton, Button, ListRow, and Chip controls follow Light <-> Dark
+// live without being remounted (regression check for Settings Appearance theme cards).
+func TestMountedThemeControlsFollowAppearance(t *testing.T) {
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
+			theme.CardButton("card-btn").Style(s.Width(200), s.Height(48)).Label("Theme Card").Children(func() {
+				theme.Label(theme.BodyStrong, "Glitched", s.Color{})
+			})
+			theme.Button("sec-btn", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Secondary"})
+			theme.ListRow("sel-row", theme.ListRowSpec{Selected: true}).Label("Selected Row").Children(func() {
+				ui.Text("Row")
+			})
+			theme.NeutralChip("Chip")
+		})
+	}, 320, 260)
+
+	sampleRight := func(name string) color.RGBA {
+		t.Helper()
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("control %q missing; texts=%q", name, tt.Texts())
+		}
+		px := tt.Image().RGBAAt(int(r.X+r.W-4), int(r.Y+r.H/2))
+		px.A = 255
+		return px
+	}
+
+	if got, want := sampleRight("Theme Card"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
+		t.Fatalf("light CardButton fill = %v, want %v", got, want)
+	}
+	if got, want := sampleRight("Secondary"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
+		t.Fatalf("light ButtonSecondary fill = %v, want %v", got, want)
+	}
+
+	tt.SetDark(true)
+	tt.Advance(time.Second)
+
+	if got, want := sampleRight("Theme Card"), rgbOf(theme.DarkPalette(s.Color{}).Card); got != want {
+		t.Fatalf("dark CardButton fill = %v, want %v (stuck on Light)", got, want)
+	}
+	if got, want := sampleRight("Secondary"), rgbOf(theme.DarkPalette(s.Color{}).Card); got != want {
+		t.Fatalf("dark ButtonSecondary fill = %v, want %v (stuck on Light)", got, want)
+	}
+
+	tt.SetDark(false)
+	tt.Advance(time.Second)
+
+	if got, want := sampleRight("Theme Card"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
+		t.Fatalf("re-light CardButton fill = %v, want %v (stuck on Dark)", got, want)
+	}
+	if got, want := sampleRight("Secondary"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
+		t.Fatalf("re-light ButtonSecondary fill = %v, want %v (stuck on Dark)", got, want)
+	}
+}
