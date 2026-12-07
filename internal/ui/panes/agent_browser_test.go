@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/browse"
@@ -133,12 +134,12 @@ func (f *fakeBrowsePage) IsLoading() bool {
 	return f.loading
 }
 
-func (f *fakeBrowsePage) Show(c *ui.Context) ui.Element {
+func (f *fakeBrowsePage) Show() ui.Element {
 	f.mu.Lock()
 	u := f.url
 	f.mu.Unlock()
-	return ui.Column(c).Children(func() {
-		ui.Text(c, "FakePage: "+u)
+	return ui.Column().Children(func() {
+		ui.Text("FakePage: " + u)
 	})
 }
 
@@ -465,9 +466,9 @@ func TestAgentBrowser_AllToolsAndTabLeasing(t *testing.T) {
 	if bTab.ID == "" {
 		t.Fatal("expected PaneBrowser tab in thread-beta-2222 layout")
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		mgr.RenderPane(c, st, "thread-beta-2222", bTab, "side", true)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		mgr.RenderPane(st, "thread-beta-2222", bTab, "side", true)
 	}, 1024, 720)
 	tt.Frame()
 	if !tt.HasText("FakePage: https://example.org") {

@@ -14,21 +14,19 @@ func sharedView(t *testing.T) (*ui.Tester, func() (outer, inner *viewState)) {
 	const src = "Intro\n\n> Read [the guide](https://example.test/guide)\n\nOutro"
 	var outerO, innerO Options
 	innerO.ShareSelection = true
-	var outer, inner *viewState
-	outerO.Block = func(c *ui.Context, d *parser.Document, i int) bool {
+	var outer, inner *ViewElement
+	outerO.Block = func(d *parser.Document, i int) bool {
 		if d.Block(i).Kind != parser.Quote {
 			return false
 		}
-		el := View(c, "Read [the guide](https://example.test/guide)", &innerO)
-		inner = *ui.Local(el, stateKey{}, newState)
+		inner = View("Read [the guide](https://example.test/guide)", &innerO)
 		return true
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		el := View(c, src, &outerO)
-		outer = *ui.Local(el, stateKey{}, newState)
+	tt := ui.NewTester(func() {
+		outer = View(src, &outerO)
 	}, 400, 300)
 	tt.Frame()
-	return tt, func() (*viewState, *viewState) { return outer, inner }
+	return tt, func() (*viewState, *viewState) { return outer.st, inner.st }
 }
 
 // A selection from a view sharing the selection into the view around it
@@ -43,9 +41,7 @@ func TestSharedViewCopyMarkdown(t *testing.T) {
 	if !ok {
 		t.Fatal("no outer text")
 	}
-	tt.Press(from.X+1, from.Y+from.H/2)
-	tt.Move(to.X+to.W-1, to.Y+to.H/2)
-	tt.Release(to.X+to.W-1, to.Y+to.H/2)
+	tt.Drag(ui.Point{X: from.X + 1, Y: from.Y + from.H/2}, ui.Point{X: to.X + to.W - 1, Y: to.Y + to.H/2})
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyC)
 	if got, want := tt.Clipboard(), "Read [the guide](https://example.test/guide)\n\nOutro"; got != want {
 		t.Errorf("copied as Markdown %q, want %q", got, want)
@@ -65,10 +61,10 @@ func TestSharedViewCopyMarkdownParts(t *testing.T) {
 		t.Fatalf("inner view not noted in the outer one")
 	}
 	part := func(st *viewState, block int, text string, from, to int) ui.SelectedText {
-		return rvPart(st, rvElemOf(t, st, block), text, from, to)
+		return rvPart(rvElemOf(t, st, block), text, from, to)
 	}
 	intro := part(outer, 1, "Intro", 0, 5)
-	outro := part(outer, outer.doc.Block(outer.nested[0].block).Next, "Outro", 0, 5)
+	outro := part(outer, outer.doc.Block(outer.nested[0].row.i).Next, "Outro", 0, 5)
 	const read = "Read the guide"
 	for _, c := range []struct {
 		name  string

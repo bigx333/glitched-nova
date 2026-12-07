@@ -1,9 +1,12 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// EmptyHint is one row under an empty state that teaches the fastest path:
+	// the keys to press and what they do.
+)
 
-// EmptyHint is one row under an empty state that teaches the fastest path:
-// the keys to press and what they do.
 type EmptyHint struct {
 	Keys []string
 	Text string
@@ -27,50 +30,40 @@ const (
 
 // EmptyState builds a centered empty state from an icon, a title, a subtitle
 // and an optional action. EmptyStateWith adds hint rows.
-func EmptyState(c *ui.Context, iconName, title, subtitle string, action func()) ui.Element {
-	return EmptyStateWith(c, EmptyStateSpec{Icon: iconName, Title: title, Body: subtitle, Action: action})
+func EmptyState(iconName, title, subtitle string, action func()) ui.Element {
+	return EmptyStateWith(EmptyStateSpec{Icon: iconName, Title: title, Body: subtitle, Action: action})
 }
 
 // EmptyStateWith builds a centered empty state from spec.
-func EmptyStateWith(c *ui.Context, spec EmptyStateSpec) ui.Element {
-	p := Current(c)
+func EmptyStateWith(spec EmptyStateSpec) ui.Element {
+	p := Current()
 	hints := spec.Hints
 	if len(hints) > maxEmptyHints {
 		hints = hints[:maxEmptyHints]
 	}
-	return ui.Column(c).
-		Grow(1).
-		FillWidth().
-		Center().
-		Padding(Space32, Space24).
+	return ui.Column().
+		Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space32, Space24)).
 		Children(func() {
 			if spec.Icon != "" {
-				emptyBadgeIcon(c, p, spec.Icon).Margin(0, 0, Space16, 0)
+				emptyBadgeIcon(p, spec.Icon).Style(s.Margin(0, 0, Space16, 0))
 			}
 			if spec.Title != "" {
-				Title.Apply(ui.Text(c, spec.Title)).
-					TextColor(p.Text).
-					TextAlign(ui.Center).
-					MaxWidth(emptyBodyWidth)
+				Title.Apply(ui.Text(spec.Title)).
+					Style(s.TextColor(func() s.Color { return Current().Text }), s.TextAlign(s.Center), s.MaxWidth(emptyBodyWidth))
 			}
 			if spec.Body != "" {
-				Body.Apply(ui.Text(c, spec.Body)).
-					TextColor(p.TextSecondary).
-					TextAlign(ui.Center).
-					LineHeight(1.45).
-					MaxWidth(emptyBodyWidth).
-					Balance().
-					Margin(Space6, 0, 0, 0)
+				Body.Apply(ui.Text(spec.Body)).
+					Style(s.TextColor(func() s.Color { return Current().TextSecondary }), s.TextAlign(s.Center), s.LineHeight(1.45), s.MaxWidth(emptyBodyWidth), s.Balance(true), s.Margin(Space6, 0, 0, 0))
 			}
 			if spec.Action != nil {
-				ui.Row(c).AlignItems(ui.Center).Gap(Space8).Margin(Space16, 0, 0, 0).Children(spec.Action)
+				ui.Row().Style(s.Align(s.Center), s.Gap(Space8), s.Margin(Space16, 0, 0, 0)).Children(spec.Action)
 			}
 			if len(hints) > 0 {
-				ui.Column(c).Gap(Space8).Margin(Space20, 0, 0, 0).Children(func() {
+				ui.Column().Style(s.Gap(Space8), s.Margin(Space20, 0, 0, 0)).Children(func() {
 					for _, h := range hints {
-						ui.Row(c).AlignItems(ui.Center).Gap(Space8).Children(func() {
-							Kbd(c, p, h.Keys...)
-							Small.Apply(ui.Text(c, h.Text)).TextColor(p.TextMuted).SingleLine()
+						ui.Row().Style(s.Align(s.Center), s.Gap(Space8)).Children(func() {
+							Kbd(p, h.Keys...)
+							Small.Apply(ui.Text(h.Text)).Style(s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true))
 						})
 					}
 				})
@@ -79,27 +72,31 @@ func EmptyStateWith(c *ui.Context, spec EmptyStateSpec) ui.Element {
 }
 
 // emptyBadgeIcon is the 20px icon in a 56px circle over a soft accent glow.
-func emptyBadgeIcon(c *ui.Context, p Palette, icon string) ui.Element {
+func emptyBadgeIcon(p Palette, icon string) ui.Element {
 	glow := float32(0.20)
 	if !p.Dark {
 		glow = 0.14
 	}
 	accent := p.Accent
-	return ui.Box(c).
-		Size(emptyBadge, emptyBadge).
-		Shrink(0).
+	return ui.Box().
+		Style(s.Width(emptyBadge), s.Height(emptyBadge), s.NoShrink(true)).
 		Draw(func(pt *ui.Painter, r ui.Rect) {
 			DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, emptyBadge*1.15, accent, glow)
 		}).
 		Children(func() {
-			ui.Row(c).
-				Size(emptyBadge, emptyBadge).
-				Center().
-				Radius(emptyBadge/2).
-				Background(p.Card).
-				Border(HairlineWidth, p.Border).
+			ui.Row().
+				Style(
+					s.Width(emptyBadge),
+					s.Height(emptyBadge),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(emptyBadge/2),
+					s.Background(func() s.Color { return Current().Card }),
+					s.BorderWidth(HairlineWidth),
+					s.BorderColor(func() s.Color { return Current().Border }),
+				).
 				Children(func() {
-					Icon(c, icon, IconEmpty, p.TextSecondary)
+					Icon(icon, IconEmpty, p.TextSecondary)
 				})
 		})
 }

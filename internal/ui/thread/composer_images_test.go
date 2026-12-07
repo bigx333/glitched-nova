@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -63,9 +64,10 @@ func imageComposerFixture(t *testing.T, images bool) (*state.AppState, *mockUplo
 		ModelID:      "gpt-5",
 		WorktreePath: dir,
 	})
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}, 920, 760)
 	return st, ub, tt, dir
 }
@@ -86,7 +88,7 @@ func dropOnComposer(t *testing.T, tt *ui.Tester, paths ...string) {
 	if !ok {
 		t.Fatalf("composer text area not found; texts=%q", tt.Texts())
 	}
-	if !tt.DropFiles(r.X+r.W/2, r.Y+r.H/2, paths...) {
+	if !tt.DropFiles(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, paths...) {
 		t.Fatalf("composer did not take dropped files")
 	}
 }
@@ -171,7 +173,7 @@ func TestComposerPastedImageUploadsAndAttaches(t *testing.T) {
 	if len(ub.uploads) != 1 {
 		t.Fatalf("text paste must not upload, got %d uploads", len(ub.uploads))
 	}
-	if info, _ := tt.Access("Ask anything, / for commands, @ for context"); info.Value != "plain words" {
+	if info, _ := tt.AccessNamed("Ask anything, / for commands, @ for context"); info.Value != "plain words" {
 		t.Fatalf("expected pasted text in draft, got %q", info.Value)
 	}
 
@@ -207,7 +209,7 @@ func TestComposerPickerAttachesMultipleFiles(t *testing.T) {
 func TestComposerImagesDisabledForProviderWithoutImages(t *testing.T) {
 	st, ub, tt, dir := imageComposerFixture(t, false)
 
-	info, ok := tt.Access("Attach files")
+	info, ok := tt.AccessNamed("Attach files")
 	if !ok {
 		t.Fatalf("paperclip not found")
 	}
@@ -273,7 +275,7 @@ func TestComposerMixedFileAndTextPasteKeepsText(t *testing.T) {
 	if len(ub.uploads) != 1 {
 		t.Fatalf("expected Finder-style paste to upload the image, got %d uploads", len(ub.uploads))
 	}
-	if info, _ := tt.Access(placeholder); info.Value != "" {
+	if info, _ := tt.AccessNamed(placeholder); info.Value != "" {
 		t.Fatalf("Finder-style paste must not insert the file name, draft=%q", info.Value)
 	}
 
@@ -282,7 +284,7 @@ func TestComposerMixedFileAndTextPasteKeepsText(t *testing.T) {
 	if len(ub.uploads) != 2 {
 		t.Fatalf("expected mixed paste to upload the image too, got %d uploads", len(ub.uploads))
 	}
-	if info, _ := tt.Access(placeholder); info.Value != "see the screenshot" {
+	if info, _ := tt.AccessNamed(placeholder); info.Value != "see the screenshot" {
 		t.Fatalf("mixed paste must keep its text, draft=%q", info.Value)
 	}
 }

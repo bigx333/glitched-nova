@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -35,7 +36,7 @@ const (
 var (
 	// inkColor is the plain glyphs' color, glowLight and glowDark the
 	// ripples' on a light and a dark theme.
-	inkColor  = ui.Hex("#898781")
+	inkColor  = style.Hex("#898781")
 	glowLight = [3]float32{0, 0.25, 1}
 	glowDark  = [3]float32{0.1, 0.68, 1}
 	// fadeEase is CSS's ease-out.
@@ -267,7 +268,7 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 		}
 		// Until the window can run it, ask again.
 		if t.later == nil {
-			p.After(frameTime)
+			p.RepaintAfter(frameTime)
 		}
 		return
 	}
@@ -310,9 +311,9 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 
 	switch {
 	case !t.still && !t.calm:
-		p.After(t.interval(now))
+		p.RepaintAfter(t.interval(now))
 	case now.Sub(t.shown) < fadeTime:
-		p.After(frameTime)
+		p.RepaintAfter(frameTime)
 	}
 }
 

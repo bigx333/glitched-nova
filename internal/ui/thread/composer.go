@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -60,59 +61,58 @@ type composerEnvDraft struct {
 	Secret bool
 }
 
-// composerState holds persistent per-composer state stored via ui.Local.
-// All fields are plain Go types or non-transient ui.Handle values.
+// composerState holds persistent per-composer state using retained signals.
 type composerState struct {
 	Initialized            bool
 	UserPickedModel        bool
 	UserPickedPerm         bool
 	UserPickedSpeed        bool
 	SkipPersistDefaultPerm bool
-	Draft           string
-	ProviderID      string
-	ModelID         string
-	Effort          protocol.ReasoningEffort
-	Speed           protocol.ModelSpeed
-	SpeedChangedAt  time.Time
-	PermissionMode  protocol.PermissionMode
-	Attachments     []composerAttachment
-	EnvVars         []composerEnvDraft
-	FolderID        string
-	TagIDs          []string
+	Draft                  *ui.Signal[string]
+	ProviderID             *ui.Signal[string]
+	ModelID                *ui.Signal[string]
+	Effort                 *ui.Signal[protocol.ReasoningEffort]
+	Speed                  *ui.Signal[protocol.ModelSpeed]
+	SpeedChangedAt         *ui.Signal[time.Time]
+	PermissionMode         *ui.Signal[protocol.PermissionMode]
+	Attachments            *ui.Signal[[]composerAttachment]
+	EnvVars                *ui.Signal[[]composerEnvDraft]
+	FolderID               *ui.Signal[string]
+	TagIDs                 *ui.Signal[[]string]
 
 	// HomeView-specific launch configuration
-	Launching               bool
-	HostID                  string
+	Launching               *ui.Signal[bool]
+	HostID                  *ui.Signal[string]
 	HostProvidersRequested  map[string]bool
-	ProjectID               string
-	RunOn                   string // "worktree" | "checkout" | "existing_worktree" | "scratch"
-	WorktreePath            string
-	Branch                  string
+	ProjectID               *ui.Signal[string]
+	RunOn                   *ui.Signal[string] // "worktree" | "checkout" | "existing_worktree" | "scratch"
+	WorktreePath            *ui.Signal[string]
+	Branch                  *ui.Signal[string]
 	UserPickedBranch        bool // Branch is an explicit base-branch pick, not a resolved default
-	SkipProjectSetup        bool
-	RequireProject          bool
-	ShowCustomWorktreeInput bool
+	SkipProjectSetup        *ui.Signal[bool]
+	RequireProject          *ui.Signal[bool]
+	ShowCustomWorktreeInput *ui.Signal[bool]
 
 	// Live Markdown styling of Draft, cached by text.
 	markdown composerMarkdownCache
 
 	// Inline drawers / popovers
-	ShowAttachBar     bool
-	AttachPathText    string
-	PendingUploads    int // attachment uploads queued or in flight; sending waits for them
+	ShowAttachBar     *ui.Signal[bool]
+	AttachPathText    *ui.Signal[string]
+	PendingUploads    *ui.Signal[int] // attachment uploads queued or in flight; sending waits for them
 	uploadQueue       []queuedUpload
 	uploadRunning     bool
-	ShowEnvPanel      bool
-	NewEnvKey         string
-	NewEnvVal         string
-	NewEnvSecret      bool
-	ShowContextPop    bool
-	ShowBranchMenu    bool
-	ShowModelPop      bool
-	ActiveModelFamily string
-	ShowAccessPop     bool
-	AccessChangedAt   time.Time
-	AccessChangedMode protocol.PermissionMode
+	ShowEnvPanel      *ui.Signal[bool]
+	NewEnvKey         *ui.Signal[string]
+	NewEnvVal         *ui.Signal[string]
+	NewEnvSecret      *ui.Signal[bool]
+	ShowContextPop    *ui.Signal[bool]
+	ShowBranchMenu    *ui.Signal[bool]
+	ShowModelPop      *ui.Signal[bool]
+	ActiveModelFamily *ui.Signal[string]
+	ShowAccessPop     *ui.Signal[bool]
+	AccessChangedAt   *ui.Signal[time.Time]
+	AccessChangedMode *ui.Signal[protocol.PermissionMode]
 
 	// Real @ file mention RPC cache & debounce state
 	MentionCache       map[string][]string
@@ -120,24 +120,161 @@ type composerState struct {
 	MentionBackendErr  bool
 	MentionSeq         uint64
 	MentionLastReqAt   time.Time
+	MentionRev         *ui.Signal[uint64]
 
 	// Real git.branches RPC cache per workspace root / thread
 	BranchCache       map[string]protocol.GitBranchesResult
 	BranchInFlightKey string
 	BranchFailedKeys  map[string]bool
+	BranchRev         *ui.Signal[uint64]
 
 	// Lazy prompt suggestion hydration & caret placement state
 	PromptSugHydrated    map[string]bool
 	PromptSugInFlightKey string
 	PendingCaretEnd      bool
 
-	// Non-transient MyGo handles
-	InputHandle   ui.Handle
-	AttachHandle  ui.Handle
-	ContextHandle ui.Handle
+	// Retained element references
+	TextArea  *ui.TextAreaElement
+	AttachEl  ui.Element
+	ContextEl ui.Element
 }
 
-type composerStateKey struct{}
+func (cs *composerState) initSignals() {
+	if cs.Draft == nil {
+		cs.Draft = ui.NewSignal("")
+	}
+	if cs.ProviderID == nil {
+		cs.ProviderID = ui.NewSignal("")
+	}
+	if cs.ModelID == nil {
+		cs.ModelID = ui.NewSignal("")
+	}
+	if cs.Effort == nil {
+		cs.Effort = ui.NewSignal(protocol.ReasoningEffort(""))
+	}
+	if cs.Speed == nil {
+		cs.Speed = ui.NewSignal(protocol.ModelSpeed(""))
+	}
+	if cs.SpeedChangedAt == nil {
+		cs.SpeedChangedAt = ui.NewSignal(time.Time{})
+	}
+	if cs.PermissionMode == nil {
+		cs.PermissionMode = ui.NewSignal(protocol.PermissionMode(""))
+	}
+	if cs.Attachments == nil {
+		cs.Attachments = ui.NewSignalFunc[[]composerAttachment](nil, nil)
+	}
+	if cs.EnvVars == nil {
+		cs.EnvVars = ui.NewSignalFunc[[]composerEnvDraft](nil, nil)
+	}
+	if cs.FolderID == nil {
+		cs.FolderID = ui.NewSignal("")
+	}
+	if cs.TagIDs == nil {
+		cs.TagIDs = ui.NewSignalFunc[[]string](nil, slices.Equal)
+	}
+	if cs.Launching == nil {
+		cs.Launching = ui.NewSignal(false)
+	}
+	if cs.HostID == nil {
+		cs.HostID = ui.NewSignal("")
+	}
+	if cs.ProjectID == nil {
+		cs.ProjectID = ui.NewSignal("")
+	}
+	if cs.RunOn == nil {
+		cs.RunOn = ui.NewSignal("")
+	}
+	if cs.WorktreePath == nil {
+		cs.WorktreePath = ui.NewSignal("")
+	}
+	if cs.Branch == nil {
+		cs.Branch = ui.NewSignal("")
+	}
+	if cs.SkipProjectSetup == nil {
+		cs.SkipProjectSetup = ui.NewSignal(false)
+	}
+	if cs.RequireProject == nil {
+		cs.RequireProject = ui.NewSignal(false)
+	}
+	if cs.ShowCustomWorktreeInput == nil {
+		cs.ShowCustomWorktreeInput = ui.NewSignal(false)
+	}
+	if cs.ShowAttachBar == nil {
+		cs.ShowAttachBar = ui.NewSignal(false)
+	}
+	if cs.AttachPathText == nil {
+		cs.AttachPathText = ui.NewSignal("")
+	}
+	if cs.PendingUploads == nil {
+		cs.PendingUploads = ui.NewSignal(0)
+	}
+	if cs.ShowEnvPanel == nil {
+		cs.ShowEnvPanel = ui.NewSignal(false)
+	}
+	if cs.NewEnvKey == nil {
+		cs.NewEnvKey = ui.NewSignal("")
+	}
+	if cs.NewEnvVal == nil {
+		cs.NewEnvVal = ui.NewSignal("")
+	}
+	if cs.NewEnvSecret == nil {
+		cs.NewEnvSecret = ui.NewSignal(false)
+	}
+	if cs.ShowContextPop == nil {
+		cs.ShowContextPop = ui.NewSignal(false)
+	}
+	if cs.ShowBranchMenu == nil {
+		cs.ShowBranchMenu = ui.NewSignal(false)
+	}
+	if cs.ShowModelPop == nil {
+		cs.ShowModelPop = ui.NewSignal(false)
+	}
+	if cs.ActiveModelFamily == nil {
+		cs.ActiveModelFamily = ui.NewSignal("")
+	}
+	if cs.ShowAccessPop == nil {
+		cs.ShowAccessPop = ui.NewSignal(false)
+	}
+	if cs.AccessChangedAt == nil {
+		cs.AccessChangedAt = ui.NewSignal(time.Time{})
+	}
+	if cs.AccessChangedMode == nil {
+		cs.AccessChangedMode = ui.NewSignal(protocol.PermissionMode(""))
+	}
+	if cs.MentionRev == nil {
+		cs.MentionRev = ui.NewSignal(uint64(0))
+	}
+	if cs.BranchRev == nil {
+		cs.BranchRev = ui.NewSignal(uint64(0))
+	}
+}
+
+func newComposerState() *composerState {
+	cs := &composerState{}
+	cs.initSignals()
+	return cs
+}
+
+func newComposerStateFor(st *state.AppState, threadID string) *composerState {
+	cs := &composerState{}
+	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, threadID)
+	cs.Initialized = snap.Initialized
+	cs.UserPickedModel = snap.UserPickedModel
+	cs.ProviderID = ui.NewSignal(snap.ProviderID)
+	cs.ModelID = ui.NewSignal(snap.ModelID)
+	cs.Effort = ui.NewSignal(snap.Effort)
+	cs.Speed = ui.NewSignal(snap.Speed)
+	cs.PermissionMode = ui.NewSignal(snap.PermissionMode)
+	cs.FolderID = ui.NewSignal(snap.FolderID)
+	cs.TagIDs = ui.NewSignalFunc(snap.TagIDs, slices.Equal)
+	cs.HostID = ui.NewSignal(snap.HostID)
+	cs.ProjectID = ui.NewSignal(snap.ProjectID)
+	cs.RunOn = ui.NewSignal(snap.RunOn)
+	cs.Branch = ui.NewSignal(snap.Branch)
+	cs.initSignals()
+	return cs
+}
 
 // composerOptions configures how renderComposer behaves for HomeView vs ChatView.
 type composerOptions struct {
@@ -145,15 +282,32 @@ type composerOptions struct {
 	ThreadID          string // empty for HomeView
 	IsHome            bool
 	IsRunning         bool
+	IsRunningFn       func() bool
 	Disabled          bool
+	DisabledFn        func() bool
 	KeepDraftOnSubmit bool
 	SubmitLabel       string
 	Placeholder       string
+	PlaceholderFn     func() string
 	OnSubmit          func(text string)
 	OnStop            func()
 	OnCompact         func()
 	OnFork            func()
 	OnRollback        func(checkpointID string)
+}
+
+func (o composerOptions) isRunning() bool {
+	if o.IsRunningFn != nil {
+		return o.IsRunningFn()
+	}
+	return o.IsRunning
+}
+
+func (o composerOptions) disabled() bool {
+	if o.DisabledFn != nil {
+		return o.DisabledFn()
+	}
+	return o.Disabled
 }
 
 type providerModelGroup struct {
@@ -317,8 +471,8 @@ func activeHostForComposer(st *state.AppState, cs *composerState, threadID strin
 			return th.HostID
 		}
 	}
-	if cs != nil {
-		return cs.HostID
+	if cs != nil && cs.HostID != nil {
+		return cs.HostID.Get()
 	}
 	return ""
 }
@@ -412,91 +566,109 @@ func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID s
 	return "", "", false
 }
 
-func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID string) {
-	if !cs.Initialized {
-		cs.Initialized = true
-		cs.RunOn = "worktree"
-		cs.Branch = "main"
-		cs.Effort = protocol.EffortMedium
-		cs.PermissionMode = protocol.PermissionSupervised
+type composerDefaultsSnapshot struct {
+	Initialized     bool
+	UserPickedModel bool
+	UserPickedPerm  bool
+	UserPickedSpeed bool
+	ProviderID      string
+	ModelID         string
+	Effort          protocol.ReasoningEffort
+	Speed           protocol.ModelSpeed
+	PermissionMode  protocol.PermissionMode
+	FolderID        string
+	TagIDs          []string
+	HostID          string
+	ProjectID       string
+	RunOn           string
+	Branch          string
+}
+
+func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, threadID string) composerDefaultsSnapshot {
+	if !cur.Initialized {
+		cur.Initialized = true
+		cur.RunOn = "worktree"
+		cur.Branch = "main"
+		cur.Effort = protocol.EffortMedium
+		cur.PermissionMode = protocol.PermissionSupervised
 
 		if st != nil {
 			if st.Preferences.DefaultProviderID != "" {
-				cs.ProviderID = st.Preferences.DefaultProviderID
+				cur.ProviderID = st.Preferences.DefaultProviderID
 			}
 			if st.Preferences.DefaultModelID != "" {
-				cs.ModelID = st.Preferences.DefaultModelID
+				cur.ModelID = st.Preferences.DefaultModelID
 			}
 			if st.Preferences.DefaultEffort != "" {
-				cs.Effort = st.Preferences.DefaultEffort
+				cur.Effort = st.Preferences.DefaultEffort
 			}
 			if st.Preferences.DefaultPermissions != "" {
-				cs.PermissionMode = st.Preferences.DefaultPermissions
+				cur.PermissionMode = st.Preferences.DefaultPermissions
 			}
 			if threadID != "" {
 				if th, ok := st.FindThread(threadID); ok {
 					if th.ProviderID != "" {
-						cs.ProviderID = th.ProviderID
+						cur.ProviderID = th.ProviderID
 					}
 					if th.ModelID != "" {
-						cs.ModelID = th.ModelID
+						cur.ModelID = th.ModelID
 					}
 					if th.Effort != "" {
-						cs.Effort = th.Effort
+						cur.Effort = th.Effort
 					}
 					if th.Speed != "" {
-						cs.Speed = th.Speed
+						cur.Speed = th.Speed
 					}
 					if th.PermissionMode != "" {
-						cs.PermissionMode = th.PermissionMode
+						cur.PermissionMode = th.PermissionMode
 					}
 					if th.FolderID != "" {
-						cs.FolderID = th.FolderID
+						cur.FolderID = th.FolderID
 					}
 					if len(th.Tags) > 0 {
-						cs.TagIDs = slices.Clone(th.Tags)
+						cur.TagIDs = slices.Clone(th.Tags)
 					}
 				}
-			} else if hostProjs := st.ProjectsForHost(cs.HostID); len(hostProjs) > 0 {
-				cs.ProjectID = hostProjs[0].ID
+			} else if hostProjs := st.ProjectsForHost(cur.HostID); len(hostProjs) > 0 {
+				cur.ProjectID = hostProjs[0].ID
 				if hostProjs[0].DefaultBranch != "" {
-					cs.Branch = hostProjs[0].DefaultBranch
+					cur.Branch = hostProjs[0].DefaultBranch
 				}
 			}
 		}
 	}
 
 	// Keep permission mode synced with thread / preferences before manual override.
-	if !cs.UserPickedPerm && st != nil {
+	if !cur.UserPickedPerm && st != nil {
 		if threadID != "" {
 			if th, ok := st.FindThread(threadID); ok && th.PermissionMode != "" {
-				cs.PermissionMode = th.PermissionMode
+				cur.PermissionMode = th.PermissionMode
 			}
 		} else if st.Preferences.DefaultPermissions != "" {
-			cs.PermissionMode = st.Preferences.DefaultPermissions
+			cur.PermissionMode = st.Preferences.DefaultPermissions
 		}
 	}
 
 	// Keep speed synced with thread before manual override.
-	if !cs.UserPickedSpeed && st != nil && threadID != "" && cs.Speed == protocol.ModelSpeedStandard {
+	if !cur.UserPickedSpeed && st != nil && threadID != "" && cur.Speed == protocol.ModelSpeedStandard {
 		if th, ok := st.FindThread(threadID); ok && th.Speed != "" {
-			cs.Speed = th.Speed
+			cur.Speed = th.Speed
 		}
 	}
 
 	if st == nil {
-		return
+		return cur
 	}
-	if cs.UserPickedModel {
-		if threadID == "" && st.IsCloudProviderHost(cs.HostID) && cs.ProviderID != "" {
-			groups := groupedProvidersForHost(st, cs.HostID)
-			if len(groups) > 0 && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cs.ProviderID }) {
-				cs.UserPickedModel = false
+	if cur.UserPickedModel {
+		if threadID == "" && st.IsCloudProviderHost(cur.HostID) && cur.ProviderID != "" {
+			groups := groupedProvidersForHost(st, cur.HostID)
+			if len(groups) > 0 && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cur.ProviderID }) {
+				cur.UserPickedModel = false
 			} else {
-				return
+				return cur
 			}
 		} else {
-			return
+			return cur
 		}
 	}
 
@@ -504,56 +676,100 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 	// after the initial render pass.
 	if threadID != "" {
 		if th, ok := st.FindThread(threadID); ok {
-			if cs.ProviderID == "" && th.ProviderID != "" {
-				cs.ProviderID = th.ProviderID
+			if cur.ProviderID == "" && th.ProviderID != "" {
+				cur.ProviderID = th.ProviderID
 			}
-			if cs.ModelID == "" && th.ModelID != "" {
-				cs.ModelID = th.ModelID
+			if cur.ModelID == "" && th.ModelID != "" {
+				cur.ModelID = th.ModelID
 			}
 		}
 	} else {
-		if cs.ProviderID == "" && st.Preferences.DefaultProviderID != "" {
-			cs.ProviderID = st.Preferences.DefaultProviderID
+		if cur.ProviderID == "" && st.Preferences.DefaultProviderID != "" {
+			cur.ProviderID = st.Preferences.DefaultProviderID
 		}
-		if cs.ModelID == "" && st.Preferences.DefaultModelID != "" {
-			cs.ModelID = st.Preferences.DefaultModelID
+		if cur.ModelID == "" && st.Preferences.DefaultModelID != "" {
+			cur.ModelID = st.Preferences.DefaultModelID
 		}
 	}
 
-	hostID := activeHostForComposer(st, cs, threadID)
+	hostID := cur.HostID
+	if threadID != "" {
+		if th, ok := st.FindThread(threadID); ok && th.HostID != "" {
+			hostID = th.HostID
+		}
+	}
 	groups := groupedProvidersForHost(st, hostID)
 	if len(groups) == 0 {
-		return
+		return cur
 	}
 
 	// Fill missing ProviderID when a concrete model matches a known provider.
-	if cs.ModelID != "" && cs.ProviderID == "" {
-		if pid := providerForModel(groups, cs.ModelID); pid != "" {
-			cs.ProviderID = pid
+	if cur.ModelID != "" && cur.ProviderID == "" {
+		if pid := providerForModel(groups, cur.ModelID); pid != "" {
+			cur.ProviderID = pid
 		}
 	}
 
 	// Auto-select a real (ProviderID, ModelID) when unset, or when HomeView has
 	// a stale/legacy/host-incompatible model or provider ID.
 	hasAnyModels := slices.ContainsFunc(groups, func(g providerModelGroup) bool { return len(g.Models) > 0 })
-	providerMissing := cs.ProviderID != "" && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cs.ProviderID })
-	needsAutoPick := cs.ModelID == "" || (threadID == "" && ((hasAnyModels && !modelExistsInGroups(groups, cs.ProviderID, cs.ModelID)) || providerMissing))
+	providerMissing := cur.ProviderID != "" && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cur.ProviderID })
+	needsAutoPick := cur.ModelID == "" || (threadID == "" && ((hasAnyModels && !modelExistsInGroups(groups, cur.ProviderID, cur.ModelID)) || providerMissing))
 	if needsAutoPick {
-		preferred := cs.ProviderID
+		preferred := cur.ProviderID
 		if preferred == "" {
 			preferred = st.Preferences.DefaultProviderID
 		}
 		if pid, mid, ok := pickDefaultProviderModel(groups, preferred); ok {
-			cs.ProviderID = pid
-			cs.ModelID = mid
+			cur.ProviderID = pid
+			cur.ModelID = mid
 		}
 	}
 
-	if cs.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
-		if !slices.Contains(supportedSpeedsForModel(groups, cs.ProviderID, cs.ModelID), cs.Speed) {
-			cs.Speed = protocol.ModelSpeedStandard
+	if cur.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cur.ProviderID, cur.ModelID) {
+		if !slices.Contains(supportedSpeedsForModel(groups, cur.ProviderID, cur.ModelID), cur.Speed) {
+			cur.Speed = protocol.ModelSpeedStandard
 		}
 	}
+	return cur
+}
+
+func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID string) {
+	if cs == nil {
+		return
+	}
+	cs.initSignals()
+	cur := composerDefaultsSnapshot{
+		Initialized:     cs.Initialized,
+		UserPickedModel: cs.UserPickedModel,
+		UserPickedPerm:  cs.UserPickedPerm,
+		UserPickedSpeed: cs.UserPickedSpeed,
+		ProviderID:      cs.ProviderID.Peek(),
+		ModelID:         cs.ModelID.Peek(),
+		Effort:          cs.Effort.Peek(),
+		Speed:           cs.Speed.Peek(),
+		PermissionMode:  cs.PermissionMode.Peek(),
+		FolderID:        cs.FolderID.Peek(),
+		TagIDs:          cs.TagIDs.Peek(),
+		HostID:          cs.HostID.Peek(),
+		ProjectID:       cs.ProjectID.Peek(),
+		RunOn:           cs.RunOn.Peek(),
+		Branch:          cs.Branch.Peek(),
+	}
+	next := computeComposerDefaults(cur, st, threadID)
+	cs.Initialized = next.Initialized
+	cs.UserPickedModel = next.UserPickedModel
+	cs.ProviderID.Set(next.ProviderID)
+	cs.ModelID.Set(next.ModelID)
+	cs.Effort.Set(next.Effort)
+	cs.Speed.Set(next.Speed)
+	cs.PermissionMode.Set(next.PermissionMode)
+	cs.FolderID.Set(next.FolderID)
+	cs.TagIDs.Set(next.TagIDs)
+	cs.HostID.Set(next.HostID)
+	cs.ProjectID.Set(next.ProjectID)
+	cs.RunOn.Set(next.RunOn)
+	cs.Branch.Set(next.Branch)
 }
 
 // ModelDisplayNameForHost returns the human-readable model label for hostID,
@@ -617,6 +833,7 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 		return
 	}
 	st.ProvidersLoading = true
+	st.Touch(state.DomainData)
 	var res protocol.ProviderListResult
 	runBackend(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
@@ -633,6 +850,7 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 		return nil
 	}, func(err error) {
 		st.ProvidersLoading = false
+		st.Touch(state.DomainData)
 		if err != nil {
 			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
 			return
@@ -648,60 +866,74 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 }
 
 // renderMessageQueue renders queued follow-up messages waiting while an agent run is active.
-func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
-	rawQueued := st.QueuedMessages[threadID]
-	queued := make([]protocol.QueuedMessage, 0, len(rawQueued))
-	for _, qm := range rawQueued {
-		if strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification) {
-			continue
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		st.Track(state.DomainTheme)
+		return threadPaletteCtx(c, st)
+	}
+	queuedItems := func() []protocol.QueuedMessage {
+		st.Track(state.DomainMessages)
+		rawQueued := st.QueuedMessages[threadID]
+		queued := make([]protocol.QueuedMessage, 0, len(rawQueued))
+		for _, qm := range rawQueued {
+			if strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification) {
+				continue
+			}
+			queued = append(queued, qm)
 		}
-		queued = append(queued, qm)
+		return queued
 	}
-	if len(queued) == 0 {
-		return ui.Element{}
-	}
-	p := theme.Current(c)
+	ui.Show(func() bool { return len(queuedItems()) > 0 }, func() {
+		box := theme.CardSurface(ui.Column().Key("msg-queue-"+threadID), theme.Palette{}).
+			Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space4), style.NoShrink(true))
 
-	box := theme.CardSurface(ui.Column(c.Key("msg-queue-"+threadID)), p).
-		FillWidth().
-		Padding(theme.Space8, theme.Space8).
-		Gap(theme.Space4).
-		Shrink(0)
+		box.Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
+				theme.Icon("tray.full", 12, ui.Untrack(pFn).TextMuted)
+				theme.SmallStrong.Apply(ui.Text(func() string {
+					return fmt.Sprintf("Queued follow-ups (%d)", len(queuedItems()))
+				})).Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true))
+				ui.Spacer()
+				theme.Small.Apply(ui.Text("Runs next when current turn settles")).
+					Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+			})
 
-	box.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(0, theme.Space4).Children(func() {
-			theme.Icon(c, "tray.full", 12, p.TextMuted)
-			theme.Label(c, theme.SmallStrong, fmt.Sprintf("Queued follow-ups (%d)", len(queued)), p.Text).SingleLine()
-			ui.Spacer(c)
-			theme.Label(c, theme.Small, "Runs next when current turn settles", p.TextMuted).SingleLine()
+			type indexedQueued struct {
+				idx int
+				qm  protocol.QueuedMessage
+			}
+			indexedFn := func() []indexedQueued {
+				qs := queuedItems()
+				out := make([]indexedQueued, len(qs))
+				for i, qm := range qs {
+					out[i] = indexedQueued{idx: i, qm: qm}
+				}
+				return out
+			}
+			ui.For(indexedFn, func(it indexedQueued) string { return it.qm.ID }, func(it indexedQueued) {
+				qm := it.qm
+				ui.Row().Key("qrow-"+qm.ID).
+					Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space4), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(theme.Space8)).
+					Children(func() {
+						theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d", it.idx+1)))).
+							Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.SingleLine(true), style.Width(14), style.NoShrink(true))
+						theme.Body.Apply(ui.Text(strings.TrimSpace(qm.Text))).
+							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
+							OnClick(func() { steerQueuedMessage(st, threadID, qm) })
+						cancelBtn := theme.ButtonFrame("qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
+							Label("Cancel queued message")
+						cancelBtn.OnClick(func() { cancelQueuedMessage(st, threadID, qm.ID) })
+						cancelBtn.Children(func() { ui.Text("Cancel").Style(style.SingleLine(true)) })
+					})
+			})
 		})
-
-		for i, item := range queued {
-			qm := item
-			idx := i
-			ui.Row(c.Key("qrow-"+qm.ID)).
-				FillWidth().
-				Height(theme.RowHeight).
-				Padding(0, theme.Space4).
-				Radius(theme.RowRadius).
-				AlignItems(ui.Center).
-				Gap(theme.Space8).
-				Children(func() {
-					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d", idx+1), p.TextFaint)).SingleLine().Width(14).Shrink(0)
-					theme.Label(c, theme.Body, strings.TrimSpace(qm.Text), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					theme.Button(c, "qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
-						OnClick(func() { steerQueuedMessage(st, threadID, qm) })
-					cancelBtn := theme.ButtonFrame(c, "qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
-						Label("Cancel queued message")
-					cancelBtn.OnClick(func() { cancelQueuedMessage(st, threadID, qm.ID) })
-					cancelBtn.Children(func() { ui.Text(c, "Cancel").SingleLine() })
-				})
-		}
 	})
-	return box
+	return ui.Element{}
 }
 
 // composerCanSteer reports whether the thread's provider can take a message
@@ -718,8 +950,8 @@ func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bo
 	if running {
 		provID = th.ProviderID
 	}
-	if provID == "" && cs != nil {
-		provID = cs.ProviderID
+	if provID == "" && cs != nil && cs.ProviderID != nil {
+		provID = cs.ProviderID.Get()
 	}
 	if provID == "" && ok && th != nil {
 		provID = th.ProviderID
@@ -768,6 +1000,7 @@ func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedM
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
+	st.Touch(state.DomainMessages)
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
@@ -783,6 +1016,7 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	st.QueuedMessages[threadID] = slices.DeleteFunc(st.QueuedMessages[threadID], func(x protocol.QueuedMessage) bool {
 		return x.ID == itemID
 	})
+	st.Touch(state.DomainMessages)
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
@@ -792,35 +1026,130 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 }
 
 // renderComposer builds the composer card shared by HomeView and ChatView.
-func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
-	p := threadPalette(c, st)
-	tk := novaStyle(p)
-	reduceMotion := c.Preferences().ReduceMotion
-	resolveComposerDefaults(cs, st, opts.ThreadID)
-
-	isCaptain := false
-	if st != nil && opts.ThreadID != "" {
-		if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-			isCaptain = true
-			cs.PermissionMode = protocol.PermissionFullAccess
-			cs.UserPickedPerm = true
+func renderComposer(st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
+	c := ui.Current()
+	cs.initSignals()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
 		}
+		return threadPaletteCtx(c, st)
+	}
+	tkFn := func() novaTokens { return novaStyle(pFn()) }
+	reduceMotion := c.Preferences().ReduceMotion
+
+	isCaptainFn := func() bool {
+		if st != nil && opts.ThreadID != "" {
+			st.Track(state.DomainThreads)
+			if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+				return true
+			}
+		}
+		return false
 	}
 
-	// Best-effort lazy hydration of prompt prediction when opening an idle thread.
-	ensurePromptSuggestionLoaded(st, cs, opts)
-	offeredSuggestion := activeComposerPromptSuggestion(st, cs, opts)
+	// Keep composer defaults synced when AppState hydrates/updates after mount,
+	// and write inside Watch's apply so OwnedWrites stays clean.
+	if !cs.Initialized {
+		c.Post(func() {
+			resolveComposerDefaults(cs, st, opts.ThreadID)
+			if isCaptainFn() {
+				cs.PermissionMode.Set(protocol.PermissionFullAccess)
+				cs.UserPickedPerm = true
+			}
+		})
+	} else if st != nil && opts.ThreadID != "" {
+		if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain && cs.PermissionMode.Peek() != protocol.PermissionFullAccess {
+			c.Post(func() {
+				cs.PermissionMode.Set(protocol.PermissionFullAccess)
+				cs.UserPickedPerm = true
+			})
+		}
+	}
+	type composerSyncKey struct {
+		dataVer uint64
+		hostID  string
+		provID  string
+		modelID string
+	}
+	ui.Watch(func() composerSyncKey {
+		var dv uint64
+		if st != nil {
+			dv = st.Track(state.DomainData, state.DomainThreads)
+		}
+		return composerSyncKey{
+			dataVer: dv,
+			hostID:  cs.HostID.Get(),
+			provID:  cs.ProviderID.Get(),
+			modelID: cs.ModelID.Get(),
+		}
+	}, func(_, _ composerSyncKey) {
+		resolveComposerDefaults(cs, st, opts.ThreadID)
+		if isCaptainFn() {
+			cs.PermissionMode.Set(protocol.PermissionFullAccess)
+			cs.UserPickedPerm = true
+		}
+	})
 
-	// Cmd+. stops an active run in a thread.
-	if opts.IsRunning && opts.OnStop != nil {
-		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, opts.OnStop)
+	// Best-effort lazy hydration of prompt prediction when opening an idle thread.
+	c.Post(func() { ensurePromptSuggestionLoaded(st, cs, opts) })
+	type sugSyncKey struct {
+		ver      uint64
+		running  bool
+		disabled bool
+	}
+	ui.Watch(func() sugSyncKey {
+		var ver uint64
+		if st != nil {
+			ver = st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+		}
+		return sugSyncKey{ver: ver, running: opts.isRunning(), disabled: opts.disabled()}
+	}, func(_, _ sugSyncKey) {
+		ensurePromptSuggestionLoaded(st, cs, opts)
+	})
+
+	// Trigger backend @ file search whenever the active mention query or workspace root changes.
+	type mentionWatchKey struct {
+		active bool
+		query  string
+		root   string
+	}
+	ui.Watch(func() mentionWatchKey {
+		if st != nil {
+			st.Track(state.DomainData, state.DomainThreads)
+		}
+		q, active := activeMentionQuery(cs.Draft.Get())
+		if !active {
+			return mentionWatchKey{}
+		}
+		return mentionWatchKey{
+			active: true,
+			query:  q,
+			root:   composerWorkspaceRoot(st, cs, opts.ThreadID),
+		}
+	}, func(cur, _ mentionWatchKey) {
+		if cur.active {
+			ensureMentionSearch(st, cs, cur.root, cur.query)
+		}
+	})
+	if q, active := activeMentionQuery(cs.Draft.Peek()); active {
+		c.Post(func() {
+			ensureMentionSearch(st, cs, composerWorkspaceRoot(st, cs, opts.ThreadID), q)
+		})
+	}
+
+	offeredSuggestionFn := func() string {
+		if st != nil {
+			st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+		}
+		return activeComposerPromptSuggestion(st, cs, opts)
 	}
 
 	// submitBlocked reports (and toasts) why the composer cannot send right
 	// now. Callers check it before clearing the text field so a blocked send
 	// keeps the draft and attachments.
 	submitBlocked := func() bool {
-		if opts.Disabled {
+		if opts.disabled() {
 			return true
 		}
 		if composerUploadsPending(cs) {
@@ -829,7 +1158,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			}
 			return true
 		}
-		if slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
+		if slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
 			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
 				if st != nil {
 					st.PushToast(state.ToastWarning, "Remove images to send", reason)
@@ -842,22 +1171,22 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 	// submit sends raw. clearInput empties the live text field; it runs only
 	// once the send is going ahead, so a blocked send keeps the draft.
 	submit := func(raw string, clearInput func()) {
-		if opts.Disabled {
+		if opts.disabled() {
 			return
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" && len(cs.Attachments) == 0 {
+		if trimmed == "" && len(cs.Attachments.Peek()) == 0 {
 			return
 		}
-		if isCaptain {
-			cs.PermissionMode = protocol.PermissionFullAccess
+		if isCaptainFn() {
+			cs.PermissionMode.Set(protocol.PermissionFullAccess)
 		}
 		// Built-in commands send nothing, so attachments cannot block them.
 		if runBuiltinSlashCommand(trimmed, st, cs, opts) {
 			if !opts.KeepDraftOnSubmit {
 				clearInput()
 			}
-			cs.Draft = ""
+			cs.Draft.Set("")
 			return
 		}
 		if submitBlocked() {
@@ -868,9 +1197,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		}
 		if runSkillSlashCommand(trimmed, st, cs, opts) {
 			// The skill prompt went out with the attachments.
-			cs.Draft = ""
+			cs.Draft.Set("")
 			if !opts.KeepDraftOnSubmit {
-				cs.Attachments = nil
+				cs.Attachments.Set(nil)
 			}
 			return
 		}
@@ -878,219 +1207,306 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			opts.OnSubmit(trimmed)
 		}
 		if !opts.KeepDraftOnSubmit {
-			cs.Draft = ""
-			cs.Attachments = nil
+			cs.Draft.Set("")
+			cs.Attachments.Set(nil)
 		}
 	}
 	submitNow := func(raw string) { submit(raw, func() {}) }
 
-	outer := ui.Column(c.Key(opts.KeyPrefix+"-composer-outer")).
-		FillWidth().
-		Gap(6).
-		Shrink(0)
+	outer := ui.Column().Key(opts.KeyPrefix+"-composer-outer").
+		Style(style.Width(style.Fill), style.Gap(6), style.NoShrink(true))
 
 	outer.Children(func() {
+		// Cmd+. stops an active run in a thread.
+		ui.Shortcut(ui.Cmd, ui.KeyPeriod, func() {
+			if opts.isRunning() && opts.OnStop != nil {
+				opts.OnStop()
+			}
+		})
+
 		// Inline @ mention suggestion popup above composer
-		if query, active := activeMentionQuery(cs.Draft); active {
-			renderMentionPopup(c, st, cs, opts.KeyPrefix, opts.ThreadID, query)
-		}
+		ui.Show(func() bool {
+			_, active := activeMentionQuery(cs.Draft.Get())
+			return active
+		}, func() {
+			type mentionKey struct {
+				query string
+				root  string
+				rev   uint64
+				data  uint64
+			}
+			ui.DynamicOn(func() mentionKey {
+				var dv uint64
+				if st != nil {
+					dv = st.Track(state.DomainData, state.DomainThreads)
+				}
+				q, _ := activeMentionQuery(cs.Draft.Get())
+				return mentionKey{
+					query: q,
+					root:  composerWorkspaceRoot(st, cs, opts.ThreadID),
+					rev:   cs.MentionRev.Get(),
+					data:  dv,
+				}
+			}, func(k mentionKey) {
+				renderMentionPopup(st, cs, opts.KeyPrefix, opts.ThreadID, k.query)
+			})
+		})
 
 		// Inline / slash command picker above composer
-		if prefix, active := activeSlashPrefix(cs.Draft); active {
-			renderSlashPopup(c, st, cs, opts, prefix)
-		}
+		ui.Show(func() bool {
+			_, active := activeSlashPrefix(cs.Draft.Get())
+			return active
+		}, func() {
+			type slashKey struct {
+				prefix string
+				data   uint64
+			}
+			ui.DynamicOn(func() slashKey {
+				var dv uint64
+				if st != nil {
+					dv = st.Track(state.DomainData)
+				}
+				p, _ := activeSlashPrefix(cs.Draft.Get())
+				return slashKey{prefix: p, data: dv}
+			}, func(k slashKey) {
+				renderSlashPopup(st, cs, opts, k.prefix)
+			})
+		})
 
 		// Optional inline attachment path adder
-		if cs.ShowAttachBar {
-			renderAttachBar(c, st, cs, opts)
-		}
+		ui.Show(cs.ShowAttachBar.Get, func() {
+			renderAttachBar(st, cs, opts)
+		})
 
 		// Optional inline environment variables panel
-		if cs.ShowEnvPanel {
-			renderEnvDraftPanel(c, st, cs, opts.KeyPrefix, opts.ThreadID)
-		}
+		ui.Show(cs.ShowEnvPanel.Get, func() {
+			renderEnvDraftPanel(st, cs, opts.KeyPrefix, opts.ThreadID)
+		})
 
 		// The composer card: card surface and edge, accent ring and glow on focus.
-		card := ui.Column(c.Key(opts.KeyPrefix + "-composer-card")).
-			FillWidth()
+		card := ui.Column().Key(opts.KeyPrefix+"-composer-card").
+			Style(style.Width(style.Fill), style.Overflow(style.Clip))
 		if opts.IsHome {
-			card.MinHeight(heroComposerMinH)
+			card.Style(style.MinHeight(heroComposerMinH))
 		}
 
-		focus := float32(0)
-		if card.FocusWithin() || cs.InputHandle.Focused(c) {
-			focus = 1
-		}
-		styleComposerCard(card, p, card.AnimateTo("composer-focus", focus, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}))
-		if !opts.Disabled {
-			if dropped := card.DroppedFiles(); len(dropped) > 0 {
-				attachLocalFiles(st, cs, opts.ThreadID, dropped)
+		focusAnim := ui.AnimateTo(func() float32 {
+			if card.FocusWithin() {
+				return 1
 			}
-			if card.FileDragOver() {
-				card.Shadow(0, 0, 0, 2, p.Accent.Alpha(0.5))
+			return 0
+		}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
+		dragOver := ui.NewSignal(false)
+		styleComposerCard(card, pFn, focusAnim.Get, dragOver.Get)
+		card.OnFileDrop(func(files []string) {
+			if !opts.disabled() && len(files) > 0 {
+				attachLocalFiles(st, cs, opts.ThreadID, files)
 			}
-		}
+		})
+		card.OnFileDragOver(func(over bool) {
+			dragOver.Set(!opts.disabled() && over)
+		})
 
-		if !isCaptain {
-			fxMode := cs.AccessChangedMode
-			if fxMode == "" {
-				fxMode = cs.PermissionMode
+		baseShadow := func() []style.BoxShadow {
+			return composerCardShadows(pFn, focusAnim.Get, dragOver.Get)
+		}
+		applyAccessEffects(card, func() protocol.PermissionMode {
+			if isCaptainFn() {
+				return ""
 			}
-			ApplyAccessEffects(card, fxMode, cs.AccessChangedAt, reduceMotion)
-		}
+			m := cs.AccessChangedMode.Get()
+			if m == "" {
+				m = cs.PermissionMode.Get()
+			}
+			return m
+		}, cs.AccessChangedAt.Get, func() bool { return reduceMotion }, baseShadow)
 
-		card.
-			Clip().
-			Children(func() {
-				theme.WorkingGlow(c, card, opts.IsRunning, composerCardRadius, p.Accent)
+		card.Children(func() {
+			theme.WorkingGlow(card, opts.isRunning, composerCardRadius, ui.Untrack(pFn).Accent)
 
-				renderAttachmentThumbs(c, cs, opts.KeyPrefix, tk)
+			renderAttachmentThumbs(cs, opts.KeyPrefix, tkFn)
 
-				// Staged attachments / metadata chip strip
-				hasChipAttachments := slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb == nil })
-				if hasChipAttachments || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
-					ui.Row(c.Key(opts.KeyPrefix+"-chips")).
-						FillWidth().
-						Padding(theme.Space12, theme.Space12, 0, theme.Space12).
-						Wrap().
-						Gap(theme.Space6).
-						AlignItems(ui.Center).
-						Children(func() {
-							for _, att := range cs.Attachments {
-								if att.Thumb != nil {
-									continue
-								}
-								a := att
-								// A neutral chip with a remove button at its end.
-								ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
-									AlignItems(ui.Center).
-									Gap(theme.Space4).
-									Height(theme.SizeCompact.Height()).
-									Padding(0, theme.Space4, 0, theme.Space8).
-									Radius(theme.PillRadius).
-									Background(p.Hover).
-									Children(func() {
-										theme.Icon(c, "doc.text", 12, p.TextMuted)
-										theme.Label(c, theme.SmallStrong, a.Filename, p.TextSecondary).SingleLine()
-										rm := ui.ButtonBase(c.Key(opts.KeyPrefix+"-rmatt-"+a.ID)).
-											Size(16, 16).
-											Center().
-											Radius(theme.PillRadius).
-											Transition(theme.HoverFade).
-											Label("Remove " + a.Filename)
-										if rm.Hovered() {
-											rm.Background(p.Active)
-										}
-										rm.OnClick(func() {
-											cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
-										})
-										rm.Children(func() {
-											theme.Icon(c, "xmark", 9, p.TextMuted)
+			// Staged attachments / metadata chip strip
+			hasChipsFn := func() bool {
+				hasChipAtt := slices.ContainsFunc(cs.Attachments.Get(), func(a composerAttachment) bool { return a.Thumb == nil })
+				return hasChipAtt || len(cs.EnvVars.Get()) > 0 || cs.FolderID.Get() != "" || len(cs.TagIDs.Get()) > 0
+			}
+			attChipsFn := func() []composerAttachment {
+				var out []composerAttachment
+				for _, att := range cs.Attachments.Get() {
+					if att.Thumb == nil {
+						out = append(out, att)
+					}
+				}
+				return out
+			}
+			ui.Show(hasChipsFn, func() {
+				ui.Row().Key(opts.KeyPrefix+"-chips").
+					Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space12, 0, theme.Space12), style.Wrap(true), style.Gap(theme.Space6), style.Align(style.Center)).
+					Children(func() {
+						ui.For(attChipsFn, func(a composerAttachment) string { return a.ID }, func(a composerAttachment) {
+							// A neutral chip with a remove button at its end.
+							ui.Row().Key(opts.KeyPrefix+"-att-"+a.ID).
+								Style(
+									style.Align(style.Center),
+									style.Gap(theme.Space4),
+									style.Height(theme.SizeCompact.Height()),
+									style.Padding(0, theme.Space4, 0, theme.Space8),
+									style.Radius(theme.PillRadius),
+									style.Background(func() style.Color { return pFn().Hover }),
+								).
+								Children(func() {
+									theme.Icon("doc.text", 12, ui.Untrack(pFn).TextMuted)
+									theme.SmallStrong.Apply(ui.Text(a.Filename)).
+										Style(style.TextColor(func() style.Color { return pFn().TextSecondary }), style.SingleLine(true))
+									rm := ui.ButtonBase().Key(opts.KeyPrefix+"-rmatt-"+a.ID).
+										Style(
+											style.Width(16),
+											style.Height(16),
+											style.Align(style.Center),
+											style.Justify(style.Center),
+											style.Radius(theme.PillRadius),
+											style.Dynamic(func() style.Attr {
+												return style.Hover(style.Background(pFn().Active))
+											}),
+											theme.HoverFade,
+										).
+										Label("Remove " + a.Filename)
+									rm.OnClick(func() {
+										cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
+											return slices.DeleteFunc(slices.Clone(prev), func(x composerAttachment) bool { return x.ID == a.ID })
 										})
 									})
+									rm.Children(func() {
+										theme.Icon("xmark", 9, ui.Untrack(pFn).TextMuted)
+									})
+								})
+						})
+
+						ui.Show(func() bool { return len(cs.EnvVars.Get()) > 0 }, func() {
+							ui.Dynamic(func() {
+								theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneInfo, Icon: "bolt", Label: fmt.Sprintf("%d env", len(cs.EnvVars.Get()))})
+							})
+						})
+
+						ui.Show(func() bool {
+							if st == nil {
+								return false
 							}
-							if len(cs.EnvVars) > 0 {
-								theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneInfo, Icon: "bolt", Label: fmt.Sprintf("%d env", len(cs.EnvVars))})
-							}
-							if cs.FolderID != "" && st != nil {
+							st.Track(state.DomainData)
+							return cs.FolderID.Get() != ""
+						}, func() {
+							ui.Dynamic(func() {
+								if st == nil {
+									return
+								}
+								st.Track(state.DomainData)
+								fid := cs.FolderID.Get()
 								for _, f := range st.Folders {
-									if f.ID == cs.FolderID {
-										theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "folder", Label: f.Name})
+									if f.ID == fid {
+										theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "folder", Label: f.Name})
 										break
 									}
 								}
-							}
-							if len(cs.TagIDs) > 0 && st != nil {
-								for _, tid := range cs.TagIDs {
+							})
+						})
+
+						if st != nil {
+							ui.For(func() []string {
+								st.Track(state.DomainData)
+								return cs.TagIDs.Get()
+							}, func(tid string) string { return tid }, func(tid string) {
+								ui.Dynamic(func() {
+									st.Track(state.DomainData)
+									p := pFn()
 									for _, tag := range st.Tags {
 										if tag.ID == tid {
 											hue := p.Accent
 											if parsed, ok := theme.ParseHex(tag.Color); ok {
 												hue = parsed
 											}
-											theme.DotChip(c, hue, tag.Name)
+											theme.DotChip(hue, tag.Name)
 											break
 										}
 									}
-								}
-							}
-						})
-				}
+								})
+							})
+						}
+					})
+			})
 
-				// Multiline TextArea inside the card.
-				placeholder := opts.Placeholder
-				if placeholder == "" {
-					if opts.IsRunning && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-						placeholder = "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
-					} else if opts.IsRunning {
-						placeholder = "Queue a follow-up message... (/ for commands, @ for context)"
-					} else {
-						placeholder = "Ask anything, / for commands, @ for context"
+			// Multiline TextArea inside the card — mounted ONCE bound to cs.Draft.
+			placeholderFn := func() string {
+				if sug := offeredSuggestionFn(); sug != "" {
+					return sug
+				}
+				if opts.PlaceholderFn != nil {
+					if ph := opts.PlaceholderFn(); ph != "" {
+						return ph
 					}
 				}
-				placeholderColor := p.TextFaint
-				if offeredSuggestion != "" {
-					placeholder = offeredSuggestion
-					placeholderColor = p.TextMuted
+				if opts.Placeholder != "" {
+					return opts.Placeholder
 				}
+				if opts.isRunning() && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
+					return "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+				}
+				if opts.isRunning() {
+					return "Queue a follow-up message... (/ for commands, @ for context)"
+				}
+				return "Ask anything, / for commands, @ for context"
+			}
+			placeholderColorFn := func() style.Color {
+				p := pFn()
+				if offeredSuggestionFn() != "" {
+					return p.TextMuted
+				}
+				return p.TextFaint
+			}
 
-				ta := ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
-					Bind(&cs.InputHandle).
-					FillWidth().
-					MinHeight(64).
-					Lines(2, 10).
-					Placeholder(placeholder).
-					PlaceholderColor(placeholderColor).
-					Background(ui.Transparent).
-					Border(0, ui.Transparent).
-					FocusRing(false).
-					Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16).
-					Label(placeholder)
-				theme.Prose.Apply(ta).TextColor(p.Text)
-				if opts.IsHome {
-					ta.Grow(1)
-				}
-				if !ta.Composing() {
-					ta.TextRanges(cs.markdown.rangesFor(cs.Draft, composerMarkdownPaletteFor(p))...)
-				}
-				if cs.PendingCaretEnd {
-					cs.PendingCaretEnd = false
-					n := utf8.RuneCountInString(cs.Draft)
-					ta.SetTextSelection(n, n)
-				}
-				if ta.Changed() && st != nil {
-					st.WakeWind()
-				}
-				svc := c.Services()
-				ta.OnPaste(func(text string) bool {
-					clip := svc.ReadClipboardData(transfer.FileList, transfer.PNG)
+			var ta *ui.TextAreaElement
+			ta = ui.TextArea(cs.Draft).
+				Lines(2, 10).
+				Placeholder(placeholderFn).
+				TextRanges(func() []ui.TextRange {
+					if ta != nil && ta.Composing() {
+						return nil
+					}
+					p := pFn()
+					return cs.markdown.rangesFor(cs.Draft.Get(), composerMarkdownPaletteFor(p))
+				}).
+				OnPaste(func(text string) bool {
+					clip := c.Clipboard().Data(transfer.FileList, transfer.PNG)
 					return pasteComposerImages(st, cs, opts.ThreadID, clip, text)
-				})
-
-				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
-				ta.OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyTab && k.Mods == 0 && offeredSuggestion != "" && k.Text() == "" {
-						k.SetText(offeredSuggestion)
-						cs.Draft = offeredSuggestion
-						cs.PendingCaretEnd = true
+				}).
+				OnTextKey(func(k ui.TextKey) bool {
+					sug := ui.Untrack(offeredSuggestionFn)
+					if k.Key == ui.KeyTab && k.Mods == 0 && sug != "" && k.Text() == "" {
+						k.SetText(sug)
+						cs.Draft.Set(sug)
+						ui.Flush()
+						if cs.TextArea != nil {
+							n := utf8.RuneCountInString(sug)
+							cs.TextArea.SetTextSelection(n, n)
+						}
 						return true
 					}
 					if k.Key == ui.KeyEscape {
 						if composerPopupOpen(cs) {
-							cs.ShowAttachBar = false
-							cs.ShowEnvPanel = false
-							cs.ShowContextPop = false
-							cs.ShowModelPop = false
-							cs.ShowAccessPop = false
+							cs.ShowAttachBar.Set(false)
+							cs.ShowEnvPanel.Set(false)
+							cs.ShowContextPop.Set(false)
+							cs.ShowModelPop.Set(false)
+							cs.ShowAccessPop.Set(false)
 							return true
 						}
-						if !opts.IsRunning && offeredSuggestion != "" && k.Text() == "" {
+						if !opts.isRunning() && sug != "" && k.Text() == "" {
 							if st != nil {
 								st.DismissPromptSuggestion(opts.ThreadID)
 							}
 							return true
 						}
-						if opts.IsRunning && opts.OnStop != nil && strings.TrimSpace(k.Text()) == "" {
+						if opts.isRunning() && opts.OnStop != nil && strings.TrimSpace(k.Text()) == "" {
 							opts.OnStop()
 							return true
 						}
@@ -1099,9 +1515,10 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					if k.Key != ui.KeyEnter {
 						return false
 					}
-					if opts.Disabled {
+					if opts.disabled() {
 						return true
 					}
+					cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 					if cmdEnterMode {
 						if k.Mods&ui.Cmd != 0 {
 							submit(k.Text(), func() { k.SetText("") })
@@ -1116,171 +1533,276 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					}
 					return false
 				})
+			cs.TextArea = ta
+			taEl := ta.Key(opts.KeyPrefix + "-textarea").
+				Style(
+					style.Width(style.Fill),
+					style.MinHeight(64),
+					style.PlaceholderColor(placeholderColorFn),
+					style.Background(style.Transparent),
+					style.BorderWidth(0),
+					style.BorderColor(style.Transparent),
+					style.Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16),
+				).
+				FocusRing(false).
+				Label(placeholderFn).
+				OnChange(func() {
+					if st != nil {
+						st.WakeWind()
+					}
+				})
+			theme.Prose.Apply(taEl).Style(style.TextColor(func() style.Color { return pFn().Text }))
+			if opts.IsHome {
+				taEl.Style(style.Grow(1))
+			}
+			if cs.PendingCaretEnd {
+				c.Post(func() {
+					if cs.PendingCaretEnd && cs.TextArea != nil {
+						cs.PendingCaretEnd = false
+						n := utf8.RuneCountInString(cs.Draft.Peek())
+						cs.TextArea.SetTextSelection(n, n)
+					}
+				})
+			}
 
-				// Inline prompt prediction hint bar right below the TextArea.
-				if offeredSuggestion != "" {
-					renderPromptSuggestionBar(c, st, cs, opts.KeyPrefix, opts.ThreadID, offeredSuggestion, p, tk)
-				}
+			// Inline prompt prediction hint bar right below the TextArea.
+			ui.Show(func() bool { return offeredSuggestionFn() != "" }, func() {
+				renderPromptSuggestionBar(st, cs, opts.KeyPrefix, opts.ThreadID, offeredSuggestionFn, pFn, tkFn)
+			})
 
-				// Bottom controls row INSIDE the floating card.
-				ui.Row(c.Key(opts.KeyPrefix + "-toolbar")).
-					FillWidth().
-					Padding(theme.Space6, theme.Space8, theme.Space8, 0).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(theme.Space8).
-					Children(func() {
-						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
-						// Shrinks before the right controls: on a narrow composer the
-						// access picker's label ellipsizes instead of running under them.
-						// The bar's left inset is this row's padding, so the clip
-						// leaves room for the model picker's effort glow.
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Padding(0, 0, 0, theme.Space8).Shrink(1).MinWidth(0).ClipX().Children(func() {
-							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
-							if !isCaptain {
-								renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+			// Bottom controls row INSIDE the floating card.
+			ui.Row().Key(opts.KeyPrefix+"-toolbar").
+				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
+				Children(func() {
+					// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Padding(0, 0, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+						renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
+						ui.Show(func() bool { return !isCaptainFn() }, func() {
+							renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID)
+						})
+					})
+
+					// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+						if !opts.IsHome && opts.ThreadID != "" {
+							renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
+						}
+
+						attachTipFn := func() string {
+							if st != nil {
+								st.Track(state.DomainData, state.DomainThreads)
 							}
+							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+								return "Attach files (images disabled: " + reason + ")"
+							}
+							return "Attach files"
+						}
+						attachHover := ui.NewSignal(false)
+						attachBtn := theme.ButtonFrame(opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, false).
+							Style(
+								style.Width(theme.SizeDefault.Height()),
+								style.Padding(0),
+								style.Dynamic(func() style.Attr {
+									if cs.ShowAttachBar.Get() {
+										p := pFn()
+										return style.Of(style.Background(p.Active), style.TextColor(p.Text))
+									}
+									return style.Attr{}
+								}),
+							).
+							Tooltip(attachTipFn).
+							Label("Attach files").
+							OnHover(attachHover.Set)
+						attachColorFn := func() style.Color {
+							p := pFn()
+							if cs.ShowAttachBar.Get() || attachHover.Get() {
+								return p.Text
+							}
+							return p.TextMuted
+						}
+						attachBtn.OnClick(func() {
+							cs.ShowEnvPanel.Set(false)
+							if OnPickAttachmentFiles != nil {
+								pickComposerAttachments(st, cs, opts.ThreadID)
+								return
+							}
+							cs.ShowAttachBar.Set(!cs.ShowAttachBar.Peek())
+						})
+						attachBtn.Children(func() {
+							paperclipIcon(14, attachColorFn)
 						})
 
-						// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-							if !opts.IsHome && opts.ThreadID != "" {
-								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
-							}
-
-							attachTip := "Attach files"
-							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
-								attachTip = "Attach files (images disabled: " + reason + ")"
-							}
-							attachBtn := theme.ButtonFrame(c, opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, cs.ShowAttachBar).
-								Width(theme.SizeDefault.Height()).
-								Padding(0).
-								Tooltip(attachTip).
-								Label("Attach files")
-							attachColor := p.TextMuted
-							if cs.ShowAttachBar || attachBtn.Hovered() {
-								attachColor = p.Text
-							}
-							attachBtn.OnClick(func() {
-								cs.ShowEnvPanel = false
-								if OnPickAttachmentFiles != nil {
-									pickComposerAttachments(st, cs, opts.ThreadID)
-									return
-								}
-								cs.ShowAttachBar = !cs.ShowAttachBar
-							})
-							attachBtn.Children(func() {
-								paperclipIcon(c, 14, attachColor)
-							})
-
-							hasContent := !opts.Disabled && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
-							if opts.IsRunning && !opts.Disabled {
-								if hasContent {
-									// One send pill whose action follows Settings → "Messages sent
+						hasContentFn := func() bool {
+							return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0)
+						}
+						ui.Show(func() bool { return opts.isRunning() && !opts.disabled() }, func() {
+							ui.Show(hasContentFn, func() {
+								ui.DynamicOn(func() string {
+									if st != nil {
+										st.Track(state.DomainData, state.DomainThreads)
+									}
+									return busyDeliveryFor(st, cs, opts.ThreadID)
+								}, func(delivery string) {
+									// One send pill whose action follows Settings -> "Messages sent
 									// while the agent is working" (steer by default).
-									steer := busyDeliveryFor(st, cs, opts.ThreadID) == "steer"
+									steer := delivery == "steer"
 									label, tip := "Queue", "Send after this turn"
 									if steer {
 										label, tip = "Steer", "Send into the running turn"
 									}
-									busyBtn := theme.ButtonFrame(c, opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
-										Height(composerSendSize).
-										Radius(theme.PillRadius).
+									busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
+										Style(style.Height(composerSendSize), style.Radius(theme.PillRadius)).
 										Tooltip(tip).
 										Label(label)
 									busyBtn.OnClick(func() {
-										submitNow(cs.Draft)
+										submitNow(cs.Draft.Peek())
 									})
 									busyBtn.Children(func() {
 										if steer {
-											theme.Icon(c, "bolt", 12, p.TextMuted)
+											theme.Icon("bolt", 12, ui.Untrack(pFn).TextMuted)
 										} else {
-											clockIcon(c, 12, p.TextMuted)
+											clockIcon(12, func() style.Color { return pFn().TextMuted })
 										}
-										ui.Text(c, label).SingleLine()
+										ui.Text(label).Style(style.SingleLine(true))
 									})
-								}
+								})
+							})
 
-								stopBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-stop-btn")).
-									Size(composerSendSize, composerSendSize).
-									Center().
-									Radius(theme.PillRadius).
-									Shrink(0).
-									Cursor(ui.CursorPointer).
-									Tooltip("Stop run (⌘.)").
-									Label("Stop")
-								stopBg := p.Accent
-								if stopBtn.Pressed() {
-									stopBg = p.AccentPressed
-								} else if stopBtn.Hovered() {
-									stopBg = p.AccentHover
+							stopHover := ui.NewSignal(false)
+							stopPress := ui.NewSignal(false)
+							stopBg := ui.AnimateColorTo(func() style.Color {
+								p := pFn()
+								if stopPress.Get() {
+									return p.AccentPressed
 								}
-								stopBtn.Background(stopBtn.AnimateColor("stop-bg", stopBg, composerSendAnim)).
-									InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
-								if !reduceMotion {
-									pose := ui.Pose{}
-									if stopBtn.Pressed() {
-										pose.Scale = 0.97
+								if stopHover.Get() {
+									return p.AccentHover
+								}
+								return p.Accent
+							}, composerSendAnim)
+							stopScale := ui.AnimateTo(func() float32 {
+								if !reduceMotion && stopPress.Get() {
+									return 0.97
+								}
+								return 1
+							}, composerSendAnim)
+							stopBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-stop-btn").
+								Style(
+									style.Width(composerSendSize),
+									style.Height(composerSendSize),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Radius(theme.PillRadius),
+									style.NoShrink(true),
+									style.Cursor(style.CursorPointer),
+									style.Background(stopBg.Get),
+									style.Shadow(style.BoxShadow{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}),
+								).
+								Style(ui.LivePose(ui.AnimatedPose{Scale: stopScale})).
+								Tooltip("Stop run (⌘.)").
+								Label("Stop").
+								OnHover(stopHover.Set).
+								OnPointer(func(ev ui.PointerEvent) {
+									switch ev.Kind {
+									case ui.PointerPress:
+										if ev.Button == 0 {
+											stopPress.Set(true)
+										}
+									case ui.PointerRelease, ui.PointerCancel:
+										stopPress.Set(false)
 									}
-									stopBtn.AnimatePose(pose, composerSendAnim)
-								}
-								stopBtn.OnClick(func() {
-									if opts.OnStop != nil {
-										opts.OnStop()
-									}
 								})
-								stopBtn.Children(func() {
-									ui.Box(c).Size(10, 10).Radius(theme.InnerRadius).Background(p.AccentText)
-								})
-							} else {
-								submitLabel := opts.SubmitLabel
-								if submitLabel == "" {
-									submitLabel = "Send"
+							stopBtn.OnClick(func() {
+								if opts.OnStop != nil {
+									opts.OnStop()
 								}
-								sendBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-send-btn")).
-									Size(composerSendSize, composerSendSize).
-									Center().
-									Radius(theme.PillRadius).
-									Shrink(0).
-									Cursor(ui.CursorPointer).
-									Tooltip(submitLabel).
-									Label(submitLabel).
-									Disabled(!hasContent)
-								// The one primary control: accent when there is
-								// something to send, a quiet well otherwise.
-								sendBg := p.Accent
-								arrowCol := p.AccentText
-								switch {
-								case !hasContent:
-									sendBg = p.Active
-									arrowCol = p.TextFaint
-								case sendBtn.Pressed():
-									sendBg = p.AccentPressed
-								case sendBtn.Hovered():
-									sendBg = p.AccentHover
-									sendBtn.Shadow(0, 4, 14, 0, p.AccentGlow)
-								}
-								sendBtn.Background(sendBtn.AnimateColor("send-bg", sendBg, composerSendAnim))
-								if hasContent {
-									sendBtn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
-								}
-								if !reduceMotion {
-									pose := ui.Pose{}
-									if sendBtn.Pressed() && hasContent {
-										pose.Scale = 0.97
-									}
-									sendBtn.AnimatePose(pose, composerSendAnim)
-								}
-								sendBtn.OnClick(func() {
-									submitNow(cs.Draft)
-								})
-								sendBtn.Children(func() {
-									sendArrowIcon(c, arrowCol)
-								})
+							})
+							stopBtn.Children(func() {
+								ui.Box().Style(
+									style.Width(10),
+									style.Height(10),
+									style.Radius(theme.InnerRadius),
+									style.Background(func() style.Color { return pFn().AccentText }),
+								)
+							})
+						}, func() {
+							submitLabel := opts.SubmitLabel
+							if submitLabel == "" {
+								submitLabel = "Send"
 							}
+							sendHover := ui.NewSignal(false)
+							sendPress := ui.NewSignal(false)
+							sendBg := ui.AnimateColorTo(func() style.Color {
+								p := pFn()
+								switch {
+								case !hasContentFn():
+									return p.Active
+								case sendPress.Get():
+									return p.AccentPressed
+								case sendHover.Get():
+									return p.AccentHover
+								default:
+									return p.Accent
+								}
+							}, composerSendAnim)
+							sendScale := ui.AnimateTo(func() float32 {
+								if !reduceMotion && sendPress.Get() && hasContentFn() {
+									return 0.97
+								}
+								return 1
+							}, composerSendAnim)
+							sendBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-send-btn").
+								Style(
+									style.Width(composerSendSize),
+									style.Height(composerSendSize),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Radius(theme.PillRadius),
+									style.NoShrink(true),
+									style.Cursor(style.CursorPointer),
+									style.Background(sendBg.Get),
+									style.Shadow(func() []style.BoxShadow {
+										if !hasContentFn() {
+											return nil
+										}
+										sh := []style.BoxShadow{{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}}
+										if sendHover.Get() {
+											sh = append(sh, style.BoxShadow{Y: 4, Blur: 14, Color: pFn().AccentGlow})
+										}
+										return sh
+									}),
+								).
+								Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
+								Tooltip(submitLabel).
+								Label(submitLabel).
+								Disabled(func() bool { return !hasContentFn() }).
+								OnHover(sendHover.Set).
+								OnPointer(func(ev ui.PointerEvent) {
+									switch ev.Kind {
+									case ui.PointerPress:
+										if ev.Button == 0 {
+											sendPress.Set(true)
+										}
+									case ui.PointerRelease, ui.PointerCancel:
+										sendPress.Set(false)
+									}
+								})
+							sendBtn.OnClick(func() {
+								submitNow(cs.Draft.Peek())
+							})
+							sendBtn.Children(func() {
+								sendArrowIcon(func() style.Color {
+									p := pFn()
+									if !hasContentFn() {
+										return p.TextFaint
+									}
+									return p.AccentText
+								})
+							})
 						})
 					})
-			})
+				})
+		})
 	})
 
 	return outer
@@ -1290,7 +1812,7 @@ func composerPopupOpen(cs *composerState) bool {
 	if cs == nil {
 		return false
 	}
-	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop
+	return cs.ShowAttachBar.Get() || cs.ShowEnvPanel.Get() || cs.ShowContextPop.Get() || cs.ShowModelPop.Get() || cs.ShowAccessPop.Get()
 }
 
 func promptSuggestionHydrationKey(st *state.AppState, th *protocol.Thread, threadID string) string {
@@ -1318,7 +1840,7 @@ func ensurePromptSuggestionLoaded(st *state.AppState, cs *composerState, opts co
 	if st == nil || st.Backend == nil || cs == nil {
 		return
 	}
-	if opts.IsHome || opts.ThreadID == "" || opts.IsRunning || opts.Disabled || state.IsPendingLaunchID(opts.ThreadID) {
+	if opts.IsHome || opts.ThreadID == "" || opts.isRunning() || opts.disabled() || state.IsPendingLaunchID(opts.ThreadID) {
 		return
 	}
 	if !st.Preferences.PromptSuggestionsEnabled() {
@@ -1384,10 +1906,10 @@ func activeComposerPromptSuggestion(st *state.AppState, cs *composerState, opts 
 	if st == nil || cs == nil {
 		return ""
 	}
-	if opts.IsHome || opts.ThreadID == "" || opts.IsRunning || opts.Disabled {
+	if opts.IsHome || opts.ThreadID == "" || opts.isRunning() || opts.disabled() {
 		return ""
 	}
-	if cs.Draft != "" || len(cs.Attachments) > 0 || composerPopupOpen(cs) {
+	if cs.Draft.Get() != "" || len(cs.Attachments.Get()) > 0 || composerPopupOpen(cs) {
 		return ""
 	}
 	text, _, ok := st.ActivePromptSuggestion(opts.ThreadID)
@@ -1398,180 +1920,275 @@ func activeComposerPromptSuggestion(st *state.AppState, cs *composerState, opts 
 }
 
 func renderPromptSuggestionBar(
-	c *ui.Context,
 	st *state.AppState,
 	cs *composerState,
 	keyPrefix string,
 	threadID string,
-	suggestion string,
-	p theme.Palette,
-	tk novaTokens,
+	suggestionFn func() string,
+	pFn func() theme.Palette,
+	_ func() novaTokens,
 ) {
-	ui.Row(c.Key(keyPrefix+"-prompt-sug-bar")).
-		FillWidth().
-		Padding(0, theme.Space12, theme.Space2, theme.Space12).
-		AlignItems(ui.Center).
-		Gap(theme.Space6).
-		Shrink(0).
+	ui.Row().Key(keyPrefix+"-prompt-sug-bar").
+		Style(style.Width(style.Fill), style.Padding(0, theme.Space12, theme.Space2, theme.Space12), style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
-			acceptBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-accept")).
-				Height(theme.SizeCompact.Height()).
-				Padding(0, theme.Space8).
-				Radius(theme.PillRadius).
-				Background(p.AccentSoft).
-				AlignItems(ui.Center).
-				Gap(theme.Space4).
-				Shrink(0).
-				Cursor(ui.CursorPointer).
-				Transition(theme.HoverFade).
+			acceptBtn := ui.ButtonBase().Key(keyPrefix+"-prompt-sug-accept").
+				Style(
+					style.Height(theme.SizeCompact.Height()),
+					style.Padding(0, theme.Space8),
+					style.Radius(theme.PillRadius),
+					style.Background(func() style.Color { return pFn().AccentSoft }),
+					style.Dynamic(func() style.Attr {
+						return style.Hover(style.Background(pFn().Accent.Alpha(0.20)))
+					}),
+					theme.HoverFade,
+					style.Align(style.Center),
+					style.Gap(theme.Space4),
+					style.NoShrink(true),
+					style.Cursor(style.CursorPointer),
+				).
 				Tooltip("Press Tab or click to insert suggested prompt").
 				Label("Accept suggested prompt")
-			if acceptBtn.Hovered() {
-				acceptBtn.Background(p.Accent.Alpha(0.20))
-			}
 			acceptBtn.OnClick(func() {
-				cs.Draft = suggestion
-				cs.PendingCaretEnd = true
-				cs.InputHandle.Focus(c)
+				sug := ui.Untrack(suggestionFn)
+				cs.Draft.Set(sug)
+				ui.Flush()
+				if cs.TextArea != nil {
+					n := utf8.RuneCountInString(sug)
+					cs.TextArea.SetTextSelection(n, n)
+					cs.TextArea.Focus()
+				}
 			})
 			acceptBtn.Children(func() {
-				theme.Icon(c, "sparkles", 11, p.AccentInk)
-				theme.Label(c, theme.SmallStrong, "⇥ Tab", p.AccentInk).SingleLine()
+				p := ui.Untrack(pFn)
+				theme.Icon("sparkles", 11, p.AccentInk)
+				theme.SmallStrong.Apply(ui.Text("⇥ Tab")).
+					Style(style.TextColor(func() style.Color { return pFn().AccentInk }), style.SingleLine(true))
 			})
 
-			dismissBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-dismiss")).
-				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
-				Center().
-				Radius(theme.PillRadius).
-				Shrink(0).
-				Cursor(ui.CursorPointer).
-				Transition(theme.HoverFade).
+			dismissHover := ui.NewSignal(false)
+			dismissBtn := ui.ButtonBase().Key(keyPrefix+"-prompt-sug-dismiss").
+				Style(
+					style.Width(theme.SizeCompact.Height()),
+					style.Height(theme.SizeCompact.Height()),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(theme.PillRadius),
+					style.Dynamic(func() style.Attr {
+						return style.Hover(style.Background(pFn().Hover))
+					}),
+					theme.HoverFade,
+					style.NoShrink(true),
+					style.Cursor(style.CursorPointer),
+				).
 				Tooltip("Dismiss suggestion (Esc)").
-				Label("Dismiss suggested prompt")
-			dismissCol := p.TextMuted
-			if dismissBtn.Hovered() {
-				dismissBtn.Background(p.Hover)
-				dismissCol = p.Text
-			}
+				Label("Dismiss suggested prompt").
+				OnHover(dismissHover.Set)
 			dismissBtn.OnClick(func() {
 				if st != nil {
 					st.DismissPromptSuggestion(threadID)
 				}
-				cs.InputHandle.Focus(c)
+				if cs.TextArea != nil {
+					cs.TextArea.Focus()
+				}
 			})
 			dismissBtn.Children(func() {
-				theme.Icon(c, "xmark", 10, dismissCol)
+				ui.DynamicOn(dismissHover.Get, func(hovered bool) {
+					p := ui.Untrack(pFn)
+					col := p.TextMuted
+					if hovered {
+						col = p.Text
+					}
+					theme.Icon("xmark", 10, col)
+				})
 			})
 		})
 }
 
 // renderContextMeter renders the token-usage pill and breakdown popover with Compact button.
-func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, threadID string, onCompact func()) {
-	p := threadPalette(c, st)
-	var usage *protocol.ContextUsage
-	if st != nil {
-		if th, ok := st.FindThread(threadID); ok {
-			usage = th.ContextUsage
-		}
-	}
-	if usage == nil {
-		// Derive lightweight estimate from thread messages when daemon hasn't pushed usage yet.
-		var est int64 = 1200
+func renderContextMeter(st *state.AppState, cs *composerState, threadID string, onCompact func()) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
 		if st != nil {
-			for _, m := range st.MessagesFor(threadID) {
-				est += int64(len(m.Text)/4 + 24)
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	type meterSnapshot struct {
+		usage      *protocol.ContextUsage
+		label      string
+		short      string
+		pct        float64
+		limitKnown bool
+		dot        style.Color
+		fg         style.Color
+	}
+	snapFn := func() meterSnapshot {
+		if st != nil {
+			st.Track(state.DomainThreads, state.DomainMessages)
+		}
+		p := pFn()
+		var usage *protocol.ContextUsage
+		if st != nil {
+			if th, ok := st.FindThread(threadID); ok {
+				usage = th.ContextUsage
 			}
 		}
-		limit := int64(200000)
-		usage = &protocol.ContextUsage{
-			UsedTokens:  est,
-			LimitTokens: limit,
-			PercentUsed: float64(est) / float64(limit) * 100,
-			Segments: []protocol.ContextSegment{
-				{Label: "system", Tokens: 800},
-				{Label: "messages", Tokens: max(est-800, 0)},
-			},
+		if usage == nil {
+			// Derive lightweight estimate from thread messages when daemon hasn't pushed usage yet.
+			var est int64 = 1200
+			if st != nil {
+				for _, m := range st.MessagesFor(threadID) {
+					est += int64(len(m.Text)/4 + 24)
+				}
+			}
+			limit := int64(200000)
+			usage = &protocol.ContextUsage{
+				UsedTokens:  est,
+				LimitTokens: limit,
+				PercentUsed: float64(est) / float64(limit) * 100,
+				Segments: []protocol.ContextSegment{
+					{Label: "system", Tokens: 800},
+					{Label: "messages", Tokens: max(est-800, 0)},
+				},
+			}
 		}
-	}
-
-	label, pct, limitKnown := contextMeterLabel(usage)
-	dot, fg := p.TextFaint, p.TextMuted
-	if pct >= 85 {
-		t := p.Tone(theme.ToneDanger)
-		dot, fg = t.Solid, t.Ink
-	} else if pct >= 65 {
-		t := p.Tone(theme.ToneWarning)
-		dot, fg = t.Solid, t.Ink
-	}
-
-	anchor := theme.ButtonFrame(c, "ctx-meter-"+threadID, theme.ButtonGhost, theme.SizeDefault, cs.ShowContextPop).
-		Bind(&cs.ContextHandle).
-		Padding(0, theme.Space8).
-		Gap(theme.Space6).
-		Tooltip("Context window usage").
-		Label("Context " + label)
-	anchor.OnClick(func() {
-		cs.ShowContextPop = !cs.ShowContextPop
-	})
-	anchor.Children(func() {
-		theme.Dot(c, dot)
+		label, pct, limitKnown := contextMeterLabel(usage)
+		dot, fg := p.TextFaint, p.TextMuted
+		if pct >= 85 {
+			t := p.Tone(theme.ToneDanger)
+			dot, fg = t.Solid, t.Ink
+		} else if pct >= 65 {
+			t := p.Tone(theme.ToneWarning)
+			dot, fg = t.Solid, t.Ink
+		}
 		short := formatCompactTokens(usage.UsedTokens)
 		if limitKnown {
 			short = fmt.Sprintf("%.0f%%", pct)
 		}
-		theme.Tabular(theme.Label(c, theme.SmallStrong, short, fg)).SingleLine()
+		return meterSnapshot{
+			usage:      usage,
+			label:      label,
+			short:      short,
+			pct:        pct,
+			limitKnown: limitKnown,
+			dot:        dot,
+			fg:         fg,
+		}
+	}
+
+	anchor := theme.ButtonFrame("ctx-meter-"+threadID, theme.ButtonGhost, theme.SizeDefault, false).
+		Ref(&cs.ContextEl).
+		Style(
+			style.Padding(0, theme.Space8),
+			style.Gap(theme.Space6),
+			style.Dynamic(func() style.Attr {
+				if cs.ShowContextPop.Get() {
+					p := pFn()
+					return style.Of(style.Background(p.Active), style.TextColor(p.Text))
+				}
+				return style.Attr{}
+			}),
+		).
+		Tooltip("Context window usage").
+		Label(func() string { return "Context " + snapFn().label })
+	anchor.OnClick(func() {
+		cs.ShowContextPop.Set(!cs.ShowContextPop.Peek())
+	})
+	anchor.Children(func() {
+		theme.Dot(ui.Untrack(snapFn).dot).Style(style.Background(func() style.Color { return snapFn().dot }))
+		theme.Tabular(theme.SmallStrong.Apply(ui.Text(func() string { return snapFn().short }))).
+			Style(style.TextColor(func() style.Color { return snapFn().fg }), style.SingleLine(true))
 	})
 
-	ui.Popover(c.Key("ctx-pop-"+threadID), anchor, &cs.ShowContextPop, func() {
-		ui.Column(c).Width(260).Padding(theme.Space12).Gap(theme.Space8).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				theme.Label(c, theme.BodyStrong, "Context Window", p.Text)
-				theme.Tabular(theme.Label(c, theme.Small, label, fg))
+	ui.Popover(anchor, cs.ShowContextPop, func(panel ui.Element) {
+		panel.Key("ctx-pop-" + threadID)
+		ui.Column().Style(style.Width(260), style.Padding(theme.Space12), style.Gap(theme.Space8)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				theme.BodyStrong.Apply(ui.Text("Context Window")).
+					Style(style.TextColor(func() style.Color { return pFn().Text }))
+				theme.Tabular(theme.Small.Apply(ui.Text(func() string { return snapFn().label }))).
+					Style(style.TextColor(func() style.Color { return snapFn().fg }))
 			})
 
-			if limitKnown {
-				barPct := float32(pct)
-				if barPct > 100 {
-					barPct = 100
-				}
-				if barPct < 2 && usage.UsedTokens > 0 {
-					barPct = 2
-				}
-				ui.Column(c).FillWidth().Height(10).Justify(ui.Center).Children(func() {
-					ui.Row(c).FillWidth().Height(6).Radius(theme.PillRadius).Background(p.Hover).Clip().
-						Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
-						ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(dot)
-					})
-					if tickFrac, ok := contextMeterCompactTickFraction(usage); ok {
-						ui.Box(c).Key("ctx-compact-tick-"+threadID).Absolute().
-							Left(min(max(236*tickFrac-0.75, 0), 234.5)).Top(0).Size(1.5, 10).Radius(0.75).
-							Background(p.Text.Alpha(0.7)).PassThrough().
-							Role(ui.RoleImage).Label("Auto-compact threshold")
+			ui.Show(func() bool { return snapFn().limitKnown }, func() {
+				barPctFn := func() float32 {
+					s := snapFn()
+					barPct := float32(s.pct)
+					if barPct > 100 {
+						barPct = 100
 					}
+					if barPct < 2 && s.usage.UsedTokens > 0 {
+						barPct = 2
+					}
+					return barPct
+				}
+				ui.Column().Style(style.Width(style.Fill), style.Height(10), style.Justify(style.Center)).Children(func() {
+					ui.Row().Style(
+						style.Width(style.Fill),
+						style.Height(6),
+						style.Radius(theme.PillRadius),
+						style.Background(func() style.Color { return pFn().Hover }),
+						style.Overflow(style.Clip),
+					).
+						Role(ui.RoleMeter).
+						Label("Context used").
+						Value(func() string { return fmt.Sprintf("%.0f%%", snapFn().pct) }).
+						Children(func() {
+							ui.Box().Style(
+								style.Width(func() float32 { return 236 * barPctFn() / 100 }),
+								style.Height(style.Fill),
+								style.Background(func() style.Color { return snapFn().dot }),
+							)
+						})
+					ui.Show(func() bool {
+						_, ok := contextMeterCompactTickFraction(snapFn().usage)
+						return ok
+					}, func() {
+						tickFracFn := func() float32 {
+							f, _ := contextMeterCompactTickFraction(snapFn().usage)
+							return f
+						}
+						ui.Box().Key("ctx-compact-tick-"+threadID).
+							Style(
+								style.Position(style.Absolute),
+								style.Left(func() float32 { return min(max(236*tickFracFn()-0.75, 0), 234.5) }),
+								style.Top(0),
+								style.Width(1.5),
+								style.Height(10),
+								style.Radius(0.75),
+								style.Background(func() style.Color { return pFn().Text.Alpha(0.7) }),
+							).
+							PassThrough(true).
+							Role(ui.RoleImage).Label("Auto-compact threshold")
+					})
 				})
-			}
+			})
 
 			// Segment breakdown
-			if len(usage.Segments) > 0 {
-				theme.Divider(c)
-				for _, seg := range usage.Segments {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						theme.Label(c, theme.Small, seg.Label, p.TextSecondary)
-						theme.Tabular(theme.Label(c, theme.Small, formatCompactTokens(seg.Tokens), p.TextMuted))
-					})
+			ui.Dynamic(func() {
+				s := snapFn()
+				p := pFn()
+				if len(s.usage.Segments) > 0 {
+					theme.Divider()
+					for _, seg := range s.usage.Segments {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+							theme.Label(theme.Small, seg.Label, p.TextSecondary)
+							theme.Tabular(theme.Label(theme.Small, formatCompactTokens(seg.Tokens), p.TextMuted))
+						})
+					}
 				}
-			}
-			if usage.CompactAtTokens > 0 {
-				theme.Label(c, theme.Small, "Auto-compact at "+formatCompactTokens(usage.CompactAtTokens), p.TextMuted)
-			}
+				if s.usage.CompactAtTokens > 0 {
+					theme.Label(theme.Small, "Auto-compact at "+formatCompactTokens(s.usage.CompactAtTokens), p.TextMuted)
+				}
+			})
 
-			renderThreadUsageSection(c, st, threadID)
+			renderThreadUsageSection(st, threadID)
 
-			theme.Divider(c)
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				theme.Button(c, "ctx-compact-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Compact"}).
+			theme.Divider()
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				theme.Button("ctx-compact-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Compact"}).
 					OnClick(func() {
-						cs.ShowContextPop = false
+						cs.ShowContextPop.Set(false)
 						if onCompact != nil {
 							onCompact()
 						}
@@ -1620,21 +2237,22 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 			}
 		}
 	}
-	if threadID == "" && cs != nil && cs.RunOn == "existing_worktree" && strings.TrimSpace(cs.WorktreePath) != "" {
-		return strings.TrimSpace(cs.WorktreePath)
+	if threadID == "" && cs != nil && cs.RunOn.Get() == "existing_worktree" && strings.TrimSpace(cs.WorktreePath.Get()) != "" {
+		return strings.TrimSpace(cs.WorktreePath.Get())
 	}
-	if st != nil && cs != nil && cs.ProjectID != "" {
+	if st != nil && cs != nil && cs.ProjectID.Get() != "" {
+		pid := cs.ProjectID.Get()
 		for _, pr := range st.Projects {
-			if pr.ID == cs.ProjectID {
+			if pr.ID == pid {
 				if root := strings.TrimSpace(pr.RootPath); root != "" {
 					return root
 				}
-				return strings.TrimSpace(cs.WorktreePath)
+				return strings.TrimSpace(cs.WorktreePath.Get())
 			}
 		}
 	}
-	if cs != nil && strings.TrimSpace(cs.WorktreePath) != "" {
-		return strings.TrimSpace(cs.WorktreePath)
+	if cs != nil && strings.TrimSpace(cs.WorktreePath.Get()) != "" {
+		return strings.TrimSpace(cs.WorktreePath.Get())
 	}
 	if st != nil && len(st.Projects) > 0 && strings.TrimSpace(st.Projects[0].RootPath) != "" {
 		return strings.TrimSpace(st.Projects[0].RootPath)
@@ -1771,16 +2389,18 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			if sz == 0 {
 				sz = int64(len(data))
 			}
-			cs.Attachments = append(cs.Attachments, composerAttachment{
-				ID:       uploaded.ID,
-				Filename: name,
-				Path:     fullPath,
-				MimeType: mt,
-				Size:     sz,
-				Thumb:    thumb,
+			cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
+				return append(slices.Clone(prev), composerAttachment{
+					ID:       uploaded.ID,
+					Filename: name,
+					Path:     fullPath,
+					MimeType: mt,
+					Size:     sz,
+					Thumb:    thumb,
+				})
 			})
-			cs.AttachPathText = ""
-			cs.ShowAttachBar = false
+			cs.AttachPathText.Set("")
+			cs.ShowAttachBar.Set(false)
 		})
 		return
 	}
@@ -1819,113 +2439,151 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			if sz == 0 {
 				sz = int64(len(data))
 			}
-			cs.Attachments = append(cs.Attachments, composerAttachment{
-				ID:       uploaded.ID,
-				Filename: name,
-				Path:     fullPath,
-				MimeType: mt,
-				Size:     sz,
-				Thumb:    thumb,
+			cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
+				return append(slices.Clone(prev), composerAttachment{
+					ID:       uploaded.ID,
+					Filename: name,
+					Path:     fullPath,
+					MimeType: mt,
+					Size:     sz,
+					Thumb:    thumb,
+				})
 			})
-			cs.AttachPathText = ""
-			cs.ShowAttachBar = false
+			cs.AttachPathText.Set("")
+			cs.ShowAttachBar.Set(false)
 		})
 		return
 	}
 
 	// Offline fallback when no upload-capable backend is wired.
-	cs.Attachments = append(cs.Attachments, composerAttachment{
-		ID:       fmt.Sprintf("local-att-%d", time.Now().UnixNano()),
-		Filename: filename,
-		Path:     fullPath,
-		MimeType: mimeType,
-		Size:     int64(len(data)),
-		Thumb:    thumb,
+	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
+		return append(slices.Clone(prev), composerAttachment{
+			ID:       fmt.Sprintf("local-att-%d", time.Now().UnixNano()),
+			Filename: filename,
+			Path:     fullPath,
+			MimeType: mimeType,
+			Size:     int64(len(data)),
+			Thumb:    thumb,
+		})
 	})
-	cs.AttachPathText = ""
-	cs.ShowAttachBar = false
+	cs.AttachPathText.Set("")
+	cs.ShowAttachBar.Set(false)
 }
 
-func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
-	p := theme.Current(c)
+func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions) {
+	p := theme.Current()
 	keyPrefix := opts.KeyPrefix
 	submitAttach := func() {
-		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText)
+		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText.Peek())
 	}
-	theme.CardSurface(ui.Row(c.Key(keyPrefix+"-attach-bar")), p).
-		FillWidth().
-		Padding(theme.Space8).
-		AlignItems(ui.Center).
-		Gap(theme.Space8).
+	theme.CardSurface(ui.Row().Key(keyPrefix+"-attach-bar"), theme.Palette{}).
+		Style(style.Width(style.Fill), style.Padding(theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
 		Children(func() {
-			theme.Icon(c, "doc.text", theme.IconControl, p.TextMuted)
-			inp := theme.Field(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText, theme.FieldSpec{Mono: true}).
-				Bind(&cs.AttachHandle).
-				Grow(1).
-				Placeholder("Enter file path to attach (e.g. internal/app/main.go)")
-			inp.OnSubmit(submitAttach)
+			theme.Icon("doc.text", theme.IconControl, p.TextMuted)
+			inp := theme.Field(cs.AttachPathText, theme.FieldSpec{Mono: true}).
+				Placeholder("Enter file path to attach (e.g. internal/app/main.go)").
+				OnSubmit(submitAttach)
+			inp.Key(keyPrefix + "-attach-input").
+				Ref(&cs.AttachEl).
+				Style(style.Grow(1))
 
-			addLbl := "Attach"
-			if cs.PendingUploads > 0 {
-				addLbl = "Uploading..."
-			}
-			addBtn := theme.Button(c, keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: addLbl, Disabled: cs.PendingUploads > 0})
+			addBtn := theme.Button(keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Attach"}).
+				Label(func() string {
+					if cs.PendingUploads.Get() > 0 {
+						return "Uploading..."
+					}
+					return "Attach"
+				}).
+				Disabled(func() bool { return cs.PendingUploads.Get() > 0 })
 			addBtn.OnClick(submitAttach)
-			theme.IconButton(c.Key(keyPrefix+"-attach-close"), "xmark", "Close", false).
-				OnClick(func() { cs.ShowAttachBar = false })
+			theme.IconButton("xmark", "Close", false).
+				Key(keyPrefix + "-attach-close").
+				OnClick(func() { cs.ShowAttachBar.Set(false) })
 		})
 }
 
-func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := theme.Current(c)
-	theme.CardSurface(ui.Column(c.Key(keyPrefix+"-env-panel")), p).
-		FillWidth().
-		Padding(theme.Space8, theme.Space12).
-		Gap(theme.Space6).
+func renderEnvDraftPanel(st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	theme.CardSurface(ui.Column().Key(keyPrefix+"-env-panel"), theme.Palette{}).
+		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space12), style.Gap(theme.Space6)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				theme.Label(c, theme.BodyStrong, "Environment variables", p.Text)
-				theme.IconButton(c.Key(keyPrefix+"-env-close"), "xmark", "Close", false).
-					OnClick(func() { cs.ShowEnvPanel = false })
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				theme.BodyStrong.Apply(ui.Text("Environment variables")).
+					Style(style.TextColor(func() style.Color { return pFn().Text }))
+				theme.IconButton("xmark", "Close", false).
+					Key(keyPrefix + "-env-close").
+					OnClick(func() { cs.ShowEnvPanel.Set(false) })
 			})
-			for i, ev := range cs.EnvVars {
-				idx := i
+			type indexedEnvDraft struct {
+				idx int
+				ev  composerEnvDraft
+			}
+			envItemsFn := func() []indexedEnvDraft {
+				evs := cs.EnvVars.Get()
+				out := make([]indexedEnvDraft, len(evs))
+				for i, ev := range evs {
+					out[i] = indexedEnvDraft{idx: i, ev: ev}
+				}
+				return out
+			}
+			ui.For(envItemsFn, func(item indexedEnvDraft) string { return fmt.Sprintf("%d:%s", item.idx, item.ev.Key) }, func(item indexedEnvDraft) {
+				idx := item.idx
+				ev := item.ev
 				valText := ev.Value
 				if ev.Secret {
 					valText = "••••••••"
 				}
-				ui.Row(c.Key(fmt.Sprintf("%s-env-%d", keyPrefix, idx))).
-					FillWidth().
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Padding(theme.Space2, theme.Space6).
-					Radius(theme.ControlRadius).
-					Background(p.Hover).
+				ui.Row().Key(fmt.Sprintf("%s-env-%d", keyPrefix, idx)).
+					Style(
+						style.Width(style.Fill),
+						style.Align(style.Center),
+						style.Justify(style.SpaceBetween),
+						style.Padding(theme.Space2, theme.Space6),
+						style.Radius(theme.ControlRadius),
+						style.Background(func() style.Color { return pFn().Hover }),
+					).
 					Children(func() {
-						theme.Label(c, theme.Mono, ev.Key+"="+valText, p.Text)
-						theme.IconButton(c.Key(fmt.Sprintf("%s-rmenv-%d", keyPrefix, idx)), "xmark", "Remove", false).
+						theme.Mono.Apply(ui.Text(ev.Key + "=" + valText)).
+							Style(style.TextColor(func() style.Color { return pFn().Text }))
+						theme.IconButton("xmark", "Remove", false).
+							Key(fmt.Sprintf("%s-rmenv-%d", keyPrefix, idx)).
 							OnClick(func() {
-								if idx >= 0 && idx < len(cs.EnvVars) {
-									cs.EnvVars = slices.Delete(cs.EnvVars, idx, idx+1)
-								}
+								cs.EnvVars.Update(func(prev []composerEnvDraft) []composerEnvDraft {
+									if idx >= 0 && idx < len(prev) {
+										return slices.Delete(slices.Clone(prev), idx, idx+1)
+									}
+									return prev
+								})
 							})
 					})
-			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				theme.Field(c.Key(keyPrefix+"-env-key"), &cs.NewEnvKey, theme.FieldSpec{Mono: true}).Width(140).Placeholder("KEY")
-				valInput := theme.Field(c.Key(keyPrefix+"-env-val"), &cs.NewEnvVal, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("VALUE")
-				if cs.NewEnvSecret {
-					valInput.Password()
-				}
-				ui.Checkbox(c.Key(keyPrefix+"-env-sec"), &cs.NewEnvSecret, "Secret")
-				theme.Button(c, keyPrefix+"-env-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Add"}).OnClick(func() {
-					k := strings.TrimSpace(cs.NewEnvKey)
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				theme.Field(cs.NewEnvKey, theme.FieldSpec{Mono: true}).
+					Placeholder("KEY").
+					Key(keyPrefix + "-env-key").
+					Style(style.Width(140))
+				theme.Field(cs.NewEnvVal, theme.FieldSpec{Mono: true}).
+					Placeholder("VALUE").
+					Password(cs.NewEnvSecret).
+					Key(keyPrefix + "-env-val").
+					Style(style.Grow(1))
+				ui.Checkbox(cs.NewEnvSecret, "Secret").Key(keyPrefix + "-env-sec")
+				theme.Button(keyPrefix+"-env-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Add"}).OnClick(func() {
+					k := strings.TrimSpace(cs.NewEnvKey.Peek())
 					if k == "" {
 						return
 					}
-					v := cs.NewEnvVal
-					sec := cs.NewEnvSecret
-					cs.EnvVars = append(cs.EnvVars, composerEnvDraft{Key: k, Value: v, Secret: sec})
+					v := cs.NewEnvVal.Peek()
+					sec := cs.NewEnvSecret.Peek()
+					cs.EnvVars.Update(func(prev []composerEnvDraft) []composerEnvDraft {
+						return append(slices.Clone(prev), composerEnvDraft{Key: k, Value: v, Secret: sec})
+					})
 					if st != nil && threadID != "" {
 						runBackend(st, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodProjectEnvSet, protocol.ProjectEnvSetParams{
@@ -1937,8 +2595,8 @@ func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, k
 							}, nil)
 						}, nil)
 					}
-					cs.NewEnvKey = ""
-					cs.NewEnvVal = ""
+					cs.NewEnvKey.Set("")
+					cs.NewEnvVal.Set("")
 				})
 			})
 		})
@@ -2026,6 +2684,7 @@ func ensureMentionSearch(st *state.AppState, cs *composerState, root, query stri
 			clear(cs.MentionCache)
 		}
 		cs.MentionCache[cacheKey] = slices.Clone(res.Files)
+		cs.MentionRev.Set(cs.MentionRev.Peek() + 1)
 	})
 }
 
@@ -2079,34 +2738,38 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, qu
 	return out
 }
 
-func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
+func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
 	root := composerWorkspaceRoot(st, cs, threadID)
-	ensureMentionSearch(st, cs, root, query)
 	items := mentionCandidates(st, cs, threadID, root, query)
 	if len(items) == 0 {
 		return
 	}
-	p := theme.Current(c)
-	theme.PopoverSurface(ui.Column(c.Key(keyPrefix+"-mention-pop")), p).
-		FillWidth().
-		Padding(theme.Space4).
-		Transition(theme.Enter(c, theme.EnterPop)).
+	p := theme.Current()
+	theme.PopoverSurface(ui.Column().Key(keyPrefix+"-mention-pop"), p).
+		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
 		Children(func() {
-			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
-				theme.Label(c, theme.Mono, "@"+query, p.AccentInk).SingleLine()
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
+				theme.Label(theme.Mono, "@"+query, p.AccentInk).Style(style.SingleLine(true))
 			}})
 			for i, item := range items {
 				cand := item
-				row := theme.ListRow(c, fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
+				row := theme.ListRow(fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
 					Label("Mention " + cand.Label)
 				row.OnClick(func() {
-					replaceTrailingToken(&cs.Draft, "@"+cand.Value+" ")
-					cs.InputHandle.Focus(c)
+					d := cs.Draft.Peek()
+					replaceTrailingToken(&d, "@"+cand.Value+" ")
+					cs.Draft.Set(d)
+					ui.Flush()
+					if cs.TextArea != nil {
+						n := utf8.RuneCountInString(d)
+						cs.TextArea.SetTextSelection(n, n)
+						cs.TextArea.Focus()
+					}
 				})
 				row.Children(func() {
-					theme.Icon(c, cand.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(c, theme.Body, cand.Label, p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					theme.NeutralChip(c, cand.Kind)
+					theme.Icon(cand.Icon, theme.IconControl, p.TextMuted)
+					theme.Label(theme.Body, cand.Label, p.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					theme.NeutralChip(cand.Kind)
 				})
 			}
 		})
@@ -2169,7 +2832,7 @@ func formatSkillPrompt(name, desc, content, extraArgs string) string {
 	return base
 }
 
-func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
+func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
 	all := availableSlashCommands(st, opts)
 	matches := make([]slashCommandSpec, 0, len(all))
 	for _, cmd := range all {
@@ -2180,38 +2843,48 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 	if len(matches) == 0 {
 		return
 	}
-	p := theme.Current(c)
-	theme.PopoverSurface(ui.Column(c.Key(opts.KeyPrefix+"-slash-pop")), p).
-		FillWidth().
-		Padding(theme.Space4).
-		Transition(theme.Enter(c, theme.EnterPop)).
+	p := theme.Current()
+	theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-slash-pop"), p).
+		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
 		Children(func() {
-			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Slash commands"})
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Slash commands"})
 			for _, cmd := range matches {
 				sc := cmd
-				row := theme.ListRow(c, opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
+				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
 					Label(sc.Command + " " + sc.Label)
 				row.OnClick(func() {
 					if sc.Command == "/review" {
-						cs.Draft = "Please review the current git diff for bugs, edge cases, and regressions."
-						cs.InputHandle.Focus(c)
+						rev := "Please review the current git diff for bugs, edge cases, and regressions."
+						cs.Draft.Set(rev)
+						ui.Flush()
+						if cs.TextArea != nil {
+							n := utf8.RuneCountInString(rev)
+							cs.TextArea.SetTextSelection(n, n)
+							cs.TextArea.Focus()
+						}
 						return
 					}
 					if sc.IsSkill {
-						cs.Draft = formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, "")
-						cs.InputHandle.Focus(c)
+						sp := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, "")
+						cs.Draft.Set(sp)
+						ui.Flush()
+						if cs.TextArea != nil {
+							n := utf8.RuneCountInString(sp)
+							cs.TextArea.SetTextSelection(n, n)
+							cs.TextArea.Focus()
+						}
 						return
 					}
 					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
-						cs.Draft = ""
+						cs.Draft.Set("")
 					}
 				})
 				row.Children(func() {
-					theme.Icon(c, sc.Icon, theme.IconControl, p.TextMuted)
-					theme.Label(c, theme.Mono, sc.Command, p.Text).SingleLine().Shrink(0)
-					theme.Label(c, theme.Small, sc.Description, p.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					theme.Icon(sc.Icon, theme.IconControl, p.TextMuted)
+					theme.Label(theme.Mono, sc.Command, p.Text).Style(style.SingleLine(true), style.NoShrink(true))
+					theme.Label(theme.Small, sc.Description, p.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					if sc.IsSkill {
-						theme.TonalChip(c, theme.ToneAccent, "skill")
+						theme.TonalChip(theme.ToneAccent, "skill")
 					}
 				})
 			}
@@ -2241,7 +2914,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 
 	switch cmd {
 	case "/clear":
-		cs.Draft = ""
+		cs.Draft.Set("")
 		return true
 	case "/compact":
 		if opts.OnCompact != nil {
@@ -2271,7 +2944,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		nextMode := protocol.PermissionPlan
 		toastTitle := "Plan mode enabled"
 		toastBody := "Agent will operate read-only until switched back."
-		if cs.PermissionMode == protocol.PermissionPlan {
+		if cs.PermissionMode.Peek() == protocol.PermissionPlan {
 			nextMode = protocol.PermissionSupervised
 			if st != nil && st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
 				nextMode = st.Preferences.DefaultPermissions
@@ -2279,11 +2952,12 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			toastTitle = "Plan mode disabled"
 			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
 		}
-		cs.PermissionMode = nextMode
+		cs.PermissionMode.Set(nextMode)
 		if st != nil {
 			if opts.ThreadID != "" {
 				if th, ok := st.FindThread(opts.ThreadID); ok {
 					th.PermissionMode = nextMode
+					st.Touch(state.DomainThreads)
 				}
 				modeCopy := nextMode
 				tid := opts.ThreadID
@@ -2344,7 +3018,7 @@ func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState,
 				opts.OnSubmit(expanded)
 				return true
 			}
-			cs.Draft = expanded
+			cs.Draft.Set(expanded)
 			return false
 		}
 	}
@@ -2483,6 +3157,7 @@ func ensureBranchesLoaded(st *state.AppState, cs *composerState, hostID, root, t
 			cs.BranchCache = make(map[string]protocol.GitBranchesResult)
 		}
 		cs.BranchCache[key] = res
+		cs.BranchRev.Set(cs.BranchRev.Peek() + 1)
 	})
 
 	if cs.BranchCache != nil {
@@ -2676,6 +3351,7 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 		}
 		if src, ok := st.FindThread(threadID); ok {
 			src.Archived = true
+			st.Touch(state.DomainThreads)
 		}
 		if res.TargetThread.ID != "" {
 			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
@@ -2696,253 +3372,356 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 // renderComposerFooter renders Glitched's subtle env-row directly below the
 // floating composer card: workspace/worktree, host, branch switcher, Move to
 // Machine / Sandbox menu, and clickable +N -M DiffStat strip.
-func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, threadID string) ui.Element {
-	p := threadPalette(c, st)
-	var th *protocol.Thread
-	if st != nil {
-		th, _ = st.FindThread(threadID)
+func renderComposerFooter(st *state.AppState, cs *composerState, threadID string) ui.Element {
+	c := ui.Current()
+	cs.initSignals()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
 	}
 
-	wsLabel := "Scratch workspace"
-	wsIcon := "folder"
-	branch := ""
-	var diffStat *protocol.DiffStat
-
-	if th != nil {
-		switch th.WorktreeMode {
-		case "worktree", "existing_worktree":
-			wsLabel = "Worktree"
-			wsIcon = "arrow.triangle.branch"
-		case "checkout":
-			wsLabel = "Checkout"
-		case "scratch":
-			wsLabel = "Scratch"
-		default:
-			if th.ProjectID == "" {
-				wsLabel = "Scratch"
-			} else {
-				wsLabel = "Local"
-			}
+	type footerSnapshot struct {
+		th            *protocol.Thread
+		wsLabel       string
+		wsDisplay     string
+		wsIcon        string
+		hostID        string
+		root          string
+		branch        string
+		branchDisplay string
+		branchChoices []string
+		additions     int
+		deletions     int
+		files         int
+	}
+	snapFn := func() footerSnapshot {
+		if st != nil {
+			st.Track(state.DomainData, state.DomainThreads)
 		}
-		if th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch") {
-			wsLabel = "Scratch workspace"
-		} else if th.WorktreePath != "" {
-			wsLabel += " · " + filepath.Base(th.WorktreePath)
-		} else if st != nil && th.ProjectID != "" {
-			for _, pr := range st.Projects {
-				if pr.ID == th.ProjectID {
-					wsLabel += " · " + pr.Name
-					break
+		cs.BranchRev.Get()
+		var th *protocol.Thread
+		if st != nil {
+			th, _ = st.FindThread(threadID)
+		}
+		wsLabel := "Scratch workspace"
+		wsIcon := "folder"
+		branch := ""
+		var diffStat *protocol.DiffStat
+
+		if th != nil {
+			switch th.WorktreeMode {
+			case "worktree", "existing_worktree":
+				wsLabel = "Worktree"
+				wsIcon = "arrow.triangle.branch"
+			case "checkout":
+				wsLabel = "Checkout"
+			case "scratch":
+				wsLabel = "Scratch"
+			default:
+				if th.ProjectID == "" {
+					wsLabel = "Scratch"
+				} else {
+					wsLabel = "Local"
 				}
 			}
+			if th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch") {
+				wsLabel = "Scratch workspace"
+			} else if th.WorktreePath != "" {
+				wsLabel += " · " + filepath.Base(th.WorktreePath)
+			} else if st != nil && th.ProjectID != "" {
+				for _, pr := range st.Projects {
+					if pr.ID == th.ProjectID {
+						wsLabel += " · " + pr.Name
+						break
+					}
+				}
+			}
+			if th.Branch != "" {
+				branch = th.Branch
+			}
+			diffStat = th.DiffStat
 		}
-		if th.Branch != "" {
-			branch = th.Branch
+
+		root := composerWorkspaceRoot(st, cs, threadID)
+		hostID := ""
+		if th != nil {
+			hostID = th.HostID
 		}
-		diffStat = th.DiffStat
+		var fetched protocol.GitBranchesResult
+		hasFetched := false
+		if key := branchCacheKey(hostID, root, threadID); key != "" && cs.BranchCache != nil {
+			fetched, hasFetched = cs.BranchCache[key]
+		}
+		if branch == "" && hasFetched && fetched.Current != "" {
+			branch = fetched.Current
+		}
+		if branch == "" {
+			branch = "main"
+		}
+
+		branchChoices := make([]string, 0, len(fetched.Branches)+2)
+		addBranch := func(b string) {
+			b = strings.TrimSpace(b)
+			if b != "" && !slices.Contains(branchChoices, b) {
+				branchChoices = append(branchChoices, b)
+			}
+		}
+		if hasFetched && (len(fetched.Branches) > 0 || fetched.Current != "") {
+			addBranch(branch)
+			addBranch(fetched.Current)
+			for _, b := range fetched.Branches {
+				addBranch(b)
+			}
+		} else {
+			addBranch(branch)
+			if len(branchChoices) == 0 {
+				addBranch("main")
+			}
+		}
+
+		additions, deletions, files := 0, 0, 0
+		if diffStat != nil {
+			additions = diffStat.Additions
+			deletions = diffStat.Deletions
+			files = diffStat.FilesChanged
+		}
+		return footerSnapshot{
+			th:            th,
+			wsLabel:       wsLabel,
+			wsDisplay:     truncateLabel(wsLabel, 24),
+			wsIcon:        wsIcon,
+			hostID:        hostID,
+			root:          root,
+			branch:        branch,
+			branchDisplay: truncateLabel(branch, 22),
+			branchChoices: branchChoices,
+			additions:     additions,
+			deletions:     deletions,
+			files:         files,
+		}
 	}
 
-	root := composerWorkspaceRoot(st, cs, threadID)
-	hostID := ""
-	if th != nil {
-		hostID = th.HostID
+	// Trigger lazy git.branches hydration via c.Post on mount and via Watch on root/host changes.
+	c.Post(func() {
+		s := ui.Untrack(snapFn)
+		ensureBranchesLoaded(st, cs, s.hostID, s.root, threadID)
+	})
+	type branchSyncKey struct {
+		hostID string
+		root   string
 	}
-	fetched, hasFetched := ensureBranchesLoaded(st, cs, hostID, root, threadID)
-	if branch == "" && hasFetched && fetched.Current != "" {
-		branch = fetched.Current
-	}
-	if branch == "" {
-		branch = "main"
-	}
+	ui.Watch(func() branchSyncKey {
+		s := snapFn()
+		return branchSyncKey{hostID: s.hostID, root: s.root}
+	}, func(cur, _ branchSyncKey) {
+		ensureBranchesLoaded(st, cs, cur.hostID, cur.root, threadID)
+	})
 
-	branchChoices := make([]string, 0, len(fetched.Branches)+2)
-	addBranch := func(b string) {
-		b = strings.TrimSpace(b)
-		if b != "" && !slices.Contains(branchChoices, b) {
-			branchChoices = append(branchChoices, b)
-		}
-	}
-	if hasFetched && (len(fetched.Branches) > 0 || fetched.Current != "") {
-		addBranch(branch)
-		addBranch(fetched.Current)
-		for _, b := range fetched.Branches {
-			addBranch(b)
-		}
-	} else {
-		// Offline/empty fallback only.
-		addBranch(branch)
-		if len(branchChoices) == 0 {
-			addBranch("main")
-		}
-	}
-
-	wsDisplay := truncateLabel(wsLabel, 24)
-	branchDisplay := truncateLabel(branch, 22)
-
-	return ui.Row(c.Key("composer-footer-"+threadID)).
-		FillWidth().
-		MinHeight(theme.SizeDefault.Height()).
-		Padding(theme.Space8, theme.Space6, 0, theme.Space6).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space8).
-		Shrink(0).
+	return ui.Row().Key("composer-footer-"+threadID).
+		Style(style.Width(style.Fill), style.MinHeight(theme.SizeDefault.Height()), style.Padding(theme.Space8, theme.Space6, 0, theme.Space6), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.NoShrink(true)).
 		Children(func() {
 			// Left: quiet ghost controls for host, workspace and branch.
-			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
-				if th != nil && st != nil && st.IsRemoteHost(th.HostID) {
-					hostIcon := "laptopcomputer"
-					if pid, ok := state.ParseCloudProviderHostID(th.HostID); ok {
-						hostIcon = state.SandboxProviderIcon(pid)
-					} else if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
-						if h.Sandbox != nil {
-							hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
-						} else {
-							hostIcon = "cloud"
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Overflow(style.Clip), style.Align(style.Center), style.Gap(theme.Space2)).Children(func() {
+				ui.Show(func() bool {
+					s := snapFn()
+					return s.th != nil && st != nil && st.IsRemoteHost(s.th.HostID)
+				}, func() {
+					ui.DynamicOn(func() string {
+						s := snapFn()
+						if s.th == nil {
+							return ""
 						}
-					}
-					hostName := st.HostDisplayName(th.HostID)
-					envControl(c.Key("footer-host-badge-"+threadID), hostIcon, hostName, "Host: "+hostName, "", false)
-				}
+						return s.th.HostID
+					}, func(hid string) {
+						hostIcon := "laptopcomputer"
+						if pid, ok := state.ParseCloudProviderHostID(hid); ok {
+							hostIcon = state.SandboxProviderIcon(pid)
+						} else if st != nil {
+							if h, ok := st.HostByID(hid); ok && h.Kind == protocol.HostKindSandbox {
+								if h.Sandbox != nil {
+									hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
+								} else {
+									hostIcon = "cloud"
+								}
+							}
+						}
+						hostNameFn := func() string {
+							if st == nil {
+								return hid
+							}
+							st.Track(state.DomainData)
+							return st.HostDisplayName(hid)
+						}
+						envControl(
+							"footer-host-"+threadID,
+							hostIcon,
+							hostNameFn,
+							func() string { return "Host: " + hostNameFn() },
+							nil,
+							false,
+						)
+					})
+				})
 
-				wsBtn := envControl(c.Key("footer-workspace-"+threadID), wsIcon, wsDisplay, "Workspace "+wsLabel, "Workspace: "+wsLabel, true)
-				wsBtn.PopoverMenuButton(func(m *ui.Menu) {
-					if st != nil && len(st.Projects) > 0 {
-						for _, pr := range st.Projects {
-							proj := pr
-							wts := st.WorktreesForProject(proj.ID)
-							m.Submenu(proj.Name, func(sub *ui.Menu) {
-								isNewWT := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "worktree"
-								if sub.Item("New worktree in "+proj.Name).
-									Subtitle("Create an isolated git worktree").
-									Radio(isNewWT).
-									Chosen() {
-									updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
-								}
-								isCheckout := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "checkout"
-								if sub.Item("Current checkout in "+proj.Name).
-									Subtitle(proj.RootPath).
-									Radio(isCheckout).
-									Chosen() {
-									updateThreadWorkspace(st, cs, threadID, proj.ID, "checkout", "", proj.DefaultBranch)
-								}
-								if len(wts) > 0 {
-									sub.Separator()
-									for _, wt := range wts {
-										w := wt
-										isCurWT := th != nil && th.WorktreePath != "" && th.WorktreePath == w.Path
-										if sub.Item(worktreeMenuLabel(w)).
-											Subtitle(w.Path).
-											Radio(isCurWT).
-											Chosen() {
-											updateThreadWorkspace(st, cs, threadID, proj.ID, "existing_worktree", w.Path, w.Branch)
+				ui.DynamicOn(func() string { return snapFn().wsIcon }, func(wsIcon string) {
+					wsBtn := envControl(
+						"footer-ws-"+threadID,
+						wsIcon,
+						func() string { return snapFn().wsDisplay },
+						func() string { return "Workspace " + snapFn().wsLabel },
+						func() string { return "Workspace: " + snapFn().wsLabel },
+						true,
+					)
+					wsBtn.PopoverMenuButton(func(m *ui.Menu) {
+						s := ui.Untrack(snapFn)
+						th := s.th
+						if st != nil && len(st.Projects) > 0 {
+							for _, pr := range st.Projects {
+								proj := pr
+								wts := st.WorktreesForProject(proj.ID)
+								m.Submenu(proj.Name, func(sub *ui.Menu) {
+									isNewWT := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "worktree"
+									sub.Item("New worktree in " + proj.Name).
+										Subtitle("Create an isolated git worktree").
+										Radio(isNewWT).
+										OnClick(func() {
+											updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
+										})
+									isCheckout := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "checkout"
+									sub.Item("Current checkout in " + proj.Name).
+										Subtitle(proj.RootPath).
+										Radio(isCheckout).
+										OnClick(func() {
+											updateThreadWorkspace(st, cs, threadID, proj.ID, "checkout", "", proj.DefaultBranch)
+										})
+									if len(wts) > 0 {
+										sub.Separator()
+										for _, wt := range wts {
+											w := wt
+											isCurWT := th != nil && th.WorktreePath != "" && th.WorktreePath == w.Path
+											sub.Item(worktreeMenuLabel(w)).
+												Subtitle(w.Path).
+												Radio(isCurWT).
+												OnClick(func() {
+													updateThreadWorkspace(st, cs, threadID, proj.ID, "existing_worktree", w.Path, w.Branch)
+												})
 										}
 									}
+								})
+							}
+							m.Separator()
+						}
+						curHostID := ""
+						if th != nil {
+							curHostID = th.HostID
+						}
+						addFooterLabel := "+ Add project…"
+						if st != nil && !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
+							addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
+						}
+						m.Item(addFooterLabel).OnClick(func() {
+							if st == nil {
+								return
+							}
+							targetHostID := curHostID
+							st.OpenAddProjectModal(targetHostID, "", func(proj protocol.Project) {
+								if proj.ID == "" {
+									return
+								}
+								updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
+							})
+						})
+						if targets := moveTargetHosts(st, curHostID); len(targets) > 0 {
+							m.Separator()
+							m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
+								for _, target := range targets {
+									dst := target
+									name := dst.Name
+									if name == "" {
+										name = st.HostDisplayName(dst.ID)
+									}
+									subLabel := hostMenuSubtitle(dst)
+									if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
+										if st.IsRemoteHub() {
+											subLabel = "Active VPS hub"
+										} else {
+											subLabel = "This computer"
+										}
+									}
+									sub.Item(name).Subtitle(subLabel).OnClick(func() {
+										moveThreadToHost(st, threadID, dst.ID)
+									})
 								}
 							})
 						}
-						m.Separator()
-					}
-					curHostID := ""
-					if th != nil {
-						curHostID = th.HostID
-					}
-					addFooterLabel := "+ Add project…"
-					if st != nil && !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
-						addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
-					}
-					if m.Item(addFooterLabel).Chosen() && st != nil {
-						targetHostID := curHostID
-						st.OpenAddProjectModal(targetHostID, "", func(proj protocol.Project) {
-							if proj.ID == "" {
-								return
-							}
-							updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
-						})
-					}
-					if targets := moveTargetHosts(st, curHostID); len(targets) > 0 {
-						m.Separator()
-						m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
-							for _, target := range targets {
-								dst := target
-								name := dst.Name
-								if name == "" {
-									name = st.HostDisplayName(dst.ID)
-								}
-								subLabel := hostMenuSubtitle(dst)
-								if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
-									if st.IsRemoteHub() {
-										subLabel = "Active VPS hub"
-									} else {
-										subLabel = "This computer"
-									}
-								}
-								if sub.Item(name).Subtitle(subLabel).Chosen() {
-									moveThreadToHost(st, threadID, dst.ID)
-								}
-							}
-						})
-					}
-					if th == nil || th.Kind != protocol.ThreadKindCaptain {
-						m.Separator()
-						isScratch := th == nil || (th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch"))
-						if m.Item("Move to Scratch").Radio(isScratch).Chosen() {
-							updateThreadWorkspace(st, cs, threadID, "", "scratch", "", "")
+						if th == nil || th.Kind != protocol.ThreadKindCaptain {
+							m.Separator()
+							isScratch := th == nil || (th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch"))
+							m.Item("Move to Scratch").Radio(isScratch).OnClick(func() {
+								updateThreadWorkspace(st, cs, threadID, "", "scratch", "", "")
+							})
 						}
-					}
-				}, ui.PopoverMenuButtonOptions{
-					At:   ui.AnchorTopStart,
-					Self: ui.AnchorBottomStart,
+					}, ui.PopoverMenuButtonOptions{
+						Placement: ui.Placement{Side: ui.SideTop, Align: style.Start},
+					})
 				})
 
-				branchBtn := envControl(c.Key("footer-branch-"+threadID), "arrow.triangle.pull", branchDisplay, "Branch "+branch, "Branch: "+branch, true)
+				branchBtn := envControl(
+					"footer-branch-"+threadID,
+					"arrow.triangle.pull",
+					func() string { return snapFn().branchDisplay },
+					func() string { return "Branch " + snapFn().branch },
+					func() string { return "Branch: " + snapFn().branch },
+					true,
+				)
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
-					for _, b := range branchChoices {
+					s := ui.Untrack(snapFn)
+					for _, b := range s.branchChoices {
 						br := b
-						if m.Item(br).Radio(br == branch).Chosen() {
-							if th != nil {
-								th.Branch = br
-								wp := th.WorktreePath
-								if wp == "" {
-									wp = root
-								}
-								if cs != nil && cs.BranchCache != nil {
-									cacheKey := strings.TrimSpace(root)
-									if cacheKey == "" {
-										cacheKey = "thread:" + threadID
-									}
+						m.Item(br).Radio(br == s.branch).OnClick(func() {
+							th := s.th
+							if th == nil {
+								return
+							}
+							th.Branch = br
+							st.Touch(state.DomainThreads)
+							wp := th.WorktreePath
+							if wp == "" {
+								wp = s.root
+							}
+							if cs != nil && cs.BranchCache != nil {
+								if cacheKey := branchCacheKey(s.hostID, s.root, threadID); cacheKey != "" {
 									if cur, ok := cs.BranchCache[cacheKey]; ok {
 										cur.Current = br
 										cs.BranchCache[cacheKey] = cur
 									}
 								}
-								runBackend(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{
-										WorktreePath: wp,
-										ThreadID:     threadID,
-										Branch:       br,
-									}, nil)
-								}, nil)
+								cs.BranchRev.Set(cs.BranchRev.Peek() + 1)
 							}
-						}
+							runBackend(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{
+									WorktreePath: wp,
+									ThreadID:     threadID,
+									Branch:       br,
+								}, nil)
+							}, nil)
+						})
 					}
 				}, ui.PopoverMenuButtonOptions{
-					At:   ui.AnchorTopStart,
-					Self: ui.AnchorBottomStart,
+					Placement: ui.Placement{Side: ui.SideTop, Align: style.Start},
 				})
 			})
 
 			// Right: Bare clickable +N -M DiffStat chip opening Diffs pane
-			additions, deletions, files := 0, 0, 0
-			if diffStat != nil {
-				additions = diffStat.Additions
-				deletions = diffStat.Deletions
-				files = diffStat.FilesChanged
-			}
-			diffChip := theme.ButtonFrame(c, "footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
-				Padding(0, theme.Space6).
+			diffChip := theme.ButtonFrame("footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
+				Style(style.Padding(0, theme.Space6)).
 				Tooltip("Open Diffs pane (⌘D)").
-				Label(fmt.Sprintf("Diff stat +%d -%d", additions, deletions))
+				Label(func() string {
+					s := snapFn()
+					return fmt.Sprintf("Diff stat +%d -%d", s.additions, s.deletions)
+				})
 			diffChip.OnClick(func() {
 				if st != nil {
 					st.OpenPaneTab(threadID, "", state.PaneTab{
@@ -2953,14 +3732,20 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 			})
 			diffChip.Children(func() {
-				theme.Icon(c, "doc.on.doc", 12, p.TextMuted)
-				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
-				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
-				if files > 0 {
-					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d files", files), p.TextMuted)).SingleLine()
-				}
+				theme.Icon("doc.on.doc", 12, ui.Untrack(pFn).TextMuted)
+				theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+					return fmt.Sprintf("+%d", snapFn().additions)
+				}))).Style(style.TextColor(func() style.Color { return pFn().DiffAdd }), style.SingleLine(true))
+				theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+					return fmt.Sprintf("−%d", snapFn().deletions)
+				}))).Style(style.TextColor(func() style.Color { return pFn().DiffDel }), style.SingleLine(true))
+				ui.Show(func() bool { return snapFn().files > 0 }, func() {
+					theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+						return fmt.Sprintf("%d files", snapFn().files)
+					}))).Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+				})
 			})
-			})
+		})
 }
 
 func truncateLabel(s string, maxRunes int) string {
@@ -2990,9 +3775,12 @@ func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) boo
 	if len(quotes) == 0 {
 		return false
 	}
+	cs.initSignals()
+	d := cs.Draft.Peek()
 	for _, q := range quotes {
-		cs.Draft = state.AppendQuoteToDraft(cs.Draft, q)
+		d = state.AppendQuoteToDraft(d, q)
 	}
+	cs.Draft.Set(d)
 	cs.PendingCaretEnd = true
 	return true
 }

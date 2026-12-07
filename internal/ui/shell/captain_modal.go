@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -14,114 +15,180 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-type captainModalStateKey struct{}
-
-// captainModalState stores per-open modal form state in ui.Local on the
-// DialogBase panel. Strictly plain Go data (zero transient UI values).
+// captainModalState stores per-open modal form state in the DialogBase scope.
 type captainModalState struct {
-	Title     string
-	Launch    thread.LaunchConfig
-	Launching bool
+	Title  string
+	Launch thread.LaunchConfig
 }
 
 // NewCaptainDialog renders the global compact 480px frosted Glitched New Captain
 // dialog whenever st.ShowNewCaptainModal is true, floating over any active route.
-func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
-	if st == nil || !st.ShowNewCaptainModal {
-		return ui.Element{}
-	}
+func NewCaptainDialog(st *state.AppState) {
+	open := ui.NewSignal(st != nil && st.ShowNewCaptainModal)
+	ui.Watch(func() bool {
+		_ = st.Track(state.DomainModal)
+		return st != nil && st.ShowNewCaptainModal
+	}, func(v, _ bool) {
+		open.Set(v)
+	})
+	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if !isOpen && wasOpen && st != nil && st.ShowNewCaptainModal {
+			st.CloseNewCaptainModal()
+		}
+	})
 
-	pal := theme.Current(c)
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		if st == nil {
+			return
+		}
+		c := ui.Current()
+		pal := theme.Current()
+		palSig := watchPalette(st)
 
-	return ui.DialogBase(c.Key("captain-modal"), &st.ShowNewCaptainModal, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.Scrim).Center().Padding(theme.Space24)
-		theme.ModalSurface(panel, pal).
-			Width(480).
-			Padding(theme.Space20).
-			Gap(theme.Space12).
-			Transition(theme.Enter(c, theme.EnterPop))
+		backdrop.Style(
+			s.Background(func() s.Color { return palSig.Get().Scrim }),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(theme.Space24),
+		)
+		theme.ModalSurface(panel, theme.Palette{}).
+			Key("captain-modal").
+			Style(
+				s.Width(480),
+				s.Padding(theme.Space20),
+				s.Gap(theme.Space12),
+				theme.Enter(theme.EnterPop),
+			)
 
-		ms := ui.Local(panel, captainModalStateKey{}, func() captainModalState {
-			return captainModalState{}
+		ms := &captainModalState{}
+		titleSig := ui.NewSignal("")
+		launching := ui.NewSignal(false)
+		pickerRev := ui.NewSignal(uint64(0))
+		ui.Watch(titleSig.Get, func(v, _ string) {
+			ms.Title = v
+		})
+		panel.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerRelease {
+				pickerRev.Update(func(n uint64) uint64 { return n + 1 })
+			}
 		})
 
 		// Header: New Captain + quiet 1-line subtitle + close button
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Column(c).Gap(theme.Space4).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Gap(theme.Space4)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
 					if svg := theme.GlitchedSVG("sparkles"); svg != nil {
-						ui.Icon(c, svg).Size(theme.IconRow, theme.IconRow).TextColor(pal.AccentInk)
+						ui.Icon(svg).Style(s.Width(theme.IconRow), s.Height(theme.IconRow), s.TextColor(func() s.Color { return palSig.Get().AccentInk }))
 					} else {
-						theme.IconFilled(c, "sparkles", theme.IconRow, pal.AccentInk)
+						theme.IconFilled("sparkles", theme.IconRow, pal.AccentInk)
 					}
-					theme.Label(c, theme.Heading, "New Captain", pal.Text).SingleLine()
+					theme.Label(theme.Heading, "New Captain", s.Color{}).Style(s.SingleLine(true))
 				})
-				theme.Label(c, theme.Body, "Starts automatically with your Captain prompt.", pal.TextSecondary).SingleLine()
+				theme.Label(theme.Body, "Starts automatically with your Captain prompt.", s.Color{}).Style(s.SingleLine(true))
 			})
-			theme.IconButton(c.Key("cap-mod-close"), "xmark", "Close New Captain", false).
+			theme.IconButton("xmark", "Close New Captain", false).
+				Key("cap-mod-close").
 				OnClick(func() {
 					st.CloseNewCaptainModal()
 				})
 		})
 
 		// Compact optional name field
-		theme.Field(c.Key("cap-new-title"), &ms.Title, theme.FieldSpec{Size: theme.SizeLarge}).
-			FillWidth().
+		theme.Field(titleSig, theme.FieldSpec{Size: theme.SizeLarge}).
 			Placeholder("Captain name (optional)").
+			Style(s.Width(s.Fill)).
+			Key("cap-new-title").
 			Label("Captain name")
 
 		// Exact reused New Thread Model, Host, Project, Run on, and Branch pickers (Captains always run with Full access and require a project)
 		ms.Launch.HidePermissionPicker = true
 		ms.Launch.RequireProject = true
-		thread.RenderLaunchPickers(c, st, "captain-new", &ms.Launch, protocol.PermissionFullAccess)
-
-		missingProject := strings.TrimSpace(ms.Launch.ProjectID) == ""
-
-		if isLocalCaptainHost(st, ms.Launch.HostID) {
-			ui.Row(c.Key("cap-local-sandbox-note")).
-				FillWidth().
-				Padding(theme.Space8, 10).
-				Radius(theme.RowRadius).
-				Background(pal.WarningSoft).
-				AlignItems(ui.Center).
-				Gap(theme.Space8).
-				Children(func() {
-					theme.Icon(c, "shield", theme.IconControl, pal.Warning).Shrink(0)
-					theme.Label(c, theme.Small, "Captains run with full autonomous access. We recommend a sandbox.", pal.TextSecondary).
-						Grow(1)
+		lastHost := ms.Launch.HostID
+		lastProj := ms.Launch.ProjectID
+		pickersWrap := ui.Column().Style(s.Width(s.Fill))
+		pickersWrap.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+			if ms.Launch.HostID != lastHost || ms.Launch.ProjectID != lastProj {
+				lastHost = ms.Launch.HostID
+				lastProj = ms.Launch.ProjectID
+				c.Post(func() {
+					pickerRev.Update(func(n uint64) uint64 { return n + 1 })
 				})
-		}
+			}
+		})
+		pickersWrap.Children(func() {
+			thread.RenderLaunchPickers(st, "captain-new", &ms.Launch, protocol.PermissionFullAccess)
+		})
 
-		theme.Divider(c)
+		missingProject := ui.NewMemo(func() bool {
+			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainModal)
+			_ = pickerRev.Get()
+			return strings.TrimSpace(ms.Launch.ProjectID) == ""
+		})
+		isLocalHost := ui.NewMemo(func() bool {
+			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainModal)
+			_ = pickerRev.Get()
+			return isLocalCaptainHost(st, ms.Launch.HostID)
+		})
+
+		ui.Show(isLocalHost, func() {
+			ui.Row().Key("cap-local-sandbox-note").
+				Style(
+					s.Width(s.Fill),
+					s.Padding(theme.Space8, 10),
+					s.Radius(theme.RowRadius),
+					s.Background(func() s.Color { return palSig.Get().WarningSoft }),
+					s.Align(s.Center),
+					s.Gap(theme.Space8),
+				).
+				Children(func() {
+					theme.Icon("shield", theme.IconControl, s.Palette.Warning).Style(s.NoShrink(true))
+					theme.Label(theme.Small, "Captains run with full autonomous access. We recommend a sandbox.", s.Palette.Text).
+						Style(s.Grow(1))
+				})
+		})
+
+		theme.Divider()
 
 		// Footer: Cancel + Launch Captain
-		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
-			theme.Button(c, "cap-mod-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Cancel"}).OnClick(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+			theme.Button("cap-mod-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Cancel"}).OnClick(func() {
 				st.CloseNewCaptainModal()
 			})
-			launchLbl := "Launch Captain"
-			if ms.Launching {
-				launchLbl = "Launching…"
-			}
-			launchDisabled := ms.Launching || missingProject
-			launchBtn := theme.Button(c, "cap-mod-submit", theme.ButtonSpec{
-				Variant:  theme.ButtonPrimary,
-				Icon:     "sparkles",
-				Label:    launchLbl,
-				Loading:  ms.Launching,
-				Disabled: launchDisabled,
-			}).OnClick(func() {
-				if launchDisabled {
-					return
+
+			ui.DynamicOn(launching.Get, func(isLaunching bool) {
+				launchLbl := "Launch Captain"
+				if isLaunching {
+					launchLbl = "Launching…"
 				}
-				submitNewCaptain(st, ms)
+				isDisabled := func() bool { return launching.Get() || missingProject.Get() }
+				launchBtn := theme.Button("cap-mod-submit", theme.ButtonSpec{
+					Variant:  theme.ButtonPrimary,
+					Icon:     "sparkles",
+					Label:    launchLbl,
+					Loading:  isLaunching,
+					Disabled: isLaunching,
+				}).
+					Disabled(isDisabled).
+					Tooltip(func() string {
+						if missingProject.Get() {
+							return "Select or add a project to launch a Captain"
+						}
+						return ""
+					}).
+					Style(s.Opacity(func() float32 {
+						if isDisabled() {
+							return 0.55
+						}
+						return 1
+					})).
+					OnClick(func() {
+						if isDisabled() {
+							return
+						}
+						submitNewCaptain(st, ms, launching)
+					})
+				_ = launchBtn
 			})
-			if launchDisabled {
-				launchBtn.Opacity(0.55)
-			}
-			if missingProject {
-				launchBtn.Tooltip("Select or add a project to launch a Captain")
-			}
 		})
 	})
 }
@@ -154,7 +221,7 @@ type captainLaunchSnapshot struct {
 	CloudRepoURL    string
 }
 
-func submitNewCaptain(st *state.AppState, ms *captainModalState) {
+func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.Signal[bool]) {
 	if st == nil || st.Backend == nil || ms == nil {
 		return
 	}
@@ -238,7 +305,9 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 	}
 
 	// Close the modal immediately (0ms) and open the live pending Captain chat.
-	ms.Launching = false
+	if launching != nil {
+		launching.Set(false)
+	}
 	st.CloseNewCaptainModal()
 	pendingID := st.NextPendingLaunchID()
 	runCaptainLaunch(st, pendingID, snap)

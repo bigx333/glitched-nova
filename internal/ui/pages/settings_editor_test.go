@@ -49,9 +49,9 @@ func renderGeneralSettings(t *testing.T, pref string, apps ...string) (*ui.Teste
 	st.Preferences.ExternalEditor = pref
 	pg := newTestPages()
 	pg.EditorEnv = fakeEditorEnv(apps...)
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, theme.AccentByName(theme.DefaultAccentName))
-		pg.RenderSettings(c, st, "general")
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+		pg.RenderSettings(st, "general")
 	}, 1024, 900)
 	tt.Frame()
 	return tt, st, bk

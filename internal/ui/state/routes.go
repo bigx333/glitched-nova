@@ -224,6 +224,7 @@ func (s *AppState) NewTab(route Route) *Tab {
 	s.Tabs = append(s.Tabs, tab)
 	s.ActiveTabID = tab.ID
 	s.syncSidebarSettingsSection(route)
+	s.Touch(DomainNav)
 	return s.ActiveTab()
 }
 
@@ -253,6 +254,7 @@ func (s *AppState) CloseTab(id string) bool {
 		s.ActiveTabID = s.Tabs[nextIdx].ID
 		s.syncSidebarSettingsSection(s.Tabs[nextIdx].Route)
 	}
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -277,6 +279,7 @@ func (s *AppState) CloseOtherTabs(id string) {
 	if tab := s.ActiveTab(); tab != nil {
 		s.syncSidebarSettingsSection(tab.Route)
 	}
+	s.Touch(DomainNav)
 }
 
 // ReopenClosedTab restores the most recently closed tab and selects it.
@@ -288,6 +291,7 @@ func (s *AppState) ReopenClosedTab() bool {
 	s.ClosedTabs = s.ClosedTabs[:len(s.ClosedTabs)-1]
 	if last.Route.Kind == RouteNew {
 		if existing := s.focusNewThreadTab(last.Route.Query); existing != nil {
+			s.Touch(DomainNav)
 			return true
 		}
 	}
@@ -302,6 +306,7 @@ func (s *AppState) ReopenClosedTab() bool {
 	}
 	s.ActiveTabID = last.ID
 	s.syncSidebarSettingsSection(last.Route)
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -316,6 +321,7 @@ func (s *AppState) TogglePinTab(id string) bool {
 	s.Tabs = slices.Delete(s.Tabs, idx, idx+1)
 	insertAt := s.pinnedCount()
 	s.Tabs = slices.Insert(s.Tabs, insertAt, tab)
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -327,6 +333,7 @@ func (s *AppState) SelectTab(id string) bool {
 	}
 	s.ActiveTabID = id
 	s.syncSidebarSettingsSection(s.Tabs[idx].Route)
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -340,6 +347,7 @@ func (s *AppState) SelectTabIndex(idx int) bool {
 	}
 	s.ActiveTabID = s.Tabs[idx].ID
 	s.syncSidebarSettingsSection(s.Tabs[idx].Route)
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -384,6 +392,7 @@ func (s *AppState) MoveTab(fromID, toID string) bool {
 		toIdx--
 	}
 	s.Tabs = slices.Insert(s.Tabs, toIdx, moving)
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -394,6 +403,7 @@ func (s *AppState) Navigate(route Route) {
 	}
 	if route.Kind == RouteNew {
 		if existing := s.focusNewThreadTab(route.Query); existing != nil {
+			s.Touch(DomainNav)
 			return
 		}
 	}
@@ -412,6 +422,7 @@ func (s *AppState) Navigate(route Route) {
 		tab.Title = s.resolveRouteTitle(route)
 		tab.Icon = route.IconName()
 		s.syncSidebarSettingsSection(route)
+		s.Touch(DomainNav)
 		return
 	}
 	// Truncate forward history when branching from middle of stack.
@@ -424,6 +435,7 @@ func (s *AppState) Navigate(route Route) {
 	tab.Title = s.resolveRouteTitle(route)
 	tab.Icon = route.IconName()
 	s.syncSidebarSettingsSection(route)
+	s.Touch(DomainNav)
 }
 
 // OpenOrFocusThread switches to an existing tab showing threadID when
@@ -463,6 +475,7 @@ func (s *AppState) Back() bool {
 	tab.Title = s.resolveRouteTitle(tab.Route)
 	tab.Icon = tab.Route.IconName()
 	s.syncSidebarSettingsSection(tab.Route)
+	s.Touch(DomainNav)
 	return true
 }
 
@@ -477,6 +490,7 @@ func (s *AppState) Forward() bool {
 	tab.Title = s.resolveRouteTitle(tab.Route)
 	tab.Icon = tab.Route.IconName()
 	s.syncSidebarSettingsSection(tab.Route)
+	s.Touch(DomainNav)
 	return true
 }
 

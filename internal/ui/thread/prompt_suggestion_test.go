@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -71,14 +72,15 @@ func TestComposerPromptSuggestionRegularThreadTabEscapeAndClick(t *testing.T) {
 		Text:     "Run the test suite",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
 
 	// 1. Idle thread with active suggestion renders ghost placeholder + ⇥ Tab pill + Dismiss button.
-	if !tt.HasText("Run the test suite") {
+	if _, ok := tt.Find("Run the test suite"); !ok {
 		t.Fatalf("expected ghost suggestion placeholder text; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("⇥ Tab") || !tt.HasText("Accept suggested prompt") || !tt.HasText("Dismiss suggested prompt") {
@@ -125,7 +127,7 @@ func TestComposerPromptSuggestionRegularThreadTabEscapeAndClick(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("Commit the fix") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Commit the fix"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected new suggestion rendered; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Commit the fix"); err != nil {
@@ -134,10 +136,10 @@ func TestComposerPromptSuggestionRegularThreadTabEscapeAndClick(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	if tt.HasText("Commit the fix") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Commit the fix"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected Escape to dismiss suggestion; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Ask anything, / for commands, @ for context") {
+	if _, ok := tt.Find("Ask anything, / for commands, @ for context"); !ok {
 		t.Fatalf("expected default placeholder restored after Escape; texts=%q", tt.Texts())
 	}
 	// Subsequent Tab does NOT fill dismissed suggestion.
@@ -194,7 +196,7 @@ func TestComposerPromptSuggestionRegularThreadTabEscapeAndClick(t *testing.T) {
 		t.Fatalf("click Dismiss suggested prompt failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("Check CI logs") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Check CI logs"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion dismissed after clicking ×; texts=%q", tt.Texts())
 	}
 }
@@ -219,14 +221,15 @@ func TestComposerPromptSuggestionCaptainAndNeedsYouGuard(t *testing.T) {
 		Text:     "Check crew status",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, capID)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, capID)
 	}
 	tt := ui.NewTester(view, 980, 760)
 
 	// 1. Captain shows ghost suggestion + ⇥ Tab button.
-	if !tt.HasText("Check crew status") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Check crew status"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected Captain prompt suggestion + ⇥ Tab button; texts=%q", tt.Texts())
 	}
 
@@ -244,17 +247,19 @@ func TestComposerPromptSuggestionCaptainAndNeedsYouGuard(t *testing.T) {
 			CreatedAt: now,
 		},
 	}
+	st.Touch(state.DomainData)
 	tt.Frame()
 
-	if tt.HasText("Check crew status") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Check crew status"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected Captain suggestion hidden while pending Needs you Clarify card exists; texts=%q", tt.Texts())
 	}
 
 	// 3. Once Clarify request is cleared, suggestion returns and Tab fills draft without auto-sending.
 	delete(st.ActiveRequests, capID)
+	st.Touch(state.DomainData)
 	tt.Frame()
 
-	if !tt.HasText("Check crew status") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Check crew status"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected Captain suggestion restored after Needs you clears; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Check crew status"); err != nil {
@@ -292,13 +297,14 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 		Text:     "Inspect failing logs",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
 
-	if !tt.HasText("Inspect failing logs") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Inspect failing logs"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected initial suggestion visible; texts=%q", tt.Texts())
 	}
 
@@ -308,7 +314,7 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 	}
 	tt.Type("custom")
 	tt.Frame()
-	if tt.HasText("Inspect failing logs") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Inspect failing logs"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion hidden when draft != empty; texts=%q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyTab)
@@ -337,7 +343,7 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 		Text:     "Review diff summary",
 	})
 	tt.Frame()
-	if !tt.HasText("Review diff summary") {
+	if _, ok := tt.Find("Review diff summary"); !ok {
 		t.Fatalf("expected suggestion visible again; texts=%q", tt.Texts())
 	}
 
@@ -346,28 +352,30 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 		t.Fatalf("click Attach files failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("Review diff summary") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Review diff summary"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion hidden while attach bar popup is open; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Close"); err != nil {
 		t.Fatalf("click Close attach bar failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Review diff summary") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Review diff summary"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion visible again after closing attach bar; texts=%q", tt.Texts())
 	}
 
 	// 3. PromptSuggestions preference false hides suggestion.
 	off := false
 	st.Preferences.PromptSuggestions = &off
+	st.Touch(state.DomainData)
 	tt.Frame()
-	if tt.HasText("Review diff summary") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Review diff summary"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion hidden when PromptSuggestions preference is false; texts=%q", tt.Texts())
 	}
 	on := true
 	st.Preferences.PromptSuggestions = &on
+	st.Touch(state.DomainData)
 	tt.Frame()
-	if !tt.HasText("Review diff summary") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Review diff summary"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion visible when PromptSuggestions preference is re-enabled; texts=%q", tt.Texts())
 	}
 
@@ -375,9 +383,10 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 	if th, ok := st.FindThread(tid); ok {
 		th.Status = protocol.ThreadStatusWorking
 		th.ActiveRunID = "run-live"
+		st.Touch(state.DomainThreads)
 	}
 	tt.Frame()
-	if tt.HasText("Review diff summary") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Review diff summary"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected suggestion hidden while thread is running; texts=%q", tt.Texts())
 	}
 
@@ -385,9 +394,10 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 	if th, ok := st.FindThread(tid); ok {
 		th.Status = protocol.ThreadStatusIdle
 		th.ActiveRunID = ""
+		st.Touch(state.DomainThreads)
 	}
 	tt.Frame()
-	if !tt.HasText("Review diff summary") {
+	if _, ok := tt.Find("Review diff summary"); !ok {
 		t.Fatalf("expected suggestion visible before DeltaRunStart; texts=%q", tt.Texts())
 	}
 	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
@@ -399,7 +409,7 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 		},
 	})
 	tt.Frame()
-	if tt.HasText("Review diff summary") || tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Review diff summary"); ok || tt.HasText("⇥ Tab") {
 		t.Fatalf("expected DeltaRunStart to hide suggestion; texts=%q", tt.Texts())
 	}
 }
@@ -429,9 +439,10 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		UpdatedAt: now,
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
 	// Pump extra frames to confirm hydration only runs once per thread/state key.
@@ -442,7 +453,7 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 	if len(calls) != 1 || calls[0] != tid {
 		t.Fatalf("expected exactly 1 thread.promptSuggestion call for %q, got %+v", tid, calls)
 	}
-	if !tt.HasText("Push the branch") || !tt.HasText("⇥ Tab") {
+	if _, ok := tt.Find("Push the branch"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected hydrated suggestion rendered; texts=%q", tt.Texts())
 	}
 
@@ -461,9 +472,10 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
-	ttErr := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, stErr, tidErr)
+	ttErr := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(stErr, tidErr)
 	}, 980, 760)
 	ttErr.Frame()
 	ttErr.Frame()
@@ -497,9 +509,10 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
-	ttOff := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, stOff, tidOff)
+	ttOff := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.ChatView(stOff, tidOff)
 	}, 980, 760)
 	ttOff.Frame()
 

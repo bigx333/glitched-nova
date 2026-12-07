@@ -24,8 +24,8 @@ func daemonIssueStates() []protocol.IssueState {
 func newIssuesStateTester(st *state.AppState) (*pages.Pages, *ui.Tester) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
 	}, 1440, 1280)
 	return pg, tt
 }
@@ -33,8 +33,8 @@ func newIssuesStateTester(st *state.AppState) (*pages.Pages, *ui.Tester) {
 func submitNewIssue(t *testing.T, bk *recordingBackend, pg *pages.Pages, tt *ui.Tester, title string) protocol.IssueCreateParams {
 	t.Helper()
 	before := len(bk.callsFor(protocol.MethodIssueCreate))
-	pg.Issues.NewModalOpen = true
-	pg.Issues.NewTitle = title
+	pg.Issues.NewModalOpen.Set(true)
+	pg.Issues.NewTitle.Set(title)
 	tt.Frame()
 	if err := tt.Click("Create Issue"); err != nil {
 		t.Fatalf("click Create Issue: %v", err)
@@ -64,7 +64,9 @@ func TestIssuesCreateBeforeHydrationSendsEmptyStateID(t *testing.T) {
 		t.Fatalf("issue.create before hydration sent StateID %q, want \"\" (daemon default)", params.StateID)
 	}
 
-	pg.Issues.ViewMode = 1
+	if err := tt.Click("Board"); err != nil {
+		t.Fatalf("click Board view mode: %v", err)
+	}
 	tt.Frame()
 	if !tt.HasText(issueStatesLoadingText) {
 		t.Fatalf("Board view before hydration should show %q; texts=%q", issueStatesLoadingText, tt.Texts())
@@ -81,6 +83,7 @@ func TestIssuesCreateAfterHydrationSendsDaemonDefaultStateID(t *testing.T) {
 	tt.Frame()
 
 	st.IssueStates = daemonIssueStates()
+	st.Touch(state.DomainData)
 	tt.Frame()
 
 	params := submitNewIssue(t, bk, pg, tt, "Hydrated issue")
@@ -96,8 +99,8 @@ func TestIssuesRemovedStateResetsModalAndFilter(t *testing.T) {
 	pg, tt := newIssuesStateTester(st)
 
 	st.Navigate(state.Route{Kind: state.RouteIssues})
-	pg.Issues.NewStateID = "state_done"
-	pg.Issues.StateFilter = "state_done"
+	pg.Issues.NewStateID.Set("state_done")
+	pg.Issues.StateFilter.Set("state_done")
 	tt.Frame()
 	if !tt.HasText("State: Done") {
 		t.Fatalf("expected State filter to show Done; texts=%q", tt.Texts())
@@ -105,9 +108,10 @@ func TestIssuesRemovedStateResetsModalAndFilter(t *testing.T) {
 
 	// State deletion: state_done disappears from the hydrated list.
 	st.IssueStates = daemonIssueStates()[:2]
+	st.Touch(state.DomainData)
 	tt.Frame()
-	if pg.Issues.StateFilter != "" {
-		t.Fatalf("State filter kept deleted state %q, want \"\" (All states)", pg.Issues.StateFilter)
+	if pg.Issues.StateFilter.Peek() != "" {
+		t.Fatalf("State filter kept deleted state %q, want \"\" (All states)", pg.Issues.StateFilter.Peek())
 	}
 	if tt.HasText("State: state_done") {
 		t.Fatalf("State filter still renders deleted state ID; texts=%q", tt.Texts())
@@ -118,17 +122,19 @@ func TestIssuesRemovedStateResetsModalAndFilter(t *testing.T) {
 	}
 
 	// Hub switch: the new hub has not hydrated its states yet.
-	pg.Issues.NewStateID = "state_backlog"
-	pg.Issues.StateFilter = "state_backlog"
+	pg.Issues.NewStateID.Set("state_backlog")
+	pg.Issues.StateFilter.Set("state_backlog")
 	st.IssueStates = nil
+	st.Touch(state.DomainData)
 	tt.Frame()
-	if pg.Issues.StateFilter != "" {
-		t.Fatalf("State filter kept old hub state %q, want \"\"", pg.Issues.StateFilter)
+	if pg.Issues.StateFilter.Peek() != "" {
+		t.Fatalf("State filter kept old hub state %q, want \"\"", pg.Issues.StateFilter.Peek())
 	}
 	params = submitNewIssue(t, bk, pg, tt, "After hub switch")
 	if params.StateID != "" {
 		t.Fatalf("issue.create after hub switch sent StateID %q, want \"\"", params.StateID)
 	}
+	assertReactiveHygiene(t, tt)
 }
 
 func TestIssuesSettingsStatesBeforeHydrationShowsLoading(t *testing.T) {

@@ -3,6 +3,7 @@ package thread
 import (
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
@@ -12,34 +13,65 @@ import (
 // novaTokens holds the thread view's surface and hairline tokens derived
 // from the active theme.Palette.
 type novaTokens struct {
-	Secondary ui.Color
-	Border1   ui.Color
-	Border2   ui.Color
+	Secondary s.Color
+	Border1   s.Color
+	Border2   s.Color
 }
 
 const (
 	heroComposerMinH float32 = 156
 )
 
-// threadPalette resolves the active Glitched Light/Dark Palette from
-// theme.Current(c) and merges any compatible accent, background, and surface
-// overrides from st so surfaces, borders, text, accent, and status colors stay
-// aligned across standalone views and the full desktop shell.
-func threadPalette(c *ui.Context, st *state.AppState) theme.Palette {
-	p := theme.Current(c)
+// paletteFromContext resolves the active theme.Palette from c.Theme() without
+// calling ui.Current(), so reactive style bindings can evaluate safely.
+func paletteFromContext(c *ui.Context) theme.Palette {
+	if c == nil {
+		return theme.LightPalette(s.Color{})
+	}
+	t := c.Theme()
+	if t == nil {
+		return theme.LightPalette(s.Color{})
+	}
+	var base theme.Palette
+	if t.Dark {
+		base = theme.DarkPalette(t.Accent)
+	} else {
+		base = theme.LightPalette(t.Accent)
+	}
+	var ov theme.Overrides
+	if t.Background != (s.Color{}) && t.Background != base.Panel {
+		ov.Background, ov.Surface = t.Background, t.Surface
+	} else if t.Surface != (s.Color{}) && t.Surface != base.Card {
+		ov.Surface = t.Surface
+	}
+	return theme.ApplyPaletteOverrides(base, ov)
+}
+
+// threadPaletteCtx resolves the active Glitched Light/Dark Palette from c and
+// merges any compatible accent, background, and surface overrides from st.
+func threadPaletteCtx(c *ui.Context, st *state.AppState) theme.Palette {
+	p := paletteFromContext(c)
 	if st == nil {
 		return p
 	}
 	ov := theme.Overrides{
 		Accent: st.ResolvedAccentColor(),
 	}
-	if st.BackgroundColor != (ui.Color{}) && theme.IsColorDark(st.BackgroundColor) == p.Dark {
+	if st.BackgroundColor != (s.Color{}) && theme.IsColorDark(st.BackgroundColor) == p.Dark {
 		ov.Background = st.BackgroundColor
 	}
-	if st.SurfaceColor != (ui.Color{}) && theme.IsColorDark(st.SurfaceColor) == p.Dark {
+	if st.SurfaceColor != (s.Color{}) && theme.IsColorDark(st.SurfaceColor) == p.Dark {
 		ov.Surface = st.SurfaceColor
 	}
 	return theme.ApplyPaletteOverrides(p, ov)
+}
+
+// threadPalette resolves the active Glitched Light/Dark Palette from
+// theme.Current() and merges any compatible accent, background, and surface
+// overrides from st so surfaces, borders, text, accent, and status colors stay
+// aligned across standalone views and the full desktop shell.
+func threadPalette(st *state.AppState) theme.Palette {
+	return threadPaletteCtx(ui.Current(), st)
 }
 
 func novaStyle(p theme.Palette) novaTokens {
@@ -50,8 +82,19 @@ func novaStyle(p theme.Palette) novaTokens {
 	}
 }
 
-func hairlineDivider(c *ui.Context, tk novaTokens) ui.Element {
-	return ui.Box(c).FillWidth().Height(theme.HairlineWidth).Background(tk.Border1).Shrink(0)
+func hairlineDivider(st *state.AppState) ui.Element {
+	c := ui.Current()
+	return ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(theme.HairlineWidth),
+		s.Background(func() s.Color {
+			if st != nil {
+				_ = st.Track(state.DomainTheme)
+			}
+			return novaStyle(threadPaletteCtx(c, st)).Border1
+		}),
+		s.NoShrink(true),
+	)
 }
 
 var (
@@ -74,22 +117,22 @@ func initThreadSVGs() {
 	})
 }
 
-func sendArrowIcon(c *ui.Context, color ui.Color) ui.Element {
+func sendArrowIcon[V s.ColorValue](color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(c, arrowUpSVG).Size(15, 15).TextColor(color)
+	return ui.Icon(arrowUpSVG).Style(s.Width(15), s.Height(15), s.TextColor(color))
 }
 
-func paperclipIcon(c *ui.Context, size float32, color ui.Color) ui.Element {
+func paperclipIcon[V s.ColorValue](size float32, color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(c, paperclipSVG).Size(size, size).TextColor(color)
+	return ui.Icon(paperclipSVG).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }
 
-func clockIcon(c *ui.Context, size float32, color ui.Color) ui.Element {
+func clockIcon[V s.ColorValue](size float32, color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(c, clockSVG).Size(size, size).TextColor(color)
+	return ui.Icon(clockSVG).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }
 
-func refreshIcon(c *ui.Context, size float32, color ui.Color) ui.Element {
+func refreshIcon[V s.ColorValue](size float32, color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(c, refreshSVG).Size(size, size).TextColor(color)
+	return ui.Icon(refreshSVG).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }

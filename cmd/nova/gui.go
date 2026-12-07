@@ -31,8 +31,8 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/thread"
+	"glitched-nova/internal/ui/tile"
 )
 
 type guiLaunchConfig struct {
@@ -231,13 +231,16 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 		pg.BindRoutes(&routes)
 	}
 	routes.RenderHome = thread.HomeView
-	routes.RenderThread = func(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+	routes.RenderThread = func(st *state.AppState, threadID string) ui.Element {
 		var paneRenderer tile.PaneRenderer
 		if paneMgr != nil {
-			paneMgr.PruneThread(threadID, st.LayoutForThread(threadID))
+			// The route mounts once per thread; prune as tabs and leaves close.
+			ui.Watch(func() uint64 { return st.Track(state.DomainTiles) }, func(_, _ uint64) {
+				paneMgr.PruneThread(threadID, st.LayoutForThread(threadID))
+			})
 			paneRenderer = paneMgr.RendererForThread(st, threadID, nil)
 		}
-		return thread.ThreadWorkspaceView(c, st, threadID, paneRenderer)
+		return thread.ThreadWorkspaceView(st, threadID, paneRenderer)
 	}
 	return routes
 }
@@ -580,9 +583,9 @@ func runGUI(args []string) error {
 
 		routes := buildRouteRenderer(paneMgr, pg)
 		origRenderThread := routes.RenderThread
-		routes.RenderThread = func(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+		routes.RenderThread = func(st *state.AppState, threadID string) ui.Element {
 			termHosts.recordThread(st, threadID)
-			return origRenderThread(c, st, threadID)
+			return origRenderThread(st, threadID)
 		}
 
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -596,9 +599,10 @@ func runGUI(args []string) error {
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			TitleBarHeight:       40,
-			Content: ui.View(func(c *ui.Context) {
+			Content: ui.View(func() {
+				c := ui.Current()
 				c.SetMenuPresentation(ui.PopoverMenus)
-				shell.RootView(c, st, routes)
+				shell.RootView(st, routes)
 			}),
 		})
 

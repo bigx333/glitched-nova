@@ -46,6 +46,7 @@ func TestMobileNeedsYouMinimizeRestoreAndReset(t *testing.T) {
 	}
 
 	st.ActiveRequests[th.ID] = append(st.ActiveRequests[th.ID], clarify("req-m2", "Confirm alert channel"))
+	st.Notify()
 	tt.Frame()
 	if tt.HasText("50% traffic") || !tt.HasText("1/2") {
 		t.Fatalf("expected bar to show 1/2 and stay minimized; texts=%q", tt.Texts())
@@ -66,8 +67,10 @@ func TestMobileNeedsYouMinimizeRestoreAndReset(t *testing.T) {
 	for i := range st.ActiveRequests[th.ID] {
 		st.ActiveRequests[th.ID][i].Status = protocol.RequestStatusResolved
 	}
+	st.Notify()
 	tt.Frame()
 	st.ActiveRequests[th.ID] = append(st.ActiveRequests[th.ID], clarify("req-m3", "Third ask"))
+	st.Notify()
 	tt.Frame()
 	if !tt.HasText("10% traffic") || !tt.HasText("Third ask") {
 		t.Fatalf("expected next request expanded after reset; texts=%q", tt.Texts())
@@ -113,12 +116,14 @@ func TestMobileNeedsYouMinimizeResetsWhileViewingAnotherThread(t *testing.T) {
 	// Switch to another thread, resolve th1's request off-screen, then add a new request.
 	sh.openThread(st, th2.ID)
 	st.ActiveRequests[th1.ID][0].Status = protocol.RequestStatusResolved
+	st.Notify()
 	tt.Frame()
 	if sh.TakeoverMinimized[th1.ID] {
 		t.Fatal("expected stale minimized state for th1 to be pruned when no pending requests remain")
 	}
 
 	st.ActiveRequests[th1.ID] = append(st.ActiveRequests[th1.ID], clarify("req-2", "Second ask"))
+	st.Notify()
 	sh.openThread(st, th1.ID)
 	tt.Frame()
 	if !tt.HasText("Option A") || !tt.HasText("Second ask") {

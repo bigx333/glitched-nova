@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -607,11 +607,11 @@ func TestThemePresetsCustomThemesAndModeGuard(t *testing.T) {
 		ThemeMode:     "dark",
 		ActiveThemeID: "emerald-pine",
 	})
-	if !st.DarkMode || st.BackgroundColor != ui.Hex("#111917") || st.SurfaceColor != ui.Hex("#18221F") || st.AccentColor != ui.Hex("#10B981") {
+	if !st.DarkMode || st.BackgroundColor != style.Hex("#111917") || st.SurfaceColor != style.Hex("#18221F") || st.AccentColor != style.Hex("#10B981") {
 		t.Fatalf("unexpected Forest Pine state: dark=%v bg=%v surf=%v accent=%v", st.DarkMode, st.BackgroundColor, st.SurfaceColor, st.AccentColor)
 	}
 	ov := st.ResolvedThemeOverrides()
-	if ov.Background != ui.Hex("#111917") || ov.Surface != ui.Hex("#18221F") || ov.Accent != ui.Hex("#10B981") {
+	if ov.Background != style.Hex("#111917") || ov.Surface != style.Hex("#18221F") || ov.Accent != style.Hex("#10B981") {
 		t.Fatalf("unexpected ResolvedThemeOverrides: %+v", ov)
 	}
 
@@ -645,14 +645,14 @@ func TestThemePresetsCustomThemesAndModeGuard(t *testing.T) {
 		ThemeMode:     "dark",
 		ActiveThemeID: "custom-ocean",
 	})
-	if fresh.BackgroundColor != ui.Hex("#0b192c") || fresh.SurfaceColor != ui.Hex("#12263f") || fresh.AccentColor != ui.Hex("#38bdf8") {
+	if fresh.BackgroundColor != style.Hex("#0b192c") || fresh.SurfaceColor != style.Hex("#12263f") || fresh.AccentColor != style.Hex("#38bdf8") {
 		t.Fatalf("expected custom theme restored via ApplyPreferences, got bg=%v surf=%v acc=%v", fresh.BackgroundColor, fresh.SurfaceColor, fresh.AccentColor)
 	}
 
 	// 4. Even if DarkMode flips externally (e.g. OS System switch), ResolvedThemeOverrides blocks dark bg on light mode.
 	fresh.DarkMode = false
 	guarded := fresh.ResolvedThemeOverrides()
-	if guarded.Background != (ui.Color{}) || guarded.Surface != (ui.Color{}) {
+	if guarded.Background != (style.Color{}) || guarded.Surface != (style.Color{}) {
 		t.Fatalf("expected dark overrides guarded off when DarkMode=false, got %+v", guarded)
 	}
 }

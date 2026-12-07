@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -145,69 +147,74 @@ func homeTopIssue(st *state.AppState, projectID string) (protocol.Issue, bool) {
 	return best, found
 }
 
-func renderHomeStarters(c *ui.Context, cs *composerState, starters []homeStarter) {
+func renderHomeStarters(cs *composerState, starters []homeStarter) {
 	if len(starters) == 0 {
 		return
 	}
-	p := theme.Current(c)
-	ui.Grid(c.Key("home-starters")).
-		FillWidth().
-		Columns(len(starters)).
-		Gap(theme.Space8).
+	p := theme.Current()
+	ui.Box().Key("home-starters").
+		Style(style.Width(style.Fill), style.Columns(style.Repeat(
+			len(starters), style.Fr(1))), style.Gap(theme.Space8)).
 		Children(func() {
-			for _, s := range starters {
-				card := theme.CardButton(c, "home-starter-"+s.Key).
-					Padding(theme.Space12).
-					MinWidth(0).
+			for _, stItem := range starters {
+				s := stItem
+				card := theme.CardButton("home-starter-"+s.Key).
+					Style(
+						style.Padding(theme.Space12),
+						style.MinWidth(0),
+						style.Background(style.Transparent),
+						style.BorderColor(p.Hairline),
+					).
 					Label(s.Title).
 					Tooltip(s.Hint)
-				// Ghost card: only a hairline until the pointer finds it.
-				if !card.Hovered() && !card.Pressed() {
-					card.Background(ui.Transparent).BorderColor(p.Hairline)
-				}
-				if card.Clicked() {
-					cs.Draft = s.Prompt
-					cs.PendingCaretEnd = true
-					cs.InputHandle.Focus(c)
-				}
+				card.OnClick(func() {
+					cs.Draft.Set(s.Prompt)
+					ui.Flush()
+					if cs.TextArea != nil {
+						n := utf8.RuneCountInString(s.Prompt)
+						cs.TextArea.SetTextSelection(n, n)
+						cs.TextArea.Focus()
+					}
+				})
 				card.Children(func() {
-					ui.Column(c).FillWidth().MinWidth(0).Gap(theme.Space4).Children(func() {
-						theme.Icon(c, s.Icon, theme.IconRow, p.TextMuted).Margin(0, 0, theme.Space4, 0)
-						theme.Label(c, theme.BodyStrong, s.Title, p.Text).SingleLine()
-						theme.Label(c, theme.Small, s.Hint, p.TextMuted).SingleLine()
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
+						theme.Icon(s.Icon, theme.IconRow, p.TextMuted).Style(style.Margin(0, 0, theme.Space4, 0))
+						theme.Label(theme.BodyStrong, s.Title, p.Text).Style(style.SingleLine(true))
+						theme.Label(theme.Small, s.Hint, p.TextMuted).Style(style.SingleLine(true))
 					})
 				})
 			}
 		})
 }
 
-func renderHomeJumpBackIn(c *ui.Context, st *state.AppState, threads []protocol.Thread) {
+func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
+	c := ui.Current()
 	if len(threads) == 0 {
 		return
 	}
-	p := theme.Current(c)
+	p := theme.Current()
 	now := c.Now()
-	ui.Column(c.Key("home-recent")).FillWidth().Gap(theme.Space4).Children(func() {
-		theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Jump back in"}).Padding(0, theme.Space4)
-		ui.Grid(c).FillWidth().Columns(3).Gap(theme.Space8).Children(func() {
-			for _, th := range threads {
+	ui.Column().Key("home-recent").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
+		theme.SectionLabel(theme.SectionLabelSpec{Title: "Jump back in"}).Style(style.Padding(0, theme.Space4))
+		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(3, style.Fr(1))), style.Gap(theme.Space8)).Children(func() {
+			for _, thItem := range threads {
+				th := thItem
 				id := th.ID
-				card := theme.CardButton(c, "home-recent-"+id).
-					Padding(theme.Space8, theme.Space12, theme.Space8, theme.Space8).
-					MinWidth(0).
+				card := theme.CardButton("home-recent-"+id).
+					Style(style.Padding(theme.Space8, theme.Space12, theme.Space8, theme.Space8), style.MinWidth(0)).
 					Label("Open " + homeThreadTitle(th))
-				if card.Clicked() {
+				card.OnClick(func() {
 					st.OpenOrFocusThread(id)
-				}
+				})
 				card.Children(func() {
-					ui.Column(c).FillWidth().MinWidth(0).Gap(theme.Space2).Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-							homeStatusGlyph(c, th)
-							theme.Label(c, theme.BodyStrong, homeThreadTitle(th), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							homeStatusGlyph(th)
+							theme.Label(theme.BodyStrong, homeThreadTitle(th), p.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						})
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Padding(0, 0, 0, theme.IconRow+theme.Space8).Children(func() {
-							theme.Label(c, theme.Small, homeThreadMeta(st, th), p.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-							theme.Tabular(theme.Label(c, theme.Small, state.FormatRelativeAgo(now, homeThreadActivity(th)), p.TextFaint)).SingleLine().Shrink(0)
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Padding(0, 0, 0, theme.IconRow+theme.Space8)).Children(func() {
+							theme.Label(theme.Small, homeThreadMeta(st, th), p.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							theme.Tabular(theme.Label(theme.Small, state.FormatRelativeAgo(now, homeThreadActivity(th)), p.TextFaint)).Style(style.SingleLine(true), style.NoShrink(true))
 						})
 					})
 				})
@@ -236,20 +243,20 @@ func homeThreadMeta(st *state.AppState, th protocol.Thread) string {
 // homeStatusGlyph draws the 16px status column the sidebar uses: a spinner
 // while running, amber when it needs you, danger when failed, a check when
 // settled, and a hollow dot otherwise.
-func homeStatusGlyph(c *ui.Context, th protocol.Thread) {
-	p := theme.Current(c)
-	ui.Box(c).Size(theme.IconRow, theme.IconRow).Center().Shrink(0).Children(func() {
+func homeStatusGlyph(th protocol.Thread) {
+	p := theme.Current()
+	ui.Box().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 		switch {
 		case th.Status == protocol.ThreadStatusWorking:
-			theme.Spinner(c, 12, p.Accent)
+			theme.Spinner(12, p.Accent)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-			theme.Dot(c, p.Tone(theme.ToneWarning).Solid)
+			theme.Dot(p.Tone(theme.ToneWarning).Solid)
 		case th.Status == protocol.ThreadStatusError:
-			theme.Dot(c, p.Tone(theme.ToneDanger).Solid)
+			theme.Dot(p.Tone(theme.ToneDanger).Solid)
 		case th.Settled:
-			theme.Icon(c, "checkmark", 12, p.TextMuted)
+			theme.Icon("checkmark", 12, p.TextMuted)
 		default:
-			ui.Box(c).Size(7, 7).Radius(theme.PillRadius).Border(theme.HairlineWidth, p.TextMuted)
+			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(theme.PillRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return theme.Current().TextMuted }))
 		}
 	})
 }
@@ -261,26 +268,27 @@ type homeSetupStep struct {
 	Do                     func()
 }
 
-func homeSetupSteps(c *ui.Context, st *state.AppState, cs *composerState) []homeSetupStep {
-	providerReady := slices.ContainsFunc(groupedProvidersForHost(st, cs.HostID), func(g providerModelGroup) bool {
+func homeSetupSteps(st *state.AppState, cs *composerState) []homeSetupStep {
+	hostID := cs.HostID.Get()
+	providerReady := slices.ContainsFunc(groupedProvidersForHost(st, hostID), func(g providerModelGroup) bool {
 		return g.Available && g.Authenticated
 	})
 	return []homeSetupStep{
 		{
 			Key: "project", Icon: "folder.badge.plus",
 			Title: "Add a project", Hint: "Point Nova at a folder or a git repository",
-			Done: len(st.ProjectsForHost(cs.HostID)) > 0,
+			Done: len(st.ProjectsForHost(hostID)) > 0,
 			Do: func() {
-				st.OpenAddProjectModal(cs.HostID, "", func(proj protocol.Project) {
+				st.OpenAddProjectModal(cs.HostID.Peek(), "", func(proj protocol.Project) {
 					if proj.ID == "" {
 						return
 					}
-					cs.ProjectID = proj.ID
-					cs.SkipProjectSetup = false
+					cs.ProjectID.Set(proj.ID)
+					cs.SkipProjectSetup.Set(false)
 					cs.UserPickedBranch = false
-					cs.WorktreePath = ""
-					if cs.RunOn == "" || cs.RunOn == "scratch" || cs.RunOn == "existing_worktree" {
-						cs.RunOn = "worktree"
+					cs.WorktreePath.Set("")
+					if r := cs.RunOn.Peek(); r == "" || r == "scratch" || r == "existing_worktree" {
+						cs.RunOn.Set("worktree")
 					}
 				})
 			},
@@ -295,47 +303,60 @@ func homeSetupSteps(c *ui.Context, st *state.AppState, cs *composerState) []home
 			Key: "thread", Icon: "bubble.left.and.bubble.right",
 			Title: "Start a thread", Hint: "Describe a task in the composer above",
 			Done: len(st.Threads) > 0,
-			Do:   func() { cs.InputHandle.Focus(c) },
+			Do: func() {
+				if cs.TextArea != nil {
+					cs.TextArea.Focus()
+				}
+			},
 		},
 	}
 }
 
-func renderHomeSetup(c *ui.Context, steps []homeSetupStep) {
-	p := theme.Current(c)
-	ui.Column(c.Key("home-setup")).FillWidth().Gap(theme.Space4).Children(func() {
+func renderHomeSetup(steps []homeSetupStep) {
+	p := theme.Current()
+	ui.Column().Key("home-setup").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 		done := 0
 		for _, s := range steps {
 			if s.Done {
 				done++
 			}
 		}
-		theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Get started", Count: fmt.Sprintf("%d of %d", done, len(steps))}).Padding(0, theme.Space4)
-		theme.Card(c).FillWidth().Padding(theme.Space4).Gap(theme.Space2).Children(func() {
-			for _, s := range steps {
-				row := theme.ListRow(c, "home-setup-"+s.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
-					Padding(0, theme.Space12, 0, theme.Space8).
-					Gap(theme.Space12).
+		theme.SectionLabel(theme.SectionLabelSpec{Title: "Get started", Count: fmt.Sprintf("%d of %d", done, len(steps))}).Style(style.Padding(0, theme.Space4))
+		theme.Card().Style(style.Width(style.Fill), style.Padding(theme.Space4), style.Gap(theme.Space2)).Children(func() {
+			for _, step := range steps {
+				s := step
+				row := theme.ListRow("home-setup-"+s.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
+					Style(style.Padding(0, theme.Space12, 0, theme.Space8), style.Gap(theme.Space12)).
 					Label(s.Title)
-				if row.Clicked() && s.Do != nil {
-					s.Do()
-				}
+				row.OnClick(func() {
+					if s.Do != nil {
+						s.Do()
+					}
+				})
 				row.Children(func() {
 					icon, ink, fill, titleCol := s.Icon, p.TextMuted, p.Hover, p.Text
 					if s.Done {
-						done := p.Tone(theme.ToneSuccess)
-						icon, ink, fill, titleCol = "checkmark", done.Ink, done.Soft, p.TextMuted
+						doneTone := p.Tone(theme.ToneSuccess)
+						icon, ink, fill, titleCol = "checkmark", doneTone.Ink, doneTone.Soft, p.TextMuted
 					}
-					ui.Box(c).Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).Radius(theme.PillRadius).Center().Shrink(0).
-						Background(fill).
-						Children(func() { theme.Icon(c, icon, 12, ink) })
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-						theme.Label(c, theme.BodyStrong, s.Title, titleCol).SingleLine()
-						theme.Label(c, theme.Small, s.Hint, p.TextMuted).SingleLine()
+					ui.Box().Style(
+						style.Width(theme.SizeCompact.Height()),
+						style.Height(theme.SizeCompact.Height()),
+						style.Radius(theme.PillRadius),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.NoShrink(true),
+						style.Background(fill),
+					).
+						Children(func() { theme.Icon(icon, 12, ink) })
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+						theme.Label(theme.BodyStrong, s.Title, titleCol).Style(style.SingleLine(true))
+						theme.Label(theme.Small, s.Hint, p.TextMuted).Style(style.SingleLine(true))
 					})
 					if s.Done {
-						theme.Label(c, theme.Small, "Done", p.TextFaint).SingleLine().Shrink(0)
+						theme.Label(theme.Small, "Done", p.TextFaint).Style(style.SingleLine(true), style.NoShrink(true))
 					} else {
-						theme.Icon(c, "chevron.right", 12, p.TextFaint)
+						theme.Icon("chevron.right", 12, p.TextFaint)
 					}
 				})
 			}

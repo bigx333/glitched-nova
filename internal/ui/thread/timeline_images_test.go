@@ -53,6 +53,7 @@ func setSentUserMessage(st *state.AppState, tid string, atts ...protocol.Attachm
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}}
+	st.Touch(state.DomainMessages)
 }
 
 func findPaneTab(n *state.TileNode, kind state.PaneKind) *state.PaneTab {
@@ -159,8 +160,8 @@ func waitForPaneImage(t *testing.T, st *state.AppState, threadID string, tab sta
 	t.Helper()
 	mgr := panes.NewManager()
 	defer mgr.Close()
-	pt := ui.NewTester(func(c *ui.Context) {
-		mgr.RenderPane(c, st, threadID, tab, "side", true)
+	pt := ui.NewTester(func() {
+		mgr.RenderPane(st, threadID, tab, "side", true)
 	}, 900, 700)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

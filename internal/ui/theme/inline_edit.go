@@ -3,6 +3,7 @@ package theme
 import (
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,48 +22,39 @@ type InlineEditOptions struct {
 
 type inlineEditSelectedKey struct{}
 
-// InlineEdit renders a focused single-line field editing *draft in place of a
+// InlineEdit renders a focused single-line field editing draft in place of a
 // label, with its text selected as it opens. Enter or clicking away commits;
-// Escape, or the field leaving the view, cancels.
-func InlineEdit(c *ui.Context, draft *string, o InlineEditOptions) ui.Element {
-	p := Current(c)
+// Escape, or the field leaving the view without committing, cancels.
+func InlineEdit(draft *ui.Signal[string], o InlineEditOptions) *ui.TextInputElement {
 	if o.FontSize == 0 {
 		o.FontSize = 13
 	}
 	if o.FontWeight == 0 {
 		o.FontWeight = 500
 	}
-	in := ui.TextInput(c, draft).
-		AutoFocus().
-		Grow(1).
-		Shrink(1).
-		MinWidth(0).
-		Height(26).
-		Padding(0, 6).
-		Radius(ControlRadius).
-		Background(p.Surface).
-		Border(1, p.Accent).
-		FontSize(o.FontSize).
-		FontWeight(o.FontWeight).
-		TextColor(p.Text).
-		MaxLength(o.MaxLength).
-		Label(o.Label)
+	in := ui.TextInput(draft).
+		MaxLength(o.MaxLength)
 
-	if selected := ui.Local(in, inlineEditSelectedKey{}, func() bool { return false }); selected != nil && !*selected {
-		*selected = true
-		in.SetTextSelection(0, utf8.RuneCountInString(*draft))
-	}
+	finished := false
 	cancel := func() {
+		if finished {
+			return
+		}
+		finished = true
 		if o.OnCancel != nil {
 			o.OnCancel()
 		}
 	}
-	in.OnUnmount(cancel)
 	commit := func() {
+		if finished {
+			return
+		}
+		finished = true
 		if o.OnCommit != nil {
 			o.OnCommit()
 		}
 	}
+
 	in.OnSubmit(commit)
 	in.OnTextKey(func(k ui.TextKey) bool {
 		if k.Key != ui.KeyEscape {
@@ -71,8 +63,23 @@ func InlineEdit(c *ui.Context, draft *string, o InlineEditOptions) ui.Element {
 		cancel()
 		return true
 	})
-	if in.FocusLeft() {
-		commit()
-	}
+	in.SetTextSelection(0, utf8.RuneCountInString(draft.Peek()))
+
+	in.Style(
+		s.Grow(1),
+		s.Shrink(1),
+		s.MinWidth(0),
+		s.Height(26),
+		s.Padding(0, 6),
+		s.Radius(ControlRadius),
+		s.Background(func() s.Color { return Current().Surface }),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color { return Current().Accent }),
+		s.FontSize(o.FontSize),
+		s.FontWeight(s.Weight(o.FontWeight)),
+		s.TextColor(func() s.Color { return Current().Text }),
+	).Label(o.Label).AutoFocus().OnFocusLeave(commit)
+
+	ui.OnCleanup(cancel)
 	return in
 }

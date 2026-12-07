@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/browse"
@@ -21,7 +22,7 @@ var engine = os.Getenv("NOVA_ENGINE_TESTS") == "1"
 // shows.
 var (
 	win   *mygo.Window
-	shown browse.Page
+	shown = ui.NewSignalFunc[browse.Page](nil, nil)
 )
 
 func init() {
@@ -37,10 +38,12 @@ func TestMain(m *testing.M) {
 	code := 0
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{Title: "Nova engine conformance", Width: 900, Height: 640,
-			Content: ui.View(func(c *ui.Context) {
-				if shown != nil {
-					shown.Show(c).Fill()
-				}
+			Content: ui.View(func() {
+				ui.Dynamic(func() {
+					if p := shown.Get(); p != nil {
+						p.Show().Style(s.Width(s.Fill), s.Height(s.Fill))
+					}
+				})
 			})})
 		go func() {
 			code = m.Run()
@@ -71,8 +74,7 @@ func TestConformance(t *testing.T) {
 		Open: Opener(win),
 		Do:   do,
 		Show: func(p browse.Page) {
-			shown = p
-			win.Invalidate()
+			shown.Set(p)
 		},
 	})
 }

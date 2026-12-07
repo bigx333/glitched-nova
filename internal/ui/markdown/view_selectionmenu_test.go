@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,15 +19,15 @@ func TestViewSelectionMenu(t *testing.T) {
 	o := &Options{
 		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
 			m.Separator()
-			if m.Item("Quote").Chosen() {
+			m.Item("Quote").OnClick(func() {
 				md, text := selection()
 				quoted = append(quoted, got{md, text})
-			}
+			})
 		},
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(10).Children(func() {
-			View(c, src, o)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10)).Children(func() {
+			View(src, o)
 		})
 	}, 600, 400)
 	tt.Frame()
@@ -49,9 +50,7 @@ func TestViewSelectionMenu(t *testing.T) {
 	if !ok {
 		t.Fatal("no outro")
 	}
-	tt.Press(from.X+1, from.Y+from.H/2)
-	tt.Move(to.X+to.W-1, to.Y+to.H/2)
-	tt.Release(to.X+to.W-1, to.Y+to.H/2)
+	tt.Drag(ui.Point{X: from.X + 1, Y: from.Y + from.H/2}, ui.Point{X: to.X + to.W - 1, Y: to.Y + to.H/2})
 
 	choose := func(item string) {
 		t.Helper()

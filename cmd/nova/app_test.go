@@ -442,9 +442,10 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	}
 
 	// 8. Mount FULL shell.RootView in ui.NewTester across Light & Dark modes and all routes.
-	view := func(c *ui.Context) {
+	view := func() {
+		c := ui.Current()
 		c.SetMenuPresentation(ui.PopoverMenus)
-		shell.RootView(c, st, routes)
+		shell.RootView(st, routes)
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
@@ -459,7 +460,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 		{
 			name:  "Issues-Kanban",
 			route: state.Route{Kind: state.RouteIssues},
-			setup: func() { pg.Issues.ViewMode = 1 },
+			setup: func() { pg.Issues.SetViewMode(1) },
 		},
 		{name: "Pulls", route: state.Route{Kind: state.RoutePulls}},
 		{name: "Automations", route: state.Route{Kind: state.RouteAutomations}},
@@ -471,8 +472,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	}
 
 	for _, mode := range []string{"light", "dark"} {
-		st.ThemeMode = mode
-		st.DarkMode = (mode == "dark")
+		st.SetThemeMode(mode)
 
 		for _, tc := range allRoutes {
 			if tc.setup != nil {
@@ -601,8 +601,8 @@ func TestPersistedThreadHistoryLoadAndShellPersistence(t *testing.T) {
 
 	// Open the existing thread and render ChatView via shell.RootView.
 	freshState.OpenOrFocusThread(th.ID)
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, freshState, routes)
+	tt := ui.NewTester(func() {
+		shell.RootView(freshState, routes)
 	}, 1440, 900)
 	tt.Frame()
 	tt.Frame()
@@ -742,8 +742,8 @@ func TestOverviewTodosPersistenceAcrossSQLiteReloadAndAttachmentUpload(t *testin
 	routes1 := buildRouteRenderer(paneMgr1, pg1)
 
 	st1.OpenOrFocusThread(th.ID)
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st1, routes1)
+	tt := ui.NewTester(func() {
+		shell.RootView(st1, routes1)
 	}, 1440, 900)
 	tt.Frame()
 

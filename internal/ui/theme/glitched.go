@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -53,8 +54,8 @@ func NoteGPU(root ui.Element) {
 // AmbientGlow is retained as a zero-size non-interactive no-op so existing
 // callers keep clean pure-black dark surfaces (#0c0c0e) and pure-white light
 // surfaces without a top gradient wash.
-func AmbientGlow(c *ui.Context, _ ui.Color) ui.Element {
-	return ui.Box(c).Absolute().Size(0, 0).PassThrough()
+func AmbientGlow(_ s.Color) ui.Element {
+	return ui.Box().Style(s.Position(s.Absolute), s.Width(0), s.Height(0)).PassThrough(true)
 }
 
 // Frosted styles a floating surface (composer, popover, toast, command palette)
@@ -62,94 +63,124 @@ func AmbientGlow(c *ui.Context, _ ui.Color) ui.Element {
 // dark windows it uses untinted backdrop blur with a 1px border shadow; on
 // Light mode and headless/software renders it uses p.Surface + crisp hairline
 // border so there is zero vibrancy bleed in tests.
-func Frosted(c *ui.Context, el ui.Element, p Palette) ui.Element {
-	if p.Surface == (ui.Color{}) {
-		p = Current(c)
+func Frosted(el ui.Element, p Palette) ui.Element {
+	if p.Surface == (s.Color{}) {
+		p = Current()
 	}
 	if p.Dark && gpuAccelerated.Load() {
-		return el.Material(glass.Blur{Radius: 18}).Shadow(0, 0, 0, 1, p.Border)
+		return el.Style(s.Shadow(s.BoxShadow{Spread: 1, Color: p.Border})).Material(glass.Blur{Radius: 18})
 	}
-	el.Background(p.Surface).Border(HairlineWidth, p.Border)
+	attrs := []s.Attr{
+		s.Background(p.Surface),
+		s.BorderWidth(HairlineWidth),
+		s.BorderColor(p.Border),
+	}
 	if !p.Dark {
-		el.Shadow(0, 1, 3, 0, p.CardShadow)
+		attrs = append(attrs, s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: p.CardShadow}))
 	}
-	return el
+	return el.Style(attrs...)
 }
 
 // glowLayers defines Glitched's 3-layer Apple Intelligence-inspired border glow.
-var glowLayers = []struct{ width, blur, alpha float32 }{
+type glowLayerSpec struct{ width, blur, alpha float32 }
+
+var glowLayers = []glowLayerSpec{
 	{1.5, 0, 0.9},
 	{3, 4, 0.6},
 	{7, 12, 0.5},
 }
 
 var defaultGlowStops = []ui.GradientStop{
-	{Color: ui.Hex("#8b5cf6"), At: 0},
-	{Color: ui.Hex("#3b82f6"), At: 0.3},
-	{Color: ui.Hex("#ec4899"), At: 0.62},
-	{Color: ui.Hex("#a78bfa"), At: 0.85},
-	{Color: ui.Hex("#8b5cf6"), At: 1},
+	{Color: s.Hex("#8b5cf6"), At: 0},
+	{Color: s.Hex("#3b82f6"), At: 0.3},
+	{Color: s.Hex("#ec4899"), At: 0.62},
+	{Color: s.Hex("#a78bfa"), At: 0.85},
+	{Color: s.Hex("#8b5cf6"), At: 1},
 }
 
 const glowTurn = 5 * time.Second
 
-func glowStopsForAccent(accent ui.Color) []ui.GradientStop {
-	if accent == (ui.Color{}) || accent == DefaultDarkAccent {
+func glowStopsForAccent(accent s.Color) []ui.GradientStop {
+	if accent == (s.Color{}) || accent == DefaultDarkAccent {
 		return defaultGlowStops
 	}
 	return []ui.GradientStop{
 		{Color: accent, At: 0},
-		{Color: accent.Mix(ui.Hex("#3b82f6"), 0.55), At: 0.3},
-		{Color: accent.Mix(ui.Hex("#ec4899"), 0.55), At: 0.62},
-		{Color: accent.Mix(ui.Hex("#ffffff"), 0.28), At: 0.85},
+		{Color: accent.Mix(s.Hex("#3b82f6"), 0.55), At: 0.3},
+		{Color: accent.Mix(s.Hex("#ec4899"), 0.55), At: 0.62},
+		{Color: accent.Mix(s.Hex("#ffffff"), 0.28), At: 0.85},
 		{Color: accent, At: 1},
 	}
 }
 
 // WorkingGlow renders Glitched's animated rotating conic-gradient border glow
 // around a card while an agent is working. On non-GPU renders it is a no-op;
-// when ReduceMotion is enabled it holds still. Returns the fade progress in [0,1].
-func WorkingGlow(c *ui.Context, card ui.Element, working bool, radius float32, accent ui.Color) float32 {
+// when ReduceMotion is enabled it holds still.
+func WorkingGlow[V ui.BoolValue](_ ui.Element, working V, radius float32, accent s.Color) {
 	if !gpuAccelerated.Load() {
-		return 0
-	}
-	target := float32(0)
-	if working {
-		target = 1
-	}
-	k := card.AnimateTo("working-glow", target, ui.Animation{Duration: 400 * time.Millisecond, Ease: Ease})
-	if k < 0.01 {
-		return 0
+		return
 	}
 	stops := glowStopsForAccent(accent)
-	for _, l := range glowLayers {
-		width := l.width
-		ui.Box(c).
-			Absolute().
-			Top(-1).
-			Left(-1).
-			Right(-1).
-			Bottom(-1).
-			PassThrough().
-			Blur(l.blur).
-			Opacity(k * l.alpha).
-			// The glow turns at paint time: Painter.AnimationFrame repaints
-			// without rebuilding the view, where Context.AnimationFrame would
-			// rebuild the whole window every display frame (#87).
-			Draw(func(p *ui.Painter, r ui.Rect) {
-				if r.W <= width || r.H <= width {
-					return
-				}
-				angle := float32(0)
-				if !p.Preferences().ReduceMotion {
-					angle = glowAngle(p.Now())
-					p.AnimationFrame()
-				}
-				g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
-				p.StrokePathConicGradient(roundedRectPath(r, radius+1, width/2), width, g)
-			})
+	var isWorking func() bool
+	switch v := any(working).(type) {
+	case bool:
+		// A constant needs no fade: show the glow at rest, or nothing.
+		if v {
+			for _, l := range glowLayers {
+				glowLayer(l, stops, radius, l.alpha)
+			}
+		}
+		return
+	case func() bool:
+		isWorking = v
+	case *ui.Signal[bool]:
+		isWorking = v.Get
+	case *ui.Memo[bool]:
+		isWorking = v.Get
+	case *ui.Async[bool]:
+		isWorking = v.Get
 	}
-	return k
+	k := ui.AnimateTo(func() float32 {
+		if isWorking != nil && isWorking() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: 400 * time.Millisecond, Ease: Ease})
+	ui.Show(func() bool { return k.Get() >= 0.01 }, func() {
+		for _, l := range glowLayers {
+			layer := l
+			glowLayer(layer, stops, radius, func() float32 { return k.Get() * layer.alpha })
+		}
+	})
+}
+
+// glowLayer draws one blurred band of the working glow at opacity.
+func glowLayer[O float32 | func() float32](layer glowLayerSpec, stops []ui.GradientStop, radius float32, opacity O) {
+	ui.Box().
+		Style(
+			s.Position(s.Absolute),
+			s.Top(-1),
+			s.Left(-1),
+			s.Right(-1),
+			s.Bottom(-1),
+			s.Blur(layer.blur),
+			s.Opacity(opacity),
+		).
+		PassThrough(true).
+		// The glow turns at paint time: Painter.AnimationFrame repaints
+		// without rebuilding the view or re-running bindings.
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W <= layer.width || r.H <= layer.width {
+				return
+			}
+			angle := float32(0)
+			if !p.Preferences().ReduceMotion {
+				angle = glowAngle(p.Now())
+				p.AnimationFrame()
+			}
+			g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
+			p.StrokePathConicGradient(roundedRectPath(r, radius+1, layer.width/2), layer.width, g)
+		})
 }
 
 func glowAngle(now time.Time) float32 {
@@ -183,27 +214,27 @@ func roundedRectPath(r ui.Rect, radius, in float32) *ui.Path {
 // ShimmerText renders a single-line label with Glitched's sweeping highlight
 // shader (shimmer.kage) on GPU-accelerated windows, falling back cleanly to
 // plain text on headless/software renders or when the shader is unavailable.
-func ShimmerText(c *ui.Context, text string, size float32, base, shine ui.Color) ui.Element {
+func ShimmerText(text string, size float32, base, shine s.Color) ui.Element {
 	if size <= 0 {
 		size = 13
 	}
-	if base == (ui.Color{}) || shine == (ui.Color{}) {
-		p := Current(c)
-		if base == (ui.Color{}) {
+	if base == (s.Color{}) || shine == (s.Color{}) {
+		p := Current()
+		if base == (s.Color{}) {
 			base = p.TextMuted
 		}
-		if shine == (ui.Color{}) {
+		if shine == (s.Color{}) {
 			shine = p.Text
 		}
 	}
-	box := ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Height(size * 1.4).Clip()
+	box := ui.Box().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(size*1.4), s.Overflow(s.Clip))
 	box.Label(text).Draw(func(p *ui.Painter, r ui.Rect) {
 		shown := fitShimmer(p, text, size, r.W)
-		_, h := p.MeasureText(0, ui.Span{Text: shown, Size: size})
-		y := r.Y + (r.H-h)/2
+		layout := p.ShapeText(shown, s.FontSize(size), 0)
+		y := r.Y + (r.H-layout.Height)/2
 		prog, uTime, uBase, uShine := loadShimmerShader()
 		if !p.Accelerated() || prog == nil {
-			p.Text(r.X, y, shown, size, base)
+			p.Text(layout, r.X, y, base)
 			return
 		}
 		secs := float32(p.Now().Sub(shimmerStart).Seconds())
@@ -226,14 +257,15 @@ func fitShimmer(p *ui.Painter, text string, size, maxW float32) string {
 	if maxW <= 0 || text == "" {
 		return text
 	}
-	if w, _ := p.MeasureText(0, ui.Span{Text: text, Size: size}); w <= maxW {
+	fontStyle := s.FontSize(size)
+	if p.ShapeText(text, fontStyle, 0).Width <= maxW {
 		return text
 	}
 	rs := []rune(text)
 	lo, hi := 0, len(rs)
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
-		if w, _ := p.MeasureText(0, ui.Span{Text: string(rs[:mid]) + "…", Size: size}); w <= maxW {
+		if p.ShapeText(string(rs[:mid])+"…", fontStyle, 0).Width <= maxW {
 			lo = mid
 		} else {
 			hi = mid - 1
@@ -247,7 +279,7 @@ func fitShimmer(p *ui.Painter, text string, size, maxW float32) string {
 
 // ProviderTile renders a crisp rounded colored provider badge tile with the
 // real white SVG brand mark (Anthropic, OpenAI, Google, xAI) centered inside.
-func ProviderTile(c *ui.Context, providerID string, size float32) ui.Element {
+func ProviderTile(providerID string, size float32) ui.Element {
 	if size <= 0 {
 		size = 20
 	}
@@ -255,21 +287,25 @@ func ProviderTile(c *ui.Context, providerID string, size float32) ui.Element {
 	mark := LabSVG(providerID)
 	radius := max(size*0.3, 4)
 
-	return ui.Row(c).
-		Size(size, size).
-		Center().
-		Radius(radius).
-		LinearGradient(ui.LinearGradient{
-			From:  bg.Mix(ui.Hex("#ffffff"), 0.12),
-			To:    bg.Mix(ui.Hex("#000000"), 0.15),
-			Angle: 135,
-			Oklab: true,
-		}).
-		Border(0.5, ui.RGBA(255, 255, 255, 0.16)).
-		Shrink(0).
+	return ui.Row().
+		Style(
+			s.Width(size),
+			s.Height(size),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(radius),
+			ui.GradientFill(ui.LinearGradient{
+				From:  bg.Mix(s.Hex("#ffffff"), 0.12),
+				To:    bg.Mix(s.Hex("#000000"), 0.15),
+				Angle: 135,
+				Oklab: true,
+			}),
+			s.BorderWidth(0.5),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+			s.NoShrink(true),
+		).
 		Children(func() {
-			ui.Icon(c, mark).
-				FontSize(size * 0.68).
-				TextColor(ui.Hex("#ffffff"))
+			ui.Icon(mark).
+				Style(s.FontSize(size*0.68), s.TextColor(s.Hex("#ffffff")))
 		})
 }

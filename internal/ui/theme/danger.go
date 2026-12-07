@@ -1,11 +1,14 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// The charge of a ButtonDangerCharged: a red glow that fades in on hover
+	// with a glitch flicker on the way, and a strike that fires on press. Both
+	// ride AnimateTo, so frames come only while a value moves and stop once it
+	// settles: a resting or steadily hovered button asks for none.
+)
 
-// The charge of a ButtonDangerCharged: a red glow that fades in on hover
-// with a glitch flicker on the way, and a strike that fires on press. Both
-// ride AnimateTo, so frames come only while a value moves and stop once it
-// settles: a resting or steadily hovered button asks for none.
 const (
 	dangerChargeKey = "danger-charge"
 	dangerBurstKey  = "danger-burst"
@@ -21,40 +24,68 @@ var (
 )
 
 // dangerStrikeCore is the white-hot center of the strike on dark themes.
-var dangerStrikeCore = ui.Hex("#fff1f1")
+var dangerStrikeCore = s.Hex("#fff1f1")
 
-// dangerCharge animates b, a ButtonDangerCharged frame, for this frame's
-// hover and press, and returns the charge in [0, 1].
-func dangerCharge(c *ui.Context, b ui.Element, p Palette, face buttonFace, hovered, pressed bool) float32 {
-	still := ReduceMotion(c)
-	target := float32(0)
-	if hovered || pressed {
-		target = 1
-	}
-	charge := b.AnimateTo(dangerChargeKey, target, dangerChargeAnim)
-	burst := float32(1)
-	if pressed {
-		burst = b.AnimateTo(dangerBurstKey, 1, dangerBurstAnim)
-	} else {
-		b.Jump(dangerBurstKey, 0)
-	}
+// dangerCharge wires ButtonDangerCharged's hover glitch flicker and press
+// lightning strike on b and returns the charge animation in [0, 1].
+func dangerCharge(b ui.Element, p Palette) *ui.Animated {
+	still := ReduceMotion()
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
 
-	if hovered || pressed {
-		b.Border(HairlineWidth, p.Danger)
-		b.Shadow(0, 0, 12, 0, p.Danger.Alpha(0.45))
-	}
-	pressScale(c, b, pressed)
-	flicker := hovered && charge > 0 && charge < 1
-	strike := pressed && burst < 1
-	if still || !flicker && !strike {
-		return charge
-	}
-	b.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-		if flicker {
-			drawDangerGlitch(pt, r, p, charge)
+	charge := ui.AnimateTo(func() float32 {
+		if hovered.Get() || pressed.Get() {
+			return 1
 		}
-		if strike {
-			drawDangerStrike(pt, r, p, burst)
+		return 0
+	}, dangerChargeAnim)
+
+	burst := ui.NewAnimated(1, dangerBurstAnim)
+
+	b.OnHover(func(in bool) {
+		hovered.Set(in)
+	})
+	b.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressed.Set(true)
+				burst.Jump(0)
+				burst.Set(1)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
+		}
+	})
+
+	b.Style(
+		s.Hover(
+			s.BorderColor(p.Danger),
+			s.Shadow(s.BoxShadow{Blur: 12, Color: p.Danger.Alpha(0.45)}),
+		),
+		s.Pressed(
+			s.BorderColor(p.Danger),
+			s.Shadow(s.BoxShadow{Blur: 12, Color: p.Danger.Alpha(0.45)}),
+		),
+	)
+
+	ui.Effect(func() {
+		_ = charge.Get()
+		_ = burst.Get()
+		b.Repaint()
+	})
+
+	b.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+		if still {
+			return
+		}
+		ch := charge.Peek()
+		bu := burst.Peek()
+		if hovered.Peek() && ch > 0 && ch < 1 {
+			drawDangerGlitch(pt, r, p, ch)
+		}
+		if pressed.Peek() && bu < 1 {
+			drawDangerStrike(pt, r, p, bu)
 		}
 	})
 	return charge
@@ -71,9 +102,9 @@ func drawDangerGlitch(p *ui.Painter, r ui.Rect, pal Palette, k float32) {
 	dx := (2 + 2*fxHash(step, 0, 80)) * lit
 	shifted := r
 	shifted.X += dx
-	p.Stroke(shifted, pal.Danger.Alpha(0.85*lit), ControlRadius, 1.5)
+	p.Border(shifted, pal.Danger.Alpha(0.85*lit), 1.5, ControlRadius)
 	shifted.X = r.X - dx
-	p.Stroke(shifted, pal.DangerInk.Alpha(0.6*lit), ControlRadius, 1)
+	p.Border(shifted, pal.DangerInk.Alpha(0.6*lit), 1, ControlRadius)
 	for i := range 3 {
 		y := r.Y + r.H*fxHash(step, i, 81)
 		w := r.W * (0.25 + 0.5*fxHash(step, i, 82))
@@ -89,7 +120,7 @@ func drawDangerStrike(p *ui.Painter, r ui.Rect, pal Palette, k float32) {
 	p.Fill(r, pal.Danger.Alpha(0.35*fade*fade), ControlRadius)
 	grow := 8 * (1 - fade*fade*fade)
 	ring := ui.Rect{X: r.X - grow, Y: r.Y - grow, W: r.W + 2*grow, H: r.H + 2*grow}
-	p.Stroke(ring, pal.Danger.Alpha(0.8*fade), ControlRadius+grow, 1.5)
+	p.Border(ring, pal.Danger.Alpha(0.8*fade), 1.5, ControlRadius+grow)
 	core := dangerStrikeCore
 	if !pal.Dark {
 		core = pal.DangerDeep

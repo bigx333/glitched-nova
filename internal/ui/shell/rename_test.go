@@ -44,7 +44,7 @@ func renameSidebarTester(t *testing.T, be *renameBackend) (*ui.Tester, *state.Ap
 	st.Sound.SetMuted(true)
 	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Old Captain", Status: protocol.ThreadStatusIdle, CaptainMeta: &protocol.CaptainMeta{Alias: "nova"}})
 	st.UpsertThread(protocol.Thread{ID: "thr-1", Title: "Plain thread", Status: protocol.ThreadStatusIdle})
-	tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, shell.RouteRenderer{}) }, 1280, 800)
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 800)
 	tt.SetDark(true)
 	tt.Frame()
 	return tt, st
@@ -55,8 +55,8 @@ func openSidebarRename(t *testing.T, tt *ui.Tester) {
 	if err := tt.RightClick("Old Captain"); err != nil {
 		t.Fatalf("right-click captain: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Rename…"); err != nil {
-		t.Fatalf("choose Rename…: %v; menu=%q", err, tt.Menu())
+	if err := choosePopoverMenuItem(tt, "Rename…"); err != nil {
+		t.Fatalf("choose Rename…: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !tt.Focused("Captain name") {
@@ -106,7 +106,7 @@ func TestSidebarCaptainRenameBlurSaves(t *testing.T) {
 	openSidebarRename(t, tt)
 	tt.Type("Blurred Captain")
 	if r, ok := tt.Find("Plain thread"); ok {
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	} else {
 		t.Fatalf("plain thread row not found; texts=%q", tt.Texts())
 	}
@@ -155,10 +155,8 @@ func TestSidebarRenameOnlyOfferedForCaptains(t *testing.T) {
 	if err := tt.RightClick("Plain thread"); err != nil {
 		t.Fatalf("right-click thread: %v", err)
 	}
-	for _, item := range tt.Menu() {
-		if item == "Rename…" {
-			t.Fatalf("regular thread menu must not offer Rename…; menu=%q", tt.Menu())
-		}
+	if tt.HasText("Rename…") {
+		t.Fatalf("regular thread menu must not offer Rename…; texts=%q", tt.Texts())
 	}
 }
 
@@ -192,14 +190,39 @@ func TestSidebarCaptainRenameCancelsWhenSidebarCollapses(t *testing.T) {
 	openSidebarRename(t, tt)
 	tt.Type("Half typed")
 	st.Sidebar.Open = false
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	tt.Frame()
 	if len(be.Calls()) != 0 || st.Rename.ThreadID != "" {
 		t.Fatalf("collapsing the sidebar must cancel, calls=%+v rename=%+v", be.Calls(), st.Rename)
 	}
 	st.Sidebar.Open = true
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if tt.Focused("Captain name") || !tt.HasText("Old Captain") {
 		t.Fatalf("field must not come back with a stale draft; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarCaptainRenameSurvivesBackgroundUpdates(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type("New")
+	// A daemon update to another thread, then a full Notify, while editing.
+	st.UpsertThread(protocol.Thread{ID: "thr-1", Title: "Plain thread", Status: protocol.ThreadStatusWorking})
+	st.Touch(state.DomainThreads, state.DomainData)
+	tt.Frame()
+	st.Notify()
+	tt.Frame()
+	if st.Rename.ThreadID != "cap-1" || !tt.Focused("Captain name") {
+		t.Fatalf("background update ended the rename: rename=%+v texts=%q", st.Rename, tt.Texts())
+	}
+	tt.Type(" Name")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	calls := be.Calls()
+	if len(calls) != 1 || calls[0].Title == nil || *calls[0].Title != "New Name" {
+		t.Fatalf("rename calls = %+v, want one with title %q", calls, "New Name")
 	}
 }

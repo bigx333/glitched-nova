@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -115,20 +116,20 @@ func LabSubtitle(providerID string) string {
 }
 
 // LabColor returns the signature brand tile color for providerID.
-func LabColor(providerID string) ui.Color {
+func LabColor(providerID string) style.Color {
 	switch normalizeProviderKey(providerID) {
 	case "claude":
-		return ui.Hex("#d97757")
+		return style.Hex("#d97757")
 	case "codex":
-		return ui.Hex("#10a37f")
+		return style.Hex("#10a37f")
 	case "antigravity":
-		return ui.Hex("#1a73e8")
+		return style.Hex("#1a73e8")
 	case "gemini":
-		return ui.Hex("#4f7cf7")
+		return style.Hex("#4f7cf7")
 	case "grok":
-		return ui.Hex("#2c2c31")
+		return style.Hex("#2c2c31")
 	default:
-		return ui.Hex("#6b7280")
+		return style.Hex("#6b7280")
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
@@ -47,91 +48,122 @@ type timelineEntry struct {
 	Detail     string
 }
 
-// chatViewState stores persistent per-thread timeline state in ui.Local.
-// Strictly plain Go values, ui.ListState, and *markdown.Options (zero transient ui.* types).
+// chatViewState stores persistent per-thread timeline state using retained signals.
 type chatViewState struct {
-	ListState         ui.ListState
-	ExpandedCluster   map[string]bool
-	ExpandedToolOut   map[string]bool
-	ExpandedReason    map[string]*bool
-	ExpandedSummary   map[string]bool
-	ExpandedBootstrap map[string]bool
-	LoadedFullOut     map[string]bool
-	LoadingFullOut    map[string]bool
-	EditingMsgID      string
-	EditDraft         string
-	CopiedMsgID       string
+	ListEl            *ui.Signal[*ui.ListElement[timelineEntry, string]]
+	Scroll            *ui.ScrollState
+	FollowEnd         *ui.Signal[bool]
+	ExpandedCluster   map[string]*ui.Signal[bool]
+	ExpandedToolOut   map[string]*ui.Signal[bool]
+	ExpandedReason    map[string]*ui.Signal[bool]
+	ExpandedSummary   map[string]*ui.Signal[bool]
+	ExpandedBootstrap map[string]*ui.Signal[bool]
+	LoadedFullOut     map[string]*ui.Signal[bool]
+	LoadingFullOut    map[string]*ui.Signal[bool]
+	EditingMsgID      *ui.Signal[string]
+	EditDraft         *ui.Signal[string]
+	CopiedMsgID       *ui.Signal[string]
 	MarkdownOpts      *markdown.Options
 	UserMarkdownOpts  *markdown.Options
 	UserMarkdown      state.UserMarkdownCache
+	// MarkdownDark and MarkdownColors record the appearance and custom colors
+	// MarkdownOpts were made with; MarkdownRev counts changes that remake views.
 	MarkdownDark      bool
+	MarkdownColors    theme.Overrides
+	MarkdownRev       *ui.Signal[int]
 	NotifPreviews     state.PlainPreviewCache
 	HistoryLoaded     bool
 	HistoryLoading    bool
-	HistoryHasMore    bool
+	HistoryHasMore    *ui.Signal[bool]
 	HistoryError      string
 	HistoryRetryAfter time.Time
 	HistoryFailures   int
-	OlderLoading      bool
-	TocOpen           bool
-	TocTab            string
+	OlderLoading      *ui.Signal[bool]
+	TocOpen           *ui.Signal[bool]
+	TocTab            *ui.Signal[string]
 	TocScrolledTo     string
 	LastConn          state.ConnectionStatus
 }
 
-type chatViewStateKey struct{}
-
-// liveRevealKey keys whether an assistant message row has been mounted while
-// its message was streaming (see renderAgentMessage).
-type liveRevealKey struct{}
-
-func newChatViewState() chatViewState {
-	return chatViewState{
-		ListState: ui.ListState{
-			FollowEnd: true,
-		},
-		ExpandedCluster:   make(map[string]bool),
-		ExpandedToolOut:   make(map[string]bool),
-		ExpandedReason:    make(map[string]*bool),
-		ExpandedSummary:   make(map[string]bool),
-		ExpandedBootstrap: make(map[string]bool),
-		LoadedFullOut:     make(map[string]bool),
-		LoadingFullOut:    make(map[string]bool),
+func newChatViewState() *chatViewState {
+	return &chatViewState{
+		ListEl:            ui.NewSignal[*ui.ListElement[timelineEntry, string]](nil).OwnedWrite(),
+		Scroll:            ui.NewScrollState(),
+		FollowEnd:         ui.NewSignal(true),
+		ExpandedCluster:   make(map[string]*ui.Signal[bool]),
+		ExpandedToolOut:   make(map[string]*ui.Signal[bool]),
+		ExpandedReason:    make(map[string]*ui.Signal[bool]),
+		ExpandedSummary:   make(map[string]*ui.Signal[bool]),
+		ExpandedBootstrap: make(map[string]*ui.Signal[bool]),
+		LoadedFullOut:     make(map[string]*ui.Signal[bool]),
+		LoadingFullOut:    make(map[string]*ui.Signal[bool]),
+		EditingMsgID:      ui.NewSignal(""),
+		MarkdownRev:       ui.NewSignal(0),
+		EditDraft:         ui.NewSignal(""),
+		CopiedMsgID:       ui.NewSignal(""),
+		HistoryHasMore:    ui.NewSignal(false),
+		OlderLoading:      ui.NewSignal(false),
+		TocOpen:           ui.NewSignal(false),
+		TocTab:            ui.NewSignal(""),
 	}
 }
 
-func (ts *chatViewState) reasonOpenPtr(key string) *bool {
-	if ts == nil {
-		open := false
-		return &open
+func boolSignalFromMap(m *map[string]*ui.Signal[bool], key string) *ui.Signal[bool] {
+	if *m == nil {
+		*m = make(map[string]*ui.Signal[bool])
 	}
-	if ts.ExpandedReason == nil {
-		ts.ExpandedReason = make(map[string]*bool)
+	if s, ok := (*m)[key]; ok && s != nil {
+		return s
 	}
-	if ptr, ok := ts.ExpandedReason[key]; ok && ptr != nil {
-		return ptr
-	}
-	open := false
-	ts.ExpandedReason[key] = &open
-	return ts.ExpandedReason[key]
+	s := ui.NewSignal(false)
+	(*m)[key] = s
+	return s
+}
+
+func (ts *chatViewState) clusterOpen(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.ExpandedCluster, key)
+}
+
+func (ts *chatViewState) toolOutOpen(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.ExpandedToolOut, key)
+}
+
+func (ts *chatViewState) reasonOpen(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.ExpandedReason, key)
+}
+
+func (ts *chatViewState) summaryOpen(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.ExpandedSummary, key)
+}
+
+func (ts *chatViewState) bootstrapOpen(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.ExpandedBootstrap, key)
+}
+
+func (ts *chatViewState) loadedFullOut(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.LoadedFullOut, key)
+}
+
+func (ts *chatViewState) loadingFullOut(key string) *ui.Signal[bool] {
+	return boolSignalFromMap(&ts.LoadingFullOut, key)
 }
 
 // ThreadWorkspaceView renders Nova's full tiling workspace for threadID, wiring
 // ChatView into PaneChat tabs and delegating all other pane kinds to renderPane.
-func ThreadWorkspaceView(c *ui.Context, st *state.AppState, threadID string, renderPane tile.PaneRenderer) ui.Element {
-	return tile.Surface(c, st, threadID, func(pc *ui.Context, tab state.PaneTab, leafID string, active bool) ui.Element {
+func ThreadWorkspaceView(st *state.AppState, threadID string, renderPane tile.PaneRenderer) ui.Element {
+	return tile.Surface(st, threadID, func(tab state.PaneTab, leafID string, active bool) ui.Element {
 		if tab.Kind == state.PaneChat {
-			return ChatView(pc, st, threadID)
+			return ChatView(st, threadID)
 		}
 		if renderPane != nil {
-			return renderPane(pc, tab, leafID, active)
+			return renderPane(tab, leafID, active)
 		}
 		label, icon := state.PaneKindMeta(tab.Kind)
 		title := tab.Title
 		if title == "" {
 			title = label
 		}
-		return theme.EmptyState(pc, icon, title, "Open pane "+title, nil)
+		return theme.EmptyState(icon, title, "Open pane "+title, nil)
 	})
 }
 
@@ -146,57 +178,97 @@ func ThreadWorkspaceView(c *ui.Context, st *state.AppState, threadID string, ren
 //   - Right-edge message table of contents rail (chat_toc.go)
 //   - Inline Takeover cards (Clarify, Permission, EnvRequest)
 //   - MessageQueue + Rich Composer + ComposerFooter
-func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+func ChatView(st *state.AppState, threadID string) ui.Element {
+	c := ui.Current()
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
-	p := threadPalette(c, st)
-	services := c.Services()
-
-	canvasBg := p.Canvas
-	if st.HasCanvasBackground() {
-		canvasBg = ui.Color{}
+	pFn := func() theme.Palette {
+		st.Track(state.DomainTheme)
+		return threadPaletteCtx(c, st)
+	}
+	canvasBgFn := func() mygostyle.Color {
+		st.Track(state.DomainTheme)
+		if st.HasCanvasBackground() {
+			return mygostyle.Color{}
+		}
+		return pFn().Canvas
 	}
 
-	root := ui.Column(c.Key("chat-view-" + threadID)).
-		Grow(1).
-		Fill().
-		Background(canvasBg).
-		Clip()
+	root := ui.Column().Key("chat-view-"+threadID).
+		Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(canvasBgFn), mygostyle.Overflow(mygostyle.Clip))
 
-	ts := ui.Local(root, chatViewStateKey{}, newChatViewState)
-	cs := ui.Local(root, composerStateKey{}, func() composerState {
-		return composerState{}
+	ts := newChatViewState()
+	cs := newComposerStateFor(st, threadID)
+	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
+	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
+		d := cs.Draft.Peek()
+		for _, q := range quotes {
+			d = state.AppendQuoteToDraft(d, q)
+		}
+		cs.Draft = ui.NewSignal(d)
+		cs.PendingCaretEnd = true
+		c.Post(func() {
+			if cs.TextArea != nil {
+				cs.TextArea.Focus()
+			}
+		})
+	}
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainData, state.DomainNav, state.DomainMessages)
+	}, func(_, _ uint64) {
+		if applyChatQuotes(st, cs, threadID) && cs.TextArea != nil {
+			ui.Flush()
+			n := len([]rune(cs.Draft.Peek()))
+			cs.TextArea.SetTextSelection(n, n)
+			cs.TextArea.Focus()
+		}
 	})
-	resolveComposerDefaults(cs, st, threadID)
-	if applyChatQuotes(st, cs, threadID) {
-		cs.InputHandle.Focus(c)
-	}
 
-	// Maintain theme-synced markdown.Options for streaming & settled messages.
-	if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
-		ts.MarkdownDark = p.Dark
-		ts.MarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
-		// User bubbles sit on the card, so their prose reads at Text rank.
-		ts.UserMarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
-		ts.UserMarkdownOpts.Theme.Text = p.Text
+	// Markdown views take their theme as they mount. Rebuild options and
+	// remount views when appearance or custom colors change, using concrete
+	// palette colors so repeated custom themes never exhaust LightDark pairs.
+	type mdThemeKey struct {
+		dark bool
+		ov   theme.Overrides
 	}
+	ui.Watch(func() mdThemeKey {
+		st.Track(state.DomainTheme)
+		return mdThemeKey{dark: theme.Current().Dark, ov: st.ThemeColors()}
+	}, func(k, _ mdThemeKey) {
+		if ts.MarkdownOpts != nil && k.dark == ts.MarkdownDark && k.ov == ts.MarkdownColors {
+			return
+		}
+		remake := ts.MarkdownOpts != nil
+		ts.MarkdownDark = k.dark
+		ts.MarkdownColors = k.ov
+		p := theme.PaletteFor(k.dark, k.ov)
+		ts.MarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
+		// User bubbles sit on the card, so their prose reads at Text rank.
+		ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
+		ts.UserMarkdownOpts.Theme.Text = p.Text
+		if remake {
+			ts.MarkdownRev.Set(ts.MarkdownRev.Peek() + 1)
+		}
+	})
 
 	// Lazily load persisted thread history (messages, turn items, pending requests,
 	// queued messages) from the daemon when opening a thread or reconnecting.
 	// Never query the daemon for client-side pending launch placeholder IDs.
 	isPending := state.IsPendingLaunchID(threadID)
-	pl := st.PendingLaunch(threadID)
-	if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
-		ts.HistoryLoaded = false
-		ts.HistoryError = ""
-		ts.HistoryFailures = 0
-		ts.HistoryRetryAfter = time.Time{}
-	}
-	ts.LastConn = st.Connection
-	if threadID != "" && !isPending && st.Backend != nil && st.Connection == state.ConnConnected &&
-		!ts.HistoryLoaded && !ts.HistoryLoading && ts.HistoryFailures < 3 &&
-		(ts.HistoryRetryAfter.IsZero() || !time.Now().Before(ts.HistoryRetryAfter)) {
+	maybeLoadHistory := func() {
+		if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
+			ts.HistoryLoaded = false
+			ts.HistoryError = ""
+			ts.HistoryFailures = 0
+			ts.HistoryRetryAfter = time.Time{}
+		}
+		ts.LastConn = st.Connection
+		if threadID == "" || isPending || st.Backend == nil || st.Connection != state.ConnConnected ||
+			ts.HistoryLoaded || ts.HistoryLoading || ts.HistoryFailures >= 3 ||
+			(!ts.HistoryRetryAfter.IsZero() && time.Now().Before(ts.HistoryRetryAfter)) {
+			return
+		}
 		ts.HistoryLoading = true
 		tid := threadID
 		var loaded protocol.MessageListResult
@@ -217,7 +289,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 				ts.HistoryError = ""
 				ts.HistoryFailures = 0
 				ts.HistoryRetryAfter = time.Time{}
-				ts.HistoryHasMore = loaded.HasMore
+				ts.HistoryHasMore.Set(loaded.HasMore)
 				st.ApplyMessageList(tid, loaded)
 			} else if errors.Is(err, state.ErrBackendUnavailable) {
 				ts.HistoryLoaded = true
@@ -232,16 +304,29 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			}
 		})
 	}
+	c.Post(maybeLoadHistory)
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainData, state.DomainNav, state.DomainThreads, state.DomainConnection)
+	}, func(_, _ uint64) {
+		maybeLoadHistory()
+	})
 
-	th, _ := st.FindThread(threadID)
-	isRunning := th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-
-	entries := buildTimelineEntries(st, threadID, th)
+	isRunningFn := func() bool {
+		st.Track(state.DomainThreads)
+		th, ok := st.FindThread(threadID)
+		return ok && th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+	}
+	entriesFn := func() []timelineEntry {
+		st.Track(state.DomainMessages, state.DomainThreads, state.DomainData)
+		th, _ := st.FindThread(threadID)
+		return buildTimelineEntries(st, threadID, th)
+	}
 
 	stopActiveRun := func() {
-		if th != nil {
+		if th, ok := st.FindThread(threadID); ok && th != nil {
 			th.Status = protocol.ThreadStatusIdle
 			th.ActiveRunID = ""
+			st.Touch(state.DomainThreads)
 		}
 		runBackend(st, func(ctx context.Context) error {
 			return st.Backend.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
@@ -260,6 +345,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			CreatedAt: now,
 			UpdatedAt: now,
 		})
+		st.Touch(state.DomainMessages)
 		st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
 		runBackend(st, func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{
@@ -285,158 +371,176 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 		// The thread header sits on the panel; the timeline scrolls under it.
 
 		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
-		renderThreadActionHeader(c, st, cs, th, threadID, forkCurrentThread, func() {
+		renderThreadActionHeader(st, cs, threadID, forkCurrentThread, func() {
 			rollbackCurrentThread("")
 		})
 
 		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
-		timelineWrap := ui.Row(c.Key("chat-tl-wrap-" + threadID)).
-			Grow(1).
-			FillWidth().
-			Clip()
+		timelineWrap := ui.Row().Key("chat-tl-wrap-"+threadID).
+			Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip))
 
 		timelineWrap.Children(func() {
-			listBox := ui.Column(c.Key("chat-tl-col-" + threadID)).
-				Grow(1).
-				FillHeight().
-				Clip()
+			listBox := ui.Column().Key("chat-tl-col-"+threadID).
+				Style(mygostyle.Grow(1), mygostyle.Height(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip))
 
 			listBox.Children(func() {
-				if len(entries) == 0 {
-					title := "Start the conversation"
-					if th != nil && th.Title != "" {
-						title = th.Title
-					}
-					theme.EmptyState(c, "bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
-				} else {
-					ui.List(c.Key("chat-list-"+threadID), &ts.ListState, len(entries)).
-						ItemKey(func(i int) any {
-							return entries[i].Key
-						}).
-						Grow(1).
-						FillWidth().
-						Padding(theme.Space16, theme.Space24, 48, theme.Space24).
-						Gap(theme.Space16).
-						Rows(func(row ui.ListRow) {
-							entry := entries[row.Index]
-							ui.Column(row.Context).
-								FillWidth().
-								AlignItems(ui.Center).
-								Children(func() {
-									ui.Column(row.Context).
-										FillWidth().
-										MaxWidth(theme.ReadingWidth).
-										Children(func() {
-											renderTimelineRow(row.Context, st, ts, threadID, entry, stopActiveRun, services)
-										})
-								})
-						})
+				ui.Show(func() bool { return len(entriesFn()) == 0 }, func() {
+					ui.Dynamic(func() {
+						st.Track(state.DomainThreads)
+						title := "Start the conversation"
+						if th, ok := st.FindThread(threadID); ok && th != nil && th.Title != "" {
+							title = th.Title
+						}
+						theme.EmptyState("bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
+					})
+				}, func() {
+					list := ui.List(entriesFn, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
+						ui.Column().
+							Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).
+							Children(func() {
+								ui.Column().
+									Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(theme.ReadingWidth)).
+									Children(func() {
+										renderTimelineRow(st, ts, threadID, entry, stopActiveRun, c)
+									})
+							})
+					}).
+						FollowEnd().
+						FollowAnimation(ui.Smooth)
+					list.Key("chat-list-" + threadID).
+						TrackScroll(ts.Scroll).
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
+					ts.ListEl.Set(list)
+					ui.OnCleanup(func() {
+						if ts.ListEl.Peek() == list {
+							ts.ListEl.Set(nil)
+						}
+					})
 
 					// Smooth Glitched scroll-edge fade directly above the floating composer
 					// (omitted when a canvas background effect is active so it shines through).
-					if !st.HasCanvasBackground() {
-						ui.Box(c.Key("chat-scroll-edge-" + threadID)).
-							Absolute().
-							Bottom(0).
-							Left(0).
-							Right(0).
-							Height(48).
-							PassThrough().
-							Material(glass.ScrollEdge{Bottom: true, Background: p.Canvas})
-					}
+					ui.Show(func() bool {
+						st.Track(state.DomainTheme)
+						return !st.HasCanvasBackground()
+					}, func() {
+						ui.DynamicOn(func() mygostyle.Color { return pFn().Canvas }, func(canvas mygostyle.Color) {
+							ui.Box().Key("chat-scroll-edge-"+threadID).
+								Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(0), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Height(48)).
+								PassThrough(true).
+								Material(glass.ScrollEdge{Bottom: true, Background: canvas})
+						})
+					})
 
 					// Floating frosted Jump to latest pill when scrolled up from the end.
-					if !ts.ListState.AtEnd() {
-						pillWrap := ui.Row(c.Key("scroll-end-wrap-" + threadID)).
-							Absolute().
-							Bottom(14).
-							Left(0).
-							Right(0).
-							Justify(ui.Center).
-							PassThrough()
+					ui.Show(func() bool {
+						l := ts.ListEl.Get()
+						return l != nil && !l.AtEnd()
+					}, func() {
+						pillWrap := ui.Row().Key("scroll-end-wrap-"+threadID).
+							Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(14), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).
+							PassThrough(true)
 						pillWrap.Children(func() {
-							pill := ui.ButtonBase(c.Key("scroll-end-pill-"+threadID)).
-								Height(theme.SizeDefault.Height()).
-								Padding(0, theme.Space12).
-								AlignItems(ui.Center).
-								Gap(theme.Space6).
-								Cursor(ui.CursorPointer).
+							pill := ui.ButtonBase().Key("scroll-end-pill-"+threadID).
 								Label("Scroll to latest")
-							theme.PopoverSurface(pill, p).Radius(theme.PillRadius)
-							if pill.Hovered() {
-								pill.Background(theme.Over(p.Hover, p.Popover))
-							}
-							pill.Transition(theme.Enter(c, theme.EnterPop))
+							theme.PopoverSurface(pill, ui.Untrack(pFn))
+							pill.Style(
+								mygostyle.Height(theme.SizeDefault.Height()),
+								mygostyle.Padding(0, theme.Space12),
+								mygostyle.Align(mygostyle.Center),
+								mygostyle.Gap(theme.Space6),
+								mygostyle.Cursor(mygostyle.CursorPointer),
+								mygostyle.Radius(theme.PillRadius),
+								mygostyle.Dynamic(func() mygostyle.Attr {
+									p := pFn()
+									return mygostyle.Hover(mygostyle.Background(theme.Over(p.Hover, p.Popover)))
+								}),
+								theme.Enter(theme.EnterPop),
+							)
 							pill.OnClick(func() {
-								ts.ListState.FollowEnd = true
-								ts.ListState.ScrollToEnd()
+								ts.FollowEnd.Set(true)
+								if l := ts.ListEl.Peek(); l != nil {
+									l.ScrollToEnd()
+								}
 							})
 							pill.Children(func() {
-								theme.Icon(c, "arrow.down", 12, p.TextSecondary)
-								theme.Label(c, theme.SmallStrong, "Jump to latest", p.Text).SingleLine()
+								theme.Icon("arrow.down", 12, ui.Untrack(pFn).TextSecondary)
+								theme.SmallStrong.Apply(ui.Text("Jump to latest")).
+									Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().Text }), mygostyle.SingleLine(true))
 							})
 						})
-					}
-				}
+					})
+				})
 			})
 
 			// Right-edge message table of contents rail
-			renderChatTOC(c, st, ts, threadID, entries, timelineWrap.Bounds().W)
+			tlSize := timelineWrap.Size()
+			renderChatTOC(st, ts, threadID, entriesFn, func() float32 { return tlSize.Get().Width })
 		})
 
 		// 2. Bottom dock in the reading column: takeovers, message queue, composer, env row.
-		dock := ui.Column(c.Key("chat-dock-"+threadID)).
-			FillWidth().
-			AlignItems(ui.Center).
-			Padding(theme.Space4, theme.Space24, theme.Space12, theme.Space24).
-			Background(canvasBg).
-			Shrink(0)
+		dock := ui.Column().Key("chat-dock-"+threadID).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(theme.Space4, theme.Space24, theme.Space12, theme.Space24), mygostyle.Background(canvasBgFn), mygostyle.NoShrink(true))
 
 		dock.Children(func() {
-			ui.Column(c.Key("chat-dock-inner-" + threadID)).
-				FillWidth().
-				MaxWidth(theme.ReadingWidth).
-				Gap(theme.Space8).
+			ui.Column().Key("chat-dock-inner-"+threadID).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(theme.ReadingWidth), mygostyle.Gap(theme.Space8)).
 				Children(func() {
-					if th != nil && th.Status == protocol.ThreadStatusError && pl == nil {
-						renderThreadErrorBanner(c, st, cs, th, threadID)
-					}
-					if pl == nil {
-						renderRateLimitBanner(c, st, threadID)
-					}
-					renderTakeoverStack(c, st, threadID)
-					renderMessageQueue(c, st, threadID)
-					composerDisabled := pl != nil
-					composerPlaceholder := ""
-					if pl != nil {
-						if pl.Failed {
-							composerPlaceholder = "Setup failed — retry or dismiss above"
-						} else {
-							composerPlaceholder = "Setting up environment…"
-						}
-					}
-					renderComposer(c, st, cs, composerOptions{
-						KeyPrefix:   "chat-" + threadID,
-						ThreadID:    threadID,
-						IsHome:      false,
-						IsRunning:   isRunning && pl == nil,
-						Disabled:    composerDisabled,
+					ui.Show(func() bool {
+						st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+						th, ok := st.FindThread(threadID)
+						return ok && th != nil && th.Status == protocol.ThreadStatusError && st.PendingLaunch(threadID) == nil
+					}, func() {
+						renderThreadErrorBanner(st, cs, threadID)
+					})
+					ui.Show(func() bool {
+						st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+						return st.PendingLaunch(threadID) == nil
+					}, func() {
+						renderRateLimitBanner(st, threadID)
+					})
+					renderTakeoverStack(st, threadID)
+					renderMessageQueue(st, threadID)
+
+					renderComposer(st, cs, composerOptions{
+						KeyPrefix: "chat-" + threadID,
+						ThreadID:  threadID,
+						IsHome:    false,
+						IsRunningFn: func() bool {
+							st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+							return isRunningFn() && st.PendingLaunch(threadID) == nil
+						},
+						DisabledFn: func() bool {
+							st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+							return st.PendingLaunch(threadID) != nil
+						},
 						SubmitLabel: "Send",
-						Placeholder: composerPlaceholder,
+						PlaceholderFn: func() string {
+							st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+							pl := st.PendingLaunch(threadID)
+							if pl == nil {
+								return ""
+							}
+							if pl.Failed {
+								return "Setup failed — retry or dismiss above"
+							}
+							return "Setting up environment…"
+						},
 						OnSubmit: func(text string) {
-							if pl != nil {
+							if st.PendingLaunch(threadID) != nil {
 								return
 							}
-							sendThreadMessage(st, cs, threadID, text, cs.Attachments, isRunning)
-							ts.ListState.FollowEnd = true
-							ts.ListState.ScrollToEnd()
+							sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn))
+							ts.FollowEnd.Set(true)
+							if l := ts.ListEl.Peek(); l != nil {
+								l.ScrollToEnd()
+							}
 						},
 						OnStop:     stopActiveRun,
 						OnCompact:  compactThread,
 						OnFork:     forkCurrentThread,
 						OnRollback: rollbackCurrentThread,
 					})
-					renderComposerFooter(c, st, cs, threadID)
+					renderComposerFooter(st, cs, threadID)
 				})
 		})
 	})
@@ -445,65 +549,89 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 }
 
 func renderThreadActionHeader(
-	c *ui.Context,
 	st *state.AppState,
 	cs *composerState,
-	th *protocol.Thread,
 	threadID string,
 	onFork func(),
 	onRollback func(),
 ) {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	title := "Thread"
-	if th != nil && strings.TrimSpace(th.Title) != "" {
-		title = th.Title
+	titleFn := func() string {
+		if st != nil {
+			st.Track(state.DomainThreads)
+			if th, ok := st.FindThread(threadID); ok && th != nil && strings.TrimSpace(th.Title) != "" {
+				return th.Title
+			}
+		}
+		return "Thread"
 	}
-	inPlanMode := cs != nil && cs.PermissionMode == protocol.PermissionPlan
-	if !inPlanMode && th != nil && th.PermissionMode == protocol.PermissionPlan {
-		inPlanMode = true
+	inPlanModeFn := func() bool {
+		if cs != nil && cs.PermissionMode.Get() == protocol.PermissionPlan {
+			return true
+		}
+		if st != nil {
+			st.Track(state.DomainThreads)
+			if th, ok := st.FindThread(threadID); ok && th != nil && th.PermissionMode == protocol.PermissionPlan {
+				return true
+			}
+		}
+		return false
 	}
 
-	ui.Row(c.Key("chat-hdr-"+threadID)).
-		FillWidth().
-		Height(theme.HeaderHeight).
-		Padding(0, theme.Space8, 0, theme.Space16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space8).
-		Shrink(0).
+	ui.Row().Key("chat-hdr-"+threadID).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(theme.HeaderHeight), mygostyle.Padding(0, theme.Space8, 0, theme.Space16), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8), mygostyle.NoShrink(true)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-				renderThreadHeaderTitle(c, st, th, threadID, title)
-				if inPlanMode {
-					theme.TonalChip(c, theme.ToneInfo, "Plan mode")
-				}
+			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+				renderThreadHeaderTitle(st, threadID, titleFn)
+				ui.Show(inPlanModeFn, func() {
+					theme.TonalChip(theme.ToneInfo, "Plan mode")
+				})
 			})
 			if !state.IsPendingLaunchID(threadID) {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Shrink(0).Children(func() {
-					ghostAction(c, "chat-hdr-fork-"+threadID, "Fork thread", "Fork", "arrow.triangle.branch", ui.Color{}, onFork).
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2), mygostyle.NoShrink(true)).Children(func() {
+					ghostAction("chat-hdr-fork-"+threadID, "Fork thread", "Fork", "arrow.triangle.branch", nil, onFork).
 						Tooltip("Fork thread into a new conversation (/fork)")
-					ghostAction(c, "chat-hdr-rollback-"+threadID, "Rollback", "Rollback", "arrow.uturn.backward", ui.Color{}, onRollback).
+					ghostAction("chat-hdr-rollback-"+threadID, "Rollback", "Rollback", "arrow.uturn.backward", nil, onRollback).
 						Tooltip("Rollback workspace to latest checkpoint (/rollback)")
 				})
 			}
 		})
-	hairlineDivider(c, tk)
+	hairlineDivider(st)
 }
 
 // ghostAction builds a compact ghost button showing text beside an optional
 // icon, named label for assistive technology and tests. A non-zero ink
 // replaces the ghost text color, as for a "Copied" confirmation.
-func ghostAction(c *ui.Context, key, label, text, icon string, ink ui.Color, onClick func()) ui.Element {
-	p := theme.Current(c)
-	b := theme.ButtonFrame(c, key, theme.ButtonGhost, theme.SizeCompact, false).Label(label)
-	fg := p.TextSecondary
-	if b.Hovered() || b.Pressed() {
-		fg = p.Text
+func ghostAction[V ui.StringValue](key, label string, text V, icon string, inkFn func() mygostyle.Color, onClick func()) ui.Element {
+	c := ui.Current()
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
+	b := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, false).
+		Label(label).
+		OnHover(hovered.Set).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					pressed.Set(true)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		})
+	fgFn := func() mygostyle.Color {
+		if inkFn != nil {
+			if col := inkFn(); col != (mygostyle.Color{}) {
+				return col
+			}
+		}
+		p := paletteFromContext(c)
+		if hovered.Get() || pressed.Get() {
+			return p.Text
+		}
+		return p.TextSecondary
 	}
-	if ink != (ui.Color{}) {
-		fg = ink
-		b.TextColor(ink)
+	if inkFn != nil {
+		b.Style(mygostyle.TextColor(fgFn))
 	}
 	b.OnClick(func() {
 		if onClick != nil {
@@ -512,9 +640,11 @@ func ghostAction(c *ui.Context, key, label, text, icon string, ink ui.Color, onC
 	})
 	b.Children(func() {
 		if icon != "" {
-			theme.Icon(c, icon, 12, fg)
+			ui.Dynamic(func() {
+				theme.Icon(icon, 12, fgFn())
+			})
 		}
-		ui.Text(c, text).SingleLine()
+		ui.Text(text).Style(mygostyle.SingleLine(true))
 	})
 	return b
 }
@@ -522,56 +652,95 @@ func ghostAction(c *ui.Context, key, label, text, icon string, ink ui.Color, onC
 // hoverReveal fades el out while reveal is false. It stays built and
 // focusable, so the keyboard and tests reach it; the caller reveals it while
 // its message is hovered or holds the focus.
-func hoverReveal(el ui.Element, reveal bool) ui.Element {
-	fade := float32(1)
-	if reveal {
-		fade = 0
-	}
-	return el.AnimatePose(ui.Pose{Fade: fade}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
+func hoverReveal(el ui.Element, reveal func() bool) ui.Element {
+	op := ui.AnimateTo(func() float32 {
+		if reveal != nil && reveal() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
+	return el.Style(ui.LiveOpacity(op))
 }
 
 // renderThreadHeaderTitle renders the header title. A Captain's title is
 // renamed in place by double-click or its context menu's Rename….
-func renderThreadHeaderTitle(c *ui.Context, st *state.AppState, th *protocol.Thread, threadID, title string) {
-	p := theme.Current(c)
-	if th == nil || th.Kind != protocol.ThreadKindCaptain || state.IsPendingLaunchID(threadID) {
-		theme.Label(c, theme.Title, title, p.Text).SingleLine()
+func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func() string) {
+	c := ui.Current()
+	isCaptain := false
+	if st != nil && !state.IsPendingLaunchID(threadID) {
+		if th, ok := st.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+			isCaptain = true
+		}
+	}
+	if !isCaptain {
+		theme.Title.Apply(ui.Text(titleFn)).
+			Style(mygostyle.TextColor(func() mygostyle.Color { return paletteFromContext(c).Text }), mygostyle.SingleLine(true))
 		return
 	}
-	if st.Rename.Editing(threadID, state.RenameSurfaceHeader) {
-		theme.InlineEdit(c.Key("chat-hdr-rename-"+threadID), &st.Rename.Draft, theme.InlineEditOptions{
-			Label:     "Captain name",
-			MaxLength: state.MaxThreadTitleLen,
-			OnCommit:  st.CommitThreadRename,
-			OnCancel:  func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceHeader) },
-		}).MaxWidth(420)
-		return
+	isEditingFn := func() bool {
+		if st == nil {
+			return false
+		}
+		st.Track(state.DomainThreads)
+		return st.Rename.Editing(threadID, state.RenameSurfaceHeader)
 	}
 	rename := func() { st.BeginThreadRename(threadID, state.RenameSurfaceHeader) }
-	el := ui.Row(c.Key("chat-hdr-title-" + threadID)).
-		AlignItems(ui.Center).
-		Shrink(1).
-		MinWidth(0).
-		Tooltip("Double-click to rename").
-		Children(func() {
-			theme.Label(c, theme.Title, title, p.Text).SingleLine()
+	ui.Show(isEditingFn, func() {
+		draftSig := ui.NewSignal(st.Rename.Draft)
+		theme.InlineEdit(draftSig, theme.InlineEditOptions{
+			Label:     "Captain name",
+			MaxLength: state.MaxThreadTitleLen,
+			OnCommit: func() {
+				st.Rename.Draft = draftSig.Peek()
+				st.CommitThreadRename()
+			},
+			OnCancel: func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceHeader) },
+		}).
+			Key("chat-hdr-rename-"+threadID).
+			Style(mygostyle.MaxWidth(420)).
+			OnChange(func() {
+				st.Rename.Draft = draftSig.Peek()
+			})
+	}, func() {
+		el := ui.Row().Key("chat-hdr-title-"+threadID).
+			Style(mygostyle.Align(mygostyle.Center), mygostyle.Shrink(1), mygostyle.MinWidth(0)).
+			Tooltip("Double-click to rename").
+			Children(func() {
+				theme.Title.Apply(ui.Text(titleFn)).
+					Style(mygostyle.TextColor(func() mygostyle.Color { return paletteFromContext(c).Text }), mygostyle.SingleLine(true))
+			})
+		el.PopoverMenu(func(m *ui.Menu) {
+			m.Item("Rename…").OnClick(rename)
 		})
-	el.PopoverMenu(func(m *ui.Menu) {
-		if m.Item("Rename…").Chosen() {
-			rename()
+		el.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+				rename()
+			}
+		})
+	})
+}
+
+// chatMarkdown makes a Markdown view with ts's options, the user bubble's
+// when user is set, anew whenever new custom colors remake the options.
+func chatMarkdown(ts *chatViewState, user bool, view func(*markdown.Options)) {
+	if ts == nil {
+		view(nil)
+		return
+	}
+	ui.DynamicOn(ts.MarkdownRev.Get, func(int) {
+		if user {
+			view(ts.UserMarkdownOpts)
+		} else {
+			view(ts.MarkdownOpts)
 		}
 	})
-	if el.DoubleClicked() {
-		rename()
-	}
 }
 
 func buildMarkdownOptions(
-	c *ui.Context,
 	st *state.AppState,
 	threadID string,
 	p theme.Palette,
-	services ui.Services,
+	c *ui.Context,
 ) *markdown.Options {
 	// Chat prose: the Prose step of the type scale, headings on the scale
 	// above it, quiet inline code, code one step below the panel, and
@@ -584,7 +753,7 @@ func buildMarkdownOptions(
 	def.Muted = p.TextMuted
 	def.Link = p.TextLink
 	def.Strong = p.Text
-	def.Code = p.Text
+	def.Code = def.Strong
 	def.CodeBackground = p.Hover
 	def.CodeSize = theme.Mono.Spec().Size / prose.Size
 	def.CodeBlockBackground = p.CodeBg
@@ -596,27 +765,27 @@ func buildMarkdownOptions(
 	def.ItemSpacing = 0.4
 	def.ListIndent = 1.5
 	def.QuoteBar = p.BorderStrong
-	def.QuoteText = p.TextSecondary
+	def.QuoteText = def.Text
 	def.QuoteBarWidth = 2
-	def.Alerts = [5]ui.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk}
+	def.Alerts = [5]mygostyle.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk}
 	def.Rule = p.Hairline
-	def.TableBorder = p.Hairline
+	def.TableBorder = def.Rule
 	def.Checkbox = p.Accent
 	for i, style := range [6]theme.TextStyle{theme.Heading, theme.Title, theme.Prose, theme.Prose, theme.Prose, theme.Prose} {
 		h := style.Spec()
-		def.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: p.Text, Top: 1.4, Bottom: 0.4}
+		def.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: def.Strong, Top: 1.4, Bottom: 0.4}
 	}
 	def.Headings[3].Weight, def.Headings[4].Weight, def.Headings[5].Weight = 500, 500, 500
-	def.Headings[5].Color = p.TextMuted
+	def.Headings[5].Color = def.Muted
 
 	return &markdown.Options{
 		Theme: def,
 		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
 			m.Separator()
-			if m.Item("Add to chat").Chosen() {
+			m.Item("Add to chat").OnClick(func() {
 				md, _ := selection()
 				st.AddToChat(threadID, md)
-			}
+			})
 		},
 		CodeLink: func(code string) (string, bool) {
 			if ref, ok := state.ParseThreadLink(code); ok {
@@ -674,7 +843,7 @@ func buildMarkdownOptions(
 					Closable:   true,
 				})
 			case strings.HasPrefix(dest, "http://"), strings.HasPrefix(dest, "https://"), strings.HasPrefix(dest, "mailto:"):
-				services.OpenURL(dest)
+				c.OpenURL(dest)
 			}
 		},
 	}
@@ -1027,53 +1196,46 @@ func errorMessageDetail(m protocol.Message) string {
 }
 
 func renderTimelineRow(
-	c *ui.Context,
 	st *state.AppState,
 	ts *chatViewState,
 	threadID string,
 	entry timelineEntry,
 	onCancel func(),
-	services ui.Services,
+	c *ui.Context,
 ) {
-	msgs := st.MessagesFor(threadID)
-
 	switch entry.Kind {
 	case entryUserMessage:
-		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
-			renderUserMessage(c, st, ts, threadID, entry.MessageIdx, msgs[entry.MessageIdx])
+		if entry.MessageIdx >= 0 {
+			renderUserMessage(st, ts, threadID, entry.MessageIdx)
 		}
 	case entryCaptainBootstrap:
-		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
-			renderCaptainBootstrapMessage(c, ts, msgs[entry.MessageIdx])
+		if entry.MessageIdx >= 0 {
+			renderCaptainBootstrapMessage(st, ts, threadID, entry.MessageIdx)
 		}
 	case entryAgentMessage:
-		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
-			renderAgentMessage(c, st, ts, threadID, msgs[entry.MessageIdx], services)
+		if entry.MessageIdx >= 0 {
+			renderAgentMessage(st, ts, threadID, entry.MessageIdx, c)
 		}
 	case entryActivityCluster:
-		renderActivityCluster(c, st, ts, threadID, entry.Key, entry.Items)
+		renderActivityCluster(st, ts, threadID, entry.Key, entry.Items)
 	case entryNotificationCard:
 		if len(entry.Items) > 0 {
-			renderNotificationCard(c, st, ts, entry.Key, entry.Items[0])
+			renderNotificationCard(st, ts, entry.Key, entry.Items[0])
 		}
 	case entryHTMLVisualCard:
 		if len(entry.Items) > 0 {
-			renderHTMLVisualCard(c, st, threadID, entry.Key, entry.Items[0])
+			renderHTMLVisualCard(st, threadID, entry.Key, entry.Items[0])
 		}
 	case entryDiffCard:
-		renderDiffCard(c, st, threadID, entry.Key, entry.DiffPaths)
+		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
-		renderWaitingMarker(c, st, entry.Key, entry.Title, entry.Detail, onCancel)
+		renderWaitingMarker(st, entry.Key, entry.Title, entry.Detail, onCancel)
 	case entrySummaryCard:
-		renderSummaryCard(c, ts, entry.Key, entry.Title, entry.Detail)
+		renderSummaryCard(st, ts, entry.Key, entry.Title, entry.Detail)
 	case entryErrorRow:
-		var msgID string
-		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
-			msgID = msgs[entry.MessageIdx].ID
-		}
-		renderErrorRow(c, st, threadID, entry.Key, msgID, entry.Detail)
+		renderErrorRow(st, threadID, entry.Key, entry.MessageIdx, entry.Detail)
 	case entrySetupProgress:
-		renderSetupProgressCard(c, st, threadID)
+		renderSetupProgressCard(st, threadID)
 	}
 }
 
@@ -1090,389 +1252,566 @@ func formatElapsedSetup(d time.Duration) string {
 	return fmt.Sprintf("%dm %02ds", mins, rem)
 }
 
-func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string) {
+func renderSetupProgressCard(st *state.AppState, threadID string) {
 	if st == nil {
 		return
 	}
-	pl := st.PendingLaunch(threadID)
-	if pl == nil {
-		return
+	c := ui.Current()
+	plFn := func() *state.PendingLaunch {
+		st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+		return st.PendingLaunch(threadID)
 	}
-	p := threadPalette(c, st)
-
-	title := "Setting up workspace…"
-	if pl.Failed {
-		title = "Setup failed"
-	} else if strings.TrimSpace(pl.HostLabel) != "" {
-		title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
+	pFn := func() theme.Palette {
+		st.Track(state.DomainTheme)
+		return threadPaletteCtx(c, st)
 	}
 
-	var elapsedText string
-	if !pl.StartedAt.IsZero() {
-		now := c.Now()
-		if !pl.Failed {
-			elapsedText = formatElapsedSetup(now.Sub(pl.StartedAt))
-		} else {
-			end := now
-			for i := len(pl.Steps) - 1; i >= 0; i-- {
-				if !pl.Steps[i].EndedAt.IsZero() {
-					end = pl.Steps[i].EndedAt
-					break
+	card := ui.Column().Key("setup-progress-card-" + threadID).
+		Style(
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.Padding(theme.Space12, theme.Space16),
+			mygostyle.Gap(theme.Space12),
+			mygostyle.Radius(theme.CardRadius),
+			mygostyle.Background(func() mygostyle.Color {
+				p := pFn()
+				if pl := plFn(); pl != nil && pl.Failed {
+					return p.DangerSoft
 				}
-			}
-			elapsedText = formatElapsedSetup(end.Sub(pl.StartedAt))
-		}
-	}
-
-	card := ui.Column(c.Key("setup-progress-card-"+threadID)).
-		FillWidth().
-		Padding(theme.Space12, theme.Space16).
-		Gap(theme.Space12)
-	if pl.Failed {
-		card.Radius(theme.CardRadius).Background(p.DangerSoft)
-	} else {
-		theme.CardSurface(card, p)
-	}
+				return p.Card
+			}),
+			mygostyle.BorderWidth(func() float32 {
+				if pl := plFn(); pl != nil && pl.Failed {
+					return 0
+				}
+				return theme.HairlineWidth
+			}),
+			mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
+		)
 
 	card.Children(func() {
-		// Header row: spinner or warning, title, elapsed time.
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-				if pl.Failed {
-					theme.Icon(c, "exclamationmark.triangle", theme.IconRow, p.DangerInk).Shrink(0)
-					theme.Label(c, theme.Title, title, p.DangerInk).SingleLine()
+		ui.Dynamic(func() {
+			pl := plFn()
+			if pl == nil {
+				return
+			}
+			c := ui.Current()
+			p := pFn()
+
+			title := "Setting up workspace…"
+			if pl.Failed {
+				title = "Setup failed"
+			} else if strings.TrimSpace(pl.HostLabel) != "" {
+				title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
+			}
+
+			var elapsedText string
+			if !pl.StartedAt.IsZero() {
+				now := c.Now()
+				if now.Before(pl.StartedAt) {
+					now = nowFn()
+				}
+				if !pl.Failed {
+					elapsedText = formatElapsedSetup(now.Sub(pl.StartedAt))
 				} else {
-					theme.Spinner(c, theme.IconControl, p.AccentInk)
-					theme.Label(c, theme.Title, title, p.Text).SingleLine()
-				}
-			})
-			if elapsedText != "" {
-				theme.Tabular(theme.Label(c, theme.Small, elapsedText, p.TextMuted)).SingleLine().Shrink(0)
-			}
-		})
-
-		// Target properties: host, project, branch, model.
-		var chips []string
-		if h := strings.TrimSpace(pl.HostLabel); h != "" {
-			chips = append(chips, h)
-		}
-		if pn := strings.TrimSpace(pl.ProjectName); pn != "" {
-			chips = append(chips, pn)
-		}
-		if br := strings.TrimSpace(pl.Branch); br != "" {
-			chips = append(chips, br)
-		}
-		if pl.ModelID != "" || pl.ProviderID != "" {
-			if ml := strings.TrimSpace(modelDisplayNameForHost(st, pl.HostID, pl.ProviderID, pl.ModelID)); ml != "" && ml != "Select model" {
-				chips = append(chips, ml)
-			}
-		}
-		if len(chips) > 0 {
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-				for idx, chip := range chips {
-					ui.Row(c.Key(fmt.Sprintf("setup-chip-%s-%d", threadID, idx))).Children(func() {
-						theme.NeutralChip(c, chip)
-					})
-				}
-			})
-		}
-
-		// Ordered setup steps.
-		if len(pl.Steps) > 0 {
-			ui.Column(c.Key("setup-steps-" + threadID)).FillWidth().Gap(theme.Space8).Children(func() {
-				for _, step := range pl.Steps {
-					s := step
-					ui.Row(c.Key("setup-step-" + threadID + "-" + s.Key)).
-						FillWidth().
-						AlignItems(ui.Start).
-						Gap(theme.Space8).
-						Children(func() {
-							ui.Row(c).Size(theme.IconRow+2, theme.IconRow+2).Center().Shrink(0).Children(func() {
-								switch s.Status {
-								case state.LaunchStepRunning:
-									theme.Spinner(c, 12, p.AccentInk)
-								case state.LaunchStepDone:
-									theme.Icon(c, "checkmark.circle.fill", theme.IconControl, p.Success)
-								case state.LaunchStepError:
-									theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
-								default:
-									ui.Box(c).Size(theme.Space8, theme.Space8).Radius(theme.Space4).Border(theme.HairlineWidth, p.TextFaint)
-								}
-							})
-
-							style, lblColor := theme.Body, p.TextFaint
-							switch s.Status {
-							case state.LaunchStepRunning:
-								style, lblColor = theme.BodyStrong, p.Text
-							case state.LaunchStepDone:
-								lblColor = p.TextSecondary
-							case state.LaunchStepError:
-								style, lblColor = theme.BodyStrong, p.DangerInk
-							}
-							ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-								theme.Label(c, style, s.Label, lblColor)
-								if detail := strings.TrimSpace(s.Detail); detail != "" {
-									theme.Label(c, theme.Small, detail, p.TextMuted)
-								}
-							})
-
-							if s.Status == state.LaunchStepDone && !s.StartedAt.IsZero() && !s.EndedAt.IsZero() {
-								if ms := s.EndedAt.Sub(s.StartedAt).Milliseconds(); ms > 0 {
-									theme.Tabular(theme.Label(c, theme.Small, formatDurationMs(ms), p.TextFaint)).SingleLine().Shrink(0)
-								}
-							}
-						})
-				}
-			})
-		}
-
-		// Failure details, recovery hint, and Retry or Dismiss.
-		if pl.Failed {
-			errText := strings.TrimSpace(pl.Error)
-			if errText == "" {
-				errText = "Setup could not be completed."
-			}
-			ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
-				theme.Label(c, theme.Body, errText, p.Text)
-				theme.Label(c, theme.Small, state.ErrorRecoveryHint(errText), p.TextSecondary)
-			})
-
-			pendingID := pl.ID
-			retryFn := pl.RetryFn
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
-				if retryFn != nil {
-					if theme.Button(c, "setup-retry-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).Clicked() {
-						retryFn()
-					}
-				}
-				if theme.Button(c, "setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).Clicked() {
-					st.DismissPendingLaunch(pendingID)
-				}
-			})
-		}
-	})
-}
-
-func renderCaptainBootstrapMessage(c *ui.Context, ts *chatViewState, msg protocol.Message) {
-	p := theme.Current(c)
-	key := msg.ID
-	if key == "" {
-		key = "bootstrap"
-	}
-	open := ts != nil && ts.ExpandedBootstrap[key]
-
-	toggleText := "✦ Captain initialized · Show instructions ▸"
-	if open {
-		toggleText = "✦ Captain initialized · Hide instructions ▾"
-	}
-
-	ui.Column(c.Key("cap-boot-" + key)).
-		FillWidth().
-		Gap(theme.Space8).
-		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				pill := ui.ButtonBase(c.Key("cap-boot-toggle-"+key)).
-					Height(theme.SizeCompact.Height()).
-					Padding(0, theme.Space8).
-					Radius(theme.ControlRadius).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Transition(theme.HoverFade).
-					Label(toggleText).
-					Expanded(open)
-				fg := p.TextMuted
-				if pill.Hovered() {
-					pill.Background(p.Hover)
-					fg = p.TextSecondary
-				}
-				pill.OnClick(func() {
-					if ts != nil {
-						if ts.ExpandedBootstrap == nil {
-							ts.ExpandedBootstrap = make(map[string]bool)
-						}
-						ts.ExpandedBootstrap[key] = !open
-					}
-				})
-				pill.Children(func() {
-					theme.Label(c, theme.Small, toggleText, fg).SingleLine()
-				})
-			})
-
-			if open {
-				body := strings.TrimSpace(msg.Text)
-				if body == "" {
-					for _, pt := range msg.Parts {
-						if t := strings.TrimSpace(pt.Text); t != "" {
-							body = t
+					end := now
+					for i := len(pl.Steps) - 1; i >= 0; i-- {
+						if !pl.Steps[i].EndedAt.IsZero() {
+							end = pl.Steps[i].EndedAt
 							break
 						}
 					}
-				}
-				if body != "" {
-					theme.CardSurface(ui.Column(c.Key("cap-boot-body-"+key)), p).
-						FillWidth().
-						Padding(theme.Space12).
-						Children(func() {
-							theme.Label(c, theme.Small, body, p.TextSecondary).LineHeight(1.5)
-						})
+					elapsedText = formatElapsedSetup(end.Sub(pl.StartedAt))
 				}
 			}
+
+			// Header row: spinner or warning, title, elapsed time.
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8)).Children(func() {
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+					if pl.Failed {
+						theme.Icon("exclamationmark.triangle", theme.IconRow, p.DangerInk).Style(mygostyle.NoShrink(true))
+						theme.Label(theme.Title, title, p.DangerInk).Style(mygostyle.SingleLine(true))
+					} else {
+						theme.Spinner(theme.IconControl, p.AccentInk)
+						theme.Label(theme.Title, title, p.Text).Style(mygostyle.SingleLine(true))
+					}
+				})
+				if elapsedText != "" {
+					theme.Tabular(theme.Label(theme.Small, elapsedText, p.TextMuted)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				}
+			})
+
+			// Target properties: host, project, branch, model.
+			var chips []string
+			if h := strings.TrimSpace(pl.HostLabel); h != "" {
+				chips = append(chips, h)
+			}
+			if pn := strings.TrimSpace(pl.ProjectName); pn != "" {
+				chips = append(chips, pn)
+			}
+			if br := strings.TrimSpace(pl.Branch); br != "" {
+				chips = append(chips, br)
+			}
+			if pl.ModelID != "" || pl.ProviderID != "" {
+				if ml := strings.TrimSpace(modelDisplayNameForHost(st, pl.HostID, pl.ProviderID, pl.ModelID)); ml != "" && ml != "Select model" {
+					chips = append(chips, ml)
+				}
+			}
+			if len(chips) > 0 {
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6)).Children(func() {
+					for idx, chip := range chips {
+						ui.Row().Key(fmt.Sprintf("setup-chip-%s-%d", threadID, idx)).Children(func() {
+							theme.NeutralChip(chip)
+						})
+					}
+				})
+			}
+
+			// Ordered setup steps.
+			if len(pl.Steps) > 0 {
+				ui.Column().Key("setup-steps-" + threadID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
+					for _, step := range pl.Steps {
+						s := step
+						ui.Row().Key("setup-step-" + threadID + "-" + s.Key).
+							Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Start), mygostyle.Gap(theme.Space8)).
+							Children(func() {
+								ui.Row().Style(mygostyle.Width(theme.IconRow+2), mygostyle.Height(theme.IconRow+2), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+									switch s.Status {
+									case state.LaunchStepRunning:
+										theme.Spinner(12, p.AccentInk)
+									case state.LaunchStepDone:
+										theme.Icon("checkmark.circle.fill", theme.IconControl, p.Success)
+									case state.LaunchStepError:
+										theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk)
+									default:
+										ui.Box().Style(mygostyle.Width(theme.Space8), mygostyle.Height(theme.Space8), mygostyle.Radius(theme.Space4), mygostyle.BorderWidth(theme.HairlineWidth), mygostyle.BorderColor(p.TextFaint))
+									}
+								})
+
+								style, lblColor := theme.Body, p.TextFaint
+								switch s.Status {
+								case state.LaunchStepRunning:
+									style, lblColor = theme.BodyStrong, p.Text
+								case state.LaunchStepDone:
+									lblColor = p.TextSecondary
+								case state.LaunchStepError:
+									style, lblColor = theme.BodyStrong, p.DangerInk
+								}
+								ui.Column().Style(mygostyle.Grow(1), mygostyle.Gap(theme.Space2)).Children(func() {
+									theme.Label(style, s.Label, lblColor)
+									if detail := strings.TrimSpace(s.Detail); detail != "" {
+										theme.Label(theme.Small, detail, p.TextMuted)
+									}
+								})
+
+								if s.Status == state.LaunchStepDone && !s.StartedAt.IsZero() && !s.EndedAt.IsZero() {
+									if ms := s.EndedAt.Sub(s.StartedAt).Milliseconds(); ms > 0 {
+										theme.Tabular(theme.Label(theme.Small, formatDurationMs(ms), p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+									}
+								}
+							})
+					}
+				})
+			}
+
+			// Failure details, recovery hint, and Retry or Dismiss.
+			if pl.Failed {
+				errText := strings.TrimSpace(pl.Error)
+				if errText == "" {
+					errText = "Setup could not be completed."
+				}
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2)).Children(func() {
+					theme.Label(theme.Body, errText, p.Text)
+					theme.Label(theme.Small, state.ErrorRecoveryHint(errText), p.TextSecondary)
+				})
+
+				pendingID := pl.ID
+				retryFn := pl.RetryFn
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4)).Children(func() {
+					if retryFn != nil {
+						theme.Button("setup-retry-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).
+							OnClick(retryFn)
+					}
+					theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
+						OnClick(func() {
+							st.DismissPendingLaunch(pendingID)
+						})
+				})
+			}
+		})
+	})
+}
+
+func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, threadID string, msgIdx int) {
+	msgFn := func() *protocol.Message {
+		if st == nil {
+			return nil
+		}
+		st.Track(state.DomainMessages)
+		msgs := st.MessagesFor(threadID)
+		if msgIdx < 0 || msgIdx >= len(msgs) {
+			return nil
+		}
+		m := msgs[msgIdx]
+		return &m
+	}
+	initMsg := ui.Untrack(msgFn)
+	if initMsg == nil {
+		return
+	}
+	key := initMsg.ID
+	if key == "" {
+		key = "bootstrap"
+	}
+	c := ui.Current()
+	var openSig *ui.Signal[bool]
+	if ts != nil {
+		openSig = ts.bootstrapOpen(key)
+	}
+	isOpen := func() bool { return openSig != nil && openSig.Get() }
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	toggleTextFn := func() string {
+		if isOpen() {
+			return "✦ Captain initialized · Hide instructions ▾"
+		}
+		return "✦ Captain initialized · Show instructions ▸"
+	}
+
+	ui.Column().Key("cap-boot-" + key).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
+		Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).Children(func() {
+				hovered := ui.NewSignal(false)
+				pill := ui.ButtonBase().Key("cap-boot-toggle-" + key).
+					Style(
+						mygostyle.Height(theme.SizeCompact.Height()),
+						mygostyle.Padding(0, theme.Space8),
+						mygostyle.Radius(theme.ControlRadius),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.Cursor(mygostyle.CursorPointer),
+						mygostyle.Background(func() mygostyle.Color {
+							if hovered.Get() {
+								return pFn().Hover
+							}
+							return mygostyle.Transparent
+						}),
+						theme.HoverFade,
+					).
+					Label(toggleTextFn).
+					Expanded(isOpen).
+					OnHover(hovered.Set)
+				pill.OnClick(func() {
+					if openSig != nil {
+						openSig.Set(!openSig.Peek())
+					}
+				})
+				pill.Children(func() {
+					theme.Small.Apply(ui.Text(toggleTextFn)).Style(
+						mygostyle.TextColor(func() mygostyle.Color {
+							p := pFn()
+							if hovered.Get() {
+								return p.TextSecondary
+							}
+							return p.TextMuted
+						}),
+						mygostyle.SingleLine(true),
+					)
+				})
+			})
+
+			ui.Show(isOpen, func() {
+				bodyFn := func() string {
+					m := msgFn()
+					if m == nil {
+						return ""
+					}
+					body := strings.TrimSpace(m.Text)
+					if body == "" {
+						for _, pt := range m.Parts {
+							if t := strings.TrimSpace(pt.Text); t != "" {
+								body = t
+								break
+							}
+						}
+					}
+					return body
+				}
+				ui.Show(func() bool { return bodyFn() != "" }, func() {
+					theme.CardSurface(ui.Column().Key("cap-boot-body-"+key), theme.Palette{}).
+						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12)).
+						Children(func() {
+							theme.Small.Apply(ui.Text(bodyFn)).Style(
+								mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }),
+								mygostyle.LineHeight(1.5),
+							)
+						})
+				})
+			})
 		})
 }
 
-func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, msgIdx int, msg protocol.Message) {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	isEditing := ts.EditingMsgID == msg.ID
+func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, msgIdx int) {
+	c := ui.Current()
+	msgFn := func() *protocol.Message {
+		if st == nil {
+			return nil
+		}
+		st.Track(state.DomainMessages)
+		msgs := st.MessagesFor(threadID)
+		if msgIdx < 0 || msgIdx >= len(msgs) {
+			return nil
+		}
+		m := msgs[msgIdx]
+		return &m
+	}
+	initMsg := ui.Untrack(msgFn)
+	if initMsg == nil {
+		return
+	}
+	msgID := initMsg.ID
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	tkFn := func() novaTokens { return novaStyle(pFn()) }
 
-	totalVersions := max(msg.VersionCount, len(msg.Versions))
-	activeVer := msg.ActiveVersion
-	if totalVersions > 1 {
-		if activeVer < 1 {
-			activeVer = 1
+	versionInfo := func() (activeVer, totalVersions int) {
+		m := msgFn()
+		if m == nil {
+			return 0, 0
 		}
-		if activeVer > totalVersions {
-			activeVer = totalVersions
+		totalVersions = max(m.VersionCount, len(m.Versions))
+		activeVer = m.ActiveVersion
+		if totalVersions > 1 {
+			if activeVer < 1 {
+				activeVer = 1
+			}
+			if activeVer > totalVersions {
+				activeVer = totalVersions
+			}
 		}
+		return activeVer, totalVersions
 	}
 
 	// Right-aligned card bubble, its actions below. The time stays; the
 	// actions show while the message is hovered or holds the focus.
-	msgCol := ui.Column(c.Key("umsg-" + msg.ID))
-	reveal := msgCol.Hovered() || msgCol.FocusWithin()
+	hovered := ui.NewSignal(false)
+	msgCol := ui.Column().Key("umsg-" + msgID).OnHover(hovered.Set)
+	revealFn := func() bool { return hovered.Get() || msgCol.FocusWithin() }
+
 	msgCol.
-		FillWidth().
-		AlignItems(ui.End).
-		Gap(theme.Space4).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.End), mygostyle.Gap(theme.Space4)).
 		Children(func() {
-			if isEditing {
+			isEditingFn := func() bool { return ts != nil && ts.EditingMsgID.Get() == msgID }
+			ui.Show(isEditingFn, func() {
 				theme.CardSurface(
-					ui.Column(c.Key("umsg-edit-card-"+msg.ID)).
-						FillWidth().
-						Padding(theme.Space12).
-						Gap(theme.Space8),
-					p,
-				).Radius(theme.ModalRadius).Children(func() {
-					theme.Prose.Apply(ui.TextArea(c.Key("umsg-editor-"+msg.ID), &ts.EditDraft).
-						FillWidth().
-						Lines(2, 6))
-					ui.Row(c).FillWidth().Justify(ui.End).Gap(theme.Space6).Children(func() {
-						if theme.Button(c, "umsg-edit-cancel-"+msg.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).Clicked() {
-							ts.EditingMsgID = ""
-							ts.EditDraft = ""
-						}
-						if theme.Button(c, "umsg-edit-save-"+msg.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save & Branch"}).Clicked() {
-							saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(ts.EditDraft))
-							ts.EditingMsgID = ""
-							ts.EditDraft = ""
-						}
+					ui.Column().Key("umsg-edit-card-"+msgID).
+						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12), mygostyle.Gap(theme.Space8)),
+					theme.Palette{},
+				).Style(mygostyle.Radius(theme.ModalRadius)).Children(func() {
+					var draftSig *ui.Signal[string]
+					if ts != nil {
+						draftSig = ts.EditDraft
+					} else {
+						draftSig = ui.NewSignal("")
+					}
+					ta := ui.TextArea(draftSig).Lines(2, 6)
+					theme.Prose.Apply(ta.Key("umsg-editor-" + msgID).Style(mygostyle.Width(mygostyle.Fill)))
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(theme.Space6)).Children(func() {
+						theme.Button("umsg-edit-cancel-"+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).
+							OnClick(func() {
+								if ts != nil {
+									ts.EditingMsgID.Set("")
+									ts.EditDraft.Set("")
+								}
+							})
+						theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save & Branch"}).
+							OnClick(func() {
+								draft := ""
+								if ts != nil {
+									draft = ts.EditDraft.Peek()
+								}
+								saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(draft))
+								if ts != nil {
+									ts.EditingMsgID.Set("")
+									ts.EditDraft.Set("")
+								}
+							})
 					})
 				})
-				return
-			}
+			}, func() {
+				// Card bubble capped at 77% width, its bottom-right corner tucked
+				// toward the speaker's side.
+				ui.Column().Key("umsg-bubble-" + msgID).
+					Style(
+						mygostyle.MaxWidth(mygostyle.Percent(77)),
+						mygostyle.Padding(theme.Space8, theme.Space16),
+						mygostyle.Gap(theme.Space6),
+						mygostyle.Background(func() mygostyle.Color { return pFn().Card }),
+						mygostyle.BorderWidth(theme.HairlineWidth),
+						mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
+						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
+					).
+					Children(func() {
+						ui.Show(func() bool {
+							m := msgFn()
+							return m != nil && strings.TrimSpace(m.Text) != ""
+						}, func() {
+							chatMarkdown(ts, true, func(mdOpts *markdown.Options) {
+								markdown.View(func() string {
+									m := msgFn()
+									if m == nil {
+										return ""
+									}
+									if ts != nil {
+										return ts.UserMarkdown.Text(msgID, m.Text)
+									}
+									return m.Text
+								}, mdOpts).Key("umsg-md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+							})
+						})
 
-			// Card bubble capped at 77% width, its bottom-right corner tucked
-			// toward the speaker's side.
-			ui.Column(c.Key("umsg-bubble-"+msg.ID)).
-				MaxWidthPercent(77).
-				Padding(theme.Space8, theme.Space16).
-				Gap(theme.Space6).
-				Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius).
-				Background(p.Card).
-				Border(theme.HairlineWidth, p.Border).
-				Children(func() {
-					if strings.TrimSpace(msg.Text) != "" {
-						markdown.View(c.Key("umsg-md-"+msg.ID), ts.UserMarkdown.Text(msg.ID, msg.Text), ts.UserMarkdownOpts)
-					}
-
-					// Image thumbnails, then chips for the other attachments
-					var chips []protocol.Attachment
-					thumbs := map[string]*ui.Bitmap{}
-					for _, att := range msg.Attachments {
-						if thumb := sentAttachmentThumb(st, att); thumb != nil {
-							thumbs[att.ID] = thumb
-						} else {
-							chips = append(chips, att)
-						}
-					}
-					if len(thumbs) > 0 {
-						ui.Row(c).Wrap().Gap(theme.Space6).Children(func() {
-							for _, att := range msg.Attachments {
-								if thumb := thumbs[att.ID]; thumb != nil {
-									renderSentAttachmentThumb(c, st, threadID, "umsg-thumb-"+msg.ID+"-"+att.ID, att, thumb, tk)
+						// Image thumbnails, then chips for the other attachments
+						ui.Dynamic(func() {
+							sentThumbsRev.Get()
+							m := msgFn()
+							if m == nil || len(m.Attachments) == 0 {
+								return
+							}
+							p := pFn()
+							var chips []protocol.Attachment
+							thumbs := map[string]*ui.Bitmap{}
+							for _, att := range m.Attachments {
+								if thumb := sentAttachmentThumbCtx(c, st, att); thumb != nil {
+									thumbs[att.ID] = thumb
+								} else {
+									chips = append(chips, att)
 								}
 							}
-						})
-					}
-					if len(chips) > 0 {
-						ui.Row(c).Wrap().Gap(theme.Space6).Children(func() {
-							for _, att := range chips {
-								a := att
-								chip := theme.ButtonFrame(c, "umsg-att-"+msg.ID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
-									Label(a.Filename)
-								chip.OnClick(func() { openAttachmentPane(st, threadID, a) })
-								chip.Children(func() {
-									theme.Icon(c, "doc.text", 12, p.TextMuted)
-									ui.Text(c, a.Filename).SingleLine()
+							if len(thumbs) > 0 {
+								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
+									for _, att := range m.Attachments {
+										if thumb := thumbs[att.ID]; thumb != nil {
+											renderSentAttachmentThumb(st, threadID, "umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn)
+										}
+									}
+								})
+							}
+							if len(chips) > 0 {
+								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
+									for _, att := range chips {
+										a := att
+										chip := theme.ButtonFrame("umsg-att-"+msgID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
+											Label(a.Filename)
+										chip.OnClick(func() { openAttachmentPane(st, threadID, a) })
+										chip.Children(func() {
+											theme.Icon("doc.text", 12, p.TextMuted)
+											ui.Text(a.Filename).Style(mygostyle.SingleLine(true))
+										})
+									}
 								})
 							}
 						})
-					}
+					})
+
+				ui.Show(func() bool {
+					m := msgFn()
+					return m != nil && m.SteerPending
+				}, func() {
+					renderPendingSteer(st, threadID, msgID)
 				})
 
-			if msg.SteerPending {
-				renderPendingSteer(c, st, threadID, msg.ID)
-			}
+				// Right-aligned strip below the bubble: actions, versions, time.
+				ui.Row().Key("umsg-actions-" + msgID).
+					Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).
+					Children(func() {
+						ui.Show(func() bool {
+							m := msgFn()
+							return m != nil && strings.TrimSpace(m.Text) != ""
+						}, func() {
+							hoverReveal(ghostAction(
+								"umsg-copy-"+msgID,
+								"Copy your message",
+								func() string {
+									if ts != nil && ts.CopiedMsgID.Get() == msgID {
+										return "Copied"
+									}
+									return "Copy"
+								},
+								"",
+								func() mygostyle.Color {
+									if ts != nil && ts.CopiedMsgID.Get() == msgID {
+										return pFn().SuccessInk
+									}
+									return mygostyle.Color{}
+								},
+								func() {
+									m := ui.Untrack(msgFn)
+									if m == nil {
+										return
+									}
+									c.Clipboard().SetText(m.Text)
+									if ts != nil {
+										ts.CopiedMsgID.Set(msgID)
+									}
+									st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+								},
+							), revealFn)
+						})
 
-			// Right-aligned strip below the bubble: actions, versions, time.
-			ui.Row(c.Key("umsg-actions-" + msg.ID)).
-				AlignItems(ui.Center).
-				Gap(theme.Space2).
-				Children(func() {
-					if strings.TrimSpace(msg.Text) != "" {
-						copyLbl, ink := "Copy", ui.Color{}
-						if ts.CopiedMsgID == msg.ID {
-							copyLbl, ink = "Copied", p.SuccessInk
+						if !state.IsPendingLaunchID(threadID) {
+							hoverReveal(ghostAction("umsg-edit-"+msgID, "Edit", "Edit", "", nil, func() {
+								m := ui.Untrack(msgFn)
+								if m == nil || ts == nil {
+									return
+								}
+								ts.EditingMsgID.Set(msgID)
+								ts.EditDraft.Set(m.Text)
+							}), revealFn)
+							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", "Retry", "", nil, func() {
+								retryMessage(st, threadID, msgID)
+							}), revealFn)
+							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, "Fork here", "", nil, func() {
+								forkThread(st, threadID, msgID)
+							}), revealFn).Tooltip("Fork thread from this message")
 						}
-						hoverReveal(ghostAction(c, "umsg-copy-"+msg.ID, "Copy your message", copyLbl, "", ink, func() {
-							c.Services().WriteClipboard(msg.Text)
-							ts.CopiedMsgID = msg.ID
-							st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-						}), reveal)
-					}
 
-					if !state.IsPendingLaunchID(threadID) {
-						hoverReveal(ghostAction(c, "umsg-edit-"+msg.ID, "Edit", "Edit", "", ui.Color{}, func() {
-							ts.EditingMsgID = msg.ID
-							ts.EditDraft = msg.Text
-						}), reveal)
-						hoverReveal(ghostAction(c, "umsg-retry-"+msg.ID, "Retry", "Retry", "", ui.Color{}, func() {
-							retryMessage(st, threadID, msg.ID)
-						}), reveal)
-						hoverReveal(ghostAction(c, "umsg-fork-"+msg.ID, "Fork from "+msg.ID, "Fork here", "", ui.Color{}, func() {
-							forkThread(st, threadID, msg.ID)
-						}), reveal).Tooltip("Fork thread from this message")
-					}
-
-					// Branch version switcher < 1/2 >
-					if totalVersions > 1 {
-						versionStep := func(key, label, icon string, enabled bool, to int) {
-							b := theme.Button(c, key+msg.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: label, Disabled: !enabled})
-							if b.Clicked() {
-								switchMessageVersion(st, threadID, msgIdx, to)
+						// Branch version switcher < 1/2 >
+						ui.Dynamic(func() {
+							activeVer, totalVersions := versionInfo()
+							if totalVersions <= 1 {
+								return
 							}
-						}
-						versionStep("ver-prev-", "Previous version", "chevron.left", activeVer > 1, activeVer-1)
-						theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d/%d", activeVer, totalVersions), p.TextMuted)).SingleLine()
-						versionStep("ver-next-", "Next version", "chevron.right", activeVer < totalVersions, activeVer+1)
-					}
+							p := pFn()
+							versionStep := func(key, label, icon string, enabled bool, to int) {
+								b := theme.Button(key+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: label, Disabled: !enabled})
+								if enabled {
+									b.OnClick(func() {
+										switchMessageVersion(st, threadID, msgIdx, to)
+									})
+								}
+							}
+							versionStep("ver-prev-", "Previous version", "chevron.left", activeVer > 1, activeVer-1)
+							theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", activeVer, totalVersions), p.TextMuted)).Style(mygostyle.SingleLine(true))
+							versionStep("ver-next-", "Next version", "chevron.right", activeVer < totalVersions, activeVer+1)
+						})
 
-					if !msg.CreatedAt.IsZero() {
-						theme.Tabular(theme.Label(c, theme.Small, msg.CreatedAt.Format("15:04"), p.TextFaint)).
-							Padding(0, theme.Space6).
-							SingleLine()
-					}
-				})
+						if !initMsg.CreatedAt.IsZero() {
+							theme.Tabular(theme.Small.Apply(ui.Text(initMsg.CreatedAt.Format("15:04")))).
+								Style(
+									mygostyle.TextColor(func() mygostyle.Color { return pFn().TextFaint }),
+									mygostyle.Padding(0, theme.Space6),
+									mygostyle.SingleLine(true),
+								)
+						}
+					})
+			})
 		})
 }
 
@@ -1512,6 +1851,7 @@ func switchMessageVersion(st *state.AppState, threadID string, msgIdx, newVersio
 	}
 	msg.UpdatedAt = time.Now()
 	st.ActiveMessages[threadID] = msgs
+	st.Touch(state.DomainMessages)
 
 	msgID := msg.ID
 	runBackend(st, func(ctx context.Context) error {
@@ -1528,6 +1868,7 @@ func switchMessageVersion(st *state.AppState, threadID string, msgIdx, newVersio
 		if msgIdx < len(cur) && cur[msgIdx].ID == msgID {
 			cur[msgIdx] = prevMsg
 			st.ActiveMessages[threadID] = cur
+			st.Touch(state.DomainMessages)
 		}
 		st.PushToast(state.ToastError, "Failed to switch version", err.Error())
 	})
@@ -1562,6 +1903,7 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 	msg.Text = newText
 	msg.UpdatedAt = now
 	st.ActiveMessages[threadID] = msgs
+	st.Touch(state.DomainMessages)
 
 	msgID := msg.ID
 	runBackend(st, func(ctx context.Context) error {
@@ -1578,6 +1920,7 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 		if msgIdx < len(cur) && cur[msgIdx].ID == msgID {
 			cur[msgIdx] = prevMsg
 			st.ActiveMessages[threadID] = cur
+			st.Touch(state.DomainMessages)
 		}
 		st.PushToast(state.ToastError, "Failed to edit message", err.Error())
 	})
@@ -1589,6 +1932,7 @@ func retryMessage(st *state.AppState, threadID, msgID string) {
 		prevStatus = th.Status
 	}
 	delete(st.ThreadErrors, threadID)
+	st.Touch(state.DomainData)
 	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
 	runBackend(st, func(ctx context.Context) error {
@@ -1607,6 +1951,7 @@ func retryMessage(st *state.AppState, threadID, msgID string) {
 			st.ThreadErrors = make(map[string]string)
 		}
 		st.ThreadErrors[threadID] = err.Error()
+		st.Touch(state.DomainData)
 		st.PushToast(state.ToastError, "Retry failed", err.Error())
 	})
 }
@@ -1657,121 +2002,190 @@ func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string
 }
 
 func renderThreadErrorBanner(
-	c *ui.Context,
 	st *state.AppState,
 	cs *composerState,
-	th *protocol.Thread,
 	threadID string,
 ) {
-	p := threadPalette(c, st)
-	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
-
-	title := "Thread error"
-	deleteLabel := "Delete Thread"
-	if isCaptain {
-		title = "Captain failed"
-		deleteLabel = "Delete Captain"
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
 	}
 
-	errMsg := ""
-	if th != nil {
-		errMsg = st.ThreadErrorMessage(*th)
-	}
-	detail := errMsg
-	if detail == "" {
-		detail = "The last run exited with an error."
-	}
-	hint := state.ErrorRecoveryHint(errMsg)
-	needsModels := state.ErrorNeedsModelsSettings(errMsg)
-
-	ui.Column(c.Key("chat-err-banner-" + threadID)).
-		FillWidth().
-		Padding(theme.Space12).
-		Gap(theme.Space6).
-		Radius(theme.CardRadius).
-		Background(p.DangerSoft).
-		Shrink(0).
+	ui.Column().Key("chat-err-banner-"+threadID).
+		Style(
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.Padding(theme.Space12),
+			mygostyle.Gap(theme.Space6),
+			mygostyle.Radius(theme.CardRadius),
+			mygostyle.Background(func() mygostyle.Color { return pFn().DangerSoft }),
+			mygostyle.NoShrink(true),
+		).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk).Shrink(0)
-				theme.Label(c, theme.BodyStrong, title, p.DangerInk).SingleLine()
-			})
-			ui.Column(c).FillWidth().Gap(theme.Space2).Padding(0, 0, 0, theme.IconControl+theme.Space8).Children(func() {
-				theme.Label(c, theme.Body, detail, p.Text)
-				theme.Label(c, theme.Small, hint, p.TextSecondary)
-			})
+			ui.Dynamic(func() {
+				if st != nil {
+					st.Track(state.DomainData, state.DomainThreads)
+				}
+				var th *protocol.Thread
+				if st != nil {
+					th, _ = st.FindThread(threadID)
+				}
+				p := pFn()
+				isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
 
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(theme.Space4).Padding(theme.Space2, 0, 0, theme.IconControl).Children(func() {
-				if theme.Button(c, "chat-err-retry-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).Clicked() {
-					retryFailedThread(st, cs, th, threadID)
+				title := "Thread error"
+				deleteLabel := "Delete Thread"
+				if isCaptain {
+					title = "Captain failed"
+					deleteLabel = "Delete Captain"
 				}
-				if needsModels {
-					if theme.Button(c, "chat-err-models-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "gearshape", Label: "Models & Providers"}).Clicked() {
-						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+
+				errMsg := ""
+				if st != nil && th != nil {
+					errMsg = st.ThreadErrorMessage(*th)
+				}
+				detail := errMsg
+				if detail == "" {
+					detail = "The last run exited with an error."
+				}
+				hint := state.ErrorRecoveryHint(errMsg)
+				needsModels := state.ErrorNeedsModelsSettings(errMsg)
+
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk).Style(mygostyle.NoShrink(true))
+					theme.Label(theme.BodyStrong, title, p.DangerInk).Style(mygostyle.SingleLine(true))
+				})
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2), mygostyle.Padding(0, 0, 0, theme.IconControl+theme.Space8)).Children(func() {
+					theme.Label(theme.Body, detail, p.Text)
+					theme.Label(theme.Small, hint, p.TextSecondary)
+				})
+
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4), mygostyle.Padding(theme.Space2, 0, 0, theme.IconControl)).Children(func() {
+					theme.Button("chat-err-retry-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).
+						OnClick(func() {
+							retryFailedThread(st, cs, th, threadID)
+						})
+					if needsModels {
+						theme.Button("chat-err-models-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "gearshape", Label: "Models & Providers"}).
+							OnClick(func() {
+								st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+							})
 					}
-				}
-				if theme.Button(c, "chat-err-delete-"+threadID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "trash", Label: deleteLabel}).Clicked() {
-					deleteFailedThread(st, th, threadID)
-				}
+					theme.Button("chat-err-delete-"+threadID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "trash", Label: deleteLabel}).
+						OnClick(func() {
+							deleteFailedThread(st, th, threadID)
+						})
+				})
 			})
 		})
 }
 
 func renderAgentMessage(
-	c *ui.Context,
 	st *state.AppState,
 	ts *chatViewState,
 	threadID string,
-	msg protocol.Message,
-	services ui.Services,
+	msgIdx int,
+	c *ui.Context,
 ) {
-	p := theme.Current(c)
-	streaming := msg.Status == "streaming"
+	msgFn := func() *protocol.Message {
+		if st == nil {
+			return nil
+		}
+		st.Track(state.DomainMessages)
+		msgs := st.MessagesFor(threadID)
+		if msgIdx < 0 || msgIdx >= len(msgs) {
+			return nil
+		}
+		m := msgs[msgIdx]
+		return &m
+	}
+	initMsg := ui.Untrack(msgFn)
+	if initMsg == nil {
+		return
+	}
+	msgID := initMsg.ID
+	mountedText := initMsg.Text
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
 
 	// Flat, unboxed markdown with a quiet footer. The model and token count
 	// stay; the actions show while the message is hovered or holds the focus.
-	row := ui.Column(c.Key("amsg-" + msg.ID))
-	reveal := row.Hovered() || row.FocusWithin()
-	// A row mounted fresh (thread opened, switched back to, or scrolled into
-	// view) shows the text a streaming message already has at once; only text
-	// arriving while the row stays mounted is revealed.
-	live := ui.Local(row, liveRevealKey{}, func() bool { return false })
+	hovered := ui.NewSignal(false)
+	row := ui.Column().Key("amsg-" + msgID).OnHover(hovered.Set)
+	revealFn := func() bool { return hovered.Get() || row.FocusWithin() }
+
 	row.
-		FillWidth().
-		Gap(theme.Space8).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			if strings.TrimSpace(msg.Reasoning) != "" {
-				reasonKey := msg.ID
+			ui.Show(func() bool {
+				m := msgFn()
+				return m != nil && strings.TrimSpace(m.Reasoning) != ""
+			}, func() {
+				reasonKey := msgID
 				if reasonKey == "" {
 					reasonKey = "reasoning"
 				}
-				renderThinking(c, "amsg-reason-"+reasonKey, msg.Reasoning, ts.reasonOpenPtr(reasonKey))
-			}
-
-			// Flat unboxed Markdown body. Stream and View share one key so a
-			// settling message finishes its reveal in place, and a fresh row
-			// starts with View so existing text is not replayed.
-			if msg.Text != "" {
-				mdKey := c.Key("md-" + msg.ID)
-				if streaming && *live {
-					markdown.Stream(mdKey, msg.Text, ts.MarkdownOpts).FillWidth()
-				} else {
-					markdown.View(mdKey, msg.Text, ts.MarkdownOpts).FillWidth()
+				var openSig *ui.Signal[bool]
+				if ts != nil {
+					openSig = ts.reasonOpen(reasonKey)
 				}
-			}
-			if streaming {
-				*live = true
-			}
+				renderThinking("amsg-reason-"+reasonKey, func() string {
+					if m := msgFn(); m != nil {
+						return m.Reasoning
+					}
+					return ""
+				}, openSig, pFn)
+			})
+
+			// Flat unboxed Markdown body. Stream parses incrementally as
+			// deltas arrive and settles smoothly when streaming completes.
+			ui.Show(func() bool {
+				m := msgFn()
+				return m != nil && m.Text != ""
+			}, func() {
+				chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
+					markdown.Stream(
+						func() string {
+							if m := msgFn(); m != nil {
+								return m.Text
+							}
+							return ""
+						},
+						func() bool {
+							m := msgFn()
+							if m == nil || m.Status != "streaming" {
+								return true
+							}
+							return m.Text == mountedText
+						},
+						mdOpts,
+					).Key("md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+				})
+			})
 
 			// Clickable file & PR chips extracted from message Parts
-			var refChips []protocol.ContentPart
-			for _, pt := range msg.Parts {
-				if pt.Path != "" || pt.Type == "drive_ref" || pt.Type == "diff_ref" || pt.Type == "mention" {
-					refChips = append(refChips, pt)
+			ui.Dynamic(func() {
+				m := msgFn()
+				if m == nil {
+					return
 				}
-			}
-			if len(refChips) > 0 {
-				ui.Row(c.Key("amsg-chips-" + msg.ID)).FillWidth().Wrap().Gap(theme.Space6).Children(func() {
+				var refChips []protocol.ContentPart
+				for _, pt := range m.Parts {
+					if pt.Path != "" || pt.Type == "drive_ref" || pt.Type == "diff_ref" || pt.Type == "mention" {
+						refChips = append(refChips, pt)
+					}
+				}
+				if len(refChips) == 0 {
+					return
+				}
+				p := pFn()
+				ui.Row().Key("amsg-chips-"+msgID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
 					for i, pt := range refChips {
 						part := pt
 						lbl := part.Path
@@ -1787,7 +2201,7 @@ func renderAgentMessage(
 						} else if part.Type == "diff_ref" {
 							icon = "doc.on.doc"
 						}
-						chip := theme.ButtonFrame(c, fmt.Sprintf("amsg-chip-%s-%d", msg.ID, i), theme.ButtonSecondary, theme.SizeCompact, false).
+						chip := theme.ButtonFrame(fmt.Sprintf("amsg-chip-%s-%d", msgID, i), theme.ButtonSecondary, theme.SizeCompact, false).
 							Label(lbl)
 						chip.OnClick(func() {
 							switch part.Type {
@@ -1800,98 +2214,134 @@ func renderAgentMessage(
 							}
 						})
 						chip.Children(func() {
-							theme.Icon(c, icon, 12, p.TextMuted)
-							theme.Label(c, theme.Mono, lbl, p.TextSecondary).SingleLine()
+							theme.Icon(icon, 12, p.TextMuted)
+							theme.Label(theme.Mono, lbl, p.TextSecondary).Style(mygostyle.SingleLine(true))
 						})
 					}
 				})
-			}
+			})
 
 			// Footer: live state, the model and tokens, then the actions,
 			// which show while the message is hovered or holds the focus.
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Padding(0, theme.Space6, 0, 0).Children(func() {
-					if streaming {
-						theme.ThinkingDots(c, 8, p.AccentInk)
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).Children(func() {
+				ui.Dynamic(func() {
+					m := msgFn()
+					if m == nil {
+						return
 					}
-					if msg.Status == "aborted" {
-						theme.TonalChip(c, theme.ToneWarning, "Stopped")
-					}
-					if msg.ModelID != "" {
-						theme.Label(c, theme.Small, modelDisplayName(st, "", msg.ModelID), p.TextFaint).SingleLine()
-					}
-					if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
-						theme.Tabular(theme.Label(c, theme.Small, formatCompactTokens(msg.Usage.TotalTokens)+" tok", p.TextFaint)).SingleLine()
-					}
+					p := pFn()
+					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
+						if m.Status == "streaming" {
+							theme.ThinkingDots(8, p.AccentInk)
+						}
+						if m.Status == "aborted" {
+							theme.TonalChip(theme.ToneWarning, "Stopped")
+						}
+						if m.ModelID != "" {
+							theme.Label(theme.Small, modelDisplayName(st, "", m.ModelID), p.TextFaint).Style(mygostyle.SingleLine(true))
+						}
+						if m.Usage != nil && m.Usage.TotalTokens > 0 {
+							theme.Tabular(theme.Label(theme.Small, formatCompactTokens(m.Usage.TotalTokens)+" tok", p.TextFaint)).Style(mygostyle.SingleLine(true))
+						}
+					})
 				})
 
-				if strings.TrimSpace(msg.Text) != "" {
-					copyLbl, icon, ink := "Copy", "doc.on.doc", ui.Color{}
-					if ts.CopiedMsgID == msg.ID {
-						copyLbl, icon, ink = "Copied", "checkmark", p.SuccessInk
-					}
-					hoverReveal(ghostAction(c, "amsg-copy-"+msg.ID, "Copy message", copyLbl, icon, ink, func() {
-						services.WriteClipboard(msg.Text)
-						ts.CopiedMsgID = msg.ID
+				ui.Show(func() bool {
+					m := msgFn()
+					return m != nil && strings.TrimSpace(m.Text) != ""
+				}, func() {
+					copyFn := func() {
+						m := ui.Untrack(msgFn)
+						if m == nil {
+							return
+						}
+						c.Clipboard().SetText(m.Text)
+						if ts != nil {
+							ts.CopiedMsgID.Set(msgID)
+						}
 						st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-					}), reveal)
-					hoverReveal(ghostAction(c, "amsg-quote-"+msg.ID, "Add message to chat", "Add to chat", "text.quote", ui.Color{}, func() {
-						st.AddToChat(threadID, msg.Text)
-					}), reveal)
-				}
+					}
+					ui.Show(func() bool { return ts != nil && ts.CopiedMsgID.Get() == msgID }, func() {
+						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", "Copied", "checkmark", func() mygostyle.Color { return pFn().SuccessInk }, copyFn), revealFn)
+					}, func() {
+						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", "Copy", "doc.on.doc", nil, copyFn), revealFn)
+					})
+					hoverReveal(ghostAction("amsg-quote-"+msgID, "Add message to chat", "Add to chat", "text.quote", nil, func() {
+						m := ui.Untrack(msgFn)
+						if m == nil {
+							return
+						}
+						st.AddToChat(threadID, m.Text)
+					}), revealFn)
+				})
 			})
 		})
 }
 
 // renderThinking is the reasoning disclosure: one quiet row that opens to the
 // text beside a hairline.
-func renderThinking(c *ui.Context, key, text string, open *bool) {
-	p := theme.Current(c)
-	ui.Column(c.Key(key)).FillWidth().Gap(theme.Space6).Children(func() {
-		hdr := ui.ButtonBase(c.Key(key+"-toggle")).
-			AlignSelf(ui.Start).
-			Height(theme.SizeCompact.Height()).
-			Padding(0, theme.Space6, 0, 0).
-			Gap(theme.Space4).
-			AlignItems(ui.Center).
-			Radius(theme.ControlRadius).
-			Cursor(ui.CursorPointer).
-			Label("Thinking").
-			Expanded(*open)
-		fg := p.TextMuted
-		if hdr.Hovered() {
-			fg = p.TextSecondary
-		}
-		hdr.OnClick(func() { *open = !*open })
-		hdr.Children(func() {
-			chev := "chevron.right"
-			if *open {
-				chev = "chevron.down"
+func renderThinking(key string, textFn func() string, open *ui.Signal[bool], pFn func() theme.Palette) {
+	isOpen := func() bool { return open != nil && open.Get() }
+	ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() {
+		hovered := ui.NewSignal(false)
+		fgFn := func() mygostyle.Color {
+			p := pFn()
+			if hovered.Get() {
+				return p.TextSecondary
 			}
-			theme.Icon(c, chev, 10, fg)
-			theme.Label(c, theme.Small, "Thinking", fg).SingleLine()
-		})
-		if *open {
-			ui.Column(c).
-				FillWidth().
-				Padding(theme.Space2, 0, theme.Space2, theme.Space12).
-				BorderStartWidth(theme.HairlineWidth).
-				BorderColor(p.Border).
-				Children(func() {
-					theme.Label(c, theme.Body, text, p.TextSecondary).LineHeight(1.5)
-				})
+			return p.TextMuted
 		}
+		hdr := ui.ButtonBase().Key(key + "-toggle").
+			Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Height(theme.SizeCompact.Height()), mygostyle.Padding(0, theme.Space6, 0, 0), mygostyle.Gap(theme.Space4), mygostyle.Align(mygostyle.Center), mygostyle.Radius(theme.ControlRadius), mygostyle.Cursor(mygostyle.CursorPointer)).
+			Label("Thinking").
+			Expanded(isOpen).
+			OnHover(hovered.Set)
+		hdr.OnClick(func() {
+			if open != nil {
+				open.Set(!open.Peek())
+			}
+		})
+		hdr.Children(func() {
+			ui.Dynamic(func() {
+				chev := "chevron.right"
+				if isOpen() {
+					chev = "chevron.down"
+				}
+				theme.Icon(chev, 10, fgFn())
+			})
+			theme.Small.Apply(ui.Text("Thinking")).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
+		})
+		ui.Show(isOpen, func() {
+			ui.Column().
+				Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.Padding(theme.Space2, 0, theme.Space2, theme.Space12),
+					mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
+					mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
+				).
+				Children(func() {
+					theme.Body.Apply(ui.Text(textFn)).Style(
+						mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }),
+						mygostyle.LineHeight(1.5),
+					)
+				})
+		})
 	})
 }
 
 func renderActivityCluster(
-	c *ui.Context,
 	st *state.AppState,
 	ts *chatViewState,
 	threadID, clusterKey string,
 	items []protocol.TurnItem,
 ) {
-	p := theme.Current(c)
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
 	runningCount, failedCount := 0, 0
 	var totalMs int64
 	for _, it := range items {
@@ -1905,7 +2355,11 @@ func renderActivityCluster(
 	}
 
 	// Default collapsed; expand only when explicitly toggled by the user.
-	expanded := ts != nil && ts.ExpandedCluster[clusterKey]
+	var openSig *ui.Signal[bool]
+	if ts != nil {
+		openSig = ts.clusterOpen(clusterKey)
+	}
+	isOpen := func() bool { return openSig != nil && openSig.Get() }
 
 	summary := fmt.Sprintf("%d tool action", len(items))
 	if len(items) != 1 {
@@ -1920,77 +2374,91 @@ func renderActivityCluster(
 		summary += fmt.Sprintf(" · %s", formatDurationMs(totalMs))
 	}
 
-	ui.Column(c.Key(clusterKey)).
-		FillWidth().
-		Gap(theme.Space8).
+	ui.Column().Key(clusterKey).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			// A quiet centered summary that discloses the actions.
-			ui.Row(c.Key(clusterKey + "-line")).
-				FillWidth().
-				Justify(ui.Center).
+			ui.Row().Key(clusterKey+"-line").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center)).
 				Children(func() {
-					hdr := ui.ButtonBase(c.Key(clusterKey+"-hdr")).
-						Height(theme.SizeCompact.Height()).
-						Padding(0, theme.Space8).
-						Radius(theme.ControlRadius).
-						AlignItems(ui.Center).
-						Gap(theme.Space6).
-						Cursor(ui.CursorPointer).
-						Transition(theme.HoverFade).
-						Label(summary).
-						Expanded(expanded)
-					fg := p.TextMuted
-					if hdr.Hovered() {
-						hdr.Background(p.Hover)
-						fg = p.TextSecondary
+					hovered := ui.NewSignal(false)
+					fgFn := func() mygostyle.Color {
+						p := pFn()
+						if hovered.Get() {
+							return p.TextSecondary
+						}
+						return p.TextMuted
 					}
+					hdr := ui.ButtonBase().Key(clusterKey+"-hdr").
+						Style(
+							mygostyle.Height(theme.SizeCompact.Height()),
+							mygostyle.Padding(0, theme.Space8),
+							mygostyle.Radius(theme.ControlRadius),
+							mygostyle.Align(mygostyle.Center),
+							mygostyle.Gap(theme.Space6),
+							mygostyle.Cursor(mygostyle.CursorPointer),
+							mygostyle.Background(func() mygostyle.Color {
+								if hovered.Get() {
+									return pFn().Hover
+								}
+								return mygostyle.Transparent
+							}),
+							theme.HoverFade,
+						).
+						Label(summary).
+						Expanded(isOpen).
+						OnHover(hovered.Set)
 					hdr.OnClick(func() {
-						if ts != nil {
-							if ts.ExpandedCluster == nil {
-								ts.ExpandedCluster = make(map[string]bool)
-							}
-							ts.ExpandedCluster[clusterKey] = !expanded
+						if openSig != nil {
+							openSig.Set(!openSig.Peek())
 						}
 					})
 					hdr.Children(func() {
-						switch {
-						case runningCount > 0:
-							theme.Spinner(c, 12, p.AccentInk)
-						case failedCount > 0:
-							theme.Icon(c, "exclamationmark.triangle", 12, p.DangerInk)
-						default:
-							theme.Icon(c, "checkmark", 12, fg)
-						}
-						theme.Tabular(theme.Label(c, theme.Small, summary, fg)).SingleLine()
-						chev := "chevron.right"
-						if expanded {
-							chev = "chevron.down"
-						}
-						theme.Icon(c, chev, 10, p.TextFaint)
+						ui.Dynamic(func() {
+							p := pFn()
+							switch {
+							case runningCount > 0:
+								theme.Spinner(12, p.AccentInk)
+							case failedCount > 0:
+								theme.Icon("exclamationmark.triangle", 12, p.DangerInk)
+							default:
+								theme.Icon("checkmark", 12, fgFn())
+							}
+						})
+						theme.Tabular(theme.Small.Apply(ui.Text(summary))).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
+						ui.Dynamic(func() {
+							chev := "chevron.right"
+							if isOpen() {
+								chev = "chevron.down"
+							}
+							theme.Icon(chev, 10, pFn().TextFaint)
+						})
 					})
 				})
 
-			if expanded {
-				ui.Column(c.Key(clusterKey + "-items")).
-					FillWidth().
+			ui.Show(isOpen, func() {
+				ui.Column().Key(clusterKey + "-items").
+					Style(mygostyle.Width(mygostyle.Fill)).
 					Children(func() {
 						// The rail runs from the first node to the last; each node
 						// covers it with the panel color.
 						if len(items) > 1 {
 							half := theme.SizeDefault.Height() / 2
-							ui.Box(c).
-								Absolute().
-								Left((toolRailWidth - theme.HairlineWidth) / 2).
-								Top(half).
-								Bottom(half).
-								Width(theme.HairlineWidth).
-								Background(p.Border)
+							ui.Box().
+								Style(
+									mygostyle.Position(mygostyle.Absolute),
+									mygostyle.Left((toolRailWidth-theme.HairlineWidth)/2),
+									mygostyle.Top(half),
+									mygostyle.Bottom(half),
+									mygostyle.Width(theme.HairlineWidth),
+									mygostyle.Background(func() mygostyle.Color { return pFn().Border }),
+								)
 						}
 						for i, item := range items {
-							renderToolRow(c, st, ts, threadID, item, i == len(items)-1)
+							renderToolRow(st, ts, threadID, item, i == len(items)-1)
 						}
 					})
-			}
+			})
 		})
 }
 
@@ -1998,8 +2466,16 @@ func renderActivityCluster(
 // on a vertical hairline.
 const toolRailWidth float32 = 20
 
-func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
-	p := theme.Current(c)
+func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	p := ui.Untrack(pFn)
+
 	title := item.Title
 	if title == "" {
 		title = item.ToolName
@@ -2008,12 +2484,23 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 		title = string(item.Kind)
 	}
 
-	liveOut := st.CommandOutputs[item.ID]
-	if liveOut == "" {
-		liveOut = item.OutputPreview
+	liveOutFn := func() string {
+		if st != nil {
+			st.Track(state.DomainData)
+			if s := st.CommandOutputs[item.ID]; s != "" {
+				return s
+			}
+		}
+		return item.OutputPreview
 	}
-	hasOutput := liveOut != "" || item.Error != "" || item.JournalLength > 0
-	showOut := ts != nil && ts.ExpandedToolOut[item.ID]
+	hasOutputFn := func() bool {
+		return liveOutFn() != "" || item.Error != "" || item.JournalLength > 0
+	}
+	var showOutSig *ui.Signal[bool]
+	if ts != nil {
+		showOutSig = ts.toolOutOpen(item.ID)
+	}
+	isOutOpen := func() bool { return showOutSig != nil && showOutSig.Get() }
 	lineH := theme.SizeDefault.Height()
 	// A touched path that is also the argument opens from the argument
 	// itself rather than from a second chip below it.
@@ -2027,156 +2514,189 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 		})
 	}
 
-	ui.Row(c.Key("trow-" + item.ID)).
-		FillWidth().
-		AlignItems(ui.Stretch).
-		Gap(theme.Space8).
+	ui.Row().Key("trow-"+item.ID).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Stretch), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			// The action's node on the rail.
-			ui.Column(c).Width(toolRailWidth).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Row(c).Size(theme.IconRow, theme.IconRow).Margin((lineH-theme.IconRow)/2, 0).Center().Radius(theme.PillRadius).Background(p.Canvas).Children(func() {
-					if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
-						theme.Spinner(c, 12, p.AccentInk)
-					} else {
-						icon, col := toolKindMeta(item.Kind, item.Phase, p)
-						theme.Icon(c, icon, theme.IconControl, col)
-					}
-				})
+			ui.Column().Style(mygostyle.Width(toolRailWidth), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+				ui.Row().
+					Style(
+						mygostyle.Width(theme.IconRow),
+						mygostyle.Height(theme.IconRow),
+						mygostyle.Margin((lineH-theme.IconRow)/2, 0),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.Justify(mygostyle.Center),
+						mygostyle.Radius(theme.PillRadius),
+						mygostyle.Background(func() mygostyle.Color { return pFn().Canvas }),
+					).
+					Children(func() {
+						if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
+							theme.Spinner(12, p.AccentInk)
+						} else {
+							icon, col := toolKindMeta(item.Kind, item.Phase, p)
+							theme.Icon(icon, theme.IconControl, col)
+						}
+					})
 			})
 
-			body := ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space4)
+			body := ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(theme.Space4))
 			if !last {
-				body.Padding(0, 0, theme.Space2, 0)
+				body.Style(mygostyle.Padding(0, 0, theme.Space2, 0))
 			}
 			body.Children(func() {
-				ui.Row(c).FillWidth().MinHeight(lineH).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-						theme.Label(c, theme.BodyStrong, title, p.Text).SingleLine().Shrink(0)
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(lineH), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+						theme.Label(theme.BodyStrong, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 						switch {
 						case argPath >= 0:
 							path := item.InputSummary
-							arg := ui.ButtonBase(c.Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, argPath))).
-								Shrink(1).
-								MinWidth(0).
-								Padding(theme.Space2, theme.Space4).
-								Radius(theme.KbdRadius).
-								Cursor(ui.CursorPointer).
-								Transition(theme.HoverFade).
-								Label("Open " + path)
-							fg := p.TextMuted
-							if arg.Hovered() {
-								arg.Background(p.Hover)
-								fg = p.TextSecondary
-							}
+							hovered := ui.NewSignal(false)
+							arg := ui.ButtonBase().Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, argPath)).
+								Style(
+									mygostyle.Shrink(1),
+									mygostyle.MinWidth(0),
+									mygostyle.Padding(theme.Space2, theme.Space4),
+									mygostyle.Radius(theme.KbdRadius),
+									mygostyle.Cursor(mygostyle.CursorPointer),
+									mygostyle.Background(func() mygostyle.Color {
+										if hovered.Get() {
+											return pFn().Hover
+										}
+										return mygostyle.Transparent
+									}),
+									theme.HoverFade,
+								).
+								Label("Open " + path).
+								OnHover(hovered.Set)
 							arg.OnClick(func() { openPath(path) })
 							arg.Children(func() {
-								theme.Label(c, theme.Mono, path, fg).SingleLine()
+								theme.Mono.Apply(ui.Text(path)).Style(
+									mygostyle.TextColor(func() mygostyle.Color {
+										p := pFn()
+										if hovered.Get() {
+											return p.TextSecondary
+										}
+										return p.TextMuted
+									}),
+									mygostyle.SingleLine(true),
+								)
 							})
 						case item.InputSummary != "" && item.InputSummary != title:
-							theme.Label(c, theme.Mono, item.InputSummary, p.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+							theme.Label(theme.Mono, item.InputSummary, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 						}
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
 						if item.ExitCode != nil && *item.ExitCode != 0 {
-							theme.TonalChip(c, theme.ToneDanger, "exit "+strconv.Itoa(*item.ExitCode))
+							theme.TonalChip(theme.ToneDanger, "exit "+strconv.Itoa(*item.ExitCode))
 						} else if item.ExitCode == nil && item.Phase == protocol.TurnPhaseFailed {
-							theme.TonalChip(c, theme.ToneDanger, string(item.Phase))
+							theme.TonalChip(theme.ToneDanger, string(item.Phase))
 						}
 						if item.DurationMs > 0 {
-							theme.Tabular(theme.Label(c, theme.Small, formatDurationMs(item.DurationMs), p.TextMuted)).
-								TextAlign(ui.End).
-								MinWidth(44).
-								SingleLine()
+							theme.Tabular(theme.Label(theme.Small, formatDurationMs(item.DurationMs), p.TextMuted)).
+								Style(mygostyle.TextAlign(mygostyle.End), mygostyle.MinWidth(44), mygostyle.SingleLine(true))
 						}
-						if hasOutput {
-							lbl, chev := "Output", "chevron.right"
-							if showOut {
-								lbl, chev = "Hide", "chevron.down"
-							}
-							ghostAction(c, "trow-out-btn-"+item.ID, lbl+" "+title, lbl, chev, ui.Color{}, func() {
-								if ts != nil {
-									if ts.ExpandedToolOut == nil {
-										ts.ExpandedToolOut = make(map[string]bool)
+						ui.Show(hasOutputFn, func() {
+							ui.Show(isOutOpen, func() {
+								ghostAction("trow-out-btn-"+item.ID, "Hide "+title, "Hide", "chevron.down", nil, func() {
+									if showOutSig != nil {
+										showOutSig.Set(false)
 									}
-									ts.ExpandedToolOut[item.ID] = !showOut
-								}
+								})
+							}, func() {
+								ghostAction("trow-out-btn-"+item.ID, "Output "+title, "Output", "chevron.right", nil, func() {
+									if showOutSig != nil {
+										showOutSig.Set(true)
+									}
+								})
 							})
-						}
+						})
 					})
 				})
 
 				// Touched files, each opening in a file pane.
 				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
-					ui.Row(c).FillWidth().Wrap().Gap(theme.Space4).Children(func() {
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
 						for i, tp := range item.TouchedPaths {
 							if i == argPath {
 								continue
 							}
 							path := tp
-							chip := theme.ButtonFrame(c, fmt.Sprintf("trow-fp-%s-%d", item.ID, i), theme.ButtonGhost, theme.SizeCompact, false).
-								Background(p.Hover).
+							chip := theme.ButtonFrame(fmt.Sprintf("trow-fp-%s-%d", item.ID, i), theme.ButtonGhost, theme.SizeCompact, false).
+								Style(mygostyle.Background(func() mygostyle.Color { return pFn().Hover })).
 								Label("Open " + path)
 							chip.OnClick(func() { openPath(path) })
 							chip.Children(func() {
-								theme.Icon(c, "doc.text", 12, p.TextMuted)
-								theme.Label(c, theme.Mono, path, p.TextSecondary).SingleLine()
+								theme.Icon("doc.text", 12, p.TextMuted)
+								theme.Label(theme.Mono, path, p.TextSecondary).Style(mygostyle.SingleLine(true))
 							})
 						}
 					})
 				}
 
 				// Expandable live command output tail on the code surface.
-				if showOut {
-					ui.Column(c.Key("trow-out-box-"+item.ID)).
-						FillWidth().
-						Padding(theme.Space8, theme.Space12).
-						Gap(theme.Space6).
-						Radius(theme.CardRadius).
-						Background(p.CodeBg).
+				ui.Show(isOutOpen, func() {
+					ui.Column().Key("trow-out-box-"+item.ID).
+						Style(
+							mygostyle.Width(mygostyle.Fill),
+							mygostyle.Padding(theme.Space8, theme.Space12),
+							mygostyle.Gap(theme.Space6),
+							mygostyle.Radius(theme.CardRadius),
+							mygostyle.Background(func() mygostyle.Color { return pFn().CodeBg }),
+						).
 						Children(func() {
-							displayOut := liveOut
-							if displayOut == "" && item.Error != "" {
-								displayOut = item.Error
-							}
-							if displayOut == "" {
-								displayOut = "(no preview captured yet)"
-							}
-							outCol := p.TextSecondary
-							if liveOut == "" && item.Error != "" {
-								outCol = p.DangerInk
-							}
-							theme.Label(c, theme.Mono, displayOut, outCol)
-
-							if item.Error != "" && liveOut != "" {
-								theme.Label(c, theme.Mono, "Error: "+item.Error, p.DangerInk)
-							}
-
-							if !ts.LoadedFullOut[item.ID] {
-								loadLbl := "Load full output"
-								if ts.LoadingFullOut[item.ID] {
-									loadLbl = "Loading..."
+							ui.Dynamic(func() {
+								p := pFn()
+								liveOut := liveOutFn()
+								displayOut := liveOut
+								if displayOut == "" && item.Error != "" {
+									displayOut = item.Error
 								}
-								ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-									b := theme.Button(c, "trow-loadfull-"+item.ID, theme.ButtonSpec{
-										Variant:  theme.ButtonGhost,
-										Size:     theme.SizeCompact,
-										Label:    loadLbl,
-										Loading:  ts.LoadingFullOut[item.ID],
-										Disabled: ts.LoadingFullOut[item.ID],
-									})
-									if b.Clicked() {
-										loadFullToolOutput(st, ts, threadID, item.ID)
+								if displayOut == "" {
+									displayOut = "(no preview captured yet)"
+								}
+								outCol := p.TextSecondary
+								if liveOut == "" && item.Error != "" {
+									outCol = p.DangerInk
+								}
+								theme.Label(theme.Mono, displayOut, outCol)
+
+								if item.Error != "" && liveOut != "" {
+									theme.Label(theme.Mono, "Error: "+item.Error, p.DangerInk)
+								}
+
+								loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
+								loading := ts != nil && ts.loadingFullOut(item.ID).Get()
+								if !loaded {
+									loadLbl := "Load full output"
+									if loading {
+										loadLbl = "Loading..."
 									}
-								})
-							}
+									ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
+										b := theme.Button("trow-loadfull-"+item.ID, theme.ButtonSpec{
+											Variant:  theme.ButtonGhost,
+											Size:     theme.SizeCompact,
+											Label:    loadLbl,
+											Loading:  loading,
+											Disabled: loading,
+										})
+										if !loading {
+											b.OnClick(func() {
+												loadFullToolOutput(st, ts, threadID, item.ID)
+											})
+										}
+									})
+								}
+							})
 						})
-				}
+				})
 			})
 		})
 }
 
 func loadFullToolOutput(st *state.AppState, ts *chatViewState, threadID, itemID string) {
-	ts.LoadingFullOut[itemID] = true
+	if ts != nil {
+		ts.loadingFullOut(itemID).Set(true)
+	}
 	var res protocol.ThreadReadToolOutputResult
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodThreadReadToolOutput, protocol.ThreadReadToolOutputParams{
@@ -2184,15 +2704,23 @@ func loadFullToolOutput(st *state.AppState, ts *chatViewState, threadID, itemID 
 			ItemID:   itemID,
 		}, &res)
 	}, func(err error) {
-		ts.LoadingFullOut[itemID] = false
-		if err == nil && res.Content != "" {
-			st.CommandOutputs[itemID] = res.Content
+		if ts != nil {
+			ts.loadingFullOut(itemID).Set(false)
 		}
-		ts.LoadedFullOut[itemID] = true
+		if err == nil && res.Content != "" {
+			if st.CommandOutputs == nil {
+				st.CommandOutputs = make(map[string]string)
+			}
+			st.CommandOutputs[itemID] = res.Content
+			st.Touch(state.DomainData)
+		}
+		if ts != nil {
+			ts.loadedFullOut(itemID).Set(true)
+		}
 	})
 }
 
-func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p theme.Palette) (string, ui.Color) {
+func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p theme.Palette) (string, mygostyle.Color) {
 	col := p.TextMuted
 	if phase == protocol.TurnPhaseFailed {
 		col = p.Danger
@@ -2218,20 +2746,30 @@ var notifBellSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/sv
 // renderNotificationCard renders a dedicated collapsible Crew / Agent
 // Notification Card for protocol.TurnItemKindNotification items.
 func renderNotificationCard(
-	c *ui.Context,
 	st *state.AppState,
 	ts *chatViewState,
 	key string,
 	item protocol.TurnItem,
 ) {
-	p := theme.Current(c)
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	p := ui.Untrack(pFn)
 	data := state.ParseNotificationTurnItem(item)
 
 	expandKey := item.ID
 	if expandKey == "" {
 		expandKey = key
 	}
-	expanded := ts != nil && ts.ExpandedToolOut[expandKey]
+	var expandedSig *ui.Signal[bool]
+	if ts != nil {
+		expandedSig = ts.toolOutOpen(expandKey)
+	}
+	isExpanded := func() bool { return expandedSig != nil && expandedSig.Get() }
 
 	tone := theme.ToneSuccess
 	switch data.StatusKind {
@@ -2242,94 +2780,89 @@ func renderNotificationCard(
 	case "working":
 		tone = theme.ToneInfo
 	}
-	tc := p.Tone(tone)
 
-	theme.CardSurface(ui.Column(c.Key(key)), p).
-		FillWidth().
-		Padding(theme.Space12).
-		Gap(theme.Space6).
+	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12), mygostyle.Gap(theme.Space6)).
 		Children(func() {
-			hdr := ui.ButtonBase(c.Key(key + "-toggle")).
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(theme.Space8).
-				Cursor(ui.CursorPointer).
+			hdr := ui.ButtonBase().Key(key+"-toggle").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8), mygostyle.Cursor(mygostyle.CursorPointer)).
 				Label(data.Title).
-				Expanded(expanded)
+				Expanded(isExpanded)
 			hdr.OnClick(func() {
-				if ts != nil {
-					if ts.ExpandedToolOut == nil {
-						ts.ExpandedToolOut = make(map[string]bool)
-					}
-					ts.ExpandedToolOut[expandKey] = !expanded
+				if expandedSig != nil {
+					expandedSig.Set(!expandedSig.Peek())
 				}
 			})
 			hdr.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-					ui.Row(c).
-						Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
-						Center().
-						Radius(theme.ControlRadius).
-						Background(tc.Soft).
-						Shrink(0).
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+					ui.Row().
+						Style(
+							mygostyle.Width(theme.SizeCompact.Height()),
+							mygostyle.Height(theme.SizeCompact.Height()),
+							mygostyle.Align(mygostyle.Center),
+							mygostyle.Justify(mygostyle.Center),
+							mygostyle.Radius(theme.ControlRadius),
+							mygostyle.Background(func() mygostyle.Color { return pFn().Tone(tone).Soft }),
+							mygostyle.NoShrink(true),
+						).
 						Children(func() {
-							ui.Icon(c, notifBellSVG).Size(theme.IconControl, theme.IconControl).TextColor(tc.Ink)
+							ui.Icon(notifBellSVG).Style(
+								mygostyle.Width(theme.IconControl),
+								mygostyle.Height(theme.IconControl),
+								mygostyle.TextColor(func() mygostyle.Color { return pFn().Tone(tone).Ink }),
+							)
 						})
-					theme.Label(c, theme.BodyStrong, data.Title, p.Text).SingleLine().Grow(1)
+					theme.Label(theme.BodyStrong, data.Title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
 				})
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-					theme.TonalChip(c, tone, data.StatusLabel)
-					chev := "chevron.right"
-					if expanded {
-						chev = "chevron.down"
-					}
-					theme.Icon(c, chev, 10, p.TextFaint)
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
+					theme.TonalChip(tone, data.StatusLabel)
+					ui.Dynamic(func() {
+						chev := "chevron.right"
+						if isExpanded() {
+							chev = "chevron.down"
+						}
+						theme.Icon(chev, 10, pFn().TextFaint)
+					})
 				})
 			})
 
-			if !expanded {
+			ui.Show(isExpanded, func() {
+				ui.Column().Key(key+"-body").
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0, 0, theme.SizeCompact.Height()+theme.Space8), mygostyle.Gap(theme.Space8)).
+					Children(func() {
+						chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
+							markdown.View(data.FullBody, mdOpts).Key(key + "-md").Style(mygostyle.Width(mygostyle.Fill))
+						})
+
+						if data.Branch != "" || data.FromThreadID != "" {
+							ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Wrap(true), mygostyle.Gap(theme.Space8)).Children(func() {
+								if data.Branch != "" {
+									theme.Label(theme.Mono, "Branch: "+data.Branch, p.TextMuted).Style(mygostyle.SingleLine(true))
+								}
+								if data.FromThreadID != "" {
+									targetID := data.FromThreadID
+									theme.Button(key+"-open-crew", theme.ButtonSpec{
+										Variant: theme.ButtonSecondary,
+										Size:    theme.SizeCompact,
+										Icon:    "bubble.left.and.bubble.right",
+										Label:   "Open crew thread",
+									}).OnClick(func() {
+										st.OpenOrFocusThread(targetID)
+									})
+								}
+							})
+						}
+					})
+			}, func() {
 				if data.Preview != "" {
 					var previews *state.PlainPreviewCache
 					if ts != nil {
 						previews = &ts.NotifPreviews
 					}
-					theme.Label(c, theme.Small, previews.Text(expandKey, data.Preview), p.TextSecondary).
-						Padding(0, 0, 0, theme.SizeCompact.Height()+theme.Space8).
-						SingleLine()
+					theme.Label(theme.Small, previews.Text(expandKey, data.Preview), p.TextSecondary).
+						Style(mygostyle.Padding(0, 0, 0, theme.SizeCompact.Height()+theme.Space8), mygostyle.SingleLine(true))
 				}
-			} else {
-				var mdOpts *markdown.Options
-				if ts != nil {
-					mdOpts = ts.MarkdownOpts
-				}
-				ui.Column(c.Key(key+"-body")).
-					FillWidth().
-					Padding(theme.Space4, 0, 0, theme.SizeCompact.Height()+theme.Space8).
-					Gap(theme.Space8).
-					Children(func() {
-						markdown.View(c.Key(key+"-md"), data.FullBody, mdOpts).FillWidth()
-
-						if data.Branch != "" || data.FromThreadID != "" {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(theme.Space8).Children(func() {
-								if data.Branch != "" {
-									theme.Label(c, theme.Mono, "Branch: "+data.Branch, p.TextMuted).SingleLine()
-								}
-								if data.FromThreadID != "" {
-									targetID := data.FromThreadID
-									if theme.Button(c, key+"-open-crew", theme.ButtonSpec{
-										Variant: theme.ButtonSecondary,
-										Size:    theme.SizeCompact,
-										Icon:    "bubble.left.and.bubble.right",
-										Label:   "Open crew thread",
-									}).Clicked() {
-										st.OpenOrFocusThread(targetID)
-									}
-								}
-							})
-						}
-					})
-			}
+			})
 		})
 }
 
@@ -2338,81 +2871,112 @@ func renderNotificationCard(
 // inside the thread's PanePreview (sysweb WebView) rather than embedding a
 // WebView inside the virtualized ui.List.
 func renderHTMLVisualCard(
-	c *ui.Context,
 	st *state.AppState,
 	threadID, key string,
 	item protocol.TurnItem,
 ) {
-	p := theme.Current(c)
-	liveOut := ""
-	if st != nil {
-		liveOut = st.CommandOutputs[item.ID]
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
 	}
-	vis, _ := state.ParseHTMLVisualTurnItem(item, liveOut)
-	hasURL := strings.TrimSpace(vis.FileURL) != ""
 
-	card := theme.CardSurface(ui.Row(c.Key(key)), p).
-		FillWidth().
-		Padding(theme.Space12).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space12)
+	card := theme.CardSurface(ui.Row().Key(key), theme.Palette{}).
+		Style(
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.Padding(theme.Space12),
+			mygostyle.Align(mygostyle.Center),
+			mygostyle.Justify(mygostyle.SpaceBetween),
+			mygostyle.Gap(theme.Space12),
+		)
 
 	card.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space12).Grow(1).MinWidth(0).Children(func() {
-			ui.Row(c).
-				Size(theme.SizeLarge.Height(), theme.SizeLarge.Height()).
-				Center().
-				Radius(theme.RowRadius).
-				Background(p.AccentSoft).
-				Shrink(0).
-				Children(func() {
-					theme.Icon(c, "sparkles", theme.IconRow, p.AccentInk)
-				})
+		ui.Dynamic(func() {
+			p := pFn()
+			liveOut := ""
+			if st != nil {
+				st.Track(state.DomainData)
+				liveOut = st.CommandOutputs[item.ID]
+			}
+			vis, _ := state.ParseHTMLVisualTurnItem(item, liveOut)
+			hasURL := strings.TrimSpace(vis.FileURL) != ""
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(theme.Space6).Children(func() {
-					theme.Label(c, theme.BodyStrong, vis.Title, p.Text).SingleLine()
-					theme.TonalChip(c, theme.ToneAccent, "Interactive Visual")
+			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space12), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+				ui.Row().
+					Style(
+						mygostyle.Width(theme.SizeLarge.Height()),
+						mygostyle.Height(theme.SizeLarge.Height()),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.Justify(mygostyle.Center),
+						mygostyle.Radius(theme.RowRadius),
+						mygostyle.Background(p.AccentSoft),
+						mygostyle.NoShrink(true),
+					).
+					Children(func() {
+						theme.Icon("sparkles", theme.IconRow, p.AccentInk)
+					})
+
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(theme.Space2)).Children(func() {
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
+						theme.Label(theme.BodyStrong, vis.Title, p.Text).Style(mygostyle.SingleLine(true))
+						theme.TonalChip(theme.ToneAccent, "Interactive Visual")
+					})
+					if vis.Description != "" {
+						theme.Label(theme.Small, vis.Description, p.TextSecondary)
+					}
 				})
-				if vis.Description != "" {
-					theme.Label(c, theme.Small, vis.Description, p.TextSecondary)
-				}
 			})
-		})
 
-		b := theme.Button(c, key+"-open-visual", theme.ButtonSpec{
-			Variant:  theme.ButtonPrimary,
-			Icon:     "sparkles",
-			Label:    "Open Visual",
-			Disabled: !hasURL,
+			b := theme.Button(key+"-open-visual", theme.ButtonSpec{
+				Variant:  theme.ButtonPrimary,
+				Icon:     "sparkles",
+				Label:    "Open Visual",
+				Disabled: !hasURL,
+			})
+			if !hasURL {
+				b.Style(ui.LiveOpacity(0.45))
+			} else {
+				b.OnClick(func() {
+					st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
+				})
+			}
 		})
-		if !hasURL {
-			b.Opacity(0.45)
-		}
-		if b.Clicked() && hasURL {
-			st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
-		}
 	})
 }
 
 // renderDiffCard renders an inline DiffCard that jumps to the Diffs pane when clicked.
-func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, paths []string) {
-	p := theme.Current(c)
+func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	p := ui.Untrack(pFn)
 	primary := ""
 	if len(paths) > 0 {
 		primary = paths[0]
 	}
 	title := primary
 
-	card := theme.CardButton(c, key).
-		FillWidth().
-		Padding(theme.Space6, theme.Space6, theme.Space6, theme.Space12).
-		Gap(theme.Space4).
-		Label("Open diff for " + title)
-	viewFg := p.TextSecondary
-	if card.Hovered() {
-		viewFg = p.Text
+	hovered := ui.NewSignal(false)
+	card := theme.CardButton(key).
+		Style(
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.Padding(theme.Space6, theme.Space6, theme.Space6, theme.Space12),
+			mygostyle.Gap(theme.Space4),
+		).
+		Label("Open diff for " + title).
+		OnHover(hovered.Set)
+	viewFgFn := func() mygostyle.Color {
+		p := pFn()
+		if hovered.Get() {
+			return p.Text
+		}
+		return p.TextSecondary
 	}
 	card.OnClick(func() {
 		st.OpenPaneTab(threadID, "", state.PaneTab{
@@ -2423,27 +2987,31 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 		})
 	})
 	card.Children(func() {
-		ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				theme.Icon(c, "doc.on.doc", theme.IconControl, p.TextMuted).Shrink(0)
-				theme.Label(c, theme.Mono, title, p.Text).SingleLine().Grow(1).MinWidth(0)
-				ui.Row(c).
-					Height(theme.SizeCompact.Height()).
-					Padding(0, theme.Space8).
-					Radius(theme.ControlRadius).
-					AlignItems(ui.Center).
-					Gap(theme.Space4).
-					Shrink(0).
-					Background(hoverFill(card.Hovered(), p)).
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2)).Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+				theme.Icon("doc.on.doc", theme.IconControl, p.TextMuted).Style(mygostyle.NoShrink(true))
+				theme.Label(theme.Mono, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.MinWidth(0))
+				ui.Row().
+					Style(
+						mygostyle.Height(theme.SizeCompact.Height()),
+						mygostyle.Padding(0, theme.Space8),
+						mygostyle.Radius(theme.ControlRadius),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.Gap(theme.Space4),
+						mygostyle.NoShrink(true),
+						mygostyle.Background(func() mygostyle.Color { return hoverFill(hovered.Get(), pFn()) }),
+					).
 					Children(func() {
-						theme.Label(c, theme.SmallStrong, "View diff", viewFg).SingleLine()
-						theme.Icon(c, "chevron.right", 10, viewFg)
+						theme.SmallStrong.Apply(ui.Text("View diff")).Style(mygostyle.TextColor(viewFgFn), mygostyle.SingleLine(true))
+						ui.Dynamic(func() {
+							theme.Icon("chevron.right", 10, viewFgFn())
+						})
 					})
 			})
 			if len(paths) > 1 {
-				ui.Column(c).FillWidth().Gap(theme.Space2).Padding(0, 0, theme.Space6, theme.IconControl+theme.Space8).Children(func() {
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2), mygostyle.Padding(0, 0, theme.Space6, theme.IconControl+theme.Space8)).Children(func() {
 					for _, path := range paths[1:] {
-						theme.Label(c, theme.Mono, path, p.TextMuted).SingleLine()
+						theme.Label(theme.Mono, path, p.TextMuted).Style(mygostyle.SingleLine(true))
 					}
 				})
 			}
@@ -2452,125 +3020,173 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 }
 
 // hoverFill is the ghost-control fill of a part that lights with its parent.
-func hoverFill(hovered bool, p theme.Palette) ui.Color {
+func hoverFill(hovered bool, p theme.Palette) mygostyle.Color {
 	if hovered {
 		return p.Hover
 	}
-	return ui.Transparent
+	return mygostyle.Transparent
 }
 
-func renderWaitingMarker(c *ui.Context, st *state.AppState, key, title, detail string, onCancel func()) {
-	p := threadPalette(c, st)
+func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel func()) {
+	c := ui.Current()
+	p := threadPalette(st)
 	if strings.TrimSpace(title) == "" {
 		title = "Thinking…"
 	}
-	ui.Row(c.Key(key)).
-		FillWidth().
-		Padding(theme.Space4, 0).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space8).
+	ui.Row().Key(key).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-				dot := theme.Dot(c.Key(key+"-dot"), p.Accent)
+			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+				dot := theme.Dot(p.Accent).Key(key + "-dot")
 				if !c.Preferences().ReduceMotion {
-					pulse := dot.Loop("thinking-dot", 1400*time.Millisecond, ui.Bounce(theme.EaseInOut))
-					dot.Opacity(0.45 + 0.55*pulse)
+					pulse := ui.Keyframes([]ui.Keyframe{
+						{Value: 0.45, Ease: ui.EaseInOut},
+						{At: 700 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
+						{At: 1400 * time.Millisecond, Value: 0.45},
+					}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
+					dot.Style(ui.LiveOpacity(pulse))
 				}
-				theme.ShimmerText(c, title, theme.Small.Spec().Size, p.TextMuted, p.Text)
+				theme.ShimmerText(title, theme.Small.Spec().Size, p.TextMuted, p.Text)
 				if detail != "" {
-					theme.Label(c, theme.Small, detail, p.TextFaint).SingleLine().Shrink(0)
+					theme.Label(theme.Small, detail, p.TextFaint).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				}
 			})
 			if onCancel != nil {
-				ghostAction(c, key+"-cancel", "Cancel active run", "Cancel", "", ui.Color{}, onCancel)
+				ghostAction(key+"-cancel", "Cancel active run", "Cancel", "", nil, onCancel)
 			}
 		})
 }
 
-func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail string) {
-	p := theme.Current(c)
-	open := ts != nil && ts.ExpandedSummary[key]
+func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail string) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	var openSig *ui.Signal[bool]
+	if ts != nil {
+		openSig = ts.summaryOpen(key)
+	}
+	isOpen := func() bool { return openSig != nil && openSig.Get() }
 
 	// A quiet centered divider that discloses the summary.
-	ui.Column(c.Key(key)).
-		FillWidth().
-		Gap(theme.Space8).
+	ui.Column().Key(key).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space12).Children(func() {
-				ui.Box(c).Grow(1).Height(theme.HairlineWidth).Background(p.Hairline)
-				row := ui.ButtonBase(c.Key(key+"-toggle")).
-					Height(theme.SizeCompact.Height()).
-					Padding(0, theme.Space8).
-					Radius(theme.ControlRadius).
-					AlignItems(ui.Center).
-					Gap(theme.Space6).
-					Shrink(0).
-					Cursor(ui.CursorPointer).
-					Transition(theme.HoverFade).
-					Label(title).
-					Expanded(open)
-				fg := p.TextMuted
-				if row.Hovered() {
-					row.Background(p.Hover)
-					fg = p.TextSecondary
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space12)).Children(func() {
+				ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+				hovered := ui.NewSignal(false)
+				fgFn := func() mygostyle.Color {
+					p := pFn()
+					if hovered.Get() {
+						return p.TextSecondary
+					}
+					return p.TextMuted
 				}
+				row := ui.ButtonBase().Key(key+"-toggle").
+					Style(
+						mygostyle.Height(theme.SizeCompact.Height()),
+						mygostyle.Padding(0, theme.Space8),
+						mygostyle.Radius(theme.ControlRadius),
+						mygostyle.Align(mygostyle.Center),
+						mygostyle.Gap(theme.Space6),
+						mygostyle.NoShrink(true),
+						mygostyle.Cursor(mygostyle.CursorPointer),
+						mygostyle.Background(func() mygostyle.Color {
+							if hovered.Get() {
+								return pFn().Hover
+							}
+							return mygostyle.Transparent
+						}),
+						theme.HoverFade,
+					).
+					Label(title).
+					Expanded(isOpen).
+					OnHover(hovered.Set)
 				row.OnClick(func() {
-					if ts != nil {
-						if ts.ExpandedSummary == nil {
-							ts.ExpandedSummary = make(map[string]bool)
-						}
-						ts.ExpandedSummary[key] = !open
+					if openSig != nil {
+						openSig.Set(!openSig.Peek())
 					}
 				})
 				row.Children(func() {
-					theme.Icon(c, "arrow.down.right.and.arrow.up.left", 11, fg)
-					theme.Label(c, theme.Small, title, fg).SingleLine()
-					chev := "chevron.right"
-					if open {
-						chev = "chevron.down"
-					}
-					theme.Icon(c, chev, 10, p.TextFaint)
-				})
-				ui.Box(c).Grow(1).Height(theme.HairlineWidth).Background(p.Hairline)
-			})
-			if open && detail != "" {
-				ui.Column(c).
-					FillWidth().
-					Padding(theme.Space2, 0, theme.Space2, theme.Space12).
-					BorderStartWidth(theme.HairlineWidth).
-					BorderColor(p.Border).
-					Children(func() {
-						theme.Label(c, theme.Body, detail, p.TextSecondary)
+					ui.Dynamic(func() {
+						theme.Icon("arrow.down.right.and.arrow.up.left", 11, fgFn())
 					})
-			}
+					theme.Small.Apply(ui.Text(title)).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
+					ui.Dynamic(func() {
+						chev := "chevron.right"
+						if isOpen() {
+							chev = "chevron.down"
+						}
+						theme.Icon(chev, 10, pFn().TextFaint)
+					})
+				})
+				ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+			})
+			ui.Show(func() bool { return isOpen() && detail != "" }, func() {
+				ui.Column().
+					Style(
+						mygostyle.Width(mygostyle.Fill),
+						mygostyle.Padding(theme.Space2, 0, theme.Space2, theme.Space12),
+						mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
+						mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
+					).
+					Children(func() {
+						theme.Body.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }))
+					})
+			})
 		})
 }
 
-func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, detail string) {
-	p := theme.Current(c)
+func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail string) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	p := ui.Untrack(pFn)
 	detail = strings.TrimSpace(detail)
 	if detail == "" {
 		detail = "An unexpected error occurred during this run."
 	}
-	ui.Row(c.Key(key)).
-		FillWidth().
-		Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12).
-		Radius(theme.CardRadius).
-		Background(p.DangerSoft).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space12).
+	msgIDFn := func() string {
+		if st == nil || msgIdx < 0 {
+			return ""
+		}
+		st.Track(state.DomainMessages)
+		msgs := st.MessagesFor(threadID)
+		if msgIdx >= len(msgs) {
+			return ""
+		}
+		return msgs[msgIdx].ID
+	}
+	ui.Row().Key(key).
+		Style(
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12),
+			mygostyle.Radius(theme.CardRadius),
+			mygostyle.Background(func() mygostyle.Color { return pFn().DangerSoft }),
+			mygostyle.Align(mygostyle.Center),
+			mygostyle.Justify(mygostyle.SpaceBetween),
+			mygostyle.Gap(theme.Space12),
+		).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk).Shrink(0)
-				theme.Label(c, theme.Body, detail, p.DangerInk).Grow(1).Basis(0)
+			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+				theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk).Style(mygostyle.NoShrink(true))
+				theme.Label(theme.Body, detail, p.DangerInk).Style(mygostyle.Grow(1), mygostyle.Basis(0))
 			})
-			if msgID != "" {
-				if theme.Button(c, key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).Clicked() {
-					retryMessage(st, threadID, msgID)
-				}
-			}
+			ui.Show(func() bool { return msgIDFn() != "" }, func() {
+				theme.Button(key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).
+					OnClick(func() {
+						if mid := ui.Untrack(msgIDFn); mid != "" {
+							retryMessage(st, threadID, mid)
+						}
+					})
+			})
 		})
 }
 
@@ -2616,7 +3232,11 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			Position:    len(st.QueuedMessages[threadID]),
 			CreatedAt:   now,
 		}
+		if st.QueuedMessages == nil {
+			st.QueuedMessages = make(map[string][]protocol.QueuedMessage)
+		}
 		st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], qm)
+		st.Touch(state.DomainData)
 	} else {
 		msg := protocol.Message{
 			ID:            fmt.Sprintf("msg-user-%d", now.UnixNano()),
@@ -2630,15 +3250,30 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		}
+		if st.ActiveMessages == nil {
+			st.ActiveMessages = make(map[string][]protocol.Message)
+		}
 		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
+		st.Touch(state.DomainMessages)
 		if !steer {
 			optimisticID = msg.ID
 			delete(st.ThreadErrors, threadID)
+			st.Touch(state.DomainData)
 			st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 		}
 	}
 
-	perm := cs.PermissionMode
+	var perm protocol.PermissionMode
+	var providerID, modelID string
+	var effort protocol.ReasoningEffort
+	var speed protocol.ModelSpeed
+	if cs != nil {
+		perm = cs.PermissionMode.Peek()
+		providerID = cs.ProviderID.Peek()
+		modelID = cs.ModelID.Peek()
+		effort = cs.Effort.Peek()
+		speed = cs.Speed.Peek()
+	}
 	if th, ok := st.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
 		perm = protocol.PermissionFullAccess
 	}
@@ -2648,10 +3283,10 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		Text:           text,
 		AttachmentIDs:  attIDs,
 		Delivery:       delivery,
-		ProviderID:     cs.ProviderID,
-		ModelID:        cs.ModelID,
-		Effort:         cs.Effort,
-		Speed:          cs.Speed,
+		ProviderID:     providerID,
+		ModelID:        modelID,
+		Effort:         effort,
+		Speed:          speed,
 		PermissionMode: perm,
 	}
 	runBackend(st, func(ctx context.Context) error {
@@ -2670,6 +3305,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 				for i := len(msgs) - 1; i >= 0; i-- {
 					if msgs[i].ID == optimisticID {
 						st.ActiveMessages[threadID] = slices.Delete(msgs, i, i+1)
+						st.Touch(state.DomainMessages)
 						break
 					}
 				}
@@ -2678,6 +3314,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 				st.ThreadErrors = make(map[string]string)
 			}
 			st.ThreadErrors[threadID] = err.Error()
+			st.Touch(state.DomainData)
 		}
 		st.PushToast(state.ToastError, "Failed to send message", err.Error())
 	})
@@ -2689,22 +3326,21 @@ const pendingSteerNote = "Waiting for the agent's current step to finish"
 
 // renderPendingSteer marks a steered message the provider has not taken yet
 // and offers to interrupt the running turn to deliver it now.
-func renderPendingSteer(c *ui.Context, st *state.AppState, threadID, msgID string) {
-	p := theme.Current(c)
-	ui.Row(c.Key("umsg-steer-pending-" + msgID)).
-		AlignItems(ui.Center).
-		Gap(theme.Space6).
+func renderPendingSteer(st *state.AppState, threadID, msgID string) {
+	p := theme.Current()
+	ui.Row().Key("umsg-steer-pending-"+msgID).
+		Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6)).
 		Children(func() {
-			theme.Icon(c, "clock", 12, p.TextMuted)
-			theme.Label(c, theme.Small, pendingSteerNote, p.TextMuted).SingleLine()
-			if theme.Button(c, "umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
+			theme.Icon("clock", 12, p.TextMuted)
+			theme.Label(theme.Small, pendingSteerNote, p.TextMuted).Style(mygostyle.SingleLine(true))
+			theme.Button("umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
 				Variant: theme.ButtonDangerCharged,
 				Size:    theme.SizeCompact,
 				Icon:    "bolt",
 				Label:   "Interrupt now",
-			}).Clicked() {
+			}).OnClick(func() {
 				interruptPendingSteer(st, threadID, msgID)
-			}
+			})
 		})
 }
 
@@ -2736,6 +3372,7 @@ func setSteerPending(st *state.AppState, threadID, msgID string, pending bool) {
 	msgs := st.ActiveMessages[threadID]
 	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == msgID }); i >= 0 {
 		msgs[i].SteerPending = pending
+		st.Touch(state.DomainMessages)
 	}
 }
 

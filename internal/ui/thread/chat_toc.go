@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -270,206 +271,331 @@ func tocTickName(it tocItem) string {
 }
 
 // renderChatTOC renders the right-edge message rail and its hover popover.
-func renderChatTOC(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, entries []timelineEntry, paneWidth float32) {
-	items := tocItemsFromEntries(entries, st.ActiveMessages[threadID])
-	if !tocRailVisible(items, paneWidth) {
-		ts.TocOpen, ts.TocTab, ts.TocScrolledTo = false, tocTabAuto, ""
-		return
+func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entriesFn func() []timelineEntry, paneWidthFn func() float32) {
+	itemsFn := func() []tocItem {
+		if st != nil {
+			st.Track(state.DomainMessages)
+		}
+		return tocItemsFromEntries(entriesFn(), st.ActiveMessages[threadID])
 	}
-	p := theme.Current(c)
-
-	visFirst, visLast := ts.ListState.Visible()
-	atEnd := ts.ListState.AtEnd()
-	active := tocActiveIndex(items, visFirst, visLast, atEnd)
-	activeID := ""
-	if active >= 0 {
-		activeID = items[active].MessageID
+	visibleFn := func() bool {
+		return tocRailVisible(itemsFn(), paneWidthFn())
 	}
-	jump := func(it tocItem) {
-		ts.ListState.FollowEnd = false
-		ts.ListState.ScrollTo(it.EntryIdx, ui.Start)
-	}
+	ui.Watch(visibleFn, func(vis, _ bool) {
+		if !vis {
+			ts.TocOpen.Set(false)
+			ts.TocTab.Set(tocTabAuto)
+			ts.TocScrolledTo = ""
+		}
+	})
 
-	ui.Column(c.Key("chat-toc-"+threadID)).
-		Width(tocRailWidth).
-		FillHeight().
-		Padding(12, 0).
-		AlignItems(ui.Center).
-		Shrink(0).
-		Children(func() {
-			stack := ui.Column(c.Key("chat-toc-rail-" + threadID)).
-				Width(tocRailWidth).
-				AlignItems(ui.Center).
-				Label("Thread table of contents")
-			stack.Children(func() {
-				hot := ts.TocOpen
-				for _, it := range selectTocRailItems(items, active) {
-					it := it
-					isActive := it.MessageID == activeID
-					w, col := tocTickWidth, p.TextFaint.Alpha(0.55)
-					if hot {
-						col = p.TextFaint
-					}
-					if isActive {
-						w, col = tocActiveTickWidth, p.Accent
-					}
-					name := tocTickName(it)
-					slot := ui.ButtonBase(c.Key("chat-toc-tick-" + threadID + "-" + it.MessageID)).
-						Width(tocRailWidth).
-						Height(tocTickSlot).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label(name)
-					if slot.Hovered() && !isActive {
-						col = p.TextMuted
-					}
-					slot.OnClick(func() {
-						ts.TocOpen = true
-						jump(it)
-					})
-					slot.Children(func() {
-						ui.Box(c).Size(w, tocTickHeight).Radius(tocTickHeight / 2).Background(col).PassThrough()
-					})
-				}
-			})
-
-			// Open while the pointer is over the rail or the panel. The close is
-			// decided after the panel builds so moving from the rail onto the
-			// panel keeps it open.
-			railHover := stack.Hovered()
-			if railHover {
-				ts.TocOpen = true
+	ui.Show(visibleFn, func() {
+		c := ui.Current()
+		pFn := func() theme.Palette {
+			if st != nil {
+				st.Track(state.DomainTheme)
 			}
-			panelHover := false
-			pop := ui.PopoverBase(c.Key("chat-toc-pop-"+threadID), stack, &ts.TocOpen, func(panel ui.Element) {
-				panel.AttachTo(stack, ui.AnchorTopLeft, ui.AnchorTopRight).
-					Width(tocPanelWidth).
-					Padding(0, 4, 0, 0)
-				panelHover = panel.Hovered()
-				renderTOCPanel(c, st, ts, threadID, items, active, p, jump)
-			})
-			if ts.TocOpen && !railHover && !panelHover {
-				ts.TocOpen = false
-				c.Invalidate()
+			return threadPaletteCtx(c, st)
+		}
+		activeFn := func() int {
+			items := itemsFn()
+			var visFirst, visLast int
+			atEnd := false
+			if ts.Scroll != nil {
+				ts.Scroll.Y()
 			}
-			if pop.Dismissed() || !ts.TocOpen {
-				ts.TocTab, ts.TocScrolledTo = tocTabAuto, ""
+			if list := ts.ListEl.Get(); list != nil {
+				visFirst, visLast = list.Visible()
+				atEnd = list.AtEnd()
 			}
-		})
-}
-
-func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, items []tocItem, active int, p theme.Palette, jump func(tocItem)) {
-	tab := tocPanelTab(ts.TocTab, items, active)
-	shown := tocItemsByRole(items, tab)
-	activeID := ""
-	if active >= 0 {
-		activeID = items[active].MessageID
-		if items[active].Role != tab {
-			// Highlight the nearest message of the shown role at or above
-			// the scroll position.
-			activeID = ""
-			for _, it := range shown {
-				if it.EntryIdx <= items[active].EntryIdx {
-					activeID = it.MessageID
-				}
+			return tocActiveIndex(items, visFirst, visLast, atEnd)
+		}
+		activeIDFn := func() string {
+			items := itemsFn()
+			active := activeFn()
+			if active >= 0 && active < len(items) {
+				return items[active].MessageID
+			}
+			return ""
+		}
+		jump := func(it tocItem) {
+			ts.FollowEnd.Set(false)
+			if list := ts.ListEl.Peek(); list != nil {
+				list.ScrollTo(it.EntryIdx, s.Start)
 			}
 		}
-	}
-	hasAgent := len(shown) < len(items) || tab == tocRoleAgent
 
-	card := ui.Column(c.Key("chat-toc-card-" + threadID)).
-		FillWidth().
-		Padding(theme.Space4)
-	theme.PopoverSurface(card, p).Transition(theme.Enter(c, theme.EnterPop))
+		railHover := ui.NewSignal(false)
+		panelHover := ui.NewSignal(false)
+		updateTocHover := func() {
+			if railHover.Peek() || panelHover.Peek() {
+				ts.TocOpen.Set(true)
+				return
+			}
+			// Defer closing until after sibling OnHover events in the same
+			// pointer move settle so moving from rail onto panel stays open.
+			c.Post(func() {
+				if !railHover.Peek() && !panelHover.Peek() {
+					ts.TocOpen.Set(false)
+					ts.TocTab.Set(tocTabAuto)
+					ts.TocScrolledTo = ""
+				}
+			})
+		}
+		ui.Watch(ts.TocOpen.Get, func(open, _ bool) {
+			if !open {
+				ts.TocTab.Set(tocTabAuto)
+				ts.TocScrolledTo = ""
+			}
+		})
+
+		ui.Column().Key("chat-toc-"+threadID).
+			Style(s.Width(tocRailWidth), s.Height(s.Fill), s.Padding(12, 0), s.Align(s.Center), s.NoShrink(true)).
+			Children(func() {
+				stack := ui.Column().Key("chat-toc-rail-"+threadID).
+					Style(s.Width(tocRailWidth), s.Align(s.Center)).
+					Label("Thread table of contents").
+					OnHover(func(in bool) {
+						railHover.Set(in)
+						updateTocHover()
+					})
+
+				railItemsFn := func() []tocItem {
+					return selectTocRailItems(itemsFn(), activeFn())
+				}
+				stack.Children(func() {
+					ui.For(railItemsFn, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
+						isActiveFn := func() bool { return it.MessageID == activeIDFn() }
+						slotHover := ui.NewSignal(false)
+						name := tocTickName(it)
+						slot := ui.ButtonBase().Key("chat-toc-tick-"+threadID+"-"+it.MessageID).
+							Style(s.Width(tocRailWidth), s.Height(tocTickSlot), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+							Label(name).
+							OnHover(slotHover.Set)
+						slot.OnClick(func() {
+							ts.TocOpen.Set(true)
+							jump(it)
+						})
+						slot.Children(func() {
+							ui.Box().
+								Style(
+									s.Width(func() float32 {
+										if isActiveFn() {
+											return tocActiveTickWidth
+										}
+										return tocTickWidth
+									}),
+									s.Height(tocTickHeight),
+									s.Radius(tocTickHeight/2),
+									s.Background(func() s.Color {
+										p := pFn()
+										if isActiveFn() {
+											return p.Accent
+										}
+										if slotHover.Get() {
+											return p.TextMuted
+										}
+										if ts.TocOpen.Get() {
+											return p.TextFaint
+										}
+										return p.TextFaint.Alpha(0.55)
+									}),
+								).
+								PassThrough(true)
+						})
+					})
+				})
+
+				ui.PopoverBase(stack, ts.TocOpen, func(panel ui.Element) {
+					panel.Key("chat-toc-pop-"+threadID).
+						Style(s.Width(tocPanelWidth), s.Padding(0, 4, 0, 0)).
+						OnHover(func(in bool) {
+							panelHover.Set(in)
+							updateTocHover()
+						})
+					renderTOCPanel(st, ts, threadID, itemsFn, activeFn, pFn, jump)
+				}, ui.Placement{Side: ui.SideLeft, Align: s.Start})
+			})
+	})
+}
+
+func renderTOCPanel(
+	st *state.AppState,
+	ts *chatViewState,
+	threadID string,
+	itemsFn func() []tocItem,
+	activeFn func() int,
+	pFn func() theme.Palette,
+	jump func(tocItem),
+) {
+	panelTabFn := func() tocRole {
+		return tocPanelTab(ts.TocTab.Get(), itemsFn(), activeFn())
+	}
+	shownFn := func() []tocItem {
+		return tocItemsByRole(itemsFn(), panelTabFn())
+	}
+	activeRowIDFn := func() string {
+		items := itemsFn()
+		active := activeFn()
+		tab := panelTabFn()
+		shown := shownFn()
+		if active < 0 || active >= len(items) {
+			return ""
+		}
+		if items[active].Role == tab {
+			return items[active].MessageID
+		}
+		// Highlight the nearest message of the shown role at or above the scroll position.
+		activeID := ""
+		for _, it := range shown {
+			if it.EntryIdx <= items[active].EntryIdx {
+				activeID = it.MessageID
+			}
+		}
+		return activeID
+	}
+	hasAgentFn := func() bool {
+		items := itemsFn()
+		for _, it := range items {
+			if it.Role == tocRoleAgent {
+				return true
+			}
+		}
+		return panelTabFn() == tocRoleAgent
+	}
+
+	card := ui.Column().Key("chat-toc-card-"+threadID).
+		Style(s.Width(s.Fill), s.Padding(theme.Space4))
+	theme.PopoverSurface(card, ui.Untrack(pFn)).Style(theme.Enter(theme.EnterPop))
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(theme.Space2).Padding(theme.Space2, theme.Space2, theme.Space4, theme.Space2).Radius(theme.ControlRadius).Background(p.Hover).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Gap(theme.Space2),
+			s.Padding(theme.Space2, theme.Space2, theme.Space4, theme.Space2),
+			s.Radius(theme.ControlRadius),
+			s.Background(func() s.Color { return pFn().Hover }),
+		).Children(func() {
 			tabButton := func(key, label string, role tocRole, value string) {
-				on := tab == role
-				b := ui.ButtonBase(c.Key("chat-toc-tab-" + key + "-" + threadID)).
-					Grow(1).
-					Basis(0).
-					Height(theme.SizeCompact.Height()).
-					Radius(theme.ControlRadius - theme.Space2).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Cursor(ui.CursorPointer).
-					Transition(theme.HoverFade).
+				onFn := func() bool { return panelTabFn() == role }
+				hovered := ui.NewSignal(false)
+				b := ui.ButtonBase().Key("chat-toc-tab-"+key+"-"+threadID).
+					Style(
+						s.Grow(1),
+						s.Basis(0),
+						s.Height(theme.SizeCompact.Height()),
+						s.Radius(theme.ControlRadius-theme.Space2),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							if onFn() {
+								p := pFn()
+								return s.Of(s.Background(p.Thumb), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Hairline))
+							}
+							return s.Attr{}
+						}),
+						theme.HoverFade,
+					).
 					Label(label).
 					Role(ui.RoleTab).
-					AccessSelected(on)
-				fg := p.TextMuted
-				if on {
-					b.Background(p.Thumb).Border(theme.HairlineWidth, p.Hairline)
-					fg = p.Text
-				} else if b.Hovered() {
-					fg = p.TextSecondary
+					AccessSelected(onFn).
+					OnHover(hovered.Set)
+				fgFn := func() s.Color {
+					p := pFn()
+					if onFn() {
+						return p.Text
+					}
+					if hovered.Get() {
+						return p.TextSecondary
+					}
+					return p.TextMuted
 				}
 				b.OnClick(func() {
-					ts.TocTab = value
+					ts.TocTab.Set(value)
 					ts.TocScrolledTo = ""
 				})
 				b.Children(func() {
-					theme.Label(c, theme.SmallStrong, label, fg).SingleLine()
+					theme.SmallStrong.Apply(ui.Text(label)).
+						Style(s.TextColor(fgFn), s.SingleLine(true))
 				})
 			}
-			if hasAgent {
+			ui.Show(hasAgentFn, func() {
 				tabButton("agent", "Agent messages", tocRoleAgent, tocTabAgent)
-			}
+			})
 			tabButton("user", "Your messages", tocRoleUser, tocTabUser)
 		})
 
-		ui.Scroll(c.Key("chat-toc-list-" + threadID)).
-			FillWidth().
-			MaxHeight(tocPanelListMax).
+		ui.ScrollView().Key("chat-toc-list-"+threadID).
+			Style(s.Width(s.Fill), s.MaxHeight(tocPanelListMax)).
 			Children(func() {
-				ui.Column(c).FillWidth().Children(func() {
-					if ts.HistoryHasMore {
-						label := "Load earlier messages"
-						if ts.OlderLoading {
-							label = "Loading earlier messages…"
+				ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					ui.Show(ts.HistoryHasMore.Get, func() {
+						labelFn := func() string {
+							if ts.OlderLoading.Get() {
+								return "Loading earlier messages…"
+							}
+							return "Load earlier messages"
 						}
-						more := ui.ButtonBase(c.Key("chat-toc-more-"+threadID)).
-							FillWidth().
-							Padding(theme.Space6, theme.Space8).
-							Radius(theme.RowRadius).
-							Cursor(ui.CursorPointer).
-							Label(label)
-						if more.Hovered() {
-							more.Background(p.Hover)
-						}
+						more := ui.ButtonBase().Key("chat-toc-more-"+threadID).
+							Style(
+								s.Width(s.Fill),
+								s.Padding(theme.Space6, theme.Space8),
+								s.Radius(theme.RowRadius),
+								s.Cursor(s.CursorPointer),
+								s.Dynamic(func() s.Attr {
+									return s.Hover(s.Background(pFn().Hover))
+								}),
+							).
+							Label(labelFn)
 						more.OnClick(func() { loadOlderThreadHistory(st, ts, threadID) })
 						more.Children(func() {
-							theme.Label(c, theme.Small, label, p.TextLink).SingleLine()
+							theme.Small.Apply(ui.Text(labelFn)).
+								Style(s.TextColor(func() s.Color { return pFn().TextLink }), s.SingleLine(true))
 						})
-					}
-					for _, it := range shown {
-						it := it
-						on := it.MessageID == activeID
-						row := ui.ButtonBase(c.Key("chat-toc-item-"+threadID+"-"+it.MessageID)).
-							FillWidth().
-							Padding(theme.Space6, theme.Space8).
-							Radius(theme.RowRadius).
-							Cursor(ui.CursorPointer).
+					})
+
+					ui.For(shownFn, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
+						onFn := func() bool { return it.MessageID == activeRowIDFn() }
+						row := ui.ButtonBase().Key("chat-toc-item-"+threadID+"-"+it.MessageID).
+							Style(
+								s.Width(s.Fill),
+								s.Padding(theme.Space6, theme.Space8),
+								s.Radius(theme.RowRadius),
+								s.Cursor(s.CursorPointer),
+								s.Dynamic(func() s.Attr {
+									p := pFn()
+									if onFn() {
+										return s.Background(p.Active)
+									}
+									return s.Hover(s.Background(p.Hover))
+								}),
+							).
 							Label(it.Label).
 							Role(ui.RoleOption).
-							AccessSelected(on)
-						fg := p.TextSecondary
-						if on {
-							row.Background(p.Active)
-							fg = p.Text
-						} else if row.Hovered() {
-							row.Background(p.Hover)
-						}
-						if on && ts.TocScrolledTo != it.MessageID {
-							ts.TocScrolledTo = it.MessageID
-							row.ScrollIntoView()
-						}
+							AccessSelected(onFn)
+						ui.Effect(func() {
+							if onFn() && ts.TocScrolledTo != it.MessageID {
+								ts.TocScrolledTo = it.MessageID
+								row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+							}
+						})
 						row.OnClick(func() { jump(it) })
 						row.Children(func() {
-							theme.Label(c, theme.Small, it.Label, fg).LineHeight(1.35).MaxLines(2).FillWidth()
+							theme.Small.Apply(ui.Text(it.Label)).
+								Style(
+									s.TextColor(func() s.Color {
+										p := pFn()
+										if onFn() {
+											return p.Text
+										}
+										return p.TextSecondary
+									}),
+									s.LineHeight(1.35),
+									s.MaxLines(2),
+									s.Width(s.Fill),
+								)
 						})
-					}
+					})
 				})
 			})
 	})
@@ -479,10 +605,10 @@ func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, thread
 // loaded one and merges it into the thread.
 func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID string) {
 	msgs := st.ActiveMessages[threadID]
-	if ts.OlderLoading || !ts.HistoryHasMore || len(msgs) == 0 || st.Backend == nil {
+	if ts.OlderLoading.Peek() || !ts.HistoryHasMore.Peek() || len(msgs) == 0 || st.Backend == nil {
 		return
 	}
-	ts.OlderLoading = true
+	ts.OlderLoading.Set(true)
 	beforeID := msgs[0].ID
 	var loaded protocol.MessageListResult
 	runBackend(st, func(ctx context.Context) error {
@@ -494,11 +620,11 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 		loaded = res
 		return err
 	}, func(err error) {
-		ts.OlderLoading = false
+		ts.OlderLoading.Set(false)
 		if err != nil {
 			return
 		}
-		ts.HistoryHasMore = loaded.HasMore
+		ts.HistoryHasMore.Set(loaded.HasMore)
 		st.MergeOlderMessages(threadID, loaded.Messages)
 	})
 }

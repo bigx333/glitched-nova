@@ -91,11 +91,13 @@ func (s *AppState) BeginThreadRename(threadID, surface string) {
 		return
 	}
 	s.Rename = ThreadRenameState{ThreadID: threadID, Surface: surface, Draft: th.Title, Original: th.Title}
+	s.Touch(DomainThreads)
 }
 
 // CancelThreadRename closes the rename field without saving.
 func (s *AppState) CancelThreadRename() {
 	s.Rename = ThreadRenameState{}
+	s.Touch(DomainThreads)
 }
 
 // CancelThreadRenameFor closes the rename field without saving if it is the
@@ -111,6 +113,7 @@ func (s *AppState) CancelThreadRenameFor(threadID, surface string) {
 func (s *AppState) CommitThreadRename() {
 	r := s.Rename
 	s.Rename = ThreadRenameState{}
+	s.Touch(DomainThreads)
 	if r.ThreadID != "" && strings.TrimSpace(r.Draft) != strings.TrimSpace(r.Original) {
 		s.RenameThread(r.ThreadID, r.Draft)
 	}
@@ -204,6 +207,7 @@ func (s *AppState) setThreadTitle(threadID, title string, custom bool) {
 			s.Tabs[i].Title = title
 		}
 	}
+	s.Touch(DomainThreads, DomainNav)
 }
 
 func (s *AppState) resetRenames() {

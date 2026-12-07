@@ -16,7 +16,8 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 	th := protocol.Thread{ID: "thr_1", ProviderID: "no-steer"}
 	st.Threads = []protocol.Thread{th}
 	// The composer has another provider picked for the next message.
-	cs := &composerState{ProviderID: "steers"}
+	cs := newComposerState()
+	cs.ProviderID.Set("steers")
 
 	if !composerCanSteer(st, cs, th.ID) {
 		t.Fatal("idle thread: composer's provider pick should decide")
@@ -32,7 +33,7 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 	}
 
 	st.Threads[0].ProviderID = "steers"
-	cs.ProviderID = "no-steer"
+	cs.ProviderID.Set("no-steer")
 	if !composerCanSteer(st, cs, th.ID) {
 		t.Fatal("running thread: the running provider steers, regardless of the composer pick")
 	}

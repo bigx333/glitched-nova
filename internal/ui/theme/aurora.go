@@ -5,6 +5,7 @@ import (
 	"math"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -31,11 +32,11 @@ var (
 	auroraOnce  sync.Once
 	auroraState auroraUniforms
 
-	auroraCol0      = ui.Hex("#16c79a")
-	auroraCol1      = ui.Hex("#3b6cff")
-	auroraCol2      = ui.Hex("#a23bff")
-	auroraWashDark  = ui.Hex("#261d4a")
-	auroraWashLight = ui.Hex("#ede8ff")
+	auroraCol0      = s.Hex("#16c79a")
+	auroraCol1      = s.Hex("#3b6cff")
+	auroraCol2      = s.Hex("#a23bff")
+	auroraWashDark  = s.Hex("#261d4a")
+	auroraWashLight = s.Hex("#ede8ff")
 )
 
 func loadAuroraShader() *auroraUniforms {
@@ -66,7 +67,7 @@ func loadAuroraShader() *auroraUniforms {
 }
 
 const (
-	auroraSamples       = 64
+	auroraSamples         = 64
 	auroraScale   float32 = 120.0
 	auroraSpeed   float64 = 0.35
 )
@@ -180,7 +181,7 @@ func drawRuneAuroraEffect(p *ui.Painter, r ui.Rect, pal Palette, t float32, stil
 
 	// Software fallback (used by non-accelerated painters such as ui.NewTester).
 	baseR := min(max(max(r.W, r.H)*0.34, 130), 420)
-	curtainCols := [3]ui.Color{col0, col1, col2}
+	curtainCols := [3]s.Color{col0, col1, col2}
 	alphaDark := [3]float32{0.105, 0.09, 0.095}
 	alphaLight := [3]float32{0.075, 0.065, 0.065}
 	const lobes = 5

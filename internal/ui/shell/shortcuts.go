@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -174,19 +175,19 @@ var keyTokenTable = map[string]ui.Key{
 	"=": ui.KeyEqual, "+": ui.KeyEqual, "equal": ui.KeyEqual, "equals": ui.KeyEqual, "plus": ui.KeyEqual,
 	"enter": ui.KeyEnter, "return": ui.KeyEnter, "↵": ui.KeyEnter, "↩": ui.KeyEnter,
 	"esc": ui.KeyEscape, "escape": ui.KeyEscape,
-	"tab":       ui.KeyTab,
-	"space":     ui.KeySpace, "spacebar": ui.KeySpace,
+	"tab":   ui.KeyTab,
+	"space": ui.KeySpace, "spacebar": ui.KeySpace,
 	"backspace": ui.KeyBackspace, "bksp": ui.KeyBackspace,
-	"delete":    ui.KeyDelete, "del": ui.KeyDelete,
-	"insert":    ui.KeyInsert, "ins": ui.KeyInsert,
-	"home":      ui.KeyHome,
-	"end":       ui.KeyEnd,
-	"pageup":    ui.KeyPageUp, "pgup": ui.KeyPageUp,
-	"pagedown":  ui.KeyPageDown, "pgdn": ui.KeyPageDown,
-	"left":      ui.KeyLeft, "arrowleft": ui.KeyLeft,
-	"right":     ui.KeyRight, "arrowright": ui.KeyRight,
-	"up":        ui.KeyUp, "arrowup": ui.KeyUp,
-	"down":      ui.KeyDown, "arrowdown": ui.KeyDown,
+	"delete": ui.KeyDelete, "del": ui.KeyDelete,
+	"insert": ui.KeyInsert, "ins": ui.KeyInsert,
+	"home":   ui.KeyHome,
+	"end":    ui.KeyEnd,
+	"pageup": ui.KeyPageUp, "pgup": ui.KeyPageUp,
+	"pagedown": ui.KeyPageDown, "pgdn": ui.KeyPageDown,
+	"left": ui.KeyLeft, "arrowleft": ui.KeyLeft,
+	"right": ui.KeyRight, "arrowright": ui.KeyRight,
+	"up": ui.KeyUp, "arrowup": ui.KeyUp,
+	"down": ui.KeyDown, "arrowdown": ui.KeyDown,
 	"f1": ui.KeyF1, "f2": ui.KeyF2, "f3": ui.KeyF3, "f4": ui.KeyF4,
 	"f5": ui.KeyF5, "f6": ui.KeyF6, "f7": ui.KeyF7, "f8": ui.KeyF8,
 	"f9": ui.KeyF9, "f10": ui.KeyF10, "f11": ui.KeyF11, "f12": ui.KeyF12,
@@ -224,76 +225,116 @@ func hasBlockingShellOverlay(st *state.AppState) bool {
 	return st.CommandPalette.Open || st.ShowNewCaptainModal || st.AddProjectModal.Open || st.Modal != nil
 }
 
+type resolvedShortcut struct {
+	action string
+	mods   ui.Modifiers
+	key    ui.Key
+}
+
 // HandleGlobalShortcuts dynamically binds Nova's macOS keyboard shortcuts from
 // st.Preferences.Shortcuts (falling back to defaultShortcutSpecs) so rebinding
 // a shortcut in Settings immediately takes effect in RootView.
-func HandleGlobalShortcuts(c *ui.Context, st *state.AppState) {
-	triggered := func(action string) bool {
-		mods, key, ok := ResolveShortcut(st, action)
-		return ok && c.Shortcut(mods, key)
+func HandleGlobalShortcuts(st *state.AppState) {
+	if st == nil {
+		return
+	}
+	baseActions := []string{
+		"commandMenu.toggle",
+		"commandMenu.actions",
+		"sidebar.toggle",
+		"settings.open",
+		"thread.new",
+		"tab.new",
+		"tab.close",
+		"tab.reopen",
+		"tab.select1",
+		"tab.select2",
+		"tab.select3",
+		"tab.select4",
+		"tab.select5",
+		"tab.select6",
+		"tab.select7",
+		"tab.select8",
+		"tab.select9",
+		"history.back",
+		"history.forward",
+	}
+	threadActions := []string{
+		"pane.toggle",
+		"shell.focus",
+		"diffs.open",
+		"files.search",
 	}
 
-	// Command Palette: search and actions modes
-	if triggered("commandMenu.toggle") {
+	bindings := ui.NewMemoFunc(func() []resolvedShortcut {
+		_ = st.Track(state.DomainData, state.DomainNav, state.DomainModal, state.DomainPalette)
+		out := make([]resolvedShortcut, 0, len(baseActions)+len(threadActions)+1)
+		add := func(action string) {
+			if mods, key, ok := ResolveShortcut(st, action); ok {
+				out = append(out, resolvedShortcut{action: action, mods: mods, key: key})
+			}
+		}
+		for _, act := range baseActions {
+			add(act)
+		}
+		if !hasBlockingShellOverlay(st) {
+			add("thread.nextNeedsYou")
+		}
+		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {
+			for _, act := range threadActions {
+				add(act)
+			}
+		}
+		return out
+	}, slices.Equal)
+
+	ui.Dynamic(func() {
+		for _, sc := range bindings.Get() {
+			action := sc.action
+			ui.Shortcut(sc.mods, sc.key, func() {
+				runGlobalShortcut(st, action)
+			})
+		}
+	})
+}
+
+func runGlobalShortcut(st *state.AppState, action string) {
+	if st == nil {
+		return
+	}
+	switch action {
+	case "commandMenu.toggle":
 		st.ToggleCommandPalette(state.CmdModeSearch)
-	}
-	if triggered("commandMenu.actions") {
+	case "commandMenu.actions":
 		st.ToggleCommandPalette(state.CmdModeActions)
-	}
-
-	// Sidebar toggle
-	if triggered("sidebar.toggle") {
+	case "sidebar.toggle":
 		st.ToggleSidebar()
-	}
-
-	// Settings
-	if triggered("settings.open") {
+	case "settings.open":
 		st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
-	}
-
-	// New Thread
-	if triggered("thread.new") {
+	case "thread.new":
 		st.Navigate(state.Route{Kind: state.RouteNew})
-	}
-
-	// Next Needs You queue cycler (⇧⌘U — Next Needs You)
-	if !hasBlockingShellOverlay(st) && triggered("thread.nextNeedsYou") {
-		jumpToNextNeedsYouWithFeedback(st)
-	}
-
-	// Window Tabs: new, close, reopen, select 1..9
-	if triggered("tab.new") {
+	case "thread.nextNeedsYou":
+		if !hasBlockingShellOverlay(st) {
+			jumpToNextNeedsYouWithFeedback(st)
+		}
+	case "tab.new":
 		st.NewTab(state.Route{Kind: state.RouteNew})
-	}
-	if triggered("tab.close") {
+	case "tab.close":
 		if tab := st.ActiveTab(); tab != nil {
 			st.CloseTab(tab.ID)
 		}
-	}
-	if triggered("tab.reopen") {
+	case "tab.reopen":
 		st.ReopenClosedTab()
-	}
-	for i := 0; i < 9; i++ {
-		if triggered(fmt.Sprintf("tab.select%d", i+1)) {
-			st.SelectTabIndex(i)
-		}
-	}
-
-	// Per-tab History Back / Forward
-	if triggered("history.back") {
+	case "history.back":
 		st.Back()
-	}
-	if triggered("history.forward") {
+	case "history.forward":
 		st.Forward()
-	}
-
-	// Thread Workspace Pane shortcuts (when active route is a Thread)
-	route := st.ActiveRoute()
-	if route.Kind == state.RouteThread && route.ID != "" {
-		if triggered("pane.toggle") {
+	case "pane.toggle":
+		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {
 			st.ToggleRightPane(route.ID)
 		}
-		if triggered("shell.focus") {
+	case "shell.focus":
+		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {
 			st.OpenPaneTab(route.ID, "", state.PaneTab{
 				Kind:     state.PaneShell,
 				Title:    "Shell",
@@ -301,7 +342,8 @@ func HandleGlobalShortcuts(c *ui.Context, st *state.AppState) {
 				Closable: true,
 			})
 		}
-		if triggered("diffs.open") {
+	case "diffs.open":
+		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {
 			st.OpenPaneTab(route.ID, "", state.PaneTab{
 				Kind:     state.PaneDiffs,
 				Title:    "Diffs",
@@ -309,13 +351,21 @@ func HandleGlobalShortcuts(c *ui.Context, st *state.AppState) {
 				Closable: true,
 			})
 		}
-		if triggered("files.search") {
+	case "files.search":
+		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {
 			st.OpenPaneTab(route.ID, "", state.PaneTab{
 				Kind:     state.PaneFiles,
 				Title:    "Files",
 				Icon:     "folder",
 				Closable: true,
 			})
+		}
+	default:
+		if strings.HasPrefix(action, "tab.select") {
+			var idx int
+			if _, err := fmt.Sscanf(action, "tab.select%d", &idx); err == nil && idx >= 1 && idx <= 9 {
+				st.SelectTabIndex(idx - 1)
+			}
 		}
 	}
 }

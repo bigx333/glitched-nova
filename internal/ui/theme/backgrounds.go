@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -160,38 +161,38 @@ func DrawBackgroundEffect(p *ui.Painter, r ui.Rect, effect string, pal Palette, 
 }
 
 func ensureBgPalette(pal Palette) Palette {
-	if pal.Canvas == (ui.Color{}) && pal.Text == (ui.Color{}) && pal.Accent == (ui.Color{}) {
+	if pal.Canvas == (s.Color{}) && pal.Text == (s.Color{}) && pal.Accent == (s.Color{}) {
 		if pal.Dark {
-			return DarkPalette(ui.Color{})
+			return DarkPalette(s.Color{})
 		}
-		return LightPalette(ui.Color{})
+		return LightPalette(s.Color{})
 	}
-	if pal.Accent == (ui.Color{}) {
+	if pal.Accent == (s.Color{}) {
 		if pal.Dark {
 			pal.Accent = DefaultDarkAccent
 		} else {
 			pal.Accent = DefaultLightAccent
 		}
 	}
-	if pal.Text == (ui.Color{}) {
+	if pal.Text == (s.Color{}) {
 		if pal.Dark {
-			pal.Text = ui.Hex("#ececf0")
+			pal.Text = s.Hex("#ececf0")
 		} else {
-			pal.Text = ui.Hex("#18181b")
+			pal.Text = s.Hex("#18181b")
 		}
 	}
-	if pal.TextMuted == (ui.Color{}) {
+	if pal.TextMuted == (s.Color{}) {
 		if pal.Dark {
-			pal.TextMuted = ui.Hex("#8e8e98")
+			pal.TextMuted = s.Hex("#8e8e98")
 		} else {
-			pal.TextMuted = ui.Hex("#64646d")
+			pal.TextMuted = s.Hex("#64646d")
 		}
 	}
-	if pal.Canvas == (ui.Color{}) {
+	if pal.Canvas == (s.Color{}) {
 		if pal.Dark {
-			pal.Canvas = ui.Hex("#0c0c0e")
+			pal.Canvas = s.Hex("#0c0c0e")
 		} else {
-			pal.Canvas = ui.Hex("#ffffff")
+			pal.Canvas = s.Hex("#ffffff")
 		}
 	}
 	return pal
@@ -293,9 +294,9 @@ func drawStarsEffect(p *ui.Painter, r ui.Rect, pal Palette, t float32) {
 	area := r.W * r.H
 	if pal.Dark {
 		count := min(max(int(area/8500), 36), 140)
-		coolWhite := ui.Hex("#e2e8f0")
-		accentTint := pal.Accent.Mix(ui.Hex("#ffffff"), 0.55)
-		warmWhite := ui.Hex("#f5f0e6")
+		coolWhite := s.Hex("#e2e8f0")
+		accentTint := pal.Accent.Mix(s.Hex("#ffffff"), 0.55)
+		warmWhite := s.Hex("#f5f0e6")
 
 		for i := range count {
 			u := fxHash(i, 1, 17)
@@ -311,7 +312,7 @@ func drawStarsEffect(p *ui.Painter, r ui.Rect, pal Palette, t float32) {
 			twMod := 0.45 + 0.55*tw
 
 			var size, baseAlpha float32
-			var col ui.Color
+			var col s.Color
 			switch {
 			case tier > 0.90:
 				size = 2.0 + 0.5*fxHash(i, 6, 17)
@@ -514,24 +515,19 @@ func clampBgOpacity(opacity float32) float32 {
 // scrim of pal.Canvas.Alpha(1 - clamp(opacity, 0.05, 0.85)) so chat text and
 // the composer remain legible. If path is empty or unreadable, it returns a
 // zero-size non-interactive no-op element.
-func RenderBackgroundImage(c *ui.Context, path string, opacity float32, pal Palette) ui.Element {
-	if c == nil {
-		return ui.Element{}
-	}
-	if pal.Canvas == (ui.Color{}) {
-		pal = Current(c)
+func RenderBackgroundImage(path string, opacity float32, pal Palette) ui.Element {
+	if pal.Canvas == (s.Color{}) {
+		pal = Current()
 	}
 	bmp, err := LoadBackgroundImage(path)
 	if err != nil || bmp == nil {
-		return ui.Box(c).Absolute().Size(0, 0).PassThrough()
+		return ui.Box().Style(s.Position(s.Absolute), s.Width(0), s.Height(0)).PassThrough(true)
 	}
 	clamped := clampBgOpacity(opacity)
 	scrim := pal.Canvas.Alpha(1 - clamped)
-	return ui.Box(c).
-		Absolute().
-		Fill().
-		Clip().
-		PassThrough().
+	return ui.Box().
+		Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
+		PassThrough(true).
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			if r.W <= 0 || r.H <= 0 {
 				return

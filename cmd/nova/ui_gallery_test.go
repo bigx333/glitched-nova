@@ -36,10 +36,10 @@ type gallery struct {
 
 type galleryScene struct {
 	name  string
-	empty bool                // start from an empty AppState instead of the fixture
-	view  func(c *ui.Context) // renders in place of the app shell
-	setup func(g *gallery)    // runs after the first frame
-	still bool                // setup leaves a frame mid-animation; skip the final settle
+	empty bool             // start from an empty AppState instead of the fixture
+	view  func()           // renders in place of the app shell
+	setup func(g *gallery) // runs after the first frame
+	still bool             // setup leaves a frame mid-animation; skip the final settle
 }
 
 func nav(r state.Route) func(*gallery) {
@@ -66,7 +66,7 @@ func chatScrolledUp(steps int) func(*gallery) {
 		g.st.OpenOrFocusThread(galleryChatThread)
 		g.settle()
 		for range steps {
-			g.tt.Wheel(550, 400, 0, -300)
+			g.tt.Wheel(ui.Point{X: 550, Y: 400}, 0, -300, true, 0)
 			g.tt.Frame()
 		}
 	}
@@ -89,7 +89,7 @@ func galleryScenes() []galleryScene {
 		{name: "threads", setup: nav(state.Route{Kind: state.RouteThreads})},
 		{name: "issues-list", setup: nav(state.Route{Kind: state.RouteIssues})},
 		{name: "issues-board", setup: func(g *gallery) {
-			g.pg.Issues.ViewMode = 1
+			g.pg.Issues.SetViewMode(1)
 			g.st.Navigate(state.Route{Kind: state.RouteIssues})
 		}},
 		{name: "issue-detail", setup: nav(state.Route{Kind: state.RouteIssueDetail, ID: galleryIssueID})},
@@ -145,7 +145,7 @@ func dangerChargedScene(name string, press bool) galleryScene {
 	sink := theme.NewKitchenSinkState()
 	return galleryScene{
 		name:  name,
-		view:  func(c *ui.Context) { theme.KitchenSink(c, sink) },
+		view:  func() { theme.KitchenSink(sink) },
 		still: press,
 		setup: func(g *gallery) {
 			r, ok := g.tt.Find("Interrupt now")
@@ -153,10 +153,11 @@ func dangerChargedScene(name string, press bool) galleryScene {
 				g.t.Fatal("kitchen sink has no Interrupt now button")
 			}
 			x, y := r.X+r.W/2, r.Y+r.H/2
-			g.tt.Move(x, y)
+			pt := ui.Point{X: x, Y: y}
+			g.tt.MoveTo(pt)
 			g.settle()
 			if press {
-				g.tt.Press(x, y)
+				g.tt.Press(pt, 0)
 				g.tt.Advance(40 * time.Millisecond)
 				g.tt.Frame()
 			}
@@ -171,7 +172,7 @@ func kitchenSinkScene() galleryScene {
 	sink := theme.NewKitchenSinkState()
 	return galleryScene{
 		name: "kitchen-sink",
-		view: func(c *ui.Context) { theme.KitchenSink(c, sink) },
+		view: func() { theme.KitchenSink(sink) },
 		setup: func(g *gallery) {
 			if err := g.tt.Click("Search issues"); err != nil {
 				g.t.Fatalf("focus field: %v", err)
@@ -180,7 +181,7 @@ func kitchenSinkScene() galleryScene {
 			if !ok {
 				g.t.Fatal("kitchen sink has no primary button")
 			}
-			g.tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			g.tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		},
 	}
 }
@@ -241,9 +242,10 @@ func newGallery(t *testing.T, sc galleryScene, dark bool) *gallery {
 	paneMgr := panes.NewManager()
 	routes := buildRouteRenderer(paneMgr, pg)
 
-	view := func(c *ui.Context) {
+	view := func() {
+		c := ui.Current()
 		c.SetMenuPresentation(ui.PopoverMenus)
-		shell.RootView(c, st, routes)
+		shell.RootView(st, routes)
 	}
 	if sc.view != nil {
 		view = sc.view

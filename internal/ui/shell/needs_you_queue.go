@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -141,77 +142,106 @@ func needsYouDisplayTitle(th protocol.Thread) string {
 // whenever one or more Captains or threads need user attention. Clicking opens
 // an anchored popover menu listing every waiting Captain/thread with its exact
 // attention label and a quick "Jump to next" ring action.
-func NeedsYouPill(c *ui.Context, st *state.AppState) ui.Element {
+func NeedsYouPill(st *state.AppState) {
 	if st == nil {
-		return ui.Element{}
+		return
 	}
-	queue := AttentionThreads(st)
-	if len(queue) == 0 {
-		return ui.Element{}
-	}
-
-	p := theme.Current(c)
-	tone := p.Tone(theme.ToneWarning)
-	label := fmt.Sprintf("%d Needs you", len(queue))
-	tooltip := fmt.Sprintf("%s — click to jump or press ⇧⌘U", needsYouCountSubtitle(len(queue)))
-
-	pill := ui.ButtonBase(c.Key("needs-you-pill")).
-		Height(theme.SizeCompact.Height()).
-		Padding(0, theme.Space6, 0, theme.Space8).
-		AlignItems(ui.Center).
-		Gap(theme.Space4).
-		Radius(theme.PillRadius).
-		Background(tone.Soft).
-		Cursor(ui.CursorPointer).
-		Transition(theme.HoverFade).
-		Tooltip(tooltip).
-		Label(label).
-		Shrink(0)
-
-	if pill.Hovered() || pill.Pressed() {
-		pill.Background(tone.Solid.Alpha(0.2))
-	}
-
-	pill.Children(func() {
-		theme.Tabular(theme.Label(c, theme.SmallStrong, label, tone.Ink)).SingleLine()
-		theme.Icon(c, "chevron.down", 9, tone.Ink)
-	})
-
-	nextMods, nextKey, hasShortcut := ResolveShortcut(st, "thread.nextNeedsYou")
-	if !hasShortcut {
-		nextMods, nextKey = ui.Cmd|ui.Shift, ui.KeyU
-	}
-
-	pill.PopoverMenuButton(func(m *ui.Menu) {
-		m.MaxWidth(needsYouMaxMenuWidth)
-		route := st.ActiveRoute()
-		for _, th := range queue {
-			t := th
-			title := needsYouDisplayTitle(t)
-			isActive := route.Kind == state.RouteThread && route.ID == t.ID
-			item := m.Item(title).
-				ID("needs-you-" + t.ID).
-				Subtitle(st.AttentionLabel(t)).
-				Radio(isActive).
-				Tooltip(st.AttentionTooltip(t))
-			if isCaptainThread(st, t) {
-				item.Trailing("Captain")
-			}
-			if item.Chosen() {
-				st.OpenOrFocusThread(t.ID)
+	queue := ui.NewMemoFunc(func() []protocol.Thread {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return AttentionThreads(st)
+	}, func(a, b []protocol.Thread) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i].ID != b[i].ID ||
+				a[i].Title != b[i].Title ||
+				a[i].Status != b[i].Status ||
+				a[i].NeedsAttention != b[i].NeedsAttention ||
+				a[i].Kind != b[i].Kind {
+				return false
 			}
 		}
-		m.Separator()
-		if m.Item("Jump to next").
-			ID("needs-you-jump-next").
-			Shortcut(nextMods, nextKey).
-			Chosen() {
-			JumpToNextNeedsYou(st)
-		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorBottomEnd,
-		Self: ui.AnchorTopEnd,
+		return true
 	})
+	hasQueue := ui.NewMemo(func() bool { return len(queue.Get()) > 0 })
 
-	return pill
+	ui.Show(hasQueue, func() {
+		pal := watchPalette(st)
+		labelFn := func() string {
+			return fmt.Sprintf("%d Needs you", len(queue.Get()))
+		}
+		tooltipFn := func() string {
+			return fmt.Sprintf("%s — click to jump or press ⇧⌘U", needsYouCountSubtitle(len(queue.Get())))
+		}
+
+		hovered := ui.NewSignal(false)
+		pill := ui.ButtonBase().Key("needs-you-pill").
+			Style(
+				s.Height(theme.SizeCompact.Height()),
+				s.Padding(0, theme.Space6, 0, theme.Space8),
+				s.Align(s.Center),
+				s.Gap(theme.Space4),
+				s.Radius(theme.PillRadius),
+				s.Background(func() s.Color {
+					tone := pal.Get().Tone(theme.ToneWarning)
+					if hovered.Get() {
+						return tone.Solid.Alpha(0.2)
+					}
+					return tone.Soft
+				}),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				theme.HoverFade,
+			).
+			Tooltip(tooltipFn).
+			Label(labelFn).
+			OnHover(func(in bool) { hovered.Set(in) })
+
+		pill.Children(func() {
+			theme.Tabular(theme.SmallStrong.Apply(ui.Text(labelFn))).Style(
+				s.TextColor(func() s.Color { return pal.Get().Tone(theme.ToneWarning).Ink }),
+				s.SingleLine(true),
+			)
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainTheme)
+				theme.Icon("chevron.down", 9, theme.Current().Tone(theme.ToneWarning).Ink)
+			})
+		})
+
+		pill.PopoverMenuButton(func(m *ui.Menu) {
+			m.MaxWidth(needsYouMaxMenuWidth)
+			route := st.ActiveRoute()
+			curQueue := AttentionThreads(st)
+			nextMods, nextKey, hasShortcut := ResolveShortcut(st, "thread.nextNeedsYou")
+			if !hasShortcut {
+				nextMods, nextKey = ui.Cmd|ui.Shift, ui.KeyU
+			}
+			for _, th := range curQueue {
+				t := th
+				title := needsYouDisplayTitle(t)
+				isActive := route.Kind == state.RouteThread && route.ID == t.ID
+				item := m.Item(title).
+					ID("needs-you-" + t.ID).
+					Subtitle(st.AttentionLabel(t)).
+					Radio(isActive).
+					Tooltip(st.AttentionTooltip(t)).
+					OnClick(func() {
+						st.OpenOrFocusThread(t.ID)
+					})
+				if isCaptainThread(st, t) {
+					item.Trailing("Captain")
+				}
+			}
+			m.Separator()
+			m.Item("Jump to next").
+				ID("needs-you-jump-next").
+				Shortcut(nextMods, nextKey).
+				OnClick(func() {
+					JumpToNextNeedsYou(st)
+				})
+		}, ui.PopoverMenuButtonOptions{
+			Placement: ui.Placement{Side: ui.SideBottom, Align: s.End},
+		})
+	})
 }

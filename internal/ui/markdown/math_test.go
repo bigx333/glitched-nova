@@ -40,9 +40,8 @@ func (m *mathRecorder) options() *Options {
 func TestInlineMath(t *testing.T) {
 	var m mathRecorder
 	src := "Let $x_i$ be **big $y$**, [see $z$](https://go.dev) and $bad$ or \\(w\\).\n\n# Head $h$\n"
-	tt, get := rvView(&src, m.options())
-	st := get()
-	if got, want := rvParaText(st, 1), "Let ￼ be big ￼, see ￼ and bad or ￼."; got != want {
+	tt, st := rvView(t, src, m.options())
+	if got, want := rvParaText(t, st, 1), "Let ￼ be big ￼, see ￼ and bad or ￼."; got != want {
 		t.Errorf("text %q, want %q", got, want)
 	}
 	for _, tex := range []string{"x_i", "y", "z", "w", "h"} {
@@ -71,20 +70,19 @@ func TestInlineMath(t *testing.T) {
 func TestInlineMathCopy(t *testing.T) {
 	var m mathRecorder
 	src := "Let $x_i$ be **big $y$** or \\(w\\) — café.\n"
-	tt, get := rvView(&src, m.options())
-	st := get()
+	tt, st := rvView(t, src, m.options())
 	r, ok := tt.Find("Let \uFFFC be big \uFFFC or \uFFFC — café.")
 	if !ok {
 		t.Fatalf("no text in %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
 	tt.Command("selectAll")
 	tt.Command("copy")
 	if got, want := tt.Clipboard(), "Let $x_i$ be big $y$ or \\(w\\) — café."; got != want {
 		t.Errorf("copied %q, want %q", got, want)
 	}
-	text := rvParaText(st, 1)
-	k := rvElemOf(t, st, 1)
+	text := rvParaText(t, st, 1)
+	el := rvElemOf(t, st, 1)
 	for _, c := range []struct {
 		from, to int
 		text, md string
@@ -94,7 +92,7 @@ func TestInlineMathCopy(t *testing.T) {
 		{4, 5, "$x_i$", "$x_i$"},
 		{9, 19, "big $y$ or \\(w\\)", "**big $y$** or \\(w\\)"},
 	} {
-		part := []ui.SelectedText{rvPart(st, k, text, c.from, c.to)}
+		part := []ui.SelectedText{rvPart(el, text, c.from, c.to)}
 		if got := st.copyText(part); got != c.text {
 			t.Errorf("runes %d to %d copied %q, want %q", c.from, c.to, got, c.text)
 		}
@@ -111,7 +109,7 @@ func TestInlineMathStreaming(t *testing.T) {
 	o := m.options()
 	o.Reveal = &Reveal{Unit: AtOnce, Fade: -1}
 	src := "Costs $5, so $x_i"
-	tt := ui.NewTester(func(c *ui.Context) { Stream(c, src, o) }, 600, 400)
+	tt := ui.NewTester(func() { Stream(src, false, o) }, 600, 400)
 	tt.Frame()
 	if len(m.asked) == 0 || m.asked[len(m.asked)-1] != "x_i" || strings.Contains(strings.Join(m.asked, " "), "5") {
 		t.Errorf("asked for %q", m.asked)
@@ -125,8 +123,8 @@ func TestInlineMathStreaming(t *testing.T) {
 func TestInlineMathNil(t *testing.T) {
 	src := "Let $x_i$ be.\n"
 	o := &Options{Extensions: parser.Default | parser.ExtDollarMath}
-	_, get := rvView(&src, o)
-	if got := rvParaText(get(), 1); got != "Let x_i be." {
+	_, st := rvView(t, src, o)
+	if got := rvParaText(t, st, 1); got != "Let x_i be." {
 		t.Errorf("text %q", got)
 	}
 }

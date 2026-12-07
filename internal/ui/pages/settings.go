@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/permissionflow"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
@@ -24,259 +25,391 @@ import (
 )
 
 type settingsPageState struct {
-	Scroll ui.ScrollState
+	Scroll *ui.ScrollState
 
 	// Appearance / Custom theme editor & Background
-	CustomThemeOpen         bool
-	CustomThemeName         string
-	CustomThemeAccent       string
-	CustomThemeBackground   string
-	CustomThemeSurface      string
-	CustomThemeAccentCol    ui.Color
-	CustomThemeBgCol        ui.Color
-	CustomThemeSurfaceCol   ui.Color
-	customSyncedAccentHex   string
-	customSyncedBgHex       string
-	customSyncedSurfaceHex  string
-	CustomThemeMode         int // 0=Light, 1=Dark
-	BackgroundOpacityDraft  float64
-	BackgroundOpacityLoaded bool
+	CustomThemeOpen        *ui.Signal[bool]
+	CustomThemeName        *ui.Signal[string]
+	CustomThemeAccent      *ui.Signal[string]
+	CustomThemeBackground  *ui.Signal[string]
+	CustomThemeSurface     *ui.Signal[string]
+	CustomThemeAccentCol   *ui.Signal[style.Color]
+	CustomThemeBgCol       *ui.Signal[style.Color]
+	CustomThemeSurfaceCol  *ui.Signal[style.Color]
+	CustomThemeMode        *ui.Signal[int] // 0=Light, 1=Dark
+	BackgroundOpacityDraft *ui.Signal[float64]
 
 	// Instructions / Captain & Crew prompt overrides
-	CaptainPromptDraft  string
-	CrewPromptDraft     string
+	CaptainPromptDraft  *ui.Signal[string]
+	CrewPromptDraft     *ui.Signal[string]
 	CaptainPromptLoaded bool
 	CrewPromptLoaded    bool
-	CaptainPromptMode   int // 0=Preview (default), 1=Edit
-	CrewPromptMode      int // 0=Preview (default), 1=Edit
+	CaptainPromptMode   *ui.Signal[int] // 0=Preview (default), 1=Edit
+	CrewPromptMode      *ui.Signal[int] // 0=Preview (default), 1=Edit
 
 	// Permissions cache (populated lazily or via Refresh to avoid OS calls per frame)
 	PermChecked  bool
 	PermStatuses map[permissionflow.Permission]permissionflow.Status
+	permRev      *ui.Signal[int]
 
 	// External editor detection cache, refreshed every editorRecheck.
 	editorSnap editorSnapshot
 
 	// Shortcuts
-	ShortcutSearch  string
-	RebindingAction string
-	RebindDraftKeys string
+	ShortcutSearch  *ui.Signal[string]
+	RebindingAction *ui.Signal[string]
+	RebindDraftKeys *ui.Signal[string]
+	shortcutsRev    *ui.Signal[int]
 
 	// Providers & Models
-	CompactThresholdStr string
-	ProbingProviders    bool
+	CompactThresholdStr *ui.Signal[string]
+	ProbingProviders    *ui.Signal[bool]
 
 	// Projects & Worktrees
-	SelectedProjectID string
+	SelectedProjectID *ui.Signal[string]
 	// RemovedProjectID remembers a selection dropped because its project left
 	// the list, and FallbackProjectID the project auto-selected in its place.
 	// If the removed project comes back (failed removal or Undo) while the
 	// fallback is still selected, Settings selects it again.
 	RemovedProjectID  string
 	FallbackProjectID string
-	NewProjectMode    int // 0=Enter path, 1=Clone Git URL
-	NewProjectPath    string
-	NewProjectName    string
-	CloneRepoURL      string
-	CloneTargetDir    string
-	CloneBusy         bool
-	SetupInstallDraft string
-	SetupRunDraft     string
+	NewProjectMode    *ui.Signal[int] // 0=Enter path, 1=Clone Git URL
+	NewProjectPath    *ui.Signal[string]
+	NewProjectName    *ui.Signal[string]
+	CloneRepoURL      *ui.Signal[string]
+	CloneTargetDir    *ui.Signal[string]
+	CloneBusy         *ui.Signal[bool]
+	SetupInstallDraft *ui.Signal[string]
+	SetupRunDraft     *ui.Signal[string]
 	SetupLoadedProjID string
 	EnvVars           map[string][]protocol.EnvVar
 	EnvVarsFetched    map[string]bool
 	EnvVarsLoading    map[string]bool
-	NewEnvKey         string
-	NewEnvVal         string
-	NewEnvSecret      bool
+	NewEnvKey         *ui.Signal[string]
+	NewEnvVal         *ui.Signal[string]
+	NewEnvSecret      *ui.Signal[bool]
 	Worktrees         []protocol.Worktree
 	WorktreesFetched  bool
 	WorktreesLoading  bool
 	WorktreesProject  string
+	projRev           *ui.Signal[int]
 
 	// Session Import
 	ImportCandidates []protocol.ImportCandidate
-	ImportSelected   map[string]bool
+	ImportSelected   *ui.Set[string]
 	ImportScanned    bool
-	ImportScanning   bool
-	ImportRunning    bool
+	ImportScanning   *ui.Signal[bool]
+	ImportRunning    *ui.Signal[bool]
 	ImportProgress   float64
 	ImportSummary    *protocol.ImportResult
+	importRev        *ui.Signal[int]
 
 	// Agent / Threads policy
-	ArchiveIdleDays   string
+	ArchiveIdleDays   *ui.Signal[string]
 	ArchiveIdleLoaded bool
 
 	// Issue States editor
-	NewStateName     string
-	NewStateCat      int // 0..4
-	NewStateHex      string
-	EditingStateID   string
-	EditingStateName string
+	NewStateName     *ui.Signal[string]
+	NewStateCat      *ui.Signal[int] // 0..4
+	NewStateHex      *ui.Signal[string]
+	EditingStateID   *ui.Signal[string]
+	EditingStateName *ui.Signal[string]
 
 	// Usage charts selection state
-	SelectedDayIdx int
+	SelectedDayIdx *ui.Signal[int]
 	UsageFetched   bool
 	UsageLoading   bool
 	UsageFetchedAt time.Time
+	usageRev       *ui.Signal[int]
 
 	// Machines & Sandboxes ("devices")
 	HubsFetched             bool
-	ShowConnectHub          bool
-	ConnectHubMode          int // 0=Pair with code (default), 1=URL + Token
-	HubDraftAddress         string
-	HubDraftPairingCode     string
-	HubDraftToken           string
-	HubDraftTokenHeader     string
-	HubDraftName            string
-	HubActionBusy           bool
-	HubStatusMessage        string
-	HubStatusIsError        bool
-	PeerJoinBusy            bool
+	ShowConnectHub          *ui.Signal[bool]
+	ConnectHubMode          *ui.Signal[int] // 0=Pair with code (default), 1=URL + Token
+	HubDraftAddress         *ui.Signal[string]
+	HubDraftPairingCode     *ui.Signal[string]
+	HubDraftToken           *ui.Signal[string]
+	HubDraftTokenHeader     *ui.Signal[string]
+	HubDraftName            *ui.Signal[string]
+	HubActionBusy           *ui.Signal[bool]
+	HubStatusMessage        *ui.Signal[string]
+	HubStatusIsError        *ui.Signal[bool]
+	PeerJoinBusy            *ui.Signal[bool]
 	DevicesFetched          bool
 	DevicesLoading          bool
 	TailscalePeers          []protocol.TailscalePeer
 	TailscaleSelfDNS        string
 	TailscaleWarning        string
-	TailscaleScanning       bool
-	TailscaleScanned        bool
-	TailscaleShowAll        bool
+	TailscaleScanning       *ui.Signal[bool]
+	TailscaleScanned        *ui.Signal[bool]
+	TailscaleShowAll        *ui.Signal[bool]
 	TailscaleTotalOnline    int
 	TailscaleNovaCount      int
 	TailscalePairingCount   int
-	TailscalePairTargetID   string
-	TailscalePairCodeDraft  string
-	TailscalePairingBusyID  string
-	ShowAddMachine          bool
-	AddMachineMode          int // 0=SSH, 1=Direct / Tailscale
-	MachineDraftName        string
-	MachineDraftSSHTarget   string
-	MachineDraftSSHPort     string
-	MachineDraftRemotePort  string
-	MachineDraftAddress     string
-	MachineDraftToken       string
-	MachineDraftPairCode    string
+	TailscalePairTargetID   *ui.Signal[string]
+	TailscalePairCodeDraft  *ui.Signal[string]
+	TailscalePairingBusyID  *ui.Signal[string]
+	ShowAddMachine          *ui.Signal[bool]
+	AddMachineMode          *ui.Signal[int] // 0=SSH, 1=Direct / Tailscale
+	MachineDraftName        *ui.Signal[string]
+	MachineDraftSSHTarget   *ui.Signal[string]
+	MachineDraftSSHPort     *ui.Signal[string]
+	MachineDraftRemotePort  *ui.Signal[string]
+	MachineDraftAddress     *ui.Signal[string]
+	MachineDraftToken       *ui.Signal[string]
+	MachineDraftPairCode    *ui.Signal[string]
 	HostBusyID              string
 	HostTestResults         map[string]protocol.HostTestResult
-	ExpandedSandboxProvider protocol.SandboxProviderID
+	ExpandedSandboxProvider *ui.Signal[protocol.SandboxProviderID]
 	SandboxDrafts           map[protocol.SandboxProviderID]*sandboxCredDraft
 	SandboxCredBusy         protocol.SandboxProviderID
-	ShowNewSandbox          bool
-	ShowStoppedSandboxes    bool
-	NewSandboxProviderIdx   int
-	NewSandboxName          string
-	NewSandboxSizeIdx       int // 0=small, 1=default, 2=large, 3=xlarge
-	NewSandboxImage         string
-	NewSandboxSnapshot      string
-	NewSandboxRepoURL       string
-	SandboxCreating         bool
+	ShowNewSandbox          *ui.Signal[bool]
+	ShowStoppedSandboxes    *ui.Signal[bool]
+	NewSandboxProviderIdx   *ui.Signal[int]
+	NewSandboxName          *ui.Signal[string]
+	NewSandboxSizeIdx       *ui.Signal[int] // 0=small, 1=default, 2=large, 3=xlarge
+	NewSandboxImage         *ui.Signal[string]
+	NewSandboxSnapshot      *ui.Signal[string]
+	NewSandboxRepoURL       *ui.Signal[string]
+	SandboxCreating         *ui.Signal[bool]
 	SandboxBusyID           string
 	SnapshotTargetSandboxID string
 	SnapshotDraftName       string
+	devicesRev              *ui.Signal[int]
 }
 
 func newSettingsPageState() settingsPageState {
 	return settingsPageState{
-		CustomThemeName:        "My Local Theme",
-		CustomThemeAccent:      "#8b7cf6",
-		CustomThemeBackground:  "#111917",
-		CustomThemeSurface:     "#18221F",
-		CustomThemeAccentCol:   ui.Hex("#8b7cf6"),
-		CustomThemeBgCol:       ui.Hex("#111917"),
-		CustomThemeSurfaceCol:  ui.Hex("#18221F"),
-		customSyncedAccentHex:  "#8b7cf6",
-		customSyncedBgHex:      "#111917",
-		customSyncedSurfaceHex: "#18221F",
-		CustomThemeMode:        1,
-		BackgroundOpacityDraft: 0.35,
-		CompactThresholdStr:    "120000",
-		ArchiveIdleDays:        "30",
-		NewStateHex:            "#6366F1",
-		SelectedDayIdx:         -1,
-		PermStatuses:           make(map[permissionflow.Permission]permissionflow.Status),
-		EnvVars:                make(map[string][]protocol.EnvVar),
-		EnvVarsFetched:         make(map[string]bool),
-		EnvVarsLoading:         make(map[string]bool),
-		ImportSelected:         make(map[string]bool),
-		HostTestResults:        make(map[string]protocol.HostTestResult),
-		SandboxDrafts:          make(map[protocol.SandboxProviderID]*sandboxCredDraft),
-		NewSandboxSizeIdx:      1,
+		Scroll:                  ui.NewScrollState(),
+		CustomThemeOpen:         ui.NewSignal(false),
+		CustomThemeName:         ui.NewSignal("My Local Theme"),
+		CustomThemeAccent:       ui.NewSignal("#8b7cf6"),
+		CustomThemeBackground:   ui.NewSignal("#111917"),
+		CustomThemeSurface:      ui.NewSignal("#18221F"),
+		CustomThemeAccentCol:    ui.NewSignal(style.Hex("#8b7cf6")),
+		CustomThemeBgCol:        ui.NewSignal(style.Hex("#111917")),
+		CustomThemeSurfaceCol:   ui.NewSignal(style.Hex("#18221F")),
+		CustomThemeMode:         ui.NewSignal(1),
+		BackgroundOpacityDraft:  ui.NewSignal(0.35),
+		CaptainPromptDraft:      ui.NewSignal(""),
+		CrewPromptDraft:         ui.NewSignal(""),
+		CaptainPromptMode:       ui.NewSignal(0),
+		CrewPromptMode:          ui.NewSignal(0),
+		PermStatuses:            make(map[permissionflow.Permission]permissionflow.Status),
+		permRev:                 ui.NewSignal(0),
+		ShortcutSearch:          ui.NewSignal(""),
+		RebindingAction:         ui.NewSignal(""),
+		RebindDraftKeys:         ui.NewSignal(""),
+		shortcutsRev:            ui.NewSignal(0),
+		CompactThresholdStr:     ui.NewSignal("120000"),
+		ProbingProviders:        ui.NewSignal(false),
+		SelectedProjectID:       ui.NewSignal(""),
+		NewProjectMode:          ui.NewSignal(0),
+		NewProjectPath:          ui.NewSignal(""),
+		NewProjectName:          ui.NewSignal(""),
+		CloneRepoURL:            ui.NewSignal(""),
+		CloneTargetDir:          ui.NewSignal(""),
+		CloneBusy:               ui.NewSignal(false),
+		SetupInstallDraft:       ui.NewSignal(""),
+		SetupRunDraft:           ui.NewSignal(""),
+		EnvVars:                 make(map[string][]protocol.EnvVar),
+		EnvVarsFetched:          make(map[string]bool),
+		EnvVarsLoading:          make(map[string]bool),
+		NewEnvKey:               ui.NewSignal(""),
+		NewEnvVal:               ui.NewSignal(""),
+		NewEnvSecret:            ui.NewSignal(false),
+		projRev:                 ui.NewSignal(0),
+		ImportSelected:          ui.NewSet[string](),
+		ImportScanning:          ui.NewSignal(false),
+		ImportRunning:           ui.NewSignal(false),
+		importRev:               ui.NewSignal(0),
+		ArchiveIdleDays:         ui.NewSignal("30"),
+		NewStateName:            ui.NewSignal(""),
+		NewStateCat:             ui.NewSignal(0),
+		NewStateHex:             ui.NewSignal("#6366F1"),
+		EditingStateID:          ui.NewSignal(""),
+		EditingStateName:        ui.NewSignal(""),
+		SelectedDayIdx:          ui.NewSignal(-1),
+		usageRev:                ui.NewSignal(0),
+		ShowConnectHub:          ui.NewSignal(false),
+		ConnectHubMode:          ui.NewSignal(0),
+		HubDraftAddress:         ui.NewSignal(""),
+		HubDraftPairingCode:     ui.NewSignal(""),
+		HubDraftToken:           ui.NewSignal(""),
+		HubDraftTokenHeader:     ui.NewSignal(""),
+		HubDraftName:            ui.NewSignal(""),
+		HubActionBusy:           ui.NewSignal(false),
+		HubStatusMessage:        ui.NewSignal(""),
+		HubStatusIsError:        ui.NewSignal(false),
+		PeerJoinBusy:            ui.NewSignal(false),
+		TailscaleScanning:       ui.NewSignal(false),
+		TailscaleScanned:        ui.NewSignal(false),
+		TailscaleShowAll:        ui.NewSignal(false),
+		TailscalePairTargetID:   ui.NewSignal(""),
+		TailscalePairCodeDraft:  ui.NewSignal(""),
+		TailscalePairingBusyID:  ui.NewSignal(""),
+		ShowAddMachine:          ui.NewSignal(false),
+		AddMachineMode:          ui.NewSignal(0),
+		MachineDraftName:        ui.NewSignal(""),
+		MachineDraftSSHTarget:   ui.NewSignal(""),
+		MachineDraftSSHPort:     ui.NewSignal(""),
+		MachineDraftRemotePort:  ui.NewSignal(""),
+		MachineDraftAddress:     ui.NewSignal(""),
+		MachineDraftToken:       ui.NewSignal(""),
+		MachineDraftPairCode:    ui.NewSignal(""),
+		HostTestResults:         make(map[string]protocol.HostTestResult),
+		ExpandedSandboxProvider: ui.NewSignal(protocol.SandboxProviderID("")),
+		SandboxDrafts:           make(map[protocol.SandboxProviderID]*sandboxCredDraft),
+		ShowNewSandbox:          ui.NewSignal(false),
+		ShowStoppedSandboxes:    ui.NewSignal(false),
+		NewSandboxProviderIdx:   ui.NewSignal(0),
+		NewSandboxName:          ui.NewSignal(""),
+		NewSandboxSizeIdx:       ui.NewSignal(1),
+		NewSandboxImage:         ui.NewSignal(""),
+		NewSandboxSnapshot:      ui.NewSignal(""),
+		NewSandboxRepoURL:       ui.NewSignal(""),
+		SandboxCreating:         ui.NewSignal(false),
+		devicesRev:              ui.NewSignal(0),
 	}
+}
+
+func prefSwitch(st *state.AppState, key, label string, get func() bool, set func(bool)) ui.Element {
+	sig := ui.NewSignal(get())
+	ui.Watch(func() bool {
+		st.Track(state.DomainData)
+		return get()
+	}, func(v, _ bool) {
+		if sig.Peek() != v {
+			sig.Set(v)
+		}
+	})
+	return ui.Switch(sig, "").
+		Key(key).
+		Label(label).
+		OnChange(func() {
+			set(sig.Peek())
+			persistPrefs(st)
+		})
+}
+
+func prefStringSignal(st *state.AppState, get func() string) *ui.Signal[string] {
+	sig := ui.NewSignal(get())
+	ui.Watch(func() string {
+		st.Track(state.DomainData)
+		return get()
+	}, func(v, _ string) {
+		if sig.Peek() != v {
+			sig.Set(v)
+		}
+	})
+	return sig
+}
+
+func prefIntSignal(st *state.AppState, get func() int) *ui.Signal[int] {
+	sig := ui.NewSignal(get())
+	ui.Watch(func() int {
+		st.Track(state.DomainData)
+		return get()
+	}, func(v, _ int) {
+		if sig.Peek() != v {
+			sig.Set(v)
+		}
+	})
+	return sig
+}
+
+func boolPrefValue(ptr *bool, defaultVal bool) bool {
+	if ptr == nil {
+		return defaultVal
+	}
+	return *ptr
 }
 
 // RenderSettings renders the active local Settings section selected in
 // SettingsSidebar, honoring st.Sidebar.SettingsSearch highlight/filter.
-func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string) ui.Element {
-	p.ensureMarkdownLinks(c, st)
-	pal := theme.Current(c)
+func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
+	p.ensureMarkdownLinks(st)
+	pal := pagePalette(st)
 	ss := &p.Settings
-	if section == "" {
-		section = st.Sidebar.ActiveSettingsSection
-	}
-	if section == "" {
-		section = "general"
-	}
-	searchQuery := strings.TrimSpace(st.Sidebar.SettingsSearch)
 
-	root := pageShell(c, "page-settings-"+section)
+	activeSection := func() string {
+		if section != "" {
+			return section
+		}
+		st.Track(state.DomainNav, state.DomainSidebar)
+		if st.Sidebar.ActiveSettingsSection != "" {
+			return st.Sidebar.ActiveSettingsSection
+		}
+		return "general"
+	}
+	searchQuery := func() string {
+		st.Track(state.DomainSidebar)
+		return strings.TrimSpace(st.Sidebar.SettingsSearch)
+	}
+
+	initSec := activeSection()
+	root := pageShell("page-settings-"+initSec, pal)
 	root.Children(func() {
-		ui.Scroll(c.Key("settings-scroll-"+section)).
-			TrackScroll(&ss.Scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space32, theme.Space24, 48, theme.Space24).
+		ui.ScrollView().Key("settings-scroll-"+initSec).
+			TrackScroll(ss.Scroll).
+			Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space32, theme.Space24, 48, theme.Space24)).
 			Children(func() {
-				ui.Column(c.Key("settings-center-wrap")).
-					FillWidth().
-					AlignItems(ui.Center).
+				ui.Column().Key("settings-center-wrap").
+					Style(style.Width(style.Fill), style.Align(style.Center)).
 					Children(func() {
-						ui.Column(c.Key("settings-container")).
-							FillWidth().
-							MaxWidth(768).
-							Gap(theme.Space12).
+						ui.Column().Key("settings-container").
+							Style(style.Width(style.Fill), style.MaxWidth(768), style.Gap(theme.Space12)).
 							Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Padding(0, theme.Space4, theme.Space8, theme.Space4).Children(func() {
-									ui.Column(c).Gap(theme.Space4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-										theme.Label(c, theme.Heading, state.SettingsSectionTitle(section), ui.Color{})
-										theme.Label(c, theme.Body, settingsSectionSubtitle(section), pal.TextSecondary)
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Padding(0, theme.Space4, theme.Space8, theme.Space4)).Children(func() {
+									ui.Column().Style(style.Gap(theme.Space4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+										theme.Heading.Apply(ui.Text(func() string {
+											return state.SettingsSectionTitle(activeSection())
+										})).Style(style.TextColor(style.Palette.Text))
+										theme.Body.Apply(ui.Text(func() string {
+											return settingsSectionSubtitle(activeSection())
+										})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 									})
-									if searchQuery != "" {
-										theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Icon: "magnifyingglass", Label: "Filtering: " + searchQuery})
-									}
+									ui.DynamicOn(searchQuery, func(sq string) {
+										if sq != "" {
+											theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Icon: "magnifyingglass", Label: "Filtering: " + sq})
+										}
+									})
 								})
 
-								switch section {
-								case "appearance":
-									p.renderSettingsAppearance(c, st, searchQuery)
-								case "profile":
-									p.renderSettingsProfile(c, st, searchQuery)
-								case "notifications":
-									p.renderSettingsNotifications(c, st, searchQuery)
-								case "shortcuts":
-									p.renderSettingsShortcuts(c, st, searchQuery)
-								case "models":
-									p.renderSettingsProvidersModels(c, st, searchQuery)
-								case "projects":
-									p.renderSettingsProjectsWorktrees(c, st, searchQuery)
-								case "mcp", "skills":
-									renderSettingsMovedToDriveCard(c, st, section)
-								case "devices":
-									p.renderSettingsMachinesAndSandboxes(c, st, searchQuery)
-								case "import":
-									p.renderSettingsImport(c, st, searchQuery)
-								case "instructions":
-									p.renderSettingsInstructions(c, st, searchQuery)
-								case "threads":
-									p.renderSettingsThreads(c, st, searchQuery)
-								case "git":
-									p.renderSettingsGit(c, st, searchQuery)
-								case "issue-states":
-									p.renderSettingsIssueStates(c, st, searchQuery)
-								case "usage":
-									p.renderSettingsUsage(c, st, searchQuery)
-								default:
-									p.renderSettingsGeneral(c, st, searchQuery)
-								}
+								ui.DynamicOn(activeSection, func(sec string) {
+									switch sec {
+									case "appearance":
+										p.renderSettingsAppearance(st, searchQuery, pal)
+									case "profile":
+										p.renderSettingsProfile(st, searchQuery, pal)
+									case "notifications":
+										p.renderSettingsNotifications(st, searchQuery, pal)
+									case "shortcuts":
+										p.renderSettingsShortcuts(st, searchQuery, pal)
+									case "models":
+										p.renderSettingsProvidersModels(st, searchQuery, pal)
+									case "projects":
+										p.renderSettingsProjectsWorktrees(st, searchQuery, pal)
+									case "mcp", "skills":
+										renderSettingsMovedToDriveCard(st, sec, pal)
+									case "devices":
+										p.renderSettingsMachinesAndSandboxes(st, searchQuery, pal)
+									case "import":
+										p.renderSettingsImport(st, searchQuery, pal)
+									case "instructions":
+										p.renderSettingsInstructions(st, searchQuery, pal)
+									case "threads":
+										p.renderSettingsThreads(st, searchQuery, pal)
+									case "git":
+										p.renderSettingsGit(st, searchQuery, pal)
+									case "issue-states":
+										p.renderSettingsIssueStates(st, searchQuery, pal)
+									case "usage":
+										p.renderSettingsUsage(st, searchQuery, pal)
+									default:
+										p.renderSettingsGeneral(st, searchQuery, pal)
+									}
+								})
 							})
 					})
 			})
@@ -325,46 +458,58 @@ func settingsSectionSubtitle(section string) string {
 // settingRowItem renders one row of a settings card: a BodyStrong label and
 // a Small description on the left, the control right-aligned and centered.
 // A row that matches the sidebar search gets a faint accent wash.
-func settingRowItem(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
-	pal := theme.Current(c)
-	matched := searchQuery != "" && matchesQuery(searchQuery, title, desc, keywords)
-
-	row := ui.Row(c.Key("set-row-"+key)).
-		FillWidth().
-		MinHeight(56).
-		Padding(theme.Space12, theme.Space16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(theme.Space24)
-	if matched {
-		row.Background(pal.Accent.Alpha(0.07))
+func settingRowItem(key, title, desc, keywords string, searchQuery func() string, pal *ui.Memo[theme.Palette], control func()) {
+	matched := func() bool {
+		q := ""
+		if searchQuery != nil {
+			q = searchQuery()
+		}
+		return q != "" && matchesQuery(q, title, desc, keywords)
 	}
-	row.Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-				theme.Label(c, theme.BodyStrong, title, ui.Color{})
-				if matched {
-					theme.TonalChip(c, theme.ToneAccent, "Match")
+
+	ui.Row().Key("set-row-"+key).
+		Style(
+			style.Width(style.Fill),
+			style.MinHeight(56),
+			style.Padding(theme.Space12, theme.Space16),
+			style.Align(style.Center),
+			style.Justify(style.SpaceBetween),
+			style.Gap(theme.Space24),
+			style.Background(func() style.Color {
+				if matched() {
+					return pal.Get().Accent.Alpha(0.07)
+				}
+				return style.Color{}
+			}),
+		).
+		Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					theme.Label(theme.BodyStrong, title, style.Color{})
+					ui.Show(matched, func() {
+						theme.TonalChip(theme.ToneAccent, "Match")
+					})
+				})
+				if desc != "" {
+					theme.Small.Apply(ui.Text(desc)).
+						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
 				}
 			})
-			if desc != "" {
-				theme.Label(c, theme.Small, desc, pal.TextSecondary).MaxWidth(settingsDescWidth)
+			if control != nil {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(control)
 			}
 		})
-		if control != nil {
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Children(control)
-		}
-	})
 }
 
-func settingRowCard(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
-	setCard(c, "set-card-"+key, func() {
-		settingRowItem(c, key, title, desc, keywords, searchQuery, control)
+func settingRowCard(key, title, desc, keywords string, searchQuery func() string, pal *ui.Memo[theme.Palette], control func()) {
+	setCard("set-card-"+key, func() {
+		settingRowItem(key, title, desc, keywords, searchQuery, pal, control)
 	})
 }
 
 func persistPrefs(st *state.AppState) {
 	st.ApplyPreferences(st.Preferences)
+	st.Touch(state.DomainData)
 	prefs := st.Preferences
 	runRPC(st, func(ctx context.Context) error {
 		_, err := st.Backend.UpdateSettings(ctx, prefs)
@@ -385,6 +530,7 @@ func checkCLIUpdatesNow(st *state.AppState) {
 		return
 	}
 	st.CLIUpdatesLoading = true
+	st.Touch(state.DomainData)
 	var res *protocol.ProviderCheckUpdatesResult
 	runRPC(st, func(ctx context.Context) error {
 		var err error
@@ -393,6 +539,7 @@ func checkCLIUpdatesNow(st *state.AppState) {
 	}, func(err error) {
 		st.CLIUpdatesLoading = false
 		if err != nil {
+			st.Touch(state.DomainData)
 			st.PushToast(state.ToastError, "CLI update check failed", err.Error())
 			return
 		}
@@ -401,6 +548,7 @@ func checkCLIUpdatesNow(st *state.AppState) {
 			updates = res.Updates
 		}
 		st.ApplyCLIUpdates(updates, false)
+		st.Touch(state.DomainData)
 		outdated := st.OutdatedCLIUpdates()
 		if len(outdated) > 0 {
 			if st.CLIUpdateDismissed != nil {
@@ -479,7 +627,7 @@ func (p *Pages) editorSnapshot(pref string) editorSnapshot {
 // will actually use and lists only installed editors. The first option,
 // "<Editor> (auto)", clears the preference so Nova picks the first
 // installed editor.
-func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q string) {
+func (p *Pages) renderExternalEditorSetting(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	pref := strings.TrimSpace(st.Preferences.ExternalEditor)
 	snap := p.editorSnapshot(pref)
 
@@ -498,6 +646,7 @@ func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q
 			options = append(options, cur)
 		}
 	}
+	curSig := ui.NewSignal(cur)
 
 	desc := "Editor used when opening local files or folders from Nova."
 	switch {
@@ -507,169 +656,210 @@ func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q
 		desc = fmt.Sprintf("%s is not installed; using %s.", pref, snap.effective.Editor.Name)
 	}
 
-	settingRowItem(c, "gen-ext-editor", "External editor", desc, "vscode code cursor zed windsurf editor", q, func() {
-		if ui.Select(c.Key("set-ext-editor"), &cur, options).Width(150).Height(28).Changed() {
-			if cur == autoLabel {
-				st.Preferences.ExternalEditor = ""
-			} else {
-				st.Preferences.ExternalEditor = cur
-			}
-			persistPrefs(st)
-		}
+	settingRowItem("gen-ext-editor", "External editor", desc, "vscode code cursor zed windsurf editor", q, pal, func() {
+		ui.Select(curSig, options).
+			Key("set-ext-editor").
+			Style(style.Width(150), style.Height(28)).
+			OnChange(func() {
+				chosen := curSig.Peek()
+				if chosen == autoLabel {
+					st.Preferences.ExternalEditor = ""
+				} else {
+					st.Preferences.ExternalEditor = chosen
+				}
+				persistPrefs(st)
+			})
 	})
 }
 
-func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q string) {
-	setGroupTitle(c, "Workspace & navigation", nil)
-	setCard(c, "set-gen-nav-card", func() {
-		layoutIdx := 0
-		if st.Sidebar.Mode == state.SidebarSplit {
-			layoutIdx = 1
-		}
-		settingRowItem(c, "gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, func() {
-			if theme.Segmented(c.Key("set-sb-layout"), &layoutIdx, "Hybrid", "Split").Changed() {
-				if layoutIdx == 1 {
-					st.Preferences.SidebarLayout = string(state.SidebarSplit)
-				} else {
-					st.Preferences.SidebarLayout = string(state.SidebarHybrid)
-				}
-				persistPrefs(st)
+func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	setGroupTitle("Workspace & navigation", nil)
+	setCard("set-gen-nav-card", func() {
+		layoutSig := prefIntSignal(st, func() int {
+			if st.Sidebar.Mode == state.SidebarSplit {
+				return 1
 			}
+			return 0
+		})
+		settingRowItem("gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, pal, func() {
+			theme.Segmented(layoutSig, "Hybrid", "Split").
+				Key("set-sb-layout").
+				OnChange(func() {
+					if layoutSig.Peek() == 1 {
+						st.Preferences.SidebarLayout = string(state.SidebarSplit)
+					} else {
+						st.Preferences.SidebarLayout = string(state.SidebarHybrid)
+					}
+					persistPrefs(st)
+				})
 		})
 
-		navIdx := 0
-		if st.Sidebar.NavPosition == state.NavTop {
-			navIdx = 1
-		}
-		settingRowItem(c, "gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, func() {
-			if theme.Segmented(c.Key("set-pages-pos"), &navIdx, "Bottom Bar", "Top List").Changed() {
-				st.Preferences.PagesAtTop = navIdx == 1
-				persistPrefs(st)
+		navSig := prefIntSignal(st, func() int {
+			if st.Sidebar.NavPosition == state.NavTop {
+				return 1
 			}
+			return 0
+		})
+		settingRowItem("gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, pal, func() {
+			theme.Segmented(navSig, "Bottom Bar", "Top List").
+				Key("set-pages-pos").
+				OnChange(func() {
+					st.Preferences.PagesAtTop = navSig.Peek() == 1
+					persistPrefs(st)
+				})
 		})
 
-		p.renderExternalEditorSetting(c, st, q)
+		p.renderExternalEditorSetting(st, q, pal)
 	})
 
-	setGroupTitle(c, "Composer & runtime", nil)
-	setCard(c, "set-gen-run-card", func() {
-		submitIdx := 0
-		if st.Preferences.SubmitBehavior == "cmd_enter" {
-			submitIdx = 1
-		}
-		settingRowItem(c, "gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, func() {
-			if theme.Segmented(c.Key("set-submit-mode"), &submitIdx, "Enter", "⌘+Enter").Changed() {
-				if submitIdx == 1 {
-					st.Preferences.SubmitBehavior = "cmd_enter"
-				} else {
-					st.Preferences.SubmitBehavior = "enter"
-				}
-				persistPrefs(st)
+	setGroupTitle("Composer & runtime", nil)
+	setCard("set-gen-run-card", func() {
+		submitSig := prefIntSignal(st, func() int {
+			if st.Preferences.SubmitBehavior == "cmd_enter" {
+				return 1
 			}
+			return 0
+		})
+		settingRowItem("gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, pal, func() {
+			theme.Segmented(submitSig, "Enter", "⌘+Enter").
+				Key("set-submit-mode").
+				OnChange(func() {
+					if submitSig.Peek() == 1 {
+						st.Preferences.SubmitBehavior = "cmd_enter"
+					} else {
+						st.Preferences.SubmitBehavior = "enter"
+					}
+					persistPrefs(st)
+				})
 		})
 
-		settingRowItem(c, "gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, func() {
-			if ui.Switch(c.Key("set-keep-awake"), &st.Preferences.KeepAwake).Changed() {
-				persistPrefs(st)
-			}
+		settingRowItem("gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, pal, func() {
+			prefSwitch(st, "set-keep-awake", "Keep awake while running", func() bool { return st.Preferences.KeepAwake }, func(v bool) {
+				st.Preferences.KeepAwake = v
+			})
 		})
 
 		settingRowItem(
-			c,
 			"gen-compact-before-expire",
 			"Compact before cache expires",
 			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity).",
 			"compact cache expire idle 200k claude gemini antigravity",
 			q,
+			pal,
 			func() {
-				compactPtr := ensureBoolPref(&st.Preferences.CompactBeforeExpire, true)
-				if ui.Switch(c.Key("set-compact-before-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {
-					persistPrefs(st)
-				}
+				prefSwitch(st, "set-compact-before-expire", "Toggle Compact before cache expires", func() bool {
+					return boolPrefValue(st.Preferences.CompactBeforeExpire, true)
+				}, func(v bool) {
+					st.Preferences.CompactBeforeExpire = &v
+				})
 			},
 		)
 
 		settingRowItem(
-			c,
 			"gen-prompt-suggestions",
 			"Suggest next prompt",
 			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn. Press Tab to fill, Esc to dismiss.",
 			"prompt suggestion predict tab ghost autocomplete captain",
 			q,
+			pal,
 			func() {
-				sugPtr := ensureBoolPref(&st.Preferences.PromptSuggestions, true)
-				if ui.Switch(c.Key("set-prompt-suggestions"), sugPtr).Label("Toggle Suggest next prompt").Changed() {
-					persistPrefs(st)
-				}
+				prefSwitch(st, "set-prompt-suggestions", "Toggle Suggest next prompt", func() bool {
+					return boolPrefValue(st.Preferences.PromptSuggestions, true)
+				}, func(v bool) {
+					st.Preferences.PromptSuggestions = &v
+				})
 			},
 		)
 
 		settingRowItem(
-			c,
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
 			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
+			pal,
 			func() {
-				resumePtr := ensureBoolPref(&st.Preferences.AutoResumeAfterLimit, false)
-				if ui.Switch(c.Key("set-auto-resume-limit"), resumePtr).Label("Toggle Resume after usage limit resets").Changed() {
-					persistPrefs(st)
-				}
+				prefSwitch(st, "set-auto-resume-limit", "Toggle Resume after usage limit resets", func() bool {
+					return boolPrefValue(st.Preferences.AutoResumeAfterLimit, false)
+				}, func(v bool) {
+					st.Preferences.AutoResumeAfterLimit = &v
+				})
 			},
 		)
 
 		settingRowItem(
-			c,
 			"gen-cli-updates",
 			"Check for CLI updates",
 			"Check connected servers periodically for newer Anthropic, OpenAI, and Google CLI releases.",
 			"cli updates version check claude codex antigravity",
 			q,
+			pal,
 			func() {
-				checkPtr := ensureBoolPref(&st.Preferences.CheckCLIUpdates, true)
-				if ui.Switch(c.Key("set-check-cli-updates"), checkPtr).Label("Toggle Check for CLI updates").Changed() {
-					persistPrefs(st)
-				}
-				checkLbl := "Check now"
-				if st.CLIUpdatesLoading {
-					checkLbl = "Checking…"
-				}
-				btn := setButton(c, "set-cli-check-now", "arrow.clockwise", checkLbl, false, func() {
-					checkCLIUpdatesNow(st)
-				}).Label("Check now")
-				if st.CLIUpdatesLoading {
-					btn.Disabled(true)
-				}
+				prefSwitch(st, "set-check-cli-updates", "Toggle Check for CLI updates", func() bool {
+					return boolPrefValue(st.Preferences.CheckCLIUpdates, true)
+				}, func(v bool) {
+					st.Preferences.CheckCLIUpdates = &v
+				})
+				ui.DynamicOn(func() bool {
+					st.Track(state.DomainData)
+					return st.CLIUpdatesLoading
+				}, func(loading bool) {
+					checkLbl := "Check now"
+					if loading {
+						checkLbl = "Checking…"
+					}
+					btn := setButton("set-cli-check-now", "arrow.clockwise", checkLbl, false, func() {
+						checkCLIUpdatesNow(st)
+					}).Label("Check now")
+					if loading {
+						btn.Disabled(true)
+					}
+				})
 			},
 		)
 
-		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, func() {
-			setField(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Placeholder("~/.glitched-nova/worktrees")
-			setButton(c, "set-wt-save", "checkmark", "Save", false, func() {
+		wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
+		settingRowItem("gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, pal, func() {
+			setField(wtSig).
+				Placeholder("~/.glitched-nova/worktrees").
+				OnChange(func() { st.Preferences.WorktreeFolder = wtSig.Peek() }).
+				Key("set-gen-wt").
+				Style(style.Width(220))
+			setButton("set-wt-save", "checkmark", "Save", false, func() {
+				st.Preferences.WorktreeFolder = wtSig.Peek()
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
 			})
 		})
 
 		settingRowItem(
-			c,
 			"gen-use-rift-worktrees",
 			"Use Rift for worktrees",
 			"Create isolated copy-on-write workspaces with anomalyco/rift (APFS/btrfs/reflinks) instead of git worktree add. Requires the rift CLI (npm install -g rift-snapshot).",
 			"rift worktree copy-on-write snapshot workspace clonefile",
 			q,
+			pal,
 			func() {
-				if st.DaemonInfo != nil {
-					if st.DaemonInfo.RiftAvailable {
-						theme.TonalChip(c, theme.ToneSuccess, "rift installed")
-					} else {
-						theme.NeutralChip(c, "rift not found")
-					}
-				}
-				if ui.Switch(c.Key("set-use-rift-worktrees"), &st.Preferences.UseRiftWorktrees).Label("Toggle Use Rift for worktrees").Changed() {
-					persistPrefs(st)
-				}
+				ui.Show(func() bool {
+					st.Track(state.DomainData)
+					return st.DaemonInfo != nil
+				}, func() {
+					ui.DynamicOn(func() bool {
+						st.Track(state.DomainData)
+						return st.DaemonInfo != nil && st.DaemonInfo.RiftAvailable
+					}, func(avail bool) {
+						if avail {
+							theme.TonalChip(theme.ToneSuccess, "rift installed")
+						} else {
+							theme.NeutralChip("rift not found")
+						}
+					})
+				})
+				prefSwitch(st, "set-use-rift-worktrees", "Toggle Use Rift for worktrees", func() bool {
+					return st.Preferences.UseRiftWorktrees
+				}, func(v bool) {
+					st.Preferences.UseRiftWorktrees = v
+				})
 			},
 		)
 	})
@@ -677,106 +867,131 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 // --- 2. Appearance ---
 
-func syncColorDraft(hexStr *string, syncedHex *string, col *ui.Color, fallback ui.Color) {
-	if *col == (ui.Color{}) {
-		*col = parseColorOr(*hexStr, fallback)
-	}
-	if *hexStr != *syncedHex {
-		if parsed, ok := theme.ParseHex(*hexStr); ok {
-			*col = parsed
-		}
-		*syncedHex = *hexStr
+func syncColorDraft(hexStr string, col *ui.Signal[style.Color]) {
+	if parsed, ok := theme.ParseHex(hexStr); ok && col.Peek() != parsed {
+		col.Set(parsed)
 	}
 }
 
-func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
 
-	syncColorDraft(&ss.CustomThemeAccent, &ss.customSyncedAccentHex, &ss.CustomThemeAccentCol, pal.Accent)
-	syncColorDraft(&ss.CustomThemeBackground, &ss.customSyncedBgHex, &ss.CustomThemeBgCol, pal.Canvas)
-	syncColorDraft(&ss.CustomThemeSurface, &ss.customSyncedSurfaceHex, &ss.CustomThemeSurfaceCol, pal.Surface)
+	// Keep hex strings and ColorWells synchronized without writing in view body.
+	ui.Watch(ss.CustomThemeAccent.Get, func(hex, _ string) {
+		syncColorDraft(hex, ss.CustomThemeAccentCol)
+	})
+	ui.Watch(ss.CustomThemeBackground.Get, func(hex, _ string) {
+		syncColorDraft(hex, ss.CustomThemeBgCol)
+	})
+	ui.Watch(ss.CustomThemeSurface.Get, func(hex, _ string) {
+		syncColorDraft(hex, ss.CustomThemeSurfaceCol)
+	})
+	ui.Watch(func() float32 {
+		st.Track(state.DomainData)
+		return st.Preferences.EffectiveBackgroundImageOpacity()
+	}, func(v, _ float32) {
+		f := float64(v)
+		if math.Abs(ss.BackgroundOpacityDraft.Peek()-f) > 1e-6 {
+			ss.BackgroundOpacityDraft.Set(f)
+		}
+	})
 
-	activePresetID := st.ActiveThemePresetID()
+	activePresetID := func() string {
+		st.Track(state.DomainTheme)
+		return st.ActiveThemePresetID()
+	}
 
-	var resetAction func()
-	if st.HasCustomThemeColors() {
-		resetAction = func() {
-			setButton(c, "app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
+	// Coordinated Themes preset gallery with implicit Glitched default and folded Custom card
+	setGroupTitle("Themes", func() {
+		ui.Show(func() bool {
+			st.Track(state.DomainTheme)
+			return st.HasCustomThemeColors()
+		}, func() {
+			setButton("app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
 				st.ClearCustomThemeColors()
 				st.Preferences.ActiveThemeID = theme.DefaultThemePresetID
 				st.Accent = theme.DefaultAccentName
 				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
-				ss.CustomThemeOpen = false
+				ss.CustomThemeOpen.Set(false)
 				persistPrefs(st)
 				st.PushToast(state.ToastInfo, "Theme reset", "Restored default background and surface colors")
 			})
-		}
-	}
+		})
+	})
 
-	// Coordinated Themes preset gallery with implicit Glitched default and folded Custom card
-	setGroupTitle(c, "Themes", resetAction)
-	ui.Column(c.Key("set-themes-card")).FillWidth().Gap(theme.Space12).Children(func() {
-		theme.Label(c, theme.Small, "Choose a coordinated canvas, surface, and accent palette, or create a custom theme.", pal.TextSecondary).
-			Padding(0, theme.Space4)
+	ui.Column().Key("set-themes-card").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+		theme.Small.Apply(ui.Text("Choose a coordinated canvas, surface, and accent palette, or create a custom theme.")).
+			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Padding(0, theme.Space4))
 
-		ui.Row(c.Key("set-themes-grid")).FillWidth().Wrap().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
+		ui.Row().Key("set-themes-grid").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
 			for _, tp := range theme.BuiltInPresets {
 				preset := tp
-				isActive := strings.EqualFold(activePresetID, preset.ID)
-				bgCol := parseColorOr(preset.BgHex, pal.Panel)
-				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
-				accCol := parseColorOr(preset.AccentHex, pal.Accent)
+				isActive := func() bool { return strings.EqualFold(activePresetID(), preset.ID) }
+				bgCol := func() style.Color { return parseColorOr(preset.BgHex, pal.Get().Panel) }
+				surfCol := func() style.Color { return parseColorOr(preset.SurfaceHex, pal.Get().Surface) }
+				accCol := func() style.Color { return parseColorOr(preset.AccentHex, pal.Get().Accent) }
 				hexPreview := preset.BgHex + " · " + preset.AccentHex
-				renderSettingsThemeCard(c, preset.ID, preset.Name, preset.Tagline, hexPreview, preset.Appearance, bgCol, surfCol, accCol, isActive, func() {
-					ss.CustomThemeOpen = false
-					applyThemePreset(st, preset)
-				})
+				renderSettingsThemeCard(
+					preset.ID, preset.Name, preset.Tagline, hexPreview, preset.Appearance,
+					bgCol, surfCol, accCol,
+					isActive, pal,
+					func() {
+						ss.CustomThemeOpen.Set(false)
+						applyThemePreset(st, preset)
+					},
+				)
 			}
 
 			// Folded Custom theme option card directly inside the Themes grid
-			isCustomActive := strings.HasPrefix(strings.ToLower(activePresetID), "custom-") || ss.CustomThemeOpen
-			customModeBadge := "dark"
-			if ss.CustomThemeMode == 0 {
-				customModeBadge = "light"
+			isCustomActive := func() bool {
+				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
 			}
-			customHexPreview := nonEmpty(strings.TrimSpace(ss.CustomThemeBackground), "#111917") + " · " + nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
-			renderSettingsThemeCard(
-				c,
+			customMode := func() string {
+				if ss.CustomThemeMode.Get() == 0 {
+					return "light"
+				}
+				return "dark"
+			}
+			customHexPreview := func() string {
+				return nonEmpty(strings.TrimSpace(ss.CustomThemeBackground.Get()), "#111917") + " · " + nonEmpty(strings.TrimSpace(ss.CustomThemeAccent.Get()), "#8b7cf6")
+			}
+			renderSettingsThemeCardDynamic(
 				"custom",
 				"Custom",
 				"Pick your own accent, background, and surface colors.",
 				customHexPreview,
-				customModeBadge,
-				parseColorOr(ss.CustomThemeBackground, pal.Canvas),
-				parseColorOr(ss.CustomThemeSurface, pal.Surface),
-				parseColorOr(ss.CustomThemeAccent, pal.Accent),
-				isCustomActive,
+				customMode,
+				func() style.Color { return parseColorOr(ss.CustomThemeBackground.Get(), pal.Get().Canvas) },
+				func() style.Color { return parseColorOr(ss.CustomThemeSurface.Get(), pal.Get().Surface) },
+				func() style.Color { return parseColorOr(ss.CustomThemeAccent.Get(), pal.Get().Accent) },
+				isCustomActive, pal,
 				func() {
-					ss.CustomThemeOpen = !ss.CustomThemeOpen
+					ss.CustomThemeOpen.Set(!ss.CustomThemeOpen.Peek())
 				},
 			)
 		})
 
 		// Inline custom theme editor with native color wells.
-		if ss.CustomThemeOpen {
-			setBox(c, "app-custom-theme-inline").
+		ui.Show(ss.CustomThemeOpen.Get, func() {
+			setBox("app-custom-theme-inline").
 				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-						theme.Label(c, theme.BodyStrong, "Custom Theme", ui.Color{})
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-							theme.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
-							setPrimaryButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+						theme.Label(theme.BodyStrong, "Custom Theme", style.Color{})
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							theme.Segmented(ss.CustomThemeMode, "Light", "Dark").
+								Key("ct-mode").
+								Label("Custom theme appearance")
+							setPrimaryButton("ct-apply", "checkmark", "Apply & Save", func() {
 								appMode := "light"
-								if ss.CustomThemeMode == 1 {
+								if ss.CustomThemeMode.Peek() == 1 {
 									appMode = "dark"
 								}
-								accentHex := nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
-								bgHex := strings.TrimSpace(ss.CustomThemeBackground)
-								surfaceHex := strings.TrimSpace(ss.CustomThemeSurface)
-								name := nonEmpty(strings.TrimSpace(ss.CustomThemeName), "Custom Theme")
+								accentHex := nonEmpty(strings.TrimSpace(ss.CustomThemeAccent.Peek()), "#8b7cf6")
+								bgHex := strings.TrimSpace(ss.CustomThemeBackground.Peek())
+								surfaceHex := strings.TrimSpace(ss.CustomThemeSurface.Peek())
+								name := nonEmpty(strings.TrimSpace(ss.CustomThemeName.Peek()), "Custom Theme")
 								preset := theme.Preset{
-									ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(strings.TrimSpace(ss.CustomThemeName), "theme"), " ", "-")),
+									ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(strings.TrimSpace(ss.CustomThemeName.Peek()), "theme"), " ", "-")),
 									Name:       name,
 									Appearance: appMode,
 									AccentHex:  accentHex,
@@ -805,117 +1020,144 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 						})
 					})
 
-					setField(c.Key("ct-name"), &ss.CustomThemeName).
-						FillWidth().
+					setField(ss.CustomThemeName).
 						Placeholder("Theme name").
-						Label("Custom theme name")
+						Key("ct-name").
+						Label("Custom theme name").
+						Style(style.Width(style.Fill))
 
-					ui.Row(c).FillWidth().Gap(theme.Space12).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Grow(1).Gap(theme.Space4).Children(func() {
-							setFieldLabel(c, "Accent")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								if ui.ColorWell(c.Key("ct-accent-well"), &ss.CustomThemeAccentCol).Label("Accent color").Changed() {
-									ss.CustomThemeAccent = theme.FormatHex(ss.CustomThemeAccentCol)
-									ss.customSyncedAccentHex = ss.CustomThemeAccent
-								}
-								if setMonoField(c.Key("ct-accent"), &ss.CustomThemeAccent).
-									Grow(1).
+					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
+							setFieldLabel("Accent")
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								ui.ColorWell(ss.CustomThemeAccentCol).
+									Key("ct-accent-well").
+									Label("Accent color").
+									OnChange(func() {
+										ss.CustomThemeAccent.Set(theme.FormatHex(ss.CustomThemeAccentCol.Peek()))
+									})
+								setMonoField(ss.CustomThemeAccent).
 									Placeholder("#8b7cf6").
+									OnChange(func() {
+										if parsed, ok := theme.ParseHex(ss.CustomThemeAccent.Peek()); ok {
+											ss.CustomThemeAccentCol.Set(parsed)
+										}
+									}).
+									Key("ct-accent-hex").
 									Label("Accent hex").
-									Changed() {
-									if parsed, ok := theme.ParseHex(ss.CustomThemeAccent); ok {
-										ss.CustomThemeAccentCol = parsed
-									}
-									ss.customSyncedAccentHex = ss.CustomThemeAccent
-								}
+									Style(style.Grow(1))
 							})
 						})
 
-						ui.Column(c).Grow(1).Gap(theme.Space4).Children(func() {
-							setFieldLabel(c, "Background")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								if ui.ColorWell(c.Key("ct-bg-well"), &ss.CustomThemeBgCol).Label("Background color").Changed() {
-									ss.CustomThemeBackground = theme.FormatHex(ss.CustomThemeBgCol)
-									ss.customSyncedBgHex = ss.CustomThemeBackground
-								}
-								if setMonoField(c.Key("ct-bg"), &ss.CustomThemeBackground).
-									Grow(1).
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
+							setFieldLabel("Background")
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								ui.ColorWell(ss.CustomThemeBgCol).
+									Key("ct-bg-well").
+									Label("Background color").
+									OnChange(func() {
+										ss.CustomThemeBackground.Set(theme.FormatHex(ss.CustomThemeBgCol.Peek()))
+									})
+								setMonoField(ss.CustomThemeBackground).
 									Placeholder("#111917").
+									OnChange(func() {
+										if parsed, ok := theme.ParseHex(ss.CustomThemeBackground.Peek()); ok {
+											ss.CustomThemeBgCol.Set(parsed)
+										}
+									}).
+									Key("ct-bg-hex").
 									Label("Background hex").
-									Changed() {
-									if parsed, ok := theme.ParseHex(ss.CustomThemeBackground); ok {
-										ss.CustomThemeBgCol = parsed
-									}
-									ss.customSyncedBgHex = ss.CustomThemeBackground
-								}
+									Style(style.Grow(1))
 							})
 						})
 
-						ui.Column(c).Grow(1).Gap(theme.Space4).Children(func() {
-							setFieldLabel(c, "Surface")
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-								if ui.ColorWell(c.Key("ct-surface-well"), &ss.CustomThemeSurfaceCol).Label("Surface color").Changed() {
-									ss.CustomThemeSurface = theme.FormatHex(ss.CustomThemeSurfaceCol)
-									ss.customSyncedSurfaceHex = ss.CustomThemeSurface
-								}
-								if setMonoField(c.Key("ct-surface"), &ss.CustomThemeSurface).
-									Grow(1).
+						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
+							setFieldLabel("Surface")
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+								ui.ColorWell(ss.CustomThemeSurfaceCol).
+									Key("ct-surface-well").
+									Label("Surface color").
+									OnChange(func() {
+										ss.CustomThemeSurface.Set(theme.FormatHex(ss.CustomThemeSurfaceCol.Peek()))
+									})
+								setMonoField(ss.CustomThemeSurface).
 									Placeholder("#18221F").
+									OnChange(func() {
+										if parsed, ok := theme.ParseHex(ss.CustomThemeSurface.Peek()); ok {
+											ss.CustomThemeSurfaceCol.Set(parsed)
+										}
+									}).
+									Key("ct-surface-hex").
 									Label("Surface hex").
-									Changed() {
-									if parsed, ok := theme.ParseHex(ss.CustomThemeSurface); ok {
-										ss.CustomThemeSurfaceCol = parsed
-									}
-									ss.customSyncedSurfaceHex = ss.CustomThemeSurface
-								}
+									Style(style.Grow(1))
 							})
 						})
 					})
 				})
-		}
+		})
 	})
 
-	setGroupTitle(c, "Appearance & typography", nil)
-	setCard(c, "set-app-card", func() {
-		modeIdx := 0
-		switch st.ThemeMode {
-		case "light":
-			modeIdx = 1
-		case "dark":
-			modeIdx = 2
-		}
-		settingRowItem(c, "app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, func() {
-			if theme.Segmented(c.Key("set-theme-mode"), &modeIdx, "System", "Light", "Dark").Changed() {
-				modes := []string{"system", "light", "dark"}
-				st.SetThemeMode(modes[modeIdx])
-				persistPrefs(st)
+	setGroupTitle("Appearance & typography", nil)
+	setCard("set-app-card", func() {
+		modeSig := ui.NewSignal(0)
+		ui.Watch(func() string {
+			st.Track(state.DomainTheme)
+			return st.ThemeMode
+		}, func(mode, _ string) {
+			idx := 0
+			switch mode {
+			case "light":
+				idx = 1
+			case "dark":
+				idx = 2
 			}
+			if modeSig.Peek() != idx {
+				modeSig.Set(idx)
+			}
+		})
+		settingRowItem("app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, pal, func() {
+			theme.Segmented(modeSig, "System", "Light", "Dark").
+				Key("set-theme-mode").
+				OnChange(func() {
+					modes := []string{"system", "light", "dark"}
+					st.SetThemeMode(modes[modeSig.Peek()])
+					persistPrefs(st)
+				})
 		})
 
 		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
-		curSize := fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
-		settingRowItem(c, "app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, func() {
-			if ui.Select(c.Key("set-code-font"), &curSize, fontSizes).Width(90).Height(28).Changed() {
-				if v, err := strconv.ParseFloat(curSize, 32); err == nil {
-					st.Preferences.CodeFontSize = float32(v)
-					persistPrefs(st)
-				}
-			}
+		curSizeSig := prefStringSignal(st, func() string {
+			return fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
+		})
+		settingRowItem("app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, pal, func() {
+			ui.Select(curSizeSig, fontSizes).
+				Key("set-code-font").
+				Style(style.Width(90), style.Height(28)).
+				OnChange(func() {
+					if v, err := strconv.ParseFloat(curSizeSig.Peek(), 32); err == nil {
+						st.Preferences.CodeFontSize = float32(v)
+						persistPrefs(st)
+					}
+				})
 		})
 
-		diffIdx := 0
-		if st.Preferences.DiffLayout == "unified" {
-			diffIdx = 1
-		}
-		settingRowItem(c, "app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, func() {
-			if theme.Segmented(c.Key("set-diff-layout"), &diffIdx, "Split", "Unified").Changed() {
-				if diffIdx == 1 {
-					st.Preferences.DiffLayout = "unified"
-				} else {
-					st.Preferences.DiffLayout = "split"
-				}
-				persistPrefs(st)
+		diffSig := prefIntSignal(st, func() int {
+			if st.Preferences.DiffLayout == "unified" {
+				return 1
 			}
+			return 0
+		})
+		settingRowItem("app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, pal, func() {
+			theme.Segmented(diffSig, "Split", "Unified").
+				Key("set-diff-layout").
+				OnChange(func() {
+					if diffSig.Peek() == 1 {
+						st.Preferences.DiffLayout = "unified"
+					} else {
+						st.Preferences.DiffLayout = "split"
+					}
+					persistPrefs(st)
+				})
 		})
 
 		// Unified Background mode selector (Wind default, Color, Aurora, Dot Grid, Starfield, Image)
@@ -927,195 +1169,264 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			theme.BgEffectStars,
 			theme.BgEffectImage,
 		}
-		activeBg := st.ActiveBackgroundMode()
-		bgIdx := 0
-		for i, m := range bgModes {
-			if m == activeBg {
-				bgIdx = i
-				break
+		bgSig := ui.NewSignal(0)
+		ui.Watch(func() string {
+			st.Track(state.DomainTheme, state.DomainData)
+			return st.ActiveBackgroundMode()
+		}, func(activeBg, _ string) {
+			idx := 0
+			for i, m := range bgModes {
+				if m == activeBg {
+					idx = i
+					break
+				}
 			}
-		}
-		bgMatched := q != "" && matchesQuery(q, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
-		bgBlock := ui.Column(c.Key("set-row-app-bg")).
-			FillWidth().
-			Padding(theme.Space12, theme.Space16).
-			Gap(theme.Space12)
-		if bgMatched {
-			bgBlock.Background(pal.Accent.Alpha(0.07))
-		}
-		bgBlock.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Wrap().Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).Basis(240).Gap(theme.Space2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-						theme.Label(c, theme.BodyStrong, "Background", ui.Color{})
-						if bgMatched {
-							theme.TonalChip(c, theme.ToneAccent, "Match")
-						}
-					})
-					theme.Label(c, theme.Small, "Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.", pal.TextSecondary).
-						MaxWidth(settingsDescWidth)
-				})
-				if theme.Segmented(c.Key("set-bg-mode"), &bgIdx, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
-					Label("Background mode").
-					Changed() {
-					chosen := bgModes[bgIdx]
-					st.Preferences.BackgroundMode = chosen
-					st.Preferences.WindBackground = (chosen == theme.BgEffectWind)
-					persistPrefs(st)
-				}
-			})
-
-			if activeBg == theme.BgEffectImage {
-				if !ss.BackgroundOpacityLoaded {
-					ss.BackgroundOpacityDraft = float64(st.Preferences.EffectiveBackgroundImageOpacity())
-					ss.BackgroundOpacityLoaded = true
-				}
-				setInset(c, "set-bg-image-controls").
-					Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-							imgIn := setMonoField(c.Key("set-bg-image-path"), &st.Preferences.BackgroundImage).
-								Grow(1).
-								Placeholder("/path/to/wallpaper.png").
-								Label("Background image path")
-							if imgIn.Submitted() {
-								persistPrefs(st)
-							}
-							setButton(c, "set-bg-image-browse", "photo", "Browse…", false, func() {
-								pickFn := OnPickBackgroundImage
-								if pickFn == nil {
-									pickFn = p.OnBrowseFile
-								}
-								if pickFn != nil {
-									pickFn(func(picked string) {
-										picked = strings.TrimSpace(picked)
-										if picked == "" {
-											return
-										}
-										st.Preferences.BackgroundImage = picked
-										persistPrefs(st)
-										st.PushToast(state.ToastSuccess, "Background updated", picked)
-									})
-								} else {
-									st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
-								}
-							})
-							setButton(c, "set-bg-image-clear", "xmark", "Clear", false, func() {
-								st.Preferences.BackgroundImage = ""
-								persistPrefs(st)
-							})
-						})
-
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space12).Children(func() {
-							theme.Label(c, theme.SmallStrong, "Opacity", pal.TextSecondary)
-							if ui.Slider(c.Key("set-bg-image-opacity"), &ss.BackgroundOpacityDraft, 0.05, 0.85).
-								Grow(1).
-								Label("Background image opacity").
-								Changed() {
-								st.Preferences.BackgroundImageOpacity = float32(ss.BackgroundOpacityDraft)
-								persistPrefs(st)
-							}
-							pct := int(math.Round(ss.BackgroundOpacityDraft * 100))
-							theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d%%", pct), pal.TextSecondary)).Width(38)
-						})
-					})
+			if bgSig.Peek() != idx {
+				bgSig.Set(idx)
 			}
 		})
+
+		bgMatched := func() bool {
+			query := q()
+			return query != "" && matchesQuery(query, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
+		}
+		bgImgSig := prefStringSignal(st, func() string { return st.Preferences.BackgroundImage })
+
+		ui.Column().Key("set-row-app-bg").
+			Style(
+				style.Width(style.Fill),
+				style.Padding(theme.Space12, theme.Space16),
+				style.Gap(theme.Space12),
+				style.Background(func() style.Color {
+					if bgMatched() {
+						return pal.Get().Accent.Alpha(0.07)
+					}
+					return style.Color{}
+				}),
+			).
+			Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(240), style.Gap(theme.Space2)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+							theme.Label(theme.BodyStrong, "Background", style.Color{})
+							ui.Show(bgMatched, func() {
+								theme.TonalChip(theme.ToneAccent, "Match")
+							})
+						})
+						theme.Small.Apply(ui.Text("Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.")).
+							Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
+					})
+					theme.Segmented(bgSig, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
+						Key("set-bg-mode").
+						Label("Background mode").
+						OnChange(func() {
+							chosen := bgModes[bgSig.Peek()]
+							st.Preferences.BackgroundMode = chosen
+							st.Preferences.WindBackground = (chosen == theme.BgEffectWind)
+							persistPrefs(st)
+						})
+				})
+
+				ui.Show(func() bool {
+					st.Track(state.DomainTheme, state.DomainData)
+					return st.ActiveBackgroundMode() == theme.BgEffectImage
+				}, func() {
+					setInset("set-bg-image-controls").
+						Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+								setMonoField(bgImgSig).
+									Placeholder("/path/to/wallpaper.png").
+									OnChange(func() { st.Preferences.BackgroundImage = bgImgSig.Peek() }).
+									OnSubmit(func() {
+										st.Preferences.BackgroundImage = bgImgSig.Peek()
+										persistPrefs(st)
+									}).
+									Key("set-bg-image-path").
+									Label("Background image path").
+									Style(style.Grow(1))
+								setButton("set-bg-image-browse", "photo", "Browse…", false, func() {
+									pickFn := OnPickBackgroundImage
+									if pickFn == nil {
+										pickFn = p.OnBrowseFile
+									}
+									if pickFn != nil {
+										pickFn(func(picked string) {
+											picked = strings.TrimSpace(picked)
+											if picked == "" {
+												return
+											}
+											bgImgSig.Set(picked)
+											st.Preferences.BackgroundImage = picked
+											persistPrefs(st)
+											st.PushToast(state.ToastSuccess, "Background updated", picked)
+										})
+									} else {
+										st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
+									}
+								})
+								setButton("set-bg-image-clear", "xmark", "Clear", false, func() {
+									bgImgSig.Set("")
+									st.Preferences.BackgroundImage = ""
+									persistPrefs(st)
+								})
+							})
+
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+								theme.SmallStrong.Apply(ui.Text("Opacity")).
+									Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+								ui.Slider(ss.BackgroundOpacityDraft, 0.05, 0.85).
+									Key("set-bg-image-opacity").
+									Label("Background image opacity").
+									OnChange(func() {
+										st.Preferences.BackgroundImageOpacity = float32(ss.BackgroundOpacityDraft.Peek())
+										persistPrefs(st)
+									}).
+									Style(style.Grow(1))
+								theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+									pct := int(math.Round(ss.BackgroundOpacityDraft.Get() * 100))
+									return fmt.Sprintf("%d%%", pct)
+								}))).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Width(38))
+							})
+						})
+				})
+			})
 	})
 }
 
 func renderSettingsThemeCard(
-	c *ui.Context,
 	id, name, tagline, hexPreview, appearance string,
-	bgCol, surfCol, accCol ui.Color,
-	isActive bool,
+	bgCol, surfCol, accCol func() style.Color,
+	isActive func() bool,
+	pal *ui.Memo[theme.Palette],
 	onClick func(),
 ) {
-	pal := theme.Current(c)
-	card := theme.CardButton(c, "set-theme-"+id).
-		Column().
-		Grow(1).
-		Basis(220).
-		MaxWidth(248).
-		Padding(theme.Space6, theme.Space6, theme.Space8, theme.Space6).
-		Gap(theme.Space8).
+	renderSettingsThemeCardDynamic(
+		id, name, tagline,
+		func() string { return hexPreview },
+		func() string { return appearance },
+		bgCol, surfCol, accCol,
+		isActive, pal, onClick,
+	)
+}
+
+func renderSettingsThemeCardDynamic(
+	id, name, tagline string,
+	hexPreview, appearance func() string,
+	bgCol, surfCol, accCol func() style.Color,
+	isActive func() bool,
+	pal *ui.Memo[theme.Palette],
+	onClick func(),
+) {
+	card := theme.CardButton("set-theme-"+id).
+		Style(
+			style.Direction(style.Vertical),
+			style.Grow(1),
+			style.Basis(220),
+			style.MaxWidth(248),
+			style.Padding(theme.Space6, theme.Space6, theme.Space8, theme.Space6),
+			style.Gap(theme.Space8),
+			style.Dynamic(func() style.Attr {
+				if isActive() {
+					acc := pal.Get().Accent
+					return style.Of(
+						style.BorderColor(acc),
+						style.Shadow([]style.BoxShadow{{X: 0, Y: 0, Blur: 0, Spread: 3, Color: acc.Alpha(0.18)}}),
+					)
+				}
+				return style.Attr{}
+			}),
+		).
 		Label(name)
-	if isActive {
-		card.BorderColor(pal.Accent).Shadow(0, 0, 0, 3, pal.Accent.Alpha(0.18))
-	}
 	card.OnClick(onClick)
 	card.Children(func() {
-		themeMiniature(c, appearance, bgCol, surfCol, accCol)
-		ui.Column(c).FillWidth().Gap(theme.Space2).Padding(0, theme.Space4).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-				theme.Label(c, theme.BodyStrong, name, ui.Color{}).SingleLine()
-				mode := "dark"
-				if appearance == "light" {
-					mode = "light"
-				}
-				theme.Label(c, theme.Small, mode, pal.TextMuted).SingleLine()
+		themeMiniature(appearance, bgCol, surfCol, accCol)
+		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2), style.Padding(0, theme.Space4)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+				theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.SingleLine(true))
+				theme.Small.Apply(ui.Text(func() string {
+					if appearance() == "light" {
+						return "light"
+					}
+					return "dark"
+				})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
 			if tagline != "" {
-				theme.Label(c, theme.Small, tagline, pal.TextSecondary).MaxLines(2)
+				theme.Small.Apply(ui.Text(tagline)).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxLines(2))
 			}
 		})
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space6).Padding(0, theme.Space4).Children(func() {
-			theme.Label(c, theme.Small, hexPreview, pal.TextFaint).Font("monospace").SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			if isActive {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
-					theme.Icon(c, "checkmark.circle.fill", theme.IconControl, pal.Accent)
-					theme.Label(c, theme.SmallStrong, "Active", pal.AccentInk).SingleLine()
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
+			theme.Small.Apply(ui.Text(hexPreview)).
+				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.Font("monospace"), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			ui.Show(isActive, func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
+					theme.Icon("checkmark.circle.fill", theme.IconControl, style.Palette.Accent)
+					theme.SmallStrong.Apply(ui.Text("Active")).
+						Style(style.TextColor(func() style.Color { return pal.Get().AccentInk }), style.SingleLine(true))
 				})
-			}
+			})
 		})
 	})
 }
 
 // themeMiniature draws a small window in a preset's own palette: chrome with
 // a sidebar, the panel above it, a card with a line of text and the accent.
-func themeMiniature(c *ui.Context, appearance string, bgCol, surfCol, accCol ui.Color) {
-	base := theme.DarkPalette(accCol)
-	if appearance == "light" {
-		base = theme.LightPalette(accCol)
-	}
-	mp := theme.ApplyPaletteOverrides(base, theme.Overrides{Accent: accCol, Background: bgCol, Surface: surfCol})
-	ui.Row(c).
-		FillWidth().
-		Height(64).
-		Padding(theme.Space6).
-		Gap(theme.Space6).
-		Radius(theme.RowRadius).
-		Background(mp.Chrome).
-		Border(theme.HairlineWidth, mp.Border).
-		Clip().
+func themeMiniature(appearance func() string, bgCol, surfCol, accCol func() style.Color) {
+	mp := ui.NewMemo(func() theme.Palette {
+		acc := accCol()
+		base := theme.DarkPalette(acc)
+		if appearance() == "light" {
+			base = theme.LightPalette(acc)
+		}
+		return theme.ApplyPaletteOverrides(base, theme.Overrides{Accent: acc, Background: bgCol(), Surface: surfCol()})
+	})
+	ui.Row().
+		Style(
+			style.Width(style.Fill),
+			style.Height(64),
+			style.Padding(theme.Space6),
+			style.Gap(theme.Space6),
+			style.Radius(theme.RowRadius),
+			style.Background(func() style.Color { return mp.Get().Chrome }),
+			style.BorderWidth(theme.HairlineWidth),
+			style.BorderColor(func() style.Color { return mp.Get().Border }),
+			style.Overflow(style.Clip),
+		).
 		Children(func() {
-			ui.Column(c).Width(26).Gap(theme.Space4).Padding(theme.Space4, theme.Space2).Children(func() {
-				ui.Box(c).FillWidth().Height(4).Radius(2).Background(mp.Accent)
+			ui.Column().Style(style.Width(26), style.Gap(theme.Space4), style.Padding(theme.Space4, theme.Space2)).Children(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(func() style.Color { return mp.Get().Accent }))
 				for _, w := range []float32{18, 14, 20} {
-					ui.Box(c).Width(w).Height(4).Radius(2).Background(mp.TextFaint.Alpha(0.6))
+					ui.Box().Style(style.Width(w), style.Height(4), style.Radius(2), style.Background(func() style.Color { return mp.Get().TextFaint.Alpha(0.6) }))
 				}
 			})
-			ui.Column(c).
-				Grow(1).
-				Padding(theme.Space6, theme.Space8).
-				Gap(theme.Space4).
-				Radius(theme.ControlRadius).
-				Background(mp.Panel).
-				Border(theme.HairlineWidth, mp.PanelBorder).
+			ui.Column().
+				Style(
+					style.Grow(1),
+					style.Padding(theme.Space6, theme.Space8),
+					style.Gap(theme.Space4),
+					style.Radius(theme.ControlRadius),
+					style.Background(func() style.Color { return mp.Get().Panel }),
+					style.BorderWidth(theme.HairlineWidth),
+					style.BorderColor(func() style.Color { return mp.Get().PanelBorder }),
+				).
 				Children(func() {
-					theme.Label(c, theme.SmallStrong, "Aa", mp.Text).SingleLine()
-					ui.Row(c).
-						FillWidth().
-						Height(18).
-						Padding(0, theme.Space6).
-						Gap(theme.Space6).
-						AlignItems(ui.Center).
-						Radius(theme.KbdRadius).
-						Background(mp.Card).
-						Border(theme.HairlineWidth, mp.Border).
+					theme.SmallStrong.Apply(ui.Text("Aa")).Style(style.TextColor(func() style.Color { return mp.Get().Text }), style.SingleLine(true))
+					ui.Row().
+						Style(
+							style.Width(style.Fill),
+							style.Height(18),
+							style.Padding(0, theme.Space6),
+							style.Gap(theme.Space6),
+							style.Align(style.Center),
+							style.Radius(theme.KbdRadius),
+							style.Background(func() style.Color { return mp.Get().Card }),
+							style.BorderWidth(theme.HairlineWidth),
+							style.BorderColor(func() style.Color { return mp.Get().Border }),
+						).
 						Children(func() {
-							ui.Box(c).Width(40).Height(4).Radius(2).Background(mp.TextMuted.Alpha(0.7))
-							ui.Box(c).Grow(1)
-							ui.Box(c).Width(18).Height(10).Radius(theme.PillRadius).Background(mp.Accent)
+							ui.Box().Style(style.Width(40), style.Height(4), style.Radius(2), style.Background(func() style.Color { return mp.Get().TextMuted.Alpha(0.7) }))
+							ui.Box().Style(style.Grow(1))
+							ui.Box().Style(style.Width(18), style.Height(10), style.Radius(theme.PillRadius), style.Background(func() style.Color { return mp.Get().Accent }))
 						})
 				})
 		})
@@ -1123,15 +1434,28 @@ func themeMiniature(c *ui.Context, appearance string, bgCol, surfCol, accCol ui.
 
 // --- 3. Profile ---
 
-func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q string) {
-	setGroupTitle(c, "Local author identity", nil)
-	setCard(c, "set-prof-card", func() {
-		settingRowItem(c, "prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
-			setField(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Placeholder("Local Developer")
+func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	nameSig := prefStringSignal(st, func() string { return st.Preferences.UserName })
+	emailSig := prefStringSignal(st, func() string { return st.Preferences.UserEmail })
+
+	setGroupTitle("Local author identity", nil)
+	setCard("set-prof-card", func() {
+		settingRowItem("prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, pal, func() {
+			setField(nameSig).
+				Placeholder("Local Developer").
+				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
+				Key("set-prof-name").
+				Style(style.Width(240))
 		})
-		settingRowItem(c, "prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, func() {
-			setField(c.Key("set-prof-email"), &st.Preferences.UserEmail).Width(240).Placeholder("dev@localhost")
-			setPrimaryButton(c, "set-prof-save", "checkmark", "Save", func() {
+		settingRowItem("prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, pal, func() {
+			setField(emailSig).
+				Placeholder("dev@localhost").
+				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
+				Key("set-prof-email").
+				Style(style.Width(240))
+			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
+				st.Preferences.UserName = nameSig.Peek()
+				st.Preferences.UserEmail = emailSig.Peek()
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Profile saved", st.Preferences.UserName)
 			})
@@ -1141,19 +1465,20 @@ func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q strin
 
 // --- 4. Notifications & macOS Permissions (plugins/permissionflow) ---
 
-func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
 	if ss.PermStatuses == nil {
 		ss.PermStatuses = make(map[permissionflow.Permission]permissionflow.Status)
 	}
 
-	setGroupTitle(c, "Alerts & sound", nil)
-	setCard(c, "set-notif-card", func() {
-		settingRowItem(c, "notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, func() {
-			if ui.Switch(c.Key("set-sys-notif"), &st.Preferences.SystemNotifications).Changed() {
-				persistPrefs(st)
-			}
+	setGroupTitle("Alerts & sound", nil)
+	setCard("set-notif-card", func() {
+		settingRowItem("notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, pal, func() {
+			prefSwitch(st, "set-sys-notif", "System notifications", func() bool {
+				return st.Preferences.SystemNotifications
+			}, func(v bool) {
+				st.Preferences.SystemNotifications = v
+			})
 		})
 
 		soundOptions := []string{"none"}
@@ -1162,20 +1487,26 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 		} else {
 			soundOptions = append(soundOptions, "bloom", "chime", "droplet", "knock", "trio")
 		}
-		curSound := st.Preferences.CompletionSound
-		if curSound == "" {
-			curSound = "none"
-		}
-		settingRowItem(c, "notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, func() {
-			if ui.Select(c.Key("set-comp-sound"), &curSound, soundOptions).Width(130).Height(28).Changed() {
-				if curSound == "none" {
-					st.Preferences.CompletionSound = ""
-				} else {
-					st.Preferences.CompletionSound = curSound
-				}
-				persistPrefs(st)
+		curSoundSig := prefStringSignal(st, func() string {
+			if st.Preferences.CompletionSound == "" {
+				return "none"
 			}
-			setButton(c, "set-test-sound", "bolt", "Test Sound", false, func() {
+			return st.Preferences.CompletionSound
+		})
+		settingRowItem("notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, pal, func() {
+			ui.Select(curSoundSig, soundOptions).
+				Key("set-comp-sound").
+				Style(style.Width(130), style.Height(28)).
+				OnChange(func() {
+					chosen := curSoundSig.Peek()
+					if chosen == "none" {
+						st.Preferences.CompletionSound = ""
+					} else {
+						st.Preferences.CompletionSound = chosen
+					}
+					persistPrefs(st)
+				})
+			setButton("set-test-sound", "bolt", "Test Sound", false, func() {
 				name := st.Preferences.CompletionSound
 				if name == "" {
 					name = "chime"
@@ -1206,37 +1537,41 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 			ss.PermStatuses[perm] = status
 		}
 		ss.PermChecked = true
+		ss.permRev.Set(ss.permRev.Peek() + 1)
 	}
 
-	setGroupTitle(c, "macOS System Permissions", func() {
-		setButton(c, "perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
+	setGroupTitle("macOS System Permissions", func() {
+		setButton("perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
 			checkAll()
 			st.PushToast(state.ToastInfo, "Permissions checked", "Updated macOS TCC permission status")
 		})
 	})
-	setCard(c, "notif-permflow-card", func() {
+	setCard("notif-permflow-card", func() {
 		for _, perm := range perms {
 			pr := perm
-			status := ss.PermStatuses[pr]
-			tone := permissionTone(status)
-			fg := pal.Tone(tone).Solid
-			ui.Row(c.Key("perm-row-"+string(pr))).
-				FillWidth().
-				Padding(theme.Space12, theme.Space16).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
+			ui.Row().Key("perm-row-"+string(pr)).
+				Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween)).
 				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-						theme.Icon(c, "shield", theme.IconControl, fg)
-						theme.BodyStrong.Apply(ui.Text(c, pr.Title())).TextColor(pal.Text)
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						ui.DynamicOn(func() style.Color {
+							_ = ss.permRev.Get()
+							return pal.Get().Tone(permissionTone(ss.PermStatuses[pr])).Solid
+						}, func(c style.Color) {
+							theme.Icon("shield", theme.IconControl, c)
+						})
+						theme.BodyStrong.Apply(ui.Text(pr.Title())).Style(style.TextColor(style.Palette.Text))
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-						label := status.String()
-						if !ss.PermChecked {
-							label = "not checked"
-						}
-						theme.TonalChip(c, tone, label)
-						setButton(c, "perm-open-"+string(pr), "gearshape", "System Settings", false, func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						ui.DynamicOn(ss.permRev.Get, func(_ int) {
+							status := ss.PermStatuses[pr]
+							tone := permissionTone(status)
+							label := status.String()
+							if !ss.PermChecked {
+								label = "not checked"
+							}
+							theme.TonalChip(tone, label)
+						})
+						setButton("perm-open-"+string(pr), "gearshape", "System Settings", false, func() {
 							if p.OpenPermSetting != nil {
 								_ = p.OpenPermSetting(pr)
 								return
@@ -1296,75 +1631,109 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 	}
 }
 
-func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
-	if len(st.Preferences.Shortcuts) == 0 {
-		st.Preferences.Shortcuts = defaultShortcutsCatalog()
-	}
 
-	settingRowCard(c, "sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, func() {
-		if ui.Switch(c.Key("set-opt-meta"), &st.Preferences.OptionAsMeta).Changed() {
-			persistPrefs(st)
-		}
+	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, pal, func() {
+		prefSwitch(st, "set-opt-meta", "Terminal Option-as-Meta", func() bool {
+			return st.Preferences.OptionAsMeta
+		}, func(v bool) {
+			st.Preferences.OptionAsMeta = v
+		})
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-		setField(c.Key("sc-search"), &ss.ShortcutSearch).Width(260).Placeholder("Search shortcuts...")
-		setButton(c, "sc-reset", "arrow.clockwise", "Reset Defaults", false, func() {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+		setField(ss.ShortcutSearch).
+			Placeholder("Search shortcuts...").
+			Key("sc-search").
+			Style(style.Width(260))
+		setButton("sc-reset", "arrow.clockwise", "Reset Defaults", false, func() {
 			st.Preferences.Shortcuts = defaultShortcutsCatalog()
-			ss.RebindingAction = ""
+			ss.RebindingAction.Set("")
+			ss.shortcutsRev.Set(ss.shortcutsRev.Peek() + 1)
 			persistPrefs(st)
 			st.PushToast(state.ToastInfo, "Shortcuts reset", "Restored default Nova keybindings")
 		})
 	})
 
-	filterQ := strings.TrimSpace(ss.ShortcutSearch)
-	if filterQ == "" {
-		filterQ = q
-	}
-
-	setCard(c, "sc-list-card", func() {
-		for i := range st.Preferences.Shortcuts {
-			sc := &st.Preferences.Shortcuts[i]
-			if filterQ != "" && !matchesQuery(filterQ, sc.Label, sc.Action, sc.Category, sc.Keys) {
-				continue
+	filteredShortcuts := ui.NewMemoFunc(func() []protocol.ShortcutBinding {
+		st.Track(state.DomainData)
+		_ = ss.shortcutsRev.Get()
+		list := st.Preferences.Shortcuts
+		if len(list) == 0 {
+			list = defaultShortcutsCatalog()
+		}
+		filterQ := strings.TrimSpace(ss.ShortcutSearch.Get())
+		if filterQ == "" && q != nil {
+			filterQ = q()
+		}
+		out := make([]protocol.ShortcutBinding, 0, len(list))
+		for _, sc := range list {
+			if filterQ == "" || matchesQuery(filterQ, sc.Label, sc.Action, sc.Category, sc.Keys) {
+				out = append(out, sc)
 			}
+		}
+		return out
+	}, func(a, b []protocol.ShortcutBinding) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	})
+
+	setCard("sc-list-card", func() {
+		ui.For(filteredShortcuts.Get, func(sc protocol.ShortcutBinding) string { return sc.Action }, func(sc protocol.ShortcutBinding) {
 			act := sc.Action
-			setListItem(c, "sc-row-"+act).
-				Padding(theme.Space6, theme.Space16).
+			setListItem("sc-row-" + act).
+				Style(style.Padding(theme.Space6, theme.Space16)).
 				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space12).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						theme.Label(c, theme.BodyStrong, sc.Label, ui.Color{}).SingleLine()
-						theme.Label(c, theme.Small, sc.Category, pal.TextMuted).SingleLine()
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(true))
+						theme.Small.Apply(ui.Text(sc.Category)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-						if ss.RebindingAction == act {
-							setField(c.Key("sc-rebind-in-"+act), &ss.RebindDraftKeys).Width(120)
-							setPrimaryButton(c, "sc-rebind-save-"+act, "checkmark", "Set", func() {
-								if strings.TrimSpace(ss.RebindDraftKeys) != "" {
-									sc.Keys = strings.TrimSpace(ss.RebindDraftKeys)
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
+							setField(ss.RebindDraftKeys).
+								Key("sc-rebind-input-"+act).
+								Style(style.Width(120))
+							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
+								if len(st.Preferences.Shortcuts) == 0 {
+									st.Preferences.Shortcuts = defaultShortcutsCatalog()
+								}
+								if trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek()); trimmed != "" {
+									for idx := range st.Preferences.Shortcuts {
+										if st.Preferences.Shortcuts[idx].Action == act {
+											st.Preferences.Shortcuts[idx].Keys = trimmed
+											break
+										}
+									}
+									ss.shortcutsRev.Set(ss.shortcutsRev.Peek() + 1)
 									persistPrefs(st)
 								}
-								ss.RebindingAction = ""
+								ss.RebindingAction.Set("")
 							})
-						} else {
-							shortcutKeycaps(c, sc.Keys)
-							setAction(c, "sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
-								ss.RebindingAction = act
-								ss.RebindDraftKeys = sc.Keys
+						}, func() {
+							shortcutKeycaps(sc.Keys)
+							setAction("sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
+								ss.RebindingAction.Set(act)
+								ss.RebindDraftKeys.Set(sc.Keys)
 							})
-						}
+						})
 					})
 				})
-		}
+		})
 	})
 }
 
 // shortcutKeycaps draws "Cmd+Shift+T" as one keycap per key: ⌘ ⇧ T.
-func shortcutKeycaps(c *ui.Context, keys string) {
+func shortcutKeycaps(keys string) {
 	glyphs := map[string]string{"cmd": "⌘", "shift": "⇧", "alt": "⌥", "option": "⌥", "opt": "⌥", "ctrl": "⌃", "control": "⌃", "enter": "↵", "return": "↵"}
-	ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+	ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 		for _, k := range strings.Split(keys, "+") {
 			k = strings.TrimSpace(k)
 			if k == "" {
@@ -1373,7 +1742,7 @@ func shortcutKeycaps(c *ui.Context, keys string) {
 			if g, ok := glyphs[strings.ToLower(k)]; ok {
 				k = g
 			}
-			theme.Keycap(c, k)
+			theme.Keycap(k)
 		}
 	})
 }
@@ -1574,12 +1943,12 @@ func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selec
 		if len(g.Models) == 0 {
 			if g.Available && g.Authenticated {
 				sel := selectedProvID == g.ProviderID && selectedModelID == ""
-				if m.Item(g.ProviderName + " Default").
+				m.Item(g.ProviderName + " Default").
 					Subtitle("Use " + g.ProviderName + "'s default model").
 					Radio(sel).
-					Chosen() {
-					onSelect(g.ProviderID, "")
-				}
+					OnClick(func() {
+						onSelect(g.ProviderID, "")
+					})
 			} else {
 				m.Item("No models available").Disabled(true)
 			}
@@ -1594,9 +1963,9 @@ func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selec
 			if isPageDefaultModel(g, mod) {
 				it.Subtitle("Default")
 			}
-			if it.Chosen() {
+			it.OnClick(func() {
 				onSelect(provID, id)
-			}
+			})
 		}
 	}
 	if rendered == 0 {
@@ -1607,7 +1976,7 @@ func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selec
 		}
 	}
 	m.Separator()
-	if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {
+	m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").OnClick(func() {
 		refreshProvidersAndModels(st, func(err error) {
 			if err != nil {
 				st.PushToast(state.ToastError, "Model refresh failed", err.Error())
@@ -1615,11 +1984,12 @@ func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selec
 			}
 			st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
 		})
-	}
+	})
 }
 
 func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 	st.ProvidersLoading = true
+	st.Touch(state.DomainData)
 	var res protocol.ProviderListResult
 	runRPC(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
@@ -1636,26 +2006,24 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 		if err == nil {
 			st.SetProviders(res.Providers)
 		}
+		st.Touch(state.DomainData)
 		if onDone != nil {
 			onDone(err)
 		}
 	})
 }
 
-func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
 
-	providers := st.Providers
-
 	// Local CLI providers, probed live.
-	setGroupTitle(c, "Providers", nil)
-	setBox(c, "prov-cli-card").Children(func() {
-		setBoxHeader(c, "Local CLI Providers", "Live probe of Anthropic, OpenAI, and Google CLIs, login state, versions, and supported models.", func() {
-			setButton(c, "prov-reprobe", "arrow.clockwise", "Re-probe CLIs", false, func() {
-				ss.ProbingProviders = true
+	setGroupTitle("Providers", nil)
+	setBox("prov-cli-card").Children(func() {
+		setBoxHeader("Local CLI Providers", "Live probe of Anthropic, OpenAI, and Google CLIs, login state, versions, and supported models.", func() {
+			setButton("prov-reprobe", "arrow.clockwise", "Re-probe CLIs", false, func() {
+				ss.ProbingProviders.Set(true)
 				refreshProvidersAndModels(st, func(err error) {
-					ss.ProbingProviders = false
+					ss.ProbingProviders.Set(false)
 					if err != nil {
 						st.PushToast(state.ToastError, "Provider probe failed", err.Error())
 						return
@@ -1665,150 +2033,201 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 			})
 		})
 
-		if len(providers) == 0 {
-			theme.Label(c, theme.Small, "No CLI providers probed yet. Click Re-probe CLIs to discover installed CLIs and live models.", pal.TextMuted)
-		}
+		ui.Show(func() bool {
+			st.Track(state.DomainData)
+			return len(st.Providers) == 0
+		}, func() {
+			theme.Small.Apply(ui.Text("No CLI providers probed yet. Click Re-probe CLIs to discover installed CLIs and live models.")).
+				Style(style.TextColor(style.Palette.TextMuted))
+		})
 
-		setRows(c, "prov-rows", func() {
-			for _, pr := range providers {
-				prov := pr
-				updInfo, hasUpdInfo := findProviderCLIUpdate(st.CLIUpdates, prov.ID)
-				labName := theme.LabName(prov.ID)
-				labSub := theme.LabSubtitle(prov.ID)
-				versionStr := nonEmpty(prov.Version, updInfo.Installed)
-
-				setListItem(c, "prov-row-"+prov.ID).
-					Padding(theme.Space12, 0).
-					Children(func() {
-						ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(theme.Space12).Children(func() {
-							theme.ProviderTile(c, prov.ID, 28)
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space4).Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Wrap().Gap(theme.Space6).Children(func() {
-									theme.BodyStrong.Apply(ui.Text(c, labName)).TextColor(pal.Text).SingleLine()
-									if labSub != "" && !strings.EqualFold(labSub, labName) {
-										theme.Small.Apply(ui.Text(c, labSub)).TextColor(pal.TextMuted).SingleLine()
-									}
-									if versionStr != "" {
-										theme.NeutralChip(c, formatVersionTag(versionStr))
-									}
-									if hasUpdInfo && updInfo.Available {
-										updText := "Update available"
-										if updInfo.Latest != "" {
-											updText = "Update " + formatVersionTag(updInfo.Latest)
-										}
-										updBtn := ui.ButtonBase(c.Key("prov-upd-" + prov.ID)).
-											Label(updText).
-											Cursor(ui.CursorPointer).
-											OnClick(func() {
-												st.ShowCLIUpdatePopup = true
-											})
-										updBtn.Children(func() {
-											theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
-										})
-									} else if hasUpdInfo && (!updInfo.Checked.IsZero() || updInfo.Latest != "") {
-										theme.TonalChip(c, theme.ToneSuccess, "Up to date")
-									}
-									if prov.Available {
-										theme.TonalChip(c, theme.ToneSuccess, "Installed")
-									} else {
-										theme.TonalChip(c, theme.ToneDanger, "Not Found")
-									}
-									if prov.Authenticated {
-										theme.TonalChip(c, theme.ToneSuccess, "Logged In")
-									} else {
-										theme.TonalChip(c, theme.ToneWarning, "Sign In Needed")
-									}
-								})
-								meta := nonEmpty(prov.BinaryPath, prov.ID)
-								if prov.AccountLabel != "" {
-									meta += " · " + prov.AccountLabel
-								}
-								if plan := providerPlan(st, prov); plan != "" {
-									meta += " · " + plan
-								}
-								theme.Label(c, theme.Small, meta, pal.TextMuted).SingleLine()
-							})
-						})
-						if prov.DefaultModel != "" {
-							theme.NeutralChip(c, prov.DefaultModel)
+		setRows("prov-rows", func() {
+			ui.For(func() []protocol.ProviderInfo {
+				st.Track(state.DomainData)
+				return slices.Clone(st.Providers)
+			}, func(pr protocol.ProviderInfo) string { return pr.ID }, func(pr protocol.ProviderInfo) {
+				provID := pr.ID
+				curProv := func() protocol.ProviderInfo {
+					st.Track(state.DomainData)
+					for _, item := range st.Providers {
+						if item.ID == provID {
+							return item
 						}
+					}
+					return pr
+				}
+				setListItem("prov-row-" + provID).
+					Style(style.Padding(theme.Space12, 0)).
+					Children(func() {
+						ui.Dynamic(func() {
+							prov := curProv()
+							updInfo, hasUpdInfo := findProviderCLIUpdate(st.CLIUpdates, prov.ID)
+							labName := theme.LabName(prov.ID)
+							labSub := theme.LabSubtitle(prov.ID)
+							versionStr := nonEmpty(prov.Version, updInfo.Installed)
+
+							ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+								theme.ProviderTile(prov.ID, 28)
+								ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
+										theme.BodyStrong.Apply(ui.Text(labName)).Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
+										if labSub != "" && !strings.EqualFold(labSub, labName) {
+											theme.Small.Apply(ui.Text(labSub)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+										}
+										if versionStr != "" {
+											theme.NeutralChip(formatVersionTag(versionStr))
+										}
+										if hasUpdInfo && updInfo.Available {
+											updText := "Update available"
+											if updInfo.Latest != "" {
+												updText = "Update " + formatVersionTag(updInfo.Latest)
+											}
+											updBtn := ui.ButtonBase().Key("prov-upd-" + prov.ID).
+												Label(updText).
+												Style(style.Cursor(style.CursorPointer)).
+												OnClick(func() {
+													st.ShowCLIUpdatePopup = true
+													st.Touch(state.DomainModal, state.DomainData)
+												})
+											updBtn.Children(func() {
+												theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
+											})
+										} else if hasUpdInfo && (!updInfo.Checked.IsZero() || updInfo.Latest != "") {
+											theme.TonalChip(theme.ToneSuccess, "Up to date")
+										}
+										if prov.Available {
+											theme.TonalChip(theme.ToneSuccess, "Installed")
+										} else {
+											theme.TonalChip(theme.ToneDanger, "Not Found")
+										}
+										if prov.Authenticated {
+											theme.TonalChip(theme.ToneSuccess, "Logged In")
+										} else {
+											theme.TonalChip(theme.ToneWarning, "Sign In Needed")
+										}
+									})
+									meta := nonEmpty(prov.BinaryPath, prov.ID)
+									if prov.AccountLabel != "" {
+										meta += " · " + prov.AccountLabel
+									}
+									if plan := providerPlan(st, prov); plan != "" {
+										meta += " · " + plan
+									}
+									theme.Small.Apply(ui.Text(meta)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+								})
+							})
+							if prov.DefaultModel != "" {
+								theme.NeutralChip(prov.DefaultModel)
+							}
+						})
 					})
-			}
+			})
 		})
 	})
 
 	// Default Provider / Model / Effort
-	effectiveProv := st.Preferences.DefaultProviderID
-	effectiveModel := st.Preferences.DefaultModelID
-	if effectiveProv == "" || effectiveModel == "" {
-		rp, rm := resolvePageDefaultModel(st, effectiveProv)
-		if effectiveProv == "" {
-			effectiveProv = rp
+	effectiveDefaults := func() (string, string) {
+		st.Track(state.DomainData, state.DomainData)
+		effectiveProv := st.Preferences.DefaultProviderID
+		effectiveModel := st.Preferences.DefaultModelID
+		if effectiveProv == "" || effectiveModel == "" {
+			rp, rm := resolvePageDefaultModel(st, effectiveProv)
+			if effectiveProv == "" {
+				effectiveProv = rp
+			}
+			if effectiveModel == "" {
+				effectiveModel = rm
+			}
 		}
-		if effectiveModel == "" {
-			effectiveModel = rm
-		}
+		return effectiveProv, effectiveModel
 	}
 
-	setGroupTitle(c, "Defaults", nil)
-	setCard(c, "set-mod-defaults-card", func() {
-		settingRowItem(c, "mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, func() {
-			ui.PopoverMenuButton(c.Key("set-def-prov"), "Provider: "+providerDisplayName(st, effectiveProv), func(m *ui.Menu) {
-				groups := groupedPageProviders(st)
-				if len(groups) == 0 {
-					m.Item("No CLI providers discovered yet").Disabled(true)
-					return
-				}
-				for _, grp := range groups {
-					g := grp
-					if m.Item(g.ProviderName).Radio(effectiveProv == g.ProviderID).Chosen() {
-						st.Preferences.DefaultProviderID = g.ProviderID
-						_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
-						st.Preferences.DefaultModelID = nextModel
-						persistPrefs(st)
+	setGroupTitle("Defaults", nil)
+	setCard("set-mod-defaults-card", func() {
+		settingRowItem("mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, pal, func() {
+			ui.DynamicOn(func() string {
+				ep, _ := effectiveDefaults()
+				return providerDisplayName(st, ep)
+			}, func(disp string) {
+				ui.PopoverMenuButton("Provider: "+disp, func(m *ui.Menu) {
+					ep, _ := effectiveDefaults()
+					groups := groupedPageProviders(st)
+					if len(groups) == 0 {
+						m.Item("No CLI providers discovered yet").Disabled(true)
+						return
 					}
-				}
-			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart}).Justify(ui.SpaceBetween)
+					for _, grp := range groups {
+						g := grp
+						m.Item(g.ProviderName).Radio(ep == g.ProviderID).OnClick(func() {
+							st.Preferences.DefaultProviderID = g.ProviderID
+							_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
+							st.Preferences.DefaultModelID = nextModel
+							persistPrefs(st)
+						})
+					}
+				}, ui.PopoverMenuButtonOptions{}).Key("set-def-prov").
+					Style(style.Justify(style.SpaceBetween))
+			})
 		})
 
-		settingRowItem(c, "mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, func() {
-			ui.PopoverMenuButton(c.Key("set-def-model"), "Model: "+modelLabelOrFallback(st, effectiveProv, effectiveModel), func(m *ui.Menu) {
-				buildGroupedModelMenu(m, st, effectiveProv, effectiveModel, "", func(provID, modelID string) {
-					st.Preferences.DefaultProviderID = provID
-					st.Preferences.DefaultModelID = modelID
-					persistPrefs(st)
-				})
-			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart}).Justify(ui.SpaceBetween)
+		settingRowItem("mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, pal, func() {
+			ui.DynamicOn(func() string {
+				ep, em := effectiveDefaults()
+				return modelLabelOrFallback(st, ep, em)
+			}, func(disp string) {
+				ui.PopoverMenuButton("Model: "+disp, func(m *ui.Menu) {
+					ep, em := effectiveDefaults()
+					buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
+						st.Preferences.DefaultProviderID = provID
+						st.Preferences.DefaultModelID = modelID
+						persistPrefs(st)
+					})
+				}, ui.PopoverMenuButtonOptions{}).Key("set-def-model").
+					Style(style.Justify(style.SpaceBetween))
+			})
 		})
 
 		effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
-		curEff := nonEmpty(string(st.Preferences.DefaultEffort), "medium")
-		settingRowItem(c, "mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, func() {
-			if ui.Select(c.Key("set-def-effort"), &curEff, effortOpts).Width(130).Changed() {
-				st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEff)
-				persistPrefs(st)
-			}
+		curEffSig := prefStringSignal(st, func() string {
+			return nonEmpty(string(st.Preferences.DefaultEffort), "medium")
+		})
+		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
+			ui.Select(curEffSig, effortOpts).
+				Key("set-def-effort").
+				Style(style.Width(130)).
+				OnChange(func() {
+					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
+					persistPrefs(st)
+				})
 		})
 
 		busyOpts := []string{busyDeliverySteerLabel, busyDeliveryQueueLabel}
-		curBusy := busyDeliverySteerLabel
-		if st.Preferences.BusyDelivery == "queue" {
-			curBusy = busyDeliveryQueueLabel
-		}
-		settingRowItem(c, "mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, func() {
-			if ui.Select(c.Key("set-busy-delivery"), &curBusy, busyOpts).Width(230).Changed() {
-				st.Preferences.BusyDelivery = ""
-				if curBusy == busyDeliveryQueueLabel {
-					st.Preferences.BusyDelivery = "queue"
-				}
-				persistPrefs(st)
+		curBusySig := prefStringSignal(st, func() string {
+			if st.Preferences.BusyDelivery == "queue" {
+				return busyDeliveryQueueLabel
 			}
+			return busyDeliverySteerLabel
+		})
+		settingRowItem("mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, pal, func() {
+			ui.Select(curBusySig, busyOpts).
+				Key("set-busy-delivery").
+				Style(style.Width(230)).
+				OnChange(func() {
+					st.Preferences.BusyDelivery = ""
+					if curBusySig.Peek() == busyDeliveryQueueLabel {
+						st.Preferences.BusyDelivery = "queue"
+					}
+					persistPrefs(st)
+				})
 		})
 
-		settingRowItem(c, "mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, func() {
-			setField(c.Key("set-compact-at"), &ss.CompactThresholdStr).Width(120).Placeholder("120000")
-			setButton(c, "set-compact-save", "checkmark", "Apply", false, func() {
-				if n, err := strconv.ParseInt(strings.TrimSpace(ss.CompactThresholdStr), 10, 64); err == nil && n > 0 {
+		settingRowItem("mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, pal, func() {
+			setField(ss.CompactThresholdStr).
+				Placeholder("120000").
+				Key("set-compact-at").
+				Style(style.Width(120))
+			setButton("set-compact-save", "checkmark", "Apply", false, func() {
+				if n, err := strconv.ParseInt(strings.TrimSpace(ss.CompactThresholdStr.Peek()), 10, 64); err == nil && n > 0 {
 					if st.Preferences.CompactAtOverrides == nil {
 						st.Preferences.CompactAtOverrides = make(map[string]int64)
 					}
@@ -1821,10 +2240,10 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 	})
 
 	// Live discovered models & favorite toggles
-	setGroupTitle(c, "Models", nil)
-	setBox(c, "mod-favorites-card").Children(func() {
-		setBoxHeader(c, "Discovered CLI Models", "Favorite models appear first in the composer model picker.", func() {
-			setButton(c, "mod-favorites-refresh", "arrow.clockwise", "Refresh models", false, func() {
+	setGroupTitle("Models", nil)
+	setBox("mod-favorites-card").Children(func() {
+		setBoxHeader("Discovered CLI Models", "Favorite models appear first in the composer model picker.", func() {
+			setButton("mod-favorites-refresh", "arrow.clockwise", "Refresh models", false, func() {
 				refreshProvidersAndModels(st, func(err error) {
 					if err != nil {
 						st.PushToast(state.ToastError, "Model refresh failed", err.Error())
@@ -1834,34 +2253,58 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 				})
 			})
 		})
-		if len(st.Models) == 0 {
-			theme.Label(c, theme.Small, "No live models discovered yet. Sign in to Claude Code or Codex CLI and click Refresh models.", pal.TextMuted)
-			return
-		}
-		setRows(c, "mod-fav-rows", func() {
-			for i := range st.Models {
-				mod := &st.Models[i]
-				mid := mod.ID
-				setListItem(c, "mod-fav-"+mod.ProviderID+"-"+mid).MinHeight(theme.RowHeight).Padding(theme.Space4, 0).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-						theme.ProviderTile(c, mod.ProviderID, 18)
-						theme.Label(c, theme.BodyStrong, nonEmpty(mod.Name, mod.ID), ui.Color{})
-						theme.Label(c, theme.Small, theme.LabName(mod.ProviderID), pal.TextMuted)
-					})
-					renderCheckToggle(c, "mod-fav-chk-"+mod.ProviderID+"-"+mid, mod.Favorite, func() {
-						mod.Favorite = !mod.Favorite
-						fav := mod.Favorite
-						provID := mod.ProviderID
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
-								ProviderID: provID,
-								ModelID:    mid,
-								Favorite:   &fav,
+		ui.Show(func() bool {
+			st.Track(state.DomainData)
+			return len(st.Models) == 0
+		}, func() {
+			theme.Small.Apply(ui.Text("No live models discovered yet. Sign in to Claude Code or Codex CLI and click Refresh models.")).
+				Style(style.TextColor(style.Palette.TextMuted))
+		}, func() {
+			setRows("mod-fav-rows", func() {
+				ui.For(func() []protocol.ModelInfo {
+					st.Track(state.DomainData)
+					return slices.Clone(st.Models)
+				}, func(m protocol.ModelInfo) string {
+					return m.ProviderID + ":" + m.ID
+				}, func(mod protocol.ModelInfo) {
+					mid := mod.ID
+					provID := mod.ProviderID
+					isFav := func() bool {
+						st.Track(state.DomainData)
+						for _, m := range st.Models {
+							if m.ID == mid && m.ProviderID == provID {
+								return m.Favorite
+							}
+						}
+						return mod.Favorite
+					}
+					setListItem("mod-fav-"+provID+"-"+mid).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, 0)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							theme.ProviderTile(provID, 18)
+							theme.Label(theme.BodyStrong, nonEmpty(mod.Name, mid), style.Color{})
+							theme.Small.Apply(ui.Text(theme.LabName(provID))).Style(style.TextColor(style.Palette.TextMuted))
+						})
+						renderCheckToggle("mod-fav-chk-"+provID+"-"+mid, isFav, func() {
+							var fav bool
+							for i := range st.Models {
+								if st.Models[i].ID == mid && st.Models[i].ProviderID == provID {
+									st.Models[i].Favorite = !st.Models[i].Favorite
+									fav = st.Models[i].Favorite
+									break
+								}
+							}
+							st.Touch(state.DomainData)
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
+									ProviderID: provID,
+									ModelID:    mid,
+									Favorite:   &fav,
+								}, nil)
 							}, nil)
-						}, nil)
+						}, pal)
 					})
 				})
-			}
+			})
 		})
 	})
 }
@@ -1903,6 +2346,7 @@ func fetchProjectEnvVars(st *state.AppState, ss *settingsPageState, projectID st
 			return
 		}
 		ss.EnvVars[projectID] = res.Vars
+		ss.projRev.Set(ss.projRev.Peek() + 1)
 	})
 }
 
@@ -1928,6 +2372,7 @@ func fetchSettingsWorktrees(st *state.AppState, ss *settingsPageState, projectID
 			return
 		}
 		ss.Worktrees = res.Worktrees
+		ss.projRev.Set(ss.projRev.Peek() + 1)
 	})
 }
 
@@ -1951,8 +2396,7 @@ func deriveProjectNameFromRepo(repoURL, clonedPath string) string {
 	return "project"
 }
 
-func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
 	if ss.EnvVars == nil {
 		ss.EnvVars = make(map[string][]protocol.EnvVar)
@@ -1963,69 +2407,127 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	if ss.EnvVarsLoading == nil {
 		ss.EnvVarsLoading = make(map[string]bool)
 	}
-	// Select the project the sidebar's "Project settings…" asked for.
-	if want := st.Sidebar.SettingsProjectID; want != "" {
-		st.Sidebar.SettingsProjectID = ""
-		if want != ss.SelectedProjectID && slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == want }) {
-			ss.SelectedProjectID = want
-			ss.SetupLoadedProjID = ""
-			ss.WorktreesFetched = false
-		}
-	}
+
 	hasProject := func(id string) bool {
 		return slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id })
 	}
-	// Re-select a removed project that came back, unless the user has since
-	// picked another one.
-	if ss.RemovedProjectID != "" && hasProject(ss.RemovedProjectID) {
-		if ss.SelectedProjectID == ss.FallbackProjectID {
-			ss.SelectedProjectID = ss.RemovedProjectID
+
+	// Reconcile project selection, sidebar requests, removal fallback, and worktree/env fetches outside view body.
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainData, state.DomainSidebar, state.DomainNav)
+	}, func(_, _ uint64) {
+		// Select the project the sidebar's "Project settings…" asked for.
+		if want := st.Sidebar.SettingsProjectID; want != "" {
+			st.Sidebar.SettingsProjectID = ""
+			if want != ss.SelectedProjectID.Peek() && hasProject(want) {
+				ss.SelectedProjectID.Set(want)
+				ss.SetupLoadedProjID = ""
+				ss.WorktreesFetched = false
+			}
+		}
+		// Re-select a removed project that came back, unless the user has since
+		// picked another one.
+		if ss.RemovedProjectID != "" && hasProject(ss.RemovedProjectID) {
+			if ss.SelectedProjectID.Peek() == ss.FallbackProjectID {
+				ss.SelectedProjectID.Set(ss.RemovedProjectID)
+				ss.SetupLoadedProjID = ""
+				ss.WorktreesFetched = false
+			}
+			ss.RemovedProjectID, ss.FallbackProjectID = "", ""
+		}
+		// Drop a selection whose project was removed (from here, the sidebar, or another client).
+		if cur := ss.SelectedProjectID.Peek(); cur != "" && !hasProject(cur) {
+			ss.RemovedProjectID = cur
+			ss.SelectedProjectID.Set("")
 			ss.SetupLoadedProjID = ""
 			ss.WorktreesFetched = false
 		}
-		ss.RemovedProjectID, ss.FallbackProjectID = "", ""
-	}
-	// Drop a selection whose project was removed (from here, the sidebar, or another client).
-	if ss.SelectedProjectID != "" && !hasProject(ss.SelectedProjectID) {
-		ss.RemovedProjectID = ss.SelectedProjectID
-		ss.SelectedProjectID = ""
-		ss.SetupLoadedProjID = ""
-		ss.WorktreesFetched = false
-	}
-	if ss.SelectedProjectID == "" && len(st.Projects) > 0 {
-		ss.SelectedProjectID = st.Projects[0].ID
-		if ss.RemovedProjectID != "" {
-			ss.FallbackProjectID = ss.SelectedProjectID
+		if ss.SelectedProjectID.Peek() == "" && len(st.Projects) > 0 {
+			pick := st.Projects[0].ID
+			ss.SelectedProjectID.Set(pick)
+			if ss.RemovedProjectID != "" {
+				ss.FallbackProjectID = pick
+			}
 		}
-	}
+		pid := ss.SelectedProjectID.Peek()
+		if (!ss.WorktreesFetched || ss.WorktreesProject != pid) && !ss.WorktreesLoading {
+			fetchSettingsWorktrees(st, ss, pid, false)
+		}
+		if pid != "" {
+			if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
+				fetchProjectEnvVars(st, ss, pid, false)
+			}
+			if ss.SetupLoadedProjID != pid {
+				ss.SetupLoadedProjID = pid
+				ss.SetupInstallDraft.Set("")
+				ss.SetupRunDraft.Set("")
+				for _, pr := range st.Projects {
+					if pr.ID == pid && pr.Setup != nil {
+						ss.SetupInstallDraft.Set(pr.Setup.InstallScript)
+						ss.SetupRunDraft.Set(pr.Setup.RunScript)
+						break
+					}
+				}
+			}
+		}
+	})
 
-	if (!ss.WorktreesFetched || ss.WorktreesProject != ss.SelectedProjectID) && !ss.WorktreesLoading {
-		fetchSettingsWorktrees(st, ss, ss.SelectedProjectID, false)
-	}
+	ui.Watch(ss.SelectedProjectID.Get, func(pid, _ string) {
+		if pid == "" {
+			return
+		}
+		if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
+			fetchProjectEnvVars(st, ss, pid, false)
+		}
+		if ss.SetupLoadedProjID != pid {
+			ss.SetupLoadedProjID = pid
+			ss.SetupInstallDraft.Set("")
+			ss.SetupRunDraft.Set("")
+			for _, pr := range st.Projects {
+				if pr.ID == pid && pr.Setup != nil {
+					ss.SetupInstallDraft.Set(pr.Setup.InstallScript)
+					ss.SetupRunDraft.Set(pr.Setup.RunScript)
+					break
+				}
+			}
+		}
+		if (!ss.WorktreesFetched || ss.WorktreesProject != pid) && !ss.WorktreesLoading {
+			fetchSettingsWorktrees(st, ss, pid, false)
+		}
+	})
 
 	// Linked repositories + Enter path / Clone Git URL (hiding macOS Finder Browse when on a remote VPS hub)
-	setBox(c, "proj-repos-card").Children(func() {
-		isRemoteHub := st.IsRemoteHub()
-		cardTitle := "Linked Local Repositories"
-		if isRemoteHub {
-			cardTitle = "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
+	setBox("proj-repos-card").Children(func() {
+		isRemote := func() bool {
+			st.Track(state.DomainConnection)
+			return st.IsRemoteHub()
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, cardTitle)).TextColor(pal.Text)
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				setPrimaryButton(c, "proj-open-add-modal", "plus", "+ Add Project", func() {
+
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text(func() string {
+				if isRemote() {
+					return "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
+				}
+				return "Linked Local Repositories"
+			})).Style(style.TextColor(style.Palette.Text))
+
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+				setPrimaryButton("proj-open-add-modal", "plus", "+ Add Project", func() {
 					st.OpenAddProjectModal("", "", func(proj protocol.Project) {
 						if proj.ID == "" {
 							return
 						}
-						ss.SelectedProjectID = proj.ID
+						ss.SelectedProjectID.Set(proj.ID)
 						fetchProjectEnvVars(st, ss, proj.ID, true)
 						fetchSettingsWorktrees(st, ss, proj.ID, true)
+						st.Touch(state.DomainData)
 					})
 				})
-				theme.Segmented(c.Key("proj-add-mode"), &ss.NewProjectMode, "Enter path", "Clone Git URL").Label("Project add mode")
-				if !isRemoteHub && ss.NewProjectMode == 0 {
-					setButton(c, "proj-browse-btn", "folder", "Browse Folder...", false, func() {
+				theme.Segmented(ss.NewProjectMode, "Enter path", "Clone Git URL").
+					Key("proj-add-mode").
+					Label("Project add mode")
+				ui.Show(func() bool { return !isRemote() && ss.NewProjectMode.Get() == 0 }, func() {
+					setButton("proj-browse-btn", "folder", "Browse Folder...", false, func() {
 						browse := p.OnBrowseFolder
 						if browse == nil {
 							browse = st.OnBrowseFolder
@@ -2033,31 +2535,39 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						if browse != nil {
 							browse(func(picked string) {
 								if picked != "" {
-									ss.NewProjectPath = picked
+									ss.NewProjectPath.Set(picked)
 								}
 							})
 						} else {
 							st.PushToast(state.ToastInfo, "Browse folder", "Enter a local repository path below or wire OnBrowseFolder in cmd/nova.")
 						}
 					})
-				}
+				})
 			})
 		})
 
-		if ss.NewProjectMode == 0 {
+		ui.Show(func() bool { return ss.NewProjectMode.Get() == 0 }, func() {
 			pathPlaceholder := "/Users/you/Projects/repo"
-			if isRemoteHub {
+			if st.IsRemoteHub() {
 				pathPlaceholder = "/srv/repos/my-project"
 			}
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("proj-add-name"), &ss.NewProjectName).Width(160).Placeholder("Project name").Label("Project name")
-				setField(c.Key("proj-add-path"), &ss.NewProjectPath).Grow(1).Placeholder(pathPlaceholder).Label("Project path")
-				setAction(c, "proj-add-submit", theme.ButtonSecondary, "plus", "Link Repo", func() {
-					rootPath := strings.TrimSpace(ss.NewProjectPath)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				setField(ss.NewProjectName).
+					Placeholder("Project name").
+					Key("proj-new-name").
+					Label("Project name").
+					Style(style.Width(160))
+				setField(ss.NewProjectPath).
+					Placeholder(pathPlaceholder).
+					Key("proj-new-path").
+					Label("Project path").
+					Style(style.Grow(1))
+				setAction("proj-add-submit", theme.ButtonSecondary, "plus", "Link Repo", func() {
+					rootPath := strings.TrimSpace(ss.NewProjectPath.Peek())
 					if rootPath == "" {
 						return
 					}
-					name := strings.TrimSpace(ss.NewProjectName)
+					name := strings.TrimSpace(ss.NewProjectName.Peek())
 					if name == "" {
 						parts := strings.Split(strings.TrimRight(rootPath, "/"), "/")
 						name = parts[len(parts)-1]
@@ -2077,29 +2587,34 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 							return
 						}
 						st.Projects = append(st.Projects, created)
-						ss.SelectedProjectID = created.ID
-						ss.NewProjectName = ""
-						ss.NewProjectPath = ""
+						ss.SelectedProjectID.Set(created.ID)
+						ss.NewProjectName.Set("")
+						ss.NewProjectPath.Set("")
+						st.Touch(state.DomainData)
 						fetchProjectEnvVars(st, ss, created.ID, true)
 						fetchSettingsWorktrees(st, ss, created.ID, true)
 						st.PushToast(state.ToastSuccess, "Project linked", created.Name)
 					})
 				})
 			})
-		} else {
+		}, func() {
 			targetPlaceholder := "~/Projects/my-project (optional)"
-			if isRemoteHub {
+			if st.IsRemoteHub() {
 				targetPlaceholder = "/srv/repos/my-project (optional)"
 			}
-			cloneLabel := "Clone & Link"
-			if ss.CloneBusy {
-				cloneLabel = "Cloning…"
-			}
-			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-				setField(c.Key("proj-clone-url"), &ss.CloneRepoURL).Grow(1).Placeholder("https://github.com/org/repo.git").Label("Clone Git URL")
-				setField(c.Key("proj-clone-target"), &ss.CloneTargetDir).Width(200).Placeholder(targetPlaceholder).Label("Clone target folder")
-				if !isRemoteHub {
-					setButton(c, "proj-clone-target-browse", "folder", "Browse…", false, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				setField(ss.CloneRepoURL).
+					Placeholder("https://github.com/org/repo.git").
+					Key("proj-clone-url").
+					Label("Clone Git URL").
+					Style(style.Grow(1))
+				setField(ss.CloneTargetDir).
+					Placeholder(targetPlaceholder).
+					Key("proj-clone-target").
+					Label("Clone target folder").
+					Style(style.Width(200))
+				ui.Show(func() bool { return !isRemote() }, func() {
+					setButton("proj-clone-target-browse", "folder", "Browse…", false, func() {
 						browse := p.OnBrowseFolder
 						if browse == nil {
 							browse = st.OnBrowseFolder
@@ -2107,131 +2622,169 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						if browse != nil {
 							browse(func(picked string) {
 								if picked != "" {
-									ss.CloneTargetDir = picked
+									ss.CloneTargetDir.Set(picked)
 								}
 							})
 						} else {
 							st.PushToast(state.ToastInfo, "Browse folder", "Enter a clone target folder path or wire OnBrowseFolder in cmd/nova.")
 						}
 					})
-				}
-				btn := setAction(c, "proj-clone-submit", theme.ButtonSecondary, "arrow.down.circle", cloneLabel, func() {
-					if ss.CloneBusy {
-						return
-					}
-					repoURL := strings.TrimSpace(ss.CloneRepoURL)
-					if repoURL == "" {
-						st.PushToast(state.ToastWarning, "Git URL required", "Enter a Git repository URL to clone.")
-						return
-					}
-					targetDir := strings.TrimSpace(ss.CloneTargetDir)
-					ss.CloneBusy = true
-					var cloneRes protocol.ProjectCloneResult
-					var created protocol.Project
-					runRPC(st, func(ctx context.Context) error {
-						if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
-							RemoteURL: repoURL,
-							TargetDir: targetDir,
-						}, &cloneRes); err != nil {
-							return err
-						}
-						clonedPath := strings.TrimSpace(cloneRes.Path)
-						if clonedPath == "" {
-							return fmt.Errorf("daemon returned empty cloned repository path")
-						}
-						projName := deriveProjectNameFromRepo(repoURL, clonedPath)
-						var err error
-						created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
-							Name:          projName,
-							RootPath:      clonedPath,
-							DefaultBranch: cloneRes.Checkout.Branch,
-						})
-						return err
-					}, func(err error) {
-						ss.CloneBusy = false
-						if err != nil {
-							st.PushToast(state.ToastError, "Clone project failed", err.Error())
-							return
-						}
-						if created.ID == "" {
-							st.PushToast(state.ToastError, "Clone project failed", "daemon returned empty project ID")
-							return
-						}
-						st.Projects = append(st.Projects, created)
-						ss.SelectedProjectID = created.ID
-						ss.CloneRepoURL = ""
-						ss.CloneTargetDir = ""
-						fetchProjectEnvVars(st, ss, created.ID, true)
-						fetchSettingsWorktrees(st, ss, created.ID, true)
-						st.PushToast(state.ToastSuccess, "Project cloned", created.Name)
-					})
 				})
-				if ss.CloneBusy {
-					btn.Disabled(true)
-				}
+				ui.DynamicOn(ss.CloneBusy.Get, func(busy bool) {
+					cloneLabel := "Clone & Link"
+					if busy {
+						cloneLabel = "Cloning…"
+					}
+					btn := setAction("proj-clone-submit", theme.ButtonSecondary, "arrow.down.circle", cloneLabel, func() {
+						if ss.CloneBusy.Peek() {
+							return
+						}
+						repoURL := strings.TrimSpace(ss.CloneRepoURL.Peek())
+						if repoURL == "" {
+							st.PushToast(state.ToastWarning, "Git URL required", "Enter a Git repository URL to clone.")
+							return
+						}
+						targetDir := strings.TrimSpace(ss.CloneTargetDir.Peek())
+						ss.CloneBusy.Set(true)
+						var cloneRes protocol.ProjectCloneResult
+						var created protocol.Project
+						runRPC(st, func(ctx context.Context) error {
+							if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+								RemoteURL: repoURL,
+								TargetDir: targetDir,
+							}, &cloneRes); err != nil {
+								return err
+							}
+							clonedPath := strings.TrimSpace(cloneRes.Path)
+							if clonedPath == "" {
+								return fmt.Errorf("daemon returned empty cloned repository path")
+							}
+							projName := deriveProjectNameFromRepo(repoURL, clonedPath)
+							var err error
+							created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+								Name:          projName,
+								RootPath:      clonedPath,
+								DefaultBranch: cloneRes.Checkout.Branch,
+							})
+							return err
+						}, func(err error) {
+							ss.CloneBusy.Set(false)
+							if err != nil {
+								st.PushToast(state.ToastError, "Clone project failed", err.Error())
+								return
+							}
+							if created.ID == "" {
+								st.PushToast(state.ToastError, "Clone project failed", "daemon returned empty project ID")
+								return
+							}
+							st.Projects = append(st.Projects, created)
+							ss.SelectedProjectID.Set(created.ID)
+							ss.CloneRepoURL.Set("")
+							ss.CloneTargetDir.Set("")
+							st.Touch(state.DomainData)
+							fetchProjectEnvVars(st, ss, created.ID, true)
+							fetchSettingsWorktrees(st, ss, created.ID, true)
+							st.PushToast(state.ToastSuccess, "Project cloned", created.Name)
+						})
+					})
+					if busy {
+						btn.Disabled(true)
+					}
+				})
 			})
-		}
+		})
 
-		for _, pr := range st.Projects {
-			proj := pr
-			isSel := ss.SelectedProjectID == proj.ID
-			row := theme.ListRow(c, "set-proj-"+proj.ID, theme.ListRowSpec{Height: theme.RowHeightPage, Selected: isSel, AccentBar: true}).
-				Justify(ui.SpaceBetween).
-				Label(proj.Name)
+		projSel := ui.NewSelector(ss.SelectedProjectID)
+		ui.For(func() []protocol.Project {
+			st.Track(state.DomainData)
+			return slices.Clone(st.Projects)
+		}, func(pr protocol.Project) string { return pr.ID }, func(proj protocol.Project) {
+			pid := proj.ID
+			row := ui.ButtonBase().Key("set-proj-"+pid).
+				Label(proj.Name).
+				Style(
+					style.Width(style.Fill),
+					style.Height(theme.RowHeightPage),
+					style.Padding(0, theme.Space8),
+					style.Gap(theme.Space8),
+					style.Align(style.Center),
+					style.Justify(style.SpaceBetween),
+					style.Radius(theme.RowRadius),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+					theme.HoverFade,
+					style.Dynamic(func() style.Attr {
+						cp := pal.Get()
+						if projSel.Is(pid) {
+							return style.Background(cp.Active)
+						}
+						return style.Of(
+							style.Background(style.Transparent),
+							style.Hover(style.Background(cp.Hover)),
+							style.Pressed(style.Background(cp.Active)),
+						)
+					}),
+				).
+				Draw(func(pt *ui.Painter, r ui.Rect) {
+					if ui.Untrack(func() bool { return projSel.Is(pid) }) {
+						barH := max(r.H-16, min(r.H, 12))
+						pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-barH)/2, W: 2, H: barH}, style.Palette.Accent, 1)
+					}
+				})
 			row.OnClick(func() {
-				ss.SelectedProjectID = proj.ID
+				ss.SelectedProjectID.Set(pid)
 				ss.SetupLoadedProjID = ""
-				fetchProjectEnvVars(st, ss, proj.ID, false)
-				fetchSettingsWorktrees(st, ss, proj.ID, true)
+				fetchProjectEnvVars(st, ss, pid, false)
+				fetchSettingsWorktrees(st, ss, pid, true)
 			})
 			row.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					theme.Icon(c, "folder", theme.IconRow, pal.TextSecondary)
-					theme.Label(c, theme.BodyStrong, proj.Name, ui.Color{}).SingleLine().Shrink(0)
-					theme.Label(c, theme.Small, proj.RootPath, pal.TextMuted).Font("monospace").SingleLine().Shrink(1).MinWidth(0)
-				})
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-					theme.NeutralChip(c, nonEmpty(proj.DefaultBranch, "main"))
-					theme.IconButton(c.Key("set-proj-rm-"+proj.ID), "trash", "Remove project "+proj.Name, false).OnClick(func() {
-						shell.ConfirmRemoveProject(st, proj.ID)
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					ui.DynamicOn(func() style.Color { return pal.Get().TextSecondary }, func(c style.Color) {
+						theme.Icon("folder", theme.IconRow, c)
 					})
+					theme.Label(theme.BodyStrong, proj.Name, style.Color{}).Style(style.SingleLine(true), style.NoShrink(true))
+					theme.Small.Apply(ui.Text(proj.RootPath)).
+						Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+				})
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+					theme.NeutralChip(nonEmpty(proj.DefaultBranch, "main"))
+					theme.IconButton("trash", "Remove project "+proj.Name, false).
+						Key("set-proj-rm-"+pid).
+						OnClick(func() {
+							shell.ConfirmRemoveProject(st, pid)
+						})
 				})
 			})
-		}
+		})
 	})
 
 	// Setup scripts & Project Env Vars for selected project
-	if ss.SelectedProjectID != "" {
-		pid := ss.SelectedProjectID
-		if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
-			fetchProjectEnvVars(st, ss, pid, false)
-		}
-		if ss.SetupLoadedProjID != pid {
-			ss.SetupLoadedProjID = pid
-			ss.SetupInstallDraft = ""
-			ss.SetupRunDraft = ""
-			for _, pr := range st.Projects {
-				if pr.ID == pid && pr.Setup != nil {
-					ss.SetupInstallDraft = pr.Setup.InstallScript
-					ss.SetupRunDraft = pr.Setup.RunScript
-					break
-				}
-			}
-		}
-
-		setBox(c, "proj-setup-card").Children(func() {
-			setBoxHeader(c, "Setup Scripts · "+projectName(st, pid), "", nil)
-			setFieldLabel(c, "Install Script (runs on new worktrees)")
-			ui.TextArea(c.Key("proj-install-script"), &ss.SetupInstallDraft).FillWidth().Height(60).Placeholder("go mod download && npm ci")
-			setFieldLabel(c, "Dev / Run Script")
-			ui.TextArea(c.Key("proj-run-script"), &ss.SetupRunDraft).FillWidth().Height(50).Placeholder("go run ./cmd/server")
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				setAction(c, "proj-setup-save", theme.ButtonSecondary, "checkmark", "Save Setup Scripts", func() {
+	ui.Show(func() bool { return ss.SelectedProjectID.Get() != "" }, func() {
+		setBox("proj-setup-card").Children(func() {
+			ui.DynamicOn(ss.SelectedProjectID.Get, func(pid string) {
+				setBoxHeader("Setup Scripts · "+projectName(st, pid), "", nil)
+			})
+			setFieldLabel("Install Script (runs on new worktrees)")
+			ui.TextArea(ss.SetupInstallDraft).
+				Placeholder("go mod download && npm ci").
+				Key("proj-install-script").
+				Style(style.Width(style.Fill), style.Height(60))
+			setFieldLabel("Dev / Run Script")
+			ui.TextArea(ss.SetupRunDraft).
+				Placeholder("go run ./cmd/server").
+				Key("proj-run-script").
+				Style(style.Width(style.Fill), style.Height(50))
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				setAction("proj-setup-save", theme.ButtonSecondary, "checkmark", "Save Setup Scripts", func() {
+					pid := ss.SelectedProjectID.Peek()
+					if pid == "" {
+						return
+					}
 					runRPC(st, func(ctx context.Context) error {
 						return st.Backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
 							ProjectID:     pid,
-							InstallScript: ss.SetupInstallDraft,
-							RunScript:     ss.SetupRunDraft,
+							InstallScript: ss.SetupInstallDraft.Peek(),
+							RunScript:     ss.SetupRunDraft.Peek(),
 						}, nil)
 					}, nil)
 					st.PushToast(state.ToastSuccess, "Setup scripts saved", projectName(st, pid))
@@ -2239,23 +2792,32 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			})
 		})
 
-		setBox(c, "proj-env-card").Children(func() {
-			setBoxHeader(c, "Project Environment Variables", "", func() {
-				setAction(c, "env-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
-					fetchProjectEnvVars(st, ss, pid, true)
+		setBox("proj-env-card").Children(func() {
+			setBoxHeader("Project Environment Variables", "", func() {
+				setAction("env-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
+					if pid := ss.SelectedProjectID.Peek(); pid != "" {
+						fetchProjectEnvVars(st, ss, pid, true)
+					}
 				})
 			})
-			ui.Row(c).FillWidth().Gap(theme.Space6).AlignItems(ui.Center).Children(func() {
-				setMonoField(c.Key("env-key"), &ss.NewEnvKey).Width(160).Placeholder("KEY")
-				setMonoField(c.Key("env-val"), &ss.NewEnvVal).Grow(1).Placeholder("value")
-				ui.Checkbox(c.Key("env-sec"), &ss.NewEnvSecret, "Secret")
-				setAction(c, "env-add", theme.ButtonSecondary, "plus", "Set", func() {
-					k := strings.TrimSpace(ss.NewEnvKey)
-					if k == "" {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space6), style.Align(style.Center)).Children(func() {
+				setMonoField(ss.NewEnvKey).
+					Placeholder("KEY").
+					Key("env-new-key").
+					Style(style.Width(160))
+				setMonoField(ss.NewEnvVal).
+					Placeholder("value").
+					Key("env-new-val").
+					Style(style.Grow(1))
+				ui.Checkbox(ss.NewEnvSecret, "Secret").Key("env-sec")
+				setAction("env-add", theme.ButtonSecondary, "plus", "Set", func() {
+					pid := ss.SelectedProjectID.Peek()
+					k := strings.TrimSpace(ss.NewEnvKey.Peek())
+					if pid == "" || k == "" {
 						return
 					}
-					val := ss.NewEnvVal
-					sec := ss.NewEnvSecret
+					val := ss.NewEnvVal.Peek()
+					sec := ss.NewEnvSecret.Peek()
 					var saved protocol.EnvVar
 					runRPC(st, func(ctx context.Context) error {
 						return st.Backend.Call(ctx, protocol.MethodProjectEnvSet, protocol.ProjectEnvSetParams{
@@ -2274,81 +2836,105 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						} else {
 							ss.EnvVars[pid] = append(ss.EnvVars[pid], saved)
 						}
-						ss.NewEnvKey = ""
-						ss.NewEnvVal = ""
+						ss.NewEnvKey.Set("")
+						ss.NewEnvVal.Set("")
+						ss.projRev.Set(ss.projRev.Peek() + 1)
 						st.PushToast(state.ToastSuccess, "Environment variable saved", saved.Key)
 					})
 				})
 			})
-			if len(ss.EnvVars[pid]) == 0 {
-				theme.Small.Apply(ui.Text(c, "No project environment variables configured.")).TextColor(pal.TextFaint)
-			}
-			setRows(c, "env-rows", func() {
-				for _, ev := range ss.EnvVars[pid] {
-					item := ev
+			envList := ui.NewMemoFunc(func() []protocol.EnvVar {
+				_ = ss.projRev.Get()
+				pid := ss.SelectedProjectID.Get()
+				return slices.Clone(ss.EnvVars[pid])
+			}, slices.Equal)
+			ui.Show(func() bool { return len(envList.Get()) == 0 }, func() {
+				theme.Small.Apply(ui.Text("No project environment variables configured.")).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
+			})
+			setRows("env-rows", func() {
+				ui.For(envList.Get, func(ev protocol.EnvVar) string { return nonEmpty(ev.ID, ev.Key) }, func(item protocol.EnvVar) {
 					rowKey := nonEmpty(item.ID, item.Key)
-					setListItem(c, "env-row-"+rowKey).MinHeight(theme.RowHeight).Padding(theme.Space2, 0).Children(func() {
+					setListItem("env-row-"+rowKey).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space2, 0)).Children(func() {
 						valDisp := item.Value
 						if item.Secret {
 							valDisp = "••••••••"
 						}
-						ui.Row(c).Gap(theme.Space8).Children(func() {
-							theme.Mono.Apply(ui.Text(c, item.Key)).TextColor(pal.Text)
-							theme.Mono.Apply(ui.Text(c, valDisp)).TextColor(pal.TextMuted)
+						ui.Row().Style(style.Gap(theme.Space8)).Children(func() {
+							theme.Mono.Apply(ui.Text(item.Key)).Style(style.TextColor(style.Palette.Text))
+							theme.Mono.Apply(ui.Text(valDisp)).Style(style.TextColor(style.Palette.TextMuted))
 						})
-						theme.IconButton(c.Key("env-del-"+rowKey), "xmark", "Delete env var", false).OnClick(func() {
-							key := item.Key
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodProjectEnvDelete, protocol.ProjectEnvDeleteParams{
-									Scope:   protocol.EnvScopeProject,
-									ScopeID: pid,
-									Key:     key,
-								}, nil)
-							}, func(err error) {
-								if err != nil {
-									st.PushToast(state.ToastError, "Delete env var failed", err.Error())
-									return
-								}
-								ss.EnvVars[pid] = slices.DeleteFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.Key == key })
+						theme.IconButton("xmark", "Delete env var", false).
+							Key("env-del-" + rowKey).
+							OnClick(func() {
+								pid := ss.SelectedProjectID.Peek()
+								key := item.Key
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodProjectEnvDelete, protocol.ProjectEnvDeleteParams{
+										Scope:   protocol.EnvScopeProject,
+										ScopeID: pid,
+										Key:     key,
+									}, nil)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Delete env var failed", err.Error())
+										return
+									}
+									ss.EnvVars[pid] = slices.DeleteFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.Key == key })
+									ss.projRev.Set(ss.projRev.Peek() + 1)
+								})
 							})
-						})
 					})
-				}
+				})
 			})
 		})
-	}
+	})
 
 	// Worktrees list
-	setBox(c, "proj-worktrees-card").Children(func() {
-		setBoxHeader(c, "Managed Git Worktrees", "", func() {
-			setAction(c, "wt-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
-				fetchSettingsWorktrees(st, ss, ss.SelectedProjectID, true)
+	setBox("proj-worktrees-card").Children(func() {
+		setBoxHeader("Managed Git Worktrees", "", func() {
+			setAction("wt-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
+				fetchSettingsWorktrees(st, ss, ss.SelectedProjectID.Peek(), true)
 			})
 		})
-		if len(ss.Worktrees) == 0 {
-			theme.Small.Apply(ui.Text(c, "No active Nova worktrees on disk yet.")).TextColor(pal.TextMuted)
-		}
-		setRows(c, "wt-rows", func() {
-			for _, wt := range ss.Worktrees {
-				w := wt
-				setListItem(c, "wt-row-"+w.ID).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-							theme.BodyStrong.Apply(ui.Text(c, w.Branch)).TextColor(pal.Text)
+		wtList := ui.NewMemoFunc(func() []protocol.Worktree {
+			_ = ss.projRev.Get()
+			return slices.Clone(ss.Worktrees)
+		}, func(a, b []protocol.Worktree) bool {
+			if len(a) != len(b) {
+				return false
+			}
+			for i := range a {
+				if a[i].ID != b[i].ID || a[i].Dirty != b[i].Dirty || (a[i].ArchivedAt == nil) != (b[i].ArchivedAt == nil) {
+					return false
+				}
+			}
+			return true
+		})
+		ui.Show(func() bool { return len(wtList.Get()) == 0 }, func() {
+			theme.Small.Apply(ui.Text("No active Nova worktrees on disk yet.")).
+				Style(style.TextColor(style.Palette.TextMuted))
+		})
+		setRows("wt-rows", func() {
+			ui.For(wtList.Get, func(wt protocol.Worktree) string { return wt.ID }, func(w protocol.Worktree) {
+				wid := w.ID
+				setListItem("wt-row-" + wid).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+							theme.BodyStrong.Apply(ui.Text(w.Branch)).Style(style.TextColor(style.Palette.Text))
 							if w.ArchivedAt != nil {
-								theme.NeutralChip(c, "Archived")
+								theme.NeutralChip("Archived")
 							} else if w.Dirty {
-								theme.TonalChip(c, theme.ToneWarning, "Dirty")
+								theme.TonalChip(theme.ToneWarning, "Dirty")
 							} else {
-								theme.TonalChip(c, theme.ToneSuccess, "Clean")
+								theme.TonalChip(theme.ToneSuccess, "Clean")
 							}
 						})
-						theme.Label(c, theme.Small, w.Path, pal.TextMuted).Font("monospace")
+						theme.Small.Apply(ui.Text(w.Path)).Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"))
 					})
-					ui.Row(c).Gap(theme.Space6).Shrink(0).Children(func() {
-						wid := w.ID
+					ui.Row().Style(style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 						if w.ArchivedAt != nil {
-							setButton(c, "wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
+							setButton("wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
 								var updated protocol.Worktree
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodWorktreeRestore, protocol.IDParams{ID: wid}, &updated)
@@ -2367,11 +2953,12 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 											break
 										}
 									}
+									ss.projRev.Set(ss.projRev.Peek() + 1)
 									st.PushToast(state.ToastSuccess, "Worktree restored", w.Branch)
 								})
 							})
 						} else {
-							setButton(c, "wt-arch-"+wid, "tray.full", "Archive", false, func() {
+							setButton("wt-arch-"+wid, "tray.full", "Archive", false, func() {
 								var updated protocol.Worktree
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: wid}, &updated)
@@ -2391,16 +2978,17 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 											break
 										}
 									}
+									ss.projRev.Set(ss.projRev.Peek() + 1)
 									st.PushToast(state.ToastInfo, "Worktree archived", w.Branch)
 								})
 							})
 						}
-						setButton(c, "wt-del-"+wid, "trash", "Delete", true, func() {
+						setButton("wt-del-"+wid, "trash", "Delete", true, func() {
 							confirmDeleteWorktree(st, ss, w)
 						})
 					})
 				})
-			}
+			})
 		})
 	})
 }
@@ -2423,31 +3011,34 @@ func confirmDeleteWorktree(st *state.AppState, ss *settingsPageState, w protocol
 					return
 				}
 				ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == w.ID })
+				ss.projRev.Set(ss.projRev.Peek() + 1)
 				st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
 			})
 		},
 	}
+	st.Touch(state.DomainModal)
 }
 
 // --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---
 
-func renderSettingsMovedToDriveCard(c *ui.Context, st *state.AppState, section string) {
-	pal := theme.Current(c)
+func renderSettingsMovedToDriveCard(st *state.AppState, section string, pal *ui.Memo[theme.Palette]) {
 	targetSection := "skills"
 	ctaLabel := "Open Skills in Drive"
 	if section == "mcp" {
 		targetSection = "mcp"
 		ctaLabel = "Open MCP Servers in Drive"
 	}
-	setBox(c, "set-moved-drive-"+targetSection).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-			theme.Icon(c, "externaldrive", theme.IconRow, pal.TextSecondary)
-			theme.Label(c, theme.Title, "Skills & MCP Servers moved to Drive", ui.Color{})
+	setBox("set-moved-drive-" + targetSection).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+			ui.DynamicOn(func() style.Color { return pal.Get().TextSecondary }, func(c style.Color) {
+				theme.Icon("externaldrive", theme.IconRow, c)
+			})
+			theme.Label(theme.Title, "Skills & MCP Servers moved to Drive", style.Color{})
 		})
-		theme.Label(c, theme.Body, "Memory, Skills, and MCP Servers now live alongside your Drive volumes so everything that syncs stays in one place.", pal.TextSecondary).
-			MaxWidth(settingsDescWidth)
-		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-			setPrimaryButton(c, "set-moved-drive-btn-"+targetSection, "externaldrive", ctaLabel, func() {
+		theme.Body.Apply(ui.Text("Memory, Skills, and MCP Servers now live alongside your Drive volumes so everything that syncs stays in one place.")).
+			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Start)).Children(func() {
+			setPrimaryButton("set-moved-drive-btn-"+targetSection, "externaldrive", ctaLabel, func() {
 				st.Navigate(state.Route{Kind: state.RouteDrive, Section: targetSection})
 			})
 		})
@@ -2459,15 +3050,15 @@ func renderSettingsMovedToDriveCard(c *ui.Context, st *state.AppState, section s
 // --- 10. Import Sessions (Claude Code & Codex) ---
 
 func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool) {
-	if ss.ImportScanning {
+	if ss.ImportScanning.Peek() {
 		return
 	}
-	ss.ImportScanning = true
+	ss.ImportScanning.Set(true)
 	var res protocol.ImportScanResult
 	runRPC(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodImportScan, protocol.ImportScanParams{}, &res)
 	}, func(err error) {
-		ss.ImportScanning = false
+		ss.ImportScanning.Set(false)
 		ss.ImportScanned = true
 		if err != nil {
 			if notify {
@@ -2476,223 +3067,297 @@ func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool
 			return
 		}
 		ss.ImportCandidates = res.Candidates
+		ss.importRev.Set(ss.importRev.Peek() + 1)
 		if notify {
 			st.PushToast(state.ToastInfo, "Scan complete", fmt.Sprintf("Found %d local session(s)", len(ss.ImportCandidates)))
 		}
 	})
 }
 
-func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
 	if ss.ImportSelected == nil {
-		ss.ImportSelected = make(map[string]bool)
-	}
-	if !ss.ImportScanned && !ss.ImportScanning {
-		scanImportCandidates(st, ss, false)
+		ss.ImportSelected = ui.NewSet[string]()
 	}
 
-	setBox(c, "imp-header-card").Children(func() {
-		setBoxHeader(c, "Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
-			setButton(c, "imp-scan", "magnifyingglass", "Scan Disk", false, func() {
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainNav, state.DomainData)
+	}, func(_, _ uint64) {
+		if !ss.ImportScanned && !ss.ImportScanning.Peek() {
+			scanImportCandidates(st, ss, false)
+		}
+	})
+
+	setBox("imp-header-card").Children(func() {
+		setBoxHeader("Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
+			setButton("imp-scan", "magnifyingglass", "Scan Disk", false, func() {
 				scanImportCandidates(st, ss, true)
 			})
 
-			selIDs := make([]string, 0)
-			for _, cand := range ss.ImportCandidates {
-				if ss.ImportSelected[cand.ID] {
-					selIDs = append(selIDs, cand.ID)
-				}
-			}
-			setPrimaryButton(c, "imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", len(selIDs)), func() {
-				if len(selIDs) == 0 {
-					st.PushToast(state.ToastWarning, "Nothing selected", "Check one or more sessions to import.")
-					return
-				}
-				ss.ImportRunning = true
-				ss.ImportProgress = 0.25
-				idsCopy := slices.Clone(selIDs)
-				var res protocol.ImportResult
-				var refreshedThreads protocol.ThreadListResult
-				var threadsOK bool
-				runRPC(st, func(ctx context.Context) error {
-					if err := st.Backend.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, &res); err != nil {
-						return err
+			selectedCount := func() int {
+				_ = ss.importRev.Get()
+				n := 0
+				for _, cand := range ss.ImportCandidates {
+					if ss.ImportSelected.Has(cand.ID) {
+						n++
 					}
-					if res.ImportedCount > 0 {
-						if tl, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true}); err == nil {
-							refreshedThreads = tl
-							threadsOK = true
+				}
+				return n
+			}
+			ui.DynamicOn(selectedCount, func(cnt int) {
+				setPrimaryButton("imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", cnt), func() {
+					selIDs := make([]string, 0)
+					for _, cand := range ss.ImportCandidates {
+						if ss.ImportSelected.PeekHas(cand.ID) {
+							selIDs = append(selIDs, cand.ID)
 						}
 					}
-					return nil
-				}, func(err error) {
-					ss.ImportRunning = false
-					if err != nil {
-						ss.ImportProgress = 0
-						st.PushToast(state.ToastError, "Import failed", err.Error())
+					if len(selIDs) == 0 {
+						st.PushToast(state.ToastWarning, "Nothing selected", "Check one or more sessions to import.")
 						return
 					}
-					ss.ImportProgress = 1.0
-					resCopy := res
-					ss.ImportSummary = &resCopy
-					importedSet := make(map[string]bool, len(idsCopy))
-					for _, id := range idsCopy {
-						importedSet[id] = true
-					}
-					if len(res.Errors) == 0 {
-						for i := range ss.ImportCandidates {
-							if importedSet[ss.ImportCandidates[i].ID] {
-								ss.ImportCandidates[i].AlreadyImport = true
+					ss.ImportRunning.Set(true)
+					ss.ImportProgress = 0.25
+					idsCopy := slices.Clone(selIDs)
+					var res protocol.ImportResult
+					var refreshedThreads protocol.ThreadListResult
+					var threadsOK bool
+					runRPC(st, func(ctx context.Context) error {
+						if err := st.Backend.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, &res); err != nil {
+							return err
+						}
+						if res.ImportedCount > 0 {
+							if tl, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true}); err == nil {
+								refreshedThreads = tl
+								threadsOK = true
 							}
 						}
-					}
-					clear(ss.ImportSelected)
-					if threadsOK && len(refreshedThreads.Threads) > 0 {
-						st.Threads = refreshedThreads.Threads
-					}
-					if len(res.Errors) > 0 {
-						st.PushToast(state.ToastWarning, "Import finished with errors", fmt.Sprintf("Imported %d, skipped %d, %d error(s)", res.ImportedCount, res.SkippedCount, len(res.Errors)))
-					} else {
-						st.PushToast(state.ToastSuccess, "Import complete", fmt.Sprintf("Imported %d session(s)", res.ImportedCount))
-					}
+						return nil
+					}, func(err error) {
+						ss.ImportRunning.Set(false)
+						if err != nil {
+							ss.ImportProgress = 0
+							st.PushToast(state.ToastError, "Import failed", err.Error())
+							return
+						}
+						ss.ImportProgress = 1.0
+						resCopy := res
+						ss.ImportSummary = &resCopy
+						importedSet := make(map[string]bool, len(idsCopy))
+						for _, id := range idsCopy {
+							importedSet[id] = true
+						}
+						if len(res.Errors) == 0 {
+							for i := range ss.ImportCandidates {
+								if importedSet[ss.ImportCandidates[i].ID] {
+									ss.ImportCandidates[i].AlreadyImport = true
+								}
+							}
+						}
+						ss.ImportSelected.Clear()
+						if threadsOK && len(refreshedThreads.Threads) > 0 {
+							st.Threads = refreshedThreads.Threads
+							st.Touch(state.DomainThreads)
+						}
+						ss.importRev.Set(ss.importRev.Peek() + 1)
+						if len(res.Errors) > 0 {
+							st.PushToast(state.ToastWarning, "Import finished with errors", fmt.Sprintf("Imported %d, skipped %d, %d error(s)", res.ImportedCount, res.SkippedCount, len(res.Errors)))
+						} else {
+							st.PushToast(state.ToastSuccess, "Import complete", fmt.Sprintf("Imported %d session(s)", res.ImportedCount))
+						}
+					})
 				})
 			})
 		})
 
-		if ss.ImportSummary != nil {
-			ok := pal.Tone(theme.ToneSuccess)
-			ui.Row(c).FillWidth().Padding(theme.Space8, theme.Space12).Radius(theme.ControlRadius).Background(ok.Soft).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-				theme.Icon(c, "checkmark", theme.IconControl, ok.Solid)
-				theme.Label(c, theme.Small, fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount), ok.Ink)
-			})
-		}
-
-		if len(ss.ImportCandidates) == 0 {
-			if ss.ImportScanning {
-				theme.Small.Apply(ui.Text(c, "Scanning local Claude Code and Codex session transcripts...")).TextColor(pal.TextMuted)
-			} else {
-				theme.Small.Apply(ui.Text(c, "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.")).TextColor(pal.TextFaint)
-			}
-			return
-		}
-
-		setRows(c, "imp-rows", func() {
-			for _, cand := range ss.ImportCandidates {
-				item := cand
-				cid := item.ID
-				checked := ss.ImportSelected[cid]
-				setListItem(c, "imp-row-"+cid).
+		ui.Show(func() bool {
+			_ = ss.importRev.Get()
+			return ss.ImportSummary != nil
+		}, func() {
+			ui.Dynamic(func() {
+				_ = ss.importRev.Get()
+				if ss.ImportSummary == nil {
+					return
+				}
+				ui.Row().
+					Style(
+						style.Width(style.Fill),
+						style.Padding(theme.Space8, theme.Space12),
+						style.Radius(theme.ControlRadius),
+						style.Background(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Soft }),
+						style.Align(style.Center),
+						style.Gap(theme.Space8),
+					).
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-							renderCheckToggle(c, "imp-chk-"+cid, checked, func() {
-								ss.ImportSelected[cid] = !ss.ImportSelected[cid]
-							})
-							ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-									theme.BodyStrong.Apply(ui.Text(c, item.Title)).TextColor(pal.Text)
-									theme.NeutralChip(c, item.Source)
-									if item.AlreadyImport {
-										theme.TonalChip(c, theme.ToneSuccess, "Imported")
-									}
-								})
-								theme.Label(c, theme.Small, item.SourcePath, pal.TextMuted).Font("monospace").SingleLine()
-							})
+						ui.DynamicOn(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c style.Color) {
+							theme.Icon("checkmark", theme.IconControl, c)
 						})
-						theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt)), pal.TextFaint)).SingleLine().Shrink(0)
+						theme.Small.Apply(ui.Text(fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
+							Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Ink }))
 					})
-			}
+			})
+		})
+
+		ui.Show(func() bool {
+			_ = ss.importRev.Get()
+			return len(ss.ImportCandidates) == 0
+		}, func() {
+			ui.Text(func() string {
+				if ss.ImportScanning.Get() {
+					return "Scanning local Claude Code and Codex session transcripts..."
+				}
+				return "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan."
+			}).Style(style.TextColor(func() style.Color {
+				if ss.ImportScanning.Get() {
+					return pal.Get().TextMuted
+				}
+				return pal.Get().TextFaint
+			}))
+		}, func() {
+			setRows("imp-rows", func() {
+				ui.For(func() []protocol.ImportCandidate {
+					_ = ss.importRev.Get()
+					return slices.Clone(ss.ImportCandidates)
+				}, func(c protocol.ImportCandidate) string { return c.ID }, func(item protocol.ImportCandidate) {
+					cid := item.ID
+					setListItem("imp-row-" + cid).
+						Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+								renderCheckToggle("imp-chk-"+cid, func() bool { return ss.ImportSelected.Has(cid) }, func() {
+									ss.ImportSelected.Toggle(cid)
+								}, pal)
+								ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+										theme.BodyStrong.Apply(ui.Text(item.Title)).Style(style.TextColor(style.Palette.Text))
+										theme.NeutralChip(item.Source)
+										if item.AlreadyImport {
+											theme.TonalChip(theme.ToneSuccess, "Imported")
+										}
+									})
+									theme.Small.Apply(ui.Text(item.SourcePath)).
+										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
+								})
+							})
+							theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt))))).
+								Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.SingleLine(true), style.NoShrink(true))
+						})
+				})
+			})
 		})
 	})
 }
 
 // --- 11. Agent: Instructions, Skills, Threads, Git ---
 
-func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
 
-	if !ss.CaptainPromptLoaded {
-		if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
-			ss.CaptainPromptDraft = st.Preferences.CaptainPrompt
-		} else {
-			ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainData)
+	}, func(_, _ uint64) {
+		if !ss.CaptainPromptLoaded {
+			if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
+				ss.CaptainPromptDraft.Set(st.Preferences.CaptainPrompt)
+			} else {
+				ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
+			}
+			ss.CaptainPromptLoaded = true
 		}
-		ss.CaptainPromptLoaded = true
-	}
-	if !ss.CrewPromptLoaded {
-		if strings.TrimSpace(st.Preferences.CrewPrompt) != "" {
-			ss.CrewPromptDraft = st.Preferences.CrewPrompt
-		} else {
-			ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
+		if !ss.CrewPromptLoaded {
+			if strings.TrimSpace(st.Preferences.CrewPrompt) != "" {
+				ss.CrewPromptDraft.Set(st.Preferences.CrewPrompt)
+			} else {
+				ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
+			}
+			ss.CrewPromptLoaded = true
 		}
-		ss.CrewPromptLoaded = true
-	}
+	})
 
-	setBox(c, "inst-editor-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(c, "Global Instructions (AGENTS.md / CLAUDE.md)")).TextColor(pal.Text)
-			setPrimaryButton(c, "inst-save", "checkmark", "Save", func() {
+	globalInstSig := prefStringSignal(st, func() string { return st.Preferences.GlobalInstructions })
+
+	setBox("inst-editor-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).Style(style.TextColor(style.Palette.Text))
+			setPrimaryButton("inst-save", "checkmark", "Save", func() {
+				st.Preferences.GlobalInstructions = globalInstSig.Peek()
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
 			})
 		})
-		ui.TextArea(c.Key("inst-body"), &st.Preferences.GlobalInstructions).FillWidth().Height(150).Placeholder("Write global workspace instructions...")
-		theme.Divider(c)
-		setFieldLabel(c, "Live Context Preview")
-		preview := st.Preferences.GlobalInstructions
-		if strings.TrimSpace(preview) == "" {
-			preview = "_No custom global instructions set. Workspace `AGENTS.md` and `CLAUDE.md` files are still discovered automatically._"
-		}
-		markdown.View(c.Key("inst-preview-md"), preview, &p.MarkdownOpts).FillWidth()
+		ui.TextArea(globalInstSig).
+			Placeholder("Write global workspace instructions...").
+			OnChange(func() { st.Preferences.GlobalInstructions = globalInstSig.Peek() }).
+			Key("inst-body").
+			Style(style.Width(style.Fill), style.Height(150))
+		theme.Divider()
+		setFieldLabel("Live Context Preview")
+		markdown.View(func() string {
+			preview := globalInstSig.Get()
+			if strings.TrimSpace(preview) == "" {
+				return "_No custom global instructions set. Workspace `AGENTS.md` and `CLAUDE.md` files are still discovered automatically._"
+			}
+			return preview
+		}, &p.MarkdownOpts).Key("inst-preview-md").Style(style.Width(style.Fill))
 	})
 
-	setGroupTitle(c, "Captain & Crew prompts", nil)
+	setGroupTitle("Captain & Crew prompts", nil)
 
-	renderPromptPreviewBox := func(boxKey, mdKey, text, emptyNote string) {
-		preview := text
-		if strings.TrimSpace(preview) == "" {
-			preview = emptyNote
-		}
-		ui.Column(c.Key(boxKey)).
-			FillWidth().
-			Background(pal.Hover).
-			Border(theme.HairlineWidth, pal.Hairline).
-			Radius(theme.ControlRadius).
-			Padding(theme.Space12).
+	renderPromptPreviewBox := func(boxKey, mdKey string, text func() string, emptyNote string) {
+		ui.Column().Key(boxKey).
+			Style(
+				style.Width(style.Fill),
+				style.Background(func() style.Color { return pal.Get().Hover }),
+				style.BorderWidth(theme.HairlineWidth),
+				style.BorderColor(func() style.Color { return pal.Get().Hairline }),
+				style.Radius(theme.ControlRadius),
+				style.Padding(theme.Space12),
+			).
 			Children(func() {
-				markdown.View(c.Key(mdKey), preview, &p.MarkdownOpts).FillWidth()
+				markdown.View(func() string {
+					preview := text()
+					if strings.TrimSpace(preview) == "" {
+						return emptyNote
+					}
+					return preview
+				}, &p.MarkdownOpts).Key(mdKey).Style(style.Width(style.Fill))
 			})
 	}
 
 	// Captain prompt editor
-	setBox(c, "inst-captain-prompt-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					theme.BodyStrong.Apply(ui.Text(c, "Captain prompt")).TextColor(pal.Text)
-					if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
-						theme.TonalChip(c, theme.ToneAccent, "Custom")
-					} else {
-						theme.NeutralChip(c, "Default")
-					}
+	setBox("inst-captain-prompt-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					theme.BodyStrong.Apply(ui.Text("Captain prompt")).Style(style.TextColor(style.Palette.Text))
+					ui.DynamicOn(func() bool {
+						st.Track(state.DomainData)
+						return strings.TrimSpace(st.Preferences.CaptainPrompt) != ""
+					}, func(custom bool) {
+						if custom {
+							theme.TonalChip(theme.ToneAccent, "Custom")
+						} else {
+							theme.NeutralChip("Default")
+						}
+					})
 				})
-				theme.Small.Apply(ui.Text(c, "System prompt injected for persistent Captain orchestration threads.")).TextColor(pal.TextSecondary)
+				theme.Small.Apply(ui.Text("System prompt injected for persistent Captain orchestration threads.")).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-				theme.Segmented(c.Key("inst-captain-mode"), &ss.CaptainPromptMode, "Preview", "Edit").
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+				theme.Segmented(ss.CaptainPromptMode, "Preview", "Edit").
+					Key("inst-captain-mode").
 					Label("Captain prompt view mode")
-				setButton(c, "inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
+				setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CaptainPrompt = ""
-					ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
+					ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
 					persistPrefs(st)
 					st.PushToast(state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
 				}).Label("Reset Captain prompt to default")
-				setAction(c, "inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-					trimmed := strings.TrimSpace(ss.CaptainPromptDraft)
+				setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+					trimmed := strings.TrimSpace(ss.CaptainPromptDraft.Peek())
 					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
 						st.Preferences.CaptainPrompt = ""
-						ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
+						ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
 					} else {
 						st.Preferences.CaptainPrompt = trimmed
 					}
@@ -2702,48 +3367,55 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 			})
 		})
 		const captainEmptyNote = "_No custom Captain prompt set. Leave blank to restore the built-in Captain orchestration prompt._"
-		if ss.CaptainPromptMode == 0 {
-			renderPromptPreviewBox("inst-captain-preview-box", "inst-captain-preview-md", ss.CaptainPromptDraft, captainEmptyNote)
-		} else {
-			ui.TextArea(c.Key("inst-captain-body"), &ss.CaptainPromptDraft).
-				FillWidth().
-				Height(180).
+		ui.Show(func() bool { return ss.CaptainPromptMode.Get() == 0 }, func() {
+			renderPromptPreviewBox("inst-captain-preview-box", "inst-captain-preview-md", ss.CaptainPromptDraft.Get, captainEmptyNote)
+		}, func() {
+			ui.TextArea(ss.CaptainPromptDraft).
 				Placeholder("Captain orchestration prompt...").
-				Label("Captain prompt")
-			theme.Divider(c)
-			setFieldLabel(c, "Live Preview")
-			renderPromptPreviewBox("inst-captain-live-preview-box", "inst-captain-live-preview-md", ss.CaptainPromptDraft, captainEmptyNote)
-		}
+				Key("inst-captain-body").
+				Label("Captain prompt").
+				Style(style.Width(style.Fill), style.Height(180))
+			theme.Divider()
+			setFieldLabel("Live Preview")
+			renderPromptPreviewBox("inst-captain-live-preview-box", "inst-captain-live-preview-md", ss.CaptainPromptDraft.Get, captainEmptyNote)
+		})
 	})
 
 	// Crew prompt editor
-	setBox(c, "inst-crew-prompt-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
-					theme.BodyStrong.Apply(ui.Text(c, "Crew prompt")).TextColor(pal.Text)
-					if strings.TrimSpace(st.Preferences.CrewPrompt) != "" {
-						theme.TonalChip(c, theme.ToneAccent, "Custom")
-					} else {
-						theme.NeutralChip(c, "Default")
-					}
+	setBox("inst-crew-prompt-card").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					theme.BodyStrong.Apply(ui.Text("Crew prompt")).Style(style.TextColor(style.Palette.Text))
+					ui.DynamicOn(func() bool {
+						st.Track(state.DomainData)
+						return strings.TrimSpace(st.Preferences.CrewPrompt) != ""
+					}, func(custom bool) {
+						if custom {
+							theme.TonalChip(theme.ToneAccent, "Custom")
+						} else {
+							theme.NeutralChip("Default")
+						}
+					})
 				})
-				theme.Small.Apply(ui.Text(c, "System prompt injected for Crew worker threads spawned by a Captain.")).TextColor(pal.TextSecondary)
+				theme.Small.Apply(ui.Text("System prompt injected for Crew worker threads spawned by a Captain.")).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
-				theme.Segmented(c.Key("inst-crew-mode"), &ss.CrewPromptMode, "Preview", "Edit").
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+				theme.Segmented(ss.CrewPromptMode, "Preview", "Edit").
+					Key("inst-crew-mode").
 					Label("Crew prompt view mode")
-				setButton(c, "inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
+				setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CrewPrompt = ""
-					ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
+					ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
 					persistPrefs(st)
 					st.PushToast(state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
 				}).Label("Reset Crew prompt to default")
-				setAction(c, "inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-					trimmed := strings.TrimSpace(ss.CrewPromptDraft)
+				setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+					trimmed := strings.TrimSpace(ss.CrewPromptDraft.Peek())
 					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
 						st.Preferences.CrewPrompt = ""
-						ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
+						ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
 					} else {
 						st.Preferences.CrewPrompt = trimmed
 					}
@@ -2753,46 +3425,62 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 			})
 		})
 		const crewEmptyNote = "_No custom Crew prompt set. Leave blank to restore the built-in Crew worker prompt._"
-		if ss.CrewPromptMode == 0 {
-			renderPromptPreviewBox("inst-crew-preview-box", "inst-crew-preview-md", ss.CrewPromptDraft, crewEmptyNote)
-		} else {
-			ui.TextArea(c.Key("inst-crew-body"), &ss.CrewPromptDraft).
-				FillWidth().
-				Height(140).
+		ui.Show(func() bool { return ss.CrewPromptMode.Get() == 0 }, func() {
+			renderPromptPreviewBox("inst-crew-preview-box", "inst-crew-preview-md", ss.CrewPromptDraft.Get, crewEmptyNote)
+		}, func() {
+			ui.TextArea(ss.CrewPromptDraft).
 				Placeholder("Crew worker prompt...").
-				Label("Crew prompt")
-			theme.Divider(c)
-			setFieldLabel(c, "Live Preview")
-			renderPromptPreviewBox("inst-crew-live-preview-box", "inst-crew-live-preview-md", ss.CrewPromptDraft, crewEmptyNote)
-		}
+				Key("inst-crew-body").
+				Label("Crew prompt").
+				Style(style.Width(style.Fill), style.Height(140))
+			theme.Divider()
+			setFieldLabel("Live Preview")
+			renderPromptPreviewBox("inst-crew-live-preview-box", "inst-crew-live-preview-md", ss.CrewPromptDraft.Get, crewEmptyNote)
+		})
 	})
 }
 
-func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q string) {
+func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
-	if !ss.ArchiveIdleLoaded {
-		ss.ArchiveIdleLoaded = true
-		if days, ok := st.Preferences.CompactAtOverrides["archive_idle_days"]; ok && days > 0 {
-			ss.ArchiveIdleDays = strconv.FormatInt(days, 10)
-		}
-	}
-	setGroupTitle(c, "Thread behavior", nil)
-	setCard(c, "set-threads-card", func() {
-		settingRowItem(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
-			setField(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(260).Placeholder("Concise 3-5 word imperative title")
-		})
-		settingRowItem(c, "th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, func() {
-			setField(c.Key("set-idle-days"), &ss.ArchiveIdleDays).Width(90).Placeholder("30")
-		})
-		settingRowItem(c, "th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, func() {
-			if ui.Switch(c.Key("set-switch-tab"), &st.Preferences.SwitchExistingTab).Changed() {
-				persistPrefs(st)
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainData)
+	}, func(_, _ uint64) {
+		if !ss.ArchiveIdleLoaded {
+			ss.ArchiveIdleLoaded = true
+			if days, ok := st.Preferences.CompactAtOverrides["archive_idle_days"]; ok && days > 0 {
+				ss.ArchiveIdleDays.Set(strconv.FormatInt(days, 10))
 			}
+		}
+	})
+	titlePromptSig := prefStringSignal(st, func() string { return st.Preferences.TitlePrompt })
+
+	setGroupTitle("Thread behavior", nil)
+	setCard("set-threads-card", func() {
+		settingRowItem("th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, pal, func() {
+			setField(titlePromptSig).
+				Placeholder("Concise 3-5 word imperative title").
+				OnChange(func() { st.Preferences.TitlePrompt = titlePromptSig.Peek() }).
+				Key("set-th-title-prompt").
+				Style(style.Width(260))
+		})
+		settingRowItem("th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, pal, func() {
+			setField(ss.ArchiveIdleDays).
+				Placeholder("30").
+				Key("set-th-idle-arch").
+				Style(style.Width(90))
+		})
+		settingRowItem("th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, pal, func() {
+			prefSwitch(st, "set-switch-tab", "Switch to existing thread tab", func() bool {
+				return st.Preferences.SwitchExistingTab
+			}, func(v bool) {
+				st.Preferences.SwitchExistingTab = v
+			})
 		})
 	})
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		setPrimaryButton(c, "set-th-save", "checkmark", "Save Thread Settings", func() {
-			if days, err := strconv.ParseInt(strings.TrimSpace(ss.ArchiveIdleDays), 10, 64); err == nil && days > 0 {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		setPrimaryButton("set-th-save", "checkmark", "Save Thread Settings", func() {
+			st.Preferences.TitlePrompt = titlePromptSig.Peek()
+			if days, err := strconv.ParseInt(strings.TrimSpace(ss.ArchiveIdleDays.Peek()), 10, 64); err == nil && days > 0 {
 				if st.Preferences.CompactAtOverrides == nil {
 					st.Preferences.CompactAtOverrides = make(map[string]int64)
 				}
@@ -2804,26 +3492,47 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 	})
 }
 
-func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
-	setGroupTitle(c, "Commit & branch defaults", nil)
-	setCard(c, "set-git-card", func() {
-		settingRowItem(c, "git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, func() {
-			setField(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Placeholder("Your Name")
+func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	nameSig := prefStringSignal(st, func() string { return st.Preferences.UserName })
+	emailSig := prefStringSignal(st, func() string { return st.Preferences.UserEmail })
+	branchSig := prefStringSignal(st, func() string { return st.Preferences.BranchPref })
+
+	setGroupTitle("Commit & branch defaults", nil)
+	setCard("set-git-card", func() {
+		settingRowItem("git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, pal, func() {
+			setField(nameSig).
+				Placeholder("Your Name").
+				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
+				Key("set-git-author").
+				Style(style.Width(220))
 		})
-		settingRowItem(c, "git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
-			setField(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Placeholder("you@example.com")
+		settingRowItem("git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, pal, func() {
+			setField(emailSig).
+				Placeholder("you@example.com").
+				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
+				Key("set-git-email").
+				Style(style.Width(220))
 		})
-		settingRowItem(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, func() {
-			setField(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Placeholder("glitched-nova/")
+		settingRowItem("git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, pal, func() {
+			setField(branchSig).
+				Placeholder("glitched-nova/").
+				OnChange(func() { st.Preferences.BranchPref = branchSig.Peek() }).
+				Key("set-git-branch-pref").
+				Style(style.Width(160))
 		})
-		settingRowItem(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, func() {
-			if ui.Switch(c.Key("set-git-sign"), &st.Preferences.GitSign).Changed() {
-				persistPrefs(st)
-			}
+		settingRowItem("git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, pal, func() {
+			prefSwitch(st, "set-git-sign", "Sign commits (GPG / SSH)", func() bool {
+				return st.Preferences.GitSign
+			}, func(v bool) {
+				st.Preferences.GitSign = v
+			})
 		})
 	})
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		setPrimaryButton(c, "set-git-save", "checkmark", "Save Git Settings", func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
+			st.Preferences.UserName = nameSig.Peek()
+			st.Preferences.UserEmail = emailSig.Peek()
+			st.Preferences.BranchPref = branchSig.Peek()
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
@@ -2832,151 +3541,178 @@ func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
 
 // --- 12. Issue States ---
 
-func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings
+	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
 
-	settingRowCard(c, "iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, func() {
-		setField(c.Key("set-iss-prefix"), &st.Preferences.IssuePrefix).Width(110).Placeholder("CAP")
-		setButton(c, "set-iss-pref-save", "checkmark", "Save", false, func() {
-			st.Preferences.IssuePrefix = strings.ToUpper(strings.TrimSpace(st.Preferences.IssuePrefix))
+	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
+		setField(prefixSig).
+			Placeholder("CAP").
+			OnChange(func() { st.Preferences.IssuePrefix = prefixSig.Peek() }).
+			Key("set-iss-prefix").
+			Style(style.Width(110))
+		setButton("set-iss-pref-save", "checkmark", "Save", false, func() {
+			next := strings.ToUpper(strings.TrimSpace(prefixSig.Peek()))
+			st.Preferences.IssuePrefix = next
+			prefixSig.Set(next)
 			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Prefix updated", st.Preferences.IssuePrefix)
+			st.PushToast(state.ToastSuccess, "Prefix updated", next)
 		})
 	})
 
-	setBox(c, "iss-states-crud").Children(func() {
-		setBoxHeader(c, "Kanban Workflow States", "", nil)
-		if len(st.IssueStates) == 0 {
-			renderIssueStatesLoading(c)
-			return
-		}
-
-		setRows(c, "ist-rows", func() {
-			for i := range st.IssueStates {
-				idx := i
-				stDef := st.IssueStates[idx]
-				col := stateColor(pal, stDef)
-				setListItem(c, "set-ist-"+stDef.ID).
-					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
-							theme.Dot(c, col)
-							if ss.EditingStateID == stDef.ID {
-								setField(c.Key("ist-edit-in-"+stDef.ID), &ss.EditingStateName).Width(160)
-								setAction(c, "ist-edit-save-"+stDef.ID, theme.ButtonSecondary, "checkmark", "Save", func() {
-									newName := strings.TrimSpace(ss.EditingStateName)
-									if newName == "" {
-										ss.EditingStateID = ""
-										return
-									}
-									updated := stDef
-									updated.Name = newName
-									var saved protocol.IssueState
-									runRPC(st, func(ctx context.Context) error {
-										return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, updated, &saved)
-									}, func(err error) {
-										if err != nil {
-											st.PushToast(state.ToastError, "Update state failed", err.Error())
-											return
-										}
-										for j := range st.IssueStates {
-											if st.IssueStates[j].ID == stDef.ID {
-												if saved.ID != "" {
-													st.IssueStates[j] = saved
-												} else {
-													st.IssueStates[j].Name = newName
-												}
-												break
+	setBox("iss-states-crud").Children(func() {
+		setBoxHeader("Kanban Workflow States", "", nil)
+		ui.Show(func() bool {
+			st.Track(state.DomainData)
+			return len(st.IssueStates) == 0
+		}, func() {
+			renderIssueStatesLoading()
+		}, func() {
+			setRows("ist-rows", func() {
+				ui.Dynamic(func() {
+					st.Track(state.DomainData)
+					n := len(st.IssueStates)
+					for i := range st.IssueStates {
+						idx := i
+						stDef := st.IssueStates[idx]
+						sid := stDef.ID
+						col := stateColor(pal.Get(), stDef)
+						setListItem("set-ist-" + sid).
+							Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+									theme.Dot(col)
+									ui.Show(func() bool { return ss.EditingStateID.Get() == sid }, func() {
+										setField(ss.EditingStateName).
+											Key("ist-edit-in-"+sid).
+											Style(style.Width(160))
+										setAction("ist-edit-save-"+sid, theme.ButtonSecondary, "checkmark", "Save", func() {
+											newName := strings.TrimSpace(ss.EditingStateName.Peek())
+											if newName == "" {
+												ss.EditingStateID.Set("")
+												return
 											}
-										}
-										ss.EditingStateID = ""
-										st.PushToast(state.ToastSuccess, "Issue state updated", newName)
+											updated := stDef
+											updated.Name = newName
+											var saved protocol.IssueState
+											runRPC(st, func(ctx context.Context) error {
+												return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, updated, &saved)
+											}, func(err error) {
+												if err != nil {
+													st.PushToast(state.ToastError, "Update state failed", err.Error())
+													return
+												}
+												for j := range st.IssueStates {
+													if st.IssueStates[j].ID == sid {
+														if saved.ID != "" {
+															st.IssueStates[j] = saved
+														} else {
+															st.IssueStates[j].Name = newName
+														}
+														break
+													}
+												}
+												ss.EditingStateID.Set("")
+												st.Touch(state.DomainData)
+												st.PushToast(state.ToastSuccess, "Issue state updated", newName)
+											})
+										})
+									}, func() {
+										theme.BodyStrong.Apply(ui.Text(stDef.Name)).Style(style.TextColor(style.Palette.Text))
 									})
+									theme.Small.Apply(ui.Text(string(stDef.Category))).Style(style.TextColor(style.Palette.TextMuted))
 								})
-							} else {
-								theme.BodyStrong.Apply(ui.Text(c, stDef.Name)).TextColor(pal.Text)
-							}
-							theme.Label(c, theme.Small, string(stDef.Category), pal.TextMuted)
-						})
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
-							if ss.EditingStateID != stDef.ID {
-								setAction(c, "ist-edit-"+stDef.ID, theme.ButtonGhost, "square.and.pencil", "Edit", func() {
-									ss.EditingStateID = stDef.ID
-									ss.EditingStateName = stDef.Name
-								})
-							}
-							if idx > 0 {
-								setAction(c, "ist-up-"+stDef.ID, theme.ButtonGhost, "", "↑", func() {
-									st.IssueStates[idx-1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx-1]
-									normalizeIssueStatePositions(st.IssueStates)
-									persistIssueStateOrder(st)
-								})
-							}
-							if idx < len(st.IssueStates)-1 {
-								setAction(c, "ist-dn-"+stDef.ID, theme.ButtonGhost, "", "↓", func() {
-									st.IssueStates[idx+1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx+1]
-									normalizeIssueStatePositions(st.IssueStates)
-									persistIssueStateOrder(st)
-								})
-							}
-							if len(st.IssueStates) > 1 {
-								delID := stDef.ID
-								theme.IconButton(c.Key("ist-del-"+delID), "xmark", "Delete state", false).OnClick(func() {
-									runRPC(st, func(ctx context.Context) error {
-										return st.Backend.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
-									}, func(err error) {
-										if err != nil {
-											st.PushToast(state.ToastError, "Delete state failed", err.Error())
-											return
-										}
-										st.IssueStates = slices.DeleteFunc(st.IssueStates, func(s protocol.IssueState) bool { return s.ID == delID })
-										normalizeIssueStatePositions(st.IssueStates)
+								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+									ui.Show(func() bool { return ss.EditingStateID.Get() != sid }, func() {
+										setAction("ist-edit-"+sid, theme.ButtonGhost, "square.and.pencil", "Edit", func() {
+											ss.EditingStateID.Set(sid)
+											ss.EditingStateName.Set(stDef.Name)
+										})
 									})
+									if idx > 0 {
+										setAction("ist-up-"+sid, theme.ButtonGhost, "", "↑", func() {
+											st.IssueStates[idx-1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx-1]
+											normalizeIssueStatePositions(st.IssueStates)
+											st.Touch(state.DomainData)
+											persistIssueStateOrder(st)
+										})
+									}
+									if idx < n-1 {
+										setAction("ist-dn-"+sid, theme.ButtonGhost, "", "↓", func() {
+											st.IssueStates[idx+1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx+1]
+											normalizeIssueStatePositions(st.IssueStates)
+											st.Touch(state.DomainData)
+											persistIssueStateOrder(st)
+										})
+									}
+									if n > 1 {
+										delID := sid
+										theme.IconButton("xmark", "Delete state", false).
+											Key("ist-del-" + delID).
+											OnClick(func() {
+												runRPC(st, func(ctx context.Context) error {
+													return st.Backend.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
+												}, func(err error) {
+													if err != nil {
+														st.PushToast(state.ToastError, "Delete state failed", err.Error())
+														return
+													}
+													st.IssueStates = slices.DeleteFunc(st.IssueStates, func(s protocol.IssueState) bool { return s.ID == delID })
+													normalizeIssueStatePositions(st.IssueStates)
+													st.Touch(state.DomainData)
+												})
+											})
+									}
 								})
-							}
-						})
-					})
-			}
-		})
+							})
+					}
+				})
+			})
 
-		// Add new state row
-		ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
-			setField(c.Key("ist-new-name"), &ss.NewStateName).Grow(1).Placeholder("New state name (e.g. In Review)")
-			theme.Segmented(c.Key("ist-new-cat"), &ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").Label("Category")
-			setPrimaryButton(c, "ist-new-add", "plus", "Add State", func() {
-				name := strings.TrimSpace(ss.NewStateName)
-				if name == "" {
-					return
-				}
-				cats := []protocol.IssueStateCategory{
-					protocol.IssueCategoryBacklog,
-					protocol.IssueCategoryUnstarted,
-					protocol.IssueCategoryStarted,
-					protocol.IssueCategoryCompleted,
-					protocol.IssueCategoryCanceled,
-				}
-				req := protocol.IssueState{
-					Name:     name,
-					Category: cats[ss.NewStateCat],
-					Color:    nonEmpty(ss.NewStateHex, "#6366F1"),
-					Position: len(st.IssueStates),
-				}
-				var saved protocol.IssueState
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, req, &saved)
-				}, func(err error) {
-					if err != nil {
-						st.PushToast(state.ToastError, "Create state failed", err.Error())
+			// Add new state row
+			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				setField(ss.NewStateName).
+					Placeholder("New state name (e.g. In Review)").
+					Key("ist-new-name").
+					Style(style.Grow(1))
+				theme.Segmented(ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").
+					Key("ist-new-cat").
+					Label("Category")
+				setPrimaryButton("ist-new-add", "plus", "Add State", func() {
+					name := strings.TrimSpace(ss.NewStateName.Peek())
+					if name == "" {
 						return
 					}
-					if saved.ID == "" {
-						st.PushToast(state.ToastError, "Create state failed", "daemon returned empty state ID")
-						return
+					cats := []protocol.IssueStateCategory{
+						protocol.IssueCategoryBacklog,
+						protocol.IssueCategoryUnstarted,
+						protocol.IssueCategoryStarted,
+						protocol.IssueCategoryCompleted,
+						protocol.IssueCategoryCanceled,
 					}
-					st.IssueStates = append(st.IssueStates, saved)
-					normalizeIssueStatePositions(st.IssueStates)
-					ss.NewStateName = ""
-					st.PushToast(state.ToastSuccess, "Issue state created", saved.Name)
+					req := protocol.IssueState{
+						Name:     name,
+						Category: cats[ss.NewStateCat.Peek()],
+						Color:    nonEmpty(ss.NewStateHex.Peek(), "#6366F1"),
+						Position: len(st.IssueStates),
+					}
+					var saved protocol.IssueState
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, req, &saved)
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Create state failed", err.Error())
+							return
+						}
+						if saved.ID == "" {
+							st.PushToast(state.ToastError, "Create state failed", "daemon returned empty state ID")
+							return
+						}
+						st.IssueStates = append(st.IssueStates, saved)
+						normalizeIssueStatePositions(st.IssueStates)
+						ss.NewStateName.Set("")
+						st.Touch(state.DomainData)
+						st.PushToast(state.ToastSuccess, "Issue state created", saved.Name)
+					})
 				})
 			})
 		})
@@ -2999,7 +3735,7 @@ func normalizeIssueStatePositions(states []protocol.IssueState) {
 	}
 }
 
-// --- 13. Usage & Cost Dashboard (MyGo v0.10.0 ui/chart) ---
+// --- 13. Usage & Cost Dashboard (MyGo ui/chart) ---
 
 func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) {
 	if !refresh && (ss.UsageFetched || ss.UsageLoading) {
@@ -3019,186 +3755,248 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 		ss.UsageFetched = true
 		ss.UsageFetchedAt = time.Now()
 		if err != nil {
+			ss.usageRev.Set(ss.usageRev.Peek() + 1)
 			return
 		}
 		copySum := summary
 		st.Usage = &copySum
+		ss.usageRev.Set(ss.usageRev.Peek() + 1)
+		st.Touch(state.DomainData)
 	})
 }
 
-func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
+func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui.Memo[theme.Palette]) {
+	c := ui.Current()
 	ss := &p.Settings
+	usageTick := ui.NewSignal(0)
 
-	if st.Usage == nil && !ss.UsageFetched && !ss.UsageLoading {
-		fetchUsageSummary(st, ss, false)
-	}
-	// Auto-refresh the charts while the page is in front.
-	now := time.Now()
-	if c.WindowActive() && ss.UsageFetched && !ss.UsageLoading && now.Sub(ss.UsageFetchedAt) >= state.RateLimitPollInterval {
-		fetchUsageSummary(st, ss, true)
-	}
-	// Come back when the charts are next due; the poll above runs then.
-	// Overdue only while the window is inactive; activating it redraws anyway.
-	if ss.UsageFetched {
+	// Fetch summary & poll rate limits outside view body.
+	ui.Watch(func() string {
+		winActive := c.WindowActive().Get()
+		tick := usageTick.Get()
+		nav := st.Track(state.DomainNav)
+		return fmt.Sprintf("%t:%d:%d", winActive, tick, nav)
+	}, func(_ string, _ string) {
+		now := time.Now()
+		winActive := c.WindowActive().Peek()
+		if st.Usage == nil && !ss.UsageFetched && !ss.UsageLoading {
+			fetchUsageSummary(st, ss, false)
+		} else if winActive && ss.UsageFetched && !ss.UsageLoading && now.Sub(ss.UsageFetchedAt) >= state.RateLimitPollInterval {
+			fetchUsageSummary(st, ss, true)
+		}
+		st.PollRateLimits(now, winActive, false)
+	})
+
+	ui.Effect(func() {
+		_ = ss.usageRev.Get()
+		_ = usageTick.Get()
+		if !ss.UsageFetched {
+			return
+		}
+		now := time.Now()
 		wait := ss.UsageFetchedAt.Add(state.RateLimitPollInterval).Sub(now)
 		if wait <= 0 {
 			wait = state.RateLimitPollInterval
 		}
-		c.After(wait)
-	}
-	st.PollRateLimits(now, c.WindowActive(), false)
-	renderSubscriptionLimits(c, st, now)
-
-	usage := st.Usage
-	if usage == nil || (usage.TotalRuns == 0 && usage.TotalTokens == 0 && len(usage.ByDay) == 0) {
-		theme.EmptyState(c, "chart.bar", "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost.", func() {
-			setButton(c, "usage-empty-refresh", "arrow.clockwise", "Refresh Usage", false, func() {
-				fetchUsageSummary(st, ss, true)
-			})
+		cancel := c.After(wait, func() {
+			usageTick.Set(usageTick.Peek() + 1)
 		})
-		return
-	}
-
-	// Summary KPI cards
-	setGroupTitle(c, "Activity", nil)
-	ui.Row(c.Key("usage-kpis")).FillWidth().Gap(theme.Space12).Children(func() {
-		renderUsageKPI(c, "kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns")
-		renderUsageKPI(c, "kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)))
-		costSub := "Local BYOK / CLI estimate"
-		if usage.UnpricedRuns > 0 {
-			costSub = fmt.Sprintf("Excludes %d unpriced runs (e.g. Codex)", usage.UnpricedRuns)
-		}
-		renderUsageKPI(c, "kpi-cost", "Estimated Cost", formatUsageCost(usage.EstimatedCostUSD, usage.TotalRuns, usage.UnpricedRuns), costSub)
+		ui.OnCleanup(cancel)
 	})
 
-	days := usage.ByDay
-	if len(days) > 0 {
-		labels := make([]string, len(days))
-		tokenVals := make([]float64, len(days))
-		runVals := make([]float64, len(days))
-		var maxTokens, maxRuns float64 = 1000, 5
-		for i, d := range days {
-			labels[i] = nonEmpty(d.Label, d.Key)
-			tokenVals[i] = float64(d.TotalTokens)
-			runVals[i] = float64(d.Runs)
-			if tokenVals[i] > maxTokens {
-				maxTokens = tokenVals[i]
-			}
-			if runVals[i] > maxRuns {
-				maxRuns = runVals[i]
-			}
-		}
-		tickLabel := func(_ chart.Side, tk chart.Tick) {
-			theme.Tabular(theme.Label(c, theme.Small, tk.Label, pal.TextFaint)).NoWrap()
-		}
+	renderSubscriptionLimits(st, time.Now())
 
-		// Chart 1: daily tokens as bars.
-		setBox(c, "usage-tokens-chart-card").Children(func() {
-			setBoxHeader(c, "Daily Token Consumption", "", func() {
-				if ss.SelectedDayIdx >= 0 && ss.SelectedDayIdx < len(days) {
-					sel := days[ss.SelectedDayIdx]
-					theme.NeutralChip(c, fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
-				}
+	ui.DynamicOn(func() string {
+		st.Track(state.DomainData)
+		_ = ss.usageRev.Get()
+		if st.Usage == nil || (st.Usage.TotalRuns == 0 && st.Usage.TotalTokens == 0 && len(st.Usage.ByDay) == 0) {
+			return "empty"
+		}
+		return fmt.Sprintf("%d:%d:%d:%d:%.2f", st.Usage.TotalRuns, st.Usage.TotalTokens, len(st.Usage.ByDay), len(st.Usage.ByModel), st.Usage.EstimatedCostUSD)
+	}, func(sig string) {
+		if sig == "empty" || st.Usage == nil {
+			theme.EmptyState("chart.bar", "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost.", func() {
+				setButton("usage-empty-refresh", "arrow.clockwise", "Refresh Usage", false, func() {
+					fetchUsageSummary(st, ss, true)
+				})
 			})
+			return
+		}
+		usage := st.Usage
 
-			xBand := chart.NewBand(labels...).Padding(0.30, 0.15)
-			yLinear := chart.NewLinear(0, maxTokens).Nice(4)
-			yLinear.Format = func(v float64) string { return formatCompactNumber(int64(v)) }
-
-			xs := make([]float32, len(days))
-			for i := range days {
-				xs[i] = xBand.At(i)
+		// Summary KPI cards
+		setGroupTitle("Activity", nil)
+		ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+			renderUsageKPI("kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns", pal)
+			renderUsageKPI("kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)), pal)
+			costSub := "Local BYOK / CLI estimate"
+			if usage.UnpricedRuns > 0 {
+				costSub = fmt.Sprintf("Excludes %d unpriced runs (e.g. Codex)", usage.UnpricedRuns)
 			}
-
-			chart.Plot(c.Key("usage-bar-plot"), chart.Axes{
-				Left:   yLinear.Ticks(4),
-				Bottom: xBand.Ticks(),
-				Label:  tickLabel,
-			}, func(area ui.Element) {
-				area.Draw(func(painter *ui.Painter, r ui.Rect) {
-					for _, tk := range yLinear.Ticks(4) {
-						yy := chart.Y(r, tk.At)
-						painter.Line(r.X, yy, r.X+r.W, yy, theme.HairlineWidth, pal.Hairline)
-					}
-				})
-				chart.Select(c, area, &ss.SelectedDayIdx, xs, func(i int) string {
-					return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
-				})
-				for i, v := range tokenVals {
-					barCol := pal.Accent.Alpha(0.85)
-					if i == ss.SelectedDayIdx {
-						barCol = pal.Accent
-					}
-					chart.Rect(c, xBand.Band(i), yLinear.Span(0, v)).
-						Background(barCol).
-						Radius(theme.KbdRadius)
-				}
-				if idx := ss.SelectedDayIdx; idx >= 0 && idx < len(xs) {
-					chart.RuleX(c, xs[idx], theme.HairlineWidth).Background(pal.BorderStrong)
-				}
-			}).FillWidth().Height(190).Gap(theme.Space8)
+			renderUsageKPI("kpi-cost", "Estimated Cost", formatUsageCost(usage.EstimatedCostUSD, usage.TotalRuns, usage.UnpricedRuns), costSub, pal)
 		})
 
-		// Chart 2: daily runs as a line over a soft area.
-		setBox(c, "usage-runs-chart-card").Children(func() {
-			setBoxHeader(c, "Agent Run Activity Trend", "", nil)
-
-			xBand := chart.NewBand(labels...).Padding(0.25, 0.15)
-			yRuns := chart.NewLinear(0, maxRuns).Nice(4)
-			xs := make([]float32, len(days))
-			ys := make([]float32, len(days))
-			for i, v := range runVals {
-				xs[i] = xBand.At(i)
-				ys[i] = yRuns.At(v)
-			}
-			line := pal.Tone(theme.ToneInfo).Solid
-
-			chart.Plot(c.Key("usage-line-plot"), chart.Axes{
-				Left:   yRuns.Ticks(4),
-				Bottom: xBand.Ticks(),
-				Label:  tickLabel,
-			}, func(area ui.Element) {
-				area.Draw(func(painter *ui.Painter, r ui.Rect) {
-					for _, tk := range yRuns.Ticks(4) {
-						yy := chart.Y(r, tk.At)
-						painter.Line(r.X, yy, r.X+r.W, yy, theme.HairlineWidth, pal.Hairline)
-					}
-					if len(xs) >= 2 {
-						painter.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), line.Alpha(0.12))
-						painter.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2, line)
-					}
-				})
-				for i := range xs {
-					chart.Point(c, xs[i], ys[i], 7, 7).Radius(theme.PillRadius).Background(line).Border(2, pal.Card)
+		days := usage.ByDay
+		if len(days) > 0 {
+			labels := make([]string, len(days))
+			tokenVals := make([]float64, len(days))
+			runVals := make([]float64, len(days))
+			var maxTokens, maxRuns float64 = 1000, 5
+			for i, d := range days {
+				labels[i] = nonEmpty(d.Label, d.Key)
+				tokenVals[i] = float64(d.TotalTokens)
+				runVals[i] = float64(d.Runs)
+				if tokenVals[i] > maxTokens {
+					maxTokens = tokenVals[i]
 				}
-			}).FillWidth().Height(165).Gap(theme.Space8)
-		})
-	}
+				if runVals[i] > maxRuns {
+					maxRuns = runVals[i]
+				}
+			}
+			tickLabel := func(_ chart.Side, tk chart.Tick) {
+				theme.Tabular(theme.Small.Apply(ui.Text(tk.Label))).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.NoWrap(true))
+			}
 
-	// Breakdown by model, in fixed right-aligned columns.
-	if len(usage.ByModel) > 0 {
-		setBox(c, "usage-by-model").Children(func() {
-			setBoxHeader(c, "Breakdown by Model", "", nil)
-			setRows(c, "usage-by-model-rows", func() {
-				for _, bm := range usage.ByModel {
-					setListItem(c, "umod-"+bm.Key).MinHeight(theme.RowHeight).Padding(theme.Space4, 0).Children(func() {
-						theme.Label(c, theme.BodyStrong, nonEmpty(bm.Label, bm.Key), ui.Color{}).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-						ui.Row(c).Gap(theme.Space16).AlignItems(ui.Center).Shrink(0).Children(func() {
-							usageCell(c, fmt.Sprintf("%d runs", bm.Runs), pal.TextMuted, 72)
-							usageCell(c, formatCompactNumber(bm.TotalTokens)+" tok", pal.TextSecondary, 88)
-							usageCell(c, formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns), pal.Text, 72)
-						})
+			// Chart 1: daily tokens as bars.
+			setBox("usage-tokens-chart-card").Children(func() {
+				setBoxHeader("Daily Token Consumption", "", func() {
+					ui.DynamicOn(ss.SelectedDayIdx.Get, func(idx int) {
+						if idx >= 0 && idx < len(days) {
+							sel := days[idx]
+							theme.NeutralChip(fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
+						}
 					})
+				})
+
+				xBand := chart.NewBand(labels...).Padding(0.30, 0.15)
+				yLinear := chart.NewLinear(0, maxTokens).Nice(4)
+				yLinear.Format = func(v float64) string { return formatCompactNumber(int64(v)) }
+
+				xs := make([]float32, len(days))
+				for i := range days {
+					xs[i] = xBand.At(i)
 				}
+
+				chart.Plot(chart.Axes{
+					Left:   yLinear.Ticks(4),
+					Bottom: xBand.Ticks(),
+					Label:  tickLabel,
+					Gap:    theme.Space8,
+				}, func(area ui.Element) {
+					ui.Effect(func() {
+						_ = pal.Get()
+						area.Repaint()
+					})
+					area.Draw(func(painter *ui.Painter, r ui.Rect) {
+						hl := pal.Peek().Hairline
+						for _, tk := range yLinear.Ticks(4) {
+							yy := chart.Y(r, tk.At)
+							painter.Line(r.X, yy, r.X+r.W, yy, theme.HairlineWidth, hl)
+						}
+					})
+					chart.Select(area, chart.Selection{
+						Index: ss.SelectedDayIdx,
+						Xs:    func() []float32 { return xs },
+						Describe: func(i int) string {
+							return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
+						},
+					})
+					for i, v := range tokenVals {
+						idx := i
+						chart.Rect(xBand.Band(i), yLinear.Span(0, v)).Style(
+							style.Background(func() style.Color {
+								p := pal.Get()
+								if ss.SelectedDayIdx.Get() == idx {
+									return p.Accent
+								}
+								return p.Accent.Alpha(0.85)
+							}),
+							style.Radius(theme.KbdRadius),
+						)
+					}
+					ui.DynamicOn(ss.SelectedDayIdx.Get, func(idx int) {
+						if idx >= 0 && idx < len(xs) {
+							chart.RuleX(xs[idx], theme.HairlineWidth).
+								Style(style.Background(func() style.Color { return pal.Get().BorderStrong }))
+						}
+					})
+				}).Key("usage-bar-plot").Style(style.Width(style.Fill), style.Height(190))
 			})
-		})
-	}
+
+			// Chart 2: daily runs as a line over a soft area.
+			setBox("usage-runs-chart-card").Children(func() {
+				setBoxHeader("Agent Run Activity Trend", "", nil)
+
+				xBand := chart.NewBand(labels...).Padding(0.25, 0.15)
+				yRuns := chart.NewLinear(0, maxRuns).Nice(4)
+				xs := make([]float32, len(days))
+				ys := make([]float32, len(days))
+				for i, v := range runVals {
+					xs[i] = xBand.At(i)
+					ys[i] = yRuns.At(v)
+				}
+
+				chart.Plot(chart.Axes{
+					Left:   yRuns.Ticks(4),
+					Bottom: xBand.Ticks(),
+					Label:  tickLabel,
+					Gap:    theme.Space8,
+				}, func(area ui.Element) {
+					ui.Effect(func() {
+						_ = pal.Get()
+						area.Repaint()
+					})
+					area.Draw(func(painter *ui.Painter, r ui.Rect) {
+						p := pal.Peek()
+						line := p.Tone(theme.ToneInfo).Solid
+						for _, tk := range yRuns.Ticks(4) {
+							yy := chart.Y(r, tk.At)
+							painter.Line(r.X, yy, r.X+r.W, yy, theme.HairlineWidth, p.Hairline)
+						}
+						if len(xs) >= 2 {
+							painter.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), line.Alpha(0.12))
+							painter.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2, line)
+						}
+					})
+					for i := range xs {
+						chart.Point(xs[i], ys[i], 7, 7).Style(
+							style.Radius(theme.PillRadius),
+							style.Background(func() style.Color { return pal.Get().Tone(theme.ToneInfo).Solid }),
+							style.BorderWidth(2),
+							style.BorderColor(func() style.Color { return pal.Get().Card }),
+						)
+					}
+				}).Key("usage-line-plot").Style(style.Width(style.Fill), style.Height(165))
+			})
+		}
+
+		// Breakdown by model, in fixed right-aligned columns.
+		if len(usage.ByModel) > 0 {
+			setBox("usage-by-model").Children(func() {
+				setBoxHeader("Breakdown by Model", "", nil)
+				setRows("usage-by-model-rows", func() {
+					for _, bm := range usage.ByModel {
+						setListItem("umod-"+bm.Key).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, 0)).Children(func() {
+							theme.Label(theme.BodyStrong, nonEmpty(bm.Label, bm.Key), style.Color{}).
+								Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							ui.Row().Style(style.Gap(theme.Space16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								usageCell(fmt.Sprintf("%d runs", bm.Runs), func() style.Color { return pal.Get().TextMuted }, 72)
+								usageCell(formatCompactNumber(bm.TotalTokens)+" tok", func() style.Color { return pal.Get().TextSecondary }, 88)
+								usageCell(formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns), func() style.Color { return pal.Get().Text }, 72)
+							})
+						})
+					}
+				})
+			})
+		}
+	})
 }
 
 // usageCell is one right-aligned tabular column of the model breakdown.
-func usageCell(c *ui.Context, text string, col ui.Color, width float32) {
-	theme.Tabular(theme.Label(c, theme.Small, text, col)).SingleLine().Width(width).TextAlign(ui.End)
+func usageCell(text string, col func() style.Color, width float32) {
+	theme.Tabular(theme.Small.Apply(ui.Text(text))).
+		Style(style.TextColor(col), style.SingleLine(true), style.Width(width), style.TextAlign(style.End))
 }
 
 // formatUsageCost shows "n/a" when no run reported a cost, and marks a
@@ -3214,16 +4012,17 @@ func formatUsageCost(cost float64, runs, unpricedRuns int) string {
 	}
 }
 
-func renderUsageKPI(c *ui.Context, key, title, value, sub string) {
-	pal := theme.Current(c)
-	theme.CardSurface(ui.Column(c.Key(key)), pal).
-		Grow(1).
-		Basis(0).
-		Padding(theme.Space16).
-		Gap(theme.Space4).
+func renderUsageKPI(key, title, value, sub string, pal *ui.Memo[theme.Palette]) {
+	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+		Style(
+			style.Grow(1),
+			style.Basis(0),
+			style.Padding(theme.Space16),
+			style.Gap(theme.Space4),
+		).
 		Children(func() {
-			theme.Label(c, theme.Caption, title, pal.TextMuted)
-			theme.Tabular(theme.Label(c, theme.Heading, value, ui.Color{})).SingleLine()
-			theme.Label(c, theme.Small, sub, pal.TextMuted).SingleLine()
+			theme.Caption.Apply(ui.Text(title)).Style(style.TextColor(style.Palette.TextMuted))
+			theme.Tabular(theme.Label(theme.Heading, value, style.Color{})).Style(style.SingleLine(true))
+			theme.Small.Apply(ui.Text(sub)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		})
 }

@@ -87,9 +87,9 @@ func renderOverviewFor(t *testing.T, st *state.AppState, threadID string) (*ui.T
 	mgr := panes.NewManager()
 	t.Cleanup(mgr.Close)
 	tab := state.PaneTab{ID: "tab-ov-" + threadID, Kind: state.PaneOverview, Title: "Overview", Closable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, threadID, tab, "side", true)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, threadID, tab, "side", true)
 	}, 1100, 1400)
 	tt.Frame()
 	return tt, mgr

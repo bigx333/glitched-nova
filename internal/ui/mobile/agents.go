@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -18,61 +19,62 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-func renderAgentsTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	activeRuns, captains, crew := collectAgentsView(st)
-
-	ui.Scroll(c.Key("mobile-agents-scroll")).
-		TrackScroll(&s.AgentsScroll).
-		Fill().
+func renderAgentsTab(st *state.AppState, s *Shell) {
+	ui.ScrollView().Key("mobile-agents-scroll").
+		TrackScroll(s.AgentsScroll).
+		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
-			ui.Column(c).
-				FillWidth().
-				Padding(12, ScreenMargin, 32, ScreenMargin).
-				Gap(GroupGap).
+			ui.Column().
+				Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 32, ScreenMargin), style.Gap(GroupGap)).
 				Children(func() {
-					ui.Row(c.Key("mobile-agents-actions")).FillWidth().Children(func() {
-						Button(c, "mobile-new-captain-btn", ButtonSpec{
+					ui.Row().Key("mobile-agents-actions").Style(style.Width(style.Fill)).Children(func() {
+						Button("mobile-new-captain-btn", ButtonSpec{
 							Variant: ButtonPrimary,
 							SVG:     theme.GlitchedSVG("sparkles"),
 							Label:   "New Captain",
-						}).Grow(1).OnClick(func() {
+						}).Style(style.Grow(1)).OnClick(func() {
 							mygo.Haptics.Selection()
 							openMobileNewCaptainSheet(st, s)
 						})
 					})
 
-					if len(activeRuns) == 0 && len(captains) == 0 && len(crew) == 0 {
-						ui.Column(c.Key("mobile-agents-empty")).FillWidth().Children(func() {
-							EmptyState(c, theme.EmptyStateSpec{
-								Icon:  "sparkles",
-								Title: "No active agents",
-								Body:  "Running threads, captains, and subagents across your hosts appear here.",
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainThreads, state.DomainData)
+						p := theme.Current()
+						activeRuns, captains, crew := collectAgentsView(st)
+						if len(activeRuns) == 0 && len(captains) == 0 && len(crew) == 0 {
+							ui.Column().Key("mobile-agents-empty").Style(style.Width(style.Fill)).Children(func() {
+								EmptyState(theme.EmptyStateSpec{
+									Icon:  "sparkles",
+									Title: "No active agents",
+									Body:  "Running threads, captains, and subagents across your hosts appear here.",
+								})
 							})
-						})
-						return
-					}
+							return
+						}
 
-					if len(activeRuns) > 0 {
-						groupSection(c, "agents-sec-active", "Active runs", fmt.Sprint(len(activeRuns)), func() {
-							for _, th := range activeRuns {
-								renderAgentRow(c, st, s, "run", th)
-							}
-						})
-					}
-					if len(captains) > 0 {
-						groupSection(c, "agents-sec-captains", "Captains", fmt.Sprint(len(captains)), func() {
-							for _, capThread := range captains {
-								renderCaptainRow(c, st, s, p, capThread)
-							}
-						})
-					}
-					if len(crew) > 0 {
-						groupSection(c, "agents-sec-crew", "Crew & subagents", fmt.Sprint(len(crew)), func() {
-							for _, sub := range crew {
-								renderAgentRow(c, st, s, "crew", sub)
-							}
-						})
-					}
+						if len(activeRuns) > 0 {
+							groupSection("agents-sec-active", "Active runs", fmt.Sprint(len(activeRuns)), func() {
+								for _, th := range activeRuns {
+									renderAgentRow(st, s, "run", th)
+								}
+							})
+						}
+						if len(captains) > 0 {
+							groupSection("agents-sec-captains", "Captains", fmt.Sprint(len(captains)), func() {
+								for _, capThread := range captains {
+									renderCaptainRow(st, s, p, capThread)
+								}
+							})
+						}
+						if len(crew) > 0 {
+							groupSection("agents-sec-crew", "Crew & subagents", fmt.Sprint(len(crew)), func() {
+								for _, sub := range crew {
+									renderAgentRow(st, s, "crew", sub)
+								}
+							})
+						}
+					})
 				})
 		})
 }
@@ -83,7 +85,7 @@ type agentRowSpec struct {
 	Title   string
 	Meta    string
 	// MetaInk colors the meta line when it carries a state, as an error.
-	MetaInk    ui.Color
+	MetaInk    style.Color
 	Status     Status
 	StatusText string // "" shows the glyph alone
 }
@@ -91,23 +93,19 @@ type agentRowSpec struct {
 // agentRow draws a row in a Group: leading tile, a title of up to two lines,
 // one meta line, and the status glyph with a short status. The accessible
 // name is "Title, Meta".
-func agentRow(c *ui.Context, key string, spec agentRowSpec, onClick func()) {
-	p := theme.Current(c)
-	RowSeparator(c, ScreenMargin+leadingSlot+rowGap)
+func agentRow(key string, spec agentRowSpec, onClick func()) {
+	p := theme.Current()
+	RowSeparator(ScreenMargin + leadingSlot + rowGap)
 	metaInk := spec.MetaInk
-	if metaInk == (ui.Color{}) {
+	if metaInk == (style.Color{}) {
 		metaInk = p.TextMuted
 	}
 	statusInk := p.TextMuted
 	if spec.Status == StatusNeedsYou {
 		statusInk = p.Tone(theme.ToneWarning).Ink
 	}
-	row := ui.Row(c.Key(key)).
-		FillWidth().
-		MinHeight(RowHeightTwoLine).
-		Padding(10, ScreenMargin).
-		Gap(rowGap).
-		AlignItems(ui.Center).
+	row := ui.Row().Key(key).
+		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 		Role(ui.RoleButton).
 		Label(spec.Title + ", " + spec.Meta).
 		OnClick(func() {
@@ -115,23 +113,23 @@ func agentRow(c *ui.Context, key string, spec agentRowSpec, onClick func()) {
 			onClick()
 		})
 	PressFill(row, p).Children(func() {
-		ui.Row(c).Width(leadingSlot).Center().Shrink(0).Children(spec.Leading)
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-			Label(c, RowTitle, spec.Title, p.Text).MaxLines(2)
+		ui.Row().Style(style.Width(leadingSlot), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(spec.Leading)
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+			Label(RowTitle, spec.Title, p.Text).Style(style.MaxLines(2))
 			if spec.Meta != "" {
-				Label(c, Meta, spec.Meta, metaInk).MaxLines(1)
+				Label(Meta, spec.Meta, metaInk).Style(style.MaxLines(1))
 			}
 		})
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-			StatusGlyph(c, spec.Status)
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+			StatusGlyph(spec.Status)
 			if spec.StatusText != "" {
-				Label(c, Meta, spec.StatusText, statusInk).SingleLine()
+				Label(Meta, spec.StatusText, statusInk).Style(style.SingleLine(true))
 			}
 		})
 	})
 }
 
-func renderCaptainRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread) {
+func renderCaptainRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread) {
 	tid := th.ID
 	name := threadDisplayTitle(th)
 	if th.CaptainMeta != nil && strings.TrimSpace(th.CaptainMeta.Alias) != "" {
@@ -174,7 +172,7 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 	spec.Title = name
 	spec.Leading = func() {
 		if th.ProviderID != "" {
-			theme.ProviderTile(c, th.ProviderID, leadingSlot)
+			theme.ProviderTile(th.ProviderID, leadingSlot)
 			return
 		}
 		avatar := p.Accent
@@ -188,14 +186,22 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 			glyph = strings.TrimSpace(th.CaptainMeta.AvatarEmoji)
 		}
 		tint := p.Tint(avatar)
-		ui.Row(c).Size(leadingSlot, leadingSlot).Center().Radius(8).Background(tint.Soft).Shrink(0).Children(func() {
-			Label(c, MetaStrong, glyph, tint.Ink).SingleLine()
+		ui.Row().Style(
+			style.Width(leadingSlot),
+			style.Height(leadingSlot),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Radius(8),
+			style.Background(tint.Soft),
+			style.NoShrink(true),
+		).Children(func() {
+			Label(MetaStrong, glyph, tint.Ink).Style(style.SingleLine(true))
 		})
 	}
-	agentRow(c, "captain-"+tid, spec, func() { s.openThread(st, tid) })
+	agentRow("captain-"+tid, spec, func() { s.openThread(st, tid) })
 }
 
-func renderAgentRow(c *ui.Context, st *state.AppState, s *Shell, prefix string, th protocol.Thread) {
+func renderAgentRow(st *state.AppState, s *Shell, prefix string, th protocol.Thread) {
 	tid := th.ID
 	var parts []string
 	if host := st.HostDisplayName(th.HostID); host != "" {
@@ -216,18 +222,21 @@ func renderAgentRow(c *ui.Context, st *state.AppState, s *Shell, prefix string, 
 	spec.Status, spec.StatusText = agentStatus(st, th)
 	spec.Leading = func() {
 		if th.ProviderID != "" {
-			theme.ProviderTile(c, th.ProviderID, leadingSlot)
+			theme.ProviderTile(th.ProviderID, leadingSlot)
 		} else {
-			IconTile(c, "sparkles", nil)
+			IconTile("sparkles", nil)
 		}
 	}
-	agentRow(c, prefix+"-"+tid, spec, func() { s.openThread(st, tid) })
+	agentRow(prefix+"-"+tid, spec, func() { s.openThread(st, tid) })
 }
 
 // --- New Captain Bottom Sheet ---
 
 func openMobileNewCaptainSheet(st *state.AppState, s *Shell) {
 	s.NewCaptainTitle = ""
+	if s.newCaptainTitleSig != nil {
+		s.newCaptainTitleSig.Set("")
+	}
 	s.NewCaptainHostID = ""
 	s.NewCaptainProjectID = ""
 	s.NewCaptainProviderID = ""
@@ -240,6 +249,10 @@ func openMobileNewCaptainSheet(st *state.AppState, s *Shell) {
 	s.NewCaptainInitialized = false
 	ensureMobileNewCaptainDefaults(st, s)
 	s.NewCaptainSheetOpen = true
+	if s.newCaptainSheetSig != nil {
+		s.newCaptainSheetSig.Set(true)
+	}
+	s.touch()
 }
 
 func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
@@ -347,152 +360,192 @@ func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 			}, func(err error) {
 				if err == nil && len(res.Providers) > 0 {
 					st.SetHostProviders(hid, res.Providers)
+					st.Touch(state.DomainData)
 				}
 			})
 		}
 	}
+	s.touch()
 }
 
-func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	Sheet(c, &s.NewCaptainSheetOpen, SheetSpec{
+func renderNewCaptainSheet(st *state.AppState, s *Shell) {
+	type capDefaultsKey struct {
+		open bool
+		rev  uint64
+	}
+	ui.Watch(func() capDefaultsKey {
+		return capDefaultsKey{
+			open: s.newCaptainSheetSig.Get(),
+			rev:  st.Track(state.DomainData),
+		}
+	}, func(cur, _ capDefaultsKey) {
+		if cur.open {
+			ensureMobileNewCaptainDefaults(st, s)
+			s.touch()
+		}
+	})
+
+	Sheet(s.newCaptainSheetSig, SheetSpec{
 		Detents:  []float32{0.92},
 		Title:    "New Captain",
 		Subtitle: "Uses built-in Captain orchestration prompts automatically.",
 	}, func() {
-		ensureMobileNewCaptainDefaults(st, s)
-
-		ui.Scroll(c.Key("mobile-new-cap-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Gap(GroupGap).Padding(4, 0, 16, 0).Children(func() {
+		ui.ScrollView().Key("mobile-new-cap-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(GroupGap), style.Padding(4, 0, 16, 0)).Children(func() {
 				// 1. Where it runs (Host)
-				ui.Column(c.Key("mobile-cap-host-sec")).FillWidth().Children(func() {
-					sheetInset(c).Children(func() { SectionLabel(c, theme.SectionLabelSpec{Title: "Where it runs"}) })
-					edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-cap-host-scroll")).FillWidth(), ScreenMargin, 8, func() {
-						localLabel := st.ActiveHubLabel()
-						renderMobileCaptainPill(c, "cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
-							selectMobileCaptainHost(st, s, "")
-						})
-						for _, sp := range st.ConfiguredSandboxProviders() {
-							prov := sp
-							cloudID := state.CloudProviderHostID(prov.ID)
-							lbl := st.HostDisplayName(cloudID)
-							renderMobileCaptainPill(c, "cap-host-cloud-"+string(prov.ID), "Host "+lbl, lbl, s.NewCaptainHostID == cloudID, func() {
-								selectMobileCaptainHost(st, s, cloudID)
+				ui.Column().Key("mobile-cap-host-sec").Style(style.Width(style.Fill)).Children(func() {
+					sheetInset().Children(func() { SectionLabel(theme.SectionLabelSpec{Title: "Where it runs"}) })
+					edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-cap-host-scroll"), ScreenMargin, 8, func() {
+						ui.Dynamic(func() {
+							_ = s.track()
+							_ = st.Track(state.DomainData, state.DomainConnection)
+							localLabel := st.ActiveHubLabel()
+							renderMobileCaptainPill("cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
+								selectMobileCaptainHost(st, s, "")
 							})
-						}
-						for _, h := range st.Hosts {
-							if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-								continue
+							for _, sp := range st.ConfiguredSandboxProviders() {
+								prov := sp
+								cloudID := state.CloudProviderHostID(prov.ID)
+								lbl := st.HostDisplayName(cloudID)
+								renderMobileCaptainPill("cap-host-cloud-"+string(prov.ID), "Host "+lbl, lbl, s.NewCaptainHostID == cloudID, func() {
+									selectMobileCaptainHost(st, s, cloudID)
+								})
 							}
-							host := h
-							lbl := nonEmpty(host.Name, host.ID)
-							renderMobileCaptainPill(c, "cap-host-"+host.ID, "Host "+lbl, lbl, s.NewCaptainHostID == host.ID, func() {
-								selectMobileCaptainHost(st, s, host.ID)
-							})
-						}
+							for _, h := range st.Hosts {
+								if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+									continue
+								}
+								host := h
+								lbl := nonEmpty(host.Name, host.ID)
+								renderMobileCaptainPill("cap-host-"+host.ID, "Host "+lbl, lbl, s.NewCaptainHostID == host.ID, func() {
+									selectMobileCaptainHost(st, s, host.ID)
+								})
+							}
+						})
 					})
 				})
 
 				// 2. Project (scoped to selected Host; required for Captains)
-				ui.Column(c.Key("mobile-cap-proj-sec")).FillWidth().Children(func() {
-					sheetInset(c).Children(func() { SectionLabel(c, theme.SectionLabelSpec{Title: "Project"}) })
-					projects := st.ProjectsForHost(s.NewCaptainHostID)
-					if len(projects) == 0 {
-						Label(c, Body, "Add a project first to launch a Captain.", p.TextSecondary).Padding(0, ScreenMargin+4)
-						return
-					}
-					edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-cap-proj-scroll")).FillWidth(), ScreenMargin, 8, func() {
-						for _, pr := range projects {
-							proj := pr
-							lbl := nonEmpty(proj.Name, proj.RootPath)
-							renderMobileCaptainPill(c, "cap-proj-"+proj.ID, "Project "+lbl, lbl, s.NewCaptainProjectID == proj.ID, func() {
-								s.NewCaptainProjectID = proj.ID
-								s.NewCaptainError = ""
-							})
+				ui.Column().Key("mobile-cap-proj-sec").Style(style.Width(style.Fill)).Children(func() {
+					sheetInset().Children(func() { SectionLabel(theme.SectionLabelSpec{Title: "Project"}) })
+					ui.Dynamic(func() {
+						_ = s.track()
+						_ = st.Track(state.DomainData)
+						p := theme.Current()
+						projects := st.ProjectsForHost(s.NewCaptainHostID)
+						if len(projects) == 0 {
+							Label(Body, "Add a project first to launch a Captain.", p.TextSecondary).Style(style.Padding(0, ScreenMargin+4))
+							return
 						}
+						edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-cap-proj-scroll"), ScreenMargin, 8, func() {
+							for _, pr := range projects {
+								proj := pr
+								lbl := nonEmpty(proj.Name, proj.RootPath)
+								renderMobileCaptainPill("cap-proj-"+proj.ID, "Project "+lbl, lbl, s.NewCaptainProjectID == proj.ID, func() {
+									s.NewCaptainProjectID = proj.ID
+									s.NewCaptainError = ""
+									s.touch()
+								})
+							}
+						})
 					})
 				})
 
-				ui.Column(c).FillWidth().Gap(GroupGap).Padding(0, ScreenMargin).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(GroupGap), style.Padding(0, ScreenMargin)).Children(func() {
 					// 3. Model
-					ui.Column(c.Key("mobile-cap-model-sec")).FillWidth().Children(func() {
-						SectionLabel(c, theme.SectionLabelSpec{Title: "Model"})
-						Group(c, func() {
-							for _, m := range availableModels(st, s.NewCaptainHostID, "") {
-								mod := m
-								selected := mod.ID == s.NewCaptainModelID && (s.NewCaptainProviderID == "" || mod.ProviderID == s.NewCaptainProviderID)
-								row := GroupRow(c, "cap-mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
-									Leading:  func() { theme.ProviderTile(c, mod.ProviderID, leadingSlot) },
-									Title:    nonEmpty(mod.Name, mod.ID),
-									Subtitle: mobileModelRowSubtitle(st, s.NewCaptainHostID, mod),
-									Checked:  selected,
-								})
-								if row.Clicked() {
-									mygo.Haptics.Selection()
-									s.NewCaptainProviderID = mod.ProviderID
-									s.NewCaptainModelID = mod.ID
-									if s.NewCaptainSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
-										s.NewCaptainSpeed = protocol.ModelSpeedStandard
-									}
+					ui.Column().Key("mobile-cap-model-sec").Style(style.Width(style.Fill)).Children(func() {
+						SectionLabel(theme.SectionLabelSpec{Title: "Model"})
+						ui.Dynamic(func() {
+							_ = s.track()
+							_ = st.Track(state.DomainData)
+							Group(func() {
+								for _, m := range availableModels(st, s.NewCaptainHostID, "") {
+									mod := m
+									selected := mod.ID == s.NewCaptainModelID && (s.NewCaptainProviderID == "" || mod.ProviderID == s.NewCaptainProviderID)
+									row := GroupRow("cap-mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
+										Leading:  func() { theme.ProviderTile(mod.ProviderID, leadingSlot) },
+										Title:    nonEmpty(mod.Name, mod.ID),
+										Subtitle: mobileModelRowSubtitle(st, s.NewCaptainHostID, mod),
+										Checked:  selected,
+									})
+									row.OnClick(func() {
+										mygo.Haptics.Selection()
+										s.NewCaptainProviderID = mod.ProviderID
+										s.NewCaptainModelID = mod.ID
+										if s.NewCaptainSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
+											s.NewCaptainSpeed = protocol.ModelSpeedStandard
+										}
+										s.touch()
+									})
 								}
-							}
+							})
 						})
 					})
 
 					// 4. Local sandbox recommendation note (Captains always run with Full access)
-					if isLocalMobileCaptainHost(st, s.NewCaptainHostID) {
+					ui.Dynamic(func() {
+						_ = s.track()
+						_ = st.Track(state.DomainData)
+						if !isLocalMobileCaptainHost(st, s.NewCaptainHostID) {
+							return
+						}
+						p := theme.Current()
 						warn := p.Tone(theme.ToneWarning)
-						ui.Row(c.Key("mobile-cap-local-sandbox-note")).
-							FillWidth().
-							Padding(12, 14).
-							Radius(RadiusControl).
-							Background(warn.Solid.Alpha(0.10)).
-							Gap(10).
+						ui.Row().Key("mobile-cap-local-sandbox-note").
+							Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(RadiusControl), style.Background(warn.Solid.Alpha(0.10)), style.Gap(10)).
 							Children(func() {
-								theme.Icon(c, "shield", 16, warn.Ink).Shrink(0)
-								Label(c, Meta, "Captains run with full autonomous access. We recommend a sandbox.", p.TextSecondary).
-									Grow(1).Basis(0).MinWidth(0)
+								theme.Icon("shield", 16, warn.Ink).Style(style.NoShrink(true))
+								Label(Meta, "Captains run with full autonomous access. We recommend a sandbox.", p.TextSecondary).
+									Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 							})
-					}
+					})
 
 					// 5. Optional Name
-					ui.Column(c.Key("mobile-cap-name-sec")).FillWidth().Children(func() {
-						Field(c, "mobile-cap-name-in", &s.NewCaptainTitle, FieldSpec{Label: "Name (optional)"}).
+					ui.Column().Key("mobile-cap-name-sec").Style(style.Width(style.Fill)).Children(func() {
+						Field("mobile-cap-name-in", s.newCaptainTitleSig, FieldSpec{Label: "Name (optional)"}).
 							Placeholder("Defaults to the project name").
 							Label("Captain name")
 					})
 
-					if s.NewCaptainError != "" {
-						Notice(c, theme.ToneDanger, s.NewCaptainError)
-					}
+					ui.Dynamic(func() {
+						_ = s.track()
+						if s.NewCaptainError != "" {
+							Notice(theme.ToneDanger, s.NewCaptainError)
+						}
+					})
 				})
 			})
 		})
 
-		missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
-		launchDisabled := s.NewCaptainBusy || missingProject
-		launchLbl := "Launch Captain"
-		if s.NewCaptainBusy {
-			launchLbl = "Launching…"
-		}
-		ui.Row(c).FillWidth().Padding(12, ScreenMargin, 8, ScreenMargin).Shrink(0).Children(func() {
-			Button(c, "mobile-cap-launch-btn", ButtonSpec{
-				Variant:     ButtonPrimary,
-				Label:       launchLbl,
-				AccessLabel: "Launch Captain",
-				Loading:     s.NewCaptainBusy,
-				Disabled:    launchDisabled,
-			}).Grow(1).OnClick(func() {
-				if !launchDisabled {
-					mygo.Haptics.Light()
-					launchMobileCaptain(st, s)
-				}
+		ui.Dynamic(func() {
+			_ = s.track()
+			_ = st.Track(state.DomainData)
+			missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
+			launchDisabled := s.NewCaptainBusy || missingProject
+			launchLbl := "Launch Captain"
+			if s.NewCaptainBusy {
+				launchLbl = "Launching…"
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 8, ScreenMargin), style.NoShrink(true)).Children(func() {
+				Button("mobile-cap-launch-btn", ButtonSpec{
+					Variant:     ButtonPrimary,
+					Label:       launchLbl,
+					AccessLabel: "Launch Captain",
+					Loading:     s.NewCaptainBusy,
+					Disabled:    launchDisabled,
+				}).Style(style.Grow(1)).OnClick(func() {
+					if !launchDisabled {
+						mygo.Haptics.Light()
+						launchMobileCaptain(st, s)
+					}
+				})
 			})
 		})
 	})
 }
 
-func renderMobileCaptainPill(c *ui.Context, key, a11yLabel, text string, active bool, onClick func()) {
-	ChoiceChip(c, key, ChoiceChipSpec{Label: text, Selected: active, AccessLabel: a11yLabel}).OnClick(func() {
+func renderMobileCaptainPill(key, a11yLabel, text string, active bool, onClick func()) {
+	ChoiceChip(key, ChoiceChipSpec{Label: text, Selected: active, AccessLabel: a11yLabel}).OnClick(func() {
 		mygo.Haptics.Selection()
 		if onClick != nil {
 			onClick()
@@ -537,6 +590,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	projID := strings.TrimSpace(s.NewCaptainProjectID)
 	if projID == "" {
 		s.NewCaptainError = "Add a project first to launch a Captain."
+		s.touch()
 		return
 	}
 	wtMode := "worktree"
@@ -582,6 +636,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	}
 	if isCloud && strings.TrimSpace(cloudRepoURL) == "" {
 		s.NewCaptainError = "Selected project has no Git remote URL to clone into the sandbox."
+		s.touch()
 		return
 	}
 
@@ -610,7 +665,11 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	s.NewCaptainBusy = false
 	s.NewCaptainError = ""
 	s.NewCaptainSheetOpen = false
+	if s.newCaptainSheetSig != nil {
+		s.newCaptainSheetSig.Set(false)
+	}
 	s.NewCaptainInitialized = false
+	s.touch()
 
 	pendingID := st.NextPendingLaunchID()
 	runMobileCaptainLaunch(st, s, pendingID, snap)

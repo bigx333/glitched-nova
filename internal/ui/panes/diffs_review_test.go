@@ -220,9 +220,9 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 		t.Fatalf("SetDiffPatch failed: %v", err)
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
 
@@ -415,9 +415,9 @@ func TestDiffImmediateSendReviewCommentStillWorks(t *testing.T) {
 		t.Fatalf("SetDiffPatch failed: %v", err)
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
 
@@ -463,9 +463,9 @@ func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
 		if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
 			t.Fatalf("SetDiffPatch failed: %v", err)
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			mgr.RenderPane(c, st, tid, diffTab, "side", true)
+		tt := ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			mgr.RenderPane(st, tid, diffTab, "side", true)
 		}, 1200, 760)
 
 		if err := tt.Click("Comment"); err != nil {
@@ -525,9 +525,9 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 		t.Fatalf("SetDiffPatch failed: %v", err)
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
 
@@ -636,9 +636,9 @@ func TestDiffGitPushBusyAndError(t *testing.T) {
 	// Intentionally leave diff files empty (post-commit state)
 	mgr.SetDiffFiles(tid, diffTab.ID, nil, nil)
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
 
@@ -736,9 +736,9 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	// Empty uncommitted diff (right after commit & push)
 	mgr.SetDiffFiles(tid, diffTab.ID, nil, nil)
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
 

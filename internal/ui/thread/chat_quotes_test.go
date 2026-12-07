@@ -11,7 +11,8 @@ import (
 
 func TestApplyChatQuotesDrainsIntoDraft(t *testing.T) {
 	st := state.NewAppState(nil)
-	cs := &composerState{Draft: "see below"}
+	cs := newComposerState()
+	cs.Draft.Set("see below")
 
 	if applyChatQuotes(st, cs, "t1") {
 		t.Fatal("applyChatQuotes reported a change with nothing queued")
@@ -25,8 +26,8 @@ func TestApplyChatQuotesDrainsIntoDraft(t *testing.T) {
 		t.Fatal("applyChatQuotes reported no change")
 	}
 	want := "see below\n\n> first\n>\n> second\n\n> third\n\n"
-	if cs.Draft != want {
-		t.Fatalf("Draft = %q, want %q", cs.Draft, want)
+	if got := cs.Draft.Peek(); got != want {
+		t.Fatalf("Draft = %q, want %q", got, want)
 	}
 	if !cs.PendingCaretEnd {
 		t.Fatal("PendingCaretEnd not set")
@@ -56,12 +57,13 @@ func TestChatQuoteReplyRendersOutsideQuote(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := state.NewAppState(nil)
-			cs := &composerState{Draft: tc.draft}
+			cs := newComposerState()
+			cs.Draft.Set(tc.draft)
 			for _, q := range tc.quotes {
 				st.AddToChat("t1", q)
 			}
 			applyChatQuotes(st, cs, "t1")
-			sent := state.UserMessageMarkdown(cs.Draft + "my reply")
+			sent := state.UserMessageMarkdown(cs.Draft.Peek() + "my reply")
 
 			doc := parser.New(parser.Default)
 			doc.Set(sent)

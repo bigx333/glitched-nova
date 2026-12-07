@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -19,9 +20,9 @@ import (
 type setupPaneState struct {
 	loaded  bool
 	loading bool
-	running bool
-	errMsg  string
-	setup   protocol.ProjectSetup
+	setup   *ui.Signal[protocol.ProjectSetup]
+	running *ui.Signal[bool]
+	errMsg  *ui.Signal[string]
 }
 
 func (m *Manager) setupStateFor(key string) *setupPaneState {
@@ -30,7 +31,11 @@ func (m *Manager) setupStateFor(key string) *setupPaneState {
 	if s, ok := m.setups[key]; ok {
 		return s
 	}
-	s := &setupPaneState{}
+	s := &setupPaneState{
+		setup:   ui.NewSignalFunc(protocol.ProjectSetup{}, nil),
+		running: ui.NewSignal(false),
+		errMsg:  ui.NewSignal(""),
+	}
 	m.setups[key] = s
 	return s
 }
@@ -38,22 +43,22 @@ func (m *Manager) setupStateFor(key string) *setupPaneState {
 // SetSetupInfo populates a PaneSetup tab directly (useful for tests and instant updates).
 func (m *Manager) SetSetupInfo(threadID, tabID string, setup protocol.ProjectSetup) {
 	ss := m.setupStateFor(paneKey(threadID, tabID))
-	ss.setup = setup
+	ss.setup.Set(setup)
 	ss.loaded = true
 	ss.loading = false
-	ss.errMsg = ""
+	ss.errMsg.Set("")
 }
 
-func (m *Manager) loadSetupInfo(st *state.AppState, ss *setupPaneState, threadID string) {
+func (m *Manager) loadSetupInfo(c *ui.Context, st *state.AppState, ss *setupPaneState, threadID string) {
 	if ss.loading {
 		return
 	}
 	pr := projectForThread(st, threadID)
 	if pr != nil && pr.Setup != nil {
-		ss.setup = *pr.Setup
+		ss.setup.Set(*pr.Setup)
 	}
 	ss.loading = true
-	ss.errMsg = ""
+	ss.errMsg.Set("")
 	backend := st.Backend
 	var projID string
 	if pr != nil {
@@ -69,33 +74,35 @@ func (m *Manager) loadSetupInfo(st *state.AppState, ss *setupPaneState, threadID
 				loadErr = err
 			}
 		}
-		m.postUI(st, func() {
+		m.postUICtx(c, st, func() {
 			ss.loading = false
 			ss.loaded = true
 			if loadErr != nil {
-				ss.errMsg = loadErr.Error()
+				ss.errMsg.Set(loadErr.Error())
 				return
 			}
 			if fetched.ProjectID != "" || len(fetched.Hooks) > 0 || fetched.InstallScript != "" || fetched.LastLog != "" {
-				ss.setup = fetched
+				ss.setup.Set(fetched)
 			}
 		})
 	}()
 }
 
-func (m *Manager) runSetupAgain(st *state.AppState, ss *setupPaneState, threadID string) {
-	if ss.running {
+func (m *Manager) runSetupAgain(c *ui.Context, st *state.AppState, ss *setupPaneState, threadID string) {
+	if ss.running.Peek() {
 		return
 	}
 	pr := projectForThread(st, threadID)
-	projID := ss.setup.ProjectID
+	cur := ss.setup.Peek()
+	projID := cur.ProjectID
 	if projID == "" && pr != nil {
 		projID = pr.ID
 	}
 	worktree := workspaceRootForThread(st, threadID)
-	ss.running = true
-	ss.setup.LastStatus = "running"
-	ss.errMsg = ""
+	ss.running.Set(true)
+	cur.LastStatus = "running"
+	ss.setup.Set(cur)
+	ss.errMsg.Set("")
 	backend := st.Backend
 
 	go func() {
@@ -109,126 +116,126 @@ func (m *Manager) runSetupAgain(st *state.AppState, ss *setupPaneState, threadID
 		} else {
 			runErr = state.ErrBackendUnavailable
 		}
-		m.postUI(st, func() {
-			ss.running = false
+		m.postUICtx(c, st, func() {
+			ss.running.Set(false)
 			if runErr != nil {
-				ss.setup.LastStatus = "failed"
-				ss.errMsg = runErr.Error()
+				next := ss.setup.Peek()
+				next.LastStatus = "failed"
+				ss.setup.Set(next)
+				ss.errMsg.Set(runErr.Error())
 				st.PushToast(state.ToastError, "Setup run failed", runErr.Error())
 				return
 			}
 			if res.ProjectID != "" || res.LastLog != "" || res.LastStatus != "" {
-				ss.setup = res
+				ss.setup.Set(res)
 			} else {
-				ss.setup.LastStatus = "succeeded"
+				next := ss.setup.Peek()
+				next.LastStatus = "succeeded"
+				ss.setup.Set(next)
 			}
 			st.PushToast(state.ToastSuccess, "Setup completed", "Project setup finished.")
 		})
 	}()
 }
 
-func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	ss := m.setupStateFor(key)
 	scroll := m.scrollFor(key)
 
 	if !ss.loaded && !ss.loading {
-		m.loadSetupInfo(st, ss, threadID)
+		m.loadSetupInfo(c, st, ss, threadID)
 	}
 
-	root := ui.Column(c.Key("pane-setup-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	root := ui.Column().Key("pane-setup-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
-		paneToolbar(c, "setup-bar-"+key, func() {
-			theme.Icon(c, "wrench.and.screwdriver", theme.IconControl, p.TextMuted)
-			theme.Label(c, theme.BodyStrong, "Project Setup", p.Text).SingleLine()
+		paneToolbar("setup-bar-"+key, func() {
+			theme.Icon("wrench.and.screwdriver", theme.IconControl, style.Palette.TextMuted)
+			theme.Label(theme.BodyStrong, "Project Setup", style.Color{}).Style(style.SingleLine(true))
 
-			status := ss.setup.LastStatus
-			if status == "" {
-				status = "idle"
-			}
-			theme.TonalChip(c, setupStatusTone(status), status)
-
-			ui.Spacer(c)
-
-			runBtn := paneButton(c, "setup-run-"+key, theme.ButtonPrimary, "play", "Run Setup again", false)
-			if ss.running {
-				runBtn.Disabled(true)
-			}
-			runBtn.OnClick(func() {
-				m.runSetupAgain(st, ss, threadID)
+			ui.DynamicOn(func() string {
+				status := ss.setup.Get().LastStatus
+				if status == "" {
+					return "idle"
+				}
+				return status
+			}, func(status string) {
+				theme.TonalChip(setupStatusTone(status), status)
 			})
+
+			ui.Spacer()
+
+			paneButton("setup-run-"+key, theme.ButtonPrimary, "play", "Run Setup again", false).
+				Disabled(ss.running).
+				OnClick(func() {
+					m.runSetupAgain(c, st, ss, threadID)
+				})
 		})
-		theme.Divider(c)
+		theme.Divider()
 
-		if ss.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, ss.errMsg, p.DangerInk)
-			})
-		}
+		ui.Show(func() bool { return ss.errMsg.Get() != "" }, func() {
+			paneErrorBanner(ss.errMsg)
+		})
 
-		ui.Scroll(c.Key("setup-scroll-"+key)).
+		ui.ScrollView().Key("setup-scroll-"+key).
 			TrackScroll(scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space12, theme.Space8).
-			Gap(theme.Space12).
+			Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space8), style.Gap(theme.Space12)).
 			Children(func() {
 				// Setup scripts & hooks card
-				ui.Column(c.Key("setup-scripts-" + key)).FillWidth().
-					Gap(theme.Space2).
-					Children(func() {
-						version := ""
-						if ss.setup.Version > 0 {
-							version = fmt.Sprintf("v%d", ss.setup.Version)
-						}
-						theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Setup scripts", Count: version})
-						if len(ss.setup.Hooks) == 0 && ss.setup.InstallScript == "" && ss.setup.RunScript == "" {
-							theme.Label(c, theme.Small, "No setup scripts configured for this project.", p.TextMuted).Padding(0, theme.Space8)
-						}
-						for i, hook := range ss.setup.Hooks {
-							ui.Column(c.Key(fmt.Sprintf("setup-hook-%s-%d", key, i))).
-								FillWidth().
-								Padding(theme.Space4, theme.Space8).
-								Gap(theme.Space4).
-								Children(func() {
-									theme.Label(c, theme.BodyStrong, hook.Name, p.Text)
-									commandWell(c, hook.Command)
+				ui.Dynamic(func() {
+					setup := ss.setup.Get()
+					ui.Column().Key("setup-scripts-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).
+						Children(func() {
+							version := ""
+							if setup.Version > 0 {
+								version = fmt.Sprintf("v%d", setup.Version)
+							}
+							theme.SectionLabel(theme.SectionLabelSpec{Title: "Setup scripts", Count: version})
+							if len(setup.Hooks) == 0 && setup.InstallScript == "" && setup.RunScript == "" {
+								theme.Label(theme.Small, "No setup scripts configured for this project.", style.Color{}).Style(style.Padding(0, theme.Space8))
+							}
+							for i, hook := range setup.Hooks {
+								ui.Column().Key(fmt.Sprintf("setup-hook-%s-%d", key, i)).
+									Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Gap(theme.Space4)).
+									Children(func() {
+										theme.Label(theme.BodyStrong, hook.Name, style.Color{})
+										commandWell(hook.Command)
+									})
+							}
+							if setup.InstallScript != "" {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Gap(theme.Space4)).Children(func() {
+									theme.Label(theme.BodyStrong, "Install script", style.Color{})
+									commandWell(setup.InstallScript)
 								})
-						}
-						if ss.setup.InstallScript != "" {
-							ui.Column(c).FillWidth().Padding(theme.Space4, theme.Space8).Gap(theme.Space4).Children(func() {
-								theme.Label(c, theme.BodyStrong, "Install script", p.Text)
-								commandWell(c, ss.setup.InstallScript)
-							})
-						}
-						if ss.setup.RunScript != "" {
-							ui.Column(c).FillWidth().Padding(theme.Space4, theme.Space8).Gap(theme.Space4).Children(func() {
-								theme.Label(c, theme.BodyStrong, "Dev run script", p.Text)
-								commandWell(c, ss.setup.RunScript)
-							})
-						}
-					})
-
-				theme.Divider(c)
-				ui.Column(c.Key("setup-log-" + key)).FillWidth().
-					Gap(theme.Space2).
-					Children(func() {
-						theme.SectionHeader(c, "Execution log", func() {
-							if ss.running {
-								theme.Spinner(c, 12, p.Accent)
+							}
+							if setup.RunScript != "" {
+								ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Gap(theme.Space4)).Children(func() {
+									theme.Label(theme.BodyStrong, "Dev run script", style.Color{})
+									commandWell(setup.RunScript)
+								})
 							}
 						})
-						logText := ss.setup.LastLog
-						if strings.TrimSpace(logText) == "" {
-							logText = "No setup execution output recorded yet."
-						}
-						ui.Box(c).FillWidth().Padding(0, theme.Space8).Children(func() {
-							commandWell(c, logText)
+				})
+
+				theme.Divider()
+				ui.Column().Key("setup-log-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).
+					Children(func() {
+						theme.SectionHeader("Execution log", func() {
+							ui.Show(ss.running, func() {
+								theme.Spinner(12, style.Palette.Accent)
+							})
+						})
+						ui.Box().Style(style.Width(style.Fill), style.Padding(0, theme.Space8)).Children(func() {
+							commandWell(func() string {
+								logText := ss.setup.Get().LastLog
+								if strings.TrimSpace(logText) == "" {
+									return "No setup execution output recorded yet."
+								}
+								return logText
+							})
 						})
 					})
 			})
@@ -250,18 +257,22 @@ func setupStatusTone(status string) theme.Tone {
 }
 
 // commandWell shows a command or log in monospace on the code surface.
-func commandWell(c *ui.Context, text string) ui.Element {
-	p := theme.Current(c)
-	return ui.Column(c).FillWidth().Padding(theme.Space6, theme.Space8).Radius(theme.ControlRadius).Background(p.CodeBg).Children(func() {
-		theme.Label(c, theme.Mono, text, p.TextSecondary)
+func commandWell[V ui.StringValue](text V) ui.Element {
+	return ui.Column().Style(
+		style.Width(style.Fill),
+		style.Padding(theme.Space6, theme.Space8),
+		style.Radius(theme.ControlRadius),
+		style.Background(func() style.Color { return theme.Current().CodeBg }),
+	).Children(func() {
+		dynLabel(theme.Mono, text, func(p theme.Palette) style.Color { return p.TextSecondary })
 	})
 }
 
 // --- Shared state for aux panes (Task, SideThread, PR, Issue, CaptainIssues) ---
 
 type auxPaneState struct {
-	draftMessage string
-	draftInput   ui.Handle
+	draftMessage *ui.Signal[string]
+	draftInput   ui.Element
 }
 
 func (m *Manager) auxStateFor(key string) *auxPaneState {
@@ -270,166 +281,168 @@ func (m *Manager) auxStateFor(key string) *auxPaneState {
 	if s, ok := m.auxPanes[key]; ok {
 		return s
 	}
-	s := &auxPaneState{}
+	s := &auxPaneState{
+		draftMessage: ui.NewSignal(""),
+	}
 	m.auxPanes[key] = s
 	return s
 }
 
 // --- PaneTask & PaneSideThread ---
 
-func (m *Manager) renderTask(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
-	return m.renderNestedThreadPane(c, st, threadID, tab, "Subagent Task", "sparkles")
+func (m *Manager) renderTask(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	return m.renderNestedThreadPane(st, threadID, tab, "Subagent Task", "sparkles")
 }
 
-func (m *Manager) renderSideThread(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
-	return m.renderNestedThreadPane(c, st, threadID, tab, "Side Thread", "bubble.left.and.bubble.right")
+func (m *Manager) renderSideThread(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	return m.renderNestedThreadPane(st, threadID, tab, "Side Thread", "bubble.left.and.bubble.right")
 }
 
-func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, parentThreadID string, tab state.PaneTab, defaultLabel, iconName string) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID string, tab state.PaneTab, defaultLabel, iconName string) ui.Element {
 	key := paneKey(parentThreadID, tab.ID)
 	aux := m.auxStateFor(key)
 	scroll := m.scrollFor(key)
 
-	targetID := tab.ResourceID
-	var th *protocol.Thread
-	if targetID != "" {
-		th, _ = st.FindThread(targetID)
-	}
-	if th == nil {
-		// Fall back to first child/side thread of parentThreadID if ResourceID wasn't set.
-		for i := range st.Threads {
-			if st.Threads[i].ParentThreadID == parentThreadID {
-				th = &st.Threads[i]
-				targetID = th.ID
-				break
+	resolveTarget := func() (targetID string, th *protocol.Thread, title string) {
+		targetID = tab.ResourceID
+		if targetID != "" {
+			th, _ = st.FindThread(targetID)
+		}
+		if th == nil {
+			// Fall back to first child/side thread of parentThreadID if ResourceID wasn't set.
+			for i := range st.Threads {
+				if st.Threads[i].ParentThreadID == parentThreadID {
+					th = &st.Threads[i]
+					targetID = th.ID
+					break
+				}
 			}
 		}
+		title = tab.Title
+		if th != nil && th.Title != "" {
+			title = th.Title
+		}
+		if title == "" {
+			title = defaultLabel
+		}
+		return targetID, th, title
 	}
 
-	title := tab.Title
-	if th != nil && th.Title != "" {
-		title = th.Title
-	}
-	if title == "" {
-		title = defaultLabel
-	}
+	targetMemo := ui.NewMemo(func() string {
+		_ = st.Track(state.DomainThreads)
+		tid, _, _ := resolveTarget()
+		return tid
+	})
 
-	root := ui.Column(c.Key("pane-nested-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	root := ui.Column().Key("pane-nested-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
-		paneToolbar(c, "nested-bar-"+key, func() {
-			theme.Icon(c, iconName, theme.IconControl, p.TextMuted)
-			theme.Label(c, theme.BodyStrong, title, p.Text).Grow(1).SingleLine()
-			if th != nil {
-				theme.TonalChip(c, threadStatusTone(th.Status), string(th.Status))
-			}
-			if targetID != "" {
-				compactButton(c, "nested-open-full-"+key, "arrow.up.right.square", "Open as Tab", false).
-					OnClick(func() {
-						st.OpenOrFocusThread(targetID)
-					})
-			}
-		})
-		theme.Divider(c)
-
-		if targetID == "" {
-			theme.EmptyState(c, iconName, defaultLabel, "No nested thread selected yet.", nil)
-			return
-		}
-
-		msgs := st.MessagesFor(targetID)
-		items := st.TurnItemsFor(targetID)
-
-		ui.Scroll(c.Key("nested-scroll-"+key)).
-			TrackScroll(scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space12, theme.Space16).
-			Gap(10).
-			Children(func() {
-				if len(msgs) == 0 && len(items) == 0 {
-					theme.EmptyState(c, iconName, title, "No messages in this nested conversation yet.", nil)
-					return
+		paneToolbar("nested-bar-"+key, func() {
+			theme.Icon(iconName, theme.IconControl, style.Palette.TextMuted)
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainThreads)
+				targetID, th, title := resolveTarget()
+				theme.Label(theme.BodyStrong, title, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
+				if th != nil {
+					theme.TonalChip(threadStatusTone(th.Status), string(th.Status))
 				}
-				for _, msg := range msgs {
-					if msg.Role == protocol.RoleUser {
-						ui.Column(c.Key("nmsg-" + key + "-" + msg.ID)).
-							FillWidth().
-							AlignItems(ui.End).
-							Children(func() {
-								ui.Column(c).
-									MaxWidthPercent(80).
-									Padding(theme.Space8, theme.Space12).
-									Radius(theme.CardRadius).
-									Background(p.Card).
-									Children(func() {
-										theme.Label(c, theme.Body, msg.Text, p.Text)
-									})
-							})
-					} else {
-						ui.Column(c.Key("nmsg-"+key+"-"+msg.ID)).
-							FillWidth().
-							Padding(theme.Space4, 0).
-							Children(func() {
-								markdown.View(c.Key("nmsg-md-"+key+"-"+msg.ID), msg.Text, &m.mdOpts).FillWidth()
-							})
-					}
-				}
-				if len(items) > 0 {
-					ui.Column(c.Key("nitems-" + key)).
-						FillWidth().
-						Gap(4).
-						Children(func() {
-							theme.Label(c, theme.SmallStrong, "Tool activity", p.TextMuted)
-							for _, it := range items {
-								ui.Row(c.Key("nit-"+key+"-"+it.ID)).
-									FillWidth().
-									Height(theme.RowHeight).
-									Padding(0, theme.Space8).
-									AlignItems(ui.Center).
-									Gap(theme.Space8).
-									Children(func() {
-										theme.Icon(c, "bolt", theme.IconControl, p.TextMuted)
-										lbl := it.Title
-										if lbl == "" {
-											lbl = it.ToolName
-										}
-										theme.Label(c, theme.SmallStrong, lbl, p.Text).Grow(1).SingleLine()
-										theme.NeutralChip(c, string(it.Phase))
-									})
-							}
+				if targetID != "" {
+					compactButton("nested-open-full-"+key, "arrow.up.right.square", "Open as Tab", false).
+						OnClick(func() {
+							st.OpenOrFocusThread(targetID)
 						})
 				}
 			})
+		})
+		theme.Divider()
 
-		// Compact follow-up composer footer
-		theme.Divider(c)
-		ui.Row(c.Key("nested-comp-" + key)).
-			FillWidth().
-			Padding(theme.Space8).
-			Gap(theme.Space6).
-			AlignItems(ui.Center).
-			Shrink(0).
-			Children(func() {
-				inp := theme.Field(c.Key("nested-in-"+key), &aux.draftMessage, theme.FieldSpec{}).
-					Bind(&aux.draftInput).
-					Placeholder("Message " + title + "...").
-					Grow(1)
-				sendFn := func() {
-					txt := strings.TrimSpace(aux.draftMessage)
-					if txt == "" {
-						return
+		ui.Show(func() bool { return targetMemo.Get() == "" }, func() {
+			theme.EmptyState(iconName, defaultLabel, "No nested thread selected yet.", nil)
+		}, func() {
+			ui.ScrollView().Key("nested-scroll-"+key).
+				TrackScroll(scroll).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(10)).
+				Children(func() {
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainThreads, state.DomainMessages)
+						targetID, _, title := resolveTarget()
+						msgs := st.MessagesFor(targetID)
+						items := st.TurnItemsFor(targetID)
+						if len(msgs) == 0 && len(items) == 0 {
+							theme.EmptyState(iconName, title, "No messages in this nested conversation yet.", nil)
+							return
+						}
+						for _, msg := range msgs {
+							if msg.Role == protocol.RoleUser {
+								ui.Column().Key("nmsg-"+key+"-"+msg.ID).
+									Style(style.Width(style.Fill), style.Align(style.End)).
+									Children(func() {
+										ui.Column().
+											Style(
+												style.MaxWidth(style.Percent(80)),
+												style.Padding(theme.Space8, theme.Space12),
+												style.Radius(theme.CardRadius),
+												style.Background(func() style.Color { return theme.Current().Card }),
+											).
+											Children(func() {
+												dynLabel(theme.Body, msg.Text, func(p theme.Palette) style.Color { return p.Text })
+											})
+									})
+							} else {
+								ui.Column().Key("nmsg-"+key+"-"+msg.ID).
+									Style(style.Width(style.Fill), style.Padding(theme.Space4, 0)).
+									Children(func() {
+										markdown.View(msg.Text, &m.mdOpts).Key("nmsg-md-"+key+"-"+msg.ID).Style(style.Width(style.Fill))
+									})
+							}
+						}
+						if len(items) > 0 {
+							ui.Column().Key("nitems-"+key).
+								Style(style.Width(style.Fill), style.Gap(4)).
+								Children(func() {
+									theme.Label(theme.SmallStrong, "Tool activity", style.Color{})
+									for _, it := range items {
+										ui.Row().Key("nit-"+key+"-"+it.ID).
+											Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
+											Children(func() {
+												theme.Icon("bolt", theme.IconControl, style.Palette.TextMuted)
+												lbl := it.Title
+												if lbl == "" {
+													lbl = it.ToolName
+												}
+												theme.Label(theme.SmallStrong, lbl, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
+												theme.NeutralChip(string(it.Phase))
+											})
+									}
+								})
+						}
+					})
+				})
+
+			// Compact follow-up composer footer
+			theme.Divider()
+			ui.Row().Key("nested-comp-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space8), style.Gap(theme.Space6), style.Align(style.Center), style.NoShrink(true)).
+				Children(func() {
+					title := ui.Untrack(func() string { _, _, t := resolveTarget(); return t })
+					sendFn := func() {
+						txt := strings.TrimSpace(aux.draftMessage.Peek())
+						if txt == "" {
+							return
+						}
+						aux.draftMessage.Set("")
+						m.sendReviewComment(st, targetMemo.Peek(), txt)
 					}
-					aux.draftMessage = ""
-					m.sendReviewComment(st, targetID, txt)
-				}
-				inp.OnSubmit(sendFn)
-				paneButton(c, "nested-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
-			})
+					inp := theme.Field(aux.draftMessage, theme.FieldSpec{}).
+						Placeholder("Message " + title + "...").
+						OnSubmit(sendFn)
+					inp.Key("nested-in-"+key).
+						Ref(&aux.draftInput).
+						Style(style.Grow(1))
+					paneButton("nested-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
+				})
+		})
 	})
 
 	return root
@@ -437,140 +450,133 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 
 // --- PanePR (Compact inline Pull Request viewer) ---
 
-func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 
-	var pr *protocol.PullRequest
-	for i := range st.Pulls {
-		if tab.ResourceID != "" && st.Pulls[i].ID == tab.ResourceID {
-			pr = &st.Pulls[i]
-			break
+	findPR := func() *protocol.PullRequest {
+		for i := range st.Pulls {
+			if tab.ResourceID != "" && st.Pulls[i].ID == tab.ResourceID {
+				return &st.Pulls[i]
+			}
 		}
-	}
-	if pr == nil {
 		for i := range st.Pulls {
 			if st.Pulls[i].LinkedThreadID == threadID {
-				pr = &st.Pulls[i]
-				break
+				return &st.Pulls[i]
 			}
 		}
-	}
-	if pr == nil && len(st.Pulls) > 0 {
-		pr = &st.Pulls[0]
+		if len(st.Pulls) > 0 {
+			return &st.Pulls[0]
+		}
+		return nil
 	}
 
-	root := ui.Column(c.Key("pane-pr-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	root := ui.Column().Key("pane-pr-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
-		paneToolbar(c, "pr-bar-"+key, func() {
-			theme.Icon(c, "arrow.triangle.pull", theme.IconControl, p.TextMuted)
-			hdr := "Pull Request"
-			if pr != nil {
-				hdr = fmt.Sprintf("#%d · %s", pr.Number, pr.Title)
-			}
-			theme.Label(c, theme.BodyStrong, hdr, p.Text).Grow(1).SingleLine()
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainData)
+			pr := findPR()
 
-			if pr != nil {
-				if pr.URL != "" {
-					paneIconButton(c, "pr-gh-"+key, "arrow.up.right.square", "Open on GitHub", false).
+			paneToolbar("pr-bar-"+key, func() {
+				theme.Icon("arrow.triangle.pull", theme.IconControl, style.Palette.TextMuted)
+				hdr := "Pull Request"
+				if pr != nil {
+					hdr = fmt.Sprintf("#%d · %s", pr.Number, pr.Title)
+				}
+				theme.Label(theme.BodyStrong, hdr, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
+
+				if pr != nil {
+					if pr.URL != "" {
+						prURL := pr.URL
+						paneIconButton("pr-gh-"+key, "arrow.up.right.square", "Open on GitHub", false).
+							OnClick(func() {
+								c.OpenURL(prURL)
+							})
+					}
+					prID := pr.ID
+					paneButton("pr-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
 						OnClick(func() {
-							c.OpenURL(pr.URL)
+							st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: prID})
 						})
 				}
-				prID := pr.ID
-				paneButton(c, "pr-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
-					OnClick(func() {
-						st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: prID})
-					})
-			}
-		})
-		theme.Divider(c)
-
-		if pr == nil {
-			theme.EmptyState(c, "arrow.triangle.pull", "No Pull Request linked", "Create or link a pull request for this thread to inspect it inline.", func() {
-				paneButton(c, "pr-open-list-"+key, theme.ButtonSecondary, "arrow.triangle.pull", "View All Pull Requests", false).
-					OnClick(func() {
-						st.Navigate(state.Route{Kind: state.RoutePulls})
-					})
 			})
-			return
-		}
+			theme.Divider()
 
-		ui.Scroll(c.Key("pr-scroll-"+key)).
-			TrackScroll(scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space12, theme.Space16).
-			Gap(theme.Space12).
-			Children(func() {
-				// Metadata strip
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					pullStateChip(c, pr.State)
-					if pr.HeadBranch != "" && pr.BaseBranch != "" {
-						theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "arrow.triangle.branch", Label: pr.HeadBranch + " → " + pr.BaseBranch})
-					}
-					if pr.Author != "" {
-						theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "person.crop.circle", Label: pr.Author})
-					}
-					diffStat(c, pr.Additions, pr.Deletions)
+			if pr == nil {
+				theme.EmptyState("arrow.triangle.pull", "No Pull Request linked", "Create or link a pull request for this thread to inspect it inline.", func() {
+					paneButton("pr-open-list-"+key, theme.ButtonSecondary, "arrow.triangle.pull", "View All Pull Requests", false).
+						OnClick(func() {
+							st.Navigate(state.Route{Kind: state.RoutePulls})
+						})
 				})
+				return
+			}
 
-				// CI Checks compact rows
-				if len(pr.Checks) > 0 {
-					theme.Divider(c)
-					ui.Column(c.Key("pr-checks-" + key)).FillWidth().
-						Gap(theme.Space2).
-						Children(func() {
-							theme.SectionLabel(c, theme.SectionLabelSpec{Title: "CI checks", Count: fmt.Sprintf("%d", len(pr.Checks))})
-							for i, chk := range pr.Checks {
-								tone := theme.ToneNeutral
-								switch chk.Conclusion {
-								case "success":
-									tone = theme.ToneSuccess
-								case "failure":
-									tone = theme.ToneDanger
-								default:
-									if chk.Status == "in_progress" {
-										tone = theme.ToneWarning
-									}
-								}
-								ui.Row(c.Key(fmt.Sprintf("pr-chk-%s-%d", key, i))).
-									FillWidth().
-									Height(theme.RowHeight).
-									Padding(0, theme.Space8).
-									AlignItems(ui.Center).
-									Gap(theme.Space8).
-									Children(func() {
-										theme.Label(c, theme.Body, chk.Name, p.Text).Grow(1).SingleLine()
-										val := chk.Conclusion
-										if val == "" {
-											val = chk.Status
+			ui.ScrollView().Key("pr-scroll-"+key).
+				TrackScroll(scroll).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space12)).
+				Children(func() {
+					// Metadata strip
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+						pullStateChip(pr.State)
+						if pr.HeadBranch != "" && pr.BaseBranch != "" {
+							theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "arrow.triangle.branch", Label: pr.HeadBranch + " → " + pr.BaseBranch})
+						}
+						if pr.Author != "" {
+							theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "person.crop.circle", Label: pr.Author})
+						}
+						diffStat(pr.Additions, pr.Deletions)
+					})
+
+					// CI Checks compact rows
+					if len(pr.Checks) > 0 {
+						theme.Divider()
+						ui.Column().Key("pr-checks-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).
+							Children(func() {
+								theme.SectionLabel(theme.SectionLabelSpec{Title: "CI checks", Count: fmt.Sprintf("%d", len(pr.Checks))})
+								for i, chk := range pr.Checks {
+									tone := theme.ToneNeutral
+									switch chk.Conclusion {
+									case "success":
+										tone = theme.ToneSuccess
+									case "failure":
+										tone = theme.ToneDanger
+									default:
+										if chk.Status == "in_progress" {
+											tone = theme.ToneWarning
 										}
-										theme.TonalChip(c, tone, val)
-									})
-							}
-						})
-				}
+									}
+									ui.Row().Key(fmt.Sprintf("pr-chk-%s-%d", key, i)).
+										Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
+										Children(func() {
+											dynLabel(theme.Body, chk.Name, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.SingleLine(true))
+											val := chk.Conclusion
+											if val == "" {
+												val = chk.Status
+											}
+											theme.TonalChip(tone, val)
+										})
+								}
+							})
+					}
 
-				// PR Description / Guide
-				body := pr.Body
-				if body == "" {
-					body = pr.GuideSummary
-				}
-				if body != "" {
-					theme.Divider(c)
-					ui.Column(c.Key("pr-body-"+key)).FillWidth().
-						Padding(0, theme.Space4).
-						Children(func() {
-							markdown.View(c.Key("pr-md-"+key), body, &m.mdOpts).FillWidth()
-						})
-				}
-			})
+					// PR Description / Guide
+					body := pr.Body
+					if body == "" {
+						body = pr.GuideSummary
+					}
+					if body != "" {
+						theme.Divider()
+						ui.Column().Key("pr-body-"+key).Style(style.Width(style.Fill), style.Padding(0, theme.Space4)).
+							Children(func() {
+								markdown.View(body, &m.mdOpts).Key("pr-md-"+key).Style(style.Width(style.Fill))
+							})
+					}
+				})
+		})
 	})
 
 	return root
@@ -578,96 +584,89 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 
 // --- PaneIssue (Compact inline Issue viewer) ---
 
-func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 
-	var issue *protocol.Issue
-	for i := range st.Issues {
-		if tab.ResourceID != "" && (st.Issues[i].ID == tab.ResourceID || st.Issues[i].Code == tab.ResourceID) {
-			issue = &st.Issues[i]
-			break
+	findIssue := func() *protocol.Issue {
+		for i := range st.Issues {
+			if tab.ResourceID != "" && (st.Issues[i].ID == tab.ResourceID || st.Issues[i].Code == tab.ResourceID) {
+				return &st.Issues[i]
+			}
 		}
-	}
-	if issue == nil {
 		for i := range st.Issues {
 			for _, lt := range st.Issues[i].LinkedThreadIDs {
 				if lt == threadID {
-					issue = &st.Issues[i]
-					break
+					return &st.Issues[i]
 				}
 			}
-			if issue != nil {
-				break
-			}
 		}
-	}
-	if issue == nil && len(st.Issues) > 0 {
-		issue = &st.Issues[0]
+		if len(st.Issues) > 0 {
+			return &st.Issues[0]
+		}
+		return nil
 	}
 
-	root := ui.Column(c.Key("pane-issue-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	root := ui.Column().Key("pane-issue-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
-		paneToolbar(c, "issue-bar-"+key, func() {
-			theme.Icon(c, "circle.inset.filled", theme.IconControl, p.TextMuted)
-			hdr := "Issue"
-			if issue != nil {
-				hdr = issue.Code + " · " + issue.Title
-			}
-			theme.Label(c, theme.BodyStrong, hdr, p.Text).Grow(1).SingleLine()
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainData)
+			issue := findIssue()
 
-			if issue != nil {
-				issueID := issue.ID
-				paneButton(c, "issue-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
-					OnClick(func() {
-						st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: issueID})
-					})
-			}
-		})
-		theme.Divider(c)
+			paneToolbar("issue-bar-"+key, func() {
+				theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
+				hdr := "Issue"
+				if issue != nil {
+					hdr = issue.Code + " · " + issue.Title
+				}
+				theme.Label(theme.BodyStrong, hdr, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
 
-		if issue == nil {
-			theme.EmptyState(c, "circle.inset.filled", "No Issue linked", "Link an issue to this thread to view and track it inline.", func() {
-				paneButton(c, "issue-open-all-"+key, theme.ButtonSecondary, "circle.inset.filled", "Open Issues", false).
-					OnClick(func() {
-						st.Navigate(state.Route{Kind: state.RouteIssues})
-					})
-			})
-			return
-		}
-
-		stateName := issueStateName(st, issue.StateID)
-
-		ui.Scroll(c.Key("issue-scroll-"+key)).
-			TrackScroll(scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space12, theme.Space16).
-			Gap(theme.Space12).
-			Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					theme.TonalChip(c, theme.ToneInfo, stateName)
-					theme.NeutralChip(c, priorityLabel(issue.Priority))
-					if issue.Assignee != "" {
-						theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "person.crop.circle", Label: issue.Assignee})
-					}
-				})
-
-				if issue.Description != "" {
-					ui.Column(c.Key("issue-desc-"+key)).FillWidth().
-						Padding(0, theme.Space4).
-						Children(func() {
-							markdown.View(c.Key("issue-md-"+key), issue.Description, &m.mdOpts).FillWidth()
+				if issue != nil {
+					issueID := issue.ID
+					paneButton("issue-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
+						OnClick(func() {
+							st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: issueID})
 						})
-				} else {
-					theme.Label(c, theme.Small, "No description provided.", p.TextMuted)
 				}
 			})
+			theme.Divider()
+
+			if issue == nil {
+				theme.EmptyState("circle.inset.filled", "No Issue linked", "Link an issue to this thread to view and track it inline.", func() {
+					paneButton("issue-open-all-"+key, theme.ButtonSecondary, "circle.inset.filled", "Open Issues", false).
+						OnClick(func() {
+							st.Navigate(state.Route{Kind: state.RouteIssues})
+						})
+				})
+				return
+			}
+
+			stateName := issueStateName(st, issue.StateID)
+
+			ui.ScrollView().Key("issue-scroll-"+key).
+				TrackScroll(scroll).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space12)).
+				Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+						theme.TonalChip(theme.ToneInfo, stateName)
+						theme.NeutralChip(priorityLabel(issue.Priority))
+						if issue.Assignee != "" {
+							theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "person.crop.circle", Label: issue.Assignee})
+						}
+					})
+
+					if issue.Description != "" {
+						ui.Column().Key("issue-desc-"+key).Style(style.Width(style.Fill), style.Padding(0, theme.Space4)).
+							Children(func() {
+								markdown.View(issue.Description, &m.mdOpts).Key("issue-md-"+key).Style(style.Width(style.Fill))
+							})
+					} else {
+						theme.Label(theme.Small, "No description provided.", style.Color{})
+					}
+				})
+		})
 	})
 
 	return root
@@ -675,8 +674,7 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 
 // --- PaneCaptainIssues (Captain's inline issues list) ---
 
-func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 
@@ -685,65 +683,63 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 		captainID = threadID
 	}
 
-	var list []protocol.Issue
-	for _, is := range st.Issues {
-		if is.CaptainID == captainID {
-			list = append(list, is)
-		}
-	}
-	if len(list) == 0 {
-		list = st.Issues
-	}
-
-	root := ui.Column(c.Key("pane-cap-issues-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	root := ui.Column().Key("pane-cap-issues-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
-		paneToolbar(c, "cap-iss-bar-"+key, func() {
-			theme.Icon(c, "circle.inset.filled", theme.IconControl, p.TextMuted)
-			theme.Label(c, theme.BodyStrong, "Captain Issues", p.Text).SingleLine()
-			theme.CountChip(c, len(list))
-			ui.Spacer(c)
-			paneButton(c, "cap-iss-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
-				OnClick(func() {
-					st.Navigate(state.Route{Kind: state.RouteIssues})
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainData)
+			var list []protocol.Issue
+			for _, is := range st.Issues {
+				if is.CaptainID == captainID {
+					list = append(list, is)
+				}
+			}
+			if len(list) == 0 {
+				list = st.Issues
+			}
+
+			paneToolbar("cap-iss-bar-"+key, func() {
+				theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
+				theme.Label(theme.BodyStrong, "Captain Issues", style.Color{}).Style(style.SingleLine(true))
+				theme.CountChip(len(list))
+				ui.Spacer()
+				paneButton("cap-iss-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
+					OnClick(func() {
+						st.Navigate(state.Route{Kind: state.RouteIssues})
+					})
+			})
+			theme.Divider()
+
+			if len(list) == 0 {
+				theme.EmptyState("circle.inset.filled", "No Captain issues", "Issues assigned to this Captain appear here.", nil)
+				return
+			}
+
+			ui.ScrollView().Key("cap-iss-scroll-"+key).
+				TrackScroll(scroll).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space8), style.Gap(1)).
+				Children(func() {
+					for _, item := range list {
+						is := item
+						row := theme.ListRow("cap-is-"+key+"-"+is.ID, theme.ListRowSpec{Height: theme.RowHeightPage})
+						row.OnClick(func() {
+							st.OpenPaneTab(threadID, leafID, state.PaneTab{
+								Kind:       state.PaneIssue,
+								Title:      is.Code,
+								ResourceID: is.ID,
+								Closable:   true,
+							})
+						})
+						row.Children(func() {
+							theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
+							theme.Label(theme.Mono, is.Code, style.Color{}).Style(style.SingleLine(true))
+							theme.Label(theme.BodyStrong, is.Title, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
+							theme.NeutralChip(issueStateName(st, is.StateID))
+						})
+					}
 				})
 		})
-		theme.Divider(c)
-
-		if len(list) == 0 {
-			theme.EmptyState(c, "circle.inset.filled", "No Captain issues", "Issues assigned to this Captain appear here.", nil)
-			return
-		}
-
-		ui.Scroll(c.Key("cap-iss-scroll-" + key)).
-			TrackScroll(scroll).
-			Grow(1).
-			FillWidth().
-			Padding(theme.Space8).
-			Gap(1).
-			Children(func() {
-				for _, item := range list {
-					is := item
-					row := theme.ListRow(c, "cap-is-"+key+"-"+is.ID, theme.ListRowSpec{Height: theme.RowHeightPage})
-					row.OnClick(func() {
-						st.OpenPaneTab(threadID, leafID, state.PaneTab{
-							Kind:       state.PaneIssue,
-							Title:      is.Code,
-							ResourceID: is.ID,
-							Closable:   true,
-						})
-					})
-					row.Children(func() {
-						theme.Icon(c, "circle.inset.filled", theme.IconControl, p.TextMuted)
-						theme.Label(c, theme.Mono, is.Code, p.TextMuted).SingleLine()
-						theme.Label(c, theme.BodyStrong, is.Title, p.Text).Grow(1).SingleLine()
-						theme.NeutralChip(c, issueStateName(st, is.StateID))
-					})
-				}
-			})
 	})
 
 	return root

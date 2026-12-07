@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -57,9 +58,9 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 		minimizeTestClarify(tid, "req-min-1", "Choose session token stores", now.Add(-3*time.Minute)),
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
 
@@ -101,6 +102,7 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 	// 2. A second request updates the bar's count and stays minimized.
 	st.ActiveRequests[tid] = append(st.ActiveRequests[tid],
 		minimizeTestClarify(tid, "req-min-2", "Confirm rollback window", now))
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if !tt.HasText("1/2") || tt.HasText("Redis cluster") {
 		t.Fatalf("expected minimized bar showing 1/2; texts=%q", tt.Texts())
@@ -147,6 +149,7 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 	// 5. Minimize, then resolve everything elsewhere: the next request opens expanded.
 	st.ActiveRequests[tid] = append(st.ActiveRequests[tid],
 		minimizeTestClarify(tid, "req-min-3", "Third question", now))
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if err := tt.Click("Minimize"); err != nil {
 		t.Fatalf("click Minimize on req-min-3: %v", err)
@@ -158,12 +161,14 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 	for i := range st.ActiveRequests[tid] {
 		st.ActiveRequests[tid][i].Status = protocol.RequestStatusResolved
 	}
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if tt.HasText("Needs you") {
 		t.Fatalf("expected no takeover once all requests resolved; texts=%q", tt.Texts())
 	}
 	st.ActiveRequests[tid] = append(st.ActiveRequests[tid],
 		minimizeTestClarify(tid, "req-min-4", "Fourth question", now))
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if !tt.HasText("Redis cluster") || !tt.HasText("Fourth question") {
 		t.Fatalf("expected the next request to open expanded; texts=%q", tt.Texts())
@@ -195,9 +200,9 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 		{ID: "req-env", ThreadID: tid, Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending,
 			Title: "Add API key", CreatedAt: now, EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}}},
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, true, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 
 	if err := tt.Click("Minimize"); err != nil {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -37,12 +38,12 @@ func usageLimits(providerID string, session, weekly float64) protocol.ProviderRa
 
 // usageFooter renders the shell in dark mode with limits and returns the
 // tester, the palette in use and a frame counter.
-func usageFooter(t *testing.T, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, *int) {
+func usageFooter(t *testing.T, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, func() int) {
 	t.Helper()
 	return usageFooterSized(t, 800, nil, nav, limits...)
 }
 
-func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, *int) {
+func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, func() int) {
 	t.Helper()
 	t.Cleanup(shell.SetUsageNowForTest(usageNow))
 	st := seedTestState()
@@ -57,14 +58,13 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	st.Hosts = hosts
 	st.SetRateLimits(limits)
 	pal := new(theme.Palette)
-	frames := new(int)
-	tt := ui.NewTester(func(c *ui.Context) {
-		*frames++
-		shell.RootView(c, st, shell.RouteRenderer{})
-		*pal = theme.Current(c)
-	}, 1280, height)
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
+		*pal = theme.Current()
+	}, 1280, float32(height))
 	tt.SetDark(true)
 	settleFrame(tt)
+	frames := func() int { return tt.Stats().Frames }
 	return st, tt, pal, frames
 }
 
@@ -116,7 +116,7 @@ func usageButtonLabel(t *testing.T, tt *ui.Tester) (string, ui.Rect) {
 
 // iconHas reports whether the button paints a pixel tinted with want
 // (accounting for antialiased alpha blending over the button's background).
-func iconHas(tt *ui.Tester, r ui.Rect, want ui.Color) bool {
+func iconHas(tt *ui.Tester, r ui.Rect, want s.Color) bool {
 	img := tt.Image()
 	scale := float32(img.Bounds().Dx()) / 1280
 	x0, y0 := int(r.X*scale), int(r.Y*scale)
@@ -166,10 +166,10 @@ func TestSidebarUsageHiddenWithoutLimits(t *testing.T) {
 	if a, ok := usageButton(tt); ok {
 		t.Fatalf("usage button must be hidden without limits; got %+v", a)
 	}
-	before := *frames
+	before := frames()
 	advanceBounded(t, tt, 10*time.Minute)
-	if *frames != before {
-		t.Fatalf("hidden usage button redrew %d times", *frames-before)
+	if frames() != before {
+		t.Fatalf("hidden usage button redrew %d times", frames()-before)
 	}
 }
 
@@ -248,6 +248,7 @@ func TestSidebarUsagePopoverListsProviders(t *testing.T) {
 	if tt.HasText("Claude Code usage") {
 		t.Fatal("popover closes on navigation")
 	}
+	assertReactiveClean(t, tt)
 }
 
 func TestSidebarUsageTopNavSitsBeforeSettings(t *testing.T) {
@@ -273,18 +274,18 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 		t.Fatalf("before reset: %q", label)
 	}
 	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(31 * time.Second)))
-	before := *frames
+	before := frames()
 	advanceBounded(t, tt, 31*time.Second)
-	if n := *frames - before; n != 1 {
+	if n := frames() - before; n != 1 {
 		t.Fatalf("want one rebuild at the reset 30s out, got %d", n)
 	}
 	if label, _ := usageButtonLabel(t, tt); label != "Usage: Claude Code 7d 54%" {
 		t.Fatalf("after reset: %q", label)
 	}
 	// The next reset is days away: nothing to wake for.
-	before = *frames
+	before = frames()
 	advanceBounded(t, tt, 10*time.Minute)
-	if n := *frames - before; n != 0 {
+	if n := frames() - before; n != 0 {
 		t.Fatalf("closed icon rebuilt %d times with no reset due", n)
 	}
 }
@@ -296,9 +297,9 @@ func TestSidebarUsagePopoverRedrawsEachMinute(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleFrame(tt)
-	before := *frames
+	before := frames()
 	advanceBounded(t, tt, 61*time.Second)
-	if n := *frames - before; n == 0 || n > 5 {
+	if n := frames() - before; n == 0 || n > 5 {
 		t.Fatalf("open popover rebuilt %d times in a minute, want 1-5", n)
 	}
 }
@@ -316,8 +317,10 @@ func TestSidebarUsagePopoverDoesNotReopen(t *testing.T) {
 	}
 	open()
 	st.Sidebar.Open = false
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	st.Sidebar.Open = true
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if tt.HasText("Claude Code usage") {
 		t.Fatal("popover reopened after toggling the sidebar")
@@ -436,10 +439,10 @@ func TestSidebarUsageRetriesFailedLoad(t *testing.T) {
 	st.Backend = b
 	st.ReloadRateLimits(usageNow)
 	settleFrame(tt)
-	calls, before := b.calls, *frames
+	calls, before := b.calls, frames()
 	advanceBounded(t, tt, 10*time.Minute)
-	if b.calls != calls || *frames != before {
-		t.Fatalf("after an empty load the hidden icon polled %d and rebuilt %d times", b.calls-calls, *frames-before)
+	if b.calls != calls || frames() != before {
+		t.Fatalf("after an empty load the hidden icon polled %d and rebuilt %d times", b.calls-calls, frames()-before)
 	}
 }
 
@@ -451,16 +454,18 @@ func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
 	st.Backend = b
 	st.ReloadRateLimits(usageNow)
 	st.Connection = state.ConnDisconnected
+	st.Touch(state.DomainConnection)
 	settleFrame(tt)
-	calls, before := b.calls, *frames
+	calls, before := b.calls, frames()
 	advanceBounded(t, tt, 10*time.Minute)
-	if b.calls != calls || *frames != before {
-		t.Fatalf("disconnected: %d calls and %d rebuilds in 10 min, want 0 and 0", b.calls-calls, *frames-before)
+	if b.calls != calls || frames() != before {
+		t.Fatalf("disconnected: %d calls and %d rebuilds in 10 min, want 0 and 0", b.calls-calls, frames()-before)
 	}
 
 	b.fail = false
 	b.limits = []protocol.ProviderRateLimits{usageLimits("claude", 42, 54)}
 	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
 	st.ReloadRateLimits(usageNow) // the reconnect's hydration
 	tt.Frame()
 	if _, ok := usageButton(tt); !ok {

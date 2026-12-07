@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -114,7 +115,7 @@ func assertValidRGBA(t *testing.T, img *image.RGBA) {
 	t.Fatalf("rendered image is uniform %v", first)
 }
 
-func renderInBothModes(t *testing.T, view func(c *ui.Context)) (*ui.Tester, *image.RGBA, *image.RGBA) {
+func renderInBothModes(t *testing.T, view func()) (*ui.Tester, *image.RGBA, *image.RGBA) {
 	t.Helper()
 	tt := ui.NewTester(view, 1100, 720)
 	lightImg := tt.Image()
@@ -184,9 +185,9 @@ func TestPaneOverviewHierarchyTodosCrewAndPRs(t *testing.T) {
 	defer mgr.Close()
 
 	tab := state.PaneTab{ID: "tab-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, tab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, tab, "side", true)
 	}
 
 	tt, _, _ := renderInBothModes(t, view)
@@ -230,9 +231,9 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	})
 
 	// 1. Test PaneFiles outline tree and file click -> PaneFile tab
-	filesView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, filesTab, "side", true)
+	filesView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, filesTab, "side", true)
 	}
 	ttFiles, _, _ := renderInBothModes(t, filesView)
 	if !ttFiles.HasText("main.go") || !ttFiles.HasText("README.md") {
@@ -253,9 +254,9 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 		"package main\n\nfunc main() {}\n",
 		"sha-123",
 	)
-	codeView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, codeTab, "side", true)
+	codeView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, codeTab, "side", true)
 	}
 	ttCode, _, _ := renderInBothModes(t, codeView)
 	if !ttCode.HasText("cmd/main.go") {
@@ -265,9 +266,9 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	// 3. Test PaneFile Markdown with toggleable Preview
 	mdTab := state.PaneTab{ID: "tab-md", Kind: state.PaneFile, Title: "README.md", Path: "README.md", Closable: true}
 	mgr.SetFileContent(tid, mdTab.ID, "README.md", "# Nova Workspace\n\nNative **MyGo** panes.\n", "", "sha-md")
-	mdView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, mdTab, "side", true)
+	mdView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, mdTab, "side", true)
 	}
 	ttMD, _, _ := renderInBothModes(t, mdView)
 	if err := ttMD.Click("Preview"); err != nil {
@@ -280,9 +281,9 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	// 4. Test PaneFile CSV table viewer
 	csvTab := state.PaneTab{ID: "tab-csv", Kind: state.PaneFile, Title: "metrics.csv", Path: "metrics.csv", Closable: true}
 	mgr.SetFileContent(tid, csvTab.ID, "metrics.csv", "Pane,LatencyMs\nDiffs,1.2\nShell,0.8\n", "", "sha-csv")
-	csvView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, csvTab, "side", true)
+	csvView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, csvTab, "side", true)
 	}
 	ttCSV, _, _ := renderInBothModes(t, csvView)
 	if !ttCSV.HasText("Pane") || !ttCSV.HasText("Diffs") {
@@ -321,9 +322,9 @@ func TestPaneDiffsPatchSplitAndUnified(t *testing.T) {
 		t.Fatalf("SetDiffPatch failed: %v", err)
 	}
 
-	diffView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	diffView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 
 	// Render Split mode in Light & Dark
@@ -364,9 +365,9 @@ func TestPaneShellFallbackAndFindBarToggle(t *testing.T) {
 	defer mgr.Close()
 
 	shellTab := state.PaneTab{ID: "tab-shell", Kind: state.PaneShell, Title: "Shell", Closable: true}
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, shellTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, shellTab, "side", true)
 	}
 
 	tt, _, _ := renderInBothModes(t, view)
@@ -407,9 +408,9 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 
 	// 1. PaneBrowser headless placeholder + omnibox
 	brTab := state.PaneTab{ID: "tab-br", Kind: state.PaneBrowser, Title: "Browser", Path: "https://nova.local/docs", Closable: true}
-	brView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, brTab, "side", true)
+	brView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, brTab, "side", true)
 	}
 	ttBr, _, _ := renderInBothModes(t, brView)
 	if !ttBr.HasText("Embedded Browser") {
@@ -422,9 +423,9 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 		{Port: 3000, Host: "127.0.0.1", URL: "http://127.0.0.1:3000", PID: 1234, Command: "vite"},
 		{Port: 8080, Host: "127.0.0.1", URL: "http://127.0.0.1:8080", PID: 5678, Command: "novad"},
 	})
-	spView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, spTab, "side", true)
+	spView := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, spTab, "side", true)
 	}
 	ttSp, _, _ := renderInBothModes(t, spView)
 	if !ttSp.HasText(":3000 vite") || !ttSp.HasText("http://127.0.0.1:3000") {
@@ -501,9 +502,9 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 		LastStatus:    "succeeded",
 		LastLog:       "==> Running go mod download\nok",
 	})
-	ttSetup, _, _ := renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, setupTab, "side", true)
+	ttSetup, _, _ := renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, setupTab, "side", true)
 	})
 	if !ttSetup.HasText("go mod download") || !ttSetup.HasText("Run Setup again") {
 		t.Fatalf("expected setup scripts and action; texts=%q", ttSetup.Texts())
@@ -511,9 +512,9 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 
 	// 2. PaneTask
 	taskTab := state.PaneTab{ID: "tab-task", Kind: state.PaneTask, Title: "Build Diffs", ResourceID: "task-1", Closable: true}
-	ttTask, _, _ := renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, taskTab, "side", true)
+	ttTask, _, _ := renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, taskTab, "side", true)
 	})
 	if !ttTask.HasText("Please wire DiffView") || !ttTask.HasText("Open as Tab") {
 		t.Fatalf("expected task messages and Open as Tab; texts=%q", ttTask.Texts())
@@ -521,16 +522,16 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 
 	// 3. PaneSideThread
 	sideTab := state.PaneTab{ID: "tab-side", Kind: state.PaneSideThread, Title: "Explore API", ResourceID: "side-1", Closable: true}
-	renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, sideTab, "side", true)
+	renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, sideTab, "side", true)
 	})
 
 	// 4. PanePR + Open Full Page navigation
 	prTab := state.PaneTab{ID: "tab-pr", Kind: state.PanePR, Title: "PR #77", ResourceID: "org/nova#77", Closable: true}
-	ttPR, _, _ := renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, prTab, "side", true)
+	ttPR, _, _ := renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, prTab, "side", true)
 	})
 	if !ttPR.HasText("go test") || !ttPR.HasText("Open Full Page") {
 		t.Fatalf("expected PR checks and Open Full Page; texts=%q", ttPR.Texts())
@@ -544,9 +545,9 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 
 	// 5. PaneIssue
 	issTab := state.PaneTab{ID: "tab-iss", Kind: state.PaneIssue, Title: "CAP-19", ResourceID: "iss-1", Closable: true}
-	ttIss, _, _ := renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, issTab, "side", true)
+	ttIss, _, _ := renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, issTab, "side", true)
 	})
 	if !ttIss.HasText("CAP-19 · Support CSV table viewer") || !ttIss.HasText("In Progress") {
 		t.Fatalf("expected issue details; texts=%q", ttIss.Texts())
@@ -554,9 +555,9 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 
 	// 6. PaneCaptainIssues
 	capTab := state.PaneTab{ID: "tab-cap-iss", Kind: state.PaneCaptainIssues, Title: "Captain issues", ResourceID: tid, Closable: true}
-	ttCap, _, _ := renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, capTab, "side", true)
+	ttCap, _, _ := renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, capTab, "side", true)
 	})
 	if !ttCap.HasText("Support CSV table viewer") {
 		t.Fatalf("expected captain issues list; texts=%q", ttCap.Texts())
@@ -576,9 +577,9 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 	// Exercise PaneFile Save button with optimistic SHA
 	codeTab := state.PaneTab{ID: "tab-f1", Kind: state.PaneFile, Title: "app.go", Path: "app.go", Closable: true}
 	mgr.SetFileContent(tid, codeTab.ID, "app.go", "package app\n", "", "sha-initial")
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		mgr.RenderPane(c, st, tid, codeTab, "side", true)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		mgr.RenderPane(st, tid, codeTab, "side", true)
 	}, 960, 640)
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("click Save failed: %v", err)
@@ -598,9 +599,9 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 	}, []protocol.TurnDiff{
 		{TurnIndex: 1, FromSHA: "aaa", ToSHA: "bbb", Stats: protocol.DiffStat{FilesChanged: 1, Additions: 1, Deletions: 1}},
 	})
-	ttDiff := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	ttDiff := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}, 960, 640)
 	assertValidRGBA(t, ttDiff.Image())
 
@@ -609,9 +610,9 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 		return nil, "", errors.New("pty unavailable in unit test")
 	}
 	shTab := state.PaneTab{ID: "tab-s1", Kind: state.PaneShell, Title: "Shell", Closable: true}
-	ttSh := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		mgr.RenderPane(c, st, tid, shTab, "side", true)
+	ttSh := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		mgr.RenderPane(st, tid, shTab, "side", true)
 	}, 960, 640)
 	assertValidRGBA(t, ttSh.Image())
 
@@ -638,9 +639,9 @@ func TestOverviewTodosPersistenceAddToggleDelete(t *testing.T) {
 	defer mgr.Close()
 
 	tab := state.PaneTab{ID: "tab-ov-persist", Kind: state.PaneOverview, Title: "Overview", Closable: true}
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, tab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, tab, "side", true)
 	}
 	tt := ui.NewTester(view, 960, 720)
 
@@ -685,9 +686,9 @@ func TestCSVTableColumnSortingAscendingAndDescending(t *testing.T) {
 	csvTab := state.PaneTab{ID: "tab-csv-sort", Kind: state.PaneFile, Title: "bench.csv", Path: "bench.csv", Closable: true}
 	mgr.SetFileContent(tid, csvTab.ID, "bench.csv", "Pane,LatencyMs\nDiffs,12.5\nShell,0.8\nFiles,2.4\n", "", "sha-bench")
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, csvTab, "side", true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, csvTab, "side", true)
 	}
 	tt := ui.NewTester(view, 960, 640)
 
@@ -756,9 +757,9 @@ func TestPanePreviewAcceptsFileURLVisualArtifact(t *testing.T) {
 	}
 	tab := *leaf.ActiveTab()
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, tab, leaf.ID, true)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, tab, leaf.ID, true)
 	}
 	tt, _, _ := renderInBothModes(t, view)
 
@@ -836,9 +837,9 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 
 	// 1. PaneFiles forwards HostID on fs.list and renders remote entries cleanly.
 	filesTab := state.PaneTab{ID: "tab-docker-files", Kind: state.PaneFiles, Title: "Files", Closable: true}
-	ttFiles := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, filesTab, "side", true)
+	ttFiles := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, filesTab, "side", true)
 	}, 1000, 700)
 
 	waitUntil(t, ttFiles, "remote docker files tree to load", func() bool {
@@ -893,9 +894,9 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 
 	// 3. Opening PaneFile forwards HostID on fs.read and on Save (fs.write).
 	fileTab := state.PaneTab{ID: "tab-docker-main", Kind: state.PaneFile, Title: "main.go", Path: "src/main.go", Closable: true}
-	ttFile := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, fileTab, "side", true)
+	ttFile := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, fileTab, "side", true)
 	}, 1000, 700)
 
 	waitUntil(t, ttFile, "fs.read for remote docker file", func() bool {
@@ -934,6 +935,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	const dockerRoot2 = "/root/.glitched-nova/scratch/scratch-xyz"
 	st.Threads[0].HostID = dockerHostID2
 	st.Threads[0].WorktreePath = dockerRoot2
+	st.Touch(state.DomainThreads)
 	waitUntil(t, ttFiles, "fs.list reload after switching host/root", func() bool {
 		backend.mu.Lock()
 		defer backend.mu.Unlock()
@@ -965,9 +967,9 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 		},
 	}
 	decoyFilesTab := state.PaneTab{ID: "tab-decoy-files", Kind: state.PaneFiles, Title: "Files", Closable: true}
-	ttDecoyFiles := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		mgr.RenderPane(c, stRemote, "th-remote-decoy", decoyFilesTab, "side", true)
+	ttDecoyFiles := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		mgr.RenderPane(stRemote, "th-remote-decoy", decoyFilesTab, "side", true)
 	}, 900, 600)
 	waitUntil(t, ttDecoyFiles, "decoy fs.list attempt", func() bool {
 		unavailBackend.mu.Lock()
@@ -981,9 +983,9 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	}
 
 	decoyFileTab := state.PaneTab{ID: "tab-decoy-file", Kind: state.PaneFile, Title: "local-secret.txt", Path: "local-secret.txt", Closable: true}
-	ttDecoyFile := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, false, ui.Color{})
-		mgr.RenderPane(c, stRemote, "th-remote-decoy", decoyFileTab, "side", true)
+	ttDecoyFile := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		mgr.RenderPane(stRemote, "th-remote-decoy", decoyFileTab, "side", true)
 	}, 900, 600)
 	waitUntil(t, ttDecoyFile, "decoy fs.read attempt", func() bool {
 		unavailBackend.mu.Lock()
@@ -999,9 +1001,9 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 	// 6. Overview renders Docker sandbox host pill cleanly in Light & Dark modes.
 	ovTab := state.PaneTab{ID: "tab-docker-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
 	st.Threads[0].HostID = dockerHostID
-	ttOv, _, _ := renderInBothModes(t, func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		mgr.RenderPane(c, st, tid, ovTab, "side", true)
+	ttOv, _, _ := renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, ovTab, "side", true)
 	})
 	if !ttOv.HasText("Docker Sandbox") {
 		t.Fatalf("expected Docker sandbox host pill in Overview; texts=%q", ttOv.Texts())

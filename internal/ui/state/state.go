@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -93,9 +94,17 @@ type SidebarState struct {
 	CollapsedGroups   map[string]bool
 
 	// Persistent MyGo widget states (non-transient).
-	ScrollState        ui.ScrollState
-	FilterInputHandle  ui.Handle
-	SettingsSearchHand ui.Handle
+	ScrollState        *ui.ScrollState
+	FilterInputHandle  ui.Element
+	SettingsSearchHand ui.Element
+}
+
+// EnsureScrollState returns ScrollState, lazily initializing it on zero-value SidebarState.
+func (s *SidebarState) EnsureScrollState() *ui.ScrollState {
+	if s.ScrollState == nil {
+		s.ScrollState = ui.NewScrollState()
+	}
+	return s.ScrollState
 }
 
 // CommandPaletteMode selects the active mode of the Cmd+K modal.
@@ -114,8 +123,7 @@ type CommandPaletteState struct {
 	Mode          CommandPaletteMode
 	SelectedIndex int
 	ComposeDraft  string
-	InputHandle   ui.Handle
-	ListState     ui.ListState
+	InputHandle   ui.Element
 }
 
 // ToastKind classifies bottom-right toast notifications.
@@ -224,15 +232,20 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 
+	sigMu       sync.Mutex
+	revSig      *ui.Signal[uint64]
+	domainSigs  [domainCount]*ui.Signal[uint64]
+	windWakeSig *ui.Signal[uint64]
+
 	idSeq atomic.Int64
 
 	// Appearance
 	DarkMode        bool
 	ThemeMode       string // "system" | "light" | "dark"
 	Accent          string // "Violet" | "Blue" | "Teal" | "Orange" | "Pink" (empty when custom)
-	AccentColor     ui.Color
-	BackgroundColor ui.Color
-	SurfaceColor    ui.Color
+	AccentColor     style.Color
+	BackgroundColor style.Color
+	SurfaceColor    style.Color
 	BackgroundHex   string
 	SurfaceHex      string
 	WindSeed        uint32
@@ -276,9 +289,9 @@ type AppState struct {
 	HubSwitching bool
 
 	// Synced Domain Caches
-	Projects        []protocol.Project
-	Worktrees       []protocol.Worktree
-	Threads         []protocol.Thread
+	Projects  []protocol.Project
+	Worktrees []protocol.Worktree
+	Threads   []protocol.Thread
 	// ThreadsSeq increments every time Threads is refreshed from the hub, so
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
@@ -298,18 +311,18 @@ type AppState struct {
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]string
-	PreviewURLs     map[string]string
-	Folders         []protocol.Folder
-	Tags            []protocol.Tag
-	Captains        []protocol.Thread
-	Issues          []protocol.Issue
-	IssueStates     []protocol.IssueState
-	IssueLabels     []protocol.IssueLabel
-	Pulls           []protocol.PullRequest
-	Automations     []protocol.Automation
-	AutomationRuns  map[string][]protocol.AutomationRun
-	DriveVolumes    []protocol.DriveVolume
-	MemoryTopics    []protocol.MemoryTopic
+	PreviewURLs             map[string]string
+	Folders                 []protocol.Folder
+	Tags                    []protocol.Tag
+	Captains                []protocol.Thread
+	Issues                  []protocol.Issue
+	IssueStates             []protocol.IssueState
+	IssueLabels             []protocol.IssueLabel
+	Pulls                   []protocol.PullRequest
+	Automations             []protocol.Automation
+	AutomationRuns          map[string][]protocol.AutomationRun
+	DriveVolumes            []protocol.DriveVolume
+	MemoryTopics            []protocol.MemoryTopic
 	Skills                  []protocol.Skill
 	SkillRegistryResults    []protocol.SkillRegistryItem
 	SkillRegistryQuery      string
@@ -332,29 +345,29 @@ type AppState struct {
 	CLIUpdateNeedsIdle      map[string]bool // keyed by hostId|provider
 	CLIUpdateOutput         map[string]string
 	CLIUpdateError          map[string]string
-	Hosts            []protocol.Host
-	SandboxProviders []protocol.SandboxProviderInfo
-	Sandboxes        []protocol.SandboxInstance
-	CustomThemes     []protocol.CustomTheme
-	Preferences      protocol.AppPreferences
-	DaemonInfo       *protocol.DaemonInfo
-	Usage           *protocol.UsageSummary
+	Hosts                   []protocol.Host
+	SandboxProviders        []protocol.SandboxProviderInfo
+	Sandboxes               []protocol.SandboxInstance
+	CustomThemes            []protocol.CustomTheme
+	Preferences             protocol.AppPreferences
+	DaemonInfo              *protocol.DaemonInfo
+	Usage                   *protocol.UsageSummary
 	// RateLimits holds the latest subscription usage per provider account,
 	// keyed by RateLimitKey(hostID, providerID).
 	RateLimits          map[string]protocol.ProviderRateLimits
 	rateLimitsFetchedAt time.Time
 	rateLimitsFailedAt  time.Time
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
-	rateLimitClock func() time.Time
-	rateLimitsLoading   bool
-	threadUsage         map[string]protocol.UsageThreadResult
-	threadUsageLoading  map[string]bool
-	threadUsageAt       map[string]time.Time
-	rateLimitGen        int
+	rateLimitClock     func() time.Time
+	rateLimitsLoading  bool
+	threadUsage        map[string]protocol.UsageThreadResult
+	threadUsageLoading map[string]bool
+	threadUsageAt      map[string]time.Time
+	rateLimitGen       int
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
-	pullsGen     uint64
-	projectPulls map[string]*ProjectPullsSync
-	pullsCreated uint64
+	pullsGen        uint64
+	projectPulls    map[string]*ProjectPullsSync
+	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
 
@@ -394,29 +407,30 @@ func NewAppState(backend Backend) *AppState {
 			ThreadGrouping:        GroupFlat,
 			ActiveSettingsSection: "general",
 			CollapsedGroups:       make(map[string]bool),
+			ScrollState:           ui.NewScrollState(),
 		},
-		Layouts:            make(map[string]*ThreadLayout),
-		PendingLaunches:    make(map[string]*PendingLaunch),
-		ThreadErrors:       make(map[string]string),
-		ActiveMessages:     make(map[string][]protocol.Message),
-		ActiveTurnItems:    make(map[string][]protocol.TurnItem),
+		Layouts:                    make(map[string]*ThreadLayout),
+		PendingLaunches:            make(map[string]*PendingLaunch),
+		ThreadErrors:               make(map[string]string),
+		ActiveMessages:             make(map[string][]protocol.Message),
+		ActiveTurnItems:            make(map[string][]protocol.TurnItem),
 		ActiveRequests:             make(map[string][]protocol.RuntimeRequest),
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
 		CommandOutputs:             make(map[string]string),
-		PreviewURLs:        make(map[string]string),
-		AutomationRuns:     make(map[string][]protocol.AutomationRun),
-		HostProviders:      make(map[string][]protocol.ProviderInfo),
-		SkillInstallBusy:   make(map[string]bool),
-		SkillUpdateBusy:    make(map[string]bool),
-		CLIUpdateDismissed: make(map[string]bool),
-		CLIUpdateBusy:      make(map[string]bool),
-		CLIUpdateNeedsIdle: make(map[string]bool),
-		CLIUpdateOutput:    make(map[string]string),
-		CLIUpdateError:     make(map[string]string),
-		toastedNotifIDs:    make(map[string]bool),
-		DirtyTables:        make(map[string]int64),
+		PreviewURLs:                make(map[string]string),
+		AutomationRuns:             make(map[string][]protocol.AutomationRun),
+		HostProviders:              make(map[string][]protocol.ProviderInfo),
+		SkillInstallBusy:           make(map[string]bool),
+		SkillUpdateBusy:            make(map[string]bool),
+		CLIUpdateDismissed:         make(map[string]bool),
+		CLIUpdateBusy:              make(map[string]bool),
+		CLIUpdateNeedsIdle:         make(map[string]bool),
+		CLIUpdateOutput:            make(map[string]string),
+		CLIUpdateError:             make(map[string]string),
+		toastedNotifIDs:            make(map[string]bool),
+		DirtyTables:                make(map[string]int64),
 		Preferences: protocol.AppPreferences{
 			SidebarOpen:         true,
 			SidebarWidth:        theme.SidebarDefaultWidth,
@@ -452,7 +466,8 @@ func (s *AppState) Window() *mygo.Window {
 }
 
 // Dispatch executes fn on the UI thread via win.Update when attached to a live
-// MyGo window, or executes fn directly when running headless (e.g. ui.NewTester).
+// MyGo window, or executes fn directly when running headless (e.g. ui.NewTester),
+// and notifies reactive subscribers afterwards.
 func (s *AppState) Dispatch(fn func()) {
 	if fn == nil {
 		return
@@ -461,10 +476,14 @@ func (s *AppState) Dispatch(fn func()) {
 	win := s.win
 	s.winMu.RUnlock()
 	if win != nil {
-		win.Update(fn)
+		win.Update(func() {
+			fn()
+			s.Notify()
+		})
 		return
 	}
 	fn()
+	s.Notify()
 }
 
 func (s *AppState) nextID(prefix string) string {
@@ -497,6 +516,7 @@ func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 		}
 	}
 	s.Models = models
+	s.Touch(DomainData)
 }
 
 // HostByID looks up a cached host by ID (or returns the local host when id is "local").
@@ -1018,13 +1038,16 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	}
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
+		s.Touch(DomainData)
 		return
 	}
 	if h.IsLocal || h.Kind == protocol.HostKindLocal {
 		s.Hosts = append([]protocol.Host{h}, s.Hosts...)
+		s.Touch(DomainData)
 		return
 	}
 	s.Hosts = append(s.Hosts, h)
+	s.Touch(DomainData)
 }
 
 // RemoveHost deletes the host with id from s.Hosts.
@@ -1033,6 +1056,7 @@ func (s *AppState) RemoveHost(id string) {
 		return
 	}
 	s.Hosts = slices.DeleteFunc(s.Hosts, func(h protocol.Host) bool { return h.ID == id })
+	s.Touch(DomainData)
 }
 
 // UpsertSandbox inserts or updates a sandbox instance in s.Sandboxes by ID.
@@ -1042,9 +1066,11 @@ func (s *AppState) UpsertSandbox(sb protocol.SandboxInstance) {
 	}
 	if idx := slices.IndexFunc(s.Sandboxes, func(c protocol.SandboxInstance) bool { return c.ID == sb.ID }); idx >= 0 {
 		s.Sandboxes[idx] = sb
+		s.Touch(DomainData)
 		return
 	}
 	s.Sandboxes = append([]protocol.SandboxInstance{sb}, s.Sandboxes...)
+	s.Touch(DomainData)
 }
 
 // RemoveSandbox deletes the sandbox instance with id from s.Sandboxes.
@@ -1053,6 +1079,7 @@ func (s *AppState) RemoveSandbox(id string) {
 		return
 	}
 	s.Sandboxes = slices.DeleteFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
+	s.Touch(DomainData)
 }
 
 // SetHostProviders caches provider/model catalogs scoped to a specific remote host.
@@ -1075,6 +1102,7 @@ func (s *AppState) SetHostProviders(hostID string, providers []protocol.Provider
 		cloned[i] = pr
 	}
 	s.HostProviders[hostID] = cloned
+	s.Touch(DomainData)
 }
 
 // IsSandboxCompatibleProvider reports whether providerID is supported inside
@@ -1197,9 +1225,11 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	}
 	if idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }); idx >= 0 {
 		s.Projects[idx] = p
+		s.Touch(DomainData)
 		return
 	}
 	s.Projects = append(s.Projects, p)
+	s.Touch(DomainData)
 }
 
 // RemoveProject drops a project from s.Projects by ID, returning the removed
@@ -1214,6 +1244,7 @@ func (s *AppState) RemoveProject(id string) (protocol.Project, int, bool) {
 	}
 	removed := s.Projects[idx]
 	s.Projects = slices.Delete(s.Projects, idx, idx+1)
+	s.Touch(DomainData)
 	return removed, idx, true
 }
 
@@ -1226,6 +1257,7 @@ func (s *AppState) RestoreProjectAt(p protocol.Project, idx int) {
 	s.Projects = slices.DeleteFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID })
 	idx = max(0, min(idx, len(s.Projects)))
 	s.Projects = slices.Insert(s.Projects, idx, p)
+	s.Touch(DomainData)
 }
 
 // NormalizeRepoRef normalizes a GitHub repository reference, Git URL, or
@@ -1409,6 +1441,7 @@ func (s *AppState) ToggleSidebar() {
 	if s.Sidebar.Open && s.Sidebar.Width < theme.SidebarMinWidth {
 		s.Sidebar.Width = theme.SidebarDefaultWidth
 	}
+	s.Touch(DomainSidebar)
 }
 
 // SetSidebarWidth clamps width to Nova's [224..330] bounds, snapping closed below 112px.
@@ -1416,10 +1449,12 @@ func (s *AppState) SetSidebarWidth(w float32) {
 	if w < theme.SidebarSnapCloseWidth {
 		s.Sidebar.Open = false
 		s.Sidebar.Width = theme.SidebarDefaultWidth
+		s.Touch(DomainSidebar)
 		return
 	}
 	s.Sidebar.Open = true
 	s.Sidebar.Width = clampFloat32(w, theme.SidebarMinWidth, theme.SidebarMaxWidth)
+	s.Touch(DomainSidebar)
 }
 
 // ToggleCommandPalette toggles the Cmd+K modal and resets its selection state.
@@ -1429,6 +1464,7 @@ func (s *AppState) ToggleCommandPalette(mode CommandPaletteMode) {
 	}
 	if s.CommandPalette.Open && s.CommandPalette.Mode == mode {
 		s.CommandPalette.Open = false
+		s.Touch(DomainPalette)
 		return
 	}
 	s.CommandPalette.Open = true
@@ -1439,12 +1475,14 @@ func (s *AppState) ToggleCommandPalette(mode CommandPaletteMode) {
 		s.CommandPalette.Query = ""
 	}
 	s.CommandPalette.SelectedIndex = 0
+	s.Touch(DomainPalette)
 }
 
 // CloseCommandPalette closes the Cmd+K modal.
 func (s *AppState) CloseCommandPalette() {
 	s.CommandPalette.Open = false
 	s.CommandPalette.SelectedIndex = 0
+	s.Touch(DomainPalette)
 }
 
 // OpenNewCaptainModal opens the global compact New Captain popup over any active view.
@@ -1453,6 +1491,7 @@ func (s *AppState) OpenNewCaptainModal() {
 		return
 	}
 	s.ShowNewCaptainModal = true
+	s.Touch(DomainModal)
 }
 
 // CloseNewCaptainModal closes the global compact New Captain popup.
@@ -1461,6 +1500,7 @@ func (s *AppState) CloseNewCaptainModal() {
 		return
 	}
 	s.ShowNewCaptainModal = false
+	s.Touch(DomainModal)
 }
 
 // OpenAddProjectModal opens the global unified Add Project dialog targeting
@@ -1474,6 +1514,7 @@ func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func
 	s.AddProjectModal.HostID = strings.TrimSpace(hostID)
 	s.AddProjectModal.InitialTab = strings.ToLower(strings.TrimSpace(initialTab))
 	s.AddProjectModal.OnCreated = onCreated
+	s.Touch(DomainModal)
 }
 
 // CloseAddProjectModal closes the global unified Add Project dialog and clears
@@ -1484,6 +1525,7 @@ func (s *AppState) CloseAddProjectModal() {
 	}
 	seq := s.AddProjectModal.OpenSeq
 	s.AddProjectModal = AddProjectModalState{OpenSeq: seq}
+	s.Touch(DomainModal)
 }
 
 // maxToasts caps how many toasts the bottom-right stack keeps.
@@ -1534,19 +1576,28 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 		}
 		s.Toasts = slices.Delete(s.Toasts, i, i+1)
 	}
+	s.Touch(DomainToasts)
 	return t.ID
 }
 
 // DismissToast removes a toast by ID.
 func (s *AppState) DismissToast(id string) {
+	before := len(s.Toasts)
 	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool { return t.ID == id })
+	if len(s.Toasts) != before {
+		s.Touch(DomainToasts)
+	}
 }
 
 // PruneExpiredToasts removes toasts whose ExpiresAt is before now.
 func (s *AppState) PruneExpiredToasts(now time.Time) {
+	before := len(s.Toasts)
 	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool {
 		return !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt)
 	})
+	if len(s.Toasts) != before {
+		s.Touch(DomainToasts)
+	}
 }
 
 // WorktreesForProject returns all cached non-archived worktrees belonging to projectID.
@@ -1572,9 +1623,11 @@ func (s *AppState) UpsertWorktree(wt protocol.Worktree) {
 		return (wt.ID != "" && c.ID == wt.ID) || (wt.Path != "" && c.Path == wt.Path)
 	}); idx >= 0 {
 		s.Worktrees[idx] = wt
+		s.Touch(DomainData)
 		return
 	}
 	s.Worktrees = append([]protocol.Worktree{wt}, s.Worktrees...)
+	s.Touch(DomainData)
 }
 
 // FindThread returns a pointer to the cached thread by ID (searching Threads and Captains).
@@ -1611,6 +1664,7 @@ func (s *AppState) UpsertThread(th protocol.Thread) {
 			s.Tabs[i].Title = th.Title
 		}
 	}
+	s.Touch(DomainThreads, DomainNav)
 }
 
 // RemoveThread removes thread id from Threads and Captains, clears its cached
@@ -1652,6 +1706,7 @@ func (s *AppState) RemoveThread(id string) {
 	} else if len(s.Tabs) == 0 {
 		s.NewTab(Route{Kind: RouteNew})
 	}
+	s.Touch(DomainThreads, DomainMessages, DomainNav)
 }
 
 // IsPendingLaunchID reports whether id is a client-side placeholder ID for an
@@ -1774,6 +1829,7 @@ func (s *AppState) StartPendingLaunch(pl *PendingLaunch) {
 	}
 
 	s.OpenOrFocusThread(pl.ID)
+	s.Touch(DomainThreads, DomainMessages, DomainNav)
 }
 
 // ApplySetupProgress updates an existing step by key on a PendingLaunch, or
@@ -1857,6 +1913,7 @@ func (s *AppState) ApplySetupProgress(launchID, stepKey, label, detail, phase, e
 			step.Error = strings.TrimSpace(errMsg)
 		}
 		step.Status = status
+		s.Touch(DomainThreads, DomainMessages)
 		return
 	}
 
@@ -1896,6 +1953,7 @@ func (s *AppState) ApplySetupProgress(launchID, stepKey, label, detail, phase, e
 		}
 	}
 	pl.Steps = slices.Insert(pl.Steps, insertAt, ns)
+	s.Touch(DomainThreads, DomainMessages)
 }
 
 // CompletePendingLaunch swaps the temporary pending placeholder ID to the real
@@ -1963,6 +2021,7 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 	for i := range s.ClosedTabs {
 		rewriteTab(&s.ClosedTabs[i])
 	}
+	s.Touch(DomainThreads, DomainMessages, DomainNav, DomainTiles)
 }
 
 // FailPendingLaunch marks pendingID as failed, records errMsg on the active
@@ -2027,6 +2086,7 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 			s.Captains[i].UpdatedAt = now
 		}
 	}
+	s.Touch(DomainThreads)
 }
 
 // DismissPendingLaunch removes a pending launch and its placeholder thread,
@@ -2065,6 +2125,7 @@ func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus
 			s.Captains[i].UpdatedAt = now
 		}
 	}
+	s.Touch(DomainThreads)
 }
 
 // LastUserMessageID returns the ID of the most recent user message cached for
@@ -2220,6 +2281,7 @@ func (s *AppState) UpsertNotification(n protocol.NotificationItem) {
 	if !n.Read && n.Kind == "error" {
 		s.pushNotificationToast(n)
 	}
+	s.Touch(DomainData)
 }
 
 // SyncNotifications replaces s.Notifications with a fresh server snapshot.
@@ -2250,6 +2312,7 @@ func (s *AppState) SyncNotifications(items []protocol.NotificationItem, toastNew
 				s.toastedNotifIDs[n.ID] = true
 			}
 		}
+		s.Touch(DomainData)
 		return
 	}
 	for _, n := range cloned {
@@ -2257,6 +2320,7 @@ func (s *AppState) SyncNotifications(items []protocol.NotificationItem, toastNew
 			s.UpsertNotification(n)
 		}
 	}
+	s.Touch(DomainData)
 }
 
 func (s *AppState) pushNotificationToast(n protocol.NotificationItem) {
@@ -2392,6 +2456,7 @@ func (s *AppState) OpenVisualArtifact(threadID, rawURL, title string) string {
 		s.PreviewURLs = make(map[string]string)
 	}
 	s.PreviewURLs[threadID] = targetURL
+	s.Touch(DomainData)
 	return s.OpenPaneTab(threadID, "", PaneTab{
 		Kind:       PanePreview,
 		Title:      cleanTitle,
@@ -2481,6 +2546,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	queue := make([]protocol.QueuedMessage, len(res.Queue))
 	copy(queue, res.Queue)
 	s.QueuedMessages[threadID] = queue
+	s.Touch(DomainMessages, DomainThreads)
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)
@@ -2503,6 +2569,7 @@ func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message)
 	merged = append(merged, existing...)
 	sortMessagesByCreatedAt(merged)
 	s.ActiveMessages[threadID] = merged
+	s.Touch(DomainMessages)
 }
 
 // ReconcileRuntimeRequests merges daemon runtime requests into ActiveRequests[threadID]
@@ -2546,6 +2613,7 @@ func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol
 
 	s.ActiveRequests[threadID] = merged
 	s.syncThreadAttention(threadID)
+	s.Touch(DomainMessages, DomainThreads)
 }
 
 // SyncPendingThreadFlags ensures every cached thread with pending ActiveRequests
@@ -2556,6 +2624,7 @@ func (s *AppState) SyncPendingThreadFlags() {
 			s.syncThreadAttention(tid)
 		}
 	}
+	s.Touch(DomainThreads)
 }
 
 func (s *AppState) syncThreadAttention(threadID string) {
@@ -2653,6 +2722,7 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 	} else if prefs.ThemeMode == "system" {
 		s.ClearCustomThemeColors()
 	}
+	s.Touch(DomainData, DomainSidebar, DomainTheme)
 }
 
 // ActiveBackgroundMode returns the normalized workspace canvas background mode,
@@ -2697,15 +2767,18 @@ func (s *AppState) ReseedWind() {
 	if s.WindSeed == 0 {
 		s.WindSeed = 1
 	}
+	s.Touch(DomainTheme)
 }
 
 // WakeWind increments WindWakeSeq so composer keystrokes gently wake the
-// animated wind background texture.
+// animated wind background texture. It wakes only TrackWindWake readers, and
+// does nothing while the wind background is off.
 func (s *AppState) WakeWind() {
-	if s == nil {
+	if s == nil || s.ActiveBackgroundMode() != theme.BgEffectWind {
 		return
 	}
 	s.WindWakeSeq++
+	s.ensureWindWakeSig().Set(s.WindWakeSeq)
 }
 
 // CLIUpdateKey returns the canonical map key ("hostId|provider") used by
@@ -2737,6 +2810,7 @@ func (s *AppState) ApplyCLIUpdates(updates []protocol.CLIUpdateStatus, _ bool) {
 	if len(s.OutdatedCLIUpdates()) == 0 {
 		s.ShowCLIUpdatePopup = false
 	}
+	s.Touch(DomainData)
 }
 
 // OutdatedCLIUpdates returns all cached CLIUpdateStatus entries with Available == true.
@@ -2806,19 +2880,20 @@ func (s *AppState) DismissCLIUpdatePopup() {
 		}
 	}
 	s.ShowCLIUpdatePopup = false
+	s.Touch(DomainData)
 }
 
 // ResolvedAccentColor returns the effective UI accent color for this AppState:
 // the curated Glitched swatch named by s.Accent when set, else s.AccentColor,
 // else Glitched's default Violet (#8b7cf6).
-func (s *AppState) ResolvedAccentColor() ui.Color {
+func (s *AppState) ResolvedAccentColor() style.Color {
 	if s == nil {
 		return theme.AccentByName(theme.DefaultAccentName)
 	}
 	if s.Accent != "" {
 		return theme.AccentByName(s.Accent)
 	}
-	if s.AccentColor != (ui.Color{}) {
+	if s.AccentColor != (style.Color{}) {
 		return s.AccentColor
 	}
 	return theme.AccentByName(theme.DefaultAccentName)
@@ -2834,13 +2909,22 @@ func (s *AppState) ResolvedThemeOverrides() theme.Overrides {
 	ov := theme.Overrides{
 		Accent: s.ResolvedAccentColor(),
 	}
-	if s.BackgroundColor != (ui.Color{}) && theme.IsColorDark(s.BackgroundColor) == s.DarkMode {
+	if s.BackgroundColor != (style.Color{}) && theme.IsColorDark(s.BackgroundColor) == s.DarkMode {
 		ov.Background = s.BackgroundColor
 	}
-	if s.SurfaceColor != (ui.Color{}) && theme.IsColorDark(s.SurfaceColor) == s.DarkMode {
+	if s.SurfaceColor != (style.Color{}) && theme.IsColorDark(s.SurfaceColor) == s.DarkMode {
 		ov.Surface = s.SurfaceColor
 	}
 	return ov
+}
+
+// ThemeColors returns the accent and the custom background and surface as
+// set, for either appearance: theme.PaletteFor keeps those that suit it.
+func (s *AppState) ThemeColors() theme.Overrides {
+	if s == nil {
+		return theme.Overrides{Accent: theme.AccentByName(theme.DefaultAccentName)}
+	}
+	return theme.Overrides{Accent: s.ResolvedAccentColor(), Background: s.BackgroundColor, Surface: s.SurfaceColor}
 }
 
 // HasCustomThemeColors reports whether a custom or preset background or
@@ -2849,7 +2933,7 @@ func (s *AppState) HasCustomThemeColors() bool {
 	if s == nil {
 		return false
 	}
-	return s.BackgroundColor != (ui.Color{}) || s.SurfaceColor != (ui.Color{})
+	return s.BackgroundColor != (style.Color{}) || s.SurfaceColor != (style.Color{})
 }
 
 // ClearCustomThemeColors removes active background and surface overrides,
@@ -2858,10 +2942,11 @@ func (s *AppState) ClearCustomThemeColors() {
 	if s == nil {
 		return
 	}
-	s.BackgroundColor = ui.Color{}
-	s.SurfaceColor = ui.Color{}
+	s.BackgroundColor = style.Color{}
+	s.SurfaceColor = style.Color{}
 	s.BackgroundHex = ""
 	s.SurfaceHex = ""
+	s.Touch(DomainTheme)
 }
 
 // SetThemeMode updates ThemeMode ("system" | "light" | "dark") and clears any
@@ -2892,14 +2977,15 @@ func (s *AppState) SetThemeMode(mode string) {
 			}
 		}
 	}
+	s.Touch(DomainTheme)
 }
 
 func (s *AppState) clearConflictingThemeColors(targetDark bool) {
 	conflict := false
-	if s.BackgroundColor != (ui.Color{}) && theme.IsColorDark(s.BackgroundColor) != targetDark {
+	if s.BackgroundColor != (style.Color{}) && theme.IsColorDark(s.BackgroundColor) != targetDark {
 		conflict = true
 	}
-	if s.SurfaceColor != (ui.Color{}) && theme.IsColorDark(s.SurfaceColor) != targetDark {
+	if s.SurfaceColor != (style.Color{}) && theme.IsColorDark(s.SurfaceColor) != targetDark {
 		conflict = true
 	}
 	if !conflict {
@@ -2925,6 +3011,7 @@ func (s *AppState) ApplyThemePreset(preset theme.Preset) {
 		s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
 		s.Preferences.ThemeMode = "dark"
 		s.Preferences.ActiveThemeID = theme.DefaultThemePresetID
+		s.Touch(DomainTheme)
 		return
 	}
 	s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
@@ -2932,6 +3019,7 @@ func (s *AppState) ApplyThemePreset(preset theme.Preset) {
 	if preset.ID != "" {
 		s.Preferences.ActiveThemeID = preset.ID
 	}
+	s.Touch(DomainTheme)
 }
 
 // ApplyThemePresetByID resolves id against theme.BuiltInPresets and
@@ -2951,15 +3039,18 @@ func (s *AppState) ApplyThemePresetByID(id string) bool {
 		s.ClearCustomThemeColors()
 		s.Accent = theme.DefaultAccentName
 		s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+		s.Touch(DomainTheme)
 		return true
 	}
 	if preset, ok := theme.FindBuiltInPreset(trimmed); ok {
 		s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
+		s.Touch(DomainTheme)
 		return true
 	}
 	for _, ct := range s.CustomThemes {
 		if strings.EqualFold(strings.TrimSpace(ct.ID), trimmed) {
 			s.applyThemeTokens(ct.Appearance, ct.Tokens["accent"], ct.Tokens["background"], ct.Tokens["surface"])
+			s.Touch(DomainTheme)
 			return true
 		}
 	}
@@ -2974,10 +3065,12 @@ func (s *AppState) UpsertCustomTheme(ct protocol.CustomTheme) {
 	for i := range s.CustomThemes {
 		if s.CustomThemes[i].ID == ct.ID {
 			s.CustomThemes[i] = ct
+			s.Touch(DomainTheme)
 			return
 		}
 	}
 	s.CustomThemes = append(s.CustomThemes, ct)
+	s.Touch(DomainTheme)
 }
 
 func (s *AppState) applyThemeTokens(appearance, accentHex, bgHex, surfaceHex string) {
@@ -2997,14 +3090,14 @@ func (s *AppState) applyThemeTokens(appearance, accentHex, bgHex, surfaceHex str
 		s.BackgroundColor = col
 		s.BackgroundHex = strings.TrimSpace(bgHex)
 	} else {
-		s.BackgroundColor = ui.Color{}
+		s.BackgroundColor = style.Color{}
 		s.BackgroundHex = ""
 	}
 	if col, ok := theme.ParseHex(surfaceHex); ok {
 		s.SurfaceColor = col
 		s.SurfaceHex = strings.TrimSpace(surfaceHex)
 	} else {
-		s.SurfaceColor = ui.Color{}
+		s.SurfaceColor = style.Color{}
 		s.SurfaceHex = ""
 	}
 }
@@ -3053,6 +3146,7 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 	if s.OnHint != nil {
 		s.OnHint(h)
 	}
+	s.Touch(DomainData, DomainThreads)
 }
 
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into
@@ -3074,6 +3168,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 			s.LastEventSeq = d.Seq
 		}
 		s.applyDelta(d)
+		s.Touch(DomainMessages, DomainThreads)
 	}
 }
 
@@ -3446,6 +3541,7 @@ func (s *AppState) SetPromptSuggestion(tid string, sug *protocol.PromptSuggestio
 	}
 	if sug == nil || strings.TrimSpace(sug.Text) == "" {
 		delete(s.PromptSuggestions, tid)
+		s.Touch(DomainMessages)
 		return
 	}
 	if s.PromptSuggestions == nil {
@@ -3454,6 +3550,7 @@ func (s *AppState) SetPromptSuggestion(tid string, sug *protocol.PromptSuggestio
 	cp := *sug
 	cp.ThreadID = tid
 	s.PromptSuggestions[tid] = cp
+	s.Touch(DomainMessages)
 }
 
 // DismissPromptSuggestion marks the current prompt suggestion for tid as
@@ -3474,6 +3571,7 @@ func (s *AppState) DismissPromptSuggestion(tid string) {
 	} else {
 		s.DismissedPromptSuggestions[tid] = "__any__"
 	}
+	s.Touch(DomainMessages)
 }
 
 // ActivePromptSuggestion returns the active predicted prompt for tid when

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -41,18 +42,18 @@ const (
 )
 
 var (
-	activityTintInbox   = ui.Hex("#a78bfa")
-	activityTintWorking = ui.Hex("#60a5fa")
-	activityTintSnooze  = ui.Hex("#fbbf24")
-	activityTintSettle  = ui.Hex("#4ade80")
-	activityTintBack    = ui.Hex("#60a5fa")
+	activityTintInbox   = s.Hex("#a78bfa")
+	activityTintWorking = s.Hex("#60a5fa")
+	activityTintSnooze  = s.Hex("#fbbf24")
+	activityTintSettle  = s.Hex("#4ade80")
+	activityTintBack    = s.Hex("#60a5fa")
 
-	gagConfettiColors = []ui.Color{
-		ui.Hex("#4ade80"),
-		ui.Hex("#facc15"),
-		ui.Hex("#f472b6"),
-		ui.Hex("#60a5fa"),
-		ui.Hex("#ffffff"),
+	gagConfettiColors = []s.Color{
+		s.Hex("#4ade80"),
+		s.Hex("#facc15"),
+		s.Hex("#f472b6"),
+		s.Hex("#60a5fa"),
+		s.Hex("#ffffff"),
 	}
 )
 
@@ -77,10 +78,32 @@ func (fx rowGagFx) holding(now time.Time) bool {
 type sidebarActivityStateKey struct{}
 
 // sidebarActivityState holds per-sidebar Activity gag animations and open snooze popover ID.
-// Stored in ui.Local on the sidebar container; strictly plain Go values (mygo vet safe).
 type sidebarActivityState struct {
-	rowFx     map[string]rowGagFx
-	snoozeFor string
+	rowFx       map[string]rowGagFx
+	snoozeFor   *ui.Signal[string]
+	version     *ui.Signal[uint64]
+	timerCancel func()
+}
+
+func newSidebarActivityState() *sidebarActivityState {
+	return &sidebarActivityState{
+		rowFx:     make(map[string]rowGagFx),
+		snoozeFor: ui.NewSignal(""),
+		version:   ui.NewSignal(uint64(0)),
+	}
+}
+
+func (act *sidebarActivityState) bump() {
+	if act != nil && act.version != nil {
+		act.version.Update(func(v uint64) uint64 { return v + 1 })
+	}
+}
+
+func (act *sidebarActivityState) stopTimer() {
+	if act != nil && act.timerCancel != nil {
+		act.timerCancel()
+		act.timerCancel = nil
+	}
 }
 
 func newRowGag(kind gagKind, at time.Time, from activityCategory) rowGagFx {
@@ -97,7 +120,8 @@ func newRowGag(kind gagKind, at time.Time, from activityCategory) rowGagFx {
 }
 
 // playGag starts a Glitched micro-animation on threadID unless ReduceMotion is active.
-func playGag(c *ui.Context, act *sidebarActivityState, threadID string, kind gagKind, from activityCategory) {
+func playGag(act *sidebarActivityState, threadID string, kind gagKind, from activityCategory) {
+	c := ui.Current()
 	if c == nil || act == nil || threadID == "" || c.Preferences().ReduceMotion {
 		return
 	}
@@ -105,29 +129,30 @@ func playGag(c *ui.Context, act *sidebarActivityState, threadID string, kind gag
 		act.rowFx = make(map[string]rowGagFx)
 	}
 	act.rowFx[threadID] = newRowGag(kind, c.Now(), from)
-	c.AnimationFrame()
+	act.bump()
+	pruneAndScheduleGags(c, act, c.Now())
 }
 
-// activeGag returns the currently playing gag for threadID, pruning finished gags.
+// activeGag returns the currently playing gag for threadID.
 func activeGag(act *sidebarActivityState, threadID string, now time.Time) (rowGagFx, bool) {
 	if act == nil || len(act.rowFx) == 0 || threadID == "" {
 		return rowGagFx{}, false
 	}
 	fx, ok := act.rowFx[threadID]
-	if !ok {
-		return rowGagFx{}, false
-	}
-	if fx.done(now) {
-		delete(act.rowFx, threadID)
+	if !ok || fx.done(now) {
 		return rowGagFx{}, false
 	}
 	return fx, true
 }
 
-// pruneAndScheduleGags drops expired gags and requests a wakeup frame when a gag's
+// pruneAndScheduleGags drops expired gags and schedules a wakeup timer when a gag's
 // hold or animation ends so rows transition cleanly between Activity buckets.
 func pruneAndScheduleGags(c *ui.Context, act *sidebarActivityState, now time.Time) {
-	if c == nil || act == nil || len(act.rowFx) == 0 {
+	if act == nil {
+		return
+	}
+	act.stopTimer()
+	if len(act.rowFx) == 0 {
 		return
 	}
 	var soonest time.Duration
@@ -146,14 +171,17 @@ func pruneAndScheduleGags(c *ui.Context, act *sidebarActivityState, now time.Tim
 			soonest = rem
 		}
 	}
-	if soonest > 0 {
-		c.After(soonest)
+	if soonest > 0 && c != nil {
+		act.timerCancel = c.After(soonest, func() {
+			act.timerCancel = nil
+			pruneAndScheduleGags(c, act, c.Now())
+			act.bump()
+		})
 	}
 }
 
 func gagRunOpts(fx rowGagFx) ui.KeyframeOptions {
 	return ui.KeyframeOptions{
-		Run:   uint64(fx.at.UnixNano()),
 		Delay: fx.delay,
 	}
 }
@@ -163,13 +191,13 @@ func applyRowGag(r ui.Element, fx rowGagFx) {
 	if fx.kind != gagUndo {
 		return
 	}
-	y := r.Keyframes("boing-y", []ui.Keyframe{
+	y := ui.Keyframes([]ui.Keyframe{
 		{Value: -14},
 		{At: 340 * time.Millisecond, Value: 5, Ease: theme.EaseOut},
 		{At: 560 * time.Millisecond, Value: -2.5, Ease: theme.EaseInOut},
 		{At: 800 * time.Millisecond, Value: 0, Ease: theme.EaseInOut},
 	}, gagRunOpts(fx))
-	r.Translate(0, y)
+	r.Style(s.Y(y.Get))
 }
 
 // applyTileGag animates the row's tile: nodding off for Snooze, squashing with relief
@@ -177,99 +205,101 @@ func applyRowGag(r ui.Element, fx rowGagFx) {
 func applyTileGag(tile ui.Element, fx rowGagFx) {
 	switch fx.kind {
 	case gagSnooze:
-		deg := tile.Keyframes("nod", []ui.Keyframe{
+		deg := ui.Keyframes([]ui.Keyframe{
 			{Value: 0},
 			{At: 250 * time.Millisecond, Value: -18, Ease: theme.EaseInOut},
 			{At: 420 * time.Millisecond, Value: -9, Ease: theme.EaseInOut},
 			{At: 600 * time.Millisecond, Value: -22, Ease: theme.EaseInOut},
 		}, gagRunOpts(fx))
-		dim := tile.Keyframes("drowsy", []ui.Keyframe{
+		dim := ui.Keyframes([]ui.Keyframe{
 			{Value: 1},
 			{At: 300 * time.Millisecond, Value: 0.55, Ease: theme.EaseOut},
 		}, gagRunOpts(fx))
-		tile.TransformOrigin(0.5, 1).Rotate(deg).Opacity(dim)
+		tile.Style(s.Origin(0.5, 1), s.Rotate(deg.Get), ui.LiveOpacity(dim))
 
 	case gagSettle:
-		sx := tile.Keyframes("phew-x", []ui.Keyframe{
+		sx := ui.Keyframes([]ui.Keyframe{
 			{Value: 1},
 			{At: 120 * time.Millisecond, Value: 1.3, Ease: theme.EaseOut},
 			{At: 290 * time.Millisecond, Value: 0.88, Ease: theme.EaseInOut},
 			{At: 520 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
 		}, gagRunOpts(fx))
-		sy := tile.Keyframes("phew-y", []ui.Keyframe{
+		sy := ui.Keyframes([]ui.Keyframe{
 			{Value: 1},
 			{At: 120 * time.Millisecond, Value: 0.75, Ease: theme.EaseOut},
 			{At: 290 * time.Millisecond, Value: 1.12, Ease: theme.EaseInOut},
 			{At: 520 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
 		}, gagRunOpts(fx))
-		tile.TransformOrigin(0.5, 1).Scale(sx, sy)
+		tile.Style(s.Origin(0.5, 1), s.ScaleX(sx.Get), s.ScaleY(sy.Get))
 
 	case gagUndo:
-		deg := tile.Keyframes("rewind", []ui.Keyframe{
+		deg := ui.Keyframes([]ui.Keyframe{
 			{Value: 0},
 			{At: 800 * time.Millisecond, Value: -360, Ease: theme.EaseOut},
 		}, gagRunOpts(fx))
-		tile.Rotate(deg)
+		tile.Style(s.Rotate(deg.Get))
 	}
 }
 
 // renderFloatGag renders Glitched's floating gag glyphs (staggered italic z's,
 // italic "phew.", or "jk!") positioned above the row's tile.
-func renderFloatGag(c *ui.Context, fx rowGagFx) {
+func renderFloatGag(fx rowGagFx) {
 	switch fx.kind {
 	case gagSnooze:
 		for i, size := range []float32{10, 13, 16} {
 			delay := time.Duration(i) * 150 * time.Millisecond
-			z := ui.Text(c.Key(fmt.Sprintf("gag-z-%d", i)), "z").
-				FontSize(size).
-				FontWeight(800).
-				Italic().
-				TextColor(activityTintSnooze).
-				NoWrap().
-				Absolute().
-				Left(18).
-				Top(-4).
-				PassThrough()
 			opts := gagRunOpts(fx)
 			opts.Delay += delay
-			k := z.Keyframes("rise", []ui.Keyframe{
+			k := ui.Keyframes([]ui.Keyframe{
 				{Value: 0},
 				{At: 600 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
 			}, opts)
-			sway := 2.5 * float32(math.Sin(float64(k)*math.Pi*2))
-			z.Translate(26*k+7*float32(i), -12*k-3*float32(i)+sway).
-				Opacity(gagRiseFade(k))
+			idx := float32(i)
+			ui.Text("z").Key(fmt.Sprintf("gag-z-%d", i)).
+				Style(
+					s.FontSize(size), s.FontWeight(800), s.Italic(true), s.TextColor(activityTintSnooze),
+					s.NoWrap(true), s.Position(s.Absolute), s.Left(18), s.Top(-4),
+					s.X(func() float32 { return 26*k.Get() + 7*idx }),
+					s.Y(func() float32 {
+						kv := k.Get()
+						sway := 2.5 * float32(math.Sin(float64(kv)*math.Pi*2))
+						return -12*kv - 3*idx + sway
+					}),
+					s.Opacity(func() float32 { return gagRiseFade(k.Get()) }),
+				).
+				PassThrough(true)
 		}
 	case gagSettle:
-		renderFloatGagWord(c, fx, "phew.", activityTintSettle, true, gagSettleLife)
+		renderFloatGagWord(fx, "phew.", activityTintSettle, true, gagSettleLife)
 	case gagUndo:
-		renderFloatGagWord(c, fx, "jk!", activityTintBack, false, gagUndoLife)
+		renderFloatGagWord(fx, "jk!", activityTintBack, false, gagUndoLife)
 	}
 }
 
-func renderFloatGagWord(c *ui.Context, fx rowGagFx, word string, col ui.Color, italic bool, life time.Duration) {
-	w := ui.Text(c.Key("gag-word-"+word), word).
-		FontSize(11).
-		FontWeight(700).
-		TextColor(col).
-		NoWrap().
-		Absolute().
-		Left(22).
-		Top(-8).
-		PassThrough()
-	if italic {
-		w.Italic()
-	}
-	k := w.Keyframes("float", []ui.Keyframe{
+func renderFloatGagWord(fx rowGagFx, word string, col s.Color, italic bool, life time.Duration) {
+	k := ui.Keyframes([]ui.Keyframe{
 		{Value: 0},
 		{At: life, Value: 1, Ease: theme.EaseOut},
 	}, gagRunOpts(fx))
-	pop := w.Keyframes("pop", []ui.Keyframe{
+	pop := ui.Keyframes([]ui.Keyframe{
 		{Value: 0.6},
 		{At: 200 * time.Millisecond, Value: 1.15, Ease: theme.EaseOut},
 		{At: 380 * time.Millisecond, Value: 1, Ease: theme.EaseInOut},
 	}, gagRunOpts(fx))
-	w.TransformOrigin(0, 1).Scale(pop, pop).Translate(0, -14*k).Opacity(gagRiseFade(k))
+	ui.Text(word).Key("gag-word-"+word).
+		Style(
+			s.FontSize(11), s.FontWeight(700), s.Italic(italic), s.TextColor(col),
+			s.NoWrap(true), s.Position(s.Absolute), s.Left(22), s.Top(-8),
+			s.Origin(0, 1),
+			ui.Transforms(func() []s.Transform {
+				return []s.Transform{
+					{Scale: pop.Get()},
+					{Y: -14 * k.Get()},
+				}
+			}),
+			s.Opacity(func() float32 { return gagRiseFade(k.Get()) }),
+		).
+		PassThrough(true)
 }
 
 // applyBurstGag sprays Glitched's confetti particles out of the tile on Settle.
@@ -284,7 +314,7 @@ func applyBurstGag(wrap ui.Element, fx rowGagFx) {
 			return
 		}
 		theme.DrawConfettiBurst(p, r.X+r.W/2, r.Y+r.H/2, 8, 26, k, gagConfettiColors)
-		p.AnimationFrame()
+		p.RepaintNext()
 	})
 }
 

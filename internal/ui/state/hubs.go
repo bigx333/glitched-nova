@@ -109,6 +109,7 @@ func (s *AppState) ApplyHubProfiles(list []HubProfileView, activeID string) {
 	} else if !foundActive && s.ActiveHub.ID == "" {
 		s.ActiveHub = DefaultLocalHubProfile()
 	}
+	s.Touch(DomainData, DomainConnection)
 }
 
 // ResetForHubSwitch clears all hub-scoped domain caches and open tabs before
@@ -184,6 +185,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Tabs = nil
 	s.ActiveTabID = ""
 	s.NewTab(Route{Kind: RouteNew})
+	s.Notify()
 }
 
 // RefreshHubs queries s.Hubs.ListHubs and dispatches updates to SavedHubs and

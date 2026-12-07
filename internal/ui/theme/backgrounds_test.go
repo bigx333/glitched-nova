@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
@@ -132,17 +133,17 @@ func TestBackgroundEffectCatalogAndNormalization(t *testing.T) {
 	}
 
 	normCases := map[string]string{
-		"":         theme.BgEffectWind,
-		"   ":      theme.BgEffectWind,
-		"unknown":  theme.BgEffectWind,
-		"none":     theme.BgEffectColor,
-		"NONE":     theme.BgEffectColor,
-		"color":    theme.BgEffectColor,
-		"wind":     theme.BgEffectWind,
-		"Aurora":   theme.BgEffectAurora,
-		"  dots ":  theme.BgEffectDots,
-		"STARS":    theme.BgEffectStars,
-		"image":    theme.BgEffectImage,
+		"":        theme.BgEffectWind,
+		"   ":     theme.BgEffectWind,
+		"unknown": theme.BgEffectWind,
+		"none":    theme.BgEffectColor,
+		"NONE":    theme.BgEffectColor,
+		"color":   theme.BgEffectColor,
+		"wind":    theme.BgEffectWind,
+		"Aurora":  theme.BgEffectAurora,
+		"  dots ": theme.BgEffectDots,
+		"STARS":   theme.BgEffectStars,
+		"image":   theme.BgEffectImage,
 	}
 	for in, want := range normCases {
 		if got := theme.NormalizeBackgroundEffect(in); got != want {
@@ -154,9 +155,9 @@ func TestBackgroundEffectCatalogAndNormalization(t *testing.T) {
 func TestDrawBackgroundEffectsAndReduceMotion(t *testing.T) {
 	renderCanvas := func(dark bool, effect string, reduceMotion bool, px, py float32) (*image.RGBA, bool) {
 		var animating bool
-		tt := ui.NewTester(func(c *ui.Context) {
-			pal := theme.ApplyTheme(c, dark, theme.AccentByName("Violet"))
-			ui.Box(c).Fill().Background(pal.Canvas).Draw(func(p *ui.Painter, r ui.Rect) {
+		tt := ui.NewTester(func() {
+			pal := theme.ApplyTheme(dark, theme.AccentByName("Violet"))
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Canvas)).Draw(func(p *ui.Painter, r ui.Rect) {
 				animating = theme.DrawBackgroundEffect(p, r, effect, pal, reduceMotion, px, py)
 			})
 		}, 360, 240)
@@ -245,11 +246,11 @@ func TestDrawBackgroundEffectsAndReduceMotion(t *testing.T) {
 	}
 
 	// Nil painter / zero rect / NaN pointer safety.
-	if theme.DrawBackgroundEffect(nil, ui.Rect{W: 100, H: 100}, theme.BgEffectAurora, theme.DarkPalette(ui.Color{}), false, 0, 0) {
+	if theme.DrawBackgroundEffect(nil, ui.Rect{W: 100, H: 100}, theme.BgEffectAurora, theme.DarkPalette(style.Color{}), false, 0, 0) {
 		t.Fatal("nil painter must return false")
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, _ ui.Rect) {
 			if theme.DrawBackgroundEffect(p, ui.Rect{}, theme.BgEffectAurora, theme.Palette{}, false, float32(math.NaN()), float32(math.Inf(1))) {
 				t.Error("zero rect must return false")
 			}
@@ -358,10 +359,10 @@ func TestRenderBackgroundImageScrimAndFallback(t *testing.T) {
 	writeTestPNG(t, pngPath, 64, 64, color.RGBA{R: 240, G: 40, B: 200, A: 255})
 
 	renderWithOpacity := func(dark bool, path string, opacity float32) *image.RGBA {
-		tt := ui.NewTester(func(c *ui.Context) {
-			pal := theme.ApplyTheme(c, dark, theme.AccentByName("Violet"))
-			ui.Box(c).Fill().Background(pal.Canvas).Children(func() {
-				theme.RenderBackgroundImage(c, path, opacity, pal)
+		tt := ui.NewTester(func() {
+			pal := theme.ApplyTheme(dark, theme.AccentByName("Violet"))
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Canvas)).Children(func() {
+				theme.RenderBackgroundImage(path, opacity, pal)
 			})
 		}, 160, 120)
 		return tt.Image()
@@ -397,14 +398,9 @@ func TestRenderBackgroundImageScrimAndFallback(t *testing.T) {
 
 	// Missing/empty path must degrade safely to pure canvas without crashing.
 	missingDark := renderWithOpacity(true, filepath.Join(dir, "nope.png"), 0.5)
-	wantCanvas := theme.DarkPalette(ui.Color{}).Canvas
+	wantCanvas := theme.DarkPalette(style.Color{}).Canvas
 	gotCanvas := missingDark.RGBAAt(80, 60)
 	if gotCanvas.R != wantCanvas.R || gotCanvas.G != wantCanvas.G || gotCanvas.B != wantCanvas.B {
 		t.Fatalf("missing wallpaper pixel = %+v, want pure dark canvas %+v", gotCanvas, wantCanvas)
-	}
-
-	// Nil context must be a safe zero-element no-op.
-	if el := theme.RenderBackgroundImage(nil, pngPath, 0.5, theme.DarkPalette(ui.Color{})); el.Valid() {
-		t.Fatal("expected invalid zero element when context is nil")
 	}
 }

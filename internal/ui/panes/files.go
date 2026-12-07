@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -24,22 +25,23 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// --- PaneFiles (Workspace + Drive file tree with ui.Outline) ---
+// --- PaneFiles (Workspace + Drive file tree with ui.Tree) ---
 
 type filesPaneState struct {
-	outline       ui.OutlineState[string]
-	selectedIdx   int
-	filter        string
-	filterHandle  ui.Handle
-	showNewFile   bool
-	newFilePath   string
-	newFileHandle ui.Handle
+	expanded      *ui.Set[string]
+	selected      *ui.Signal[string]
+	treeRev       *ui.Signal[uint64]
+	filter        *ui.Signal[string]
+	filterHandle  ui.Element
+	showNewFile   *ui.Signal[bool]
+	newFilePath   *ui.Signal[string]
+	newFileHandle ui.Element
 
 	rootPath string
 	hostID   string
-	loading  bool
-	loaded   bool
-	errMsg   string
+	loading  *ui.Signal[bool]
+	loaded   *ui.Signal[bool]
+	errMsg   *ui.Signal[string]
 
 	// Workspace entries keyed by normalized relative path.
 	entries      map[string]protocol.FileEntry
@@ -56,12 +58,18 @@ func (m *Manager) filesStateFor(key string) *filesPaneState {
 		return s
 	}
 	s := &filesPaneState{
-		selectedIdx: -1,
+		expanded:    ui.NewSet[string](),
+		selected:    ui.NewSignal(""),
+		treeRev:     ui.NewSignal(uint64(0)),
+		filter:      ui.NewSignal(""),
+		showNewFile: ui.NewSignal(false),
+		newFilePath: ui.NewSignal(""),
+		loading:     ui.NewSignal(false),
+		loaded:      ui.NewSignal(false),
+		errMsg:      ui.NewSignal(""),
 		entries:     make(map[string]protocol.FileEntry),
 		children:    make(map[string][]string),
 	}
-	s.outline.List.Selected = &s.selectedIdx
-	s.outline.Indent = 14
 	m.fileTrees[key] = s
 	return s
 }
@@ -71,9 +79,9 @@ func (m *Manager) filesStateFor(key string) *filesPaneState {
 func (m *Manager) SetFilesEntries(threadID, tabID, rootPath string, entries []protocol.FileEntry) {
 	fs := m.filesStateFor(paneKey(threadID, tabID))
 	fs.rootPath = rootPath
-	fs.loaded = true
-	fs.loading = false
-	fs.errMsg = ""
+	fs.loaded.Set(true)
+	fs.loading.Set(false)
+	fs.errMsg.Set("")
 	fs.rebuildTree(entries)
 }
 
@@ -136,18 +144,18 @@ func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
 		sortPaths(kids)
 		fs.children[parent] = kids
 		if fs.entries[parent].IsDir {
-			fs.outline.Open.Add(parent)
+			fs.expanded.Add(parent)
 		}
 	}
-	fs.outline.Generation++
+	fs.treeRev.Set(fs.treeRev.Peek() + 1)
 }
 
-func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, hostID, rootPath string) {
-	if fs.loading {
+func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPaneState, hostID, rootPath string) {
+	if fs.loading.Peek() {
 		return
 	}
-	fs.loading = true
-	fs.errMsg = ""
+	fs.loading.Set(true)
+	fs.errMsg.Set("")
 	fs.rootPath = rootPath
 	fs.hostID = hostID
 	backend := st.Backend
@@ -178,11 +186,11 @@ func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, hostID, 
 			}
 		}
 
-		m.postUI(st, func() {
-			fs.loading = false
-			fs.loaded = true
+		m.postUICtx(c, st, func() {
+			fs.loading.Set(false)
+			fs.loaded.Set(true)
 			if loadErr != nil {
-				fs.errMsg = loadErr.Error()
+				fs.errMsg.Set(loadErr.Error())
 				return
 			}
 			fs.rebuildTree(entries)
@@ -237,63 +245,83 @@ func scanLocalEntries(root string, maxDepth, maxItems int) ([]protocol.FileEntry
 	return out, nil
 }
 
-func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
+	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	fs := m.filesStateFor(key)
-	rootPath := workspaceRootForThread(st, threadID)
-	hostID := resolveThreadHostID(st, threadID)
-	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
-	if fs.rootPath == "" && rootPath != "" {
-		fs.rootPath = rootPath
-	}
 
-	rootChanged := rootPath != "" && fs.rootPath != rootPath
-	hostChanged := hostID != fs.hostID && (hostID != "" || fs.hostID != "")
-	if (!fs.loaded || rootChanged || hostChanged) && !fs.loading {
-		m.loadFilesTree(st, fs, hostID, rootPath)
+	type filesTargetKey struct {
+		rootPath string
+		hostID   string
+		rev      uint64
 	}
+	ui.Watch(func() filesTargetKey {
+		rev := st.Track(state.DomainThreads, state.DomainData)
+		return filesTargetKey{
+			rootPath: workspaceRootForThread(st, threadID),
+			hostID:   resolveThreadHostID(st, threadID),
+			rev:      rev,
+		}
+	}, func(cur, _ filesTargetKey) {
+		if fs.rootPath == "" && cur.rootPath != "" {
+			fs.rootPath = cur.rootPath
+		}
+		rootChanged := cur.rootPath != "" && fs.rootPath != cur.rootPath
+		hostChanged := cur.hostID != fs.hostID && (cur.hostID != "" || fs.hostID != "")
+		if (!fs.loaded.Peek() || rootChanged || hostChanged) && !fs.loading.Peek() {
+			m.loadFilesTree(c, st, fs, cur.hostID, cur.rootPath)
+		}
+	})
 
-	root := ui.Column(c.Key("pane-files-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	isRemoteMemo := ui.NewMemo(func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		hostID := resolveThreadHostID(st, threadID)
+		return st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
+	})
+
+	root := ui.Column().Key("pane-files-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	root.Children(func() {
 		// Top toolbar: live filter + New File + Refresh + (local only) Finder + External Editor
-		paneToolbar(c, "files-bar-"+key, func() {
-			filter := ui.Row(c.Key("files-filter-box-" + key)).Grow(1).AlignItems(ui.Center).Gap(theme.Space6)
-			theme.FieldFrame(filter, p, theme.SizeCompact, filter.FocusWithin()).Children(func() {
-				theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
-				theme.Field(c.Key("files-filter-"+key), &fs.filter, theme.FieldSpec{Size: theme.SizeCompact, Bare: true}).
-					Bind(&fs.filterHandle).
-					Placeholder("Filter files...").
-					Grow(1)
+		paneToolbar("files-bar-"+key, func() {
+			filter := ui.Row().Key("files-filter-box-"+key).Style(style.Grow(1), style.Align(style.Center), style.Gap(theme.Space6))
+			theme.FieldFrame(filter, theme.Current(), theme.SizeCompact).Children(func() {
+				theme.Icon("magnifyingglass", 12, style.Palette.TextMuted)
+				inp := theme.Field(fs.filter, theme.FieldSpec{Size: theme.SizeCompact, Bare: true}).
+					Placeholder("Filter files...")
+				inp.Key("files-filter-"+key).
+					Ref(&fs.filterHandle).
+					Style(style.Grow(1))
 			})
 
-			paneIconButton(c, "files-new-"+key, "plus", "New", fs.showNewFile).OnClick(func() {
-				fs.showNewFile = !fs.showNewFile
-				if fs.showNewFile {
-					fs.newFileHandle.Focus(c)
-				}
-			})
-			paneIconButton(c, "files-refresh-"+key, "arrow.clockwise", "Refresh file tree", false).
-				OnClick(func() {
-					m.loadFilesTree(st, fs, hostID, rootPath)
+			ui.DynamicOn(fs.showNewFile.Get, func(open bool) {
+				paneIconButton("files-new-"+key, "plus", "New", open).OnClick(func() {
+					next := !fs.showNewFile.Peek()
+					fs.showNewFile.Set(next)
+					if next {
+						ui.Flush()
+						fs.newFileHandle.Focus()
+					}
 				})
-			if !isRemote {
-				paneIconButton(c, "files-finder-"+key, "folder", "Reveal in Finder", false).
+			})
+			paneIconButton("files-refresh-"+key, "arrow.clockwise", "Refresh file tree", false).
+				OnClick(func() {
+					m.loadFilesTree(c, st, fs, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+				})
+			ui.Show(func() bool { return !isRemoteMemo.Get() }, func() {
+				paneIconButton("files-finder-"+key, "folder", "Reveal in Finder", false).
 					OnClick(func() {
-						target := selectedAbsPath(fs, rootPath)
+						target := selectedAbsPath(fs, workspaceRootForThread(st, threadID))
 						if target != "" {
 							mygo.Shell.ShowItemInFolder(target)
 						} else {
 							st.PushToast(state.ToastInfo, "Reveal in Finder", "No local workspace path available.")
 						}
 					})
-				paneIconButton(c, "files-ext-"+key, "arrow.up.forward.square", "Open in External Editor", false).
+				paneIconButton("files-ext-"+key, "arrow.up.forward.square", "Open in External Editor", false).
 					OnClick(func() {
-						target := selectedAbsPath(fs, rootPath)
+						target := selectedAbsPath(fs, workspaceRootForThread(st, threadID))
 						if target == "" {
 							return
 						}
@@ -303,30 +331,25 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 							_ = mygo.Shell.OpenPath(target)
 						}
 					})
-			}
+			})
 		})
-		theme.Divider(c)
+		theme.Divider()
 
 		// Optional inline New File bar
-		if fs.showNewFile {
-			ui.Row(c.Key("files-new-row-"+key)).
-				FillWidth().
-				Padding(theme.Space6, theme.Space8).
-				Gap(theme.Space6).
-				AlignItems(ui.Center).
+		ui.Show(fs.showNewFile, func() {
+			ui.Row().Key("files-new-row-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
 				Children(func() {
-					inp := theme.Field(c.Key("files-new-in-"+key), &fs.newFilePath, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
-						Bind(&fs.newFileHandle).
-						Placeholder("path/to/file.go").
-						Label("New file path").
-						Grow(1)
 					createFn := func() {
-						rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(fs.newFilePath)), "/")
+						rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(fs.newFilePath.Peek())), "/")
 						if rel == "" {
 							return
 						}
-						fs.newFilePath = ""
-						fs.showNewFile = false
+						fs.newFilePath.Set("")
+						fs.showNewFile.Set(false)
+						rootPath := workspaceRootForThread(st, threadID)
+						hostID := resolveThreadHostID(st, threadID)
+						isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 						if st.Backend != nil && rootPath != "" {
 							backend := st.Backend
 							go func() {
@@ -337,7 +360,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 									RelPath:  rel,
 									Content:  "",
 								}, &res)
-								m.postUI(st, func() {
+								m.postUICtx(c, st, func() {
 									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
 										st.PushToast(state.ToastError, "Create file failed", err.Error())
 										return
@@ -363,149 +386,178 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 							st.PushToast(state.ToastError, "Create file failed", "Remote workspace backend unavailable.")
 						}
 					}
-					inp.OnSubmit(createFn)
-					paneButton(c, "files-new-ok-"+key, theme.ButtonPrimary, "checkmark", "Create", false).OnClick(createFn)
+					inp := theme.Field(fs.newFilePath, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
+						Placeholder("path/to/file.go").
+						OnSubmit(createFn)
+					inp.Key("files-new-in-"+key).
+						Ref(&fs.newFileHandle).
+						Label("New file path").
+						Style(style.Grow(1))
+					paneButton("files-new-ok-"+key, theme.ButtonPrimary, "checkmark", "Create", false).OnClick(createFn)
 				})
-			theme.Divider(c)
-		}
+			theme.Divider()
+		})
 
-		if fs.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, fs.errMsg, p.DangerInk)
-			})
-		}
+		ui.Show(func() bool { return fs.errMsg.Get() != "" }, func() {
+			paneErrorBanner(fs.errMsg)
+		})
 
-		// Compute filtered roots/children when a live filter is typed.
-		filterQ := strings.ToLower(strings.TrimSpace(fs.filter))
-		if filterQ != "" {
-			var matches []string
-			for path, e := range fs.entries {
-				if !e.IsDir && strings.Contains(strings.ToLower(path), filterQ) {
-					matches = append(matches, path)
-				}
+		// Compute filtered roots/children when a live filter is typed, else show empty state or persistent ui.Tree.
+		ui.DynamicOn(func() string {
+			q := strings.ToLower(strings.TrimSpace(fs.filter.Get()))
+			if q != "" {
+				return "filter:" + q
 			}
-			slices.Sort(matches)
-			if len(matches) == 0 {
-				theme.EmptyState(c, "magnifyingglass", "No matching files", "No workspace files match \""+fs.filter+"\".", nil)
-			} else {
-				ui.Scroll(c.Key("files-filtered-" + key)).Grow(1).FillWidth().Padding(theme.Space4).Children(func() {
+			_ = fs.treeRev.Get()
+			if len(fs.roots) == 0 && !fs.loading.Get() {
+				return "empty"
+			}
+			return "tree"
+		}, func(mode string) {
+			if strings.HasPrefix(mode, "filter:") {
+				filterQ := strings.TrimPrefix(mode, "filter:")
+				var matches []string
+				for path, e := range fs.entries {
+					if !e.IsDir && strings.Contains(strings.ToLower(path), filterQ) {
+						matches = append(matches, path)
+					}
+				}
+				slices.Sort(matches)
+				if len(matches) == 0 {
+					theme.EmptyState("magnifyingglass", "No matching files", "No workspace files match \""+fs.filter.Peek()+"\".", nil)
+					return
+				}
+				ui.ScrollView().Key("files-filtered-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space4)).Children(func() {
 					for _, path := range matches {
 						rel := path
 						entry := fs.entries[rel]
-						row := theme.ListRow(c, "ff-"+key+"-"+rel, theme.ListRowSpec{Height: theme.RowHeightTree}).Gap(theme.Space6)
+						row := theme.ListRow("ff-"+key+"-"+rel, theme.ListRowSpec{Height: theme.RowHeightTree}).Style(style.Gap(theme.Space6))
 						row.OnClick(func() {
 							m.openFileTab(st, threadID, leafID, rel, 0)
 						})
 						row.Children(func() {
-							theme.Icon(c, fileIconName(rel, false), theme.IconControl, p.TextMuted)
-							theme.Label(c, theme.Body, rel, p.TextSecondary).Grow(1).Shrink(1).SingleLine()
+							theme.Icon(fileIconName(rel, false), theme.IconControl, style.Palette.TextMuted)
+							theme.Label(theme.Body, rel, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
 							if entry.GitStatus != "" {
-								renderGitStatusBadge(c, p, entry.GitStatus)
+								renderGitStatusBadge(entry.GitStatus)
 							}
 						})
 					}
 				})
+				return
 			}
-		} else if len(fs.roots) == 0 && !fs.loading {
-			theme.EmptyState(c, "folder", "Workspace files", "No files loaded for this workspace yet.", func() {
-				paneButton(c, "files-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
-					m.loadFilesTree(st, fs, hostID, rootPath)
+
+			if mode == "empty" {
+				theme.EmptyState("folder", "Workspace files", "No files loaded for this workspace yet.", func() {
+					paneButton("files-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
+						m.loadFilesTree(c, st, fs, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+					})
 				})
-			})
-		} else {
+				return
+			}
+
 			// The workspace tree: 26px rows, a hairline guide per level, and
 			// the row's icon in the rank of its name.
-			selected := ""
-			if fs.selectedIdx >= 0 && fs.selectedIdx < fs.outline.Rows() {
-				selected = fs.outline.Item(fs.selectedIdx)
-			}
-			fs.outline.Prefix = func(r ui.OutlineRow) {
-				for range r.Depth {
-					ui.Box(c).Size(fs.outline.Indent, theme.RowHeightTree).Shrink(0).Draw(func(pt *ui.Painter, b ui.Rect) {
-						x := b.X + b.W/2
-						pt.Line(x, b.Y, x, b.Y+b.H, theme.HairlineWidth, p.Hairline)
+			tree := ui.Tree(
+				func() []string {
+					_ = fs.treeRev.Get()
+					return fs.roots
+				},
+				func(path string) string { return path },
+				func(path string) []string {
+					e, ok := fs.entries[path]
+					if !ok || !e.IsDir {
+						return nil
+					}
+					kids := fs.children[path]
+					if kids == nil {
+						return []string{}
+					}
+					return kids
+				},
+				func(path string, r ui.TreeRow) {
+					rel := path
+					entry := fs.entries[rel]
+					row := ui.Row().Key("file-row-"+key+"-"+rel).
+						Style(style.Grow(1), style.Height(theme.RowHeightTree), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space6, 0, theme.Space2))
+					row.OnClick(func() {
+						if entry.IsDir {
+							r.Toggle()
+							return
+						}
+						m.openFileTab(st, threadID, leafID, rel, 0)
 					})
-				}
-				arrow := r.Arrow().Size(18, theme.RowHeightTree).Center().Shrink(0)
-				if r.Branch {
-					arrow.Children(func() {
-						chevron := theme.Icon(c, "chevron.right", 9, p.TextMuted)
-						if r.Open {
-							chevron.Rotate(90)
+					row.Children(func() {
+						theme.Icon(fileIconName(rel, entry.IsDir), theme.IconControl, style.Palette.TextMuted)
+						dynLabel(theme.Body, entry.Name, func(p theme.Palette) style.Color {
+							if r.Selected() {
+								return p.Text
+							}
+							return p.TextSecondary
+						}).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+						if entry.GitStatus != "" {
+							renderGitStatusBadge(entry.GitStatus)
 						}
 					})
-				}
-			}
-			ui.Outline(c.Key("files-outline-"+key), &fs.outline, fs.roots, func(path string) []string {
-				e, ok := fs.entries[path]
-				if !ok || !e.IsDir {
-					return nil
-				}
-				kids := fs.children[path]
-				if kids == nil {
-					return []string{}
-				}
-				return kids
-			}, func(path string) {
-				rel := path
-				entry := fs.entries[rel]
-				row := ui.Row(c.Key("file-row-"+key+"-"+rel)).
-					Grow(1).
-					Height(theme.RowHeightTree).
-					AlignItems(ui.Center).
-					Gap(theme.Space6).
-					Padding(0, theme.Space6, 0, theme.Space2)
-				row.OnClick(func() {
-					if entry.IsDir {
-						if fs.outline.Open.Has(rel) {
-							fs.outline.Open.Remove(rel)
-						} else {
-							fs.outline.Open.Add(rel)
-						}
-						return
+				},
+			).
+				Expanded(fs.expanded).
+				Indent(14).
+				Select(fs.selected).
+				RowHeight(theme.RowHeightTree).
+				Prefix(func(r ui.TreeRow) {
+					for range r.Depth() {
+						ui.Box().Style(style.Width(14), style.Height(theme.RowHeightTree), style.NoShrink(true)).Draw(func(pt *ui.Painter, b ui.Rect) {
+							x := b.X + b.W/2
+							pt.Line(x, b.Y, x, b.Y+b.H, theme.HairlineWidth, theme.Current().Hairline)
+						})
 					}
-					m.openFileTab(st, threadID, leafID, rel, 0)
-				})
-				row.Children(func() {
-					fg := p.TextSecondary
-					if rel == selected {
-						fg = p.Text
+					arrow := r.Arrow().Style(style.Width(18), style.Height(theme.RowHeightTree), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
+					if r.HasChildren() {
+						arrow.Children(func() {
+							theme.Icon("chevron.right", 9, style.Palette.TextMuted).
+								Style(style.Dynamic(func() style.Attr {
+									if r.Expanded() {
+										return style.Rotate(90)
+									}
+									return style.Rotate(0)
+								}))
+						})
 					}
-					theme.Icon(c, fileIconName(rel, entry.IsDir), theme.IconControl, fg)
-					theme.Label(c, theme.Body, entry.Name, fg).Grow(1).Shrink(1).SingleLine()
-					if entry.GitStatus != "" {
-						renderGitStatusBadge(c, p, entry.GitStatus)
-					}
-				})
-			}).Grow(1).FillWidth()
-		}
+				}).
+				Style(style.Grow(1), style.Width(style.Fill))
+			tree.Key("files-outline-" + key)
+		})
 
 		// Optional Drive volumes footer strip
-		if len(st.DriveVolumes) > 0 {
-			theme.Divider(c)
-			ui.Column(c.Key("files-drive-foot-"+key)).
-				FillWidth().
-				Padding(theme.Space4, theme.Space8, theme.Space8, theme.Space8).
-				Gap(theme.Space2).
-				Shrink(0).
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainData)
+			return len(st.DriveVolumes) > 0
+		}, func() {
+			theme.Divider()
+			ui.Column().Key("files-drive-foot-"+key).
+				Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8, theme.Space8, theme.Space8), style.Gap(theme.Space2), style.NoShrink(true)).
 				Children(func() {
-					theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Drive volumes", Count: fmt.Sprintf("%d", len(st.DriveVolumes))})
-					ui.Row(c).FillWidth().Gap(theme.Space2).Wrap().Children(func() {
-						for _, vol := range st.DriveVolumes {
-							v := vol
-							compactButton(c, "fdrv-"+key+"-"+v.ID, "externaldrive", v.Name, false).OnClick(func() {
-								st.OpenPaneTab(threadID, leafID, state.PaneTab{
-									Kind:       state.PaneDriveFile,
-									Title:      v.Name,
-									ResourceID: v.ID,
-									Path:       "README.md",
-									Closable:   true,
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainData)
+						theme.SectionLabel(theme.SectionLabelSpec{Title: "Drive volumes", Count: fmt.Sprintf("%d", len(st.DriveVolumes))})
+						ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space2), style.Wrap(true)).Children(func() {
+							for _, vol := range st.DriveVolumes {
+								v := vol
+								compactButton("fdrv-"+key+"-"+v.ID, "externaldrive", v.Name, false).OnClick(func() {
+									st.OpenPaneTab(threadID, leafID, state.PaneTab{
+										Kind:       state.PaneDriveFile,
+										Title:      v.Name,
+										ResourceID: v.ID,
+										Path:       "README.md",
+										Closable:   true,
+									})
 								})
-							})
-						}
+							}
+						})
 					})
 				})
-		}
+		})
 	})
 
 	return root
@@ -515,28 +567,26 @@ func selectedAbsPath(fs *filesPaneState, rootPath string) string {
 	if rootPath == "" {
 		return ""
 	}
-	if fs.selectedIdx >= 0 && fs.selectedIdx < fs.outline.Rows() {
-		rel := fs.outline.Item(fs.selectedIdx)
-		if rel != "" {
-			return filepath.Join(rootPath, filepath.FromSlash(rel))
-		}
+	if rel := fs.selected.Peek(); rel != "" {
+		return filepath.Join(rootPath, filepath.FromSlash(rel))
 	}
 	return rootPath
 }
 
 // renderGitStatusBadge shows a git status letter in its tone's ink, in a
 // fixed column so the letters line up down the tree.
-func renderGitStatusBadge(c *ui.Context, p theme.Palette, status string) {
-	fg := p.TextMuted
-	switch status {
-	case "M":
-		fg = p.WarningInk
-	case "A", "?":
-		fg = p.SuccessInk
-	case "D":
-		fg = p.DangerInk
-	}
-	theme.Tabular(theme.Label(c, theme.SmallStrong, status, fg)).Width(14).TextAlign(ui.Center).Shrink(0)
+func renderGitStatusBadge(status string) {
+	theme.Tabular(dynLabel(theme.SmallStrong, status, func(p theme.Palette) style.Color {
+		switch status {
+		case "M":
+			return p.WarningInk
+		case "A", "?":
+			return p.SuccessInk
+		case "D":
+			return p.DangerInk
+		}
+		return p.TextMuted
+	})).Style(style.Width(14), style.TextAlign(style.Center), style.NoShrink(true))
 }
 
 // --- PaneFile / PaneDriveFile / PaneAttachment (Code editor, Markdown preview, CSV table, Image/Binary) ---
@@ -549,6 +599,11 @@ const (
 	fileViewTable
 )
 
+type csvTableRow struct {
+	id    int
+	cells []string
+}
+
 type filePaneState struct {
 	path     string
 	rootPath string // root the file was actually read from (and is saved to)
@@ -557,31 +612,29 @@ type filePaneState struct {
 	threadRoot string
 	// fromCrew names the crew thread whose worktree the file came from when it
 	// wasn't found in the thread's own workspace.
-	fromCrew    string
+	fromCrew    *ui.Signal[string]
 	hostID      string
 	volumeID    string
 	kind        state.PaneKind
-	loading     bool
-	loaded      bool
-	saving      bool
-	errMsg      string
+	loading     *ui.Signal[bool]
+	loaded      *ui.Signal[bool]
+	saving      *ui.Signal[bool]
+	errMsg      *ui.Signal[string]
 	sha256      string
 	mimeType    string
-	fileKind    string // "text" | "binary"
+	fileKind    *ui.Signal[string] // "text" | "binary"
 	size        int64
 	remoteURL   string
-	viewMode    fileViewMode
-	modeSeg     int // the Code/Preview or Raw/Table segment, mirrored from viewMode
+	viewMode    *ui.Signal[fileViewMode]
+	modeSeg     *ui.Signal[int] // the Code/Preview or Raw/Table segment, mirrored from viewMode
 	pendingLine int
+	contentRev  *ui.Signal[uint64]
+	dirty       *ui.Signal[bool]
 
 	editorState    *editor.State
-	tableState     ui.ListState
 	csvRows        [][]string
-	csvSortedRows  [][]string
 	csvHeaders     []string
-	csvSort        ui.SortOrder
-	csvAppliedSort ui.SortOrder
-	csvSortDirty   bool
+	csvSort        *ui.Signal[ui.SortOrder]
 	imageSrc       ui.ImageSource
 	// tooLargeToPreview marks a binary-kind load that is really content too
 	// large to show (a text attachment over attachmentTextPreviewMax).
@@ -596,6 +649,17 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	}
 	buf := editor.NewBuffer("")
 	s := &filePaneState{
+		fromCrew:   ui.NewSignal(""),
+		loading:    ui.NewSignal(false),
+		loaded:     ui.NewSignal(false),
+		saving:     ui.NewSignal(false),
+		errMsg:     ui.NewSignal(""),
+		fileKind:   ui.NewSignal(""),
+		viewMode:   ui.NewSignal(fileViewCode),
+		modeSeg:    ui.NewSignal(0),
+		contentRev: ui.NewSignal(uint64(0)),
+		dirty:      ui.NewSignal(false),
+		csvSort:    ui.NewSignal(ui.SortOrder{}),
 		editorState: &editor.State{
 			Buffer:         buf,
 			LineNumbers:    editor.LineNumbersOn,
@@ -616,12 +680,12 @@ func (m *Manager) SetFileContent(threadID, tabID, path, content, diffBase, sha s
 
 func (fs *filePaneState) applyLoadedText(path, content, diffBase, sha string) {
 	fs.path = path
-	fs.fileKind = "text"
+	fs.fileKind.Set("text")
 	fs.sha256 = sha
 	fs.size = int64(len(content))
-	fs.loaded = true
-	fs.loading = false
-	fs.errMsg = ""
+	fs.loaded.Set(true)
+	fs.loading.Set(false)
+	fs.errMsg.Set("")
 
 	buf := editor.NewBuffer(content)
 	if lang := editor.LanguageForText(path, content); lang != nil {
@@ -641,17 +705,20 @@ func (fs *filePaneState) applyLoadedText(path, content, diffBase, sha string) {
 
 	if isCSVPath(path) {
 		fs.parseCSV(content)
-		fs.viewMode = fileViewTable
-	} else if isMarkdownPath(path) {
-		fs.viewMode = fileViewCode
+		fs.viewMode.Set(fileViewTable)
+		fs.modeSeg.Set(1)
 	} else {
-		fs.viewMode = fileViewCode
+		fs.viewMode.Set(fileViewCode)
+		fs.modeSeg.Set(0)
 	}
 
+	fs.editorState.Refresh()
 	if fs.pendingLine > 0 {
 		fs.editorState.GoTo(editor.Pos{Line: max(0, fs.pendingLine-1), Col: 0})
 		fs.pendingLine = 0
 	}
+	fs.dirty.Set(false)
+	fs.contentRev.Set(fs.contentRev.Peek() + 1)
 }
 
 func (fs *filePaneState) parseCSV(content string) {
@@ -664,41 +731,31 @@ func (fs *filePaneState) parseCSV(content string) {
 	if err != nil || len(records) == 0 {
 		fs.csvHeaders = nil
 		fs.csvRows = nil
-		fs.csvSortedRows = nil
-		fs.csvSort = ui.SortOrder{}
-		fs.csvAppliedSort = ui.SortOrder{}
-		fs.csvSortDirty = false
+		fs.csvSort.Set(ui.SortOrder{})
 		return
 	}
 	fs.csvHeaders = records[0]
 	fs.csvRows = records[1:]
-	fs.csvSort = ui.SortOrder{}
-	fs.csvAppliedSort = ui.SortOrder{}
-	fs.csvSortDirty = true
-	fs.ensureCSVSorted()
+	fs.csvSort.Set(ui.SortOrder{})
 }
 
-func (fs *filePaneState) ensureCSVSorted() {
-	if !fs.csvSortDirty && fs.csvSort == fs.csvAppliedSort && (len(fs.csvRows) == 0 || len(fs.csvSortedRows) == len(fs.csvRows)) {
-		return
-	}
-	fs.csvAppliedSort = fs.csvSort
-	fs.csvSortDirty = false
+func (fs *filePaneState) sortedCSVRows(order ui.SortOrder) []csvTableRow {
 	if len(fs.csvRows) == 0 {
-		fs.csvSortedRows = nil
-		return
+		return nil
 	}
-	sorted := make([][]string, len(fs.csvRows))
-	copy(sorted, fs.csvRows)
+	out := make([]csvTableRow, len(fs.csvRows))
+	for i, row := range fs.csvRows {
+		out[i] = csvTableRow{id: i, cells: row}
+	}
 
 	colIdx := -1
-	if strings.HasPrefix(fs.csvSort.Column, "col-") {
-		if parsed, err := strconv.Atoi(strings.TrimPrefix(fs.csvSort.Column, "col-")); err == nil && parsed >= 0 && parsed < len(fs.csvHeaders) {
+	if strings.HasPrefix(order.Column, "col-") {
+		if parsed, err := strconv.Atoi(strings.TrimPrefix(order.Column, "col-")); err == nil && parsed >= 0 && parsed < len(fs.csvHeaders) {
 			colIdx = parsed
 		}
-	} else if fs.csvSort.Column != "" {
+	} else if order.Column != "" {
 		for i, h := range fs.csvHeaders {
-			if strings.TrimSpace(h) == fs.csvSort.Column {
+			if strings.TrimSpace(h) == order.Column {
 				colIdx = i
 				break
 			}
@@ -706,14 +763,14 @@ func (fs *filePaneState) ensureCSVSorted() {
 	}
 
 	if colIdx >= 0 {
-		desc := fs.csvSort.Descending
-		slices.SortStableFunc(sorted, func(a, b []string) int {
+		desc := order.Descending
+		slices.SortStableFunc(out, func(a, b csvTableRow) int {
 			var va, vb string
-			if colIdx < len(a) {
-				va = strings.TrimSpace(a[colIdx])
+			if colIdx < len(a.cells) {
+				va = strings.TrimSpace(a.cells[colIdx])
 			}
-			if colIdx < len(b) {
-				vb = strings.TrimSpace(b[colIdx])
+			if colIdx < len(b.cells) {
+				vb = strings.TrimSpace(b.cells[colIdx])
 			}
 			cmp := compareCSVCells(va, vb)
 			if desc {
@@ -722,7 +779,7 @@ func (fs *filePaneState) ensureCSVSorted() {
 			return cmp
 		})
 	}
-	fs.csvSortedRows = sorted
+	return out
 }
 
 func compareCSVCells(a, b string) int {
@@ -752,16 +809,16 @@ func compareCSVCells(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadID string, tab state.PaneTab, hostID, rootPath string) {
-	if fs.loading {
+func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePaneState, threadID string, tab state.PaneTab, hostID, rootPath string) {
+	if fs.loading.Peek() {
 		return
 	}
-	fs.loading = true
-	fs.errMsg = ""
+	fs.loading.Set(true)
+	fs.errMsg.Set("")
 	fs.path = tab.Path
 	fs.rootPath = rootPath
 	fs.threadRoot = rootPath
-	fs.fromCrew = ""
+	fs.fromCrew.Set("")
 	fs.hostID = hostID
 	fs.volumeID = tab.ResourceID
 	fs.kind = tab.Kind
@@ -899,21 +956,23 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 			img = decodePreviewImage(raw)
 		}
 
-		m.postUI(st, func() {
-			fs.loading = false
-			fs.loaded = true
+		m.postUICtx(c, st, func() {
+			fs.loading.Set(false)
+			fs.loaded.Set(true)
 			if loadErr != nil {
-				fs.errMsg = loadErr.Error()
+				fs.errMsg.Set(loadErr.Error())
 				return
 			}
-			fs.rootPath, fs.fromCrew = readRoot, fromCrew
+			fs.rootPath = readRoot
+			fs.fromCrew.Set(fromCrew)
 			fs.mimeType = fc.MimeType
 			fs.size = fc.Size
 			if binary {
-				fs.fileKind = "binary"
+				fs.fileKind.Set("binary")
 				fs.sha256 = fc.SHA256
 				fs.imageSrc = img
 				fs.tooLargeToPreview = fc.Truncated
+				fs.contentRev.Set(fs.contentRev.Peek() + 1)
 				return
 			}
 			fs.imageSrc = nil
@@ -925,13 +984,13 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 	}()
 }
 
-func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID string, fs *filePaneState) {
-	if fs.saving || fs.editorState == nil || fs.editorState.Buffer == nil {
+func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, leafID, tabID string, fs *filePaneState) {
+	if fs.saving.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
 		return
 	}
 	content := fs.editorState.Buffer.String()
-	fs.saving = true
-	fs.errMsg = ""
+	fs.saving.Set(true)
+	fs.errMsg.Set("")
 	backend := st.Backend
 	rootPath := fs.rootPath
 	hostID := fs.hostID
@@ -970,10 +1029,10 @@ func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID st
 			saveErr = state.ErrBackendUnavailable
 		}
 
-		m.postUI(st, func() {
-			fs.saving = false
+		m.postUICtx(c, st, func() {
+			fs.saving.Set(false)
 			if saveErr != nil {
-				fs.errMsg = saveErr.Error()
+				fs.errMsg.Set(saveErr.Error())
 				st.PushToast(state.ToastError, "Save failed", saveErr.Error())
 				return
 			}
@@ -981,68 +1040,95 @@ func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID st
 				fs.sha256 = newSHA
 			}
 			fs.editorState.Buffer.MarkSaved()
+			fs.editorState.Refresh()
+			fs.dirty.Set(false)
 			setPaneTabDirty(st, threadID, leafID, tabID, false)
 			st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
 		})
 	}()
 }
 
-func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
-	p := theme.Current(c)
+func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	fs := m.fileStateFor(key)
 	scroll := m.scrollFor(key)
-	rootPath := workspaceRootForThread(st, threadID)
-	hostID := resolveThreadHostID(st, threadID)
-	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
-	if fs.rootPath == "" && rootPath != "" {
-		fs.rootPath = rootPath
-	}
-	if fs.threadRoot == "" {
-		fs.threadRoot = fs.rootPath
-	}
-	if fs.hostID == "" && hostID != "" {
-		fs.hostID = hostID
-	}
 
-	// Reload if tab path, root, or host changed or not loaded yet.
-	pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
-	rootChanged := rootPath != "" && fs.threadRoot != "" && fs.threadRoot != rootPath
-	hostChanged := hostID != "" && fs.hostID != "" && fs.hostID != hostID
-	if (!fs.loaded || pathChanged || rootChanged || hostChanged) && !fs.loading {
-		if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
-			fs.path = tab.Path
-			fs.remoteURL = tab.Path
-			fs.fileKind = "binary"
-			fs.loaded = true
-		} else {
-			m.loadFileContent(st, fs, threadID, tab, hostID, rootPath)
-		}
+	type fileTargetKey struct {
+		rootPath string
+		hostID   string
+		fontSize float32
 	}
-
-	dirty := fs.editorState != nil && fs.editorState.Buffer != nil && fs.editorState.Buffer.Modified()
-	setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
-
-	// Configure editor font size from preferences.
-	if fs.editorState != nil {
+	ui.Watch(func() fileTargetKey {
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainTheme)
 		fontSize := st.Preferences.CodeFontSize
 		if fontSize <= 0 {
 			fontSize = 13
 		}
-		fs.editorState.Font = ui.Font{Family: "monospace", Size: fontSize}
-		fs.editorState.ReadOnly = tab.Kind == state.PaneAttachment
-	}
+		return fileTargetKey{
+			rootPath: workspaceRootForThread(st, threadID),
+			hostID:   resolveThreadHostID(st, threadID),
+			fontSize: fontSize,
+		}
+	}, func(cur, _ fileTargetKey) {
+		if fs.rootPath == "" && cur.rootPath != "" {
+			fs.rootPath = cur.rootPath
+		}
+		if fs.threadRoot == "" {
+			fs.threadRoot = fs.rootPath
+		}
+		if fs.hostID == "" && cur.hostID != "" {
+			fs.hostID = cur.hostID
+		}
+		if fs.editorState != nil {
+			fs.editorState.Font = editor.Font{Family: "monospace", Size: cur.fontSize}
+			fs.editorState.ReadOnly = tab.Kind == state.PaneAttachment
+			fs.editorState.Refresh()
+		}
+		pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
+		rootChanged := cur.rootPath != "" && fs.threadRoot != "" && fs.threadRoot != cur.rootPath
+		hostChanged := cur.hostID != "" && fs.hostID != "" && fs.hostID != cur.hostID
+		if (!fs.loaded.Peek() || pathChanged || rootChanged || hostChanged) && !fs.loading.Peek() {
+			if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
+				fs.path = tab.Path
+				fs.remoteURL = tab.Path
+				fs.fileKind.Set("binary")
+				fs.loaded.Set(true)
+			} else {
+				m.loadFileContent(c, st, fs, threadID, tab, cur.hostID, cur.rootPath)
+			}
+		}
+	})
 
-	root := ui.Column(c.Key("pane-file-" + key)).
-		Grow(1).
-		Fill().
-		Background(p.Panel)
+	isRemoteMemo := ui.NewMemo(func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		hostID := resolveThreadHostID(st, threadID)
+		return st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
+	})
+
+	ui.Watch(func() bool {
+		_ = fs.contentRev.Get()
+		if fs.editorState == nil || fs.editorState.Buffer == nil {
+			return false
+		}
+		_ = fs.editorState.Version()
+		return fs.editorState.Buffer.Modified()
+	}, func(dirty, _ bool) {
+		fs.dirty.Set(dirty)
+		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
+	})
+
+	root := ui.Column().Key("pane-file-"+key).
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	// Scoped Cmd+S save shortcut when this file pane is active.
-	if active && fs.fileKind != "binary" && tab.Kind != state.PaneAttachment {
-		if c.Shortcut(ui.Cmd, ui.KeyS) {
-			m.saveFileContent(st, threadID, leafID, tab.ID, fs)
-		}
+	if tab.Kind != state.PaneAttachment {
+		activePane := activePaneMemo(st, threadID, leafID, active)
+		ui.Show(func() bool { return activePane.Get() && fs.fileKind.Get() != "binary" }, func() {
+			ui.Shortcut(ui.Cmd, ui.KeyS, func() {
+				m.saveFileContent(c, st, threadID, leafID, tab.ID, fs)
+			})
+		})
 	}
 
 	displayPath := tab.Path
@@ -1058,137 +1144,191 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 	isMD := isMarkdownPath(displayPath)
 	isCSV := isCSVPath(displayPath)
 
-	root.Children(func() {
-		if isMD || isCSV {
-			fs.modeSeg = 0
-			if fs.viewMode != fileViewCode {
-				fs.modeSeg = 1
-			}
+	if isMD || isCSV {
+		seg := 0
+		if fs.viewMode.Peek() != fileViewCode {
+			seg = 1
 		}
-		paneFileHeader(c, "file-bar-"+key, displayPath, func() {
-			if dirty {
-				theme.TonalChip(c, theme.ToneWarning, "Modified")
-			}
-			if fs.saving {
-				theme.Spinner(c, 12, p.Accent)
-			}
-
-			if isMD {
-				if theme.SegmentedItems(c.Key("file-md-mode-"+key), &fs.modeSeg, theme.SizeCompact,
-					theme.SegmentedItem{Label: "Code"}, theme.SegmentedItem{Label: "Preview"}).Changed() {
-					fs.viewMode = fileViewCode
-					if fs.modeSeg == 1 {
-						fs.viewMode = fileViewPreview
-					}
-				}
+		fs.modeSeg.Set(seg)
+		ui.Watch(fs.modeSeg.Get, func(v, _ int) {
+			if v == 0 {
+				fs.viewMode.Set(fileViewCode)
+				return
 			}
 			if isCSV {
-				if theme.SegmentedItems(c.Key("file-csv-mode-"+key), &fs.modeSeg, theme.SizeCompact,
-					theme.SegmentedItem{Label: "Raw"}, theme.SegmentedItem{Label: "Table"}).Changed() {
-					fs.viewMode = fileViewCode
-					if fs.modeSeg == 1 {
-						if fs.editorState != nil && fs.editorState.Buffer != nil {
-							fs.parseCSV(fs.editorState.Buffer.String())
-						}
-						fs.viewMode = fileViewTable
-					}
+				if fs.editorState != nil && fs.editorState.Buffer != nil {
+					fs.parseCSV(fs.editorState.Buffer.String())
 				}
+				fs.viewMode.Set(fileViewTable)
+			} else {
+				fs.viewMode.Set(fileViewPreview)
+			}
+		})
+	}
+
+	root.Children(func() {
+		paneFileHeader("file-bar-"+key, displayPath, func() {
+			ui.Show(fs.dirty, func() {
+				theme.TonalChip(theme.ToneWarning, "Modified")
+			})
+			ui.Show(fs.saving, func() {
+				theme.Spinner(12, style.Palette.Accent)
+			})
+
+			if isMD {
+				theme.SegmentedItems(fs.modeSeg, theme.SizeCompact,
+					theme.SegmentedItem{Label: "Code"}, theme.SegmentedItem{Label: "Preview"}).
+					Key("file-md-mode-" + key)
+			}
+			if isCSV {
+				theme.SegmentedItems(fs.modeSeg, theme.SizeCompact,
+					theme.SegmentedItem{Label: "Raw"}, theme.SegmentedItem{Label: "Table"}).
+					Key("file-csv-mode-" + key)
 			}
 
-			if fs.fileKind != "binary" && tab.Kind != state.PaneAttachment {
-				variant := theme.ButtonGhost
-				if dirty {
-					variant = theme.ButtonPrimary
-				}
-				paneButton(c, "file-save-"+key, variant, "square.and.arrow.down", "Save", false).OnClick(func() {
-					m.saveFileContent(st, threadID, leafID, tab.ID, fs)
+			ui.Show(func() bool { return fs.fileKind.Get() != "binary" && tab.Kind != state.PaneAttachment }, func() {
+				ui.DynamicOn(fs.dirty.Get, func(dirty bool) {
+					variant := theme.ButtonGhost
+					if dirty {
+						variant = theme.ButtonPrimary
+					}
+					paneButton("file-save-"+key, variant, "square.and.arrow.down", "Save", false).OnClick(func() {
+						m.saveFileContent(c, st, threadID, leafID, tab.ID, fs)
+					})
 				})
-			}
-			paneIconButton(c, "file-reload-"+key, "arrow.clockwise", "Reload file", false).
+			})
+			paneIconButton("file-reload-"+key, "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
-					fs.loaded = false
-					m.loadFileContent(st, fs, threadID, tab, hostID, rootPath)
+					fs.loaded.Set(false)
+					m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
 				})
 		})
 
-		if fs.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
-				theme.Label(c, theme.Small, fs.errMsg, p.DangerInk)
-			})
-		} else if fs.fromCrew != "" {
-			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Children(func() {
-				theme.Label(c, theme.Small, "From crew worktree: "+fs.fromCrew, p.TextMuted)
-			})
-		}
-
-		switch {
-		case fs.loading && !fs.loaded:
-			ui.Column(c).Grow(1).Fill().Center().Gap(theme.Space8).Children(func() {
-				theme.Spinner(c, theme.IconEmpty, p.Accent)
-				theme.Label(c, theme.Small, "Loading "+filepath.Base(displayPath)+"...", p.TextMuted)
-			})
-
-		case fs.fileKind == "binary":
-			renderBinaryOrMediaFile(c, p, fs, displayPath, fs.rootPath, key, isRemote)
-
-		case isMD && fs.viewMode == fileViewPreview:
-			src := ""
-			if fs.editorState != nil && fs.editorState.Buffer != nil {
-				src = fs.editorState.Buffer.String()
+		ui.DynamicOn(func() string {
+			if e := fs.errMsg.Get(); e != "" {
+				return "err:" + e
 			}
-			ui.Scroll(c.Key("file-md-scroll-"+key)).
-				TrackScroll(scroll).
-				Grow(1).
-				FillWidth().
-				Padding(theme.Space16, theme.Space20).
-				Children(func() {
-					markdown.View(c.Key("file-md-view-"+key), src, &m.mdOpts).FillWidth()
+			if fc := fs.fromCrew.Get(); fc != "" {
+				return "crew:" + fc
+			}
+			return ""
+		}, func(banner string) {
+			if strings.HasPrefix(banner, "err:") {
+				paneErrorBanner(strings.TrimPrefix(banner, "err:"))
+			} else if strings.HasPrefix(banner, "crew:") {
+				ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
+					theme.Label(theme.Small, "From crew worktree: "+strings.TrimPrefix(banner, "crew:"), style.Color{})
+				})
+			}
+		})
+
+		type fileBodyKey struct {
+			mode       string
+			contentRev uint64
+		}
+		ui.DynamicOn(func() fileBodyKey {
+			if fs.loading.Get() && !fs.loaded.Get() {
+				return fileBodyKey{mode: "loading"}
+			}
+			if fs.fileKind.Get() == "binary" {
+				return fileBodyKey{mode: "binary", contentRev: fs.contentRev.Get()}
+			}
+			vm := fs.viewMode.Get()
+			if isMD && vm == fileViewPreview {
+				return fileBodyKey{mode: "md-preview"}
+			}
+			if isCSV && vm == fileViewTable {
+				// Re-check headers when content loads.
+				rev := fs.contentRev.Get()
+				if len(fs.csvHeaders) > 0 {
+					return fileBodyKey{mode: "csv-table", contentRev: rev}
+				}
+			}
+			return fileBodyKey{mode: "code"}
+		}, func(bk fileBodyKey) {
+			switch bk.mode {
+			case "loading":
+				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(theme.Space8)).Children(func() {
+					theme.Spinner(theme.IconEmpty, style.Palette.Accent)
+					theme.Label(theme.Small, "Loading "+filepath.Base(displayPath)+"...", style.Color{})
 				})
 
-		case isCSV && fs.viewMode == fileViewTable && len(fs.csvHeaders) > 0:
-			fs.tableState.Sort = &fs.csvSort
-			fs.ensureCSVSorted()
-			rows := fs.csvSortedRows
-			cols := make([]ui.TableColumn, len(fs.csvHeaders))
-			for i, h := range fs.csvHeaders {
-				title := strings.TrimSpace(h)
-				if title == "" {
-					title = fmt.Sprintf("Col %d", i+1)
-				}
-				cols[i] = ui.TableColumn{
-					ID:       fmt.Sprintf("col-%d", i),
-					Title:    title,
-					MinWidth: 90,
-					Sortable: true,
-				}
-			}
-			ui.Table(c.Key("file-csv-table-"+key), &fs.tableState, cols, len(rows), func(rowIdx, colIdx int) {
-				val := ""
-				if rowIdx >= 0 && rowIdx < len(rows) && colIdx >= 0 && colIdx < len(rows[rowIdx]) {
-					val = rows[rowIdx][colIdx]
-				}
-				theme.Label(c, theme.Small, val, p.Text).SingleLine()
-			}).Grow(1).Fill()
+			case "binary":
+				renderBinaryOrMediaFile(fs, displayPath, key, isRemoteMemo.Peek())
 
-		default:
-			editor.View(c.Key("file-editor-"+key), fs.editorState).Grow(1).Fill()
-		}
+			case "md-preview":
+				src := func() string {
+					_ = fs.contentRev.Get()
+					if fs.editorState != nil && fs.editorState.Buffer != nil {
+						_ = fs.editorState.Version()
+						return fs.editorState.Buffer.String()
+					}
+					return ""
+				}
+				ui.ScrollView().Key("file-md-scroll-"+key).
+					TrackScroll(scroll).
+					Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space16, theme.Space20)).
+					Children(func() {
+						markdown.View(src, &m.mdOpts).Key("file-md-view-"+key).Style(style.Width(style.Fill))
+					})
+
+			case "csv-table":
+				cols := make([]ui.TableColumn, len(fs.csvHeaders))
+				for i, h := range fs.csvHeaders {
+					title := strings.TrimSpace(h)
+					if title == "" {
+						title = fmt.Sprintf("Col %d", i+1)
+					}
+					cols[i] = ui.TableColumn{
+						ID:       fmt.Sprintf("col-%d", i),
+						Title:    title,
+						MinWidth: 90,
+						Sortable: true,
+					}
+				}
+				tb := ui.Table(
+					func() []csvTableRow {
+						_ = fs.contentRev.Get()
+						return fs.sortedCSVRows(fs.csvSort.Get())
+					},
+					func(r csvTableRow) int { return r.id },
+					cols,
+					func(row csvTableRow, colIdx int) {
+						val := ""
+						if colIdx >= 0 && colIdx < len(row.cells) {
+							val = row.cells[colIdx]
+						}
+						dynLabel(theme.Small, val, func(p theme.Palette) style.Color { return p.Text }).Style(style.SingleLine(true))
+					},
+				).Sort(fs.csvSort).
+					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+				tb.Key("file-csv-table-" + key)
+
+			default:
+				editor.View(fs.editorState).Key("file-editor-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+			}
+		})
 	})
 
 	return root
 }
 
-func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, displayPath, rootPath, key string, isRemote bool) {
+func renderBinaryOrMediaFile(fs *filePaneState, displayPath, key string, isRemote bool) {
 	if fs.remoteURL != "" && isImagePath(displayPath) {
-		ui.Column(c.Key("file-netimg-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
-			netimage.Image(c, fs.remoteURL, netimage.Options{Fit: ui.Contain}).Grow(1).Fill()
+		ui.Column().Key("file-netimg-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
+			netimage.Image(fs.remoteURL, netimage.Options{Fit: ui.Contain}).
+				Key("netimg-" + fs.remoteURL).
+				Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 		})
 		return
 	}
 
 	if fs.imageSrc != nil {
-		ui.Column(c.Key("file-img-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
-			ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill().Label("Image " + filepath.Base(displayPath))
+		ui.Column().Key("file-img-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
+			ui.Image(func() ui.ImageSource { return fs.imageSrc }).
+				Fit(ui.Contain).
+				Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
+				Label("Image " + filepath.Base(displayPath))
 		})
 		return
 	}
@@ -1201,12 +1341,12 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 	if fs.tooLargeToPreview {
 		title = "Too large to preview"
 	}
-	theme.EmptyState(c, "doc", title, meta, func() {
-		if !isRemote && fs.path != "" && (rootPath != "" || filepath.IsAbs(fs.path)) {
-			paneButton(c, "bin-reveal-"+key, theme.ButtonSecondary, "folder", "Reveal in Finder", false).OnClick(func() {
+	theme.EmptyState("doc", title, meta, func() {
+		if !isRemote && fs.path != "" && (fs.rootPath != "" || filepath.IsAbs(fs.path)) {
+			paneButton("bin-reveal-"+key, theme.ButtonSecondary, "folder", "Reveal in Finder", false).OnClick(func() {
 				fullPath := fs.path
 				if !filepath.IsAbs(fullPath) {
-					fullPath = filepath.Join(rootPath, filepath.FromSlash(fs.path))
+					fullPath = filepath.Join(fs.rootPath, filepath.FromSlash(fs.path))
 				}
 				mygo.Shell.ShowItemInFolder(fullPath)
 			})

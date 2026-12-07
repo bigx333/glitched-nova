@@ -1,79 +1,95 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	mygostyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// KitchenSinkState holds the values the kitchen sink's live controls edit.
+)
 
-// KitchenSinkState holds the values the kitchen sink's live controls edit.
 type KitchenSinkState struct {
 	// Theme is the custom accent, background and surface to render with;
 	// the zero value is the built-in theme.
 	Theme Overrides
 
-	View    int
-	Layout  int
-	Mode    int
-	Query   string
-	Branch  string
-	Search  string
-	Command string
+	View    *ui.Signal[int]
+	Layout  *ui.Signal[int]
+	Mode    *ui.Signal[int]
+	Query   *ui.Signal[string]
+	Branch  *ui.Signal[string]
+	Search  *ui.Signal[string]
+	Command *ui.Signal[string]
 }
 
 // NewKitchenSinkState returns the state the gallery scene starts from.
 func NewKitchenSinkState() *KitchenSinkState {
-	return &KitchenSinkState{Branch: "feat/polish-project-ui", Layout: 1}
+	return &KitchenSinkState{
+		View:    ui.NewSignal(0),
+		Layout:  ui.NewSignal(1),
+		Mode:    ui.NewSignal(0),
+		Query:   ui.NewSignal(""),
+		Branch:  ui.NewSignal("feat/polish-project-ui"),
+		Search:  ui.NewSignal(""),
+		Command: ui.NewSignal(""),
+	}
 }
 
 // KitchenSink renders every token and primitive of the package in its
 // states, in the active theme. It is the reference the UI gallery shows as
 // the kitchen-sink scene; nothing in the app navigates to it.
-func KitchenSink(c *ui.Context, st *KitchenSinkState) ui.Element {
-	p := ApplyThemeWithOverrides(c, c.Theme().Dark, st.Theme)
-	root := ui.Column(c.Key("kitchen-sink")).Fill().Background(p.Chrome).Padding(Space8)
+func KitchenSink(st *KitchenSinkState) ui.Element {
+	p := ApplySystemTheme(st.Theme)
+	root := ui.Column().Key("kitchen-sink").Style(
+		mygostyle.Width(mygostyle.Fill),
+		mygostyle.Height(mygostyle.Fill),
+		mygostyle.Background(func() mygostyle.Color { return Current().Chrome }),
+		mygostyle.Padding(Space8),
+	)
 	root.Children(func() {
-		panel := PanelSurface(ui.Row(c).Fill().Padding(Space24).Gap(Space32).AlignItems(ui.Stretch), p)
+		panel := PanelSurface(ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(Space24), mygostyle.Gap(Space32), mygostyle.Align(mygostyle.Stretch)), p)
 		panel.Children(func() {
-			sinkColumn(c, func() {
-				sinkSurfaces(c, p)
-				sinkType(c, p)
-				sinkEmpty(c)
+			sinkColumn(func() {
+				sinkSurfaces(p)
+				sinkType(p)
+				sinkEmpty()
 			})
-			sinkColumn(c, func() {
-				sinkButtons(c)
-				sinkChips(c, p)
-				sinkSegmented(c, st)
-				sinkFields(c, p, st)
+			sinkColumn(func() {
+				sinkButtons()
+				sinkChips(p)
+				sinkSegmented(st)
+				sinkFields(p, st)
 			})
-			sinkColumn(c, func() {
-				sinkRows(c, p)
-				sinkCards(c, p)
-				sinkFloating(c, p)
-				sinkKeys(c, p)
+			sinkColumn(func() {
+				sinkRows(p)
+				sinkCards(p)
+				sinkFloating(p)
+				sinkKeys(p)
 			})
 		})
 	})
 	return root
 }
 
-func sinkColumn(c *ui.Context, body func()) {
-	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(Space24).Children(body)
+func sinkColumn(body func()) {
+	ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(Space24)).Children(body)
 }
 
-func sinkSection(c *ui.Context, title string, body func()) {
-	ui.Column(c).FillWidth().Gap(Space8).Children(func() {
-		SectionLabel(c, SectionLabelSpec{Title: title}).Padding(0)
+func sinkSection(title string, body func()) {
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8)).Children(func() {
+		SectionLabel(SectionLabelSpec{Title: title}).Style(mygostyle.Padding(0))
 		body()
 	})
 }
 
-func sinkRow(c *ui.Context, body func()) {
-	ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(Space8).Children(body)
+func sinkRow(body func()) {
+	ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space8)).Children(body)
 }
 
-func sinkSurfaces(c *ui.Context, p Palette) {
-	sinkSection(c, "Surface ladder and text ranks", func() {
+func sinkSurfaces(p Palette) {
+	sinkSection("Surface ladder and text ranks", func() {
 		steps := []struct {
 			name string
-			fill ui.Color
-			edge ui.Color
+			fill mygostyle.Color
+			edge mygostyle.Color
 		}{
 			{"0 Chrome", p.Chrome, p.Hairline},
 			{"1 Panel", p.Panel, p.PanelBorder},
@@ -81,24 +97,33 @@ func sinkSurfaces(c *ui.Context, p Palette) {
 			{"3 Elevated", p.SurfaceElevated, p.Border},
 			{"4 Popover", p.Popover, p.PopoverBorder},
 		}
-		ui.Row(c).FillWidth().Gap(Space8).Children(func() {
-			for _, s := range steps {
-				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(Space8, 10).Gap(Space2).
-					Radius(CardRadius).Background(s.fill).Border(HairlineWidth, s.edge).
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8)).Children(func() {
+			for _, step := range steps {
+				ui.Column().Style(
+					mygostyle.Grow(1),
+					mygostyle.Basis(0),
+					mygostyle.MinWidth(0),
+					mygostyle.Padding(Space8, 10),
+					mygostyle.Gap(Space2),
+					mygostyle.Radius(CardRadius),
+					mygostyle.Background(step.fill),
+					mygostyle.BorderWidth(HairlineWidth),
+					mygostyle.BorderColor(step.edge),
+				).
 					Children(func() {
-						Label(c, Caption, s.name, p.TextMuted).SingleLine()
-						Label(c, BodyStrong, "Text", p.Text).SingleLine()
-						Label(c, Body, "Secondary", p.TextSecondary).SingleLine()
-						Label(c, Small, "Muted", p.TextMuted).SingleLine()
-						Label(c, Small, "Faint", p.TextFaint).SingleLine()
+						Label(Caption, step.name, p.TextMuted).Style(mygostyle.SingleLine(true))
+						Label(BodyStrong, "Text", p.Text).Style(mygostyle.SingleLine(true))
+						Label(Body, "Secondary", p.TextSecondary).Style(mygostyle.SingleLine(true))
+						Label(Small, "Muted", p.TextMuted).Style(mygostyle.SingleLine(true))
+						Label(Small, "Faint", p.TextFaint).Style(mygostyle.SingleLine(true))
 					})
 			}
 		})
 	})
 }
 
-func sinkType(c *ui.Context, p Palette) {
-	sinkSection(c, "Type scale", func() {
+func sinkType(p Palette) {
+	sinkSection("Type scale", func() {
 		rows := []struct {
 			style TextStyle
 			name  string
@@ -116,144 +141,143 @@ func sinkType(c *ui.Context, p Palette) {
 			{Prose, "Prose", "Chat prose is one size up, with room between lines."},
 		}
 		for _, r := range rows {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space12).Children(func() {
-				Label(c, Caption, r.name, p.TextFaint).Width(84).Shrink(0).SingleLine()
-				Label(c, r.style, r.text, ui.Color{}).Grow(1).MinWidth(0).SingleLine()
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space12)).Children(func() {
+				Label(Caption, r.name, p.TextFaint).Style(mygostyle.Width(84), mygostyle.NoShrink(true), mygostyle.SingleLine(true))
+				Label(r.style, r.text, mygostyle.Color{}).Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.SingleLine(true))
 			})
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(Space12).Children(func() {
-			Label(c, Caption, "Tabular", p.TextFaint).Width(84).Shrink(0).SingleLine()
-			Tabular(Label(c, Small, "+142  −27   1,204   12:08", p.TextMuted)).SingleLine()
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space12)).Children(func() {
+			Label(Caption, "Tabular", p.TextFaint).Style(mygostyle.Width(84), mygostyle.NoShrink(true), mygostyle.SingleLine(true))
+			Tabular(Label(Small, "+142  −27   1,204   12:08", p.TextMuted)).Style(mygostyle.SingleLine(true))
 		})
 	})
 }
 
-func sinkKeys(c *ui.Context, p Palette) {
-	sinkSection(c, "Borders, keycaps and dividers", func() {
-		ui.Row(c).FillWidth().Gap(Space8).AlignItems(ui.Center).Children(func() {
+func sinkKeys(p Palette) {
+	sinkSection("Borders, keycaps and dividers", func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8), mygostyle.Align(mygostyle.Center)).Children(func() {
 			for _, b := range []struct {
 				name string
-				col  ui.Color
+				col  mygostyle.Color
 			}{{"Hairline", p.Hairline}, {"Border", p.Border}, {"BorderStrong", p.BorderStrong}} {
-				ui.Row(c).Grow(1).Basis(0).Height(RowHeight).Center().Radius(ControlRadius).
-					Border(HairlineWidth, b.col).Children(func() {
-					Label(c, Small, b.name, p.TextMuted)
+				ui.Row().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Height(RowHeight), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(ControlRadius), mygostyle.BorderWidth(HairlineWidth), mygostyle.BorderColor(b.col)).Children(func() {
+					Label(Small, b.name, p.TextMuted)
 				})
 			}
 		})
-		sinkRow(c, func() {
-			Keycap(c, "⌘K")
-			Kbd(c, p, "⌘", "⇧", "P")
-			Keycap(c, "esc")
-			Keycap(c, "↵")
+		sinkRow(func() {
+			Keycap("⌘K")
+			Kbd(p, "⌘", "⇧", "P")
+			Keycap("esc")
+			Keycap("↵")
 		})
-		Divider(c)
-		ui.Row(c).Height(20).AlignItems(ui.Center).Gap(Space8).Children(func() {
-			Label(c, Small, "Split", p.TextMuted)
-			VerticalDivider(c)
-			Label(c, Small, "Unified", p.TextMuted)
-		})
-	})
-}
-
-func sinkButtons(c *ui.Context) {
-	sinkSection(c, "Button", func() {
-		sinkRow(c, func() {
-			Button(c, "ks-primary", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "New thread"})
-			Button(c, "ks-secondary", ButtonSpec{Variant: ButtonSecondary, Label: "Always allow"})
-			Button(c, "ks-ghost", ButtonSpec{Variant: ButtonGhost, Icon: "arrow.triangle.branch", Label: "Fork"})
-			Button(c, "ks-danger", ButtonSpec{Variant: ButtonDanger, Label: "Deny"})
-			Button(c, "ks-danger-filled", ButtonSpec{Variant: ButtonDangerFilled, Label: "Delete project"})
-			Button(c, "ks-danger-charged", ButtonSpec{Variant: ButtonDangerCharged, Icon: "bolt", Label: "Interrupt now"})
-		})
-		sinkRow(c, func() {
-			Button(c, "ks-keys", ButtonSpec{Variant: ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}})
-			Button(c, "ks-active", ButtonSpec{Variant: ButtonGhost, Icon: "sidebar.left", Label: "Active", Active: true})
-			Button(c, "ks-loading", ButtonSpec{Variant: ButtonSecondary, Label: "Syncing", Loading: true})
-			Button(c, "ks-disabled", ButtonSpec{Variant: ButtonPrimary, Label: "Disabled", Disabled: true})
-			Button(c, "ks-disabled-2", ButtonSpec{Variant: ButtonSecondary, Label: "Disabled", Disabled: true})
-		})
-		sinkRow(c, func() {
-			Button(c, "ks-compact", ButtonSpec{Variant: ButtonPrimary, Size: SizeCompact, Label: "Compact"})
-			Button(c, "ks-compact-2", ButtonSpec{Variant: ButtonSecondary, Size: SizeCompact, Icon: "arrow.clockwise", Label: "Retry"})
-			Button(c, "ks-default", ButtonSpec{Variant: ButtonSecondary, Label: "Default"})
-			Button(c, "ks-large", ButtonSpec{Variant: ButtonPrimary, Size: SizeLarge, Label: "Large"})
-			Button(c, "ks-large-2", ButtonSpec{Variant: ButtonSecondary, Size: SizeLarge, Label: "Large"})
-			IconButton(c, "gearshape", "Settings", false)
-			IconButton(c, "magnifyingglass", "Search", true)
-			Button(c, "ks-icon-compact", ButtonSpec{Variant: ButtonGhost, Size: SizeCompact, Icon: "xmark", Tooltip: "Close"})
+		Divider()
+		ui.Row().Style(mygostyle.Height(20), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space8)).Children(func() {
+			Label(Small, "Split", p.TextMuted)
+			VerticalDivider()
+			Label(Small, "Unified", p.TextMuted)
 		})
 	})
 }
 
-func sinkChips(c *ui.Context, p Palette) {
-	sinkSection(c, "Chip", func() {
-		sinkRow(c, func() {
-			TonalChip(c, ToneAccent, "In review")
-			TonalChip(c, ToneSuccess, "Merged")
-			TonalChip(c, ToneWarning, "Needs you")
-			TonalChip(c, ToneDanger, "Failed")
-			TonalChip(c, ToneInfo, "Queued")
-			Chip(c, ChipSpec{Kind: ChipTonal, Tone: ToneSuccess, Icon: "checkmark", Label: "Checks pass"})
+func sinkButtons() {
+	sinkSection("Button", func() {
+		sinkRow(func() {
+			Button("ks-primary", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "New thread"})
+			Button("ks-secondary", ButtonSpec{Variant: ButtonSecondary, Label: "Always allow"})
+			Button("ks-ghost", ButtonSpec{Variant: ButtonGhost, Icon: "arrow.triangle.branch", Label: "Fork"})
+			Button("ks-danger", ButtonSpec{Variant: ButtonDanger, Label: "Deny"})
+			Button("ks-danger-filled", ButtonSpec{Variant: ButtonDangerFilled, Label: "Delete project"})
+			Button("ks-danger-charged", ButtonSpec{Variant: ButtonDangerCharged, Icon: "bolt", Label: "Interrupt now"})
 		})
-		sinkRow(c, func() {
-			NeutralChip(c, "glitched-nova")
-			Chip(c, ChipSpec{Kind: ChipNeutral, Icon: "arrow.triangle.branch", Label: "main"})
-			CountChip(c, 3)
-			CountChip(c, 128)
-			DotChip(c, p.Info, "docs")
-			DotChip(c, p.Danger, "bug")
-			DotChip(c, p.Warning, "perf")
-			DotChip(c, p.Accent, "ui")
+		sinkRow(func() {
+			Button("ks-keys", ButtonSpec{Variant: ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}})
+			Button("ks-active", ButtonSpec{Variant: ButtonGhost, Icon: "sidebar.left", Label: "Active", Active: true})
+			Button("ks-loading", ButtonSpec{Variant: ButtonSecondary, Label: "Syncing", Loading: true})
+			Button("ks-disabled", ButtonSpec{Variant: ButtonPrimary, Label: "Disabled", Disabled: true})
+			Button("ks-disabled-2", ButtonSpec{Variant: ButtonSecondary, Label: "Disabled", Disabled: true})
 		})
-		sinkRow(c, func() {
-			Label(c, Caption, "Legacy", p.TextFaint)
-			Badge(c, "42", p.Accent, p.AccentSoft)
-			Badge(c, "open", p.Success, p.SuccessSoft)
-			Badge(c, "devon", p.TextSecondary, p.SurfaceHover)
-			Pill(c, "checkmark", "Ready", p.Success, p.SuccessSoft)
-			Pill(c, "folder", "UI polish", p.TextSecondary, p.Surface)
-			Pill(c, "", "Solid in", p.AccentText, p.Accent)
+		sinkRow(func() {
+			Button("ks-compact", ButtonSpec{Variant: ButtonPrimary, Size: SizeCompact, Label: "Compact"})
+			Button("ks-compact-2", ButtonSpec{Variant: ButtonSecondary, Size: SizeCompact, Icon: "arrow.clockwise", Label: "Retry"})
+			Button("ks-default", ButtonSpec{Variant: ButtonSecondary, Label: "Default"})
+			Button("ks-large", ButtonSpec{Variant: ButtonPrimary, Size: SizeLarge, Label: "Large"})
+			Button("ks-large-2", ButtonSpec{Variant: ButtonSecondary, Size: SizeLarge, Label: "Large"})
+			IconButton("gearshape", "Settings", false)
+			IconButton("magnifyingglass", "Search", true)
+			Button("ks-icon-compact", ButtonSpec{Variant: ButtonGhost, Size: SizeCompact, Icon: "xmark", Tooltip: "Close"})
 		})
 	})
 }
 
-func sinkSegmented(c *ui.Context, st *KitchenSinkState) {
-	sinkSection(c, "Segmented", func() {
-		sinkRow(c, func() {
-			Segmented(c.Key("ks-seg-view"), &st.View, "List", "Board").Label("View")
-			Segmented(c.Key("ks-seg-layout"), &st.Layout, "Flat", "Projects", "Folders").Label("Grouping")
-			SegmentedItems(c.Key("ks-seg-mode"), &st.Mode, SizeCompact,
+func sinkChips(p Palette) {
+	sinkSection("Chip", func() {
+		sinkRow(func() {
+			TonalChip(ToneAccent, "In review")
+			TonalChip(ToneSuccess, "Merged")
+			TonalChip(ToneWarning, "Needs you")
+			TonalChip(ToneDanger, "Failed")
+			TonalChip(ToneInfo, "Queued")
+			Chip(ChipSpec{Kind: ChipTonal, Tone: ToneSuccess, Icon: "checkmark", Label: "Checks pass"})
+		})
+		sinkRow(func() {
+			NeutralChip("glitched-nova")
+			Chip(ChipSpec{Kind: ChipNeutral, Icon: "arrow.triangle.branch", Label: "main"})
+			CountChip(3)
+			CountChip(128)
+			DotChip(p.Info, "docs")
+			DotChip(p.Danger, "bug")
+			DotChip(p.Warning, "perf")
+			DotChip(p.Accent, "ui")
+		})
+		sinkRow(func() {
+			Label(Caption, "Legacy", p.TextFaint)
+			Badge("42", p.Accent, p.AccentSoft)
+			Badge("open", p.Success, p.SuccessSoft)
+			Badge("devon", p.TextSecondary, p.SurfaceHover)
+			Pill("checkmark", "Ready", p.Success, p.SuccessSoft)
+			Pill("folder", "UI polish", p.TextSecondary, p.Surface)
+			Pill("", "Solid in", p.AccentText, p.Accent)
+		})
+	})
+}
+
+func sinkSegmented(st *KitchenSinkState) {
+	sinkSection("Segmented", func() {
+		sinkRow(func() {
+			Segmented(st.View, "List", "Board").Key("ks-seg-view").Label("View")
+			Segmented(st.Layout, "Flat", "Projects", "Folders").Key("ks-seg-layout").Label("Grouping")
+			SegmentedItems(st.Mode, SizeCompact,
 				SegmentedItem{Icon: "rectangle.split.2x1", Tooltip: "Split"},
 				SegmentedItem{Icon: "rectangle.split.1x2", Tooltip: "Unified"},
-			).Label("Diff layout")
+			).Key("ks-seg-mode").Label("Diff layout")
 		})
 	})
 }
 
-func sinkFields(c *ui.Context, p Palette, st *KitchenSinkState) {
-	sinkSection(c, "Field", func() {
-		ui.Row(c).FillWidth().Gap(Space8).AlignItems(ui.Center).Children(func() {
-			Field(c.Key("ks-field"), &st.Query, FieldSpec{}).Grow(1).Basis(0).
-				Placeholder("Search issues").Label("Search issues")
-			Field(c.Key("ks-field-mono"), &st.Branch, FieldSpec{Mono: true}).Grow(1).Basis(0).
+func sinkFields(p Palette, st *KitchenSinkState) {
+	sinkSection("Field", func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8), mygostyle.Align(mygostyle.Center)).Children(func() {
+			Field(st.Query, FieldSpec{}).Placeholder("Search issues").Key("ks-field-query").Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+				Label("Search issues")
+			Field(st.Branch, FieldSpec{Mono: true}).Key("ks-field-branch").Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 				Label("Branch")
 		})
-		frame := ui.Row(c.Key("ks-field-frame")).FillWidth().AlignItems(ui.Center).Gap(Space8)
-		FieldFrame(frame, p, SizeLarge, frame.FocusWithin()).Children(func() {
-			Icon(c, "magnifyingglass", IconControl, p.TextMuted)
-			Field(c.Key("ks-field-bare"), &st.Search, FieldSpec{Bare: true}).Grow(1).
-				Placeholder("Jump to…").Label("Jump to")
-			Keycap(c, "⌘K")
+		frame := ui.Row().Key("ks-field-frame").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space8))
+		FieldFrame(frame, p, SizeLarge).Children(func() {
+			Icon("magnifyingglass", IconControl, p.TextMuted)
+			Field(st.Search, FieldSpec{Bare: true}).Placeholder("Jump to…").Key("ks-field-search").Style(mygostyle.Grow(1)).
+				Label("Jump to")
+			Keycap("⌘K")
 		})
 	})
 }
 
-func sinkRows(c *ui.Context, p Palette) {
-	sinkSection(c, "SectionLabel and ListRow", func() {
-		ui.Column(c).FillWidth().Children(func() {
-			SectionLabel(c, SectionLabelSpec{Title: "In progress", Count: "3", Dot: p.Warning, Trailing: func() {
-				Button(c, "ks-sec-add", ButtonSpec{Variant: ButtonGhost, Size: SizeCompact, Icon: "plus", Tooltip: "New issue"})
+func sinkRows(p Palette) {
+	sinkSection("SectionLabel and ListRow", func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			SectionLabel(SectionLabelSpec{Title: "In progress", Count: "3", Dot: p.Warning, Trailing: func() {
+				Button("ks-sec-add", ButtonSpec{Variant: ButtonGhost, Size: SizeCompact, Icon: "plus", Tooltip: "New issue"})
 			}})
 			rows := []struct {
 				key       string
@@ -268,82 +292,81 @@ func sinkRows(c *ui.Context, p Palette) {
 				{"ks-row-3", "NOVA-14", "Sidebar rows too tall at default density", "6d", true, false},
 			}
 			for _, r := range rows {
-				ListRow(c, r.key, ListRowSpec{Selected: r.selected, AccentBar: r.accentBar}).Children(func() {
-					Label(c, Mono, r.code, p.TextMuted).Width(64).Shrink(0).SingleLine()
+				ListRow(r.key, ListRowSpec{Selected: r.selected, AccentBar: r.accentBar}).Children(func() {
+					Label(Mono, r.code, p.TextMuted).Style(mygostyle.Width(64), mygostyle.NoShrink(true), mygostyle.SingleLine(true))
 					title := p.TextSecondary
 					if r.selected {
 						title = p.Text
 					}
-					Label(c, BodyStrong, r.title, title).Grow(1).MinWidth(0).SingleLine()
-					DotChip(c, p.Danger, "bug")
-					Tabular(Label(c, Small, r.age, p.TextFaint)).Width(24).TextAlign(ui.End).Shrink(0)
+					Label(BodyStrong, r.title, title).Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.SingleLine(true))
+					DotChip(p.Danger, "bug")
+					Tabular(Label(Small, r.age, p.TextFaint)).Style(mygostyle.Width(24), mygostyle.TextAlign(mygostyle.End), mygostyle.NoShrink(true))
 				})
 			}
-			ListRow(c, "ks-row-two", ListRowSpec{Height: RowHeightTwoLine}).Children(func() {
-				Icon(c, "checkmark", IconRow, p.Success)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(Space2).Children(func() {
-					Label(c, BodyStrong, "Refactor diff parser", p.Text).SingleLine()
-					Label(c, Small, "glitched-nova · refactor/diff-parser", p.TextMuted).SingleLine()
+			ListRow("ks-row-two", ListRowSpec{Height: RowHeightTwoLine}).Children(func() {
+				Icon("checkmark", IconRow, p.Success)
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(Space2)).Children(func() {
+					Label(BodyStrong, "Refactor diff parser", p.Text).Style(mygostyle.SingleLine(true))
+					Label(Small, "glitched-nova · refactor/diff-parser", p.TextMuted).Style(mygostyle.SingleLine(true))
 				})
-				Tabular(Label(c, Small, "+210 −304", p.TextMuted)).Shrink(0)
+				Tabular(Label(Small, "+210 −304", p.TextMuted)).Style(mygostyle.NoShrink(true))
 			})
 		})
 	})
 }
 
-func sinkCards(c *ui.Context, p Palette) {
-	sinkSection(c, "Card", func() {
-		ui.Row(c).FillWidth().Gap(Space8).AlignItems(ui.Stretch).Children(func() {
-			Card(c).Grow(1).Basis(0).Padding(Space12).Gap(Space4).Children(func() {
-				Label(c, Title, "Card", p.Text)
-				Label(c, Body, "Card fill, radius 10, one surface edge.", p.TextSecondary)
+func sinkCards(p Palette) {
+	sinkSection("Card", func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8), mygostyle.Align(mygostyle.Stretch)).Children(func() {
+			Card().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space12), mygostyle.Gap(Space4)).Children(func() {
+				Label(Title, "Card", p.Text)
+				Label(Body, "Card fill, radius 10, one surface edge.", p.TextSecondary)
 			})
-			CardButton(c, "ks-card-button").Grow(1).Basis(0).Padding(Space12).Gap(Space8).Children(func() {
-				Icon(c, "sparkles", IconRow, p.AccentInk)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(Space2).Children(func() {
-					Label(c, BodyStrong, "CardButton", p.Text).SingleLine()
-					Label(c, Small, "Lifts under the pointer", p.TextMuted).SingleLine()
+			CardButton("ks-card-button").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space12), mygostyle.Gap(Space8)).Children(func() {
+				Icon("sparkles", IconRow, p.AccentInk)
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(Space2)).Children(func() {
+					Label(BodyStrong, "CardButton", p.Text).Style(mygostyle.SingleLine(true))
+					Label(Small, "Lifts under the pointer", p.TextMuted).Style(mygostyle.SingleLine(true))
 				})
 			})
 		})
 	})
 }
 
-func sinkFloating(c *ui.Context, p Palette) {
-	sinkSection(c, "Popover and modal surfaces", func() {
-		ui.Row(c).FillWidth().Gap(Space16).Padding(Space16).Radius(CardRadius).
-			Background(p.Scrim).AlignItems(ui.Start).Children(func() {
-			PopoverSurface(ui.Column(c).Grow(1).Basis(0).Padding(Space4), p).Children(func() {
+func sinkFloating(p Palette) {
+	sinkSection("Popover and modal surfaces", func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space16), mygostyle.Padding(Space16), mygostyle.Radius(CardRadius), mygostyle.Background(p.Scrim), mygostyle.Align(mygostyle.Start)).Children(func() {
+			PopoverSurface(ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space4)), p).Children(func() {
 				for i, item := range []string{"Rename", "Duplicate", "Move to project"} {
-					ListRow(c, nil, ListRowSpec{Height: SizeDefault.Height(), Selected: i == 1}).Children(func() {
-						Label(c, Body, item, p.Text).Grow(1).SingleLine()
+					ListRow(nil, ListRowSpec{Height: SizeDefault.Height(), Selected: i == 1}).Children(func() {
+						Label(Body, item, p.Text).Style(mygostyle.Grow(1), mygostyle.SingleLine(true))
 						if i == 0 {
-							Keycap(c, "F2")
+							Keycap("F2")
 						}
 					})
 				}
 			})
-			ModalSurface(ui.Column(c).Grow(1).Basis(0).Padding(Space16).Gap(Space8), p).Children(func() {
-				Label(c, Heading, "Remove project?", p.Text)
-				Label(c, Body, "Threads stay on disk. You can add it back later.", p.TextSecondary)
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(Space8).Margin(Space8, 0, 0, 0).Children(func() {
-					Button(c, "ks-modal-cancel", ButtonSpec{Variant: ButtonGhost, Label: "Cancel"})
-					Button(c, "ks-modal-remove", ButtonSpec{Variant: ButtonDangerFilled, Label: "Remove"})
+			ModalSurface(ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space16), mygostyle.Gap(Space8)), p).Children(func() {
+				Label(Heading, "Remove project?", p.Text)
+				Label(Body, "Threads stay on disk. You can add it back later.", p.TextSecondary)
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(Space8), mygostyle.Margin(Space8, 0, 0, 0)).Children(func() {
+					Button("ks-modal-cancel", ButtonSpec{Variant: ButtonGhost, Label: "Cancel"})
+					Button("ks-modal-remove", ButtonSpec{Variant: ButtonDangerFilled, Label: "Remove"})
 				})
 			})
 		})
 	})
 }
 
-func sinkEmpty(c *ui.Context) {
-	sinkSection(c, "EmptyState", func() {
-		Card(c).FillWidth().Children(func() {
-			EmptyStateWith(c, EmptyStateSpec{
+func sinkEmpty() {
+	sinkSection("EmptyState", func() {
+		Card().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			EmptyStateWith(EmptyStateSpec{
 				Icon:  "circle.inset.filled",
 				Title: "No issues yet",
 				Body:  "Track work next to the threads that do it. An issue can start a thread in one step.",
 				Action: func() {
-					Button(c, "ks-empty-action", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "New issue"})
+					Button("ks-empty-action", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "New issue"})
 				},
 				Hints: []EmptyHint{
 					{Keys: []string{"⌘", "N"}, Text: "Start a thread for the work right away"},

@@ -37,7 +37,7 @@ func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 		t.Run(pg.name, func(t *testing.T) {
 			st := seedPagesTestStateWithBackend(newRecordingBackend())
 			routes := newTestPages().RouteRenderer()
-			tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, routes) }, 900, 700)
+			tt := ui.NewTester(func() { shell.RootView(st, routes) }, 900, 700)
 			st.Navigate(pg.route)
 			tt.Frame()
 
@@ -53,7 +53,7 @@ func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 				}
 			}
 
-			tt.SetSize(1440, 900)
+			tt.Resize(1440, 900)
 			tt.Frame()
 			boxes = toolbarBoxes(t, tt, pg.controls)
 			for i, b := range boxes {
@@ -69,7 +69,7 @@ func toolbarBoxes(t *testing.T, tt *ui.Tester, names []string) []ui.Rect {
 	t.Helper()
 	boxes := make([]ui.Rect, len(names))
 	for i, n := range names {
-		a, ok := tt.Access(n)
+		a, ok := tt.AccessNamed(n)
 		if !ok {
 			t.Fatalf("no control named %q", n)
 		}
@@ -85,7 +85,7 @@ func TestRowCheckShowsUnderKeyboardFocus(t *testing.T) {
 		t.Run(string(route.Kind), func(t *testing.T) {
 			st := seedPagesTestStateWithBackend(newRecordingBackend())
 			routes := newTestPages().RouteRenderer()
-			tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, routes) }, 1440, 900)
+			tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 900)
 			st.Navigate(route)
 			tt.Frame()
 

@@ -77,11 +77,11 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 	}
 
 	var tt *ui.Tester
-	tt = ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt = ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
-	now := tt.Now()
+	now := time.Unix(1_000_000, 0)
 	past := now.Add(-15 * time.Minute)
 	future45m := now.Add(45 * time.Minute)
 
@@ -98,13 +98,14 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 		{ID: "th-settled", ProjectID: "proj-1", ProviderID: "codex", Title: "Shipped patch", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSettled, Settled: true, UpdatedAt: now},
 		{ID: "th-archived", ProjectID: "proj-1", Title: "Archived ghost", Archived: true, UpdatedAt: now},
 	}
+	st.Touch(state.DomainThreads)
 	tt.Frame()
 
 	// Switch to Activity mode via sidebar display options popover menu.
 	if err := tt.Click("Sidebar display options"); err != nil {
 		t.Fatalf("click Sidebar display options failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Activity"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Activity"); err != nil {
 		t.Fatalf("choose Activity mode failed: %v", err)
 	}
 	if st.Sidebar.Mode != state.SidebarModeActivity {
@@ -183,8 +184,8 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 		{ID: "th-done", Title: "Already done", Disposition: protocol.DispositionSettled, Settled: true},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	if !tt.HasText("Captains") || !tt.HasText("Ops Captain") {
@@ -254,8 +255,8 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 		{ID: "th-1", ProviderID: "claude", Title: "Triage alert", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// 1. Hover over the Inbox row -> quick actions appear; open Snooze popover and verify exact Glitched copy.
@@ -263,7 +264,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not find 'Triage alert' row; texts=%q", tt.Texts())
 	}
-	tt.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+	tt.MoveTo(ui.Point{X: rowRect.X + rowRect.W/2, Y: rowRect.Y + rowRect.H/2})
 	if err := tt.Click("Snooze"); err != nil {
 		t.Fatalf("click hover Snooze quick action failed: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if err := tt.RightClick("Triage alert"); err != nil {
 		t.Fatalf("right-click snoozed thread failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Back to inbox"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Back to inbox"); err != nil {
 		t.Fatalf("choose Back to inbox failed: %v", err)
 	}
 	if th, ok := st.FindThread("th-1"); !ok || th.Disposition != protocol.DispositionOpen || th.SnoozedUntil != nil {
@@ -323,7 +324,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if err := tt.RightClick("Triage alert"); err != nil {
 		t.Fatalf("right-click inbox thread for settle failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Mark settled"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Mark settled"); err != nil {
 		t.Fatalf("choose Mark settled failed: %v", err)
 	}
 	if th, ok := st.FindThread("th-1"); !ok || th.Disposition != protocol.DispositionSettled || !th.Settled {
@@ -352,11 +353,12 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	st.Threads = append(st.Threads, protocol.Thread{
 		ID: "th-rm", ProviderID: "codex", Title: "No motion thread", Status: protocol.ThreadStatusIdle,
 	})
+	st.Touch(state.DomainThreads)
 	tt.Frame()
 	if err := tt.RightClick("No motion thread"); err != nil {
 		t.Fatalf("right-click th-rm failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Mark settled"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Mark settled"); err != nil {
 		t.Fatalf("settle th-rm failed: %v", err)
 	}
 	// With ReduceMotion, no hold or "phew." gag should render; row immediately leaves Inbox.
@@ -366,23 +368,25 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if _, foundBtn := tt.AccessByRole(ui.RoleButton, "No motion thread"); foundBtn {
 		t.Fatalf("expected immediate settle with zero gag hold under ReduceMotion; texts=%q", tt.Texts())
 	}
+	assertReactiveClean(t, tt)
 }
 
 func TestWindBackgroundToggleReseedWakeAndHeadlessSafety(t *testing.T) {
 	st := seedTestState()
 	st.Preferences.WindBackground = false
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 	assertValidShellImage(t, tt.Image())
 
 	// Enable WindBackground in Light mode, interact with pointer hover/click, Reseed, Wake, switch routes.
 	st.Preferences.WindBackground = true
+	st.Touch(state.DomainTheme)
 	tt.Frame()
-	tt.Move(640, 400)
-	tt.Move(700, 440)
-	tt.ClickAt(700, 440)
+	tt.MoveTo(ui.Point{X: 640, Y: 400})
+	tt.MoveTo(ui.Point{X: 700, Y: 440})
+	tt.ClickAt(ui.Point{X: 700, Y: 440})
 	st.ReseedWind()
 	st.WakeWind()
 	tt.Frame()
@@ -393,12 +397,13 @@ func TestWindBackgroundToggleReseedWakeAndHeadlessSafety(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	tt.Frame()
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Move(600, 360)
+	tt.MoveTo(ui.Point{X: 600, Y: 360})
 	tt.Frame()
 	assertValidShellImage(t, tt.Image())
 
 	// Disable WindBackground cleanly.
 	st.Preferences.WindBackground = false
+	st.Touch(state.DomainTheme)
 	tt.Frame()
 	assertValidShellImage(t, tt.Image())
 }
@@ -463,8 +468,8 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 		t.Fatal("expected HasUndismissedCLIUpdates()=true")
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	if tt.HasText("Update all") || tt.HasText("3 outdated CLIs across your connected servers") || tt.HasText("Dismiss") {
@@ -476,7 +481,7 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 	if !ok {
 		t.Fatalf("expected quiet top-bar update icon with label 'CLI updates available'")
 	}
-	tt.Move(iconRect.X+iconRect.W/2, iconRect.Y+iconRect.H/2)
+	tt.MoveTo(ui.Point{X: iconRect.X + iconRect.W/2, Y: iconRect.Y + iconRect.H/2})
 	tt.Advance(700 * time.Millisecond)
 	for _, want := range []string{
 		"CLI updates available",
@@ -597,6 +602,7 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 
 	// 7. Dismiss button is removed; pressing Escape closes the popover while keeping the top-bar icon.
 	st.Toasts = nil
+	st.Touch(state.DomainToasts)
 	tt.Frame()
 	if _, ok := tt.Find("Dismiss"); ok {
 		t.Fatalf("expected no Dismiss button in CLI update popover; texts=%q", tt.Texts())
@@ -612,8 +618,8 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 
 func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// Push toast -> enters cleanly and animates across frames without panic.
@@ -651,8 +657,8 @@ func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 
 func TestSidebarExcludesThemeControlsAndKeepsSettings(t *testing.T) {
 	st := seedTestState()
-	tt := ui.NewTester(func(c *ui.Context) {
-		shell.RootView(c, st, shell.RouteRenderer{})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
 	// 1. Neither Light nor Dark mode renders a theme toggle in the left sidebar footer.
@@ -693,6 +699,7 @@ func TestSidebarExcludesThemeControlsAndKeepsSettings(t *testing.T) {
 		t.Fatalf("expected Settings route after clicking Settings button, got %+v", st.ActiveRoute())
 	}
 	st.Sidebar.SettingsSearch = "dark"
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if !tt.HasText("Light / Dark / System mode") || !tt.HasText("Appearance") {
 		t.Fatalf("expected Light / Dark / System mode searchable under Appearance; texts=%q", tt.Texts())

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -42,16 +43,16 @@ type mockBackend struct {
 	interruptResult  protocol.MessageInterruptSteerResult
 	interruptErr     error
 
-	fullToolOutput  string
-	searchFiles     []string
-	searchErr       error
-	branchesRes     protocol.GitBranchesResult
-	branchesFor     map[string]protocol.GitBranchesResult // by HostID+"|"+WorktreePath; falls back to branchesRes
-	branchesErr     error
-	checkpoints     []protocol.Checkpoint
-	forkedThread    protocol.Thread
-	probedProviders []protocol.ProviderInfo
-	worktrees       []protocol.Worktree
+	fullToolOutput    string
+	searchFiles       []string
+	searchErr         error
+	branchesRes       protocol.GitBranchesResult
+	branchesFor       map[string]protocol.GitBranchesResult // by HostID+"|"+WorktreePath; falls back to branchesRes
+	branchesErr       error
+	checkpoints       []protocol.Checkpoint
+	forkedThread      protocol.Thread
+	probedProviders   []protocol.ProviderInfo
+	worktrees         []protocol.Worktree
 	createThreadErr   error
 	updateThreadErr   error
 	updateThreadFn    func(protocol.ThreadUpdateParams) (protocol.Thread, error)
@@ -337,6 +338,46 @@ func assertValidRGBA(t *testing.T, img *image.RGBA) {
 	}
 }
 
+func menuLabels(tt *ui.Tester) []string {
+	if m := tt.Menu(); len(m) > 0 {
+		return m
+	}
+	var out []string
+	for _, a := range tt.AccessAll() {
+		switch a.Role {
+		case ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio:
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+func chooseMenuItem(tt *ui.Tester, path ...string) error {
+	if len(tt.Menu()) > 0 {
+		return tt.ChooseMenuItem(path...)
+	}
+	for i, label := range path {
+		if i < len(path)-1 {
+			if err := tt.Hover(label); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tt.Click(label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clickMarkdownLink(tt *ui.Tester, label string) error {
+	if a, ok := tt.AccessByRole(ui.RoleLink, label); ok {
+		tt.ClickAt(ui.Point{X: a.Bounds.X + a.Bounds.W/2, Y: a.Bounds.Y + a.Bounds.H/2})
+		return nil
+	}
+	return fmt.Errorf("ui: no link labeled %q among %q", label, tt.Texts())
+}
+
 func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)
@@ -363,9 +404,9 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.HomeView(st)
 	}
 
 	tt := ui.NewTester(view, 1280, 840)
@@ -388,7 +429,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click Project picker failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+	if err := chooseMenuItem(tt, "+ Add project…"); err != nil {
 		t.Fatalf("choose + Add project… failed: %v", err)
 	}
 	tt.Frame()
@@ -576,9 +617,9 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	}
 	st.CommandOutputs["ti-1"] = "ok glitched-nova/internal/ui/thread (tail)"
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 
 	tt := ui.NewTester(view, 920, 1100)
@@ -652,6 +693,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 
 	// 6. Verify settled markdown.View transition + Dark mode render.
 	st.ActiveMessages[tid][1].Status = "complete"
+	st.Touch(state.DomainMessages)
 	tt.SetDark(true)
 	tt.Frame()
 	darkImg := tt.Image()
@@ -731,9 +773,9 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 		{ID: "qm-2", ThreadID: tid, Text: "Follow-up: update changelog", Position: 2, CreatedAt: now},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 
 	tt := ui.NewTester(view, 980, 900)
@@ -831,9 +873,10 @@ func TestThreadWorkspaceViewRendersChatInsideTileSurface(t *testing.T) {
 		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Hello tiled workspace"},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ThreadWorkspaceView(c, st, tid, nil)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ThreadWorkspaceView(st, tid, nil)
 	}
 
 	tt := ui.NewTester(view, 1280, 800)
@@ -871,9 +914,9 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 		},
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 
 	tt := ui.NewTester(view, 920, 800)
@@ -965,9 +1008,9 @@ func TestMentionFallbackOnlyTouchedPathsWhenOffline(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 
 	tt := ui.NewTester(view, 920, 800)
@@ -997,9 +1040,10 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 	}
 
 	// 1. HomeView branch picker fetches real branches via git.branches RPC.
-	homeView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	homeView := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.HomeView(st)
 	}
 	ttHome := ui.NewTester(homeView, 1100, 760)
 	if len(mb.branchCalls) == 0 || mb.branchCalls[0].WorktreePath != "/workspace/glitched-nova" {
@@ -1011,7 +1055,7 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 	if err := ttHome.Click("Base branch: feat/parity-wave-1"); err != nil {
 		t.Fatalf("click HomeView branch select failed: %v", err)
 	}
-	if err := ttHome.ChooseMenuItem("release/v0.10"); err != nil {
+	if err := chooseMenuItem(ttHome, "release/v0.10"); err != nil {
 		t.Fatalf("choose fetched branch release/v0.10 failed: %v", err)
 	}
 	if !ttHome.HasText("release/v0.10") {
@@ -1028,9 +1072,10 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 		WorktreePath: "/tmp/wt/branch-test",
 		Branch:       "feat/parity-wave-1",
 	})
-	chatView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	chatView := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}
 	ttChat := ui.NewTester(chatView, 920, 760)
 	foundWTCall := false
@@ -1045,7 +1090,7 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 	if err := ttChat.Click("Branch feat/parity-wave-1"); err != nil {
 		t.Fatalf("click footer branch picker failed: %v", err)
 	}
-	if err := ttChat.ChooseMenuItem("hotfix/auth"); err != nil {
+	if err := chooseMenuItem(ttChat, "hotfix/auth"); err != nil {
 		t.Fatalf("choose hotfix/auth failed: %v", err)
 	}
 	if len(mb.checkoutCalls) != 1 || mb.checkoutCalls[0].Branch != "hotfix/auth" || mb.checkoutCalls[0].WorktreePath != "/tmp/wt/branch-test" {
@@ -1085,9 +1130,9 @@ func TestAttachmentUploaderRealBytesAndErrorHandling(t *testing.T) {
 		cb([]string{samplePath})
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 
 	tt := ui.NewTester(view, 920, 760)
@@ -1150,9 +1195,9 @@ func TestHomeViewConsumesRouteNewQueryAndComposeDraft(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42: Fix CSV sorting"})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.HomeView(st)
 	}
 	tt := ui.NewTester(view, 1100, 760)
 	if st.ActiveRoute().Query != "" {
@@ -1223,9 +1268,9 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	}
 	st.OpenOrFocusThread(tid)
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 960, 820)
 
@@ -1328,9 +1373,9 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 	// Simulate an upgraded user DB that still had a stale legacy default model ID.
 	st.Preferences.DefaultModelID = "claude-opus-4-6"
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.HomeView(st)
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
@@ -1413,9 +1458,9 @@ func TestHomeViewProviderScopedFallbackWhenAuthenticatedZeroModels(t *testing.T)
 		},
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.HomeView(st)
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
@@ -1447,9 +1492,9 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		},
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.HomeView(st)
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
@@ -1469,7 +1514,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click ProjectSelect failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+	if err := chooseMenuItem(tt, "+ Add project…"); err != nil {
 		t.Fatalf("choose + Add project… failed: %v", err)
 	}
 	tt.Frame()
@@ -1494,8 +1539,8 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("click RunOnSelect failed: %v", err)
 	}
-	if !slices.Contains(tt.Menu(), "No existing worktrees yet") {
-		t.Fatalf("expected empty existing-worktree item; menu=%q", tt.Menu())
+	if !slices.Contains(menuLabels(tt), "No existing worktrees yet") {
+		t.Fatalf("expected empty existing-worktree item; menu=%q", menuLabels(tt))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -1517,11 +1562,12 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 			Branch:    "fix/login",
 		},
 	}
+	st.Touch(state.DomainData)
 	tt.Frame()
 	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("re-open RunOnSelect failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("payments-wt (feat/payments) · dirty"); err != nil {
+	if err := chooseMenuItem(tt, "payments-wt (feat/payments) · dirty"); err != nil {
 		t.Fatalf("choose dirty worktree item failed: %v", err)
 	}
 	tt.Frame()
@@ -1533,7 +1579,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if err := tt.Click("Project: demo-repo"); err != nil {
 		t.Fatalf("click ProjectSelect to return to Scratch failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("No project (Scratch)"); err != nil {
+	if err := chooseMenuItem(tt, "No project (Scratch)"); err != nil {
 		t.Fatalf("choose No project (Scratch) failed: %v", err)
 	}
 	tt.Frame()
@@ -1546,7 +1592,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("re-open ProjectSelect failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("demo-repo"); err != nil {
+	if err := chooseMenuItem(tt, "demo-repo"); err != nil {
 		t.Fatalf("re-select demo-repo failed: %v", err)
 	}
 	mb.createThreadErr = errors.New("not a git repository")
@@ -1646,9 +1692,9 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 		WorktreeMode: "scratch",
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 960, 760)
 
@@ -1656,7 +1702,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Scratch workspace"); err != nil {
 		t.Fatalf("click footer workspace chip failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("glitched-nova", "New worktree in glitched-nova"); err != nil {
+	if err := chooseMenuItem(tt, "glitched-nova", "New worktree in glitched-nova"); err != nil {
 		t.Fatalf("choose New worktree in glitched-nova failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 1 {
@@ -1676,7 +1722,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Worktree · new-wt"); err != nil {
 		t.Fatalf("click updated footer workspace chip failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("glitched-nova", "payments-wt (feat/payments) · dirty"); err != nil {
+	if err := chooseMenuItem(tt, "glitched-nova", "payments-wt (feat/payments) · dirty"); err != nil {
 		t.Fatalf("choose existing worktree in footer failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 2 {
@@ -1692,7 +1738,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Worktree · payments-wt"); err != nil {
 		t.Fatalf("click payments-wt footer chip failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Move to Scratch"); err != nil {
+	if err := chooseMenuItem(tt, "Move to Scratch"); err != nil {
 		t.Fatalf("choose Move to Scratch failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 3 {
@@ -1709,7 +1755,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Scratch workspace"); err != nil {
 		t.Fatalf("click footer chip for error test failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("glitched-nova", "Current checkout in glitched-nova"); err != nil {
+	if err := chooseMenuItem(tt, "glitched-nova", "Current checkout in glitched-nova"); err != nil {
 		t.Fatalf("choose Current checkout failed: %v", err)
 	}
 	foundErr := false
@@ -1729,7 +1775,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Scratch workspace"); err != nil {
 		t.Fatalf("click footer chip for add-project test failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+	if err := chooseMenuItem(tt, "+ Add project…"); err != nil {
 		t.Fatalf("choose + Add project… in composer footer failed: %v", err)
 	}
 	tt.Frame()
@@ -1773,9 +1819,10 @@ func TestCaptainComposerFooterHidesMoveToScratch(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, capID)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, capID)
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
@@ -1783,7 +1830,7 @@ func TestCaptainComposerFooterHidesMoveToScratch(t *testing.T) {
 		t.Fatalf("click Captain composer footer workspace chip failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.ChooseMenuItem("Move to Scratch"); err == nil {
+	if err := chooseMenuItem(tt, "Move to Scratch"); err == nil {
 		t.Fatalf("expected 'Move to Scratch' hidden in Captain composer footer workspace menu")
 	}
 	if len(mb.updatedThreads) != 0 {
@@ -1798,9 +1845,10 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
 
 	// 1. HomeView shows Glitched Access picker and switches to Full access.
-	homeView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	homeView := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.HomeView(st)
 	}
 	ht := ui.NewTester(homeView, 1280, 840)
 	if !ht.HasText("Ask for approval") {
@@ -1847,9 +1895,10 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 		},
 	}
 
-	chatView := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	chatView := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}
 	ct := ui.NewTester(chatView, 1280, 840)
 
@@ -1894,13 +1943,13 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 			PatchApplied:   true,
 			Warnings:       []string{"1 dirty hunk applied with fuzz"},
 			TargetThread: protocol.Thread{
-				ID:         "th-moved-linux",
-				Kind:       protocol.ThreadKindThread,
-				HostID:     "host-linux-1",
-				Title:      "Moved thread",
-				Status:     protocol.ThreadStatusIdle,
-				ProjectID:  "proj-linux",
-				Branch:     "main",
+				ID:        "th-moved-linux",
+				Kind:      protocol.ThreadKindThread,
+				HostID:    "host-linux-1",
+				Title:     "Moved thread",
+				Status:    protocol.ThreadStatusIdle,
+				ProjectID: "proj-linux",
+				Branch:    "main",
 			},
 		},
 	}
@@ -1925,9 +1974,10 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 
 	// 1. HomeView renders Host selector hiding individual HostKindSandbox instances,
 	// switches to paired remote machine linux-box, scopes project & model, and passes HostID on launch.
-	ht := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	ht := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.HomeView(st)
 	}, 1280, 840)
 
 	if err := ht.Click("Host: Local Mac"); err != nil {
@@ -1939,7 +1989,7 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 	if !ht.HasText("linux-box") || !ht.HasText("Manage Sandboxes") {
 		t.Fatalf("expected paired remote machine linux-box and Manage Sandboxes in Home host picker; texts=%q", ht.Texts())
 	}
-	if err := ht.ChooseMenuItem("linux-box"); err != nil {
+	if err := chooseMenuItem(ht, "linux-box"); err != nil {
 		t.Fatalf("choose linux-box host failed: %v", err)
 	}
 	ht.Frame()
@@ -1971,9 +2021,10 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 	})
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: "th-remote-1"})
 
-	ct := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, "th-remote-1")
+	ct := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, "th-remote-1")
 	}, 1280, 840)
 
 	if !ct.HasText("boat-api") {
@@ -1982,7 +2033,7 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 	if err := ct.Click("Workspace Worktree · boat-repo"); err != nil {
 		t.Fatalf("click footer workspace popover failed: %v", err)
 	}
-	if err := ct.ChooseMenuItem("Move to Machine / Sandbox", "linux-box"); err != nil {
+	if err := chooseMenuItem(ct, "Move to Machine / Sandbox", "linux-box"); err != nil {
 		t.Fatalf("choose Move to Machine / Sandbox -> linux-box failed: %v", err)
 	}
 	if len(mb.moveHostCalls) != 1 {
@@ -2082,9 +2133,10 @@ func TestHomeRemoteHubProjectPathAndCloneNoFinder(t *testing.T) {
 		{ID: "local", Name: "prod-vps", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
 	}
 
-	ht := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	ht := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.HomeView(st)
 	}, 1280, 900)
 
 	// 1. Local macOS welcome card must not appear when connected to a remote VPS hub.
@@ -2096,7 +2148,7 @@ func TestHomeRemoteHubProjectPathAndCloneNoFinder(t *testing.T) {
 	if err := ht.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click Project selector: %v", err)
 	}
-	if err := ht.ChooseMenuItem("+ Add project on prod-vps…"); err != nil {
+	if err := chooseMenuItem(ht, "+ Add project on prod-vps…"); err != nil {
 		t.Fatalf("choose + Add project on prod-vps…: %v", err)
 	}
 	ht.Frame()
@@ -2175,9 +2227,10 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		Effort:     protocol.EffortMedium,
 	})
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.ChatView(c, st, tid)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 1180, 820)
 
@@ -2223,7 +2276,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not locate OpenAI family row in left column")
 	}
-	tt.Move(openaiRect.X+openaiRect.W/2, openaiRect.Y+openaiRect.H/2)
+	tt.MoveTo(ui.Point{X: openaiRect.X + openaiRect.W/2, Y: openaiRect.Y + openaiRect.H/2})
 	tt.Frame()
 	if !tt.HasText("GPT-5.3 Codex") {
 		t.Fatalf("expected hovering OpenAI family to show GPT-5.3 Codex; texts=%q", tt.Texts())
@@ -2242,7 +2295,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	}
 	sr := sliderInfo.Bounds
 	highX := sr.X + 10 + (sr.W-20)*2/3
-	tt.ClickAt(highX, sr.Y+sr.H/2)
+	tt.ClickAt(ui.Point{X: highX, Y: sr.Y + sr.H/2})
 	tt.Advance(350 * time.Millisecond)
 	tt.Frame()
 	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].Effort == nil || *mb.updatedThreads[0].Effort != protocol.EffortHigh {
@@ -2297,9 +2350,10 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	st.Accent = "Orange"
 	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.HomeView(c, st)
+	view := func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(st)
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
@@ -2354,13 +2408,14 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 
 	// Direct check of ApplyAccessEffects with ReduceMotion false (active flash) vs true (skipped).
 	now := time.Now()
-	fxView := func(c *ui.Context) {
-		p := theme.ApplyTheme(c, true, ui.Color{})
-		ui.Column(c.Key("fx-bg")).Fill().Center().Background(p.Canvas).Children(func() {
-			box := ui.Column(c.Key("fx-card")).Size(320, 120).Radius(20).Background(p.Surface).Border(1, p.Border).Center()
+	fxView := func() {
+		c := ui.Current()
+		p := theme.ApplyTheme(true, style.Color{})
+		ui.Column().Key("fx-bg").Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Canvas)).Children(func() {
+			box := ui.Column().Key("fx-card").Style(style.Width(320), style.Height(120), style.Radius(20), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Border), style.Align(style.Center), style.Justify(style.Center))
 			thread.ApplyAccessEffects(box, protocol.PermissionFullAccess, now, c.Preferences().ReduceMotion)
 			box.Children(func() {
-				ui.Text(c, "Access FX").FontSize(13).TextColor(p.Text)
+				ui.Text("Access FX").Style(style.FontSize(13), style.TextColor(p.Text))
 			})
 		})
 	}
@@ -2394,9 +2449,10 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 
 	// 1. Hero HomeView: centered sentence-case greeting, zero starter chips,
 	// spacious hero composer, and env-row tucked underneath.
-	ht := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.HomeView(c, st)
+	ht := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(st)
 	}, 1280, 840)
 
 	if !ht.HasText("What should we build?") {
@@ -2439,9 +2495,10 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Refactor composer"},
 	}
 
-	ct := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.ChatView(c, st, tid)
+	ct := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(st, tid)
 	}, 1080, 820)
 
 	if !ct.HasText("Thinking…") {
@@ -2535,9 +2592,10 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 	})
 
 	// 1. HomeView: Anthropic model supports only Fast (no Superfast).
-	ht := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.HomeView(c, st)
+	ht := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(st)
 	}, 1280, 840)
 
 	if err := ht.Click("Model: Claude Opus 4.6"); err != nil {
@@ -2589,9 +2647,10 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 		Effort:     protocol.EffortMedium,
 		Speed:      protocol.ModelSpeedUltrafast,
 	})
-	ct := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.ChatView(c, st, tid)
+	ct := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(st, tid)
 	}, 1180, 820)
 
 	// Send message: hydrated Speed=ultrafast must flow into MessageSendParams.
@@ -2685,9 +2744,10 @@ func TestLegacyPermissionPlanDisplaysAsAskForApproval(t *testing.T) {
 		PermissionMode: protocol.PermissionPlan,
 	})
 
-	ct := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.ChatView(c, st, tid)
+	ct := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(st, tid)
 	}, 1080, 820)
 
 	// Legacy PermissionPlan thread displays cleanly as "Ask for approval" in the access picker.
@@ -2724,9 +2784,10 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 		{ID: "host-remote-1", Name: "gpu-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true},
 	}
 
-	ht := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.HomeView(c, st)
+	ht := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(st)
 	}, 1280, 840)
 
 	// 1. No standalone onboarding card even when 0 projects exist.
@@ -2738,7 +2799,7 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 	if err := ht.Click("Host: Local Mac"); err != nil {
 		t.Fatalf("open Host picker: %v", err)
 	}
-	if err := ht.ChooseMenuItem("Manage machines & sandboxes…"); err == nil {
+	if err := chooseMenuItem(ht, "Manage machines & sandboxes…"); err == nil {
 		t.Fatalf("expected 'Manage machines & sandboxes…' removed from Host picker menu")
 	}
 	ht.Key(0, ui.KeyEscape)
@@ -2748,10 +2809,10 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 	if err := ht.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("open Project picker: %v", err)
 	}
-	if err := ht.ChooseMenuItem("Manage machines & sandboxes…"); err == nil {
+	if err := chooseMenuItem(ht, "Manage machines & sandboxes…"); err == nil {
 		t.Fatalf("expected 'Manage machines & sandboxes…' removed from Project picker menu")
 	}
-	if err := ht.ChooseMenuItem("+ Add project…"); err != nil {
+	if err := chooseMenuItem(ht, "+ Add project…"); err != nil {
 		t.Fatalf("choose '+ Add project…' failed: %v", err)
 	}
 	ht.Frame()
@@ -2780,9 +2841,10 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 		Title:  "Wind chat",
 		Status: protocol.ThreadStatusIdle,
 	})
-	ct := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.ChatView(c, st, tid)
+	ct := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(st, tid)
 	}, 1080, 820)
 	beforeChatWake := st.WindWakeSeq
 	if err := ct.Click("Ask anything, / for commands, @ for context"); err != nil {
@@ -2837,9 +2899,10 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 		Effort:     protocol.EffortMedium,
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(st, tid)
 	}, 1180, 820)
 
 	// Open model picker popover and verify Effort header, Faster/Smarter footer, and Fast toggle on same row.
@@ -2869,7 +2932,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	cy := sr.Y + sr.H/2
 
 	// 1. Click stop 3 ("Extra high" on 5-level Claude effort spectrum) -> updates label & persists EffortXHigh.
-	tt.ClickAt(stopX(3, 5), cy)
+	tt.ClickAt(ui.Point{X: stopX(3, 5), Y: cy})
 	tt.Advance(120 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("Extra high") {
@@ -2909,18 +2972,20 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 
 	// 4. Pointer drag from Extra high (3) partway toward High (2.55 — outside snapZone) and release
 	// must NOT change level; dragging into stop 0 ("Low") snapZone locks onto Low.
-	tt.Press(stopX(3, 5), cy)
-	tt.Move(sr.X+10+(sr.W-20)*2.55/4.0, cy)
-	tt.Release(sr.X+10+(sr.W-20)*2.55/4.0, cy)
+	tt.Press(ui.Point{X: stopX(3, 5), Y: cy}, 0)
+	midPt := ui.Point{X: sr.X + 10 + (sr.W-20)*2.55/4.0, Y: cy}
+	tt.MoveTo(midPt)
+	tt.Release(midPt)
 	tt.Advance(350 * time.Millisecond)
 	tt.Frame()
 	if len(mb.updatedThreads) != 3 {
 		t.Fatalf("expected mid-drag release outside snapZone to spring back without changing effort, got %+v", mb.updatedThreads)
 	}
 
-	tt.Press(stopX(3, 5), cy)
-	tt.Move(stopX(0, 5), cy)
-	tt.Release(stopX(0, 5), cy)
+	tt.Press(ui.Point{X: stopX(3, 5), Y: cy}, 0)
+	lowPt := ui.Point{X: stopX(0, 5), Y: cy}
+	tt.MoveTo(lowPt)
+	tt.Release(lowPt)
 	tt.Advance(350 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("Low") {
@@ -2934,7 +2999,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.SetDark(false)
 	tt.Frame()
-	tt.ClickAt(stopX(4, 5), cy)
+	tt.ClickAt(ui.Point{X: stopX(4, 5), Y: cy})
 	tt.Frame()
 	if !tt.HasText("Max") {
 		t.Fatalf("expected Max selected in Light+ReduceMotion; texts=%q", tt.Texts())
@@ -2965,9 +3030,10 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 		Status:         protocol.ThreadStatusIdle,
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, "cap-1")
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, "cap-1")
 	}, 1280, 840)
 
 	// Model picker stays visible, while Access picker is hidden completely.
@@ -3119,9 +3185,10 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 			},
 		})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.HomeView(c, st)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.HomeView(st)
 		}, 1280, 840)
 
 		if err := tt.Click("Host: This machine"); err != nil {
@@ -3133,7 +3200,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if !tt.HasText("Manage Sandboxes") {
 			t.Fatalf("expected 'Manage Sandboxes' footer item; texts=%q", tt.Texts())
 		}
-		if err := tt.ChooseMenuItem("Manage Sandboxes"); err != nil {
+		if err := chooseMenuItem(tt, "Manage Sandboxes"); err != nil {
 			t.Fatalf("choose Manage Sandboxes: %v", err)
 		}
 		rt := st.ActiveRoute()
@@ -3164,9 +3231,10 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 			},
 		})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.HomeView(c, st)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.HomeView(st)
 		}, 1280, 840)
 
 		if err := tt.Click("Host: This machine"); err != nil {
@@ -3175,7 +3243,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if !tt.HasText("Cloud") || !tt.HasText("New boat.dev sandbox") || !tt.HasText("Manage Sandboxes") {
 			t.Fatalf("expected Cloud with 'New boat.dev sandbox' subtitle and Manage Sandboxes; texts=%q", tt.Texts())
 		}
-		if err := tt.ChooseMenuItem("Cloud"); err != nil {
+		if err := chooseMenuItem(tt, "Cloud"); err != nil {
 			t.Fatalf("choose Cloud: %v", err)
 		}
 		tt.Frame()
@@ -3204,7 +3272,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if !tt.HasText("+ Add project…") {
 			t.Fatalf("expected '+ Add project…' visible in Project menu for Cloud host; texts=%q", tt.Texts())
 		}
-		if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+		if err := chooseMenuItem(tt, "+ Add project…"); err != nil {
 			t.Fatalf("choose '+ Add project…': %v", err)
 		}
 		tt.Frame()
@@ -3293,9 +3361,10 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 			},
 		})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.HomeView(c, st)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.HomeView(st)
 		}, 1280, 840)
 
 		if err := tt.Click("Host: This machine"); err != nil {
@@ -3306,7 +3375,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 				t.Fatalf("expected %q in multi-provider Host menu; texts=%q", want, tt.Texts())
 			}
 		}
-		if err := tt.ChooseMenuItem("Daytona"); err != nil {
+		if err := chooseMenuItem(tt, "Daytona"); err != nil {
 			t.Fatalf("choose Daytona: %v", err)
 		}
 		tt.Frame()
@@ -3352,15 +3421,16 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 			},
 		})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.HomeView(c, st)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.HomeView(st)
 		}, 1280, 840)
 
 		if err := tt.Click("Host: This machine"); err != nil {
 			t.Fatalf("open Host menu: %v", err)
 		}
-		if err := tt.ChooseMenuItem("Cloud"); err != nil {
+		if err := chooseMenuItem(tt, "Cloud"); err != nil {
 			t.Fatalf("choose Cloud: %v", err)
 		}
 		tt.Frame()
@@ -3411,9 +3481,10 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		})
 		st.Navigate(state.Route{Kind: state.RouteNew, ID: "host-sb-dead"})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.HomeView(c, st)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.HomeView(st)
 		}, 1280, 840)
 
 		if _, ok := tt.Find("Host: This machine"); !ok {
@@ -3424,7 +3495,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if err := tt.Click("Host: This machine"); err != nil {
 			t.Fatalf("open Host menu: %v", err)
 		}
-		if err := tt.ChooseMenuItem("Dev VPS"); err != nil {
+		if err := chooseMenuItem(tt, "Dev VPS"); err != nil {
 			t.Fatalf("choose Dev VPS: %v", err)
 		}
 		tt.Frame()
@@ -3466,9 +3537,10 @@ func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 		},
 	})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.HomeView(st)
 	}, 1280, 840)
 
 	// On Local, default antigravity model is active.
@@ -3487,7 +3559,7 @@ func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	if tt.HasText("New cloud sandbox") {
 		t.Fatalf("expected Docker-only menu never to show 'New cloud sandbox'; texts=%q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("Docker"); err != nil {
+	if err := chooseMenuItem(tt, "Docker"); err != nil {
 		t.Fatalf("choose Docker: %v", err)
 	}
 	tt.Frame()
@@ -3587,9 +3659,10 @@ func TestModelPickerSandboxAntigravityUnauthenticatedHint(t *testing.T) {
 	}
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: threadID})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, threadID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, threadID)
 	}, 1280, 840)
 	tt.Frame()
 
@@ -3637,9 +3710,10 @@ func TestTimelineRendersErrorAssistantMessagesVisibly(t *testing.T) {
 	}
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 1024, 720)
 	tt.Frame()
 
@@ -3675,9 +3749,10 @@ func TestChatViewActionableErrorBannerRetryModelsAndDelete(t *testing.T) {
 	}
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: capID})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, capID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, capID)
 	}, 1024, 760)
 	tt.Frame()
 
@@ -3780,9 +3855,10 @@ func TestChatViewSetupProgressCardAndRetryDismiss(t *testing.T) {
 	}
 	st.StartPendingLaunch(pl)
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, pendingID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, pendingID)
 	}, 1024, 760)
 	tt.Frame()
 
@@ -3910,9 +3986,9 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
 
@@ -3989,6 +4065,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 			},
 		},
 	})
+	st.Touch(state.DomainData)
 	tt.Frame()
 	// The Other label must line up with the option labels, not sit centered.
 	alphaRect, okAlpha := tt.Find("Alpha")
@@ -4062,9 +4139,9 @@ func TestNotificationTurnItemCardAndOpenCrewThread(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
 
@@ -4118,9 +4195,10 @@ func TestNotificationCardRendersMarkdownSummary(t *testing.T) {
 		CreatedAt:    now,
 	}}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 
 	noMarkers := func(phase string) {
@@ -4173,9 +4251,9 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
 
@@ -4242,9 +4320,10 @@ func TestTimelineCollapsesCaptainBootstrapPrompt(t *testing.T) {
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, capID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, capID)
 	}, 1024, 720)
 	tt.Frame()
 
@@ -4300,9 +4379,10 @@ func TestHomeHostMenuSplitsDockerFromRemoteCloudProviders(t *testing.T) {
 		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.HomeView(st)
 	}, 1280, 840)
 
 	if err := tt.Click("Host: This machine"); err != nil {
@@ -4313,7 +4393,7 @@ func TestHomeHostMenuSplitsDockerFromRemoteCloudProviders(t *testing.T) {
 			t.Fatalf("expected %q in split Docker+Cloud Host menu; texts=%q", want, tt.Texts())
 		}
 	}
-	if err := tt.ChooseMenuItem("Docker"); err != nil {
+	if err := chooseMenuItem(tt, "Docker"); err != nil {
 		t.Fatalf("choose Docker: %v", err)
 	}
 	tt.Frame()
@@ -4352,13 +4432,14 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, activeID)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, activeID)
 	}, 980, 900)
 
 	// 1. Clicking explicit [Worker Link](nova://thread/th-2) opens RouteThread for th-2.
-	if err := tt.Click("Worker Link"); err != nil {
+	if err := clickMarkdownLink(tt, "Worker Link"); err != nil {
 		t.Fatalf("click Worker Link failed: %v in %q", err, tt.Texts())
 	}
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != workerID {
@@ -4368,7 +4449,7 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	// 2. Clicking inline code `th-2` opens RouteThread for th-2.
 	st.OpenOrFocusThread(activeID)
 	tt.Frame()
-	if err := tt.Click("th-2"); err != nil {
+	if err := clickMarkdownLink(tt, "th-2"); err != nil {
 		t.Fatalf("click inline code th-2 failed: %v in %q", err, tt.Texts())
 	}
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != workerID {
@@ -4378,7 +4459,7 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	// 3. Clicking inline code Captain code `CAP-12` resolves to canonical captain ID.
 	st.OpenOrFocusThread(activeID)
 	tt.Frame()
-	if err := tt.Click("CAP-12"); err != nil {
+	if err := clickMarkdownLink(tt, "CAP-12"); err != nil {
 		t.Fatalf("click inline code CAP-12 failed: %v in %q", err, tt.Texts())
 	}
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != captainID {
@@ -4388,7 +4469,7 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	// 4. Ordinary inline code `plainIdentifier` is NOT linkified.
 	st.OpenOrFocusThread(activeID)
 	tt.Frame()
-	if err := tt.Click("plainIdentifier"); err == nil {
+	if err := clickMarkdownLink(tt, "plainIdentifier"); err == nil {
 		t.Fatalf("expected plainIdentifier not to be clickable as a thread link")
 	}
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != activeID {
@@ -4396,7 +4477,7 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	}
 
 	// 5. Nova entity link [Issue Seven](nova://issues/CAP-7) navigates to RouteIssueDetail.
-	if err := tt.Click("Issue Seven"); err != nil {
+	if err := clickMarkdownLink(tt, "Issue Seven"); err != nil {
 		t.Fatalf("click Issue Seven failed: %v in %q", err, tt.Texts())
 	}
 	if got := st.ActiveRoute(); got.Kind != state.RouteIssueDetail || got.ID != "CAP-7" {
@@ -4406,7 +4487,7 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	// 6. file:/// link strips #L10-L20 and opens PaneFile cleanly.
 	st.OpenOrFocusThread(activeID)
 	tt.Frame()
-	if err := tt.Click("Demo File"); err != nil {
+	if err := clickMarkdownLink(tt, "Demo File"); err != nil {
 		t.Fatalf("click Demo File failed: %v in %q", err, tt.Texts())
 	}
 	layout := st.LayoutForThread(activeID)
@@ -4444,9 +4525,10 @@ func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testi
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 960, 760)
 
 	applyTool := func(id string, phase protocol.TurnItemPhase, title string, durMs int64) {
@@ -4586,9 +4668,10 @@ func TestTimelineCaptainBootstrapCollapsedOnFirstRenderAndTransitions(t *testing
 		},
 	}
 
-	earlyTester := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, earlyCapID)
+	earlyTester := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, earlyCapID)
 	}, 960, 720)
 	if !earlyTester.HasText("Captain initialized") || !earlyTester.HasText("Show instructions") {
 		t.Fatalf("frame 0: expected collapsed Captain bootstrap pill before thread metadata loads; texts=%q", earlyTester.Texts())
@@ -4622,10 +4705,13 @@ func TestTimelineCaptainBootstrapCollapsedOnFirstRenderAndTransitions(t *testing
 			{Key: "create_thread", Label: "Starting Captain", Status: state.LaunchStepRunning, StartedAt: now},
 		},
 	})
-	activeID := pendingID
-	liveTester := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, activeID)
+	activeID := ui.NewSignal(pendingID)
+	liveTester := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		ui.DynamicOn(activeID.Get, func(tid string) {
+			thread.ChatView(st, tid)
+		})
 	}, 960, 720)
 
 	const realCapID = "cap-live-boot"
@@ -4637,7 +4723,7 @@ func TestTimelineCaptainBootstrapCollapsedOnFirstRenderAndTransitions(t *testing
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
-	activeID = realCapID
+	activeID.Set(realCapID)
 	liveTester.Frame()
 
 	// Daemon delivers bootstrap prompt via ApplyMessageList.
@@ -4771,9 +4857,10 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 1024, 1400)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 
@@ -4917,9 +5004,10 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 		ToolName: "agent_notification", Title: "Paginated-out run item", CreatedAt: at(-30), UpdatedAt: at(-30),
 	}}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 1400)
 	tt.Frame()
 
@@ -4967,9 +5055,10 @@ func TestTimelineRunNotificationsSitBetweenSplitAssistantMessages(t *testing.T) 
 		ToolName: "agent_notification", Title: "Crew completed: Beta", CreatedAt: at(6), UpdatedAt: at(6),
 	}}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 1400)
 	tt.Frame()
 
@@ -5007,9 +5096,10 @@ func TestTimelineOldDanglingFileEditNotPinnedAtTail(t *testing.T) {
 		ToolName: "edit_file", Title: "Update memory.md", TouchedPaths: []string{"memory.md"}, CreatedAt: at(-90), UpdatedAt: at(-90),
 	}}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 1400)
 	tt.Frame()
 
@@ -5044,9 +5134,10 @@ func TestTimelineDanglingLiveRunItemsStillRender(t *testing.T) {
 		ToolName: "agent_notification", Title: "Still running item", CreatedAt: at(-90), UpdatedAt: at(-90),
 	}}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 1400)
 	tt.Frame()
 
@@ -5092,10 +5183,11 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 		st.Sound.SetMuted(true)
 		st.Threads = []protocol.Thread{{ID: tid, Title: "TOC", Status: protocol.ThreadStatusIdle, UpdatedAt: now}}
 		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.ChatView(c, st, tid)
-		}, w, 720)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.ChatView(st, tid)
+		}, float32(w), 720)
 		tt.Frame()
 		tt.Frame()
 		return tt
@@ -5105,7 +5197,7 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 4)
 	tt := newTester(st, 1024)
-	if _, ok := tt.Access("Thread table of contents"); ok {
+	if _, ok := tt.AccessNamed("Thread table of contents"); ok {
 		t.Fatal("rail must hide below 3 user messages")
 	}
 
@@ -5114,7 +5206,7 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 7)
 	st.ActiveTurnItems[tid] = []protocol.TurnItem{{ID: "ti-1", ThreadID: tid, MessageID: "m01", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: "ls", CreatedAt: now.Add(1500 * time.Millisecond)}}
 	tt = newTester(st, 1024)
-	rail, ok := tt.Access("Thread table of contents")
+	rail, ok := tt.AccessNamed("Thread table of contents")
 	if !ok {
 		t.Fatal("rail must show with 4 user messages")
 	}
@@ -5127,7 +5219,7 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 	if len(ticks) != 7 {
 		t.Fatalf("want one tick per user/agent message (7), got %d", len(ticks))
 	}
-	if _, ok := tt.Access("You: Question 0 about the rail"); !ok {
+	if _, ok := tt.AccessNamed("You: Question 0 about the rail"); !ok {
 		t.Fatal("tick names must preview the message with whitespace collapsed")
 	}
 	if rail.Bounds.W > 32 {
@@ -5139,7 +5231,7 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 
 	// Hover opens the popover; the active item (newest, at the end) is the
 	// user's last message, so "Your messages" is the default tab.
-	tt.Move(rail.Bounds.X+rail.Bounds.W/2, rail.Bounds.Y+rail.Bounds.H/2)
+	tt.MoveTo(ui.Point{X: rail.Bounds.X + rail.Bounds.W/2, Y: rail.Bounds.Y + rail.Bounds.H/2})
 	tt.Frame()
 	if !tt.HasText("Agent messages") || !tt.HasText("Your messages") {
 		t.Fatalf("hover must open the popover with both tabs; texts=%q", tt.Texts())
@@ -5148,11 +5240,11 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 	if !userTab.Selected {
 		t.Fatal("Your messages should be the default tab")
 	}
-	last, ok := tt.AccessByRole(ui.RoleOption, "Question 6 about the rail")
+	last, ok := tt.AccessByRole(ui.RoleListItem, "Question 6 about the rail")
 	if !ok || !last.Selected {
 		t.Fatalf("active user message must be highlighted in the list: %+v", last)
 	}
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Answer 5"); ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Answer 5"); ok {
 		t.Fatal("agent previews must not show on the Your messages tab")
 	}
 
@@ -5161,12 +5253,12 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Answer 1"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Answer 1"); !ok {
 		t.Fatalf("agent tab must list agent previews; texts=%q", tt.Texts())
 	}
 
 	// Moving off both the rail and the popover closes it.
-	tt.Move(200, 300)
+	tt.MoveTo(ui.Point{X: 200, Y: 300})
 	tt.Frame()
 	if tt.HasText("Agent messages") {
 		t.Fatal("popover must close when the pointer leaves")
@@ -5188,20 +5280,20 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 	if _, ok := tt.Find("Answer 1"); ok {
 		t.Fatal("the first answer should be scrolled out of view at the end of a long thread")
 	}
-	rail, _ = tt.Access("Thread table of contents")
-	tt.Move(rail.Bounds.X+rail.Bounds.W/2, rail.Bounds.Y+rail.Bounds.H/2)
+	rail, _ = tt.AccessNamed("Thread table of contents")
+	tt.MoveTo(ui.Point{X: rail.Bounds.X + rail.Bounds.W/2, Y: rail.Bounds.Y + rail.Bounds.H/2})
 	tt.Frame()
-	activeRow, ok := tt.AccessByRole(ui.RoleOption, "Answer 59")
+	activeRow, ok := tt.AccessByRole(ui.RoleListItem, "Answer 59")
 	if !ok || !activeRow.Selected {
 		t.Fatalf("the active (newest, agent) preview must be scrolled into view and highlighted: %+v", activeRow)
 	}
-	tt.Scroll(activeRow.Bounds.X+10, activeRow.Bounds.Y+5, 0, -100000)
+	tt.Scroll(ui.Point{X: activeRow.Bounds.X + 10, Y: activeRow.Bounds.Y + 5}, 0, -100000)
 	tt.Frame()
-	first, ok := tt.AccessByRole(ui.RoleOption, "Answer 1")
+	first, ok := tt.AccessByRole(ui.RoleListItem, "Answer 1")
 	if !ok {
 		t.Fatal("popover list must scroll to the first agent message")
 	}
-	tt.ClickAt(first.Bounds.X+first.Bounds.W/2, first.Bounds.Y+first.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: first.Bounds.X + first.Bounds.W/2, Y: first.Bounds.Y + first.Bounds.H/2})
 	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.Find("Answer 1"); !ok {
@@ -5212,7 +5304,7 @@ func TestChatTOCRailAndPopover(t *testing.T) {
 	st = state.NewAppState(nil)
 	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 7)
 	tt = newTester(st, 480)
-	if _, ok := tt.Access("Thread table of contents"); ok {
+	if _, ok := tt.AccessNamed("Thread table of contents"); ok {
 		t.Fatal("rail must hide in a narrow chat pane")
 	}
 }
@@ -5229,24 +5321,25 @@ func TestChatTOCLoadsEarlierHistory(t *testing.T) {
 	st.Connection = state.ConnConnected
 	st.Threads = []protocol.Thread{{ID: tid, Title: "TOC", Status: protocol.ThreadStatusIdle, UpdatedAt: now}}
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 1024, 720)
 	tt.Frame()
 	tt.Frame()
 
-	rail, ok := tt.Access("Thread table of contents")
+	rail, ok := tt.AccessNamed("Thread table of contents")
 	if !ok {
 		t.Fatalf("rail must show for the loaded page; names=%d", len(tt.AccessAll()))
 	}
-	tt.Move(rail.Bounds.X+rail.Bounds.W/2, rail.Bounds.Y+rail.Bounds.H/2)
+	tt.MoveTo(ui.Point{X: rail.Bounds.X + rail.Bounds.W/2, Y: rail.Bounds.Y + rail.Bounds.H/2})
 	tt.Frame()
-	more, ok := tt.Access("Load earlier messages")
+	more, ok := tt.AccessNamed("Load earlier messages")
 	if !ok {
 		t.Fatalf("expected a Load earlier messages row; texts=%q", tt.Texts())
 	}
-	tt.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: more.Bounds.X + more.Bounds.W/2, Y: more.Bounds.Y + more.Bounds.H/2})
 	tt.Frame()
 	if len(mb.beforeIDs) != 1 || mb.beforeIDs[0] != "m04" {
 		t.Fatalf("want one older-page request before m04, got %v", mb.beforeIDs)
@@ -5254,7 +5347,7 @@ func TestChatTOCLoadsEarlierHistory(t *testing.T) {
 	if got := len(st.ActiveMessages[tid]); got != 11 {
 		t.Fatalf("want older page merged (11 messages), got %d", got)
 	}
-	if _, ok := tt.Access("You: Question 0 about the rail"); !ok {
+	if _, ok := tt.AccessNamed("You: Question 0 about the rail"); !ok {
 		t.Fatal("older messages must join the rail")
 	}
 	if tt.HasText("Load earlier messages") {
@@ -5275,9 +5368,10 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		const tid = "th-busy"
 		st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-opus-4-6"})
 		st.ActiveMessages[tid] = []protocol.Message{{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Refactor composer"}}
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
-			thread.ChatView(c, st, tid)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+			thread.ChatView(st, tid)
 		}, 1080, 820)
 		return mb, st, tt, tid
 	}
@@ -5348,6 +5442,7 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 	t.Run("queue_setting_queues", func(t *testing.T) {
 		mb, st, tt, tid := newSetup(true)
 		st.Preferences.BusyDelivery = "queue"
+		st.Touch(state.DomainData)
 		tt.Frame()
 		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 			t.Fatalf("expected queue placeholder with Queue setting: %v; texts=%q", err, tt.Texts())
@@ -5442,9 +5537,9 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 		},
 	}
 
-	view := func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	view := func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 920, 860)
 
@@ -5453,6 +5548,7 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 	}
 
 	st.ActiveMessages[tid][1].Text = "Answer started"
+	st.Touch(state.DomainMessages)
 	tt.Frame()
 	if _, ok := tt.Find("Copy message"); !ok {
 		t.Fatalf("expected Copy button visible once text streams; texts=%q", tt.Texts())
@@ -5473,9 +5569,10 @@ func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
 			Attachments: []protocol.Attachment{{ID: "att-1", Filename: "notes.txt"}}},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 
 	joined := strings.Join(tt.Texts(), "\n")
@@ -5490,7 +5587,7 @@ func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
 		}
 	}
 
-	if err := tt.Click("the docs"); err != nil {
+	if err := clickMarkdownLink(tt, "the docs"); err != nil {
 		t.Fatalf("click link: %v", err)
 	}
 	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/docs" {
@@ -5529,9 +5626,10 @@ func TestUserMessageKeepsLineBreaksAndIndentation(t *testing.T) {
 		{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Text: raw, CreatedAt: now, UpdatedAt: now},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 
 	if !tt.HasText("first line\nsecond line") {
@@ -5571,9 +5669,10 @@ func TestUserMessageCopyButtonHiddenWhenTextEmpty(t *testing.T) {
 		},
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 	if _, ok := tt.Find("Copy your message"); ok {
 		t.Fatalf("expected Copy button hidden on empty user message; texts=%q", tt.Texts())
@@ -5611,23 +5710,26 @@ func TestChatViewSwitchBackShowsLastMessageWithoutReveal(t *testing.T) {
 				{ID: "u2", ThreadID: b, Role: protocol.RoleUser, Status: "complete", Text: "Other thread prompt"},
 			}
 
-			current := a
-			view := func(c *ui.Context) {
-				theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-				thread.ChatView(c, st, current)
+			current := ui.NewSignal(a)
+			view := func() {
+				c := ui.Current()
+				theme.ApplyTheme(c.Theme().Dark, style.Color{})
+				ui.DynamicOn(current.Get, func(tid string) {
+					thread.ChatView(st, tid)
+				})
 			}
 			tt := ui.NewTester(view, 920, 760)
 			if !tt.HasText(tc.text) {
 				t.Fatalf("open: expected full last message at once; texts=%q", tt.Texts())
 			}
 
-			current = b
+			current.Set(b)
 			tt.Frame()
 			if !tt.HasText("Other thread prompt") || tt.HasText(tc.text) {
 				t.Fatalf("expected thread B shown; texts=%q", tt.Texts())
 			}
 
-			current = a
+			current.Set(a)
 			tt.Frame()
 			if !tt.HasText(tc.text) {
 				t.Fatalf("switch back: last message replayed as a reveal (partial text); texts=%q", tt.Texts())
@@ -5636,6 +5738,7 @@ func TestChatViewSwitchBackShowsLastMessageWithoutReveal(t *testing.T) {
 			if tc.status == "streaming" {
 				// A genuinely live delta still reveals over time.
 				st.ActiveMessages[a][1].Text += tail
+				st.Touch(state.DomainMessages)
 				tt.Frame()
 				if tt.HasText(tc.text + tail) {
 					t.Fatalf("live delta showed at once; expected it to reveal")
@@ -5662,20 +5765,18 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Text: raw, CreatedAt: now, UpdatedAt: now},
 	}
 
-	// Take what the frame queued before the composer drains it in the next.
-	var quoted []string
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
-		quoted = append(quoted, st.TakeChatQuotes(tid)...)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 900)
 
 	// Nothing selected: the menu has no Add to chat.
 	if err := tt.RightClick("Outro line."); err != nil {
 		t.Fatalf("right-click: %v", err)
 	}
-	if slices.Contains(tt.Menu(), "Add to chat") {
-		t.Fatalf("menu without a selection has Add to chat: %q", tt.Menu())
+	if slices.Contains(menuLabels(tt), "Add to chat") {
+		t.Fatalf("menu without a selection has Add to chat: %q", menuLabels(tt))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -5684,23 +5785,27 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 	if !ok {
 		t.Fatalf("no paragraph; texts=%q", tt.Texts())
 	}
-	tt.Press(r.X+1, r.Y+r.H/2)
-	tt.Move(r.X+r.W-1, r.Y+r.H/2)
-	tt.Release(r.X+r.W-1, r.Y+r.H/2)
+	selStart := ui.Point{X: r.X + 1, Y: r.Y + r.H/2}
+	selEnd := ui.Point{X: r.X + r.W - 1, Y: r.Y + r.H/2}
+	tt.Drag(selStart, selEnd)
 
 	if err := tt.RightClick("Run go vet on this package."); err != nil {
 		t.Fatalf("right-click selection: %v", err)
 	}
-	if want := []string{"Copy", "-", "Select All", "Copy as Markdown", "-", "Add to chat"}; !slices.Equal(tt.Menu(), want) {
-		t.Fatalf("menu with a selection %q, want %q", tt.Menu(), want)
+	if want := []string{"Copy", "Select All", "Copy as Markdown", "Add to chat"}; !slices.Equal(menuLabels(tt), want) {
+		t.Fatalf("menu with a selection %q, want %q", menuLabels(tt), want)
 	}
-	if err := tt.ChooseMenuItem("Add to chat"); err != nil {
+	if err := chooseMenuItem(tt, "Add to chat"); err != nil {
 		t.Fatalf("choose Add to chat: %v", err)
 	}
+	tt.Frame()
 
-	want := []string{"Run `go vet` on **this** package."}
-	if !slices.Equal(quoted, want) {
-		t.Fatalf("queued quotes %q, want the selection's Markdown %q", quoted, want)
+	// The mounted composer takes the selection's Markdown at once.
+	if !composerHolds(tt, "> Run `go vet` on **this** package.") {
+		t.Fatalf("composer lacks the quoted selection; access=%+v", tt.AccessAll())
+	}
+	if q := st.TakeChatQuotes(tid); len(q) != 0 {
+		t.Fatalf("quote left queued: %q", q)
 	}
 }
 
@@ -5721,9 +5826,10 @@ func TestListMessagesErrorDoesNotStorm(t *testing.T) {
 	})
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.ChatView(c, st, tid)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, style.Color{})
+		thread.ChatView(st, tid)
 	}, 980, 760)
 
 	for range 10 {
@@ -5739,8 +5845,10 @@ func TestListMessagesErrorDoesNotStorm(t *testing.T) {
 
 	// Reconnecting clears failure/backoff state and allows one new attempt.
 	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
 	tt.Frame()
 	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
 	for range 5 {
 		tt.Frame()
 	}
@@ -5771,9 +5879,10 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 		})
 		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.ChatView(c, st, tid)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.ChatView(st, tid)
 		}, 1024, 760)
 
 		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
@@ -5838,9 +5947,10 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 		}
 		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.ChatView(c, st, tid)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.ChatView(st, tid)
 		}, 1024, 760)
 		tt.Frame()
 
@@ -5905,9 +6015,10 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 		}
 		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
 
-		tt := ui.NewTester(func(c *ui.Context) {
-			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-			thread.ChatView(c, st, tid)
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			theme.ApplyTheme(c.Theme().Dark, style.Color{})
+			thread.ChatView(st, tid)
 		}, 1024, 760)
 		tt.Frame()
 
@@ -5944,5 +6055,77 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 		if !hasEditToast {
 			t.Fatalf("expected error toast for failed edit, got %+v", st.Toasts)
 		}
+	})
+}
+
+func TestReactiveHygieneHomeAndChatView(t *testing.T) {
+	assertCleanHygiene := func(t *testing.T, name string, tt *ui.Tester) {
+		t.Helper()
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("%s: untracked reads: %v", name, u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Errorf("%s: owned writes: %v", name, w)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("%s: static effects: %v", name, se)
+		}
+	}
+
+	t.Run("HomeView", func(t *testing.T) {
+		st := state.NewAppState(&mockBackend{})
+		st.Sound.SetMuted(true)
+		st.Projects = []protocol.Project{{ID: "p1", Name: "glitched-nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
+		st.SetProviders([]protocol.ProviderInfo{{
+			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
+			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
+			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+		}})
+		tt := ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			thread.HomeView(st)
+		}, 1200, 800)
+		tt.Frame()
+		tt.SetDark(true)
+		tt.Frame()
+		assertCleanHygiene(t, "HomeView", tt)
+	})
+
+	t.Run("ChatView_keeps_composer_focus_on_stream_deltas", func(t *testing.T) {
+		st := state.NewAppState(&mockBackend{})
+		st.Sound.SetMuted(true)
+		const tid = "th-hygiene"
+		now := time.Now()
+		st.SetProviders([]protocol.ProviderInfo{{
+			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
+			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
+			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+		}})
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-sonnet-4-6", CreatedAt: now, UpdatedAt: now})
+		st.ActiveMessages[tid] = []protocol.Message{
+			{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Explain streaming", CreatedAt: now, UpdatedAt: now},
+			{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "streaming", Text: "Chunk 1", CreatedAt: now, UpdatedAt: now},
+		}
+		tt := ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			thread.ChatView(st, tid)
+		}, 1200, 800)
+
+		placeholder := "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+		if err := tt.Click(placeholder); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		tt.Type("draft ")
+		st.ActiveMessages[tid][1].Text += " Chunk 2"
+		st.Touch(state.DomainMessages)
+		tt.Advance(300 * time.Millisecond)
+		if !tt.Focused(placeholder) {
+			t.Fatalf("composer lost focus across streaming delta")
+		}
+		tt.Type("more")
+		if info, _ := tt.AccessNamed(placeholder); info.Value != "draft more" {
+			t.Fatalf("composer draft = %q, want %q", info.Value, "draft more")
+		}
+		assertCleanHygiene(t, "ChatView", tt)
 	})
 }

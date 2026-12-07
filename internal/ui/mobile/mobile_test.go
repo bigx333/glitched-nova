@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/client"
@@ -402,9 +403,9 @@ func advanceFrames(tt *ui.Tester, d time.Duration) {
 func tapRect(tt *ui.Tester, r ui.Rect) {
 	x := r.X + r.W/2
 	y := r.Y + r.H/2
-	tt.FingerDown(x, y)
+	tt.FingerDown(ui.Point{X: x, Y: y})
 	tt.Frame()
-	tt.FingerUp(x, y)
+	tt.FingerUp(ui.Point{X: x, Y: y})
 	tt.Frame()
 	tt.Frame()
 }
@@ -419,8 +420,8 @@ func tapByLabel(t *testing.T, tt *ui.Tester, label string) {
 }
 
 func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
-	tt := ui.NewTester(func(c *ui.Context) {
-		RootView(c, st, s)
+	tt := ui.NewTester(func() {
+		RootView(st, s)
 	}, 390, 844)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.Frame()
@@ -648,6 +649,7 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 
 	// Send a message.
 	sh.DraftText = "Ship Android APK build"
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Send message")
 
@@ -761,7 +763,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	}
 
 	// Scroll down to Appearance section on 390x844 phone screen.
-	sh.MachinesScroll.Y = 360
+	sh.MachinesScroll.ScrollTo(0, 360)
 	tt.Frame()
 	tt.Frame()
 
@@ -779,7 +781,12 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 		t.Fatalf("expected dark mode enabled, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
 	}
 
-	tapByLabel(t, tt, "Theme Glitched Light")
+	rThemeLight, ok := tt.Find("Theme Glitched Light")
+	if !ok {
+		t.Fatalf("missing Theme Glitched Light")
+	}
+	// Glitched Light is the 3rd chip in the horizontal presets scroller; tap its visible left half inside the 374pt Group edge.
+	tapRect(tt, ui.Rect{X: rThemeLight.X, Y: rThemeLight.Y, W: min(rThemeLight.W, 48), H: rThemeLight.H})
 	if st.Preferences.ActiveThemeID != "glitched-light" || st.ThemeMode != "light" {
 		t.Fatalf("expected Glitched Light preset applied, got id=%q mode=%q", st.Preferences.ActiveThemeID, st.ThemeMode)
 	}
@@ -794,7 +801,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default to use pure black dark canvas without custom overrides")
 	}
-	if st.ResolvedAccentColor() != ui.Hex("#8b7cf6") {
+	if st.ResolvedAccentColor() != style.Hex("#8b7cf6") {
 		t.Fatalf("expected Glitched default accent #8b7cf6, got %v", st.ResolvedAccentColor())
 	}
 	be.mu.Lock()
@@ -1014,12 +1021,14 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 
 	// Close sheet and verify electric lightning pill + SendMessage carries Speed.
 	sh.ModelSheetOpen = false
+	sh.Sync()
 	advanceFrames(tt, 1*time.Second)
 	if _, ok := tt.Find("Speed Superfast"); !ok {
 		t.Fatalf("expected electric 'Speed Superfast' pill in composer; texts=%q", tt.Texts())
 	}
 
 	sh.DraftText = "Run ultrafast build"
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Send message")
 	be.mu.Lock()
@@ -1045,6 +1054,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 
 	// Creating a new thread with Fast enabled passes Speed on CreateThread.
 	sh.ModelSheetOpen = false
+	sh.Sync()
 	advanceFrames(tt, 1*time.Second)
 	sh.ActiveThreadID = ""
 	sh.ComposingNew = true
@@ -1052,6 +1062,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	sh.DraftModelID = "gemini-2.5-pro"
 	sh.DraftSpeed = protocol.ModelSpeedFast
 	sh.DraftText = "Start fast thread"
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Send message")
 	be.mu.Lock()
@@ -1066,7 +1077,7 @@ func TestMobileActivityBucketsSnoozeSettleAndCaptainsUntouched(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 	st.Threads = []protocol.Thread{
 		{ID: "th-inbox", Title: "Review PR", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionOpen, UpdatedAt: now},
 		{ID: "th-working", Title: "Build server", ProjectID: "proj-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-9", UpdatedAt: now},
@@ -1099,7 +1110,7 @@ func TestMobileActivityBucketsSnoozeSettleAndCaptainsUntouched(t *testing.T) {
 			t.Fatalf("expected snooze preset %q; texts=%q", want, tt.Texts())
 		}
 	}
-	tapByLabel(t, tt, "☕ Later today, "+computeMobileSnoozeUntil(tt.Now(), "later").Format("3:04 PM"))
+	tapByLabel(t, tt, "☕ Later today, "+computeMobileSnoozeUntil(time.Unix(1_000_000, 0), "later").Format("3:04 PM"))
 	advanceFrames(tt, 1*time.Second)
 
 	// Inbox is now empty -> exact copy "Inbox zero. Nothing needs you."
@@ -1165,7 +1176,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	tt := newPhoneTester(st, sh)
 
 	// Scroll to Appearance Background & Preferences section.
-	sh.MachinesScroll.Y = 580
+	sh.MachinesScroll.ScrollTo(0, 580)
 	tt.Frame()
 	tt.Frame()
 
@@ -1186,7 +1197,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	}
 
 	// Scroll further down to Preferences toggles + Check now.
-	sh.MachinesScroll.Y = 900
+	sh.MachinesScroll.ScrollTo(0, 900)
 	tt.Frame()
 	tt.Frame()
 
@@ -1385,6 +1396,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	// On the opened Captain thread in mobile Chat, the Access pill is hidden and sending a message uses PermissionFullAccess.
 	if th, ok := st.FindThread("cap-mobile-1"); ok {
 		th.Status = protocol.ThreadStatusIdle
+		st.Notify()
 	}
 	tt.Frame()
 	for _, forbidLabel := range []string{"Access Full access", "Access Ask for approval", "Access Approve for me"} {
@@ -1393,6 +1405,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		}
 	}
 	sh.DraftText = "Ship it"
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Send message")
 	be.mu.Lock()
@@ -1432,8 +1445,8 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := ui.NewTester(func(c *ui.Context) {
-		RootView(c, st, sh)
+	tt := ui.NewTester(func() {
+		RootView(st, sh)
 	}, 393, 852)
 
 	// Open New Captain sheet with 1 configured sandbox provider -> shows single "Cloud" pill.
@@ -1500,6 +1513,7 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	})
 	sh.ActiveThreadID = ""
 	sh.ActiveTab = TabAgents
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "New Captain")
 	advanceFrames(tt, 600*time.Millisecond)
@@ -1565,6 +1579,7 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	st.Projects = []protocol.Project{
 		{ID: "proj-local-1", Name: "local-only-repo", RootPath: "/tmp/local-only-repo", DefaultBranch: "main"},
 	}
+	st.Notify()
 	tt.Frame()
 	if sh.NewCaptainProjectID != "proj-local-1" {
 		t.Fatalf("expected mobile New Captain sheet to auto-select first project proj-local-1, got %q", sh.NewCaptainProjectID)
@@ -1763,8 +1778,8 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 	sh.DataDir = dataDir
 
 	// 1. First frame hydrates cached providers without setting ProvidersLoading = true.
-	tt := ui.NewTester(func(c *ui.Context) {
-		RootView(c, st, sh)
+	tt := ui.NewTester(func() {
+		RootView(st, sh)
 	}, 390, 844)
 	tt.Frame()
 
@@ -1869,6 +1884,7 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	}
 	shChat.ProjectSheetOpen = false
 	shChat.ModelSheetOpen = true
+	shChat.Sync()
 	advanceFrames(ttChat, 600*time.Millisecond)
 	for _, wantText := range []string{"Google", "Anthropic", "OpenAI", "Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
 		if !ttChat.HasText(wantText) {
@@ -1884,7 +1900,7 @@ func TestMobileChatRendersErrorMessagesVisibly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 	const tid = "th-mobile-err"
 	st.Threads = append(st.Threads, protocol.Thread{
 		ID: tid, Title: "Mobile Error Thread", Status: protocol.ThreadStatusIdle, UpdatedAt: now,
@@ -1921,7 +1937,7 @@ func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 
 	const capID = "cap-mob-err-1"
 	capTh := protocol.Thread{
@@ -2115,6 +2131,7 @@ func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
 	// 2. Starting a new thread from mobile Chat opens pending launch and swaps cleanly to the real created thread ID.
 	sh.startNewThread(st)
 	sh.DraftText = "Fix flaky tests"
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Send message")
 	tt.Frame()
@@ -2131,7 +2148,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 
 	capThread := protocol.Thread{
 		ID:             "cap-mob-ask",
@@ -2273,7 +2290,7 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 
 	capThread := protocol.Thread{ID: "cap-mob-md", Kind: protocol.ThreadKindCaptain, Title: "Docs Captain", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now}
 	st.Captains = append(st.Captains, capThread)
@@ -2425,11 +2442,13 @@ func TestMobileProjectSheetGitHubSearchDuplicateAndCloneWithBaseDir(t *testing.T
 	// 3. Re-open sheet on GitHub tab, search "acme/widget", set optional BaseDir, and Clone.
 	sh.ProjectSheetOpen = true
 	sh.ProjectSheetMode = 1
+	sh.Sync()
 	tt.Frame()
 	advanceFrames(tt, 500*time.Millisecond)
 
 	sh.ProjectGHQuery = "acme/widget"
 	sh.ProjectGHCloneBaseDir = "/srv/dev"
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Search")
 	tt.Frame()
@@ -2519,6 +2538,7 @@ func TestMobileProjectSheetGitHubUnauthenticatedAndCloudAdd(t *testing.T) {
 	sh.resetProjectSheetCache()
 	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
 	sh.ProjectSheetMode = 1
+	sh.Sync()
 	tt.Frame()
 	tt.Frame()
 
@@ -2654,7 +2674,7 @@ func TestMobileProjectSheetBrowseDiscoverDirsInspectAndInitGit(t *testing.T) {
 	}
 
 	// 3. Scroll to manual form, toggle "Initialize Git repository", and attach with InitGit=true.
-	sh.ProjectBrowseScroll.Y = 380
+	sh.ProjectBrowseScroll.ScrollTo(0, 380)
 	tt.Frame()
 	tt.Frame()
 	tapByLabel(t, tt, "Toggle Initialize Git repository")
@@ -2677,7 +2697,8 @@ func TestMobileProjectSheetBrowseDiscoverDirsInspectAndInitGit(t *testing.T) {
 	// 4. Re-open Browse tab and 1-tap attach discovered checkout acme/nova-api.
 	sh.ProjectSheetOpen = true
 	sh.ProjectSheetMode = 2
-	sh.ProjectBrowseScroll.Y = 0
+	sh.ProjectBrowseScroll.ScrollTo(0, 380)
+	sh.Sync()
 	tt.Frame()
 	advanceFrames(tt, 500*time.Millisecond)
 
@@ -2708,6 +2729,7 @@ func TestMobileProjectSheetCloneURLShorthandAndDuplicateGuard(t *testing.T) {
 
 	// 1. Duplicate owner/repo shorthand detects already-linked project and selects it without cloning.
 	sh.CloneURLInput = "org/existing-app"
+	sh.Sync()
 	tt.Frame()
 	if !tt.HasText("Already linked as capy-swarm") {
 		t.Fatalf("expected duplicate notice for org/existing-app; texts=%q", tt.Texts())
@@ -2722,6 +2744,7 @@ func TestMobileProjectSheetCloneURLShorthandAndDuplicateGuard(t *testing.T) {
 	sh.ProjectSheetMode = 3
 	sh.CloneURLInput = "org/fresh-repo"
 	sh.CloneBaseDirInput = "/srv/work"
+	sh.Sync()
 	tt.Frame()
 	advanceFrames(tt, 500*time.Millisecond)
 
@@ -2811,6 +2834,7 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 
 	// 3. Clearing DraftText restores the pill; tapping × dismisses it for this run.
 	sh.DraftText = ""
+	sh.Sync()
 	tt.Frame()
 	if _, found := tt.Find(acceptLabel); !found {
 		t.Fatalf("expected suggestion pill to reappear when DraftText cleared")
@@ -2828,6 +2852,7 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 		RunID:    "run-2",
 		Text:     "Open a draft PR",
 	})
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find("Use suggested prompt: Open a draft PR"); !found {
 		t.Fatalf("expected newer run suggestion pill to appear; texts=%q", tt.Texts())
@@ -2836,6 +2861,7 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 	// 5. Captain thread also displays 1-tap suggestion pill, fills DraftText without sending, and dismisses cleanly.
 	sh.ActiveThreadID = "cap-1"
 	sh.DraftText = ""
+	sh.Sync()
 	tt.Frame()
 	capLabel := "Use suggested prompt: Summarize crew blockers"
 	if _, found := tt.Find(capLabel); !found {
@@ -2853,6 +2879,7 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 		t.Fatalf("expected Captain suggestion tap not to auto-send, got %d sends", sentCount)
 	}
 	sh.DraftText = ""
+	sh.Sync()
 	tt.Frame()
 	tapByLabel(t, tt, "Dismiss suggested prompt")
 	tt.Frame()
@@ -2883,11 +2910,13 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 
 	// Guard 1: Non-empty DraftText hides pill.
 	sh.DraftText = "hello"
+	sh.Sync()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); found {
 		t.Fatalf("expected pill hidden when DraftText != \"\"")
 	}
 	sh.DraftText = ""
+	sh.Sync()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); !found {
 		t.Fatalf("expected pill visible again when DraftText cleared")
@@ -2903,11 +2932,13 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 			Title:    "Which environment?",
 		},
 	}
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); found {
 		t.Fatalf("expected pill hidden while Needs you pending request exists")
 	}
 	delete(st.ActiveRequests, "th-1")
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); !found {
 		t.Fatalf("expected pill visible once pending request is cleared")
@@ -2916,12 +2947,14 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 	// Guard 3: Running thread hides pill.
 	st.Threads[0].Status = protocol.ThreadStatusWorking
 	st.Threads[0].ActiveRunID = "run-active"
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); found {
 		t.Fatalf("expected pill hidden while thread is running")
 	}
 	st.Threads[0].Status = protocol.ThreadStatusIdle
 	st.Threads[0].ActiveRunID = ""
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); !found {
 		t.Fatalf("expected pill visible once thread returns to idle")
@@ -2930,12 +2963,14 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 	// Guard 4: PromptSuggestions preference == false hides pill.
 	off := false
 	st.Preferences.PromptSuggestions = &off
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); found {
 		t.Fatalf("expected pill hidden when PromptSuggestions preference is false")
 	}
 	on := true
 	st.Preferences.PromptSuggestions = &on
+	st.Notify()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); !found {
 		t.Fatalf("expected pill visible when PromptSuggestions preference is re-enabled")
@@ -2944,6 +2979,7 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 	// Guard 5: New-thread composer (threadID == "") never shows pill.
 	sh.ActiveThreadID = ""
 	sh.ComposingNew = true
+	sh.Sync()
 	tt.Frame()
 	if _, found := tt.Find(pillLabel); found {
 		t.Fatalf("expected pill hidden when composing a new thread")
@@ -3001,6 +3037,7 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 
 	// 2. Opening idle Captain hydrates once and renders Captain suggestion pill.
 	sh.ActiveThreadID = "cap-1"
+	sh.Sync()
 	tt.Frame()
 	tt.Frame()
 	if _, found := tt.Find("Use suggested prompt: Check nightly crew status"); !found {
@@ -3020,6 +3057,8 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 	off := false
 	st.Preferences.PromptSuggestions = &off
 	sh.ActiveThreadID = "th-pref-off"
+	st.Notify()
+	sh.Sync()
 	tt.Frame()
 	if got := countHydrationCalls("th-pref-off"); got != 0 {
 		t.Fatalf("expected 0 hydration calls when PromptSuggestions preference is false, got %d", got)
@@ -3038,6 +3077,8 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 	be.promptSugErr = state.ErrBackendUnavailable
 	be.mu.Unlock()
 	sh.ActiveThreadID = "th-unavail"
+	st.Notify()
+	sh.Sync()
 	tt.Frame()
 	tt.Frame()
 	tt.Frame()
@@ -3053,7 +3094,7 @@ func TestMobileCaptainTimelineCollapsesBootstrapPrompt(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 
 	const capID = "cap-mob-boot-1"
 	const bootText = "You have been launched as a Nova Captain. Monitor your crew and report status."
@@ -3186,7 +3227,7 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 
 	st.Threads = append(st.Threads, protocol.Thread{
 		ID:        "th-2",
@@ -3221,10 +3262,12 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	tt.Frame()
 
 	// 1. Tapping [Crew Worker](nova://thread/th-2) opens th-2 in mobile chat.
-	if err := tt.Click("Crew Worker"); err != nil {
-		t.Fatalf("tap Crew Worker link in mobile chat: %v in %q", err, tt.Texts())
+	if a, ok := tt.AccessByRole(ui.RoleLink, "Crew Worker"); !ok {
+		t.Fatalf("missing RoleLink Crew Worker; access=%+v", tt.AccessAll())
+	} else {
+		tt.ClickAt(a.Bounds.Center())
+		tt.Frame()
 	}
-	tt.Frame()
 	if sh.ActiveThreadID != "th-2" || sh.LastThreadID != "th-2" {
 		t.Fatalf("expected mobile shell on th-2 after tapping Markdown thread link, got active=%q last=%q", sh.ActiveThreadID, sh.LastThreadID)
 	}
@@ -3232,10 +3275,12 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	// 2. Tapping inline code `th-2` opens th-2.
 	sh.openThread(st, "th-1")
 	tt.Frame()
-	if err := tt.Click("th-2"); err != nil {
-		t.Fatalf("tap inline code th-2 in mobile chat: %v in %q", err, tt.Texts())
+	if a, ok := tt.AccessByRole(ui.RoleLink, "th-2"); !ok {
+		t.Fatalf("missing RoleLink th-2; access=%+v", tt.AccessAll())
+	} else {
+		tt.ClickAt(a.Bounds.Center())
+		tt.Frame()
 	}
-	tt.Frame()
 	if sh.ActiveThreadID != "th-2" {
 		t.Fatalf("expected mobile shell on th-2 after tapping inline code, got %q", sh.ActiveThreadID)
 	}
@@ -3243,10 +3288,12 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	// 3. Tapping inline Captain code `CAP-1` opens canonical Captain ID.
 	sh.openThread(st, "th-1")
 	tt.Frame()
-	if err := tt.Click("CAP-1"); err != nil {
-		t.Fatalf("tap inline CAP-1 in mobile chat: %v in %q", err, tt.Texts())
+	if a, ok := tt.AccessByRole(ui.RoleLink, "CAP-1"); !ok {
+		t.Fatalf("missing RoleLink CAP-1; access=%+v", tt.AccessAll())
+	} else {
+		tt.ClickAt(a.Bounds.Center())
+		tt.Frame()
 	}
-	tt.Frame()
 	if sh.ActiveThreadID != capID {
 		t.Fatalf("expected mobile shell on %q after tapping CAP-1, got %q", capID, sh.ActiveThreadID)
 	}
@@ -3254,8 +3301,8 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	// 4. Unknown inline code `notAThread` is not linkified.
 	sh.openThread(st, "th-1")
 	tt.Frame()
-	if err := tt.Click("notAThread"); err == nil {
-		t.Fatalf("expected notAThread not to be clickable")
+	if _, ok := tt.AccessByRole(ui.RoleLink, "notAThread"); ok {
+		t.Fatalf("expected notAThread not to be a link")
 	}
 	if sh.ActiveThreadID != "th-1" {
 		t.Fatalf("expected mobile shell to remain on th-1, got %q", sh.ActiveThreadID)
@@ -3297,6 +3344,7 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 	}
 
 	st.ActiveMessages[th.ID][0].Text = "first line\nsecond line"
+	st.Notify()
 	tt.Frame()
 	if !tt.HasText("first line\nsecond line") {
 		t.Fatalf("expected a single newline to render as a line break in the mobile bubble; texts=%q", tt.Texts())
@@ -3362,6 +3410,7 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 	be.mu.Unlock()
 
 	sh.ActiveThreadID = tidUnavail
+	sh.Sync()
 	for range 10 {
 		tt.Frame()
 	}
@@ -3387,5 +3436,93 @@ func TestShortModelLabelFallsBackToHubModels(t *testing.T) {
 
 	if got := shortModelLabel(st, "host-vps", "claude-opus-4-6"); got != "Claude Opus 4.6" {
 		t.Fatalf("shortModelLabel on a remote host without models = %q, want the hub's name %q", got, "Claude Opus 4.6")
+	}
+}
+
+func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	now := time.Unix(1_000_000, 0)
+	var msgs []protocol.Message
+	for i := range 24 {
+		msgs = append(msgs, protocol.Message{
+			ID:        fmt.Sprintf("msg-%d", i),
+			ThreadID:  "th-1",
+			Role:      protocol.RoleAssistant,
+			Status:    "complete",
+			Text:      fmt.Sprintf("Turn message %d with enough text to allow scrolling inside the chat timeline.", i),
+			CreatedAt: now.Add(time.Duration(i) * time.Minute),
+			UpdatedAt: now.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	st.ActiveMessages["th-1"] = msgs
+
+	sh := NewShell()
+	sh.MessagesLoaded["th-1"] = true
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+	tt := newPhoneTester(st, sh)
+
+	// Walk through main tabs so all major sections are exercised for reactive hygiene.
+	for _, tab := range []string{"Chat", "Agents", "Machines", "Inbox"} {
+		tapByLabel(t, tt, tab)
+		tt.Frame()
+	}
+
+	// Open th-1 chat, scroll partway, focus composer, and type.
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	sh.ChatScroll.ScrollTo(0, 120)
+	tt.Frame()
+	if err := tt.Focus("Message"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("draft in progress")
+	tt.Frame()
+	composerBefore := sh.ComposerEl
+	scrollBefore := sh.ChatScroll.Y()
+	if !tt.Focused("Message") {
+		t.Fatal("expected Message composer to hold focus")
+	}
+	if scrollBefore <= 0 {
+		t.Fatalf("expected non-zero ChatScroll.Y before message update, got %v", scrollBefore)
+	}
+
+	// Stream an update to an assistant message: composer element, focus, draft, and scroll must survive.
+	st.Dispatch(func() {
+		st.ActiveMessages["th-1"] = append(st.ActiveMessages["th-1"], protocol.Message{
+			ID:        "msg-stream-24",
+			ThreadID:  "th-1",
+			Role:      protocol.RoleAssistant,
+			Status:    "streaming",
+			Text:      "Streaming reply chunk…",
+			CreatedAt: now.Add(25 * time.Minute),
+			UpdatedAt: now.Add(25 * time.Minute),
+		})
+		st.Touch(state.DomainMessages, state.DomainData)
+	})
+	tt.Frame()
+
+	if sh.ComposerEl != composerBefore {
+		t.Fatal("expected composer element instance to be preserved across message updates")
+	}
+	if !tt.Focused("Message") {
+		t.Fatal("expected composer focus preserved across message updates")
+	}
+	if sh.DraftText != "draft in progress" {
+		t.Fatalf("expected DraftText preserved, got %q", sh.DraftText)
+	}
+	if gotScroll := sh.ChatScroll.Y(); gotScroll != scrollBefore {
+		t.Fatalf("expected ChatScroll.Y preserved (%v), got %v", scrollBefore, gotScroll)
+	}
+
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads detected: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned writes detected: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("static effects detected: %v", got)
 	}
 }

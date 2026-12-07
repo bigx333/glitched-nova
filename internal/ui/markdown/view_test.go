@@ -8,14 +8,16 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 const sample = "# Title\n\nSome **bold** and a [link](https://go.dev), `code`.\n\n" +
 	"- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```go\nfunc main() {}\n```\n\nLast [bad](javascript:alert(1)) one.\n"
 
 func TestViewShows(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, sample, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(sample, nil) }, 600, 800)
 	for _, s := range []string{"Title", "Some bold and a link, code.", "one", "two", "a", "b", "1", "2", "func main() {}", "Copy", "go"} {
 		if !tt.HasText(s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -23,21 +25,35 @@ func TestViewShows(t *testing.T) {
 	}
 }
 
+// clickText clicks the text s inside the text named whole, as a link in a
+// paragraph, measuring where it starts with the theme's font.
+func clickText(t *testing.T, tt *ui.Tester, whole, s string) {
+	t.Helper()
+	r, ok := tt.Find(whole)
+	if !ok {
+		t.Fatalf("no %q in %q", whole, tt.Texts())
+	}
+	i := strings.Index(whole, s)
+	var x float32
+	ui.NewTester(func() {
+		c := ui.Current()
+		x = c.ShapeText(whole[:i], style.Attr{}, 0).Width + c.ShapeText(s, style.Attr{}, 0).Width/2
+	}, 10, 10)
+	tt.ClickAt(ui.Point{X: r.X + x, Y: r.Y + r.H/2})
+	tt.Frame()
+}
+
 func TestViewLinks(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, sample, nil) }, 600, 800)
-	if err := tt.Click("link"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("bad"); err != nil {
-		t.Fatal(err)
-	}
+	tt := ui.NewTester(func() { View(sample, nil) }, 600, 800)
+	clickText(t, tt, "Some bold and a link, code.", "link")
+	clickText(t, tt, "Last bad one.", "bad")
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{"https://go.dev"}) {
 		t.Errorf("opened %q", got)
 	}
 	var clicked []string
 	o := &Options{OnLink: func(url string) { clicked = append(clicked, url) }}
-	tt = ui.NewTester(func(c *ui.Context) { View(c, sample, o) }, 600, 800)
-	tt.Click("bad")
+	tt = ui.NewTester(func() { View(sample, o) }, 600, 800)
+	clickText(t, tt, "Last bad one.", "bad")
 	if !slices.Equal(clicked, []string{"javascript:alert(1)"}) || len(tt.OpenedURLs()) > 0 {
 		t.Errorf("OnLink got %q, opened %q", clicked, tt.OpenedURLs())
 	}
@@ -47,7 +63,7 @@ func TestViewLinks(t *testing.T) {
 // shows what is inside it as a cell does, still named by its text.
 func TestViewTableHeaderLinks(t *testing.T) {
 	src := "| [Name](https://go.dev) | Size |\n|---|---|\n| a.txt | 1 KB |\n"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 400)
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 400)
 	for _, name := range []string{"Name", "Size"} {
 		if _, ok := tt.AccessByRole(ui.RoleColumnHeader, name); !ok {
 			t.Errorf("no column header named %q", name)
@@ -59,7 +75,7 @@ func TestViewTableHeaderLinks(t *testing.T) {
 }
 
 func TestViewCopyButton(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, sample, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(sample, nil) }, 600, 800)
 	if err := tt.Click("Copy"); err != nil {
 		t.Fatal(err)
 	}
@@ -73,9 +89,9 @@ func TestViewCopyButton(t *testing.T) {
 
 func TestViewCopySelection(t *testing.T) {
 	src := "# Title\n\nFirst **para**.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 800)
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 800)
 	r, _ := tt.Find("First para.")
-	tt.ClickAt(r.X+2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
 	tt.Command("selectAll")
 	tt.Command("copy")
 	want := "Title\n\nFirst para.\n\none\ntwo\n\na\tb\n1\t2"
@@ -90,14 +106,12 @@ func TestViewCopySelection(t *testing.T) {
 
 func TestViewCopyMarkdownPartial(t *testing.T) {
 	src := "Some **bold text**"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 400)
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 400)
 	r, _ := tt.Find("Some bold text")
 	w := float32(50) // within "bold", in the system font of 14 DIPs
 	// Drag from inside "bold" past the end.
 	y := r.Y + r.H/2
-	tt.Press(r.X+w, y)
-	tt.Move(r.X+r.W-2, y)
-	tt.Release(r.X+r.W-2, y)
+	tt.Drag(ui.Point{X: r.X + w, Y: y}, ui.Point{X: r.X + r.W - 2, Y: y})
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyC)
 	got := tt.Clipboard()
 	if !strings.HasPrefix(got, "**") || !strings.HasSuffix(got, "text**") || strings.Contains(got, "Some") {
@@ -120,26 +134,19 @@ func testdata(t testing.TB, name string) string {
 func TestStreamMatchesView(t *testing.T) {
 	src := testdata(t, "extras.md")
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
-	var text string
-	done := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		if done {
-			View(c, text, o)
-		} else {
-			Stream(c, text, o)
-		}
-	}, 700, 3000)
+	text, done := ui.NewSignal(""), ui.NewSignal(false)
+	tt := ui.NewTester(func() { Stream(text, done, o) }, 700, 3000)
 	for i := 0; i < len(src); {
 		_, n := utf8.DecodeRuneInString(src[i:])
 		i += n
-		text = src[:i]
+		text.Set(src[:i])
 		if i%7 == 0 {
 			tt.Frame()
 		}
 	}
-	done = true
+	done.Set(true)
 	tt.Frame()
-	whole := ui.NewTester(func(c *ui.Context) { View(c, src, o) }, 700, 3000)
+	whole := ui.NewTester(func() { View(src, o) }, 700, 3000)
 	if got, want := tt.Texts(), whole.Texts(); !slices.Equal(got, want) {
 		t.Errorf("streamed shows\n%q\nwhole shows\n%q", got, want)
 	}
@@ -148,47 +155,40 @@ func TestStreamMatchesView(t *testing.T) {
 // TestRevealPaces checks that text streamed in a burst comes in over
 // frames, and all of it once the stream is done.
 func TestRevealPaces(t *testing.T) {
-	text := ""
-	done := false
+	text, done := ui.NewSignal(""), ui.NewSignal(false)
 	o := &Options{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		if done {
-			View(c, text, o)
-		} else {
-			Stream(c, text, o)
-		}
-	}, 600, 400)
-	text = strings.Repeat("word ", 200)
+	tt := ui.NewTester(func() { Stream(text, done, o) }, 600, 400)
+	text.Set(strings.Repeat("word ", 200))
 	tt.Frame()
 	first := strings.Join(tt.Texts(), "")
-	if len(first) >= len(text)-1 {
-		t.Fatalf("a burst showed at once: %d of %d bytes", len(first), len(text))
+	if len(first) >= len(text.Peek())-1 {
+		t.Fatalf("a burst showed at once: %d of %d bytes", len(first), len(text.Peek()))
 	}
 	tt.Advance(60 * time.Millisecond)
 	if second := strings.Join(tt.Texts(), ""); len(second) <= len(first) {
 		t.Fatalf("no more text after a while: %d then %d bytes", len(first), len(second))
 	}
-	done = true
+	done.Set(true)
 	// Within two seconds of the clock.
 	for range 100 {
 		tt.Advance(20 * time.Millisecond)
-		if strings.Join(tt.Texts(), "") == strings.TrimSpace(text) {
+		if strings.Join(tt.Texts(), "") == strings.TrimSpace(text.Peek()) {
 			return
 		}
 	}
-	t.Errorf("not all text showed: %d of %d bytes", len(strings.Join(tt.Texts(), "")), len(text))
+	t.Errorf("not all text showed: %d of %d bytes", len(strings.Join(tt.Texts(), "")), len(text.Peek()))
 }
 
 // TestSelectionSurvivesStreaming selects text of a reply as more of it
 // streams in.
 func TestSelectionSurvivesStreaming(t *testing.T) {
-	text := "First paragraph here.\n\nSecond one is being"
+	text := ui.NewSignal("First paragraph here.\n\nSecond one is being")
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
-	tt := ui.NewTester(func(c *ui.Context) { Stream(c, text, o) }, 600, 400)
+	tt := ui.NewTester(func() { Stream(text, false, o) }, 600, 400)
 	r, _ := tt.Find("First paragraph here.")
-	tt.ClickAt(r.X+2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
 	tt.Command("selectAll")
-	text += " written, word by word."
+	text.Set(text.Peek() + " written, word by word.")
 	tt.Frame()
 	tt.Command("copy")
 	if got := tt.Clipboard(); !strings.HasPrefix(got, "First paragraph here.\n\nSecond one is being") {
@@ -197,12 +197,51 @@ func TestSelectionSurvivesStreaming(t *testing.T) {
 }
 
 func TestThemeOverrides(t *testing.T) {
-	th := &Theme{Link: ui.RGB(255, 0, 0), FontSize: 20}
+	th := &Theme{Link: style.RGB(255, 0, 0), FontSize: 20}
 	def := DefaultTheme(ui.LightTheme())
 	got := resolve(th, def)
 	if got.Link != th.Link || got.FontSize != 20 || got.Text != def.Text || got.Headings[0].Size != def.Headings[0].Size {
 		t.Errorf("resolved %+v", got)
 	}
+}
+
+type linkedSpan struct {
+	ui.Span
+	Link string
+}
+
+func spansOf(t *testing.T, src string, o *Options) []linkedSpan {
+	t.Helper()
+	var spans []linkedSpan
+	st := &viewState{o: o}
+	if o == nil {
+		st.o = &defaultOptions
+	}
+	st.th = resolve(st.o.Theme, DefaultTheme(ui.LightTheme()))
+	st.doc = parser.New(parser.Default)
+	st.doc.Set(src)
+	for i := 1; i < st.doc.Len(); i++ {
+		if k := st.doc.Block(i).Kind; k == parser.Paragraph || k == parser.Heading {
+			r := newRow(st.keyOf(i))
+			base := spanStyle{}
+			if k == parser.Heading {
+				base.size = st.th.em(st.th.Headings[st.doc.Block(i).Level-1].Size)
+			}
+			st.syncPara(r, i, base)
+			from := 0
+			for _, pc := range r.para.pieces {
+				dest := ""
+				if pc.link != 0 {
+					dest = r.para.links[pc.link-1].dest
+				}
+				for _, sp := range r.para.spans[from:pc.end] {
+					spans = append(spans, linkedSpan{sp, dest})
+				}
+				from = pc.end
+			}
+		}
+	}
+	return spans
 }
 
 // TestThemeLinkSpans checks that Theme.LinkWeight lifts link text, code
@@ -211,35 +250,28 @@ func TestThemeOverrides(t *testing.T) {
 func TestThemeLinkSpans(t *testing.T) {
 	o := &Options{Theme: &Theme{LinkWeight: 500}}
 	th := resolve(o.Theme, DefaultTheme(ui.LightTheme()))
-	var st *viewState
-	ui.NewTester(func(c *ui.Context) {
-		st = *ui.Local(View(c, "Read [the `x.go` docs](https://example.com) and `y.go`.", o), stateKey{}, newState)
-	}, 400, 100)
-	var link, linkCode, code *ui.Span
-	for i := range st.paras {
-		for _, pc := range st.paras[i].p.pieces {
-			for k := range pc.spans {
-				switch s := &pc.spans[k]; s.Text {
-				case "the ":
-					link = s
-				case "x.go":
-					linkCode = s
-				case "y.go":
-					code = s
-				}
-			}
+	var link, linkCode, code *linkedSpan
+	spans := spansOf(t, "Read [the `x.go` docs](https://example.com) and `y.go`.", o)
+	for k := range spans {
+		switch s := &spans[k]; s.Text {
+		case "the ":
+			link = s
+		case "x.go":
+			linkCode = s
+		case "y.go":
+			code = s
 		}
 	}
 	if link == nil || linkCode == nil || code == nil {
-		t.Fatalf("link or code span missing in %+v", st.paras)
+		t.Fatalf("link or code span missing in %+v", spans)
 	}
-	if link.Weight != th.LinkWeight {
-		t.Errorf("link text weighs %d, want %d", link.Weight, th.LinkWeight)
+	if style.Resolve(link.Style).FontWeight() != th.LinkWeight || link.Link != "https://example.com" {
+		t.Errorf("link text weighs %d, want %d", style.Resolve(link.Style).FontWeight(), th.LinkWeight)
 	}
-	if linkCode.Font != th.CodeFont || linkCode.Background != th.CodeBackground || linkCode.Weight != th.LinkWeight {
+	if style.Resolve(linkCode.Style).Font() != th.CodeFont || style.Resolve(linkCode.Style).Background() != th.CodeBackground || style.Resolve(linkCode.Style).FontWeight() != th.LinkWeight {
 		t.Errorf("code in a link shows %+v, want the code face and wash at %d", *linkCode, th.LinkWeight)
 	}
-	if code.Font != th.CodeFont || code.Background != th.CodeBackground || code.Weight == th.LinkWeight {
+	if style.Resolve(code.Style).Font() != th.CodeFont || style.Resolve(code.Style).Background() != th.CodeBackground || style.Resolve(code.Style).FontWeight() == th.LinkWeight {
 		t.Errorf("code outside a link shows %+v, want the code face and wash at its own weight", *code)
 	}
 }
@@ -247,8 +279,8 @@ func TestThemeLinkSpans(t *testing.T) {
 // TestThemeLink checks that links draw in Theme.Link, not the window
 // theme's accent.
 func TestThemeLink(t *testing.T) {
-	o := &Options{Theme: &Theme{Link: ui.RGB(255, 0, 0)}}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, "plain [a link](https://example.com)", o) }, 300, 80)
+	o := &Options{Theme: &Theme{Link: style.RGB(255, 0, 0)}}
+	tt := ui.NewTester(func() { View("plain [a link](https://example.com)", o) }, 300, 80)
 	img := tt.Image()
 	acc := ui.LightTheme().Accent
 	reds, accent := 0, 0
@@ -295,29 +327,25 @@ func TestFadeOrder(t *testing.T) {
 // showed whole, and checks that the text fades in all the same.
 func TestFadeReplayed(t *testing.T) {
 	const src = "First paragraph here.\n\n1. An item\n2. Another\n\nLast one.\n"
-	text, done := src, true
+	text, done := ui.NewSignal(src), ui.NewSignal(true)
 	o := &Options{Reveal: &Reveal{Unit: ByParagraph}}
-	var st *viewState
-	tt := ui.NewTester(func(c *ui.Context) {
-		var root ui.Element
-		if done {
-			root = View(c, text, o)
-		} else {
-			root = Stream(c, text, o)
-		}
-		st = *ui.Local(root, stateKey{}, newState)
+	var v *ViewElement
+	tt := ui.NewTester(func() {
+		v = Stream(text, done, o)
 	}, 600, 400)
-	text, done = "", false
+	text.Set("")
+	done.Set(false)
 	tt.Frame()
-	text = src
+	text.Set(src)
 	tt.Frame()
 	faded := false
 	for range 20 {
 		tt.Advance(10 * time.Millisecond)
-		for i := range st.paras {
-			for _, pc := range st.paras[i].p.pieces {
-				for _, s := range pc.spans {
-					faded = faded || s.Color.A > 0 && s.Color.A < 200
+		for _, n := range v.st.elems {
+			if n.row.pass == v.st.pass {
+				for _, s := range n.row.para.spans {
+					a := style.Resolve(s.Style).TextColor().A
+					faded = faded || a > 0 && a < 200
 				}
 			}
 		}
@@ -374,19 +402,18 @@ func TestSnapByWordCJK(t *testing.T) {
 func TestRevealCJKByWord(t *testing.T) {
 	zh := []rune(strings.Repeat("今天天气很好，我们去公园散步，看到了很多鸟在树上唱歌。", 4))
 	const burst = 30
-	text := ""
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(10).Children(func() { Stream(c, text, &Options{}) })
+	text := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() { Stream(text, false, &Options{}) })
 	}, 600, 400)
 	tt.Frame()
 	shown, steps, biggest := 0, 0, 0
 	for fed, frame := 0, 0; shown < len(zh) && frame < 600; frame++ {
 		if frame%12 == 0 && fed < len(zh) { // a burst every 12 frames
 			fed = min(fed+burst, len(zh))
-			text = string(zh[:fed])
-			tt.Frame()
+			text.Set(string(zh[:fed]))
 		}
-		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
 		if n := utf8.RuneCountInString(strings.Join(tt.Texts(), "")); n != shown {
 			steps, biggest, shown = steps+1, max(biggest, n-shown), n
 		}
@@ -401,25 +428,68 @@ func TestRevealCJKByWord(t *testing.T) {
 }
 
 func TestRevealBySentence(t *testing.T) {
-	text, done := "", false
+	text, done := ui.NewSignal(""), ui.NewSignal(false)
 	o := &Options{Reveal: &Reveal{Unit: BySentence, CatchUp: time.Millisecond}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		if done {
-			View(c, text, o)
-		} else {
-			Stream(c, text, o)
-		}
-	}, 600, 400)
-	text = "First sentence here. Second one is still"
+	tt := ui.NewTester(func() { Stream(text, done, o) }, 600, 400)
+	text.Set("First sentence here. Second one is still")
 	tt.Frame()
 	tt.Advance(100 * time.Millisecond)
 	if got := strings.Join(tt.Texts(), ""); got != "First sentence here." {
 		t.Errorf("streaming shows %q", got)
 	}
-	done = true
+	done.Set(true)
 	tt.Frame()
 	tt.Advance(100 * time.Millisecond)
-	if got := strings.Join(tt.Texts(), ""); got != text {
+	if got := strings.Join(tt.Texts(), ""); got != text.Peek() {
 		t.Errorf("done, shows %q", got)
+	}
+}
+
+func TestReactiveHygiene(t *testing.T) {
+	src := ui.NewSignal("")
+	done := ui.NewSignal(false)
+	shown := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(shown, func() {
+			Stream(src, done, &Options{Reveal: &Reveal{Unit: AtOnce}})
+		})
+	}, 600, 2000)
+	full := testdata(t, "extras.md")
+	for i := 1; i <= len(full); i += 13 {
+		src.Set(full[:i])
+		tt.Frame()
+	}
+	src.Set(full)
+	done.Set(true)
+	tt.Frame()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestViewCancelsTimers(t *testing.T) {
+	text := ui.NewSignal("")
+	shown := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(shown, func() { Stream(text, false, &Options{}) })
+	}, 600, 400)
+	text.Set("```go\nx := 1\n```\n\n" + strings.Repeat("word ", 60))
+	tt.Advance(16 * time.Millisecond)
+	if err := tt.Click("Copy code"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.Timers() < 2 {
+		t.Fatalf("%d timers set while streaming and copied", tt.Timers())
+	}
+	shown.Set(false)
+	tt.Frame()
+	if n := tt.Timers(); n != 0 {
+		t.Errorf("the view left %d timers set", n)
 	}
 }

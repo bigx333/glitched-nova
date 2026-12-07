@@ -26,7 +26,7 @@ func findRect(t *testing.T, tt *ui.Tester, s string) ui.Rect {
 // time can never land on its Snooze or Settle button.
 func TestInboxRowActionsClearTitleAndTime(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
-	now := time.Now()
+	now := time.Unix(1_000_000, 0)
 	short := "Review PR"
 	long := "Migrate the billing webhooks to the new signing secret and backfill the failed events"
 	st.Threads = []protocol.Thread{
@@ -37,7 +37,7 @@ func TestInboxRowActionsClearTitleAndTime(t *testing.T) {
 
 	for _, th := range st.Threads {
 		title := findRect(t, tt, th.Title)
-		ago := findRect(t, tt, shortAgo(tt.Now(), threadActivityTime(th)))
+		ago := findRect(t, tt, shortAgo(now, threadActivityTime(th)))
 		for _, action := range []string{"Snooze ", "Settle "} {
 			btn := findRect(t, tt, action+th.Title)
 			if overlaps(btn, title) {
@@ -80,7 +80,7 @@ func TestTakeoverKeepsStopOnShortScreen(t *testing.T) {
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
 	sh.MessagesLoaded["th-1"] = true
 	tt := newPhoneTester(st, sh)
-	tt.SetSize(375, 640)
+	tt.Resize(375, 640)
 	tt.Frame()
 	tt.Frame()
 

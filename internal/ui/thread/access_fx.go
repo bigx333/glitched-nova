@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -40,9 +41,9 @@ var accessModeSpecs = []accessModeSpec{
 }
 
 var (
-	accessCalmBlue   = ui.Hex("#60a5fa")
-	accessScanTeal   = ui.Hex("#2dd4bf")
-	accessDangerDeep = ui.Hex("#dc2626")
+	accessCalmBlue   = style.Hex("#60a5fa")
+	accessScanTeal   = style.Hex("#2dd4bf")
+	accessDangerDeep = style.Hex("#dc2626")
 )
 
 const (
@@ -87,7 +88,7 @@ func permissionModeLabel(mode protocol.PermissionMode) string {
 	}
 }
 
-func accessModeColor(mode protocol.PermissionMode, p theme.Palette) ui.Color {
+func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color {
 	switch normalizePermissionMode(mode) {
 	case protocol.PermissionAutoEdit:
 		return p.Green
@@ -117,150 +118,271 @@ func accessModeSVG(mode protocol.PermissionMode) *ui.SVG {
 //
 // When reduceMotion is true, all motion and shake effects are skipped.
 func ApplyAccessEffects(card ui.Element, mode protocol.PermissionMode, changedAt time.Time, reduceMotion bool) {
-	if changedAt.IsZero() || reduceMotion {
-		return
-	}
-	run := ui.KeyframeOptions{Run: uint64(changedAt.UnixNano())}
-	pulse := func(key string, d time.Duration) float32 {
-		return card.Keyframes(key, []ui.Keyframe{
-			{Value: 0},
-			{At: 40 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
-			{At: d, Value: 0, Ease: theme.EaseOut},
-		}, run)
-	}
-
-	switch normalizePermissionMode(mode) {
-	case protocol.PermissionFullAccess:
-		card.Translate(
-			card.Keyframes("access-shake-x", accessShakeFrames(0), run),
-			card.Keyframes("access-shake-y", accessShakeFrames(1), run),
-		)
-		if k := pulse("access-flash", accessGrantTime); k > 0.01 {
-			card.InsetShadow(0, 0, 18, 0, accessDangerDeep.Alpha(0.55*k)).
-				Shadow(0, 0, 24, 2, accessDangerDeep.Alpha(0.45*k))
-		}
-	case protocol.PermissionSupervised:
-		k := card.Keyframes("access-calm", []ui.Keyframe{
-			{Value: 0},
-			{At: 120 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
-			{At: 280 * time.Millisecond, Value: 1},
-			{At: accessFxTime + 150*time.Millisecond, Value: 0, Ease: theme.EaseInOut},
-		}, run)
-		if k > 0.01 {
-			card.InsetShadow(0, 0, 16, 0, accessCalmBlue.Alpha(0.45*k)).
-				Shadow(0, 0, 22, 2, accessCalmBlue.Alpha(0.45*k)).
-				Shadow(0, 0, 0, 1, accessCalmBlue.Alpha(0.6*k))
-		}
-	case protocol.PermissionAutoEdit:
-		at := changedAt
-		card.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			k := float32(p.Now().Sub(at)) / float32(accessSweepTime)
-			if k < 0 || k >= 1 {
-				return
-			}
-			x := r.X - 80 + (r.W+160)*theme.EaseInOut(k)
-			band := ui.Rect{X: x - 60, Y: r.Y, W: 120, H: r.H}
-			p.FillGradient(band, ui.LinearGradient{
-				Stops: []ui.GradientStop{
-					{Color: accessScanTeal.Alpha(0), At: 0},
-					{Color: accessScanTeal.Alpha(0.16), At: 0.8},
-					{Color: accessScanTeal.Alpha(0.5), At: 0.97},
-					{Color: accessScanTeal.Alpha(0), At: 1},
-				},
-				Angle: 90,
-			}, 0)
-			p.AnimationFrame()
-		})
-		if k := pulse("access-scan-edge", accessSweepTime); k > 0.01 {
-			card.Shadow(0, 0, 16, 1, accessScanTeal.Alpha(0.22*k))
-		}
-	}
+	c := ui.Current()
+	applyAccessEffects(
+		card,
+		func() protocol.PermissionMode { return mode },
+		func() time.Time { return changedAt },
+		func() bool { return reduceMotion || (c != nil && c.Preferences().ReduceMotion) },
+		nil,
+	)
 }
 
-func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color, changedAt time.Time, changedMode protocol.PermissionMode) {
-	ic := ui.Icon(c, accessModeSVG(mode)).Size(13, 13).TextColor(col)
-	if changedAt.IsZero() || c.Preferences().ReduceMotion || normalizePermissionMode(changedMode) != normalizePermissionMode(mode) {
-		return
-	}
-	run := ui.KeyframeOptions{Run: uint64(changedAt.UnixNano())}
-	switch normalizePermissionMode(mode) {
-	case protocol.PermissionSupervised:
-		deg := ic.Keyframes("access-ic-wave", []ui.Keyframe{
-			{Value: 0},
-			{At: 90 * time.Millisecond, Value: -16, Ease: theme.EaseOut},
-			{At: 200 * time.Millisecond, Value: 12, Ease: theme.EaseInOut},
-			{At: 310 * time.Millisecond, Value: -8, Ease: theme.EaseInOut},
-			{At: 420 * time.Millisecond, Value: 0, Ease: theme.EaseOut},
-		}, run)
-		ic.TransformOrigin(0.5, 1).Rotate(deg)
-	case protocol.PermissionAutoEdit:
-		s := ic.Keyframes("access-ic-pop", []ui.Keyframe{
-			{Value: 1},
-			{At: 110 * time.Millisecond, Value: 1.22, Ease: theme.EaseOut},
-			{At: 300 * time.Millisecond, Value: 1, Ease: theme.EaseInOut},
-		}, run)
-		ic.Scale(s, s)
-	case protocol.PermissionFullAccess:
-		x := ic.Keyframes("access-ic-shudder", accessShakeFrames(0), run)
-		ic.Translate(x, 0)
-	}
+func applyAccessEffects(
+	card ui.Element,
+	mode func() protocol.PermissionMode,
+	changedAt func() time.Time,
+	reduceMotion func() bool,
+	baseShadow func() []style.BoxShadow,
+) {
+	shakeX := ui.NewAnimated(0, ui.Animation{})
+	shakeY := ui.NewAnimated(0, ui.Animation{})
+	pulse := ui.NewAnimated(0, ui.Animation{})
+	calm := ui.NewAnimated(0, ui.Animation{})
+	scanEdge := ui.NewAnimated(0, ui.Animation{})
+
+	var sweepAt time.Time
+	activeMode := ui.NewSignal(protocol.PermissionSupervised)
+
+	ui.Watch(func() time.Time {
+		_ = mode()
+		if reduceMotion != nil {
+			_ = reduceMotion()
+		}
+		return changedAt()
+	}, func(at, _ time.Time) {
+		if at.IsZero() || (reduceMotion != nil && reduceMotion()) {
+			activeMode.Set(protocol.PermissionSupervised)
+			return
+		}
+		m := normalizePermissionMode(mode())
+		activeMode.Set(m)
+		switch m {
+		case protocol.PermissionFullAccess:
+			shakeX.Play(accessShakeFrames(0))
+			shakeY.Play(accessShakeFrames(1))
+			pulse.Play([]ui.Keyframe{
+				{Value: 0},
+				{At: 40 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
+				{At: accessGrantTime, Value: 0, Ease: theme.EaseOut},
+			})
+		case protocol.PermissionSupervised:
+			calm.Play([]ui.Keyframe{
+				{Value: 0},
+				{At: 120 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
+				{At: 280 * time.Millisecond, Value: 1},
+				{At: accessFxTime + 150*time.Millisecond, Value: 0, Ease: theme.EaseInOut},
+			})
+		case protocol.PermissionAutoEdit:
+			sweepAt = at
+			card.Repaint()
+			scanEdge.Play([]ui.Keyframe{
+				{Value: 0},
+				{At: 40 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
+				{At: accessSweepTime, Value: 0, Ease: theme.EaseOut},
+			})
+		}
+	})
+
+	card.Style(
+		ui.LivePose(ui.AnimatedPose{X: shakeX, Y: shakeY}),
+		style.Shadow(func() []style.BoxShadow {
+			var sh []style.BoxShadow
+			if baseShadow != nil {
+				sh = append(sh, baseShadow()...)
+			}
+			if reduceMotion != nil && reduceMotion() {
+				return sh
+			}
+			switch activeMode.Get() {
+			case protocol.PermissionFullAccess:
+				if k := pulse.Get(); k > 0.01 {
+					sh = append(sh,
+						style.BoxShadow{Blur: 18, Color: accessDangerDeep.Alpha(0.55 * k), Inset: true},
+						style.BoxShadow{Blur: 24, Spread: 2, Color: accessDangerDeep.Alpha(0.45 * k)},
+					)
+				}
+			case protocol.PermissionSupervised:
+				if k := calm.Get(); k > 0.01 {
+					sh = append(sh,
+						style.BoxShadow{Blur: 16, Color: accessCalmBlue.Alpha(0.45 * k), Inset: true},
+						style.BoxShadow{Blur: 22, Spread: 2, Color: accessCalmBlue.Alpha(0.45 * k)},
+						style.BoxShadow{Spread: 1, Color: accessCalmBlue.Alpha(0.6 * k)},
+					)
+				}
+			case protocol.PermissionAutoEdit:
+				if k := scanEdge.Get(); k > 0.01 {
+					sh = append(sh, style.BoxShadow{Blur: 16, Spread: 1, Color: accessScanTeal.Alpha(0.22 * k)})
+				}
+			}
+			return sh
+		}),
+	)
+
+	card.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if sweepAt.IsZero() || p.Preferences().ReduceMotion || activeMode.Peek() != protocol.PermissionAutoEdit {
+			return
+		}
+		k := float32(p.Now().Sub(sweepAt)) / float32(accessSweepTime)
+		if k < 0 || k >= 1 {
+			return
+		}
+		x := r.X - 80 + (r.W+160)*theme.EaseInOut(k)
+		band := ui.Rect{X: x - 60, Y: r.Y, W: 120, H: r.H}
+		p.FillGradient(band, ui.LinearGradient{
+			Stops: []ui.GradientStop{
+				{Color: accessScanTeal.Alpha(0), At: 0},
+				{Color: accessScanTeal.Alpha(0.16), At: 0.8},
+				{Color: accessScanTeal.Alpha(0.5), At: 0.97},
+				{Color: accessScanTeal.Alpha(0), At: 1},
+			},
+			Angle: 90,
+		}, 0)
+		p.AnimationFrame()
+	})
+}
+
+func renderAccessIcon(mode func() protocol.PermissionMode, col func() style.Color, changedAt func() time.Time, changedMode func() protocol.PermissionMode) {
+	c := ui.Current()
+	ui.DynamicOn(func() protocol.PermissionMode { return normalizePermissionMode(mode()) }, func(m protocol.PermissionMode) {
+		ic := ui.Icon(accessModeSVG(m)).Style(style.Width(13), style.Height(13), style.TextColor(col))
+		switch m {
+		case protocol.PermissionSupervised:
+			deg := ui.NewAnimated(0, ui.Animation{})
+			ui.Watch(changedAt, func(at, _ time.Time) {
+				if at.IsZero() || c.Preferences().ReduceMotion || normalizePermissionMode(changedMode()) != m {
+					return
+				}
+				deg.Play([]ui.Keyframe{
+					{Value: 0},
+					{At: 90 * time.Millisecond, Value: -16, Ease: theme.EaseOut},
+					{At: 200 * time.Millisecond, Value: 12, Ease: theme.EaseInOut},
+					{At: 310 * time.Millisecond, Value: -8, Ease: theme.EaseInOut},
+					{At: 420 * time.Millisecond, Value: 0, Ease: theme.EaseOut},
+				})
+			})
+			ic.Style(style.Origin(0.5, 1), ui.LivePose(ui.AnimatedPose{Rotate: deg}))
+		case protocol.PermissionAutoEdit:
+			sc := ui.NewAnimated(1, ui.Animation{})
+			ui.Watch(changedAt, func(at, _ time.Time) {
+				if at.IsZero() || c.Preferences().ReduceMotion || normalizePermissionMode(changedMode()) != m {
+					return
+				}
+				sc.Play([]ui.Keyframe{
+					{Value: 1},
+					{At: 110 * time.Millisecond, Value: 1.22, Ease: theme.EaseOut},
+					{At: 300 * time.Millisecond, Value: 1, Ease: theme.EaseInOut},
+				})
+			})
+			ic.Style(ui.LivePose(ui.AnimatedPose{Scale: sc}))
+		case protocol.PermissionFullAccess:
+			tx := ui.NewAnimated(0, ui.Animation{})
+			ui.Watch(changedAt, func(at, _ time.Time) {
+				if at.IsZero() || c.Preferences().ReduceMotion || normalizePermissionMode(changedMode()) != m {
+					return
+				}
+				tx.Play(accessShakeFrames(0))
+			})
+			ic.Style(ui.LivePose(ui.AnimatedPose{X: tx}))
+		}
+	})
 }
 
 // renderPermissionModeButton renders the composer's ghost access picker and
 // its three-mode popover.
-func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := threadPalette(c, st)
-	curMode := normalizePermissionMode(cs.PermissionMode)
-	label := permissionModeLabel(curMode)
-	modeColor := accessModeColor(curMode, p)
-	isFull := curMode == protocol.PermissionFullAccess
+func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+	c := ui.Current()
+	cs.initSignals()
+	pal := func() theme.Palette {
+		if st != nil {
+			_ = st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	curMode := func() protocol.PermissionMode {
+		return normalizePermissionMode(cs.PermissionMode.Get())
+	}
+	labelFn := func() string { return permissionModeLabel(curMode()) }
+	modeColorFn := func() style.Color { return accessModeColor(curMode(), pal()) }
+	isFullFn := func() bool { return curMode() == protocol.PermissionFullAccess }
+	hovered := ui.NewSignal(false)
 
-	btn := theme.ButtonFrame(c, keyPrefix+"-perm-picker", theme.ButtonGhost, theme.SizeDefault, cs.ShowAccessPop).
-		Padding(0, theme.Space8).
-		Gap(theme.Space6).
-		Tooltip("How freely the agent acts: " + label).
-		Label("Permissions: " + label).
-		Shrink(1).
-		MinWidth(0)
-	// The icon carries the mode; the label stays quiet. Full access keeps
-	// a still danger tint with its warning stripes so it never reads as calm.
-	fg := p.TextSecondary
-	if btn.Hovered() || cs.ShowAccessPop {
-		fg = p.Text
-	}
-	if isFull {
-		fg = p.DangerInk
-		btn.Background(p.DangerSoft).Stripes(p.Danger.Alpha(0.10), 5, 5, 45)
-	}
+	btn := theme.ButtonFrame(keyPrefix+"-perm-picker", theme.ButtonGhost, theme.SizeDefault, false).
+		Style(
+			style.Padding(0, theme.Space8),
+			style.Gap(theme.Space6),
+			style.Shrink(1),
+			style.MinWidth(0),
+			style.Dynamic(func() style.Attr {
+				p := pal()
+				if isFullFn() {
+					return style.Of(
+						style.Background(p.DangerSoft),
+						ui.GradientFill(ui.Stripes{Color: p.Danger.Alpha(0.10), Width: 5, Gap: 5, Angle: 45}),
+						style.TextColor(p.DangerInk),
+						style.Hover(style.Background(p.DangerSoft), style.TextColor(p.DangerInk)),
+					)
+				}
+				bg := style.Transparent
+				fg := p.TextSecondary
+				if cs.ShowAccessPop.Get() {
+					bg = p.Active
+					fg = p.Text
+				}
+				return style.Of(
+					style.Background(bg),
+					style.TextColor(fg),
+					style.Hover(style.Background(p.Hover), style.TextColor(p.Text)),
+				)
+			}),
+		).
+		Tooltip(func() string { return "How freely the agent acts: " + labelFn() }).
+		Label(func() string { return "Permissions: " + labelFn() }).
+		OnHover(hovered.Set)
 
 	btn.OnClick(func() {
-		cs.ShowAccessPop = !cs.ShowAccessPop
-		if cs.ShowAccessPop {
-			cs.ShowModelPop = false
+		next := !cs.ShowAccessPop.Peek()
+		cs.ShowAccessPop.Set(next)
+		if next {
+			cs.ShowModelPop.Set(false)
 		}
 	})
 
+	fgFn := func() style.Color {
+		p := pal()
+		if isFullFn() {
+			return p.DangerInk
+		}
+		if hovered.Get() || cs.ShowAccessPop.Get() {
+			return p.Text
+		}
+		return p.TextSecondary
+	}
+
 	btn.Children(func() {
-		renderAccessIcon(c, curMode, modeColor, cs.AccessChangedAt, cs.AccessChangedMode)
-		theme.Label(c, theme.BodyStrong, label, fg).SingleLine().Shrink(1).MinWidth(0)
-		theme.Icon(c, "chevron.down", 10, p.TextFaint)
+		renderAccessIcon(curMode, modeColorFn, cs.AccessChangedAt.Get, cs.AccessChangedMode.Get)
+		theme.BodyStrong.Apply(ui.Text(labelFn)).Style(style.TextColor(fgFn), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		ui.Dynamic(func() {
+			theme.Icon("chevron.down", 10, pal().TextFaint)
+		})
 	})
 
 	selectMode := func(next protocol.PermissionMode) {
-		if normalizePermissionMode(cs.PermissionMode) != next {
-			cs.AccessChangedAt = c.Now()
-			cs.AccessChangedMode = next
+		if normalizePermissionMode(cs.PermissionMode.Peek()) != next {
+			cs.AccessChangedAt.Set(c.Now())
+			cs.AccessChangedMode.Set(next)
 			if next == protocol.PermissionFullAccess {
 				hapticBump()
 			}
 		}
 		cs.UserPickedPerm = true
-		cs.PermissionMode = next
-		cs.ShowAccessPop = false
+		cs.PermissionMode.Set(next)
+		cs.ShowAccessPop.Set(false)
 
 		if st != nil && threadID != "" {
 			if th, ok := st.FindThread(threadID); ok {
 				th.PermissionMode = next
+				st.Touch(state.DomainThreads)
 			}
 			modeCopy := next
 			runBackend(st, func(ctx context.Context) error {
@@ -272,6 +394,7 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 			}, nil)
 		} else if st != nil && !cs.SkipPersistDefaultPerm {
 			st.Preferences.DefaultPermissions = next
+			st.Touch(state.DomainData)
 			prefsCopy := st.Preferences
 			runBackend(st, func(ctx context.Context) error {
 				_, err := st.Backend.UpdateSettings(ctx, prefsCopy)
@@ -280,56 +403,84 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 		}
 	}
 
-	ui.PopoverBase(c.Key(keyPrefix+"-access-pop"), btn, &cs.ShowAccessPop, func(panel ui.Element) {
-		panel.AttachTo(btn, ui.AnchorTopStart, ui.AnchorBottomStart).
-			Margin(0, 0, theme.Space8, -theme.Space4).
-			Width(420)
+	ui.PopoverBase(btn, cs.ShowAccessPop, func(panel ui.Element) {
+		p := pal()
+		panel.Key(keyPrefix+"-access-pop").Style(style.Width(420), style.Margin(0, 0, 0, -theme.Space4))
 
-		popoverPanel(c, panel, p).
+		popoverPanel(panel, p).
 			Children(func() {
-				ui.Column(c).FillWidth().Padding(theme.Space6).Gap(theme.Space2).Children(func() {
-					theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Permissions"})
+				ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space6), style.Gap(theme.Space2)).Children(func() {
+					theme.SectionLabel(theme.SectionLabelSpec{Title: "Permissions"})
 					for _, spec := range accessModeSpecs {
 						item := spec
-						selected := curMode == item.mode
-						col := accessModeColor(item.mode, p)
+						isSelected := func() bool { return curMode() == item.mode }
 						isFullItem := item.mode == protocol.PermissionFullAccess
 
-						row := theme.ListRow(c, keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight, Selected: selected}).
-							Padding(0, theme.Space8, 0, theme.Space8).
-							Gap(theme.Space12).
+						row := theme.ListRow(keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight}).
+							Style(
+								style.Padding(0, theme.Space8),
+								style.Gap(theme.Space12),
+								style.Dynamic(func() style.Attr {
+									curP := pal()
+									sel := isSelected()
+									if isFullItem {
+										bg := style.Transparent
+										if sel {
+											bg = curP.DangerSoft
+										}
+										return style.Of(
+											style.Background(bg),
+											style.Hover(style.Background(curP.DangerSoft)),
+										)
+									}
+									bg := style.Transparent
+									if sel {
+										bg = curP.Active
+									}
+									return style.Of(
+										style.Background(bg),
+										style.Hover(style.Background(curP.Hover)),
+									)
+								}),
+							).
 							Label(item.name)
-						if isFullItem && (selected || row.Hovered()) {
-							row.Background(p.DangerSoft)
-						}
 
 						row.OnClick(func() {
 							selectMode(item.mode)
 						})
 
-						titleColor := p.Text
-						if isFullItem {
-							titleColor = p.DangerInk
-						}
-
 						row.Children(func() {
-							ui.Icon(c, theme.GlitchedSVG(item.icon)).Size(theme.IconRow, theme.IconRow).TextColor(col)
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
-								theme.Label(c, theme.BodyStrong, item.name, titleColor).SingleLine()
-								theme.Label(c, theme.Small, item.desc, p.TextMuted)
+							ui.Icon(theme.GlitchedSVG(item.icon)).Style(
+								style.Width(theme.IconRow),
+								style.Height(theme.IconRow),
+								style.TextColor(func() style.Color { return accessModeColor(item.mode, pal()) }),
+							)
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+								theme.BodyStrong.Apply(ui.Text(item.name)).Style(
+									style.TextColor(func() style.Color {
+										curP := pal()
+										if isFullItem {
+											return curP.DangerInk
+										}
+										return curP.Text
+									}),
+									style.SingleLine(true),
+								)
+								theme.Label(theme.Small, item.desc, p.TextMuted)
 							})
-							if selected {
-								checkCol := p.Accent
+							ui.Show(isSelected, func() {
+								curP := pal()
+								checkCol := curP.Accent
 								if isFullItem {
-									checkCol = p.DangerInk
+									checkCol = curP.DangerInk
 								}
-								theme.Icon(c, "checkmark", theme.IconControl, checkCol)
-							}
+								theme.Icon("checkmark", theme.IconControl, checkCol)
+							})
 						})
 					}
 				})
 			})
-	})
+	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: theme.Space8})
 }
 
 // accessRowHeight fits a title and a description that wraps once.

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -68,54 +69,67 @@ func subscriptionLimitCards(st *state.AppState) []limitsCard {
 
 // renderSubscriptionLimits renders a card per provider account with a bar
 // per usage window (Settings → Usage & cost).
-func renderSubscriptionLimits(c *ui.Context, st *state.AppState, now time.Time) {
-	cards := subscriptionLimitCards(st)
-	if len(cards) == 0 {
-		return
-	}
-	shown := make([]protocol.ProviderRateLimits, 0, len(cards))
-	for _, card := range cards {
-		if rl, ok := st.RateLimitsFor(card.hostID, card.providerID); ok {
-			shown = append(shown, rl)
+func renderSubscriptionLimits(st *state.AppState, _ time.Time) {
+	c := ui.Current()
+	pal := pagePalette(st)
+	rev := ui.NewSignal(0)
+	ui.Dynamic(func() {
+		_ = rev.Get()
+		if st != nil {
+			_ = st.Track(state.DomainData, state.DomainTheme)
 		}
-	}
-	// Redraw for countdowns, resets and the next poll, never every frame.
-	c.After(st.RateLimitRefreshIn(now, shown...))
-	pal := theme.Current(c)
-	setGroupTitle(c, "Subscription limits", func() {
-		setAction(c, "usage-limits-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
-			st.PollRateLimits(time.Now(), true, true)
-		})
-	})
-	ui.Row(c.Key("usage-limits-card")).FillWidth().Gap(theme.Space12).Wrap().AlignItems(ui.Start).Children(func() {
+		p := pal.Get()
+		now := time.Now()
+		cards := subscriptionLimitCards(st)
+		if len(cards) == 0 {
+			return
+		}
+		shown := make([]protocol.ProviderRateLimits, 0, len(cards))
 		for _, card := range cards {
-			key := "usage-limits-" + state.RateLimitKey(card.hostID, card.providerID)
-			rl, ok := st.RateLimitsFor(card.hostID, card.providerID)
-			plan := card.plan
-			if plan == "" && ok {
-				plan = rl.PlanLabel
+			if rl, ok := st.RateLimitsFor(card.hostID, card.providerID); ok {
+				shown = append(shown, rl)
 			}
-			theme.CardSurface(ui.Column(c.Key(key)), pal).
-				Grow(1).
-				Basis(260).
-				Padding(theme.Space16).
-				Gap(theme.Space12).
-				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
-						name := usage.ProviderName(card.providerID)
-						if st.IsRemoteHost(card.hostID) {
-							name += " · " + st.HostDisplayName(card.hostID)
-						}
-						theme.Label(c, theme.BodyStrong, name, ui.Color{}).SingleLine()
-						if plan != "" {
-							theme.NeutralChip(c, plan)
-						}
-					})
-					if ok && len(rl.Windows) > 0 {
-						usage.WindowRows(c, key, pal, rl, now)
-					}
-					theme.Label(c, theme.Small, usage.StatusLine(rl, ok, now), pal.TextMuted)
-				})
 		}
+		// Redraw for countdowns, resets and the next poll, never every frame.
+		if d := st.RateLimitRefreshIn(now, shown...); d > 0 {
+			cancel := c.After(d, func() {
+				rev.Set(rev.Peek() + 1)
+			})
+			ui.OnCleanup(cancel)
+		}
+		setGroupTitle("Subscription limits", func() {
+			setAction("usage-limits-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
+				st.PollRateLimits(time.Now(), true, true)
+				rev.Set(rev.Peek() + 1)
+			})
+		})
+		ui.Row().Key("usage-limits-card").Style(s.Width(s.Fill), s.Gap(theme.Space12), s.Wrap(true), s.Align(s.Start)).Children(func() {
+			for _, card := range cards {
+				key := "usage-limits-" + state.RateLimitKey(card.hostID, card.providerID)
+				rl, ok := st.RateLimitsFor(card.hostID, card.providerID)
+				plan := card.plan
+				if plan == "" && ok {
+					plan = rl.PlanLabel
+				}
+				theme.CardSurface(ui.Column().Key(key), p).
+					Style(s.Grow(1), s.Basis(260), s.Padding(theme.Space16), s.Gap(theme.Space12)).
+					Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+							name := usage.ProviderName(card.providerID)
+							if st.IsRemoteHost(card.hostID) {
+								name += " · " + st.HostDisplayName(card.hostID)
+							}
+							theme.Label(theme.BodyStrong, name, s.Color{}).Style(s.SingleLine(true))
+							if plan != "" {
+								theme.NeutralChip(plan)
+							}
+						})
+						if ok && len(rl.Windows) > 0 {
+							usage.WindowRows(key, p, rl, now)
+						}
+						theme.Label(theme.Small, usage.StatusLine(rl, ok, now), p.TextMuted)
+					})
+			}
+		})
 	})
 }

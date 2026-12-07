@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,11 +16,11 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 	t.Cleanup(func() { gpuAccelerated.Store(was) })
 
 	builds := 0
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		builds++
-		card := ui.Box(c).Size(200, 80)
+		card := ui.Box().Style(s.Width(200), s.Height(80))
 		card.Children(func() {
-			WorkingGlow(c, card, true, 12, ui.Color{})
+			WorkingGlow(card, true, 12, s.Color{})
 		})
 	}, 300, 200)
 
@@ -27,11 +28,38 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 	before := builds
 	tester.Advance(500 * time.Millisecond)
 
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("working glow stopped asking for frames; it should keep turning")
 	}
 	if got := builds - before; got != 0 {
 		t.Fatalf("view rebuilt %d times in 500ms while only the glow turned; want 0", got)
+	}
+}
+
+// A constant working flag has nothing to follow: the glow must make no
+// Watch or animation for it, and still show while true.
+func TestWorkingGlowWithPlainBoolMakesNoStaticWatch(t *testing.T) {
+	was := gpuAccelerated.Load()
+	gpuAccelerated.Store(true)
+	t.Cleanup(func() { gpuAccelerated.Store(was) })
+
+	for _, working := range []bool{true, false} {
+		tester := ui.NewTester(func() {
+			card := ui.Box().Style(s.Width(200), s.Height(80))
+			card.Children(func() {
+				WorkingGlow(card, working, 12, s.Color{})
+			})
+		}, 300, 200)
+		tester.Advance(500 * time.Millisecond)
+		if se := tester.StaticEffects(); len(se) > 0 {
+			t.Fatalf("working=%v: static watches %v", working, se)
+		}
+		if u := tester.Untracked(); len(u) > 0 {
+			t.Fatalf("working=%v: untracked reads %v", working, u)
+		}
+		if tester.FrameRequested() != working {
+			t.Fatalf("working=%v: frame requested = %v, want the glow turning only while working", working, !working)
+		}
 	}
 }
 

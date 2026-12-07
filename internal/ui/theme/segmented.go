@@ -1,89 +1,109 @@
 package theme
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// SegmentedItem is one segment: a label, an icon, or both. A segment with
+	// only an icon takes its Tooltip as its accessible name.
+)
 
-// SegmentedItem is one segment: a label, an icon, or both. A segment with
-// only an icon takes its Tooltip as its accessible name.
 type SegmentedItem struct {
 	Label   string
 	Icon    string // SF Symbol name
 	Tooltip string
 }
 
-// segmentedThumb identifies the thumb of one control across frames, so it
+// segmentedThumb identifies the thumb of one control across changes, so it
 // slides from the old segment to the new one.
-type segmentedThumb struct{ selected *int }
+type segmentedThumb struct{ selected *ui.Signal[int] }
 
-// Segmented builds a segmented control of text labels, a drop-in for
-// ui.Segmented: the key on c names the control, *selected is the chosen
-// index, and Changed on the result reports a new choice.
-func Segmented(c *ui.Context, selected *int, labels ...string) ui.Element {
+// Segmented builds a segmented control of text labels.
+func Segmented(selected *ui.Signal[int], labels ...string) ui.Element {
 	items := make([]SegmentedItem, len(labels))
 	for i, l := range labels {
 		items[i].Label = l
 	}
-	return SegmentedItems(c, selected, SizeDefault, items...)
+	return SegmentedItems(selected, SizeDefault, items...)
 }
 
 // SegmentedItems builds a segmented control of the given size from items,
 // for icon segments and compact pane toolbars.
-func SegmentedItems(c *ui.Context, selected *int, size Size, items ...SegmentedItem) ui.Element {
-	p := Current(c)
+func SegmentedItems(selected *ui.Signal[int], size Size, items ...SegmentedItem) ui.Element {
+	p := Current()
 	sz := sizeTable[size]
-	slide := !ReduceMotion(c)
-	parts := ui.SegmentedBase(c, selected, len(items))
-	track := parts.Track.
-		Height(sz.height).
-		Padding(2).
-		Gap(2).
-		AlignItems(ui.Stretch).
-		Radius(ControlRadius).
-		Background(p.Hover)
+	slide := !ReduceMotion()
+	parts := ui.SegmentedBase(selected)
+	track := parts.Group.Style(
+		s.Height(sz.height),
+		s.Padding(2),
+		s.Gap(2),
+		s.Align(s.Stretch),
+		s.Radius(ControlRadius),
+		s.Background(func() s.Color { return Current().Hover }),
+	)
 	track.Children(func() {
 		for i, it := range items {
-			on := i == *selected
-			seg := parts.Segment(i).
-				Padding(0, sz.padX).
-				Gap(sz.gap).
-				AlignItems(ui.Center).
-				Radius(ControlRadius - 2).
-				Cursor(ui.CursorPointer)
+			idx := i
+			on := func() bool { return selected.Get() == idx }
+			seg := parts.Segment().Style(
+				s.Padding(0, sz.padX),
+				s.Gap(sz.gap),
+				s.Align(s.Center),
+				s.Radius(ControlRadius-2),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(func() s.Color {
+					if on() {
+						return Current().Text
+					}
+					return Current().TextMuted
+				}),
+				s.Hover(s.TextColor(p.TextSecondary)),
+			)
 			if name := firstNonEmpty(it.Label, it.Tooltip); name != "" {
 				seg.Label(name)
 			}
 			if it.Tooltip != "" {
 				seg.Tooltip(it.Tooltip)
 			}
-			fg := p.TextMuted
-			switch {
-			case on:
-				fg = p.Text
-			case seg.Hovered():
-				fg = p.TextSecondary
-			}
 			seg.Children(func() {
-				if on {
-					thumb := ui.Box(c).
-						Absolute().Top(0).Left(0).Right(0).Bottom(0).
-						ZIndex(-1).
-						PassThrough().
-						Radius(ControlRadius-2).
-						Background(p.Thumb).
-						Border(HairlineWidth, p.Hairline).
-						Shadow(0, 1, 2, 0, p.CardShadow)
-					if slide {
-						thumb.Transition(ui.ElementTransition{
-							Match:    segmentedThumb{selected},
-							Duration: MotionBase,
-							Ease:     EaseOut,
-						})
+				ui.Show(on, func() {
+					attrs := []s.Attr{
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Left(0),
+						s.Right(0),
+						s.Bottom(0),
+						s.ZIndex(-1),
+						s.Radius(ControlRadius - 2),
+						s.Background(func() s.Color { return Current().Thumb }),
+						s.BorderWidth(HairlineWidth),
+						s.BorderColor(func() s.Color { return Current().Hairline }),
+						s.Shadow(func() []s.BoxShadow {
+							return []s.BoxShadow{{X: 0, Y: 1, Blur: 2, Spread: 0, Color: Current().CardShadow}}
+						}),
 					}
-				}
+					if slide {
+						attrs = append(attrs, ui.Animate(&ui.Transition{
+							Match:     segmentedThumb{selected},
+							Position:  true,
+							Size:      true,
+							Animation: ui.Animation{Duration: MotionBase, Ease: EaseOut},
+						}))
+					}
+					ui.Box().Style(attrs...).PassThrough(true)
+				})
 				if it.Icon != "" {
-					Icon(c, it.Icon, sz.icon, fg)
+					ui.DynamicOn(on, func(active bool) {
+						cur := Current()
+						fg := cur.TextMuted
+						if active {
+							fg = cur.Text
+						}
+						Icon(it.Icon, sz.icon, fg)
+					})
 				}
 				if it.Label != "" {
-					SmallStrong.Apply(ui.Text(c, it.Label)).TextColor(fg).SingleLine()
+					SmallStrong.Apply(ui.Text(it.Label)).Style(s.SingleLine(true))
 				}
 			})
 		}

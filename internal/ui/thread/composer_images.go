@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -43,7 +44,7 @@ var attachmentThumbMaxPixels int64 = protocol.MaxPreviewImagePixels
 // rest of a multi-file drop or picker batch) are still in flight. Sending
 // waits for them so a message never goes out with part of a batch.
 func composerUploadsPending(cs *composerState) bool {
-	return cs != nil && cs.PendingUploads > 0
+	return cs != nil && cs.PendingUploads.Get() > 0
 }
 
 func isImageMIME(mimeType string) bool {
@@ -74,7 +75,7 @@ func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID s
 	if st == nil || cs == nil {
 		return ""
 	}
-	providerID := cs.ProviderID
+	providerID := cs.ProviderID.Get()
 	if providerID == "" && threadID != "" {
 		if th, ok := st.FindThread(threadID); ok && th != nil {
 			providerID = th.ProviderID
@@ -112,7 +113,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		return
 	}
 	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath})
-	cs.PendingUploads++
+	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
 	}
@@ -127,7 +128,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	cs.uploadQueue = cs.uploadQueue[1:]
 	cs.uploadRunning = true
 	uploadLocalFile(st, cs, next.threadID, next.path, func() {
-		cs.PendingUploads--
+		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 		startNextUpload(st, cs)
 	})
 }
@@ -244,64 +245,76 @@ func savePastedImage(png []byte) (string, error) {
 
 // renderAttachmentThumbs shows image attachments as previews, each with a
 // remove button; other attachments stay chips.
-func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, tk novaTokens) {
-	if !slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb != nil }) {
-		return
+func renderAttachmentThumbs(cs *composerState, keyPrefix string, tkFn func() novaTokens) {
+	hasThumbs := func() bool {
+		return slices.ContainsFunc(cs.Attachments.Get(), func(a composerAttachment) bool { return a.Thumb != nil })
 	}
-	ui.Row(c.Key(keyPrefix+"-thumbs")).
-		FillWidth().
-		Padding(theme.Space12, theme.Space12, 0, theme.Space12).
-		Wrap().
-		Gap(theme.Space8).
-		Children(func() {
-			for _, att := range cs.Attachments {
-				if att.Thumb == nil {
-					continue
-				}
-				a := att
-				attachmentThumbFrame(ui.Box(c.Key(keyPrefix+"-thumb-"+a.ID)), a.Filename, tk).
-					Children(func() {
-						attachmentThumbImage(c, a.Thumb, "Preview of "+a.Filename)
-						rm := ui.ButtonBase(c.Key(keyPrefix+"-rmatt-"+a.ID)).
-							Absolute().
-							Top(theme.Space4).
-							Right(theme.Space4).
-							Size(18, 18).
-							Center().
-							Radius(theme.PillRadius).
-							Background(ui.RGBA(0, 0, 0, 0.6)).
-							Label("Remove " + a.Filename)
-						if rm.Hovered() {
-							rm.Background(ui.RGBA(0, 0, 0, 0.8))
-						}
-						rm.OnClick(func() {
-							cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
-						})
-						rm.Children(func() {
-							theme.Icon(c, "xmark", 9, ui.RGB(255, 255, 255))
-						})
-					})
+	thumbItems := func() []composerAttachment {
+		var out []composerAttachment
+		for _, att := range cs.Attachments.Get() {
+			if att.Thumb != nil {
+				out = append(out, att)
 			}
-		})
+		}
+		return out
+	}
+	ui.Show(hasThumbs, func() {
+		ui.Row().Key(keyPrefix+"-thumbs").
+			Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space12, 0, theme.Space12), s.Wrap(true), s.Gap(theme.Space8)).
+			Children(func() {
+				ui.For(thumbItems, func(a composerAttachment) string { return a.ID }, func(a composerAttachment) {
+					attachmentThumbFrame(ui.Box().Key(keyPrefix+"-thumb-"+a.ID), a.Filename, tkFn).
+						Children(func() {
+							attachmentThumbImage(a.Thumb, "Preview of "+a.Filename)
+							rm := ui.ButtonBase().Key(keyPrefix+"-rmatt-"+a.ID).
+								Style(
+									s.Position(s.Absolute),
+									s.Top(theme.Space4),
+									s.Right(theme.Space4),
+									s.Width(18),
+									s.Height(18),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Radius(theme.PillRadius),
+									s.Background(s.RGBA(0, 0, 0, 0.6)),
+									s.Hover(s.Background(s.RGBA(0, 0, 0, 0.8))),
+								).
+								Label("Remove " + a.Filename)
+							rm.OnClick(func() {
+								cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
+									return slices.DeleteFunc(slices.Clone(prev), func(x composerAttachment) bool { return x.ID == a.ID })
+								})
+							})
+							rm.Children(func() {
+								theme.Icon("xmark", 9, s.RGB(255, 255, 255))
+							})
+						})
+				})
+			})
+	})
 }
 
 // attachmentThumbFrame styles el as an attachment thumbnail tile, shared by
 // the composer and sent user messages.
-func attachmentThumbFrame(el ui.Element, filename string, tk novaTokens) ui.Element {
+func attachmentThumbFrame(el ui.Element, filename string, tkFn func() novaTokens) ui.Element {
 	return el.
-		Size(attachmentThumbSize, attachmentThumbSize).
-		Shrink(0).
-		Radius(theme.RowRadius).
-		Clip().
-		Background(tk.Secondary).
-		Border(theme.HairlineWidth, tk.Border2).
+		Style(
+			s.Width(attachmentThumbSize),
+			s.Height(attachmentThumbSize),
+			s.NoShrink(true),
+			s.Radius(theme.RowRadius),
+			s.Overflow(s.Clip),
+			s.Background(func() s.Color { return tkFn().Secondary }),
+			s.BorderWidth(theme.HairlineWidth),
+			s.BorderColor(func() s.Color { return tkFn().Border2 }),
+		).
 		Tooltip(filename)
 }
 
-func attachmentThumbImage(c *ui.Context, thumb *ui.Bitmap, label string) {
-	ui.Image(c, thumb).
+func attachmentThumbImage(thumb *ui.Bitmap, label string) {
+	ui.Image(thumb).
 		Fit(ui.Cover).
-		Size(attachmentThumbSize, attachmentThumbSize).
+		Style(s.Width(attachmentThumbSize), s.Height(attachmentThumbSize)).
 		Label(label)
 }
 
@@ -387,10 +400,13 @@ func sentThumbLoadPermanent(err error) bool {
 
 // sentThumbs caches previews of image attachments on sent messages by
 // attachment ID.
-var sentThumbs = struct {
-	sync.Mutex
-	m map[string]sentThumb
-}{m: map[string]sentThumb{}}
+var (
+	sentThumbsRev = ui.NewSignal(uint64(0))
+	sentThumbs    = struct {
+		sync.Mutex
+		m map[string]sentThumb
+	}{m: map[string]sentThumb{}}
+)
 
 // cacheSentThumb records a preview the composer already decoded, so the sent
 // message shows it without reloading the image.
@@ -409,6 +425,10 @@ func cacheSentThumb(attachmentID string, thumb *ui.Bitmap) {
 // image, still loading, or unloadable; a failed load retries with backoff
 // unless it failed permanently.
 func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
+	return sentAttachmentThumbCtx(nil, st, a)
+}
+
+func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	mimeType := sentAttachmentMIME(a)
 	if st == nil || a.ID == "" || !isImageMIME(mimeType) || a.Size > protocol.MaxAttachmentBytes {
 		return nil
@@ -443,7 +463,7 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 		}
 		return nil
 	}
-	runBackendWithTimeout(st, sentThumbQueueTimeout, func(queueCtx context.Context) error {
+	work := func(queueCtx context.Context) error {
 		if localPath != "" {
 			release, err := takeSlot(queueCtx, sentThumbDecodeSlots)
 			if err != nil {
@@ -479,9 +499,9 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 		}
 		defer releaseDecode()
 		return decode(data)
-	}, func(err error) {
+	}
+	recordResult := func(err error) {
 		sentThumbs.Lock()
-		defer sentThumbs.Unlock()
 		if err != nil {
 			sentThumbs.m[a.ID] = sentThumb{
 				failures:  entry.failures + 1,
@@ -489,10 +509,44 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 				failedHub: hubID,
 				permanent: sentThumbLoadPermanent(err),
 			}
-			return
+		} else {
+			sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
 		}
-		sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
-	})
+		sentThumbs.Unlock()
+	}
+	notifyRev := func() {
+		sentThumbsRev.Set(sentThumbsRev.Peek() + 1)
+	}
+
+	if st.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), sentThumbQueueTimeout)
+		err := work(ctx)
+		cancel()
+		recordResult(err)
+		if c != nil {
+			c.Post(notifyRev)
+		}
+	} else {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), sentThumbQueueTimeout)
+			err := work(ctx)
+			cancel()
+			switch {
+			case st.Window() != nil:
+				st.Dispatch(func() {
+					recordResult(err)
+					notifyRev()
+				})
+			case c != nil:
+				c.Post(func() {
+					recordResult(err)
+					notifyRev()
+				})
+			default:
+				recordResult(err)
+			}
+		}()
+	}
 	sentThumbs.Lock()
 	defer sentThumbs.Unlock()
 	return sentThumbs.m[a.ID].bitmap
@@ -511,15 +565,13 @@ func readLimitedFile(path string) ([]byte, error) {
 
 // renderSentAttachmentThumb shows an image attachment on a sent message as a
 // thumbnail that opens the full image in an attachment pane.
-func renderSentAttachmentThumb(c *ui.Context, st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tk novaTokens) {
-	btn := attachmentThumbFrame(ui.ButtonBase(c.Key(key)), a.Filename, tk).
+func renderSentAttachmentThumb(st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tkFn func() novaTokens) {
+	btn := attachmentThumbFrame(ui.ButtonBase().Key(key), a.Filename, tkFn).
+		Style(s.Hover(s.BorderWidth(1))).
 		Label("Open " + a.Filename)
-	if btn.Hovered() {
-		btn.Border(1, tk.Border2)
-	}
 	btn.OnClick(func() { openAttachmentPane(st, threadID, a) })
 	btn.Children(func() {
-		attachmentThumbImage(c, thumb, "Image "+a.Filename)
+		attachmentThumbImage(thumb, "Image "+a.Filename)
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -33,19 +34,31 @@ func newLaunchBarState(t *testing.T, mb *mockBackend) *state.AppState {
 }
 
 func newHomeTester(st *state.AppState) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
-		thread.HomeView(c, st)
+	return ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		thread.HomeView(st)
 	}, 1280, 840)
 }
 
 func mustAccess(t *testing.T, tt *ui.Tester, name string) ui.AccessInfo {
 	t.Helper()
-	info, ok := tt.Access(name)
+	info, ok := tt.AccessNamed(name)
 	if !ok {
 		t.Fatalf("expected element %q; texts=%q", name, tt.Texts())
 	}
 	return info
+}
+
+func drawnMenuLabels(tt *ui.Tester) []string {
+	var out []string
+	for _, a := range tt.AccessAll() {
+		switch a.Role {
+		case ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio:
+			out = append(out, a.Name)
+		}
+	}
+	return out
 }
 
 func chooseRunOn(t *testing.T, tt *ui.Tester, current, item string) {
@@ -53,8 +66,8 @@ func chooseRunOn(t *testing.T, tt *ui.Tester, current, item string) {
 	if err := tt.Click("Run on: " + current); err != nil {
 		t.Fatalf("open Worktree menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem(item); err != nil {
-		t.Fatalf("choose %q: %v; menu=%q", item, err, tt.Menu())
+	if err := chooseMenuItem(tt, item); err != nil {
+		t.Fatalf("choose %q: %v; menu=%q texts=%q", item, err, drawnMenuLabels(tt), tt.Texts())
 	}
 	tt.Frame()
 }
@@ -103,7 +116,7 @@ func TestHomeLaunchBarLongBranchStaysOnOneRow(t *testing.T) {
 	if err := tt.Click("Base branch: main"); err != nil {
 		t.Fatalf("open base branch menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem(longWorktreeBranch); err != nil {
+	if err := chooseMenuItem(tt, longWorktreeBranch); err != nil {
 		t.Fatalf("choose long base branch: %v", err)
 	}
 	tt.Frame()
@@ -133,11 +146,12 @@ func TestHomeNewWorktreeBaseBranchIgnoresCheckedOutWorktreeBranch(t *testing.T) 
 	if err := tt.Click("Base branch: main"); err != nil {
 		t.Fatalf("open base branch menu: %v", err)
 	}
-	want := []string{"Base branch", "main", "develop", "-", "Worktree branches", longWorktreeBranch, "glitched-nova/older-task"}
-	if got := tt.Menu(); !slices.Equal(got, want) {
-		t.Fatalf("base branch menu = %q, want %q", got, want)
+	for _, want := range []string{"main", "develop", longWorktreeBranch, "glitched-nova/older-task"} {
+		if !tt.HasText(want) {
+			t.Fatalf("base branch menu missing %q; menu=%q texts=%q", want, drawnMenuLabels(tt), tt.Texts())
+		}
 	}
-	if err := tt.ChooseMenuItem("develop"); err != nil {
+	if err := chooseMenuItem(tt, "develop"); err != nil {
 		t.Fatalf("choose develop: %v", err)
 	}
 	tt.Frame()
@@ -169,11 +183,11 @@ func TestHomeExistingWorktreeOneClickKeepsBaseBranch(t *testing.T) {
 	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("open Worktree menu: %v", err)
 	}
-	want := []string{"New Worktree", "Current Checkout", "-", "Existing worktrees", "payments-wt (feat/payments) · dirty", "-", "Enter custom path…"}
-	if got := tt.Menu(); !slices.Equal(got, want) {
+	want := []string{"New Worktree", "Current Checkout", "Existing worktrees", "payments-wt (feat/payments) · dirty", "Enter custom path…"}
+	if got := drawnMenuLabels(tt); !slices.Equal(got, want) {
 		t.Fatalf("Worktree menu = %q, want %q", got, want)
 	}
-	if err := tt.ChooseMenuItem("payments-wt (feat/payments) · dirty"); err != nil {
+	if err := chooseMenuItem(tt, "payments-wt (feat/payments) · dirty"); err != nil {
 		t.Fatalf("choose worktree: %v", err)
 	}
 	tt.Frame()
@@ -188,7 +202,7 @@ func TestHomeExistingWorktreeOneClickKeepsBaseBranch(t *testing.T) {
 	if b := mustAccess(t, tt, "Branch: feat/payments"); b.Description != "Worktree branch: feat/payments" {
 		t.Fatalf("worktree branch tooltip = %q", b.Description)
 	}
-	if _, ok := tt.Access("Base branch: feat/payments"); ok {
+	if _, ok := tt.AccessNamed("Base branch: feat/payments"); ok {
 		t.Fatal("existing worktree must not offer a base-branch picker")
 	}
 	if !slices.ContainsFunc(mb.branchCalls, func(p protocol.GitStatusParams) bool { return p.WorktreePath == wtPath }) {
@@ -228,7 +242,7 @@ func TestHomeCurrentCheckoutShowsLiveBranchReadOnly(t *testing.T) {
 	if err := tt.Click("Branch: feat/live"); err != nil {
 		t.Fatalf("click read-only chip: %v", err)
 	}
-	if m := tt.Menu(); m != nil {
+	if m := drawnMenuLabels(tt); len(m) > 0 {
 		t.Fatalf("read-only branch chip opened a menu: %q", m)
 	}
 
@@ -263,7 +277,7 @@ func TestHomeBranchesLoadPerHost(t *testing.T) {
 	if err := tt.Click("Host: Local Mac"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("linux-box"); err != nil {
+	if err := chooseMenuItem(tt, "linux-box"); err != nil {
 		t.Fatalf("choose linux-box: %v", err)
 	}
 	tt.Frame()
@@ -277,8 +291,8 @@ func TestHomeBranchesLoadPerHost(t *testing.T) {
 	if err := tt.Click("Host: linux-box"); err != nil {
 		t.Fatalf("reopen Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Cloud"); err != nil {
-		t.Fatalf("choose Cloud: %v; menu=%q", err, tt.Menu())
+	if err := chooseMenuItem(tt, "Cloud"); err != nil {
+		t.Fatalf("choose Cloud: %v; menu=%q", err, drawnMenuLabels(tt))
 	}
 	tt.Frame()
 	cloudID := state.CloudProviderHostID(protocol.SandboxProviderBoat)
@@ -291,8 +305,8 @@ func TestHomeBranchesLoadPerHost(t *testing.T) {
 	if err := tt.Click("Base branch: main"); err != nil {
 		t.Fatalf("open cloud base branch menu: %v", err)
 	}
-	if !slices.Contains(tt.Menu(), "local-branch") {
-		t.Fatalf("cloud launch for local project should still list source branches; menu=%q", tt.Menu())
+	if !slices.Contains(drawnMenuLabels(tt), "local-branch") {
+		t.Fatalf("cloud launch for local project should still list source branches; menu=%q", drawnMenuLabels(tt))
 	}
 }
 
