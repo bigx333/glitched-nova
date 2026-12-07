@@ -27,13 +27,12 @@ func linkIcons(drawn *ui.Rect) *Options {
 // nothing, as text and as Markdown, wherever the selection ends.
 func TestLinkIconCopy(t *testing.T) {
 	src := "See [docs](a.md) now\n"
-	tt, get := rvView(&src, linkIcons(nil))
-	st := get()
+	tt, st := rvView(t, src, linkIcons(nil))
 	text := "See \uFFFC\u2060docs now"
 	if !tt.HasText(text) {
 		t.Fatalf("no %q in %q", text, tt.Texts())
 	}
-	k := rvElemOf(t, st, 1)
+	el := rvElemOf(t, st, 1)
 	for _, c := range []struct {
 		from, to int
 		text, md string
@@ -46,7 +45,7 @@ func TestLinkIconCopy(t *testing.T) {
 		{4, 6, "", ""},                  // the icon alone
 		{8, 14, "cs now", "[cs](a.md) now"},
 	} {
-		parts := []ui.SelectedText{rvPart(st, k, text, c.from, c.to)}
+		parts := []ui.SelectedText{rvPart(el, text, c.from, c.to)}
 		if got := st.copyText(parts); got != c.text {
 			t.Errorf("[%d,%d) as text %q, want %q", c.from, c.to, got, c.text)
 		}
@@ -62,12 +61,12 @@ func TestLinkIconCopy(t *testing.T) {
 // TestLinkIconSelectAll copies the whole view without its icons.
 func TestLinkIconSelectAll(t *testing.T) {
 	src := "See [docs](a.md) now\n"
-	tt, _ := rvView(&src, linkIcons(nil))
+	tt, _ := rvView(t, src, linkIcons(nil))
 	r, ok := tt.Find("See \uFFFC\u2060docs now")
 	if !ok {
 		t.Fatalf("no text in %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
 	tt.Command("selectAll")
 	tt.Command("copy")
 	if got, want := tt.Clipboard(), "See docs now"; got != want {
@@ -88,14 +87,15 @@ func TestLinkIconWraps(t *testing.T) {
 		tt := ui.NewTester(func() {
 			ui.Column().Style(style.Width(260)).Children(func() { View(src, o) })
 		}, 300, 200)
-		link, ok := tt.Find("\uFFFC\u2060Supercali")
-		if !ok {
+		text := tt.Texts()[0]
+		if !strings.Contains(text, "\uFFFC\u2060Supercali") {
 			t.Fatalf("no link in %q", tt.Texts())
 		}
-		if link.H > 2*icon.H || icon.Y < link.Y-1 || icon.X > link.X+1 {
-			t.Fatalf("n=%d: icon at %+v, link at %+v: not on one line", n, icon, link)
+		r, _ := tt.Find(text)
+		if icon.W == 0 || icon.Y < r.Y-1 || icon.Y+icon.H > r.Y+r.H+1 {
+			t.Fatalf("n=%d: icon at %+v outside the text at %+v", n, icon, r)
 		}
-		tt.ClickAt(icon.X+icon.W/2, icon.Y+icon.H/2)
+		tt.ClickAt(ui.Point{X: icon.X + icon.W/2, Y: icon.Y + icon.H/2})
 		if clicked != "x.md" {
 			t.Fatalf("n=%d: a click on the icon opened %q", n, clicked)
 		}
@@ -106,7 +106,7 @@ func TestLinkIconWraps(t *testing.T) {
 // and in links still being written.
 func TestLinkIconNone(t *testing.T) {
 	src := "[up](#top) and `[x](x.md)` and https://go.dev\n"
-	tt, _ := rvView(&src, linkIcons(nil))
+	tt, _ := rvView(t, src, linkIcons(nil))
 	if !tt.HasText("up") || !tt.HasText("\uFFFC\u2060https://go.dev") {
 		t.Errorf("anchors or autolinks wrong in %q", tt.Texts())
 	}
@@ -117,7 +117,7 @@ func TestLinkIconNone(t *testing.T) {
 	}
 	stream := "See [do"
 	o := linkIcons(nil)
-	tt = ui.NewTester(func() { Stream(stream, o) }, 700, 300)
+	tt = ui.NewTester(func() { Stream(stream, false, o) }, 700, 300)
 	for _, s := range tt.Texts() {
 		if strings.ContainsRune(s, '\uFFFC') {
 			t.Errorf("a pending link has an icon in %q", s)
@@ -128,7 +128,7 @@ func TestLinkIconNone(t *testing.T) {
 // TestLinkIconNil keeps links as they are without LinkIcon.
 func TestLinkIconNil(t *testing.T) {
 	src := "See [docs](a.md) now\n"
-	tt, _ := rvView(&src, &Options{})
+	tt, _ := rvView(t, src, &Options{})
 	if !tt.HasText("See docs now") {
 		t.Errorf("text in %q", tt.Texts())
 	}

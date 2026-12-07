@@ -29,25 +29,36 @@ func assertValidRGBA(t *testing.T, img *image.RGBA) {
 	t.Fatalf("rendered image is uniform %v", first)
 }
 
+func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
 func TestTileSurfaceRenderSplitAndExpand(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "thread-tile"
 
 	renderer := func(tab state.PaneTab, leafID string, active bool) ui.Element {
-		p := theme.Current()
 		return ui.Column().Key("content-"+leafID+"-"+tab.ID).
 			Style(s.Grow(1), s.Width(s.Fill), s.Padding(16), s.Gap(6)).
 			Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("Rendered: "+tab.Title).Style(s.FontWeight(s.Bold), s.TextColor(p.Text))
-				// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("Leaf: "+leafID).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				ui.Text("Rendered: "+tab.Title).
+					Style(s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+				ui.Text("Leaf: "+leafID).
+					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 	}
 
 	view := func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		theme.ApplySystemTheme(theme.Overrides{})
 		tile.Surface(st, tid, renderer)
 	}
 
@@ -94,6 +105,7 @@ func TestTileSurfaceRenderSplitAndExpand(t *testing.T) {
 	if lightImg.RGBAAt(10, 10) == darkImg.RGBAAt(10, 10) {
 		t.Fatal("expected distinct pixel colors between Light and Dark modes")
 	}
+	assertReactiveClean(t, tt)
 }
 
 func TestTileSurfaceDefaultPlaceholder(t *testing.T) {
@@ -107,6 +119,7 @@ func TestTileSurfaceDefaultPlaceholder(t *testing.T) {
 		t.Fatalf("expected default placeholders rendered; texts=%q", tt.Texts())
 	}
 	assertValidRGBA(t, tt.Image())
+	assertReactiveClean(t, tt)
 }
 
 func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
@@ -117,7 +130,7 @@ func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
 		tile.Surface(st, tid, nil)
 	}
 	tt := ui.NewTester(view, 1000, 600)
-	// Second frame ensures containerHandle bounds are committed for the 8px divider grip.
+	// Second frame ensures splitEl Size() is committed for the 8px divider grip.
 	tt.Frame()
 
 	grip, ok := tt.Find("Resize tile panes")
@@ -128,9 +141,9 @@ func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
 	startPct := layout.Root.RatioPct
 
 	cx, cy := grip.X+grip.W/2, grip.Y+grip.H/2
-	tt.Press(cx, cy)
-	tt.Move(cx+80, cy)
-	tt.Release(cx+80, cy)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: cx + 80, Y: cy})
+	tt.Release(ui.Point{X: cx + 80, Y: cy})
 
 	if layout.Root.RatioPct <= startPct+3 {
 		t.Fatalf("expected dragging TileDivider right to increase RatioPct from %.1f, got %.1f", startPct, layout.Root.RatioPct)
@@ -142,13 +155,11 @@ func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
 		t.Fatal("expected Resize tile panes divider grip after drag")
 	}
 	rx, ry := grip.X+grip.W/2, grip.Y+grip.H/2
-	tt.Press(rx, ry)
-	tt.Release(rx, ry)
-	tt.Press(rx, ry)
-	tt.Release(rx, ry)
+	tt.ClickCount(ui.Point{X: rx, Y: ry}, 2)
 	if layout.Root.RatioPct != 50 {
 		t.Fatalf("expected double-clicking TileDivider to reset RatioPct to 50, got %.1f", layout.Root.RatioPct)
 	}
+	assertReactiveClean(t, tt)
 }
 
 func TestTileMiddleClickClosesPaneTab(t *testing.T) {
@@ -163,8 +174,9 @@ func TestTileMiddleClickClosesPaneTab(t *testing.T) {
 	tt.Frame()
 
 	middleClick := func(x, y float32) {
-		tt.PressButton(2, x, y)
-		tt.ReleaseButton(2, x, y)
+		p := ui.Point{X: x, Y: y}
+		tt.PressButton(p, 2, 1)
+		tt.ReleaseButton(p, 2)
 		tt.Frame()
 	}
 	sideTabs := func() []string {
@@ -195,9 +207,9 @@ func TestTileMiddleClickClosesPaneTab(t *testing.T) {
 	if !ok {
 		t.Fatal("expected Files tab")
 	}
-	tt.PressButton(2, r.X+r.W/2, r.Y+r.H/2)
-	tt.Move(r.X+r.W/2, r.Y+300)
-	tt.ReleaseButton(2, r.X+r.W/2, r.Y+300)
+	tt.PressButton(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 2, 1)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + 300})
+	tt.ReleaseButton(ui.Point{X: r.X + r.W/2, Y: r.Y + 300}, 2)
 	tt.Frame()
 	if got := sideTabs(); len(got) != 2 {
 		t.Fatalf("expected release outside the tab to close nothing, side tabs = %v", got)
@@ -227,6 +239,7 @@ func TestTileMiddleClickClosesPaneTab(t *testing.T) {
 	if got := sideTabs(); len(got) != 2 || st.LayoutForThread(tid).Root.FindNode("side").ActiveTabID != "tab-files" {
 		t.Fatalf("expected primary click to select Files without closing; tabs = %v", got)
 	}
+	assertReactiveClean(t, tt)
 }
 
 // TestInactivePaneTabCloseShowsUnderKeyboardFocus tabs to the close button
@@ -267,4 +280,210 @@ func TestInactivePaneTabCloseShowsUnderKeyboardFocus(t *testing.T) {
 	if len(seen) < 2 {
 		t.Errorf("focused close button at %+v is not drawn", box)
 	}
+	assertReactiveClean(t, tt)
+}
+
+func TestTilePreservesMountedChildrenOnResizeAndSiblingUpdates(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-preserve"
+	mountCount := map[string]int{}
+	draft := ui.NewSignal("keep-me")
+
+	renderer := func(tab state.PaneTab, leafID string, active bool) ui.Element {
+		mountCount[leafID+":"+tab.ID]++
+		return ui.Column().Key("pane-"+leafID+"-"+tab.ID).
+			Style(s.Grow(1), s.Width(s.Fill), s.Padding(12), s.Gap(8)).
+			Children(func() {
+				ui.Text(tab.Title)
+				if leafID == "main" {
+					ui.TextInput(draft).Label("Main draft")
+				}
+			})
+	}
+
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, renderer)
+	}
+
+	tt := ui.NewTester(view, 1200, 700)
+	tt.Frame()
+
+	if err := tt.Focus("Main draft"); err != nil {
+		t.Fatalf("focus Main draft failed: %v", err)
+	}
+	tt.Type("!")
+	if got := draft.Peek(); got != "keep-me!" {
+		t.Fatalf("expected draft %q, got %q", "keep-me!", got)
+	}
+
+	// 1. Resize divider
+	grip, ok := tt.Find("Resize tile panes")
+	if !ok {
+		t.Fatal("expected Resize tile panes grip")
+	}
+	cx, cy := grip.X+grip.W/2, grip.Y+grip.H/2
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(ui.Point{X: cx + 90, Y: cy})
+	tt.Release(ui.Point{X: cx + 90, Y: cy})
+
+	// 2. Switch active tab in sibling leaf ("side")
+	if err := tt.Click("Diffs"); err != nil {
+		t.Fatalf("click Diffs failed: %v", err)
+	}
+
+	// 3. Split sibling leaf ("side")
+	shellID := st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Closable: true})
+	if !st.MovePaneTab(tid, "side", shellID, "side", state.DropBottom) {
+		t.Fatal("failed to split side leaf")
+	}
+	tt.Frame()
+
+	if got := mountCount["main:tab-chat"]; got != 1 {
+		t.Fatalf("expected main:tab-chat mounted once across resize and sibling updates, got %d", got)
+	}
+	if draft.Peek() != "keep-me!" {
+		t.Fatalf("expected draft preserved, got %q", draft.Peek())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestTileDragTabDropZoneDocking(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-dnd"
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, nil)
+	}
+	tt := ui.NewTester(view, 1200, 700)
+	tt.Frame()
+
+	diffsTab, ok := tt.Find("Diffs")
+	if !ok {
+		t.Fatal("expected Diffs tab")
+	}
+	mainChat, ok := tt.Find("Chat")
+	if !ok {
+		t.Fatal("expected Chat tab")
+	}
+
+	// Drag Diffs tab from side leaf into main leaf's bottom area to trigger Split Bottom.
+	start := ui.Point{X: diffsTab.X + diffsTab.W/2, Y: diffsTab.Y + diffsTab.H/2}
+	// Move inside body first so draggingTab triggers overlay, then over bottom zone.
+	mid := ui.Point{X: start.X, Y: start.Y + 40}
+	dropAt := ui.Point{X: mainChat.X + 120, Y: 700 - 30}
+	tt.Press(start, 0)
+	tt.MoveTo(mid)
+	tt.MoveTo(dropAt)
+	tt.Release(dropAt)
+
+	layout := st.LayoutForThread(tid)
+	if got := layout.Root.LeafCount(); got != 3 {
+		t.Fatalf("expected 3 leaves after dropping Diffs on bottom zone, got %d", got)
+	}
+	// Commit splitEl Size() for the newly created vertical split's divider grip.
+	tt.Frame()
+
+	// Verify vertical split divider created by DropBottom can also be dragged and double-clicked to reset.
+	var vertGrip ui.Rect
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleSplitter && a.Bounds.W > a.Bounds.H {
+			vertGrip = a.Bounds
+			break
+		}
+	}
+	if vertGrip.W == 0 {
+		t.Fatal("expected vertical split divider grip after DropBottom")
+	}
+	vx, vy := vertGrip.X+vertGrip.W/2, vertGrip.Y+vertGrip.H/2
+	tt.Press(ui.Point{X: vx, Y: vy}, 0)
+	tt.MoveTo(ui.Point{X: vx, Y: vy - 60})
+	tt.Release(ui.Point{X: vx, Y: vy - 60})
+	vertSplit := layout.Root.First
+	if vertSplit == nil || !vertSplit.IsSplit || vertSplit.RatioPct >= 45 {
+		t.Fatalf("expected vertical split RatioPct < 45 after dragging up, got %+v", vertSplit)
+	}
+	// Re-query grip bounds after move and double-click to reset to 50/50.
+	vertGrip = ui.Rect{}
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleSplitter && a.Bounds.W > a.Bounds.H {
+			vertGrip = a.Bounds
+			break
+		}
+	}
+	tt.ClickCount(ui.Point{X: vertGrip.X + vertGrip.W/2, Y: vertGrip.Y + vertGrip.H/2}, 2)
+	if vertSplit.RatioPct != 50 {
+		t.Fatalf("expected vertical split RatioPct reset to 50, got %.1f", vertSplit.RatioPct)
+	}
+
+	// Drag Files tab onto main leaf's header to merge via DropCenter.
+	filesTab, ok := tt.Find("Files")
+	if !ok {
+		t.Fatal("expected Files tab")
+	}
+	mainChat, ok = tt.Find("Chat")
+	if !ok {
+		t.Fatal("expected Chat tab")
+	}
+	fStart := ui.Point{X: filesTab.X + filesTab.W/2, Y: filesTab.Y + filesTab.H/2}
+	hDrop := ui.Point{X: mainChat.X + mainChat.W + 40, Y: mainChat.Y + mainChat.H/2}
+	tt.Press(fStart, 0)
+	tt.MoveTo(ui.Point{X: fStart.X, Y: fStart.Y + 20})
+	tt.MoveTo(hDrop)
+	tt.Release(hDrop)
+
+	mainLeaf := layout.Root.FindNode("main")
+	if mainLeaf == nil || len(mainLeaf.Tabs) != 2 || mainLeaf.ActiveTabID != "tab-files" {
+		t.Fatalf("expected Files merged into main leaf via header drop, got %+v", mainLeaf)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestTileMenusAndTrailingControls(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-menus"
+	view := func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, nil)
+	}
+	tt := ui.NewTester(view, 1200, 700)
+	tt.Frame()
+
+	// Open "+" popover menu on main leaf and add a Shell tab.
+	if err := tt.Click("Open pane tab"); err != nil {
+		t.Fatalf("click Open pane tab failed: %v", err)
+	}
+	if err := tt.Click("Shell"); err != nil {
+		t.Fatalf("click Shell menu item failed: %v", err)
+	}
+	mainLeaf := st.LayoutForThread(tid).Root.FindNode("main")
+	if mainLeaf == nil || len(mainLeaf.Tabs) != 2 {
+		t.Fatalf("expected Shell tab added to main leaf, got %+v", mainLeaf)
+	}
+
+	// Right-click Overview tab and choose "Split Right" from the popover menu.
+	if err := tt.RightClick("Overview"); err != nil {
+		t.Fatalf("right click Overview failed: %v", err)
+	}
+	if err := tt.Click("Split Right"); err != nil {
+		t.Fatalf("click Split Right failed: %v", err)
+	}
+	if got := st.LayoutForThread(tid).Root.LeafCount(); got != 3 {
+		t.Fatalf("expected 3 leaves after Split Right, got %d", got)
+	}
+
+	// Expand and restore via trailing icon button.
+	if err := tt.Click("Expand pane"); err != nil {
+		t.Fatalf("click Expand pane failed: %v", err)
+	}
+	if st.LayoutForThread(tid).ExpandedPaneID == "" {
+		t.Fatal("expected ExpandedPaneID set after clicking Expand pane")
+	}
+	if err := tt.Click("Restore tiles"); err != nil {
+		t.Fatalf("click Restore tiles failed: %v", err)
+	}
+	if st.LayoutForThread(tid).ExpandedPaneID != "" {
+		t.Fatal("expected ExpandedPaneID cleared after clicking Restore tiles")
+	}
+	assertReactiveClean(t, tt)
 }

@@ -65,33 +65,43 @@ func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
 // and its reset time. Unknown or stale percentages render as "—" with an
 // empty bar, never 0%.
 func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
+	live := isLivePalette(p)
 	for _, w := range rl.Windows {
 		pct, known := state.RateLimitWindowPercent(rl, w, now)
 		level := 0
 		if known {
 			level = state.RateLimitLevel(pct)
 		}
-		fill := LevelColor(p, level, p.Accent)
 		valueText := "—"
-		valCol := p.TextMuted
 		if known {
 			valueText = state.FormatRateLimitPercent(pct)
-			valCol = p.Text
 		}
 		rejected := rl.WindowRejected(w, now)
 		if rejected {
 			valueText = "Limit reached"
-			fill = p.Tone(theme.ToneDanger).Solid
-			valCol = p.Tone(theme.ToneDanger).Ink
-		} else if level == 1 {
-			valCol = p.Tone(theme.ToneWarning).Ink
-		} else if level == 2 {
-			valCol = p.Tone(theme.ToneDanger).Ink
+		}
+		fillColor := func(pal theme.Palette) s.Color {
+			if rejected {
+				return pal.Tone(theme.ToneDanger).Solid
+			}
+			return LevelColor(pal, level, pal.Accent)
+		}
+		valColor := func(pal theme.Palette) s.Color {
+			if rejected || level == 2 {
+				return pal.Tone(theme.ToneDanger).Ink
+			}
+			if level == 1 {
+				return pal.Tone(theme.ToneWarning).Ink
+			}
+			if known {
+				return pal.Text
+			}
+			return pal.TextMuted
 		}
 		ui.Column().Key(key+"-w-"+w.ID).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-				theme.Label(theme.Small, w.Label, p.TextSecondary).SingleLine()
-				theme.Tabular(theme.Label(theme.SmallStrong, valueText, valCol)).SingleLine()
+				styledText(theme.Small, w.Label, p, live, func(pal theme.Palette) s.Color { return pal.TextSecondary }, s.SingleLine(true))
+				theme.Tabular(styledText(theme.SmallStrong, valueText, p, live, valColor, s.SingleLine(true)))
 			})
 			bar := float32(0)
 			if known {
@@ -103,18 +113,40 @@ func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now
 			if rejected {
 				bar = 100
 			}
-			// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Style(s.Width(s.Fill), s.Height(4), s.Radius(theme.PillRadius), s.Background(p.Hover), s.Overflow(s.Clip)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(4), s.Radius(theme.PillRadius), bgAttr(p, live, func(pal theme.Palette) s.Color { return pal.Hover }), s.Overflow(s.Clip)).Children(func() {
 				if bar > 0 {
-					// TODO(mygo 1.0): .Background(fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Box().Style(s.Width(s.Percent(min(bar, 100))), s.Height(s.Fill), s.Radius(theme.PillRadius), s.Background(fill))
+					ui.Box().Style(s.Width(s.Percent(min(bar, 100))), s.Height(s.Fill), s.Radius(theme.PillRadius), bgAttr(p, live, fillColor))
 				}
 			})
 			if reset := state.FormatResetsIn(w.ResetsAt, now); reset != "" {
-				theme.Tabular(theme.Label(theme.Small, reset+resetClock(w.ResetsAt, now), p.TextFaint)).SingleLine()
+				theme.Tabular(styledText(theme.Small, reset+resetClock(w.ResetsAt, now), p, live, func(pal theme.Palette) s.Color { return pal.TextFaint }, s.SingleLine(true)))
 			}
 		})
 	}
+}
+
+func isLivePalette(p theme.Palette) bool {
+	return p == (theme.Palette{}) || p == ui.Untrack(theme.Current)
+}
+
+func styledText(ts theme.TextStyle, text string, p theme.Palette, live bool, color func(theme.Palette) s.Color, extra ...s.Attr) ui.Element {
+	var colAttr s.Attr
+	if live {
+		colAttr = s.TextColor(func() s.Color { return color(theme.Current()) })
+	} else {
+		colAttr = s.TextColor(color(p))
+	}
+	attrs := make([]s.Attr, 0, 2+len(extra))
+	attrs = append(attrs, ts.StyleAttr(), colAttr)
+	attrs = append(attrs, extra...)
+	return ui.Text(text).Style(attrs...)
+}
+
+func bgAttr(p theme.Palette, live bool, color func(theme.Palette) s.Color) s.Attr {
+	if live {
+		return s.Background(func() s.Color { return color(theme.Current()) })
+	}
+	return s.Background(color(p))
 }
 
 // resetClock appends the local reset time to a "Resets in" line.

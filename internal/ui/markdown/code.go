@@ -1,118 +1,222 @@
 package markdown
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/syntax"
 
 	"glitched-nova/internal/ui/theme"
 )
 
-// CodeBlockView is a code block as Options.CodeBlock and Options.Code build
-// it.
+// CodeBlockView is a code block as Options.CodeBlock and Options.Code
+// make it.
 type CodeBlockView struct {
 	// Language is the language its fence names, as "go", and Info the
 	// whole info string after the fence.
 	Language, Info string
-	// Open tells a block still being written, whose closing fence has not
-	// come: heavy renderers, as of diagrams, wait for it to close.
-	Open bool
-	// Index is the block's in the Document.
-	Index int
 
 	st *viewState
+	r  *blockRow
+	cs *codeState
 }
 
-// Code returns the block's code, its lines ending with newlines.
-func (b *CodeBlockView) Code() string { return b.st.doc.Lines(b.Index) }
+// Code returns the block's code, its lines ending with newlines: read in
+// a binding, it follows the block as it is written.
+func (b *CodeBlockView) Code() string { return b.cs.text.Get() }
+
+// Open reports whether the block is still being written, its closing
+// fence not come: heavy renderers, as of diagrams, wait for it to close.
+// Read in a binding, it follows the block.
+func (b *CodeBlockView) Open() bool { return b.cs.open.Get() }
 
 // SourceLine returns the line of the view's source the block starts on,
 // from 1: its opening fence, or indented code's first line. Line k of a
 // fenced block's Code, from 1, is line SourceLine()+k of the source, and
-// of indented code line SourceLine()+k-1: an app that builds the block as
-// a view of its own, as of the Markdown in it, maps that view's lines
+// of indented code line SourceLine()+k-1: an app that makes the block a
+// view of its own, as of the Markdown in it, maps that view's lines
 // (Options.OnTask's) back to the source so.
 func (b *CodeBlockView) SourceLine() int {
-	return lineAt(b.st.doc.Source(), b.st.doc.Block(b.Index).Start)
+	return lineAt(b.st.doc.Source(), b.r.key.start)
 }
 
 // codeState is what a view keeps of a code block: the tokens of its lines
 // and the spans of its chunks of lines, to highlight only what changed.
 type codeState struct {
-	lang     string
-	tok      editor.Tokenizer
-	lines    []string
-	ends     []uint64
-	toks     [][]editor.Token
-	chunks   []codeChunk
-	copiedAt time.Time
-	seen     bool
+	lang   string
+	tok    syntax.Tokenizer
+	lines  []string
+	ends   []uint64
+	toks   [][]syntax.Token
+	chunks []*codeChunk
+	// list is the chunks shown, text the code and open whether it is
+	// still being written; copied says the code was copied a moment ago.
+	list   *ui.Signal[[]*codeChunk]
+	text   *ui.Signal[string]
+	open   *ui.Signal[bool]
+	copied *ui.Signal[bool]
 }
 
 // codeChunk is chunkLines lines of a code block, laid out as one text, so
 // that a block growing as it streams lays out only its last chunk anew.
 type codeChunk struct {
-	spans []ui.Span
-	n     int // lines
+	spans *ui.Signal[[]ui.Span]
 	ok    bool
 }
 
 const chunkLines = 32
 
-func (st *viewState) codeState(i int) *codeState {
-	b := st.doc.Block(i)
-	if st.codes == nil {
-		st.codes = map[int]*codeState{}
-	}
-	cs := st.codes[b.Start]
+// syncCode makes the code block j's state follow it.
+func (st *viewState) syncCode(r *blockRow, j int) {
+	d := st.doc
+	b := d.Block(j)
+	cs := r.code
 	lang := b.Language()
 	if cs == nil || cs.lang != lang {
-		cs = &codeState{lang: lang}
-		if l := editor.LanguageNamed(lang); l != nil && lang != "" {
+		if cs == nil {
+			cs = &codeState{list: ui.NewSignalFunc[[]*codeChunk](nil, slices.Equal), text: ui.NewSignal(""),
+				open: ui.NewSignal(false), copied: ui.NewSignal(false)}
+			r.code = cs
+		}
+		cs.lang, cs.tok = lang, nil
+		cs.lines, cs.ends, cs.toks = cs.lines[:0], cs.ends[:0], cs.toks[:0]
+		for _, ch := range cs.chunks {
+			ch.ok = false
+		}
+		if l := syntax.LanguageNamed(lang); l != nil && lang != "" {
 			cs.tok = l.Tokenizer
 		}
-		st.codes[b.Start] = cs
 	}
-	cs.seen = true
-	return cs
+	cs.text.Set(d.Lines(j))
+	cs.open.Set(b.Open)
+	st.highlight(cs, j)
 }
 
-// codeBlock builds code block i, through the hooks of the options.
-func (st *viewState) codeBlock(i int) ui.Element {
-	b := st.doc.Block(i)
-	cb := &CodeBlockView{Language: b.Language(), Info: b.Info(), Open: b.Open, Index: i, st: st}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+// highlight tokenizes the lines of code block i that changed, and makes
+// the spans of the chunks they are in anew.
+func (st *viewState) highlight(cs *codeState, i int) {
+	d := st.doc
+	n := d.LineCount(i)
+	// The first line that differs from those tokenized.
+	k0 := 0
+	for k0 < n && k0 < len(cs.lines) {
+		line, _ := d.Line(i, k0)
+		if line != cs.lines[k0] {
+			break
+		}
+		k0++
+	}
+	chunks := max((n+chunkLines-1)/chunkLines, 1)
+	if k0 == n && len(cs.lines) == n && len(cs.chunks) == chunks && !slices.ContainsFunc(cs.chunks, func(c *codeChunk) bool { return !c.ok }) {
+		return
+	}
+	cs.lines, cs.ends, cs.toks = cs.lines[:k0], cs.ends[:k0], cs.toks[:k0]
+	state := uint64(0)
+	if k0 > 0 {
+		state = cs.ends[k0-1]
+	}
+	for k := k0; k < n; k++ {
+		line, _ := d.Line(i, k)
+		var toks []syntax.Token
+		if cs.tok != nil {
+			toks, state = cs.tok.Tokenize(line, state, nil)
+		}
+		cs.lines = append(cs.lines, line)
+		cs.ends = append(cs.ends, state)
+		cs.toks = append(cs.toks, toks)
+	}
+	for len(cs.chunks) < chunks {
+		cs.chunks = append(cs.chunks, &codeChunk{spans: ui.NewSignalFunc[[]ui.Span](nil, nil)})
+	}
+	cs.chunks = cs.chunks[:chunks]
+	for k := k0 / chunkLines; k < chunks; k++ {
+		cs.chunks[k].ok = false
+	}
+	cc := st.th.CodeColors
+	for k, ch := range cs.chunks {
+		if ch.ok {
+			continue
+		}
+		first := k * chunkLines
+		last := min(first+chunkLines, n)
+		// A span is large (its Style): made at its size, not grown.
+		spans := make([]ui.Span, 0, chunkSpans(cs, first, last))
+		for l := first; l < last; l++ {
+			if l > first {
+				spans = append(spans, ui.Span{Text: "\n"})
+			}
+			line := cs.lines[l]
+			start := 0
+			for _, t := range cs.toks[l] {
+				end := min(t.End, len(line))
+				if end > start {
+					sp := ui.Span{Text: line[start:end], Style: style.TextColor(cc.color(t.Kind))}
+					if s := cc.Tokens[t.Kind]; s.Bold {
+						sp.Style = style.Of(sp.Style, style.FontWeight(style.Semibold))
+					} else if s.Italic {
+						sp.Style = style.Of(sp.Style, style.Italic(true))
+					}
+					spans = append(spans, sp)
+				}
+				start = max(start, end)
+			}
+			if start < len(line) {
+				spans = append(spans, ui.Span{Text: line[start:], Style: style.TextColor(cc.Text)})
+			}
+		}
+		if len(spans) == 0 {
+			spans = append(spans, ui.Span{Text: " "})
+		}
+		ch.spans.Set(spans)
+		ch.ok = true
+	}
+	if !slices.Equal(cs.list.Peek(), cs.chunks) {
+		cs.list.Set(slices.Clone(cs.chunks))
+	}
+}
+
+// chunkSpans returns at most how many spans lines first to last of cs
+// make: the newlines between them, a span a token and one for each
+// line's rest.
+func chunkSpans(cs *codeState, first, last int) int {
+	n := 1
+	for l := first; l < last; l++ {
+		n += 2 + len(cs.toks[l])
+	}
+	return n
+}
+
+// codeBlock makes a code block, through the hooks of the options.
+func (st *viewState) codeBlock(r *blockRow) {
+	b := st.doc.Block(r.i)
+	cb := &CodeBlockView{Language: b.Language(), Info: b.Info(), st: st, r: r, cs: r.code}
 	if f := st.o.Code[cb.Language]; f != nil {
-		box := ui.Column()
-		return box.Children(func() { f(cb) })
+		f(cb)
+		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st.o.CodeBlock != nil {
-		box := ui.Column()
-		return box.Children(func() { st.o.CodeBlock(cb) })
+		st.o.CodeBlock(cb)
+		return
 	}
-	return DefaultCodeBlock(cb)
+	DefaultCodeBlock(cb)
 }
 
-// DefaultCodeBlock builds a code block as views do without hooks: a box
+// DefaultCodeBlock makes a code block as views do without hooks: a box
 // with a header strip, the language and a copy button, above the
 // highlighted code.
 func DefaultCodeBlock(b *CodeBlockView) ui.Element {
 	th := &b.st.th
-	// TODO(mygo 1.0): .Background(th.CodeBlockBackground) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(th.CodeBlockBorder) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(th.CodeBlockRadius) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	box := ui.Column().Direction(ui.LeftToRight).Style(style.Background(th.CodeBlockBackground), style.BorderWidth(theme.HairlineWidth), style.BorderColor(th.CodeBlockBorder), style.Radius(th.CodeBlockRadius), style.AlignSelf(style.Stretch), style.Overflow(style.Clip))
-	box.Role(ui.RoleGroup).Label(codeLabel(b.Language))
+	box := ui.Column().Direction(ui.LeftToRight).Style(style.Background(th.CodeBlockBackground),
+		style.BorderWidth(theme.HairlineWidth), style.BorderColor(th.CodeBlockBorder),
+		style.Radius(th.CodeBlockRadius), style.AlignSelf(style.Stretch), style.Overflow(style.Clip)).
+		Role(ui.RoleGroup).Label(codeLabel(b.Language))
 	return box.Children(func() {
-		// TODO(mygo 1.0): .Height(theme.SizeLarge.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Padding(th.em(th.CodeBlockPadding)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .BorderColor(th.Rule) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		head := ui.Row().Style(style.Align(style.Center), style.Height(theme.SizeLarge.Height()), style.Padding(0, theme.Space4, 0, th.em(th.CodeBlockPadding)), style.BorderColor(th.Rule), style.BorderWidth(0, 0, theme.HairlineWidth, 0))
-		head.Children(func() {
-			theme.Caption.Apply(ui.Text(b.Language)).TextColor(th.Muted).Unselectable()
+		ui.Row().Style(style.Align(style.Center), style.Height(theme.SizeLarge.Height()),
+			style.Padding(0, theme.Space4, 0, th.em(th.CodeBlockPadding)),
+			style.BorderColor(th.Rule), style.BorderWidth(0, 0, theme.HairlineWidth, 0)).Children(func() {
+			theme.Caption.Apply(ui.Text(b.Language)).Style(style.TextColor(th.Muted)).Unselectable()
 			ui.Spacer()
 			b.CopyButton()
 		})
@@ -132,163 +236,74 @@ var (
 	checkIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>`))
 )
 
-// CopyButton builds a button copying the block's code, which shows that
-// it did for two seconds, and waits for a block being written to close.
+// CopyButton makes a button copying the block's code, which shows that it
+// did for two seconds, and waits for a block being written to close.
 func (b *CodeBlockView) CopyButton() ui.Element {
 	c := ui.Current()
-	st := b.st
-	th := &st.th
-	cs := st.codeState(b.Index)
-	copied := !cs.copiedAt.IsZero() && c.Now().Sub(cs.copiedAt) < 2*time.Second
+	th := &b.st.th
+	cs := b.cs
 	tx := l10nIn(c.Locale())
-	// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-	btn := ui.ButtonBase().Style(style.Height(theme.SizeCompact.Height()), style.Padding(0, theme.Space8), style.Radius(theme.ControlRadius), style.Gap(theme.Space4), style.Align(style.Center)).Label(tx.CopyCode()).Disabled(b.Open).Transition(theme.HoverFade)
-	fg := th.Muted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if btn.Hovered() && !b.Open {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		btn.Background(theme.Current().Hover)
-		fg = th.Text
-	}
-	btn.Children(func() {
-		icon, label := copyIcon, tx.Copy()
-		if copied {
-			icon, label = checkIcon, tx.Copied()
+	copyLabel, copiedLabel := tx.Copy(), tx.Copied()
+	btn := ui.ButtonBase().Style(
+		style.Height(theme.SizeCompact.Height()), style.Padding(0, theme.Space8),
+		style.Radius(theme.ControlRadius), style.Gap(theme.Space4), style.Align(style.Center),
+		style.Cursor(style.CursorPointer), style.TextColor(th.Muted),
+		style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(th.Text)),
+		style.Disabled(style.Opacity(0.5), style.Background(style.Transparent)),
+		theme.HoverFade,
+	).Label(tx.CopyCode()).Disabled(cs.open)
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
 		}
-		// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Icon(icon).Size(theme.IconControl, theme.IconControl).Style(style.TextColor(fg))
-		theme.Small.Apply(ui.Text(label)).TextColor(fg)
 	})
-	// TODO(mygo 1.0): this handler changes cs.copiedAt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	btn.OnClick(func() {
-		c.WriteClipboard(b.Code())
-		cs.copiedAt = c.Now()
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(2 * time.Second)
+		c.WriteClipboard(cs.text.Peek())
+		cs.copied.Set(true)
+		if cancel != nil {
+			cancel()
+		}
+		cancel = c.After(2*time.Second, func() { cs.copied.Set(false) })
 	})
-	return btn
+	return btn.Children(func() {
+		ui.Show(cs.copied, func() {
+			ui.Icon(checkIcon).Style(style.Width(theme.IconControl), style.Height(theme.IconControl))
+		}, func() {
+			ui.Icon(copyIcon).Style(style.Width(theme.IconControl), style.Height(theme.IconControl))
+		})
+		theme.Small.Apply(ui.Text(func() string {
+			if cs.copied.Get() {
+				return copiedLabel
+			}
+			return copyLabel
+		}))
+	})
 }
 
-// Body builds the block's code, highlighted, selectable with the view's
-// text, scrolling sideways unless Options.WrapCode.
+// Body makes the block's code, highlighted, scrolling sideways unless
+// Options.WrapCode: text of the view's selection, which copies it as the
+// block's lines.
 func (b *CodeBlockView) Body() ui.Element {
 	st := b.st
 	th := &st.th
-	cs := st.codeState(b.Index)
-	st.highlight(cs, b.Index)
 	pad := th.em(th.CodeBlockPadding)
-	var outer ui.Element
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if st.o.WrapCode {
-		outer = ui.Column()
-	} else {
-		outer = ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX))
+	outer := style.Of(style.Font(th.CodeFont), style.FontSize(th.em(th.CodeSize)), style.LineHeight(th.CodeLineHeight), style.TabSize(4))
+	if !st.o.WrapCode {
+		outer = style.Of(outer, style.Overflow(style.ScrollX))
 	}
 	// Code reads left to right in a right-to-left interface too, as in
 	// editors.
-	outer.Direction(ui.LeftToRight).AlignSelf(style.Stretch).Font(th.CodeFont).FontSize(th.em(th.CodeSize)).LineHeight(th.CodeLineHeight)
-	return outer.Children(func() {
-		// TODO(mygo 1.0): .Padding(th.em(0.6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		col := ui.Column().Style(style.Padding(th.em(0.6), pad, pad, pad))
+	return ui.Column().Direction(ui.LeftToRight).Style(outer).Children(func() {
+		col := style.Padding(th.em(0.25), pad, pad, pad)
 		if !st.o.WrapCode {
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			col.Shrink(0)
+			col = style.Of(col, style.NoShrink(true))
+			col = style.Of(col, style.Align(style.Start))
 		}
-		col.Children(func() {
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			for k := range cs.chunks {
-				ch := &cs.chunks[k]
-				el := ui.Spans(ch.spans)
-				if !st.o.WrapCode {
-					// TODO(mygo 1.0): .NoWrap is an attribute now: put s.NoWrap(…) in the element's Style, given a signal or a function of the state
-					el.NoWrap()
-				}
-				st.note(el.ID(), b.Index, k*chunkLines)
-			}
+		ui.Column().Style(col).Children(func() {
+			ui.For(b.cs.list, func(ch *codeChunk) *codeChunk { return ch }, func(ch *codeChunk) {
+				st.note(ui.Spans(ch.spans).Style(style.NoWrap(!st.o.WrapCode)), b.r, ch, 0)
+			})
 		})
 	})
-}
-
-// highlight tokenizes the lines of code block i that changed, and makes
-// the spans of the chunks they are in anew.
-func (st *viewState) highlight(cs *codeState, i int) {
-	d := st.doc
-	n := d.LineCount(i)
-	// The first line that differs from those tokenized.
-	k0 := 0
-	for k0 < n && k0 < len(cs.lines) {
-		line, _ := d.Line(i, k0)
-		if line != cs.lines[k0] {
-			break
-		}
-		k0++
-	}
-	if k0 == n && len(cs.lines) == n && len(cs.chunks) == (n+chunkLines-1)/chunkLines {
-		return
-	}
-	cs.lines, cs.ends, cs.toks = cs.lines[:k0], cs.ends[:k0], cs.toks[:k0]
-	state := uint64(0)
-	if k0 > 0 {
-		state = cs.ends[k0-1]
-	}
-	for k := k0; k < n; k++ {
-		line, _ := d.Line(i, k)
-		var toks []editor.Token
-		if cs.tok != nil {
-			toks, state = cs.tok.Tokenize(line, state, nil)
-		}
-		cs.lines = append(cs.lines, line)
-		cs.ends = append(cs.ends, state)
-		cs.toks = append(cs.toks, toks)
-	}
-	chunks := (n + chunkLines - 1) / chunkLines
-	if n == 0 {
-		chunks = 1
-	}
-	for len(cs.chunks) < chunks {
-		cs.chunks = append(cs.chunks, codeChunk{})
-	}
-	cs.chunks = cs.chunks[:chunks]
-	for k := k0 / chunkLines; k < chunks; k++ {
-		cs.chunks[k].ok = false
-	}
-	ct := st.th.CodeColors
-	for k := range cs.chunks {
-		ch := &cs.chunks[k]
-		if ch.ok {
-			continue
-		}
-		ch.spans = ch.spans[:0]
-		first := k * chunkLines
-		last := min(first+chunkLines, n)
-		for l := first; l < last; l++ {
-			if l > first {
-				ch.spans = append(ch.spans, ui.Span{Text: "\n"})
-			}
-			line := cs.lines[l]
-			start := 0
-			for _, t := range cs.toks[l] {
-				end := min(t.End, len(line))
-				if end > start {
-					sp := ui.Span{Text: line[start:end], Style: style.TextColor(ct.TokenColor(t.Kind))}
-					if s := ct.Tokens[t.Kind]; s.Bold {
-						sp.Weight = 600
-					} else if s.Italic {
-						sp.Italic = true
-					}
-					ch.spans = append(ch.spans, sp)
-				}
-				start = max(start, end)
-			}
-			if start < len(line) {
-				ch.spans = append(ch.spans, ui.Span{Text: line[start:], Style: style.TextColor(ct.Text)})
-			}
-		}
-		if len(ch.spans) == 0 {
-			ch.spans = append(ch.spans, ui.Span{Text: " "})
-		}
-		ch.n = last - first
-		ch.ok = true
-	}
 }

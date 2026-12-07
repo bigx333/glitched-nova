@@ -53,21 +53,22 @@ func LimitHitText(w protocol.RateLimitWindow, now time.Time) string {
 // the account-wide window refusing requests if any, a bar per window and how
 // current the values are. A remote host's account names the host.
 func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
+	live := isLivePalette(p)
 	title := ProviderName(rl.ProviderID) + " usage"
 	if st != nil && st.IsRemoteHost(rl.HostID) {
 		title += " · " + st.HostDisplayName(rl.HostID)
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-		theme.Label(theme.BodyStrong, title, p.Text).SingleLine()
+		styledText(theme.BodyStrong, title, p, live, func(pal theme.Palette) s.Color { return pal.Text }, s.SingleLine(true))
 		if plan := planLabel(st, rl); plan != "" {
-			theme.Label(theme.Small, plan, p.TextMuted).SingleLine()
+			styledText(theme.Small, plan, p, live, func(pal theme.Palette) s.Color { return pal.TextMuted }, s.SingleLine(true))
 		}
 	})
 	if w, rejected := rl.RejectedWindow(now, ""); rejected {
-		theme.Label(theme.Small, LimitHitText(w, now), p.Tone(theme.ToneDanger).Ink)
+		styledText(theme.Small, LimitHitText(w, now), p, live, func(pal theme.Palette) s.Color { return pal.Tone(theme.ToneDanger).Ink })
 	}
 	WindowRows(key, p, rl, now)
-	theme.Label(theme.Small, StatusLine(rl, true, now), p.TextMuted)
+	styledText(theme.Small, StatusLine(rl, true, now), p, live, func(pal theme.Palette) s.Color { return pal.TextMuted })
 }
 
 // Reporting returns every provider account with at least one usage window,

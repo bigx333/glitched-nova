@@ -16,6 +16,7 @@ func (messages) Copied() string         { return "Copied" }
 func (messages) CopyCode() string       { return "Copy code" }
 func (messages) CopyAsMarkdown() string { return "Copy as Markdown" }
 func (messages) Image() string          { return "Image" }
+func (messages) FrontMatter() string    { return "Front matter" }
 
 // standsAlone is MyGo's internal/text.StandsAlone: whether r is a word on
 // its own, a Han ideograph (with the iteration mark 々), a Hiragana or a

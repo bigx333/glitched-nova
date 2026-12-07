@@ -10,32 +10,36 @@ import (
 )
 
 func TestViewAnchorInitialAndRepeated(t *testing.T) {
-	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-	var scroll ui.ScrollState
-	o := Options{Anchor: "#target"}
-	source := "# Intro\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
+	scroll := ui.NewScrollState()
+	anchor := ui.NewSignal("#target")
+	o := Options{Anchor: anchor.Get}
+	source := ui.NewSignal("# Intro\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n")
+	var v *ViewElement
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		c.DisableAnimations()
-		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&scroll).Children(func() { View(source, &o) })
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(scroll).Children(func() { v = View(source, &o) })
 	}, 400, 160)
-	if scroll.Y <= 0 {
+	tt.Frame()
+	if scroll.Y() <= 0 {
 		t.Fatal("initial anchor did not reveal the heading")
 	}
-	scroll.Y = 0
+	scroll.ScrollTo(0, 0)
 	tt.Frame()
-	if scroll.Y != 0 {
-		t.Fatalf("unchanged anchor kept forcing scroll: %g", scroll.Y)
+	if scroll.Y() != 0 {
+		t.Fatalf("unchanged anchor kept forcing scroll: %g", scroll.Y())
 	}
-	o.AnchorVersion++
-	tt.Frame()
-	if scroll.Y <= 0 {
-		t.Fatal("a new version did not repeat the same anchor jump")
+	if !v.ScrollToAnchor("#target") {
+		t.Fatal("ScrollToAnchor did not find #target")
 	}
-	scroll.Y = 0
-	source = "# Another document\n\n" + strings.Repeat("Different text before the target.\n\n", 20) + "# Target\n\nNew destination.\n"
 	tt.Frame()
-	if scroll.Y <= 0 {
+	if scroll.Y() <= 0 {
+		t.Fatal("ScrollToAnchor did not repeat the same anchor jump")
+	}
+	scroll.ScrollTo(0, 0)
+	source.Set("# Another document\n\n" + strings.Repeat("Different text before the target.\n\n", 20) + "# Target\n\nNew destination.\n")
+	tt.Frame()
+	if scroll.Y() <= 0 {
 		t.Fatal("a replacement document did not apply the same anchor")
 	}
 }
@@ -43,33 +47,31 @@ func TestViewAnchorInitialAndRepeated(t *testing.T) {
 // TestViewOnLinkSetsAnchor checks that OnLink keeps getting #a-heading
 // links, and scrolls the view to the heading by setting Anchor.
 func TestViewOnLinkSetsAnchor(t *testing.T) {
-	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-	var scroll ui.ScrollState
+	scroll := ui.NewScrollState()
+	anchor := ui.NewSignal("")
 	var clicked []string
-	var o Options
-	o.OnLink = func(dest string) {
-		clicked = append(clicked, dest)
-		if strings.HasPrefix(dest, "#") {
-			o.Anchor = dest
-		}
+	o := Options{
+		Anchor: anchor.Get,
+		OnLink: func(dest string) {
+			clicked = append(clicked, dest)
+			if strings.HasPrefix(dest, "#") {
+				anchor.Set(dest)
+			}
+		},
 	}
 	source := "[Jump](#target) [File](next.md)\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		c.DisableAnimations()
-		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&scroll).Children(func() { View(source, &o) })
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(scroll).Children(func() { View(source, &o) })
 	}, 400, 160)
-	if err := tt.Click("File"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("Jump"); err != nil {
-		t.Fatal(err)
-	}
+	clickText(t, tt, "Jump File", "File")
+	clickText(t, tt, "Jump File", "Jump")
 	tt.Frame()
 	if len(clicked) != 2 || clicked[0] != "next.md" || clicked[1] != "#target" {
 		t.Fatalf("OnLink got %q, want next.md and #target", clicked)
 	}
-	if scroll.Y <= 0 {
+	if scroll.Y() <= 0 {
 		t.Fatal("the anchor OnLink set did not reveal its heading")
 	}
 	if len(tt.OpenedURLs()) != 0 {
@@ -102,23 +104,24 @@ func blockIDs(asked *[]string) func(d *parser.Document, name string) int {
 }
 
 // anchorView builds source in a view of 400 by 160 that scrolls, and
-// returns the Tester, whether it shows text s whole, and a function that
+// returns the Tester, ViewElement, whether it shows text s whole, and a function that
 // scrolls back to the top, where it shows none of the anchors' blocks.
-func anchorView(t *testing.T, source *string, o *Options) (*ui.Tester, func(s string) bool, func()) {
-	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-	var scroll ui.ScrollState
+func anchorView(t *testing.T, source *ui.Signal[string], o *Options) (*ui.Tester, *ViewElement, func(s string) bool, func()) {
+	scroll := ui.NewScrollState()
+	var v *ViewElement
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		c.DisableAnimations()
-		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&scroll).Children(func() { View(*source, o) })
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(scroll).Children(func() { v = View(source, o) })
 	}, 400, 160)
+	tt.Frame()
 	shows := func(s string) bool {
 		r, ok := tt.Find(s)
-		return ok && r.Y >= 0 && r.Y+r.H <= 160
+		return ok && r.Y >= -0.01 && r.Y+r.H <= 160.01
 	}
-	return tt, shows, func() {
+	return tt, v, shows, func() {
 		t.Helper()
-		scroll.Y = 0
+		scroll.ScrollTo(0, 0)
 		tt.Frame()
 		if !shows("Before.") {
 			t.Fatal("the view did not scroll back to the top")
@@ -132,29 +135,30 @@ func anchorView(t *testing.T, source *string, o *Options) (*ui.Tester, func(s st
 // slug when it finds nothing or answers a block the document does not have.
 func TestAnchorBlockScrollsToABlock(t *testing.T) {
 	var asked []string
-	o := Options{Anchor: "#^para", AnchorBlock: blockIDs(&asked)}
-	source := "Before.\n\n" + strings.Repeat("Before.\n\n", 30) + "Destination. ^para\n\n" +
+	anchor := ui.NewSignal("#^para")
+	o := Options{Anchor: anchor.Get, AnchorBlock: blockIDs(&asked)}
+	source := ui.NewSignal("Before.\n\n" + strings.Repeat("Before.\n\n", 30) + "Destination. ^para\n\n" +
 		strings.Repeat("Between.\n\n", 30) + "- first\n- far away ^far-item\n\n" +
 		strings.Repeat("Between.\n\n", 30) + "| a | b |\n|---|---|\n| 1 | cell ^cell |\n\n" +
-		strings.Repeat("Between.\n\n", 30) + "# Target\n\n" + strings.Repeat("After.\n\n", 30)
-	tt, shows, top := anchorView(t, &source, &o)
+		strings.Repeat("Between.\n\n", 30) + "# Target\n\n" + strings.Repeat("After.\n\n", 30))
+	tt, v, shows, top := anchorView(t, source, &o)
 	if !shows("Destination. ^para") {
 		t.Error("Anchor did not scroll to the paragraph AnchorBlock found")
 	}
 	if len(asked) != 1 || asked[0] != "^para" {
 		t.Errorf("AnchorBlock was asked for %q, want ^para", asked)
 	}
-	for _, anchor := range []struct{ name, text string }{
+	for _, a := range []struct{ name, text string }{
 		{"^far-item", "far away ^far-item"},
 		{"^cell", "cell ^cell"},
 		{"#target", "Target"},
 		{"^para", "Destination. ^para"},
 	} {
 		top()
-		o.Anchor = anchor.name
+		anchor.Set(a.name)
 		tt.Frame()
-		if !shows(anchor.text) {
-			t.Errorf("Anchor %q did not scroll to %q", anchor.name, anchor.text)
+		if !shows(a.text) {
+			t.Errorf("Anchor %q did not scroll to %q", a.name, a.text)
 		}
 	}
 	// Blocks the document does not have, the root among them, leave the
@@ -167,7 +171,7 @@ func TestAnchorBlockScrollsToABlock(t *testing.T) {
 			return i
 		}
 		top()
-		o.Anchor, o.AnchorVersion = "target", o.AnchorVersion+1
+		v.ScrollToAnchor("target")
 		tt.Frame()
 		if !shows("Target") {
 			t.Errorf("AnchorBlock answering %d did not leave the heading", i)
@@ -180,17 +184,15 @@ func TestAnchorBlockScrollsToABlock(t *testing.T) {
 func TestAnchorBlockFollowsLinks(t *testing.T) {
 	var asked []string
 	o := Options{AnchorBlock: blockIDs(&asked)}
-	source := "[Block](#^para) and [Heading](#target)\n\nBefore.\n\n" + strings.Repeat("Before.\n\n", 30) +
-		"Destination. ^para\n\n" + strings.Repeat("Between.\n\n", 30) + "# Target\n\n" + strings.Repeat("After.\n\n", 30)
+	source := ui.NewSignal("[Block](#^para) and [Heading](#target)\n\nBefore.\n\n" + strings.Repeat("Before.\n\n", 30) +
+		"Destination. ^para\n\n" + strings.Repeat("Between.\n\n", 30) + "# Target\n\n" + strings.Repeat("After.\n\n", 30))
 	for _, link := range []struct{ text, name, shows string }{
 		{"Block", "^para", "Destination. ^para"},
 		{"Heading", "target", "Target"},
 	} {
 		asked = nil
-		tt, shows, _ := anchorView(t, &source, &o)
-		if err := tt.Click(link.text); err != nil {
-			t.Fatal(err)
-		}
+		tt, _, shows, _ := anchorView(t, source, &o)
+		clickText(t, tt, "Block and Heading", link.text)
 		tt.Frame()
 		if !shows(link.shows) || len(asked) != 1 || asked[0] != link.name {
 			t.Errorf("%s: AnchorBlock asked for %q, shows %q: %v", link.text, asked, link.shows, shows(link.shows))

@@ -28,7 +28,7 @@ func checkBoxes(tt *ui.Tester) []ui.AccessInfo {
 
 // clickBox clicks the center of a check box.
 func clickBox(tt *ui.Tester, a ui.AccessInfo) {
-	tt.ClickAt(a.Bounds.X+a.Bounds.W/2, a.Bounds.Y+a.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: a.Bounds.X + a.Bounds.W/2, Y: a.Bounds.Y + a.Bounds.H/2})
 }
 
 // lines joins ls with sep, ending the last one too: line k of the
@@ -98,11 +98,11 @@ func TestTaskClickReportsLineAndState(t *testing.T) {
 // toggles them with Space and Enter, the app writing each change into the
 // source, which the boxes then show.
 func TestTaskKeysToggle(t *testing.T) {
-	src := lines("\n", "Intro.", "", "- [ ] one", "  - [x] two")
+	src := ui.NewSignal(lines("\n", "Intro.", "", "- [ ] one", "  - [x] two"))
 	var got []taskCall
 	o := Options{OnTask: func(line int, checked bool) {
 		got = append(got, taskCall{line, checked})
-		src = toggleTask(src, line, checked)
+		src.Set(toggleTask(src.Peek(), line, checked))
 	}}
 	tt := ui.NewTester(func() { View(src, &o) }, 400, 300)
 	focus := func(k int) {
@@ -116,7 +116,7 @@ func TestTaskKeysToggle(t *testing.T) {
 		t.Fatalf("Tab never reached box %d: %+v", k, checkBoxes(tt))
 	}
 	focus(0)
-	tt.TypeKey(0, ui.KeySpace, " ")
+	tt.Key(0, ui.KeySpace)
 	if b := checkBoxes(tt); !b[0].Checked || !b[0].Focused {
 		t.Fatalf("after Space, the first box is %+v, want checked and focused", b[0])
 	}
@@ -130,8 +130,8 @@ func TestTaskKeysToggle(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("OnTask got %v, want %v", got, want)
 	}
-	if wantSrc := lines("\n", "Intro.", "", "- [ ] one", "  - [ ] two"); src != wantSrc {
-		t.Errorf("source %q, want %q", src, wantSrc)
+	if wantSrc := lines("\n", "Intro.", "", "- [ ] one", "  - [ ] two"); src.Peek() != wantSrc {
+		t.Errorf("source %q, want %q", src.Peek(), wantSrc)
 	}
 	if b := checkBoxes(tt); b[0].Checked || b[1].Checked {
 		t.Errorf("the boxes show %+v, not the source", b)
@@ -142,16 +142,16 @@ func TestTaskKeysToggle(t *testing.T) {
 // task's text as it is now: after an edit, after a definition appended
 // below makes its text a link, and of formatted text, its text alone.
 func TestTaskNameFollowsItsText(t *testing.T) {
-	src := "- [ ] milk\n- [ ] **oat** `milk`\n"
+	src := ui.NewSignal("- [ ] milk\n- [ ] **oat** `milk`\n")
 	o := Options{OnTask: func(int, bool) {}}
 	tt := ui.NewTester(func() { View(src, &o) }, 400, 200)
 	for _, edit := range []struct{ src, second string }{
-		{src, "oat milk"},
+		{src.Peek(), "oat milk"},
 		{"- [ ] milk\n- [ ] [silk][s]\n", "[silk][s]"},
 		{"- [ ] milk\n- [ ] [silk][s]\n\n[s]: https://example.com\n", "silk"},
 		{"- [ ] milk\n- [ ] [wool][s]\n\n[s]: https://example.com\n", "wool"},
 	} {
-		src = edit.src
+		src.Set(edit.src)
 		tt.Frame()
 		if b := checkBoxes(tt); len(b) != 2 || b[0].Name != "milk" || b[1].Name != edit.second {
 			t.Errorf("after %q, the boxes are named %+v, want %q and %q", edit.src, b, "milk", edit.second)
@@ -256,10 +256,10 @@ func TestNestedViewTasksMapToTheSource(t *testing.T) {
 	var inner Options
 	o := Options{
 		OnTask: func(line int, checked bool) { got = append(got, taskCall{line, checked}) },
-		Code: map[string]func(*ui.Context, *CodeBlockView){"tasks": func(b *CodeBlockView) {
+		Code: map[string]func(*CodeBlockView){"tasks": func(b *CodeBlockView) {
 			start := b.SourceLine()
 			inner.OnTask = func(line int, checked bool) { got = append(got, taskCall{start + line, checked}) }
-			View(b.Code(), &inner)
+			View(b.Code, &inner)
 		}},
 	}
 	tt := ui.NewTester(func() { View(src, &o) }, 400, 400)

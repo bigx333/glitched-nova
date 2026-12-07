@@ -14,15 +14,29 @@ import (
 	"glitched-nova/internal/ui/usage"
 )
 
+func assertReactiveHygiene(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
 func renderSummary(t *testing.T, st *state.AppState, rl protocol.ProviderRateLimits) *ui.Tester {
 	t.Helper()
 	tt := ui.NewTester(func() {
-		theme.ApplyTheme(true, s.Color{})
+		p := theme.ApplyTheme(true, s.Color{})
 		ui.Column().Style(s.Width(280), s.Padding(12), s.Gap(10)).Children(func() {
-			usage.ProviderSummary("sum", st, theme.Current(), rl, now)
+			usage.ProviderSummary("sum", st, p, rl, now)
 		})
 	}, 400, 400)
 	tt.Frame()
+	assertReactiveHygiene(t, tt)
 	return tt
 }
 
@@ -113,5 +127,32 @@ func TestProviderSummaryRemoteAccount(t *testing.T) {
 	}
 	if !tt.HasText("Claude Team") || tt.HasText("Claude Max") {
 		t.Fatalf("remote account must show the remote CLI's plan; texts=%q", tt.Texts())
+	}
+}
+
+func TestProviderSummaryThemeSwitchUpdatesColors(t *testing.T) {
+	st := newState(nil)
+	rl := limits("local", "claude", 42, 85)
+	tt := ui.NewTester(func() {
+		p := theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(s.Width(280), s.Padding(12), s.Gap(10), s.Background(func() s.Color { return theme.Current().Panel })).Children(func() {
+			usage.ProviderSummary("sum", st, p, rl, now)
+		})
+	}, 400, 400)
+	tt.Frame()
+	lightImg := tt.Image()
+	before := tt.Stats()
+
+	tt.SetDark(true)
+	tt.Frame()
+	darkImg := tt.Image()
+	after := tt.Stats()
+	assertReactiveHygiene(t, tt)
+
+	if after.Made != before.Made {
+		t.Fatalf("theme switch recreated nodes: before=%d after=%d", before.Made, after.Made)
+	}
+	if lightImg.RGBAAt(20, 20) == darkImg.RGBAAt(20, 20) {
+		t.Fatal("expected rendered pixels to update when switching from light to dark theme")
 	}
 }

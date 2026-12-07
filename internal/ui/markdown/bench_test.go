@@ -36,8 +36,9 @@ func BenchmarkViewStream(b *testing.B) {
 	src := llm(b)
 	o := &Options{Reveal: &Reveal{Unit: AtOnce}}
 	n := 0
+	text := ui.NewSignal("")
 	tt := ui.NewTester(func() {
-		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { Stream(src[:n], o) })
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { Stream(text, false, o) })
 	}, 800, 1000)
 	b.ReportAllocs()
 	for b.Loop() {
@@ -45,6 +46,7 @@ func BenchmarkViewStream(b *testing.B) {
 		if n > len(src) {
 			n = 16
 		}
+		text.Set(src[:n])
 		tt.Frame()
 	}
 }
