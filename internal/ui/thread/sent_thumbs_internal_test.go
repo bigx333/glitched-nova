@@ -83,6 +83,19 @@ func TestSentThumbDownloadWaitsForSlot(t *testing.T) {
 	}
 	st.AttachWindow(nil) // apply runs inline rather than on a main loop
 	close(g.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		sentThumbs.Lock()
+		loading := sentThumbs.m["att-slot"].loading
+		sentThumbs.Unlock()
+		if !loading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sentThumbs.Lock()
+	delete(sentThumbs.m, "att-slot")
+	sentThumbs.Unlock()
 }
 
 func TestSentThumbFailureResetsOnHubSwitch(t *testing.T) {

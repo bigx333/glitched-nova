@@ -525,25 +525,25 @@ func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attach
 		recordResult(err)
 		if c != nil {
 			c.Post(notifyRev)
-		} else {
-			notifyRev()
 		}
 	} else {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), sentThumbQueueTimeout)
 			err := work(ctx)
 			cancel()
-			finish := func() {
-				recordResult(err)
-				notifyRev()
-			}
 			switch {
 			case st.Window() != nil:
-				st.Dispatch(finish)
+				st.Dispatch(func() {
+					recordResult(err)
+					notifyRev()
+				})
 			case c != nil:
-				c.Post(finish)
+				c.Post(func() {
+					recordResult(err)
+					notifyRev()
+				})
 			default:
-				finish()
+				recordResult(err)
 			}
 		}()
 	}
