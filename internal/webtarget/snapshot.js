@@ -11,11 +11,15 @@
 // change: every function, getter, and setter it uses is captured on install
 // and called through Reflect.apply; history.pushState/replaceState, popstate,
 // hashchange, and pagehide drop refs on route changes and navigations.
-const call = typeof window[args.key] === "function" ? window[args.key] : install(args.key, secret);
+const call = typeof window[args.key] === "function" ? window[args.key] :
+  args.op === "install" ? install(args.key, secret) : null;
 if (args.op === "install") return true;
+// Installed late, it would capture built-ins the page may have patched.
+if (!call) throw new Error("webtarget: the page script isn't installed in this page");
 return call(secret, args);
 
 function install(key, secret) {
+  "use strict";
   let epoch = 0;
   // refs are the latest snapshot's, by number from 0: each its element,
   // and the frames it is in, from the top, each with the document it
@@ -1149,6 +1153,7 @@ function install(key, secret) {
   }
 
   const dispatch = freeze(function (s, a) {
+    "use strict"; // no page code reads the secret off .arguments
     if (s !== secret) throw new Err("webtarget: unauthorized");
     if (a.op === "install") return true;
     if (a.op === "snapshot") return snapshot(a);

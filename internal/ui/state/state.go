@@ -310,7 +310,9 @@ type AppState struct {
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
-	pendingChatQuotes       map[string][]string
+	pendingChatQuotes map[string][]ChatQuote
+	// hubEpoch counts hub switches (HubEpoch).
+	hubEpoch                int
 	PreviewURLs             map[string]string
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag

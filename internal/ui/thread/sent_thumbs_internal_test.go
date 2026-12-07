@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -121,5 +122,26 @@ func TestSentThumbFailureResetsOnHubSwitch(t *testing.T) {
 	sentAttachmentThumb(st, att)
 	if len(g.started) != 1 {
 		t.Fatalf("switching hubs should retry; downloads=%d", len(g.started))
+	}
+}
+
+// A sent annotation larger than a card can be isn't downloaded at all.
+func TestSentAnnotationCardSkipsOversizedDownloads(t *testing.T) {
+	g := &gatedDownloader{started: make(chan struct{}, 1), release: make(chan struct{})}
+	defer close(g.release)
+	st := state.NewAppState(g)
+	st.ActiveHub.Kind = "remote"
+	st.AttachWindow(&mygo.Window{})
+	card, failed := sentAnnotationCard(nil, st, protocol.Attachment{
+		ID: "att-huge-ann", Filename: "a" + protocol.AnnotationFileSuffix,
+		MimeType: protocol.AnnotationMIME, Size: annotate.MaxCardBytes + 1,
+	})
+	if card != nil || !failed {
+		t.Fatalf("card %+v, failed %v; want no card", card, failed)
+	}
+	select {
+	case <-g.started:
+		t.Fatal("downloaded an annotation past the card size")
+	case <-time.After(100 * time.Millisecond):
 	}
 }

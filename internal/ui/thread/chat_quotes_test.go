@@ -1,11 +1,13 @@
 package thread
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui/markdown/parser"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -36,7 +38,55 @@ func TestApplyChatQuotesDrainsIntoDraft(t *testing.T) {
 		t.Fatal("queue for t1 not drained")
 	}
 	if got := st.TakeChatQuotes("t2"); len(got) != 1 {
-		t.Fatalf("t2 queue = %q, want untouched", got)
+		t.Fatalf("t2 queue = %+v, want untouched", got)
+	}
+}
+
+func TestApplyChatQuotesAttachesAnnotationsNotText(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	st := state.NewAppState(nil)
+	cs := newComposerState()
+	cs.Draft.Set("look:")
+	png := []byte("\x89PNG\r\n\x1a\nfake")
+
+	st.AddAnnotationToChat("t1", "browser-annotation-1", []byte(`{"kind":"browser-annotation","version":1}`), png)
+
+	if !applyChatQuotes(st, cs, "t1") {
+		t.Fatal("applyChatQuotes reported no change")
+	}
+	if got := cs.Draft.Peek(); got != "look:" {
+		t.Fatalf("Draft = %q, want it untouched", got)
+	}
+	atts := cs.Attachments.Peek()
+	if len(atts) != 2 {
+		t.Fatalf("attachments = %+v, want the screenshot and the JSON", atts)
+	}
+	shot, ann := atts[0], atts[1]
+	if shot.Filename != "browser-annotation-1.png" || ann.Filename != "browser-annotation-1"+protocol.AnnotationFileSuffix ||
+		ann.MimeType != protocol.AnnotationMIME || ann.Card == nil {
+		t.Fatalf("attachments = %+v", atts)
+	}
+	if data, err := os.ReadFile(shot.Path); err != nil || string(data) != string(png) {
+		t.Fatalf("screenshot file = %q, %v", data, err)
+	}
+}
+
+// A text quote queued with an annotation still goes into the draft by the
+// blank-line rule; the annotation adds no text.
+func TestApplyChatQuotesMixesAnnotationsAndQuotes(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	st := state.NewAppState(nil)
+	cs := newComposerState()
+	cs.Draft.Set("look:\n")
+	st.AddAnnotationToChat("t1", "browser-annotation-2", []byte(`{"kind":"browser-annotation","version":1}`), []byte("\x89PNG\r\n\x1a\nfake"))
+	st.AddToChat("t1", "note")
+
+	applyChatQuotes(st, cs, "t1")
+	if want := "look:\n\n> note\n\n"; cs.Draft.Peek() != want {
+		t.Fatalf("Draft = %q, want %q", cs.Draft.Peek(), want)
+	}
+	if atts := cs.Attachments.Peek(); len(atts) != 2 {
+		t.Fatalf("attachments = %+v, want the annotation's two files", atts)
 	}
 }
 
