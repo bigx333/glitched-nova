@@ -3809,3 +3809,45 @@ func chooseSelectOption(tt *ui.Tester, label string) error {
 	}
 	return tt.Click(label)
 }
+
+func TestSettingsAutoShowFloatingBrowserToggle(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1400)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	if !tt.HasText("Auto-show floating browser") {
+		t.Fatalf("expected 'Auto-show floating browser' row in General; texts=%q", tt.Texts())
+	}
+	if !st.Preferences.AutoShowFloatingBrowserEnabled() {
+		t.Fatal("Auto-show floating browser must default on")
+	}
+	if err := tt.Click("Toggle Auto-show floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if st.Preferences.AutoShowFloatingBrowserEnabled() {
+		t.Fatal("toggle didn't turn Auto-show floating browser off")
+	}
+	last := bk.updateSettings[len(bk.updateSettings)-1]
+	if last.AutoShowFloatingBrowser == nil || *last.AutoShowFloatingBrowser {
+		t.Fatalf("expected persisted AutoShowFloatingBrowser=false, got %+v", last.AutoShowFloatingBrowser)
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	st.Sidebar.SettingsSearch = "popover"
+	st.Touch(state.DomainSidebar)
+	tt.Frame()
+	if err := tt.Click("Auto-show floating browser"); err != nil {
+		t.Fatalf("settings search for 'popover': %v", err)
+	}
+	tt.Frame()
+	if route := st.ActiveRoute(); route.SubPath != "gen-floating-browser" {
+		t.Fatalf("search result went to %+v, want gen-floating-browser", route)
+	}
+}

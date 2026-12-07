@@ -18,11 +18,13 @@ import (
 // loop holds the main thread, and the tests run beside it.
 var engine = os.Getenv("NOVA_ENGINE_TESTS") == "1"
 
-// win is the window the suite's pages show in, and shown the page it
-// shows.
+// win is the window the suite's pages show in, shown the page it shows,
+// and warm a page it places unseen, at opacity 0 inside a one-pixel clip,
+// as the app's browser host does (panes.Manager.RenderBrowserHost).
 var (
 	win   *mygo.Window
 	shown = ui.NewSignalFunc[browse.Page](nil, nil)
+	warm  = ui.NewSignalFunc[browse.Page](nil, nil)
 )
 
 func init() {
@@ -42,6 +44,13 @@ func TestMain(m *testing.M) {
 				ui.Dynamic(func() {
 					if p := shown.Get(); p != nil {
 						p.Show().Style(s.Width(s.Fill), s.Height(s.Fill))
+					}
+				})
+				ui.Dynamic(func() {
+					if p := warm.Get(); p != nil {
+						ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1), s.Overflow(s.Clip), s.Opacity(0)).Children(func() {
+							p.Show().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(800), s.Height(500))
+						})
 					}
 				})
 			})})

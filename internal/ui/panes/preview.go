@@ -21,6 +21,9 @@ import (
 
 // --- PaneBrowser ---
 
+// newBrowserTabURL is the page a new browser tab opens at, given none.
+const newBrowserTabURL = "https://example.com"
+
 type browserTab struct {
 	id       int
 	key      string
@@ -42,6 +45,24 @@ type browserTab struct {
 	navGen       *ui.Signal[uint64]
 	pageGen      *ui.Signal[uint64]
 	omniboxInput ui.Element
+
+	// detached: the user closed the tab's pane while an agent leased it,
+	// so the page lives on without one (Manager.closeKey).
+	detached bool
+	// floatClosed: the user closed the floating browser for this tab; the
+	// agent's next navigation, or the header's toggle, shows it again.
+	// floatOpened: the user showed it with the toggle, Auto-show or not.
+	floatClosed, floatOpened bool
+	// userFloat: the user opened the page in the floating browser (the
+	// header toggle) or popped it out of its pane; detached, it lives on,
+	// lease or not, until it is docked or its thread goes.
+	userFloat bool
+	// warm: a screenshot needs the page placed once, unseen, to give it a
+	// size (RenderBrowserHost).
+	warm bool
+	// focusAddress: the float focuses its address field as it shows
+	// (openFloatingBrowser).
+	focusAddress bool
 }
 
 func (b *browserTab) bumpNav() {
@@ -181,9 +202,19 @@ func (m *Manager) browserTabForPane(threadID, tabID, initialURL string) *browser
 	if s, ok := m.browsers[key]; ok {
 		return s
 	}
+	// A Browser pane the user opens while the thread's page is detached
+	// shows that page, rather than a second one.
+	for i := len(m.browserOrder) - 1; i >= 0; i-- {
+		if s := m.browserOrder[i]; s.threadID == threadID && s.detached && s.page != nil {
+			delete(m.browsers, s.key)
+			s.key, s.tabID, s.detached, s.userFloat = key, tabID, false, false
+			m.browsers[key] = s
+			return s
+		}
+	}
 	u := normalizeBrowserURL(initialURL)
 	if u == "" {
-		u = "https://example.com"
+		u = newBrowserTabURL
 	}
 	m.nextBrowserTabID++
 	s := newBrowserTab(m.nextBrowserTabID, key, threadID, tabID, u)
@@ -228,7 +259,7 @@ func (m *Manager) activeBrowserTab() *browserTab {
 func (m *Manager) openBrowserTab(st *state.AppState, threadID, rawURL string) *browserTab {
 	u := normalizeBrowserURL(rawURL)
 	if u == "" {
-		u = "https://example.com"
+		u = newBrowserTabURL
 	}
 	m.mu.Lock()
 	m.nextBrowserTabID++
@@ -263,8 +294,9 @@ func (m *Manager) openBrowserTab(st *state.AppState, threadID, rawURL string) *b
 	return bt
 }
 
-// showBrowserTab focuses bt's PaneBrowser tab in st so the user sees it.
-// Must run on the UI thread.
+// showBrowserTab makes bt the shown tab and focuses its pane tab, if it has
+// one. It never reopens a pane the user closed: the floating browser shows
+// such a tab. Must run on the UI thread.
 func (m *Manager) showBrowserTab(st *state.AppState, bt *browserTab) {
 	if bt == nil {
 		return
@@ -276,9 +308,27 @@ func (m *Manager) showBrowserTab(st *state.AppState, bt *browserTab) {
 	l := st.LayoutForThread(bt.threadID)
 	if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
 		st.FocusPaneTab(bt.threadID, leaf.ID, bt.tabID)
+	}
+}
+
+// dockBrowserTab puts bt back in a pane of its thread, the pane tab it had,
+// and focuses it. Must run on the UI thread.
+func (m *Manager) dockBrowserTab(st *state.AppState, bt *browserTab) {
+	if bt == nil {
 		return
 	}
-	// If the user previously closed the side pane, reopen the tab in a side leaf.
+	bt.floatClosed, bt.userFloat = false, false
+	m.setActiveBrowserID(bt.id)
+	defer m.bumpFloat()
+	if st == nil || bt.threadID == "" {
+		return
+	}
+	l := st.LayoutForThread(bt.threadID)
+	if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
+		st.FocusPaneTab(bt.threadID, leaf.ID, bt.tabID)
+		l.ExpandedPaneID = ""
+		return
+	}
 	st.OpenPaneTab(bt.threadID, "", state.PaneTab{
 		ID:         bt.tabID,
 		Kind:       state.PaneBrowser,
@@ -288,6 +338,23 @@ func (m *Manager) showBrowserTab(st *state.AppState, bt *browserTab) {
 		Path:       bt.url,
 		Closable:   true,
 	})
+	bt.detached = false
+}
+
+// popOutBrowserTab moves bt's page out of its pane into its thread's
+// floating browser, the same page, unreloaded: Dock to pane in reverse.
+// Must run on the UI thread.
+func (m *Manager) popOutBrowserTab(st *state.AppState, bt *browserTab) {
+	bt.userFloat, bt.floatOpened, bt.floatClosed = true, true, false
+	if st != nil && bt.threadID != "" {
+		l := st.LayoutForThread(bt.threadID)
+		if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
+			st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID)
+		}
+	}
+	m.closeKey(bt.key, false)
+	m.setActiveBrowserID(bt.id)
+	m.bumpFloat()
 }
 
 // closeBrowserTab closes bt's PaneTab in st and destroys its underlying browse.Page.
@@ -302,7 +369,7 @@ func (m *Manager) closeBrowserTab(st *state.AppState, bt *browserTab) {
 			st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID)
 		}
 	}
-	m.closeKey(bt.key)
+	m.closeKey(bt.key, true)
 }
 
 func (m *Manager) isBrowserTabOpen(bt *browserTab) bool {
@@ -314,13 +381,18 @@ func (m *Manager) isBrowserTabOpen(bt *browserTab) bool {
 	return m.browsers[bt.key] == bt
 }
 
+// isBrowserTabVisible reports whether bt's thread layout shows its pane
+// tab: in a leaf, as its active tab, and not behind another pane expanded.
 func (m *Manager) isBrowserTabVisible(st *state.AppState, bt *browserTab) bool {
 	if st == nil || bt == nil || bt.threadID == "" {
 		return true
 	}
 	l := st.LayoutForThread(bt.threadID)
 	leaf := findLeafContainingTab(l.Root, bt.tabID)
-	return leaf != nil && leaf.ActiveTabID == bt.tabID
+	if leaf == nil || leaf.ActiveTabID != bt.tabID {
+		return false
+	}
+	return l.ExpandedPaneID == "" || l.ExpandedPaneID == leaf.ID
 }
 
 func (m *Manager) browserTabNavigated(st *state.AppState, bt *browserTab, u string) {
@@ -458,6 +530,7 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 	bt.loading = page.IsLoading()
 	bt.bumpPage()
 	bt.bumpNav()
+	m.bumpFloat()
 	return page
 }
 
@@ -574,6 +647,11 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 						c.OpenURL(br.url)
 					}
 				})
+
+			paneIconButton("br-popout-"+key, "pip.exit", "Pop out to floating browser", false).
+				OnClick(func() {
+					m.popOutBrowserTab(st, br)
+				})
 		})
 		theme.Divider()
 
@@ -583,6 +661,7 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 				ui.Column().Key("br-page-"+key).
 					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
 					Children(func() {
+						m.zoomPage(br, 1)
 						br.page.Show().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 					})
 				return

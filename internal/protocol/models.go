@@ -1376,6 +1376,9 @@ type AppPreferences struct {
 	OpenLinksInApp    bool   `json:"openLinksInApp"`
 	ScrollNewToTop    bool   `json:"scrollNewToTop"`
 	SwitchExistingTab bool   `json:"switchExistingTab"`
+	// AutoShowFloatingBrowser floats a thread's agent browser tab over the
+	// workspace while its pane is closed or hidden. On unless set.
+	AutoShowFloatingBrowser *bool `json:"autoShowFloatingBrowser,omitempty"`
 
 	// Local Machine
 	KeepAwake              bool   `json:"keepAwake"`
@@ -1490,6 +1493,13 @@ func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 // in the composer are enabled (defaults to true when unset).
 func (p AppPreferences) PromptSuggestionsEnabled() bool {
 	return p.PromptSuggestions == nil || *p.PromptSuggestions
+}
+
+// AutoShowFloatingBrowserEnabled reports whether a thread's agent browser
+// tab floats over the workspace while its pane is closed or hidden
+// (defaults to true when unset).
+func (p AppPreferences) AutoShowFloatingBrowserEnabled() bool {
+	return p.AutoShowFloatingBrowser == nil || *p.AutoShowFloatingBrowser
 }
 
 // AutoResumeAfterLimitEnabled reports whether threads stopped by a provider

@@ -705,3 +705,22 @@ func clampFloat32(v, lo, hi float32) float32 {
 	}
 	return v
 }
+
+// BrowserToggleMode is what a thread header's browser toggle does.
+type BrowserToggleMode int
+
+const (
+	// BrowserToggleNone: no toggle; the app can't show pages.
+	BrowserToggleNone BrowserToggleMode = iota
+	// BrowserToggleOpen opens a new page for the thread in a floating
+	// browser.
+	BrowserToggleOpen
+	// BrowserToggleShow shows the thread's hidden page in its floating
+	// browser.
+	BrowserToggleShow
+	// BrowserToggleHide hides the thread's floating browser.
+	BrowserToggleHide
+	// BrowserToggleInPane: a pane shows the thread's page; the toggle
+	// shows on, and does nothing.
+	BrowserToggleInPane
+)

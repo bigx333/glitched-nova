@@ -11,6 +11,7 @@ package browse
 
 import (
 	"context"
+	"errors"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -51,11 +52,24 @@ type Page interface {
 	Close()
 }
 
+// Zoomer is an optional capability of a Page that can zoom it: below 1 it
+// lays the page out as if its view were 1/f as wide, and shows it scaled
+// down to the view (WKWebView's pageZoom), where the engine maps the
+// pointer to the page and the page's own coordinates stay CSS pixels.
+type Zoomer interface {
+	SetZoomFactor(f float64)
+}
+
 // Capturer is an optional capability of a Page that can capture a PNG
 // screenshot of its visible viewport.
 type Capturer interface {
 	CapturePage(ctx context.Context) ([]byte, error)
 }
+
+// ErrNotLaidOut is what CapturePage returns for a page that has never been
+// shown, so has no size to capture: a WKWebView never placed snapshots to
+// an empty image. Once shown, even if hidden since, a page captures.
+var ErrNotLaidOut = errors.New("the page has never been shown, so it has no size to capture")
 
 // Events are what a page tells its tab. A nil func is not called.
 type Events struct {

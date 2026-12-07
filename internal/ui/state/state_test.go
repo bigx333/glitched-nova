@@ -2679,3 +2679,18 @@ func TestPrepareCloudSandboxProjectCloneBranchAndFallback(t *testing.T) {
 		t.Fatalf("expected cloned default branch master, got proj=%+v created=%+v", proj2, bk2.createdProj)
 	}
 }
+
+func TestThreadGoneHook(t *testing.T) {
+	st := state.NewAppState(nil)
+	var gone []string
+	st.OnThreadGone = func(id string) { gone = append(gone, id) }
+	st.Threads = []protocol.Thread{{ID: "t1"}, {ID: "t2"}}
+	st.RemoveThread("t1")
+	st.ResetForHubSwitch()
+	if len(gone) != 2 || gone[0] != "t1" || gone[1] != "" {
+		t.Fatalf("OnThreadGone heard %q, want [t1 \"\"]", gone)
+	}
+	if st.OnThreadGone == nil {
+		t.Fatal("a hub switch dropped the OnThreadGone wiring")
+	}
+}

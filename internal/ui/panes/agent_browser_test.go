@@ -39,6 +39,37 @@ type fakeBrowsePage struct {
 	waitReadyAt  int
 	pngBytes     []byte
 	openPopupURL string
+	// notLaidOut makes CapturePage fail as a page never shown does, until
+	// Show places it once.
+	notLaidOut bool
+	shows      int
+	captures   int
+	// clicks counts pointer clicks the shown page took.
+	clicks int
+	// shown is the address the shown page reads, as a web view shows the
+	// page it loads; made as the page first shows.
+	shown *ui.Signal[string]
+	// zoom is the last zoom factor set (browse.Zoomer), 0 for none;
+	// zooms counts the calls.
+	zoom  float64
+	zooms int
+}
+
+func (f *fakeBrowsePage) SetZoomFactor(z float64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.zoom = z
+	f.zooms++
+}
+
+// zoomed is the page's zoom, 1 when none was set, and the calls made.
+func (f *fakeBrowsePage) zoomed() (float64, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.zoom == 0 {
+		return 1, f.zooms
+	}
+	return f.zoom, f.zooms
 }
 
 func newFakeBrowsePage(initialURL string, events browse.Events) *fakeBrowsePage {
@@ -56,6 +87,7 @@ func newFakeBrowsePage(initialURL string, events browse.Events) *fakeBrowsePage 
 func (f *fakeBrowsePage) LoadURL(u string) error {
 	f.mu.Lock()
 	f.url = u
+	f.showURLLocked()
 	f.title = "Fake " + u
 	if f.historyIdx+1 < len(f.history) {
 		f.history = append([]string(nil), f.history[:f.historyIdx+1]...)
@@ -87,6 +119,7 @@ func (f *fakeBrowsePage) GoBack() {
 	if f.historyIdx > 0 {
 		f.historyIdx--
 		f.url = f.history[f.historyIdx]
+		f.showURLLocked()
 		f.title = "Fake " + f.url
 	}
 	u, title, ev := f.url, f.title, f.events
@@ -104,6 +137,7 @@ func (f *fakeBrowsePage) GoForward() {
 	if f.historyIdx+1 < len(f.history) {
 		f.historyIdx++
 		f.url = f.history[f.historyIdx]
+		f.showURLLocked()
 		f.title = "Fake " + f.url
 	}
 	u, title, ev := f.url, f.title, f.events
@@ -136,11 +170,27 @@ func (f *fakeBrowsePage) IsLoading() bool {
 
 func (f *fakeBrowsePage) Show() ui.Element {
 	f.mu.Lock()
-	u := f.url
+	f.shows++
+	f.notLaidOut = false
+	if f.shown == nil {
+		f.shown = ui.NewSignal(f.url)
+	}
+	shown := f.shown
 	f.mu.Unlock()
-	return ui.Column().Children(func() {
-		ui.Text("FakePage: " + u)
+	return ui.Column().OnClick(func() {
+		f.mu.Lock()
+		f.clicks++
+		f.mu.Unlock()
+	}).Children(func() {
+		ui.Text(func() string { return "FakePage: " + shown.Get() })
 	})
+}
+
+// showURLLocked has the shown page read the address it is at. Under f.mu.
+func (f *fakeBrowsePage) showURLLocked() {
+	if f.shown != nil {
+		f.shown.Set(f.url)
+	}
 }
 
 func (f *fakeBrowsePage) Close() {
@@ -152,6 +202,10 @@ func (f *fakeBrowsePage) Close() {
 func (f *fakeBrowsePage) CapturePage(context.Context) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.captures++
+	if f.notLaidOut {
+		return nil, browse.ErrNotLaidOut
+	}
 	return append([]byte(nil), f.pngBytes...), nil
 }
 
@@ -409,14 +463,13 @@ func TestAgentBrowser_AllToolsAndTabLeasing(t *testing.T) {
 		t.Fatalf("unexpected screenshot reply: text=%q mime=%q len=%d", shotRep.Text, shotRep.MimeType, len(shotRep.Image))
 	}
 
-	// 10. Per-thread tab leasing enforcement:
-	// Thread B cannot select, snapshot, or close Thread A's leased tab 1.
+	// 10. Per-thread tab scoping: thread B can't reach thread A's tab 1 by id.
 	tab1 := 1
-	if _, err := callBrowserTool(t, ab, ctxB, "browser_snapshot", map[string]any{"tab": tab1}); err == nil || !strings.Contains(err.Error(), "leased by another thread") {
-		t.Fatalf("expected lease conflict for thread B on tab 1, got err=%v", err)
+	if _, err := callBrowserTool(t, ab, ctxB, "browser_snapshot", map[string]any{"tab": tab1}); err == nil || !strings.Contains(err.Error(), "belongs to another thread") {
+		t.Fatalf("expected thread B refused tab 1, got err=%v", err)
 	}
-	if _, err := callBrowserTool(t, ab, ctxB, "browser_tabs", map[string]any{"action": "close", "tab": tab1}); err == nil || !strings.Contains(err.Error(), "leased by another thread") {
-		t.Fatalf("expected close conflict for thread B on tab 1, got err=%v", err)
+	if _, err := callBrowserTool(t, ab, ctxB, "browser_tabs", map[string]any{"action": "close", "tab": tab1}); err == nil || !strings.Contains(err.Error(), "belongs to another thread") {
+		t.Fatalf("expected thread B refused closing tab 1, got err=%v", err)
 	}
 	// Thread B calling browser_tabs new opens tab 3 leased to thread B.
 	newBRep, err := callBrowserTool(t, ab, ctxB, "browser_tabs", map[string]any{"action": "new", "url": "https://example.org"})
@@ -429,21 +482,21 @@ func TestAgentBrowser_AllToolsAndTabLeasing(t *testing.T) {
 		t.Fatalf("expected thread A to keep its own tab 1 when tab 3 is leased by B, got (%q, %v)", snapA2.Text, err)
 	}
 
-	// List from Thread A shows [leased] for tab 1 and [leased by thread-b] for tab 3.
+	// List from Thread A shows its own leased tab 1, and not thread B's tab 3.
 	listA, err := callBrowserTool(t, ab, ctxA, "browser_tabs", map[string]any{"action": "list"})
-	if err != nil || !strings.Contains(listA.Text, "[leased]") || !strings.Contains(listA.Text, "[leased by thread-b]") {
+	if err != nil || !strings.Contains(listA.Text, "tab 1:") || !strings.Contains(listA.Text, "[leased]") || strings.Contains(listA.Text, "tab 3:") {
 		t.Fatalf("unexpected browser_tabs list from A:\n%s (err=%v)", listA.Text, err)
 	}
 
-	// Thread A releases tab 1 -> Thread B can now select and close tab 1!
+	// Released, tab 1 is still thread A's: B stays refused, and A closes it.
 	if _, err := callBrowserTool(t, ab, ctxA, "browser_tabs", map[string]any{"action": "release", "tab": tab1}); err != nil {
 		t.Fatalf("browser_tabs release: %v", err)
 	}
-	if _, err := callBrowserTool(t, ab, ctxB, "browser_tabs", map[string]any{"action": "select", "tab": tab1}); err != nil {
-		t.Fatalf("thread B select released tab 1: %v", err)
+	if _, err := callBrowserTool(t, ab, ctxB, "browser_tabs", map[string]any{"action": "select", "tab": tab1}); err == nil {
+		t.Fatal("thread B selected thread A's released tab 1")
 	}
-	if _, err := callBrowserTool(t, ab, ctxB, "browser_tabs", map[string]any{"action": "close", "tab": tab1}); err != nil {
-		t.Fatalf("thread B close tab 1: %v", err)
+	if _, err := callBrowserTool(t, ab, ctxA, "browser_tabs", map[string]any{"action": "close", "tab": tab1}); err != nil {
+		t.Fatalf("thread A close tab 1: %v", err)
 	}
 	pagesMu.Lock()
 	closed1 := pages[0].closed
