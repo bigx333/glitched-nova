@@ -810,16 +810,42 @@ func renderTopNavPages(st *state.AppState) {
 	})
 }
 
-// captainCrewStats counts a Captain's crew and how many of them are working,
-// using the same resolution as the Overview "Captain crew" card.
-func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, workingCrew int) {
+// captainCrewStats counts a Captain's crew, how many of them are working and
+// which of them need the user, using the same resolution as the Overview
+// "Captain crew" card.
+func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
 	crew, unresolved := st.CaptainCrew(capThread)
 	for _, th := range crew {
 		if state.CrewWorking(th) {
 			workingCrew++
 		}
+		if st.NeedsYou(th) {
+			needYou = append(needYou, th)
+		}
 	}
-	return len(crew) + unresolved, workingCrew
+	return len(crew) + unresolved, workingCrew, needYou
+}
+
+// crewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
+// itself, wait on the user.
+func crewNeedsYouLabel(n int) string {
+	if n == 1 {
+		return "Crew needs you"
+	}
+	return fmt.Sprintf("%d crew need you", n)
+}
+
+// crewNeedsYouTooltip names the crew waiting on the user and what each asks.
+func crewNeedsYouTooltip(st *state.AppState, needYou []protocol.Thread) string {
+	lines := make([]string, 0, len(needYou))
+	for _, th := range needYou {
+		title := th.Title
+		if title == "" {
+			title = th.ID
+		}
+		lines = append(lines, title+": "+st.AttentionLabel(th))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // captainCrewSubtitle is the Captain row's crew line: "3 crew", or
@@ -1152,7 +1178,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
-	crewCount, workingCrew := captainCrewStats(st, capThread)
+	crewCount, workingCrew, crewNeedYou := captainCrewStats(st, capThread)
 
 	title := capThread.Title
 	if title == "" {
@@ -1169,15 +1195,24 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 		Style(style.Width(style.Fill), style.Padding(0, theme.Space6, 0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.Cursor(style.CursorPointer), style.NoShrink(true))
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
-	needsAttention := capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(capThread.ID)) > 0
+	captainNeedsYou := st.NeedsYou(capThread)
+	needsAttention := captainNeedsYou || len(crewNeedYou) > 0
+	attentionLabel := ""
+	if captainNeedsYou {
+		attentionLabel = st.AttentionLabel(capThread)
+	} else if needsAttention {
+		attentionLabel = crewNeedsYouLabel(len(crewNeedYou))
+	}
 	if isError {
 		tipDetail := errMsg
 		if tipDetail == "" {
 			tipDetail = "Captain run failed."
 		}
 		row.Tooltip(tipDetail + "\n" + state.ErrorRecoveryHint(errMsg))
-	} else if needsAttention {
+	} else if captainNeedsYou {
 		row.Tooltip(st.AttentionTooltip(capThread))
+	} else if needsAttention {
+		row.Tooltip(crewNeedsYouTooltip(st, crewNeedYou))
 	}
 
 	fg := p.TextSecondary
@@ -1313,7 +1348,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 						}
 						theme.Label(theme.Small, stepLbl, p.AccentInk).Style(style.SingleLine(true))
 					case needsAttention:
-						theme.Label(theme.Small, st.AttentionLabel(capThread), p.WarningInk).Style(style.SingleLine(true))
+						theme.Label(theme.Small, attentionLabel, p.WarningInk).Style(style.SingleLine(true))
 					case isError:
 						sub := "Error · Click for options"
 						if summary := state.CompactErrorSummary(errMsg, 44); summary != "" {

@@ -252,13 +252,24 @@ func TestCaptainRowProofShots(t *testing.T) {
 		name   string
 		cap    protocol.ThreadStatus
 		roster []protocol.Thread
+		mutate func(*state.AppState)
 	}{
-		{"1-captain-idle-crew-idle", protocol.ThreadStatusIdle, idleRoster()},
-		{"2-captain-working-crew-idle", protocol.ThreadStatusWorking, idleRoster()},
-		{"3-captain-idle-crew-working", protocol.ThreadStatusIdle, crewWorking},
-		{"4-captain-working-crew-working", protocol.ThreadStatusWorking, crewWorking},
+		{"1-captain-idle-crew-idle", protocol.ThreadStatusIdle, idleRoster(), nil},
+		{"2-captain-working-crew-idle", protocol.ThreadStatusWorking, idleRoster(), nil},
+		{"3-captain-idle-crew-working", protocol.ThreadStatusIdle, crewWorking, nil},
+		{"4-captain-working-crew-working", protocol.ThreadStatusWorking, crewWorking, nil},
+		{"5-crew-needs-you", protocol.ThreadStatusIdle, waitingRoster(), func(st *state.AppState) {
+			cardDelta(st, "c1", "req-c1", "Pick a base branch", protocol.RequestStatusPending)
+		}},
+		{"6-captain-card-answered", protocol.ThreadStatusIdle, idleRoster(), func(st *state.AppState) {
+			st.Captains[0].Status = protocol.ThreadStatusWaiting
+			st.Captains[0].NeedsAttention = true
+			st.Threads = append(st.Threads, st.Captains[0])
+			cardDelta(st, "cap-1", "req-cap", "Approve the release plan", protocol.RequestStatusPending)
+			cardDelta(st, "cap-1", "req-cap", "Approve the release plan", protocol.RequestStatusResolved)
+		}},
 	} {
-		_, tt, _, _ := captainRow(t, tc.cap, tc.roster, nil, nil)
+		_, tt, _, _ := captainRow(t, tc.cap, tc.roster, nil, tc.mutate)
 		saveCapRowProof(t, tt, tc.name+".png")
 	}
 }

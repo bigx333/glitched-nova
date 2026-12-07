@@ -14,13 +14,10 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// Subagent-kind crew never come back from thread.list, so the sidebar's crew
-// status depends on the roster fetched alongside the Captains: on hydrate
-// and again on every threads hint.
-func TestCaptainRostersLoadSubagentCrewOnHydrateAndHint(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
+// startRosterHub starts a real hub and returns it with a connected backend
+// and an empty AppState.
+func startRosterHub(ctx context.Context, t *testing.T) (*server.Server, *clientBackend, *state.AppState) {
+	t.Helper()
 	srv, err := server.New(server.Config{
 		DataDir:    t.TempDir(),
 		ListenAddr: "127.0.0.1:0",
@@ -38,19 +35,6 @@ func TestCaptainRostersLoadSubagentCrewOnHydrateAndHint(t *testing.T) {
 		defer shutCancel()
 		_ = srv.Shutdown(shutCtx)
 	})
-	store := srv.Store()
-	captain, err := store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Captain", Kind: protocol.ThreadKindCaptain})
-	if err != nil {
-		t.Fatalf("create captain: %v", err)
-	}
-	crew, err := store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "crew", Kind: protocol.ThreadKindSubagent, CaptainID: captain.ID, ParentThreadID: captain.ID})
-	if err != nil {
-		t.Fatalf("create crew: %v", err)
-	}
-	if err := store.UpdateThreadRuntimeState(ctx, crew.ID, protocol.ThreadStatusWorking, "", false); err != nil {
-		t.Fatalf("set crew working: %v", err)
-	}
-
 	cli, err := client.New(client.Options{StaticConfig: &protocol.BootstrapConfig{
 		HTTPURL:         srv.URL(),
 		WSURL:           srv.WSURL(),
@@ -71,6 +55,30 @@ func TestCaptainRostersLoadSubagentCrewOnHydrateAndHint(t *testing.T) {
 	backend.SetClient(cli)
 	st := state.NewAppState(backend)
 	st.Sound.SetMuted(true)
+	return srv, backend, st
+}
+
+// Subagent-kind crew never come back from thread.list, so the sidebar's crew
+// status depends on the roster fetched alongside the Captains: on hydrate
+// and again on every threads hint.
+func TestCaptainRostersLoadSubagentCrewOnHydrateAndHint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv, backend, st := startRosterHub(ctx, t)
+	store := srv.Store()
+	captain, err := store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Captain", Kind: protocol.ThreadKindCaptain})
+	if err != nil {
+		t.Fatalf("create captain: %v", err)
+	}
+	crew, err := store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "crew", Kind: protocol.ThreadKindSubagent, CaptainID: captain.ID, ParentThreadID: captain.ID})
+	if err != nil {
+		t.Fatalf("create crew: %v", err)
+	}
+	if err := store.UpdateThreadRuntimeState(ctx, crew.ID, protocol.ThreadStatusWorking, "", false); err != nil {
+		t.Fatalf("set crew working: %v", err)
+	}
+
 	if err := backend.Hydrate(ctx, st); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
@@ -102,5 +110,49 @@ func TestCaptainRostersLoadSubagentCrewOnHydrateAndHint(t *testing.T) {
 	r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
 	if total, n := working(); total != 1 || n != 0 {
 		t.Fatalf("after threads hint: crew %d working %d, want 1/0", total, n)
+	}
+}
+
+// A hub restart dismisses pending permission requests without any event.
+// The reconnect hydrate must drop them, or the thread stays "Needs you".
+func TestHydrateDropsPendingRequestsTheHubNoLongerHas(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	srv, backend, st := startRosterHub(ctx, t)
+	store := srv.Store()
+	th, err := store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "plain"})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	req, err := store.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ThreadID: th.ID, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash"})
+	if err != nil {
+		t.Fatalf("create request: %v", err)
+	}
+	if err := store.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWaiting, "", true); err != nil {
+		t.Fatalf("mark waiting: %v", err)
+	}
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	if len(st.PendingRequestsFor(th.ID)) != 1 {
+		t.Fatalf("precondition: pending request not loaded")
+	}
+
+	// What engine recovery does on restart: dismiss and settle, no hint.
+	if err := store.DismissRuntimeRequest(ctx, req.ID); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if err := store.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("reconnect Hydrate: %v", err)
+	}
+	if n := len(st.PendingRequestsFor(th.ID)); n != 0 {
+		t.Fatalf("stale pending requests after reconnect: %d", n)
+	}
+	got, _ := st.FindThread(th.ID)
+	if got.NeedsAttention || got.Status == protocol.ThreadStatusWaiting {
+		t.Fatalf("thread still needs you after reconnect: %+v", *got)
 	}
 }

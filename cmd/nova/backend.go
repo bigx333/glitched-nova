@@ -1204,14 +1204,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			grouped := make(map[string][]protocol.RuntimeRequest)
-			for _, req := range snap.pendingReqs {
-				grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
-			}
-			for tid, reqs := range grouped {
-				st.ReconcileRuntimeRequests(tid, reqs, false)
-			}
-			st.SyncPendingThreadFlags()
+			st.ApplyPendingRequestSnapshot(snap.pendingReqs)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
 			b.syncTray()

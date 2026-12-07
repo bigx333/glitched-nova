@@ -2631,18 +2631,17 @@ func (s *AppState) SyncPendingThreadFlags() {
 }
 
 func (s *AppState) syncThreadAttention(threadID string) {
-	th, ok := s.FindThread(threadID)
-	if !ok {
-		return
-	}
 	hasPending := len(s.PendingRequestsFor(threadID)) > 0
-	th.NeedsAttention = hasPending
-	if hasPending {
-		th.Status = protocol.ThreadStatusWaiting
-		if title := s.PendingRequestTitle(threadID); title != "" {
-			th.AttentionReason = title
+	title := s.PendingRequestTitle(threadID)
+	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.NeedsAttention = hasPending
+		if hasPending {
+			th.Status = protocol.ThreadStatusWaiting
+			if title != "" {
+				th.AttentionReason = title
+			}
+			return
 		}
-	} else {
 		th.AttentionReason = ""
 		if th.Status == protocol.ThreadStatusWaiting {
 			if th.ActiveRunID != "" {
@@ -2651,7 +2650,71 @@ func (s *AppState) syncThreadAttention(threadID string) {
 				th.Status = protocol.ThreadStatusIdle
 			}
 		}
+	})
+}
+
+// UpdateThreadCopies applies fn to every cached copy of threadID: the thread
+// list, the Captain list (a Captain is in both) and the crew rosters, so
+// attention changes reach whichever copy a surface renders. It reports
+// whether any copy was found.
+func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
+	if threadID == "" {
+		return false
 	}
+	found := false
+	for i := range s.Threads {
+		if s.Threads[i].ID == threadID {
+			fn(&s.Threads[i])
+			found = true
+		}
+	}
+	for i := range s.Captains {
+		if s.Captains[i].ID == threadID {
+			fn(&s.Captains[i])
+			found = true
+		}
+	}
+	for _, roster := range s.CaptainRosters {
+		for i := range roster {
+			if roster[i].ID == threadID {
+				fn(&roster[i])
+				found = true
+			}
+		}
+	}
+	if found {
+		s.Touch(DomainThreads)
+	}
+	return found
+}
+
+// ApplyPendingRequestSnapshot replaces the pending runtime requests with the
+// hub's full pending list (hydrate). Threads whose requests the hub no longer
+// has pending, e.g. ones a hub restart dismissed without an event, drop them
+// so they stop showing "Needs you".
+func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest) {
+	grouped := make(map[string][]protocol.RuntimeRequest)
+	for _, req := range pending {
+		grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
+	}
+	for tid := range s.ActiveRequests {
+		if _, ok := grouped[tid]; !ok && len(s.PendingRequestsFor(tid)) > 0 {
+			grouped[tid] = nil
+		}
+	}
+	for tid, reqs := range grouped {
+		s.ReconcileRuntimeRequests(tid, reqs, false)
+	}
+	s.SyncPendingThreadFlags()
+}
+
+// NeedsYou reports whether th is waiting on the user: flagged by the hub,
+// waiting, or holding a pending card or permission request.
+func (s *AppState) NeedsYou(th protocol.Thread) bool {
+	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
+		return true
+	}
+	return s != nil && len(s.PendingRequestsFor(th.ID)) > 0
 }
 
 // OpenIssuesCount returns the count of non-completed, non-canceled issues for the sidebar badge.
