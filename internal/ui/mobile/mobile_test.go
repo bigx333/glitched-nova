@@ -23,32 +23,32 @@ import (
 type mockMobileBackend struct {
 	state.BaseBackend
 
-	mu           sync.Mutex
-	sent         []protocol.MessageSendParams
-	created      []protocol.ThreadCreateParams
-	updated      []protocol.ThreadUpdateParams
-	resolved     []protocol.RequestResolveParams
-	archived     []string
-	stopped      []string
-	rpcCalls     []rpcCallRecord
-	prefsUpdated []protocol.AppPreferences
-	cliChecks    []protocol.ProviderCheckUpdatesParams
-	cliUpdates   []protocol.CLIUpdateStatus
-	cliUpdateReq []protocol.ProviderUpdateCLIParams
-	cliUpdateRes map[string]protocol.ProviderUpdateCLIResult
-	threads          []protocol.Thread
-	projects         []protocol.Project
-	createdProjects  []protocol.ProjectCreateParams
-	providers        []protocol.ProviderInfo
-	hosts            []protocol.Host
-	sandboxes        []protocol.SandboxInstance
-	captainCreateErr error
-	createThreadErr  error
-	searchGHFunc     func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error)
-	browseDirsFunc   func(p protocol.ProjectBrowseDirsParams) (protocol.ProjectBrowseDirsResult, error)
-	inspectDirFunc   func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error)
-	findCheckouts    []protocol.CheckoutInfo
-	cloneFunc        func(p protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error)
+	mu                sync.Mutex
+	sent              []protocol.MessageSendParams
+	created           []protocol.ThreadCreateParams
+	updated           []protocol.ThreadUpdateParams
+	resolved          []protocol.RequestResolveParams
+	archived          []string
+	stopped           []string
+	rpcCalls          []rpcCallRecord
+	prefsUpdated      []protocol.AppPreferences
+	cliChecks         []protocol.ProviderCheckUpdatesParams
+	cliUpdates        []protocol.CLIUpdateStatus
+	cliUpdateReq      []protocol.ProviderUpdateCLIParams
+	cliUpdateRes      map[string]protocol.ProviderUpdateCLIResult
+	threads           []protocol.Thread
+	projects          []protocol.Project
+	createdProjects   []protocol.ProjectCreateParams
+	providers         []protocol.ProviderInfo
+	hosts             []protocol.Host
+	sandboxes         []protocol.SandboxInstance
+	captainCreateErr  error
+	createThreadErr   error
+	searchGHFunc      func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error)
+	browseDirsFunc    func(p protocol.ProjectBrowseDirsParams) (protocol.ProjectBrowseDirsResult, error)
+	inspectDirFunc    func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error)
+	findCheckouts     []protocol.CheckoutInfo
+	cloneFunc         func(p protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error)
 	promptSuggestions map[string]*protocol.PromptSuggestionDelta
 	promptSugErr      error
 	listMessagesCalls int
@@ -3201,11 +3201,11 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 
 	st.ActiveMessages["th-1"] = []protocol.Message{
 		{
-			ID:       "m-link-1",
-			ThreadID: "th-1",
-			Role:     protocol.RoleAssistant,
-			Status:   "complete",
-			Text:     "Check [Crew Worker](nova://thread/th-2), inline `th-2`, captain `CAP-1`, and `notAThread`.",
+			ID:        "m-link-1",
+			ThreadID:  "th-1",
+			Role:      protocol.RoleAssistant,
+			Status:    "complete",
+			Text:      "Check [Crew Worker](nova://thread/th-2), inline `th-2`, captain `CAP-1`, and `notAThread`.",
 			CreatedAt: now,
 			UpdatedAt: now,
 		},
@@ -3373,5 +3373,19 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 	}
 	if !sh.MessagesLoaded[tidUnavail] {
 		t.Fatalf("expected MessagesLoaded[%q] = true on ErrBackendUnavailable", tidUnavail)
+	}
+}
+
+func TestShortModelLabelFallsBackToHubModels(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Providers = []protocol.ProviderInfo{{
+		ID: "claude", Available: true,
+		Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+	}}
+	// A remote host that has not reported its models yet.
+	st.Hosts = []protocol.Host{{ID: "host-vps", Name: "Nova VPS"}}
+
+	if got := shortModelLabel(st, "host-vps", "claude-opus-4-6"); got != "Claude Opus 4.6" {
+		t.Fatalf("shortModelLabel on a remote host without models = %q, want the hub's name %q", got, "Claude Opus 4.6")
 	}
 }

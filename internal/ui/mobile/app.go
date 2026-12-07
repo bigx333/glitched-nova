@@ -16,7 +16,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
-	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -57,27 +56,27 @@ type Shell struct {
 	CLIUpdateSheetOpen  bool
 
 	// Composer & thread chat state.
-	DraftText           string
-	ComposerHandle      ui.Handle
-	DraftProviderID     string
-	DraftModelID        string
-	DraftEffort         protocol.ReasoningEffort
-	DraftSpeed          protocol.ModelSpeed
-	SpeedChangedAt      time.Time
-	DraftPermission     protocol.PermissionMode
-	DraftHostID         string
-	DraftProjectID      string
-	ModelProviderFilter string
-	Sending             bool
-	MessagesLoaded      map[string]bool
-	MessagesLoading     map[string]bool
-	MessagesRetryAfter  map[string]time.Time
-	MessagesFailures    map[string]int
+	DraftText               string
+	ComposerHandle          ui.Handle
+	DraftProviderID         string
+	DraftModelID            string
+	DraftEffort             protocol.ReasoningEffort
+	DraftSpeed              protocol.ModelSpeed
+	SpeedChangedAt          time.Time
+	DraftPermission         protocol.PermissionMode
+	DraftHostID             string
+	DraftProjectID          string
+	ModelProviderFilter     string
+	Sending                 bool
+	MessagesLoaded          map[string]bool
+	MessagesLoading         map[string]bool
+	MessagesRetryAfter      map[string]time.Time
+	MessagesFailures        map[string]int
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
-	ChatScroll         ui.ScrollState
-	MarkdownOpts       markdown.Options
-	markdownBoundState *state.AppState
+	ChatScroll              ui.ScrollState
+	MarkdownOpts            markdown.Options
+	markdownBoundState      *state.AppState
 
 	// Project & host bottom sheet inputs and cached discovery state.
 	ProjectSheetMode    int // 0=Projects, 1=GitHub, 2=Browse / Path, 3=Clone URL
@@ -139,20 +138,19 @@ type Shell struct {
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
-	ExpandedItems    map[string]bool
-	NotifPreviews    state.PlainPreviewCache
-	UserMarkdown     state.UserMarkdownCache
-	EnvDrafts        map[string]*string
-	EnvRevealed      map[string]bool
-	EnvScopes        map[string]protocol.EnvVarScope
+	ExpandedItems     map[string]bool
+	NotifPreviews     state.PlainPreviewCache
+	UserMarkdown      state.UserMarkdownCache
+	EnvDrafts         map[string]*string
+	EnvRevealed       map[string]bool
+	EnvScopes         map[string]protocol.EnvVarScope
 
-	// Inbox search, activity bucket, snooze target, scroll, pull-to-refresh, and swipe states.
+	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
 	ActivityBucket       string // "" / "inbox" | "working" | "snoozed" | "settled"
 	SnoozeTargetThreadID string
 	InboxScroll          ui.ScrollState
 	Refresh              ui.RefreshState
-	SwipeStates          map[string]*umobile.SwipeState
 
 	// Agents & Machines state.
 	AgentsScroll    ui.ScrollState
@@ -200,32 +198,31 @@ type Shell struct {
 // NewShell returns an initialized mobile Shell with Glitched Nova defaults.
 func NewShell() *Shell {
 	return &Shell{
-		ActiveTab:          TabInbox,
-		DraftPermission:    protocol.PermissionSupervised,
-		MessagesLoaded:     make(map[string]bool),
-		MessagesLoading:    make(map[string]bool),
-		MessagesRetryAfter: make(map[string]time.Time),
-		MessagesFailures:   make(map[string]int),
+		ActiveTab:               TabInbox,
+		DraftPermission:         protocol.PermissionSupervised,
+		MessagesLoaded:          make(map[string]bool),
+		MessagesLoading:         make(map[string]bool),
+		MessagesRetryAfter:      make(map[string]time.Time),
+		MessagesFailures:        make(map[string]int),
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
-		ClarifySelected:  make(map[string]map[string]bool),
-		ClarifyOther:     make(map[string]*string),
-		ClarifyUseOther:  make(map[string]bool),
-		ClarifyStep:      make(map[string]int),
-		ClarifyActiveIdx: make(map[string]int),
-		TakeoverMinimized: make(map[string]bool),
-		ExpandedItems:    make(map[string]bool),
-		EnvDrafts:        make(map[string]*string),
-		EnvRevealed:        make(map[string]bool),
-		EnvScopes:          make(map[string]protocol.EnvVarScope),
-		SwipeStates:          make(map[string]*umobile.SwipeState),
-		SandboxBusy:          make(map[string]bool),
-		NewSandboxProvider:   protocol.SandboxProviderBoat,
-		NewSandboxSize:       "default",
-		NewCaptainPermission: protocol.PermissionSupervised,
-		NewCaptainEffort:     protocol.EffortMedium,
-		NewCaptainSpeed:      protocol.ModelSpeedStandard,
-		NewCaptainHostProvs:  make(map[string]bool),
+		ClarifySelected:         make(map[string]map[string]bool),
+		ClarifyOther:            make(map[string]*string),
+		ClarifyUseOther:         make(map[string]bool),
+		ClarifyStep:             make(map[string]int),
+		ClarifyActiveIdx:        make(map[string]int),
+		TakeoverMinimized:       make(map[string]bool),
+		ExpandedItems:           make(map[string]bool),
+		EnvDrafts:               make(map[string]*string),
+		EnvRevealed:             make(map[string]bool),
+		EnvScopes:               make(map[string]protocol.EnvVarScope),
+		SandboxBusy:             make(map[string]bool),
+		NewSandboxProvider:      protocol.SandboxProviderBoat,
+		NewSandboxSize:          "default",
+		NewCaptainPermission:    protocol.PermissionSupervised,
+		NewCaptainEffort:        protocol.EffortMedium,
+		NewCaptainSpeed:         protocol.ModelSpeedStandard,
+		NewCaptainHostProvs:     make(map[string]bool),
 		MarkdownOpts: markdown.Options{
 			WrapCode: true,
 		},
@@ -280,9 +277,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.EnvScopes == nil {
 		s.EnvScopes = make(map[string]protocol.EnvVarScope)
-	}
-	if s.SwipeStates == nil {
-		s.SwipeStates = make(map[string]*umobile.SwipeState)
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
@@ -393,7 +387,7 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 	root.Children(func() {
 		if !st.IsRemoteHub() && st.Connection != state.ConnConnected {
 			renderOnboarding(c, st, s, p)
-			renderMobileToast(c, st, p)
+			renderMobileToast(c, st, p, false, 12)
 			return
 		}
 
@@ -404,7 +398,8 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 			renderTopLevelShell(c, st, s, p)
 		}
 
-		renderMobileToast(c, st, p)
+		top, offset := s.toastPlace()
+		renderMobileToast(c, st, p, top, offset)
 	})
 
 	// Global bottom sheets always mount cleanly at root level.
@@ -444,47 +439,20 @@ func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p the
 		}
 	}
 
-	bg := p.Canvas
-	ui.Column(c.Key("mobile-pushed-header")).
-		FillWidth().
-		Background(bg).
-		Shrink(0).
-		Children(func() {
-			umobile.TopBar(c, umobile.TopBarOptions{
-				Title:      title,
-				Background: &bg,
-				Leading: func() {
-					backBtn := ui.Row(c.Key("mobile-back-btn")).
-						Size(48, 48).
-						Center().
-						Radius(24).
-						Role(ui.RoleButton).
-						Label("Back").
-						OnClick(goBack)
-					backBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
-						var path ui.Path
-						cx, cy := r.X+r.W/2, r.Y+r.H/2
-						path.MoveTo(cx+4, cy-7).LineTo(cx-4, cy).LineTo(cx+4, cy+7)
-						pt.StrokePath(&path, 2, p.Text)
-					})
-				},
-				Trailing: func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(0, 12, 0, 0).Children(func() {
-						if working {
-							ui.Box(c).Size(8, 8).Radius(4).Background(p.Accent)
-						}
-						if hostName != "" {
-							ui.Text(c, hostName).
-								FontSize(12).
-								TextColor(p.TextMuted).
-								MaxLines(1).
-								SingleLine()
-						}
-					})
-				},
-			})
-			ui.Box(c).FillWidth().Height(0.5).Background(p.Border)
+	navBar(c, p, "mobile-pushed-header", title, func() {
+		navIconButton(c, "mobile-back-btn", "Back", func() {
+			theme.Icon(c, "chevron.left", IconNav, p.Text)
+		}).OnClick(goBack)
+	}, func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(0, 10, 0, 0).Children(func() {
+			if working {
+				theme.Dot(c, p.Accent)
+			}
+			if hostName != "" {
+				Label(c, Meta, hostName, p.TextSecondary).SingleLine().MaxWidth(navSideMax)
+			}
 		})
+	})
 
 	ui.Box(c.Key("mobile-pushed-body")).
 		Grow(1).
@@ -511,53 +479,30 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 		}
 	}
 
-	bg := p.Canvas
-	ui.Column(c.Key("mobile-top-header")).
-		FillWidth().
-		Background(bg).
-		Shrink(0).
-		Children(func() {
-			umobile.TopBar(c, umobile.TopBarOptions{
-				Title:      headerTitle,
-				Background: &bg,
-				Leading: func() {
-					if s.ActiveTab == TabChat && s.chatTabThreadID(st) != "" {
-						ui.Row(c.Key("mobile-chat-new-btn")).
-							MinHeight(44).
-							PaddingX(10).
-							AlignItems(ui.Center).
-							Radius(10).
-							Role(ui.RoleButton).
-							Label("New thread").
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								s.LastThreadID = ""
-								s.DraftText = ""
-							}).
-							Children(func() {
-								ui.Text(c, "New").FontSize(14).FontWeight(500).TextColor(p.Accent)
-							})
-					} else {
-						ui.Row(c.Key("mobile-header-logo")).
-							Padding(0, 0, 0, 12).
-							AlignItems(ui.Center).
-							Children(func() {
-								theme.AppLogo(c, 24)
-							})
-					}
-				},
-				Trailing: func() {
-					ui.Row(c.Key("mobile-top-trailing")).
-						AlignItems(ui.Center).
-						Gap(6).
-						Children(func() {
-							renderMobileCLIUpdateIcon(c, st, s, p)
-							renderHubStatusPill(c, st, s, p)
-						})
-				},
+	navBar(c, p, "mobile-top-header", headerTitle, func() {
+		if s.ActiveTab == TabChat && s.chatTabThreadID(st) != "" {
+			Button(c, "mobile-chat-new-btn", ButtonSpec{
+				Variant:     ButtonGhost,
+				Compact:     true,
+				Icon:        "square.and.pencil",
+				Label:       "New",
+				AccessLabel: "New thread",
+			}).OnClick(func() {
+				mygo.Haptics.Selection()
+				s.LastThreadID = ""
+				s.DraftText = ""
 			})
-			ui.Box(c).FillWidth().Height(0.5).Background(p.Border)
+		} else {
+			ui.Row(c.Key("mobile-header-logo")).Size(HitMin, HitMin).Center().Children(func() {
+				theme.AppLogo(c, 24)
+			})
+		}
+	}, func() {
+		ui.Row(c.Key("mobile-top-trailing")).AlignItems(ui.Center).Children(func() {
+			renderMobileCLIUpdateIcon(c, st, s, p)
+			renderHubStatusPill(c, st, s, p)
 		})
+	})
 
 	ui.Box(c.Key(fmt.Sprintf("mobile-tab-content-%d", s.ActiveTab))).
 		Grow(1).
@@ -576,11 +521,56 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 			}
 		})
 
-	ui.Box(c).FillWidth().Height(0.5).Background(p.Border).Shrink(0)
-	bar := umobile.BottomBar(c, &s.ActiveTab, navBarButtons(st)...)
-	if bar.Changed() {
+	if tabBar(c, p, &s.ActiveTab, tabItems(st)) {
 		mygo.Haptics.Selection()
 	}
+}
+
+// navSideMax caps the text in a nav bar slot, so a long hub or host name
+// leaves room for the title.
+const navSideMax float32 = 116
+
+// navBar builds the bar at the top of a screen: the screen surface, a
+// single-line title between the leading and trailing slots, and one hairline
+// toward the content. A title that fits is centered on the screen; a longer
+// one takes the room between the slots.
+func navBar(c *ui.Context, p theme.Palette, key, title string, leading, trailing func()) {
+	const pad, gap = 6, 8
+	ui.Column(c.Key(key)).FillWidth().Background(p.Panel).Shrink(0).Role(ui.RoleGroup).Children(func() {
+		var left, right, lead, trail ui.Element
+		ui.Row(c).FillWidth().Height(NavBarHeight).AlignItems(ui.Center).PaddingX(pad).Gap(gap).Children(func() {
+			left = ui.Row(c).Shrink(0).Children(func() {
+				lead = ui.Row(c).AlignItems(ui.Center).Children(leading)
+			})
+			Label(c, NavTitle, title, p.Text).
+				Grow(1).
+				Basis(0).
+				MinWidth(0).
+				TextAlign(ui.Center).
+				SingleLine().
+				Role(ui.RoleHeading).
+				Level(1)
+			right = ui.Row(c).Shrink(0).Justify(ui.End).Children(func() {
+				trail = ui.Row(c).AlignItems(ui.Center).Children(trailing)
+			})
+		})
+		// Centering needs both slots as wide as the wider one, measured on
+		// the frame before.
+		spec := typeScale[NavTitle]
+		titleW, _ := c.MeasureText(0, ui.Span{Text: title, Size: spec.Size, Weight: spec.Weight})
+		barW, _ := c.Size()
+		if side := max(lead.Bounds().W, trail.Bounds().W); 2*(side+pad+gap)+titleW <= barW {
+			left.MinWidth(side)
+			right.MinWidth(side)
+		}
+		theme.Divider(c)
+	})
+}
+
+// navIconButton builds a ghost icon button for a nav bar: a 36-point face in
+// a 44-point hit area. content draws the icon at IconNav.
+func navIconButton(c *ui.Context, key, label string, content func()) ui.Element {
+	return button(c, key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: label}, true, func(ui.Color) { content() })
 }
 
 func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
@@ -606,82 +596,168 @@ func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p th
 		desc += "\n" + strings.Join(lines, "\n")
 	}
 
-	btn := ui.Row(c.Key("mobile-cli-update-icon")).
-		Size(36, 36).
-		Center().
-		Radius(18).
-		Background(p.AccentSoft).
-		Border(1, p.Accent.Alpha(0.35)).
-		Role(ui.RoleButton).
-		Label("CLI updates icon").
+	navIconButton(c, "mobile-cli-update-icon", "CLI updates icon", func() {
+		if anyBusy {
+			theme.Spinner(c, 16, p.Accent)
+			return
+		}
+		ui.Box(c).Size(IconNav, IconNav).Draw(func(pt *ui.Painter, r ui.Rect) {
+			var path ui.Path
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			path.MoveTo(cx, cy-6).LineTo(cx, cy+5)
+			path.MoveTo(cx-4.5, cy+0.5).LineTo(cx, cy+5).LineTo(cx+4.5, cy+0.5)
+			path.Join(ui.RoundJoin).Cap(ui.RoundCap)
+			pt.StrokePath(&path, 1.7, p.TextSecondary)
+		})
+		ui.Box(c.Key("mobile-cli-update-dot")).
+			Absolute().
+			Top(6).
+			Right(6).
+			Size(7, 7).
+			Radius(3.5).
+			Background(p.Accent).
+			Border(1.5, p.Panel).
+			PassThrough()
+	}).
 		Description(desc).
 		Tooltip(desc).
-		Shrink(0).
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			st.ShowCLIUpdatePopup = true
 			s.CLIUpdateSheetOpen = true
 		})
-	btn.Children(func() {
-		if anyBusy {
-			theme.Spinner(c, 15, p.Accent)
-		} else {
-			ui.Box(c).Size(18, 18).Draw(func(pt *ui.Painter, r ui.Rect) {
-				var path ui.Path
-				cx, cy := r.X+r.W/2, r.Y+r.H/2
-				// Downward arrow
-				path.MoveTo(cx, cy-5).LineTo(cx, cy+4)
-				path.MoveTo(cx-3.5, cy+1).LineTo(cx, cy+4.5).LineTo(cx+3.5, cy+1)
-				pt.StrokePath(&path, 1.8, p.Accent)
-			})
-			ui.Box(c.Key("mobile-cli-update-dot")).
-				Absolute().
-				Top(4).
-				Right(4).
-				Size(6, 6).
-				Radius(3).
-				Background(p.Accent).
-				PassThrough()
-		}
-	})
 }
 
+// renderHubStatusPill builds the hub status in the nav bar: a state dot and
+// the hub name, with no outline and no fill.
 func renderHubStatusPill(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	dotColor := p.Green
+	dot := p.Success
 	switch st.Connection {
 	case state.ConnReconnecting:
-		dotColor = p.Amber
+		dot = p.Warning
 	case state.ConnDisconnected:
-		dotColor = p.Red
+		dot = p.Danger
 	}
 	label := st.ActiveHubLabel()
 	pill := ui.Row(c.Key("mobile-hub-pill")).
-		MinHeight(36).
-		Padding(6, 10).
-		Margin(0, 10, 0, 0).
+		MinHeight(HitMin).
+		MinWidth(HitMin).
+		Padding(0, 10).
 		Gap(6).
 		AlignItems(ui.Center).
-		Radius(18).
-		Background(p.Surface).
-		Border(1, p.Border).
+		Justify(ui.End).
+		Radius(RadiusChip).
 		Role(ui.RoleButton).
 		Label("Hub " + label).
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			s.ActiveTab = TabMachines
 		})
-	pill.Children(func() {
-		ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
-		ui.Text(c, label).
-			FontSize(12).
-			FontWeight(500).
-			TextColor(p.Text).
-			MaxLines(1).
-			SingleLine()
+	PressFill(pill, p).Children(func() {
+		theme.Dot(c, dot)
+		Label(c, Meta, label, p.TextSecondary).SingleLine().MaxWidth(navSideMax)
 	})
 }
 
-func navBarButtons(st *state.AppState) []umobile.BarButton {
+// tabItem is one destination of the tab bar.
+type tabItem struct {
+	label string
+	badge string
+	tone  theme.Tone // of the badge: amber for "needs you", neutral for other counts
+	icon  func(pt *ui.Painter, r ui.Rect, color ui.Color)
+}
+
+const (
+	// keyboardInset tells a keyboard from the system's bars in the bottom
+	// inset: the bars are far less tall.
+	keyboardInset float32 = 120
+	// badgeTextSize is the one text under Caption: a tab bar count.
+	badgeTextSize float32 = 11
+)
+
+// tabBar builds the bar of destinations at the bottom of the top-level
+// screens: the screen surface under one hairline, a 24-point icon over a
+// caption each. The active tab has an accent icon and a Text label. It
+// reports a new choice.
+func tabBar(c *ui.Context, p theme.Palette, selected *int, items []tabItem) bool {
+	theme.Divider(c)
+	_, _, bottom, _ := c.SafeArea()
+	// Down to the screen's edge, under the system's bar: the window's root
+	// keeps its content above it.
+	bar := ui.Row(c).
+		FillWidth().
+		Background(p.Panel).
+		Padding(0, 0, bottom, 0).
+		Margin(0, 0, -bottom, 0).
+		Shrink(0).
+		Role(ui.RoleTabList)
+	if bottom > keyboardInset {
+		bar.Hidden(true)
+		return false
+	}
+	changed := false
+	bar.Children(func() {
+		for i, it := range items {
+			on := i == *selected
+			iconCol, labelCol := p.TextMuted, p.TextMuted
+			if on {
+				iconCol, labelCol = p.Accent, p.Text
+			}
+			item := ui.Column(c.Key(i)).
+				Grow(1).
+				Basis(0).
+				Height(TabBarHeight).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				Gap(3).
+				Role(ui.RoleTab).
+				Label(it.label).
+				Checked(on)
+			item.Children(func() {
+				ui.Box(c).Size(IconTab, IconTab).
+					Draw(func(pt *ui.Painter, r ui.Rect) { it.icon(pt, r, iconCol) }).
+					Children(func() {
+						if it.badge != "" {
+							tabBadge(c, p, it)
+						}
+					})
+				Label(c, Caption, it.label, labelCol).NoWrap()
+			})
+			if item.Clicked() && !on {
+				*selected = i
+				changed = true
+			}
+		}
+	})
+	return changed
+}
+
+// tabBadge builds the count on a tab icon: an opaque tonal fill, ringed in
+// the bar's surface so it reads over the icon's strokes.
+func tabBadge(c *ui.Context, p theme.Palette, it tabItem) {
+	ink, fill := p.TextSecondary, theme.Over(p.SurfacePressed, p.Panel)
+	if it.tone != theme.ToneNeutral {
+		t := p.Tone(it.tone)
+		ink, fill = t.Ink, theme.Over(t.Solid.Alpha(0.2), p.Panel)
+	}
+	ui.Row(c).
+		Absolute().
+		Top(-6).
+		Left(IconTab-10).
+		Height(18).
+		MinWidth(18).
+		Padding(0, 4).
+		Center().
+		Radius(9).
+		Background(fill).
+		Border(1.5, p.Panel).
+		PassThrough().
+		Children(func() {
+			theme.Tabular(Caption.Apply(ui.Text(c, it.badge))).FontSize(badgeTextSize).LetterSpacing(0).TextColor(ink).NoWrap()
+		})
+}
+
+func tabItems(st *state.AppState) []tabItem {
 	attnCount := 0
 	for _, th := range st.Threads {
 		if th.Archived || th.ArchivedAt != nil {
@@ -707,11 +783,12 @@ func navBarButtons(st *state.AppState) []umobile.BarButton {
 		agentsBadge = fmt.Sprintf("%d", activeAgents)
 	}
 
-	return []umobile.BarButton{
+	return []tabItem{
 		{
-			Label: "Inbox",
-			Badge: inboxBadge,
-			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+			label: "Inbox",
+			badge: inboxBadge,
+			tone:  theme.ToneWarning,
+			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Inbox tray outline
 				path.MoveTo(r.X+3, r.Y+6).LineTo(r.X+21, r.Y+6).
 					LineTo(r.X+21, r.Y+18).LineTo(r.X+3, r.Y+18).Close()
@@ -721,8 +798,8 @@ func navBarButtons(st *state.AppState) []umobile.BarButton {
 			}),
 		},
 		{
-			Label: "Chat",
-			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+			label: "Chat",
+			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Speech bubble
 				path.MoveTo(r.X+4, r.Y+5).LineTo(r.X+20, r.Y+5).
 					LineTo(r.X+20, r.Y+16).LineTo(r.X+10, r.Y+16).
@@ -731,9 +808,9 @@ func navBarButtons(st *state.AppState) []umobile.BarButton {
 			}),
 		},
 		{
-			Label: "Agents",
-			Badge: agentsBadge,
-			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+			label: "Agents",
+			badge: agentsBadge,
+			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Four-point spark / agent emblem
 				path.MoveTo(r.X+12, r.Y+3).
 					LineTo(r.X+14.5, r.Y+9.5).
@@ -746,8 +823,8 @@ func navBarButtons(st *state.AppState) []umobile.BarButton {
 			}),
 		},
 		{
-			Label: "Machines",
-			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+			label: "Machines",
+			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Stacked server rack
 				path.MoveTo(r.X+4, r.Y+5).LineTo(r.X+20, r.Y+5).
 					LineTo(r.X+20, r.Y+11).LineTo(r.X+4, r.Y+11).Close()
@@ -762,7 +839,8 @@ func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.
 	return func(pt *ui.Painter, r ui.Rect, color ui.Color) {
 		var path ui.Path
 		build(&path, r)
-		pt.StrokePath(&path, 1.8, color)
+		path.Join(ui.RoundJoin).Cap(ui.RoundCap)
+		pt.StrokePath(&path, 1.7, color)
 	}
 }
 
@@ -772,64 +850,58 @@ func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 		st.RefreshHubs()
 	}
 
+	const logo = 56
 	ui.Box(c.Key("mobile-onboarding-wrap")).Fill().Children(func() {
-		theme.AmbientGlow(c, p.Accent)
-
 		ui.Scroll(c.Key("mobile-onboarding-scroll")).Fill().Children(func() {
 			ui.Column(c).
 				FillWidth().
 				AlignItems(ui.Center).
-				Padding(24, 20, 28, 20).
+				Padding(32, ScreenMargin, 32, ScreenMargin).
 				Children(func() {
 					ui.Column(c).
 						FillWidth().
 						MaxWidth(440).
-						Gap(20).
+						Gap(GroupGap).
 						Children(func() {
-							ui.Column(c).FillWidth().Gap(10).Children(func() {
-								theme.AppLogo(c, 52)
-								ui.Text(c, "Connect to Glitched Nova").
-									FontSize(26).
-									FontWeight(700).
-									TextColor(p.Text).
+							ui.Column(c).FillWidth().Padding(0, 4).Children(func() {
+								glow := float32(0.3)
+								if !p.Dark {
+									glow = 0.2
+								}
+								accent := p.Accent
+								ui.Box(c).
+									Size(logo, logo).
+									Margin(0, 0, 20, 0).
+									Draw(func(pt *ui.Painter, r ui.Rect) {
+										theme.DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, logo*1.5, accent, glow)
+									}).
+									Children(func() {
+										theme.AppLogo(c, logo)
+									})
+								Label(c, LargeTitle, "Connect to Glitched Nova", p.Text).
 									Role(ui.RoleHeading).
 									Level(1)
-								ui.Text(c, "Pair with your remote VPS or Mac hub to run agents from your phone.").
-									FontSize(14).
-									TextColor(p.TextMuted)
+								Label(c, Body, "Pair with your remote VPS or Mac hub to run agents from your phone.", p.TextSecondary).
+									LineHeight(1.4).
+									Margin(8, 0, 0, 0)
 							})
 
 							renderHubConnectForm(c, st, s, p, "onboard", false)
 
 							if len(st.SavedHubs) > 0 {
-								ui.Column(c).FillWidth().Gap(8).Padding(8, 0, 0, 0).Children(func() {
-									ui.Text(c, "Saved hubs").
-										FontSize(13).
-										FontWeight(500).
-										TextColor(p.TextMuted)
-									ui.Column(c).
-										FillWidth().
-										Background(p.Surface).
-										Radius(14).
-										Border(1, p.Border).
-										Dividers(0.5, p.Border).
-										Clip().
-										Children(func() {
-											for _, h := range st.SavedHubs {
-												hub := h
-												sub := hub.Address
-												if sub == "" {
-													sub = hub.Hostname
-												}
-												if umobile.ListRow(c.Key("onboard-saved-"+hub.ID), umobile.RowOptions{
-													Title:      nonEmpty(hub.Name, hub.ID),
-													Subtitle:   sub,
-													Disclosure: true,
-												}).Clicked() {
-													switchHub(st, s, hub.ID)
-												}
-											}
-										})
+								ui.Column(c).FillWidth().Margin(8, 0, 0, 0).Children(func() {
+									SectionLabel(c, theme.SectionLabelSpec{Title: "Saved hubs"})
+									Group(c, func() {
+										for _, hub := range st.SavedHubs {
+											GroupRow(c, "onboard-saved-"+hub.ID, GroupRowSpec{
+												Title:    nonEmpty(hub.Name, hub.ID),
+												Subtitle: nonEmpty(hub.Address, hub.Hostname),
+												Chevron:  true,
+											}).OnClick(func() {
+												switchHub(st, s, hub.ID)
+											})
+										}
+									})
 								})
 							}
 						})
@@ -839,133 +911,72 @@ func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 }
 
 func renderHubConnectForm(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, prefix string, inSheet bool) {
-	ui.Column(c.Key(prefix+"-hub-form")).FillWidth().Gap(14).Children(func() {
-		// Connected segmented mode switcher (Pair with code vs URL + Token).
+	ui.Column(c.Key(prefix + "-hub-form")).FillWidth().Gap(16).Children(func() {
 		renderSegmentedControl(c, prefix+"-mode", p, s.HubConnectMode, []string{"Pair with code", "URL + Token"}, func(idx int) {
 			s.HubConnectMode = idx
 		})
 
-		// Hub URL input
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "Hub URL").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-			ui.TextInput(c.Key(prefix+"-url"), &s.HubURL).
-				FillWidth().
-				MinHeight(48).
-				Padding(12, 14).
-				Radius(12).
-				Background(p.Surface).
-				Border(1, p.Border).
-				FontSize(15).
-				Placeholder("https://vps.tailnet:3773").
-				Keyboard(ui.KeyboardURL).
-				Capitalize(ui.CapitalizeNone).
-				Autocorrect(false).
-				Label("Hub URL")
-		})
+		Field(c, prefix+"-url", &s.HubURL, FieldSpec{Label: "Hub URL"}).
+			Placeholder("https://vps.tailnet:3773").
+			Keyboard(ui.KeyboardURL).
+			Capitalize(ui.CapitalizeNone).
+			Autocorrect(false)
 
 		if s.HubConnectMode == 0 {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, "Pairing code").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-				ui.TextInput(c.Key(prefix+"-code"), &s.HubPairingCode).
-					FillWidth().
-					MinHeight(48).
-					Padding(12, 14).
-					Radius(12).
-					Background(p.Surface).
-					Border(1, p.Border).
-					FontSize(15).
-					Placeholder("NOVA-XXXX-XXXX").
-					Capitalize(ui.CapitalizeCharacters).
-					Autocorrect(false).
-					Label("Pairing code")
-			})
+			Field(c, prefix+"-code", &s.HubPairingCode, FieldSpec{Label: "Pairing code"}).
+				Placeholder("NOVA-XXXX-XXXX").
+				Capitalize(ui.CapitalizeCharacters).
+				Autocorrect(false)
 		} else {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, "Access token").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					tokIn := ui.TextInput(c.Key(prefix+"-token"), &s.HubToken).
-						Grow(1).
-						Basis(0).
-						MinHeight(48).
-						Padding(12, 14).
-						Radius(12).
-						Background(p.Surface).
-						Border(1, p.Border).
-						FontSize(15).
-						Placeholder("Bearer token").
-						Capitalize(ui.CapitalizeNone).
-						Autocorrect(false).
-						Label("Access token")
-					if !s.HubTokenRevealed {
-						tokIn.Password()
-					}
-					toggleLbl := "Show"
-					if s.HubTokenRevealed {
-						toggleLbl = "Hide"
-					}
-					ui.Row(c.Key(prefix+"-token-toggle")).
-						MinHeight(48).
-						MinWidth(56).
-						PaddingX(12).
-						Center().
-						Radius(12).
-						Background(p.Surface).
-						Border(1, p.Border).
-						Role(ui.RoleButton).
-						Label(toggleLbl + " token").
-						OnClick(func() {
-							s.HubTokenRevealed = !s.HubTokenRevealed
-						}).
-						Children(func() {
-							ui.Text(c, toggleLbl).FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-						})
+			toggleLbl := "Show"
+			if s.HubTokenRevealed {
+				toggleLbl = "Hide"
+			}
+			tokIn := Field(c, prefix+"-token", &s.HubToken, FieldSpec{Label: "Access token", Trailing: func() {
+				Button(c, prefix+"-token-toggle", ButtonSpec{
+					Variant:     ButtonGhost,
+					Compact:     true,
+					Label:       toggleLbl,
+					AccessLabel: toggleLbl + " token",
+				}).OnClick(func() {
+					s.HubTokenRevealed = !s.HubTokenRevealed
 				})
-			})
+			}}).
+				Placeholder("Bearer token").
+				Capitalize(ui.CapitalizeNone).
+				Autocorrect(false)
+			if !s.HubTokenRevealed {
+				tokIn.Password()
+			}
 		}
 
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "Hub name (optional)").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-			ui.TextInput(c.Key(prefix+"-name"), &s.HubName).
-				FillWidth().
-				MinHeight(48).
-				Padding(12, 14).
-				Radius(12).
-				Background(p.Surface).
-				Border(1, p.Border).
-				FontSize(15).
-				Placeholder("Production VPS").
-				Label("Hub name")
-		})
+		Field(c, prefix+"-name", &s.HubName, FieldSpec{Label: "Hub name (optional)"}).
+			Placeholder("Production VPS").
+			Label("Hub name")
 
 		if s.HubStatusMsg != "" {
-			msgColor := p.Green
+			tone := theme.ToneSuccess
 			if s.HubStatusIsErr {
-				msgColor = p.Red
+				tone = theme.ToneDanger
 			}
-			ui.Text(c, s.HubStatusMsg).FontSize(13).TextColor(msgColor)
+			Notice(c, tone, s.HubStatusMsg)
 		}
 
 		btnLabel := "Connect"
 		if s.HubConnectBusy {
 			btnLabel = "Connecting…"
 		}
-		connectBtn := ui.Row(c.Key(prefix+"-connect-btn")).
+		Button(c, prefix+"-connect-btn", ButtonSpec{
+			Variant:  ButtonPrimary,
+			Label:    btnLabel,
+			Loading:  s.HubConnectBusy,
+			Disabled: s.HubConnectBusy,
+		}).
 			FillWidth().
-			MinHeight(48).
-			Center().
-			Radius(12).
-			Background(p.Accent).
-			Role(ui.RoleButton).
-			Label(btnLabel).
+			Margin(4, 0, 0, 0).
 			OnClick(func() {
 				submitHubConnect(st, s, inSheet)
 			})
-		if s.HubConnectBusy {
-			connectBtn.Disabled(true).Opacity(0.55)
-		}
-		connectBtn.Children(func() {
-			ui.Text(c, btnLabel).FontSize(15).FontWeight(600).TextColor(p.AccentText)
-		})
 	})
 }
 
@@ -1091,47 +1102,13 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 	})
 }
 
-func renderSegmentedControl(c *ui.Context, key string, p theme.Palette, selected int, labels []string, onSelect func(int)) {
-	ui.Row(c.Key(key)).
-		FillWidth().
-		Padding(3).
-		Gap(2).
-		Radius(12).
-		Background(p.Surface).
-		Border(1, p.Border).
-		Children(func() {
-			for i, lbl := range labels {
-				idx := i
-				active := selected == idx
-				seg := ui.Row(c.Key(fmt.Sprintf("%s-%d", key, idx))).
-					Grow(1).
-					Basis(0).
-					MinHeight(40).
-					Center().
-					Radius(9).
-					Role(ui.RoleTab).
-					Label(lbl).
-					Checked(active).
-					OnClick(func() {
-						if selected != idx {
-							mygo.Haptics.Selection()
-							if onSelect != nil {
-								onSelect(idx)
-							}
-						}
-					})
-				if active {
-					seg.Background(p.Accent)
-				}
-				seg.Children(func() {
-					col := p.TextMuted
-					if active {
-						col = p.AccentText
-					}
-					ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
-				})
-			}
-		})
+// renderSegmentedControl builds the neutral Segmented from plain labels.
+func renderSegmentedControl(c *ui.Context, key string, _ theme.Palette, selected int, labels []string, onSelect func(int)) {
+	segments := make([]Segment, len(labels))
+	for i, lbl := range labels {
+		segments[i].Label = lbl
+	}
+	Segmented(c, key, selected, segments, onSelect)
 }
 
 func (s *Shell) clarifyOtherPtr(key string) *string {
@@ -1152,8 +1129,22 @@ func (s *Shell) envDraftPtr(key, defaultVal string) *string {
 	return &v
 }
 
-func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette) {
-	reduceMotion := c.Preferences().ReduceMotion
+// toastPlace says where a toast floats: above the tab bar, clear of the
+// floating button on the inbox. On a chat screen the composer is there, so
+// the toast floats under the nav bar instead.
+func (s *Shell) toastPlace() (top bool, offset float32) {
+	switch {
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat:
+		return true, NavBarHeight + 8
+	case s.ActiveTab == TabInbox:
+		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
+	}
+	return false, TabBarHeight + 12
+}
+
+// renderMobileToast builds the latest toast as a Popover pill, offset points
+// from the top or the bottom of the screen.
+func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette, top bool, offset float32) {
 	now := c.Now()
 
 	if len(st.Toasts) > 0 {
@@ -1167,67 +1158,64 @@ func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette) {
 
 	// Keep the pass-through toast slot mounted even when empty so enter and
 	// exit animations play cleanly for the first and last toast.
-	ui.Box(c.Key("mobile-toast-slot")).
+	slot := ui.Column(c.Key("mobile-toast-slot")).
 		Absolute().
-		Top(12).
-		Left(16).
-		Right(16).
-		PassThrough().
-		Children(func() {
-			if len(st.Toasts) == 0 {
-				return
-			}
-			latest := st.Toasts[len(st.Toasts)-1]
-			dotColor := p.Accent
-			switch latest.Kind {
-			case state.ToastSuccess:
-				dotColor = p.Green
-			case state.ToastWarning:
-				dotColor = p.Amber
-			case state.ToastError:
-				dotColor = p.Red
-			}
-			toast := ui.Row(c.Key("mobile-toast-"+latest.ID)).
-				FillWidth().
-				Padding(10, 14).
-				Gap(10).
-				AlignItems(ui.Center).
-				Radius(14).
-				Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.22)).
-				OnClick(func() {
-					st.DismissToast(latest.ID)
-				})
-			theme.Frosted(c, toast, p)
-			if !reduceMotion {
-				toast.Transition(ui.ElementTransition{
-					Duration:     220 * time.Millisecond,
-					Ease:         theme.EaseOut,
-					ExitDuration: 160 * time.Millisecond,
-					ExitEase:     theme.Ease,
-					Enter: &ui.Motion{
-						Y:       -16,
-						Scale:   0.95,
-						Opacity: 0,
-					},
-					Exit: &ui.Motion{
-						Y:       -12,
-						Scale:   0.96,
-						Opacity: 0,
-					},
-				})
-			}
-			toast.Children(func() {
-				ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
-				ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
-					if latest.Title != "" {
-						ui.Text(c, latest.Title).FontSize(13).FontWeight(600).TextColor(p.Text).MaxLines(1)
-					}
-					if latest.Body != "" {
-						ui.Text(c, latest.Body).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
-					}
-				})
+		Left(ScreenMargin).
+		Right(ScreenMargin).
+		AlignItems(ui.Center).
+		PassThrough()
+	from := float32(16)
+	if top {
+		slot.Top(offset)
+		from = -from
+	} else {
+		slot.Bottom(offset)
+	}
+	slot.Children(func() {
+		if len(st.Toasts) == 0 {
+			return
+		}
+		latest := st.Toasts[len(st.Toasts)-1]
+		tone := theme.ToneAccent
+		switch latest.Kind {
+		case state.ToastSuccess:
+			tone = theme.ToneSuccess
+		case state.ToastWarning:
+			tone = theme.ToneWarning
+		case state.ToastError:
+			tone = theme.ToneDanger
+		}
+		toast := ui.Row(c.Key("mobile-toast-"+latest.ID)).
+			MinHeight(HitMin).
+			Padding(10, 20, 10, 16).
+			Gap(10).
+			AlignItems(ui.Center).
+			OnClick(func() {
+				st.DismissToast(latest.ID)
+			})
+		theme.PopoverSurface(toast, p).Radius(HitMin / 2)
+		if !theme.ReduceMotion(c) {
+			toast.Transition(ui.ElementTransition{
+				Duration:     theme.MotionSlow,
+				Ease:         theme.EaseOut,
+				ExitDuration: theme.MotionBase,
+				ExitEase:     theme.Ease,
+				Enter:        &ui.Motion{Y: from, Scale: 0.95, Opacity: 0},
+				Exit:         &ui.Motion{Y: from, Scale: 0.96, Opacity: 0},
+			})
+		}
+		toast.Children(func() {
+			theme.Dot(c, p.Tone(tone).Solid)
+			ui.Column(c).Shrink(1).MinWidth(0).Gap(1).Children(func() {
+				if latest.Title != "" {
+					Label(c, Body, latest.Title, p.Text).MaxLines(1)
+				}
+				if latest.Body != "" {
+					Label(c, Meta, latest.Body, p.TextSecondary).MaxLines(2)
+				}
 			})
 		})
+	})
 }
 
 func (s *Shell) anySheetOpen() bool {
@@ -1668,149 +1656,16 @@ func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 	wantOpen := st.ShowCLIUpdatePopup && len(outdated) > 0
 	s.CLIUpdateSheetOpen = wantOpen
 
-	bg := p.Surface
-	umobile.Sheet(c, &s.CLIUpdateSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.78},
-		Background: &bg,
-		Label:      "CLI updates available",
+	Sheet(c, &s.CLIUpdateSheetOpen, SheetSpec{
+		Detents:  []float32{0.78},
+		Title:    "CLI updates available",
+		Subtitle: "Newer provider CLIs are available across your connected servers.",
 	}, func() {
-		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(12).Children(func() {
-			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				ui.Text(c, "CLI updates available").FontSize(18).FontWeight(600).TextColor(p.Text)
-				ui.Text(c, "Newer provider CLIs are available across your connected servers.").FontSize(13).TextColor(p.TextMuted)
-			})
-
-			ui.Scroll(c.Key("mobile-cli-updates-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Gap(10).Children(func() {
-					for _, item := range outdated {
-						u := item
-						key := st.CLIUpdateKey(u.HostID, u.Provider)
-						hostName := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
-						labName := theme.LabName(u.Provider)
-						verDiff := formatCLIVersionDiff(u.Installed, u.Latest)
-						busy := st.CLIUpdateBusy[key]
-						needsIdle := st.CLIUpdateNeedsIdle[key]
-						errMsg := st.CLIUpdateError[key]
-
-						ui.Column(c.Key("cli-upd-card-"+key)).
-							FillWidth().
-							Padding(12).
-							Gap(10).
-							Radius(14).
-							Background(p.Canvas).
-							Border(1, p.Border).
-							Children(func() {
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
-									ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Gap(10).Children(func() {
-										theme.ProviderTile(c, u.Provider, 28)
-										ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-											ui.Text(c, labName).FontSize(14).FontWeight(600).TextColor(p.Text).SingleLine()
-											ui.Text(c, hostName).FontSize(12).TextColor(p.TextMuted).SingleLine()
-										})
-									})
-									if verDiff != "" {
-										ui.Row(c).
-											Padding(4, 8).
-											Radius(999).
-											Background(p.AccentSoft).
-											Shrink(0).
-											Children(func() {
-												ui.Text(c, verDiff).FontSize(11.5).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-											})
-									}
-								})
-
-								if u.Manual != "" {
-									ui.Box(c).
-										FillWidth().
-										Padding(8, 10).
-										Radius(8).
-										Background(p.CodeBg).
-										Border(1, p.Border).
-										Children(func() {
-											ui.Text(c, u.Manual).FontSize(12).Font("monospace").TextColor(p.Text).MaxLines(2)
-										})
-								}
-
-								if needsIdle {
-									ui.Text(c, "Runs are active on this server. Schedule update when idle.").FontSize(12).TextColor(p.Amber)
-								}
-								if errMsg != "" {
-									ui.Text(c, errMsg).FontSize(12).TextColor(p.Red)
-								}
-
-								ui.Row(c).FillWidth().Gap(8).Children(func() {
-									if u.Manual != "" {
-										manualCmd := u.Manual
-										ui.Row(c.Key("cli-copy-"+key)).
-											Grow(1).
-											Basis(0).
-											MinHeight(44).
-											Center().
-											Radius(10).
-											Background(p.SurfaceHover).
-											Border(1, p.Border).
-											Role(ui.RoleButton).
-											Label("Copy command").
-											OnClick(func() {
-												mygo.Haptics.Selection()
-												services.WriteClipboard(manualCmd)
-												st.PushToast(state.ToastSuccess, "Command copied", manualCmd)
-											}).
-											Children(func() {
-												ui.Text(c, "Copy command").FontSize(13).FontWeight(600).TextColor(p.Text).SingleLine()
-											})
-									} else if needsIdle {
-										lbl := "Update when idle"
-										if busy {
-											lbl = "Scheduling…"
-										}
-										ui.Row(c.Key("cli-idle-"+key)).
-											Grow(1).
-											Basis(0).
-											MinHeight(44).
-											Center().
-											Radius(10).
-											Background(p.Amber.Alpha(0.18)).
-											Border(1, p.Amber.Alpha(0.5)).
-											Role(ui.RoleButton).
-											Label("Update when idle").
-											Disabled(busy).
-											OnClick(func() {
-												mygo.Haptics.Selection()
-												runMobileCLIUpdate(st, u, true)
-											}).
-											Children(func() {
-												ui.Text(c, lbl).FontSize(13).FontWeight(600).TextColor(p.Amber).SingleLine()
-											})
-									} else {
-										lbl := "Update"
-										if busy {
-											lbl = "Updating…"
-										}
-										btn := ui.Row(c.Key("cli-upd-btn-"+key)).
-											Grow(1).
-											Basis(0).
-											MinHeight(44).
-											Center().
-											Radius(10).
-											Background(p.Accent).
-											Role(ui.RoleButton).
-											Label("Update").
-											Disabled(busy).
-											OnClick(func() {
-												mygo.Haptics.Light()
-												runMobileCLIUpdate(st, u, false)
-											})
-										if busy {
-											btn.Opacity(0.55)
-										}
-										btn.Children(func() {
-											ui.Text(c, lbl).FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
-										})
-									}
-								})
-							})
+		ui.Scroll(c.Key("mobile-cli-updates-scroll")).Fill().Children(func() {
+			ui.Column(c).FillWidth().Padding(0, ScreenMargin, 24, ScreenMargin).Children(func() {
+				Group(c, func() {
+					for _, u := range outdated {
+						renderCLIUpdateRow(c, st, p, services, u)
 					}
 				})
 			})
@@ -1822,4 +1677,104 @@ func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 	if wantOpen && !s.CLIUpdateSheetOpen {
 		st.ShowCLIUpdatePopup = false
 	}
+}
+
+// renderCLIUpdateRow builds one outdated CLI in the update sheet: what and
+// where it is, the version step, and its one action.
+func renderCLIUpdateRow(c *ui.Context, st *state.AppState, p theme.Palette, services ui.Services, u protocol.CLIUpdateStatus) {
+	key := st.CLIUpdateKey(u.HostID, u.Provider)
+	busy := st.CLIUpdateBusy[key]
+	needsIdle := st.CLIUpdateNeedsIdle[key]
+	errMsg := st.CLIUpdateError[key]
+
+	where := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+	if verDiff := formatCLIVersionDiff(u.Installed, u.Latest); verDiff != "" {
+		where += " · " + verDiff
+	}
+
+	ui.Column(c.Key("cli-upd-card-" + key)).FillWidth().Children(func() {
+		GroupRow(c, nil, GroupRowSpec{
+			Static:   true,
+			Leading:  func() { theme.ProviderTile(c, u.Provider, leadingSlot) },
+			Title:    theme.LabName(u.Provider),
+			Subtitle: where,
+			Trailing: func() {
+				if u.Manual != "" || needsIdle {
+					return
+				}
+				lbl := "Update"
+				if busy {
+					lbl = "Updating…"
+				}
+				Button(c, "cli-upd-btn-"+key, ButtonSpec{
+					Variant:     ButtonTonal,
+					Compact:     true,
+					Label:       lbl,
+					AccessLabel: "Update",
+					Disabled:    busy,
+				}).OnClick(func() {
+					mygo.Haptics.Light()
+					runMobileCLIUpdate(st, u, false)
+				})
+			},
+		})
+
+		if u.Manual == "" && !needsIdle && errMsg == "" {
+			return
+		}
+		ui.Column(c).
+			FillWidth().
+			Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4).
+			Gap(8).
+			Children(func() {
+				if u.Manual != "" {
+					ui.Row(c).
+						FillWidth().
+						MinHeight(HitMin).
+						Padding(0, 0, 0, 12).
+						Margin(0, 0, 0, 4).
+						AlignItems(ui.Center).
+						Radius(RadiusChip).
+						Background(p.CodeBg).
+						Children(func() {
+							Label(c, Mono, u.Manual, p.TextSecondary).Grow(1).Basis(0).MinWidth(0).MaxLines(2)
+							Button(c, "cli-copy-"+key, ButtonSpec{
+								Variant:     ButtonGhost,
+								Compact:     true,
+								Icon:        "doc.on.doc",
+								AccessLabel: "Copy command",
+							}).OnClick(func() {
+								mygo.Haptics.Selection()
+								services.WriteClipboard(u.Manual)
+								st.PushToast(state.ToastSuccess, "Command copied", u.Manual)
+							})
+						})
+				}
+				if needsIdle {
+					Notice(c, theme.ToneWarning, "Runs are active on this server. Schedule update when idle.")
+				}
+				if errMsg != "" {
+					Notice(c, theme.ToneDanger, errMsg)
+				}
+				if u.Manual == "" && needsIdle {
+					lbl := "Update when idle"
+					if busy {
+						lbl = "Scheduling…"
+					}
+					ui.Row(c).Children(func() {
+						Button(c, "cli-idle-"+key, ButtonSpec{
+							Variant:     ButtonTonal,
+							Tone:        theme.ToneWarning,
+							Compact:     true,
+							Label:       lbl,
+							AccessLabel: "Update when idle",
+							Disabled:    busy,
+						}).OnClick(func() {
+							mygo.Haptics.Selection()
+							runMobileCLIUpdate(st, u, true)
+						})
+					})
+				}
+			})
+	})
 }

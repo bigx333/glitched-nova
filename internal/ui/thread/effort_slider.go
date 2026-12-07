@@ -38,14 +38,8 @@ var (
 		Enter:    &ui.Motion{Y: 8},
 	}
 
-	// effortStops defines Glitched's Oklab effort track spectrum from blue (Low)
-	// through violet (Medium) and magenta (High) to crimson red (Max).
-	effortStops = []ui.GradientStop{
-		{Color: ui.Hex("#2563eb"), At: 0},
-		{Color: ui.Hex("#7c3aed"), At: 0.4},
-		{Color: ui.Hex("#db2777"), At: 0.72},
-		{Color: ui.Hex("#ef4444"), At: 1},
-	}
+	// effortStops is the effort track spectrum, shared with the phone UI.
+	effortStops = theme.EffortSpectrum
 
 	// maxPixels are the pixel burst colors emitted around the thumb on arrival at Max.
 	maxPixels = []ui.Color{
@@ -197,56 +191,26 @@ func capitalizeEffortLabel(raw string) string {
 
 func effortInfoFor(id protocol.ReasoningEffort, dark bool) effortInfo {
 	norm := protocol.ReasoningEffort(strings.ToLower(strings.TrimSpace(string(id))))
+	info := effortInfo{id: norm, color: theme.EffortColor(string(norm), dark), glow: theme.EffortGlowStrength(string(norm))}
 	switch norm {
 	case protocol.EffortInstant:
-		col := ui.Hex("#0284c7")
-		if dark {
-			col = ui.Hex("#38bdf8")
-		}
-		return effortInfo{id: protocol.EffortInstant, label: "Instant", color: col}
+		info.label = "Instant"
 	case protocol.EffortMinimal:
-		col := ui.Hex("#2563eb")
-		if dark {
-			col = ui.Hex("#60a5fa")
-		}
-		return effortInfo{id: protocol.EffortMinimal, label: "Minimal", color: col}
+		info.label = "Minimal"
 	case protocol.EffortLow:
-		col := ui.Hex("#2563eb")
-		if dark {
-			col = ui.Hex("#60a5fa")
-		}
-		return effortInfo{id: protocol.EffortLow, label: "Low", color: col}
+		info.label = "Low"
 	case protocol.EffortMedium:
-		col := ui.Hex("#7c3aed")
-		if dark {
-			col = ui.Hex("#a78bfa")
-		}
-		return effortInfo{id: protocol.EffortMedium, label: "Medium", color: col}
+		info.label = "Medium"
 	case protocol.EffortHigh:
-		col := ui.Hex("#db2777")
-		if dark {
-			col = ui.Hex("#f472b6")
-		}
-		return effortInfo{id: protocol.EffortHigh, label: "High", color: col, glow: 0.55}
+		info.label = "High"
 	case protocol.EffortXHigh:
-		col := ui.Hex("#e11d48")
-		if dark {
-			col = ui.Hex("#fb7185")
-		}
-		return effortInfo{id: protocol.EffortXHigh, label: "Extra high", color: col, glow: 0.8}
+		info.label = "Extra high"
 	case protocol.EffortMax:
-		col := ui.Hex("#dc2626")
-		if dark {
-			col = ui.Hex("#f87171")
-		}
-		return effortInfo{id: protocol.EffortMax, label: "Max", color: col, glow: 1}
+		info.label = "Max"
 	default:
-		col := ui.Hex("#7c3aed")
-		if dark {
-			col = ui.Hex("#a78bfa")
-		}
-		return effortInfo{id: norm, label: capitalizeEffortLabel(string(norm)), color: col}
+		info.label = capitalizeEffortLabel(string(norm))
 	}
+	return info
 }
 
 // effortsForSelection resolves the ordered effort levels for the active
@@ -434,51 +398,14 @@ func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, lev
 	return animating || (!reduceMotion && float32(level) != pos)
 }
 
-// renderPickerEffortGlow paints Glitched's conic-gradient glow around the model
+// renderPickerEffortGlow paints the conic effort border around the model
 // trigger button at High, Extra high, and Max effort when no speed mode is on.
 func renderPickerEffortGlow(c *ui.Context, btn ui.Element, effort effortInfo, hasSpeed bool) {
 	on := effort.glow
 	if hasSpeed {
 		on = 0
 	}
-	reduceMotion := c.Preferences().ReduceMotion
-	k := btn.AnimateTo("effort-glow", on, ui.Animation{Duration: 250 * time.Millisecond, Ease: theme.EaseOut})
-	if k < 0.01 {
-		return
-	}
-	stops := []ui.GradientStop{
-		{Color: effortStops[1].Color, At: 0},
-		{Color: effortStops[2].Color, At: 0.35},
-		{Color: effortStops[3].Color, At: 0.65},
-		{Color: effortStops[1].Color, At: 1},
-	}
-	angle := float32(0)
-	if effort.id == protocol.EffortMax && !reduceMotion {
-		angle = btn.Loop("effort-turn", 4*time.Second, ui.Linear) * 360
-	}
-	g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
-	layers := []struct{ width, blur, alpha float32 }{
-		{1, 0, 0.9},
-		{2.5, 3, 0.6},
-		{5, 9, 0.45},
-	}
-	if !effortGPUSeen.Load() {
-		layers = layers[:1]
-	}
-	for _, l := range layers {
-		ui.Box(c).
-			Absolute().
-			Top(-1).
-			Left(-1).
-			Right(-1).
-			Bottom(-1).
-			PassThrough().
-			Radius(theme.ControlRadius + 1).
-			Border(l.width, ui.Color{}).
-			BorderConicGradient(g).
-			Blur(l.blur).
-			Opacity(k * l.alpha)
-	}
+	theme.EffortGlow(c, btn, on, effort.id == protocol.EffortMax, effortGPUSeen.Load(), theme.ControlRadius)
 }
 
 // renderEffortSlider renders Glitched's exact Effort Slider section:
