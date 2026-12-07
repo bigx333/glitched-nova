@@ -1115,3 +1115,74 @@ func waitAnyEvent(t *testing.T, ch <-chan AgentEvent, timeout time.Duration) Age
 		return AgentEvent{}
 	}
 }
+
+func TestACPAdapterSendsSkillsListOnFirstTurnOnly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	stateFile := filepath.Join(t.TempDir(), "acp_skills_state.json")
+	adapter := helperAntigravityAdapter(t, "default", map[string]string{"ACP_HELPER_STATE_FILE": stateFile})
+
+	sess, err := adapter.StartSession(ctx, SessionRequest{
+		ThreadID:     "thr_acp_skills",
+		Cwd:          t.TempDir(),
+		SystemPrompt: "Base instructions",
+		Skills: SessionSkills{
+			Root: "/tmp/run-skills/h1",
+			List: []SessionSkill{{
+				Name:        "deploy",
+				Description: "Ship staging",
+				Path:        "/tmp/run-skills/h1/skills/deploy/SKILL.md",
+			}},
+		},
+	}, NewTurnControl(ctx))
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(ctx, TurnInput{RunID: "r1", Text: "first turn"}); err != nil {
+		t.Fatalf("SendTurn 1: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+	if err := sess.SendTurn(ctx, TurnInput{RunID: "r2", Text: "second turn"}); err != nil {
+		t.Fatalf("SendTurn 2: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read stateFile: %v", err)
+	}
+	var st struct {
+		Prompts []struct {
+			Prompt []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"prompt"`
+		} `json:"prompts"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if len(st.Prompts) != 2 {
+		t.Fatalf("prompts = %d, want 2", len(st.Prompts))
+	}
+	joinPrompt := func(idx int) string {
+		var parts []string
+		for _, blk := range st.Prompts[idx].Prompt {
+			parts = append(parts, blk.Text)
+		}
+		return strings.Join(parts, "\n")
+	}
+	p1 := joinPrompt(0)
+	if !strings.Contains(p1, "<glitched-nova-skills>") || !strings.Contains(p1, "/tmp/run-skills/h1/skills/deploy/SKILL.md") || !strings.Contains(p1, "first turn") {
+		t.Fatalf("first turn missing skills or text: %s", p1)
+	}
+	p2 := joinPrompt(1)
+	if strings.Contains(p2, "<glitched-nova-skills>") {
+		t.Fatalf("second turn should not repeat <glitched-nova-skills>: %s", p2)
+	}
+}

@@ -1730,6 +1730,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	sid := s.providerSessionID
 	includeSystemPrompt := !s.firstTurnSent && !s.resumed && strings.TrimSpace(s.req.SystemPrompt) != ""
+	includeSkills := !s.firstTurnSent && len(s.req.Skills.List) > 0
 	s.stateMu.Unlock()
 
 	if newModel := normalizeWireModel(input.Model); newModel != "" {
@@ -1739,12 +1740,20 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 		_ = s.applyEffort(ctx, input.Effort)
 	}
 
-	blocks := make([]map[string]any, 0, 2+len(input.Attachments))
+	blocks := make([]map[string]any, 0, 3+len(input.Attachments))
 	if includeSystemPrompt {
 		blocks = append(blocks, map[string]any{
 			"type": "text",
 			"text": "[System Instructions]\n" + strings.TrimSpace(s.req.SystemPrompt) + "\n[/System Instructions]",
 		})
+	}
+	if includeSkills {
+		if skillBlock := FormatPromptSkillList(s.req.Skills); skillBlock != "" {
+			blocks = append(blocks, map[string]any{
+				"type": "text",
+				"text": skillBlock,
+			})
+		}
 	}
 	if input.Text != "" || len(input.Attachments) == 0 {
 		blocks = append(blocks, map[string]any{

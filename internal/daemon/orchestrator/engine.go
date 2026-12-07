@@ -32,6 +32,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -220,6 +221,7 @@ type activeSession struct {
 	cwd               string
 	providerSessionID string
 	mcpConfigHash     string
+	skillsRoot        string
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -326,6 +328,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	var vault *secrets.Vault
 	if dataDir := strings.TrimSpace(cfg.Store.DataDir()); dataDir != "" {
 		vault = secrets.New(secrets.Under(dataDir))
+		_ = skills.ClearOverlays(dataDir)
 	}
 
 	eng := &Engine{
@@ -647,6 +650,9 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	}
 	e.hub.Close()
 	e.cmdHub.Close()
+	if dataDir := strings.TrimSpace(e.store.DataDir()); dataDir != "" {
+		_ = skills.ClearOverlays(dataDir)
+	}
 	return nil
 }
 
@@ -2710,6 +2716,7 @@ func (e *Engine) ensureSession(
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
+	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
@@ -2722,6 +2729,7 @@ func (e *Engine) ensureSession(
 			existing.modelID == modelID &&
 			existing.permissionMode == perm &&
 			existing.mcpConfigHash == mcpHash &&
+			existing.skillsRoot == runSkills.Root &&
 			speedMatches
 		if reusable {
 			existing.speed = speed
@@ -2803,6 +2811,7 @@ func (e *Engine) ensureSession(
 		SystemPrompt:      systemPrompt,
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
+		Skills:            runSkills,
 		Env:               envVars,
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
@@ -2833,6 +2842,7 @@ func (e *Engine) ensureSession(
 		cwd:               cwd,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
+		skillsRoot:        runSkills.Root,
 		resumedFrom:       resumeID,
 		handoffNeeded:     resumeID == "",
 		session:           sess,
@@ -2845,9 +2855,84 @@ func (e *Engine) ensureSession(
 	e.sessionsMu.Lock()
 	e.sessions[thread.ID] = as
 	e.sessionsMu.Unlock()
+	if existing != nil && existing.skillsRoot != "" {
+		e.sweepRunSkillOverlays()
+	}
 
 	go e.pumpSessionEvents(as)
 	return as, nil
+}
+
+func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, cwd string) provider.SessionSkills {
+	if e.store == nil {
+		return provider.SessionSkills{}
+	}
+	dataDir := strings.TrimSpace(e.store.DataDir())
+	if dataDir == "" {
+		return provider.SessionSkills{}
+	}
+	var projectRoot string
+	if thread.ProjectID != "" {
+		if proj, err := e.store.GetProject(ctx, thread.ProjectID); err == nil {
+			projectRoot = strings.TrimSpace(proj.RootPath)
+		}
+	}
+	var disabled map[string]bool
+	if dbSkills, err := e.store.ListSkills(ctx, protocol.SkillListParams{ProjectID: thread.ProjectID}); err == nil {
+		for _, sk := range dbSkills {
+			if sk.Enabled {
+				continue
+			}
+			if disabled == nil {
+				disabled = make(map[string]bool)
+			}
+			if name := strings.ToLower(strings.TrimSpace(sk.Name)); name != "" {
+				disabled[name] = true
+			}
+			if sk.SourcePath != "" {
+				if dirName := strings.ToLower(filepath.Base(filepath.Dir(sk.SourcePath))); dirName != "" && dirName != "." {
+					disabled[dirName] = true
+				}
+			}
+		}
+	}
+	homeDir, _ := os.UserHomeDir()
+	set := skills.FindOverlaySkills(dataDir, homeDir, cwd, projectRoot, disabled)
+	if len(set.Skills) == 0 {
+		return provider.SessionSkills{}
+	}
+	root, err := skills.BuildOverlay(dataDir, set)
+	if err != nil || root == "" {
+		return provider.SessionSkills{}
+	}
+	list := make([]provider.SessionSkill, 0, len(set.Skills))
+	for _, sk := range set.Skills {
+		list = append(list, provider.SessionSkill{
+			Name:        sk.Name,
+			Description: sk.Description,
+			Path:        skills.OverlaySkillFile(root, sk.Name),
+		})
+	}
+	return provider.SessionSkills{Root: root, List: list}
+}
+
+func (e *Engine) sweepRunSkillOverlays() {
+	if e.store == nil {
+		return
+	}
+	dataDir := strings.TrimSpace(e.store.DataDir())
+	if dataDir == "" {
+		return
+	}
+	e.sessionsMu.Lock()
+	var keep []string
+	for _, s := range e.sessions {
+		if s.skillsRoot != "" {
+			keep = append(keep, s.skillsRoot)
+		}
+	}
+	e.sessionsMu.Unlock()
+	_ = skills.SweepOverlays(dataDir, keep)
 }
 
 func (e *Engine) pumpSessionEvents(as *activeSession) {
