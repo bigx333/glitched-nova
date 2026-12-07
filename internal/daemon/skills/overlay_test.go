@@ -122,21 +122,12 @@ func TestOverlayPrecedenceWorktreeDisabledAndSafety(t *testing.T) {
 		t.Fatalf("BuildOverlay reuse = %q (err %v), want %q", rootAgain, err, root)
 	}
 
-	// Editing a skill produces a distinct hash/overlay; SweepOverlays removes old one.
+	// Editing a skill produces a distinct hash/overlay; ClearOverlays removes both.
 	writeOverlaySkillFixture(t, filepath.Join(projectRoot, ".glitched-nova", "skills"), "shared", "shared", "from project v2", "updated body")
 	set2 := FindOverlaySkills(dataDir, home, worktreeDir, projectRoot, nil)
 	root2, err := BuildOverlay(dataDir, set2)
 	if err != nil || root2 == root {
 		t.Fatalf("expected new overlay path after edit, got %q (old %q) err=%v", root2, root, err)
-	}
-	if err := SweepOverlays(dataDir, []string{root2}); err != nil {
-		t.Fatalf("SweepOverlays: %v", err)
-	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("old overlay %q should have been swept, err=%v", root, err)
-	}
-	if _, err := os.Stat(root2); err != nil {
-		t.Fatalf("kept overlay %q removed unexpectedly: %v", root2, err)
 	}
 	if err := ClearOverlays(dataDir); err != nil {
 		t.Fatalf("ClearOverlays: %v", err)

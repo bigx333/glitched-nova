@@ -1205,6 +1205,13 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	approvalPolicy, sandbox := codexApprovalAndSandbox(s.req.PermissionMode)
 	model := normalizeWireModel(s.req.Model)
 
+	sp := strings.TrimSpace(s.req.SystemPrompt)
+	if skillsRefused {
+		if skillBlock := FormatPromptSkillList(s.req.Skills); skillBlock != "" {
+			sp = strings.TrimSpace(sp + "\n\n" + skillBlock)
+		}
+	}
+
 	var res json.RawMessage
 	resumed := false
 	if sid := strings.TrimSpace(s.req.ProviderSessionID); sid != "" {
@@ -1220,6 +1227,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
+		if skillsRefused && sp != "" {
+			params["developerInstructions"] = sp
+		}
 		res, err = s.call(ctx, "thread/resume", params)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
@@ -1234,16 +1244,6 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		}
 		if model != "" {
 			params["model"] = model
-		}
-		sp := strings.TrimSpace(s.req.SystemPrompt)
-		if skillsRefused {
-			if skillBlock := FormatPromptSkillList(s.req.Skills); skillBlock != "" {
-				if sp != "" {
-					sp += "\n\n" + skillBlock
-				} else {
-					sp = skillBlock
-				}
-			}
 		}
 		if sp != "" {
 			params["developerInstructions"] = sp

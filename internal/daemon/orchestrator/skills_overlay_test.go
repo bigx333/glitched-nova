@@ -103,8 +103,8 @@ func TestEngineStagesGlitchedNovaSkillsAndRebuildsSessionOnChange(t *testing.T) 
 	if req2.Skills.Root == "" || req2.Skills.Root == req1.Skills.Root {
 		t.Fatalf("expected new overlay root after skill update: req1=%q req2=%q", req1.Skills.Root, req2.Skills.Root)
 	}
-	if _, err := os.Stat(req1.Skills.Root); !os.IsNotExist(err) {
-		t.Fatalf("old overlay %q should have been swept on session replacement, err=%v", req1.Skills.Root, err)
+	if _, err := os.Stat(req1.Skills.Root); err != nil {
+		t.Fatalf("old overlay %q must stay readable until shutdown, err=%v", req1.Skills.Root, err)
 	}
 
 	shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

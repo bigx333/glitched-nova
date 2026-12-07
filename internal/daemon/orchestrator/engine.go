@@ -2855,9 +2855,6 @@ func (e *Engine) ensureSession(
 	e.sessionsMu.Lock()
 	e.sessions[thread.ID] = as
 	e.sessionsMu.Unlock()
-	if existing != nil && existing.skillsRoot != "" {
-		e.sweepRunSkillOverlays()
-	}
 
 	go e.pumpSessionEvents(as)
 	return as, nil
@@ -2878,9 +2875,9 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 		}
 	}
 	var disabled map[string]bool
-	if dbSkills, err := e.store.ListSkills(ctx, protocol.SkillListParams{ProjectID: thread.ProjectID}); err == nil {
+	if dbSkills, err := e.store.ListSkills(ctx, protocol.SkillListParams{}); err == nil {
 		for _, sk := range dbSkills {
-			if sk.Enabled {
+			if sk.Enabled || (sk.ProjectID != "" && sk.ProjectID != thread.ProjectID) {
 				continue
 			}
 			if disabled == nil {
@@ -2914,25 +2911,6 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 		})
 	}
 	return provider.SessionSkills{Root: root, List: list}
-}
-
-func (e *Engine) sweepRunSkillOverlays() {
-	if e.store == nil {
-		return
-	}
-	dataDir := strings.TrimSpace(e.store.DataDir())
-	if dataDir == "" {
-		return
-	}
-	e.sessionsMu.Lock()
-	var keep []string
-	for _, s := range e.sessions {
-		if s.skillsRoot != "" {
-			keep = append(keep, s.skillsRoot)
-		}
-	}
-	e.sessionsMu.Unlock()
-	_ = skills.SweepOverlays(dataDir, keep)
 }
 
 func (e *Engine) pumpSessionEvents(as *activeSession) {

@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -143,10 +142,7 @@ func overlayProjectSkillsDir(dataCanon, worktreesCanon, cwd, projectRoot string)
 }
 
 func scanOverlayRoot(src OverlaySource, dir, projectBaseCanon, dataCanon string, disabled map[string]bool) []OverlaySkill {
-	rootCanon, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil
-	}
+	rootCanon := canonicalOverlayPath(dir)
 	fi, err := os.Stat(rootCanon)
 	if err != nil || !fi.IsDir() {
 		return nil
@@ -188,10 +184,7 @@ func scanOverlayRoot(src OverlaySource, dir, projectBaseCanon, dataCanon string,
 }
 
 func loadOverlaySkill(src OverlaySource, skillPath, rootCanon, projectBaseCanon, dataCanon, dirName string, disabled map[string]bool) (OverlaySkill, bool) {
-	target, err := filepath.EvalSymlinks(skillPath)
-	if err != nil {
-		return OverlaySkill{}, false
-	}
+	target := canonicalOverlayPath(skillPath)
 	fi, err := os.Stat(target)
 	if err != nil || !fi.IsDir() {
 		return OverlaySkill{}, false
@@ -345,29 +338,6 @@ func fillOverlayDir(dir string, set OverlaySet) error {
 		}
 	}
 	return nil
-}
-
-// SweepOverlays removes unused staged skill overlays under dataDir, retaining keep.
-func SweepOverlays(dataDir string, keep []string) error {
-	if strings.TrimSpace(dataDir) == "" {
-		return nil
-	}
-	runs := OverlayRunsDir(dataDir)
-	entries, err := os.ReadDir(runs)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, ent := range entries {
-		p := filepath.Join(runs, ent.Name())
-		if !strings.HasPrefix(ent.Name(), ".") && !slices.Contains(keep, p) {
-			errs = append(errs, os.RemoveAll(p))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // ClearOverlays removes all staged skill overlays under dataDir.
