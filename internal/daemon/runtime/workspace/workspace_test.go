@@ -783,6 +783,59 @@ Global guidance.
 	}
 }
 
+func TestSkillsDiscoveryGlitchedNovaPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dataDir := t.TempDir()
+	projectRoot := t.TempDir()
+
+	writeSkill := func(root, slug, name string) {
+		t.Helper()
+		dir := filepath.Join(root, slug)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: Test skill\n---\n\nBody.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeSkill(filepath.Join(home, ".glitched-nova", "skills"), "home-nova", "Home Nova")
+	writeSkill(filepath.Join(home, ".agents", "skills"), "home-agents", "Home Agents")
+	writeSkill(filepath.Join(home, ".claude", "skills"), "home-claude", "Home Claude")
+	writeSkill(filepath.Join(dataDir, "skills"), "data-nova", "Data Nova")
+	writeSkill(filepath.Join(projectRoot, ".glitched-nova", "skills"), "proj-nova", "Project Nova")
+
+	store := NewSkillStore(WithExtraGlobalSkillRoots(
+		filepath.Join(dataDir, "skills"),
+		filepath.Join(home, ".glitched-nova", "skills"), // duplicate path must be deduplicated
+	))
+	skills, err := store.Discover(projectRoot, "proj-nova")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+
+	got := make(map[string]string, len(skills))
+	for _, sk := range skills {
+		if _, dup := got[sk.Name]; dup {
+			t.Fatalf("duplicate skill %q returned in %+v", sk.Name, skills)
+		}
+		got[sk.Name] = sk.Scope
+	}
+	want := map[string]string{
+		"Home Nova":    "global",
+		"Home Agents":  "global",
+		"Home Claude":  "global",
+		"Data Nova":    "global",
+		"Project Nova": "project",
+	}
+	for name, scope := range want {
+		if got[name] != scope {
+			t.Fatalf("skill %q scope = %q, want %q (all=%+v)", name, got[name], scope, got)
+		}
+	}
+}
+
 func TestDriveBlobVersioningAndRestore(t *testing.T) {
 	ds := NewDriveStore(t.TempDir())
 

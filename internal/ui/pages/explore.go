@@ -168,7 +168,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 	}
 
 	if len(filtered) == 0 {
-		theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "sparkles", Title: "No local skills discovered", Body: "Add SKILL.md folders under .agents/skills, .claude/skills, or browse skills.sh Directory.", Action: func() {
+		theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "sparkles", Title: "No local skills discovered", Body: "Add SKILL.md folders under .glitched-nova/skills, .agents/skills, .claude/skills, or browse skills.sh Directory.", Action: func() {
 			primaryActionButton(c, "exp-sk-empty-browse", "compass", "Browse skills.sh", func() {
 				es.SkillsSubTab = 1
 				if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
