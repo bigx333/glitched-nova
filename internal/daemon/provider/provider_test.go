@@ -2391,6 +2391,145 @@ cat >/dev/null
 	}
 }
 
+func TestCodexClaudeAndACPSkillHarnessDelivery(t *testing.T) {
+	tmp := t.TempDir()
+	skillRoot := filepath.Join(tmp, "run-skills", "abc123")
+	skillFile := filepath.Join(skillRoot, "skills", "deploy", "SKILL.md")
+	skillsPayload := SessionSkills{
+		Root: skillRoot,
+		List: []SessionSkill{{
+			Name:        "deploy",
+			Description: "Ship staging",
+			Path:        skillFile,
+		}},
+	}
+
+	// 1. Claude passes --plugin-dir <skillRoot>.
+	claudeArgsLog := filepath.Join(tmp, "claude_skill_args.txt")
+	fakeClaude := filepath.Join(tmp, "fake-claude-skill")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_LOG\"\nprintf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude_sess_skill\",\"model\":\"claude-sonnet-4-6\"}\\n'\ncat >/dev/null\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeSess, err := NewClaudeAdapter(ClaudeConfig{
+		BinaryPath: fakeClaude,
+		Env:        map[string]string{"ARGS_LOG": claudeArgsLog},
+	}).StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_claude_skills",
+		Skills:   skillsPayload,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("Claude StartSession: %v", err)
+	}
+	_ = waitEvent(t, claudeSess.Events(), EventSessionStarted, 3*time.Second)
+	_ = claudeSess.Close()
+	rawArgs, err := os.ReadFile(claudeArgsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argLines := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	foundPluginDir := false
+	for i, arg := range argLines {
+		if arg == "--plugin-dir" && i+1 < len(argLines) && argLines[i+1] == skillRoot {
+			foundPluginDir = true
+			break
+		}
+	}
+	if !foundPluginDir {
+		t.Fatalf("expected --plugin-dir %q in Claude args, got %v", skillRoot, argLines)
+	}
+
+	// 2. Codex sends skills/extraRoots/set before thread/start with <root>/skills.
+	codexMethodsLog := filepath.Join(tmp, "codex_methods.log")
+	fakeCodex := filepath.Join(tmp, "fake-codex-skill")
+	codexScript := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$METHODS_LOG"
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-test"}}\n'
+      ;;
+    *'"method":"skills/extraRoots/set"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{}}\n'
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"codex_thr_skill"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeCodex, []byte(codexScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexSess, err := NewCodexAdapter(CodexConfig{
+		BinaryPath: fakeCodex,
+		Env:        map[string]string{"METHODS_LOG": codexMethodsLog},
+	}).StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_codex_skills",
+		Skills:   skillsPayload,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("Codex StartSession: %v", err)
+	}
+	_ = waitEvent(t, codexSess.Events(), EventSessionStarted, 3*time.Second)
+	_ = codexSess.Close()
+	codexLogBytes, err := os.ReadFile(codexMethodsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexLog := string(codexLogBytes)
+	wantRoot := filepath.Join(skillRoot, "skills")
+	extraIdx := strings.Index(codexLog, `"method":"skills/extraRoots/set"`)
+	startIdx := strings.Index(codexLog, `"method":"thread/start"`)
+	if extraIdx < 0 || startIdx < 0 || extraIdx > startIdx {
+		t.Fatalf("expected skills/extraRoots/set before thread/start, got:\n%s", codexLog)
+	}
+	if !strings.Contains(codexLog, wantRoot) {
+		t.Fatalf("expected extraRoots %q in Codex RPC log, got:\n%s", wantRoot, codexLog)
+	}
+
+	// 3. Codex falls back to <glitched-nova-skills> in developerInstructions if skills/extraRoots/set returns -32601.
+	codexFallbackLog := filepath.Join(tmp, "codex_fallback.log")
+	fakeCodexOld := filepath.Join(tmp, "fake-codex-old")
+	codexOldScript := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$METHODS_LOG"
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-old"}}\n'
+      ;;
+    *'"method":"skills/extraRoots/set"'*)
+      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}\n'
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"codex_thr_old"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeCodexOld, []byte(codexOldScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexOldSess, err := NewCodexAdapter(CodexConfig{
+		BinaryPath: fakeCodexOld,
+		Env:        map[string]string{"METHODS_LOG": codexFallbackLog},
+	}).StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_codex_skills_fallback",
+		Skills:   skillsPayload,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("Codex fallback StartSession should not fail on -32601: %v", err)
+	}
+	_ = waitEvent(t, codexOldSess.Events(), EventSessionStarted, 3*time.Second)
+	_ = codexOldSess.Close()
+	fbLogBytes, err := os.ReadFile(codexFallbackLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fbLogBytes), "glitched-nova-skills") || !strings.Contains(string(fbLogBytes), skillFile) {
+		t.Fatalf("expected <glitched-nova-skills> fallback in developerInstructions, got:\n%s", string(fbLogBytes))
+	}
+}
+
 func TestClaudePermissionFlagsAndControlRoundtrip(t *testing.T) {
 	tmp := t.TempDir()
 	argsLog := filepath.Join(tmp, "claude_perm_args.txt")

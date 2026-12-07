@@ -361,3 +361,47 @@ func TestInstallRejectsSymlinkEscape(t *testing.T) {
 		t.Fatalf("lockfile roundtrip failed: got=%+v err=%v", got, err)
 	}
 }
+
+func TestRegistryInstallFromGlitchedNovaRepoPath(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	reposRoot := filepath.Join(tmp, "repos")
+	bareDir := filepath.Join(reposRoot, "acme", "nova-skills.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatalf("mkdir bare: %v", err)
+	}
+	runGitTest(t, bareDir, "init", "--bare")
+
+	workDir := filepath.Join(tmp, "work")
+	runGitTest(t, "", "clone", bareDir, workDir)
+	runGitTest(t, workDir, "checkout", "-b", "main")
+
+	skillDir := filepath.Join(workDir, ".glitched-nova", "skills", "custom-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir skill dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: custom-skill\ndescription: Custom Nova skill\n---\n\nFollow rules.\n"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+	runGitTest(t, workDir, "add", ".")
+	runGitTest(t, workDir, "commit", "-m", "feat: add custom-skill")
+	runGitTest(t, workDir, "push", "-u", "origin", "main")
+	runGitTest(t, bareDir, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	reg := &Registry{
+		GitCloneBase: reposRoot,
+		HomeDir:      filepath.Join(tmp, "home"),
+		DataDir:      filepath.Join(tmp, "data"),
+	}
+	res, err := reg.Install(ctx, InstallOptions{
+		Source:  "acme/nova-skills",
+		SkillID: "custom-skill",
+		Scope:   "global",
+	})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if res.Skill.Name != "custom-skill" {
+		t.Fatalf("installed skill name = %q, want custom-skill", res.Skill.Name)
+	}
+}

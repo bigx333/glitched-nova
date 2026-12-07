@@ -707,6 +707,7 @@ func locateSkillDir(cloneDir, repo, skillID string) (dirPath, relSkillPath strin
 	if skillID != "" {
 		candidates := []string{
 			filepath.Join("skills", skillID),
+			filepath.Join(".glitched-nova", "skills", skillID),
 			filepath.Join(".agents", "skills", skillID),
 			skillID,
 		}
@@ -735,7 +736,12 @@ func locateSkillDir(cloneDir, repo, skillID string) (dirPath, relSkillPath strin
 	}
 
 	// No explicit skillID: check root SKILL.md, then skills/<repo>/SKILL.md, then discover unique skill.
-	for _, rel := range []string{"", filepath.Join("skills", repo), filepath.Join(".agents", "skills", repo)} {
+	for _, rel := range []string{
+		"",
+		filepath.Join("skills", repo),
+		filepath.Join(".glitched-nova", "skills", repo),
+		filepath.Join(".agents", "skills", repo),
+	} {
 		dir, relPath, ok, cerr := checkCandidate(rel)
 		if cerr != nil {
 			return "", "", cerr
@@ -752,7 +758,7 @@ func locateSkillDir(cloneDir, repo, skillID string) (dirPath, relSkillPath strin
 	}
 	var found []foundSkill
 	seen := make(map[string]bool)
-	for _, base := range []string{"skills", filepath.Join(".agents", "skills")} {
+	for _, base := range []string{"skills", filepath.Join(".glitched-nova", "skills"), filepath.Join(".agents", "skills")} {
 		entries, rerr := os.ReadDir(filepath.Join(cloneDir, base))
 		if rerr != nil {
 			continue

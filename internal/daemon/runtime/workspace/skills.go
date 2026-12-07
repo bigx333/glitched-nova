@@ -28,7 +28,7 @@ const (
 type SkillOption func(*SkillStore)
 
 // WithGlobalSkillRoots overrides the user-global skill root directories
-// (defaults to ~/.agents/skills and ~/.claude/skills).
+// (defaults to ~/.glitched-nova/skills, ~/.agents/skills, and ~/.claude/skills).
 func WithGlobalSkillRoots(roots ...string) SkillOption {
 	return func(s *SkillStore) {
 		s.globalRoots = append([]string(nil), roots...)
@@ -36,11 +36,25 @@ func WithGlobalSkillRoots(roots ...string) SkillOption {
 	}
 }
 
+// WithExtraGlobalSkillRoots prepends additional global skill directories
+// (such as <dataDir>/skills) ahead of the default global roots unless
+// WithGlobalSkillRoots overrides the list.
+func WithExtraGlobalSkillRoots(roots ...string) SkillOption {
+	return func(s *SkillStore) {
+		for _, r := range roots {
+			if strings.TrimSpace(r) != "" {
+				s.extraGlobalRoots = append(s.extraGlobalRoots, r)
+			}
+		}
+	}
+}
+
 // SkillStore discovers, parses, and persists SKILL.md files across project and
 // user-global directories.
 type SkillStore struct {
-	globalRoots    []string
-	globalRootsSet bool
+	globalRoots      []string
+	globalRootsSet   bool
+	extraGlobalRoots []string
 }
 
 // NewSkillStore creates a SkillStore.
@@ -52,18 +66,23 @@ func NewSkillStore(opts ...SkillOption) *SkillStore {
 		}
 	}
 	if !s.globalRootsSet {
+		var roots []string
+		roots = append(roots, s.extraGlobalRoots...)
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			s.globalRoots = []string{
+			roots = append(roots,
+				filepath.Join(home, ".glitched-nova", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".claude", "skills"),
-			}
+			)
 		}
+		s.globalRoots = roots
 	}
 	return s
 }
 
-// Discover scans project skills (`.agents/skills/*/SKILL.md` and
-// `.claude/skills/*/SKILL.md` under projectRoot) and user global skills.
+// Discover scans project skills (`.glitched-nova/skills/*/SKILL.md`,
+// `.agents/skills/*/SKILL.md`, and `.claude/skills/*/SKILL.md` under
+// projectRoot) and user global skills.
 func (s *SkillStore) Discover(projectRoot, projectID string) ([]protocol.Skill, error) {
 	var results []protocol.Skill
 	seen := make(map[string]bool)
@@ -104,6 +123,7 @@ func (s *SkillStore) Discover(projectRoot, projectID string) ([]protocol.Skill, 
 
 	if strings.TrimSpace(projectRoot) != "" {
 		scanRoots([]string{
+			filepath.Join(projectRoot, ".glitched-nova", "skills"),
 			filepath.Join(projectRoot, ".agents", "skills"),
 			filepath.Join(projectRoot, ".claude", "skills"),
 		}, "project", projectID)

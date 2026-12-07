@@ -942,6 +942,9 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if mcp := strings.TrimSpace(req.MCPConfigPath); mcp != "" {
 		args = append(args, "--mcp-config", mcp)
 	}
+	if root := strings.TrimSpace(req.Skills.Root); root != "" {
+		args = append(args, "--plugin-dir", root)
+	}
 	args = append(args, req.ExtraArgs...)
 
 	cmd := exec.Command(bin, args...)

@@ -91,6 +91,39 @@ const (
 	PromptSuggestionCaptainPrompt = "Predict the next message the human operator will send to this Captain. Reply with only that short operator message, in under 20 words. Never imitate a crew report or system notification. Do not use tools. If there is no clear next step, reply with nothing."
 )
 
+// SessionSkill identifies one staged Nova skill available to a session.
+type SessionSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Path        string `json:"path"`
+}
+
+// SessionSkills describes the staged skill plugin overlay for StartSession.
+type SessionSkills struct {
+	Root string         `json:"root,omitempty"`
+	List []SessionSkill `json:"list,omitempty"`
+}
+
+// FormatPromptSkillList formats staged skills for prompt-based harnesses (ACP
+// and Codex fallback when skills/extraRoots/set is refused).
+func FormatPromptSkillList(s SessionSkills) string {
+	if len(s.List) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<glitched-nova-skills>\nGlitched Nova gives you these skills. When a task matches one, read its SKILL.md and follow it.\n")
+	for _, sk := range s.List {
+		desc := strings.Join(strings.Fields(sk.Description), " ")
+		if desc != "" {
+			fmt.Fprintf(&b, "- %s: %s (SKILL.md: %s)\n", sk.Name, desc, sk.Path)
+		} else {
+			fmt.Fprintf(&b, "- %s (SKILL.md: %s)\n", sk.Name, sk.Path)
+		}
+	}
+	b.WriteString("</glitched-nova-skills>")
+	return b.String()
+}
+
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
 	ThreadID          string                   `json:"threadId,omitempty"`
@@ -104,6 +137,7 @@ type SessionRequest struct {
 	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
 	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
 	CodexMCPArgs      []string                 `json:"codexMcpArgs,omitempty"`
+	Skills            SessionSkills            `json:"skills,omitempty"`
 	Env               map[string]string        `json:"env,omitempty"`
 	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
 	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`

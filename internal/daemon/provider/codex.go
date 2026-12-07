@@ -1187,8 +1187,30 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		return fmt.Errorf("codex initialized notification: %w", err)
 	}
 
+	skillsRefused := false
+	if root := strings.TrimSpace(s.req.Skills.Root); root != "" {
+		skillsDir := filepath.Join(root, "skills")
+		if _, err := s.call(ctx, "skills/extraRoots/set", map[string]any{
+			"extraRoots": []string{skillsDir},
+		}); err != nil {
+			var rpcErr *codexRPCError
+			if errors.As(err, &rpcErr) {
+				skillsRefused = true
+			} else {
+				return fmt.Errorf("codex skills/extraRoots/set: %w", err)
+			}
+		}
+	}
+
 	approvalPolicy, sandbox := codexApprovalAndSandbox(s.req.PermissionMode)
 	model := normalizeWireModel(s.req.Model)
+
+	sp := strings.TrimSpace(s.req.SystemPrompt)
+	if skillsRefused {
+		if skillBlock := FormatPromptSkillList(s.req.Skills); skillBlock != "" {
+			sp = strings.TrimSpace(sp + "\n\n" + skillBlock)
+		}
+	}
 
 	var res json.RawMessage
 	resumed := false
@@ -1205,6 +1227,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
+		if skillsRefused && sp != "" {
+			params["developerInstructions"] = sp
+		}
 		res, err = s.call(ctx, "thread/resume", params)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
@@ -1220,7 +1245,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
-		if sp := strings.TrimSpace(s.req.SystemPrompt); sp != "" {
+		if sp != "" {
 			params["developerInstructions"] = sp
 		}
 		res, err = s.call(ctx, "thread/start", params)

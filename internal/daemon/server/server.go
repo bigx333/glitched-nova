@@ -352,7 +352,11 @@ func New(cfg Config) (*Server, error) {
 	}
 	skillStore := cfg.Skills
 	if skillStore == nil {
-		skillStore = workspace.NewSkillStore()
+		if strings.TrimSpace(cfg.DataDir) != "" {
+			skillStore = workspace.NewSkillStore(workspace.WithExtraGlobalSkillRoots(filepath.Join(cfg.DataDir, "skills")))
+		} else {
+			skillStore = workspace.NewSkillStore()
+		}
 	}
 	skillReg := cfg.SkillRegistry
 	if skillReg == nil {
