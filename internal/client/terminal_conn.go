@@ -19,10 +19,8 @@ import (
 const (
 	// maxTerminalWriteChunk matches the daemon PTY MAX_INPUT_BYTES (64 KiB).
 	maxTerminalWriteChunk = 64 * 1024
-	// defaultTerminalAckBatch ACKs every received chunk. The daemon's window
-	// is bounded by bytes as well as chunks, and a single 64 KiB PTY batch can
-	// fill it, so waiting for more chunks before ACKing deadlocks the stream.
-	defaultTerminalAckBatch = 1
+	// defaultTerminalAckBatch sends stream credit ACKs every 4 received chunks.
+	defaultTerminalAckBatch = 4
 	// defaultTerminalWriteTimeout bounds individual write/resize RPC calls.
 	defaultTerminalWriteTimeout = 10 * time.Second
 )
@@ -39,7 +37,7 @@ type TerminalConnOptions struct {
 	// Cols and Rows optionally announce the initial viewport size on attach.
 	Cols int
 	Rows int
-	// AckBatch controls how many output chunks trigger a credit ACK (default 1).
+	// AckBatch controls how many output chunks trigger a credit ACK (default 4).
 	AckBatch int
 	// WriteTimeout bounds each terminal.write and terminal.resize RPC (default 10s).
 	WriteTimeout time.Duration
