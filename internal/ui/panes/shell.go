@@ -20,6 +20,7 @@ type shellPaneState struct {
 	mu sync.Mutex
 
 	termPtr    *terminal.Terminal
+	attachGen  uint64
 	term       *ui.Signal[*terminal.Terminal]
 	sessionID  *ui.Signal[string]
 	cwd        string
@@ -40,6 +41,7 @@ type shellPaneState struct {
 
 func (s *shellPaneState) closeTerminal() {
 	s.mu.Lock()
+	s.attachGen++
 	t := s.termPtr
 	s.termPtr = nil
 	s.mu.Unlock()
@@ -101,6 +103,8 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 	sh.attempted = true
 	sh.cwd = workspaceRoot
 	sh.hostID = hostID
+	sh.attachGen++
+	gen := sh.attachGen
 	sh.mu.Unlock()
 
 	sh.connecting.Set(true)
@@ -129,9 +133,22 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 		conn, sessionID, err := opener(context.Background(), workspaceRoot, existingSessionID)
 		if err != nil {
 			m.postUICtx(c, st, func() {
+				sh.mu.Lock()
+				stale := sh.attachGen != gen
+				sh.mu.Unlock()
+				if stale {
+					return
+				}
 				sh.connecting.Set(false)
 				sh.attachErr.Set(err.Error())
 			})
+			return
+		}
+		sh.mu.Lock()
+		stale := sh.attachGen != gen
+		sh.mu.Unlock()
+		if stale {
+			_ = conn.Close()
 			return
 		}
 
@@ -164,6 +181,12 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 		if err != nil {
 			_ = conn.Close()
 			m.postUICtx(c, st, func() {
+				sh.mu.Lock()
+				stale := sh.attachGen != gen
+				sh.mu.Unlock()
+				if stale {
+					return
+				}
 				sh.connecting.Set(false)
 				sh.attachErr.Set(err.Error())
 			})
@@ -172,6 +195,11 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 
 		m.postUICtx(c, st, func() {
 			sh.mu.Lock()
+			if sh.attachGen != gen {
+				sh.mu.Unlock()
+				_ = term.Close()
+				return
+			}
 			old := sh.termPtr
 			sh.termPtr = term
 			sh.mu.Unlock()

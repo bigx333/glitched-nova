@@ -47,9 +47,10 @@ type drivePageState struct {
 	Outline       *ui.Set[string]
 	HistoryScroll *ui.ScrollState
 
-	treeRev *ui.Signal[int]
-	readRev *ui.Signal[int]
-	saveRev *ui.Signal[int]
+	treeRev   *ui.Signal[int]
+	readRev   *ui.Signal[int]
+	saveRev   *ui.Signal[int]
+	editorRev *ui.Signal[int]
 
 	// New File / Upload modal
 	NewFileModal *ui.Signal[bool]
@@ -80,6 +81,7 @@ func newDrivePageState() drivePageState {
 		treeRev:       ui.NewSignal(0),
 		readRev:       ui.NewSignal(0),
 		saveRev:       ui.NewSignal(0),
+		editorRev:     ui.NewSignal(0),
 		NewFileModal:  ui.NewSignal(false),
 		NewFilePath:   ui.NewSignal(""),
 		NewFileBody:   ui.NewSignal(""),
@@ -767,6 +769,7 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 }
 
 func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette]) {
+	c := ui.Current()
 	// Fetch file content whenever active volume or selected path changes.
 	type fileTarget struct {
 		vid  string
@@ -792,6 +795,7 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 	isModified := func() bool {
 		_ = ds.saveRev.Get()
 		_ = ds.readRev.Get()
+		_ = ds.editorRev.Get()
 		_ = activeVolID.Get()
 		_ = ds.SelectedPath.Get()
 		if ds.EditorState == nil || ds.EditorState.Buffer == nil {
@@ -924,6 +928,7 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 							ed.Buffer = ds.EditorState.Buffer
 						}
 						ds.LoadedVolID, ds.LoadedPath, ds.EditorState = vid, curPath, ed
+						c.Post(func() { ds.editorRev.Set(ds.editorRev.Peek() + 1) })
 						editor.View(ds.EditorState).Key("drv-code-editor-"+vid).Style(style.Grow(1), style.Width(style.Fill))
 					})
 				})
@@ -1112,6 +1117,9 @@ func ensureDriveMaps(ds *drivePageState) {
 	}
 	if ds.ReadLoading == nil {
 		ds.ReadLoading = make(map[string]bool)
+	}
+	if ds.editorRev == nil {
+		ds.editorRev = ui.NewSignal(0)
 	}
 }
 

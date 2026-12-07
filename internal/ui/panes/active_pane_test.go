@@ -5,7 +5,9 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -157,7 +159,57 @@ func TestFlushBeforeFocusOnShownInputs(t *testing.T) {
 	}
 }
 
-// pipeTerminal opens an in-memory terminal connection.
+type trackingConn struct {
+	io.ReadWriteCloser
+	closed atomic.Bool
+}
+
+func (c *trackingConn) Close() error {
+	c.closed.Store(true)
+	return c.ReadWriteCloser.Close()
+}
+
+func TestClosingConnectingShellClosesOpenedConn(t *testing.T) {
+	st := state.NewAppState(nil)
+	const tid = "thread-shell-race"
+	tabID := st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneShell, Title: "Terminal"})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var opened atomic.Pointer[trackingConn]
+	mgr.TerminalOpener = func(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+		close(started)
+		<-release
+		a, b := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, b) }()
+		tc := &trackingConn{ReadWriteCloser: a}
+		opened.Store(tc)
+		return tc, "sess-late", nil
+	}
+
+	tt := surfaceTester(st, mgr, tid)
+	tt.Frame()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("terminal opener did not start")
+	}
+
+	// Close the pane while attachShell is still in flight, then let opener finish.
+	mgr.ClosePane(tid, tabID)
+	close(release)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if tc := opened.Load(); tc != nil && tc.closed.Load() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("late terminal connection was not closed after pane close")
+}
 func pipeTerminal(context.Context, string, string) (io.ReadWriteCloser, string, error) {
 	a, b := net.Pipe()
 	go func() { _, _ = io.Copy(io.Discard, b) }()

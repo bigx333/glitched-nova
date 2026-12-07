@@ -2,6 +2,7 @@ package pages_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -106,5 +107,43 @@ func TestDriveCodeEditorSurvivesFontChange(t *testing.T) {
 	tt.Frame()
 	if !editorPaintsText(tt, "Code editor") {
 		t.Fatal("drive code editor is blank after a font size change")
+	}
+}
+
+func TestDriveModifiedIndicatorAfterPreviewRoundTrip(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, pg.RouteRenderer())
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteDrive})
+	tt.Frame()
+	if err := tt.Click("Files"); err != nil {
+		t.Fatalf("click Files: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Save Version"); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText("Drive saved") {
+		t.Fatal("initial save did not finish")
+	}
+	if err := tt.Click("Preview"); err != nil {
+		t.Fatalf("click Preview: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("click Edit: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Code editor"); err != nil {
+		t.Fatalf("focus Code editor: %v", err)
+	}
+	tt.Type("more text")
+	tt.Frame()
+	if _, ok := tt.Find("Modified"); !ok {
+		t.Fatal("Modified indicator missing after Preview -> Edit remount")
 	}
 }

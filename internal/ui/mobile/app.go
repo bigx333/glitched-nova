@@ -77,8 +77,9 @@ type Shell struct {
 	ChatScroll              *ui.ScrollState
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
-	// markdownColors are the custom colors MarkdownOpts.Theme was made
-	// with, and markdownRev counts their changes, which remake the views.
+	// markdownDark and markdownColors record the appearance and custom colors
+	// MarkdownOpts.Theme was made with; markdownRev counts changes that remake views.
+	markdownDark   bool
 	markdownColors theme.Overrides
 	markdownRev    *ui.Signal[int]
 

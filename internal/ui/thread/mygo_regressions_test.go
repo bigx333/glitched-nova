@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"strings"
@@ -170,4 +171,20 @@ func TestChatMarkdownFollowsAppearance(t *testing.T) {
 	if after := codeSurface(); after == before {
 		t.Fatalf("code surface stayed %v after new custom colors", after)
 	}
+
+	// Applying many distinct custom dark themes must keep dark markdown colors
+	// without exhausting MyGo's process-wide LightDark pair table.
+	for i := range 120 {
+		st.ApplyThemePreset(theme.Preset{
+			ID:         fmt.Sprintf("custom-studio-%d", i),
+			Appearance: "dark",
+			AccentHex:  fmt.Sprintf("#%02x%02x%02x", 80+i, 180-i, 100+i),
+			BgHex:      fmt.Sprintf("#%02x%02x%02x", 16+i%32, 18+i/2, 26+i%64),
+			SurfaceHex: fmt.Sprintf("#%02x%02x%02x", 24+i%64, 26+i/2, 34+i%64),
+		})
+		tt.SetDark(true)
+		tt.Frame()
+	}
+	tt.Advance(time.Second)
+	check(true)
 }

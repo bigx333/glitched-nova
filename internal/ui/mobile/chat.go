@@ -123,18 +123,24 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	s.ensureMarkdownLinks(st)
 	s.MarkdownOpts.CodeBlock = mobileCodeBlock
 
-	// Markdown views take their theme as they mount. Its colors follow Light
-	// and Dark by themselves; new custom colors remake the views.
-	ui.Watch(func() theme.Overrides {
+	// Markdown views take their theme as they mount. Rebuild options and
+	// remount views when appearance or custom colors change, using concrete
+	// palette colors so repeated custom themes never exhaust LightDark pairs.
+	type mdThemeKey struct {
+		dark bool
+		ov   theme.Overrides
+	}
+	ui.Watch(func() mdThemeKey {
 		_ = st.Track(state.DomainTheme)
-		return st.ThemeColors()
-	}, func(ov, _ theme.Overrides) {
-		if s.MarkdownOpts.Theme != nil && ov == s.markdownColors {
+		return mdThemeKey{dark: theme.Current().Dark, ov: st.ThemeColors()}
+	}, func(k, _ mdThemeKey) {
+		if s.MarkdownOpts.Theme != nil && k.dark == s.markdownDark && k.ov == s.markdownColors {
 			return
 		}
 		remake := s.MarkdownOpts.Theme != nil
-		s.markdownColors = ov
-		s.MarkdownOpts.Theme = mobileMarkdownTheme(theme.PaletteFor(false, ov), theme.PaletteFor(true, ov))
+		s.markdownDark = k.dark
+		s.markdownColors = k.ov
+		s.MarkdownOpts.Theme = mobileMarkdownTheme(theme.PaletteFor(k.dark, k.ov))
 		if remake {
 			s.markdownRev.Set(s.markdownRev.Peek() + 1)
 		}
@@ -354,55 +360,44 @@ func (s *Shell) markdownView(view func(*markdown.Options)) {
 // mobileMarkdownTheme is chat prose on the phone: the Prose step, headings on
 // the phone scale, quiet inline code, code one step below the screen, and
 // tables and quotes drawn with hairlines.
-func mobileMarkdownTheme(light, dark theme.Palette) *markdown.Theme {
-	// Each color is a Light/Dark pair, so a mounted view follows the
-	// appearance.
-	ld := func(pick func(theme.Palette) mygostyle.Color) mygostyle.Color {
-		return mygostyle.LightDark(pick(light), pick(dark))
-	}
-	text := ld(func(p theme.Palette) mygostyle.Color { return p.TextSecondary })
-	strong := ld(func(p theme.Palette) mygostyle.Color { return p.Text })
-	muted := ld(func(p theme.Palette) mygostyle.Color { return p.TextMuted })
-	hover := ld(func(p theme.Palette) mygostyle.Color { return p.Hover })
-	codeBg := ld(func(p theme.Palette) mygostyle.Color { return p.CodeBg })
-	hairline := ld(func(p theme.Palette) mygostyle.Color { return p.Hairline })
+func mobileMarkdownTheme(p theme.Palette) *markdown.Theme {
 	prose := typeScale[Prose]
 	th := &markdown.Theme{
 		FontSize:            prose.Size,
 		LineHeight:          prose.LineHeight,
-		Text:                text,
-		Muted:               muted,
-		Link:                ld(func(p theme.Palette) mygostyle.Color { return p.TextLink }),
-		Strong:              strong,
-		Code:                strong,
-		CodeBackground:      hover,
+		Text:                p.TextSecondary,
+		Muted:               p.TextMuted,
+		Link:                p.TextLink,
+		Strong:              p.Text,
+		Code:                p.Text,
+		CodeBackground:      p.Hover,
 		CodeSize:            typeScale[Mono].Size / prose.Size,
-		CodeBlockBackground: codeBg,
-		CodeBlockBorder:     codeBg,
+		CodeBlockBackground: p.CodeBg,
+		CodeBlockBorder:     p.CodeBg,
 		CodeBlockRadius:     RadiusControl,
 		ItemSpacing:         0.4,
 		ListIndent:          1.5,
-		QuoteBar:            ld(func(p theme.Palette) mygostyle.Color { return p.BorderStrong }),
-		QuoteText:           text,
+		QuoteBar:            p.BorderStrong,
+		QuoteText:           p.TextSecondary,
 		QuoteBarWidth:       2,
 		Alerts: [5]mygostyle.Color{
-			ld(func(p theme.Palette) mygostyle.Color { return p.InfoInk }),
-			ld(func(p theme.Palette) mygostyle.Color { return p.SuccessInk }),
-			ld(func(p theme.Palette) mygostyle.Color { return p.AccentInk }),
-			ld(func(p theme.Palette) mygostyle.Color { return p.WarningInk }),
-			ld(func(p theme.Palette) mygostyle.Color { return p.DangerInk }),
+			p.InfoInk,
+			p.SuccessInk,
+			p.AccentInk,
+			p.WarningInk,
+			p.DangerInk,
 		},
-		Rule:        hairline,
-		TableBorder: hairline,
-		TableHeader: hover,
-		Checkbox:    ld(func(p theme.Palette) mygostyle.Color { return p.Accent }),
+		Rule:        p.Hairline,
+		TableBorder: p.Hairline,
+		TableHeader: p.Hover,
+		Checkbox:    p.Accent,
 	}
 	for i, ts := range [6]TextStyle{SheetTitle, NavTitle, RowTitle, RowTitle, RowTitle, RowTitle} {
 		h := typeScale[ts]
-		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: mygostyle.Weight(600), Color: strong, Top: 1.2, Bottom: 0.4}
+		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: mygostyle.Weight(600), Color: p.Text, Top: 1.2, Bottom: 0.4}
 	}
 	th.Headings[3].Weight, th.Headings[4].Weight, th.Headings[5].Weight = 500, 500, 500
-	th.Headings[5].Color = muted
+	th.Headings[5].Color = p.TextMuted
 	return th
 }
 

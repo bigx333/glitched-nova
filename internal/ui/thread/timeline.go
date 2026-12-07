@@ -66,8 +66,9 @@ type chatViewState struct {
 	MarkdownOpts      *markdown.Options
 	UserMarkdownOpts  *markdown.Options
 	UserMarkdown      state.UserMarkdownCache
-	// MarkdownColors are the custom colors MarkdownOpts were made with, and
-	// MarkdownRev counts their changes, which remake the Markdown views.
+	// MarkdownDark and MarkdownColors record the appearance and custom colors
+	// MarkdownOpts were made with; MarkdownRev counts changes that remake views.
+	MarkdownDark      bool
 	MarkdownColors    theme.Overrides
 	MarkdownRev       *ui.Signal[int]
 	NotifPreviews     state.PlainPreviewCache
@@ -224,22 +225,28 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 
-	// Markdown views take their theme as they mount. Its colors follow Light
-	// and Dark by themselves; new custom colors remake the views.
-	ui.Watch(func() theme.Overrides {
+	// Markdown views take their theme as they mount. Rebuild options and
+	// remount views when appearance or custom colors change, using concrete
+	// palette colors so repeated custom themes never exhaust LightDark pairs.
+	type mdThemeKey struct {
+		dark bool
+		ov   theme.Overrides
+	}
+	ui.Watch(func() mdThemeKey {
 		st.Track(state.DomainTheme)
-		return st.ThemeColors()
-	}, func(ov, _ theme.Overrides) {
-		if ts.MarkdownOpts != nil && ov == ts.MarkdownColors {
+		return mdThemeKey{dark: theme.Current().Dark, ov: st.ThemeColors()}
+	}, func(k, _ mdThemeKey) {
+		if ts.MarkdownOpts != nil && k.dark == ts.MarkdownDark && k.ov == ts.MarkdownColors {
 			return
 		}
 		remake := ts.MarkdownOpts != nil
-		ts.MarkdownColors = ov
-		light, dark := theme.PaletteFor(false, ov), theme.PaletteFor(true, ov)
-		ts.MarkdownOpts = buildMarkdownOptions(st, threadID, light, dark, c)
+		ts.MarkdownDark = k.dark
+		ts.MarkdownColors = k.ov
+		p := theme.PaletteFor(k.dark, k.ov)
+		ts.MarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
 		// User bubbles sit on the card, so their prose reads at Text rank.
-		ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, light, dark, c)
-		ts.UserMarkdownOpts.Theme.Text = mygostyle.LightDark(light.Text, dark.Text)
+		ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
+		ts.UserMarkdownOpts.Theme.Text = p.Text
 		if remake {
 			ts.MarkdownRev.Set(ts.MarkdownRev.Peek() + 1)
 		}
@@ -732,47 +739,38 @@ func chatMarkdown(ts *chatViewState, user bool, view func(*markdown.Options)) {
 func buildMarkdownOptions(
 	st *state.AppState,
 	threadID string,
-	light, dark theme.Palette,
+	p theme.Palette,
 	c *ui.Context,
 ) *markdown.Options {
 	// Chat prose: the Prose step of the type scale, headings on the scale
 	// above it, quiet inline code, code one step below the panel, and
-	// tables and quotes drawn with hairlines and tone bars. Each color is
-	// a Light/Dark pair, so a mounted view follows the appearance.
-	ld := func(pick func(theme.Palette) mygostyle.Color) mygostyle.Color {
-		return mygostyle.LightDark(pick(light), pick(dark))
-	}
+	// tables and quotes drawn with hairlines and tone bars.
 	prose := theme.Prose.Spec()
 	def := markdown.DefaultTheme(c.Theme())
 	def.FontSize = prose.Size
 	def.LineHeight = prose.LineHeight
-	def.Text = ld(func(p theme.Palette) mygostyle.Color { return p.TextSecondary })
-	def.Muted = ld(func(p theme.Palette) mygostyle.Color { return p.TextMuted })
-	def.Link = ld(func(p theme.Palette) mygostyle.Color { return p.TextLink })
-	def.Strong = ld(func(p theme.Palette) mygostyle.Color { return p.Text })
+	def.Text = p.TextSecondary
+	def.Muted = p.TextMuted
+	def.Link = p.TextLink
+	def.Strong = p.Text
 	def.Code = def.Strong
-	def.CodeBackground = ld(func(p theme.Palette) mygostyle.Color { return p.Hover })
+	def.CodeBackground = p.Hover
 	def.CodeSize = theme.Mono.Spec().Size / prose.Size
-	def.CodeBlockBackground = ld(func(p theme.Palette) mygostyle.Color { return p.CodeBg })
-	def.CodeBlockBorder = mygostyle.LightDark(light.Hairline, dark.CodeBg)
+	def.CodeBlockBackground = p.CodeBg
+	def.CodeBlockBorder = p.Hairline
+	if p.Dark {
+		def.CodeBlockBorder = p.CodeBg
+	}
 	def.CodeBlockRadius = theme.CardRadius
 	def.ItemSpacing = 0.4
 	def.ListIndent = 1.5
-	def.QuoteBar = ld(func(p theme.Palette) mygostyle.Color { return p.BorderStrong })
+	def.QuoteBar = p.BorderStrong
 	def.QuoteText = def.Text
 	def.QuoteBarWidth = 2
-	for i, pick := range [5]func(theme.Palette) mygostyle.Color{
-		func(p theme.Palette) mygostyle.Color { return p.InfoInk },
-		func(p theme.Palette) mygostyle.Color { return p.SuccessInk },
-		func(p theme.Palette) mygostyle.Color { return p.AccentInk },
-		func(p theme.Palette) mygostyle.Color { return p.WarningInk },
-		func(p theme.Palette) mygostyle.Color { return p.DangerInk },
-	} {
-		def.Alerts[i] = ld(pick)
-	}
-	def.Rule = ld(func(p theme.Palette) mygostyle.Color { return p.Hairline })
+	def.Alerts = [5]mygostyle.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk}
+	def.Rule = p.Hairline
 	def.TableBorder = def.Rule
-	def.Checkbox = ld(func(p theme.Palette) mygostyle.Color { return p.Accent })
+	def.Checkbox = p.Accent
 	for i, style := range [6]theme.TextStyle{theme.Heading, theme.Title, theme.Prose, theme.Prose, theme.Prose, theme.Prose} {
 		h := style.Spec()
 		def.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: def.Strong, Top: 1.4, Bottom: 0.4}
