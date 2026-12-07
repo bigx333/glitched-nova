@@ -1,6 +1,7 @@
 package shell_test
 
 import (
+	"context"
 	"image"
 	"image/png"
 	"os"
@@ -52,6 +53,8 @@ func captainRow(t *testing.T, capStatus protocol.ThreadStatus, roster, crewThrea
 	}, 1280, 800)
 	tt.SetDark(true)
 	settleFrame(tt)
+	// Every Captain-row test ends with the reactive hygiene checks clean.
+	t.Cleanup(func() { assertReactiveClean(t, tt) })
 	frames := func() int { return tt.Stats().Frames }
 	return st, tt, pal, frames
 }
@@ -271,5 +274,45 @@ func TestCaptainRowProofShots(t *testing.T) {
 	} {
 		_, tt, _, _ := captainRow(t, tc.cap, tc.roster, nil, tc.mutate)
 		saveCapRowProof(t, tt, tc.name+".png")
+	}
+}
+
+// crewListCounter counts captain.crewList calls, so a test can prove the
+// sidebar never fetches rosters while rendering.
+type crewListCounter struct {
+	state.BaseBackend
+	calls int
+}
+
+func (b *crewListCounter) Call(_ context.Context, method string, _, _ any) error {
+	if method == protocol.MethodCaptainCrewList {
+		b.calls++
+	}
+	return state.ErrBackendUnavailable
+}
+
+// Rosters arrive from the hint refresher, outside render. Applying one must
+// wake the already-built Captain row with no extra subscription, leave the
+// reactive hygiene checks clean, and rendering must never fetch a roster.
+func TestCaptainRowWakesOnRosterApplyAndNeverFetchesWhileRendering(t *testing.T) {
+	be := &crewListCounter{}
+	st, tt, _, frames := captainRow(t, protocol.ThreadStatusIdle, idleRoster(), nil, func(st *state.AppState) {
+		st.Backend = be
+	})
+	if got := capSubtitle(t, tt); got != "3 crew" {
+		t.Fatalf("subtitle = %q, want %q", got, "3 crew")
+	}
+	assertNoIdleRepaint(t, tt, frames)
+
+	roster := idleRoster()
+	roster[1].Status = protocol.ThreadStatusWorking
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap-1": roster})
+	settleFrame(tt)
+	if got := capSubtitle(t, tt); got != "3 crew · 1 working" {
+		t.Fatalf("after roster apply subtitle = %q, want %q", got, "3 crew · 1 working")
+	}
+	assertReactiveClean(t, tt)
+	if be.calls != 0 {
+		t.Fatalf("rendering called captain.crewList %d times", be.calls)
 	}
 }
