@@ -35,7 +35,7 @@ type LaunchConfig struct {
 //   - Row 2: Host, Project (with folded "+ Add project…"), Run on, and Branch pills
 //     (plus an inline custom worktree path row when chosen).
 //
-// Updated values are written back into *cfg on every frame. Changing the Access
+// Updated values are written back into *cfg reactively. Changing the Access
 // picker here never mutates global AppPreferences.DefaultPermissions.
 func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig, defaultPerm protocol.PermissionMode) {
 	c := ui.Current()
@@ -46,128 +46,131 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		keyPrefix = "launch"
 	}
 
-	p := threadPalette(st)
 	reduceMotion := c.Preferences().ReduceMotion
+	requireProject := cfg != nil && cfg.RequireProject
+	hidePerm := cfg != nil && cfg.HidePermissionPicker
+
+	cs := newLaunchComposerState(st, cfg, defaultPerm, requireProject, hidePerm)
+	if hid := cs.HostID.Peek(); hid != "" {
+		c.Post(func() { ensureHostProvidersLoaded(st, cs, hid) })
+	}
+
+	syncCfg := func() {
+		if cfg == nil {
+			return
+		}
+		cfg.HostID = cs.HostID.Peek()
+		cfg.ProjectID = cs.ProjectID.Peek()
+		cfg.RunOn = cs.RunOn.Peek()
+		cfg.WorktreePath = cs.WorktreePath.Peek()
+		cfg.Branch = ui.Untrack(func() string { return currentHomeBranchState(st, cs).Branch })
+		if cfg.ProjectID == "" {
+			if requireProject {
+				cfg.RunOn = ""
+			} else {
+				cfg.RunOn = "scratch"
+			}
+			cfg.WorktreePath = ""
+			cfg.Branch = ""
+		} else if cfg.RunOn == "" || cfg.RunOn == "scratch" {
+			cfg.RunOn = "worktree"
+		}
+		cfg.ProviderID = cs.ProviderID.Peek()
+		cfg.ModelID = cs.ModelID.Peek()
+		cfg.Effort = cs.Effort.Peek()
+		cfg.Speed = cs.Speed.Peek()
+		if hidePerm {
+			cfg.PermissionMode = protocol.PermissionFullAccess
+		} else {
+			cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode.Peek())
+		}
+	}
+	syncCfg()
+
+	type launchSyncKey struct {
+		dataVer  uint64
+		hostID   string
+		projID   string
+		runOn    string
+		wtPath   string
+		branch   string
+		branchRv uint64
+		provID   string
+		modelID  string
+		effort   protocol.ReasoningEffort
+		speed    protocol.ModelSpeed
+		perm     protocol.PermissionMode
+	}
+	ui.Watch(func() launchSyncKey {
+		return launchSyncKey{
+			dataVer:  st.Track(state.DomainData, state.DomainThreads),
+			hostID:   cs.HostID.Get(),
+			projID:   cs.ProjectID.Get(),
+			runOn:    cs.RunOn.Get(),
+			wtPath:   cs.WorktreePath.Get(),
+			branch:   cs.Branch.Get(),
+			branchRv: cs.BranchRev.Get(),
+			provID:   cs.ProviderID.Get(),
+			modelID:  cs.ModelID.Get(),
+			effort:   cs.Effort.Get(),
+			speed:    cs.Speed.Get(),
+			perm:     cs.PermissionMode.Get(),
+		}
+	}, func(_, _ launchSyncKey) {
+		resolveComposerDefaults(cs, st, "")
+		if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {
+			selectHomeHost(st, cs, hid)
+		}
+		hostProjects := st.ProjectsForHost(cs.HostID.Peek())
+		if pid := cs.ProjectID.Peek(); pid != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == pid }) {
+			cs.ProjectID.Set("")
+			cs.WorktreePath.Set("")
+			cs.UserPickedBranch = false
+		}
+		if cs.ProjectID.Peek() == "" && len(hostProjects) > 0 && (requireProject || !cs.SkipProjectSetup.Peek()) {
+			cs.ProjectID.Set(hostProjects[0].ID)
+			cs.SkipProjectSetup.Set(false)
+			cs.UserPickedBranch = false
+		}
+		if cs.ProjectID.Peek() == "" {
+			if requireProject {
+				cs.RunOn.Set("")
+			} else {
+				cs.RunOn.Set("scratch")
+			}
+			cs.WorktreePath.Set("")
+		} else if r := cs.RunOn.Peek(); r == "" || r == "scratch" {
+			cs.RunOn.Set("worktree")
+		}
+		if hidePerm {
+			cs.PermissionMode.Set(protocol.PermissionFullAccess)
+			cs.UserPickedPerm = true
+		}
+		syncCfg()
+	})
 
 	root := ui.Column().Key(keyPrefix+"-launch-pickers").
 		Style(s.Width(s.Fill), s.Gap(8))
 
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	cs := ui.Local(root, composerStateKey{}, func() composerState {
-		return composerState{}
-	})
-	cs.SkipPersistDefaultPerm = true
-	requireProject := cfg != nil && cfg.RequireProject
-	cs.RequireProject = requireProject
-	if requireProject {
-		cs.SkipProjectSetup = false
-	}
-
-	firstInit := !cs.Initialized
-	resolveComposerDefaults(cs, st, "")
-	if firstInit {
-		if defaultPerm != "" {
-			cs.PermissionMode = normalizePermissionMode(defaultPerm)
-			cs.UserPickedPerm = true
-		}
-		if cfg != nil {
-			if hid := strings.TrimSpace(cfg.HostID); hid != "" {
-				selectHomeHost(st, cs, hid)
-			}
-			if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
-				cs.ProjectID = pid
-				cs.SkipProjectSetup = false
-			}
-			if ro := strings.TrimSpace(cfg.RunOn); ro != "" && (!requireProject || ro != "scratch") {
-				cs.RunOn = ro
-			}
-			if wt := strings.TrimSpace(cfg.WorktreePath); wt != "" {
-				cs.WorktreePath = wt
-			}
-			if br := strings.TrimSpace(cfg.Branch); br != "" {
-				cs.Branch = br
-				cs.UserPickedBranch = true
-			}
-			if prov := strings.TrimSpace(cfg.ProviderID); prov != "" {
-				cs.ProviderID = prov
-				cs.UserPickedModel = true
-			}
-			if mod := strings.TrimSpace(cfg.ModelID); mod != "" {
-				cs.ModelID = mod
-				cs.UserPickedModel = true
-			}
-			if cfg.Effort != "" {
-				cs.Effort = cfg.Effort
-			}
-			if cfg.Speed != "" {
-				cs.Speed = cfg.Speed
-				cs.UserPickedSpeed = true
-			}
-			if cfg.PermissionMode != "" {
-				cs.PermissionMode = normalizePermissionMode(cfg.PermissionMode)
-				cs.UserPickedPerm = true
-			}
-		}
-	} else if cfg != nil && cs.ProjectID == "" {
-		if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
-			cs.ProjectID = pid
-			cs.SkipProjectSetup = false
-			cs.Branch = strings.TrimSpace(cfg.Branch)
-			cs.UserPickedBranch = cs.Branch != ""
-			if ro := strings.TrimSpace(cfg.RunOn); ro != "" && (!requireProject || ro != "scratch") {
-				cs.RunOn = ro
-			}
-		}
-	}
-
-	if cs.HostID != "" && st.NormalizeLaunchHostID(cs.HostID) != cs.HostID {
-		selectHomeHost(st, cs, cs.HostID)
-	}
-
-	// Keep selected project synced to the active host's projects (same as HomeView).
-	hostProjects := st.ProjectsForHost(cs.HostID)
-	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {
-		cs.ProjectID = ""
-		cs.WorktreePath = ""
-		cs.UserPickedBranch = false
-	}
-	if cs.ProjectID == "" && len(hostProjects) > 0 && (requireProject || !cs.SkipProjectSetup) {
-		cs.ProjectID = hostProjects[0].ID
-		cs.SkipProjectSetup = false
-		cs.UserPickedBranch = false
-	}
-	if cs.ProjectID == "" {
-		if requireProject {
-			cs.RunOn = ""
-		} else {
-			cs.RunOn = "scratch"
-		}
-		cs.WorktreePath = ""
-	} else if cs.RunOn == "" || cs.RunOn == "scratch" {
-		cs.RunOn = "worktree"
-	}
-
-	hidePerm := cfg != nil && cfg.HidePermissionPicker
-	if hidePerm {
-		cs.PermissionMode = protocol.PermissionFullAccess
-		cs.UserPickedPerm = true
-	}
-
 	root.Children(func() {
 		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | optional Access Picker
-		bar := theme.CardSurface(ui.Row().Key(keyPrefix+"-launch-bar"), p).
-			FillWidth().
-			Padding(theme.Space4, theme.Space6).
-			AlignItems(s.Center).
-			Wrap().
-			Gap(theme.Space2)
+		bar := theme.CardSurface(ui.Row().Key(keyPrefix+"-launch-bar"), theme.Palette{}).
+			Style(
+				s.Width(s.Fill),
+				s.Padding(theme.Space4, theme.Space6),
+				s.Align(s.Center),
+				s.Wrap(true),
+				s.Gap(theme.Space2),
+			)
 
 		if !hidePerm {
-			fxMode := cs.AccessChangedMode
-			if fxMode == "" {
-				fxMode = cs.PermissionMode
-			}
-			ApplyAccessEffects(bar, fxMode, cs.AccessChangedAt, reduceMotion)
+			applyAccessEffects(bar, func() protocol.PermissionMode {
+				m := cs.AccessChangedMode.Get()
+				if m == "" {
+					m = cs.PermissionMode.Get()
+				}
+				return m
+			}, cs.AccessChangedAt.Get, func() bool { return reduceMotion }, nil)
 		}
 
 		bar.Children(func() {
@@ -180,32 +183,130 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		// Row 2: Exact reused Host, Project (+ Add project…), Run on, and Branch pills
 		renderHomeControlBar(st, cs, keyPrefix)
 	})
+}
 
+func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm protocol.PermissionMode, requireProject, hidePerm bool) *composerState {
+	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, "")
+	userPickedPerm := snap.UserPickedPerm
+	userPickedSpeed := snap.UserPickedSpeed
+	skipProjectSetup := false
+	wtPath := ""
+	userPickedBranch := false
+
+	if defaultPerm != "" {
+		snap.PermissionMode = normalizePermissionMode(defaultPerm)
+		userPickedPerm = true
+	}
 	if cfg != nil {
-		cfg.HostID = cs.HostID
-		cfg.ProjectID = cs.ProjectID
-		cfg.RunOn = cs.RunOn
-		cfg.WorktreePath = cs.WorktreePath
-		cfg.Branch = currentHomeBranchState(st, cs).Branch
-		if cfg.ProjectID == "" {
-			if requireProject {
-				cfg.RunOn = ""
-			} else {
-				cfg.RunOn = "scratch"
-			}
-			cfg.WorktreePath = ""
-			cfg.Branch = ""
-		} else if cfg.RunOn == "" || cfg.RunOn == "scratch" {
-			cfg.RunOn = "worktree"
+		if hid := strings.TrimSpace(cfg.HostID); hid != "" {
+			snap.HostID = st.NormalizeLaunchHostID(hid)
 		}
-		cfg.ProviderID = cs.ProviderID
-		cfg.ModelID = cs.ModelID
-		cfg.Effort = cs.Effort
-		cfg.Speed = cs.Speed
-		if hidePerm {
-			cfg.PermissionMode = protocol.PermissionFullAccess
-		} else {
-			cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode)
+		if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
+			snap.ProjectID = pid
+			skipProjectSetup = false
+		}
+		if ro := strings.TrimSpace(cfg.RunOn); ro != "" && (!requireProject || ro != "scratch") {
+			snap.RunOn = ro
+		}
+		if wt := strings.TrimSpace(cfg.WorktreePath); wt != "" {
+			wtPath = wt
+		}
+		if br := strings.TrimSpace(cfg.Branch); br != "" {
+			snap.Branch = br
+			userPickedBranch = true
+		}
+		if prov := strings.TrimSpace(cfg.ProviderID); prov != "" {
+			snap.ProviderID = prov
+			snap.UserPickedModel = true
+		}
+		if mod := strings.TrimSpace(cfg.ModelID); mod != "" {
+			snap.ModelID = mod
+			snap.UserPickedModel = true
+		}
+		if cfg.Effort != "" {
+			snap.Effort = cfg.Effort
+		}
+		if cfg.Speed != "" {
+			snap.Speed = cfg.Speed
+			userPickedSpeed = true
+		}
+		if cfg.PermissionMode != "" {
+			snap.PermissionMode = normalizePermissionMode(cfg.PermissionMode)
+			userPickedPerm = true
 		}
 	}
+
+	if snap.HostID != "" {
+		snap.HostID = st.NormalizeLaunchHostID(snap.HostID)
+	}
+	hostProjects := st.ProjectsForHost(snap.HostID)
+	if snap.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == snap.ProjectID }) {
+		snap.ProjectID = ""
+		wtPath = ""
+		userPickedBranch = false
+	}
+	if snap.ProjectID == "" && len(hostProjects) > 0 && (requireProject || !skipProjectSetup) {
+		snap.ProjectID = hostProjects[0].ID
+		skipProjectSetup = false
+		userPickedBranch = false
+	}
+	if snap.ProjectID == "" {
+		if requireProject {
+			snap.RunOn = ""
+		} else {
+			snap.RunOn = "scratch"
+		}
+		wtPath = ""
+	} else if snap.RunOn == "" || snap.RunOn == "scratch" {
+		snap.RunOn = "worktree"
+	}
+
+	// Align model/speed with host providers when host was overridden in cfg.
+	groups := groupedProvidersForHost(st, snap.HostID)
+	if len(groups) > 0 && !modelExistsInGroups(groups, snap.ProviderID, snap.ModelID) {
+		snap.UserPickedModel = false
+		if pid, mid, ok := pickDefaultProviderModel(groups, snap.ProviderID); ok {
+			snap.ProviderID = pid
+			snap.ModelID = mid
+		}
+	} else if len(groups) == 0 && st.IsCloudProviderHost(snap.HostID) && snap.ProviderID != "" && !state.IsSandboxCompatibleProvider(snap.ProviderID) {
+		snap.UserPickedModel = false
+		snap.ProviderID = ""
+		snap.ModelID = ""
+	}
+	if snap.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, snap.ProviderID, snap.ModelID) {
+		if !slices.Contains(supportedSpeedsForModel(groups, snap.ProviderID, snap.ModelID), snap.Speed) {
+			snap.Speed = protocol.ModelSpeedStandard
+		}
+	}
+
+	if hidePerm {
+		snap.PermissionMode = protocol.PermissionFullAccess
+		userPickedPerm = true
+	}
+
+	cs := &composerState{
+		Initialized:            snap.Initialized,
+		UserPickedModel:        snap.UserPickedModel,
+		UserPickedPerm:         userPickedPerm,
+		UserPickedSpeed:        userPickedSpeed,
+		SkipPersistDefaultPerm: true,
+		UserPickedBranch:       userPickedBranch,
+		ProviderID:             ui.NewSignal(snap.ProviderID),
+		ModelID:                ui.NewSignal(snap.ModelID),
+		Effort:                 ui.NewSignal(snap.Effort),
+		Speed:                  ui.NewSignal(snap.Speed),
+		PermissionMode:         ui.NewSignal(snap.PermissionMode),
+		FolderID:               ui.NewSignal(snap.FolderID),
+		TagIDs:                 ui.NewSignalFunc(snap.TagIDs, slices.Equal),
+		HostID:                 ui.NewSignal(snap.HostID),
+		ProjectID:              ui.NewSignal(snap.ProjectID),
+		RunOn:                  ui.NewSignal(snap.RunOn),
+		WorktreePath:           ui.NewSignal(wtPath),
+		Branch:                 ui.NewSignal(snap.Branch),
+		SkipProjectSetup:       ui.NewSignal(skipProjectSetup),
+		RequireProject:         ui.NewSignal(requireProject),
+	}
+	cs.initSignals()
+	return cs
 }

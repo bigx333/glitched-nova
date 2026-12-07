@@ -26,20 +26,10 @@ const (
 	effortGlowRadius = 26
 )
 
-// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
-// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
 var (
 	// effortSnap carries the effort thumb to its level: a spring without bounce
 	// that inherits release velocity after a pointer drag.
 	effortSnap = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond}}
-
-	// effortRiseIn brings the active effort level label in from 8 DIPs below.
-	effortRiseIn = ui.ElementTransition{
-		Colors:   true,
-		Duration: 200 * time.Millisecond,
-		Ease:     theme.EaseOut,
-		Enter:    &ui.Motion{Y: 8},
-	}
 
 	// effortStops is the effort track spectrum, shared with the phone UI.
 	effortStops = theme.EffortSpectrum
@@ -74,16 +64,18 @@ type effortInfo struct {
 }
 
 // effortSliderState stores per-slider pointer drag, arrival burst, and light
-// fibre animation state via ui.Local. All fields are plain Go values.
+// fibre animation state.
 type effortSliderState struct {
-	ids     string
-	held    bool
-	void    bool
-	pressAt float32
-	lastAt  float32
-	lock    int
-	maxAt   time.Time
-	flow    effortFlowState
+	ids      string
+	level    int
+	current  protocol.ReasoningEffort
+	held     bool
+	void     bool
+	pressAt  float32
+	lastAt   float32
+	lock     int
+	maxAtSig *ui.Signal[time.Time]
+	flow     effortFlowState
 }
 
 // effortFlowState is Glitched's light fibre state flowing through the filled
@@ -403,12 +395,18 @@ func drawEffortTrack(p *ui.Painter, r ui.Rect, pos float32, es []effortInfo, lev
 
 // renderPickerEffortGlow paints the conic effort border around the model
 // trigger button at High, Extra high, and Max effort when no speed mode is on.
-func renderPickerEffortGlow(btn ui.Element, effort effortInfo, hasSpeed bool) {
-	on := effort.glow
-	if hasSpeed {
-		on = 0
+// Must be called inside btn's Children closure.
+func renderPickerEffortGlow(btn ui.Element, effortFn func() effortInfo, hasSpeedFn func() bool) {
+	strength := func() float32 {
+		if hasSpeedFn != nil && hasSpeedFn() {
+			return 0
+		}
+		return effortFn().glow
 	}
-	theme.EffortGlow(btn, on, effort.id == protocol.EffortMax, effortGPUSeen.Load(), theme.ControlRadius)
+	spin := func() bool {
+		return effortFn().id == protocol.EffortMax
+	}
+	theme.EffortGlow(btn, strength, spin, effortGPUSeen.Load(), theme.ControlRadius)
 }
 
 // renderEffortSlider renders Glitched's exact Effort Slider section:
@@ -416,57 +414,79 @@ func renderPickerEffortGlow(btn ui.Element, effort effortInfo, hasSpeed bool) {
 // interactive draggable ui.SliderBase track with Oklab gradient + light fibre + Max burst,
 // and "Faster" / "Smarter" footer labels.
 func renderEffortSlider(
-
-	p theme.Palette,
+	pFn func() theme.Palette,
 	keyPrefix string,
-	es []effortInfo,
-	current protocol.ReasoningEffort,
+	esFn func() []effortInfo,
+	currentFn func() protocol.ReasoningEffort,
 	onSelect func(protocol.ReasoningEffort),
 	rightControls func(),
 ) {
 	c := ui.Current()
-	if len(es) == 0 {
+	reduceMotion := c.Preferences().ReduceMotion
+	initES := ui.Untrack(esFn)
+	if len(initES) == 0 {
 		return
 	}
-	reduceMotion := c.Preferences().ReduceMotion
-	level := effortLevelIndex(es, current)
-	last := len(es) - 1
+	initCur := ui.Untrack(currentFn)
+	initLevel := effortLevelIndex(initES, initCur)
 
-	// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-	box := ui.Column().Key(keyPrefix+"-effort-slider").
-		Style(style.Width(style.Fill), style.Gap(theme.Space8)).Padding(theme.Space12, theme.Space12, theme.Space12)
-
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	s := ui.Local(box, "effort-slider-state", func() effortSliderState {
-		return effortSliderState{lock: -1}
-	})
-
-	idParts := make([]string, len(es))
-	for i, e := range es {
+	idParts := make([]string, len(initES))
+	for i, e := range initES {
 		idParts[i] = string(e.id)
 	}
-	if k := strings.Join(idParts, " "); k != s.ids {
-		// If the model's effort list changed mid-drag, void the current press
-		// until released so it cannot pick an unrelated stop.
-		if s.ids != "" {
-			s.void = true
-		}
-		s.ids, s.held, s.lock = k, false, -1
+	s := &effortSliderState{
+		ids:      strings.Join(idParts, " "),
+		level:    initLevel,
+		current:  initCur,
+		lock:     -1,
+		maxAtSig: ui.NewSignal(time.Time{}),
 	}
+	v := ui.NewSignal(float64(initLevel))
+	posAnim := ui.NewAnimated(float32(initLevel), effortSnap)
+
+	box := ui.Column().Key(keyPrefix+"-effort-slider").
+		Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Padding(theme.Space12, theme.Space12, theme.Space12))
 
 	box.Children(func() {
 		// Header row: "Effort" + animated colored level label on the left,
 		// Spacer + conditional Fast/Superfast speed buttons on the right.
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-			theme.Label(theme.Caption, "Effort", p.TextMuted).SingleLine()
-			active := es[level]
-			lvlTxt := theme.SmallStrong.Apply(ui.Text(active.label).Key(keyPrefix+"-effort-lvl-"+string(active.id))).
-				TextColor(p.Tint(active.color).Ink).
-				Margin(0, 0, 0, theme.Space8).
-				SingleLine()
-			if !reduceMotion {
-				lvlTxt.Transition(effortRiseIn)
-			}
+			theme.Caption.Apply(ui.Text("Effort")).
+				Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+			ui.DynamicOn(func() string {
+				es := esFn()
+				if len(es) == 0 {
+					return ""
+				}
+				l := effortLevelIndex(es, currentFn())
+				return string(es[l].id)
+			}, func(id string) {
+				if id == "" {
+					return
+				}
+				es := ui.Untrack(esFn)
+				if len(es) == 0 {
+					return
+				}
+				active := es[effortLevelIndex(es, ui.Untrack(currentFn))]
+				lvlTxt := theme.SmallStrong.Apply(ui.Text(active.label).Key(keyPrefix+"-effort-lvl-"+string(active.id))).
+					Style(
+						style.TextColor(func() style.Color { return pFn().Tint(active.color).Ink }),
+						style.Margin(0, 0, 0, theme.Space8),
+						style.SingleLine(true),
+					)
+				if !reduceMotion {
+					lvlTxt.Style(
+						style.Enter(style.Opacity(0), style.Y(8)),
+						ui.Animate(&ui.Transition{
+							Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: theme.EaseOut},
+							Pose:      true,
+							Opacity:   true,
+							Colors:    true,
+						}),
+					)
+				}
+			})
 			ui.Spacer()
 			if rightControls != nil {
 				rightControls()
@@ -474,28 +494,36 @@ func renderEffortSlider(
 		})
 
 		// Interactive draggable SliderBase track.
-		v := float64(level)
-		steps := float32(max(last, 1))
-		// TODO(mygo 1.0): ui.SliderBase takes a signal in 1.0, not a pointer: keep v in a *ui.Signal and pass it
-		sb := ui.SliderBase(&v, 0, float64(steps), ui.SliderOptions{Step: 1}).Key(keyPrefix+"-effort-track").
+		hiFn := func() float64 {
+			return float64(max(len(esFn())-1, 1))
+		}
+		sb := ui.SliderBase(v, 0, hiFn, ui.SliderOptions{Step: 1}).Key(keyPrefix+"-effort-track").
 			Style(style.Width(style.Fill), style.Height(28), style.Cursor(style.CursorPointer)).Label("Effort")
 
 		setLevel := func(l int) {
+			es := esFn()
+			if len(es) == 0 {
+				return
+			}
+			last := len(es) - 1
 			l = min(max(l, 0), last)
-			if l == level && es[l].id == current {
+			if l == s.level && es[l].id == s.current {
 				return
 			}
 			haptic() // a tick on the trackpad at each step
 			if es[l].id == protocol.EffortMax {
-				s.maxAt = c.Now()
+				s.maxAtSig.Set(c.Now())
 			}
-			level = l
-			current = es[l].id
+			s.level = l
+			s.current = es[l].id
+			v.Set(float64(l))
 			if onSelect != nil {
 				onSelect(es[l].id)
 			}
-			// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
-			c.Invalidate()
+			if !s.held {
+				posAnim.Animate(float32(l), effortSnap)
+			}
+			sb.Repaint()
 		}
 
 		lock := func(l int) {
@@ -505,58 +533,113 @@ func renderEffortSlider(
 			}
 		}
 
-		var pos float32
-		// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-		held := sb.Pressed()
-		void := s.void
-		if !held {
-			s.void = false
+		type effortSyncKey struct {
+			ids     string
+			current protocol.ReasoningEffort
 		}
-		if w := sb.Bounds().W; held && !void && w > 2*effortStopInset {
-			// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
-			x, _, _ := sb.PointerPosition()
-			at := min(max((x-effortStopInset)/(w-2*effortStopInset)*steps, 0), float32(last))
+		ui.Watch(func() effortSyncKey {
+			es := esFn()
+			parts := make([]string, len(es))
+			for i, e := range es {
+				parts[i] = string(e.id)
+			}
+			return effortSyncKey{ids: strings.Join(parts, " "), current: currentFn()}
+		}, func(cur, _ effortSyncKey) {
+			es := esFn()
+			if len(es) == 0 {
+				return
+			}
+			if cur.ids != s.ids {
+				// If the model's effort list changed mid-drag, void the current press
+				// until released so it cannot pick an unrelated stop.
+				if s.ids != "" {
+					s.void = true
+				}
+				s.ids, s.held, s.lock = cur.ids, false, -1
+			}
+			level := effortLevelIndex(es, cur.current)
+			s.level = level
+			s.current = cur.current
+			v.Set(float64(level))
 			if !s.held {
-				s.held, s.pressAt, s.lock = true, at, -1
+				posAnim.Animate(float32(level), effortSnap)
 			}
-			s.lastAt = at
-			if nearest := float32(int(at + 0.5)); abs32(at-nearest) <= effortSnapZone {
-				lock(int(nearest))
-				at = nearest
+			sb.Repaint()
+		})
+
+		sb.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button != 0 && (ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove) {
+				return
 			}
-			// TODO(mygo 1.0): animations keyed on an element are gone: Jump, Velocity and Settled are methods of the *ui.Animated made once (see docs/ui/migration.md#animation)
-			pos = sb.Jump("pos", at)
-		} else {
-			if s.held {
-				// A click (pressed and released in place) snaps to the nearest stop.
-				s.held = false
-				if abs32(s.lastAt-s.pressAt) < 0.05 {
-					lock(int(s.lastAt + 0.5))
+			switch ev.Kind {
+			case ui.PointerPress, ui.PointerMove:
+				w := sb.Bounds().W
+				es := esFn()
+				last := len(es) - 1
+				steps := float32(max(last, 1))
+				if !s.void && w > 2*effortStopInset && len(es) > 0 {
+					at := min(max((ev.X-effortStopInset)/(w-2*effortStopInset)*steps, 0), float32(last))
+					if !s.held {
+						s.held, s.pressAt, s.lock = true, at, -1
+					}
+					s.lastAt = at
+					if nearest := float32(int(at + 0.5)); abs32(at-nearest) <= effortSnapZone {
+						lock(int(nearest))
+						at = nearest
+					}
+					posAnim.Jump(at)
+					sb.Repaint()
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				void := s.void
+				s.void = false
+				if s.held {
+					// A click (pressed and released in place) snaps to the nearest stop.
+					s.held = false
+					if !void && abs32(s.lastAt-s.pressAt) < 0.05 {
+						lock(int(s.lastAt + 0.5))
+					}
+					v.Set(float64(s.level))
+					posAnim.Animate(float32(s.level), effortSnap)
+					sb.Repaint()
 				}
 			}
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-			if sb.Changed() && !void {
-				setLevel(int(v + 0.5))
-			}
-			// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-			pos = sb.AnimateTo("pos", float32(level), effortSnap)
-		}
+		})
 
-		maxAt := s.maxAt
-		drawLevel := level
-		trackBg := p.Text.Alpha(0.08)
-		stopMuted := p.Text.Alpha(0.25)
+		sb.OnChange(func() {
+			if !s.held && !s.void {
+				setLevel(int(v.Peek() + 0.5))
+			}
+		})
+
+		ui.Effect(func() {
+			posAnim.Get()
+			s.maxAtSig.Get()
+			pFn()
+			esFn()
+			currentFn()
+			sb.Repaint()
+		})
+
 		sb.Draw(func(painter *ui.Painter, r ui.Rect) {
 			effortGPUSeen.Store(painter.Accelerated())
-			if drawEffortTrack(painter, r, pos, es, drawLevel, maxAt, &s.flow, reduceMotion, trackBg, stopMuted) {
+			es := ui.Untrack(esFn)
+			p := ui.Untrack(pFn)
+			level := effortLevelIndex(es, ui.Untrack(currentFn))
+			trackBg := p.Text.Alpha(0.08)
+			stopMuted := p.Text.Alpha(0.25)
+			pos := posAnim.Peek()
+			if drawEffortTrack(painter, r, pos, es, level, s.maxAtSig.Peek(), &s.flow, reduceMotion, trackBg, stopMuted) {
 				painter.AnimationFrame()
 			}
 		})
 
 		// Footer labels: "Faster" left-aligned, "Smarter" right-aligned.
 		ui.Row().Style(style.Width(style.Fill)).Children(func() {
-			theme.Label(theme.Caption, "Faster", p.TextFaint).Grow(1).SingleLine()
-			theme.Label(theme.Caption, "Smarter", p.TextFaint).SingleLine()
+			theme.Caption.Apply(ui.Text("Faster")).
+				Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.Grow(1), style.SingleLine(true))
+			theme.Caption.Apply(ui.Text("Smarter")).
+				Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.SingleLine(true))
 		})
 	})
 }

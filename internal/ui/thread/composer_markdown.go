@@ -22,7 +22,7 @@ type composerMarkdownPalette struct {
 	List     style.Color // list markers and task boxes
 }
 
-const composerMarkdownBold = 700
+const composerMarkdownBold style.Weight = 700
 
 func composerMarkdownPaletteFor(p theme.Palette) composerMarkdownPalette {
 	return composerMarkdownPalette{
@@ -61,7 +61,7 @@ type mdScanner struct {
 
 const mdMaxLinkDepth = 8
 
-func (s *mdScanner) add(layer, start, end int, color style.Color, weight int) {
+func (s *mdScanner) add(layer, start, end int, color style.Color, weight style.Weight) {
 	if end <= start {
 		return
 	}

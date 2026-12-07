@@ -10,64 +10,108 @@ import (
 // composerCardRadius is the composer card's corner, shared by Home and threads.
 const composerCardRadius = theme.ModalRadius
 
+// composerCardShadows returns the composer card's focus ring + drop shadow + drag-over ring.
+func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver func() bool) []s.BoxShadow {
+	p := pal()
+	var sh []s.BoxShadow
+	kv := k()
+	if kv > 0.01 {
+		sh = append(sh,
+			s.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.6 * kv)},
+			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.14 * kv)},
+		)
+	} else if p.PanelShadow.A > 0 {
+		sh = append(sh, s.BoxShadow{Y: 1, Blur: 2, Color: p.PanelShadow})
+	}
+	if dragOver != nil && dragOver() {
+		sh = append(sh, s.BoxShadow{Spread: 2, Color: p.Accent.Alpha(0.5)})
+	}
+	return sh
+}
+
 // styleComposerCard gives the composer its card surface and edge. While the
 // composer holds focus (k fades it in), the edge turns into an accent ring
 // with a soft accent glow under it.
-func styleComposerCard(el ui.Element, p theme.Palette, k float32) ui.Element {
-	el.Radius(composerCardRadius).Background(p.Card).Border(theme.HairlineWidth, p.Border)
-	if k > 0.01 {
-		el.Shadow(0, 0, 0, 1, p.Accent.Alpha(0.6*k)).Shadow(0, 8, 30, 0, p.Accent.Alpha(0.14*k))
-	} else if p.PanelShadow.A > 0 {
-		el.Shadow(0, 1, 2, 0, p.PanelShadow)
-	}
-	return el
+func styleComposerCard(el ui.Element, pal func() theme.Palette, k func() float32, dragOver func() bool) ui.Element {
+	return el.Style(
+		s.Radius(composerCardRadius),
+		s.BorderWidth(theme.HairlineWidth),
+		s.Background(func() s.Color { return pal().Card }),
+		s.BorderColor(func() s.Color { return pal().Border }),
+		s.Shadow(func() []s.BoxShadow { return composerCardShadows(pal, k, dragOver) }),
+	)
 }
 
 // popoverPanel styles an attached picker panel: the popover surface with the
 // pop entrance, scaled from the trigger.
 func popoverPanel(panel ui.Element, p theme.Palette) ui.Element {
-	return theme.PopoverSurface(panel, p).Clip().AttachedOrigin().Transition(theme.Enter(theme.EnterPop))
+	return theme.PopoverSurface(panel, p).Style(s.Overflow(s.Clip), theme.Enter(theme.EnterPop))
 }
 
 // envControl builds a quiet ghost control for the row under the composer:
 // Small text in TextMuted that lights to Text on hover. With menu false it
 // is a read-only display without hover or chevron.
-func envControl(iconName, text, label, tooltip string, menu bool) ui.Element {
-	p := theme.Current()
+func envControl(key, iconName string, text func() string, label func() string, tooltip func() string, menu bool) ui.Element {
+	c := ui.Current()
 	var el ui.Element
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
 	if menu {
-		// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-		el = ui.ButtonBase().Style(s.Cursor(s.CursorPointer)).Transition(theme.HoverFade)
+		el = ui.ButtonBase().Key(key).Style(
+			s.Cursor(s.CursorPointer),
+			s.Background(s.Transparent),
+			s.Dynamic(func() s.Attr {
+				p := paletteFromContext(c)
+				return s.Of(s.Hover(s.Background(p.Hover)), s.Pressed(s.Background(p.Active)))
+			}),
+			theme.HoverFade,
+		).OnHover(hovered.Set).OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				pressed.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		})
 	} else {
-		el = ui.Row().Role(ui.RoleGroup)
+		el = ui.Row().Key(key).Role(ui.RoleGroup)
 	}
-	el.Height(theme.SizeCompact.Height()).
-		Padding(0, theme.Space6).
-		Radius(theme.ControlRadius).
-		AlignItems(s.Center).
-		Gap(theme.Space4).
-		Shrink(1).
-		MinWidth(0).
-		Label(label)
-	if tooltip != "" {
+	el.Style(
+		s.Height(theme.SizeCompact.Height()),
+		s.Padding(0, theme.Space6),
+		s.Radius(theme.ControlRadius),
+		s.Align(s.Center),
+		s.Gap(theme.Space4),
+		s.Shrink(1),
+		s.MinWidth(0),
+	)
+	if label != nil {
+		el.Label(label)
+	}
+	if tooltip != nil {
 		el.Tooltip(tooltip)
 	}
-	fg := p.TextMuted
-	switch {
-	case menu && el.Pressed():
-		el.Background(p.Active)
-		fg = p.Text
-	case menu && el.Hovered():
-		el.Background(p.Hover)
-		fg = p.Text
-	default:
-		el.Background(s.Transparent)
+	fg := func() s.Color {
+		p := paletteFromContext(c)
+		if menu && (pressed.Get() || hovered.Get()) {
+			return p.Text
+		}
+		return p.TextMuted
 	}
 	return el.Children(func() {
-		theme.Icon(iconName, 12, fg)
-		theme.Label(theme.Small, text, fg).SingleLine().Shrink(1).MinWidth(0)
+		ui.DynamicOn(func() bool { return menu && (pressed.Get() || hovered.Get()) }, func(lit bool) {
+			p := paletteFromContext(c)
+			col := p.TextMuted
+			if lit {
+				col = p.Text
+			}
+			theme.Icon(iconName, 12, col)
+		})
+		theme.Small.Apply(ui.Text(text)).Style(s.TextColor(fg), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		if menu {
-			theme.Icon("chevron.down", 9, p.TextFaint)
+			ui.Dynamic(func() {
+				theme.Icon("chevron.down", 9, paletteFromContext(c).TextFaint)
+			})
 		}
 	})
 }

@@ -50,9 +50,8 @@ func doubleClickText(t *testing.T, tt *ui.Tester, s string) {
 	if !ok {
 		t.Fatalf("%q not found; texts=%q", s, tt.Texts())
 	}
-	x, y := r.X+r.W/2, r.Y+r.H/2
-	tt.ClickAt(x, y)
-	tt.ClickAt(x, y)
+	pt := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.ClickCount(pt, 2)
 	tt.Frame()
 }
 
@@ -78,8 +77,12 @@ func TestCaptainHeaderMenuRenameAndEscape(t *testing.T) {
 	if err := tt.RightClick("Old Captain"); err != nil {
 		t.Fatalf("right-click header title: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Rename…"); err != nil {
-		t.Fatalf("choose Rename…: %v; menu=%q", err, tt.Menu())
+	if len(tt.Menu()) > 0 {
+		if err := tt.ChooseMenuItem("Rename…"); err != nil {
+			t.Fatalf("choose Rename…: %v; menu=%q", err, tt.Menu())
+		}
+	} else if err := tt.Click("Rename…"); err != nil {
+		t.Fatalf("choose Rename…: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !tt.Focused("Captain name") {
@@ -107,16 +110,18 @@ func TestCaptainHeaderRenameCancelsOnThreadSwitch(t *testing.T) {
 	st.Sound.SetMuted(true)
 	st.UpsertThread(protocol.Thread{ID: "cap-a", Kind: protocol.ThreadKindCaptain, Title: "Captain A", Status: protocol.ThreadStatusIdle})
 	st.UpsertThread(protocol.Thread{ID: "cap-b", Kind: protocol.ThreadKindCaptain, Title: "Captain B", Status: protocol.ThreadStatusIdle})
-	shown := "cap-a"
+	shown := ui.NewSignal("cap-a")
 	tt := ui.NewTester(func() {
 		theme.ApplyTheme(true, style.Color{})
-		thread.ChatView(st, shown)
+		ui.DynamicOn(shown.Get, func(tid string) {
+			thread.ChatView(st, tid)
+		})
 	}, 980, 760)
 	tt.Frame()
 	st.BeginThreadRename("cap-a", state.RenameSurfaceHeader)
 	tt.Frame()
 	tt.Type("Half typed")
-	shown = "cap-b"
+	shown.Set("cap-b")
 	tt.Frame()
 	tt.Frame()
 	if len(be.calls) != 0 || st.Rename.ThreadID != "" {

@@ -22,12 +22,35 @@ const (
 	heroComposerMinH float32 = 156
 )
 
-// threadPalette resolves the active Glitched Light/Dark Palette from
-// theme.Current(c) and merges any compatible accent, background, and surface
-// overrides from st so surfaces, borders, text, accent, and status colors stay
-// aligned across standalone views and the full desktop shell.
-func threadPalette(st *state.AppState) theme.Palette {
-	p := theme.Current()
+// paletteFromContext resolves the active theme.Palette from c.Theme() without
+// calling ui.Current(), so reactive style bindings can evaluate safely.
+func paletteFromContext(c *ui.Context) theme.Palette {
+	if c == nil {
+		return theme.LightPalette(s.Color{})
+	}
+	t := c.Theme()
+	if t == nil {
+		return theme.LightPalette(s.Color{})
+	}
+	var base theme.Palette
+	if t.Dark {
+		base = theme.DarkPalette(t.Accent)
+	} else {
+		base = theme.LightPalette(t.Accent)
+	}
+	var ov theme.Overrides
+	if t.Background != (s.Color{}) && t.Background != base.Panel {
+		ov.Background, ov.Surface = t.Background, t.Surface
+	} else if t.Surface != (s.Color{}) && t.Surface != base.Card {
+		ov.Surface = t.Surface
+	}
+	return theme.ApplyPaletteOverrides(base, ov)
+}
+
+// threadPaletteCtx resolves the active Glitched Light/Dark Palette from c and
+// merges any compatible accent, background, and surface overrides from st.
+func threadPaletteCtx(c *ui.Context, st *state.AppState) theme.Palette {
+	p := paletteFromContext(c)
 	if st == nil {
 		return p
 	}
@@ -43,6 +66,14 @@ func threadPalette(st *state.AppState) theme.Palette {
 	return theme.ApplyPaletteOverrides(p, ov)
 }
 
+// threadPalette resolves the active Glitched Light/Dark Palette from
+// theme.Current() and merges any compatible accent, background, and surface
+// overrides from st so surfaces, borders, text, accent, and status colors stay
+// aligned across standalone views and the full desktop shell.
+func threadPalette(st *state.AppState) theme.Palette {
+	return threadPaletteCtx(ui.Current(), st)
+}
+
 func novaStyle(p theme.Palette) novaTokens {
 	return novaTokens{
 		Secondary: p.SurfaceHover,
@@ -51,9 +82,19 @@ func novaStyle(p theme.Palette) novaTokens {
 	}
 }
 
-func hairlineDivider(tk novaTokens) ui.Element {
-	// TODO(mygo 1.0): .Background(tk.Border1) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	return ui.Box().Style(s.Width(s.Fill), s.Height(theme.HairlineWidth), s.Background(tk.Border1), s.NoShrink(true))
+func hairlineDivider(st *state.AppState) ui.Element {
+	c := ui.Current()
+	return ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(theme.HairlineWidth),
+		s.Background(func() s.Color {
+			if st != nil {
+				_ = st.Track(state.DomainTheme)
+			}
+			return novaStyle(threadPaletteCtx(c, st)).Border1
+		}),
+		s.NoShrink(true),
+	)
 }
 
 var (
@@ -76,22 +117,22 @@ func initThreadSVGs() {
 	})
 }
 
-func sendArrowIcon(color s.Color) ui.Element {
+func sendArrowIcon[V s.ColorValue](color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(arrowUpSVG).Size(15, 15).Style(s.TextColor(color))
+	return ui.Icon(arrowUpSVG).Style(s.Width(15), s.Height(15), s.TextColor(color))
 }
 
-func paperclipIcon(size float32, color s.Color) ui.Element {
+func paperclipIcon[V s.ColorValue](size float32, color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(paperclipSVG).Size(size, size).Style(s.TextColor(color))
+	return ui.Icon(paperclipSVG).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }
 
-func clockIcon(size float32, color s.Color) ui.Element {
+func clockIcon[V s.ColorValue](size float32, color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(clockSVG).Size(size, size).Style(s.TextColor(color))
+	return ui.Icon(clockSVG).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }
 
-func refreshIcon(size float32, color s.Color) ui.Element {
+func refreshIcon[V s.ColorValue](size float32, color V) ui.Element {
 	initThreadSVGs()
-	return ui.Icon(refreshSVG).Size(size, size).Style(s.TextColor(color))
+	return ui.Icon(refreshSVG).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }

@@ -56,6 +56,7 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 		{ID: "i2", Code: "NOVA-2", ProjectID: "p1", Title: "Low", StateID: "todo", Priority: protocol.IssuePriorityLow},
 		{ID: "i3", Code: "NOVA-3", ProjectID: "p1", Title: "High", StateID: "todo", Priority: protocol.IssuePriorityHigh},
 	}
+	st.Touch(state.DomainThreads, state.DomainData)
 	tt.Frame()
 	for _, want := range []string{"Continue last thread", "Review pull requests", "Pick up NOVA-3", "Jump back in", "Refactor composer"} {
 		if !tt.HasText(want) {
@@ -67,7 +68,7 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if info, _ := tt.Access("Ask anything, / for commands, @ for context"); !strings.HasPrefix(info.Value, "Review the open pull requests in glitched-nova:\n- #7 Fix tables") {
+	if info, _ := tt.AccessNamed("Ask anything, / for commands, @ for context"); !strings.HasPrefix(info.Value, "Review the open pull requests in glitched-nova:\n- #7 Fix tables") {
 		t.Fatalf("expected the starter prompt in the composer, got %q", info.Value)
 	}
 	if len(mb.createdThreads) != 0 || len(mb.sentMessages) != 0 {

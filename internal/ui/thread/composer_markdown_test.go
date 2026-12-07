@@ -30,7 +30,7 @@ func styleCodes(t *testing.T, text string, ranges []ui.TextRange) (string, strin
 	t.Helper()
 	n := utf8.RuneCountInString(text)
 	colors := make([]s.Color, n)
-	weights := make([]int, n)
+	weights := make([]s.Weight, n)
 	for _, r := range ranges {
 		if r.Start < 0 || r.End > n || r.Start >= r.End {
 			t.Fatalf("range %+v out of bounds for %d runes in %q", r, n, text)
@@ -170,7 +170,7 @@ func BenchmarkComposerMarkdownRanges(b *testing.B) {
 func TestComposerAttachesMarkdownRanges(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
-	cs := &composerState{}
+	cs := newComposerState()
 	view := func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
@@ -183,16 +183,17 @@ func TestComposerAttachesMarkdownRanges(t *testing.T) {
 	tt.Type("**hi** `x` 👋")
 	tt.Frame()
 
-	if cs.Draft != "**hi** `x` 👋" {
-		t.Fatalf("draft = %q", cs.Draft)
+	draft := cs.Draft.Peek()
+	if draft != "**hi** `x` 👋" {
+		t.Fatalf("draft = %q", draft)
 	}
 	// The tester can't read an editor's ranges back, so check what the
 	// frame fed TextRanges: the cache rangesFor fills for the current draft.
 	m := cs.markdown
-	if !m.valid || m.text != cs.Draft || m.pal.Code.A == 0 {
+	if !m.valid || m.text != draft || m.pal.Code.A == 0 {
 		t.Fatalf("composer did not style the draft: cache %+v", m)
 	}
-	_, weights := styleCodes(t, cs.Draft, m.ranges)
+	_, weights := styleCodes(t, draft, m.ranges)
 	if weights != "..BB........" {
 		t.Fatalf("bold weights = %s", weights)
 	}

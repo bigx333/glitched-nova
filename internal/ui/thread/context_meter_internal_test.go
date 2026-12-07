@@ -34,14 +34,14 @@ func renderMeterTexts(t *testing.T, usage *protocol.ContextUsage) (pill, popover
 	t.Helper()
 	st := state.NewAppState(nil)
 	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
-	cs := &composerState{}
+	cs := newComposerState()
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderContextMeter(st, cs, "thr_meter", nil)
 	}, 400, 400)
 	pill = tt.Texts()
-	cs.ShowContextPop = true
+	cs.ShowContextPop.Set(true)
 	tt.Frame()
 	_, bar = tt.AccessByRole(ui.RoleMeter, "Context used")
 	return pill, tt.Texts(), bar
@@ -116,7 +116,8 @@ func renderMeterTick(t *testing.T, usage *protocol.ContextUsage) (texts []string
 	t.Helper()
 	st := state.NewAppState(nil)
 	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
-	cs := &composerState{ShowContextPop: true}
+	cs := newComposerState()
+	cs.ShowContextPop.Set(true)
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})

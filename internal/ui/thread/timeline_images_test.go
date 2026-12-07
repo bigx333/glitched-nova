@@ -53,6 +53,7 @@ func setSentUserMessage(st *state.AppState, tid string, atts ...protocol.Attachm
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}}
+	st.Touch(state.DomainMessages)
 }
 
 func findPaneTab(n *state.TileNode, kind state.PaneKind) *state.PaneTab {

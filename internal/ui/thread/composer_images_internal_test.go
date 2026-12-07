@@ -9,19 +9,19 @@ import (
 )
 
 func TestComposerUploadsPendingBlocksSubmit(t *testing.T) {
-	cs := &composerState{}
+	cs := newComposerState()
 	if composerUploadsPending(cs) {
 		t.Fatal("no uploads in flight must not block sending")
 	}
-	cs.PendingUploads = 2 // e.g. a two-file drop, neither finished
+	cs.PendingUploads.Set(2) // e.g. a two-file drop, neither finished
 	if !composerUploadsPending(cs) {
 		t.Fatal("in-flight batch uploads must block sending")
 	}
-	cs.PendingUploads-- // first upload done, second still pending
+	cs.PendingUploads.Set(cs.PendingUploads.Peek() - 1) // first upload done, second still pending
 	if !composerUploadsPending(cs) {
 		t.Fatal("sending must wait for the whole batch, not just the first upload")
 	}
-	cs.PendingUploads--
+	cs.PendingUploads.Set(cs.PendingUploads.Peek() - 1)
 	if composerUploadsPending(cs) {
 		t.Fatal("sending must be allowed once every upload finished")
 	}
@@ -83,14 +83,14 @@ func TestComposerUploadQueueKeepsOrderAndRunsOneAtATime(t *testing.T) {
 		}
 		paths = append(paths, p)
 	}
-	cs := &composerState{}
+	cs := newComposerState()
 
 	// While an upload is in flight, new files wait in the queue unread.
 	cs.uploadRunning = true
 	attachLocalFiles(nil, cs, "", paths)
-	if len(cs.Attachments) != 0 || len(cs.uploadQueue) != 3 || cs.PendingUploads != 3 {
+	if atts := cs.Attachments.Peek(); len(atts) != 0 || len(cs.uploadQueue) != 3 || cs.PendingUploads.Peek() != 3 {
 		t.Fatalf("files must queue behind the running upload: attachments=%d queue=%d pending=%d",
-			len(cs.Attachments), len(cs.uploadQueue), cs.PendingUploads)
+			len(atts), len(cs.uploadQueue), cs.PendingUploads.Peek())
 	}
 	if !composerUploadsPending(cs) {
 		t.Fatal("queued uploads must block sending")
@@ -100,14 +100,14 @@ func TestComposerUploadQueueKeepsOrderAndRunsOneAtATime(t *testing.T) {
 	cs.uploadRunning = false
 	startNextUpload(nil, cs)
 	var got []string
-	for _, a := range cs.Attachments {
+	for _, a := range cs.Attachments.Peek() {
 		got = append(got, a.Filename)
 	}
 	if want := []string{"a.txt", "b.txt", "c.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("attachments out of order: got %v, want %v", got, want)
 	}
-	if cs.PendingUploads != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
-		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.PendingUploads, cs.uploadRunning, len(cs.uploadQueue))
+	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
+		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.PendingUploads.Peek(), cs.uploadRunning, len(cs.uploadQueue))
 	}
 }
 
@@ -117,12 +117,12 @@ func TestComposerUploadQueueSkipsUnreadableFile(t *testing.T) {
 	if err := os.WriteFile(ok, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cs := &composerState{}
+	cs := newComposerState()
 	attachLocalFiles(nil, cs, "", []string{filepath.Join(dir, "missing.txt"), ok})
-	if len(cs.Attachments) != 1 || cs.Attachments[0].Filename != "ok.txt" {
-		t.Fatalf("a failed read must not stall the queue: %+v", cs.Attachments)
+	if atts := cs.Attachments.Peek(); len(atts) != 1 || atts[0].Filename != "ok.txt" {
+		t.Fatalf("a failed read must not stall the queue: %+v", atts)
 	}
-	if cs.PendingUploads != 0 || cs.uploadRunning {
-		t.Fatalf("pending=%d running=%v after queue drained", cs.PendingUploads, cs.uploadRunning)
+	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning {
+		t.Fatalf("pending=%d running=%v after queue drained", cs.PendingUploads.Peek(), cs.uploadRunning)
 	}
 }

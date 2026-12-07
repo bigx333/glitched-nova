@@ -24,6 +24,60 @@ import (
 // path to cb on the UI thread.
 var OnAddProjectFolder func(cb func(path string))
 
+// newHomeComposerState builds a composerState initialized for HomeView (or
+// LaunchPickers) without writing signals during the view body pass.
+func newHomeComposerState(st *state.AppState) *composerState {
+	preHost := consumeHomeHostID(st)
+	hydrated := consumeHomeComposeDraft(st)
+	quotes := st.TakeChatQuotes("")
+
+	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, "")
+	if preHost != "" {
+		snap.HostID = st.NormalizeLaunchHostID(preHost)
+	} else if snap.HostID != "" {
+		snap.HostID = st.NormalizeLaunchHostID(snap.HostID)
+	}
+	hostProjects := st.ProjectsForHost(snap.HostID)
+	if len(hostProjects) > 0 {
+		if snap.ProjectID == "" || !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == snap.ProjectID }) {
+			snap.ProjectID = hostProjects[0].ID
+		}
+		if snap.RunOn == "" || snap.RunOn == "scratch" || snap.RunOn == "existing_worktree" {
+			snap.RunOn = "worktree"
+		}
+	} else {
+		snap.ProjectID = ""
+		snap.RunOn = "scratch"
+	}
+
+	draft := hydrated
+	caretEnd := false
+	for _, q := range quotes {
+		draft = state.AppendQuoteToDraft(draft, q)
+		caretEnd = true
+	}
+
+	cs := &composerState{
+		Initialized:     snap.Initialized,
+		UserPickedModel: snap.UserPickedModel,
+		PendingCaretEnd: caretEnd,
+		Draft:           ui.NewSignal(draft),
+		ProviderID:      ui.NewSignal(snap.ProviderID),
+		ModelID:         ui.NewSignal(snap.ModelID),
+		Effort:          ui.NewSignal(snap.Effort),
+		Speed:           ui.NewSignal(snap.Speed),
+		PermissionMode:  ui.NewSignal(snap.PermissionMode),
+		FolderID:        ui.NewSignal(snap.FolderID),
+		TagIDs:          ui.NewSignalFunc(snap.TagIDs, slices.Equal),
+		HostID:          ui.NewSignal(snap.HostID),
+		ProjectID:       ui.NewSignal(snap.ProjectID),
+		RunOn:           ui.NewSignal(snap.RunOn),
+		Branch:          ui.NewSignal(snap.Branch),
+	}
+	cs.initSignals()
+	return cs
+}
+
 // HomeView renders the New Thread (/new) screen:
 //   - a Display greeting and one line that states where the thread will run
 //   - the hero composer (MinHeight 156)
@@ -35,71 +89,99 @@ func HomeView(st *state.AppState) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
-	p := threadPalette(st)
-
-	canvasBg := p.Canvas
-	if st.HasCanvasBackground() {
-		canvasBg = s.Color{}
+	pFn := func() theme.Palette {
+		st.Track(state.DomainTheme)
+		return threadPaletteCtx(c, st)
+	}
+	canvasBgFn := func() s.Color {
+		st.Track(state.DomainTheme)
+		if st.HasCanvasBackground() {
+			return s.Color{}
+		}
+		return pFn().Canvas
 	}
 
-	// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	root := ui.Box().Key("nova-home-root").
-		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasBg), s.Overflow(s.Clip))
+		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasBgFn), s.Overflow(s.Clip))
 
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	cs := ui.Local(root, composerStateKey{}, func() composerState {
-		return composerState{}
+	cs := newHomeComposerState(st)
+	if cs.Draft.Peek() != "" {
+		c.Post(func() {
+			if cs.TextArea != nil {
+				cs.TextArea.Focus()
+			}
+		})
+	}
+	// Trigger remote host provider load once after mount if needed.
+	if hid := cs.HostID.Peek(); hid != "" {
+		c.Post(func() { ensureHostProvidersLoaded(st, cs, hid) })
+	}
+
+	// Sync subsequent route navigation payloads, quotes, and host projects inside Watch's apply.
+	type homeSyncKey struct {
+		ver    uint64
+		hostID string
+		projID string
+		skip   bool
+	}
+	ui.Watch(func() homeSyncKey {
+		return homeSyncKey{
+			ver:    st.Track(state.DomainNav, state.DomainData, state.DomainThreads),
+			hostID: cs.HostID.Get(),
+			projID: cs.ProjectID.Get(),
+			skip:   cs.SkipProjectSetup.Get(),
+		}
+	}, func(_, _ homeSyncKey) {
+		if preHost := consumeHomeHostID(st); preHost != "" {
+			selectHomeHost(st, cs, preHost)
+		} else if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {
+			selectHomeHost(st, cs, hid)
+		}
+		if hydrated := consumeHomeComposeDraft(st); hydrated != "" {
+			cs.Draft.Set(hydrated)
+			ui.Flush()
+			if cs.TextArea != nil {
+				cs.TextArea.Focus()
+			}
+		}
+		if applyChatQuotes(st, cs, "") && cs.TextArea != nil {
+			ui.Flush()
+			n := len([]rune(cs.Draft.Peek()))
+			cs.TextArea.SetTextSelection(n, n)
+			cs.TextArea.Focus()
+		}
+		hostProjects := st.ProjectsForHost(cs.HostID.Peek())
+		if pid := cs.ProjectID.Peek(); pid != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == pid }) {
+			cs.ProjectID.Set("")
+			cs.WorktreePath.Set("")
+			cs.UserPickedBranch = false
+		}
+		if cs.ProjectID.Peek() == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup.Peek() {
+			cs.ProjectID.Set(hostProjects[0].ID)
+			cs.UserPickedBranch = false
+		}
 	})
 
-	// Consume RouteNew.ID when navigated from Settings ("Open Thread" on a sandbox/host).
-	if preHost := consumeHomeHostID(st); preHost != "" {
-		selectHomeHost(st, cs, preHost)
-	} else if cs.HostID != "" && st.NormalizeLaunchHostID(cs.HostID) != cs.HostID {
-		selectHomeHost(st, cs, cs.HostID)
-	}
-
-	resolveComposerDefaults(cs, st, "")
-
-	// Consume RouteNew.Query / CommandPalette.ComposeDraft when navigated here
-	// from Cmd+K quick-compose or Issues "Start thread".
-	if hydrated := consumeHomeComposeDraft(st); hydrated != "" {
-		cs.Draft = hydrated
-		cs.InputHandle.Focus()
-	}
-	if applyChatQuotes(st, cs, "") {
-		cs.InputHandle.Focus()
-	}
-
-	// Keep selected project synced to the active host's projects.
-	hostProjects := st.ProjectsForHost(cs.HostID)
-	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {
-		cs.ProjectID = ""
-		cs.WorktreePath = ""
-		cs.UserPickedBranch = false
-	}
-	if cs.ProjectID == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup {
-		cs.ProjectID = hostProjects[0].ID
-		cs.UserPickedBranch = false
-	}
-
 	root.Children(func() {
-		// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
-		_, winH := c.Size()
-		heroMinH := max(winH-86, 0)
+		winSize := c.Size()
 
 		ui.ScrollView().Key("nova-home-scroll").
 			Style(s.Width(s.Fill), s.Height(s.Fill)).
 			Children(func() {
 				// Centered hero column lifted slightly above vertical center.
 				centerCol := ui.Column().Key("nova-home-center").
-					Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space32, theme.Space24, 96, theme.Space24))
-				if heroMinH > 0 {
-					// TODO(mygo 1.0): .MinHeight is an attribute now: put s.MinHeight(…) in the element's Style, given a signal or a function of the state
-					centerCol.MinHeight(heroMinH)
-				} else {
-					// TODO(mygo 1.0): .MinHeightPercent is an attribute now: put s.MinHeightPercent(…) in the element's Style, given a signal or a function of the state
-					centerCol.MinHeightPercent(100)
-				}
+					Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Padding(theme.Space32, theme.Space24, 96, theme.Space24),
+						s.MinHeight(func() s.Length {
+							if heroMinH := max(winSize.Get().Height-86, 0); heroMinH > 0 {
+								return s.Length(heroMinH)
+							}
+							return s.Percent(100)
+						}),
+					)
 				centerCol.Children(func() {
 					ui.Column().Key("nova-home-hero").
 						Style(s.Width(s.Fill), s.MaxWidth(712)).
@@ -107,8 +189,13 @@ func HomeView(st *state.AppState) ui.Element {
 							ui.Column().Key("nova-home-greeting").
 								Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(0, 0, theme.Space24, 0)).
 								Children(func() {
-									theme.Label(theme.Display, "What should we build?", p.Text).SingleLine()
-									theme.Label(theme.Body, homeTargetLine(st, cs), p.TextSecondary).SingleLine()
+									theme.Display.Apply(ui.Text("What should we build?")).
+										Style(s.TextColor(func() s.Color { return pFn().Text }), s.SingleLine(true))
+									theme.Body.Apply(ui.Text(func() string {
+										st.Track(state.DomainData, state.DomainThreads)
+										cs.BranchRev.Get()
+										return homeTargetLine(st, cs)
+									})).Style(s.TextColor(func() s.Color { return pFn().TextSecondary }), s.SingleLine(true))
 								})
 
 							renderComposer(st, cs, composerOptions{
@@ -128,12 +215,16 @@ func HomeView(st *state.AppState) ui.Element {
 							ui.Column().Key("nova-home-below").
 								Style(s.Width(s.Fill), s.Gap(theme.Space24), s.Padding(theme.Space24, 0, 0, 0)).
 								Children(func() {
-									if len(hostProjects) == 0 {
-										renderHomeSetup(homeSetupSteps(st, cs))
-										return
-									}
-									renderHomeStarters(cs, homeStarters(st, homeActiveProject(st, cs)))
-									renderHomeJumpBackIn(st, homeRecentThreads(st, 3))
+									ui.Dynamic(func() {
+										st.Track(state.DomainData, state.DomainThreads)
+										hostProjects := st.ProjectsForHost(cs.HostID.Get())
+										if len(hostProjects) == 0 {
+											renderHomeSetup(homeSetupSteps(st, cs))
+											return
+										}
+										renderHomeStarters(cs, homeStarters(st, homeActiveProject(st, cs)))
+										renderHomeJumpBackIn(st, homeRecentThreads(st, 3))
+									})
 								})
 						})
 				})
@@ -145,14 +236,15 @@ func HomeView(st *state.AppState) ui.Element {
 
 // homeTargetLine states in plain words where a new thread will run.
 func homeTargetLine(st *state.AppState, cs *composerState) string {
-	where := "on " + st.HostDisplayName(cs.HostID)
+	hostID := cs.HostID.Get()
+	where := "on " + st.HostDisplayName(hostID)
 	switch {
-	case st.IsCloudProviderHost(cs.HostID):
+	case st.IsCloudProviderHost(hostID):
 		where = "in a cloud sandbox"
-		if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok && state.SandboxProviderIsLocal(pid) {
+		if pid, ok := state.ParseCloudProviderHostID(hostID); ok && state.SandboxProviderIsLocal(pid) {
 			where = "in a local Docker sandbox"
 		}
-	case st.IsLocalMacHost(cs.HostID):
+	case st.IsLocalMacHost(hostID):
 		where = "on this Mac"
 	}
 	proj := homeActiveProject(st, cs)
@@ -161,7 +253,7 @@ func homeTargetLine(st *state.AppState, cs *composerState) string {
 	}
 	bs := currentHomeBranchState(st, cs)
 	switch {
-	case bs.Base && !st.IsCloudProviderHost(cs.HostID):
+	case bs.Base && !st.IsCloudProviderHost(hostID):
 		return "Runs in " + proj.Name + " on a new worktree from " + bs.Branch + ", " + where + "."
 	case bs.Branch != "":
 		return "Runs in " + proj.Name + " on " + bs.Branch + ", " + where + "."
@@ -232,68 +324,78 @@ func consumeHomeHostID(st *state.AppState) string {
 	return hostID
 }
 
+func ensureHostProvidersLoaded(st *state.AppState, cs *composerState, hostID string) {
+	if st == nil || st.Backend == nil || cs == nil || !st.IsRemoteHost(hostID) || st.IsCloudProviderHost(hostID) || len(st.ProvidersForHost(hostID)) != 0 {
+		return
+	}
+	if cs.HostProvidersRequested == nil {
+		cs.HostProvidersRequested = make(map[string]bool)
+	}
+	if cs.HostProvidersRequested[hostID] {
+		return
+	}
+	cs.HostProvidersRequested[hostID] = true
+	var res protocol.ProviderListResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
+	}, func(err error) {
+		if err == nil && len(res.Providers) > 0 {
+			st.SetHostProviders(hostID, res.Providers)
+		}
+	})
+}
+
 func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	if cs == nil {
 		return
 	}
-	cs.HostID = st.NormalizeLaunchHostID(hostID)
-	cs.WorktreePath = ""
-	cs.ShowCustomWorktreeInput = false
+	cs.initSignals()
+	norm := st.NormalizeLaunchHostID(hostID)
+	cs.HostID.Set(norm)
+	cs.WorktreePath.Set("")
+	cs.ShowCustomWorktreeInput.Set(false)
 	cs.UserPickedBranch = false
 
-	hostProjects := st.ProjectsForHost(cs.HostID)
+	hostProjects := st.ProjectsForHost(norm)
 	if len(hostProjects) > 0 {
-		cs.ProjectID = hostProjects[0].ID
-		cs.SkipProjectSetup = false
-		if cs.RunOn == "" || cs.RunOn == "scratch" || cs.RunOn == "existing_worktree" {
-			cs.RunOn = "worktree"
+		cs.ProjectID.Set(hostProjects[0].ID)
+		cs.SkipProjectSetup.Set(false)
+		if r := cs.RunOn.Peek(); r == "" || r == "scratch" || r == "existing_worktree" {
+			cs.RunOn.Set("worktree")
 		}
 	} else {
-		cs.ProjectID = ""
-		if cs.RequireProject {
-			cs.RunOn = ""
+		cs.ProjectID.Set("")
+		if cs.RequireProject.Peek() {
+			cs.RunOn.Set("")
 		} else {
-			cs.RunOn = "scratch"
+			cs.RunOn.Set("scratch")
 		}
 	}
 
 	// Re-evaluate selected model against the newly selected host's providers.
-	groups := groupedProvidersForHost(st, cs.HostID)
-	if len(groups) > 0 && !modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
+	groups := groupedProvidersForHost(st, norm)
+	provID := cs.ProviderID.Peek()
+	modID := cs.ModelID.Peek()
+	if len(groups) > 0 && !modelExistsInGroups(groups, provID, modID) {
 		cs.UserPickedModel = false
-		if pid, mid, ok := pickDefaultProviderModel(groups, cs.ProviderID); ok {
-			cs.ProviderID = pid
-			cs.ModelID = mid
+		if pid, mid, ok := pickDefaultProviderModel(groups, provID); ok {
+			provID, modID = pid, mid
+			cs.ProviderID.Set(pid)
+			cs.ModelID.Set(mid)
 		}
-	} else if len(groups) == 0 && st != nil && st.IsCloudProviderHost(cs.HostID) && cs.ProviderID != "" && !state.IsSandboxCompatibleProvider(cs.ProviderID) {
+	} else if len(groups) == 0 && st != nil && st.IsCloudProviderHost(norm) && provID != "" && !state.IsSandboxCompatibleProvider(provID) {
 		cs.UserPickedModel = false
-		cs.ProviderID = ""
-		cs.ModelID = ""
+		provID, modID = "", ""
+		cs.ProviderID.Set("")
+		cs.ModelID.Set("")
 	}
-	if cs.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
-		if !slices.Contains(supportedSpeedsForModel(groups, cs.ProviderID, cs.ModelID), cs.Speed) {
-			cs.Speed = protocol.ModelSpeedStandard
+	if cs.Speed.Peek() != protocol.ModelSpeedStandard && modelExistsInGroups(groups, provID, modID) {
+		if !slices.Contains(supportedSpeedsForModel(groups, provID, modID), cs.Speed.Peek()) {
+			cs.Speed.Set(protocol.ModelSpeedStandard)
 		}
 	}
 
-	// Lazily load remote host providers once if not yet cached.
-	if st != nil && st.Backend != nil && st.IsRemoteHost(cs.HostID) && !st.IsCloudProviderHost(cs.HostID) && len(st.ProvidersForHost(cs.HostID)) == 0 {
-		if cs.HostProvidersRequested == nil {
-			cs.HostProvidersRequested = make(map[string]bool)
-		}
-		hid := cs.HostID
-		if !cs.HostProvidersRequested[hid] {
-			cs.HostProvidersRequested[hid] = true
-			var res protocol.ProviderListResult
-			runBackend(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hid}, &res)
-			}, func(err error) {
-				if err == nil && len(res.Providers) > 0 {
-					st.SetHostProviders(hid, res.Providers)
-				}
-			})
-		}
-	}
+	ensureHostProvidersLoaded(st, cs, norm)
 }
 
 func hostMenuSubtitle(h protocol.Host) string {
@@ -336,8 +438,10 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 	}
 	defaultBranch := strings.TrimSpace(proj.DefaultBranch)
 	current := strings.TrimSpace(fetched.Current)
-	if !st.IsCloudProviderHost(cs.HostID) {
-		switch cs.RunOn {
+	hostID := cs.HostID.Get()
+	runOn := cs.RunOn.Get()
+	if !st.IsCloudProviderHost(hostID) {
+		switch runOn {
 		case "checkout":
 			return homeBranchState{Branch: cmp.Or(current, defaultBranch, "main")}
 		case "existing_worktree":
@@ -354,7 +458,7 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 	known := func(b string) bool {
 		return b != "" && (!hasFetched || len(fetched.Branches) == 0 || b == current || slices.Contains(fetched.Branches, b))
 	}
-	picked := strings.TrimSpace(cs.Branch)
+	picked := strings.TrimSpace(cs.Branch.Get())
 	firstPrimary := ""
 	for _, b := range fetched.Branches {
 		if b = strings.TrimSpace(b); b != "" && !strings.HasPrefix(b, worktreeBranchPrefix) {
@@ -383,10 +487,11 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 // git.branches. Cloud sandboxes are synthetic until launch, so a local project
 // launched in Cloud still reads its branch list from its source host.
 func homeBranchLookupHostID(st *state.AppState, cs *composerState, proj *protocol.Project) string {
-	if st != nil && st.IsCloudProviderHost(cs.HostID) && proj != nil && strings.TrimSpace(proj.RootPath) != "" && !st.IsCloudProviderHost(proj.HostID) {
+	hostID := cs.HostID.Get()
+	if st != nil && st.IsCloudProviderHost(hostID) && proj != nil && strings.TrimSpace(proj.RootPath) != "" && !st.IsCloudProviderHost(proj.HostID) {
 		return proj.HostID
 	}
-	return cs.HostID
+	return hostID
 }
 
 // currentHomeBranchState resolves the launch branch from cached git.branches
@@ -398,9 +503,10 @@ func currentHomeBranchState(st *state.AppState, cs *composerState) homeBranchSta
 }
 
 func homeActiveProject(st *state.AppState, cs *composerState) *protocol.Project {
-	hostProjects := st.ProjectsForHost(cs.HostID)
+	hostProjects := st.ProjectsForHost(cs.HostID.Get())
+	pid := cs.ProjectID.Get()
 	for i := range hostProjects {
-		if hostProjects[i].ID == cs.ProjectID {
+		if hostProjects[i].ID == pid {
 			return &hostProjects[i]
 		}
 	}
@@ -408,12 +514,13 @@ func homeActiveProject(st *state.AppState, cs *composerState) *protocol.Project 
 }
 
 func selectedHomeWorktree(st *state.AppState, cs *composerState) *protocol.Worktree {
-	if cs.RunOn != "existing_worktree" || strings.TrimSpace(cs.WorktreePath) == "" {
+	if cs.RunOn.Get() != "existing_worktree" || strings.TrimSpace(cs.WorktreePath.Get()) == "" {
 		return nil
 	}
-	wts := st.WorktreesForProject(cs.ProjectID)
+	wts := st.WorktreesForProject(cs.ProjectID.Get())
+	wp := cs.WorktreePath.Get()
 	for i := range wts {
-		if wts[i].Path == cs.WorktreePath {
+		if wts[i].Path == wp {
 			return &wts[i]
 		}
 	}
@@ -423,9 +530,9 @@ func selectedHomeWorktree(st *state.AppState, cs *composerState) *protocol.Workt
 // selectHomeRunOn switches the workspace mode. It keeps cs.Branch, the user's
 // base branch, so a detour through another mode never changes it.
 func selectHomeRunOn(cs *composerState, mode, worktreePath string) {
-	cs.RunOn = mode
-	cs.WorktreePath = worktreePath
-	cs.ShowCustomWorktreeInput = false
+	cs.RunOn.Set(mode)
+	cs.WorktreePath.Set(worktreePath)
+	cs.ShowCustomWorktreeInput.Set(false)
 }
 
 // baseBranchMenuGroups orders base-branch choices: the default branch, the
@@ -455,240 +562,357 @@ func baseBranchMenuGroups(proj *protocol.Project, fetched protocol.GitBranchesRe
 	return primary, worktree
 }
 
+type homeBarSnap struct {
+	hostID           string
+	hostProjects     []protocol.Project
+	activeProject    *protocol.Project
+	hasProject       bool
+	isCloud          bool
+	projLabel        string
+	root             string
+	lookupHost       string
+	fetchedBranches  protocol.GitBranchesResult
+	hasFetched       bool
+	selectedWT       *protocol.Worktree
+	branchState      homeBranchState
+	showHostSelector bool
+	runOn            string
+	wtPath           string
+}
+
 func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix string) {
 	c := ui.Current()
+	cs.initSignals()
 	if strings.TrimSpace(keyPrefix) == "" {
 		keyPrefix = "home"
 	}
-	p := threadPalette(st)
-
-	hostProjects := st.ProjectsForHost(cs.HostID)
-	activeProject := homeActiveProject(st, cs)
-	hasProject := activeProject != nil
-	isCloud := st.IsCloudProviderHost(cs.HostID)
-
-	projLabel := "No project (Scratch)"
-	if cs.RequireProject {
-		projLabel = "Select project…"
-	}
-	if hasProject {
-		projLabel = activeProject.Name
+	pFn := func() theme.Palette {
+		st.Track(state.DomainTheme)
+		return threadPaletteCtx(c, st)
 	}
 
-	var fetchedBranches protocol.GitBranchesResult
-	hasFetchedBranches := false
-	if hasProject {
-		if root := composerWorkspaceRoot(st, cs, ""); root != "" {
-			fetchedBranches, hasFetchedBranches = ensureBranchesLoaded(st, cs, homeBranchLookupHostID(st, cs, activeProject), root, "")
+	snapFn := func() homeBarSnap {
+		st.Track(state.DomainData, state.DomainThreads)
+		cs.BranchRev.Get()
+		hostID := cs.HostID.Get()
+		hostProjects := st.ProjectsForHost(hostID)
+		activeProject := homeActiveProject(st, cs)
+		hasProject := activeProject != nil
+		isCloud := st.IsCloudProviderHost(hostID)
+		projLabel := "No project (Scratch)"
+		if cs.RequireProject.Get() {
+			projLabel = "Select project…"
+		}
+		if hasProject {
+			projLabel = activeProject.Name
+		}
+		root := ""
+		lookupHost := ""
+		var fetchedBranches protocol.GitBranchesResult
+		hasFetched := false
+		if hasProject {
+			root = composerWorkspaceRoot(st, cs, "")
+			if root != "" {
+				lookupHost = homeBranchLookupHostID(st, cs, activeProject)
+				if key := branchCacheKey(lookupHost, root, ""); key != "" && cs.BranchCache != nil {
+					fetchedBranches, hasFetched = cs.BranchCache[key]
+				}
+			}
+		}
+		selectedWT := selectedHomeWorktree(st, cs)
+		branchState := resolveHomeBranchState(st, cs, activeProject, selectedWT, fetchedBranches, hasFetched)
+		showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(hostID) || st.IsRemoteHub()
+		return homeBarSnap{
+			hostID:           hostID,
+			hostProjects:     hostProjects,
+			activeProject:    activeProject,
+			hasProject:       hasProject,
+			isCloud:          isCloud,
+			projLabel:        projLabel,
+			root:             root,
+			lookupHost:       lookupHost,
+			fetchedBranches:  fetchedBranches,
+			hasFetched:       hasFetched,
+			selectedWT:       selectedWT,
+			branchState:      branchState,
+			showHostSelector: showHostSelector,
+			runOn:            cs.RunOn.Get(),
+			wtPath:           cs.WorktreePath.Get(),
 		}
 	}
-	selectedWT := selectedHomeWorktree(st, cs)
-	branchState := resolveHomeBranchState(st, cs, activeProject, selectedWT, fetchedBranches, hasFetchedBranches)
-	if branchState.Base {
-		cs.Branch = branchState.Branch
-	}
 
-	showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(cs.HostID) || st.IsRemoteHub()
+	// Trigger lazy git.branches load cleanly on mount and whenever project/host/root changes.
+	c.Post(func() {
+		s := ui.Untrack(snapFn)
+		if s.hasProject && s.root != "" {
+			ensureBranchesLoaded(st, cs, s.lookupHost, s.root, "")
+		}
+		if s.branchState.Base && cs.Branch.Peek() != s.branchState.Branch {
+			cs.Branch.Set(s.branchState.Branch)
+		}
+	})
+	type branchSyncKey struct {
+		hasProject bool
+		lookupHost string
+		root       string
+		base       bool
+		branch     string
+	}
+	ui.Watch(func() branchSyncKey {
+		s := snapFn()
+		return branchSyncKey{
+			hasProject: s.hasProject,
+			lookupHost: s.lookupHost,
+			root:       s.root,
+			base:       s.branchState.Base,
+			branch:     s.branchState.Branch,
+		}
+	}, func(cur, _ branchSyncKey) {
+		if cur.hasProject && cur.root != "" {
+			ensureBranchesLoaded(st, cs, cur.lookupHost, cur.root, "")
+		}
+		if cur.base && cs.Branch.Peek() != cur.branch {
+			cs.Branch.Set(cur.branch)
+		}
+	})
 
 	// Wrap is only a fallback for narrow windows. Truncated labels keep the
 	// 712px Home column on one row.
-	// TODO(mygo 1.0): .MinHeight(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	bar := ui.Row().Key(keyPrefix+"-control-bar").
 		Style(s.Width(s.Fill), s.MinHeight(theme.SizeDefault.Height()), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8))
 	if keyPrefix == "home" {
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		bar.Padding(theme.Space8, theme.Space6, 0, theme.Space6)
+		bar.Style(s.Padding(theme.Space8, theme.Space6, 0, theme.Space6))
 	}
 	bar.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2), s.Wrap(true)).Children(func() {
 			// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
-			if showHostSelector {
-				hostLabel := st.HostDisplayName(cs.HostID)
-				hostIcon := "laptopcomputer"
-				if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok {
-					hostIcon = state.SandboxProviderIcon(pid)
-				} else if h, ok := st.HostByID(cs.HostID); ok && h.Kind == protocol.HostKindSandbox {
-					if h.Sandbox != nil {
-						hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
-					} else {
-						hostIcon = "cloud"
-					}
-				} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
-					hostIcon = "server.rack"
-				}
-				// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
-				hostBtn := envControl(hostIcon, truncateLabel(hostLabel, 18), "Host: "+hostLabel, "Host: "+hostLabel, true)
-				hostBtn.PopoverMenuButton(func(m *ui.Menu) {
-					localName := st.HostDisplayName("")
-					localSub := "This computer"
-					if st.IsRemoteHub() {
-						localSub = "Active VPS hub"
-					}
-					if m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(cs.HostID)).Chosen() {
-						selectHomeHost(st, cs, "")
-					}
-
-					configured := st.ConfiguredSandboxProviders()
-					var localSandboxes, cloudSandboxes []protocol.SandboxProviderInfo
-					for _, sp := range configured {
-						if state.SandboxProviderIsLocal(sp.ID) {
-							localSandboxes = append(localSandboxes, sp)
+			ui.Show(func() bool { return snapFn().showHostSelector }, func() {
+				hostIconKeyFn := func() string {
+					s := snapFn()
+					hostIcon := "laptopcomputer"
+					if pid, ok := state.ParseCloudProviderHostID(s.hostID); ok {
+						hostIcon = state.SandboxProviderIcon(pid)
+					} else if h, ok := st.HostByID(s.hostID); ok && h.Kind == protocol.HostKindSandbox {
+						if h.Sandbox != nil {
+							hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
 						} else {
-							cloudSandboxes = append(cloudSandboxes, sp)
+							hostIcon = "cloud"
 						}
+					} else if st.IsRemoteHub() && !st.IsRemoteHost(s.hostID) {
+						hostIcon = "server.rack"
 					}
-					for _, sp := range localSandboxes {
-						cloudID := state.CloudProviderHostID(sp.ID)
-						if m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(cs.HostID == cloudID).Chosen() {
-							selectHomeHost(st, cs, cloudID)
+					return hostIcon
+				}
+				ui.DynamicOn(hostIconKeyFn, func(hostIcon string) {
+					hostBtn := envControl(
+						keyPrefix+"-host-btn",
+						hostIcon,
+						func() string { return truncateLabel(st.HostDisplayName(snapFn().hostID), 18) },
+						func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
+						func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
+						true,
+					)
+					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
+						curHost := cs.HostID.Peek()
+						localName := st.HostDisplayName("")
+						localSub := "This computer"
+						if st.IsRemoteHub() {
+							localSub = "Active VPS hub"
 						}
-					}
-					if len(cloudSandboxes) == 1 {
-						sp := cloudSandboxes[0]
-						cloudID := state.CloudProviderHostID(sp.ID)
-						if m.Item("Cloud").Subtitle("New " + state.SandboxProviderShortName(sp.ID) + " sandbox").Radio(cs.HostID == cloudID).Chosen() {
-							selectHomeHost(st, cs, cloudID)
+						m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
+							selectHomeHost(st, cs, "")
+						})
+
+						configured := st.ConfiguredSandboxProviders()
+						var localSandboxes, cloudSandboxes []protocol.SandboxProviderInfo
+						for _, sp := range configured {
+							if state.SandboxProviderIsLocal(sp.ID) {
+								localSandboxes = append(localSandboxes, sp)
+							} else {
+								cloudSandboxes = append(cloudSandboxes, sp)
+							}
 						}
-					} else if len(cloudSandboxes) > 1 {
-						m.Separator()
-						m.Item("Cloud").Disabled(true)
-						for _, sp := range cloudSandboxes {
+						for _, sp := range localSandboxes {
 							cloudID := state.CloudProviderHostID(sp.ID)
-							if m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(cs.HostID == cloudID).Chosen() {
+							m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(curHost == cloudID).OnClick(func() {
 								selectHomeHost(st, cs, cloudID)
+							})
+						}
+						if len(cloudSandboxes) == 1 {
+							sp := cloudSandboxes[0]
+							cloudID := state.CloudProviderHostID(sp.ID)
+							m.Item("Cloud").Subtitle("New " + state.SandboxProviderShortName(sp.ID) + " sandbox").Radio(curHost == cloudID).OnClick(func() {
+								selectHomeHost(st, cs, cloudID)
+							})
+						} else if len(cloudSandboxes) > 1 {
+							m.Separator()
+							m.Item("Cloud").Disabled(true)
+							for _, sp := range cloudSandboxes {
+								cloudID := state.CloudProviderHostID(sp.ID)
+								m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(curHost == cloudID).OnClick(func() {
+									selectHomeHost(st, cs, cloudID)
+								})
 							}
 						}
-					}
 
-					var machines []protocol.Host
-					for _, h := range st.Hosts {
-						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-							continue
+						var machines []protocol.Host
+						for _, h := range st.Hosts {
+							if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+								continue
+							}
+							machines = append(machines, h)
 						}
-						machines = append(machines, h)
-					}
 
-					if len(machines) > 0 {
+						if len(machines) > 0 {
+							m.Separator()
+							m.Item("Remote machines").Disabled(true)
+							for _, h := range machines {
+								host := h
+								name := host.Name
+								if name == "" {
+									name = host.ID
+								}
+								m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(curHost == host.ID).OnClick(func() {
+									selectHomeHost(st, cs, host.ID)
+								})
+							}
+						}
+
 						m.Separator()
-						m.Item("Remote machines").Disabled(true)
-						for _, h := range machines {
-							host := h
-							name := host.Name
-							if name == "" {
-								name = host.ID
-							}
-							if m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(cs.HostID == host.ID).Chosen() {
-								selectHomeHost(st, cs, host.ID)
-							}
-						}
-					}
-
-					m.Separator()
-					if m.Item("Manage Sandboxes").Chosen() {
-						st.CloseNewCaptainModal()
-						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-					}
-				}, ui.PopoverMenuButtonOptions{
-					At:   s.AnchorBottomStart,
-					Self: s.AnchorTopStart,
+						m.Item("Manage Sandboxes").OnClick(func() {
+							st.CloseNewCaptainModal()
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+						})
+					}, ui.PopoverMenuButtonOptions{
+						Placement: ui.Placement{Side: ui.SideBottom, Align: s.Start},
+					})
 				})
-			}
+			})
 
 			// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
-			// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
-			projBtn := envControl("folder", truncateLabel(projLabel, 22), "Project: "+projLabel, "Project: "+projLabel, true)
+			projBtn := envControl(
+				keyPrefix+"-proj-btn",
+				"folder",
+				func() string { return truncateLabel(snapFn().projLabel, 22) },
+				func() string { return "Project: " + snapFn().projLabel },
+				func() string { return "Project: " + snapFn().projLabel },
+				true,
+			)
 			projBtn.PopoverMenuButton(func(m *ui.Menu) {
-				if !cs.RequireProject {
-					if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
-						cs.ProjectID = ""
-						cs.RunOn = "scratch"
-						cs.WorktreePath = ""
-						cs.ShowCustomWorktreeInput = false
-						cs.SkipProjectSetup = true
+				sn := ui.Untrack(snapFn)
+				curProjID := cs.ProjectID.Peek()
+				curHostID := sn.hostID
+				if !cs.RequireProject.Peek() {
+					m.Item("No project (Scratch)").Radio(curProjID == "").OnClick(func() {
+						cs.ProjectID.Set("")
+						cs.RunOn.Set("scratch")
+						cs.WorktreePath.Set("")
+						cs.ShowCustomWorktreeInput.Set(false)
+						cs.SkipProjectSetup.Set(true)
 						cs.UserPickedBranch = false
-					}
-					if len(hostProjects) > 0 {
+					})
+					if len(sn.hostProjects) > 0 {
 						m.Separator()
 					}
 				}
-				for _, pr := range hostProjects {
+				for _, pr := range sn.hostProjects {
 					proj := pr
 					projSub := strings.TrimSpace(proj.RootPath)
 					if projSub == "" {
 						projSub = strings.TrimSpace(proj.RepoIdentity)
 					}
-					if m.Item(proj.Name).Subtitle(projSub).Radio(cs.ProjectID == proj.ID).Chosen() {
-						cs.ProjectID = proj.ID
-						cs.SkipProjectSetup = false
+					m.Item(proj.Name).Subtitle(projSub).Radio(curProjID == proj.ID).OnClick(func() {
+						cs.ProjectID.Set(proj.ID)
+						cs.SkipProjectSetup.Set(false)
 						cs.UserPickedBranch = false
-						cs.WorktreePath = ""
-						cs.ShowCustomWorktreeInput = false
-						if cs.RunOn == "scratch" || cs.RunOn == "" || cs.RunOn == "existing_worktree" {
-							cs.RunOn = "worktree"
+						cs.WorktreePath.Set("")
+						cs.ShowCustomWorktreeInput.Set(false)
+						if r := cs.RunOn.Peek(); r == "scratch" || r == "" || r == "existing_worktree" {
+							cs.RunOn.Set("worktree")
 						}
-					}
+					})
 				}
-				if !cs.RequireProject || len(hostProjects) > 0 {
+				if !cs.RequireProject.Peek() || len(sn.hostProjects) > 0 {
 					m.Separator()
 				}
 				addProjLabel := "+ Add project…"
-				if !st.IsLocalMacHost(cs.HostID) && !st.IsCloudProviderHost(cs.HostID) {
-					addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
+				if !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
+					addProjLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
 				}
-				if m.Item(addProjLabel).Chosen() {
-					targetHostID := cs.HostID
+				m.Item(addProjLabel).OnClick(func() {
+					targetHostID := cs.HostID.Peek()
 					st.OpenAddProjectModal(targetHostID, "", func(proj protocol.Project) {
 						if proj.ID == "" {
 							return
 						}
-						cs.ProjectID = proj.ID
-						cs.SkipProjectSetup = false
+						cs.ProjectID.Set(proj.ID)
+						cs.SkipProjectSetup.Set(false)
 						cs.UserPickedBranch = false
-						cs.WorktreePath = ""
-						cs.ShowCustomWorktreeInput = false
-						if st.IsCloudProviderHost(cs.HostID) {
-							cs.RunOn = "checkout"
-						} else if cs.RunOn == "" || cs.RunOn == "scratch" || cs.RunOn == "existing_worktree" {
-							cs.RunOn = "worktree"
+						cs.WorktreePath.Set("")
+						cs.ShowCustomWorktreeInput.Set(false)
+						if st.IsCloudProviderHost(cs.HostID.Peek()) {
+							cs.RunOn.Set("checkout")
+						} else if r := cs.RunOn.Peek(); r == "" || r == "scratch" || r == "existing_worktree" {
+							cs.RunOn.Set("worktree")
 						}
 					})
-				}
+				})
 			}, ui.PopoverMenuButtonOptions{
-				At:   s.AnchorBottomStart,
-				Self: s.AnchorTopStart,
+				Placement: ui.Placement{Side: ui.SideBottom, Align: s.Start},
 			})
 
-			if !hasProject {
-				if !cs.RequireProject {
-					theme.Label(theme.Small, "Scratch workspace", p.TextFaint).SingleLine().Padding(0, theme.Space6)
+			ui.DynamicOn(func() string {
+				sn := snapFn()
+				if !sn.hasProject {
+					if cs.RequireProject.Get() {
+						return "none"
+					}
+					return "scratch"
 				}
-			} else if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok {
-				sbLabel := "Cloud sandbox"
-				if state.SandboxProviderIsLocal(pid) {
-					sbLabel = "Local Docker sandbox"
+				if pid, ok := state.ParseCloudProviderHostID(sn.hostID); ok {
+					return "cloud:" + string(pid)
 				}
-				theme.Label(theme.Small, sbLabel, p.TextFaint).SingleLine().Padding(0, theme.Space6)
-			} else {
-				renderHomeWorkspaceSelect(st, cs, keyPrefix, activeProject, selectedWT)
-			}
+				return "workspace"
+			}, func(mode string) {
+				switch {
+				case mode == "none":
+					return
+				case mode == "scratch":
+					theme.Small.Apply(ui.Text("Scratch workspace")).
+						Style(s.TextColor(func() s.Color { return pFn().TextFaint }), s.SingleLine(true), s.Padding(0, theme.Space6))
+				case strings.HasPrefix(mode, "cloud:"):
+					pid := protocol.SandboxProviderID(strings.TrimPrefix(mode, "cloud:"))
+					sbLabel := "Cloud sandbox"
+					if state.SandboxProviderIsLocal(pid) {
+						sbLabel = "Local Docker sandbox"
+					}
+					theme.Small.Apply(ui.Text(sbLabel)).
+						Style(s.TextColor(func() s.Color { return pFn().TextFaint }), s.SingleLine(true), s.Padding(0, theme.Space6))
+				case mode == "workspace":
+					renderHomeWorkspaceSelect(st, cs, keyPrefix, snapFn)
+				}
+			})
 		})
 
 		// 3. Branch, right-aligned: a base-branch picker for new worktrees
 		// and sandboxes, or the branch already checked out, read-only.
-		if hasProject {
-			renderHomeBranchControl(cs, keyPrefix, activeProject, fetchedBranches, branchState, isCloud)
-		}
+		ui.Show(func() bool { return snapFn().hasProject }, func() {
+			renderHomeBranchControl(cs, keyPrefix, snapFn)
+		})
 	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if hasProject && !isCloud && cs.RunOn == "existing_worktree" && cs.ShowCustomWorktreeInput {
+	ui.Show(func() bool {
+		sn := snapFn()
+		return sn.hasProject && !sn.isCloud && sn.runOn == "existing_worktree" && cs.ShowCustomWorktreeInput.Get()
+	}, func() {
 		ui.Row().Key(keyPrefix+"-wt-custom-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(theme.Space6, theme.Space6, 0, theme.Space6)).Children(func() {
-			theme.Label(theme.Small, "Path:", p.TextMuted).SingleLine()
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			theme.Field(c.Key(keyPrefix+"-wt-path-input"), &cs.WorktreePath, theme.FieldSpec{Mono: true}).
-				Grow(1).
-				Placeholder("/path/to/existing/worktree")
-			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
+			theme.Small.Apply(ui.Text("Path:")).
+				Style(s.TextColor(func() s.Color { return pFn().TextMuted }), s.SingleLine(true))
+			theme.Field(cs.WorktreePath, theme.FieldSpec{Mono: true}).
+				Placeholder("/path/to/existing/worktree").
+				Key(keyPrefix + "-wt-path-input").
+				Style(s.Grow(1))
+			ui.Show(func() bool { return OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID.Get()) }, func() {
 				theme.Button(keyPrefix+"-wt-browse", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Browse…"}).
 					OnClick(func() {
 						OnAddProjectFolder(func(picked string) {
@@ -697,132 +921,183 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 							}
 						})
 					})
-			}
+			})
 		})
-	}
+	})
 }
 
 // renderHomeWorkspaceSelect renders the one Worktree menu: a new worktree,
 // the current checkout, or any existing worktree of the project.
-func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix string, proj *protocol.Project, selectedWT *protocol.Worktree) {
-	icon, text, name, tooltip := "arrow.triangle.branch", "New Worktree", "New Worktree", "New Worktree: isolated git worktree on a new branch"
-	switch cs.RunOn {
-	case "checkout":
-		icon, text, name, tooltip = "folder", "Current Checkout", "Current Checkout", "Current Checkout: "+proj.RootPath
-	case "existing_worktree":
-		path := strings.TrimSpace(cs.WorktreePath)
-		switch {
-		case selectedWT != nil:
-			name = worktreeShortName(*selectedWT)
-			tooltip = "Worktree: " + name + " — " + selectedWT.Path
-		case path != "":
-			name = filepath.Base(path)
-			tooltip = "Worktree: " + path
-		default:
-			name = "Custom Worktree"
-			tooltip = "Enter an existing worktree path below"
+func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix string, snapFn func() homeBarSnap) {
+	wsMetaFn := func() (icon, text, name, tooltip string) {
+		sn := snapFn()
+		icon, text, name, tooltip = "arrow.triangle.branch", "New Worktree", "New Worktree", "New Worktree: isolated git worktree on a new branch"
+		switch sn.runOn {
+		case "checkout":
+			rootPath := ""
+			if sn.activeProject != nil {
+				rootPath = sn.activeProject.RootPath
+			}
+			icon, text, name, tooltip = "folder", "Current Checkout", "Current Checkout", "Current Checkout: "+rootPath
+		case "existing_worktree":
+			path := strings.TrimSpace(sn.wtPath)
+			switch {
+			case sn.selectedWT != nil:
+				name = worktreeShortName(*sn.selectedWT)
+				tooltip = "Worktree: " + name + " — " + sn.selectedWT.Path
+			case path != "":
+				name = filepath.Base(path)
+				tooltip = "Worktree: " + path
+			default:
+				name = "Custom Worktree"
+				tooltip = "Enter an existing worktree path below"
+			}
+			text = truncateLabel(name, 22)
 		}
-		text = truncateLabel(name, 22)
+		return icon, text, name, tooltip
 	}
 
-	// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
-	btn := envControl(icon, text, "Run on: "+name, tooltip, true)
-	btn.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item("New Worktree").Subtitle("Isolated git worktree on a new branch").Radio(cs.RunOn == "worktree").Chosen() {
-			selectHomeRunOn(cs, "worktree", "")
-		}
-		if m.Item("Current Checkout").Subtitle("Edit directly in the project's active working tree").Radio(cs.RunOn == "checkout").Chosen() {
-			selectHomeRunOn(cs, "checkout", "")
-		}
+	ui.DynamicOn(func() string {
+		icon, _, _, _ := wsMetaFn()
+		return icon
+	}, func(icon string) {
+		btn := envControl(
+			keyPrefix+"-runon-btn",
+			icon,
+			func() string { _, t, _, _ := wsMetaFn(); return t },
+			func() string { _, _, n, _ := wsMetaFn(); return "Run on: " + n },
+			func() string { _, _, _, tip := wsMetaFn(); return tip },
+			true,
+		)
+		btn.PopoverMenuButton(func(m *ui.Menu) {
+			runOn := cs.RunOn.Peek()
+			wtPath := cs.WorktreePath.Peek()
+			m.Item("New Worktree").Subtitle("Isolated git worktree on a new branch").Radio(runOn == "worktree").OnClick(func() {
+				selectHomeRunOn(cs, "worktree", "")
+			})
+			m.Item("Current Checkout").Subtitle("Edit directly in the project's active working tree").Radio(runOn == "checkout").OnClick(func() {
+				selectHomeRunOn(cs, "checkout", "")
+			})
 
-		m.Separator()
-		if wts := st.WorktreesForProject(cs.ProjectID); len(wts) > 0 {
-			m.Item("Existing worktrees").Disabled(true)
-			for _, wt := range wts {
-				if m.Item(worktreeMenuLabel(wt)).Subtitle(wt.Path).Radio(cs.RunOn == "existing_worktree" && cs.WorktreePath == wt.Path).Chosen() {
-					selectHomeRunOn(cs, "existing_worktree", wt.Path)
+			m.Separator()
+			if wts := st.WorktreesForProject(cs.ProjectID.Peek()); len(wts) > 0 {
+				m.Item("Existing worktrees").Disabled(true)
+				for _, wtItem := range wts {
+					wt := wtItem
+					m.Item(worktreeMenuLabel(wt)).Subtitle(wt.Path).Radio(runOn == "existing_worktree" && wtPath == wt.Path).OnClick(func() {
+						selectHomeRunOn(cs, "existing_worktree", wt.Path)
+					})
 				}
+			} else {
+				m.Item("No existing worktrees yet").Disabled(true)
 			}
-		} else {
-			m.Item("No existing worktrees yet").Disabled(true)
-		}
 
-		m.Separator()
-		if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-			if m.Item("Browse worktree folder…").Chosen() {
-				OnAddProjectFolder(func(picked string) {
-					if picked = strings.TrimSpace(picked); picked != "" {
-						selectHomeRunOn(cs, "existing_worktree", picked)
-					}
+			m.Separator()
+			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID.Peek()) {
+				m.Item("Browse worktree folder…").OnClick(func() {
+					OnAddProjectFolder(func(picked string) {
+						if picked = strings.TrimSpace(picked); picked != "" {
+							selectHomeRunOn(cs, "existing_worktree", picked)
+						}
+					})
 				})
 			}
-		}
-		if m.Item("Enter custom path…").Checked(cs.ShowCustomWorktreeInput).Chosen() {
-			cs.ShowCustomWorktreeInput = !cs.ShowCustomWorktreeInput
-			if cs.ShowCustomWorktreeInput {
-				cs.RunOn = "existing_worktree"
-			}
-		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   s.AnchorBottomStart,
-		Self: s.AnchorTopStart,
+			m.Item("Enter custom path…").Checked(cs.ShowCustomWorktreeInput.Peek()).OnClick(func() {
+				next := !cs.ShowCustomWorktreeInput.Peek()
+				cs.ShowCustomWorktreeInput.Set(next)
+				if next {
+					cs.RunOn.Set("existing_worktree")
+				}
+			})
+		}, ui.PopoverMenuButtonOptions{
+			Placement: ui.Placement{Side: ui.SideBottom, Align: s.Start},
+		})
 	})
 
-	if selectedWT != nil && selectedWT.Dirty {
+	ui.Show(func() bool {
+		sn := snapFn()
+		return sn.selectedWT != nil && sn.selectedWT.Dirty
+	}, func() {
 		theme.TonalChip(theme.ToneWarning, "dirty")
-	}
+	})
 }
 
-func renderHomeBranchControl(cs *composerState, keyPrefix string, proj *protocol.Project, fetched protocol.GitBranchesResult, bs homeBranchState, isCloud bool) {
-	if !bs.Base {
-		if bs.Branch == "" {
+func renderHomeBranchControl(cs *composerState, keyPrefix string, snapFn func() homeBarSnap) {
+	ui.DynamicOn(func() bool {
+		sn := snapFn()
+		return sn.branchState.Base
+	}, func(isBase bool) {
+		if !isBase {
+			ui.Show(func() bool { return snapFn().branchState.Branch != "" }, func() {
+				tipFn := func() string {
+					sn := snapFn()
+					if sn.runOn == "existing_worktree" {
+						return "Worktree branch: " + sn.branchState.Branch
+					}
+					return "Current checkout branch: " + sn.branchState.Branch
+				}
+				envControl(
+					keyPrefix+"-branch-ro",
+					"arrow.triangle.pull",
+					func() string { return truncateLabel(snapFn().branchState.Branch, 22) },
+					func() string { return "Branch: " + snapFn().branchState.Branch },
+					tipFn,
+					false,
+				)
+			})
 			return
 		}
-		tooltip := "Current checkout branch: " + bs.Branch
-		if cs.RunOn == "existing_worktree" {
-			tooltip = "Worktree branch: " + bs.Branch
-		}
-		// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
-		envControl("arrow.triangle.pull", truncateLabel(bs.Branch, 22), "Branch: "+bs.Branch, tooltip, false)
-		return
-	}
 
-	label := "Base branch: " + bs.Branch
-	tooltip := label + " (new worktree branches from this ref)"
-	if isCloud {
-		tooltip = label + " (sandbox clones this ref)"
-	}
-	// TODO(mygo 1.0): envControl no longer takes a context: give the key to the element it makes with .Key
-	btn := envControl("arrow.triangle.pull", "from "+truncateLabel(bs.Branch, 20), label, tooltip, true)
-	primary, worktree := baseBranchMenuGroups(proj, fetched, bs.Branch)
-	btn.PopoverMenuButton(func(m *ui.Menu) {
-		item := func(b string) {
-			sub := ""
-			switch b {
-			case proj.DefaultBranch:
-				sub = "default"
-			case fetched.Current:
-				sub = "checked out"
+		labelFn := func() string { return "Base branch: " + snapFn().branchState.Branch }
+		tipFn := func() string {
+			sn := snapFn()
+			l := "Base branch: " + sn.branchState.Branch
+			if sn.isCloud {
+				return l + " (sandbox clones this ref)"
 			}
-			if m.Item(b).Subtitle(sub).Radio(b == bs.Branch).Chosen() {
-				cs.Branch = b
-				cs.UserPickedBranch = true
+			return l + " (new worktree branches from this ref)"
+		}
+		btn := envControl(
+			keyPrefix+"-branch-btn",
+			"arrow.triangle.pull",
+			func() string { return "from " + truncateLabel(snapFn().branchState.Branch, 20) },
+			labelFn,
+			tipFn,
+			true,
+		)
+		btn.PopoverMenuButton(func(m *ui.Menu) {
+			sn := ui.Untrack(snapFn)
+			if sn.activeProject == nil {
+				return
 			}
-		}
-		m.Item("Base branch").Disabled(true)
-		for _, b := range primary {
-			item(b)
-		}
-		if len(worktree) > 0 {
-			m.Separator()
-			m.Item("Worktree branches").Disabled(true)
-			for _, b := range worktree {
+			primary, worktree := baseBranchMenuGroups(sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
+			item := func(b string) {
+				sub := ""
+				switch b {
+				case sn.activeProject.DefaultBranch:
+					sub = "default"
+				case sn.fetchedBranches.Current:
+					sub = "checked out"
+				}
+				m.Item(b).Subtitle(sub).Radio(b == sn.branchState.Branch).OnClick(func() {
+					cs.Branch.Set(b)
+					cs.UserPickedBranch = true
+				})
+			}
+			m.Item("Base branch").Disabled(true)
+			for _, b := range primary {
 				item(b)
 			}
-		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   s.AnchorBottomEnd,
-		Self: s.AnchorTopEnd,
+			if len(worktree) > 0 {
+				m.Separator()
+				m.Item("Worktree branches").Disabled(true)
+				for _, b := range worktree {
+					item(b)
+				}
+			}
+		}, ui.PopoverMenuButtonOptions{
+			Placement: ui.Placement{Side: ui.SideBottom, Align: s.End},
+		})
 	})
 }
 
@@ -842,18 +1117,20 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	if st == nil || cs == nil {
 		return
 	}
-	wtMode := cs.RunOn
-	wtPath := strings.TrimSpace(cs.WorktreePath)
+	wtMode := cs.RunOn.Peek()
+	wtPath := strings.TrimSpace(cs.WorktreePath.Peek())
 	baseBranch := currentHomeBranchState(st, cs).Branch
-	if cs.ProjectID == "" {
+	projID := cs.ProjectID.Peek()
+	if projID == "" {
 		wtMode = "scratch"
 		wtPath = ""
 		baseBranch = ""
 	} else if wtMode == "" || wtMode == "scratch" {
 		wtMode = "worktree"
 	}
-	attIDs := make([]string, 0, len(cs.Attachments))
-	for _, a := range cs.Attachments {
+	curAtts := cs.Attachments.Peek()
+	attIDs := make([]string, 0, len(curAtts))
+	for _, a := range curAtts {
 		attIDs = append(attIDs, a.ID)
 	}
 	title := strings.TrimSpace(prompt)
@@ -864,17 +1141,17 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		title = "New thread"
 	}
 	params := protocol.ThreadCreateParams{
-		HostID:         cs.HostID,
+		HostID:         cs.HostID.Peek(),
 		Kind:           protocol.ThreadKindThread,
-		ProjectID:      cs.ProjectID,
-		FolderID:       cs.FolderID,
-		Tags:           slices.Clone(cs.TagIDs),
+		ProjectID:      projID,
+		FolderID:       cs.FolderID.Peek(),
+		Tags:           slices.Clone(cs.TagIDs.Peek()),
 		Title:          title,
-		ProviderID:     cs.ProviderID,
-		ModelID:        cs.ModelID,
-		Effort:         cs.Effort,
-		Speed:          cs.Speed,
-		PermissionMode: cs.PermissionMode,
+		ProviderID:     cs.ProviderID.Peek(),
+		ModelID:        cs.ModelID.Peek(),
+		Effort:         cs.Effort.Peek(),
+		Speed:          cs.Speed.Peek(),
+		PermissionMode: cs.PermissionMode.Peek(),
 		WorktreeMode:   wtMode,
 		WorktreePath:   wtPath,
 		BaseBranch:     baseBranch,
@@ -904,8 +1181,8 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	}
 
 	// Clear Home draft immediately so the user can start other threads if they return.
-	cs.Draft = ""
-	cs.Attachments = nil
+	cs.Draft.Set("")
+	cs.Attachments.Set(nil)
 
 	snap := homeLaunchSnapshot{
 		Params:          params,
@@ -1108,6 +1385,7 @@ func runHomeThreadLaunch(st *state.AppState, pendingID string, snap homeLaunchSn
 		}
 		if refreshed {
 			st.Worktrees = refreshedWTs
+			st.Touch(state.DomainData)
 		}
 		st.CompletePendingLaunch(pendingID, created)
 	})

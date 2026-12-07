@@ -35,7 +35,8 @@ func composerSubmitFixture(t *testing.T, submitBehavior string) (*state.AppState
 		}
 	}
 	st.SetProviders([]protocol.ProviderInfo{provider("vision", "Vision", true), provider("textonly", "TextOnly", false)})
-	cs := &composerState{}
+	cs := newComposerState()
+	cs.ProviderID.Set("vision")
 	var sent []string
 	tt := ui.NewTester(func() {
 		c := ui.Current()
@@ -46,7 +47,6 @@ func composerSubmitFixture(t *testing.T, submitBehavior string) (*state.AppState
 			OnSubmit:  func(text string) { sent = append(sent, text) },
 		})
 	}, 900, 500)
-	cs.ProviderID = "vision"
 	return st, cs, tt, &sent
 }
 
@@ -59,7 +59,7 @@ func typeDraft(t *testing.T, tt *ui.Tester, text string) {
 }
 
 func draftValue(tt *ui.Tester) string {
-	info, _ := tt.Access(submitTestPlaceholder)
+	info, _ := tt.AccessNamed(submitTestPlaceholder)
 	return info.Value
 }
 
@@ -83,7 +83,7 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 		t.Run(tc.behavior, func(t *testing.T) {
 			st, cs, tt, sent := composerSubmitFixture(t, tc.behavior)
 			typeDraft(t, tt, "hello there")
-			cs.PendingUploads = 1
+			cs.PendingUploads.Set(1)
 
 			tt.Key(tc.mods, ui.KeyEnter)
 			if len(*sent) != 0 {
@@ -96,7 +96,7 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 				t.Fatalf("expected uploading toast, got %+v", st.Toasts)
 			}
 
-			cs.PendingUploads = 0
+			cs.PendingUploads.Set(0)
 			tt.Key(tc.mods, ui.KeyEnter)
 			if len(*sent) != 1 || (*sent)[0] != "hello there" {
 				t.Fatalf("expected send once uploads finished, sent %q", *sent)
@@ -110,20 +110,21 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 
 func TestComposerSendBlocksImagesForProviderWithoutImages(t *testing.T) {
 	st, cs, tt, sent := composerSubmitFixture(t, "enter")
-	cs.Attachments = []composerAttachment{
+	cs.Attachments.Set([]composerAttachment{
 		{ID: "a1", Filename: "shot.png", MimeType: "image/png"},
 		{ID: "a2", Filename: "notes.txt", MimeType: "text/plain"},
-	}
+	})
 	typeDraft(t, tt, "look")
 	// Attached under an image-capable provider, then switched away.
-	cs.ProviderID = "textonly"
+	cs.ProviderID.Set("textonly")
+	tt.Frame()
 
 	tt.Key(0, ui.KeyEnter)
 	if len(*sent) != 0 {
 		t.Fatalf("images must not go to a provider without image support, sent %q", *sent)
 	}
-	if got := draftValue(tt); got != "look" || len(cs.Attachments) != 2 {
-		t.Fatalf("blocked send must keep draft and attachments: draft=%q attachments=%d", got, len(cs.Attachments))
+	if got := draftValue(tt); got != "look" || len(cs.Attachments.Peek()) != 2 {
+		t.Fatalf("blocked send must keep draft and attachments: draft=%q attachments=%d", got, len(cs.Attachments.Peek()))
 	}
 	if !hasToast(st, "TextOnly doesn't support image attachments") {
 		t.Fatalf("expected unsupported-image toast, got %+v", st.Toasts)
@@ -137,7 +138,8 @@ func TestComposerSendBlocksImagesForProviderWithoutImages(t *testing.T) {
 	}
 
 	// Switching back to the image-capable provider allows the send.
-	cs.ProviderID = "vision"
+	cs.ProviderID.Set("vision")
+	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	if len(*sent) != 1 || (*sent)[0] != "look" {
 		t.Fatalf("expected send after switching back, sent %q", *sent)
@@ -191,8 +193,9 @@ func TestAttachmentThumbnailSkipsHugeDimensions(t *testing.T) {
 
 func TestComposerBuiltinCommandRunsWithBlockedImages(t *testing.T) {
 	st, cs, tt, sent := composerSubmitFixture(t, "enter")
-	cs.Attachments = []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}
-	cs.ProviderID = "textonly"
+	cs.Attachments.Set([]composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}})
+	cs.ProviderID.Set("textonly")
+	tt.Frame()
 	typeDraft(t, tt, "/clear")
 
 	tt.Key(0, ui.KeyEnter)
@@ -202,8 +205,8 @@ func TestComposerBuiltinCommandRunsWithBlockedImages(t *testing.T) {
 	if hasToast(st, "Remove images to send") {
 		t.Fatalf("a built-in command sends nothing and must not be blocked, toasts=%+v", st.Toasts)
 	}
-	if len(*sent) != 0 || len(cs.Attachments) != 1 {
-		t.Fatalf("/clear must not send or drop attachments: sent=%q attachments=%d", *sent, len(cs.Attachments))
+	if len(*sent) != 0 || len(cs.Attachments.Peek()) != 1 {
+		t.Fatalf("/clear must not send or drop attachments: sent=%q attachments=%d", *sent, len(cs.Attachments.Peek()))
 	}
 
 	// A skill command submits a prompt, so the image block still applies.
@@ -221,15 +224,15 @@ func TestComposerBuiltinCommandRunsWithBlockedImages(t *testing.T) {
 func TestComposerSkillCommandClearsSentAttachments(t *testing.T) {
 	st, cs, tt, sent := composerSubmitFixture(t, "enter")
 	st.Skills = []protocol.Skill{{Name: "review-pr", Enabled: true, Content: "Review it."}}
-	cs.Attachments = []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}
+	cs.Attachments.Set([]composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}})
 	typeDraft(t, tt, "/review-pr now")
 
 	tt.Key(0, ui.KeyEnter)
 	if len(*sent) != 1 || !strings.Contains((*sent)[0], "Review it.") {
 		t.Fatalf("expected the expanded skill prompt sent, got %q", *sent)
 	}
-	if len(cs.Attachments) != 0 {
-		t.Fatalf("attachments sent with the skill prompt must clear, got %d", len(cs.Attachments))
+	if len(cs.Attachments.Peek()) != 0 {
+		t.Fatalf("attachments sent with the skill prompt must clear, got %d", len(cs.Attachments.Peek()))
 	}
 	if got := draftValue(tt); got != "" {
 		t.Fatalf("draft should clear after the skill prompt is sent, got %q", got)
@@ -240,7 +243,8 @@ func TestRetryFailedThreadLeavesComposerAttachments(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "th-retry"
 	st.UpsertThread(protocol.Thread{ID: tid, Status: protocol.ThreadStatusError})
-	cs := &composerState{Attachments: []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}}
+	cs := newComposerState()
+	cs.Attachments.Set([]composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}})
 
 	th, _ := st.FindThread(tid)
 	retryFailedThread(st, cs, th, tid)
@@ -252,7 +256,7 @@ func TestRetryFailedThreadLeavesComposerAttachments(t *testing.T) {
 	if len(msgs[0].Attachments) != 0 {
 		t.Fatalf("the retry prompt must not carry the composer's attachments, got %+v", msgs[0].Attachments)
 	}
-	if len(cs.Attachments) != 1 {
-		t.Fatalf("the user's staged attachments must stay in the composer, got %d", len(cs.Attachments))
+	if len(cs.Attachments.Peek()) != 1 {
+		t.Fatalf("the user's staged attachments must stay in the composer, got %d", len(cs.Attachments.Peek()))
 	}
 }

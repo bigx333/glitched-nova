@@ -194,6 +194,7 @@ func TestLimitBannerAutoResumeOnlyForPausedRun(t *testing.T) {
 				st.ThreadErrors = map[string]string{}
 			}
 			st.ThreadErrors[tid] = tc.runErr
+			st.Touch(state.DomainData)
 		}
 		tt.Frame()
 		txt, ok := hasTextPrefix(tt, "Claude Code: Session (5h) limit reached")
@@ -222,28 +223,26 @@ func TestLimitBannerWithoutResetExpires(t *testing.T) {
 	}
 }
 
-// countingLimitsView renders the composer of a thread and counts frames.
-func countingLimitsView(t *testing.T, providerID string, limits []protocol.ProviderRateLimits) (*ui.Tester, *int) {
+// countingLimitsView renders the composer of a thread and reports rendered frames.
+func countingLimitsView(t *testing.T, providerID string, limits []protocol.ProviderRateLimits) *ui.Tester {
 	t.Helper()
 	st, _, _, tid := limitsFixture(t, providerID, limits)
-	frames := 0
 	view := func() {
 		c := ui.Current()
-		frames++
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 1100, 800)
 	tt.Frame()
-	return tt, &frames
+	return tt
 }
 
 func TestNoLimitsRedrawWhenNothingShown(t *testing.T) {
-	tt, frames := countingLimitsView(t, "antigravity", nil)
-	before := *frames
+	tt := countingLimitsView(t, "antigravity", nil)
+	before := tt.Stats().Frames
 	tt.Advance(10 * time.Minute)
-	if *frames != before {
-		t.Fatalf("idle thread without usage limits redrew %d times", *frames-before)
+	if after := tt.Stats().Frames; after != before {
+		t.Fatalf("idle thread without usage limits redrew %d times", after-before)
 	}
 }
 
@@ -254,7 +253,7 @@ func TestComposerHasNoUsageChip(t *testing.T) {
 		// Session 57% differs from the 42% context meter, so even a bare
 		// compact chip would show up.
 		_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(57, 18, nil))
-		tt.SetSize(width, 800)
+		tt.Resize(float32(width), 800)
 		tt.Frame()
 		tt.Frame()
 		for _, a := range tt.AccessAll() {
@@ -289,16 +288,16 @@ func TestComposerHasNoUsageChip(t *testing.T) {
 // The banner schedules its own redraw: it clears when the window resets
 // with no other event, and a thread under its limits schedules none.
 func TestLimitBannerRedrawsAtReset(t *testing.T) {
-	tt, frames := countingLimitsView(t, "claude", claudeLimits(100, 30, func(rl *protocol.ProviderRateLimits) {
+	tt := countingLimitsView(t, "claude", claudeLimits(100, 30, func(rl *protocol.ProviderRateLimits) {
 		rl.Windows[0].Status = protocol.RateLimitStatusRejected
 	}))
 	if _, ok := hasTextPrefix(tt, "Claude Code: Session (5h) limit reached"); !ok {
 		t.Fatalf("expected banner; texts=%q", tt.Texts())
 	}
 	// Countdown redraws only: a few a minute, never per frame.
-	before := *frames
+	before := tt.Stats().Frames
 	tt.Advance(time.Minute)
-	if n := *frames - before; n == 0 || n > 3 {
+	if n := tt.Stats().Frames - before; n == 0 || n > 3 {
 		t.Fatalf("banner redrew %d times in a minute, want 1-3", n)
 	}
 	t.Cleanup(thread.SetNowForTest(limitsNow.Add(3 * time.Hour)))
@@ -307,10 +306,10 @@ func TestLimitBannerRedrawsAtReset(t *testing.T) {
 		t.Fatalf("banner must clear at reset without another event: %q", txt)
 	}
 
-	tt, frames = countingLimitsView(t, "claude", claudeLimits(42, 18, nil))
-	before = *frames
+	tt = countingLimitsView(t, "claude", claudeLimits(42, 18, nil))
+	before = tt.Stats().Frames
 	tt.Advance(10 * time.Minute)
-	if *frames != before {
-		t.Fatalf("thread under its limits redrew %d times", *frames-before)
+	if after := tt.Stats().Frames; after != before {
+		t.Fatalf("thread under its limits redrew %d times", after-before)
 	}
 }
