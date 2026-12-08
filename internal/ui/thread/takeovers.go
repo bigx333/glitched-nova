@@ -140,8 +140,9 @@ var clarifyDigitKeys = [9]ui.Key{
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
 // composerFocused reports the composer's editor focused, whose typing the
-// cards' letter, digit and Enter hotkeys leave to it.
-func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool) ui.Element {
+// cards' letter, digit and Enter hotkeys leave to it. permissionShown
+// counts the permission cards showing, their Cmd+Enter the card's.
+func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool, permissionShown *ui.Signal[int]) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -229,11 +230,11 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				case protocol.RequestKindClarify:
 					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused)
 				case protocol.RequestKindPermission:
-					renderPermissionTakeover(st, ts, threadID, activeReq)
+					renderPermissionTakeover(st, ts, threadID, activeReq, permissionShown)
 				case protocol.RequestKindEnvRequest:
 					renderEnvRequestTakeover(st, ts, threadID, activeReq)
 				default:
-					renderPermissionTakeover(st, ts, threadID, activeReq)
+					renderPermissionTakeover(st, ts, threadID, activeReq, permissionShown)
 				}
 			})
 		})
@@ -750,7 +751,7 @@ func renderClarifyTakeover(
 
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
-func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
+func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, shown *ui.Signal[int]) {
 	p := theme.Current()
 
 	allowNow := func() {
@@ -782,6 +783,11 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	takeoverCard("perm-card-"+req.ID, func() {
 		// Cmd+Enter approves the active permission request.
 		ui.Shortcut(ui.Cmd, ui.KeyEnter, allowNow)
+		// The composer leaves Cmd+Enter to it while it shows.
+		if shown != nil {
+			ui.Watch(func() bool { return true }, func(bool, bool) { shown.Update(func(n int) int { return n + 1 }) })
+			ui.OnCleanup(func() { shown.Update(func(n int) int { return n - 1 }) })
+		}
 
 		title := req.Title
 		if title == "" {

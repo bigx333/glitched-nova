@@ -461,6 +461,8 @@ func TestMarkdownRoundTripIsIdempotent(t *testing.T) {
 		"> a\n\n",
 		"> a",
 		"> a\n```go\nx\n```",
+		"> a\n\n```go",
+		"> a\n\n```go\nx",
 		"> a\n\n```go\nx\n```",
 		"> a\n\nb",
 		"> a\n>\n> b\n\nc",

@@ -156,11 +156,6 @@ func parseOpeningFence(line string) (fence, lang string, ok bool) {
 	return m[1], strings.TrimSpace(m[2]), true
 }
 
-func isOpeningFence(line string) bool {
-	_, _, ok := parseOpeningFence(line)
-	return ok
-}
-
 func isClosingFence(line, fence string) bool {
 	// Up to three spaces may indent it, as CommonMark's.
 	if l := strings.TrimLeft(line, " "); len(line)-len(l) <= 3 {
@@ -192,24 +187,22 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 		paras = append(paras, richtext.Paragraph{Style: st, Runs: []richtext.Run{{Text: line}}})
 		blocks = append(blocks, "")
 	}
-	for i := 0; i < len(lines); i++ {
-		// The blank line that ends a quote before prose is the break
-		// markdownOf writes there, no paragraph; before a fence it is a
-		// line of its own, as no break goes there.
-		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 && !isOpeningFence(lines[i+1]) {
-			quoted = false
-			continue
+	// fenceAt reads line j as an opening fence and finds the line closing
+	// it, -1 for none. A fence no line after closes, nor does one of its
+	// kind as long or longer after it: the scan for those is skipped, so a
+	// paste of many unclosed fences reads in one pass. The last line read
+	// is kept, as the blank before it asks about it first.
+	memo, memoEnd, memoFence, memoLang := -1, -1, "", ""
+	fenceAt := func(j int) (fence, lang string, end int) {
+		if j == memo {
+			return memoFence, memoLang, memoEnd
 		}
-		quoted = false
-		fence, lang, ok := parseOpeningFence(lines[i])
-		end := -1
-		// A fence no line after closes, nor does one of its kind as long
-		// or longer after it: the scan for those is skipped, so a paste
-		// of many unclosed fences reads in one pass.
+		end = -1
+		fence, lang, ok := parseOpeningFence(lines[j])
 		if ok && !(unclosed[fence[0]] > 0 && len(fence) >= unclosed[fence[0]]) {
-			for j := i + 1; j < len(lines); j++ {
-				if isClosingFence(lines[j], fence) {
-					end = j
+			for k := j + 1; k < len(lines); k++ {
+				if isClosingFence(lines[k], fence) {
+					end = k
 					break
 				}
 			}
@@ -217,6 +210,21 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 				unclosed[fence[0]] = len(fence)
 			}
 		}
+		memo, memoEnd, memoFence, memoLang = j, end, fence, lang
+		return fence, lang, end
+	}
+	for i := 0; i < len(lines); i++ {
+		// The blank line that ends a quote before prose is the break
+		// markdownOf writes there, no paragraph; before a code block it
+		// is a line of its own, as no break goes there.
+		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 {
+			if _, _, end := fenceAt(i + 1); end < 0 {
+				quoted = false
+				continue
+			}
+		}
+		quoted = false
+		fence, lang, end := fenceAt(i)
 		if end < 0 {
 			prose(lines[i])
 			continue

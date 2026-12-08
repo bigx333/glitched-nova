@@ -106,6 +106,10 @@ type composerState struct {
 	// editorFocused follows the editor's focus, for window shortcuts on
 	// keys that type to keep off it (the Needs you card's hotkeys).
 	editorFocused *ui.Signal[bool]
+	// permissionShown counts the permission cards showing, whose Allow
+	// takes Cmd+Enter: a count, as one card going away may clean up after
+	// the next one shows.
+	permissionShown *ui.Signal[int]
 
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
@@ -157,6 +161,9 @@ func (cs *composerState) initSignals() {
 	}
 	if cs.editorFocused == nil {
 		cs.editorFocused = ui.NewSignal(false)
+	}
+	if cs.permissionShown == nil {
+		cs.permissionShown = ui.NewSignal(0)
 	}
 	if cs.codePicker.heads == nil {
 		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
@@ -326,17 +333,6 @@ func (o composerOptions) isRunning() bool {
 		return o.IsRunningFn()
 	}
 	return o.IsRunning
-}
-
-// composerPermissionPending reports a permission card pending in the
-// thread, whose Allow takes Cmd+Enter.
-func composerPermissionPending(st *state.AppState, threadID string) bool {
-	if st == nil || threadID == "" {
-		return false
-	}
-	return slices.ContainsFunc(st.PendingRequestsFor(threadID), func(r protocol.RuntimeRequest) bool {
-		return r.Kind == protocol.RequestKindPermission
-	})
 }
 
 func (o composerOptions) disabled() bool {
@@ -1551,10 +1547,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 				if mods == ui.Cmd {
 					// Cmd+Enter with nothing to send, or in the default mode
-					// over a pending permission card, goes on to the card's
+					// while a permission card shows, goes on to the card's
 					// Allow (ui.Shortcut), as from main's text area.
 					if strings.TrimSpace(doc.Markdown()) == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 ||
-						!cmdEnterMode && composerPermissionPending(st, opts.ThreadID) {
+						!cmdEnterMode && cs.permissionShown.Peek() > 0 {
 						return false
 					}
 					submit(doc.Markdown(), func() { cs.resetDraft("") })

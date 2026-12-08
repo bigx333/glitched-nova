@@ -110,3 +110,76 @@ func TestCmdEnterAllowsPermissionOverFocusedComposer(t *testing.T) {
 		}
 	}
 }
+
+// Cmd+Enter is the permission card's only while the card shows: with it
+// minimized, or a clarify card in front of it, Cmd+Enter in the composer
+// sends the draft and leaves the request pending.
+func TestCmdEnterSendsWhenPermissionCardHidden(t *testing.T) {
+	for _, tc := range []string{"minimized", "clarify in front"} {
+		mb := &mockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		tid := "th-perm-hidden"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hidden card", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+		perm := protocol.RuntimeRequest{
+			ID: "req-perm", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
+			Title: "Allow Bash", ToolName: "Bash", Command: "go test ./...", CreatedAt: now,
+		}
+		st.ActiveRequests[tid] = []protocol.RuntimeRequest{perm}
+		if tc == "clarify in front" {
+			st.ActiveRequests[tid] = []protocol.RuntimeRequest{minimizeTestClarify(tid, "req-clarify", "Choose stores", now), perm}
+		}
+		tt := ui.NewTester(func() {
+			theme.ApplyTheme(true, s.Color{})
+			thread.ChatView(st, tid)
+		}, 980, 900)
+		if tc == "minimized" {
+			if err := tt.Click("Minimize"); err != nil {
+				t.Fatalf("minimize: %v", err)
+			}
+		}
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			t.Fatalf("%s: focus composer: %v", tc, err)
+		}
+		tt.Type("ship it")
+		tt.Key(ui.Cmd, ui.KeyEnter)
+		if len(mb.resolvedRequests) != 0 {
+			t.Fatalf("%s: Cmd+Enter resolved a hidden card: %+v", tc, mb.resolvedRequests)
+		}
+		msgs := st.ActiveMessages[tid]
+		if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Text, "ship it") {
+			t.Fatalf("%s: Cmd+Enter didn't send the draft: %+v", tc, msgs)
+		}
+	}
+}
+
+// Cmd+Enter stays the permission card's as the stack switches from one
+// permission card to another: the one going away doesn't take it along.
+func TestCmdEnterAllowsSwitchedPermissionCard(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid := "th-perm-switch"
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Switch cards", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+	perm := func(id, title string) protocol.RuntimeRequest {
+		return protocol.RuntimeRequest{ID: id, ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: title, ToolName: "Bash", CreatedAt: now}
+	}
+	st.ActiveRequests[tid] = []protocol.RuntimeRequest{perm("req-one", "Allow one"), perm("req-two", "Allow two")}
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, tid)
+	}, 980, 900)
+	if err := tt.Click("Allow two"); err != nil {
+		t.Fatalf("switch card: %v", err)
+	}
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("draft")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "req-two" || mb.resolvedRequests[0].Resolution.Decision != "allow" {
+		t.Fatalf("Cmd+Enter after switching cards: resolved %+v, messages %d", mb.resolvedRequests, len(st.ActiveMessages[tid]))
+	}
+}
