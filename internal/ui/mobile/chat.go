@@ -221,6 +221,11 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 								renderMessageItem(st, s, threadID, k)
 							})
 
+							// Reply actions whose reply isn't loaded still show.
+							renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
+								return st.UnattachedReplyActionsFor(threadID)
+							})
+
 							ui.Dynamic(func() {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								if pl := st.PendingLaunch(threadID); pl != nil {
@@ -723,6 +728,10 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 						s.markdownView(func(o *markdown.Options) {
 							markdown.Stream(src, done, o).Key("md-" + key)
 						})
+					})
+					renderMobileReplyActions(st, s, "a-actions-"+key, threadID, func() []protocol.ReplyAction {
+						m, _ := findMessageByKey(st, threadID, key)
+						return st.ReplyActionsForMessage(threadID, m.ID)
 					})
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainMessages)

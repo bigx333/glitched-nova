@@ -1904,6 +1904,60 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 			})
 		})
 	})
+
+	if th.Kind != protocol.ThreadKindCaptain {
+		for _, sub := range st.SubagentsForParent(th.ID) {
+			renderSubagentRow(st, groupKey, sub)
+		}
+	}
+}
+
+// renderSubagentRow renders a subagent as a compact row indented under its
+// parent thread's row, with a connector rule and its live status.
+func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread) {
+	p := theme.Current()
+	activeRoute := st.ActiveRoute()
+	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == sub.ID
+	title := sub.Title
+	if title == "" {
+		title = "Subagent"
+	}
+	needsAttention := sub.NeedsAttention || sub.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(sub.ID)) > 0
+	titleColor := p.TextSecondary
+	if isSelected {
+		titleColor = p.Text
+	}
+	// A subagent that stopped working is done: show the settled check.
+	glyph := sub
+	if glyph.Status == protocol.ThreadStatusIdle && glyph.ActiveRunID == "" {
+		glyph.Settled = true
+	}
+
+	subID := sub.ID
+	ui.Row().Key("trow-sub-indent-"+groupKey+"-"+sub.ID).
+		Style(style.Width(style.Fill), style.Padding(0, 0, 0, 14), style.NoShrink(true)).
+		Children(func() {
+			row := ui.ButtonBase().Key("trow-sub-"+groupKey+"-"+sub.ID).
+				Style(
+					style.Width(style.Fill),
+					style.Padding(0, theme.Space8, 0, theme.Space4),
+					style.Align(style.Center),
+					style.Gap(theme.Space6),
+					style.Cursor(style.CursorPointer),
+					style.NoShrink(true),
+				).
+				Label(title).
+				OnClick(func() { st.OpenOrFocusThread(subID) })
+			theme.StyleListRow(row, p, theme.ListRowSpec{Height: 26, Selected: isSelected})
+			if needsAttention {
+				row.Tooltip(st.AttentionTooltip(sub))
+			}
+			row.Children(func() {
+				ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(p.Hairline), style.NoShrink(true))
+				sidebarStatusGlyph(glyph, needsAttention)
+				theme.Label(theme.Small, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
+			})
+		})
 }
 
 func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string, opt snoozeOption, from activityCategory, now time.Time) {

@@ -306,6 +306,14 @@ func (b *clientBackend) ListThreads(ctx context.Context, p protocol.ThreadListPa
 	return *res, nil
 }
 
+func (b *clientBackend) PressReplyAction(ctx context.Context, threadID, actionID string) (*protocol.ReplyActionPressResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: threadID, ActionID: actionID})
+}
+
 func (b *clientBackend) GetThread(ctx context.Context, id string) (protocol.Thread, error) {
 	cli, err := b.ready()
 	if err != nil {
@@ -750,6 +758,8 @@ type hydrateSnapshot struct {
 	hasWorktrees        bool
 	threads             []protocol.Thread
 	hasThreads          bool
+	subagents           []protocol.Thread
+	hasSubagents        bool
 	folders             []protocol.Folder
 	hasFolders          bool
 	tags                []protocol.Tag
@@ -799,6 +809,10 @@ type hydrateSnapshot struct {
 
 // Hydrate loads the initial daemon state across all Nova domains concurrently
 // and applies the snapshot onto st on the UI thread via st.Dispatch.
+// subagentListParams lists the subagents the sidebar nests under their
+// parent threads; the top-level thread list leaves them out.
+var subagentListParams = protocol.ThreadListParams{Kind: protocol.ThreadKindSubagent, IncludeSubagent: true, Limit: 500}
+
 func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	cli, err := b.ready()
 	if err != nil {
@@ -865,6 +879,18 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		mu.Lock()
 		snap.threads = res.Threads
 		snap.hasThreads = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.ThreadList(c, subagentListParams)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.subagents = res.Threads
+		snap.hasSubagents = true
 		mu.Unlock()
 		return nil
 	})
@@ -1156,6 +1182,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
+		}
+		if snap.hasSubagents {
+			st.Subagents = snap.subagents
 		}
 		if snap.hasThreads {
 			st.Threads = snap.threads
@@ -1581,7 +1610,7 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 		// Both refresh threads + Captains (+ rosters); one pass covers both.
 		key = protocol.TableThreads
 	}
-	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages) {
+	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableReplyActions || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages) {
 		key = h.Table + ":" + h.Scopes.ThreadID
 	}
 	r.mu.Lock()
@@ -1653,6 +1682,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 				r.backend.syncTray()
 			})
 		}
+		if subs, err := cli.ThreadList(ctx, subagentListParams); err == nil && subs != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Subagents = subs.Threads })
+		}
 		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
 			// Copy what the sweep needs before the list reaches the UI.
@@ -1664,7 +1696,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			})
 		}
 
-	case protocol.TableMessages, protocol.TableTurnItems:
+	case protocol.TableMessages, protocol.TableTurnItems, protocol.TableReplyActions:
 		tid := h.Scopes.ThreadID
 		if tid == "" {
 			return

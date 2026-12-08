@@ -37,6 +37,7 @@ const (
 	entrySummaryCard
 	entryErrorRow
 	entrySetupProgress
+	entryReplyActions
 )
 
 type timelineEntry struct {
@@ -1200,6 +1201,15 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		appendItemsEntries("orphan", tail)
 	}
 
+	// Reply actions whose reply isn't loaded still show, at the end.
+	if st != nil && len(st.UnattachedReplyActionsFor(threadID)) > 0 {
+		entries = append(entries, timelineEntry{
+			Key:        "reply-actions-" + threadID,
+			Kind:       entryReplyActions,
+			MessageIdx: -1,
+		})
+	}
+
 	// Render the live Setup Progress Card right below the initial prompt while
 	// this thread or Captain is still provisioning its environment.
 	if st != nil && st.PendingLaunch(threadID) != nil {
@@ -1307,6 +1317,10 @@ func renderTimelineRow(
 		renderErrorRow(st, threadID, entry.Key, entry.MessageIdx, entry.Detail)
 	case entrySetupProgress:
 		renderSetupProgressCard(st, threadID)
+	case entryReplyActions:
+		renderReplyActions(st, entry.Key, threadID, func() []protocol.ReplyAction {
+			return st.UnattachedReplyActionsFor(threadID)
+		})
 	}
 }
 
@@ -2355,6 +2369,11 @@ func renderAgentMessage(
 						})
 					}
 				})
+			})
+
+			// Buttons the agent attached to this reply.
+			renderReplyActions(st, "amsg-actions-"+msgID, threadID, func() []protocol.ReplyAction {
+				return st.ReplyActionsForMessage(threadID, msgID)
 			})
 
 			// Footer: live state, the model and tokens, then the actions,

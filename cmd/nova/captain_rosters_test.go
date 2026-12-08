@@ -121,7 +121,7 @@ func TestCaptainRostersLoadSubagentCrewOnHydrateAndHint(t *testing.T) {
 		t.Fatalf("Hydrate: %v", err)
 	}
 	onUI(func() {
-		if _, ok := st.FindThread(crew.ID); ok {
+		if slices.ContainsFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == crew.ID }) {
 			t.Fatal("precondition: subagent crew is expected to be absent from thread.list")
 		}
 	})

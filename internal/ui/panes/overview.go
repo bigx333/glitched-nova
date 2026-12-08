@@ -503,7 +503,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 		if th, ok := st.FindThread(threadID); ok && th.CaptainMeta != nil {
 			crewIDs = th.CaptainMeta.CrewIDs
 		}
-		roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, st.Threads, os.remoteChildren)
+		roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, slices.Concat(st.Threads, st.Subagents), os.remoteChildren)
 		count := ""
 		if len(roots) > 0 {
 			count = fmt.Sprintf("%d", len(roots))
