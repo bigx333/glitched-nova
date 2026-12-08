@@ -160,7 +160,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 				s.Padding(theme.Space4, theme.Space6),
 				s.Align(s.Center),
 				s.Wrap(true),
-				s.Gap(theme.Space2),
+				s.Gap(theme.Space6),
 			)
 
 		if !hidePerm {
