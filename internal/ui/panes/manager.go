@@ -392,8 +392,9 @@ func activePaneMemo(st *state.AppState, threadID, leafID string, active bool) *u
 }
 
 // postUI marshals background goroutine state updates onto the UI thread via
-// st.Dispatch (win.Update) when a live MyGo window is attached, or queues them
-// for drainPending at the start of the next RenderPane pass in headless mode.
+// st.Dispatch (win.Update) when a live MyGo window is attached, else posts
+// them to the mounted view (registerUICtx), or queues them until a view
+// mounts (mountUI) and takes them.
 func (m *Manager) postUI(st *state.AppState, fn func()) {
 	m.postUICtx(nil, st, fn)
 }
@@ -471,8 +472,7 @@ func (m *Manager) RenderPane(st *state.AppState, threadID string, tab state.Pane
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
-	m.registerUICtx(ui.Current())
-	m.drainPending()
+	m.mountUI()
 	switch tab.Kind {
 	case state.PaneOverview:
 		return m.renderOverview(st, threadID, tab, leafID, active)

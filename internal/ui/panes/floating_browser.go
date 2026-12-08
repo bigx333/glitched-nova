@@ -465,7 +465,7 @@ func (m *Manager) floatingCard(st *state.AppState, bt *browserTab, threadID stri
 				m.dockBrowserTab(st, bt)
 			})
 			paneIconButton(key+"-close", "xmark", "Close floating browser", false).OnClick(func() {
-				bt.floatClosed = true
+				bt.floatClosed, bt.floatOpened = true, false
 				m.bumpFloat()
 			})
 		})
@@ -764,9 +764,10 @@ func (m *Manager) BrowserToggle(st *state.AppState, threadID string) (state.Brow
 	_ = st.Track(state.DomainTiles, state.DomainData)
 	bt := m.threadPage(threadID)
 	switch {
-	case bt == nil && m.paneTabOf(st, threadID) != nil:
+	case (bt == nil || bt.page == nil) && m.paneTabOf(st, threadID) != nil:
 		// A Browser pane of the thread no agent leases nor the user
-		// floated: the globe would open a second page.
+		// floated, or the agent's whose page didn't start: the globe
+		// would open a second page.
 		return state.BrowserToggleInPane, nil
 	case bt == nil || bt.page == nil:
 		if m.getBrowserOpener() == nil {
@@ -790,7 +791,8 @@ func (m *Manager) BrowserToggle(st *state.AppState, threadID string) (state.Brow
 // openFloatingBrowser opens a new page for threadID, the user's, in its
 // floating browser, at the page a new Browser pane opens at, its address
 // field focused. The thread's agent uses it next (AgentBrowser.callerTab).
-// On the view's thread.
+// Where no page can be made it leaves no tab, and returns nil. On the
+// view's thread.
 func (m *Manager) openFloatingBrowser(st *state.AppState, threadID string) *browserTab {
 	m.mu.Lock()
 	m.nextBrowserTabID++
@@ -802,7 +804,10 @@ func (m *Manager) openFloatingBrowser(st *state.AppState, threadID string) *brow
 	m.browserOrder = append(m.browserOrder, bt)
 	m.activeBrowserID = id
 	m.mu.Unlock()
-	m.ensureBrowserPage(st, bt)
+	if m.ensureBrowserPage(st, bt) == nil {
+		m.closeKey(bt.key, true)
+		return nil
+	}
 	m.bumpFloat()
 	return bt
 }

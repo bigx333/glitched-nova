@@ -1863,3 +1863,99 @@ func TestBrowserPaneReactiveHygiene(t *testing.T) {
 		t.Errorf("static effects: %v", se)
 	}
 }
+
+// showThenClose has thread A's globe show its hidden page, then the
+// float's own X put it away.
+func (r *browserRig) showThenClose(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	mode, show := r.mgr.BrowserToggle(r.st, threadA)
+	if mode != state.BrowserToggleShow {
+		t.Fatalf("the hidden page's globe is %v, want Show", mode)
+	}
+	show()
+	tt.Frame()
+	findFloat(t, tt)
+	if err := tt.Click("Close floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+// TestFloatCloseHonoursAutoShowOff: with Auto-show off, a page the user
+// showed and closed with the float's X stays put away as the agent goes on.
+func TestFloatCloseHonoursAutoShowOff(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	off := false
+	r.st.Preferences.AutoShowFloatingBrowser = &off
+	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
+	r.closeBrowserPane(t, threadA)
+	tt, _ := r.chatRig(t)
+	r.showThenClose(t, tt)
+	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3001"})
+	tt.Frame()
+	if _, ok := tt.Find("Floating browser"); ok {
+		t.Fatal("with Auto-show off, the page the user closed floated again on the agent's next call")
+	}
+}
+
+// TestAdoptedFloatHonoursAutoShowOff: with Auto-show off, a page the user
+// showed, then took into a new Browser pane (+ > Browser), doesn't float by
+// itself as that pane closes.
+func TestAdoptedFloatHonoursAutoShowOff(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	off := false
+	r.st.Preferences.AutoShowFloatingBrowser = &off
+	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
+	r.closeBrowserPane(t, threadA)
+	tt, _ := r.chatRig(t)
+	_, show := r.mgr.BrowserToggle(r.st, threadA)
+	show()
+	tt.Frame()
+	findFloat(t, tt)
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Closable: true})
+	leafID, tab, _ := browserPaneTab(r.st, threadA)
+	pane := r.paneRig(t, tab, leafID)
+	if !pane.HasText("FakePage: http://localhost:3000") || r.pageCount() != 1 {
+		t.Fatalf("the new Browser pane shows %q with %d pages; want it to take the page", pane.Texts(), r.pageCount())
+	}
+	r.closeBrowserPane(t, threadA)
+	tt.Frame()
+	if _, ok := tt.Find("Floating browser"); ok {
+		t.Fatal("with Auto-show off, the page floated by itself as the pane that took it closed")
+	}
+}
+
+// TestOpenBrowserThatCantStartLeavesNoTab: the globe's Open browser, where
+// no page can be made, leaves no tab, however often it's clicked, and the
+// agent finds none.
+func TestOpenBrowserThatCantStartLeavesNoTab(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.mgr.SetBrowserOpener(func(string, browse.Events) (browse.Page, error) { return nil, errors.New("no engine") })
+	for range 3 {
+		mode, open := r.mgr.BrowserToggle(r.st, threadA)
+		if mode != state.BrowserToggleOpen {
+			t.Fatalf("the globe is %v, want Open", mode)
+		}
+		open()
+	}
+	out := r.mustCall(t, threadA, "browser_tabs", map[string]any{"action": "list"})
+	if raw, _ := json.Marshal(out); strings.Contains(string(raw), "tab ") {
+		t.Fatalf("3 Open browser clicks that made no page left tabs: %s", raw)
+	}
+}
+
+// TestFailedLeasedPaneGlobeInPane: a pane tab the agent leases whose page
+// failed to start makes the globe inert, in a pane, not offer a new page.
+func TestFailedLeasedPaneGlobeInPane(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.mgr.SetBrowserOpener(func(string, browse.Events) (browse.Page, error) { return nil, errors.New("no engine") })
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "http://pane.example/", Closable: true})
+	leafID, tab, _ := browserPaneTab(r.st, threadA)
+	r.paneRig(t, tab, leafID)
+	if _, err := r.call(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"}); err == nil {
+		t.Fatal("a navigate with no page to make succeeded")
+	}
+	if mode, toggle := r.mgr.BrowserToggle(r.st, threadA); mode != state.BrowserToggleInPane || toggle != nil {
+		t.Fatalf("a leased pane whose page failed: globe %v, want InPane, inert", mode)
+	}
+}
