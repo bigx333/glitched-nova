@@ -98,6 +98,28 @@ func (m *Manager) userFloatTab(threadID string) *browserTab {
 	return nil
 }
 
+// floatState is how a browserTab's page stands toward its thread's
+// floating browser.
+type floatState struct {
+	// detached: the user closed the tab's pane while an agent leased it,
+	// so the page lives on without one (Manager.dropKey).
+	detached bool
+	// floatClosed: the user closed the floating browser for this tab; the
+	// agent's next navigation, or the header's toggle, shows it again.
+	// floatOpened: the user showed it with the toggle, Auto-show or not.
+	floatClosed, floatOpened bool
+	// userFloat: the user opened the page in the floating browser (the
+	// header toggle) or popped it out of its pane; detached, it lives on,
+	// lease or not, until it is docked or its thread goes.
+	userFloat bool
+	// warm: a screenshot needs the page placed once, unseen, to give it a
+	// size (RenderBrowserHost).
+	warm bool
+	// focusAddress: the float focuses its address field as it shows
+	// (openFloatingBrowser).
+	focusAddress bool
+}
+
 // floatGeom is where a thread's floating browser shows.
 type floatGeom struct {
 	// place is where the user put the float, and whether a drag goes on.
