@@ -2,7 +2,6 @@ package git
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -44,25 +43,17 @@ const (
 // binary for the daemon's GOOS/GOARCH.
 var ErrRiftUnsupportedPlatform = errors.New("no prebuilt rift binary for this platform (install with: " + DefaultRiftManualCommand + ")")
 
-type riftArchiveFormat int
-
-const (
-	riftArchiveTarGz riftArchiveFormat = iota
-	riftArchiveZip
-)
-
 type riftPlatformTarget struct {
 	assetSuffix string
 	binaryName  string
-	format      riftArchiveFormat
 }
 
-// riftPlatformTargets maps "GOOS/GOARCH" to the upstream release asset for it.
+// riftPlatformTargets maps "GOOS/GOARCH" to the upstream release tarball for
+// platforms where anomalyco/rift supports copy-on-write workspace creation.
 var riftPlatformTargets = map[string]riftPlatformTarget{
-	"darwin/arm64":  {assetSuffix: "aarch64-apple-darwin.tar.gz", binaryName: "rift", format: riftArchiveTarGz},
-	"darwin/amd64":  {assetSuffix: "x86_64-apple-darwin.tar.gz", binaryName: "rift", format: riftArchiveTarGz},
-	"linux/amd64":   {assetSuffix: "x86_64-unknown-linux-gnu.tar.gz", binaryName: "rift", format: riftArchiveTarGz},
-	"windows/amd64": {assetSuffix: "x86_64-pc-windows-msvc.zip", binaryName: "rift.exe", format: riftArchiveZip},
+	"darwin/arm64": {assetSuffix: "aarch64-apple-darwin.tar.gz", binaryName: "rift"},
+	"darwin/amd64": {assetSuffix: "x86_64-apple-darwin.tar.gz", binaryName: "rift"},
+	"linux/amd64":  {assetSuffix: "x86_64-unknown-linux-gnu.tar.gz", binaryName: "rift"},
 }
 
 func riftBinaryNameForOS(goos string) string {
@@ -355,19 +346,7 @@ func parseSHA256Sums(data []byte, name string) (string, error) {
 // extractRiftBinary writes the archive's regular-file entry named
 // target.binaryName to an executable temp file in dir and returns its path.
 func extractRiftBinary(archivePath string, target riftPlatformTarget, dir string) (string, error) {
-	var (
-		src     io.Reader
-		cleanup func()
-		err     error
-	)
-	switch target.format {
-	case riftArchiveTarGz:
-		src, cleanup, err = openTarGzEntry(archivePath, target.binaryName)
-	case riftArchiveZip:
-		src, cleanup, err = openZipEntry(archivePath, target.binaryName)
-	default:
-		err = fmt.Errorf("rift install: unknown archive format %d", target.format)
-	}
+	src, cleanup, err := openTarGzEntry(archivePath, target.binaryName)
 	if err != nil {
 		return "", err
 	}
@@ -441,39 +420,6 @@ func openTarGzEntry(archivePath, binaryName string) (io.Reader, func(), error) {
 		return tr, cleanup, nil
 	}
 	cleanup()
-	return nil, nil, fmt.Errorf("rift install: archive has no %s binary", binaryName)
-}
-
-func openZipEntry(archivePath, binaryName string) (io.Reader, func(), error) {
-	zr, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("rift install: open archive: %w", err)
-	}
-	for _, zf := range zr.File {
-		match, err := riftEntryMatches(zf.Name, binaryName)
-		if err != nil {
-			zr.Close()
-			return nil, nil, err
-		}
-		if !match || zf.FileInfo().IsDir() {
-			continue
-		}
-		if !zf.Mode().IsRegular() {
-			zr.Close()
-			return nil, nil, fmt.Errorf("rift install: archive entry %q is not a regular file", zf.Name)
-		}
-		if zf.UncompressedSize64 > maxRiftBinaryBytes {
-			zr.Close()
-			return nil, nil, fmt.Errorf("rift install: %s exceeds %d bytes", binaryName, maxRiftBinaryBytes)
-		}
-		rc, err := zf.Open()
-		if err != nil {
-			zr.Close()
-			return nil, nil, fmt.Errorf("rift install: open %s: %w", zf.Name, err)
-		}
-		return rc, func() { rc.Close(); zr.Close() }, nil
-	}
-	zr.Close()
 	return nil, nil, fmt.Errorf("rift install: archive has no %s binary", binaryName)
 }
 

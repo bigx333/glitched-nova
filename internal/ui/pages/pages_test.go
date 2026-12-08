@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,8 @@ type recordingBackend struct {
 	daemonInfo        protocol.DaemonInfo
 	riftInstall       protocol.WorktreeInstallRiftResult
 	riftInstallErr    error
+	onRiftCall        func(method string)
+	updateSettingsErr error
 	nextSeq           int
 }
 
@@ -455,11 +458,17 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 	case protocol.MethodWorktreeDelete:
 		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodWorktreeInstallRift:
+		if b.onRiftCall != nil {
+			b.onRiftCall(method)
+		}
 		if b.riftInstallErr != nil {
 			return b.riftInstallErr
 		}
 		return decodeInto(b.riftInstall, result)
 	case protocol.MethodDaemonInfo:
+		if b.onRiftCall != nil {
+			b.onRiftCall(method)
+		}
 		return decodeInto(b.daemonInfo, result)
 
 	case protocol.MethodSkillToggle:
@@ -806,6 +815,9 @@ func (b *recordingBackend) UpdateSettings(_ context.Context, prefs protocol.AppP
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.updateSettings = append(b.updateSettings, prefs)
+	if b.updateSettingsErr != nil {
+		return protocol.AppPreferences{}, b.updateSettingsErr
+	}
 	return prefs, nil
 }
 
@@ -3633,6 +3645,76 @@ func TestSettingsRiftRecheckDetectsInstall(t *testing.T) {
 	}
 	if got := lastToastTitle(st); got != "Rift detected" {
 		t.Fatalf("last toast = %q, want Rift detected", got)
+	}
+}
+
+func TestSettingsRiftInstallRespectsHubSwitchAndPrefsWriteError(t *testing.T) {
+	// 1. If UpdateSettings fails after install, RiftAvailable updates but UseRiftWorktrees stays false.
+	bk := newRecordingBackend()
+	bk.riftInstall = protocol.WorktreeInstallRiftResult{Installed: true, Version: "v0.4.2", BinaryPath: "/data/bin/rift", Method: "github-release"}
+	bk.updateSettingsErr = errors.New("daemon disconnected")
+	st := seedPagesTestStateWithBackend(bk)
+	st.DaemonInfo = &protocol.DaemonInfo{RiftAvailable: false}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1400)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+
+	if err := tt.Click("Install Rift"); err != nil {
+		t.Fatalf("click Install Rift: %v", err)
+	}
+	tt.Frame()
+	if !st.DaemonInfo.RiftAvailable {
+		t.Fatal("expected RiftAvailable=true when binary installed")
+	}
+	if st.Preferences.UseRiftWorktrees {
+		t.Fatal("expected UseRiftWorktrees=false when UpdateSettings failed")
+	}
+	lastBody := st.Toasts[len(st.Toasts)-1].Body
+	if !strings.Contains(lastBody, "could not enable Rift worktrees") {
+		t.Fatalf("toast message = %q, want enable-failure detail", lastBody)
+	}
+
+	// 2. Switching hubs mid-flight discards stale install and recheck replies.
+	bk2 := newRecordingBackend()
+	bk2.riftInstall = protocol.WorktreeInstallRiftResult{Installed: true, Version: "v0.4.2"}
+	bk2.daemonInfo = protocol.DaemonInfo{Version: "old-hub", RiftAvailable: true}
+	st2 := seedPagesTestStateWithBackend(bk2)
+	st2.ActiveHub.ID = "hub-a"
+	st2.DaemonInfo = &protocol.DaemonInfo{Version: "hub-a", RiftAvailable: false}
+	bk2.onRiftCall = func(string) {
+		st2.ActiveHub.ID = "hub-b"
+		st2.DaemonInfo = &protocol.DaemonInfo{Version: "hub-b", RiftAvailable: false}
+	}
+	pg2 := newTestPages()
+	routes2 := pg2.RouteRenderer()
+	tt2 := ui.NewTester(func() { shell.RootView(st2, routes2) }, 1440, 1400)
+	st2.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt2.Frame()
+
+	if err := tt2.Click("Install Rift"); err != nil {
+		t.Fatalf("click Install Rift (hub switch): %v", err)
+	}
+	tt2.Frame()
+	if st2.DaemonInfo.Version != "hub-b" || st2.DaemonInfo.RiftAvailable || st2.Preferences.UseRiftWorktrees {
+		t.Fatalf("stale install mutated new hub: daemon=%+v useRift=%v", st2.DaemonInfo, st2.Preferences.UseRiftWorktrees)
+	}
+
+	st2.ActiveHub.ID = "hub-c"
+	st2.DaemonInfo = &protocol.DaemonInfo{Version: "hub-c", RiftAvailable: false}
+	bk2.onRiftCall = func(string) {
+		st2.ActiveHub.ID = "hub-d"
+		st2.DaemonInfo = &protocol.DaemonInfo{Version: "hub-d", RiftAvailable: false}
+	}
+	st2.Touch(state.DomainData)
+	tt2.Frame()
+	if err := tt2.Click("Check again"); err != nil {
+		t.Fatalf("click Check again (hub switch): %v", err)
+	}
+	tt2.Frame()
+	if st2.DaemonInfo.Version != "hub-d" || st2.DaemonInfo.RiftAvailable {
+		t.Fatalf("stale recheck mutated new hub: daemon=%+v", st2.DaemonInfo)
 	}
 }
 

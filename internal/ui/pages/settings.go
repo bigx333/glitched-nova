@@ -181,6 +181,7 @@ type settingsPageState struct {
 
 	// General / Rift CLI install
 	RiftInstall riftInstallState
+	riftReqSeq  uint64
 	riftRev     *ui.Signal[int]
 }
 

@@ -24,9 +24,17 @@ const (
 )
 
 type riftInstallState struct {
+	HubID         string
 	Phase         riftInstallPhase
 	Error         string
 	ManualCommand string
+}
+
+func (r riftInstallState) forHub(hubID string) riftInstallState {
+	if r.HubID != "" && r.HubID != hubID {
+		return riftInstallState{HubID: hubID}
+	}
+	return r
 }
 
 func (r riftInstallState) busy() bool {
@@ -53,7 +61,8 @@ func renderRiftInstallWell(st *state.AppState, ss *settingsPageState, c *ui.Cont
 		setInset("set-rift-install-well").Children(func() {
 			ui.Dynamic(func() {
 				_ = ss.riftRev.Get()
-				ri := ss.RiftInstall
+				st.Track(state.DomainData)
+				ri := ss.RiftInstall.forHub(st.ActiveHub.ID)
 				cmd := ri.command()
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
@@ -101,20 +110,45 @@ func renderRiftInstallWell(st *state.AppState, ss *settingsPageState, c *ui.Cont
 }
 
 func installRiftCLI(st *state.AppState, ss *settingsPageState) {
-	if ss.RiftInstall.busy() {
+	if st == nil || st.Backend == nil {
 		return
 	}
-	ss.setRiftInstall(riftInstallState{Phase: riftInstallRunning, ManualCommand: ss.RiftInstall.ManualCommand})
-	var res protocol.WorktreeInstallRiftResult
+	hubID := st.ActiveHub.ID
+	cur := ss.RiftInstall.forHub(hubID)
+	if cur.busy() {
+		return
+	}
+	backend := st.Backend
+	ss.riftReqSeq++
+	seq := ss.riftReqSeq
+	shouldEnable := !st.Preferences.UseRiftWorktrees
+	nextPrefs := st.Preferences
+	nextPrefs.UseRiftWorktrees = true
+
+	ss.setRiftInstall(riftInstallState{HubID: hubID, Phase: riftInstallRunning, ManualCommand: cur.ManualCommand})
+	var (
+		res          protocol.WorktreeInstallRiftResult
+		updatedPrefs protocol.AppPreferences
+		enableErr    error
+	)
 	runRPCWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res)
+		if err := backend.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res); err != nil {
+			return err
+		}
+		if res.Installed && shouldEnable {
+			updatedPrefs, enableErr = backend.UpdateSettings(ctx, nextPrefs)
+		}
+		return nil
 	}, func(err error) {
+		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
+			return
+		}
 		if err != nil {
-			ss.setRiftInstall(riftInstallState{Phase: riftInstallError, Error: err.Error(), ManualCommand: ss.RiftInstall.ManualCommand})
+			ss.setRiftInstall(riftInstallState{HubID: hubID, Phase: riftInstallError, Error: err.Error(), ManualCommand: cur.ManualCommand})
 			st.PushToast(state.ToastError, "Rift install failed", err.Error())
 			return
 		}
-		ss.setRiftInstall(riftInstallState{ManualCommand: res.ManualCommand})
+		ss.setRiftInstall(riftInstallState{HubID: hubID, ManualCommand: res.ManualCommand})
 		if st.DaemonInfo != nil {
 			info := *st.DaemonInfo
 			info.RiftAvailable = res.Installed
@@ -122,16 +156,31 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 		} else {
 			refreshRiftDaemonInfo(st, ss, false)
 		}
-		if res.Installed && !st.Preferences.UseRiftWorktrees {
-			st.Preferences.UseRiftWorktrees = true
-			persistPrefs(st)
+		enabled := st.Preferences.UseRiftWorktrees
+		if res.Installed && shouldEnable && enableErr == nil {
+			st.ApplyPreferences(updatedPrefs)
+			enabled = st.Preferences.UseRiftWorktrees
 		}
-		title, body := "Rift installed", "Rift worktrees are enabled."
-		switch {
-		case res.AlreadyExists:
+		title := "Rift installed"
+		if res.AlreadyExists {
 			title = "Rift detected"
-		case res.Version != "":
+		}
+		var body string
+		switch {
+		case res.Installed && shouldEnable && enableErr != nil:
+			if res.Version != "" {
+				body = "Installed rift " + res.Version + ", but could not enable Rift worktrees: " + enableErr.Error()
+			} else {
+				body = "Rift is available, but could not enable Rift worktrees: " + enableErr.Error()
+			}
+		case enabled && res.Version != "":
 			body = "Installed rift " + res.Version + ". Rift worktrees are enabled."
+		case enabled:
+			body = "Rift worktrees are enabled."
+		case res.Version != "":
+			body = "Installed rift " + res.Version + "."
+		default:
+			body = "The rift CLI is ready for worktrees."
 		}
 		st.PushToast(state.ToastSuccess, title, body)
 		st.Touch(state.DomainData)
@@ -139,28 +188,45 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 }
 
 func recheckRiftCLI(st *state.AppState, ss *settingsPageState) {
-	if ss.RiftInstall.busy() {
+	if st == nil || st.Backend == nil {
 		return
 	}
-	ss.setRiftInstall(riftInstallState{Phase: riftInstallChecking, Error: ss.RiftInstall.Error, ManualCommand: ss.RiftInstall.ManualCommand})
+	hubID := st.ActiveHub.ID
+	cur := ss.RiftInstall.forHub(hubID)
+	if cur.busy() {
+		return
+	}
+	ss.setRiftInstall(riftInstallState{HubID: hubID, Phase: riftInstallChecking, Error: cur.Error, ManualCommand: cur.ManualCommand})
 	refreshRiftDaemonInfo(st, ss, true)
 }
 
 // refreshRiftDaemonInfo re-reads daemon.info and returns the install well to
 // idle, keeping a prior install error while rift is still missing.
 func refreshRiftDaemonInfo(st *state.AppState, ss *settingsPageState, toast bool) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	backend := st.Backend
+	hubID := st.ActiveHub.ID
+	cur := ss.RiftInstall.forHub(hubID)
+	ss.riftReqSeq++
+	seq := ss.riftReqSeq
+
 	var info protocol.DaemonInfo
 	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
+		return backend.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
 	}, func(err error) {
-		next := riftInstallState{ManualCommand: ss.RiftInstall.ManualCommand}
+		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
+			return
+		}
+		next := riftInstallState{HubID: hubID, ManualCommand: cur.ManualCommand}
 		if err != nil {
 			ss.setRiftInstall(next)
 			st.PushToast(state.ToastError, "Could not check for Rift", err.Error())
 			return
 		}
-		if !info.RiftAvailable && ss.RiftInstall.Error != "" {
-			next.Phase, next.Error = riftInstallError, ss.RiftInstall.Error
+		if !info.RiftAvailable && cur.Error != "" {
+			next.Phase, next.Error = riftInstallError, cur.Error
 		}
 		ss.setRiftInstall(next)
 		st.DaemonInfo = &info

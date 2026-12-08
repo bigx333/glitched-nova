@@ -2,7 +2,6 @@ package git
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -68,23 +67,6 @@ func tarGzWith(t *testing.T, name string, body []byte) []byte {
 		t.Fatal(err)
 	}
 	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func zipWith(t *testing.T, name string, body []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Write(body); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -217,36 +199,6 @@ func TestInstallRift_TarGzInstallsVerifiesAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestInstallRift_ZipExtractsWindowsBinary(t *testing.T) {
-	isolateRiftLookup(t)
-	dataDir := t.TempDir()
-	body := []byte("MZ fake windows rift")
-	asset := "rift-" + fakeRiftTag + "-x86_64-pc-windows-msvc.zip"
-	rel := newFakeRiftRelease(t, asset, zipWith(t, "rift-"+fakeRiftTag+"/rift.exe", body), "")
-
-	var verified string
-	wm := NewWorktreeManager(nil, dataDir, "")
-	wm.SetRiftInstaller(rel.installer("windows", "amd64", func(_ context.Context, bin string) error {
-		verified = bin
-		return nil
-	}))
-	res, err := wm.InstallRift(context.Background())
-	if err != nil {
-		t.Fatalf("InstallRift: %v", err)
-	}
-	dest := filepath.Join(dataDir, "bin", "rift.exe")
-	if res.BinaryPath != dest {
-		t.Fatalf("BinaryPath = %q, want %q", res.BinaryPath, dest)
-	}
-	got, err := os.ReadFile(dest)
-	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("rift.exe content = %q, err %v", got, err)
-	}
-	if verified == "" || verified == dest {
-		t.Fatalf("verifier must run on the temp binary before rename, got %q", verified)
-	}
-}
-
 func TestInstallRift_RejectsBadDownloads(t *testing.T) {
 	asset := "rift-" + fakeRiftTag + "-x86_64-unknown-linux-gnu.tar.gz"
 	archive := tarGzWith(t, "rift", []byte("#!/bin/sh\n"))
@@ -314,15 +266,23 @@ func TestInstallRift_RejectsHTTPSDowngradeRedirect(t *testing.T) {
 }
 
 func TestInstallRift_UnsupportedPlatform(t *testing.T) {
-	isolateRiftLookup(t)
-	wm := NewWorktreeManager(nil, t.TempDir(), "")
-	wm.SetRiftInstaller(&RiftInstaller{APIBase: "https://invalid.example", GOOS: "linux", GOARCH: "arm64"})
-	_, err := wm.InstallRift(context.Background())
-	if !errors.Is(err, ErrRiftUnsupportedPlatform) {
-		t.Fatalf("err = %v, want ErrRiftUnsupportedPlatform", err)
-	}
-	if !strings.Contains(err.Error(), "npm install -g rift-snapshot") || !strings.Contains(err.Error(), "linux/arm64") {
-		t.Fatalf("err = %q, want platform and manual command", err)
+	for _, tc := range []struct{ goos, goarch string }{
+		{"linux", "arm64"},
+		{"windows", "amd64"},
+	} {
+		t.Run(tc.goos+"/"+tc.goarch, func(t *testing.T) {
+			isolateRiftLookup(t)
+			wm := NewWorktreeManager(nil, t.TempDir(), "")
+			wm.SetRiftInstaller(&RiftInstaller{APIBase: "https://invalid.example", GOOS: tc.goos, GOARCH: tc.goarch})
+			_, err := wm.InstallRift(context.Background())
+			if !errors.Is(err, ErrRiftUnsupportedPlatform) {
+				t.Fatalf("err = %v, want ErrRiftUnsupportedPlatform", err)
+			}
+			wantPlat := tc.goos + "/" + tc.goarch
+			if !strings.Contains(err.Error(), "npm install -g rift-snapshot") || !strings.Contains(err.Error(), wantPlat) {
+				t.Fatalf("err = %q, want %q and manual command", err, wantPlat)
+			}
+		})
 	}
 }
 
