@@ -106,8 +106,8 @@ func HomeView(st *state.AppState) ui.Element {
 	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
 	if cs.Draft.Peek() != "" {
 		c.Post(func() {
-			if cs.TextArea != nil {
-				cs.TextArea.Focus()
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
 			}
 		})
 	}
@@ -137,17 +137,16 @@ func HomeView(st *state.AppState) ui.Element {
 			selectHomeHost(st, cs, hid)
 		}
 		if hydrated := consumeHomeComposeDraft(st); hydrated != "" {
-			cs.Draft.Set(hydrated)
+			cs.resetDraft(hydrated)
 			ui.Flush()
-			if cs.TextArea != nil {
-				cs.TextArea.Focus()
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
 			}
 		}
-		if applyChatQuotes(st, cs, "") && cs.TextArea != nil {
+		if applyChatQuotes(st, cs, "") && cs.Editor.Valid() {
 			ui.Flush()
-			n := len([]rune(cs.Draft.Peek()))
-			cs.TextArea.SetTextSelection(n, n)
-			cs.TextArea.Focus()
+			cs.editor.caretToEnd()
+			cs.Editor.Focus()
 		}
 		hostProjects := st.ProjectsForHost(cs.HostID.Peek())
 		if pid := cs.ProjectID.Peek(); pid != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == pid }) {
@@ -1194,7 +1193,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	}
 
 	// Clear Home draft immediately so the user can start other threads if they return.
-	cs.Draft.Set("")
+	cs.resetDraft("")
 	cs.Attachments.Set(nil)
 	cs.LinkedThreads.Set(nil)
 

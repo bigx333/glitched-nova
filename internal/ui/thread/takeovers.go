@@ -37,6 +37,30 @@ type takeoverUIState struct {
 	OtherInput ui.Element
 }
 
+// activeTakeover is the index of the card the stack shows of n pending
+// requests, idx as chosen.
+func activeTakeover(idx, n int) int {
+	if idx < 0 || idx >= n {
+		return 0
+	}
+	return idx
+}
+
+// showsPermission reports whether the stack shows a permission card of
+// pending, whose Allow takes Cmd+Enter: expanded, the active request one
+// the stack renders as a permission card. Asked as a key comes, it reads
+// the stack's state as it is.
+func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bool {
+	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
+		return false
+	}
+	switch pending[activeTakeover(ts.ActiveIndex.Peek(), len(pending))].Kind {
+	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
+		return false
+	}
+	return true
+}
+
 func newTakeoverUIState() *takeoverUIState {
 	return &takeoverUIState{
 		ActiveIndex:     ui.NewSignal(0),
@@ -139,7 +163,11 @@ var clarifyDigitKeys = [9]ui.Key{
 
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
-func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
+// composerFocused reports a composer text input focused, whose typing the
+// cards' letter, digit and Enter hotkeys leave to it. bind gets the
+// stack's state as it shows, for the composer to ask which card shows
+// (showsPermission).
+func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool, bind func(*takeoverUIState)) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -150,6 +178,10 @@ func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
 
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
 		ts := newTakeoverUIState()
+		if bind != nil {
+			bind(ts)
+			ui.OnCleanup(func() { bind(nil) })
+		}
 		container := ui.Column().Key("takeover-stack-"+threadID).
 			Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
 
@@ -175,10 +207,7 @@ func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
 				if len(pending) == 0 {
 					return takeoverViewKey{}
 				}
-				idx := ts.ActiveIndex.Get()
-				if idx < 0 || idx >= len(pending) {
-					idx = 0
-				}
+				idx := activeTakeover(ts.ActiveIndex.Get(), len(pending))
 				req := pending[idx]
 				return takeoverViewKey{
 					minimized: ts.Minimized.Get(),
@@ -225,7 +254,7 @@ func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
 
 				switch activeReq.Kind {
 				case protocol.RequestKindClarify:
-					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending))
+					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused)
 				case protocol.RequestKindPermission:
 					renderPermissionTakeover(st, ts, threadID, activeReq)
 				case protocol.RequestKindEnvRequest:
@@ -353,6 +382,7 @@ func renderClarifyTakeover(
 	req protocol.RuntimeRequest,
 	pendingIdx int,
 	pendingCount int,
+	composerFocused func() bool,
 ) {
 	c := ui.Current()
 	p := theme.Current()
@@ -557,8 +587,10 @@ func renderClarifyTakeover(
 			otherFocusedFn := func() bool {
 				return ts.OtherInput.Valid() && ts.OtherInput.Focused()
 			}
-			// Register A-Z, 1-9, and Enter hotkeys when not typing into the custom "Other" text input.
-			ui.Show(func() bool { return !otherFocusedFn() }, func() {
+			// Register A-Z, 1-9, and Enter hotkeys when not typing into the
+			// custom "Other" text input or the composer: a typing key the
+			// tree takes types nothing on macOS.
+			ui.Show(func() bool { return !otherFocusedFn() && !composerFocused() }, func() {
 				for i := 0; i < len(q.Options); i++ {
 					optID := q.Options[i].ID
 					if optID == "" {

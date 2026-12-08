@@ -19,6 +19,7 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -1643,12 +1644,23 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
 								Key("sc-rebind-input-"+act).
+								Label("Keys for "+sc.Label).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
 									st.Preferences.Shortcuts = defaultShortcutsCatalog()
 								}
-								if trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek()); trimmed != "" {
+								trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek())
+								// A key that types is no shortcut the app takes
+								// (shell.ResolveShortcut): refused, the row
+								// keeping its binding, the field open to fix it.
+								if trimmed != "" {
+									if reason := shortcutRefusal(trimmed); reason != "" {
+										st.PushToast(state.ToastError, "Shortcut not set", reason)
+										return
+									}
+								}
+								if trimmed != "" {
 									for idx := range st.Preferences.Shortcuts {
 										if st.Preferences.Shortcuts[idx].Action == act {
 											st.Preferences.Shortcuts[idx].Keys = trimmed
@@ -1661,7 +1673,23 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 								ss.RebindingAction.Set("")
 							})
 						}, func() {
-							shortcutKeycaps(sc.Keys)
+							// The binding in force: a saved one the app ignores
+							// (from before Settings refused it) shows the
+							// action's default, the saved keys noted.
+							keys, ignored := sc.Keys, ""
+							if shortcutRefusal(sc.Keys) != "" {
+								keys, ignored = defaultShortcutKeys(act), sc.Keys
+							}
+							label := sc.Label + ": " + keys
+							if ignored != "" {
+								label += ", " + ignored + " ignored"
+							}
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Label(label).Children(func() {
+								shortcutKeycaps(keys)
+								if ignored != "" {
+									theme.Small.Apply(ui.Text(ignored + " ignored")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+								}
+							})
 							setAction("sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
 								ss.RebindingAction.Set(act)
 								ss.RebindDraftKeys.Set(sc.Keys)
@@ -1671,6 +1699,34 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 				})
 		})
 	})
+}
+
+// shortcutRefusal says why keys can't bind a shortcut, "" when they can:
+// not a key combination, or a key that types text, which the app ignores
+// (shell.ResolveShortcut).
+func shortcutRefusal(keys string) string {
+	mods, key, ok := shell.ParseShortcut(keys)
+	switch {
+	case !ok:
+		return keys + " is not a key combination, as Cmd+K or Ctrl+Shift+P."
+	case shell.ShortcutTypesText(mods, key):
+		return keys + " types text, so it can't be a shortcut: add Cmd or Ctrl."
+	}
+	return ""
+}
+
+// defaultShortcutKeys is the keys action has by default, those
+// shell.ResolveShortcut falls back to.
+func defaultShortcutKeys(action string) string {
+	if keys, ok := shell.DefaultShortcutBindings()[action]; ok {
+		return keys
+	}
+	for _, sc := range defaultShortcutsCatalog() {
+		if sc.Action == action {
+			return sc.Keys
+		}
+	}
+	return ""
 }
 
 // shortcutKeycaps draws "Cmd+Shift+T" as one keycap per key: ⌘ ⇧ T.
