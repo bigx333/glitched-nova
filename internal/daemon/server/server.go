@@ -28,6 +28,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/cliupdate"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
@@ -140,6 +141,10 @@ type Config struct {
 	StrictListenAddr bool
 	// OnShutdown is invoked asynchronously when daemon.shutdown or POST /api/shutdown is called.
 	OnShutdown func()
+	// AccountPool overrides account pool dependencies (clock, upstream
+	// client, endpoints, importers) for tests. Store, DataDir, OnChange, and
+	// HostNames are always set by the server.
+	AccountPool accountpool.ServiceOptions
 }
 
 type wsTicket struct {
@@ -183,6 +188,7 @@ type Server struct {
 
 	engine    *orchestrator.Engine
 	scheduler *orchestrator.Scheduler
+	pool      *accountpool.Service
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
@@ -509,8 +515,67 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	s.hosts = hostMgr
+
+	poolOpts := cfg.AccountPool
+	poolOpts.Store = st
+	poolOpts.DataDir = cfg.DataDir
+	poolOpts.HostNames = s.poolHostNames
+	poolOpts.OnChange = func() {
+		s.engine.EmitHint(context.Background(), protocol.TableAccountPool, protocol.HintUpdate, "pool", protocol.HintScopes{})
+	}
+	if testing.Testing() {
+		poolOpts.DisableUsagePolling = true
+	}
+	s.pool, err = accountpool.NewService(poolOpts)
+	if err != nil {
+		if ownsStore {
+			_ = st.Close()
+		}
+		return nil, fmt.Errorf("init account pool: %w", err)
+	}
+	engine.SetAccountPoolRouter(poolRouter{s})
 	return s, nil
 }
+
+// poolRouter adapts the account pool to the engine's narrow router seam.
+type poolRouter struct{ s *Server }
+
+func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
+	env, args, signature, _ := r.s.pool.SessionRouting(ctx, providerID, threadID, r.s.hostID, r.s.poolBaseURL())
+	return env, args, signature
+}
+
+// poolBaseURL is the loopback URL local provider CLIs use to reach the hub,
+// or "" before the listener is bound.
+func (s *Server) poolBaseURL() string {
+	s.mu.RLock()
+	addr := s.addr
+	s.mu.RUnlock()
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	switch strings.Trim(host, "[]") {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// poolHostNames maps this host and every enrolled remote host to its name.
+func (s *Server) poolHostNames(ctx context.Context) map[string]string {
+	local, _ := os.Hostname()
+	names := map[string]string{s.hostID: local}
+	if hosts, err := s.store.ListHosts(ctx, true); err == nil {
+		for _, h := range hosts {
+			names[h.ID] = h.Name
+		}
+	}
+	return names
+}
+
+// AccountPool returns the account pool service.
+func (s *Server) AccountPool() *accountpool.Service { return s.pool }
 
 // Start acquires the optional instance lock, runs startup crash recovery, binds
 // the HTTP/WS listener, rotates IPC tokens, writes daemon.json, marks /healthz
@@ -614,6 +679,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
+	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 
 	s.httpServer = &http.Server{
 		Handler:           mux,
@@ -642,6 +708,10 @@ func (s *Server) Start(ctx context.Context) error {
 	s.refreshPairingStatus(ctx)
 	s.ready.Store(true)
 	s.mu.Unlock()
+
+	if err := s.pool.Start(bgCtx); err != nil {
+		fmt.Fprintf(os.Stderr, "novad: account pool start failed: %v\n", err)
+	}
 
 	s.serveWG.Add(1)
 	go func() {
@@ -877,6 +947,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if bgCancel != nil {
 		bgCancel()
 	}
+	s.pool.Stop(ctx)
 	s.stopLimitResumes()
 	if srv != nil {
 		_ = srv.Shutdown(ctx)
