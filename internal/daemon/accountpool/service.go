@@ -22,7 +22,6 @@ import (
 // RoutePrefix is where Service.Handler is mounted on the daemon mux.
 const RoutePrefix = "/api/pool"
 
-// Provider env and args handed to pooled sessions.
 const (
 	envAnthropicBaseURL = "ANTHROPIC_BASE_URL"
 	envAnthropicToken   = "ANTHROPIC_AUTH_TOKEN"
@@ -327,8 +326,6 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 		signature = "bypassed"
 	}
 	if s.parent != nil {
-		// This daemon runs inside a pooled session; keep its children off
-		// the parent's hub unless this pool routes them.
 		switch provider {
 		case protocol.PoolProviderClaude:
 			env = map[string]string{envAnthropicBaseURL: "", envAnthropicToken: ""}
@@ -338,8 +335,6 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 	}
 	return env, nil, signature, false
 }
-
-// --- Operations (pool.* RPCs) ---
 
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", store.ErrInvalidInput, fmt.Sprintf(format, args...))
@@ -351,7 +346,6 @@ func (s *Service) config(ctx context.Context) (protocol.PoolConfig, error) {
 	return s.store.GetPoolConfig(ctx)
 }
 
-// summaries joins accounts with quotas and live state.
 func (s *Service) summaries(ctx context.Context, names map[string]string) ([]protocol.PoolAccountSummary, error) {
 	accounts, err := s.hub.listAccounts(ctx)
 	if err != nil {
@@ -477,8 +471,6 @@ func (s *Service) nextPriority(ctx context.Context, provider protocol.PoolProvid
 	return next, nil
 }
 
-// insertAccount stores the secret first so a stored account always has
-// one, then the row; a failed insert removes the orphan secret.
 func (s *Service) insertAccount(ctx context.Context, a protocol.PoolAccount, secret AccountSecret, priority *int) (protocol.PoolAccountSummary, error) {
 	if priority != nil {
 		a.Priority = *priority
@@ -536,12 +528,11 @@ func (s *Service) AddAccount(ctx context.Context, p protocol.PoolAccountAddParam
 }
 
 func (s *Service) RemoveAccount(ctx context.Context, id string) (bool, error) {
-	removed, err := s.store.DeletePoolAccount(ctx, id)
+	removed, err := s.hub.removeAccount(ctx, id)
 	if err != nil {
 		return false, err
 	}
 	if removed {
-		_ = s.secrets.DeleteAccount(id)
 		s.changed()
 	}
 	return removed, nil
@@ -668,22 +659,25 @@ func (s *Service) StartCodexLogin(ctx context.Context) (protocol.PoolCodexLoginS
 }
 
 func (s *Service) PollCodexLogin(ctx context.Context, sessionID string) protocol.PoolCodexLoginPollResult {
-	poll := s.codexLogin.Poll(ctx, sessionID)
+	var saved *protocol.PoolAccountSummary
+	poll := s.codexLogin.pollWithCommit(ctx, sessionID, func(commitCtx context.Context, a CodexDeviceAccount) error {
+		summary, err := s.insertAccount(commitCtx, protocol.PoolAccount{
+			Provider: protocol.PoolProviderCodex, Kind: protocol.PoolAccountKindOAuth, Label: a.Label, Email: a.Email,
+			CodexAccountID: a.AccountID,
+		}, a.Secret, nil)
+		if err != nil {
+			return err
+		}
+		saved = &summary
+		return nil
+	})
 	switch {
 	case poll.Pending:
 		return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginPending}
-	case poll.Account == nil:
+	case poll.Account == nil || saved == nil:
 		return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginError, Message: poll.Message}
 	}
-	a := poll.Account
-	summary, err := s.insertAccount(ctx, protocol.PoolAccount{
-		Provider: protocol.PoolProviderCodex, Kind: protocol.PoolAccountKindOAuth, Label: a.Label, Email: a.Email,
-		CodexAccountID: a.AccountID,
-	}, a.Secret, nil)
-	if err != nil {
-		return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginError, Message: "Codex account could not be saved. Start again."}
-	}
-	return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginComplete, Account: &summary}
+	return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginComplete, Account: saved}
 }
 
 func (s *Service) CancelCodexLogin(sessionID string) bool { return s.codexLogin.Cancel(sessionID) }

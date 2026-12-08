@@ -290,7 +290,6 @@ const (
 	MethodSettingsNotifList     = "settings.notificationList"
 	MethodSettingsNotifMarkRead = "settings.notificationMarkRead"
 
-	// pool.*
 	MethodPoolStatus              = "pool.status"
 	MethodPoolConfigGet           = "pool.config.get"
 	MethodPoolConfigSet           = "pool.config.set"
@@ -387,9 +386,6 @@ var agentAllowedMethods = map[string]bool{
 	MethodSandboxStart:      true,
 	MethodSandboxStop:       true,
 	MethodPoolStatus:        true,
-	MethodPoolConfigGet:     true,
-	MethodPoolAccountList:   true,
-	MethodPoolBypassGet:     true,
 }
 
 // RequiredScope returns the minimum Scope required to invoke method.

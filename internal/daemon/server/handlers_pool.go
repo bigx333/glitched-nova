@@ -2,12 +2,39 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/protocol"
 )
 
-// markPoolAuthenticated reports local Claude/Codex as signed in when the
-// account pool will serve their sessions.
+func redactPoolStatusForAgent(st protocol.PoolStatus) protocol.PoolStatus {
+	st.Hosts = []protocol.PoolHubTokenSummary{}
+	st.Config.AnthropicUpstreamBaseURL = ""
+	st.Config.CodexUpstreamBaseURL = ""
+	if st.Parent != nil {
+		parent := *st.Parent
+		parent.BaseURL = ""
+		st.Parent = &parent
+	}
+	accounts := make([]protocol.PoolAccountSummary, len(st.Accounts))
+	for i, a := range st.Accounts {
+		if a.Email != "" && strings.EqualFold(strings.TrimSpace(a.Label), strings.TrimSpace(a.Email)) || strings.Contains(a.Label, "@") {
+			a.Label = fmt.Sprintf("%s #%d", a.Provider, i+1)
+		}
+		a.Email = ""
+		a.AccountUUID = ""
+		a.CodexAccountID = ""
+		a.LastUsedHostID = ""
+		a.LastUsedHostName = ""
+		a.Error = ""
+		accounts[i] = a
+	}
+	st.Accounts = accounts
+	return st
+}
+
 func (s *Server) markPoolAuthenticated(ctx context.Context, providers []protocol.ProviderInfo) {
 	for i := range providers {
 		p := protocol.PoolProvider(providers[i].ID)
@@ -25,7 +52,14 @@ func (s *Server) handlePoolRPC(ctx context.Context, req protocol.Request) (any, 
 	pool := s.pool
 	switch req.Method {
 	case protocol.MethodPoolStatus:
-		return pool.Status(ctx)
+		st, err := pool.Status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if rpcScopeFromContext(ctx) != protocol.ScopeFull {
+			return redactPoolStatusForAgent(st), nil
+		}
+		return st, nil
 
 	case protocol.MethodPoolConfigGet:
 		return pool.GetConfig(ctx)
@@ -142,7 +176,11 @@ func (s *Server) handlePoolRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		return pool.RotateToken(ctx, p.HostID)
+		hostID := strings.TrimSpace(p.HostID)
+		if hostID == "" || hostID == hosts.LocalHostIDAlias {
+			hostID = s.hostID
+		}
+		return pool.RotateToken(ctx, hostID)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }

@@ -102,7 +102,6 @@ Usage:
 `, appVersion, protocol.ProtocolVersion)
 }
 
-// runPoolCLI runs `pool` until it finishes or the user interrupts it.
 func runPoolCLI(bin string, args []string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

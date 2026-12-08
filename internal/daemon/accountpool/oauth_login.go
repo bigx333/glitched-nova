@@ -46,8 +46,6 @@ func randomURLToken() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
-// postJSON sends body as JSON and decodes a 2xx JSON reply into out. A
-// non-2xx reply returns its status code with a nil error.
 func doJSON(ctx context.Context, client *http.Client, method, target string, header http.Header, body io.Reader, out any) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, loginRequestTimeout)
 	defer cancel()
@@ -124,7 +122,6 @@ func (l *ClaudeOAuthLogin) Start() (sessionID, authorizeURL string) {
 
 var errStateMismatch = errors.New("OAuth state mismatch. Start again.")
 
-// parseManualCode accepts a callback URL, "code#state", or a bare code.
 func parseManualCode(pasted, expectedState string) (code, state string, err error) {
 	trimmed := strings.TrimSpace(pasted)
 	if trimmed == "" {
@@ -248,8 +245,6 @@ func (l *ClaudeOAuthLogin) Complete(ctx context.Context, sessionID, pasted strin
 	}, nil
 }
 
-// --- Codex device-code login ---
-
 // CodexDeviceAccount is a Codex account authorized through the device flow.
 type CodexDeviceAccount struct {
 	Label     string
@@ -280,6 +275,8 @@ type codexDeviceSession struct {
 	intervalMS, expiresAt      int64
 	nextPollAt                 int64
 	polling                    bool
+	canceled                   bool
+	cancel                     context.CancelFunc
 }
 
 // CodexDeviceLogin runs OpenAI's device-code flow for Codex.
@@ -372,10 +369,19 @@ func (l *CodexDeviceLogin) Start(ctx context.Context) (CodexLoginStart, error) {
 // Cancel drops a pending login and reports whether it existed.
 func (l *CodexDeviceLogin) Cancel(sessionID string) bool {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, ok := l.sessions[sessionID]
+	s := l.sessions[sessionID]
+	if s == nil {
+		l.mu.Unlock()
+		return false
+	}
+	s.canceled = true
+	cancel := s.cancel
 	delete(l.sessions, sessionID)
-	return ok
+	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
 }
 
 func (l *CodexDeviceLogin) drop(s *codexDeviceSession) {
@@ -392,6 +398,10 @@ var pendingPoll = CodexLoginPoll{Pending: true}
 
 // Poll checks the device authorization once the interval has passed.
 func (l *CodexDeviceLogin) Poll(ctx context.Context, sessionID string) CodexLoginPoll {
+	return l.pollWithCommit(ctx, sessionID, nil)
+}
+
+func (l *CodexDeviceLogin) pollWithCommit(ctx context.Context, sessionID string, commit func(context.Context, CodexDeviceAccount) error) CodexLoginPoll {
 	l.mu.Lock()
 	s := l.sessions[sessionID]
 	if s == nil {
@@ -408,12 +418,16 @@ func (l *CodexDeviceLogin) Poll(ctx context.Context, sessionID string) CodexLogi
 		l.mu.Unlock()
 		return pendingPoll
 	}
+	pollCtx, pollCancel := context.WithCancel(ctx)
 	s.polling = true
+	s.cancel = pollCancel
 	s.nextPollAt = now + s.intervalMS
 	l.mu.Unlock()
 	defer func() {
+		pollCancel()
 		l.mu.Lock()
 		s.polling = false
+		s.cancel = nil
 		l.mu.Unlock()
 	}()
 
@@ -426,12 +440,13 @@ func (l *CodexDeviceLogin) Poll(ctx context.Context, sessionID string) CodexLogi
 		CodeChallenge     string `json:"code_challenge"`
 		CodeVerifier      string `json:"code_verifier"`
 	}
-	status, err := doJSON(ctx, l.client, http.MethodPost, l.authBaseURL+"/api/accounts/deviceauth/token", jsonHeader(), bytes.NewReader(body), &payload)
+	status, err := doJSON(pollCtx, l.client, http.MethodPost, l.authBaseURL+"/api/accounts/deviceauth/token", jsonHeader(), bytes.NewReader(body), &payload)
 
 	l.mu.Lock()
 	current := l.sessions[s.id]
+	canceled := s.canceled
 	l.mu.Unlock()
-	if current != s {
+	if canceled || current != s {
 		return pollError(errStartAgainNotFound)
 	}
 	if l.now() >= s.expiresAt {
@@ -468,8 +483,23 @@ func (l *CodexDeviceLogin) Poll(ctx context.Context, sessionID string) CodexLogi
 	if payload.AuthorizationCode == "" || payload.CodeChallenge == "" || payload.CodeVerifier == "" {
 		return pollError("Codex authorization returned an invalid response. Start again.")
 	}
-	l.drop(s)
-	return l.exchange(ctx, payload.AuthorizationCode, payload.CodeVerifier)
+	res := l.exchange(pollCtx, payload.AuthorizationCode, payload.CodeVerifier)
+	l.mu.Lock()
+	canceled = s.canceled || l.sessions[s.id] != s
+	if l.sessions[s.id] == s {
+		delete(l.sessions, s.id)
+	}
+	l.mu.Unlock()
+	if canceled {
+		return pollError(errStartAgainNotFound)
+	}
+	if res.Account == nil || commit == nil {
+		return res
+	}
+	if err := commit(context.WithoutCancel(ctx), *res.Account); err != nil {
+		return pollError("Codex account could not be saved. Start again.")
+	}
+	return res
 }
 
 func (l *CodexDeviceLogin) exchange(ctx context.Context, code, verifier string) CodexLoginPoll {
@@ -496,7 +526,7 @@ func (l *CodexDeviceLogin) exchange(ctx context.Context, code, verifier string) 
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.IDToken == "" {
 		return pollError("Codex token exchange returned an invalid response. Start again.")
 	}
-	claims := jwtClaims(tokens.IDToken)
+	claims := unverifiedJWTClaims(tokens.IDToken)
 	if claims == nil {
 		return pollError("Codex token exchange returned an invalid ID token. Start again.")
 	}

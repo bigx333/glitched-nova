@@ -15,9 +15,7 @@ import (
 )
 
 const (
-	settingKeyPoolConfig = "pool.config"
-	// poolLastUsedPersistMS throttles last-used writes for an account that
-	// keeps serving the same host.
+	settingKeyPoolConfig  = "pool.config"
 	poolLastUsedPersistMS = int64(60 * 1000)
 )
 
@@ -31,8 +29,6 @@ const poolQuotaColumns = `account_id, five_hour_utilization, five_hour_reset_at,
 func poolRoutingSettingKey(p protocol.PoolProvider) string {
 	return "pool.routing." + string(p)
 }
-
-// --- Accounts ---
 
 // ListPoolAccounts returns every pooled account ordered by provider, priority,
 // then creation time.
@@ -125,8 +121,6 @@ func (s *Store) SetPoolAccountUUID(ctx context.Context, id, accountUUID string) 
 	return s.updatePoolAccount(ctx, id, `account_uuid = ?`, nullString(accountUUID))
 }
 
-// updatePoolAccount applies one SET clause and returns the updated row, or
-// ErrNotFound.
 func (s *Store) updatePoolAccount(ctx context.Context, id, set string, value any) (protocol.PoolAccount, error) {
 	var out protocol.PoolAccount
 	err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
@@ -219,8 +213,6 @@ func scanPoolAccount(row []any) protocol.PoolAccount {
 		LastUsedHostID:   asString(row[13]),
 	}
 }
-
-// --- Quotas ---
 
 // GetPoolQuota returns the stored quota, or an empty quota for accountID
 // when none has been observed.
@@ -333,8 +325,6 @@ func scanPoolQuota(row []any) (protocol.PoolQuota, error) {
 	return q, nil
 }
 
-// --- Affinity and active-account cursor ---
-
 // PoolAffinityBinding pins a conversation's affinity key to the account that
 // last served it, so prompt caches stay warm.
 type PoolAffinityBinding struct {
@@ -418,8 +408,6 @@ func (s *Store) UpsertPoolActiveAccount(ctx context.Context, provider protocol.P
 	return err
 }
 
-// --- Thread bypass ---
-
 func (s *Store) IsPoolThreadBypassed(ctx context.Context, threadID string) (bool, error) {
 	rows, err := s.readQuery(ctx, `SELECT 1 FROM pool_thread_bypass WHERE thread_id = ?`, threadID)
 	if err != nil {
@@ -443,8 +431,6 @@ func (s *Store) SetPoolThreadBypass(ctx context.Context, threadID string, bypass
 	_, err := s.WriteTx(ctx, []sqlite.Statement{stmt})
 	return err
 }
-
-// --- Config and provider routing toggles ---
 
 // GetPoolConfig returns the stored config over the defaults.
 func (s *Store) GetPoolConfig(ctx context.Context) (protocol.PoolConfig, error) {
@@ -491,8 +477,6 @@ func (s *Store) UpdatePoolConfig(ctx context.Context, u protocol.PoolConfigUpdat
 	return next, nil
 }
 
-// decodePoolConfig parses a stored config over the defaults; nil raw means
-// none is stored.
 func decodePoolConfig(raw []byte) (protocol.PoolConfig, error) {
 	cfg := protocol.DefaultPoolConfig()
 	if raw == nil {
@@ -534,8 +518,6 @@ func (s *Store) SetPoolProviderRoutingEnabled(ctx context.Context, provider prot
 	value, _ := json.Marshal(enabled)
 	return s.SetSettingRaw(ctx, poolRoutingSettingKey(provider), value)
 }
-
-// --- Nullable scalar helpers ---
 
 func nullInt64(v *int64) any {
 	if v == nil {

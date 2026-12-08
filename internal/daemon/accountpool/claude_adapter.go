@@ -101,28 +101,28 @@ func (a *claudeAdapter) refreshSecret(ctx context.Context, secret AccountSecret,
 func (a *claudeAdapter) fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error) {
 	h := http.Header{"Authorization": {"Bearer " + secret.AccessToken}, "Anthropic-Beta": {claudeOAuthBeta}, "Accept": {"application/json"}}
 	var out usageUpdate
-	raw, _, err := getJSON(ctx, a.client, a.usageURL, h.Clone(), claudeUsageTimeout)
+	usageRaw, _, err := getJSON(ctx, a.client, a.usageURL, h.Clone(), claudeUsageTimeout)
 	if err != nil {
 		return out, err
 	}
-	if raw != nil {
+	if usageRaw != nil {
 		out.apply = func(prev protocol.PoolQuota, nowMS int64) (protocol.PoolQuota, bool) {
-			return QuotaFromClaudeUsage(prev, raw, nowMS)
+			return QuotaFromClaudeUsage(prev, usageRaw, nowMS)
 		}
 	}
 	if account.AccountUUID != "" {
 		return out, nil
 	}
-	raw, _, err = getJSON(ctx, a.client, a.profileURL, h.Clone(), claudeUsageTimeout)
-	if err != nil || raw == nil {
-		return out, err
+	profileRaw, _, profileErr := getJSON(ctx, a.client, a.profileURL, h.Clone(), claudeUsageTimeout)
+	if profileErr != nil || profileRaw == nil {
+		return out, nil
 	}
 	var profile struct {
 		Account *struct {
 			UUID string `json:"uuid"`
 		} `json:"account"`
 	}
-	if json.Unmarshal(raw, &profile) == nil && profile.Account != nil && uuidRE.MatchString(profile.Account.UUID) {
+	if json.Unmarshal(profileRaw, &profile) == nil && profile.Account != nil && uuidRE.MatchString(profile.Account.UUID) {
 		out.accountUUID = profile.Account.UUID
 	}
 	return out, nil

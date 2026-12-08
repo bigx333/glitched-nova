@@ -68,8 +68,6 @@ func orDash(s string) string {
 	return s
 }
 
-// formatAccounts renders accounts as a tab-aligned table. Family weekly
-// columns appear only for families some account has observed.
 func formatAccounts(accounts []protocol.PoolAccountSummary) string {
 	if len(accounts) == 0 {
 		return "No accounts configured.\n"
@@ -113,13 +111,11 @@ func formatAccounts(accounts []protocol.PoolAccountSummary) string {
 	return b.String()
 }
 
-// formatConfig renders the pool config as key: value lines.
 func formatConfig(c protocol.PoolConfig) string {
 	return fmt.Sprintf("routingMode: %s\nswitchThreshold: %v\nanthropicUpstreamBaseUrl: %s\ncodexUpstreamBaseUrl: %s\nparentMode: %s\n",
 		c.RoutingMode, c.SwitchThreshold, c.AnthropicUpstreamBaseURL, c.CodexUpstreamBaseURL, c.ParentMode)
 }
 
-// formatStatus renders the pool status summary, tokens, and accounts.
 func formatStatus(s *protocol.PoolStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Route: %s\n", orDash(s.Route))

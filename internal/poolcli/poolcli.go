@@ -100,7 +100,6 @@ func DialDaemon(ctx context.Context, dataDir string, dev bool) (Client, func(), 
 	return cli, func() { _ = cli.Close() }, nil
 }
 
-// usageLines lists every pool command, one per line, for the binaries' help.
 const usageLines = `pool status                                 Show pool routing, tokens, and accounts
 pool account list                           List pooled accounts and observed quota
 pool account add --provider P (--import | --login | --api-key K | --api-key-stdin) [--label L] [--priority N]
@@ -121,8 +120,6 @@ const (
 	valueFlag
 )
 
-// allFlags is every flag any pool command accepts. Parsing against the union
-// lets global flags sit anywhere; each command then rejects flags it lacks.
 var allFlags = map[string]flagKind{
 	"data-dir": valueFlag, "dev": boolFlag, "json": boolFlag, "help": boolFlag, "h": boolFlag,
 	"provider": valueFlag, "import": boolFlag, "login": boolFlag, "api-key": valueFlag, "api-key-stdin": boolFlag,
@@ -189,35 +186,36 @@ func isInteger(s string) bool {
 }
 
 type command struct {
-	path    []string
-	usage   string
-	flags   []string
-	minArgs int
-	maxArgs int // -1 means unbounded
-	run     func(ctx context.Context, inv *invocation) error
+	path          []string
+	usage         string
+	flags         []string
+	minArgs       int
+	maxArgs       int
+	unboundedArgs bool
+	run           func(ctx context.Context, inv *invocation) error
 }
 
 var commands = []command{
-	{[]string{"status"}, "pool status [--json]", nil, 0, 0, runStatus},
-	{[]string{"account", "list"}, "pool account list [--json]", nil, 0, 0, runAccountList},
-	{[]string{"account", "ls"}, "pool account list [--json]", nil, 0, 0, runAccountList},
-	{[]string{"account", "add"}, "pool account add --provider <claude|codex> (--import | --login | --api-key <key> | --api-key-stdin) [--label <text>] [--priority <n>] [--json]",
-		[]string{"provider", "import", "login", "api-key", "api-key-stdin", "label", "priority"}, 0, 0, runAccountAdd},
-	{[]string{"account", "login-complete"}, "pool account login-complete --session <id> (--code <val> | --code-stdin) [--json]",
-		[]string{"session", "code", "code-stdin"}, 0, 0, runLoginComplete},
-	{[]string{"account", "login-poll"}, "pool account login-poll --session <id> [--json]", []string{"session"}, 0, 0, runLoginPoll},
-	{[]string{"account", "remove"}, "pool account remove <id> [--json]", nil, 1, 1, runAccountRemove},
-	{[]string{"account", "rm"}, "pool account remove <id> [--json]", nil, 1, 1, runAccountRemove},
-	{[]string{"account", "enable"}, "pool account enable <id> [--json]", nil, 1, 1, runAccountToggle(true)},
-	{[]string{"account", "disable"}, "pool account disable <id> [--json]", nil, 1, 1, runAccountToggle(false)},
-	{[]string{"account", "priority"}, "pool account priority <id> <n> [--json]", nil, 2, 2, runAccountPriority},
-	{[]string{"account", "reorder"}, "pool account reorder <claude|codex> <id>... [--json]", nil, 2, -1, runAccountReorder},
-	{[]string{"account", "refresh"}, "pool account refresh <id> [--json]", nil, 1, 1, runAccountRefresh},
-	{[]string{"routing"}, "pool routing <claude|codex> [--on | --off] [--json]", []string{"on", "off"}, 1, 1, runRouting},
-	{[]string{"config", "set"}, "pool config set <routingMode|switchThreshold|anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|parentMode> <value> [--json]", nil, 2, 2, runConfigSet},
-	{[]string{"config"}, "pool config [--json]", nil, 0, 0, runConfigGet},
-	{[]string{"bypass"}, "pool bypass <thread-id> [--off] [--json]", []string{"off"}, 1, 1, runBypass},
-	{[]string{"token", "rotate"}, "pool token rotate [host-id] [--json]", nil, 0, 1, runTokenRotate},
+	{path: []string{"status"}, usage: "pool status [--json]", minArgs: 0, maxArgs: 0, run: runStatus},
+	{path: []string{"account", "list"}, usage: "pool account list [--json]", minArgs: 0, maxArgs: 0, run: runAccountList},
+	{path: []string{"account", "ls"}, usage: "pool account list [--json]", minArgs: 0, maxArgs: 0, run: runAccountList},
+	{path: []string{"account", "add"}, usage: "pool account add --provider <claude|codex> (--import | --login | --api-key <key> | --api-key-stdin) [--label <text>] [--priority <n>] [--json]",
+		flags: []string{"provider", "import", "login", "api-key", "api-key-stdin", "label", "priority"}, minArgs: 0, maxArgs: 0, run: runAccountAdd},
+	{path: []string{"account", "login-complete"}, usage: "pool account login-complete --session <id> (--code <val> | --code-stdin) [--json]",
+		flags: []string{"session", "code", "code-stdin"}, minArgs: 0, maxArgs: 0, run: runLoginComplete},
+	{path: []string{"account", "login-poll"}, usage: "pool account login-poll --session <id> [--json]", flags: []string{"session"}, minArgs: 0, maxArgs: 0, run: runLoginPoll},
+	{path: []string{"account", "remove"}, usage: "pool account remove <id> [--json]", minArgs: 1, maxArgs: 1, run: runAccountRemove},
+	{path: []string{"account", "rm"}, usage: "pool account remove <id> [--json]", minArgs: 1, maxArgs: 1, run: runAccountRemove},
+	{path: []string{"account", "enable"}, usage: "pool account enable <id> [--json]", minArgs: 1, maxArgs: 1, run: runAccountToggle(true)},
+	{path: []string{"account", "disable"}, usage: "pool account disable <id> [--json]", minArgs: 1, maxArgs: 1, run: runAccountToggle(false)},
+	{path: []string{"account", "priority"}, usage: "pool account priority <id> <n> [--json]", minArgs: 2, maxArgs: 2, run: runAccountPriority},
+	{path: []string{"account", "reorder"}, usage: "pool account reorder <claude|codex> <id>... [--json]", minArgs: 2, unboundedArgs: true, run: runAccountReorder},
+	{path: []string{"account", "refresh"}, usage: "pool account refresh <id> [--json]", minArgs: 1, maxArgs: 1, run: runAccountRefresh},
+	{path: []string{"routing"}, usage: "pool routing <claude|codex> [--on | --off] [--json]", flags: []string{"on", "off"}, minArgs: 1, maxArgs: 1, run: runRouting},
+	{path: []string{"config", "set"}, usage: "pool config set <routingMode|switchThreshold|anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|parentMode> <value> [--json]", minArgs: 2, maxArgs: 2, run: runConfigSet},
+	{path: []string{"config"}, usage: "pool config [--json]", minArgs: 0, maxArgs: 0, run: runConfigGet},
+	{path: []string{"bypass"}, usage: "pool bypass <thread-id> [--off] [--json]", flags: []string{"off"}, minArgs: 1, maxArgs: 1, run: runBypass},
+	{path: []string{"token", "rotate"}, usage: "pool token rotate [host-id] [--json]", minArgs: 0, maxArgs: 1, run: runTokenRotate},
 }
 
 func matchCommand(pos []string) (*command, []string) {
@@ -240,7 +238,6 @@ func matchCommand(pos []string) (*command, []string) {
 	return nil, nil
 }
 
-// printUsage writes the pool help text.
 func printUsage(w io.Writer, bin string) {
 	fmt.Fprintf(w, "Usage:\n")
 	for _, line := range strings.Split(usageLines, "\n") {
@@ -261,7 +258,6 @@ type invocation struct {
 
 func (inv *invocation) out() io.Writer { return inv.env.Stdout }
 
-// emit writes v as indented JSON under --json, or text otherwise.
 func (inv *invocation) emit(v any, text string) error {
 	if inv.json {
 		enc := json.NewEncoder(inv.out())
@@ -309,7 +305,7 @@ func Run(ctx context.Context, bin string, args []string, env Env) error {
 			return fmt.Errorf("%s: flag --%s is not supported", cmd.usage, name)
 		}
 	}
-	if len(rest) < cmd.minArgs || (cmd.maxArgs >= 0 && len(rest) > cmd.maxArgs) {
+	if len(rest) < cmd.minArgs || (!cmd.unboundedArgs && len(rest) > cmd.maxArgs) {
 		return fmt.Errorf("usage: %s %s", bin, cmd.usage)
 	}
 	inv := &invocation{bin: bin, env: env, parsed: p, args: rest, json: p.bools["json"]}
@@ -330,19 +326,32 @@ func parseProvider(raw string) (protocol.PoolProvider, error) {
 	return p, nil
 }
 
-func readSecret(r io.Reader, what string) (string, error) {
+func readSecret(ctx context.Context, r io.Reader, what string) (string, error) {
 	if r == nil {
 		return "", fmt.Errorf("no stdin to read %s from", what)
 	}
-	b, err := io.ReadAll(r)
-	if err != nil {
-		return "", fmt.Errorf("read %s from stdin: %w", what, err)
+	type readResult struct {
+		data []byte
+		err  error
 	}
-	s := strings.TrimSpace(string(b))
-	if s == "" {
-		return "", fmt.Errorf("%s from stdin is empty", what)
+	ch := make(chan readResult, 1)
+	go func() {
+		b, err := io.ReadAll(r)
+		ch <- readResult{data: b, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.err != nil {
+			return "", fmt.Errorf("read %s from stdin: %w", what, res.err)
+		}
+		s := strings.TrimSpace(string(res.data))
+		if s == "" {
+			return "", fmt.Errorf("%s from stdin is empty", what)
+		}
+		return s, nil
 	}
-	return s, nil
 }
 
 type okAccount struct {
@@ -402,7 +411,7 @@ func runAccountAdd(ctx context.Context, inv *invocation) error {
 		params.SourceKind = protocol.PoolAccountSourceAPIKey
 		params.APIKey = strings.TrimSpace(p.vals["api-key"])
 		if p.bools["api-key-stdin"] {
-			if params.APIKey, err = readSecret(inv.env.Stdin, "API key"); err != nil {
+			if params.APIKey, err = readSecret(ctx, inv.env.Stdin, "API key"); err != nil {
 				return err
 			}
 		}
@@ -468,7 +477,7 @@ func runLoginComplete(ctx context.Context, inv *invocation) error {
 	}
 	code := strings.TrimSpace(inv.parsed.vals["code"])
 	if inv.parsed.bools["code-stdin"] {
-		if code, err = readSecret(inv.env.Stdin, "code"); err != nil {
+		if code, err = readSecret(ctx, inv.env.Stdin, "code"); err != nil {
 			return err
 		}
 	}
@@ -498,8 +507,6 @@ func runLoginPoll(ctx context.Context, inv *invocation) error {
 	return inv.emit(okAccount{OK: true, Account: acct}, fmt.Sprintf("Added %s (%s).\n", acct.Label, acct.ID))
 }
 
-// pollCodexLogin polls a Codex device login until it completes or fails. When
-// ctx ends first it cancels the session on the daemon.
 func pollCodexLogin(ctx context.Context, c Client, session string, interval time.Duration) (*protocol.PoolAccountSummary, error) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -622,7 +629,6 @@ func runConfigGet(ctx context.Context, inv *invocation) error {
 	return inv.emit(map[string]any{"ok": true, "config": cfg}, formatConfig(*cfg))
 }
 
-// parseConfigUpdate turns `config set <key> <value>` into a partial update.
 func parseConfigUpdate(key, value string) (protocol.PoolConfigUpdate, error) {
 	var u protocol.PoolConfigUpdate
 	value = strings.TrimSpace(value)

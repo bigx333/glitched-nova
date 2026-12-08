@@ -391,7 +391,6 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSettingsNotifMarkRead:
 		return s.handleSettingsRPC(ctx, req)
 
-	// --- pool.* ---
 	case protocol.MethodPoolStatus,
 		protocol.MethodPoolConfigGet,
 		protocol.MethodPoolConfigSet,
@@ -541,15 +540,19 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 			if err != nil {
 				return nil, err
 			}
+			probed := stampProviderHostID([]protocol.ProviderInfo{info}, hosts.LocalHostIDAlias)
+			s.markPoolAuthenticated(ctx, probed)
 			s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, info.ID, protocol.HintScopes{})
-			return protocol.ProviderListResult{Providers: stampProviderHostID([]protocol.ProviderInfo{info}, hosts.LocalHostIDAlias)}, nil
+			return protocol.ProviderListResult{Providers: probed}, nil
 		}
 		providers, err := s.registry.Refresh(ctx)
 		if err != nil {
 			return nil, err
 		}
+		refreshed := stampProviderHostID(providers, hosts.LocalHostIDAlias)
+		s.markPoolAuthenticated(ctx, refreshed)
 		s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
-		return protocol.ProviderListResult{Providers: stampProviderHostID(providers, hosts.LocalHostIDAlias)}, nil
+		return protocol.ProviderListResult{Providers: refreshed}, nil
 
 	case protocol.MethodProviderModels:
 		p, err := decodeParams[protocol.ProviderModelsParams](req.Params)

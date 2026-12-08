@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
@@ -16,7 +18,6 @@ func (s *Server) registerPoolTools() {
 	)
 }
 
-// poolStatusView is the agent-safe projection of protocol.PoolStatus.
 type poolStatusView struct {
 	Route               string                    `json:"route"`
 	Accepting           bool                      `json:"accepting"`
@@ -61,18 +62,24 @@ func sanitizePoolStatus(st *protocol.PoolStatus) poolStatusView {
 	if p := st.Parent; p != nil {
 		v.Parent = &poolParentView{Mode: p.Mode, Availability: p.Availability}
 	}
-	for _, a := range st.Accounts {
+	for i, a := range st.Accounts {
+		label := a.Label
+		if (a.Email != "" && strings.EqualFold(strings.TrimSpace(label), strings.TrimSpace(a.Email))) || strings.Contains(label, "@") {
+			label = fmt.Sprintf("%s #%d", a.Provider, i+1)
+		}
+		quota := a.PoolQuotaState
+		quota.Error = ""
 		v.Accounts = append(v.Accounts, poolAccountView{
 			ID:               a.ID,
 			Provider:         a.Provider,
 			Kind:             a.Kind,
-			Label:            a.Label,
+			Label:            label,
 			SubscriptionType: a.SubscriptionType,
 			Enabled:          a.Enabled,
 			Priority:         a.Priority,
 			Status:           a.Status,
 			InFlight:         a.InFlight,
-			PoolQuotaState:   a.PoolQuotaState,
+			PoolQuotaState:   quota,
 		})
 	}
 	return v

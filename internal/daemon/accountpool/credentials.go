@@ -170,9 +170,7 @@ func ImportClaudeCredentials(ctx context.Context) (ImportedClaudeCredentials, er
 	return creds, nil
 }
 
-// jwtClaims decodes a JWT payload without verifying it; the token came from
-// the local auth file or the issuer's token endpoint.
-func jwtClaims(token string) map[string]any {
+func unverifiedJWTClaims(token string) map[string]any {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
 		return nil
@@ -194,9 +192,8 @@ func nestedClaim(claims map[string]any, claim, field string) string {
 	return s
 }
 
-// codexAccessTokenExpiresAt returns the JWT exp claim in milliseconds.
 func codexAccessTokenExpiresAt(token string) *int64 {
-	if exp, ok := jwtClaims(token)["exp"].(float64); ok {
+	if exp, ok := unverifiedJWTClaims(token)["exp"].(float64); ok {
 		return i64(int64(math.Round(exp * 1000)))
 	}
 	return nil
@@ -223,7 +220,7 @@ func parseCodexCredentials(raw []byte) (ImportedCodexCredentials, error) {
 	if f.Tokens.IDToken != nil {
 		out.IDToken = *f.Tokens.IDToken
 	}
-	access, id := jwtClaims(out.AccessToken), jwtClaims(out.IDToken)
+	access, id := unverifiedJWTClaims(out.AccessToken), unverifiedJWTClaims(out.IDToken)
 	if f.Tokens.AccountID != nil && *f.Tokens.AccountID != "" {
 		out.AccountID = *f.Tokens.AccountID
 	} else if v := nestedClaim(access, chatGPTAuthClaim, "chatgpt_account_id"); v != "" {

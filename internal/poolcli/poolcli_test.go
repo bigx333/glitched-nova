@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -588,6 +589,30 @@ func TestFormatAccountsEmptyAndWindows(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
+	}
+}
+
+func TestReadSecretRespectsContextCancel(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	h := newHarness()
+	err := Run(ctx, "nova", []string{"account", "add", "--provider", "claude", "--api-key-stdin"}, Env{
+		Stdin:  pr,
+		Stdout: &h.stdout,
+		Stderr: &h.stderr,
+		Dial: func(context.Context, string, bool) (Client, func(), error) {
+			return h.fake, func() {}, nil
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// --- pool.* ---
-
 func (c *Client) PoolStatus(ctx context.Context) (*protocol.PoolStatus, error) {
 	var out protocol.PoolStatus
 	if err := c.Call(ctx, protocol.MethodPoolStatus, nil, &out); err != nil {

@@ -13,9 +13,6 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// Pure quota math shared by the router and the adapters. Every timestamp is
-// epoch milliseconds; nil means unknown.
-
 const (
 	claudeHeaderPrefix = "anthropic-ratelimit-unified-"
 	weeklyWindowMin    = 10080
@@ -125,7 +122,6 @@ type scopedValues struct {
 	status      string
 }
 
-// claudeScoped returns the first per-model weekly bucket in name order.
 func claudeScoped(h http.Header) *scopedValues {
 	buckets := map[string]*scopedValues{}
 	for name, vals := range h {
@@ -224,8 +220,6 @@ func IsClaudeQuotaRejection(h http.Header) bool {
 	}
 	return false
 }
-
-// --- Claude usage endpoint ---
 
 type usageNumber struct{ v *float64 }
 
@@ -396,8 +390,6 @@ func QuotaFromClaudeUsage(prev protocol.PoolQuota, payload []byte, nowMS int64) 
 	q.ObservedAt = i64(nowMS)
 	return q, true
 }
-
-// --- Codex ---
 
 func headerNumber(h http.Header, name string) *float64 {
 	v, ok := headerValue(h, name)
@@ -578,8 +570,6 @@ func QuotaFromCodexUsage(prev protocol.PoolQuota, payload []byte, nowMS int64) (
 	q.ObservedAt = i64(nowMS)
 	return q, plan, true
 }
-
-// --- Exhaustion and status ---
 
 func activeWindow(util *float64, status string, resetAt *int64, threshold float64, nowMS int64) bool {
 	if resetAt != nil && *resetAt <= nowMS {

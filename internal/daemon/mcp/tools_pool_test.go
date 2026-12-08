@@ -17,7 +17,6 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// fakePoolDaemon answers pool.status over the agent-scoped NDJSON socket.
 type fakePoolDaemon struct {
 	mu     sync.Mutex
 	status protocol.PoolStatus
@@ -102,15 +101,25 @@ func TestMCP_PoolStatus_SanitizesAndForwards(t *testing.T) {
 		},
 		Hosts:  []protocol.PoolHubTokenSummary{{HostID: "host-secret", HostName: "Laptop", MintedAt: reset}},
 		Parent: &protocol.PoolParentStatus{BaseURL: "http://parent.internal", Mode: protocol.PoolParentProxy, Availability: protocol.PoolAvailability{Claude: true}},
-		Accounts: []protocol.PoolAccountSummary{{
-			PoolAccount: protocol.PoolAccount{
-				ID: "acct-1", Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth,
-				Label: "Work", Email: "person@example.com", AccountUUID: "uuid-secret", SubscriptionType: "max",
-				Enabled: true, Priority: 1,
+		Accounts: []protocol.PoolAccountSummary{
+			{
+				PoolAccount: protocol.PoolAccount{
+					ID: "acct-1", Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth,
+					Label: "Work", Email: "person@example.com", AccountUUID: "uuid-secret", SubscriptionType: "max",
+					Enabled: true, Priority: 1,
+				},
+				PoolQuotaState: protocol.PoolQuotaState{SevenDayUtilization: &util, SevenDayResetAt: &reset, Error: "upstream-401-body-secret"},
+				Status:         protocol.PoolStatusReady,
 			},
-			PoolQuotaState: protocol.PoolQuotaState{SevenDayUtilization: &util, SevenDayResetAt: &reset},
-			Status:         protocol.PoolStatusReady,
-		}},
+			{
+				PoolAccount: protocol.PoolAccount{
+					ID: "acct-2", Provider: protocol.PoolProviderCodex, Kind: protocol.PoolAccountKindOAuth,
+					Label: "codex-owner@example.com", Email: "codex-owner@example.com", CodexAccountID: "acct-codex-secret",
+					Enabled: true, Priority: 2,
+				},
+				Status: protocol.PoolStatusReady,
+			},
+		},
 	}}
 	h := newServerHarness(t, mcp.Config{
 		ThreadID:   "thr_pool",
@@ -127,7 +136,7 @@ func TestMCP_PoolStatus_SanitizesAndForwards(t *testing.T) {
 		t.Fatalf("pool_status result = %+v", res)
 	}
 	text := res.Content[0].Text
-	for _, leak := range []string{"person@example.com", "uuid-secret", "host-secret", "internal-proxy.example", "parent.internal"} {
+	for _, leak := range []string{"person@example.com", "codex-owner@example.com", "uuid-secret", "acct-codex-secret", "host-secret", "internal-proxy.example", "parent.internal", "upstream-401-body-secret"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("pool_status leaked %q: %s", leak, text)
 		}
@@ -148,8 +157,9 @@ func TestMCP_PoolStatus_SanitizesAndForwards(t *testing.T) {
 	if got.RoutingMode != protocol.PoolRoutingWeeklyReset || !got.Routing.Claude || got.Parent == nil || got.Parent.Mode != protocol.PoolParentProxy {
 		t.Fatalf("summary = %+v", got)
 	}
-	if len(got.Accounts) != 1 || got.Accounts[0].ID != "acct-1" || got.Accounts[0].Label != "Work" ||
-		got.Accounts[0].Status != protocol.PoolStatusReady || got.Accounts[0].SevenDayUtilization == nil || *got.Accounts[0].SevenDayUtilization != util {
+	if len(got.Accounts) != 2 || got.Accounts[0].ID != "acct-1" || got.Accounts[0].Label != "Work" ||
+		got.Accounts[0].Status != protocol.PoolStatusReady || got.Accounts[0].SevenDayUtilization == nil || *got.Accounts[0].SevenDayUtilization != util ||
+		got.Accounts[1].Label != "codex #2" {
 		t.Fatalf("accounts = %+v", got.Accounts)
 	}
 

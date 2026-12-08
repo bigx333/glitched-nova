@@ -30,7 +30,6 @@ var (
 	sessionComponentRE = regexp.MustCompile(`(?i)(?:^|_)session_(` + uuidPattern + `)$`)
 )
 
-// affinityIdentifier accepts a short printable string and rejects the rest.
 func affinityIdentifier(v any) string {
 	s, ok := v.(string)
 	if !ok || len(s) > 512 || strings.TrimSpace(s) == "" {
@@ -96,7 +95,6 @@ func parseClaudeUserID(userID string) claudeUser {
 			if loc == nil {
 				return "", false
 			}
-			// Replace only the uuid group of the first match.
 			rewritten := userID[:loc[4]] + accountUUID + userID[loc[5]:]
 			return rewritten, rewritten != userID
 		},

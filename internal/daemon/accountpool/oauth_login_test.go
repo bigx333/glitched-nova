@@ -152,3 +152,51 @@ func TestCodexDeviceLoginFlow(t *testing.T) {
 		t.Fatalf("expired = %+v", p)
 	}
 }
+
+func TestCodexDeviceLoginCancelDuringExchange(t *testing.T) {
+	exchangeStarted := make(chan struct{})
+	releaseExchange := make(chan struct{})
+	idToken := fakeJWT(map[string]any{"email": "c@example.com", chatGPTAuthClaim: map[string]any{"chatgpt_account_id": "acct-cancel"}})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/accounts/deviceauth/usercode":
+			writeJSON(w, 200, nil, map[string]any{"device_auth_id": "dev", "user_code": "WXYZ", "interval": "1", "expires_in": 900})
+		case "/api/accounts/deviceauth/token":
+			writeJSON(w, 200, nil, map[string]any{"authorization_code": "ac", "code_challenge": "cc", "code_verifier": "cv"})
+		case "/oauth/token":
+			close(exchangeStarted)
+			select {
+			case <-releaseExchange:
+			case <-r.Context().Done():
+				return
+			}
+			writeJSON(w, 200, nil, map[string]any{"access_token": "at", "refresh_token": "rt", "id_token": idToken})
+		}
+	}))
+	defer srv.Close()
+
+	now := int64(0)
+	l := &CodexDeviceLogin{client: srv.Client(), now: func() int64 { return now }, authBaseURL: srv.URL, sessions: map[string]*codexDeviceSession{}}
+	start, err := l.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = 2000
+	var committed atomic.Bool
+	pollDone := make(chan CodexLoginPoll, 1)
+	go func() {
+		pollDone <- l.pollWithCommit(context.Background(), start.SessionID, func(context.Context, CodexDeviceAccount) error {
+			committed.Store(true)
+			return nil
+		})
+	}()
+	<-exchangeStarted
+	if !l.Cancel(start.SessionID) {
+		t.Fatal("Cancel during token exchange must find and cancel the session")
+	}
+	close(releaseExchange)
+	res := <-pollDone
+	if res.Account != nil || committed.Load() {
+		t.Fatalf("canceled login must not succeed or commit: res=%+v committed=%v", res, committed.Load())
+	}
+}

@@ -21,34 +21,26 @@ const (
 	oauthRefreshWindowMS = int64(5 * 60 * 1000)
 )
 
-// providerAdapter holds everything that differs between Anthropic and
-// ChatGPT. The hub owns routing, retries, and state; adapters are stateless.
 type providerAdapter interface {
 	provider() protocol.PoolProvider
 	upstreamName() string
 	parseRequest(body []byte, h http.Header) ParsedRequest
-	// upstreamURL maps a hub route ("/v1/messages") onto the upstream.
 	upstreamURL(cfg protocol.PoolConfig, routePath, rawQuery string) string
 	requestHeaders(inbound http.Header, account protocol.PoolAccount, secret AccountSecret) (http.Header, error)
 	quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, nowMS int64) protocol.PoolQuota
 	isQuotaRejection(h http.Header) bool
-	// refreshSecret returns a fresh secret when secret is due (or force),
-	// with refreshed=false when it was still good.
 	refreshSecret(ctx context.Context, secret AccountSecret, force bool) (next AccountSecret, refreshed bool, err error)
-	// fetchUsage reads the provider's usage endpoint for an OAuth account.
 	fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error)
 	errorBody(status int, message string) []byte
 	importAccount(ctx context.Context) (importedAccount, error)
 }
 
-// usageUpdate is what a usage poll learned; the hub applies it.
 type usageUpdate struct {
 	apply            func(prev protocol.PoolQuota, nowMS int64) (protocol.PoolQuota, bool)
 	subscriptionType string
 	accountUUID      string
 }
 
-// importedAccount is a local CLI login ready to store.
 type importedAccount struct {
 	label            string
 	email            string
@@ -59,7 +51,6 @@ type importedAccount struct {
 	secret           AccountSecret
 }
 
-// transientRefreshError is an OAuth refresh failure worth retrying later.
 type transientRefreshError struct {
 	msg          string
 	retryAfterMS int64
@@ -90,8 +81,6 @@ func oauthDue(secret AccountSecret, force bool, nowMS int64) bool {
 	return force || (secret.ExpiresAt != nil && *secret.ExpiresAt <= nowMS+oauthRefreshWindowMS)
 }
 
-// fetchOAuthRefresh posts a refresh grant and returns the raw JSON reply.
-// Network errors, 408, 429, and 5xx are transient.
 func fetchOAuthRefresh(ctx context.Context, client *http.Client, target string, body map[string]string, nowMS int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, oauthRefreshTimeout)
 	defer cancel()
@@ -121,7 +110,6 @@ func fetchOAuthRefresh(ctx context.Context, client *http.Client, target string, 
 	return out, nil
 }
 
-// filterHeaders keeps only allowed names and prefixes.
 func filterHeaders(inbound http.Header, allowed map[string]bool, prefixes []string) http.Header {
 	out := http.Header{}
 	for name, vals := range inbound {
@@ -145,8 +133,6 @@ func joinUpstream(base, path, rawQuery string) string {
 	return u
 }
 
-// getJSON fetches target with header and returns a 2xx body, or nil with
-// the status for any other reply.
 func getJSON(ctx context.Context, client *http.Client, target string, header http.Header, timeout time.Duration) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

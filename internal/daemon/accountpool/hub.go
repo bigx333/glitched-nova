@@ -42,8 +42,6 @@ var droppedResponseHeaders = map[string]bool{
 
 var retryableStatus = map[int]bool{401: true, 403: true, 408: true, 500: true, 502: true, 503: true, 504: true, 529: true}
 
-// --- In-memory router state ---
-
 type affinityBinding struct {
 	key        string
 	accountID  string
@@ -69,7 +67,6 @@ const (
 	flightRejectionCheck
 )
 
-// secretFlight is a single-flight OAuth refresh or rejection check.
 type secretFlight struct {
 	kind   flightKind
 	use    secretUse
@@ -86,8 +83,6 @@ type refreshBackoff struct {
 	err         error
 }
 
-// routingAttempt carries what the first selection of one request saw, so
-// failover inside that request never corrupts the session pin or cursor.
 type routingAttempt struct {
 	binding  *affinityBinding
 	active   *activeAccount
@@ -130,9 +125,9 @@ type Hub struct {
 	parentRoute  func(context.Context) *ParentPool
 	onChange     func()
 
-	// quotaMu serializes quota read-modify-write; requests on one account
-	// race to fold headers into the same row.
-	quotaMu sync.Mutex
+	quotaMu   sync.Mutex
+	secretMu  sync.Mutex
+	persistMu sync.Mutex
 
 	mu               sync.Mutex
 	accepting        bool
@@ -168,7 +163,6 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 	}
 }
 
-// start loads persisted bindings and cursors and begins accepting requests.
 func (h *Hub) start(ctx context.Context) error {
 	bindings, err := h.store.LoadPoolAffinityBindings(ctx, h.now()-affinityIdleTTLMS, h.maxAffinity)
 	if err != nil {
@@ -195,8 +189,6 @@ func (h *Hub) start(ctx context.Context) error {
 	return nil
 }
 
-// stop refuses new requests, waits up to drainTimeout (or ctx) for
-// in-flight ones, then aborts what is left.
 func (h *Hub) stop(ctx context.Context) {
 	h.mu.Lock()
 	h.accepting = false
@@ -276,8 +268,6 @@ func (h *Hub) isAccepting() bool {
 	return h.accepting
 }
 
-// --- Quota and account access ---
-
 func (h *Hub) quota(ctx context.Context, id string) protocol.PoolQuota {
 	q, err := h.store.GetPoolQuota(ctx, id)
 	if err != nil {
@@ -286,15 +276,87 @@ func (h *Hub) quota(ctx context.Context, id string) protocol.PoolQuota {
 	return q
 }
 
-// updateQuota applies fn to the stored quota under quotaMu and persists it.
 func (h *Hub) updateQuota(ctx context.Context, id string, fn func(protocol.PoolQuota) protocol.PoolQuota) protocol.PoolQuota {
 	ctx = context.WithoutCancel(ctx)
 	h.quotaMu.Lock()
 	defer h.quotaMu.Unlock()
+	if _, err := h.store.GetPoolAccount(ctx, id); err != nil {
+		return protocol.PoolQuota{AccountID: id, PoolQuotaState: protocol.PoolQuotaState{LimitWindows: []protocol.PoolLimitWindow{}}}
+	}
 	next := fn(h.quota(ctx, id))
 	next.AccountID = id
 	_ = h.store.UpsertPoolQuota(ctx, next)
 	return next
+}
+
+func (h *Hub) removeAccount(ctx context.Context, id string) (bool, error) {
+	h.secretMu.Lock()
+	h.quotaMu.Lock()
+	h.persistMu.Lock()
+	removed, err := h.store.DeletePoolAccount(ctx, id)
+	if err == nil && removed {
+		_ = h.secrets.DeleteAccount(id)
+		h.mu.Lock()
+		delete(h.backoffs, id)
+		delete(h.pacing, id)
+		delete(h.lastUsageRefresh, id)
+		for k, el := range h.affinity {
+			if el.Value.(*affinityBinding).accountID == id {
+				h.affinityOrder.Remove(el)
+				delete(h.affinity, k)
+			}
+		}
+		for p, act := range h.active {
+			if act != nil && act.accountID == id {
+				delete(h.active, p)
+			}
+		}
+		h.mu.Unlock()
+	}
+	h.persistMu.Unlock()
+	h.quotaMu.Unlock()
+	h.secretMu.Unlock()
+	return removed, err
+}
+
+func (h *Hub) persistAffinity(ctx context.Context, key string) {
+	h.persistMu.Lock()
+	defer h.persistMu.Unlock()
+	h.mu.Lock()
+	b := h.affinityGetLocked(key)
+	var accountID string
+	var lastUsedAt int64
+	if b != nil {
+		accountID, lastUsedAt = b.accountID, b.lastUsedAt
+	}
+	h.mu.Unlock()
+	if accountID == "" {
+		_ = h.store.DeletePoolAffinityBinding(ctx, key)
+		return
+	}
+	if _, err := h.store.GetPoolAccount(ctx, accountID); err != nil {
+		return
+	}
+	_ = h.store.UpsertPoolAffinityBinding(ctx, key, accountID, lastUsedAt)
+}
+
+func (h *Hub) persistActive(ctx context.Context, provider protocol.PoolProvider) {
+	h.persistMu.Lock()
+	defer h.persistMu.Unlock()
+	h.mu.Lock()
+	act := h.active[provider]
+	var accountID string
+	if act != nil {
+		accountID = act.accountID
+	}
+	h.mu.Unlock()
+	if accountID == "" {
+		return
+	}
+	if _, err := h.store.GetPoolAccount(ctx, accountID); err != nil {
+		return
+	}
+	_ = h.store.UpsertPoolActiveAccount(ctx, provider, accountID)
 }
 
 func (h *Hub) markError(ctx context.Context, id, message string) {
@@ -308,8 +370,6 @@ func (h *Hub) markError(ctx context.Context, id, message string) {
 	h.onChange()
 }
 
-// listAccounts returns every account in priority order (stable on the
-// store's provider, created-at order).
 func (h *Hub) listAccounts(ctx context.Context) ([]protocol.PoolAccount, error) {
 	accounts, err := h.store.ListPoolAccounts(ctx)
 	if err != nil {
@@ -319,8 +379,6 @@ func (h *Hub) listAccounts(ctx context.Context) ([]protocol.PoolAccount, error) 
 	return accounts, nil
 }
 
-// --- HTTP entry points ---
-
 func readBearer(v string) string {
 	if len(v) > 7 && strings.EqualFold(v[:7], "bearer ") {
 		return strings.TrimSpace(v[7:])
@@ -328,7 +386,6 @@ func readBearer(v string) string {
 	return ""
 }
 
-// authenticate returns the host owning the presented hub token, or "".
 func (h *Hub) authenticate(r *http.Request) string {
 	token := r.Header.Get(HubTokenHeader)
 	if token == "" {
@@ -412,8 +469,6 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 	writeUpstream(w, up)
 }
 
-// writeUpstream streams an upstream response to the client, flushing each
-// chunk so SSE events arrive as they are produced.
 func writeUpstream(w http.ResponseWriter, up *upstreamCall) {
 	defer up.release()
 	defer up.resp.Body.Close()
@@ -761,7 +816,6 @@ func (h *Hub) releasePacingLocked(id string, p *pacingFlight) {
 	}
 }
 
-// headerError means the account cannot build an upstream request at all.
 type headerError struct{ err error }
 
 func (e *headerError) Error() string { return e.err.Error() }
@@ -796,8 +850,6 @@ func (h *Hub) fetchUpstream(r *http.Request, routePath string, body []byte, acco
 	return up, nil
 }
 
-// discardUpstream closes a response we will not forward. With readDetail it
-// returns up to 1 KiB of the body, bounded by a short deadline.
 func discardUpstream(up *upstreamCall, readDetail bool) string {
 	defer up.release()
 	defer up.resp.Body.Close()
@@ -855,8 +907,6 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 	}
 }
 
-// --- Selection ---
-
 func (h *Hub) affinityGetLocked(key string) *affinityBinding {
 	if key == "" {
 		return nil
@@ -867,7 +917,6 @@ func (h *Hub) affinityGetLocked(key string) *affinityBinding {
 	return nil
 }
 
-// affinitySetLocked stores b under key as the most recently used binding.
 func (h *Hub) affinitySetLocked(key string, b *affinityBinding) {
 	b.key = key
 	if el := h.affinity[key]; el != nil {
@@ -1054,27 +1103,25 @@ func (h *Hub) selectAccount(
 		keepAffinity: routing.pinnedID != "" && selectedID == routing.pinnedID,
 		accept: func() {
 			h.mu.Lock()
-			var accepted *affinityBinding
+			var accepted bool
 			if rebind && h.affinityGetLocked(key) == binding {
-				accepted = &affinityBinding{accountID: selectedID, lastUsedAt: h.now()}
-				h.affinitySetLocked(key, accepted)
+				h.affinitySetLocked(key, &affinityBinding{accountID: selectedID, lastUsedAt: h.now()})
+				accepted = true
 			}
 			advanced := advance && h.active[provider] == active
 			if advanced {
 				h.active[provider] = &activeAccount{accountID: selectedID}
 			}
 			h.mu.Unlock()
-			if accepted != nil {
-				_ = h.store.UpsertPoolAffinityBinding(persistCtx, key, selectedID, accepted.lastUsedAt)
+			if accepted {
+				h.persistAffinity(persistCtx, key)
 			}
 			if advanced {
-				_ = h.store.UpsertPoolActiveAccount(persistCtx, provider, selectedID)
+				h.persistActive(persistCtx, provider)
 			}
 		},
 	}, nil
 }
-
-// --- Secrets: single-flight refresh with backoff ---
 
 func (h *Hub) freshSecret(ctx context.Context, account protocol.PoolAccount, adapter providerAdapter, use secretUse) (AccountSecret, error) {
 	for {
@@ -1166,7 +1213,13 @@ func (h *Hub) runRefresh(account protocol.PoolAccount, adapter providerAdapter, 
 	next, refreshed, err := adapter.refreshSecret(ctx, secret, force)
 	if err == nil {
 		if refreshed {
-			err = h.secrets.WriteAccount(account.ID, next)
+			h.secretMu.Lock()
+			if _, gerr := h.store.GetPoolAccount(ctx, account.ID); gerr != nil {
+				err = gerr
+			} else {
+				err = h.secrets.WriteAccount(account.ID, next)
+			}
+			h.secretMu.Unlock()
 		}
 		if err == nil {
 			h.mu.Lock()
@@ -1211,8 +1264,6 @@ func (h *Hub) runRefresh(account protocol.PoolAccount, adapter providerAdapter, 
 	flight.err = err
 }
 
-// markAuthError records a rejected credential unless a concurrent refresh
-// already replaced it.
 func (h *Hub) markAuthError(ctx context.Context, account protocol.PoolAccount, rejected AccountSecret, message string) {
 	if !rejected.oauth() {
 		h.markError(ctx, account.ID, message)
@@ -1244,9 +1295,6 @@ func (h *Hub) markAuthError(ctx context.Context, account protocol.PoolAccount, r
 	}
 }
 
-// --- Usage polling ---
-
-// refreshUsage polls usage for enabled OAuth accounts (all, or only id).
 func (h *Hub) refreshUsage(ctx context.Context, id string, force bool) {
 	accounts, err := h.listAccounts(ctx)
 	if err != nil {

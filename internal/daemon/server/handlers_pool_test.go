@@ -31,9 +31,6 @@ func providerByID(t *testing.T, call func(string, any, any), id string) protocol
 	return protocol.ProviderInfo{}
 }
 
-// TestServer_AccountPoolRPCsAndProxy drives the pool through pool.* RPCs and
-// sends real Claude traffic through the daemon's /api/pool listener in both
-// routing modes.
 func TestServer_AccountPoolRPCsAndProxy(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -142,9 +139,7 @@ func TestServer_AccountPoolRPCsAndProxy(t *testing.T) {
 		t.Fatalf("no token status = %d", status)
 	}
 
-	// Sequential: priority order.
 	expect("sk-first")
-	// Weekly-reset: once both resets are known, the sooner one wins.
 	mode := protocol.PoolRoutingWeeklyReset
 	call(protocol.MethodPoolConfigSet, protocol.PoolConfigUpdate{RoutingMode: &mode}, &cfg)
 	var summary protocol.PoolAccountSummary
@@ -188,7 +183,7 @@ func TestServer_AccountPoolRPCsAndProxy(t *testing.T) {
 	if rotated.HostID != srv.HostID() {
 		t.Fatalf("rotate = %+v", rotated)
 	}
-	expect("sk-second") // old token still inside its grace window
+	expect("sk-second")
 
 	var login protocol.PoolClaudeLoginStartResult
 	call(protocol.MethodPoolLoginClaudeStart, nil, &login)
@@ -202,6 +197,46 @@ func TestServer_AccountPoolRPCsAndProxy(t *testing.T) {
 	if cancelled.Cancelled || poll.Status != protocol.PoolLoginError {
 		t.Fatalf("codex login cancel=%+v poll=%+v", cancelled, poll)
 	}
+
+	var tok protocol.PoolHubTokenSummary
+	call(protocol.MethodPoolTokenRotate, protocol.PoolTokenRotateParams{HostID: "local"}, &tok)
+	if tok.HostID != srv.HostID() {
+		t.Fatalf("rotate local hostId = %q, want %q", tok.HostID, srv.HostID())
+	}
+
+	var probed protocol.ProviderListResult
+	call(protocol.MethodProviderProbe, protocol.ProviderProbeParams{ProviderID: "claude"}, &probed)
+	if len(probed.Providers) != 1 || !probed.Providers[0].Authenticated {
+		t.Fatalf("provider.probe single must mark pooled claude authenticated: %+v", probed.Providers)
+	}
+	var probedAll protocol.ProviderListResult
+	call(protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &probedAll)
+	if len(probedAll.Providers) != 1 || !probedAll.Providers[0].Authenticated {
+		t.Fatalf("provider.probe all must mark pooled claude authenticated: %+v", probedAll.Providers)
+	}
+
+	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+	for _, method := range []string{protocol.MethodPoolConfigGet, protocol.MethodPoolAccountList, protocol.MethodPoolBypassGet} {
+		if err := agentCli.Call(ctx, method, nil, nil); err == nil {
+			t.Fatalf("agent scope must be denied %s", method)
+		}
+	}
+	var emailAdded protocol.PoolAccountAddResult
+	call(protocol.MethodPoolAccountAdd, protocol.PoolAccountAddParams{
+		Provider: protocol.PoolProviderClaude, SourceKind: protocol.PoolAccountSourceAPIKey,
+		APIKey: "sk-email-label", Label: "private@example.com",
+	}, &emailAdded)
+	var agentStatus protocol.PoolStatus
+	if err := agentCli.Call(ctx, protocol.MethodPoolStatus, nil, &agentStatus); err != nil {
+		t.Fatalf("agent pool.status: %v", err)
+	}
+	rawAgent, _ := json.Marshal(agentStatus)
+	for _, leak := range []string{"private@example.com", upstream.URL, srv.HostID()} {
+		if strings.Contains(string(rawAgent), leak) {
+			t.Fatalf("agent pool.status leaked %q: %s", leak, rawAgent)
+		}
+	}
+	call(protocol.MethodPoolAccountRemove, protocol.PoolAccountIDParams{ID: emailAdded.Account.ID}, &protocol.PoolAccountRemoveResult{})
 
 	var routing protocol.PoolAvailability
 	call(protocol.MethodPoolRoutingSet, protocol.PoolRoutingSetParams{Provider: protocol.PoolProviderClaude, Enabled: false}, &routing)

@@ -520,8 +520,29 @@ func New(cfg Config) (*Server, error) {
 	poolOpts.Store = st
 	poolOpts.DataDir = cfg.DataDir
 	poolOpts.HostNames = s.poolHostNames
+	var (
+		poolAvailMu     sync.Mutex
+		poolAvailKnown  bool
+		lastPoolServing protocol.PoolAvailability
+	)
 	poolOpts.OnChange = func() {
-		s.engine.EmitHint(context.Background(), protocol.TableAccountPool, protocol.HintUpdate, "pool", protocol.HintScopes{})
+		bg := context.Background()
+		s.engine.EmitHint(bg, protocol.TableAccountPool, protocol.HintUpdate, "pool", protocol.HintScopes{})
+		if s.pool == nil {
+			return
+		}
+		poolAvailMu.Lock()
+		cur := protocol.PoolAvailability{
+			Claude: s.pool.CanServe(bg, protocol.PoolProviderClaude),
+			Codex:  s.pool.CanServe(bg, protocol.PoolProviderCodex),
+		}
+		changed := !poolAvailKnown || cur != lastPoolServing
+		lastPoolServing = cur
+		poolAvailKnown = true
+		poolAvailMu.Unlock()
+		if changed {
+			s.engine.EmitHint(bg, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
+		}
 	}
 	if testing.Testing() {
 		poolOpts.DisableUsagePolling = true
@@ -537,7 +558,6 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// poolRouter adapts the account pool to the engine's narrow router seam.
 type poolRouter struct{ s *Server }
 
 func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
@@ -545,8 +565,6 @@ func (r poolRouter) SessionRouting(ctx context.Context, providerID, threadID str
 	return env, args, signature
 }
 
-// poolBaseURL is the loopback URL local provider CLIs use to reach the hub,
-// or "" before the listener is bound.
 func (s *Server) poolBaseURL() string {
 	s.mu.RLock()
 	addr := s.addr
@@ -562,7 +580,6 @@ func (s *Server) poolBaseURL() string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
-// poolHostNames maps this host and every enrolled remote host to its name.
 func (s *Server) poolHostNames(ctx context.Context) map[string]string {
 	local, _ := os.Hostname()
 	names := map[string]string{s.hostID: local}

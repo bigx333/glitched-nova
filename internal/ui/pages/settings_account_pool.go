@@ -18,7 +18,6 @@ import (
 	"glitched-nova/internal/ui/usage"
 )
 
-// poolAddPanel is which inline add form a provider card shows.
 type poolAddPanel int
 
 const (
@@ -27,16 +26,14 @@ const (
 	poolPanelClaudeAPIKey
 )
 
-// accountPoolState is the Account pool page's widget state. Pool data lives
-// on AppState.PoolStatus; this holds drafts and in-flight logins only.
 type accountPoolState struct {
-	Busy         *ui.Signal[string] // key of the action in flight, "" when idle
-	ConfirmID    *ui.Signal[string] // account whose Remove awaits confirmation
+	Busy         *ui.Signal[string]
+	ConfirmID    *ui.Signal[string]
 	AdvancedOpen *ui.Signal[bool]
 	Threshold    *ui.Signal[string]
 	AnthropicURL *ui.Signal[string]
 	CodexURL     *ui.Signal[string]
-	Clock        *ui.Signal[int] // ticks so reset countdowns stay current
+	Clock        *ui.Signal[int]
 
 	ClaudePanel *ui.Signal[poolAddPanel]
 	ClaudeLogin *ui.Signal[protocol.PoolClaudeLoginStartResult]
@@ -78,7 +75,6 @@ func poolProviderName(p protocol.PoolProvider) string {
 	return "Claude"
 }
 
-// refreshPoolStatus reloads pool.status into AppState.
 func refreshPoolStatus(st *state.AppState, onDone func(error)) {
 	var res protocol.PoolStatus
 	runRPC(st, func(ctx context.Context) error {
@@ -93,8 +89,6 @@ func refreshPoolStatus(st *state.AppState, onDone func(error)) {
 	})
 }
 
-// poolAction runs one pool RPC with busy tracking and an error toast, then
-// reloads the pool status. onOK runs on the UI thread after a success.
 func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle string, call func(ctx context.Context) error, onOK func()) {
 	ps.Busy.Set(busyKey)
 	runRPC(st, call, func(err error) {
@@ -152,7 +146,6 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 		refreshPoolStatus(st, nil)
 	}
 
-	// Reset countdowns move with the clock, not only with new data.
 	ui.Dynamic(func() {
 		n := ps.Clock.Get()
 		cancel := c.After(30*time.Second, func() { ps.Clock.Set(n + 1) })
@@ -394,7 +387,11 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 			st.Track(state.DomainData)
 			return len(poolAccountsFor(st, prov)) == 0
 		}, func() {
-			theme.Label(theme.Small, "No "+name+" accounts yet. Import the local login, sign in, or add an API key.", style.Color{}).
+			emptyMsg := "No " + name + " accounts yet. Import the local login or sign in."
+			if prov == protocol.PoolProviderClaude {
+				emptyMsg = "No " + name + " accounts yet. Import the local login, sign in, or add an API key."
+			}
+			theme.Label(theme.Small, emptyMsg, style.Color{}).
 				Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 		})
 
@@ -551,7 +548,6 @@ func poolSaveAPIKey(st *state.AppState, ps *accountPoolState) {
 func poolCodexPanel(st *state.AppState, ps *accountPoolState, c *ui.Context, pal *ui.Memo[theme.Palette]) {
 	active := func() bool { return ps.CodexLogin.Get().SessionID != "" }
 
-	// Poll the device login once per interval while it is open.
 	ui.Dynamic(func() {
 		login := ps.CodexLogin.Get()
 		tick := ps.CodexTick.Get()
@@ -629,10 +625,10 @@ func poolPollCodex(st *state.AppState, ps *accountPoolState, session string) {
 		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexPoll, protocol.PoolCodexLoginPollParams{SessionID: session}, &res)
 	}, func(err error) {
 		if ps.CodexLogin.Peek().SessionID != session {
-			return // cancelled or replaced while the poll ran
+			return
 		}
 		if err != nil {
-			return // a transient failure; the next tick polls again
+			return
 		}
 		switch res.Status {
 		case protocol.PoolLoginComplete:
@@ -755,7 +751,6 @@ func poolIconButton(key, icon, tooltip, name string, disabled, loading bool, onC
 		OnClick(onClick)
 }
 
-// poolMove swaps an account with its neighbor and sends the full order.
 func poolMove(st *state.AppState, ps *accountPoolState, prov protocol.PoolProvider, id string, delta int) {
 	accts := poolAccountsFor(st, prov)
 	ids := make([]string, len(accts))
@@ -786,7 +781,6 @@ func poolTierLabel(a protocol.PoolAccountSummary) string {
 	return "OAuth"
 }
 
-// poolStatusChip names an account's router state for its chip.
 func poolStatusChip(a protocol.PoolAccountSummary, now time.Time, threshold float64) (theme.Tone, string) {
 	if !a.Enabled || a.Status == protocol.PoolStatusDisabled {
 		return theme.ToneNeutral, "Disabled"
@@ -805,8 +799,6 @@ func poolStatusChip(a protocol.PoolAccountSummary, now time.Time, threshold floa
 	return theme.ToneSuccess, "Ready"
 }
 
-// poolExhaustedUntil returns when every window at or over threshold has
-// reset, falling back to the router's hold.
 func poolExhaustedUntil(a protocol.PoolAccountSummary, threshold float64) *time.Time {
 	var latest *time.Time
 	for _, w := range poolQuotaWindows(a) {
@@ -851,8 +843,6 @@ func poolWindowLabel(w protocol.PoolLimitWindow) string {
 	return strconv.Itoa(m) + "M"
 }
 
-// poolQuotaWindows turns an account's observed quota into usage windows:
-// 5H, 7D and per-family weekly for Claude; the reported windows for Codex.
 func poolQuotaWindows(a protocol.PoolAccountSummary) []protocol.RateLimitWindow {
 	var out []protocol.RateLimitWindow
 	if a.Provider == protocol.PoolProviderCodex && len(a.LimitWindows) > 0 {

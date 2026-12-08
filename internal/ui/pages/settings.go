@@ -177,7 +177,6 @@ type settingsPageState struct {
 	SnapshotDraftName       string
 	devicesRev              *ui.Signal[int]
 
-	// Account pool
 	Pool accountPoolState
 }
 

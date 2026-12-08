@@ -782,10 +782,6 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
-		// Account pool. Timestamps here are epoch milliseconds, matching
-		// the upstream rate-limit headers. No foreign keys: the router writes
-		// affinity and cursor rows asynchronously, and DeletePoolAccount
-		// removes every reference in one transaction.
 		Version: 9,
 		Name:    "account_pool_tables",
 		Statements: []string{

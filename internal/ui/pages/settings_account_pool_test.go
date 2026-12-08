@@ -21,8 +21,6 @@ type poolCall struct {
 	params any
 }
 
-// poolTestBackend serves pool.* from an in-memory PoolStatus and records
-// every call.
 type poolTestBackend struct {
 	state.BaseBackend
 

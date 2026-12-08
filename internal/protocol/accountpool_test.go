@@ -7,17 +7,16 @@ import (
 )
 
 func TestPoolMethodScopes(t *testing.T) {
-	for _, m := range []string{MethodPoolStatus, MethodPoolConfigGet, MethodPoolAccountList, MethodPoolBypassGet} {
-		if got := RequiredScope(m); got != ScopeAgent {
-			t.Fatalf("RequiredScope(%s) = %v, want ScopeAgent", m, got)
-		}
+	if got := RequiredScope(MethodPoolStatus); got != ScopeAgent {
+		t.Fatalf("RequiredScope(%s) = %v, want ScopeAgent", MethodPoolStatus, got)
 	}
 	for _, m := range []string{
-		MethodPoolConfigSet, MethodPoolAccountAdd, MethodPoolAccountRemove, MethodPoolAccountEnable,
+		MethodPoolConfigGet, MethodPoolConfigSet, MethodPoolAccountList,
+		MethodPoolAccountAdd, MethodPoolAccountRemove, MethodPoolAccountEnable,
 		MethodPoolAccountDisable, MethodPoolAccountSetPriority, MethodPoolAccountReorder,
 		MethodPoolAccountRefreshUsage, MethodPoolLoginClaudeStart, MethodPoolLoginClaudeComplete,
 		MethodPoolLoginCodexStart, MethodPoolLoginCodexPoll, MethodPoolLoginCodexCancel,
-		MethodPoolRoutingSet, MethodPoolBypassSet, MethodPoolTokenRotate,
+		MethodPoolRoutingSet, MethodPoolBypassGet, MethodPoolBypassSet, MethodPoolTokenRotate,
 	} {
 		if got := RequiredScope(m); got != ScopeFull {
 			t.Fatalf("RequiredScope(%s) = %v, want ScopeFull", m, got)

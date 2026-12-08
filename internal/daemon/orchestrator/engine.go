@@ -130,7 +130,6 @@ type Engine struct {
 	skills    *workspace.SkillStore
 	pstack    atomic.Pointer[pstack.Manager]
 
-	// poolRouter routes Claude and Codex sessions through the account pool.
 	poolRouterMu sync.RWMutex
 	poolRouter   AccountPoolRouter
 
@@ -456,8 +455,6 @@ func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (
 	return r.SessionRouting(ctx, providerID, threadID)
 }
 
-// applyPoolRouting layers pool env over req.Env (pool wins) and appends
-// pool args.
 func applyPoolRouting(req *provider.SessionRequest, env map[string]string, args []string) {
 	if len(env) > 0 && req.Env == nil {
 		req.Env = make(map[string]string, len(env))

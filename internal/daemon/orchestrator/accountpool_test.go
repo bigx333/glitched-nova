@@ -76,7 +76,6 @@ func TestEngineInjectsPoolRoutingAndRestartsOnSignatureChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A user env var with the same key loses to pool routing; others stay.
 	for key, value := range map[string]string{"ANTHROPIC_BASE_URL": "https://user.example", "KEEP_ME": "1"} {
 		if _, err := st.SetEnvVar(ctx, protocol.ProjectEnvSetParams{Scope: protocol.EnvScopeProject, ScopeID: proj.ID, Key: key, Value: value}); err != nil {
 			t.Fatal(err)

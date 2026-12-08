@@ -26,7 +26,6 @@ const (
 	startMS     = int64(1_800_000_000_000)
 )
 
-// upstreamFunc answers one upstream call made with credential key.
 type upstreamFunc func(w http.ResponseWriter, r *http.Request, key string)
 
 type fixture struct {
@@ -174,7 +173,6 @@ func (f *fixture) post(provider protocol.PoolProvider, body string, header map[s
 	return resp
 }
 
-// sendOK posts and returns the "account" field of a 200 reply.
 func (f *fixture) sendOK(provider protocol.PoolProvider, body string, header map[string]string) string {
 	f.t.Helper()
 	resp := f.post(provider, body, header)
@@ -201,8 +199,6 @@ func writeJSON(w http.ResponseWriter, status int, header http.Header, body any) 
 
 var providers = []protocol.PoolProvider{protocol.PoolProviderClaude, protocol.PoolProviderCodex}
 
-// Mirrors BB's "returns traffic to the earliest weekly reset after its
-// five-hour limit resets".
 func TestWeeklyResetRoutingFailsOverAndReturnsOnReset(t *testing.T) {
 	for _, provider := range providers {
 		t.Run(string(provider), func(t *testing.T) {
@@ -299,8 +295,6 @@ func TestWeeklyResetRoutingFailsOverAndReturnsOnReset(t *testing.T) {
 	}
 }
 
-// Mirrors BB's "keeps sessions and the pool cursor on the third account
-// after two failures".
 func TestSequentialRoutingKeepsSessionAndCursorAfterFailover(t *testing.T) {
 	for _, provider := range providers {
 		t.Run(string(provider), func(t *testing.T) {
@@ -336,7 +330,6 @@ func TestSequentialRoutingKeepsSessionAndCursorAfterFailover(t *testing.T) {
 	}
 }
 
-// Mirrors BB's "handles quota exhaustion and reset with session affinity".
 func TestSequentialRoutingQuotaExhaustionAndReset(t *testing.T) {
 	for _, provider := range providers {
 		t.Run(string(provider), func(t *testing.T) {
@@ -476,7 +469,6 @@ func TestHubAuthHelloAndAvailability(t *testing.T) {
 		t.Fatalf("claude-only availability = %+v", got)
 	}
 
-	// No enabled codex account: codex-shaped 503.
 	resp = f.post(protocol.PoolProviderCodex, "{}", nil)
 	raw, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -702,7 +694,6 @@ func TestSessionRoutingEnvArgsAndSignature(t *testing.T) {
 		t.Fatalf("non-pool provider env=%v sig=%q", env, sig)
 	}
 
-	// Rotating the token changes the signature so live sessions restart.
 	_, _, before, _ := f.svc.SessionRouting(f.ctx, "codex", "t2", testHost, hub)
 	if _, err := f.svc.secrets.Rotate(testHost); err != nil {
 		t.Fatal(err)
@@ -775,4 +766,136 @@ func TestServiceAccountOperations(t *testing.T) {
 	if changes.Load() == 0 {
 		t.Fatal("OnChange never fired")
 	}
+}
+
+func TestClaudeFetchUsagePreservesQuotaAlongsideProfileFetch(t *testing.T) {
+	var profileStatus atomic.Int32
+	profileStatus.Store(200)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/usage":
+			writeJSON(w, 200, nil, map[string]any{
+				"five_hour": map[string]any{"utilization": 30, "resets_at": 1_800_003_600},
+				"seven_day": map[string]any{"utilization": 55, "resets_at": 1_800_600_000},
+			})
+		case "/profile":
+			if st := int(profileStatus.Load()); st != 200 {
+				w.WriteHeader(st)
+				return
+			}
+			writeJSON(w, 200, nil, map[string]any{
+				"account": map[string]any{"uuid": origUUID},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &claudeAdapter{client: srv.Client(), usageURL: srv.URL + "/usage", profileURL: srv.URL + "/profile", now: func() int64 { return 1_800_000_000_000 }}
+	acct := protocol.PoolAccount{ID: "acct-u", Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth}
+	sec := AccountSecret{Kind: protocol.PoolAccountKindOAuth, AccessToken: "at", RefreshToken: "rt"}
+
+	upd, err := adapter.fetchUsage(context.Background(), acct, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upd.accountUUID != origUUID {
+		t.Fatalf("accountUUID = %q, want %q", upd.accountUUID, origUUID)
+	}
+	if upd.apply == nil {
+		t.Fatal("missing usage apply func")
+	}
+	q, ok := upd.apply(protocol.PoolQuota{AccountID: acct.ID}, 1_800_000_000_000)
+	if !ok || q.SevenDayUtilization == nil || *q.SevenDayUtilization != 0.55 || q.SevenDayResetAt == nil || *q.SevenDayResetAt != 1_800_600_000_000 {
+		t.Fatalf("quota overwritten by profile response: %+v ok=%v", q, ok)
+	}
+
+	profileStatus.Store(500)
+	upd2, err := adapter.fetchUsage(context.Background(), acct, sec)
+	if err != nil || upd2.apply == nil {
+		t.Fatalf("profile failure must preserve usage update: err=%v upd=%+v", err, upd2)
+	}
+	q2, ok := upd2.apply(protocol.PoolQuota{AccountID: acct.ID}, 1_800_000_000_000)
+	if !ok || q2.FiveHourUtilization == nil || *q2.FiveHourUtilization != 0.30 {
+		t.Fatalf("quota lost on profile error: %+v ok=%v", q2, ok)
+	}
+}
+
+func TestRemoveAccountDoesNotResurrectSecretOrQuota(t *testing.T) {
+	var armed atomic.Bool
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	refreshSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.CompareAndSwap(true, false) {
+			close(refreshStarted)
+			<-releaseRefresh
+		}
+		writeJSON(w, 200, nil, map[string]any{"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 3600})
+	}))
+	defer refreshSrv.Close()
+
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request, cred string) {
+		writeJSON(w, 200, nil, map[string]string{"ok": cred})
+	}, func(o *ServiceOptions) {
+		o.ClaudeTokenURL = refreshSrv.URL
+	})
+	acct, err := f.st.InsertPoolAccount(f.ctx, protocol.PoolAccount{
+		Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth, Label: "OAuth", Enabled: true, Priority: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.secrets.WriteAccount(acct.ID, AccountSecret{
+		Kind: protocol.PoolAccountKindOAuth, AccessToken: "old-at", RefreshToken: "rt", ExpiresAt: i64(f.now.Load() - 1000),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		resp := f.post(protocol.PoolProviderClaude, claudeBody("s-del"), nil)
+		_ = resp.Body.Close()
+	}()
+	<-refreshStarted
+	removed, err := f.svc.RemoveAccount(f.ctx, acct.ID)
+	if err != nil || !removed {
+		t.Fatalf("RemoveAccount = %v, %v", removed, err)
+	}
+	close(releaseRefresh)
+	<-reqDone
+
+	if _, err := f.svc.secrets.ReadAccount(acct.ID); err == nil {
+		t.Fatal("removed account secret was written back after removal")
+	}
+	f.svc.hub.updateQuota(f.ctx, acct.ID, func(q protocol.PoolQuota) protocol.PoolQuota {
+		q.Error = "late-error"
+		return q
+	})
+	quotas, err := f.st.ListPoolQuotas(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := quotas[acct.ID]; exists {
+		t.Fatal("late quota write recreated row for removed account")
+	}
+}
+
+func TestConcurrentSameSessionAffinityRaceFree(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request, cred string) {
+		writeJSON(w, 200, nil, map[string]string{"account": cred})
+	}, nil)
+	f.addAccounts(protocol.PoolProviderClaude, "sk-a", "sk-b")
+
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				f.sendOK(protocol.PoolProviderClaude, claudeBody("shared-session"), nil)
+			}
+		}()
+	}
+	wg.Wait()
 }

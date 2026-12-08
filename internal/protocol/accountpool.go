@@ -6,10 +6,6 @@ import (
 	"net/url"
 )
 
-// Account pool: Nova routes Claude and Codex traffic through a pool of
-// subscription or API-key accounts. Timestamps in this domain are epoch
-// milliseconds, matching the upstream rate-limit headers they mirror.
-
 // PoolProvider names the upstream a pooled account authenticates against.
 type PoolProvider string
 
@@ -349,8 +345,6 @@ type PoolStatus struct {
 	Parent              *PoolParentStatus     `json:"parent,omitempty"`
 }
 
-// --- pool.* RPC params and results ---
-
 type PoolAccountListResult struct {
 	Accounts []PoolAccountSummary `json:"accounts"`
 }
@@ -387,11 +381,6 @@ type PoolAccountIDParams struct {
 
 type PoolAccountRemoveResult struct {
 	Removed bool `json:"removed"`
-}
-
-type PoolAccountToggleParams struct {
-	ID      string `json:"id"`
-	Enabled bool   `json:"enabled"`
 }
 
 type PoolAccountSetPriorityParams struct {

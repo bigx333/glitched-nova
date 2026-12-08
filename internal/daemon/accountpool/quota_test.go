@@ -58,7 +58,6 @@ func TestQuotaFromClaudeHeadersFoldsWindowsAndScopedFamily(t *testing.T) {
 	if !IsQuotaExhausted(q, protocol.PoolFamilyOpus, 0.98, 0) || IsQuotaExhausted(q, protocol.PoolFamilySonnet, 0.98, 0) {
 		t.Fatal("opus family must be exhausted, sonnet not")
 	}
-	// Absent headers keep the previous observation.
 	again := QuotaFromClaudeHeaders(q, http.Header{}, protocol.PoolFamilyOpus, 99)
 	if *again.ObservedAt != 42 || *again.FiveHourUtilization != 0.5 {
 		t.Fatalf("no-header fold changed quota: %+v", again.PoolQuotaState)

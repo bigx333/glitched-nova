@@ -74,7 +74,6 @@ func TestSecretStoreHubTokenRotationGraceAndPrune(t *testing.T) {
 		t.Fatal("old token must expire after the grace window")
 	}
 
-	// A fresh store reads tokens back from disk.
 	reloaded := NewSecretStore(dir, clock)
 	if host, _ := reloaded.Authenticate(fresh); host != "host-a" {
 		t.Fatal("token must persist")

@@ -173,7 +173,6 @@ func (s *SecretStore) DeleteAccount(accountID string) error {
 	return nil
 }
 
-// safeHostID maps a host id onto a file-name-safe token key.
 func safeHostID(hostID string) string {
 	if safeIDPattern.MatchString(hostID) {
 		return hostID
@@ -232,7 +231,6 @@ func newTokenValue() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
-// pruneExpiredLocked drops previous tokens past their grace window.
 func (s *SecretStore) pruneExpiredLocked(tok *storedHubToken, now int64) {
 	kept := tok.Previous[:0:0]
 	for _, p := range tok.Previous {

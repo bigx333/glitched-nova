@@ -203,11 +203,11 @@ func TestRecordPoolAccountUsedThrottlesSameHost(t *testing.T) {
 		changed bool
 		wantAt  int64
 	}{
-		{at: 100_000, host: "h1", changed: true, wantAt: 100_000},  // first use
-		{at: 130_000, host: "h1", changed: false, wantAt: 100_000}, // same host within 60s
-		{at: 140_000, host: "h2", changed: true, wantAt: 140_000},  // host changed
-		{at: 199_999, host: "h2", changed: false, wantAt: 140_000}, // 59.999s later
-		{at: 200_000, host: "h2", changed: true, wantAt: 200_000},  // exactly 60s later
+		{at: 100_000, host: "h1", changed: true, wantAt: 100_000},
+		{at: 130_000, host: "h1", changed: false, wantAt: 100_000},
+		{at: 140_000, host: "h2", changed: true, wantAt: 140_000},
+		{at: 199_999, host: "h2", changed: false, wantAt: 140_000},
+		{at: 200_000, host: "h2", changed: true, wantAt: 200_000},
 	}
 	for i, step := range steps {
 		changed, err := s.RecordPoolAccountUsed(ctx, a.ID, step.at, step.host)
@@ -320,7 +320,6 @@ func TestPoolQuotaRoundTrip(t *testing.T) {
 		t.Fatalf("quota round trip:\n got  %+v\n want %+v", got, q)
 	}
 
-	// Upsert replaces every field, including clearing ones now nil.
 	q2 := protocol.PoolQuota{AccountID: id, PoolQuotaState: protocol.PoolQuotaState{Error: "refresh failed"}}
 	if err := s.UpsertPoolQuota(ctx, q2); err != nil {
 		t.Fatalf("UpsertPoolQuota(replace): %v", err)
@@ -361,7 +360,6 @@ func TestPoolAffinityPrunesStaleAndCapsNewest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Rebinding moves k1 to the newest slot and to account b.
 	if err := s.UpsertPoolAffinityBinding(ctx, "k1", "b", 700); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +376,6 @@ func TestPoolAffinityPrunesStaleAndCapsNewest(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bindings = %+v, want %+v", got, want)
 	}
-	// Pruning is persistent: a wider window does not bring k2 back.
 	if again, _ := s.LoadPoolAffinityBindings(ctx, 0, 100); !reflect.DeepEqual(again, want) {
 		t.Fatalf("bindings after reload = %+v, want %+v", again, want)
 	}
@@ -483,7 +480,6 @@ func TestPoolConfigDefaultsAndUpdates(t *testing.T) {
 		t.Fatalf("rejected update changed config to %+v", cfg)
 	}
 
-	// A stored config missing newer keys reads them from the defaults.
 	if err := s.SetSettingRaw(ctx, settingKeyPoolConfig, json.RawMessage(`{"switchThreshold":0.5}`)); err != nil {
 		t.Fatal(err)
 	}
