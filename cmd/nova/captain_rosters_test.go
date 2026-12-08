@@ -753,3 +753,40 @@ func TestSlotReleasedCallStillAppliesItsLateSuccess(t *testing.T) {
 		return len(h.st.CaptainRosters[h.slowID]) == 1
 	})
 }
+
+// With no Captain crew there is nothing to fetch: Hydrate resolves rosters
+// inline and leaves no background sweep writing to the AppState. Headless
+// callers (no window, no dispatcher) apply on their own goroutine.
+func TestHydrateWithoutCrewStartsNoBackgroundSweep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	srv, backend, st := startRosterHub(ctx, t)
+	captain, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Captain", Kind: protocol.ThreadKindCaptain})
+	if err != nil {
+		t.Fatalf("create captain: %v", err)
+	}
+	var started atomic.Int32
+	backend.SetDispatcher(func(fn func()) {
+		started.Add(1)
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	})
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	after := started.Load()
+	rs := backend.rosterSyncFor(st)
+	rs.mu.Lock()
+	running := rs.running
+	rs.mu.Unlock()
+	var resolved bool
+	onUI(func() { _, resolved = st.CaptainRosters[captain.ID] })
+	if running || !resolved {
+		t.Fatalf("after Hydrate: sweep running=%v, crewless Captain resolved=%v; want resolved inline with nothing running", running, resolved)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := started.Load(); n != after {
+		t.Fatalf("%d UI dispatches after Hydrate returned, want 0", n-after)
+	}
+}

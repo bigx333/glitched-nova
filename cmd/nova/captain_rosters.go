@@ -99,7 +99,8 @@ func (r *rosterSync) resetBackoffs() {
 	r.mu.Unlock()
 }
 
-// trigger asks for the targets' rosters to be refreshed and returns at once.
+// trigger asks for the targets' rosters to be refreshed and returns at once
+// (when no target has crew, after resolving them inline: no calls are made).
 // epoch is state.HubEpoch taken before the Captain list was fetched; a
 // trigger from an older hub is dropped, and a newer hub clears back-offs.
 // A trigger during a sweep queues one trailing sweep with the latest list.
@@ -119,8 +120,27 @@ func (r *rosterSync) trigger(targets []rosterTarget, epoch uint64) {
 		return
 	}
 	r.running = true
+	if slices.ContainsFunc(targets, func(t rosterTarget) bool { return t.hasCrew }) {
+		r.mu.Unlock()
+		go r.loop()
+		return
+	}
+	// No crew to fetch: resolve inline so nothing writes to the AppState
+	// after the caller returns (headless callers apply on their own
+	// goroutine).
+	r.queued, r.hasQueue = nil, false
+	bgen := r.backoffGen
 	r.mu.Unlock()
-	go r.loop()
+	if epoch == r.st.HubEpoch() {
+		r.sweep(targets, bgen)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hasQueue {
+		go r.loop()
+		return
+	}
+	r.running = false
 }
 
 func (r *rosterSync) loop() {
