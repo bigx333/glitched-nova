@@ -36,9 +36,13 @@ type WorktreeManager struct {
 	dataDir      string
 	worktreesDir string
 
-	mu      sync.RWMutex
-	useRift bool
-	riftBin string
+	mu            sync.RWMutex
+	useRift       bool
+	riftBin       string
+	riftInstaller *RiftInstaller
+
+	// installCh serializes InstallRift calls; a buffered slot is the held lock.
+	installCh chan struct{}
 }
 
 // SetUseRift toggles whether Ensure creates copy-on-write workspaces via anomalyco/rift
@@ -70,11 +74,30 @@ func (m *WorktreeManager) RiftAvailable() bool {
 	return ok
 }
 
+// SetRiftInstaller overrides how InstallRift downloads and verifies the rift CLI
+// (nil restores the GitHub release defaults).
+func (m *WorktreeManager) SetRiftInstaller(in *RiftInstaller) {
+	m.mu.Lock()
+	m.riftInstaller = in
+	m.mu.Unlock()
+}
+
+// resolveRift checks an explicit override alone; otherwise PATH and common bin
+// directories, then the Nova-managed copy installed by InstallRift.
 func (m *WorktreeManager) resolveRift() (string, bool) {
 	m.mu.RLock()
 	explicit := m.riftBin
 	m.mu.RUnlock()
-	return ResolveRiftBinary(explicit)
+	if explicit != "" {
+		return ResolveRiftBinary(explicit)
+	}
+	if bin, ok := ResolveRiftBinary(""); ok {
+		return bin, true
+	}
+	if managed := m.managedRiftPath(); managed != "" && isExecutableFile(managed) {
+		return managed, true
+	}
+	return "", false
 }
 
 // NewWorktreeManager creates a WorktreeManager rooted under dataDir.
@@ -95,6 +118,7 @@ func NewWorktreeManager(runner *Runner, dataDir, worktreesDirOverride string) *W
 		runner:       runner,
 		dataDir:      dataDir,
 		worktreesDir: wtDir,
+		installCh:    make(chan struct{}, 1),
 	}
 }
 

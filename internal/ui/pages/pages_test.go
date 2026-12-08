@@ -3,6 +3,7 @@ package pages_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -64,6 +65,9 @@ type recordingBackend struct {
 	skillUpdateInfos  []protocol.SkillUpdateInfo
 	cliUpdates        []protocol.CLIUpdateStatus
 	tailscaleNoPair   bool
+	daemonInfo        protocol.DaemonInfo
+	riftInstall       protocol.WorktreeInstallRiftResult
+	riftInstallErr    error
 	nextSeq           int
 }
 
@@ -450,6 +454,13 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 		return decodeInto(protocol.Worktree{ID: p.ID}, result)
 	case protocol.MethodWorktreeDelete:
 		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodWorktreeInstallRift:
+		if b.riftInstallErr != nil {
+			return b.riftInstallErr
+		}
+		return decodeInto(b.riftInstall, result)
+	case protocol.MethodDaemonInfo:
+		return decodeInto(b.daemonInfo, result)
 
 	case protocol.MethodSkillToggle:
 		p, _ := params.(protocol.SkillToggleParams)
@@ -3503,6 +3514,125 @@ func TestSettingsTailscalePairingModeEmptyState(t *testing.T) {
 	wantMsg := "No Tailscale machines in pairing mode (checked 3 online peer(s), 1 running novad). Run novad pair on the remote machine to enable pairing mode."
 	if !tt.HasText(wantMsg) {
 		t.Fatalf("expected helpful pairing empty state %q; texts=%q", wantMsg, tt.Texts())
+	}
+}
+
+func lastToastTitle(st *state.AppState) string {
+	if len(st.Toasts) == 0 {
+		return ""
+	}
+	return st.Toasts[len(st.Toasts)-1].Title
+}
+
+func TestSettingsRiftInstallWorkflow(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.DaemonInfo = &protocol.DaemonInfo{Version: "1.2.3", RiftAvailable: false}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1400)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+
+	for _, want := range []string{"rift not found", "Install Rift CLI", "Install Rift", "Copy command", "Check again", "npm install -g rift-snapshot"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in install well; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Copy command writes the manual install command to the clipboard.
+	if err := tt.Click("Copy command"); err != nil {
+		t.Fatalf("click Copy command: %v", err)
+	}
+	tt.Frame()
+	if got := tt.Clipboard(); got != "npm install -g rift-snapshot" {
+		t.Fatalf("clipboard = %q", got)
+	}
+	if got := lastToastTitle(st); got != "Command copied" {
+		t.Fatalf("last toast = %q, want Command copied", got)
+	}
+
+	// A failed install shows the error and a retry label.
+	bk.riftInstallErr = errors.New("unsupported: no prebuilt rift binary for this platform")
+	if err := tt.Click("Install Rift"); err != nil {
+		t.Fatalf("click Install Rift: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodWorktreeInstallRift) {
+		t.Fatal("expected worktree.installRift call")
+	}
+	if !tt.HasText("Retry install") || !tt.HasText("unsupported: no prebuilt rift binary for this platform") {
+		t.Fatalf("expected error text and Retry install; texts=%q", tt.Texts())
+	}
+	if got := lastToastTitle(st); got != "Rift install failed" {
+		t.Fatalf("last toast = %q, want Rift install failed", got)
+	}
+
+	// Check again while rift is still missing keeps the well and the error.
+	bk.daemonInfo = protocol.DaemonInfo{Version: "1.2.3", RiftAvailable: false}
+	if err := tt.Click("Check again"); err != nil {
+		t.Fatalf("click Check again: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodDaemonInfo) || !tt.HasText("Retry install") || !tt.HasText("rift not found") {
+		t.Fatalf("expected well kept after failed recheck; texts=%q", tt.Texts())
+	}
+	if got := lastToastTitle(st); got != "Rift not found" {
+		t.Fatalf("last toast = %q, want Rift not found", got)
+	}
+
+	// A successful retry flips availability, enables Rift worktrees and hides the well.
+	bk.riftInstallErr = nil
+	bk.riftInstall = protocol.WorktreeInstallRiftResult{Installed: true, Version: "v0.4.2", BinaryPath: "/data/bin/rift", Method: "github-release", ManualCommand: "npm install -g rift-snapshot"}
+	before := len(bk.updateSettings)
+	if err := tt.Click("Retry install"); err != nil {
+		t.Fatalf("click Retry install: %v", err)
+	}
+	tt.Frame()
+	if !st.DaemonInfo.RiftAvailable || st.DaemonInfo.Version != "1.2.3" {
+		t.Fatalf("DaemonInfo = %+v, want RiftAvailable with version kept", st.DaemonInfo)
+	}
+	if !st.Preferences.UseRiftWorktrees {
+		t.Fatal("expected UseRiftWorktrees auto-enabled after install")
+	}
+	if len(bk.updateSettings) <= before || !bk.updateSettings[len(bk.updateSettings)-1].UseRiftWorktrees {
+		t.Fatalf("expected UpdateSettings persisting UseRiftWorktrees=true, got %d calls", len(bk.updateSettings)-before)
+	}
+	if got := lastToastTitle(st); got != "Rift installed" {
+		t.Fatalf("last toast = %q, want Rift installed", got)
+	}
+	if !tt.HasText("rift installed") || tt.HasText("Install Rift CLI") || tt.HasText("Retry install") {
+		t.Fatalf("expected well hidden and rift installed badge; texts=%q", tt.Texts())
+	}
+}
+
+func TestSettingsRiftRecheckDetectsInstall(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.DaemonInfo = &protocol.DaemonInfo{RiftAvailable: false}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1400)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+
+	bk.daemonInfo = protocol.DaemonInfo{RiftAvailable: true}
+	if err := tt.Click("Check again"); err != nil {
+		t.Fatalf("click Check again: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodDaemonInfo) {
+		t.Fatal("expected daemon.info call")
+	}
+	if !tt.HasText("rift installed") || tt.HasText("Install Rift CLI") {
+		t.Fatalf("expected rift installed badge and hidden well; texts=%q", tt.Texts())
+	}
+	if got := lastToastTitle(st); got != "Rift detected" {
+		t.Fatalf("last toast = %q, want Rift detected", got)
 	}
 }
 

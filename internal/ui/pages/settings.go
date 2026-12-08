@@ -178,6 +178,10 @@ type settingsPageState struct {
 	devicesRev              *ui.Signal[int]
 
 	Pool accountPoolState
+
+	// General / Rift CLI install
+	RiftInstall riftInstallState
+	riftRev     *ui.Signal[int]
 }
 
 func newSettingsPageState() settingsPageState {
@@ -273,6 +277,7 @@ func newSettingsPageState() settingsPageState {
 		SandboxCreating:         ui.NewSignal(false),
 		devicesRev:              ui.NewSignal(0),
 		Pool:                    newAccountPoolState(),
+		riftRev:                 ui.NewSignal(0),
 	}
 }
 
@@ -680,6 +685,7 @@ func (p *Pages) renderExternalEditorSetting(st *state.AppState, q func() string,
 }
 
 func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	c := ui.Current()
 	setGroupTitle("Workspace & navigation", nil)
 	setCard("set-gen-nav-card", func() {
 		layoutSig := prefIntSignal(st, func() int {
@@ -839,36 +845,45 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 			})
 		})
 
-		settingRowItem(
-			"gen-use-rift-worktrees",
-			"Use Rift for worktrees",
-			"Create isolated copy-on-write workspaces with anomalyco/rift (APFS/btrfs/reflinks) instead of git worktree add. Requires the rift CLI (npm install -g rift-snapshot).",
-			"rift worktree copy-on-write snapshot workspace clonefile",
-			q,
-			pal,
-			func() {
-				ui.Show(func() bool {
-					st.Track(state.DomainData)
-					return st.DaemonInfo != nil
-				}, func() {
-					ui.DynamicOn(func() bool {
+		// One wrapper so the card's hairline sits above the row and its install well, not between them.
+		ui.Column().Key("set-row-gen-use-rift-worktrees-wrap").Style(style.Width(style.Fill)).Children(func() {
+			settingRowItem(
+				"gen-use-rift-worktrees",
+				"Use Rift for worktrees",
+				"Create copy-on-write workspaces with anomalyco/rift (APFS, btrfs, reflinks) instead of git worktree add. Requires the rift CLI.",
+				"rift worktree copy-on-write snapshot workspace clonefile install cli",
+				q,
+				pal,
+				func() {
+					ui.Show(func() bool {
 						st.Track(state.DomainData)
-						return st.DaemonInfo != nil && st.DaemonInfo.RiftAvailable
-					}, func(avail bool) {
-						if avail {
-							theme.TonalChip(theme.ToneSuccess, "rift installed")
-						} else {
-							theme.NeutralChip("rift not found")
-						}
+						return st.DaemonInfo != nil
+					}, func() {
+						ui.DynamicOn(func() bool {
+							st.Track(state.DomainData)
+							return st.DaemonInfo != nil && st.DaemonInfo.RiftAvailable
+						}, func(avail bool) {
+							if avail {
+								theme.TonalChip(theme.ToneSuccess, "rift installed")
+							} else {
+								theme.NeutralChip("rift not found")
+							}
+						})
 					})
-				})
-				prefSwitch(st, "set-use-rift-worktrees", "Toggle Use Rift for worktrees", func() bool {
-					return st.Preferences.UseRiftWorktrees
-				}, func(v bool) {
-					st.Preferences.UseRiftWorktrees = v
-				})
-			},
-		)
+					prefSwitch(st, "set-use-rift-worktrees", "Toggle Use Rift for worktrees", func() bool {
+						return st.Preferences.UseRiftWorktrees
+					}, func(v bool) {
+						st.Preferences.UseRiftWorktrees = v
+					})
+				},
+			)
+			ui.Show(func() bool {
+				st.Track(state.DomainData)
+				return st.DaemonInfo != nil && !st.DaemonInfo.RiftAvailable
+			}, func() {
+				renderRiftInstallWell(st, &p.Settings, c, pal)
+			})
+		})
 	})
 }
 
