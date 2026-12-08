@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -324,14 +325,7 @@ func (m *HubManager) ListHubs(_ context.Context) ([]state.HubProfileView, string
 	adhoc := m.adhocHub
 	m.connMu.Unlock()
 
-	views := make([]state.HubProfileView, 0, len(profiles)+1)
-	if adhoc != nil {
-		activeID = adhoc.ID
-		views = append(views, hubProfileToView(*adhoc, true))
-	}
-	for _, p := range profiles {
-		views = append(views, hubProfileToView(p, adhoc == nil && p.ID == activeID))
-	}
+	views, activeID := m.buildHubViews(profiles, activeID, adhoc)
 	return views, activeID, nil
 }
 
@@ -636,6 +630,9 @@ func (m *HubManager) AddAndConnectHub(ctx context.Context, params state.HubConne
 	}
 
 	view := hubProfileToView(saved, false)
+	if params.RegisterPeer && !params.Activate {
+		m.registerSavedHubAsPeer(ctx, saved, httpBase, token, tokenHeader, params.Transport)
+	}
 	if params.Activate {
 		if err := m.switchHubLocked(ctx, saved.ID); err != nil {
 			return view, err
@@ -654,6 +651,56 @@ func (m *HubManager) AddAndConnectHub(ctx context.Context, params state.HubConne
 		})
 	}
 	return view, nil
+}
+
+// registerSavedHubAsPeer best-effort registers a saved hub as a machine peer on
+// the active hub using its durable token. A one-time pairing code was already
+// redeemed to obtain that token, so it is never sent again.
+func (m *HubManager) registerSavedHubAsPeer(ctx context.Context, saved client.HubProfile, httpBase, token, tokenHeader string, transport protocol.HostTransport) {
+	if m.backend == nil {
+		return
+	}
+	hubCli, err := m.backend.ready()
+	if err != nil {
+		log.Printf("nova: skip peer registration for %s: active hub not connected: %v", httpBase, err)
+		if m.state != nil {
+			msg := "Saved as Hub only; active Hub is not connected to register peer."
+			m.dispatchUI(func() { m.state.PushToast(state.ToastWarning, "Peer not registered", msg) })
+		}
+		return
+	}
+	if transport == "" {
+		transport = inferHostTransport(httpBase)
+	}
+	added, err := hubCli.HostAdd(ctx, protocol.HostAddParams{
+		Name:        saved.Name,
+		Kind:        protocol.HostKindMachine,
+		Transport:   transport,
+		Address:     httpBase,
+		HTTPURL:     httpBase,
+		Token:       token,
+		TokenHeader: tokenHeader,
+	})
+	if err != nil {
+		log.Printf("nova: register %s as peer on active hub: %v", httpBase, err)
+		if m.state != nil {
+			msg := fmt.Sprintf("Saved %s as a Hub, but peer registration on active Hub failed: %v", saved.Name, err)
+			m.dispatchUI(func() { m.state.PushToast(state.ToastWarning, "Peer not registered", msg) })
+		}
+		return
+	}
+	if added != nil && m.state != nil {
+		host := *added
+		m.dispatchUI(func() { m.state.UpsertHost(host) })
+	}
+}
+
+func inferHostTransport(httpBase string) protocol.HostTransport {
+	host := hostFromAddress(httpBase)
+	if strings.HasSuffix(strings.ToLower(host), ".ts.net") || strings.HasPrefix(host, "100.") {
+		return protocol.HostTransportTailscale
+	}
+	return protocol.HostTransportDirect
 }
 
 // TestHub implements state.HubController.
@@ -1026,15 +1073,36 @@ func (m *HubManager) snapshotHubViewsLocked(adhoc *client.HubProfile, overrideAc
 	if overrideActiveID != "" {
 		activeID = overrideActiveID
 	}
+	return m.buildHubViews(profiles, activeID, adhoc)
+}
+
+// buildHubViews projects saved profiles (plus an optional ad-hoc active hub)
+// into UI views, enriching the synthetic local profile with this machine's
+// read-only identity so it can be matched against peer host records.
+func (m *HubManager) buildHubViews(profiles []client.HubProfile, activeID string, adhoc *client.HubProfile) ([]state.HubProfileView, string) {
 	views := make([]state.HubProfileView, 0, len(profiles)+1)
 	if adhoc != nil {
 		activeID = adhoc.ID
 		views = append(views, hubProfileToView(*adhoc, true))
 	}
 	for _, p := range profiles {
-		views = append(views, hubProfileToView(p, adhoc == nil && p.ID == activeID))
+		v := hubProfileToView(p, adhoc == nil && p.ID == activeID)
+		if p.Kind == client.HubKindLocal {
+			m.enrichLocalHubView(&v)
+		}
+		views = append(views, v)
 	}
 	return views, activeID
+}
+
+// enrichLocalHubView fills local identity without creating files or starting a daemon.
+func (m *HubManager) enrichLocalHubView(v *state.HubProfileView) {
+	if id, err := lifecycle.ReadHostID(m.paths.DataDir); err == nil {
+		v.HostID = id
+	}
+	v.Hostname = defaultHubClientLabel()
+	v.Platform = runtime.GOOS
+	v.Arch = runtime.GOARCH
 }
 
 func (m *HubManager) findSavedHubByAddressLocked(httpBase string) *client.HubProfile {

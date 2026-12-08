@@ -341,10 +341,9 @@ func SettingsCatalog() []SettingsSectionDef {
 		{
 			Group: "Personal", Slug: "devices", Title: "Machines & sandboxes", Icon: "laptopcomputer",
 			Rows: []SettingsRowEntry{
-				{Group: "Personal", Section: "devices", RowID: "active-hub", Title: "Active Hub (Control Server)", Keywords: "hub vps remote server control pair switch local daemon"},
+				{Group: "Personal", Section: "devices", RowID: "machines", Title: "Machines & active hub", Keywords: "hub vps remote server control pair switch local daemon machines hosts ssh tailscale connect peer"},
 				{Group: "Personal", Section: "devices", RowID: "keep-awake", Title: "Keep awake while running", Keywords: "machines hosts remote ssh tailscale sandbox boat docker daytona sprites e2b keep awake sleep caffeinate worktree"},
 				{Group: "Personal", Section: "devices", RowID: "worktree-dir", Title: "Clone & worktree folders", Keywords: "machines worktree clone directory"},
-				{Group: "Personal", Section: "devices", RowID: "remote-machines", Title: "Remote computers & Tailscale", Keywords: "machines hosts remote ssh tailscale pair connect peer"},
 				{Group: "Personal", Section: "devices", RowID: "sandbox-providers", Title: "Sandbox providers (BYOA/K)", Keywords: "sandbox boat docker daytona sprites e2b api key byok"},
 				{Group: "Personal", Section: "devices", RowID: "managed-sandboxes", Title: "Managed sandboxes", Keywords: "sandbox boat docker daytona sprites e2b vm container fork snapshot"},
 			},

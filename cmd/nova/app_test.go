@@ -1315,3 +1315,153 @@ func TestAddAndConnectHubDoesNotOverwriteExistingProfileBySpoofedHostID(t *testi
 		t.Fatalf("expected same-address update to reuse profile ID %s, got %s", hubA.ID, repairedA.ID)
 	}
 }
+
+func TestAddMachineRegistersPeerOnActiveHubAndCanBecomeHub(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	startSrv := func(label, remoteToken string) *server.Server {
+		srv, err := server.New(server.Config{
+			DataDir:     t.TempDir(),
+			ListenAddr:  "127.0.0.1:0",
+			Version:     "0.1.0-" + label,
+			BuildID:     label,
+			RemoteToken: remoteToken,
+			Registry:    provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{Outcome: "settled"})),
+			SkipLock:    true,
+		})
+		if err != nil {
+			t.Fatalf("%s server.New: %v", label, err)
+		}
+		if err := srv.Start(ctx); err != nil {
+			t.Fatalf("%s server.Start: %v", label, err)
+		}
+		t.Cleanup(func() {
+			sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer sCancel()
+			_ = srv.Shutdown(sCtx)
+		})
+		return srv
+	}
+	adminClient := func(srv *server.Server) (*client.Client, protocol.BootstrapConfig) {
+		cfg := protocol.BootstrapConfig{
+			HTTPURL:         srv.URL(),
+			WSURL:           srv.WSURL(),
+			Token:           srv.Tokens().Full,
+			Scope:           protocol.ScopeFull,
+			ProtocolVersion: protocol.ProtocolVersion,
+		}
+		cli, err := client.New(client.Options{StaticConfig: &cfg})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+		if err := cli.Connect(ctx); err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		t.Cleanup(func() { _ = cli.Close() })
+		return cli, cfg
+	}
+
+	vpsSrv := startSrv("vps-peer", "vps-remote-secret-token-peer")
+	vpsAdmin, _ := adminClient(vpsSrv)
+	pairCode, err := vpsAdmin.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "MacBook", TTLSeconds: 300})
+	if err != nil {
+		t.Fatalf("vps HostPairCreate: %v", err)
+	}
+
+	localSrv := startSrv("local-peer", "")
+	localAdmin, localCfg := adminClient(localSrv)
+
+	clientDataDir := t.TempDir()
+	paths, err := lifecycle.ResolvePaths(lifecycle.PathConfig{DataDir: clientDataDir, EphemeralPort: true})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	var queue uiQueue
+	backend := newClientBackend(nil)
+	backend.SetDispatcher(queue.Post)
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+	hubMgr := newHubManager(hubManagerOptions{
+		Backend: backend,
+		State:   st,
+		Paths:   paths,
+		BuildID: "peer-test",
+		LocalBootstrapOverride: func(_ context.Context) (protocol.BootstrapConfig, error) {
+			return localCfg, nil
+		},
+	})
+	st.Hubs = hubMgr
+	t.Cleanup(func() { hubMgr.Close(false) })
+
+	if err := hubMgr.Start(ctx, nil); err != nil {
+		t.Fatalf("Start(local): %v", err)
+	}
+	queue.Drain()
+	if st.IsRemoteHub() || st.Connection != state.ConnConnected {
+		t.Fatalf("expected connected local hub, got hub=%+v conn=%v", st.ActiveHub, st.Connection)
+	}
+
+	view, err := hubMgr.AddAndConnectHub(ctx, state.HubConnectParams{
+		Name:         "prod-vps",
+		Address:      vpsSrv.URL(),
+		PairingCode:  pairCode.Code,
+		Transport:    protocol.HostTransportTailscale,
+		RegisterPeer: true,
+	})
+	if err != nil {
+		t.Fatalf("AddAndConnectHub(RegisterPeer): %v", err)
+	}
+	queue.Drain()
+
+	if st.IsRemoteHub() {
+		t.Fatalf("Activate=false must keep the local hub active, got %+v", st.ActiveHub)
+	}
+	if tok, err := hubMgr.store.TokenFor(view.ID); err != nil || strings.TrimSpace(tok) == "" {
+		t.Fatalf("expected saved durable token for %s, got %q err=%v", view.ID, tok, err)
+	}
+	if _, _, err := client.RedeemPairingCode(ctx, nil, vpsSrv.URL(), pairCode.Code, "again"); err == nil {
+		t.Fatal("expected the one-time pairing code to be consumed exactly once")
+	}
+
+	list, err := localAdmin.HostList(ctx, protocol.HostListParams{})
+	if err != nil {
+		t.Fatalf("local HostList: %v", err)
+	}
+	var peer *protocol.Host
+	for i := range list.Hosts {
+		if list.Hosts[i].HTTPURL == vpsSrv.URL() {
+			peer = &list.Hosts[i]
+		}
+	}
+	if peer == nil {
+		t.Fatalf("expected VPS registered as peer on active hub, got %+v", list.Hosts)
+	}
+	if peer.Kind != protocol.HostKindMachine || peer.Transport != protocol.HostTransportTailscale || !peer.HasToken {
+		t.Fatalf("unexpected peer record: %+v", *peer)
+	}
+	if _, ok := st.HostByID(peer.ID); !ok {
+		t.Fatalf("expected peer %s upserted into UI state, got %+v", peer.ID, st.Hosts)
+	}
+	machines := state.UnifiedMachines(st)
+	var vpsRow *state.MachineEntry
+	for i := range machines {
+		if machines[i].HubID == view.ID {
+			vpsRow = &machines[i]
+		}
+	}
+	if vpsRow == nil || vpsRow.HostID != peer.ID || !vpsRow.CanSetHub {
+		t.Fatalf("expected one merged switchable VPS machine row, got %+v", machines)
+	}
+
+	if err := hubMgr.SwitchHub(ctx, view.ID); err != nil {
+		t.Fatalf("SwitchHub(vps): %v", err)
+	}
+	queue.Drain()
+	if !st.IsRemoteHub() || st.ActiveHub.ID != view.ID || st.Connection != state.ConnConnected {
+		t.Fatalf("expected connected remote hub %s, got hub=%+v conn=%v", view.ID, st.ActiveHub, st.Connection)
+	}
+	if _, statErr := os.Stat(filepath.Join(clientDataDir, lifecycle.InfoFileName)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no local daemon.json, got statErr=%v", statErr)
+	}
+}

@@ -32,7 +32,11 @@ type HubConnectParams struct {
 	PairingCode string
 	Token       string
 	TokenHeader string
+	Transport   protocol.HostTransport
 	Activate    bool
+	// RegisterPeer, when Activate is false, also registers the machine as a
+	// peer host on the active hub using the redeemed durable token.
+	RegisterPeer bool
 }
 
 // HubController abstracts multi-hub management (listing, hot-switching, pairing,
@@ -238,4 +242,239 @@ func (s *AppState) HubEpoch() uint64 {
 		return 0
 	}
 	return s.hubEpoch.Load()
+}
+
+// MachineEntry is one computer running novad, merged from saved hub profiles
+// and the active hub's peer host records.
+type MachineEntry struct {
+	Key         string
+	Name        string
+	IsLocal     bool
+	IsActiveHub bool
+	HubID       string
+	Hub         *HubProfileView
+	HostID      string
+	Host        *protocol.Host
+	Address     string
+	Transport   protocol.HostTransport
+	Platform    string
+	Arch        string
+	Version     string
+	Status      protocol.HostStatus
+	LatencyMs   int64
+	LastError   string
+	CanSetHub   bool
+}
+
+// NormalizeMachineAddress reduces an address or URL to a lowercase host[:port]
+// plus case-preserving path prefix (stripping schemes, credentials, trailing
+// /ws, query strings, and fragments) so the same machine matches across hub
+// profiles and host records without collapsing distinct daemons behind a
+// case-sensitive reverse proxy.
+func NormalizeMachineAddress(raw string) string {
+	s := strings.TrimSpace(raw)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		s = s[i+1:]
+	}
+	host, path, hasPath := strings.Cut(s, "/")
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if !hasPath {
+		return host
+	}
+	path = strings.TrimRight(path, "/")
+	if strings.EqualFold(path, "ws") {
+		return host
+	}
+	if len(path) >= 3 && strings.EqualFold(path[len(path)-3:], "/ws") {
+		path = strings.TrimRight(path[:len(path)-3], "/")
+	}
+	if path == "" {
+		return host
+	}
+	return host + "/" + path
+}
+
+// UnifiedMachines lists every machine once: the local machine (desktop only),
+// each saved hub, and peer machines registered on the active hub. Sandboxes are
+// excluded. The active hub's own host record is the "local" entry in st.Hosts.
+func UnifiedMachines(st *AppState) []MachineEntry {
+	if st == nil {
+		return nil
+	}
+	remoteActive := st.IsRemoteHub()
+
+	var activeHubHost *protocol.Host
+	var peers []*protocol.Host
+	for i := range st.Hosts {
+		h := &st.Hosts[i]
+		switch {
+		case h.Kind == protocol.HostKindSandbox || h.Sandbox != nil:
+		case h.IsLocal || h.ID == "local" || h.Kind == protocol.HostKindLocal:
+			if activeHubHost == nil {
+				activeHubHost = h
+			}
+		case h.Kind == protocol.HostKindMachine || h.Kind == "":
+			peers = append(peers, h)
+		}
+	}
+	claimed := make(map[string]bool, len(peers))
+	claim := func(match func(*protocol.Host) bool) *protocol.Host {
+		for _, h := range peers {
+			if !claimed[h.ID] && match(h) {
+				claimed[h.ID] = true
+				return h
+			}
+		}
+		return nil
+	}
+
+	var localHub *HubProfileView
+	var remoteHubs []HubProfileView
+	for _, hub := range st.SavedHubs {
+		if hub.ID == "local" || strings.EqualFold(hub.Kind, "local") {
+			if localHub == nil {
+				cp := hub
+				localHub = &cp
+			}
+			continue
+		}
+		remoteHubs = append(remoteHubs, hub)
+	}
+	if remoteActive && !containsHub(remoteHubs, st.ActiveHub.ID) {
+		remoteHubs = append([]HubProfileView{st.ActiveHub}, remoteHubs...)
+	}
+	if localHub == nil && (st.ActiveHub.ID == "" || strings.EqualFold(st.ActiveHub.Kind, "local")) {
+		cp := DefaultLocalHubProfile()
+		if st.ActiveHub.ID != "" {
+			cp = st.ActiveHub
+		}
+		localHub = &cp
+	}
+
+	out := make([]MachineEntry, 0, 1+len(remoteHubs)+len(peers))
+	if localHub != nil {
+		e := hubMachineEntry(*localHub, !remoteActive)
+		e.Key = "local"
+		e.IsLocal = true
+		e.Address = ""
+		if !remoteActive {
+			e.mergeIdentity(activeHubHost)
+		} else if localHub.HostID != "" {
+			e.mergePeer(claim(func(h *protocol.Host) bool { return h.ID == localHub.HostID }))
+		}
+		out = append(out, e)
+	}
+	for _, hub := range remoteHubs {
+		e := hubMachineEntry(hub, remoteActive && hub.ID == st.ActiveHub.ID)
+		addr := NormalizeMachineAddress(hub.Address)
+		e.mergePeer(claim(func(h *protocol.Host) bool {
+			if hub.HostID != "" && h.ID != "" && !strings.HasPrefix(h.ID, "host_") {
+				return h.ID == hub.HostID
+			}
+			return addr != "" && addr == NormalizeMachineAddress(firstNonEmptyString(h.HTTPURL, h.Address))
+		}))
+		if e.IsActiveHub {
+			e.mergeIdentity(activeHubHost)
+		}
+		out = append(out, e)
+	}
+	for _, h := range peers {
+		if claimed[h.ID] {
+			continue
+		}
+		e := MachineEntry{Key: "host:" + h.ID, Name: firstNonEmptyString(h.Name, h.Hostname, h.ID)}
+		e.mergePeer(h)
+		out = append(out, e)
+	}
+
+	for i := range out {
+		e := &out[i]
+		if e.IsActiveHub {
+			e.Status = activeHubStatus(st)
+		}
+		e.CanSetHub = !e.IsActiveHub && (e.IsLocal || e.HubID != "" || (e.Address != "" && e.Transport != protocol.HostTransportSSH))
+	}
+	return out
+}
+
+func hubMachineEntry(hub HubProfileView, active bool) MachineEntry {
+	cp := hub
+	return MachineEntry{
+		Key:         "hub:" + hub.ID,
+		Name:        firstNonEmptyString(hub.Name, hub.Hostname, hub.Address, hub.ID),
+		IsActiveHub: active,
+		HubID:       hub.ID,
+		Hub:         &cp,
+		Address:     hub.Address,
+		Platform:    hub.Platform,
+		Arch:        hub.Arch,
+		Version:     hub.Version,
+	}
+}
+
+// mergeIdentity copies novad identity from the active hub's own host record.
+func (e *MachineEntry) mergeIdentity(h *protocol.Host) {
+	if h == nil {
+		return
+	}
+	e.Platform = firstNonEmptyString(h.Platform, e.Platform)
+	e.Arch = firstNonEmptyString(h.Arch, e.Arch)
+	e.Version = firstNonEmptyString(h.Version, e.Version)
+	e.Name = firstNonEmptyString(e.Name, h.Hostname)
+}
+
+// mergePeer attaches a peer host record registered on the active hub.
+func (e *MachineEntry) mergePeer(h *protocol.Host) {
+	if h == nil {
+		return
+	}
+	e.HostID = h.ID
+	e.Host = h
+	e.Status = h.Status
+	e.Transport = h.Transport
+	e.LatencyMs = h.LatencyMs
+	e.LastError = h.LastError
+	e.Platform = firstNonEmptyString(h.Platform, e.Platform)
+	e.Arch = firstNonEmptyString(h.Arch, e.Arch)
+	e.Version = firstNonEmptyString(h.Version, e.Version)
+	if addr := firstNonEmptyString(h.HTTPURL, h.Address); addr != "" {
+		e.Address = addr
+	} else if e.Address == "" && h.SSH != nil {
+		e.Address = h.SSH.Target
+	}
+}
+
+func activeHubStatus(st *AppState) protocol.HostStatus {
+	switch {
+	case st.HubSwitching || st.Connection == ConnReconnecting:
+		return protocol.HostStatusConnecting
+	case st.Connection == ConnConnected:
+		return protocol.HostStatusOnline
+	default:
+		return protocol.HostStatusOffline
+	}
+}
+
+func containsHub(hubs []HubProfileView, id string) bool {
+	for _, h := range hubs {
+		if h.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
