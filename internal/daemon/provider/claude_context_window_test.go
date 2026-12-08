@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -600,5 +602,200 @@ func TestClaudeCompactBoundaryIgnoredWithoutMainPostTokens(t *testing.T) {
 				t.Fatalf("context = %d, want 90010", got)
 			}
 		})
+	}
+}
+
+// captureWriteCloser records the control requests a session writes to the CLI.
+type captureWriteCloser struct {
+	mu    sync.Mutex
+	lines []map[string]any
+}
+
+func (c *captureWriteCloser) Write(p []byte) (int, error) {
+	var m map[string]any
+	if json.Unmarshal(p, &m) == nil {
+		c.mu.Lock()
+		c.lines = append(c.lines, m)
+		c.mu.Unlock()
+	}
+	return len(p), nil
+}
+
+func (c *captureWriteCloser) Close() error { return nil }
+
+// contextUsageRequests returns the request IDs of get_context_usage requests.
+func (c *captureWriteCloser) contextUsageRequests() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var ids []string
+	for _, m := range c.lines {
+		req, _ := m["request"].(map[string]any)
+		if m["type"] == "control_request" && req["subtype"] == "get_context_usage" {
+			ids = append(ids, m["request_id"].(string))
+		}
+	}
+	return ids
+}
+
+func contextUsageResponse(id, body string) []byte {
+	return []byte(`{"type":"control_response","response":{"subtype":"success","request_id":"` + id + `","response":` + body + `}}`)
+}
+
+// After /autocompact 600k, whose result reports no prompt tokens, the session
+// asks Claude Code for its live threshold and reports it against the model's
+// own window, not the compaction window in maxTokens.
+func TestClaudeAutocompactCommandUpdatesCompactAtAfterTurn(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	w := &captureWriteCloser{}
+	sess.stdin = w
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5,
+			"iterations":[{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5}]},
+		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 967_000 {
+		t.Fatalf("setup: ContextUsage = %+v, want compactAt 967000", cu)
+	}
+	before := len(w.contextUsageRequests())
+
+	if err := sess.SendTurn(context.Background(), TurnInput{TurnID: "t2", MessageID: "m2", Text: "/autocompact 600k"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	drainContextUsage(sess)
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","result":"Auto-compact window for Opus 5.5 set to 600k tokens",
+		"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}`))
+	if got := drainContextUsage(sess); len(got) != 0 {
+		t.Fatalf("zero-usage result emitted ContextUsage %+v", got[0])
+	}
+	ids := w.contextUsageRequests()
+	if len(ids) != before+1 || !strings.HasPrefix(ids[len(ids)-1], "ctx_") {
+		t.Fatalf("get_context_usage requests = %v (before %d), want one more ctx_* request", ids, before)
+	}
+
+	sess.handleLine(contextUsageResponse(ids[len(ids)-1], `{"totalTokens":90010,"maxTokens":600000,"rawMaxTokens":600000,"autocompactSource":"settings","autoCompactThreshold":567000,"isAutoCompactEnabled":true,"apiUsage":null}`))
+	cu := lastContextUsage(t, sess)
+	if cu.CompactAtTokens != 567_000 || cu.LimitTokens != 1_000_000 || cu.UsedTokens != 90_010 {
+		t.Fatalf("ContextUsage = %+v, want compactAt 567000 limit 1000000 used 90010", cu)
+	}
+
+	// The same answer again changes nothing, so it emits nothing.
+	sess.handleLine(contextUsageResponse("ctx_again", `{"autoCompactThreshold":567000,"isAutoCompactEnabled":true}`))
+	if got := drainContextUsage(sess); len(got) != 0 {
+		t.Fatalf("unchanged answer emitted ContextUsage %+v", got[0])
+	}
+	// Later turns keep the live threshold.
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":95000,"output_tokens":5}}}`))
+	if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 567_000 {
+		t.Fatalf("next turn ContextUsage = %+v, want compactAt 567000", cu)
+	}
+}
+
+func TestClaudeLiveContextUsageThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		pct  float64
+		want int64
+	}{
+		{name: "threshold", body: `{"autoCompactThreshold":367000,"isAutoCompactEnabled":true}`, want: 367_000},
+		{name: "window ahead before latch", body: `{"autoCompactThreshold":967000,"autoWindowAhead":400000,"isAutoCompactEnabled":true}`, want: 367_000},
+		{name: "window ahead above limit", body: `{"autoCompactThreshold":967000,"autoWindowAhead":2000000,"isAutoCompactEnabled":true}`, want: 967_000},
+		{name: "threshold at limit", body: `{"autoCompactThreshold":1000000,"isAutoCompactEnabled":true}`, want: 967_000},
+		{name: "disabled", body: `{"autoCompactThreshold":967000,"isAutoCompactEnabled":false}`, want: 0},
+		{name: "pct on top", body: `{"autoCompactThreshold":967000,"isAutoCompactEnabled":true}`, pct: 50, want: 490_000},
+		{name: "pct ignores window ahead", body: `{"autoCompactThreshold":967000,"autoWindowAhead":400000,"isAutoCompactEnabled":true}`, pct: 50, want: 490_000},
+		{name: "pct on settings threshold", body: `{"autoCompactThreshold":367000,"isAutoCompactEnabled":true}`, pct: 50, want: 190_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			sess.cache.auto.pctOverride = tc.pct
+			claudeInit(sess, "claude-opus-5-5[1m]")
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
+			drainContextUsage(sess)
+			settings := sess.cache.compactAt(1_000_000, "claude-opus-5-5[1m]")
+			sess.handleLine(contextUsageResponse("ctx_1", tc.body))
+			// The answer emits only when it moves the threshold.
+			if got := drainContextUsage(sess); (len(got) > 0) != (tc.want != settings) || (len(got) > 0 && got[len(got)-1].CompactAtTokens != tc.want) {
+				t.Fatalf("answer emitted %+v, want an update to %d only if it differs from %d", got, tc.want, settings)
+			}
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":85000,"output_tokens":5}}}`))
+			if cu := lastContextUsage(t, sess); cu.CompactAtTokens != tc.want || cu.LimitTokens != 1_000_000 {
+				t.Fatalf("ContextUsage = %+v, want compactAt %d limit 1000000", cu, tc.want)
+			}
+		})
+	}
+}
+
+// A resumed session has no prompt size before its first turn; the answer's
+// apiUsage supplies one so /autocompact can still show a context.
+func TestClaudeLiveContextUsageSeedsResumedPromptTokens(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{ProviderSessionID: "s"})
+	claudeInit(sess, "claude-opus-5-5[1m]")
+	sess.handleLine(contextUsageResponse("ctx_1", `{"maxTokens":600000,"autoCompactThreshold":567000,"isAutoCompactEnabled":true,
+		"apiUsage":{"input_tokens":10,"cache_creation_input_tokens":2000,"cache_read_input_tokens":120000,"output_tokens":50}}`))
+	cu := lastContextUsage(t, sess)
+	if cu.UsedTokens != 122_010 || cu.LimitTokens != 1_000_000 || cu.CompactAtTokens != 567_000 {
+		t.Fatalf("ContextUsage = %+v, want used 122010 limit 1000000 compactAt 567000", cu)
+	}
+}
+
+// An error answer, or one from a CLI without isAutoCompactEnabled, leaves the
+// settings estimate in place.
+func TestClaudeLiveContextUsageFallsBackToSettings(t *testing.T) {
+	for name, line := range map[string]string{
+		"error":  `{"type":"control_response","response":{"subtype":"error","request_id":"ctx_1","error":"Unsupported control request subtype: get_context_usage"}}`,
+		"legacy": `{"type":"control_response","response":{"subtype":"success","request_id":"ctx_1","response":{"autoCompactThreshold":367000}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			claudeInit(sess, "claude-opus-5-5[1m]")
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
+			drainContextUsage(sess)
+			sess.handleLine([]byte(line))
+			if got := drainContextUsage(sess); len(got) != 0 {
+				t.Fatalf("answer emitted ContextUsage %+v", got[0])
+			}
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":85000,"output_tokens":5}}}`))
+			if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 967_000 {
+				t.Fatalf("ContextUsage = %+v, want settings compactAt 967000", cu)
+			}
+		})
+	}
+}
+
+// A compact_boundary asks for the live threshold again.
+func TestClaudeCompactBoundaryProbesContextUsage(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	w := &captureWriteCloser{}
+	sess.stdin = w
+	claudeInit(sess, "claude-opus-5-5[1m]")
+	sess.handleLine([]byte(`{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":400000,"post_tokens":40000}}`))
+	if ids := w.contextUsageRequests(); len(ids) != 1 {
+		t.Fatalf("get_context_usage requests = %v, want one", ids)
+	}
+}
+
+// The startup answer arrives before the first init and survives it; a
+// later model switch drops it.
+func TestClaudeLiveContextUsageSurvivesFirstInitNotModelSwitch(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	w := &captureWriteCloser{}
+	sess.stdin = w
+	sess.handleLine(contextUsageResponse("ctx_1", `{"autoCompactThreshold":567000,"isAutoCompactEnabled":true}`))
+	claudeInit(sess, "claude-opus-5-5[1m]")
+	if ids := w.contextUsageRequests(); len(ids) != 0 {
+		t.Fatalf("first init get_context_usage requests = %v, want none", ids)
+	}
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
+	if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 567_000 {
+		t.Fatalf("first turn ContextUsage = %+v, want live compactAt 567000", cu)
+	}
+	claudeInit(sess, "claude-sonnet-5-5[1m]")
+	if ids := w.contextUsageRequests(); len(ids) != 1 {
+		t.Fatalf("model switch get_context_usage requests = %v, want one", ids)
+	}
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":85000,"output_tokens":5}}}`))
+	if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 967_000 {
+		t.Fatalf("after model switch ContextUsage = %+v, want settings compactAt 967000", cu)
 	}
 }

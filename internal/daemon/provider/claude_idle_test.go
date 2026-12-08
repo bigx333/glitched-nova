@@ -140,7 +140,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 	}
 
 	// Default: enabled, min 200_000.
-	st := claudeIdleSettings(ws, baseEnv)
+	st := claudeIdleSettings(ws, nil, baseEnv)
 	if !st.idle || st.min != 200_000 {
 		t.Fatalf("default idleSettings = %+v, want idle=true min=200000", st)
 	}
@@ -153,7 +153,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 		"DISABLE_COMPACT":                     "",
 		"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "50000",
 	}
-	st = claudeIdleSettings(ws, lowEnv)
+	st = claudeIdleSettings(ws, nil, lowEnv)
 	if st.min != 100_000 {
 		t.Fatalf("min floor = %d, want 100000", st.min)
 	}
@@ -161,7 +161,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 	// ~/.claude.json disables idleCompaction, then workspace settings.local.json re-enables it
 	// and sets custom threshold 250000.
 	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"idleCompaction":false}`), 0o600)
-	st = claudeIdleSettings(ws, baseEnv)
+	st = claudeIdleSettings(ws, nil, baseEnv)
 	if st.idle {
 		t.Fatalf("expected ~/.claude.json idleCompaction=false to disable")
 	}
@@ -169,7 +169,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 		"idleCompaction": true,
 		"env": {"CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "250000"}
 	}`), 0o600)
-	st = claudeIdleSettings(ws, baseEnv)
+	st = claudeIdleSettings(ws, nil, baseEnv)
 	if !st.idle || st.min != 250_000 {
 		t.Fatalf("expected workspace local override idle=true min=250000, got %+v", st)
 	}
@@ -181,7 +181,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 		"DISABLE_AUTO_COMPACT": "1",
 		"DISABLE_COMPACT":      "",
 	}
-	if st := claudeIdleSettings(ws, disEnv); st.idle {
+	if st := claudeIdleSettings(ws, nil, disEnv); st.idle {
 		t.Fatalf("expected DISABLE_AUTO_COMPACT=1 to disable idle compaction")
 	}
 	disEnv2 := map[string]string{
@@ -190,7 +190,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 		"DISABLE_AUTO_COMPACT": "",
 		"DISABLE_COMPACT":      "true",
 	}
-	if st := claudeIdleSettings(ws, disEnv2); st.idle {
+	if st := claudeIdleSettings(ws, nil, disEnv2); st.idle {
 		t.Fatalf("expected DISABLE_COMPACT=true to disable idle compaction")
 	}
 
@@ -204,7 +204,7 @@ func TestClaudeIdleSettingsPrecedenceAndGates(t *testing.T) {
 		"DISABLE_AUTO_COMPACT": "",
 		"DISABLE_COMPACT":      "",
 	}
-	if st := claudeIdleSettings("", cfgEnv); st.idle {
+	if st := claudeIdleSettings("", nil, cfgEnv); st.idle {
 		t.Fatalf("expected CLAUDE_CONFIG_DIR autoCompactEnabled=false to disable")
 	}
 }
@@ -493,6 +493,8 @@ func TestClaudeCompactAtPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		user, local string // ~/.claude/settings.json, <ws>/.claude/settings.local.json
+		global      string // ~/.claude.json
+		flagFile    string // <ws>/flag.json, for --settings flag.json
 		env         map[string]string
 		args        []string
 		limit       int64
@@ -523,6 +525,60 @@ func TestClaudeCompactAtPolicy(t *testing.T) {
 		{name: "DISABLE_AUTO_COMPACT", env: map[string]string{"DISABLE_AUTO_COMPACT": "1"}, limit: 1_000_000, want: 0},
 		{name: "DISABLE_COMPACT", env: map[string]string{"DISABLE_COMPACT": "1"}, limit: 1_000_000, want: 0},
 		{name: "DISABLE_COMPACT yes", env: map[string]string{"DISABLE_COMPACT": "yes"}, limit: 1_000_000, want: 0},
+		{name: "global top-level autoCompactWindow ignored", global: `{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 967_000},
+
+		// autoCompactWindowsCache: the CLI's cached per-model "auto" window.
+		{name: "clientdata auto", global: `{"autoCompactWindowsCache":{"claude-opus-5-5":500000}}`, limit: 1_000_000, want: 467_000},
+		{name: "clientdata after modelSettings auto", global: `{"autoCompactWindowsCache":{"claude-opus-5-5":500000}}`, user: `{"autoCompactWindow":400000}`, local: `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}`, limit: 1_000_000, want: 467_000},
+		{name: "clientdata after --autocompact=auto", global: `{"autoCompactWindowsCache":{"claude-opus-5-5":500000}}`, user: `{"autoCompactWindow":300000}`, args: []string{"--autocompact=auto"}, limit: 1_000_000, want: 467_000},
+		{name: "clientdata beats blanket", global: `{"autoCompactWindowsCache":{"claude-opus-5-5":600000},"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, limit: 1_000_000, want: 567_000},
+		{name: "clientdata other model", global: `{"autoCompactWindowsCache":{"claude-sonnet-5-5":500000}}`, limit: 1_000_000, want: 967_000},
+		{name: "clientdata unexpected shape ignored", global: `{"autoCompactWindowsCache":["x"],"idleCompaction":false,"autoCompactEnabled":false}`, limit: 1_000_000, want: 0},
+
+		// tengu_glimmering_blanket: the feature-flag "auto" window.
+		{name: "blanket feature flags model", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, limit: 1_000_000, want: 367_000},
+		{name: "blanket growthbook default", global: `{"cachedGrowthBookFeatures":{"tengu_glimmering_blanket":{"windows":{"claude-sonnet-5-5":300000,"default":400000}}}}`, limit: 1_000_000, want: 367_000},
+		{name: "blanket model beats default", global: `{"cachedGrowthBookFeatures":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":500000,"default":400000}}}}`, limit: 1_000_000, want: 467_000},
+		{name: "blanket feature flags beat growthbook", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":500000}}},"cachedGrowthBookFeatures":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, limit: 1_000_000, want: 467_000},
+		{name: "blanket other model", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-sonnet-5-5":400000}}}}`, limit: 1_000_000, want: 967_000},
+		{name: "blanket on 200k model", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, limit: 200_000, want: 167_000},
+		{name: "blanket after modelSettings auto", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, user: `{"autoCompactWindow":600000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}`, limit: 1_000_000, want: 367_000},
+		{name: "explicit window beats blanket", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, user: `{"autoCompactWindow":600000}`, limit: 1_000_000, want: 567_000},
+
+		// DISABLE_TELEMETRY: no flags, so "auto" lowers long-context models to 400k.
+		{name: "telemetry off 1M", env: map[string]string{"DISABLE_TELEMETRY": "1"}, limit: 1_000_000, want: 367_000},
+		{name: "telemetry off 200k", env: map[string]string{"DISABLE_TELEMETRY": "1"}, limit: 200_000, want: 167_000},
+		{name: "telemetry off explicit window", env: map[string]string{"DISABLE_TELEMETRY": "1"}, user: `{"autoCompactWindow":600000}`, limit: 1_000_000, want: 567_000},
+
+		// CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: pct of the window less the output reserve.
+		{name: "pct 50", env: map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, limit: 1_000_000, want: 490_000},
+		{name: "pct 99 clamped", env: map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "99"}, limit: 1_000_000, want: 967_000},
+		{name: "pct from settings env", user: `{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50"}}`, limit: 1_000_000, want: 490_000},
+		{name: "pct disables blanket", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, env: map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, limit: 1_000_000, want: 490_000},
+		{name: "pct disables telemetry lowering", env: map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50", "DISABLE_TELEMETRY": "1"}, limit: 1_000_000, want: 490_000},
+		{name: "pct on explicit window", user: `{"autoCompactWindow":400000}`, env: map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, limit: 1_000_000, want: 190_000},
+		{name: "pct out of range ignored", env: map[string]string{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "150"}, limit: 1_000_000, want: 967_000},
+
+		// modelSettings keys: exact, undated, then family alias.
+		{name: "modelSettings opus alias", user: `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 267_000},
+		{name: "modelSettings exact beats alias", user: `{"modelSettings":{"opus":{"autoCompactWindow":300000},"claude-opus-5-5":{"autoCompactWindow":500000}}}`, limit: 1_000_000, want: 467_000},
+		{name: "modelSettings sonnet alias other model", user: `{"modelSettings":{"sonnet":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 967_000},
+		{name: "modelSettings sonnet alias", model: "claude-sonnet-5-5", user: `{"modelSettings":{"sonnet":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 267_000},
+		{name: "dated model undated key", model: "claude-opus-5-5-20261001", user: `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 267_000},
+		{name: "dated model exact key", model: "claude-opus-5-5-20261001", user: `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000},"claude-opus-5-5-20261001":{"autoCompactWindow":250000}}}`, limit: 1_000_000, want: 217_000},
+		{name: "dated model alias", model: "claude-opus-5-5-20261001", user: `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 267_000},
+		{name: "dated model blanket", model: "claude-opus-5-5-20261001", global: `{"cachedFeatureFlags":{"tengu_glimmering_blanket":{"windows":{"claude-opus-5-5":400000}}}}`, limit: 1_000_000, want: 367_000},
+
+		// --settings: a settings source above the files, below --autocompact and env.
+		{name: "--settings inline", args: []string{"--settings", `{"autoCompactWindow":400000}`}, limit: 1_000_000, want: 367_000},
+		{name: "--settings= inline beats local", local: `{"autoCompactWindow":600000}`, args: []string{`--settings={"autoCompactWindow":400000}`}, limit: 1_000_000, want: 367_000},
+		{name: "--settings modelSettings", user: `{"autoCompactWindow":600000}`, args: []string{"--settings", `{"modelSettings":{"opus":{"autoCompactWindow":300000}}}`}, limit: 1_000_000, want: 267_000},
+		{name: "--settings file", flagFile: `{"autoCompactWindow":400000}`, args: []string{"--settings", "flag.json"}, limit: 1_000_000, want: 367_000},
+		{name: "--settings env pct", args: []string{"--settings", `{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50"}}`}, limit: 1_000_000, want: 490_000},
+		{name: "--settings env window", args: []string{"--settings", `{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400k"}}`}, limit: 1_000_000, want: 367_000},
+		{name: "--settings env disables", args: []string{"--settings", `{"env":{"DISABLE_COMPACT":"1"}}`}, limit: 1_000_000, want: 0},
+		{name: "--settings autoCompactEnabled false", args: []string{"--settings", `{"autoCompactEnabled":false}`}, limit: 1_000_000, want: 0},
+		{name: "--autocompact beats --settings", args: []string{"--settings", `{"autoCompactWindow":500000}`, "--autocompact", "300k"}, limit: 1_000_000, want: 267_000},
 		{name: "invalid values ignored", user: `{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"abc"}}}`, local: `{"autoCompactWindow":-5}`, env: map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "-1"}, args: []string{"--autocompact", "bogus"}, limit: 1_000_000, want: 367_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -540,15 +596,22 @@ func TestClaudeCompactAtPolicy(t *testing.T) {
 			if tc.local != "" {
 				_ = os.WriteFile(filepath.Join(ws, ".claude", "settings.local.json"), []byte(tc.local), 0o600)
 			}
+			if tc.global != "" {
+				_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(tc.global), 0o600)
+			}
+			if tc.flagFile != "" {
+				_ = os.WriteFile(filepath.Join(ws, "flag.json"), []byte(tc.flagFile), 0o600)
+			}
 			env := map[string]string{
 				"HOME":                            home,
 				"CLAUDE_CONFIG_DIR":               "",
 				"DISABLE_AUTO_COMPACT":            "",
 				"DISABLE_COMPACT":                 "",
+				"DISABLE_TELEMETRY":               "",
 				"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "",
+				"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "",
 			}
-			st := claudeIdleSettings(ws, env, tc.env)
-			st.applyAutoCompactArgs(tc.args)
+			st := claudeIdleSettings(ws, tc.args, env, tc.env)
 			m := tc.model
 			if m == "" {
 				m = model

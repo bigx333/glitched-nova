@@ -907,10 +907,8 @@ func claudeEffortLevel(e protocol.ReasoningEffort) string {
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
-	cacheSt := claudeIdleSettings(req.Cwd, a.cfg.Env, req.Env)
+	cacheSt := claudeIdleSettings(req.Cwd, append(append([]string(nil), a.cfg.ExtraArgs...), req.ExtraArgs...), a.cfg.Env, req.Env)
 	cacheSt.limited = &a.rateLimited
-	cacheSt.applyAutoCompactArgs(a.cfg.ExtraArgs)
-	cacheSt.applyAutoCompactArgs(req.ExtraArgs)
 
 	if req.ResumeOnly {
 		if strings.TrimSpace(req.ProviderSessionID) == "" {
@@ -1058,6 +1056,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		"request_id": "init_" + uuid.NewString(),
 		"request":    initReq,
 	})
+	s.probeContextUsage()
 	a.rateLimits.addSession(s, s.done)
 	return s, nil
 }
@@ -1086,6 +1085,15 @@ type claudePendingRequest struct {
 	Input                 map[string]any
 	PermissionSuggestions []any
 	Request               protocol.RuntimeRequest
+}
+
+// claudeLiveAutoCompact is the auto-compact part of a get_context_usage
+// answer.
+type claudeLiveAutoCompact struct {
+	known       bool
+	enabled     bool
+	threshold   int64 // autoCompactThreshold
+	windowAhead int64 // autoWindowAhead: the "auto" window before turn 1 latches it
 }
 
 type claudeSession struct {
@@ -1127,12 +1135,20 @@ type claudeSession struct {
 	lastUsage         protocol.TokenUsage
 	cache             *claudeCacheState
 	lastPromptTokens  int64
+	knownPromptTokens int64
 	cacheExpires      time.Time
 	// model is the session's main model as reported by system/init.
 	model string
 	// contextWindow is the main model's window from a result's modelUsage;
 	// 0 until the first result reports it.
 	contextWindow int64
+	// liveAutoCompact is Claude Code's own auto-compact state from the last
+	// get_context_usage answer; it replaces the settings-based estimate.
+	liveAutoCompact claudeLiveAutoCompact
+	// lastEmittedCompactAt is the CompactAtTokens of the last ContextUsage
+	// with a known window, so a live answer emits only on a change.
+	hasEmittedCompactAt  bool
+	lastEmittedCompactAt int64
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -2048,7 +2064,14 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 			Response  json.RawMessage `json:"response"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(line, &envelope) == nil && envelope.Response.RequestID != "" {
+	parsed := json.Unmarshal(line, &envelope) == nil
+	if parsed && strings.HasPrefix(envelope.Response.RequestID, "ctx_") {
+		if envelope.Response.Subtype != "error" {
+			s.applyContextUsageResponse(envelope.Response.Response)
+		}
+		return
+	}
+	if parsed && envelope.Response.RequestID != "" {
 		s.stateMu.Lock()
 		ch, ok := s.controlWaiters[envelope.Response.RequestID]
 		delete(s.controlWaiters, envelope.Response.RequestID)
@@ -2101,11 +2124,21 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		if model != "" {
 			s.stateMu.Lock()
 			// Raw IDs: X and X[1m] have different windows.
+			modelSwitched := false
 			if model != s.model {
 				s.contextWindow = 0
+				// The live threshold is the old model's; the startup
+				// answer, given before the first init, is this one's.
+				if s.model != "" {
+					s.liveAutoCompact = claudeLiveAutoCompact{}
+					modelSwitched = true
+				}
 			}
 			s.model = model
 			s.stateMu.Unlock()
+			if modelSwitched {
+				s.probeContextUsage()
+			}
 		}
 		if sessionID == "" {
 			s.stateMu.Lock()
@@ -2903,6 +2936,9 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 		},
 	})
 	s.ctrl.EndTurn()
+	// The turn may have latched the "auto" window or run /autocompact,
+	// which reports no prompt tokens.
+	s.probeContextUsage()
 	if s.adapter != nil {
 		s.adapter.rateLimits.probeAfterTurn(s)
 	}
@@ -3146,6 +3182,7 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 		}
 		if meta.PromptTokens != s.lastPromptTokens || (ttl > 0 && s.cacheExpires.IsZero()) {
 			s.lastPromptTokens = meta.PromptTokens
+			s.knownPromptTokens = meta.PromptTokens
 			s.cacheExpires = time.Time{}
 			if ttl > 0 {
 				s.cacheExpires = s.clock().UTC().Round(0).Add(ttl)
@@ -3173,15 +3210,20 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 // limit and Claude Code's auto-compact threshold for the session's model.
 // Callers hold stateMu.
 func (s *claudeSession) contextUsageLocked(limit int64) *protocol.ContextUsage {
-	cu := &protocol.ContextUsage{UsedTokens: s.lastPromptTokens}
+	return s.contextUsageForPromptLocked(s.lastPromptTokens, limit)
+}
+
+func (s *claudeSession) contextUsageForPromptLocked(prompt, limit int64) *protocol.ContextUsage {
+	cu := &protocol.ContextUsage{UsedTokens: prompt}
 	if limit > 0 {
 		model := s.model
 		if model == "" {
 			model = s.req.Model
 		}
 		cu.LimitTokens = limit
-		cu.PercentUsed = min(float64(s.lastPromptTokens)/float64(limit)*100, 100)
-		cu.CompactAtTokens = s.cache.compactAt(limit, model)
+		cu.PercentUsed = min(float64(prompt)/float64(limit)*100, 100)
+		cu.CompactAtTokens = s.effectiveCompactAtLocked(limit, model)
+		s.hasEmittedCompactAt, s.lastEmittedCompactAt = true, cu.CompactAtTokens
 	}
 	return cu
 }
@@ -3201,6 +3243,7 @@ func (s *claudeSession) handleCompactBoundary(raw []byte) {
 	limit := s.contextLimit()
 	s.stateMu.Lock()
 	s.lastPromptTokens = frame.Meta.PostTokens
+	s.knownPromptTokens = frame.Meta.PostTokens
 	ctxUsage := s.contextUsageLocked(limit)
 	compactExpires := s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
 	usage := s.lastUsage
@@ -3213,6 +3256,125 @@ func (s *claudeSession) handleCompactBoundary(raw []byte) {
 			CacheExpires: compactExpires,
 		},
 	})
+	s.probeContextUsage()
+}
+
+// probeContextUsage asks Claude Code for its live auto-compact state without
+// waiting; handleControlResponse applies the answer.
+func (s *claudeSession) probeContextUsage() {
+	s.stateMu.Lock()
+	closed := s.closed
+	s.stateMu.Unlock()
+	if s.stdin == nil || closed {
+		return
+	}
+	_ = s.writeJSON(map[string]any{
+		"type":       "control_request",
+		"request_id": "ctx_" + uuid.NewString(),
+		"request":    map[string]any{"subtype": "get_context_usage", "detail": "summary"},
+	})
+}
+
+// applyContextUsageResponse records a get_context_usage answer and emits a
+// ContextUsage when it moves the auto-compact threshold. An answer without
+// isAutoCompactEnabled (an older CLI) leaves the settings estimate in place.
+func (s *claudeSession) applyContextUsageResponse(body json.RawMessage) {
+	var r struct {
+		IsAutoCompactEnabled *bool `json:"isAutoCompactEnabled"`
+		AutoCompactThreshold int64 `json:"autoCompactThreshold"`
+		AutoWindowAhead      int64 `json:"autoWindowAhead"`
+		APIUsage             *struct {
+			InputTokens              int64 `json:"input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		} `json:"apiUsage"`
+	}
+	if json.Unmarshal(body, &r) != nil || r.IsAutoCompactEnabled == nil {
+		return
+	}
+	limit := s.contextLimit()
+	s.stateMu.Lock()
+	s.liveAutoCompact = claudeLiveAutoCompact{
+		known:       true,
+		enabled:     *r.IsAutoCompactEnabled,
+		threshold:   r.AutoCompactThreshold,
+		windowAhead: r.AutoWindowAhead,
+	}
+	// A resumed session knows no prompt size until its first turn, and
+	// SendTurn clears lastPromptTokens before a zero-token command such as
+	// /autocompact. Fall back to the answer's apiUsage or the session's last
+	// known prompt size. Its maxTokens is the compaction window, not the
+	// model's context window, so it is not read.
+	if r.APIUsage != nil {
+		if n := r.APIUsage.InputTokens + r.APIUsage.CacheCreationInputTokens + r.APIUsage.CacheReadInputTokens; n > 0 {
+			s.knownPromptTokens = n
+			if s.lastPromptTokens == 0 {
+				s.lastPromptTokens = n
+			}
+		}
+	}
+	prompt := s.lastPromptTokens
+	if prompt <= 0 {
+		prompt = s.knownPromptTokens
+	}
+	prevHas, prev := s.hasEmittedCompactAt, s.lastEmittedCompactAt
+	if prompt <= 0 || limit <= 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	cu := s.contextUsageForPromptLocked(prompt, limit)
+	if prevHas && cu.CompactAtTokens == prev {
+		s.stateMu.Unlock()
+		return
+	}
+	usage := s.lastUsage
+	compactExpires := s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
+	s.stateMu.Unlock()
+	s.emit(AgentEvent{
+		Kind: EventUsageUpdate,
+		UsageUpdate: &UsageUpdateEvent{
+			Usage:        usage,
+			ContextUsage: cu,
+			CacheExpires: compactExpires,
+		},
+	})
+}
+
+// effectiveCompactAtLocked returns Claude Code's live auto-compact threshold
+// when a get_context_usage answer is known, else the settings estimate.
+// Callers hold stateMu.
+func (s *claudeSession) effectiveCompactAtLocked(limit int64, model string) int64 {
+	live := s.liveAutoCompact
+	if !live.known {
+		return s.cache.compactAt(limit, model)
+	}
+	if !live.enabled {
+		return 0
+	}
+	pct := 0.0
+	if s.cache != nil {
+		pct = s.cache.auto.pctOverride
+	}
+	t := live.threshold
+	// Before turn 1 latches the "auto" window, the threshold still reflects
+	// the full window; autoWindowAhead is the window the turn will latch.
+	if live.windowAhead > 0 && pct == 0 {
+		w := live.windowAhead
+		if limit > 0 && w > limit {
+			w = limit
+		}
+		ahead := max(w-claudeAutoCompactReserveTokens, 0)
+		if t <= 0 || ahead < t {
+			t = ahead
+		}
+	}
+	if t <= 0 {
+		return 0
+	}
+	if limit > 0 && t >= limit {
+		t = max(limit-claudeAutoCompactReserveTokens, 0)
+	}
+	return applyClaudeAutoCompactPct(t, pct)
 }
 
 func (s *claudeSession) mergeAndEmitUsage(u protocol.TokenUsage) protocol.TokenUsage {
