@@ -2108,11 +2108,19 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		st.DarkMode = dark
 		tt.Frame()
-		for _, want := range []string{"Machines & sandboxes", "Local machine", "Remote computers", "Sandbox providers (BYOA/K)", "Managed sandboxes", "boat.dev", "Docker / OrbStack", "Daytona", "Fly Sprites", "E2B"} {
+		for _, want := range []string{"Machines & sandboxes", "Machines", "Local machine", "Hub", "Active hub settings", "Sandbox providers (BYOA/K)", "Managed sandboxes", "boat.dev", "Docker / OrbStack", "Daytona", "Fly Sprites", "E2B"} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v: expected %q in Machines & Sandboxes page; texts=%q", dark, want, tt.Texts())
 			}
 		}
+		for _, absent := range []string{"Active Hub (Control Server)", "Remote computers"} {
+			if tt.HasText(absent) {
+				t.Fatalf("dark=%v: expected legacy %q card to be gone; texts=%q", dark, absent, tt.Texts())
+			}
+		}
+	}
+	if !tt.HasText("No remote machines yet. Add a computer running novad over Tailscale, direct URL, or SSH — any machine can serve as your Hub.") {
+		t.Fatalf("expected empty remote machines hint; texts=%q", tt.Texts())
 	}
 	st.DarkMode = false
 	tt.Frame()
@@ -2364,7 +2372,7 @@ func (m *mockPageHubController) AddAndConnectHub(_ context.Context, params state
 		name = "prod-vps"
 	}
 	prof := state.HubProfileView{
-		ID:       "hub-vps-1",
+		ID:       fmt.Sprintf("hub-vps-%d", len(m.added)),
 		Name:     name,
 		Kind:     "remote",
 		Address:  params.Address,
@@ -2422,66 +2430,99 @@ func (m *mockPageHubController) JoinCurrentHubAsPeer(_ context.Context, _ string
 	}, nil
 }
 
-func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
+func newHubSettingsTester(t *testing.T) (*recordingBackend, *state.AppState, *mockPageHubController, *pages.Pages, *ui.Tester) {
+	t.Helper()
 	bk := newRecordingBackend()
 	st := state.NewAppState(bk)
 	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
 	}
-	hubCtrl := &mockPageHubController{
-		activeID: "local",
-		hubs:     []state.HubProfileView{state.DefaultLocalHubProfile()},
-	}
+	localHub := state.DefaultLocalHubProfile()
+	localHub.HostID = "host-macbook-peer"
+	hubCtrl := &mockPageHubController{activeID: "local", hubs: []state.HubProfileView{localHub}}
 	st.Hubs = hubCtrl
 
 	pg := pages.NewPages()
 	pg.Settings.DevicesFetched = true
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, pg.RouteRenderer())
+	}, 1360, 2200)
+	return bk, st, hubCtrl, pg, tt
+}
+
+func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
+	bk, st, hubCtrl, pg, tt := newHubSettingsTester(t)
 	browseCalled := false
 	pg.OnBrowseFolder = func(onPick func(string)) {
 		browseCalled = true
 		onPick("/Users/mac/should-not-happen")
 	}
 
-	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-	tt := ui.NewTester(func() {
-		shell.RootView(st, pg.RouteRenderer())
-	}, 1360, 2200)
-
-	// 1. Active Hub card renders on top with local daemon active.
-	if !tt.HasText("Active Hub (Control Server)") || !tt.HasText("Local daemon") {
-		t.Fatalf("expected Active Hub card with Local daemon; texts=%q", tt.Texts())
+	// 1. One unified Machines card lists the local machine as the active Hub.
+	for _, want := range []string{"Machines", "Local machine", "Hub", "Connected", "Active hub settings"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in unified Machines card; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, absent := range []string{"Active Hub (Control Server)", "Remote computers", "Use Local machine as Hub", "Pair this MacBook as a peer", "Remove Local machine"} {
+		if _, ok := tt.Find(absent); ok || tt.HasText(absent) {
+			t.Fatalf("expected %q absent while local is the active Hub; texts=%q", absent, tt.Texts())
+		}
 	}
 
-	// 2. Open Connect to VPS form (default: Pair with code), Test, then Connect & Switch.
-	if err := tt.Click("Connect to VPS / Remote Hub"); err != nil {
-		t.Fatalf("click Connect to VPS / Remote Hub: %v", err)
+	// 2. Add machine (Direct / Tailscale, Pair with code): Test never redeems, Add redeems once and registers a peer.
+	if err := tt.Click("Add machine"); err != nil {
+		t.Fatalf("open Add machine form: %v", err)
 	}
 	tt.Frame()
-	pg.Settings.HubDraftAddress.Set("https://vps.tailnet:3773")
-	pg.Settings.HubDraftName.Set("prod-vps")
-	pg.Settings.HubDraftPairingCode.Set("NOVA-1234-5678")
+	if !tt.HasText("Close form") || !tt.HasText("Pair with code") {
+		t.Fatalf("expected open unified Add machine form; texts=%q", tt.Texts())
+	}
+	pg.Settings.MachineDraftAddress.Set("https://vps.tailnet:28480")
+	pg.Settings.MachineDraftName.Set("prod-vps")
+	pg.Settings.MachineDraftPairCode.Set("NOVA-1234-5678")
 	tt.Frame()
 
-	if err := tt.Click("Test hub"); err != nil {
-		t.Fatalf("click Test hub: %v", err)
+	if err := tt.Click("Test machine"); err != nil {
+		t.Fatalf("click Test machine: %v", err)
 	}
 	tt.Frame()
-	if len(hubCtrl.tested) != 1 || hubCtrl.tested[0].Address != "https://vps.tailnet:3773" || hubCtrl.tested[0].PairingCode != "NOVA-1234-5678" {
+	if len(hubCtrl.tested) != 1 || hubCtrl.tested[0].Address != "https://vps.tailnet:28480" || hubCtrl.tested[0].PairingCode != "NOVA-1234-5678" {
 		t.Fatalf("unexpected TestHub calls: %+v", hubCtrl.tested)
 	}
-	if !tt.HasText("Reachable: vps-01") {
-		t.Fatalf("expected inline reachable message; texts=%q", tt.Texts())
+	if !tt.HasText("Reachable: vps-01") || len(hubCtrl.added) != 0 {
+		t.Fatalf("expected inline reachable message without redeeming; added=%+v texts=%q", hubCtrl.added, tt.Texts())
 	}
 
-	if err := tt.Click("Connect & Switch"); err != nil {
-		t.Fatalf("click Connect & Switch: %v", err)
+	// The form heading also reads "Add machine", so click the button's own text.
+	if err := tt.Click("Add"); err != nil {
+		t.Fatalf("click Add: %v", err)
+	}
+	tt.Frame()
+	if len(hubCtrl.added) != 1 {
+		t.Fatalf("expected one AddAndConnectHub call, got %+v", hubCtrl.added)
+	}
+	if got := hubCtrl.added[0]; got.Activate || !got.RegisterPeer || got.PairingCode != "NOVA-1234-5678" || got.Address != "https://vps.tailnet:28480" {
+		t.Fatalf("expected Add to save hub + register peer without activating, got %+v", got)
+	}
+	if st.IsRemoteHub() || bk.hasCall(protocol.MethodHostAdd) {
+		t.Fatalf("Add must not switch hubs or call host.add directly; active=%+v", st.ActiveHub)
+	}
+	if !tt.HasText("prod-vps") || !tt.HasText("Saved") || tt.HasText("Close form") {
+		t.Fatalf("expected saved prod-vps machine row and closed form; texts=%q", tt.Texts())
+	}
+
+	// 3. Use prod-vps as Hub switches to the saved hub.
+	if err := tt.Click("Use prod-vps as Hub"); err != nil {
+		t.Fatalf("click Use prod-vps as Hub: %v", err)
 	}
 	pg.Settings.DevicesFetched = true
 	tt.Frame()
-
-	if len(hubCtrl.added) != 1 || !hubCtrl.added[0].Activate || hubCtrl.added[0].PairingCode != "NOVA-1234-5678" {
-		t.Fatalf("unexpected AddAndConnectHub calls: %+v", hubCtrl.added)
+	if len(hubCtrl.switched) != 1 || hubCtrl.switched[0] != "hub-vps-1" {
+		t.Fatalf("expected SwitchHub(hub-vps-1), got %+v", hubCtrl.switched)
 	}
 	if !st.IsRemoteHub() || st.ActiveHubLabel() != "prod-vps" {
 		t.Fatalf("expected active remote hub prod-vps, got %+v", st.ActiveHub)
@@ -2493,7 +2534,7 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 		t.Fatalf("expected pairing mode option absent when connected to remote hub; texts=%q", tt.Texts())
 	}
 
-	// 3. Pair this MacBook as a peer button appears when connected to VPS hub.
+	// 4. Pair this MacBook as a peer from the Local machine row; the peer merges onto that row.
 	if err := tt.Click("Pair this MacBook as a peer"); err != nil {
 		t.Fatalf("click Pair this MacBook as a peer: %v", err)
 	}
@@ -2504,8 +2545,30 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if _, ok := st.HostByID("host-macbook-peer"); !ok {
 		t.Fatalf("expected MacBook peer host upserted into st.Hosts, got %+v", st.Hosts)
 	}
+	if _, separate := tt.Find("Remove My MacBook"); separate || !tt.HasText("Use Local machine as Hub") || !tt.HasText("darwin/arm64") {
+		t.Fatalf("expected paired MacBook merged onto Local machine row; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Pair this MacBook as a peer"); ok {
+		t.Fatalf("expected Pair as peer hidden once the MacBook is paired")
+	}
+	if err := tt.Click("Unpair Local machine"); err != nil {
+		t.Fatalf("click Unpair Local machine: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodHostRemove) {
+		t.Fatalf("expected host.remove RPC call when unpairing Local machine peer")
+	}
+	if len(hubCtrl.removed) != 0 {
+		t.Fatalf("Unpair Local machine must never call RemoveHub, got %+v", hubCtrl.removed)
+	}
+	if _, ok := st.HostByID("host-macbook-peer"); ok {
+		t.Fatalf("expected MacBook peer removed from st.Hosts after Unpair")
+	}
+	if _, ok := tt.Find("Pair this MacBook as a peer"); !ok {
+		t.Fatalf("expected Pair as peer restored after unpairing Local machine")
+	}
 
-	// 4. Settings -> Projects on a remote VPS hub hides Finder browse; Add
+	// 5. Settings -> Projects on a remote VPS hub hides Finder browse; Add
 	// Project opens the unified modal, where cloning on the hub happens.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
@@ -2528,24 +2591,105 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	st.CloseAddProjectModal()
 	tt.Frame()
 
-	// 5. Switch back to Local machine and Remove saved VPS hub.
+	// 6. Use the Local machine as Hub again, then remove the saved VPS machine.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 	pg.Settings.DevicesFetched = true
 	tt.Frame()
-	if err := tt.Click("Switch to Local machine"); err != nil {
-		t.Fatalf("click Switch to Local machine: %v", err)
+	if err := tt.Click("Use Local machine as Hub"); err != nil {
+		t.Fatalf("click Use Local machine as Hub: %v", err)
 	}
 	pg.Settings.DevicesFetched = true
 	tt.Frame()
-	if len(hubCtrl.switched) != 1 || hubCtrl.switched[0] != "local" || st.IsRemoteHub() {
+	if len(hubCtrl.switched) != 2 || hubCtrl.switched[1] != "local" || st.IsRemoteHub() {
 		t.Fatalf("expected switch back to local hub, switched=%+v active=%+v", hubCtrl.switched, st.ActiveHub)
 	}
-	if err := tt.Click("Remove hub prod-vps"); err != nil {
-		t.Fatalf("click Remove hub prod-vps: %v", err)
+	if err := tt.Click("Remove prod-vps"); err != nil {
+		t.Fatalf("click Remove prod-vps: %v", err)
 	}
 	tt.Frame()
 	if len(hubCtrl.removed) != 1 || hubCtrl.removed[0] != "hub-vps-1" {
 		t.Fatalf("expected RemoveHub(hub-vps-1), got %+v", hubCtrl.removed)
+	}
+	if _, ok := tt.Find("Remove prod-vps"); ok {
+		t.Fatalf("expected prod-vps row gone after removal; texts=%q", tt.Texts())
+	}
+}
+
+func TestSettingsAddMachineAndUseAsHubAndTailscalePairing(t *testing.T) {
+	bk, st, hubCtrl, pg, tt := newHubSettingsTester(t)
+
+	// Tailscale pairing with a hub controller saves the peer as a switchable hub.
+	if err := tt.Click("Discover Tailscale"); err != nil {
+		t.Fatalf("click Discover Tailscale: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Pair linux-box"); err != nil {
+		t.Fatalf("click Pair linux-box: %v", err)
+	}
+	tt.Frame()
+	pg.Settings.TailscalePairCodeDraft.Set("NOVA-PAIR-4242")
+	tt.Frame()
+	if err := tt.Click("Connect linux-box"); err != nil {
+		t.Fatalf("click Connect linux-box: %v", err)
+	}
+	tt.Frame()
+	if len(hubCtrl.added) != 1 {
+		t.Fatalf("expected Tailscale pairing through AddAndConnectHub, got %+v", hubCtrl.added)
+	}
+	if got := hubCtrl.added[0]; got.Name != "linux-box" || got.Address != "http://linux-box.tailnet.ts.net:28480" || got.PairingCode != "NOVA-PAIR-4242" ||
+		got.Transport != protocol.HostTransportTailscale || !got.RegisterPeer || got.Activate {
+		t.Fatalf("unexpected Tailscale AddAndConnectHub params: %+v", got)
+	}
+	if bk.hasCall(protocol.MethodHostAdd) {
+		t.Fatalf("expected no direct host.add when a hub controller is available")
+	}
+	if _, ok := tt.Find("Use linux-box as Hub"); !ok {
+		t.Fatalf("expected paired Tailscale machine to be switchable; texts=%q", tt.Texts())
+	}
+
+	// Bearer-token auth with Add & use as Hub activates the new machine immediately.
+	if err := tt.Click("Add machine"); err != nil {
+		t.Fatalf("open Add machine form: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Bearer token"); err != nil {
+		t.Fatalf("click Bearer token: %v", err)
+	}
+	tt.Frame()
+	pg.Settings.MachineDraftAddress.Set("https://vps2.example:28480")
+	pg.Settings.MachineDraftToken.Set("tok-123")
+	pg.Settings.MachineDraftTokenHeader.Set("X-Nova-Token")
+	tt.Frame()
+	if _, ok := tt.Find("Pairing code"); ok {
+		t.Fatalf("expected pairing code field hidden in Bearer token mode")
+	}
+	if err := tt.Click("Add & use as Hub"); err != nil {
+		t.Fatalf("click Add & use as Hub: %v", err)
+	}
+	tt.Frame()
+	if len(hubCtrl.added) != 2 {
+		t.Fatalf("expected second AddAndConnectHub call, got %+v", hubCtrl.added)
+	}
+	if got := hubCtrl.added[1]; !got.Activate || got.RegisterPeer || got.Token != "tok-123" || got.TokenHeader != "X-Nova-Token" || got.PairingCode != "" {
+		t.Fatalf("unexpected Add & use as Hub params: %+v", got)
+	}
+	if !st.IsRemoteHub() {
+		t.Fatalf("expected remote hub active after Add & use as Hub, got %+v", st.ActiveHub)
+	}
+
+	// An unsaved peer-only machine opens the Add form prefilled instead of switching.
+	st.UpsertHost(protocol.Host{ID: "peer-only", Name: "studio", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportDirect, HTTPURL: "http://studio:28480"})
+	tt.Frame()
+	if err := tt.Click("Use studio as Hub"); err != nil {
+		t.Fatalf("click Use studio as Hub: %v", err)
+	}
+	tt.Frame()
+	if pg.Settings.MachineDraftAddress.Peek() != "http://studio:28480" || pg.Settings.MachineDraftName.Peek() != "studio" ||
+		!tt.HasText("Enter a pairing code or token to use this machine as your Hub.") {
+		t.Fatalf("expected prefilled Add machine form for peer-only machine; texts=%q", tt.Texts())
+	}
+	if len(hubCtrl.switched) != 0 {
+		t.Fatalf("peer-only machine must not call SwitchHub, got %+v", hubCtrl.switched)
 	}
 }
 

@@ -48,8 +48,7 @@ func renderMachinesTab(st *state.AppState, s *Shell) {
 			ui.Column().
 				Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).
 				Children(func() {
-					renderActiveHubSection(st, s)
-					renderRemoteMachinesSection(st)
+					renderMachinesSection(st, s)
 					renderSandboxesSection(st, s)
 					renderAppearanceSection(st)
 					renderMobilePreferencesSection(st, s)
@@ -97,77 +96,106 @@ func statusDot(col style.Color) {
 	ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(col), style.NoShrink(true))
 }
 
-func renderActiveHubSection(st *state.AppState, s *Shell) {
+// renderMachinesSection lists every machine running novad once: the active
+// Hub, other saved hubs it can switch to, and peers registered on the Hub.
+func renderMachinesSection(st *state.AppState, s *Shell) {
 	ui.Dynamic(func() {
 		_ = st.Track(state.DomainConnection, state.DomainData)
 		_ = s.track()
 		p := theme.Current()
-		active := st.ActiveHub
-		if active.ID == "" {
-			active = state.DefaultLocalHubProfile()
-		}
-		hubTitle := nonEmpty(active.Name, st.ActiveHubLabel())
-		var meta []string
-		if active.Address != "" {
-			meta = append(meta, active.Address)
-		}
-		if active.Platform != "" || active.Arch != "" {
-			meta = append(meta, strings.Trim(active.Platform+"/"+active.Arch, "/"))
-		}
-		if active.Version != "" {
-			meta = append(meta, active.Version)
-		}
-
-		connDot, connInk := p.Success, p.Tone(theme.ToneSuccess).Ink
-		connText := "Connected"
-		switch {
-		case st.HubSwitching:
-			connDot, connInk = p.Accent, p.TextMuted
-			connText = "Switching…"
-		case st.Connection == state.ConnReconnecting:
-			connDot, connInk = p.Warning, p.Tone(theme.ToneWarning).Ink
-			connText = "Reconnecting"
-		case st.Connection != state.ConnConnected:
-			connDot, connInk = p.TextFaint, p.TextFaint
-			connText = "Offline"
-		}
-
-		groupSection("mach-sec-hub", "Active hub", "", func() {
-			GroupRow("mach-active-hub", GroupRowSpec{
-				Leading:  func() { statusDot(connDot) },
-				Title:    hubTitle,
-				Subtitle: strings.Join(meta, " · "),
-				Trailing: func() { Label(Meta, connText, connInk).Style(style.SingleLine(true), style.NoShrink(true)) },
-				Static:   true,
-			})
-
-			for _, h := range st.SavedHubs {
-				hub := h
-				if hub.ID == active.ID {
-					continue
+		groupSection("mach-sec-machines", "Machines", "", func() {
+			for _, entry := range state.UnifiedMachines(st) {
+				e := entry
+				var meta []string
+				if e.Address != "" {
+					meta = append(meta, e.Address)
 				}
-				switchTo := func() {
-					mygo.Haptics.Selection()
-					switchHub(st, s, hub.ID)
+				if plat := strings.Trim(e.Platform+"/"+e.Arch, "/"); plat != "" {
+					meta = append(meta, plat)
 				}
-				GroupRow("mach-saved-hub-"+hub.ID, GroupRowSpec{
-					Leading:  func() { IconTile("externaldrive", nil) },
-					Title:    nonEmpty(hub.Name, hub.ID),
-					Subtitle: nonEmpty(hub.Address, hub.Hostname),
-					Trailing: func() {
-						Button("mach-switch-hub-"+hub.ID, ButtonSpec{
-							Variant:     ButtonTonal,
-							Compact:     true,
-							Label:       "Switch",
-							AccessLabel: "Switch to " + nonEmpty(hub.Name, hub.ID),
-						}).OnClick(switchTo)
-					},
-				}).OnClick(switchTo)
+				if e.Version != "" {
+					meta = append(meta, e.Version)
+				}
+				if e.LatencyMs > 0 {
+					meta = append(meta, fmt.Sprintf("%dms", e.LatencyMs))
+				}
+				subtitle := strings.Join(meta, " · ")
+
+				switch {
+				case e.IsActiveHub:
+					connDot, connInk, connText := mobileHubConnDisplay(st, p)
+					GroupRow("mach-row-"+e.Key, GroupRowSpec{
+						Leading:  func() { statusDot(connDot) },
+						Title:    e.Name,
+						Subtitle: subtitle,
+						Trailing: func() { Label(Meta, "Hub · "+connText, connInk).Style(style.SingleLine(true), style.NoShrink(true)) },
+						Static:   true,
+					})
+				case e.CanSetHub:
+					useHub := func() {
+						mygo.Haptics.Selection()
+						if e.HubID != "" {
+							switchHub(st, s, e.HubID)
+							return
+						}
+						s.HubURL = e.Address
+						s.HubName = e.Name
+						s.HubPairingCode = ""
+						s.HubToken = ""
+						s.HubTokenHeader = ""
+						if s.hubURLSig != nil {
+							s.hubURLSig.Set(e.Address)
+						}
+						if s.hubNameSig != nil {
+							s.hubNameSig.Set(e.Name)
+						}
+						if s.hubCodeSig != nil {
+							s.hubCodeSig.Set("")
+						}
+						if s.hubTokenSig != nil {
+							s.hubTokenSig.Set("")
+						}
+						s.HubStatusMsg = "Enter a pairing code or token to use this machine as your Hub."
+						s.HubStatusIsErr = false
+						s.HubPairSheetOpen = true
+						s.hubPairSheetSig.Set(true)
+						s.touch()
+					}
+					leading := func() { IconTile("externaldrive", nil) }
+					if e.Host != nil {
+						dotCol, _ := hostStatusColor(p, e.Status)
+						leading = func() { statusDot(dotCol) }
+					}
+					GroupRow("mach-row-"+e.Key, GroupRowSpec{
+						Leading:  leading,
+						Title:    e.Name,
+						Subtitle: subtitle,
+						Trailing: func() {
+							Button("mach-use-hub-"+e.Key, ButtonSpec{
+								Variant:     ButtonTonal,
+								Compact:     true,
+								Label:       "Use as Hub",
+								AccessLabel: "Use " + e.Name + " as Hub",
+							}).OnClick(useHub)
+						},
+					}).OnClick(useHub)
+				default:
+					dotCol, ink := hostStatusColor(p, e.Status)
+					GroupRow("mach-row-"+e.Key, GroupRowSpec{
+						Leading:  func() { statusDot(dotCol) },
+						Title:    e.Name,
+						Subtitle: subtitle,
+						Trailing: func() {
+							Label(Meta, hostStatusLabel(e.Status), ink).Style(style.SingleLine(true), style.NoShrink(true))
+						},
+						Static: true,
+					})
+				}
 			}
 
-			GroupRow("mach-connect-new-hub", GroupRowSpec{
+			GroupRow("mach-add-machine", GroupRowSpec{
 				Leading:  func() { IconTile("plus", nil) },
-				Title:    "Connect new hub",
+				Title:    "Add machine",
 				Subtitle: "Pair with NOVA-XXXX-XXXX code or URL + Token",
 				Chevron:  true,
 			}).OnClick(func() {
@@ -182,48 +210,17 @@ func renderActiveHubSection(st *state.AppState, s *Shell) {
 	})
 }
 
-func renderRemoteMachinesSection(st *state.AppState) {
-	ui.Dynamic(func() {
-		_ = st.Track(state.DomainConnection, state.DomainData)
-		p := theme.Current()
-		groupSection("mach-sec-hosts", "Remote machines", "", func() {
-			if len(st.Hosts) == 0 {
-				GroupRow("mach-hosts-empty", GroupRowSpec{
-					Leading:  func() { statusDot(p.Success) },
-					Title:    st.ActiveHubLabel(),
-					Subtitle: "Primary hub host",
-					Static:   true,
-				})
-				return
-			}
-			for _, host := range st.Hosts {
-				h := host
-				dotCol, ink := hostStatusColor(p, h.Status)
-				var parts []string
-				if h.Platform != "" || h.Arch != "" {
-					parts = append(parts, strings.Trim(h.Platform+"/"+h.Arch, "/"))
-				}
-				if h.ActiveRuns > 0 {
-					parts = append(parts, fmt.Sprintf("%d active", h.ActiveRuns))
-				}
-				if h.LatencyMs > 0 {
-					parts = append(parts, fmt.Sprintf("%dms", h.LatencyMs))
-				}
-				if len(parts) == 0 && h.Address != "" {
-					parts = append(parts, h.Address)
-				}
-				GroupRow("mach-host-"+h.ID, GroupRowSpec{
-					Leading:  func() { statusDot(dotCol) },
-					Title:    nonEmpty(h.Name, nonEmpty(h.Hostname, h.ID)),
-					Subtitle: strings.Join(parts, " · "),
-					Trailing: func() {
-						Label(Meta, hostStatusLabel(h.Status), ink).Style(style.SingleLine(true), style.NoShrink(true))
-					},
-					Static: true,
-				})
-			}
-		})
-	})
+func mobileHubConnDisplay(st *state.AppState, p theme.Palette) (dot, ink style.Color, text string) {
+	switch {
+	case st.HubSwitching:
+		return p.Accent, p.TextMuted, "Switching…"
+	case st.Connection == state.ConnReconnecting:
+		return p.Warning, p.Tone(theme.ToneWarning).Ink, "Reconnecting"
+	case st.Connection != state.ConnConnected:
+		return p.TextFaint, p.TextFaint, "Offline"
+	default:
+		return p.Success, p.Tone(theme.ToneSuccess).Ink, "Connected"
+	}
 }
 
 func mobileLinkedCaptainForSandbox(st *state.AppState, sb protocol.SandboxInstance) (protocol.Thread, bool) {
@@ -642,7 +639,7 @@ func renderMobilePreferencesSection(st *state.AppState, s *Shell) {
 func renderHubPairSheet(st *state.AppState, s *Shell) {
 	Sheet(s.hubPairSheetSig, SheetSpec{
 		Detents: []float32{0.72, 0.92},
-		Title:   "Connect new hub",
+		Title:   "Add machine",
 	}, func() {
 		ui.ScrollView().Key("mobile-hub-sheet-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin)).Children(func() {

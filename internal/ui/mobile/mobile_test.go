@@ -3526,3 +3526,60 @@ func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
 		t.Errorf("static effects detected: %v", got)
 	}
 }
+
+func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
+	be := &mockMobileBackend{}
+	vps := state.HubProfileView{ID: "hub-vps-1", Name: "Prod VPS", Kind: "remote", Address: "https://vps.tailnet:3773", Platform: "linux", Arch: "amd64"}
+	box := state.HubProfileView{ID: "hub-box", Name: "Build box", Kind: "remote", Address: "http://box.lan:28480"}
+	hubs := &mockMobileHubs{saved: []state.HubProfileView{vps, box}, activeID: vps.ID}
+	st := seededAppState(be, hubs)
+	st.ApplyHubProfiles(hubs.saved, hubs.activeID)
+	st.Hosts = append(st.Hosts,
+		protocol.Host{ID: "peer-box", Name: "box peer", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, HTTPURL: "http://BOX.lan:28480/"},
+		protocol.Host{ID: "peer-direct", Name: "tail-peer", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusOnline, HTTPURL: "http://tail-peer.ts.net:28480"},
+		protocol.Host{ID: "peer-ssh", Name: "ssh-runner", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH, Status: protocol.HostStatusError},
+	)
+	sh := NewShell()
+	sh.ActiveTab = TabMachines
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+	tt := newPhoneTester(st, sh)
+
+	for _, want := range []string{"Machines", "Prod VPS", "Hub · Connected", "Build box", "tail-peer", "ssh-runner", "Error", "Add machine"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in unified mobile Machines section; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, absent := range []string{"Active hub", "Remote machines", "box peer", "Local machine"} {
+		if tt.HasExactText(absent) {
+			t.Fatalf("expected %q absent (legacy section, merged peer, or synthesized local); texts=%q", absent, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("Use ssh-runner as Hub"); ok {
+		t.Fatalf("SSH-only peer must not be switchable")
+	}
+
+	sh.HubToken = "stale-secret-token"
+	sh.HubPairingCode = "NOVA-OLD1-2222"
+	sh.HubTokenHeader = "X-Old-Token"
+	tapByLabel(t, tt, "Use tail-peer as Hub")
+	if !sh.HubPairSheetOpen || sh.HubURL != "http://tail-peer.ts.net:28480" || sh.HubName != "tail-peer" {
+		t.Fatalf("tapping Use as Hub on unsaved peer must prefill pair sheet: open=%v url=%q name=%q", sh.HubPairSheetOpen, sh.HubURL, sh.HubName)
+	}
+	if sh.HubToken != "" || sh.HubPairingCode != "" || sh.HubTokenHeader != "" {
+		t.Fatalf("tapping Use as Hub must clear stale credentials: tok=%q code=%q hdr=%q", sh.HubToken, sh.HubPairingCode, sh.HubTokenHeader)
+	}
+
+	sh2 := NewShell()
+	sh2.ActiveTab = TabMachines
+	sh2.MachinesFetched = true
+	sh2.HubsFetched = true
+	tt2 := newPhoneTester(st, sh2)
+	tapByLabel(t, tt2, "Use Build box as Hub")
+	if len(hubs.switched) != 1 || hubs.switched[0] != "hub-box" {
+		t.Fatalf("expected SwitchHub(hub-box), got %+v", hubs.switched)
+	}
+	if st.ActiveHub.ID != "hub-box" {
+		t.Fatalf("expected Build box active after switch, got %+v", st.ActiveHub)
+	}
+}

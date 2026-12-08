@@ -97,13 +97,6 @@ type settingsPageState struct {
 
 	// Machines & Sandboxes ("devices")
 	HubsFetched             bool
-	ShowConnectHub          *ui.Signal[bool]
-	ConnectHubMode          *ui.Signal[int] // 0=Pair with code (default), 1=URL + Token
-	HubDraftAddress         *ui.Signal[string]
-	HubDraftPairingCode     *ui.Signal[string]
-	HubDraftToken           *ui.Signal[string]
-	HubDraftTokenHeader     *ui.Signal[string]
-	HubDraftName            *ui.Signal[string]
 	HubActionBusy           *ui.Signal[bool]
 	HubStatusMessage        *ui.Signal[string]
 	HubStatusIsError        *ui.Signal[bool]
@@ -123,13 +116,15 @@ type settingsPageState struct {
 	TailscalePairCodeDraft  *ui.Signal[string]
 	TailscalePairingBusyID  *ui.Signal[string]
 	ShowAddMachine          *ui.Signal[bool]
-	AddMachineMode          *ui.Signal[int] // 0=SSH, 1=Direct / Tailscale
+	AddMachineMode          *ui.Signal[int] // 0=Direct / Tailscale, 1=SSH
+	MachineAuthMode         *ui.Signal[int] // 0=Pair with code, 1=Bearer token
 	MachineDraftName        *ui.Signal[string]
 	MachineDraftSSHTarget   *ui.Signal[string]
 	MachineDraftSSHPort     *ui.Signal[string]
 	MachineDraftRemotePort  *ui.Signal[string]
 	MachineDraftAddress     *ui.Signal[string]
 	MachineDraftToken       *ui.Signal[string]
+	MachineDraftTokenHeader *ui.Signal[string]
 	MachineDraftPairCode    *ui.Signal[string]
 	HostBusyID              string
 	HostTestResults         map[string]protocol.HostTestResult
@@ -190,13 +185,6 @@ func newSettingsPageState() settingsPageState {
 		EditingStateName:        ui.NewSignal(""),
 		SelectedDayIdx:          ui.NewSignal(-1),
 		usageRev:                ui.NewSignal(0),
-		ShowConnectHub:          ui.NewSignal(false),
-		ConnectHubMode:          ui.NewSignal(0),
-		HubDraftAddress:         ui.NewSignal(""),
-		HubDraftPairingCode:     ui.NewSignal(""),
-		HubDraftToken:           ui.NewSignal(""),
-		HubDraftTokenHeader:     ui.NewSignal(""),
-		HubDraftName:            ui.NewSignal(""),
 		HubActionBusy:           ui.NewSignal(false),
 		HubStatusMessage:        ui.NewSignal(""),
 		HubStatusIsError:        ui.NewSignal(false),
@@ -209,12 +197,14 @@ func newSettingsPageState() settingsPageState {
 		TailscalePairingBusyID:  ui.NewSignal(""),
 		ShowAddMachine:          ui.NewSignal(false),
 		AddMachineMode:          ui.NewSignal(0),
+		MachineAuthMode:         ui.NewSignal(0),
 		MachineDraftName:        ui.NewSignal(""),
 		MachineDraftSSHTarget:   ui.NewSignal(""),
 		MachineDraftSSHPort:     ui.NewSignal(""),
 		MachineDraftRemotePort:  ui.NewSignal(""),
 		MachineDraftAddress:     ui.NewSignal(""),
 		MachineDraftToken:       ui.NewSignal(""),
+		MachineDraftTokenHeader: ui.NewSignal(""),
 		MachineDraftPairCode:    ui.NewSignal(""),
 		HostTestResults:         make(map[string]protocol.HostTestResult),
 		ExpandedSandboxProvider: ui.NewSignal(protocol.SandboxProviderID("")),
