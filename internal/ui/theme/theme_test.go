@@ -199,22 +199,28 @@ func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
 }
 
 func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
-	if theme.DefaultThemePresetID != "glitched" {
-		t.Fatalf("DefaultThemePresetID = %q, want %q", theme.DefaultThemePresetID, "glitched")
+	if theme.DefaultThemePresetID != "glitched-dark" {
+		t.Fatalf("DefaultThemePresetID = %q, want %q", theme.DefaultThemePresetID, "glitched-dark")
 	}
-	if len(theme.BuiltInPresets) == 0 || theme.BuiltInPresets[0].ID != "glitched" {
-		t.Fatalf("expected BuiltInPresets[0] to be %q, got %+v", "glitched", theme.BuiltInPresets)
+	if theme.DefaultLightThemePresetID != "glitched-light" {
+		t.Fatalf("DefaultLightThemePresetID = %q, want %q", theme.DefaultLightThemePresetID, "glitched-light")
+	}
+	if got := theme.DefaultPresetID(true); got != "glitched-dark" {
+		t.Fatalf("DefaultPresetID(true) = %q, want glitched-dark", got)
+	}
+	if got := theme.DefaultPresetID(false); got != "glitched-light" {
+		t.Fatalf("DefaultPresetID(false) = %q, want glitched-light", got)
 	}
 	defPreset, ok := theme.FindBuiltInPreset(theme.DefaultThemePresetID)
 	if !ok {
-		t.Fatal("missing default glitched preset")
+		t.Fatal("missing default glitched-dark preset")
 	}
-	if defPreset.Name != "Glitched" || defPreset.Appearance != "dark" ||
+	if defPreset.Name != "Glitched Dark" || defPreset.Appearance != "dark" ||
 		defPreset.AccentHex != "#8B7CF6" || defPreset.SurfaceHex != "#17171B" || defPreset.BgHex != "#111114" {
 		t.Fatalf("unexpected default glitched preset: %+v", defPreset)
 	}
 
-	for _, id := range []string{"glitched", "glitched-dark", "glitched-light", "emerald-pine", "amber-studio", "rose-quartz", "violet-dusk"} {
+	for _, id := range []string{"glitched", " Glitched ", "glitched-dark", "glitched-light", "emerald-pine", "amber-studio", "rose-quartz", "violet-dusk"} {
 		if _, ok := theme.FindBuiltInPreset(id); !ok {
 			t.Fatalf("expected built-in preset %q to exist", id)
 		}

@@ -1803,7 +1803,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if tt.HasText("Default (Glitched)") {
 		t.Fatalf("expected implicit Glitched card without 'Default (Glitched)' label; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Themes") || !tt.HasText("Glitched") || !tt.HasText("Forest Pine") || !tt.HasText("Custom") {
+	if !tt.HasText("Themes") || !tt.HasText("Glitched Dark") || !tt.HasText("Glitched Light") || !tt.HasText("Forest Pine") || !tt.HasText("Custom") {
 		t.Fatalf("expected Themes preset cards in Settings -> Appearance; texts=%q", tt.Texts())
 	}
 	beforeSettings := len(bk.updateSettings)
@@ -2558,19 +2558,19 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatal("expected settings.theme.upsert RPC call for custom theme")
 	}
 
-	// Clicking Glitched default theme card restores the default panel #111114 + #8B7CF6 and collapses Custom panel.
-	if err := tt.Click("Glitched"); err != nil {
-		t.Fatalf("click Glitched theme card: %v", err)
+	// Clicking Glitched Dark default theme card restores the default panel #111114 + #8B7CF6 and collapses Custom panel.
+	if err := tt.Click("Glitched Dark"); err != nil {
+		t.Fatalf("click Glitched Dark theme card: %v", err)
 	}
 	tt.Frame()
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default restored without custom overrides, got id=%q bg=%v surf=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.SurfaceColor)
 	}
 	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") || capturedPal.Accent != s.Hex("#8b7cf6") {
-		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
+		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched Dark, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
 	}
 	if pg.Settings.CustomThemeOpen.Peek() {
-		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched preset")
+		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched Dark preset")
 	}
 
 	// Re-apply Forest Pine, then verify Reset to default button appears and clears custom theme overrides.
