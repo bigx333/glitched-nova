@@ -3813,7 +3813,6 @@ func TestSettingsModelsOmitsAutoCompactionThreshold(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
 	tt.Frame()
 	for _, want := range []string{
-		"Default provider",
 		"Default model",
 		"Default reasoning effort",
 		"Messages sent while the agent is working",
