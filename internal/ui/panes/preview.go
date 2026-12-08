@@ -1061,6 +1061,21 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 			paneErrorBanner(ps.errMsg)
 		})
 
+		ui.DynamicOn(ps.activeURL.Get, func(rawURL string) {
+			if st == nil || st.VisualRuntime == nil {
+				return
+			}
+			tok := visuals.ExtractTokenFromURL(rawURL)
+			if tok == "" {
+				return
+			}
+			visuals.RenderActionConfirmBar("prev-vis-confirm-"+key, st.VisualRuntime.PendingActionFor(tok), func(*visuals.PendingBridgeAction) {
+				st.VisualRuntime.ConfirmPendingAction(tok)
+			}, func() {
+				st.VisualRuntime.DismissPendingAction(tok)
+			})
+		})
+
 		// Persistent WebView or headless/empty placeholder
 		ui.DynamicOn(func() string {
 			u := ps.activeURL.Get()

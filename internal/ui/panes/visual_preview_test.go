@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -76,8 +78,16 @@ func TestAgentBrowserRoutesInternalVisualPreviewWithoutExposingPublicTool(t *tes
 }
 
 func TestPanePreviewSupportsNovaVisualScheme(t *testing.T) {
+	var openedFile string
+	var openedLine int
 	st := state.NewAppState(nil)
-	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{
+		Actions: visuals.HostActions{
+			OpenFile: func(_ string, path string, line int) {
+				openedFile, openedLine = path, line
+			},
+		},
+	})
 	defer rt.Close()
 	st.VisualRuntime = rt
 
@@ -110,5 +120,40 @@ func TestPanePreviewSupportsNovaVisualScheme(t *testing.T) {
 	}
 	if tt.HasText("No listening dev servers detected") {
 		t.Fatalf("did not expect localhost ports strip for novavisual:// preview; texts=%q", tt.Texts())
+	}
+
+	// Side-pane bridge action requires explicit native confirmation inside PanePreview.
+	tok := visuals.ExtractTokenFromURL(tab.Path)
+	if tok == "" {
+		t.Fatalf("expected capability token in %q", tab.Path)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"token":         tok,
+		"type":          "open_file",
+		"path":          "internal/ui/panes/preview.go",
+		"line":          99,
+		"userActivated": true,
+	})
+	rec := httptest.NewRecorder()
+	rt.Protocol.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, visuals.Scheme+"://v/vis_side_1/bridge", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("side-pane POST /bridge status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	tt.Frame()
+	if openedFile != "" {
+		t.Fatalf("side-pane open_file executed before native confirmation: %q", openedFile)
+	}
+	if !tt.HasText("internal/ui/panes/preview.go:99") {
+		t.Fatalf("expected open_file confirmation bar inside PanePreview; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Open file"); err != nil {
+		t.Fatalf("click Open file in PanePreview: %v", err)
+	}
+	tt.Frame()
+	if openedFile != "internal/ui/panes/preview.go" || openedLine != 99 {
+		t.Fatalf("confirmed side-pane OpenFile = (%q, %d), want (internal/ui/panes/preview.go, 99)", openedFile, openedLine)
+	}
+	if tt.HasText("internal/ui/panes/preview.go:99") {
+		t.Fatalf("expected side-pane confirmation bar cleared after confirmation; texts=%q", tt.Texts())
 	}
 }

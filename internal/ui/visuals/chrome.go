@@ -183,25 +183,19 @@ func renderSourcePanel(key string, spec VisualChromeSpec, actions HostActions) {
 	})
 }
 
-// RenderPromptConfirmBar displays a native inline confirmation strip whenever
-// an embedded HTML page or confirmed widget button requests sending a prompt.
-func RenderPromptConfirmBar(key string, pending *ui.Signal[*PendingPromptAction], onConfirm func(*PendingPromptAction), onDismiss func()) ui.Element {
-	return ui.Box().Key(key).Style(s.Width(s.Fill)).Children(func() {
+// RenderActionConfirmBar displays a native inline confirmation strip whenever
+// an untrusted HTML page (or a confirmed widget button) requests a privileged
+// host action: send_prompt, open_link, open_file, or copy.
+func RenderActionConfirmBar(key string, pending *ui.Signal[*PendingBridgeAction], onConfirm func(*PendingBridgeAction), onDismiss func()) ui.Element {
+	return ui.Box().Key(key).Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
 		if pending == nil {
 			return
 		}
-		ui.DynamicOn(pending.Get, func(act *PendingPromptAction) {
+		ui.DynamicOn(pending.Get, func(act *PendingBridgeAction) {
 			if act == nil {
 				return
 			}
-			preview := strings.Join(strings.Fields(act.Prompt), " ")
-			if len(preview) > 140 {
-				preview = preview[:137] + "..."
-			}
-			prefix := "Send to agent: "
-			if act.Label != "" {
-				prefix = act.Label + ": "
-			}
+			message, confirmLabel := actionConfirmPresentation(act)
 			ui.Row().Key(key+"-bar").Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
@@ -213,16 +207,16 @@ func RenderPromptConfirmBar(key string, pending *ui.Signal[*PendingPromptAction]
 				s.BorderColor(func() s.Color { return theme.Current().Accent }),
 				s.Radius(0, theme.ControlRadius, theme.ControlRadius, 0),
 			).Children(func() {
-				theme.Small.Apply(ui.Text(prefix+preview)).Style(
+				theme.Small.Apply(ui.Text(message)).Style(
 					s.Grow(1),
 					s.Shrink(1),
 					s.TextColor(func() s.Color { return theme.Current().Text }),
 				)
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
-					theme.Button(key+"-send", theme.ButtonSpec{
+					theme.Button(key+"-confirm", theme.ButtonSpec{
 						Variant: theme.ButtonPrimary,
 						Size:    theme.SizeCompact,
-						Label:   "Send",
+						Label:   confirmLabel,
 					}).OnClick(func() {
 						if onConfirm != nil {
 							onConfirm(act)
@@ -241,6 +235,59 @@ func RenderPromptConfirmBar(key string, pending *ui.Signal[*PendingPromptAction]
 			})
 		})
 	})
+}
+
+func actionConfirmPresentation(act *PendingBridgeAction) (message string, confirmLabel string) {
+	summary := strings.TrimSpace(act.Summary)
+	switch act.Type {
+	case "open_link":
+		if summary == "" {
+			summary = strings.TrimSpace(act.URL)
+		}
+		prefix := "Open external link: "
+		if act.Label != "" {
+			prefix = act.Label + ": "
+		}
+		return prefix + compactPreview(summary, 140), "Open link"
+	case "open_file":
+		if summary == "" {
+			summary = strings.TrimSpace(act.Path)
+			if act.Line > 0 {
+				summary = fmt.Sprintf("%s:%d", summary, act.Line)
+			}
+		}
+		prefix := "Open file: "
+		if act.Label != "" {
+			prefix = act.Label + ": "
+		}
+		return prefix + compactPreview(summary, 140), "Open file"
+	case "copy":
+		if summary == "" {
+			summary = act.Text
+		}
+		prefix := "Copy to clipboard: "
+		if act.Label != "" {
+			prefix = act.Label + ": "
+		}
+		return prefix + compactPreview(summary, 140), "Copy"
+	default:
+		if summary == "" {
+			summary = act.Prompt
+		}
+		prefix := "Send to agent: "
+		if act.Label != "" {
+			prefix = act.Label + ": "
+		}
+		return prefix + compactPreview(summary, 140), "Send"
+	}
+}
+
+func compactPreview(raw string, maxLen int) string {
+	preview := strings.Join(strings.Fields(raw), " ")
+	if maxLen > 3 && len(preview) > maxLen {
+		return preview[:maxLen-3] + "..."
+	}
+	return preview
 }
 
 // LightboxMode identifies what kind of visual content the fullscreen lightbox shows.
@@ -609,13 +656,13 @@ func RenderHTMLBody(key string, entry *LiveEntry, pool *Pool) ui.Element {
 				renderEvictedPoster(key+"-poster", entry, pool)
 			})
 		})
-		RenderPromptConfirmBar(key+"-confirm", entry.PendingPrompt, func(act *PendingPromptAction) {
+		RenderActionConfirmBar(key+"-confirm", entry.PendingAction, func(act *PendingBridgeAction) {
 			if pool != nil {
-				pool.ConfirmPendingPrompt(act.VisualID)
+				pool.ConfirmAction(act.VisualID)
 			}
 		}, func() {
 			if pool != nil {
-				pool.DismissPendingPrompt(entry.VisualID)
+				pool.DismissAction(entry.VisualID)
 			}
 		})
 	})

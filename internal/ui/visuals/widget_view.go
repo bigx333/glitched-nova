@@ -25,11 +25,9 @@ func RenderWidget(key string, spec visual.WidgetSpec, ws *WidgetState, p theme.P
 	pal := resolvePalette(p)
 	return ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
 		renderWidgetNode(key+"-root", spec.Root, ws, pal, threadID, actions)
-		RenderPromptConfirmBar(key+"-confirm", ws.PendingConfirm, func(act *PendingPromptAction) {
+		RenderActionConfirmBar(key+"-confirm", ws.PendingConfirm, func(act *PendingBridgeAction) {
 			ws.PendingConfirm.Set(nil)
-			if actions.SendPrompt != nil {
-				actions.SendPrompt(act.ThreadID, act.Prompt)
-			}
+			executePendingBridgeAction(act, actions)
 		}, func() {
 			ws.PendingConfirm.Set(nil)
 		})
@@ -665,10 +663,12 @@ func executeWidgetAction(act *visual.Action, ws *WidgetState, threadID string, a
 			return
 		}
 		if act.Confirm {
-			ws.PendingConfirm.Set(&PendingPromptAction{
+			ws.PendingConfirm.Set(&PendingBridgeAction{
+				Type:     "send_prompt",
 				ThreadID: threadID,
 				VisualID: ws.visualID,
 				Prompt:   prompt,
+				Summary:  prompt,
 			})
 			return
 		}

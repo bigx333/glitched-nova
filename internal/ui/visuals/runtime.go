@@ -45,6 +45,11 @@ type lightboxWidgetTarget struct {
 	state    *WidgetState
 }
 
+type tokenPendingSlot struct {
+	sig     *ui.Signal[*PendingBridgeAction]
+	current *PendingBridgeAction
+}
+
 // Runtime coordinates Nova's generative UI runtime across inline timeline
 // widgets, pooled inline HTML WebViews, side-pane previews, offscreen
 // html_preview captures, image galleries, and the fullscreen lightbox.
@@ -65,6 +70,7 @@ type Runtime struct {
 	closed       bool
 	chromeStates map[string]*ChromeState
 	externalWVs  map[string]WebViewHandle
+	tokenPending map[string]*tokenPendingSlot
 
 	sourceLRU     *lruCache[cachedSource]
 	sourceLoading map[string]bool
@@ -124,6 +130,7 @@ func NewRuntime(cfg RuntimeConfig) *Runtime {
 		palette:       initialPal,
 		chromeStates:  make(map[string]*ChromeState),
 		externalWVs:   make(map[string]WebViewHandle),
+		tokenPending:  make(map[string]*tokenPendingSlot),
 		sourceLRU:     newLRUCache[cachedSource](defaultMaxSourceCacheEntries),
 		sourceLoading: make(map[string]bool),
 		sourceRev:     ui.NewSignal(uint64(0)),
@@ -136,10 +143,146 @@ func NewRuntime(cfg RuntimeConfig) *Runtime {
 }
 
 func (rt *Runtime) handleBridgeEvent(ev BridgeEvent) {
-	if rt == nil || rt.Pool == nil {
+	if rt == nil {
 		return
 	}
-	rt.Pool.HandleBridgeEvent(ev)
+	switch ev.Type {
+	case "send_prompt", "open_link", "open_file", "copy":
+		if ev.Token != "" && (rt.Pool == nil || !rt.Pool.MatchesToken(ev.VisualID, ev.Token)) {
+			if pending := pendingActionFromBridgeEvent(ev); pending != nil {
+				rt.setPendingTokenAction(ev.Token, pending)
+			}
+			return
+		}
+		if rt.Pool != nil {
+			rt.Pool.HandleBridgeEvent(ev)
+		}
+	default:
+		if rt.Pool != nil {
+			rt.Pool.HandleBridgeEvent(ev)
+		}
+	}
+}
+
+// PendingActionFor returns the reactive pending-action signal bound to a
+// non-inline HTML surface capability token (side pane, lightbox, or mobile sheet).
+func (rt *Runtime) PendingActionFor(token string) *ui.Signal[*PendingBridgeAction] {
+	if rt == nil || token == "" {
+		return nil
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if slot, ok := rt.tokenPending[token]; ok {
+		return slot.sig
+	}
+	slot := &tokenPendingSlot{
+		sig: ui.NewSignal[*PendingBridgeAction](nil),
+	}
+	rt.tokenPending[token] = slot
+	return slot.sig
+}
+
+func (rt *Runtime) setPendingTokenAction(token string, pending *PendingBridgeAction) {
+	if rt == nil || token == "" {
+		return
+	}
+	rt.mu.Lock()
+	if rt.closed {
+		rt.mu.Unlock()
+		return
+	}
+	slot, ok := rt.tokenPending[token]
+	if !ok {
+		slot = &tokenPendingSlot{
+			sig: ui.NewSignal[*PendingBridgeAction](nil),
+		}
+		rt.tokenPending[token] = slot
+	}
+	slot.current = pending
+	onUI := rt.onUI
+	rt.mu.Unlock()
+
+	dispatchUI(onUI, func() {
+		rt.mu.Lock()
+		cur := slot.current
+		rt.mu.Unlock()
+		slot.sig.Set(cur)
+	})
+}
+
+// ConfirmPendingAction executes and clears the pending bridge action queued for token.
+func (rt *Runtime) ConfirmPendingAction(token string) {
+	if rt == nil || token == "" {
+		return
+	}
+	rt.mu.Lock()
+	slot := rt.tokenPending[token]
+	if slot == nil {
+		rt.mu.Unlock()
+		return
+	}
+	pending := slot.current
+	slot.current = nil
+	onUI := rt.onUI
+	actions := rt.Actions
+	rt.mu.Unlock()
+
+	if pending == nil {
+		pending = slot.sig.Peek()
+	}
+	if pending == nil {
+		return
+	}
+	dispatchUI(onUI, func() {
+		rt.mu.Lock()
+		cur := slot.current
+		rt.mu.Unlock()
+		slot.sig.Set(cur)
+	})
+	executePendingBridgeAction(pending, actions)
+}
+
+// DismissPendingAction clears the pending bridge action queued for token without executing it.
+func (rt *Runtime) DismissPendingAction(token string) {
+	if rt == nil || token == "" {
+		return
+	}
+	rt.mu.Lock()
+	slot := rt.tokenPending[token]
+	if slot == nil {
+		rt.mu.Unlock()
+		return
+	}
+	slot.current = nil
+	onUI := rt.onUI
+	rt.mu.Unlock()
+
+	dispatchUI(onUI, func() {
+		rt.mu.Lock()
+		cur := slot.current
+		rt.mu.Unlock()
+		slot.sig.Set(cur)
+	})
+}
+
+func (rt *Runtime) clearPendingToken(token string) {
+	if rt == nil || token == "" {
+		return
+	}
+	rt.mu.Lock()
+	slot, ok := rt.tokenPending[token]
+	if ok {
+		delete(rt.tokenPending, token)
+		slot.current = nil
+	}
+	onUI := rt.onUI
+	rt.mu.Unlock()
+
+	if ok && slot != nil {
+		dispatchUI(onUI, func() {
+			slot.sig.Set(nil)
+		})
+	}
 }
 
 // AttachWindow connects win's WebView factory and win.Update dispatcher to the
@@ -298,6 +441,7 @@ func (rt *Runtime) ReleaseExternalWebView(token string) {
 	rt.mu.Lock()
 	delete(rt.externalWVs, token)
 	rt.mu.Unlock()
+	rt.clearPendingToken(token)
 	if rt.Protocol != nil {
 		rt.Protocol.UnregisterView(token)
 	}
@@ -311,6 +455,12 @@ func ExtractVisualToken(rawURL string) string {
 		return ""
 	}
 	return strings.TrimSpace(u.Query().Get("t"))
+}
+
+// ExtractTokenFromURL extracts the capability token query parameter ("t") from a
+// novavisual:// URL, returning "" for non-matching URLs.
+func ExtractTokenFromURL(rawURL string) string {
+	return ExtractVisualToken(rawURL)
 }
 
 // ChromeStateFor returns a persistent ChromeState retained across virtualized
@@ -463,8 +613,11 @@ func (rt *Runtime) releaseLightboxHTML() {
 	rt.lbHTMLURL = ""
 	rt.lbMu.Unlock()
 
-	if tok != "" && rt.Protocol != nil {
-		rt.Protocol.UnregisterView(tok)
+	if tok != "" {
+		rt.clearPendingToken(tok)
+		if rt.Protocol != nil {
+			rt.Protocol.UnregisterView(tok)
+		}
 	}
 	if wv != nil && !wv.IsDestroyed() {
 		wv.Destroy()
@@ -486,14 +639,24 @@ func (rt *Runtime) RenderLightbox() {
 		_ = rt.lbRev.Get()
 		rt.lbMu.Lock()
 		wv := rt.lbHTMLWV
+		tok := rt.lbHTMLToken
 		rawURL := rt.lbHTMLURL
 		rt.lbMu.Unlock()
-		if wv != nil && !wv.IsDestroyed() {
-			wv.SetZoomFactor(zoom)
-			wv.Element().Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(theme.CardRadius))
-			return
-		}
-		theme.Small.Apply(ui.Text(rawURL)).Style(s.TextColor(func() s.Color { return theme.Current().TextMuted }))
+		ui.Column().Key("visual-lightbox-html-stage").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Gap(theme.Space8)).Children(func() {
+			if tok != "" {
+				RenderActionConfirmBar("visual-lightbox-confirm-"+tok, rt.PendingActionFor(tok), func(*PendingBridgeAction) {
+					rt.ConfirmPendingAction(tok)
+				}, func() {
+					rt.DismissPendingAction(tok)
+				})
+			}
+			if wv != nil && !wv.IsDestroyed() {
+				wv.SetZoomFactor(zoom)
+				wv.Element().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Radius(theme.CardRadius))
+				return
+			}
+			theme.Small.Apply(ui.Text(rawURL)).Style(s.TextColor(func() s.Color { return theme.Current().TextMuted }))
+		})
 	}, func() {
 		_ = rt.lbRev.Get()
 		rt.lbMu.Lock()
@@ -524,6 +687,7 @@ func (rt *Runtime) Close() {
 		extTokens = append(extTokens, tok)
 	}
 	clear(rt.externalWVs)
+	clear(rt.tokenPending)
 	rt.mu.Unlock()
 
 	rt.releaseLightboxHTML()

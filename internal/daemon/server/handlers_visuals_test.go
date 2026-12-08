@@ -102,7 +102,7 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 		}
 	}
 
-	// 1. Agent-scoped token can publish widget visual, get, list, and updateState.
+	// 1. Agent-scoped token can publish visuals (widget, HTML, image).
 	widgetSpec := visual.DefaultWidgetExampleJSON()
 	var pubWidget protocol.VisualPublishResult
 	if err := agentCli.Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
@@ -195,13 +195,39 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 	}
 	waitHint(protocol.HintInsert, pubImg.Artifact.ID)
 
-	// 5. visual.get with IncludeContent=true returns decoded payload; visual.list returns all 3 in order.
+	// 5. ScopeAgent is DENIED on visual.get, visual.list, visual.updateState, and GET /api/visuals/{id};
+	//    ScopeFull succeeds on all of them.
+	var deniedGet protocol.VisualGetResult
+	err = agentCli.Call(ctx, protocol.MethodVisualGet, protocol.VisualGetParams{
+		ID:             pubHTML1.Artifact.ID,
+		IncludeContent: true,
+	}, &deniedGet)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+		t.Fatalf("agent visual.get err = %v, want ErrCodeForbidden", err)
+	}
+
+	var deniedList protocol.VisualListResult
+	err = agentCli.Call(ctx, protocol.MethodVisualList, protocol.VisualListParams{ThreadID: th1.ID}, &deniedList)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+		t.Fatalf("agent visual.list err = %v, want ErrCodeForbidden", err)
+	}
+
+	var deniedUpd protocol.VisualUpdateStateResult
+	err = agentCli.Call(ctx, protocol.MethodVisualUpdateState, protocol.VisualUpdateStateParams{
+		ID:          pubWidget.Artifact.ID,
+		UIStateJSON: `{"env":"hijacked"}`,
+	}, &deniedUpd)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+		t.Fatalf("agent visual.updateState err = %v, want ErrCodeForbidden", err)
+	}
+
+	// ScopeFull visual.get with IncludeContent=true returns decoded payload; visual.list returns all 3 in order.
 	var gotHTML protocol.VisualGetResult
-	if err := agentCli.Call(ctx, protocol.MethodVisualGet, protocol.VisualGetParams{
+	if err := fullCli.Call(ctx, protocol.MethodVisualGet, protocol.VisualGetParams{
 		ID:             pubHTML1.Artifact.ID,
 		IncludeContent: true,
 	}, &gotHTML); err != nil {
-		t.Fatalf("visual.get: %v", err)
+		t.Fatalf("full visual.get: %v", err)
 	}
 	decodedHTML, err := base64.StdEncoding.DecodeString(gotHTML.ContentBase64)
 	if err != nil || string(decodedHTML) != htmlV2 {
@@ -209,8 +235,8 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 	}
 
 	var listRes protocol.VisualListResult
-	if err := agentCli.Call(ctx, protocol.MethodVisualList, protocol.VisualListParams{ThreadID: th1.ID}, &listRes); err != nil {
-		t.Fatalf("visual.list: %v", err)
+	if err := fullCli.Call(ctx, protocol.MethodVisualList, protocol.VisualListParams{ThreadID: th1.ID}, &listRes); err != nil {
+		t.Fatalf("full visual.list: %v", err)
 	}
 	if len(listRes.Visuals) != 3 {
 		t.Fatalf("visual.list count = %d, want 3", len(listRes.Visuals))
@@ -221,21 +247,23 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 		}
 	}
 
-	// 6. visual.updateState updates persisted UI state and emits hint.
+	// 6. ScopeFull visual.updateState updates persisted UI state and emits hint.
 	var updRes protocol.VisualUpdateStateResult
-	if err := agentCli.Call(ctx, protocol.MethodVisualUpdateState, protocol.VisualUpdateStateParams{
+	if err := fullCli.Call(ctx, protocol.MethodVisualUpdateState, protocol.VisualUpdateStateParams{
 		ID:          pubWidget.Artifact.ID,
 		UIStateJSON: `{"env":"staging"}`,
 	}, &updRes); err != nil {
-		t.Fatalf("visual.updateState: %v", err)
+		t.Fatalf("full visual.updateState: %v", err)
 	}
 	if !updRes.OK || updRes.UpdatedAt.IsZero() {
 		t.Fatalf("unexpected updateState result: %+v", updRes)
 	}
 	waitHint(protocol.HintUpdate, pubWidget.Artifact.ID)
 
-	// 7. HTTP GET /api/visuals/{id}: auth enforcement (401 without token), Bearer & X-Nova-Token, CSP headers.
+	// 7. HTTP GET /api/visuals/{id}: auth enforcement (401 unauth, 403 agent scope, 200 full scope),
+	//    version matching (?v=1 -> 404 after v2, ?v=2 -> 200 immutable, ?v=bad -> 400, unversioned -> no-cache + ETag).
 	httpClient := &http.Client{Timeout: 5 * time.Second}
+	htmlBaseURL := srv.URL() + "/api/visuals/" + pubHTML2.Artifact.ID
 	htmlURL := srv.URL() + pubHTML2.Artifact.APIURL
 
 	unauthResp, err := httpClient.Get(htmlURL)
@@ -247,11 +275,24 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 		t.Fatalf("unauth status = %d, want 401", unauthResp.StatusCode)
 	}
 
+	// Agent token is rejected with 403 Forbidden.
+	reqAgent, _ := http.NewRequestWithContext(ctx, http.MethodGet, htmlURL, nil)
+	reqAgent.Header.Set("Authorization", "Bearer "+srv.Tokens().Agent)
+	respAgent, err := httpClient.Do(reqAgent)
+	if err != nil {
+		t.Fatalf("agent bearer GET: %v", err)
+	}
+	_ = respAgent.Body.Close()
+	if respAgent.StatusCode != http.StatusForbidden {
+		t.Fatalf("agent bearer status = %d, want 403", respAgent.StatusCode)
+	}
+
+	// Matching ?v=2 with Full scope returns 200 + immutable Cache-Control.
 	reqBearer, _ := http.NewRequestWithContext(ctx, http.MethodGet, htmlURL, nil)
-	reqBearer.Header.Set("Authorization", "Bearer "+srv.Tokens().Agent)
+	reqBearer.Header.Set("Authorization", "Bearer "+srv.Tokens().Full)
 	respBearer, err := httpClient.Do(reqBearer)
 	if err != nil {
-		t.Fatalf("bearer GET: %v", err)
+		t.Fatalf("full bearer GET: %v", err)
 	}
 	bodyBearer, _ := io.ReadAll(respBearer.Body)
 	_ = respBearer.Body.Close()
@@ -264,11 +305,57 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 	if got := respBearer.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
-	if got := respBearer.Header.Get("Cache-Control"); got != "private, max-age=3600" {
-		t.Fatalf("Cache-Control = %q, want private, max-age=3600", got)
+	if got := respBearer.Header.Get("Cache-Control"); got != "private, max-age=3600, immutable" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=3600, immutable", got)
 	}
 	if got := respBearer.Header.Get("Content-Security-Policy"); got != visual.CSPHeader(false) {
 		t.Fatalf("CSP = %q, want %q", got, visual.CSPHeader(false))
+	}
+
+	// Stale ?v=1 after v2 publish returns 404 Not Found.
+	reqStaleV1, _ := http.NewRequestWithContext(ctx, http.MethodGet, htmlBaseURL+"?v=1", nil)
+	reqStaleV1.Header.Set("Authorization", "Bearer "+srv.Tokens().Full)
+	respStaleV1, err := httpClient.Do(reqStaleV1)
+	if err != nil {
+		t.Fatalf("stale v=1 GET: %v", err)
+	}
+	_ = respStaleV1.Body.Close()
+	if respStaleV1.StatusCode != http.StatusNotFound {
+		t.Fatalf("stale ?v=1 status = %d, want 404", respStaleV1.StatusCode)
+	}
+
+	// Invalid ?v= parameters return 400 Bad Request.
+	for _, badQuery := range []string{"?v=bad", "?v=0", "?v=-2", "?v="} {
+		reqBadV, _ := http.NewRequestWithContext(ctx, http.MethodGet, htmlBaseURL+badQuery, nil)
+		reqBadV.Header.Set("Authorization", "Bearer "+srv.Tokens().Full)
+		respBadV, err := httpClient.Do(reqBadV)
+		if err != nil {
+			t.Fatalf("bad query %s GET: %v", badQuery, err)
+		}
+		_ = respBadV.Body.Close()
+		if respBadV.StatusCode != http.StatusBadRequest {
+			t.Fatalf("query %s status = %d, want 400", badQuery, respBadV.StatusCode)
+		}
+	}
+
+	// Unversioned GET returns 200 with private, no-cache and SHA-256 ETag.
+	reqUnver, _ := http.NewRequestWithContext(ctx, http.MethodGet, htmlBaseURL, nil)
+	reqUnver.Header.Set("Authorization", "Bearer "+srv.Tokens().Full)
+	respUnver, err := httpClient.Do(reqUnver)
+	if err != nil {
+		t.Fatalf("unversioned GET: %v", err)
+	}
+	bodyUnver, _ := io.ReadAll(respUnver.Body)
+	_ = respUnver.Body.Close()
+	if respUnver.StatusCode != http.StatusOK || string(bodyUnver) != htmlV2 {
+		t.Fatalf("unversioned status=%d body=%q", respUnver.StatusCode, string(bodyUnver))
+	}
+	if got := respUnver.Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Fatalf("unversioned Cache-Control = %q, want private, no-cache", got)
+	}
+	wantETag := `"` + pubHTML2.Artifact.SHA256 + `"`
+	if got := respUnver.Header.Get("ETag"); got != wantETag {
+		t.Fatalf("unversioned ETag = %q, want %q", got, wantETag)
 	}
 
 	reqXToken, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL()+pubImg.Artifact.APIURL, nil)

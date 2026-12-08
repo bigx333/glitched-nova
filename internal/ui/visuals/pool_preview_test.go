@@ -3,9 +3,14 @@ package visuals_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -288,25 +293,82 @@ func TestPoolBridgeEventsConfirmationAndSyncTheme(t *testing.T) {
 	})
 	defer pool.Close()
 
-	entry := pool.Acquire("thread-7", "vis-confirm", 1, 260, "", true)
+	// Connect ProtocolHandler bridge events to Pool so real POST /bridge calls are exercised end-to-end.
+	proto.SetBridgeHandler(pool.HandleBridgeEvent)
 
-	// Unactivated open_file / open_link must be ignored.
-	pool.HandleBridgeEvent(visuals.BridgeEvent{VisualID: "vis-confirm", ThreadID: "thread-7", Type: "open_file", Path: "main.go", Line: 10, UserActivated: false})
-	pool.HandleBridgeEvent(visuals.BridgeEvent{VisualID: "vis-confirm", ThreadID: "thread-7", Type: "open_link", URL: "https://example.com", UserActivated: false})
-	if openedFile != "" || openedURL != "" {
-		t.Fatalf("unactivated navigation leaked: file=%q url=%q", openedFile, openedURL)
+	entry := pool.Acquire("thread-7", "vis-confirm", 1, 260, "", true)
+	tok := entry.Token()
+
+	postBridge := func(payload map[string]any) {
+		t.Helper()
+		payload["token"] = tok
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal bridge payload: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		proto.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "novavisual://v/vis-confirm/bridge", bytes.NewReader(raw)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /bridge status = %d, want 200 (body=%q)", rec.Code, rec.Body.String())
+		}
 	}
 
-	// Activated open_file / open_link / copy execute cleanly.
-	pool.HandleBridgeEvent(visuals.BridgeEvent{VisualID: "vis-confirm", ThreadID: "thread-7", Type: "open_file", Path: "main.go", Line: 42, UserActivated: true})
-	pool.HandleBridgeEvent(visuals.BridgeEvent{VisualID: "vis-confirm", ThreadID: "thread-7", Type: "open_link", URL: "https://example.com", UserActivated: true})
-	pool.HandleBridgeEvent(visuals.BridgeEvent{VisualID: "vis-confirm", ThreadID: "thread-7", Type: "copy", Text: "copied-value"})
-	if openedFile != "main.go" || openedLine != 42 || openedURL != "https://example.com" || copiedText != "copied-value" || toastTitle != "Copied" {
-		t.Fatalf("activated actions mismatch: file=%q:%d url=%q copy=%q toast=%q", openedFile, openedLine, openedURL, copiedText, toastTitle)
+	tester := ui.NewTester(func() {
+		theme.ApplyTheme(true, style.Color{})
+		visuals.RenderHTMLBody("html-test", entry, pool)
+	}, 720, 460)
+
+	// Privileged actions via POST /bridge MUST require native confirmation even when userActivated: true.
+	postBridge(map[string]any{"type": "open_file", "path": "main.go", "line": 42, "userActivated": true})
+	tester.Frame()
+	if openedFile != "" {
+		t.Fatalf("open_file executed before native confirmation: %q", openedFile)
+	}
+	if !tester.HasText("main.go:42") {
+		t.Fatalf("expected open_file confirmation bar, texts=%v", tester.Texts())
+	}
+	if err := tester.Click("Open file"); err != nil {
+		t.Fatalf("click Open file: %v", err)
+	}
+	tester.Frame()
+	if openedFile != "main.go" || openedLine != 42 {
+		t.Fatalf("confirmed open_file = (%q, %d), want (main.go, 42)", openedFile, openedLine)
+	}
+
+	postBridge(map[string]any{"type": "open_link", "url": "https://example.com", "userActivated": true})
+	tester.Frame()
+	if openedURL != "" {
+		t.Fatalf("open_link executed before native confirmation: %q", openedURL)
+	}
+	if !tester.HasText("https://example.com") {
+		t.Fatalf("expected open_link confirmation bar, texts=%v", tester.Texts())
+	}
+	if err := tester.Click("Open link"); err != nil {
+		t.Fatalf("click Open link: %v", err)
+	}
+	tester.Frame()
+	if openedURL != "https://example.com" {
+		t.Fatalf("confirmed open_link = %q, want https://example.com", openedURL)
+	}
+
+	postBridge(map[string]any{"type": "copy", "text": "copied-value", "userActivated": true})
+	tester.Frame()
+	if copiedText != "" || toastTitle != "" {
+		t.Fatalf("copy executed before native confirmation: copy=%q toast=%q", copiedText, toastTitle)
+	}
+	if !tester.HasText("copied-value") {
+		t.Fatalf("expected copy confirmation bar, texts=%v", tester.Texts())
+	}
+	if err := tester.Click("Copy"); err != nil {
+		t.Fatalf("click Copy: %v", err)
+	}
+	tester.Frame()
+	if copiedText != "copied-value" || toastTitle != "Copied" {
+		t.Fatalf("confirmed copy = (%q, %q), want (copied-value, Copied)", copiedText, toastTitle)
 	}
 
 	// set_state debounces and persists through ArtifactFetcher.
-	pool.HandleBridgeEvent(visuals.BridgeEvent{VisualID: "vis-confirm", ThreadID: "thread-7", Type: "set_state", StateJSON: `{"filter":"errors"}`})
+	postBridge(map[string]any{"type": "set_state", "state": map[string]any{"filter": "errors"}})
 	deadline := time.Now().Add(400 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if saved, ok := fetcher.savedState("vis-confirm"); ok && saved == `{"filter":"errors"}` {
@@ -324,18 +386,8 @@ func TestPoolBridgeEventsConfirmationAndSyncTheme(t *testing.T) {
 		t.Fatalf("expected SyncTheme Eval push, got %q", created[0].lastEval())
 	}
 
-	// send_prompt requires explicit click on native inline confirmation bar.
-	tester := ui.NewTester(func() {
-		theme.ApplyTheme(true, style.Color{})
-		visuals.RenderHTMLBody("html-test", entry, pool)
-	}, 720, 460)
-
-	pool.HandleBridgeEvent(visuals.BridgeEvent{
-		VisualID: "vis-confirm",
-		ThreadID: "thread-7",
-		Type:     "send_prompt",
-		Text:     "Optimize the hot SQL query",
-	})
+	// send_prompt requires explicit click on native inline confirmation bar; Dismiss cancels cleanly.
+	postBridge(map[string]any{"type": "send_prompt", "text": "Optimize the hot SQL query", "userActivated": true})
 	tester.Frame()
 	if sentPrompt != "" {
 		t.Fatal("send_prompt must not execute before user clicks Send")
@@ -352,12 +404,7 @@ func TestPoolBridgeEventsConfirmationAndSyncTheme(t *testing.T) {
 		t.Fatal("expected Dismiss to cancel confirmation bar without sending prompt")
 	}
 
-	pool.HandleBridgeEvent(visuals.BridgeEvent{
-		VisualID: "vis-confirm",
-		ThreadID: "thread-7",
-		Type:     "send_prompt",
-		Text:     "Run benchmarks now",
-	})
+	postBridge(map[string]any{"type": "send_prompt", "text": "Run benchmarks now", "userActivated": true})
 	tester.Frame()
 	if err := tester.Click("Send"); err != nil {
 		t.Fatalf("click Send: %v", err)
@@ -379,6 +426,8 @@ func TestPreviewHostSerializationTimeoutAndCleanup(t *testing.T) {
 		createdMu     sync.Mutex
 		created       []*fakeWebView
 		blockReady    atomic.Bool
+		evalErrMode   atomic.Bool
+		capturedJS    atomic.Value
 	)
 
 	host := visuals.NewPreviewHost(visuals.PreviewHostConfig{
@@ -397,7 +446,11 @@ func TestPreviewHostSerializationTimeoutAndCleanup(t *testing.T) {
 				opts:      opts,
 				pngBytes:  samplePNG,
 				onDestroy: func() { inFlight.Add(-1) },
-				evalHandler: func(_ context.Context, _ string) (any, error) {
+				evalHandler: func(_ context.Context, js string) (any, error) {
+					capturedJS.Store(js)
+					if evalErrMode.Load() {
+						return nil, errors.New("SyntaxError: unexpected token")
+					}
 					if blockReady.Load() {
 						return map[string]any{"ready": false}, nil
 					}
@@ -464,6 +517,9 @@ func TestPreviewHostSerializationTimeoutAndCleanup(t *testing.T) {
 		if !fw.opts.Page.Untrusted {
 			t.Fatalf("preview WebView[%d] must set Untrusted=true", i)
 		}
+		if fw.opts.Page.BackgroundThrottling != mygo.ThrottlingOff {
+			t.Fatalf("preview WebView[%d] must set BackgroundThrottling=ThrottlingOff, got %v", i, fw.opts.Page.BackgroundThrottling)
+		}
 		if previewID := extractPreviewID(fw.opts.URL); previewID != "" && proto.HasPreview(previewID) {
 			t.Fatalf("preview %q still registered after RenderPreview completed", previewID)
 		}
@@ -484,6 +540,178 @@ func TestPreviewHostSerializationTimeoutAndCleanup(t *testing.T) {
 	}
 	if previewID := extractPreviewID(last.opts.URL); previewID != "" && proto.HasPreview(previewID) {
 		t.Fatalf("timed-out preview %q still registered in ProtocolHandler", previewID)
+	}
+
+	// Eval error during waitForMetrics is surfaced in the timeout error instead of swallowed.
+	evalErrMode.Store(true)
+	_, evalTimeoutErr := host.RenderPreview(context.Background(), "<h1>Err</h1>", 728, "dark", theme.DarkPalette(style.Color{}))
+	if evalTimeoutErr == nil || !errors.Is(evalTimeoutErr, context.DeadlineExceeded) || !strings.Contains(evalTimeoutErr.Error(), "last eval err: SyntaxError: unexpected token") {
+		t.Fatalf("expected timeout error with last eval err, got %v", evalTimeoutErr)
+	}
+	evalErrMode.Store(false)
+
+	// Verify previewMetricsPollJS is wrapped as an IIFE expression with setTimeout RAF fallback and parses cleanly.
+	pollJS, _ := capturedJS.Load().(string)
+	trimmedJS := strings.TrimSpace(pollJS)
+	if !strings.HasPrefix(trimmedJS, "(function()") || !strings.HasSuffix(trimmedJS, "})()") {
+		t.Fatalf("previewMetricsPollJS must be an IIFE expression, got: %q", trimmedJS)
+	}
+	if !strings.Contains(trimmedJS, "setTimeout(") {
+		t.Fatalf("previewMetricsPollJS must include setTimeout fallback alongside requestAnimationFrame")
+	}
+	if nodePath, err := exec.LookPath("node"); err == nil {
+		// Validate both expression parsing (as mygo's evalExpr wraps it in `(\n%s\n)`) and setTimeout settlement without RAF firing.
+		script := `
+const pollSrc = process.argv[1];
+const fn = new Function("return (\n" + pollSrc + "\n);");
+global.document = { readyState: "complete" };
+global.window = {
+  __novaPreviewMetrics: () => ({ contentHeight: 412, consoleMessages: ["warn: ok"] }),
+};
+global.requestAnimationFrame = () => {}; // Simulate macOS RAF throttling on Opacity(0)
+const first = fn();
+if (!first || first.ready !== false) {
+  console.error("expected first poll ready=false, got", first);
+  process.exit(1);
+}
+setTimeout(() => {
+  const second = fn();
+  if (!second || second.ready !== true || second.contentHeight !== 412) {
+    console.error("expected settled poll ready=true height=412, got", second);
+    process.exit(2);
+  }
+}, 80);
+`
+		out, err := exec.Command(nodePath, "-e", script, trimmedJS).CombinedOutput()
+		if err != nil {
+			t.Fatalf("node verification of previewMetricsPollJS failed: %v (output=%s)", err, string(out))
+		}
+	}
+}
+
+type fallbackCapturingFetcher struct {
+	mu           sync.Mutex
+	seenFallback string
+}
+
+func (f *fallbackCapturingFetcher) FetchContent(_ context.Context, _ string, _ int, fallbackPath string) ([]byte, string, error) {
+	f.mu.Lock()
+	f.seenFallback = fallbackPath
+	f.mu.Unlock()
+	if fallbackPath == "/tmp/pre-acquire-fallback.html" {
+		return []byte("<html><body><h1>Served From Fallback</h1></body></html>"), "text/html; charset=utf-8", nil
+	}
+	return nil, "", errors.New("missing fallback path")
+}
+
+func (*fallbackCapturingFetcher) SaveUIState(context.Context, string, string) error { return nil }
+
+func TestPoolSetFallbackPathBeforeAcquire(t *testing.T) {
+	fetcher := &fallbackCapturingFetcher{}
+	proto := visuals.NewProtocolHandler(fetcher, visuals.ThemeTokensFromPalette(theme.DarkPalette(style.Color{})), nil)
+	pool := visuals.NewPool(visuals.PoolConfig{
+		Protocol: proto,
+		Fetcher:  fetcher,
+		Factory: func(opts mygo.WebViewOptions) (visuals.WebViewHandle, error) {
+			return &fakeWebView{id: "fb", opts: opts, loadedURLs: []string{opts.URL}}, nil
+		},
+		PosterCaptureDelay: -1,
+	})
+	defer pool.Close()
+
+	// Call SetFallbackPath BEFORE Acquire creates the LiveEntry.
+	pool.SetFallbackPath("vis-fb", "/tmp/pre-acquire-fallback.html")
+	entry := pool.Acquire("t-fb", "vis-fb", 1, 280, "", true)
+
+	rec := httptest.NewRecorder()
+	proto.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, entry.URL(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial load status = %d, want 200 (body=%q)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Served From Fallback") {
+		t.Fatalf("expected fallback HTML content, got %q", rec.Body.String())
+	}
+	fetcher.mu.Lock()
+	gotFallback := fetcher.seenFallback
+	fetcher.mu.Unlock()
+	if gotFallback != "/tmp/pre-acquire-fallback.html" {
+		t.Fatalf("seen fallbackPath = %q, want /tmp/pre-acquire-fallback.html", gotFallback)
+	}
+}
+
+func TestPoolPosterLRUEvictionClearsEvictedBitmap(t *testing.T) {
+	samplePNG := makeTestPNG(t, 4, 4, color.RGBA{R: 56, G: 189, B: 248, A: 255})
+	fetcher := newStubFetcher()
+	proto := visuals.NewProtocolHandler(fetcher, visuals.ThemeTokensFromPalette(theme.DarkPalette(style.Color{})), nil)
+
+	var uiMu sync.Mutex
+	onUI := func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+
+	pool := visuals.NewPool(visuals.PoolConfig{
+		Protocol: proto,
+		Fetcher:  fetcher,
+		Factory: func(opts mygo.WebViewOptions) (visuals.WebViewHandle, error) {
+			return &fakeWebView{id: opts.URL, opts: opts, pngBytes: samplePNG}, nil
+		},
+		OnUI:               onUI,
+		MaxLive:            4,
+		MaxPosters:         2,
+		PosterCaptureDelay: 5 * time.Millisecond,
+	})
+	defer pool.Close()
+
+	waitPoster := func(id string, wantCached bool) {
+		t.Helper()
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			_, ok := pool.CachedPoster(id, 1)
+			if ok == wantCached {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for CachedPoster(%q, 1) == %v", id, wantCached)
+	}
+
+	e1 := pool.Acquire("t1", "vis-p1", 1, 240, "", true)
+	waitPoster("vis-p1", true)
+	uiMu.Lock()
+	hasBmp1 := e1.Poster.Peek() != nil
+	uiMu.Unlock()
+	if !hasBmp1 {
+		t.Fatal("expected e1.Poster bitmap set after capture")
+	}
+
+	e2 := pool.Acquire("t1", "vis-p2", 1, 240, "", true)
+	waitPoster("vis-p2", true)
+
+	// Capturing a 3rd poster exceeds MaxPosters=2, evicting vis-p1 and clearing e1.Poster.
+	e3 := pool.Acquire("t1", "vis-p3", 1, 240, "", true)
+	waitPoster("vis-p3", true)
+	waitPoster("vis-p1", false)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		uiMu.Lock()
+		cleared := e1.Poster.Peek() == nil
+		uiMu.Unlock()
+		if cleared {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	uiMu.Lock()
+	bmp1, bmp2, bmp3 := e1.Poster.Peek(), e2.Poster.Peek(), e3.Poster.Peek()
+	uiMu.Unlock()
+	if bmp1 != nil {
+		t.Fatal("expected evicted e1.Poster bitmap to be cleared to nil")
+	}
+	if bmp2 == nil || bmp3 == nil {
+		t.Fatalf("expected active poster bitmaps retained: bmp2=%v bmp3=%v", bmp2 != nil, bmp3 != nil)
 	}
 }
 

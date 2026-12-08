@@ -188,6 +188,21 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 			ui.Column().Key("mobile-visual-sheet-body").Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 				ui.Dynamic(func() {
 					_ = s.track()
+					if st == nil || st.VisualRuntime == nil {
+						return
+					}
+					tok := visuals.ExtractTokenFromURL(s.VisualSheetURL)
+					if tok == "" {
+						return
+					}
+					visuals.RenderActionConfirmBar("mobile-visual-sheet-confirm", st.VisualRuntime.PendingActionFor(tok), func(*visuals.PendingBridgeAction) {
+						st.VisualRuntime.ConfirmPendingAction(tok)
+					}, func() {
+						st.VisualRuntime.DismissPendingAction(tok)
+					})
+				})
+				ui.Dynamic(func() {
+					_ = s.track()
 					p := theme.Current()
 					if wv := s.ensureVisualSheetWebView(st); wv != nil {
 						ui.WebView(wv).Key("mobile-visual-sheet-wv").Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
@@ -281,6 +296,7 @@ func (s *Shell) mobileWidgetStateFor(st *state.AppState, visKey string, version 
 		s.visualWidgetStates = make(map[string]*visuals.WidgetState)
 	}
 	if ws, ok := s.visualWidgetStates[cacheKey]; ok {
+		ws.ApplyPersistedState(persistedUIState)
 		return ws
 	}
 	ws := visuals.NewWidgetState(visKey, version, spec.State, persistedUIState, nil)

@@ -206,7 +206,7 @@ func buildBootstrapSnippet(opts BootstrapOptions) string {
 		styleBuf.WriteByte(';')
 	}
 	if opts.Inline {
-		styleBuf.WriteString("}:where(html,body){margin:0;padding:0;background:transparent;overflow-x:hidden;color:var(--nova-fg);font-family:var(--nova-font-sans);box-sizing:border-box;}</style>")
+		styleBuf.WriteString("}:where(html,body){margin:0;padding:0;height:auto;min-height:0;background:transparent;overflow-x:hidden;color:var(--nova-fg);font-family:var(--nova-font-sans);box-sizing:border-box;}</style>")
 	} else {
 		styleBuf.WriteString("}:where(html,body){margin:0;padding:0;background:var(--nova-bg);color:var(--nova-fg);font-family:var(--nova-font-sans);box-sizing:border-box;}</style>")
 	}
@@ -424,9 +424,43 @@ function measureHeight() {
   var docEl = document.documentElement;
   var h = 0;
   if (body) {
-    h = Math.max(h, body.scrollHeight || 0, body.offsetHeight || 0);
+    var offsetH = body.offsetHeight || 0;
+    if (offsetH > h) h = offsetH;
+    var padBottom = 0;
+    if (typeof window.getComputedStyle === "function") {
+      try {
+        var bcs = window.getComputedStyle(body);
+        padBottom = parseFloat(bcs && bcs.paddingBottom) || 0;
+      } catch (_) {}
+    }
+    if (typeof body.getBoundingClientRect === "function") {
+      var bodyRect = body.getBoundingClientRect();
+      var top = bodyRect ? bodyRect.top : 0;
+      var children = body.children;
+      if (children && children.length) {
+        for (var i = 0; i < children.length; i++) {
+          var child = children[i];
+          if (!child || typeof child.getBoundingClientRect !== "function") continue;
+          var rect = child.getBoundingClientRect();
+          if (!rect || (rect.width === 0 && rect.height === 0)) continue;
+          var marginBottom = 0;
+          if (typeof window.getComputedStyle === "function") {
+            try {
+              var ccs = window.getComputedStyle(child);
+              if (ccs && ccs.display === "none") continue;
+              marginBottom = parseFloat(ccs && ccs.marginBottom) || 0;
+            } catch (_) {}
+          }
+          var bottom = (rect.bottom - top) + marginBottom + padBottom;
+          if (bottom > h) h = bottom;
+        }
+      }
+    }
+    if (h <= 0) {
+      h = Math.max(h, body.scrollHeight || 0);
+    }
   }
-  if (docEl) {
+  if (h <= 0 && docEl) {
     h = Math.max(h, docEl.scrollHeight || 0);
   }
   return clampHeight(h);

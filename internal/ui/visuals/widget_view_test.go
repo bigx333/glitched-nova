@@ -585,6 +585,112 @@ func TestWidgetControllerPreservesStateAndPersists(t *testing.T) {
 	}
 }
 
+func TestWidgetControllerLateHydrationAndDirtyProtection(t *testing.T) {
+	spec := visual.WidgetSpec{
+		Version: 1,
+		State: map[string]any{
+			"tab":     "overview",
+			"enabled": false,
+			"limit":   10,
+		},
+		Root: visual.Node{
+			Type: visual.NodeColumn,
+			Children: []visual.Node{
+				{Type: visual.NodeText, Text: "Tab={{tab}} Limit={{limit}}"},
+				{Type: visual.NodeToggle, StateKey: "enabled", Label: "Enable alerts"},
+			},
+		},
+	}
+
+	t.Run("hydrates clean widget state when persisted metadata arrives late", func(t *testing.T) {
+		ctrl := visuals.NewWidgetController(nil, 20*time.Millisecond)
+		defer ctrl.Close()
+
+		persistedSig := ui.NewSignal("")
+		pal := theme.DarkPalette(style.Color{})
+		var ws *visuals.WidgetState
+		tester := ui.NewTester(func() {
+			theme.ApplyTheme(true, style.Color{})
+			ui.Dynamic(func() {
+				ws = ctrl.StateFor("vis-late", 1, spec, persistedSig.Get())
+				visuals.RenderWidget("late-widget", spec, ws, pal, "t1", visuals.HostActions{})
+			})
+		}, 600, 260)
+
+		if !tester.HasText("Tab=overview Limit=10") {
+			t.Fatalf("expected initial defaults before metadata arrives, texts=%v", tester.Texts())
+		}
+		if ws.BoolSignal("enabled").Peek() {
+			t.Fatal("expected initial enabled=false")
+		}
+
+		// Metadata arrives asynchronously after mount: clean state hydrates once.
+		persistedSig.Set(`{"tab":"details","enabled":true,"limit":42,"unknown":"ignored"}`)
+		tester.Frame()
+
+		if !tester.HasText("Tab=details Limit=42") {
+			t.Fatalf("expected late persisted state rendered, texts=%v", tester.Texts())
+		}
+		if !ws.BoolSignal("enabled").Peek() || ws.StringSignal("tab").Peek() != "details" || ws.FloatSignal("limit").Peek() != 42 {
+			t.Fatalf("signals did not hydrate: tab=%q enabled=%v limit=%v", ws.StringSignal("tab").Peek(), ws.BoolSignal("enabled").Peek(), ws.FloatSignal("limit").Peek())
+		}
+		if _, ok := ws.Peek("unknown"); ok {
+			t.Fatal("unknown persisted keys must not be injected during late hydration")
+		}
+
+		// Subsequent metadata payloads must not re-overwrite already-hydrated state.
+		persistedSig.Set(`{"tab":"stale","enabled":false,"limit":99}`)
+		tester.Frame()
+		if ws.PeekString("tab") != "details" {
+			t.Fatalf("tab = %q, want details (must hydrate at most once)", ws.PeekString("tab"))
+		}
+		assertCleanTester(t, tester)
+	})
+
+	t.Run("never overwrites user edits after Set or UI toggle", func(t *testing.T) {
+		ctrl := visuals.NewWidgetController(nil, 20*time.Millisecond)
+		defer ctrl.Close()
+
+		// Direct ws.Set marks dirty before late metadata arrives.
+		wsSet := ctrl.StateFor("vis-dirty-set", 1, spec, "")
+		wsSet.Set("tab", "custom")
+		ctrl.StateFor("vis-dirty-set", 1, spec, `{"tab":"persisted","limit":99}`)
+		if wsSet.PeekString("tab") != "custom" {
+			t.Fatalf("late hydration overwrote Set() edit: got %q, want custom", wsSet.PeekString("tab"))
+		}
+		if v, _ := wsSet.Peek("limit"); v != float64(10) {
+			t.Fatalf("late hydration modified dirty widget limit: got %v, want 10", v)
+		}
+
+		// Native UI toggle click (syncFromSignal) also marks dirty before late metadata arrives.
+		persistedSig := ui.NewSignal("")
+		pal := theme.DarkPalette(style.Color{})
+		var wsToggle *visuals.WidgetState
+		tester := ui.NewTester(func() {
+			theme.ApplyTheme(true, style.Color{})
+			ui.Dynamic(func() {
+				wsToggle = ctrl.StateFor("vis-dirty-toggle", 1, spec, persistedSig.Get())
+				visuals.RenderWidget("dirty-toggle-widget", spec, wsToggle, pal, "t1", visuals.HostActions{})
+			})
+		}, 600, 260)
+
+		if err := tester.Click("Enable alerts"); err != nil {
+			t.Fatalf("click Enable alerts: %v", err)
+		}
+		tester.Frame()
+		if !wsToggle.BoolSignal("enabled").Peek() {
+			t.Fatal("expected toggle enabled=true after click")
+		}
+
+		persistedSig.Set(`{"tab":"persisted","enabled":false}`)
+		tester.Frame()
+		if !wsToggle.BoolSignal("enabled").Peek() || wsToggle.PeekString("tab") != "overview" {
+			t.Fatalf("late hydration overwrote UI interaction: enabled=%v tab=%q", wsToggle.BoolSignal("enabled").Peek(), wsToggle.PeekString("tab"))
+		}
+		assertCleanTester(t, tester)
+	})
+}
+
 func indexOfText(list []string, target string) int {
 	for i, item := range list {
 		if item == target {

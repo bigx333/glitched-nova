@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,13 +122,117 @@ func (h *mygoWebViewHandle) IsDestroyed() bool {
 	return h.wv == nil || h.wv.IsDestroyed()
 }
 
-// PendingPromptAction describes an embedded HTML or widget prompt awaiting
-// explicit user confirmation before being sent to the active agent turn.
-type PendingPromptAction struct {
-	ThreadID string
+// PendingBridgeAction describes a privileged action requested by an untrusted
+// HTML visual (or a confirmed widget button) awaiting explicit native MyGo
+// user confirmation before executing host callbacks.
+type PendingBridgeAction struct {
+	Type     string // "send_prompt" | "open_link" | "open_file" | "copy"
 	VisualID string
-	Prompt   string
+	ThreadID string
+	Token    string
 	Label    string
+	Summary  string
+	Prompt   string
+	URL      string
+	Path     string
+	Line     int
+	Text     string
+}
+
+func pendingActionFromBridgeEvent(ev BridgeEvent) *PendingBridgeAction {
+	switch ev.Type {
+	case "send_prompt":
+		text := strings.TrimSpace(ev.Text)
+		if text == "" {
+			return nil
+		}
+		return &PendingBridgeAction{
+			Type:     "send_prompt",
+			VisualID: ev.VisualID,
+			ThreadID: ev.ThreadID,
+			Token:    ev.Token,
+			Label:    ev.Label,
+			Summary:  text,
+			Prompt:   text,
+		}
+	case "open_link":
+		rawURL := strings.TrimSpace(ev.URL)
+		if !isSafeHTTPURL(rawURL) {
+			return nil
+		}
+		return &PendingBridgeAction{
+			Type:     "open_link",
+			VisualID: ev.VisualID,
+			ThreadID: ev.ThreadID,
+			Token:    ev.Token,
+			Label:    ev.Label,
+			Summary:  rawURL,
+			URL:      rawURL,
+		}
+	case "open_file":
+		path := strings.TrimSpace(ev.Path)
+		if path == "" || ev.Line < 0 {
+			return nil
+		}
+		summary := path
+		if ev.Line > 0 {
+			summary = fmt.Sprintf("%s:%d", path, ev.Line)
+		}
+		return &PendingBridgeAction{
+			Type:     "open_file",
+			VisualID: ev.VisualID,
+			ThreadID: ev.ThreadID,
+			Token:    ev.Token,
+			Label:    ev.Label,
+			Summary:  summary,
+			Path:     path,
+			Line:     ev.Line,
+		}
+	case "copy":
+		if ev.Text == "" {
+			return nil
+		}
+		return &PendingBridgeAction{
+			Type:     "copy",
+			VisualID: ev.VisualID,
+			ThreadID: ev.ThreadID,
+			Token:    ev.Token,
+			Label:    ev.Label,
+			Summary:  ev.Text,
+			Text:     ev.Text,
+		}
+	default:
+		return nil
+	}
+}
+
+func executePendingBridgeAction(act *PendingBridgeAction, actions HostActions) {
+	if act == nil {
+		return
+	}
+	switch act.Type {
+	case "send_prompt":
+		if strings.TrimSpace(act.Prompt) != "" && actions.SendPrompt != nil {
+			actions.SendPrompt(act.ThreadID, act.Prompt)
+		}
+	case "open_link":
+		if isSafeHTTPURL(act.URL) && actions.OpenURL != nil {
+			actions.OpenURL(act.URL)
+		}
+	case "open_file":
+		if strings.TrimSpace(act.Path) != "" && actions.OpenFile != nil {
+			actions.OpenFile(act.ThreadID, act.Path, act.Line)
+		}
+	case "copy":
+		if act.Text != "" {
+			if actions.CopyText != nil {
+				actions.CopyText(act.Text)
+			}
+			if actions.NotifyToast != nil {
+				actions.NotifyToast("Copied", "Copied to clipboard")
+			}
+		}
+	}
 }
 
 type posterEntry struct {
@@ -145,7 +250,7 @@ type LiveEntry struct {
 	Height        *ui.Signal[float32]
 	Ready         *ui.Signal[bool]
 	Active        *ui.Signal[bool]
-	PendingPrompt *ui.Signal[*PendingPromptAction]
+	PendingAction *ui.Signal[*PendingBridgeAction]
 	Error         *ui.Signal[string]
 	Poster        *ui.Signal[*ui.Bitmap]
 	Revision      *ui.Signal[uint64]
@@ -156,6 +261,7 @@ type LiveEntry struct {
 	url            string
 	initialUIState string
 	fallbackPath   string
+	pendingAction  *PendingBridgeAction
 }
 
 // WebView returns the entry's active WebViewHandle, or nil when evicted or unloaded.
@@ -207,8 +313,9 @@ type Pool struct {
 	stateSaveDebounce  time.Duration
 	closed             bool
 
-	entries      map[string]*LiveEntry
-	live         *lruCache[*LiveEntry]
+	entries       map[string]*LiveEntry
+	fallbackPaths map[string]string
+	live          *lruCache[*LiveEntry]
 	heights      *lruCache[float32]
 	posters      *lruCache[*posterEntry]
 	posterTimers map[string]*time.Timer
@@ -252,6 +359,7 @@ func NewPool(cfg PoolConfig) *Pool {
 		posterCaptureDelay: posterDelay,
 		stateSaveDebounce:  saveDebounce,
 		entries:            make(map[string]*LiveEntry),
+		fallbackPaths:      make(map[string]string),
 		live:               newLRUCache[*LiveEntry](maxLive),
 		heights:            newLRUCache[float32](maxHeights),
 		posters:            newLRUCache[*posterEntry](maxPosters),
@@ -285,15 +393,33 @@ func (p *Pool) HasFactory() bool {
 	return p.factory != nil && !p.closed
 }
 
-// SetFallbackPath records an optional disk fallback path for visualID.
+// SetFallbackPath records an optional disk fallback path for visualID,
+// preserving it even if called before Acquire creates the entry.
 func (p *Pool) SetFallbackPath(visualID, fallbackPath string) {
+	if visualID == "" {
+		return
+	}
 	p.mu.Lock()
-	if entry, ok := p.entries[visualID]; ok {
+	if fallbackPath == "" {
+		delete(p.fallbackPaths, visualID)
+	} else {
+		p.fallbackPaths[visualID] = fallbackPath
+	}
+	entry := p.entries[visualID]
+	proto := p.protocol
+	p.mu.Unlock()
+
+	if entry != nil {
 		entry.mu.Lock()
 		entry.fallbackPath = fallbackPath
+		tok := entry.token
+		ver := entry.Version
+		uiState := entry.initialUIState
 		entry.mu.Unlock()
+		if proto != nil && tok != "" && fallbackPath != "" {
+			proto.UpdateView(tok, ver, uiState, fallbackPath)
+		}
 	}
-	p.mu.Unlock()
 }
 
 // LiveCount reports how many live WebViews are currently active in the pool.
@@ -348,6 +474,7 @@ func (p *Pool) Acquire(threadID, visualID string, version int, initialHeight int
 		cachedBmp = pe.bitmap
 	}
 
+	storedFallback := p.fallbackPaths[visualID]
 	entry, exists := p.entries[visualID]
 	if !exists {
 		entry = &LiveEntry{
@@ -358,11 +485,12 @@ func (p *Pool) Acquire(threadID, visualID string, version int, initialHeight int
 			Height:         ui.NewSignal(height),
 			Ready:          ui.NewSignal(false),
 			Active:         ui.NewSignal(true),
-			PendingPrompt:  ui.NewSignal[*PendingPromptAction](nil),
+			PendingAction:  ui.NewSignal[*PendingBridgeAction](nil),
 			Error:          ui.NewSignal(""),
 			Poster:         ui.NewSignal(cachedBmp),
 			Revision:       ui.NewSignal(uint64(0)),
 			initialUIState: initialUIState,
+			fallbackPath:   storedFallback,
 		}
 		p.entries[visualID] = entry
 	}
@@ -371,6 +499,9 @@ func (p *Pool) Acquire(threadID, visualID string, version int, initialHeight int
 	existingWV := entry.wv
 	existingToken := entry.token
 	prevVersion := entry.Version
+	if storedFallback != "" {
+		entry.fallbackPath = storedFallback
+	}
 	fallbackPath := entry.fallbackPath
 	entry.ThreadID = threadID
 	entry.Inline = inline
@@ -505,7 +636,7 @@ func (p *Pool) Acquire(threadID, visualID string, version int, initialHeight int
 			if entry.Height.Peek() != height {
 				entry.Height.Set(height)
 			}
-			if cachedBmp != nil && entry.Poster.Peek() != cachedBmp {
+			if entry.Poster.Peek() != cachedBmp {
 				entry.Poster.Set(cachedBmp)
 			}
 			entry.Error.Set("")
@@ -535,11 +666,25 @@ func (p *Pool) Activate(visualID string) *LiveEntry {
 	return p.Acquire(threadID, visualID, version, int(entry.Height.Peek()), uiState, inline)
 }
 
+// MatchesToken reports whether token is currently bound to the live inline
+// pool entry for visualID.
+func (p *Pool) MatchesToken(visualID, token string) bool {
+	if token == "" {
+		return false
+	}
+	p.mu.Lock()
+	entry := p.entries[visualID]
+	p.mu.Unlock()
+	if entry == nil {
+		return false
+	}
+	return constantTimeStringEqual(entry.Token(), token)
+}
+
 // HandleBridgeEvent processes a validated BridgeEvent coming from ProtocolHandler.
 func (p *Pool) HandleBridgeEvent(ev BridgeEvent) {
 	p.mu.Lock()
 	entry := p.entries[ev.VisualID]
-	actions := p.actions
 	closed := p.closed
 	p.mu.Unlock()
 	if closed {
@@ -548,6 +693,11 @@ func (p *Pool) HandleBridgeEvent(ev BridgeEvent) {
 
 	switch ev.Type {
 	case "resize":
+		if ev.Token != "" && entry != nil {
+			if tok := entry.Token(); tok != "" && !constantTimeStringEqual(tok, ev.Token) {
+				return
+			}
+		}
 		h := float32(clampHeight(ev.Height))
 		p.mu.Lock()
 		p.heights.put(visualVersionKey(ev.VisualID, ev.Version), h)
@@ -560,40 +710,12 @@ func (p *Pool) HandleBridgeEvent(ev BridgeEvent) {
 			p.schedulePosterCapture(ev.VisualID, ev.Version)
 		}
 
-	case "send_prompt":
-		if entry != nil {
-			pending := &PendingPromptAction{
-				ThreadID: ev.ThreadID,
-				VisualID: ev.VisualID,
-				Prompt:   ev.Text,
-				Label:    ev.Label,
-			}
-			p.postUI(func() {
-				entry.PendingPrompt.Set(pending)
-			})
-		}
-
-	case "open_file":
-		if !ev.UserActivated || actions.OpenFile == nil {
+	case "send_prompt", "open_link", "open_file", "copy":
+		if entry == nil {
 			return
 		}
-		actions.OpenFile(ev.ThreadID, ev.Path, ev.Line)
-
-	case "open_link":
-		if !ev.UserActivated || actions.OpenURL == nil {
-			return
-		}
-		if !isSafeHTTPURL(ev.URL) {
-			return
-		}
-		actions.OpenURL(ev.URL)
-
-	case "copy":
-		if actions.CopyText != nil {
-			actions.CopyText(ev.Text)
-		}
-		if actions.NotifyToast != nil {
-			actions.NotifyToast("Copied", "Copied to clipboard")
+		if pending := pendingActionFromBridgeEvent(ev); pending != nil {
+			p.setPendingAction(entry, pending)
 		}
 
 	case "set_state":
@@ -606,8 +728,20 @@ func (p *Pool) HandleBridgeEvent(ev BridgeEvent) {
 	}
 }
 
-// ConfirmPendingPrompt executes and clears the pending prompt confirmation bar for visualID.
-func (p *Pool) ConfirmPendingPrompt(visualID string) {
+func (p *Pool) setPendingAction(entry *LiveEntry, pending *PendingBridgeAction) {
+	entry.mu.Lock()
+	entry.pendingAction = pending
+	entry.mu.Unlock()
+	p.postUI(func() {
+		entry.mu.RLock()
+		cur := entry.pendingAction
+		entry.mu.RUnlock()
+		entry.PendingAction.Set(cur)
+	})
+}
+
+// ConfirmAction executes and clears the pending bridge action confirmation bar for visualID.
+func (p *Pool) ConfirmAction(visualID string) {
 	p.mu.Lock()
 	entry := p.entries[visualID]
 	actions := p.actions
@@ -615,29 +749,34 @@ func (p *Pool) ConfirmPendingPrompt(visualID string) {
 	if entry == nil {
 		return
 	}
-	pending := entry.PendingPrompt.Peek()
+	entry.mu.Lock()
+	pending := entry.pendingAction
+	entry.pendingAction = nil
+	entry.mu.Unlock()
+	if pending == nil {
+		pending = entry.PendingAction.Peek()
+	}
 	if pending == nil {
 		return
 	}
 	p.postUI(func() {
-		entry.PendingPrompt.Set(nil)
+		entry.mu.RLock()
+		cur := entry.pendingAction
+		entry.mu.RUnlock()
+		entry.PendingAction.Set(cur)
 	})
-	if actions.SendPrompt != nil {
-		actions.SendPrompt(pending.ThreadID, pending.Prompt)
-	}
+	executePendingBridgeAction(pending, actions)
 }
 
-// DismissPendingPrompt cancels the pending prompt confirmation bar for visualID.
-func (p *Pool) DismissPendingPrompt(visualID string) {
+// DismissAction cancels the pending bridge action confirmation bar for visualID.
+func (p *Pool) DismissAction(visualID string) {
 	p.mu.Lock()
 	entry := p.entries[visualID]
 	p.mu.Unlock()
 	if entry == nil {
 		return
 	}
-	p.postUI(func() {
-		entry.PendingPrompt.Set(nil)
-	})
+	p.setPendingAction(entry, nil)
 }
 
 // SyncTheme updates ProtocolHandler's theme and pushes live CSS variable updates
@@ -734,16 +873,18 @@ func (p *Pool) finishEviction(ev evictedView) {
 	if ev.wv != nil {
 		ev.wv.Destroy()
 	}
+	ev.entry.mu.RLock()
+	curVer := ev.entry.Version
+	ev.entry.mu.RUnlock()
+
 	var poster *ui.Bitmap
 	p.mu.Lock()
-	if pe, ok := p.posters.get(visualVersionKey(ev.entry.VisualID, ev.entry.Version)); ok && pe != nil {
+	if pe, ok := p.posters.get(visualVersionKey(ev.entry.VisualID, curVer)); ok && pe != nil {
 		poster = pe.bitmap
 	}
 	p.mu.Unlock()
 	p.postUI(func() {
-		if poster != nil {
-			ev.entry.Poster.Set(poster)
-		}
+		ev.entry.Poster.Set(poster)
 		ev.entry.Active.Set(false)
 		ev.entry.Revision.Set(ev.entry.Revision.Peek() + 1)
 	})
@@ -811,14 +952,43 @@ func (p *Pool) capturePoster(visualID string, version int) {
 		p.mu.Unlock()
 		return
 	}
-	p.posters.put(visualVersionKey(visualID, version), pe)
+	evictedKey, evicted := p.posters.put(visualVersionKey(visualID, version), pe)
+	var evictedEntry *LiveEntry
+	if evicted {
+		if evID, ok := splitVisualVersionKey(evictedKey); ok {
+			if cand, ok := p.entries[evID]; ok {
+				cand.mu.RLock()
+				curKey := visualVersionKey(cand.VisualID, cand.Version)
+				cand.mu.RUnlock()
+				if _, stillCached := p.posters.items[curKey]; !stillCached {
+					evictedEntry = cand
+				}
+			}
+		}
+	}
 	onUI := p.onUI
 	p.mu.Unlock()
 
-	if bmp != nil && onUI != nil {
-		onUI(func() {
-			entry.Poster.Set(bmp)
-		})
+	if onUI != nil {
+		if evictedEntry != nil {
+			ev := evictedEntry
+			onUI(func() {
+				p.mu.Lock()
+				ev.mu.RLock()
+				curKey := visualVersionKey(ev.VisualID, ev.Version)
+				ev.mu.RUnlock()
+				_, stillCached := p.posters.items[curKey]
+				p.mu.Unlock()
+				if !stillCached {
+					ev.Poster.Set(nil)
+				}
+			})
+		}
+		if bmp != nil {
+			onUI(func() {
+				entry.Poster.Set(bmp)
+			})
+		}
 	}
 }
 
@@ -886,7 +1056,7 @@ func newOfflineEntry(threadID, visualID string, version int, inline bool, initia
 		Height:        ui.NewSignal(h),
 		Ready:         ui.NewSignal(false),
 		Active:        ui.NewSignal(false),
-		PendingPrompt: ui.NewSignal[*PendingPromptAction](nil),
+		PendingAction: ui.NewSignal[*PendingBridgeAction](nil),
 		Error:         ui.NewSignal("pool closed"),
 		Poster:        ui.NewSignal[*ui.Bitmap](nil),
 		Revision:      ui.NewSignal(uint64(0)),
@@ -895,6 +1065,14 @@ func newOfflineEntry(threadID, visualID string, version int, inline bool, initia
 
 func visualVersionKey(visualID string, version int) string {
 	return fmt.Sprintf("%s@v%d", visualID, version)
+}
+
+func splitVisualVersionKey(key string) (string, bool) {
+	idx := strings.LastIndex(key, "@v")
+	if idx <= 0 {
+		return "", false
+	}
+	return key[:idx], true
 }
 
 type lruNode[V any] struct {
@@ -927,17 +1105,18 @@ func (c *lruCache[V]) get(key string) (V, bool) {
 	return zero, false
 }
 
-func (c *lruCache[V]) put(key string, val V) {
+func (c *lruCache[V]) put(key string, val V) (evictedKey string, evicted bool) {
 	if el, ok := c.items[key]; ok {
 		el.Value.(*lruNode[V]).value = val
 		c.order.MoveToFront(el)
-		return
+		return "", false
 	}
 	if c.cap > 0 && c.order.Len() >= c.cap {
-		c.evictOldest()
+		evictedKey, _, evicted = c.evictOldest()
 	}
 	el := c.order.PushFront(&lruNode[V]{key: key, value: val})
 	c.items[key] = el
+	return evictedKey, evicted
 }
 
 func (c *lruCache[V]) evictOldest() (string, V, bool) {

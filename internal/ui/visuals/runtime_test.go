@@ -1,7 +1,9 @@
 package visuals
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,9 +79,17 @@ func TestRuntimeOpenSidePaneThemeSyncAndLightbox(t *testing.T) {
 		return wv, nil
 	}
 
+	var (
+		openedURL  string
+		sentPrompt string
+	)
 	rt := NewRuntime(RuntimeConfig{
 		Fetcher:        fetcher,
 		InitialPalette: theme.DarkPalette(theme.AccentByName(theme.DefaultAccentName)),
+		Actions: HostActions{
+			OpenURL:    func(u string) { openedURL = u },
+			SendPrompt: func(_, prompt string) { sentPrompt = prompt },
+		},
 	})
 	defer rt.Close()
 
@@ -155,7 +165,8 @@ func TestRuntimeOpenSidePaneThemeSyncAndLightbox(t *testing.T) {
 		}
 	}
 
-	// 4. RenderLightbox mounts cleanly in ui.Tester and tears down HTML lightbox WebView on close.
+	// 4. RenderLightbox mounts cleanly in ui.Tester, renders confirmation bars for lightbox bridge actions,
+	//    and tears down HTML lightbox WebView on close.
 	tt := ui.NewTester(func() {
 		theme.ApplySystemTheme(theme.Overrides{})
 		rt.RenderLightbox()
@@ -163,6 +174,69 @@ func TestRuntimeOpenSidePaneThemeSyncAndLightbox(t *testing.T) {
 	if !tt.HasText("Runtime Visual") {
 		t.Fatalf("expected lightbox title rendered; texts=%q", tt.Texts())
 	}
+
+	// Post a privileged open_link bridge event from the lightbox WebView token (even while the same visual is live inline).
+	rt.lbMu.Lock()
+	lbToken := rt.lbHTMLToken
+	rt.lbMu.Unlock()
+	if lbToken == "" {
+		t.Fatal("expected non-empty lightbox HTML capability token")
+	}
+	bridgeBody, _ := json.Marshal(map[string]any{
+		"token":         lbToken,
+		"type":          "open_link",
+		"url":           "https://docs.example.com/lightbox",
+		"userActivated": true,
+	})
+	bridgeRec := httptest.NewRecorder()
+	rt.Protocol.ServeHTTP(bridgeRec, httptest.NewRequest(http.MethodPost, Scheme+"://v/vis_rt_1/bridge", bytes.NewReader(bridgeBody)))
+	if bridgeRec.Code != http.StatusOK {
+		t.Fatalf("lightbox bridge POST status = %d, want 200 (%s)", bridgeRec.Code, bridgeRec.Body.String())
+	}
+	tt.Frame()
+	if openedURL != "" {
+		t.Fatalf("lightbox open_link executed before native confirmation: %q", openedURL)
+	}
+	if inlineEntry.PendingAction.Peek() != nil {
+		t.Fatal("lightbox bridge action leaked into inline entry PendingAction")
+	}
+	if !tt.HasText("https://docs.example.com/lightbox") {
+		t.Fatalf("expected confirmation bar inside HTML lightbox; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Open link"); err != nil {
+		t.Fatalf("click Open link in lightbox: %v", err)
+	}
+	tt.Frame()
+	if openedURL != "https://docs.example.com/lightbox" {
+		t.Fatalf("confirmed lightbox OpenURL = %q, want https://docs.example.com/lightbox", openedURL)
+	}
+	if tt.HasText("https://docs.example.com/lightbox") {
+		t.Fatalf("expected lightbox confirmation bar cleared after confirmation; texts=%q", tt.Texts())
+	}
+
+	// Verify side-pane token routes to Runtime.PendingActionFor(tok) without touching inline entry.
+	sideBridgeBody, _ := json.Marshal(map[string]any{
+		"token":         tok,
+		"type":          "send_prompt",
+		"text":          "Analyze side-pane spike",
+		"userActivated": true,
+	})
+	sideRec := httptest.NewRecorder()
+	rt.Protocol.ServeHTTP(sideRec, httptest.NewRequest(http.MethodPost, Scheme+"://v/vis_rt_1/bridge", bytes.NewReader(sideBridgeBody)))
+	if sideRec.Code != http.StatusOK {
+		t.Fatalf("side-pane bridge POST status = %d, want 200", sideRec.Code)
+	}
+	if sentPrompt != "" {
+		t.Fatal("side-pane send_prompt executed before confirmation")
+	}
+	if got := rt.PendingActionFor(tok).Peek(); got == nil || got.Prompt != "Analyze side-pane spike" {
+		t.Fatalf("side-pane PendingActionFor = %+v, want Analyze side-pane spike", got)
+	}
+	rt.ConfirmPendingAction(tok)
+	if sentPrompt != "Analyze side-pane spike" || rt.PendingActionFor(tok).Peek() != nil {
+		t.Fatalf("confirmed side-pane prompt = %q, pending=%v", sentPrompt, rt.PendingActionFor(tok).Peek())
+	}
+
 	if err := tt.Click("Close lightbox"); err != nil {
 		t.Fatalf("click Close lightbox: %v", err)
 	}

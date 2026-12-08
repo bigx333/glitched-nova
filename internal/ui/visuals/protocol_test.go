@@ -200,7 +200,7 @@ func TestProtocolHandlerBridgeValidation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resize status = %d, want 200", rec.Code)
 	}
-	if len(events) != 1 || events[0].Height != visual.MaxHeight || events[0].ThreadID != "thread-9" {
+	if len(events) != 1 || events[0].Height != visual.MaxHeight || events[0].ThreadID != "thread-9" || events[0].Token != token {
 		t.Fatalf("unexpected resize event: %+v", events)
 	}
 

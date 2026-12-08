@@ -266,8 +266,13 @@ func (s *Server) handleVisualUpdateState(ctx context.Context, req protocol.Reque
 
 func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if _, ok := s.authenticateBearer(r); !ok {
+	scope, ok := s.authenticateBearer(r)
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if scope != protocol.ScopeFull {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -277,6 +282,20 @@ func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var (
+		hasVersion bool
+		reqVer     int
+	)
+	if r.URL.Query().Has("v") {
+		parsed, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("v")))
+		if err != nil || parsed <= 0 {
+			http.Error(w, "invalid visual version", http.StatusBadRequest)
+			return
+		}
+		hasVersion = true
+		reqVer = parsed
+	}
+
 	rec, err := s.store.GetVisualArtifact(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -284,6 +303,11 @@ func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	if hasVersion && reqVer != rec.Version {
+		http.Error(w, "visual version not found", http.StatusNotFound)
 		return
 	}
 
@@ -306,7 +330,14 @@ func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if hasVersion {
+		w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
+		if rec.SHA256 != "" {
+			w.Header().Set("ETag", fmt.Sprintf("\"%s\"", rec.SHA256))
+		}
+	}
 	if rec.Kind == protocol.VisualKindHTML {
 		w.Header().Set("Content-Security-Policy", visual.CSPHeader(false))
 	} else {

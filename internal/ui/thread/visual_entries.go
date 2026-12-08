@@ -311,6 +311,7 @@ func (ts *chatViewState) widgetStateFor(st *state.AppState, visKey string, versi
 		ts.VisualWidgetStates = make(map[string]*visuals.WidgetState)
 	}
 	if ws, ok := ts.VisualWidgetStates[cacheKey]; ok {
+		ws.ApplyPersistedState(persistedUIState)
 		return ws
 	}
 	ws := visuals.NewWidgetState(visKey, version, spec.State, persistedUIState, nil)

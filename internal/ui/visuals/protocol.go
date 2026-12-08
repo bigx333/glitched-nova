@@ -36,6 +36,7 @@ const (
 // BridgeEvent is a validated event posted by an embedded HTML visual through
 // window.nova to novavisual://v/<id>/bridge.
 type BridgeEvent struct {
+	Token           string
 	VisualID        string
 	ThreadID        string
 	Version         int
@@ -515,6 +516,7 @@ func (h *ProtocolHandler) servePreviewBridge(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ev := BridgeEvent{
+		Token:           entry.token,
 		VisualID:        entry.id,
 		Version:         1,
 		Type:            req.Type,
@@ -553,6 +555,7 @@ func validateBridgeEvent(binding viewBinding, req bridgeRequest) (BridgeEvent, e
 		version = binding.version
 	}
 	ev := BridgeEvent{
+		Token:         binding.token,
 		VisualID:      binding.visualID,
 		ThreadID:      binding.threadID,
 		Version:       version,

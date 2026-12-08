@@ -41,19 +41,22 @@ func NewWidgetController(fetcher ArtifactFetcher, debounce time.Duration) *Widge
 }
 
 // StateFor returns the retained WidgetState for visualID@v<version>, creating
-// and initializing it from spec.State overlaid with persistedUIStateJSON once.
+// and initializing it from spec.State overlaid with persistedUIStateJSON once,
+// or hydrating persistedUIStateJSON if metadata arrived after initial mount.
 func (wc *WidgetController) StateFor(visualID string, version int, spec visual.WidgetSpec, persistedUIStateJSON string) *WidgetState {
 	if version <= 0 {
 		version = 1
 	}
 	cacheKey := visualVersionKey(visualID, version)
 	wc.mu.Lock()
-	defer wc.mu.Unlock()
 	if st, ok := wc.states[cacheKey]; ok {
+		wc.mu.Unlock()
+		st.ApplyPersistedState(persistedUIStateJSON)
 		return st
 	}
 	st := newWidgetState(visualID, version, spec.State, persistedUIStateJSON, wc.fetcher, wc.debounce)
 	wc.states[cacheKey] = st
+	wc.mu.Unlock()
 	return st
 }
 
@@ -70,21 +73,23 @@ func (wc *WidgetController) Close() {
 // WidgetState holds reactive state signals and persistence debouncing for one
 // declarative widget instance.
 type WidgetState struct {
-	mu           sync.RWMutex
-	visualID     string
-	version      int
-	values       map[string]any
-	rev          *ui.Signal[uint64]
-	boolSigs     map[string]*ui.Signal[bool]
-	floatSigs    map[string]*ui.Signal[float64]
-	strSigs      map[string]*ui.Signal[string]
-	sortSigs     map[string]*ui.Signal[tableSort]
-	fetcher      ArtifactFetcher
-	saveDebounce time.Duration
-	saveTimer    *time.Timer
-	closed       bool
+	mu                sync.RWMutex
+	visualID          string
+	version           int
+	values            map[string]any
+	dirty             bool
+	hydratedPersisted bool
+	rev               *ui.Signal[uint64]
+	boolSigs          map[string]*ui.Signal[bool]
+	floatSigs         map[string]*ui.Signal[float64]
+	strSigs           map[string]*ui.Signal[string]
+	sortSigs          map[string]*ui.Signal[tableSort]
+	fetcher           ArtifactFetcher
+	saveDebounce      time.Duration
+	saveTimer         *time.Timer
+	closed            bool
 
-	PendingConfirm *ui.Signal[*PendingPromptAction]
+	PendingConfirm *ui.Signal[*PendingBridgeAction]
 }
 
 // NewWidgetState creates a standalone WidgetState seeded from initialState and
@@ -104,30 +109,31 @@ func newWidgetState(visualID string, version int, initialState map[string]any, p
 	for k, v := range initialState {
 		vals[k] = normalizeStateValue(v)
 	}
-	overlayPersistedState(vals, persistedUIStateJSON)
+	hydrated := overlayPersistedState(vals, persistedUIStateJSON)
 	return &WidgetState{
-		visualID:       visualID,
-		version:        version,
-		values:         vals,
-		rev:            ui.NewSignal(uint64(0)),
-		boolSigs:       make(map[string]*ui.Signal[bool]),
-		floatSigs:      make(map[string]*ui.Signal[float64]),
-		strSigs:        make(map[string]*ui.Signal[string]),
-		sortSigs:       make(map[string]*ui.Signal[tableSort]),
-		fetcher:        fetcher,
-		saveDebounce:   debounce,
-		PendingConfirm: ui.NewSignal[*PendingPromptAction](nil),
+		visualID:          visualID,
+		version:           version,
+		values:            vals,
+		hydratedPersisted: hydrated,
+		rev:               ui.NewSignal(uint64(0)).OwnedWrite(),
+		boolSigs:          make(map[string]*ui.Signal[bool]),
+		floatSigs:         make(map[string]*ui.Signal[float64]),
+		strSigs:           make(map[string]*ui.Signal[string]),
+		sortSigs:          make(map[string]*ui.Signal[tableSort]),
+		fetcher:           fetcher,
+		saveDebounce:      debounce,
+		PendingConfirm:    ui.NewSignal[*PendingBridgeAction](nil),
 	}
 }
 
-func overlayPersistedState(dst map[string]any, rawJSON string) {
+func overlayPersistedState(dst map[string]any, rawJSON string) bool {
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" || len(trimmed) > visual.MaxUIStateBytes {
-		return
+		return false
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || parsed == nil {
-		return
+		return false
 	}
 	for k, v := range parsed {
 		existing, ok := dst[k]
@@ -139,6 +145,122 @@ func overlayPersistedState(dst map[string]any, rawJSON string) {
 			dst[k] = nv
 		}
 	}
+	return true
+}
+
+// ApplyPersistedState hydrates persisted UI state that arrived after initial
+// widget mount. It applies at most once and never overwrites user edits.
+func (ws *WidgetState) ApplyPersistedState(persistedUIState string) bool {
+	if ws == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(persistedUIState)
+	if trimmed == "" || len(trimmed) > visual.MaxUIStateBytes {
+		return false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil || parsed == nil {
+		return false
+	}
+
+	type boolUpd struct {
+		sig *ui.Signal[bool]
+		val bool
+	}
+	type floatUpd struct {
+		sig *ui.Signal[float64]
+		val float64
+	}
+	type strUpd struct {
+		sig *ui.Signal[string]
+		val string
+	}
+
+	var (
+		boolUps  []boolUpd
+		floatUps []floatUpd
+		strUps   []strUpd
+		changed  bool
+	)
+
+	ws.mu.Lock()
+	if ws.dirty || ws.hydratedPersisted {
+		ws.mu.Unlock()
+		return false
+	}
+	ws.hydratedPersisted = true
+	for k, rawVal := range parsed {
+		nv := normalizeStateValue(rawVal)
+		if existing, ok := ws.values[k]; ok {
+			if !samePrimitiveKind(existing, nv) {
+				continue
+			}
+			if !stateValEqual(existing, nv) {
+				ws.values[k] = nv
+				changed = true
+			}
+			if bs := ws.boolSigs[k]; bs != nil {
+				if b, ok := nv.(bool); ok {
+					boolUps = append(boolUps, boolUpd{sig: bs, val: b})
+				}
+			}
+			if fs := ws.floatSigs[k]; fs != nil {
+				if f, ok := toFloat64(nv); ok {
+					floatUps = append(floatUps, floatUpd{sig: fs, val: f})
+				}
+			}
+			if ss := ws.strSigs[k]; ss != nil {
+				if s, ok := nv.(string); ok {
+					strUps = append(strUps, strUpd{sig: ss, val: s})
+				}
+			}
+			continue
+		}
+		if bs := ws.boolSigs[k]; bs != nil {
+			if b, ok := nv.(bool); ok {
+				ws.values[k] = b
+				changed = true
+				boolUps = append(boolUps, boolUpd{sig: bs, val: b})
+			}
+			continue
+		}
+		if fs := ws.floatSigs[k]; fs != nil {
+			if f, ok := toFloat64(nv); ok {
+				ws.values[k] = f
+				changed = true
+				floatUps = append(floatUps, floatUpd{sig: fs, val: f})
+			}
+			continue
+		}
+		if ss := ws.strSigs[k]; ss != nil {
+			if s, ok := nv.(string); ok {
+				ws.values[k] = s
+				changed = true
+				strUps = append(strUps, strUpd{sig: ss, val: s})
+			}
+		}
+	}
+	ws.mu.Unlock()
+
+	for _, u := range boolUps {
+		if u.sig.Peek() != u.val {
+			u.sig.Set(u.val)
+		}
+	}
+	for _, u := range floatUps {
+		if u.sig.Peek() != u.val {
+			u.sig.Set(u.val)
+		}
+	}
+	for _, u := range strUps {
+		if u.sig.Peek() != u.val {
+			u.sig.Set(u.val)
+		}
+	}
+	if changed {
+		ws.rev.Set(ws.rev.Peek() + 1)
+	}
+	return changed
 }
 
 func normalizeStateValue(v any) any {
@@ -218,6 +340,7 @@ func (ws *WidgetState) Set(key string, val any) {
 		return
 	}
 	ws.values[key] = nv
+	ws.dirty = true
 	bs := ws.boolSigs[key]
 	fs := ws.floatSigs[key]
 	ss := ws.strSigs[key]
@@ -250,6 +373,7 @@ func (ws *WidgetState) syncFromSignal(key string, val any) {
 		return
 	}
 	ws.values[key] = nv
+	ws.dirty = true
 	ws.mu.Unlock()
 	ws.rev.Set(ws.rev.Peek() + 1)
 	ws.schedulePersist()
@@ -263,7 +387,7 @@ func (ws *WidgetState) BoolSignal(key string) *ui.Signal[bool] {
 		return sig
 	}
 	initVal, _ := ws.values[key].(bool)
-	sig := ui.NewSignal(initVal)
+	sig := ui.NewSignal(initVal).OwnedWrite()
 	ws.boolSigs[key] = sig
 	return sig
 }
@@ -276,7 +400,7 @@ func (ws *WidgetState) FloatSignal(key string) *ui.Signal[float64] {
 		return sig
 	}
 	initVal, _ := toFloat64(ws.values[key])
-	sig := ui.NewSignal(initVal)
+	sig := ui.NewSignal(initVal).OwnedWrite()
 	ws.floatSigs[key] = sig
 	return sig
 }
@@ -289,7 +413,7 @@ func (ws *WidgetState) StringSignal(key string) *ui.Signal[string] {
 		return sig
 	}
 	initVal, _ := ws.values[key].(string)
-	sig := ui.NewSignal(initVal)
+	sig := ui.NewSignal(initVal).OwnedWrite()
 	ws.strSigs[key] = sig
 	return sig
 }

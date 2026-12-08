@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -375,5 +376,107 @@ func TestBootstrapThemeAndInjection(t *testing.T) {
 	}
 	if !strings.Contains(fragOut, `"initialState":{}`) {
 		t.Fatal("invalid InitialUIStateJSON should normalize to {}")
+	}
+
+	// Inline CSS prevents html/body from locking to viewport height so collapsing content can shrink.
+	if !strings.Contains(out, ":where(html,body){margin:0;padding:0;height:auto;min-height:0;") {
+		t.Fatalf("inline bootstrap CSS missing height:auto;min-height:0;: %q", out)
+	}
+}
+
+func TestBootstrapMeasureHeightShrinksBelowTallViewport(t *testing.T) {
+	doc := `<!doctype html><html><head></head><body><div>hi</div></body></html>`
+	out := InjectHTMLBootstrap(doc, BootstrapOptions{
+		VisualID: "vis_shrink",
+		Version:  1,
+		Inline:   true,
+	})
+
+	startMarker := `<script id="nova-visual-bridge">`
+	startIdx := strings.Index(out, startMarker)
+	if startIdx < 0 {
+		t.Fatal("missing bridge script tag")
+	}
+	rest := out[startIdx+len(startMarker):]
+	endIdx := strings.Index(rest, "</script>")
+	if endIdx < 0 {
+		t.Fatal("missing closing script tag")
+	}
+	bridgeJS := rest[:endIdx]
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+
+	harness := `
+const bridgeSrc = process.argv[1];
+let bodyOffsetHeight = 650;
+let childBottom = 650;
+let childMarginBottom = 0;
+let bodyPaddingBottom = 0;
+let hiddenChildBottom = 900;
+
+const visibleChild = {
+  getBoundingClientRect: () => ({ top: 0, bottom: childBottom, width: 500, height: childBottom }),
+  _style: () => ({ display: "block", marginBottom: childMarginBottom + "px" }),
+};
+const hiddenChild = {
+  getBoundingClientRect: () => ({ top: 0, bottom: hiddenChildBottom, width: 500, height: hiddenChildBottom }),
+  _style: () => ({ display: "none", marginBottom: "0px" }),
+};
+
+global.window = {
+  addEventListener: () => {},
+  getComputedStyle: (el) => {
+    if (el === global.document.body) return { paddingBottom: bodyPaddingBottom + "px" };
+    return el._style ? el._style() : {};
+  },
+};
+global.document = {
+  readyState: "complete",
+  addEventListener: () => {},
+  documentElement: { scrollHeight: 800, style: { setProperty: () => {} } },
+  body: {
+    get offsetHeight() { return bodyOffsetHeight; },
+    scrollHeight: 800,
+    getBoundingClientRect: () => ({ top: 0, bottom: bodyOffsetHeight, width: 500, height: bodyOffsetHeight }),
+    children: [visibleChild, hiddenChild],
+  },
+};
+global.navigator = {};
+global.fetch = () => Promise.resolve();
+
+new Function(bridgeSrc)();
+
+const expanded = global.window.__novaPreviewMetrics().contentHeight;
+if (expanded !== 650) {
+  console.error("expected expanded height 650, got", expanded);
+  process.exit(1);
+}
+
+// Collapse content below tall 800px viewport (docEl.scrollHeight and body.scrollHeight stay 800).
+bodyOffsetHeight = 220;
+childBottom = 220;
+const collapsed = global.window.__novaPreviewMetrics().contentHeight;
+if (collapsed !== 220) {
+  console.error("expected collapsed height 220 (shrunk below 800px viewport), got", collapsed);
+  process.exit(2);
+}
+
+// Child extending beyond body.offsetHeight with margin + body padding is not clipped.
+bodyOffsetHeight = 200;
+childBottom = 310;
+childMarginBottom = 12;
+bodyPaddingBottom = 8;
+const withOverflowChild = global.window.__novaPreviewMetrics().contentHeight;
+if (withOverflowChild !== 330) {
+  console.error("expected child overflow height 330, got", withOverflowChild);
+  process.exit(3);
+}
+`
+	cmdOut, err := exec.Command(nodePath, "-e", harness, bridgeJS).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node measureHeight shrink test failed: %v (output=%s)", err, string(cmdOut))
 	}
 }

@@ -16,6 +16,14 @@ func TestVisualConstantsAndKinds(t *testing.T) {
 		MethodVisualUpdateState != "visual.updateState" {
 		t.Fatalf("unexpected visual RPC method names")
 	}
+	if RequiredScope(MethodVisualPublish) != ScopeAgent {
+		t.Fatalf("RequiredScope(%s) = %q, want %q", MethodVisualPublish, RequiredScope(MethodVisualPublish), ScopeAgent)
+	}
+	for _, m := range []string{MethodVisualGet, MethodVisualList, MethodVisualUpdateState} {
+		if got := RequiredScope(m); got != ScopeFull {
+			t.Fatalf("RequiredScope(%s) = %q, want %q", m, got, ScopeFull)
+		}
+	}
 
 	for _, k := range []VisualKind{VisualKindHTML, VisualKindWidget, VisualKindImage} {
 		if !k.Valid() {

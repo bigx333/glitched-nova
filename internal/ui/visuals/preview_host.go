@@ -138,28 +138,31 @@ func (h *PreviewHost) RenderHost() ui.Element {
 		})
 }
 
-const previewMetricsPollJS = `
-if (document.readyState !== "complete" || typeof window.__novaPreviewMetrics !== "function") {
-  return { ready: false };
-}
-if (!window.__novaPreviewSettled) {
-  if (!window.__novaPreviewSettling) {
-    window.__novaPreviewSettling = true;
-    requestAnimationFrame(function() {
-      requestAnimationFrame(function() {
-        window.__novaPreviewSettled = true;
-      });
-    });
+const previewMetricsPollJS = `(function() {
+  if (document.readyState !== "complete" || typeof window.__novaPreviewMetrics !== "function") {
+    return { ready: false };
   }
-  return { ready: false };
-}
-var m = window.__novaPreviewMetrics();
-return {
-  ready: true,
-  contentHeight: m && m.contentHeight ? m.contentHeight : 0,
-  consoleMessages: (m && Array.isArray(m.consoleMessages)) ? m.consoleMessages : []
-};
-`
+  if (!window.__novaPreviewSettled) {
+    if (!window.__novaPreviewSettling) {
+      window.__novaPreviewSettling = true;
+      requestAnimationFrame(function() {
+        requestAnimationFrame(function() {
+          window.__novaPreviewSettled = true;
+        });
+      });
+      setTimeout(function() {
+        window.__novaPreviewSettled = true;
+      }, 50);
+    }
+    return { ready: false };
+  }
+  var m = window.__novaPreviewMetrics();
+  return {
+    ready: true,
+    contentHeight: m && m.contentHeight ? m.contentHeight : 0,
+    consoleMessages: (m && Array.isArray(m.consoleMessages)) ? m.consoleMessages : []
+  };
+})()`
 
 // SetFactory updates the offscreen WebViewFactory and UI dispatcher once a window is attached.
 func (h *PreviewHost) SetFactory(factory WebViewFactory, onUI func(func())) {
@@ -204,7 +207,10 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 		URL:               rawURL,
 		Transparent:       false,
 		ScrollToContainer: false,
-		Page:              mygo.PageOptions{Untrusted: true},
+		Page: mygo.PageOptions{
+			Untrusted:            true,
+			BackgroundThrottling: mygo.ThrottlingOff,
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create preview webview: %w", err)
@@ -280,15 +286,24 @@ func (h *PreviewHost) waitForMetrics(ctx context.Context, wv WebViewHandle) (pre
 	ticker := time.NewTicker(h.pollInterval)
 	defer ticker.Stop()
 
+	var lastErr error
 	for {
 		raw, err := wv.EvalContext(ctx, previewMetricsPollJS)
 		if err == nil {
+			lastErr = nil
 			if m, ok := parsePreviewMetrics(raw); ok && m.ready {
 				return m, nil
 			}
+		} else if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			lastErr = err
+		} else if lastErr == nil {
+			lastErr = err
 		}
 		select {
 		case <-ctx.Done():
+			if lastErr != nil {
+				return previewMetrics{}, fmt.Errorf("wait for preview metrics: %w (last eval err: %v)", ctx.Err(), lastErr)
+			}
 			return previewMetrics{}, fmt.Errorf("wait for preview metrics: %w", ctx.Err())
 		case <-ticker.C:
 		}
