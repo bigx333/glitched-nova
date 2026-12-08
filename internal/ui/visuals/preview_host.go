@@ -253,15 +253,24 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 		h.heightSig.Set(capturedHeight)
 	})
 
-	if h.paintWait > 0 {
-		if err := sleepContext(runCtx, h.paintWait); err != nil {
-			return nil, fmt.Errorf("preview paint wait: %w", err)
+	const maxCaptureAttempts = 4
+	var pngBytes []byte
+	for attempt := 0; attempt < maxCaptureAttempts; attempt++ {
+		if h.paintWait > 0 {
+			if err := sleepContext(runCtx, h.paintWait); err != nil {
+				return nil, fmt.Errorf("preview paint wait: %w", err)
+			}
 		}
-	}
-
-	pngBytes, err := wv.CapturePNG(runCtx)
-	if err != nil {
-		return nil, fmt.Errorf("capture preview png: %w", err)
+		pngBytes, err = wv.CapturePNG(runCtx)
+		if err != nil {
+			return nil, fmt.Errorf("capture preview png: %w", err)
+		}
+		if len(pngBytes) > 0 {
+			break
+		}
+		if h.paintWait <= 0 {
+			break
+		}
 	}
 	if len(pngBytes) == 0 {
 		return nil, errors.New("capture preview png returned empty image")
