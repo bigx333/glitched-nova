@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // payloadKind and payloadVersion mark a browser annotation's JSON.
@@ -16,6 +17,11 @@ const (
 	payloadKind    = "browser-annotation"
 	payloadVersion = 1
 )
+
+// MaxPayloadBytes is the one budget of an annotation's JSON: Payload
+// makes it fit, and the chat's card (ReadCard) and the agent's envelope
+// (Envelope) read no more.
+const MaxPayloadBytes = 64 << 10
 
 type box struct {
 	X      int `json:"x"`
@@ -56,7 +62,9 @@ type payload struct {
 // Payload is a as the JSON the chat attaches: what was marked on the page
 // and the user's comment, which novad hands the agent as context and the
 // app shows as a card. shot is the part of the viewport the screenshot
-// image, a file named image, shows; nil without one.
+// image, a file named image, shows; nil without one. It fits
+// MaxPayloadBytes: past it, the elements' HTML is cut first, then their
+// selectors, then the last targets dropped; never the comment.
 func Payload(a Annotation, shot *Rect, image string) []byte {
 	toBox := func(r Rect) box { return box{round(r.X), round(r.Y), round(r.Width), round(r.Height)} }
 	p := payload{
@@ -77,12 +85,111 @@ func Payload(a Annotation, shot *Rect, image string) []byte {
 	for _, r := range a.Regions {
 		p.Targets = append(p.Targets, target{Kind: "region", Rect: toBox(r)})
 	}
+	data := encodePayload(p)
+	for len(data) > MaxPayloadBytes {
+		if !shrinkTargets(p.Targets) {
+			if len(p.Targets) == 0 {
+				break
+			}
+			p.Targets = p.Targets[:len(p.Targets)-1]
+		}
+		data = encodePayload(p)
+	}
+	return data
+}
+
+// shrinkTargets halves the longest HTML of ts, else the longest selector
+// past 64 characters; false when neither is left to cut.
+func shrinkTargets(ts []target) bool {
+	longest := func(get func(*target) *string, floor int) int {
+		n := 0
+		for i := range ts {
+			n = max(n, utf8.RuneCountInString(*get(&ts[i])))
+		}
+		if n <= floor {
+			return 0
+		}
+		for i := range ts {
+			*get(&ts[i]) = clip(*get(&ts[i]), max(floor, n/2))
+		}
+		return n
+	}
+	if longest(func(t *target) *string { return &t.HTML }, 0) > 0 {
+		return true
+	}
+	return longest(func(t *target) *string { return &t.Selector }, 64) > 0
+}
+
+func encodePayload(p payload) []byte {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(p) // fixed types: it can't fail
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+}
+
+// readPayload reads a browser annotation's JSON, as Payload makes it,
+// within MaxPayloadBytes: anything else is an error.
+func readPayload(data []byte) (payload, error) {
+	if len(data) > MaxPayloadBytes {
+		return payload{}, errors.New("annotate: the annotation is too large")
+	}
+	var p payload
+	if err := json.Unmarshal(data, &p); err != nil {
+		return payload{}, fmt.Errorf("annotate: the annotation is not JSON: %w", err)
+	}
+	if p.Kind != payloadKind || p.Version != payloadVersion {
+		return payload{}, fmt.Errorf("annotate: not a browser annotation (%q v%d)", p.Kind, p.Version)
+	}
+	return p, nil
+}
+
+// Envelope is a browser annotation's JSON as the agent reads it: only the
+// fields Payload writes, bounded as the page's answer is, compact, with
+// <, > and & escaped so the page's text in it can't close the tag around
+// it. Any other file, though named as an annotation, is an error.
+func Envelope(data []byte) ([]byte, error) {
+	p, err := readPayload(data)
+	if err != nil {
+		return nil, err
+	}
+	out := payload{
+		Kind:     payloadKind,
+		Version:  payloadVersion,
+		Page:     line(p.Page, maxTitle),
+		URL:      webURL(line(p.URL, maxURL)),
+		Comment:  clip(strings.TrimSpace(strings.ToValidUTF8(p.Comment, "�")), maxComment),
+		Viewport: p.Viewport,
+		Targets:  []target{},
+	}
+	if p.Screenshot != nil && p.Screenshot.File != "" {
+		out.Screenshot = &screenshot{File: path.Base(strings.ReplaceAll(line(p.Screenshot.File, maxTitle), "\\", "/")), Crop: p.Screenshot.Crop}
+	}
+	for _, t := range p.Targets {
+		if len(out.Targets) == maxElements+maxRegions {
+			break
+		}
+		switch t.Kind {
+		case "element":
+			out.Targets = append(out.Targets, target{Kind: "element", Tag: line(strings.ToLower(t.Tag), maxTag),
+				Selector: line(t.Selector, maxSelector), Rect: t.Rect, HTML: clip(strings.ToValidUTF8(t.HTML, "�"), maxHTML)})
+		case "region":
+			out.Targets = append(out.Targets, target{Kind: "region", Rect: t.Rect})
+		}
+	}
+	return json.Marshal(out) // escapes <, > and &
+}
+
+// WithoutScreenshot is a browser annotation's JSON naming no screenshot,
+// for a chat that can't attach the image.
+func WithoutScreenshot(data []byte) ([]byte, error) {
+	p, err := readPayload(data)
+	if err != nil {
+		return nil, err
+	}
+	p.Screenshot = nil
+	return encodePayload(p), nil
 }
 
 // Card is what the chat shows of an annotation: its page, the host of its
@@ -96,21 +203,15 @@ type Card struct {
 }
 
 // MaxCardBytes bounds the annotation JSON ReadCard reads.
-const MaxCardBytes = maxPayload
+const MaxCardBytes = MaxPayloadBytes
 
 // ReadCard reads a card from an annotation's JSON, as Payload makes it.
 // The file is an attachment, so anyone's: what it shows is bounded as the
 // page's answer is, its URL only http(s) and its image a bare file name.
 func ReadCard(data []byte) (Card, error) {
-	if len(data) > MaxCardBytes {
-		return Card{}, errors.New("annotate: the annotation is too large")
-	}
-	var p payload
-	if err := json.Unmarshal(data, &p); err != nil {
-		return Card{}, fmt.Errorf("annotate: the annotation is not JSON: %w", err)
-	}
-	if p.Kind != payloadKind || p.Version != payloadVersion {
-		return Card{}, fmt.Errorf("annotate: not a browser annotation (%q v%d)", p.Kind, p.Version)
+	p, err := readPayload(data)
+	if err != nil {
+		return Card{}, err
 	}
 	c := Card{
 		Page:    line(p.Page, maxTitle),

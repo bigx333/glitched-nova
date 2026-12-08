@@ -415,22 +415,20 @@ func (m *Manager) annotatePopover(st *state.AppState, bt *browserTab, key string
 		theme.PopoverSurface(pop, ui.Untrack(theme.Current))
 		pop.Style(style.Background(func() style.Color { return opaque(theme.Current().Popover) }))
 		pop.Children(func() {
-			// Each new mark makes the field anew, focusing it.
-			ui.DynamicOn(bt.annotateSeq.Get, func(seq int) {
-				theme.Field(bt.annotateComment, theme.FieldSpec{Size: theme.SizeCompact}).
-					Placeholder("What should change here?").
-					OnSubmit(send).
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key != ui.KeyEscape {
-							return false
-						}
-						bt.annotatePop.Set(nil) // the marks stay; the next one opens it again
-						return true
-					}).
-					Key(fmt.Sprintf("br-annotate-comment-%s-%d", key, seq)).
-					Label("What should change here?").
-					AutoFocus()
-			})
+			// The field doesn't take the keyboard as a mark lands: the page
+			// keeps it, for its V, R and Esc. A click on the field takes it.
+			theme.Field(bt.annotateComment, theme.FieldSpec{Size: theme.SizeCompact}).
+				Placeholder("What should change here?").
+				OnSubmit(send).
+				OnTextKey(func(k ui.TextKey) bool {
+					if k.Key != ui.KeyEscape {
+						return false
+					}
+					bt.annotatePop.Set(nil) // the marks stay; the next one opens it again
+					return true
+				}).
+				Key("br-annotate-comment-" + key).
+				Label("What should change here?")
 			ui.Row().Style(style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
 				ui.Show(func() bool { return bt.annotateMarks.Get() > 1 }, func() {
 					dynLabel(theme.Small, func() string { return fmt.Sprintf("%d marks", bt.annotateMarks.Get()) },

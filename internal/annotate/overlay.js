@@ -335,25 +335,32 @@ button.ghost{border-color:transparent;color:var(--muted)}
   }
 
   function refresh() {
+    showCount();
+    layout();
+  }
+
+  function showCount() {
     const u = ui;
     const n = u.elements.length + u.regions.length;
     apply(B.setText, u.count, [n === 0 ? (u.tool === "select" ? "Click an element" : "Drag a region") :
       n + (n === 1 ? " mark" : " marks")]);
-    layout();
   }
 
   // layout places the marks where their elements and regions now show:
-  // run on a change, a scroll or a resize, never on a timer.
+  // run on a change, a scroll or a resize, never on a timer. A marked
+  // element the page removed is dropped, and the app told, so its popover
+  // doesn't stay on a mark that's gone.
   function layout() {
     const u = ui;
     if (!u) return;
     apply(B.setText, u.marks, [""]);
-    let i = 0;
+    let i = 0, dropped = false;
     while (i < u.elements.length) {
       const e = u.elements[i];
       if (!apply(B.connected, e, [])) {
         apply(B.splice, u.elements, [i, 1]);
         forget(e);
+        dropped = true;
         continue;
       }
       placeBox(apply(B.appendChild, u.marks, [el("div", { class: "box picked" })]), apply(B.rect, e, []));
@@ -364,6 +371,10 @@ button.ghost{border-color:transparent;color:var(--muted)}
       const r = u.regions[j];
       placeBox(apply(B.appendChild, u.marks, [el("div", { class: "box region" })]),
         { left: r.x - sx, top: r.y - sy, width: r.width, height: r.height });
+    }
+    if (dropped) {
+      showCount();
+      marked(newest());
     }
   }
 

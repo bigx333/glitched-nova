@@ -802,13 +802,14 @@ func TestAnnotatePopoverOpensAtTheMark(t *testing.T) {
 	}
 }
 
-// Esc in the popover closes it, not the overlay: the marks stay, and the
-// next mark opens it again.
+// Esc in the popover's field closes it, not the overlay: the marks stay,
+// and the next mark opens it again.
 func TestAnnotatePopoverEscClosesIt(t *testing.T) {
 	h := newAnnotateHarness(t, "t1")
 	h.click("Annotate")
 	h.waitStarted()
 	h.mark(annotateRect{100, 50, 200, 40}, 1)
+	h.click("What should change here?")
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
 	if _, ok := h.tt.Find("Add to chat"); ok {
@@ -949,5 +950,30 @@ func TestAnnotateKeepsSignalHygiene(t *testing.T) {
 	}
 	if se := h.tt.StaticEffects(); len(se) > 0 {
 		t.Errorf("static effects: %v", se)
+	}
+}
+
+// A new mark doesn't take the keyboard into the comment field: the page
+// keeps it, so V and R still switch tools there rather than type into
+// the comment. Clicking the field takes it.
+func TestAnnotateMarkLeavesTheHotkeysToThePage(t *testing.T) {
+	h := newAnnotateHarness(t, "t1")
+	h.click("Annotate")
+	h.waitStarted()
+	h.mark(annotateRect{100, 50, 200, 40}, 1)
+	h.mark(annotateRect{300, 200, 50, 20}, 2)
+	if h.tt.Focused("What should change here?") {
+		t.Fatal("a mark moved the keyboard into the comment field")
+	}
+	h.tt.Type("vr")
+	h.tt.Frame()
+	if got := h.br.annotateComment.Peek(); got != "" {
+		t.Fatalf("hotkeys typed %q into the comment", got)
+	}
+	h.click("What should change here?")
+	h.tt.Type("Bigger")
+	h.tt.Frame()
+	if got := h.br.annotateComment.Peek(); got != "Bigger" {
+		t.Fatalf("comment = %q after clicking the field and typing", got)
 	}
 }

@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,9 +83,19 @@ func quotesIntoDraft(draft string, quotes []state.ChatQuote) (string, []state.Ch
 
 // attachAnnotations attaches each annotation to the composer as files,
 // shown as a card: its screenshot first, which the JSON names, then the
-// JSON.
+// JSON; the JSON alone where the composer's provider takes no images.
 func attachAnnotations(st *state.AppState, cs *composerState, threadID string, anns []state.ChatQuote) {
 	for _, q := range anns {
+		// A chat that takes no images gets no screenshot, and the JSON
+		// then names none.
+		if q.Image != nil {
+			if reason := composerImagesUnsupported(st, cs, threadID); reason != "" {
+				if data, err := annotate.WithoutScreenshot(q.Annotation); err == nil {
+					q.Annotation, q.Image = data, nil
+					st.PushToast(state.ToastWarning, "Screenshot not attached", reason)
+				}
+			}
+		}
 		paths, err := saveAnnotationFiles(q.Name, q.Annotation, q.Image)
 		if err != nil {
 			st.PushToast(state.ToastError, "Annotation not attached", err.Error())
@@ -112,7 +123,7 @@ func postMountAnnotations(c *ui.Context, st *state.AppState, cs *composerState, 
 func annotationImages(cards []*annotate.Card) map[string]bool {
 	names := map[string]bool{}
 	for _, c := range cards {
-		if c != nil && c.Image != "" {
+		if c != nil && isCardImage(*c, c.Image) {
 			names[c.Image] = true
 		}
 	}
@@ -155,7 +166,7 @@ func renderComposerAnnotations(cs *composerState, keyPrefix string, pFn func() t
 					card := *a.Card
 					thumb := func() *ui.Bitmap {
 						for _, other := range cs.Attachments.Get() {
-							if other.Filename == card.Image && other.Thumb != nil {
+							if isCardImage(card, other.Filename) && other.Thumb != nil {
 								return other.Thumb
 							}
 						}
@@ -173,7 +184,7 @@ func renderComposerAnnotations(cs *composerState, keyPrefix string, pFn func() t
 						func() {
 							cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
 								return slices.DeleteFunc(slices.Clone(prev), func(x composerAttachment) bool {
-									return x.ID == a.ID || (card.Image != "" && x.Filename == card.Image)
+									return x.ID == a.ID || isCardImage(card, x.Filename)
 								})
 							})
 						})
@@ -295,11 +306,17 @@ var (
 	}{m: map[string]sentCard{}}
 )
 
+// sentCard is the card of one sent annotation; a failed load retries with
+// the sent-thumb backoff unless it failed permanently.
 type sentCard struct {
-	card    *annotate.Card
-	loading bool
-	failed  bool
+	card *annotate.Card
+	sentThumb
 }
+
+func (e sentCard) failed() bool { return e.card == nil && !e.loading && e.failures > 0 }
+
+// errNotACard reports an attachment that loaded but isn't a card.
+var errNotACard = errors.New("not a browser annotation")
 
 // cacheSentCard records the card the composer already read, so the sent
 // message shows it without reading the file again.
@@ -319,7 +336,8 @@ func isAnnotationAttachment(a protocol.Attachment) bool {
 
 // sentAnnotationCard is the card of an annotation on a sent message,
 // starting a read of its JSON on first use: from LocalPath when the hub is
-// local, else downloaded. nil while it loads, or when it can't be read,
+// local, else downloaded. nil while it loads, or when it can't be read
+// (a passing failure retries on a later render, with the sent-thumb backoff),
 // and the message then shows the attachment as a file. A finished load
 // bumps sentCardsRev: on the UI thread, or posted to c without a window.
 func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment) (card *annotate.Card, failed bool) {
@@ -328,9 +346,9 @@ func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment
 	}
 	sentCards.Lock()
 	entry := sentCards.m[a.ID]
-	if entry.card != nil || entry.loading || entry.failed {
+	if entry.card != nil || entry.loading || !entry.retryDue(time.Now()) {
 		sentCards.Unlock()
-		return entry.card, entry.failed
+		return entry.card, entry.failed()
 	}
 	localPath := ""
 	if !st.IsRemoteHub() {
@@ -338,11 +356,11 @@ func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment
 	}
 	downloader, canDownload := st.Backend.(attachmentDownloader)
 	if localPath == "" && !canDownload {
-		sentCards.m[a.ID] = sentCard{failed: true}
+		sentCards.m[a.ID] = sentCard{sentThumb: sentThumb{failures: 1, permanent: true}}
 		sentCards.Unlock()
 		return nil, true
 	}
-	sentCards.m[a.ID] = sentCard{loading: true}
+	sentCards.m[a.ID] = sentCard{sentThumb: sentThumb{loading: true, failures: entry.failures, failedAt: entry.failedAt}}
 	sentCards.Unlock()
 
 	var read *annotate.Card
@@ -361,13 +379,21 @@ func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment
 		}
 		card, err := annotate.ReadCard(data)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errNotACard, err)
 		}
 		read = &card
 		return nil
 	}, func(err error) {
 		sentCards.Lock()
-		sentCards.m[a.ID] = sentCard{card: read, failed: err != nil}
+		if err != nil {
+			sentCards.m[a.ID] = sentCard{sentThumb: sentThumb{
+				failures:  entry.failures + 1,
+				failedAt:  time.Now(),
+				permanent: errors.Is(err, errNotACard) || sentThumbLoadPermanent(err),
+			}}
+		} else {
+			sentCards.m[a.ID] = sentCard{card: read}
+		}
 		sentCards.Unlock()
 		notify := func() { sentCardsRev.Set(sentCardsRev.Peek() + 1) }
 		switch {
@@ -380,5 +406,12 @@ func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment
 	sentCards.Lock()
 	defer sentCards.Unlock()
 	e := sentCards.m[a.ID]
-	return e.card, e.failed
+	return e.card, e.failed()
+}
+
+// isCardImage reports whether filename is card's screenshot. Only a name the
+// browser pane gives one counts, so a card's JSON can't hide or remove a file
+// the user attached themselves.
+func isCardImage(card annotate.Card, filename string) bool {
+	return filename == card.Image && strings.HasPrefix(filename, "browser-annotation-") && strings.HasSuffix(filename, ".png")
 }

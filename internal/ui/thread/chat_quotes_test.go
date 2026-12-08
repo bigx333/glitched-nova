@@ -141,3 +141,28 @@ func TestChatQuoteReplyRendersOutsideQuote(t *testing.T) {
 		})
 	}
 }
+
+// A provider that takes no images gets no screenshot, and the annotation's
+// JSON names none: the card and the agent see no image that isn't there.
+func TestApplyChatQuotesDropsTheScreenshotWithoutImageSupport(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	st := state.NewAppState(nil)
+	st.Providers = []protocol.ProviderInfo{{ID: "text-only", Name: "Text only", Available: true}}
+	cs := newComposerState()
+	cs.ProviderID.Set("text-only")
+	payload := `{"kind":"browser-annotation","version":1,"comment":"Make it red","screenshot":{"file":"browser-annotation-3.png","crop":{"x":0,"y":0,"width":1,"height":1}},"targets":[]}`
+	st.AddAnnotationToChat("t1", "browser-annotation-3", []byte(payload), []byte("\x89PNG\r\n\x1a\nfake"))
+
+	applyChatQuotes(st, cs, "t1")
+	atts := cs.Attachments.Peek()
+	if len(atts) != 1 || atts[0].Card == nil || atts[0].MimeType != protocol.AnnotationMIME {
+		t.Fatalf("attachments = %+v, want the annotation's JSON alone", atts)
+	}
+	if atts[0].Card.Image != "" || atts[0].Card.Comment != "Make it red" {
+		t.Fatalf("card = %+v, want no screenshot and the comment", *atts[0].Card)
+	}
+	data, err := os.ReadFile(atts[0].Path)
+	if err != nil || strings.Contains(string(data), "screenshot") {
+		t.Fatalf("attached JSON still names a screenshot (%v):\n%s", err, data)
+	}
+}

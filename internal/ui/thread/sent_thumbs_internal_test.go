@@ -145,3 +145,65 @@ func TestSentAnnotationCardSkipsOversizedDownloads(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+type flakyCardDownloader struct {
+	state.BaseBackend
+	fails int
+	calls int
+	data  []byte
+}
+
+func (f *flakyCardDownloader) DownloadAttachment(context.Context, string) ([]byte, error) {
+	f.calls++
+	if f.calls <= f.fails {
+		return nil, errors.New("hub offline")
+	}
+	return f.data, nil
+}
+
+func forgetSentCard(id string) {
+	sentCards.Lock()
+	delete(sentCards.m, id)
+	sentCards.Unlock()
+}
+
+// A sent card whose download failed for a passing reason loads on a later
+// render once the backoff passes; a file that isn't a card never retries.
+func TestSentAnnotationCardRetriesTransientFailures(t *testing.T) {
+	att := protocol.Attachment{ID: "att-flaky-ann", Filename: "a" + protocol.AnnotationFileSuffix, MimeType: protocol.AnnotationMIME}
+	defer forgetSentCard(att.ID)
+	f := &flakyCardDownloader{fails: 1, data: annotate.Payload(annotate.Annotation{URL: "https://example.com", Comment: "Fix"}, nil, "")}
+	st := state.NewAppState(f)
+	st.ActiveHub.Kind = "remote"
+
+	if card, failed := sentAnnotationCard(nil, st, att); card != nil || !failed {
+		t.Fatalf("first load: card %+v, failed %v; want a failure", card, failed)
+	}
+	if card, _ := sentAnnotationCard(nil, st, att); card != nil || f.calls != 1 {
+		t.Fatalf("retried before the backoff: calls=%d", f.calls)
+	}
+	sentCards.Lock()
+	e := sentCards.m[att.ID]
+	e.failedAt = time.Now().Add(-time.Hour)
+	sentCards.m[att.ID] = e
+	sentCards.Unlock()
+	card, failed := sentAnnotationCard(nil, st, att)
+	if card == nil || failed || card.Comment != "Fix" {
+		t.Fatalf("after the backoff: card %+v, failed %v, calls=%d; want the card", card, failed, f.calls)
+	}
+
+	bad := protocol.Attachment{ID: "att-bad-ann", Filename: "b" + protocol.AnnotationFileSuffix, MimeType: protocol.AnnotationMIME}
+	defer forgetSentCard(bad.ID)
+	g := &flakyCardDownloader{data: []byte(`{"kind":"other"}`)}
+	st = state.NewAppState(g)
+	st.ActiveHub.Kind = "remote"
+	sentAnnotationCard(nil, st, bad)
+	sentCards.Lock()
+	e = sentCards.m[bad.ID]
+	e.failedAt = time.Now().Add(-time.Hour)
+	sentCards.m[bad.ID] = e
+	sentCards.Unlock()
+	if _, failed := sentAnnotationCard(nil, st, bad); !failed || g.calls != 1 {
+		t.Fatalf("a non-card retried: failed %v, calls=%d", failed, g.calls)
+	}
+}

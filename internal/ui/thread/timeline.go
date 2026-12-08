@@ -1727,7 +1727,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 										}
 										var thumb *ui.Bitmap
 										for _, img := range m.Attachments {
-											if img.Filename == card.Image {
+											if isCardImage(*card, img.Filename) {
 												thumb = sentAttachmentThumbCtx(c, st, img)
 											}
 										}

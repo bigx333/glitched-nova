@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/thread"
 )
 
 // annotationJSON is a browser annotation as the browser pane attaches it.
@@ -178,4 +180,35 @@ func TestSentUserMessageRendersAnnotationCard(t *testing.T) {
 	}
 	waitTexts(t, tt, "the card's screenshot", func() bool { _, ok := tt.Find("Annotation screenshot"); return ok })
 	assertSignalHygiene(t, tt)
+}
+
+// An annotation queued before the chat mounts is attached once it has:
+// both files uploaded, shown as its card.
+func TestAnnotationQueuedBeforeChatMountsIsAttached(t *testing.T) {
+	_, ub, tt, _ := imageComposerFixtureView(t, true, func(st *state.AppState) {
+		st.AddAnnotationToChat("th-img-1", "browser-annotation-7", []byte(annotationJSON), testPNG(t))
+	}, nil)
+	assertQueuedAnnotationAttached(t, ub, tt)
+}
+
+// So it is on Home.
+func TestAnnotationQueuedBeforeHomeMountsIsAttached(t *testing.T) {
+	_, ub, tt, _ := imageComposerFixtureView(t, true, func(st *state.AppState) {
+		st.AddAnnotationToChat("", "browser-annotation-7", []byte(annotationJSON), testPNG(t))
+	}, func(st *state.AppState) { thread.HomeView(st) })
+	assertQueuedAnnotationAttached(t, ub, tt)
+}
+
+func assertQueuedAnnotationAttached(t *testing.T, ub *mockUploadBackend, tt *ui.Tester) {
+	t.Helper()
+	waitTexts(t, tt, "the annotation card", func() bool { return tt.HasText("Make the title red") })
+	if len(ub.uploads) != 2 || ub.uploads[0].MimeType != "image/png" || ub.uploads[1].MimeType != protocol.AnnotationMIME {
+		t.Fatalf("uploads = %+v, want the screenshot and the JSON", ub.uploads)
+	}
+	if _, ok := tt.Find("Annotation screenshot"); !ok {
+		t.Fatalf("card has no screenshot; texts=%q", tt.Texts())
+	}
+	if hasTextContaining(tt, `"kind"`) {
+		t.Fatalf("the JSON went into the draft; texts=%q", tt.Texts())
+	}
 }
