@@ -3,10 +3,12 @@ package panes
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
@@ -16,20 +18,174 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+const (
+	defaultShellReadyFallbackDelay = 1500 * time.Millisecond
+	defaultShellOutputSettleDelay  = 250 * time.Millisecond
+)
+
+type shellStageReadiness uint8
+
+const (
+	shellStageWaiting shellStageReadiness = iota
+	shellStageReadyPlain
+	shellStageReadyBracket
+)
+
+type decScannerState uint8
+
+const (
+	decScanGround decScannerState = iota
+	decScanESC
+	decScanCSI
+	decScanPrivateParams
+)
+
+type decPrivateModeScanner struct {
+	state          decScannerState
+	curParam       int
+	hasDigit       bool
+	matched2004    bool
+	bracketedPaste bool
+}
+
+func (s *decPrivateModeScanner) reset() {
+	s.state = decScanGround
+	s.curParam = 0
+	s.hasDigit = false
+	s.matched2004 = false
+}
+
+func (s *decPrivateModeScanner) feed(p []byte) {
+	for _, b := range p {
+		switch s.state {
+		case decScanGround:
+			if b == 0x1b {
+				s.state = decScanESC
+			}
+		case decScanESC:
+			switch b {
+			case '[':
+				s.state = decScanCSI
+			case 0x1b:
+				s.state = decScanESC
+			default:
+				s.state = decScanGround
+			}
+		case decScanCSI:
+			switch b {
+			case '?':
+				s.state = decScanPrivateParams
+				s.curParam = 0
+				s.hasDigit = false
+				s.matched2004 = false
+			case 0x1b:
+				s.state = decScanESC
+			default:
+				s.state = decScanGround
+			}
+		case decScanPrivateParams:
+			switch {
+			case b >= '0' && b <= '9':
+				s.hasDigit = true
+				if s.curParam < 100000 {
+					s.curParam = s.curParam*10 + int(b-'0')
+				}
+			case b == ';':
+				if s.hasDigit && s.curParam == 2004 {
+					s.matched2004 = true
+				}
+				s.curParam = 0
+				s.hasDigit = false
+			case b == 'h' || b == 'l':
+				if s.hasDigit && s.curParam == 2004 {
+					s.matched2004 = true
+				}
+				if s.matched2004 {
+					s.bracketedPaste = b == 'h'
+				}
+				s.reset()
+			case b == 0x1b:
+				s.reset()
+				s.state = decScanESC
+			case b == 0x18 || b == 0x1a:
+				s.reset()
+			case b < 0x20:
+			default:
+				s.reset()
+			}
+		}
+	}
+}
+
+type shellReadinessConn struct {
+	conn          io.ReadWriteCloser
+	scanner       decPrivateModeScanner
+	sawOutput     bool
+	notifyPending bool
+	onApplied     func(sawOutput, bracketedPaste bool)
+}
+
+var (
+	_ io.ReadWriteCloser                  = (*shellReadinessConn)(nil)
+	_ interface{ Resize(int, int) error } = (*shellReadinessConn)(nil)
+)
+
+func (w *shellReadinessConn) Read(p []byte) (int, error) {
+	if w.notifyPending {
+		w.notifyPending = false
+		if w.onApplied != nil {
+			w.onApplied(w.sawOutput, w.scanner.bracketedPaste)
+		}
+	}
+	n, err := w.conn.Read(p)
+	if n > 0 {
+		prevSaw := w.sawOutput
+		prevBracketed := w.scanner.bracketedPaste
+		w.sawOutput = true
+		w.scanner.feed(p[:n])
+		if !prevSaw || w.scanner.bracketedPaste != prevBracketed {
+			w.notifyPending = true
+		}
+	}
+	return n, err
+}
+
+func (w *shellReadinessConn) Write(p []byte) (int, error) {
+	return w.conn.Write(p)
+}
+
+func (w *shellReadinessConn) Close() error {
+	return w.conn.Close()
+}
+
+func (w *shellReadinessConn) Resize(cols, rows int) error {
+	if r, ok := w.conn.(interface{ Resize(cols, rows int) error }); ok {
+		return r.Resize(cols, rows)
+	}
+	return nil
+}
+
 type shellPaneState struct {
 	mu sync.Mutex
 
-	termPtr    *terminal.Terminal
-	attachGen  uint64
-	term       *ui.Signal[*terminal.Terminal]
-	sessionID  *ui.Signal[string]
-	cwd        string
-	hostID     string
-	connecting *ui.Signal[bool]
-	attempted  bool
-	exited     *ui.Signal[bool]
-	exitCode   *ui.Signal[int]
-	attachErr  *ui.Signal[string]
+	termPtr        *terminal.Terminal
+	attachGen      uint64
+	ready          shellStageReadiness
+	bracketedPaste bool
+	pendingCmd     string
+	hasPendingCmd  bool
+	wantFocus      bool
+	readyTimer     *time.Timer
+	readyTimerGen  uint64
+	term           *ui.Signal[*terminal.Terminal]
+	sessionID      *ui.Signal[string]
+	cwd            string
+	hostID         string
+	connecting     *ui.Signal[bool]
+	attempted      bool
+	exited         *ui.Signal[bool]
+	exitCode       *ui.Signal[int]
+	attachErr      *ui.Signal[string]
 
 	// Built-in ShellFindBar state (Cmd+F)
 	findOpen   *ui.Signal[bool]
@@ -39,9 +195,33 @@ type shellPaneState struct {
 	terminalEl ui.Element
 }
 
+func (s *shellPaneState) stopReadyTimerLocked() {
+	s.readyTimerGen++
+	if s.readyTimer != nil {
+		s.readyTimer.Stop()
+		s.readyTimer = nil
+	}
+}
+
 func (s *shellPaneState) closeTerminal() {
+	s.closeTerminalInternal(true)
+}
+
+func (s *shellPaneState) closeTerminalKeepPending() {
+	s.closeTerminalInternal(false)
+}
+
+func (s *shellPaneState) closeTerminalInternal(clearPending bool) {
 	s.mu.Lock()
 	s.attachGen++
+	s.stopReadyTimerLocked()
+	s.ready = shellStageWaiting
+	s.bracketedPaste = false
+	if clearPending {
+		s.pendingCmd = ""
+		s.hasPendingCmd = false
+		s.wantFocus = false
+	}
 	t := s.termPtr
 	s.termPtr = nil
 	s.mu.Unlock()
@@ -92,9 +272,132 @@ func (m *Manager) ShellFindOpen(threadID, tabID string) bool {
 	return m.shellStateFor(paneKey(threadID, tabID)).findOpen.Peek()
 }
 
+func (m *Manager) shellReadyDelays() (fallback, settle time.Duration) {
+	fallback = m.ShellReadyFallbackDelay
+	if fallback <= 0 {
+		fallback = defaultShellReadyFallbackDelay
+	}
+	settle = min(defaultShellOutputSettleDelay, fallback)
+	return fallback, settle
+}
+
+func (m *Manager) armShellReadyTimerLocked(c *ui.Context, st *state.AppState, sh *shellPaneState, gen uint64, delay time.Duration) {
+	sh.stopReadyTimerLocked()
+	sh.readyTimerGen++
+	timerGen := sh.readyTimerGen
+	sh.readyTimer = time.AfterFunc(delay, func() {
+		m.postUICtx(c, st, func() {
+			sh.mu.Lock()
+			if sh.attachGen != gen || sh.readyTimerGen != timerGen {
+				sh.mu.Unlock()
+				return
+			}
+			sh.readyTimer = nil
+			if sh.ready == shellStageWaiting {
+				sh.ready = shellStageReadyPlain
+			}
+			sh.mu.Unlock()
+			m.flushStagedShellCommand(c, sh)
+		})
+	})
+}
+
+func (m *Manager) consumeStagedShellCommand(
+	c *ui.Context,
+	st *state.AppState,
+	sh *shellPaneState,
+	threadID, tabID, leafID, workspaceRoot string,
+) {
+	exited := sh.exited.Peek()
+	connecting := sh.connecting.Peek()
+	cmd, ok := st.TakeShellCommand(threadID, tabID)
+	if ok {
+		sh.mu.Lock()
+		sh.pendingCmd = cmd
+		sh.hasPendingCmd = true
+		sh.wantFocus = true
+		needReconnect := exited || (sh.termPtr == nil && !connecting && sh.attempted)
+		canFlush := !needReconnect && sh.termPtr != nil && sh.ready != shellStageWaiting
+		sh.mu.Unlock()
+
+		if needReconnect {
+			if m.TerminalOpener != nil {
+				sh.closeTerminalKeepPending()
+				sh.mu.Lock()
+				sh.attempted = false
+				sh.mu.Unlock()
+				sh.sessionID.Set("")
+				postAttach := func() {
+					m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, "")
+				}
+				if c != nil {
+					c.Post(postAttach)
+				} else {
+					postAttach()
+				}
+			}
+			return
+		}
+		if canFlush {
+			m.flushStagedShellCommand(c, sh)
+		}
+		return
+	}
+
+	sh.mu.Lock()
+	canFlush := sh.hasPendingCmd && sh.termPtr != nil && !exited && sh.ready != shellStageWaiting
+	sh.mu.Unlock()
+	if canFlush {
+		m.flushStagedShellCommand(c, sh)
+	}
+}
+
+func (m *Manager) flushStagedShellCommand(c *ui.Context, sh *shellPaneState) {
+	sh.mu.Lock()
+	if !sh.hasPendingCmd || sh.ready == shellStageWaiting || sh.termPtr == nil {
+		sh.mu.Unlock()
+		return
+	}
+	cmd := sh.pendingCmd
+	bracketed := sh.bracketedPaste
+	wantFocus := sh.wantFocus
+	t := sh.termPtr
+	sh.pendingCmd = ""
+	sh.hasPendingCmd = false
+	sh.wantFocus = false
+	sh.mu.Unlock()
+
+	if sh.exited.Peek() {
+		return
+	}
+
+	payload := cmd
+	if !bracketed && strings.ContainsAny(payload, "\r\n") {
+		payload = state.FormatForPlainTerminal(payload)
+	}
+	payload = strings.TrimRight(payload, "\r\n")
+	if payload != "" {
+		t.Paste(payload)
+	}
+	if wantFocus {
+		focusFn := func() {
+			ui.Flush()
+			if sh.terminalEl.Valid() {
+				sh.terminalEl.Focus()
+			}
+		}
+		if c != nil {
+			c.Post(focusFn)
+		} else {
+			focusFn()
+		}
+	}
+}
+
 func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneState, threadID, leafID, workspaceRoot, existingSessionID string) {
 	hostID := resolveThreadHostID(st, threadID)
 	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
+	fallbackDelay, settleDelay := m.shellReadyDelays()
 
 	sh.mu.Lock()
 	if sh.connecting.Peek() {
@@ -106,6 +409,9 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 	sh.hostID = hostID
 	sh.attachGen++
 	gen := sh.attachGen
+	sh.stopReadyTimerLocked()
+	sh.ready = shellStageWaiting
+	sh.bracketedPaste = false
 	sh.mu.Unlock()
 
 	sh.connecting.Set(true)
@@ -153,20 +459,63 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 			return
 		}
 
+		wrappedConn := &shellReadinessConn{
+			conn: conn,
+			onApplied: func(sawOut, bracketed bool) {
+				m.postUICtx(c, st, func() {
+					sh.mu.Lock()
+					if sh.attachGen != gen {
+						sh.mu.Unlock()
+						return
+					}
+					sh.bracketedPaste = bracketed
+					if bracketed {
+						sh.ready = shellStageReadyBracket
+						sh.stopReadyTimerLocked()
+						sh.mu.Unlock()
+						m.flushStagedShellCommand(c, sh)
+						return
+					}
+					if sh.ready == shellStageReadyBracket {
+						sh.ready = shellStageReadyPlain
+						sh.mu.Unlock()
+						return
+					}
+					if sawOut && sh.ready == shellStageWaiting {
+						m.armShellReadyTimerLocked(c, st, sh, gen, settleDelay)
+					}
+					sh.mu.Unlock()
+				})
+			},
+		}
+
 		term, err := terminal.New(terminal.Options{
-			Conn:             conn,
+			Conn:             wrappedConn,
 			Dir:              termDir,
 			ShellIntegration: true,
 			OptionAsAlt:      optionAsMeta,
 			Font:             terminal.Font{Size: fontSize},
 			OnExit: func(code int) {
 				m.postUICtx(c, st, func() {
+					sh.mu.Lock()
+					if sh.attachGen != gen {
+						sh.mu.Unlock()
+						return
+					}
+					sh.stopReadyTimerLocked()
+					sh.mu.Unlock()
 					sh.exited.Set(true)
 					sh.exitCode.Set(code)
 				})
 			},
 			OnSearch: func(status terminal.SearchStatus) {
 				m.postUICtx(c, st, func() {
+					sh.mu.Lock()
+					stale := sh.attachGen != gen
+					sh.mu.Unlock()
+					if stale {
+						return
+					}
 					sh.findStatus.Set(status)
 				})
 			},
@@ -180,10 +529,13 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 			},
 		})
 		if err != nil {
-			_ = conn.Close()
+			_ = wrappedConn.Close()
 			m.postUICtx(c, st, func() {
 				sh.mu.Lock()
 				stale := sh.attachGen != gen
+				if !stale {
+					sh.stopReadyTimerLocked()
+				}
 				sh.mu.Unlock()
 				if stale {
 					return
@@ -203,6 +555,10 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 			}
 			old := sh.termPtr
 			sh.termPtr = term
+			readyNow := sh.ready != shellStageWaiting
+			if !readyNow && sh.readyTimer == nil {
+				m.armShellReadyTimerLocked(c, st, sh, gen, fallbackDelay)
+			}
 			sh.mu.Unlock()
 			sh.term.Set(term)
 			sh.sessionID.Set(sessionID)
@@ -210,6 +566,9 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 			sh.attachErr.Set("")
 			if old != nil {
 				_ = old.Close()
+			}
+			if readyNow {
+				m.flushStagedShellCommand(c, sh)
 			}
 		})
 	}()
@@ -372,6 +731,9 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 					Key("ghostty-term-"+key).
 					Ref(&sh.terminalEl).
 					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+				ui.OnCleanup(func() {
+					sh.terminalEl = ui.Element{}
+				})
 				return
 			}
 			ui.DynamicOn(sh.attachErr.Get, func(errMsg string) {
@@ -396,6 +758,12 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 				})
 			})
 		})
+	})
+
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainTiles)
+	}, func(_, _ uint64) {
+		m.consumeStagedShellCommand(c, st, sh, threadID, tab.ID, leafID, workspaceRoot)
 	})
 
 	return root
