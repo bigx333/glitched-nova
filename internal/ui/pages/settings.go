@@ -176,6 +176,8 @@ type settingsPageState struct {
 	SnapshotTargetSandboxID string
 	SnapshotDraftName       string
 	devicesRev              *ui.Signal[int]
+
+	Pool accountPoolState
 }
 
 func newSettingsPageState() settingsPageState {
@@ -270,6 +272,7 @@ func newSettingsPageState() settingsPageState {
 		NewSandboxRepoURL:       ui.NewSignal(""),
 		SandboxCreating:         ui.NewSignal(false),
 		devicesRev:              ui.NewSignal(0),
+		Pool:                    newAccountPoolState(),
 	}
 }
 
@@ -388,6 +391,8 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 										p.renderSettingsShortcuts(st, searchQuery, pal)
 									case "models":
 										p.renderSettingsProvidersModels(st, searchQuery, pal)
+									case "accounts":
+										p.renderSettingsAccountPool(st, searchQuery, pal)
 									case "projects":
 										p.renderSettingsProjectsWorktrees(st, searchQuery, pal)
 									case "mcp", "skills":
@@ -432,6 +437,8 @@ func settingsSectionSubtitle(section string) string {
 		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
 		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
+	case "accounts":
+		return "Pool several Claude and Codex accounts, order their failover, and route sequentially, by weekly reset, or by load."
 	case "projects":
 		return "Linked local repositories, setup hooks, environment variables, and git worktrees."
 	case "mcp", "skills":
@@ -2104,6 +2111,9 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 											theme.TonalChip(theme.ToneSuccess, "Logged In")
 										} else {
 											theme.TonalChip(theme.ToneWarning, "Sign In Needed")
+										}
+										if st.IsProviderPooled(prov.ID) {
+											theme.TonalChip(theme.ToneAccent, "Proxied")
 										}
 									})
 									meta := nonEmpty(prov.BinaryPath, prov.ID)

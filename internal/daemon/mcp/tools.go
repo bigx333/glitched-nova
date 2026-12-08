@@ -81,6 +81,7 @@ func (s *Server) effectiveProjectID(explicit string) string {
 //   - Crew:      thread.get, thread.children, thread.create, thread.stop, captain.crewList, captain.crewAdd, message.send, message.list
 //   - Workspace: ports.list, skill.list
 //   - Hosts:     host.list, sandbox.providers, sandbox.list, sandbox.create, sandbox.start, sandbox.stop
+//   - Pool:      pool.status
 func (s *Server) registerDefaultTools() {
 	s.registerDiscoveryTools()
 
@@ -395,6 +396,7 @@ func (s *Server) registerDefaultTools() {
 	s.registerSecretsTools()
 	s.registerItemAndVisualTools()
 	s.registerPstackTools()
+	s.registerPoolTools()
 }
 
 // --- Memory handlers ---
