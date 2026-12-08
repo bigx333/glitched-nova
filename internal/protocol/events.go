@@ -58,6 +58,7 @@ const (
 	TableHosts            = "hosts"
 	TableSandboxes        = "sandboxes"
 	TableAccountPool      = "account_pool"
+	TableReplyActions     = "reply_actions"
 )
 
 // HintScopes identifies the entity scopes touched by a HintEvent so UI stores
@@ -116,6 +117,8 @@ const (
 	// DeltaProviderRateLimits pushes the latest subscription usage of one
 	// provider; ThreadID is empty.
 	DeltaProviderRateLimits DeltaKind = "provider_rate_limits"
+	// DeltaReplyAction pushes the latest snapshot of one reply action.
+	DeltaReplyAction DeltaKind = "reply_action"
 )
 
 // DeltaEvent carries a live streaming update over a subscription stream.
@@ -150,6 +153,7 @@ type DeltaEvent struct {
 	SetupProgress    *SetupProgressDelta         `json:"setupProgress,omitempty"`
 	PromptSuggestion *PromptSuggestionDelta      `json:"promptSuggestion,omitempty"`
 	RateLimits       *ProviderRateLimits         `json:"rateLimits,omitempty"`
+	ReplyAction      *ReplyActionDelta           `json:"replyAction,omitempty"`
 }
 
 // RealtimeEventKind discriminates top-level messages pushed on subscription streams.

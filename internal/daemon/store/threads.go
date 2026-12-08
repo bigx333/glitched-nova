@@ -2066,6 +2066,11 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		if err != nil {
 			return err
 		}
+		replyActions, err := listReplyActionsConn(ctx, reader, p.ThreadID, "")
+		if err != nil {
+			return err
+		}
+		attachReplyActions(messages, replyActions)
 
 		var highSeq int64
 		seqRows, err := reader.Query(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`)
@@ -2074,12 +2079,13 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		}
 
 		res = protocol.MessageListResult{
-			Messages:  messages,
-			TurnItems: turnItems,
-			Requests:  requests,
-			Queue:     queue,
-			HasMore:   hasMore,
-			HighSeq:   highSeq,
+			Messages:     messages,
+			TurnItems:    turnItems,
+			Requests:     requests,
+			Queue:        queue,
+			ReplyActions: replyActions,
+			HasMore:      hasMore,
+			HighSeq:      highSeq,
 		}
 		return nil
 	})

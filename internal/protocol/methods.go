@@ -106,6 +106,12 @@ const (
 	// steered message the provider has not taken yet (Message.SteerPending).
 	MethodMessageInterruptSteer = "message.interruptSteer"
 
+	// reply_action.* (clickable buttons an agent attaches to its reply).
+	// Press is ScopeFull only: an agent may offer buttons, never press them.
+	MethodReplyActionCreate = "reply_action.create"
+	MethodReplyActionList   = "reply_action.list"
+	MethodReplyActionPress  = "reply_action.press"
+
 	// request.* (interactive takeovers: clarify, permission, env_request)
 	MethodRequestList    = "request.list"
 	MethodRequestGet     = "request.get"
@@ -339,6 +345,8 @@ var agentAllowedMethods = map[string]bool{
 	MethodThreadNotify:      true,
 	MethodMessageList:       true,
 	MethodMessageSend:       true,
+	MethodReplyActionCreate: true,
+	MethodReplyActionList:   true,
 	MethodRequestList:       true,
 	MethodRequestGet:        true,
 	MethodRequestCreate:     true,
@@ -788,8 +796,11 @@ type MessageListResult struct {
 	TurnItems []TurnItem       `json:"turnItems,omitempty"`
 	Requests  []RuntimeRequest `json:"requests,omitempty"`
 	Queue     []QueuedMessage  `json:"queue,omitempty"`
-	HasMore   bool             `json:"hasMore"`
-	HighSeq   int64            `json:"highSeq"`
+	// ReplyActions holds every reply action of the thread, including ones
+	// whose reply is outside this page or not yet flushed.
+	ReplyActions []ReplyAction `json:"replyActions,omitempty"`
+	HasMore      bool          `json:"hasMore"`
+	HighSeq      int64         `json:"highSeq"`
 }
 
 type MessageSendParams struct {
