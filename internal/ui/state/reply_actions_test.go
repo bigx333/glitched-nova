@@ -169,8 +169,17 @@ func TestApplyMessageListPrunesInactiveReplyActions(t *testing.T) {
 	st.ApplyMessageList("thr", protocol.MessageListResult{
 		Messages:     []protocol.Message{newMsg},
 		ReplyActions: nil,
+		HasMore:      true,
 	})
 	if got := st.UnattachedReplyActionsFor("thr"); len(got) != 0 {
 		t.Fatalf("inactive reply action leaked into unattached list: %+v", got)
+	}
+	if got := st.ReplyActionsForMessage("thr", "m_old"); len(got) != 0 {
+		t.Fatalf("inactive reply action stayed on older kept message: %+v", got)
+	}
+	for _, m := range st.MessagesFor("thr") {
+		if len(m.Actions) != 0 {
+			t.Fatalf("message %s kept stale actions after partial refresh: %+v", m.ID, m.Actions)
+		}
 	}
 }

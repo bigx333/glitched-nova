@@ -192,7 +192,15 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	if err := os.MkdirAll(protectedSub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, cwd := range []string{filepath.Join(f.project.RootPath, ".."), outside, link, filepath.Join(f.project.RootPath, "missing"), dataDir, bareScratch, protectedSub} {
+	otherWorktree := filepath.Join(dataDir, "worktrees", "other-proj", "wt-1")
+	if err := os.MkdirAll(otherWorktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherScratch := filepath.Join(dataDir, "scratch", "other-thread")
+	if err := os.MkdirAll(otherScratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, cwd := range []string{filepath.Join(f.project.RootPath, ".."), outside, link, filepath.Join(f.project.RootPath, "missing"), dataDir, bareScratch, protectedSub, otherWorktree, otherScratch} {
 		_, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 			ThreadID: src.ID,
 			Actions:  []protocol.ReplyActionInput{{Label: "Escape", Prompt: "Escape.", Target: protocol.ReplyActionTargetThread, Cwd: cwd}},

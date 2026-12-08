@@ -69,7 +69,7 @@ func (s *Server) handleReplyActionCreate(ctx context.Context, req protocol.Reque
 
 // validateReplyActionCwd checks an optional cwd is an existing directory and
 // never points at protected daemon data. An agent may only point inside its
-// own thread's workspace, its project, or an allowed scratch/worktree workspace.
+// own thread's workspace or its project.
 func (s *Server) validateReplyActionCwd(ctx context.Context, src protocol.Thread, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -99,9 +99,6 @@ func (s *Server) validateReplyActionCwd(ctx context.Context, src protocol.Thread
 		if canonRoot, rerr := canonicalWorkspacePath(root); rerr == nil && isPathWithin(target, canonRoot) {
 			return target, nil
 		}
-	}
-	if dataDir := s.canonicalDataDir(); dataDir != "" && isAllowedDataDirWorkspace(dataDir, target) {
-		return target, nil
 	}
 	return "", fmt.Errorf("%w: cwd %q is outside this thread's workspace", store.ErrInvalidInput, raw)
 }

@@ -2673,35 +2673,43 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	sortMessagesByCreatedAt(merged)
-	prevActions := make(map[string][]protocol.ReplyAction)
+	incomingActions := slices.Clone(res.ReplyActions)
+	for _, m := range res.Messages {
+		incomingActions = append(incomingActions, m.Actions...)
+	}
+	prevByID := make(map[string]protocol.ReplyAction, len(s.ActiveReplyActions[threadID]))
+	for _, a := range s.ActiveReplyActions[threadID] {
+		prevByID[a.ID] = a
+	}
 	for _, m := range existing {
-		if len(m.Actions) > 0 {
-			prevActions[m.ID] = m.Actions
+		for _, a := range m.Actions {
+			if cur, ok := prevByID[a.ID]; !ok || protocol.ReplyActionSupersedes(a, cur) {
+				prevByID[a.ID] = a
+			}
 		}
 	}
-	actions := slices.Clone(res.ReplyActions)
-	for i := range merged {
-		if prev := prevActions[merged[i].ID]; len(prev) > 0 {
-			merged[i].Actions = protocol.MergeReplyActions(prev, merged[i].Actions)
-		}
-		actions = append(actions, merged[i].Actions...)
-	}
-	s.ActiveMessages[threadID] = merged
-	if len(actions) == 0 {
+	var mergedActions []protocol.ReplyAction
+	if len(incomingActions) == 0 {
 		delete(s.ActiveReplyActions, threadID)
 	} else {
-		prevByID := make(map[string]protocol.ReplyAction, len(s.ActiveReplyActions[threadID]))
-		for _, a := range s.ActiveReplyActions[threadID] {
-			prevByID[a.ID] = a
-		}
-		keptPrev := make([]protocol.ReplyAction, 0, len(actions))
-		for _, a := range actions {
+		keptPrev := make([]protocol.ReplyAction, 0, len(incomingActions))
+		for _, a := range incomingActions {
 			if prev, ok := prevByID[a.ID]; ok {
 				keptPrev = append(keptPrev, prev)
 			}
 		}
-		s.ActiveReplyActions[threadID] = protocol.MergeReplyActions(keptPrev, actions)
+		mergedActions = protocol.MergeReplyActions(keptPrev, incomingActions)
+		s.ActiveReplyActions[threadID] = mergedActions
 	}
+	for i := range merged {
+		merged[i].Actions = nil
+	}
+	for _, a := range mergedActions {
+		if idx := replyActionHost(merged, a); idx >= 0 {
+			merged[idx].Actions = append(merged[idx].Actions, a)
+		}
+	}
+	s.ActiveMessages[threadID] = merged
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
 	copy(items, res.TurnItems)
