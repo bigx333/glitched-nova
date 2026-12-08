@@ -19,7 +19,6 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -64,34 +63,8 @@ type settingsPageState struct {
 	// Providers & Models
 	ProbingProviders *ui.Signal[bool]
 
-	// Projects & Worktrees
-	SelectedProjectID *ui.Signal[string]
-	// RemovedProjectID remembers a selection dropped because its project left
-	// the list, and FallbackProjectID the project auto-selected in its place.
-	// If the removed project comes back (failed removal or Undo) while the
-	// fallback is still selected, Settings selects it again.
-	RemovedProjectID  string
-	FallbackProjectID string
-	NewProjectMode    *ui.Signal[int] // 0=Enter path, 1=Clone Git URL
-	NewProjectPath    *ui.Signal[string]
-	NewProjectName    *ui.Signal[string]
-	CloneRepoURL      *ui.Signal[string]
-	CloneTargetDir    *ui.Signal[string]
-	CloneBusy         *ui.Signal[bool]
-	SetupInstallDraft *ui.Signal[string]
-	SetupRunDraft     *ui.Signal[string]
-	SetupLoadedProjID string
-	EnvVars           map[string][]protocol.EnvVar
-	EnvVarsFetched    map[string]bool
-	EnvVarsLoading    map[string]bool
-	NewEnvKey         *ui.Signal[string]
-	NewEnvVal         *ui.Signal[string]
-	NewEnvSecret      *ui.Signal[bool]
-	Worktrees         []protocol.Worktree
-	WorktreesFetched  bool
-	WorktreesLoading  bool
-	WorktreesProject  string
-	projRev           *ui.Signal[int]
+	// Projects & setup (settings_projects.go)
+	projectSettingsState
 
 	// Session Import
 	ImportCandidates []protocol.ImportCandidate
@@ -203,22 +176,7 @@ func newSettingsPageState() settingsPageState {
 		RebindDraftKeys:         ui.NewSignal(""),
 		shortcutsRev:            ui.NewSignal(0),
 		ProbingProviders:        ui.NewSignal(false),
-		SelectedProjectID:       ui.NewSignal(""),
-		NewProjectMode:          ui.NewSignal(0),
-		NewProjectPath:          ui.NewSignal(""),
-		NewProjectName:          ui.NewSignal(""),
-		CloneRepoURL:            ui.NewSignal(""),
-		CloneTargetDir:          ui.NewSignal(""),
-		CloneBusy:               ui.NewSignal(false),
-		SetupInstallDraft:       ui.NewSignal(""),
-		SetupRunDraft:           ui.NewSignal(""),
-		EnvVars:                 make(map[string][]protocol.EnvVar),
-		EnvVarsFetched:          make(map[string]bool),
-		EnvVarsLoading:          make(map[string]bool),
-		NewEnvKey:               ui.NewSignal(""),
-		NewEnvVal:               ui.NewSignal(""),
-		NewEnvSecret:            ui.NewSignal(false),
-		projRev:                 ui.NewSignal(0),
+		projectSettingsState:    newProjectSettingsState(),
 		ImportSelected:          ui.NewSet[string](),
 		ImportScanning:          ui.NewSignal(false),
 		ImportRunning:           ui.NewSignal(false),
@@ -1926,6 +1884,45 @@ func modelLabelOrFallback(st *state.AppState, providerID, modelID string) string
 	return "Select model"
 }
 
+func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID string) {
+	st.Track(state.DomainData)
+	return resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
+}
+
+func resolvePageModelSelection(st *state.AppState, provID, modelID string) (string, string) {
+	switch {
+	case provID != "" && modelID != "":
+		return provID, modelID
+	case provID == "" && modelID != "":
+		for _, g := range groupedPageProviders(st) {
+			if slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
+				return g.ProviderID, modelID
+			}
+		}
+		rp, _ := resolvePageDefaultModel(st, "")
+		return rp, modelID
+	case provID != "":
+		if rp, rm := resolvePageDefaultModel(st, provID); rp == provID {
+			return provID, rm
+		}
+		return provID, ""
+	default:
+		return resolvePageDefaultModel(st, "")
+	}
+}
+
+func pageModelControlLabel(st *state.AppState, provID, modelID string) string {
+	modelLabel := modelLabelOrFallback(st, provID, modelID)
+	if provID == "" || modelID == "" {
+		return modelLabel
+	}
+	provName := providerDisplayName(st, provID)
+	if provName != "" && !strings.HasPrefix(strings.ToLower(modelLabel), strings.ToLower(provName)) {
+		return provName + " · " + modelLabel
+	}
+	return modelLabel
+}
+
 func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selectedModelID, filterProvID string, onSelect func(provID, modelID string)) {
 	groups := groupedPageProviders(st)
 	rendered := 0
@@ -2133,58 +2130,15 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		})
 	})
 
-	// Default Provider / Model / Effort
-	effectiveDefaults := func() (string, string) {
-		st.Track(state.DomainData, state.DomainData)
-		effectiveProv := st.Preferences.DefaultProviderID
-		effectiveModel := st.Preferences.DefaultModelID
-		if effectiveProv == "" || effectiveModel == "" {
-			rp, rm := resolvePageDefaultModel(st, effectiveProv)
-			if effectiveProv == "" {
-				effectiveProv = rp
-			}
-			if effectiveModel == "" {
-				effectiveModel = rm
-			}
-		}
-		return effectiveProv, effectiveModel
-	}
-
 	setGroupTitle("Defaults", nil)
 	setCard("set-mod-defaults-card", func() {
-		settingRowItem("mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, pal, func() {
+		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex", q, pal, func() {
 			ui.DynamicOn(func() string {
-				ep, _ := effectiveDefaults()
-				return providerDisplayName(st, ep)
+				ep, em := resolveEffectiveDefaultSelection(st)
+				return pageModelControlLabel(st, ep, em)
 			}, func(disp string) {
-				ui.PopoverMenuButton("Provider: "+disp, func(m *ui.Menu) {
-					ep, _ := effectiveDefaults()
-					groups := groupedPageProviders(st)
-					if len(groups) == 0 {
-						m.Item("No CLI providers discovered yet").Disabled(true)
-						return
-					}
-					for _, grp := range groups {
-						g := grp
-						m.Item(g.ProviderName).Radio(ep == g.ProviderID).OnClick(func() {
-							st.Preferences.DefaultProviderID = g.ProviderID
-							_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
-							st.Preferences.DefaultModelID = nextModel
-							persistPrefs(st)
-						})
-					}
-				}, ui.PopoverMenuButtonOptions{}).Key("set-def-prov").
-					Style(style.Justify(style.SpaceBetween))
-			})
-		})
-
-		settingRowItem("mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, pal, func() {
-			ui.DynamicOn(func() string {
-				ep, em := effectiveDefaults()
-				return modelLabelOrFallback(st, ep, em)
-			}, func(disp string) {
-				ui.PopoverMenuButton("Model: "+disp, func(m *ui.Menu) {
-					ep, em := effectiveDefaults()
+				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
+					ep, em := resolveEffectiveDefaultSelection(st)
 					buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
 						st.Preferences.DefaultProviderID = provID
 						st.Preferences.DefaultModelID = modelID
@@ -2298,711 +2252,6 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			})
 		})
 	})
-}
-
-// --- 7. Projects & Worktrees ---
-
-func fetchProjectEnvVars(st *state.AppState, ss *settingsPageState, projectID string, refresh bool) {
-	if ss.EnvVars == nil {
-		ss.EnvVars = make(map[string][]protocol.EnvVar)
-	}
-	if ss.EnvVarsFetched == nil {
-		ss.EnvVarsFetched = make(map[string]bool)
-	}
-	if ss.EnvVarsLoading == nil {
-		ss.EnvVarsLoading = make(map[string]bool)
-	}
-	if projectID == "" {
-		return
-	}
-	if !refresh && (ss.EnvVarsFetched[projectID] || ss.EnvVarsLoading[projectID]) {
-		return
-	}
-	ss.EnvVarsLoading[projectID] = true
-	var res protocol.ProjectEnvListResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectEnvList, protocol.ProjectEnvListParams{
-			Scope:   protocol.EnvScopeProject,
-			ScopeID: projectID,
-		}, &res)
-	}, func(err error) {
-		ss.EnvVarsLoading[projectID] = false
-		ss.EnvVarsFetched[projectID] = true
-		if err != nil {
-			return
-		}
-		ss.EnvVars[projectID] = res.Vars
-		ss.projRev.Set(ss.projRev.Peek() + 1)
-	})
-}
-
-func fetchSettingsWorktrees(st *state.AppState, ss *settingsPageState, projectID string, refresh bool) {
-	if !refresh && ss.WorktreesFetched && ss.WorktreesProject == projectID {
-		return
-	}
-	if ss.WorktreesLoading {
-		return
-	}
-	ss.WorktreesLoading = true
-	ss.WorktreesProject = projectID
-	var res protocol.WorktreeListResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{
-			ProjectID:       projectID,
-			IncludeArchived: true,
-		}, &res)
-	}, func(err error) {
-		ss.WorktreesLoading = false
-		ss.WorktreesFetched = true
-		if err != nil {
-			return
-		}
-		ss.Worktrees = res.Worktrees
-		ss.projRev.Set(ss.projRev.Peek() + 1)
-	})
-}
-
-func deriveProjectNameFromRepo(repoURL, clonedPath string) string {
-	trimmedPath := strings.TrimRight(strings.TrimSpace(clonedPath), "/")
-	if trimmedPath != "" {
-		parts := strings.Split(trimmedPath, "/")
-		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-			return last
-		}
-	}
-	u := strings.TrimSpace(repoURL)
-	u = strings.TrimSuffix(u, ".git")
-	u = strings.TrimRight(u, "/")
-	if idx := strings.LastIndexAny(u, "/:"); idx >= 0 && idx+1 < len(u) {
-		return u[idx+1:]
-	}
-	if u != "" {
-		return u
-	}
-	return "project"
-}
-
-func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
-	if ss.EnvVars == nil {
-		ss.EnvVars = make(map[string][]protocol.EnvVar)
-	}
-	if ss.EnvVarsFetched == nil {
-		ss.EnvVarsFetched = make(map[string]bool)
-	}
-	if ss.EnvVarsLoading == nil {
-		ss.EnvVarsLoading = make(map[string]bool)
-	}
-
-	hasProject := func(id string) bool {
-		return slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id })
-	}
-
-	// Reconcile project selection, sidebar requests, removal fallback, and worktree/env fetches outside view body.
-	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData, state.DomainSidebar, state.DomainNav)
-	}, func(_, _ uint64) {
-		// Select the project the sidebar's "Project settings…" asked for.
-		if want := st.Sidebar.SettingsProjectID; want != "" {
-			st.Sidebar.SettingsProjectID = ""
-			if want != ss.SelectedProjectID.Peek() && hasProject(want) {
-				ss.SelectedProjectID.Set(want)
-				ss.SetupLoadedProjID = ""
-				ss.WorktreesFetched = false
-			}
-		}
-		// Re-select a removed project that came back, unless the user has since
-		// picked another one.
-		if ss.RemovedProjectID != "" && hasProject(ss.RemovedProjectID) {
-			if ss.SelectedProjectID.Peek() == ss.FallbackProjectID {
-				ss.SelectedProjectID.Set(ss.RemovedProjectID)
-				ss.SetupLoadedProjID = ""
-				ss.WorktreesFetched = false
-			}
-			ss.RemovedProjectID, ss.FallbackProjectID = "", ""
-		}
-		// Drop a selection whose project was removed (from here, the sidebar, or another client).
-		if cur := ss.SelectedProjectID.Peek(); cur != "" && !hasProject(cur) {
-			ss.RemovedProjectID = cur
-			ss.SelectedProjectID.Set("")
-			ss.SetupLoadedProjID = ""
-			ss.WorktreesFetched = false
-		}
-		if ss.SelectedProjectID.Peek() == "" && len(st.Projects) > 0 {
-			pick := st.Projects[0].ID
-			ss.SelectedProjectID.Set(pick)
-			if ss.RemovedProjectID != "" {
-				ss.FallbackProjectID = pick
-			}
-		}
-		pid := ss.SelectedProjectID.Peek()
-		if (!ss.WorktreesFetched || ss.WorktreesProject != pid) && !ss.WorktreesLoading {
-			fetchSettingsWorktrees(st, ss, pid, false)
-		}
-		if pid != "" {
-			if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
-				fetchProjectEnvVars(st, ss, pid, false)
-			}
-			if ss.SetupLoadedProjID != pid {
-				ss.SetupLoadedProjID = pid
-				ss.SetupInstallDraft.Set("")
-				ss.SetupRunDraft.Set("")
-				for _, pr := range st.Projects {
-					if pr.ID == pid && pr.Setup != nil {
-						ss.SetupInstallDraft.Set(pr.Setup.InstallScript)
-						ss.SetupRunDraft.Set(pr.Setup.RunScript)
-						break
-					}
-				}
-			}
-		}
-	})
-
-	ui.Watch(ss.SelectedProjectID.Get, func(pid, _ string) {
-		if pid == "" {
-			return
-		}
-		if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
-			fetchProjectEnvVars(st, ss, pid, false)
-		}
-		if ss.SetupLoadedProjID != pid {
-			ss.SetupLoadedProjID = pid
-			ss.SetupInstallDraft.Set("")
-			ss.SetupRunDraft.Set("")
-			for _, pr := range st.Projects {
-				if pr.ID == pid && pr.Setup != nil {
-					ss.SetupInstallDraft.Set(pr.Setup.InstallScript)
-					ss.SetupRunDraft.Set(pr.Setup.RunScript)
-					break
-				}
-			}
-		}
-		if (!ss.WorktreesFetched || ss.WorktreesProject != pid) && !ss.WorktreesLoading {
-			fetchSettingsWorktrees(st, ss, pid, false)
-		}
-	})
-
-	// Linked repositories + Enter path / Clone Git URL (hiding macOS Finder Browse when on a remote VPS hub)
-	setBox("proj-repos-card").Children(func() {
-		isRemote := func() bool {
-			st.Track(state.DomainConnection)
-			return st.IsRemoteHub()
-		}
-
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
-			theme.BodyStrong.Apply(ui.Text(func() string {
-				if isRemote() {
-					return "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
-				}
-				return "Linked Local Repositories"
-			})).Style(style.TextColor(style.Palette.Text))
-
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-				setPrimaryButton("proj-open-add-modal", "plus", "+ Add Project", func() {
-					st.OpenAddProjectModal("", "", func(proj protocol.Project) {
-						if proj.ID == "" {
-							return
-						}
-						ss.SelectedProjectID.Set(proj.ID)
-						fetchProjectEnvVars(st, ss, proj.ID, true)
-						fetchSettingsWorktrees(st, ss, proj.ID, true)
-						st.Touch(state.DomainData)
-					})
-				})
-				theme.Segmented(ss.NewProjectMode, "Enter path", "Clone Git URL").
-					Key("proj-add-mode").
-					Label("Project add mode")
-				ui.Show(func() bool { return !isRemote() && ss.NewProjectMode.Get() == 0 }, func() {
-					setButton("proj-browse-btn", "folder", "Browse Folder...", false, func() {
-						browse := p.OnBrowseFolder
-						if browse == nil {
-							browse = st.OnBrowseFolder
-						}
-						if browse != nil {
-							browse(func(picked string) {
-								if picked != "" {
-									ss.NewProjectPath.Set(picked)
-								}
-							})
-						} else {
-							st.PushToast(state.ToastInfo, "Browse folder", "Enter a local repository path below or wire OnBrowseFolder in cmd/nova.")
-						}
-					})
-				})
-			})
-		})
-
-		ui.Show(func() bool { return ss.NewProjectMode.Get() == 0 }, func() {
-			pathPlaceholder := "/Users/you/Projects/repo"
-			if st.IsRemoteHub() {
-				pathPlaceholder = "/srv/repos/my-project"
-			}
-			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
-				setField(ss.NewProjectName).
-					Placeholder("Project name").
-					Key("proj-new-name").
-					Label("Project name").
-					Style(style.Width(160))
-				setField(ss.NewProjectPath).
-					Placeholder(pathPlaceholder).
-					Key("proj-new-path").
-					Label("Project path").
-					Style(style.Grow(1))
-				setAction("proj-add-submit", theme.ButtonSecondary, "plus", "Link Repo", func() {
-					rootPath := strings.TrimSpace(ss.NewProjectPath.Peek())
-					if rootPath == "" {
-						return
-					}
-					name := strings.TrimSpace(ss.NewProjectName.Peek())
-					if name == "" {
-						parts := strings.Split(strings.TrimRight(rootPath, "/"), "/")
-						name = parts[len(parts)-1]
-					}
-					var created protocol.Project
-					runRPC(st, func(ctx context.Context) error {
-						var err error
-						created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{Name: name, RootPath: rootPath})
-						return err
-					}, func(err error) {
-						if err != nil {
-							st.PushToast(state.ToastError, "Link project failed", err.Error())
-							return
-						}
-						if created.ID == "" {
-							st.PushToast(state.ToastError, "Link project failed", "daemon returned empty project ID")
-							return
-						}
-						st.Projects = append(st.Projects, created)
-						ss.SelectedProjectID.Set(created.ID)
-						ss.NewProjectName.Set("")
-						ss.NewProjectPath.Set("")
-						st.Touch(state.DomainData)
-						fetchProjectEnvVars(st, ss, created.ID, true)
-						fetchSettingsWorktrees(st, ss, created.ID, true)
-						st.PushToast(state.ToastSuccess, "Project linked", created.Name)
-					})
-				})
-			})
-		}, func() {
-			targetPlaceholder := "~/Projects/my-project (optional)"
-			if st.IsRemoteHub() {
-				targetPlaceholder = "/srv/repos/my-project (optional)"
-			}
-			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
-				setField(ss.CloneRepoURL).
-					Placeholder("https://github.com/org/repo.git").
-					Key("proj-clone-url").
-					Label("Clone Git URL").
-					Style(style.Grow(1))
-				setField(ss.CloneTargetDir).
-					Placeholder(targetPlaceholder).
-					Key("proj-clone-target").
-					Label("Clone target folder").
-					Style(style.Width(200))
-				ui.Show(func() bool { return !isRemote() }, func() {
-					setButton("proj-clone-target-browse", "folder", "Browse…", false, func() {
-						browse := p.OnBrowseFolder
-						if browse == nil {
-							browse = st.OnBrowseFolder
-						}
-						if browse != nil {
-							browse(func(picked string) {
-								if picked != "" {
-									ss.CloneTargetDir.Set(picked)
-								}
-							})
-						} else {
-							st.PushToast(state.ToastInfo, "Browse folder", "Enter a clone target folder path or wire OnBrowseFolder in cmd/nova.")
-						}
-					})
-				})
-				ui.DynamicOn(ss.CloneBusy.Get, func(busy bool) {
-					cloneLabel := "Clone & Link"
-					if busy {
-						cloneLabel = "Cloning…"
-					}
-					btn := setAction("proj-clone-submit", theme.ButtonSecondary, "arrow.down.circle", cloneLabel, func() {
-						if ss.CloneBusy.Peek() {
-							return
-						}
-						repoURL := strings.TrimSpace(ss.CloneRepoURL.Peek())
-						if repoURL == "" {
-							st.PushToast(state.ToastWarning, "Git URL required", "Enter a Git repository URL to clone.")
-							return
-						}
-						targetDir := strings.TrimSpace(ss.CloneTargetDir.Peek())
-						ss.CloneBusy.Set(true)
-						var cloneRes protocol.ProjectCloneResult
-						var created protocol.Project
-						runRPC(st, func(ctx context.Context) error {
-							if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
-								RemoteURL: repoURL,
-								TargetDir: targetDir,
-							}, &cloneRes); err != nil {
-								return err
-							}
-							clonedPath := strings.TrimSpace(cloneRes.Path)
-							if clonedPath == "" {
-								return fmt.Errorf("daemon returned empty cloned repository path")
-							}
-							projName := deriveProjectNameFromRepo(repoURL, clonedPath)
-							var err error
-							created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
-								Name:          projName,
-								RootPath:      clonedPath,
-								DefaultBranch: cloneRes.Checkout.Branch,
-							})
-							return err
-						}, func(err error) {
-							ss.CloneBusy.Set(false)
-							if err != nil {
-								st.PushToast(state.ToastError, "Clone project failed", err.Error())
-								return
-							}
-							if created.ID == "" {
-								st.PushToast(state.ToastError, "Clone project failed", "daemon returned empty project ID")
-								return
-							}
-							st.Projects = append(st.Projects, created)
-							ss.SelectedProjectID.Set(created.ID)
-							ss.CloneRepoURL.Set("")
-							ss.CloneTargetDir.Set("")
-							st.Touch(state.DomainData)
-							fetchProjectEnvVars(st, ss, created.ID, true)
-							fetchSettingsWorktrees(st, ss, created.ID, true)
-							st.PushToast(state.ToastSuccess, "Project cloned", created.Name)
-						})
-					})
-					if busy {
-						btn.Disabled(true)
-					}
-				})
-			})
-		})
-
-		projSel := ui.NewSelector(ss.SelectedProjectID)
-		ui.For(func() []protocol.Project {
-			st.Track(state.DomainData)
-			return slices.Clone(st.Projects)
-		}, func(pr protocol.Project) string { return pr.ID }, func(proj protocol.Project) {
-			pid := proj.ID
-			row := ui.ButtonBase().Key("set-proj-"+pid).
-				Label(proj.Name).
-				Style(
-					style.Width(style.Fill),
-					style.Height(theme.RowHeightPage),
-					style.Padding(0, theme.Space8),
-					style.Gap(theme.Space8),
-					style.Align(style.Center),
-					style.Justify(style.SpaceBetween),
-					style.Radius(theme.RowRadius),
-					style.Cursor(style.CursorPointer),
-					style.NoShrink(true),
-					theme.HoverFade,
-					style.Dynamic(func() style.Attr {
-						cp := pal.Get()
-						if projSel.Is(pid) {
-							return style.Background(cp.Active)
-						}
-						return style.Of(
-							style.Background(style.Transparent),
-							style.Hover(style.Background(cp.Hover)),
-							style.Pressed(style.Background(cp.Active)),
-						)
-					}),
-				).
-				Draw(func(pt *ui.Painter, r ui.Rect) {
-					if ui.Untrack(func() bool { return projSel.Is(pid) }) {
-						barH := max(r.H-16, min(r.H, 12))
-						pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-barH)/2, W: 2, H: barH}, style.Palette.Accent, 1)
-					}
-				})
-			row.OnClick(func() {
-				ss.SelectedProjectID.Set(pid)
-				ss.SetupLoadedProjID = ""
-				fetchProjectEnvVars(st, ss, pid, false)
-				fetchSettingsWorktrees(st, ss, pid, true)
-			})
-			row.Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-					ui.DynamicOn(func() style.Color { return pal.Get().TextSecondary }, func(c style.Color) {
-						theme.Icon("folder", theme.IconRow, c)
-					})
-					theme.Label(theme.BodyStrong, proj.Name, style.Color{}).Style(style.SingleLine(true), style.NoShrink(true))
-					theme.Small.Apply(ui.Text(proj.RootPath)).
-						Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-				})
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-					theme.NeutralChip(nonEmpty(proj.DefaultBranch, "main"))
-					theme.IconButton("trash", "Remove project "+proj.Name, false).
-						Key("set-proj-rm-"+pid).
-						OnClick(func() {
-							shell.ConfirmRemoveProject(st, pid)
-						})
-				})
-			})
-		})
-	})
-
-	// Setup scripts & Project Env Vars for selected project
-	ui.Show(func() bool { return ss.SelectedProjectID.Get() != "" }, func() {
-		setBox("proj-setup-card").Children(func() {
-			ui.DynamicOn(ss.SelectedProjectID.Get, func(pid string) {
-				setBoxHeader("Setup Scripts · "+projectName(st, pid), "", nil)
-			})
-			setFieldLabel("Install Script (runs on new worktrees)")
-			ui.TextArea(ss.SetupInstallDraft).
-				Placeholder("go mod download && npm ci").
-				Key("proj-install-script").
-				Style(style.Width(style.Fill), style.Height(60))
-			setFieldLabel("Dev / Run Script")
-			ui.TextArea(ss.SetupRunDraft).
-				Placeholder("go run ./cmd/server").
-				Key("proj-run-script").
-				Style(style.Width(style.Fill), style.Height(50))
-			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-				setAction("proj-setup-save", theme.ButtonSecondary, "checkmark", "Save Setup Scripts", func() {
-					pid := ss.SelectedProjectID.Peek()
-					if pid == "" {
-						return
-					}
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
-							ProjectID:     pid,
-							InstallScript: ss.SetupInstallDraft.Peek(),
-							RunScript:     ss.SetupRunDraft.Peek(),
-						}, nil)
-					}, nil)
-					st.PushToast(state.ToastSuccess, "Setup scripts saved", projectName(st, pid))
-				})
-			})
-		})
-
-		setBox("proj-env-card").Children(func() {
-			setBoxHeader("Project Environment Variables", "", func() {
-				setAction("env-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
-					if pid := ss.SelectedProjectID.Peek(); pid != "" {
-						fetchProjectEnvVars(st, ss, pid, true)
-					}
-				})
-			})
-			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space6), style.Align(style.Center)).Children(func() {
-				setMonoField(ss.NewEnvKey).
-					Placeholder("KEY").
-					Key("env-new-key").
-					Style(style.Width(160))
-				setMonoField(ss.NewEnvVal).
-					Placeholder("value").
-					Key("env-new-val").
-					Style(style.Grow(1))
-				ui.Checkbox(ss.NewEnvSecret, "Secret").Key("env-sec")
-				setAction("env-add", theme.ButtonSecondary, "plus", "Set", func() {
-					pid := ss.SelectedProjectID.Peek()
-					k := strings.TrimSpace(ss.NewEnvKey.Peek())
-					if pid == "" || k == "" {
-						return
-					}
-					val := ss.NewEnvVal.Peek()
-					sec := ss.NewEnvSecret.Peek()
-					var saved protocol.EnvVar
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodProjectEnvSet, protocol.ProjectEnvSetParams{
-							Scope: protocol.EnvScopeProject, ScopeID: pid, Key: k, Value: val, Secret: sec,
-						}, &saved)
-					}, func(err error) {
-						if err != nil {
-							st.PushToast(state.ToastError, "Save env var failed", err.Error())
-							return
-						}
-						if saved.Key == "" {
-							saved = protocol.EnvVar{ID: nextLocalID("env"), Scope: protocol.EnvScopeProject, ScopeID: pid, Key: k, Value: val, Secret: sec}
-						}
-						if idx := slices.IndexFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.Key == saved.Key }); idx >= 0 {
-							ss.EnvVars[pid][idx] = saved
-						} else {
-							ss.EnvVars[pid] = append(ss.EnvVars[pid], saved)
-						}
-						ss.NewEnvKey.Set("")
-						ss.NewEnvVal.Set("")
-						ss.projRev.Set(ss.projRev.Peek() + 1)
-						st.PushToast(state.ToastSuccess, "Environment variable saved", saved.Key)
-					})
-				})
-			})
-			envList := ui.NewMemoFunc(func() []protocol.EnvVar {
-				_ = ss.projRev.Get()
-				pid := ss.SelectedProjectID.Get()
-				return slices.Clone(ss.EnvVars[pid])
-			}, slices.Equal)
-			ui.Show(func() bool { return len(envList.Get()) == 0 }, func() {
-				theme.Small.Apply(ui.Text("No project environment variables configured.")).
-					Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
-			})
-			setRows("env-rows", func() {
-				ui.For(envList.Get, func(ev protocol.EnvVar) string { return nonEmpty(ev.ID, ev.Key) }, func(item protocol.EnvVar) {
-					rowKey := nonEmpty(item.ID, item.Key)
-					setListItem("env-row-"+rowKey).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space2, 0)).Children(func() {
-						valDisp := item.Value
-						if item.Secret {
-							valDisp = "••••••••"
-						}
-						ui.Row().Style(style.Gap(theme.Space8)).Children(func() {
-							theme.Mono.Apply(ui.Text(item.Key)).Style(style.TextColor(style.Palette.Text))
-							theme.Mono.Apply(ui.Text(valDisp)).Style(style.TextColor(style.Palette.TextMuted))
-						})
-						theme.IconButton("xmark", "Delete env var", false).
-							Key("env-del-" + rowKey).
-							OnClick(func() {
-								pid := ss.SelectedProjectID.Peek()
-								key := item.Key
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodProjectEnvDelete, protocol.ProjectEnvDeleteParams{
-										Scope:   protocol.EnvScopeProject,
-										ScopeID: pid,
-										Key:     key,
-									}, nil)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Delete env var failed", err.Error())
-										return
-									}
-									ss.EnvVars[pid] = slices.DeleteFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.Key == key })
-									ss.projRev.Set(ss.projRev.Peek() + 1)
-								})
-							})
-					})
-				})
-			})
-		})
-	})
-
-	// Worktrees list
-	setBox("proj-worktrees-card").Children(func() {
-		setBoxHeader("Managed Git Worktrees", "", func() {
-			setAction("wt-refresh", theme.ButtonGhost, "arrow.clockwise", "Refresh", func() {
-				fetchSettingsWorktrees(st, ss, ss.SelectedProjectID.Peek(), true)
-			})
-		})
-		wtList := ui.NewMemoFunc(func() []protocol.Worktree {
-			_ = ss.projRev.Get()
-			return slices.Clone(ss.Worktrees)
-		}, func(a, b []protocol.Worktree) bool {
-			if len(a) != len(b) {
-				return false
-			}
-			for i := range a {
-				if a[i].ID != b[i].ID || a[i].Dirty != b[i].Dirty || (a[i].ArchivedAt == nil) != (b[i].ArchivedAt == nil) {
-					return false
-				}
-			}
-			return true
-		})
-		ui.Show(func() bool { return len(wtList.Get()) == 0 }, func() {
-			theme.Small.Apply(ui.Text("No active Nova worktrees on disk yet.")).
-				Style(style.TextColor(style.Palette.TextMuted))
-		})
-		setRows("wt-rows", func() {
-			ui.For(wtList.Get, func(wt protocol.Worktree) string { return wt.ID }, func(w protocol.Worktree) {
-				wid := w.ID
-				setListItem("wt-row-" + wid).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-							theme.BodyStrong.Apply(ui.Text(w.Branch)).Style(style.TextColor(style.Palette.Text))
-							if w.ArchivedAt != nil {
-								theme.NeutralChip("Archived")
-							} else if w.Dirty {
-								theme.TonalChip(theme.ToneWarning, "Dirty")
-							} else {
-								theme.TonalChip(theme.ToneSuccess, "Clean")
-							}
-						})
-						theme.Small.Apply(ui.Text(w.Path)).Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"))
-					})
-					ui.Row().Style(style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-						if w.ArchivedAt != nil {
-							setButton("wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
-								var updated protocol.Worktree
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodWorktreeRestore, protocol.IDParams{ID: wid}, &updated)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Restore worktree failed", err.Error())
-										return
-									}
-									for i := range ss.Worktrees {
-										if ss.Worktrees[i].ID == wid {
-											if updated.ID != "" {
-												ss.Worktrees[i] = updated
-											} else {
-												ss.Worktrees[i].ArchivedAt = nil
-											}
-											break
-										}
-									}
-									ss.projRev.Set(ss.projRev.Peek() + 1)
-									st.PushToast(state.ToastSuccess, "Worktree restored", w.Branch)
-								})
-							})
-						} else {
-							setButton("wt-arch-"+wid, "tray.full", "Archive", false, func() {
-								var updated protocol.Worktree
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: wid}, &updated)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Archive worktree failed", err.Error())
-										return
-									}
-									now := time.Now()
-									for i := range ss.Worktrees {
-										if ss.Worktrees[i].ID == wid {
-											if updated.ID != "" {
-												ss.Worktrees[i] = updated
-											} else {
-												ss.Worktrees[i].ArchivedAt = &now
-											}
-											break
-										}
-									}
-									ss.projRev.Set(ss.projRev.Peek() + 1)
-									st.PushToast(state.ToastInfo, "Worktree archived", w.Branch)
-								})
-							})
-						}
-						setButton("wt-del-"+wid, "trash", "Delete", true, func() {
-							confirmDeleteWorktree(st, ss, w)
-						})
-					})
-				})
-			})
-		})
-	})
-}
-
-// confirmDeleteWorktree asks before removing a worktree folder from disk.
-func confirmDeleteWorktree(st *state.AppState, ss *settingsPageState, w protocol.Worktree) {
-	st.Modal = &state.ModalState{
-		Kind:         "confirm",
-		Title:        fmt.Sprintf("Delete worktree %q?", w.Branch),
-		Body:         "This removes the worktree folder from disk. The branch " + w.Branch + " is kept.",
-		ConfirmLabel: "Delete",
-		Danger:       true,
-		TargetID:     w.ID,
-		OnConfirm: func() {
-			runRPC(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: w.ID}, nil)
-			}, func(err error) {
-				if err != nil {
-					st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
-					return
-				}
-				ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == w.ID })
-				ss.projRev.Set(ss.projRev.Peek() + 1)
-				st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
-			})
-		},
-	}
-	st.Touch(state.DomainModal)
 }
 
 // --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---

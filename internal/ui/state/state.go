@@ -328,7 +328,7 @@ type AppState struct {
 	// ThreadsSeq increments every time Threads is refreshed from the hub, so
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
-	ThreadsSeq      uint64
+	ThreadsSeq uint64
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
@@ -346,7 +346,7 @@ type AppState struct {
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
-	pendingChatQuotes       map[string][]string
+	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
 	PreviewURLs             map[string]string
 	Folders                 []protocol.Folder
@@ -2846,10 +2846,6 @@ func (s *AppState) noteRequestsChanged(threadID string) {
 	}
 	s.requestsChangedAt[threadID] = s.requestsSeq.Add(1)
 }
-
-// HubEpoch counts hub switches. Safe from any goroutine; background fetches
-// take it first so results from the previous hub can be told apart.
-func (s *AppState) HubEpoch() uint64 { return s.hubEpoch.Load() }
 
 // NoteRequestsChanged records a local change to threadID's runtime requests
 // (e.g. an in-app answer), so an older pending-request snapshot leaves it be.
