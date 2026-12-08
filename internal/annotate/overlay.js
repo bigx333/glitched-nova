@@ -86,6 +86,11 @@ function install(key, secret) {
     setText: setter(Node, "textContent"),
     editable: getter(HTMLElement, "isContentEditable"),
     showPopover: fn(HTMLElement, "showPopover"),
+    style: getter(HTMLElement, "style"),
+    setProperty: fn(CSSStyleDeclaration, "setProperty"),
+    Sheet: CSSStyleSheet,
+    replaceSync: fn(CSSStyleSheet, "replaceSync"),
+    adoptSheets: setter(ShadowRoot, "adoptedStyleSheets"),
     slice: fn(String, "slice"),
     charCode: fn(String, "charCodeAt"),
     push: fn(Array, "push"),
@@ -114,12 +119,14 @@ function install(key, secret) {
   };
   const winNum = (k) => (G[k] ? apply(G[k], win, []) : 0);
 
-  const HOST_STYLE = "all:initial !important;position:fixed !important;inset:0 !important;width:100vw !important;" +
-  "height:100vh !important;max-width:none !important;max-height:none !important;margin:0 !important;" +
-  "padding:0 !important;border:0 !important;background:transparent !important;overflow:visible !important;" +
-  "z-index:2147483647 !important;display:block !important;pointer-events:auto !important;" +
-  "visibility:visible !important;opacity:1 !important;transform:none !important;filter:none !important;" +
-  "clip-path:none !important;contain:none !important;color-scheme:normal !important";
+  // Styles go through the CSSOM, which a page's style-src CSP doesn't block
+  // as it does style attributes and <style> elements.
+  const HOST_STYLE = ["all", "initial", "position", "fixed", "inset", "0", "width", "100vw",
+    "height", "100vh", "max-width", "none", "max-height", "none", "margin", "0",
+    "padding", "0", "border", "0", "background", "transparent", "overflow", "visible",
+    "z-index", "2147483647", "display", "block", "pointer-events", "auto",
+    "visibility", "visible", "opacity", "1", "transform", "none", "filter", "none",
+    "clip-path", "none", "contain", "none", "color-scheme", "normal"];
 
   const CSS_TEXT = `
 :host{all:initial}
@@ -218,14 +225,21 @@ button.ghost{border-color:transparent;color:var(--muted)}
 
     // A plain div: no custom element of the page's runs as it is made.
     const host = el("div", {});
-    apply(B.setAttribute, host, ["style", HOST_STYLE]);
+    setStyle(host, HOST_STYLE, "important");
     const shadow = apply(B.attachShadow, host, [{ mode: "closed" }]);
-    const style = el("style", {}, ":host{--accent:" + color(th.accent, "#7c6cff") +
+    const cssText = ":host{--accent:" + color(th.accent, "#7c6cff") +
       ";--accent-text:" + color(th.accentText, "#ffffff") +
       ";--surface:" + color(th.surface, "#1b1b1f") +
       ";--text:" + color(th.text, "#ededef") +
       ";--muted:" + color(th.muted, "#9a9aa3") +
-      ";--border:" + color(th.border, "rgba(255,255,255,.12)") + "}" + CSS_TEXT);
+      ";--border:" + color(th.border, "rgba(255,255,255,.12)") + "}" + CSS_TEXT;
+    let adopted = false;
+    try {
+      const sheet = new B.Sheet();
+      apply(B.replaceSync, sheet, [cssText]);
+      apply(B.adoptSheets, shadow, [[sheet]]);
+      adopted = true;
+    } catch (_) {}
     const layer = el("div", { class: "layer" });
     const marks = el("div", { class: "marks" });
     const hover = el("div", { class: "box hover", hidden: "" });
@@ -245,7 +259,7 @@ button.ghost{border-color:transparent;color:var(--muted)}
     const hint = el("div", { class: "hint" }, "Mark an element or a region to say what should change there.");
     apply(B.appendChild, panel, [tools]);
     apply(B.appendChild, panel, [hint]);
-    apply(B.appendChild, shadow, [style]);
+    if (!adopted) apply(B.appendChild, shadow, [el("style", {}, cssText)]);
     apply(B.appendChild, shadow, [layer]);
     apply(B.appendChild, shadow, [marks]);
     apply(B.appendChild, shadow, [hover]);
@@ -379,8 +393,13 @@ button.ghost{border-color:transparent;color:var(--muted)}
   }
 
   function placeBox(box, r) {
-    apply(B.setAttribute, box, ["style", "left:" + r.left + "px;top:" + r.top + "px;width:" + r.width +
-      "px;height:" + r.height + "px"]);
+    setStyle(box, ["left", r.left + "px", "top", r.top + "px", "width", r.width + "px", "height", r.height + "px"], "");
+  }
+
+  // setStyle sets n's inline style from name, value pairs.
+  function setStyle(n, pairs, priority) {
+    const decl = apply(B.style, n, []);
+    for (let i = 0; i < pairs.length; i += 2) apply(B.setProperty, decl, [pairs[i], pairs[i + 1], priority]);
   }
 
   // pageElementAt is the page's element at a point, under the overlay.

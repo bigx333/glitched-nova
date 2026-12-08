@@ -112,7 +112,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	if cs == nil {
 		return
 	}
-	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath})
+	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath, hubEpoch: st.HubEpoch()})
 	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
@@ -120,6 +120,11 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 }
 
 func startNextUpload(st *state.AppState, cs *composerState) {
+	// Files queued before a hub switch are dropped, not sent to the new hub.
+	for len(cs.uploadQueue) > 0 && cs.uploadQueue[0].hubEpoch != st.HubEpoch() {
+		cs.uploadQueue = cs.uploadQueue[1:]
+		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
+	}
 	if len(cs.uploadQueue) == 0 {
 		cs.uploadRunning = false
 		return
@@ -136,6 +141,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 type queuedUpload struct {
 	threadID string
 	path     string
+	hubEpoch int
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {

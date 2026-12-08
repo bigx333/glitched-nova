@@ -2391,6 +2391,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		backend = st.Backend
 	}
 
+	hubEpoch := st.HubEpoch()
 	if uploader, ok := backend.(attachmentUploader); ok {
 		async = true
 		var uploaded protocol.Attachment
@@ -2403,6 +2404,9 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			return nil
 		}, func(uerr error) {
 			defer done()
+			if st.HubEpoch() != hubEpoch {
+				return
+			}
 			if uerr != nil {
 				if st != nil {
 					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
@@ -2456,6 +2460,9 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			return nil
 		}, func(uerr error) {
 			defer done()
+			if st.HubEpoch() != hubEpoch {
+				return
+			}
 			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
 				msg := "backend returned empty attachment ID"
 				if uerr != nil {

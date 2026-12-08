@@ -132,7 +132,13 @@ func postMountAnnotations(c *ui.Context, st *state.AppState, cs *composerState, 
 	if len(anns) == 0 {
 		return
 	}
-	c.Post(func() { attachAnnotations(st, cs, threadID, anns) })
+	hubEpoch := st.HubEpoch()
+	c.Post(func() {
+		if st.HubEpoch() != hubEpoch {
+			return
+		}
+		attachAnnotations(st, cs, threadID, anns)
+	})
 }
 
 // annotationImages are the file names of the screenshots cards show, which
