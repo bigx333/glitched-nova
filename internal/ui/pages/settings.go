@@ -19,6 +19,7 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -408,7 +409,7 @@ func settingsSectionSubtitle(section string) string {
 	case "threads":
 		return "Automatic title generation, idle archival policy, and subagent concurrency."
 	case "git":
-		return "Local commit identity, GPG signing, branch prefixes, and PR defaults."
+		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
 		return "Customize local issue code prefix and Kanban workflow columns."
 	case "usage":
@@ -696,12 +697,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				})
 		})
 
-		settingRowItem("gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, pal, func() {
-			prefSwitch(st, "set-keep-awake", "Keep awake while running", func() bool { return st.Preferences.KeepAwake }, func(v bool) {
-				st.Preferences.KeepAwake = v
-			})
-		})
-
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
@@ -780,20 +775,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				})
 			},
 		)
-
-		wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
-		settingRowItem("gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, pal, func() {
-			setField(wtSig).
-				Placeholder("~/.glitched-nova/worktrees").
-				OnChange(func() { st.Preferences.WorktreeFolder = wtSig.Peek() }).
-				Key("set-gen-wt").
-				Style(style.Width(220))
-			setButton("set-wt-save", "checkmark", "Save", false, func() {
-				st.Preferences.WorktreeFolder = wtSig.Peek()
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
-			})
-		})
 
 		settingRowItem(
 			"gen-use-rift-worktrees",
@@ -1663,12 +1644,23 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
 								Key("sc-rebind-input-"+act).
+								Label("Keys for "+sc.Label).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
 									st.Preferences.Shortcuts = defaultShortcutsCatalog()
 								}
-								if trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek()); trimmed != "" {
+								trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek())
+								// A key that types is no shortcut the app takes
+								// (shell.ResolveShortcut): refused, the row
+								// keeping its binding, the field open to fix it.
+								if trimmed != "" {
+									if reason := shortcutRefusal(trimmed); reason != "" {
+										st.PushToast(state.ToastError, "Shortcut not set", reason)
+										return
+									}
+								}
+								if trimmed != "" {
 									for idx := range st.Preferences.Shortcuts {
 										if st.Preferences.Shortcuts[idx].Action == act {
 											st.Preferences.Shortcuts[idx].Keys = trimmed
@@ -1681,7 +1673,23 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 								ss.RebindingAction.Set("")
 							})
 						}, func() {
-							shortcutKeycaps(sc.Keys)
+							// The binding in force: a saved one the app ignores
+							// (from before Settings refused it) shows the
+							// action's default, the saved keys noted.
+							keys, ignored := sc.Keys, ""
+							if shortcutRefusal(sc.Keys) != "" {
+								keys, ignored = defaultShortcutKeys(act), sc.Keys
+							}
+							label := sc.Label + ": " + keys
+							if ignored != "" {
+								label += ", " + ignored + " ignored"
+							}
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Label(label).Children(func() {
+								shortcutKeycaps(keys)
+								if ignored != "" {
+									theme.Small.Apply(ui.Text(ignored + " ignored")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+								}
+							})
 							setAction("sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
 								ss.RebindingAction.Set(act)
 								ss.RebindDraftKeys.Set(sc.Keys)
@@ -1691,6 +1699,34 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 				})
 		})
 	})
+}
+
+// shortcutRefusal says why keys can't bind a shortcut, "" when they can:
+// not a key combination, or a key that types text, which the app ignores
+// (shell.ResolveShortcut).
+func shortcutRefusal(keys string) string {
+	mods, key, ok := shell.ParseShortcut(keys)
+	switch {
+	case !ok:
+		return keys + " is not a key combination, as Cmd+K or Ctrl+Shift+P."
+	case shell.ShortcutTypesText(mods, key):
+		return keys + " types text, so it can't be a shortcut: add Cmd or Ctrl."
+	}
+	return ""
+}
+
+// defaultShortcutKeys is the keys action has by default, those
+// shell.ResolveShortcut falls back to.
+func defaultShortcutKeys(action string) string {
+	if keys, ok := shell.DefaultShortcutBindings()[action]; ok {
+		return keys
+	}
+	for _, sc := range defaultShortcutsCatalog() {
+		if sc.Action == action {
+			return sc.Keys
+		}
+	}
+	return ""
 }
 
 // shortcutKeycaps draws "Cmd+Shift+T" as one keycap per key: ⌘ ⇧ T.
@@ -2728,26 +2764,10 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 }
 
 func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	nameSig := prefStringSignal(st, func() string { return st.Preferences.UserName })
-	emailSig := prefStringSignal(st, func() string { return st.Preferences.UserEmail })
 	branchSig := prefStringSignal(st, func() string { return st.Preferences.BranchPref })
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
-		settingRowItem("git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, pal, func() {
-			setField(nameSig).
-				Placeholder("Your Name").
-				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
-				Key("set-git-author").
-				Style(style.Width(220))
-		})
-		settingRowItem("git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, pal, func() {
-			setField(emailSig).
-				Placeholder("you@example.com").
-				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
-				Key("set-git-email").
-				Style(style.Width(220))
-		})
 		settingRowItem("git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
@@ -2765,8 +2785,6 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 	})
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
-			st.Preferences.UserName = nameSig.Peek()
-			st.Preferences.UserEmail = emailSig.Peek()
 			st.Preferences.BranchPref = branchSig.Peek()
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Git & PR settings updated")

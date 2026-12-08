@@ -1201,6 +1201,125 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	assertReactiveHygiene(t, tt)
 }
 
+func TestSettingsKeepAwakeHasSingleToggle(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1280)
+
+	const label = "Keep awake while running"
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	if tt.HasText(label) {
+		t.Fatalf("Settings/general renders %q; it belongs only under Machines & sandboxes", label)
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt.Frame()
+	var switches []ui.AccessInfo
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleSwitch && a.Name == label {
+			switches = append(switches, a)
+		}
+	}
+	if len(switches) != 1 {
+		t.Fatalf("Settings/devices: want 1 %q switch, got %d", label, len(switches))
+	}
+
+	before := st.Preferences.KeepAwake
+	tt.ClickAt(switches[0].Bounds.Center())
+	tt.Frame()
+	if st.Preferences.KeepAwake == before {
+		t.Fatalf("toggling %q left Preferences.KeepAwake at %v", label, before)
+	}
+	assertReactiveHygiene(t, tt)
+}
+
+func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1280)
+
+	const label = "Worktree folder"
+	const placeholder = "~/.glitched-nova/worktrees"
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	if tt.HasText(label) {
+		t.Fatalf("Settings/general renders %q; it belongs only under Machines & sandboxes", label)
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt.Frame()
+	if !tt.HasText(label) {
+		t.Fatalf("Settings/devices does not render %q", label)
+	}
+	var fields []ui.AccessInfo
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleTextField && a.Name == placeholder {
+			fields = append(fields, a)
+		}
+	}
+	if len(fields) != 1 {
+		t.Fatalf("Settings/devices: want 1 %q field, got %d", label, len(fields))
+	}
+
+	tt.ClickAt(fields[0].Bounds.Center())
+	tt.Type("/tmp/nova-wt")
+	tt.Frame()
+	var save *ui.AccessInfo
+	for _, a := range tt.AccessAll() {
+		dy := a.Bounds.Center().Y - fields[0].Bounds.Center().Y
+		if a.Role == ui.RoleButton && a.Name == "Save" && dy > -20 && dy < 20 {
+			save = &a
+			break
+		}
+	}
+	if save == nil {
+		t.Fatalf("Settings/devices: no Save button beside the %q field", label)
+	}
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if got := st.Preferences.WorktreeFolder; got != "/tmp/nova-wt" {
+		t.Fatalf("Preferences.WorktreeFolder = %q, want %q", got, "/tmp/nova-wt")
+	}
+	assertReactiveHygiene(t, tt)
+}
+
+func TestSettingsCommitIdentityLivesOnlyInProfile(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1280)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "git"})
+	tt.Frame()
+	for _, dup := range []string{"Commit author name", "Commit author email"} {
+		if tt.HasText(dup) {
+			t.Fatalf("Settings/git renders %q; commit identity belongs only under Profile", dup)
+		}
+	}
+	for _, want := range []string{"Branch prefix", "Sign commits (GPG / SSH)"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Settings/git does not render %q", want)
+		}
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "profile"})
+	tt.Frame()
+	for _, want := range []string{"Display / Git Name", "Git Email"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Settings/profile does not render %q", want)
+		}
+	}
+	assertReactiveHygiene(t, tt)
+}
+
 func assertReactiveHygiene(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if u := tt.Untracked(); len(u) > 0 {
@@ -4024,13 +4143,4 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 	if !st.AddProjectModal.Open {
 		t.Fatalf("expected AddProjectModal opened from empty state")
 	}
-}
-
-// chooseSelectOption picks an option from an open ui.Select: a native menu
-// when one is shown, otherwise the popup's option row.
-func chooseSelectOption(tt *ui.Tester, label string) error {
-	if len(tt.Menu()) > 0 {
-		return tt.ChooseMenuItem(label)
-	}
-	return tt.Click(label)
 }

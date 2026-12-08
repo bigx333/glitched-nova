@@ -5800,8 +5800,9 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 	}
 	tt.Frame()
 
-	// The mounted composer takes the selection's Markdown at once.
-	if !composerHolds(tt, "> Run `go vet` on **this** package.") {
+	// The mounted composer takes the selection's Markdown at once, as a
+	// quote paragraph (its ">" is the paragraph's style, not its text).
+	if !composerHolds(tt, "Run `go vet` on **this** package.") {
 		t.Fatalf("composer lacks the quoted selection; access=%+v", tt.AccessAll())
 	}
 	if q := st.TakeChatQuotes(tid); len(q) != 0 {
@@ -6127,5 +6128,27 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 			t.Fatalf("composer draft = %q, want %q", info.Value, "draft more")
 		}
 		assertCleanHygiene(t, "ChatView", tt)
+	})
+
+	t.Run("ChatView_with_permission_card", func(t *testing.T) {
+		st := state.NewAppState(&mockBackend{})
+		st.Sound.SetMuted(true)
+		const tid = "th-hygiene-perm"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene permission", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+		st.ActiveRequests[tid] = []protocol.RuntimeRequest{
+			{ID: "req-p1", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow one", ToolName: "Bash", CreatedAt: now},
+			{ID: "req-p2", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow two", ToolName: "Bash", CreatedAt: now},
+		}
+		tt := ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			thread.ChatView(st, tid)
+		}, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("Allow two"); err != nil {
+			t.Fatalf("switch card: %v", err)
+		}
+		tt.Frame()
+		assertCleanHygiene(t, "ChatView with a permission card", tt)
 	})
 }

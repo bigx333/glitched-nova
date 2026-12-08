@@ -13,6 +13,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/ui/richtext"
+	"glitched-nova/internal/ui/blockedit"
 	"io"
 	"mime"
 	"net/http"
@@ -21,7 +23,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
@@ -102,6 +103,18 @@ type composerState struct {
 
 	// Live Markdown styling of Draft, cached by text.
 	markdown composerMarkdownCache
+	// editor edits Draft as prose and code blocks; codeHL colors the
+	// blocks, and codePicker is a block's open language list.
+	editor     composerEditor
+	codeHL     composerCodeHighlighter
+	codePicker composerCodePicker
+	// editorFocused follows the editor's focus, and codePicker's
+	// searchFocused its language search's, for window shortcuts on keys
+	// that type to keep off them (the Needs you card's hotkeys).
+	editorFocused *ui.Signal[bool]
+	// takeovers is the state of the thread's Needs you stack, for
+	// Cmd+Enter to know whether a permission card shows.
+	takeovers *takeoverUIState
 
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
@@ -144,7 +157,8 @@ type composerState struct {
 	mountAnnotations []state.ChatQuote
 
 	// Retained element references
-	TextArea  *ui.TextAreaElement
+	// Editor is the draft editor's element, for its focus.
+	Editor    ui.Element
 	AttachEl  ui.Element
 	ContextEl ui.Element
 }
@@ -152,6 +166,14 @@ type composerState struct {
 func (cs *composerState) initSignals() {
 	if cs.Draft == nil {
 		cs.Draft = ui.NewSignal("")
+	}
+	if cs.editorFocused == nil {
+		cs.editorFocused = ui.NewSignal(false)
+	}
+	if cs.codePicker.heads == nil {
+		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
+		cs.codePicker.query = ui.NewSignal("")
+		cs.codePicker.searchFocused = ui.NewSignal(false)
 	}
 	if cs.ProviderID == nil {
 		cs.ProviderID = ui.NewSignal("")
@@ -1208,7 +1230,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			if !opts.KeepDraftOnSubmit {
 				clearInput()
 			}
-			cs.Draft.Set("")
+			cs.resetDraft("")
 			return
 		}
 		if submitBlocked() {
@@ -1219,7 +1241,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		if runSkillSlashCommand(trimmed, st, cs, opts) {
 			// The skill prompt went out with the attachments and linked threads.
-			cs.Draft.Set("")
+			cs.resetDraft("")
 			if !opts.KeepDraftOnSubmit {
 				cs.Attachments.Set(nil)
 				cs.LinkedThreads.Set(nil)
@@ -1230,7 +1252,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(trimmed, cs.LinkedThreads.Peek()))
 		}
 		if !opts.KeepDraftOnSubmit {
-			cs.Draft.Set("")
+			cs.resetDraft("")
 			cs.Attachments.Set(nil)
 			cs.LinkedThreads.Set(nil)
 		}
@@ -1495,103 +1517,169 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				return p.TextFaint
 			}
 
-			var ta *ui.TextAreaElement
-			ta = ui.TextArea(cs.Draft).
-				Lines(2, 10).
-				Placeholder(placeholderFn).
-				TextRanges(func() []ui.TextRange {
-					if ta != nil && ta.Composing() {
-						return nil
+			// The draft's editor: prose and code blocks, the blocks drawn as
+			// cards with a language picker (composer_code_cards.go).
+			cs.editor.bind(cs.Draft)
+			doc := cs.editor.doc
+			onKey := func(key ui.Key, mods ui.Modifiers) bool {
+				empty := doc.Document().Text().Len() == 0
+				sug := ui.Untrack(offeredSuggestionFn)
+				if key == ui.KeyTab && mods == 0 && sug != "" && empty {
+					cs.Draft.Set(sug)
+					ui.Flush()
+					return true
+				}
+				// Escape with modifiers is the window's shortcut.
+				if key == ui.KeyEscape && mods == 0 {
+					if composerPopupOpen(cs) {
+						cs.ShowAttachBar.Set(false)
+						cs.ShowEnvPanel.Set(false)
+						cs.ShowContextPop.Set(false)
+						cs.ShowModelPop.Set(false)
+						cs.ShowAccessPop.Set(false)
+						return true
 					}
-					p := pFn()
-					return cs.markdown.rangesFor(cs.Draft.Get(), composerMarkdownPaletteFor(p))
-				}).
-				OnPaste(func(text string) bool {
-					clip := c.Clipboard().Data(transfer.FileList, transfer.PNG)
-					return pasteComposerImages(st, cs, opts.ThreadID, clip, text)
-				}).
-				OnTextKey(func(k ui.TextKey) bool {
-					sug := ui.Untrack(offeredSuggestionFn)
-					if k.Key == ui.KeyTab && k.Mods == 0 && sug != "" && k.Text() == "" {
-						k.SetText(sug)
-						cs.Draft.Set(sug)
-						ui.Flush()
-						if cs.TextArea != nil {
-							n := utf8.RuneCountInString(sug)
-							cs.TextArea.SetTextSelection(n, n)
+					if !opts.isRunning() && sug != "" && empty {
+						if st != nil {
+							st.DismissPromptSuggestion(opts.ThreadID)
 						}
 						return true
 					}
-					if k.Key == ui.KeyEscape {
-						if composerPopupOpen(cs) {
-							cs.ShowAttachBar.Set(false)
-							cs.ShowEnvPanel.Set(false)
-							cs.ShowContextPop.Set(false)
-							cs.ShowModelPop.Set(false)
-							cs.ShowAccessPop.Set(false)
-							return true
-						}
-						if !opts.isRunning() && sug != "" && k.Text() == "" {
-							if st != nil {
-								st.DismissPromptSuggestion(opts.ThreadID)
-							}
-							return true
-						}
-						if opts.isRunning() && opts.OnStop != nil && strings.TrimSpace(k.Text()) == "" {
-							opts.OnStop()
-							return true
-						}
-						return false
-					}
-					if k.Key != ui.KeyEnter {
-						return false
-					}
-					if opts.disabled() {
+					if opts.isRunning() && opts.OnStop != nil && strings.TrimSpace(doc.Markdown()) == "" {
+						opts.OnStop()
 						return true
 					}
-					cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
-					if cmdEnterMode {
-						if k.Mods&ui.Cmd != 0 {
-							submit(k.Text(), func() { k.SetText("") })
-							return true
-						}
-						return false
-					}
-					// Default: Enter submits, Shift+Enter inserts a newline.
-					if k.Mods == 0 {
-						submit(k.Text(), func() { k.SetText("") })
-						return true
-					}
+					// Escape otherwise keeps the composer's focus, as it did
+					// before the window let go of an Escape nothing took.
+					return true
+				}
+				if key != ui.KeyEnter {
 					return false
+				}
+				if opts.disabled() {
+					return true
+				}
+				// Enter in code breaks the line before this sees it. Cmd+Enter
+				// sends in either mode, as in T3 Code; plain Enter sends in
+				// the default one, and Shift+Enter breaks the line.
+				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
+				if mods == ui.Cmd {
+					// What an input method composes isn't the draft yet.
+					if doc.Composing() {
+						return true
+					}
+					// Cmd+Enter with nothing to send, or in the default mode
+					// while a permission card shows, goes on to the card's
+					// Allow (ui.Shortcut), as from main's text area.
+					if strings.TrimSpace(doc.Markdown()) == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 ||
+						!cmdEnterMode && st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID)) {
+						return false
+					}
+					submit(doc.Markdown(), func() { cs.resetDraft("") })
+					return true
+				}
+				if mods == 0 && !cmdEnterMode {
+					submit(doc.Markdown(), func() { cs.resetDraft("") })
+					return true
+				}
+				return false
+			}
+			// The Markdown and code colors of the draft as it is, made as
+			// the editor follows its SpansVersion.
+			mdPalFn := func() composerMarkdownPalette { return composerMarkdownPaletteFor(pFn()) }
+			spansVersion := func() int {
+				cs.markdown.rangesFor(doc.Markdown(), mdPalFn())
+				cs.codeHL.sync(doc, cs.codeHL.themeFor(c.Theme()))
+				return cs.markdown.gen + cs.codeHL.gen
+			}
+			spans := func(i int, st richtext.ParagraphStyle, sp []ui.Span) []ui.Span {
+				return ui.Untrack(func() []ui.Span {
+					return composerSpans(doc, &cs.markdown, mdPalFn(), &cs.codeHL, cs.codeHL.themeFor(c.Theme()))(i, st, sp)
 				})
-			cs.TextArea = ta
-			taEl := ta.Key(opts.KeyPrefix+"-textarea").
+			}
+			edBox := ui.Column().Key(opts.KeyPrefix+"-editor-box").
 				Style(
 					style.Width(style.Fill),
-					style.MinHeight(64),
-					style.PlaceholderColor(placeholderColorFn),
-					style.Background(style.Transparent),
-					style.BorderWidth(0),
-					style.BorderColor(style.Transparent),
-					style.Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16),
-				).
-				FocusRing(false).
-				Label(placeholderFn).
-				OnChange(func() {
-					if st != nil {
-						st.WakeWind()
-					}
-				})
-			theme.Prose.Apply(taEl).Style(style.TextColor(func() style.Color { return pFn().Text }))
+					style.Padding(composerTextPadTop, composerTextPadX, theme.Space4, composerTextPadX),
+				)
 			if opts.IsHome {
-				taEl.Style(style.Grow(1))
+				edBox.Style(style.Grow(1))
 			}
+			edBox.Children(func() {
+				// The editor is made anew only as its placeholder or colors
+				// change while the draft is empty: richtext takes them as it
+				// is made, and its placeholder hides under a composition.
+				type editorKey struct {
+					placeholder string
+					text, muted style.Color
+				}
+				// The placeholder last shown stays while there is a draft or
+				// a composition: a run ending under one doesn't make the
+				// editor anew, nor drop what an input method composes.
+				placeholder := ui.Untrack(placeholderFn)
+				ui.DynamicOn(func() editorKey {
+					p := pFn()
+					if ph := placeholderFn(); doc.Document().Text().Len() == 0 && !doc.Composing() {
+						placeholder = ph
+					}
+					return editorKey{placeholder: placeholder, text: p.Text, muted: placeholderColorFn()}
+				}, func(k editorKey) {
+					focused := cs.Editor.Valid() && cs.Editor.Focused()
+					ed := blockedit.Editor(doc, blockedit.Options{
+						Label:       k.placeholder,
+						Placeholder: k.placeholder,
+						FontSize:    composerEditorFontSize,
+						LineHeight:  composerEditorLineHeight,
+						Theme:       composerEditorTheme(k.text, k.muted),
+						OnKey:       onKey,
+						WindowKey: func(key ui.Key, mods ui.Modifiers) {
+							if st != nil && st.WindowShortcut != nil {
+								st.WindowShortcut(mods, key)
+							}
+						},
+						Spans:        spans,
+						SpansVersion: spansVersion,
+						Space:        composerCodeSpace(doc),
+						OnPaste: func() bool {
+							clip := c.Clipboard().Data(transfer.FileList, transfer.PNG)
+							return pasteComposerImages(st, cs, opts.ThreadID, clip, c.Clipboard().Text())
+						},
+						OnChange: func() {
+							if st != nil {
+								st.WakeWind()
+							}
+						},
+					}).Key(opts.KeyPrefix + "-editor").Ref(&cs.Editor)
+					ed.Label(placeholderFn)
+					// The editor, a scroll container, clips the lines it
+					// scrolls out of view, and the cards it draws behind them.
+					ed.Style(style.Width(style.Fill))
+					// As tall as its text, from two lines to ten, past which it
+					// scrolls.
+					ed.Style(style.MinHeight(composerEditorMinHeight), style.MaxHeight(composerEditorMaxHeight))
+					if opts.IsHome {
+						ed.Style(style.Grow(1))
+					}
+					// The cards, behind the text, where the editor laid the
+					// blocks out.
+					ed.Draw(func(pt *ui.Painter, r ui.Rect) {
+						cards := composerCodeCardRects(doc.Blocks(), doc.Document().VisibleParagraphs(), r.X, r.W, r.Y, 1e4)
+						paintComposerCodeCards(pt, cards, r, ui.Untrack(pFn))
+						cs.codePicker.follow(c, cards, r)
+					})
+					if focused {
+						c.Post(func() { ed.Focus() })
+					}
+					ui.Watch(ed.Focused, func(on, _ bool) { cs.editorFocused.Set(on) })
+					ui.OnCleanup(func() { cs.editorFocused.Set(false) })
+				})
+				renderComposerCodeHeaders(cs, doc, opts.KeyPrefix, pFn)
+			})
 			if cs.PendingCaretEnd {
 				c.Post(func() {
-					if cs.PendingCaretEnd && cs.TextArea != nil {
+					if cs.PendingCaretEnd {
 						cs.PendingCaretEnd = false
-						n := utf8.RuneCountInString(cs.Draft.Peek())
-						cs.TextArea.SetTextSelection(n, n)
+						cs.editor.caretToEnd()
 					}
 				})
 			}
@@ -1986,10 +2074,9 @@ func renderPromptSuggestionBar(
 				sug := ui.Untrack(suggestionFn)
 				cs.Draft.Set(sug)
 				ui.Flush()
-				if cs.TextArea != nil {
-					n := utf8.RuneCountInString(sug)
-					cs.TextArea.SetTextSelection(n, n)
-					cs.TextArea.Focus()
+				if cs.Editor.Valid() {
+					cs.editor.caretToEnd()
+					cs.Editor.Focus()
 				}
 			})
 			acceptBtn.Children(func() {
@@ -2021,8 +2108,8 @@ func renderPromptSuggestionBar(
 				if st != nil {
 					st.DismissPromptSuggestion(threadID)
 				}
-				if cs.TextArea != nil {
-					cs.TextArea.Focus()
+				if cs.Editor.Valid() {
+					cs.Editor.Focus()
 				}
 			})
 			dismissBtn.Children(func() {
@@ -2818,20 +2905,15 @@ func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, thread
 						replaceTrailingToken(&d, "")
 						cs.Draft.Set(d)
 						ui.Flush()
-						if cs.TextArea != nil {
-							n := utf8.RuneCountInString(d)
-							cs.TextArea.SetTextSelection(n, n)
-						}
 						stageLinkedThread(st, cs, threadID, id)
 						return
 					}
 					replaceTrailingToken(&d, "@"+cand.Value+" ")
 					cs.Draft.Set(d)
 					ui.Flush()
-					if cs.TextArea != nil {
-						n := utf8.RuneCountInString(d)
-						cs.TextArea.SetTextSelection(n, n)
-						cs.TextArea.Focus()
+					if cs.Editor.Valid() {
+						cs.editor.caretToEnd()
+						cs.Editor.Focus()
 					}
 				})
 				row.Children(func() {
@@ -2925,10 +3007,9 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 						rev := "Please review the current git diff for bugs, edge cases, and regressions."
 						cs.Draft.Set(rev)
 						ui.Flush()
-						if cs.TextArea != nil {
-							n := utf8.RuneCountInString(rev)
-							cs.TextArea.SetTextSelection(n, n)
-							cs.TextArea.Focus()
+						if cs.Editor.Valid() {
+							cs.editor.caretToEnd()
+							cs.Editor.Focus()
 						}
 						return
 					}
@@ -2936,15 +3017,14 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 						sp := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, "")
 						cs.Draft.Set(sp)
 						ui.Flush()
-						if cs.TextArea != nil {
-							n := utf8.RuneCountInString(sp)
-							cs.TextArea.SetTextSelection(n, n)
-							cs.TextArea.Focus()
+						if cs.Editor.Valid() {
+							cs.editor.caretToEnd()
+							cs.Editor.Focus()
 						}
 						return
 					}
 					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
-						cs.Draft.Set("")
+						cs.resetDraft("")
 					}
 				})
 				row.Children(func() {
@@ -2982,7 +3062,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 
 	switch cmd {
 	case "/clear":
-		cs.Draft.Set("")
+		cs.resetDraft("")
 		return true
 	case "/compact":
 		if opts.OnCompact != nil {

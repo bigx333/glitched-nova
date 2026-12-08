@@ -50,7 +50,7 @@ func TestAddToChatDrainsIntoMountedComposer(t *testing.T) {
 		}, 980, 800)
 		st.AddToChat(tid, "quoted for the thread")
 		tt.Frame()
-		if !composerHolds(tt, "> quoted for the thread") {
+		if !composerHolds(tt, "quoted for the thread") {
 			t.Fatalf("mounted ChatView composer did not take the quote; access=%+v", tt.AccessAll())
 		}
 		if q := st.TakeChatQuotes(tid); len(q) != 0 {
@@ -66,7 +66,7 @@ func TestAddToChatDrainsIntoMountedComposer(t *testing.T) {
 		}, 1200, 800)
 		st.AddToChat("", "quoted for home")
 		tt.Frame()
-		if !composerHolds(tt, "> quoted for home") {
+		if !composerHolds(tt, "quoted for home") {
 			t.Fatalf("mounted HomeView composer did not take the quote; access=%+v", tt.AccessAll())
 		}
 		if q := st.TakeChatQuotes(""); len(q) != 0 {

@@ -72,8 +72,8 @@ func stageLinkedThread(st *state.AppState, cs *composerState, currentThreadID, d
 		}
 		return append(slices.Clone(prev), ref)
 	})
-	if cs.TextArea != nil {
-		cs.TextArea.Focus()
+	if cs.Editor.Valid() {
+		cs.Editor.Focus()
 	}
 	return true
 }
