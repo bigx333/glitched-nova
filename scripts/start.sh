@@ -5,10 +5,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 APP_BUNDLE="${REPO_ROOT}/build/darwin-arm64/Glitched Nova.app"
 NOVA_BIN="${APP_BUNDLE}/Contents/MacOS/Glitched Nova"
+BUILD_STAMP_FILE="${APP_BUNDLE}/Contents/Resources/.build-stamp"
+
+# shellcheck source=scripts/build-fingerprint.sh
+source "${SCRIPT_DIR}/build-fingerprint.sh"
 
 DEFAULT_REMOTE_LISTEN="0.0.0.0:3773"
 
 FORCE_BUILD=0
+SKIP_BUILD=0
+APP_REBUILT=0
 DEV_MODE=0
 CUSTOM_DATA_DIR=""
 LISTEN_ADDR=""
@@ -37,7 +43,8 @@ Usage: ./scripts/start.sh [options]
 Start the Glitched Nova hub daemon (novad) and native macOS GUI.
 
 Options:
-  --build              Force rebuild of Glitched Nova.app before starting
+  --build              Force rebuild of Glitched Nova.app even if sources have not changed
+  --no-build           Skip source staleness check (still builds if Glitched Nova.app is missing)
   --dev                Use isolated dev data directory (~/.glitched-nova-dev, NOVA_DEV=1)
   --data-dir <dir>     Use a custom daemon/GUI data directory
   --listen <addr>      Hub listen address (e.g. 0.0.0.0:3773 or <tailscale-ip>:3773)
@@ -50,7 +57,7 @@ Options:
   -h, --help           Show this help message
 
 Examples:
-  # Start local hub daemon + macOS GUI (auto-builds .app if missing)
+  # Start local hub daemon + macOS GUI (auto-rebuilds .app when repo sources change)
   ./scripts/start.sh
 
   # Start in isolated dev mode (~/.glitched-nova-dev)
@@ -232,14 +239,33 @@ ensure_remote_token() {
 }
 
 ensure_app_built() {
-  if [[ "${FORCE_BUILD}" -eq 1 || ! -x "${NOVA_BIN}" ]]; then
-    if [[ "${FORCE_BUILD}" -eq 1 ]]; then
-      info "Building Glitched Nova.app (--build) via scripts/build-macos.sh..."
-    else
-      info "Glitched Nova.app not found; building via scripts/build-macos.sh..."
+  local want_stamp=""
+  local have_stamp=""
+  local reason=""
+
+  if [[ "${FORCE_BUILD}" -eq 1 ]]; then
+    reason="--build"
+  elif [[ ! -x "${NOVA_BIN}" ]]; then
+    reason="Glitched Nova.app not found"
+  elif [[ "${SKIP_BUILD}" -eq 0 ]]; then
+    want_stamp="$(nova_repo_build_fingerprint "${REPO_ROOT}")"
+    if [[ -r "${BUILD_STAMP_FILE}" ]]; then
+      have_stamp="$(tr -d '[:space:]' <"${BUILD_STAMP_FILE}")"
     fi
+    if [[ -z "${have_stamp}" ]]; then
+      reason="missing build stamp"
+    elif [[ "${have_stamp}" != "${want_stamp}" ]]; then
+      reason="repo sources changed since last build"
+    fi
+  fi
+
+  if [[ -n "${reason}" ]]; then
+    info "Building Glitched Nova.app (${reason}) via scripts/build-macos.sh..."
     "${SCRIPT_DIR}/build-macos.sh"
     [[ -x "${NOVA_BIN}" ]] || die "expected binary not found after build: ${NOVA_BIN}"
+    APP_REBUILT=1
+  elif [[ -n "${have_stamp}" ]]; then
+    info "Glitched Nova.app is up to date (${have_stamp:0:12})"
   fi
 }
 
@@ -248,6 +274,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --build)
       FORCE_BUILD=1
+      SKIP_BUILD=0
+      shift
+      ;;
+    --no-build)
+      SKIP_BUILD=1
+      FORCE_BUILD=0
       shift
       ;;
     --dev)
@@ -360,12 +392,22 @@ REMOTE_TOKEN_FILE="${EFFECTIVE_DATA_DIR}/remote-token"
 start_hub() {
   local status_json=""
   if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
-    local running_pid running_url running_port
+    local running_pid running_url running_port running_build_id expected_build_id
     running_pid="$(json_get_int "${status_json}" "pid")"
     running_url="$(json_get_string "${status_json}" "httpUrl")"
     running_port="$(json_get_int "${status_json}" "port")"
-    if [[ "${FORCE_BUILD}" -eq 1 ]]; then
-      info "Restarting hub daemon to run newly built binary (stopping pid=${running_pid:-?}, dataDir=${EFFECTIVE_DATA_DIR})..."
+    running_build_id="$(json_get_string "$(cat "${DAEMON_INFO_FILE}" 2>/dev/null || true)" "buildId")"
+    expected_build_id="$(nova_exec_build_id "${NOVA_BIN}" || true)"
+
+    local need_restart=0
+    if [[ "${APP_REBUILT}" -eq 1 || "${FORCE_BUILD}" -eq 1 ]]; then
+      need_restart=1
+    elif [[ -n "${expected_build_id}" && -n "${running_build_id}" && "${running_build_id}" != "${expected_build_id}" ]]; then
+      need_restart=1
+    fi
+
+    if [[ "${need_restart}" -eq 1 ]]; then
+      info "Restarting hub daemon to run latest binary (stopping pid=${running_pid:-?}, dataDir=${EFFECTIVE_DATA_DIR})..."
       "${NOVA_BIN}" stop ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} || warn "failed to stop previous hub daemon cleanly; attempting restart"
       local stop_wait=0
       while [[ -f "${DAEMON_INFO_FILE}" && "${stop_wait}" -lt 20 ]]; do
@@ -505,8 +547,44 @@ print_pairing_info() {
   printf '=============================\n\n'
 }
 
+restart_stale_prod_gui() {
+  local pids=()
+  local pid cmd
+  while IFS= read -r pid; do
+    [[ -n "${pid}" ]] || continue
+    cmd="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
+    # Match only the default GUI process for this bundle, never the daemon or --dev/--data-dir instances.
+    if [[ "${cmd}" == "${NOVA_BIN}" ]]; then
+      pids+=("${pid}")
+    fi
+  done < <(pgrep -f "${NOVA_BIN}" 2>/dev/null || true)
+
+  if [[ ${#pids[@]} -eq 0 ]]; then
+    return 0
+  fi
+
+  info "Restarting running Glitched Nova GUI to load rebuilt app (pid=${pids[*]})..."
+  kill -TERM "${pids[@]}" 2>/dev/null || true
+  local wait_i=0
+  while [[ "${wait_i}" -lt 30 ]]; do
+    local alive=0
+    for pid in "${pids[@]}"; do
+      if kill -0 "${pid}" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    [[ "${alive}" -eq 0 ]] && break
+    sleep 0.1
+    wait_i=$((wait_i + 1))
+  done
+}
+
 launch_gui() {
   if [[ "${DEV_MODE}" -eq 0 && -z "${CUSTOM_DATA_DIR}" ]]; then
+    if [[ "${APP_REBUILT}" -eq 1 ]]; then
+      restart_stale_prod_gui
+    fi
     info "Launching Glitched Nova GUI (${APP_BUNDLE})..."
     if command -v open >/dev/null 2>&1; then
       open "${APP_BUNDLE}"

@@ -5,6 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 APP_BUNDLE="${REPO_ROOT}/build/darwin-arm64/Glitched Nova.app"
 RESOURCES_DIR="${APP_BUNDLE}/Contents/Resources"
+BUILD_STAMP_FILE="${RESOURCES_DIR}/.build-stamp"
+
+# shellcheck source=scripts/build-fingerprint.sh
+source "${SCRIPT_DIR}/build-fingerprint.sh"
 
 # Official prebuilt Linux libSqlitecore.so artifacts from github.com/egoist/mygo@v1.0.0-beta.4
 # (plugins/sqlite/internal/sqlitecore/mygo-plugin.json).
@@ -172,7 +176,12 @@ else
   info "Skipping Linux sandbox bundle (--skip-linux-bundle)"
 fi
 
-# 5. Re-sign and strictly verify the bundle.
+# 5. Record source fingerprint inside the bundle before signing so start.sh
+#    detects stale builds without invalidating the code signature.
+BUILD_STAMP="$(nova_repo_build_fingerprint "${REPO_ROOT}")"
+printf '%s\n' "${BUILD_STAMP}" >"${BUILD_STAMP_FILE}"
+
+# 6. Re-sign and strictly verify the bundle.
 info "Signing ${APP_BUNDLE} (identity=${SIGN_IDENTITY})..."
 codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 
