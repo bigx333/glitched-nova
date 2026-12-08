@@ -67,6 +67,9 @@ type rosterSync struct {
 	// failed marks Captains whose last fetch failed so they launch after
 	// healthy ones; they are still asked on every sweep.
 	failed map[string]bool
+	// inflight marks Captains with a crewList call outstanding (possibly
+	// from an earlier sweep); they aren't asked again until it returns.
+	inflight map[string]bool
 	// missingAt skips a host until then after "unknown RPC method".
 	missingAt map[string]time.Time
 	// backoffGen counts back-off resets; a sweep mutes a host only if no
@@ -79,7 +82,7 @@ func (b *clientBackend) rosterSyncFor(st *state.AppState) *rosterSync {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.rosters == nil || b.rosters.st != st {
-		b.rosters = &rosterSync{b: b, st: st}
+		b.rosters = &rosterSync{b: b, st: st, inflight: make(map[string]bool)}
 		b.rosters.clearBackoffsLocked()
 	}
 	return b.rosters
@@ -188,39 +191,26 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 	empty, due := r.dueTargets(targets, time.Now())
 	apply(empty)
 
-	var wg sync.WaitGroup
+	// The sweep ends when its slots drain, not when every call returns: a
+	// call past rosterSlotHold keeps running on its own (the Captain stays in
+	// inflight) and still applies a late success.
 	slots := make(chan struct{}, rosterParallel)
 	for _, t := range due {
-		wg.Add(1)
 		slots <- struct{}{}
 		go func(t rosterTarget) {
-			defer wg.Done()
 			var once sync.Once
 			free := func() { once.Do(func() { <-slots }) }
-			defer free()
+			hold := time.AfterFunc(rosterSlotHold, free)
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-			type result struct {
-				threads []protocol.Thread
-				err     error
-			}
-			done := make(chan result, 1)
-			go func() {
-				threads, err := r.b.listCrew(ctx, cli, t.id)
-				done <- result{threads, err}
-			}()
-			var res result
-			select {
-			case res = <-done:
-			case <-time.After(rosterSlotHold):
-				free()
-				res = <-done
-			}
+			threads, err := r.b.listCrew(ctx, cli, t.id)
+			cancel()
+			hold.Stop()
 			r.mu.Lock()
+			delete(r.inflight, t.id)
 			switch {
-			case res.err == nil:
+			case err == nil:
 				delete(r.failed, t.id)
-			case !isUnknownMethod(res.err):
+			case !isUnknownMethod(err):
 				r.failed[t.id] = true
 			case r.backoffGen == bgen:
 				// Not if back-offs were reset mid-sweep (reconnect or new
@@ -228,32 +218,43 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 				r.missingAt[t.hostID] = time.Now().Add(rosterMissingBackoff)
 			}
 			r.mu.Unlock()
-			if res.err != nil {
-				return
+			if err == nil {
+				// Each roster lands as soon as it arrives, so a slow host
+				// only delays its own Captains.
+				apply(map[string][]protocol.Thread{t.id: threads})
 			}
-			// Each roster lands as soon as it arrives, so a slow host only
-			// delays its own Captains.
-			apply(map[string][]protocol.Thread{t.id: res.threads})
+			free()
 		}(t)
 	}
-	wg.Wait()
+	for range rosterParallel {
+		slots <- struct{}{}
+	}
 }
 
 // dueTargets splits targets into Captains without crew (resolved empty) and
-// Captains to fetch now, skipping muted hosts; Captains that failed last
+// Captains to fetch now (marked in flight), skipping muted hosts and
+// Captains whose earlier call is still outstanding; Captains that failed last
 // time come last so healthy ones get slots first.
 func (r *rosterSync) dueTargets(targets []rosterTarget, now time.Time) (map[string][]protocol.Thread, []rosterTarget) {
 	empty := make(map[string][]protocol.Thread)
 	var due []rosterTarget
+	listed := make(map[string]bool, len(targets))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, t := range targets {
+		listed[t.id] = true
 		switch {
 		case !t.hasCrew:
 			empty[t.id] = nil
-		case now.Before(r.missingAt[t.hostID]):
+		case now.Before(r.missingAt[t.hostID]), r.inflight[t.id]:
 		default:
 			due = append(due, t)
+			r.inflight[t.id] = true
+		}
+	}
+	for id := range r.failed {
+		if !listed[id] {
+			delete(r.failed, id)
 		}
 	}
 	slices.SortStableFunc(due, func(a, b rosterTarget) int {

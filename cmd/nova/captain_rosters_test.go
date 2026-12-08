@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -662,47 +664,56 @@ func TestBackoffResetSurvivesTheSweepInFlight(t *testing.T) {
 }
 
 // A Captain whose host always times out costs one call per hint and never
-// delays a healthy Captain; nothing outlives the sweeps.
+// delays a healthy Captain: the healthy roster lands while the slow call is
+// still running. Nothing outlives the sweeps.
 func TestTimingOutCaptainIsAskedEachHintWithoutDelayingOthers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	h := newTwoCaptainHub(ctx, t, nil)
 	h.backend.rosterCallTimeout = 400 * time.Millisecond
 	inner := h.backend.crewList
-	var active atomic.Int32
+	var active, slowActive atomic.Int32
 	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
 		active.Add(1)
 		defer active.Add(-1)
+		if captainID == h.slowID {
+			slowActive.Add(1)
+			defer slowActive.Add(-1)
+		}
 		return inner(ctx, cli, captainID)
 	}
+	// Count fresh healthy rosters applied while the slow call is running.
+	var lastFast *protocol.Thread
+	var whileSlow atomic.Int32
+	h.backend.SetDispatcher(func(fn func()) {
+		onUI(func() {
+			fn()
+			if r := h.st.CaptainRosters[h.fastID]; len(r) == 1 && &r[0] != lastFast {
+				lastFast = &r[0]
+				if slowActive.Load() > 0 {
+					whileSlow.Add(1)
+				}
+			}
+		})
+	})
 	r := &cdcRefresher{ctx: ctx, backend: h.backend, state: h.st}
 	rs := h.backend.rosterSyncFor(h.st)
 	const hints = 3
 	for i := range hints {
-		start := time.Now()
 		r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
-		for h.fastC.Load() < int32(i+1) {
-			if time.Since(start) > time.Second {
-				t.Fatalf("hint %d: healthy Captain not asked within 1s", i+1)
-			}
+		waitUI(t, "healthy roster applied while the slow call runs", func() bool { return whileSlow.Load() == int32(i+1) })
+		waitRosterIdle(t, rs)
+		for active.Load() > 0 {
 			time.Sleep(5 * time.Millisecond)
 		}
-		waitUI(t, "healthy roster", func() bool { return len(h.st.CaptainRosters[h.fastID]) == 1 })
-		if d := time.Since(start); d > 300*time.Millisecond {
-			t.Fatalf("hint %d: healthy roster took %v behind the timing-out Captain", i+1, d)
-		}
-		waitRosterIdle(t, rs)
 	}
 	if n := h.slowCalls.Load(); n != hints {
 		t.Fatalf("timing-out Captain asked %d times over %d hints, want %d", n, hints, hints)
 	}
-	if n := active.Load(); n != 0 {
-		t.Fatalf("%d crewList calls still running after the sweeps went idle", n)
-	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	if rs.running || rs.hasQueue || !rs.failed[h.slowID] {
-		t.Fatalf("after the sweeps: running=%v queued=%v failed=%v; want idle with the slow Captain marked failed", rs.running, rs.hasQueue, rs.failed[h.slowID])
+	if rs.running || rs.hasQueue || len(rs.inflight) != 0 || !rs.failed[h.slowID] {
+		t.Fatalf("after the calls: running=%v queued=%v inflight=%v failed=%v; want idle, nothing in flight, slow Captain marked failed", rs.running, rs.hasQueue, rs.inflight, rs.failed[h.slowID])
 	}
 }
 
@@ -765,17 +776,28 @@ func TestHydrateWithoutCrewStartsNoBackgroundSweep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create captain: %v", err)
 	}
-	var started atomic.Int32
+	// Dispatches from any goroutine but Hydrate's wait until Hydrate has
+	// returned, so a background sweep can't finish before the checks.
+	var hydrateG atomic.Value // the goroutine running Hydrate
+	hydrateG.Store("")
+	gate := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(open)
+	var background atomic.Int32
 	backend.SetDispatcher(func(fn func()) {
-		started.Add(1)
-		uiMu.Lock()
-		defer uiMu.Unlock()
-		fn()
+		if goroutineID() != hydrateG.Load().(string) {
+			background.Add(1)
+			<-gate
+		}
+		onUI(fn)
 	})
-	if err := backend.Hydrate(ctx, st); err != nil {
-		t.Fatalf("Hydrate: %v", err)
-	}
-	after := started.Load()
+	returnsWithin(t, "Hydrate", 5*time.Second, func() {
+		hydrateG.Store(goroutineID())
+		if err := backend.Hydrate(ctx, st); err != nil {
+			t.Errorf("Hydrate: %v", err)
+		}
+	})
 	rs := backend.rosterSyncFor(st)
 	rs.mu.Lock()
 	running := rs.running
@@ -785,8 +807,70 @@ func TestHydrateWithoutCrewStartsNoBackgroundSweep(t *testing.T) {
 	if running || !resolved {
 		t.Fatalf("after Hydrate: sweep running=%v, crewless Captain resolved=%v; want resolved inline with nothing running", running, resolved)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if n := started.Load(); n != after {
-		t.Fatalf("%d UI dispatches after Hydrate returned, want 0", n-after)
+	open()
+	time.Sleep(50 * time.Millisecond)
+	if n := background.Load(); n != 0 {
+		t.Fatalf("%d UI dispatches from background goroutines, want 0", n)
+	}
+}
+
+// goroutineID parses the current goroutine's id from its stack header.
+func goroutineID() string {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	f := strings.Fields(string(buf))
+	return f[1]
+}
+
+// While one host hangs, hints keep arriving (no waiting for idle). Each one
+// must refresh the healthy Captain within one sweep; the hung Captain keeps
+// at most one call in flight.
+func TestHungHostDoesNotDelayLaterHints(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	h.backend.rosterCallTimeout = 20 * time.Second
+	inner := h.backend.crewList
+	var slowNow, slowMax atomic.Int32
+	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
+		if captainID == h.slowID {
+			n := slowNow.Add(1)
+			defer slowNow.Add(-1)
+			for m := slowMax.Load(); n > m && !slowMax.CompareAndSwap(m, n); m = slowMax.Load() {
+			}
+		}
+		return inner(ctx, cli, captainID)
+	}
+	r := &cdcRefresher{ctx: ctx, backend: h.backend, state: h.st}
+	const hints = 5
+	for i := range hints {
+		before := h.fastC.Load()
+		r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
+		deadline := time.Now().Add(3 * time.Second)
+		for h.fastC.Load() == before {
+			if time.Now().After(deadline) {
+				t.Fatalf("hint %d: healthy Captain not refreshed while the slow call hangs (slow calls %d)", i+1, h.slowCalls.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if m := slowMax.Load(); m > 1 {
+		t.Fatalf("hung Captain had %d calls in flight at once, want at most 1", m)
+	}
+	if n := h.slowCalls.Load(); n != 1 {
+		t.Fatalf("hung Captain asked %d times while its call was outstanding, want 1", n)
+	}
+	close(h.release)
+	waitUI(t, "hung Captain's late roster", func() bool { return len(h.st.CaptainRosters[h.slowID]) == 1 })
+}
+
+// failed only orders launches; Captains no longer listed drop out of it.
+func TestFailedIsPrunedForUnlistedCaptains(t *testing.T) {
+	rs := newClientBackend(nil).rosterSyncFor(state.NewAppState(nil))
+	rs.failed["gone"], rs.failed["kept"] = true, true
+	rs.dueTargets(rosterTargetsFor([]string{"kept"}, ""), time.Now())
+	if rs.failed["gone"] || !rs.failed["kept"] {
+		t.Fatalf("failed = %v, want only the listed Captain", rs.failed)
 	}
 }
