@@ -324,6 +324,7 @@ type AppState struct {
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]string
+	pendingShellCommands    map[shellCommandKey]string
 	PreviewURLs             map[string]string
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
@@ -1701,6 +1702,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.DismissedPromptSuggestions, id)
 	delete(s.Layouts, id)
 	delete(s.pendingChatQuotes, id)
+	s.clearPendingShellCommandsForThread(id)
 	s.forgetThreadUsage(id)
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {

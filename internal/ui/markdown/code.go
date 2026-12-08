@@ -203,25 +203,34 @@ func (st *viewState) codeBlock(r *blockRow) {
 	DefaultCodeBlock(cb)
 }
 
-// DefaultCodeBlock makes a code block as views do without hooks: a box
-// with a header strip, the language and a copy button, above the
-// highlighted code.
-func DefaultCodeBlock(b *CodeBlockView) ui.Element {
+// CodeBlockWithActions makes the default code block with optional extra header
+// controls built by actions between the spacer and the copy button.
+func CodeBlockWithActions(b *CodeBlockView, actions func()) ui.Element {
 	th := &b.st.th
 	box := ui.Column().Direction(ui.LeftToRight).Style(style.Background(th.CodeBlockBackground),
 		style.BorderWidth(theme.HairlineWidth), style.BorderColor(th.CodeBlockBorder),
 		style.Radius(th.CodeBlockRadius), style.AlignSelf(style.Stretch), style.Overflow(style.Clip)).
 		Role(ui.RoleGroup).Label(codeLabel(b.Language))
 	return box.Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Height(theme.SizeLarge.Height()),
+		ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Height(theme.SizeLarge.Height()),
 			style.Padding(0, theme.Space4, 0, th.em(th.CodeBlockPadding)),
 			style.BorderColor(th.Rule), style.BorderWidth(0, 0, theme.HairlineWidth, 0)).Children(func() {
 			theme.Caption.Apply(ui.Text(b.Language)).Style(style.TextColor(th.Muted)).Unselectable()
 			ui.Spacer()
+			if actions != nil {
+				actions()
+			}
 			b.CopyButton()
 		})
 		b.Body()
 	})
+}
+
+// DefaultCodeBlock makes a code block as views do without hooks: a box
+// with a header strip, the language and a copy button, above the
+// highlighted code.
+func DefaultCodeBlock(b *CodeBlockView) ui.Element {
+	return CodeBlockWithActions(b, nil)
 }
 
 func codeLabel(lang string) string {

@@ -57,6 +57,7 @@ func initFallbacks() {
 			"person.crop.circle":                 parse(`<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="6.5" r="1.8"/><path d="M4.5 12a4 4 0 0 1 7 0"/>`),
 			"shield":                             parse(`<path d="M8 2.5l5 2v3.5c0 3-2 4.8-5 5.8-3-1-5-2.8-5-5.8V4.5l5-2z"/>`),
 			"doc.on.doc":                         parse(`<rect x="5" y="4.5" width="7.5" height="9" rx="1.5"/><path d="M3.5 11.5V3.5A1.5 1.5 0 0 1 5 2h5.5"/>`),
+			"play":                               parse(`<polygon points="4.5 3 13 8 4.5 13"/>`),
 		}
 	})
 }
