@@ -8,10 +8,14 @@ import (
 )
 
 // DragSidebarThread is the typed drag payload for a sidebar thread or
-// captain row. Sidebar folders take it to move the thread; chat and Home
-// composers take it to link the thread to the next message.
+// captain row. Sidebar folders take it to move the thread, sidebar rows to
+// reorder it, and chat and Home composers to link it to the next message.
+// GroupKey and FolderID name the sidebar group the drag started in.
 type DragSidebarThread struct {
-	ThreadID string
+	ThreadID  string
+	GroupKey  string
+	FolderID  string
+	IsCaptain bool
 }
 
 // ParseThreadLink parses an explicit Nova/agent thread link destination and

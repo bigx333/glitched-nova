@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -66,5 +67,33 @@ func TestUpdatePreferencesClearsZeroValues(t *testing.T) {
 				t.Fatalf("after clear: %s=%v, want %v", tc.name, v, zero)
 			}
 		})
+	}
+}
+
+// Sidebar thread order survives patches that omit it and is replaced whole
+// by patches that send it.
+func TestUpdatePreferencesSidebarThreadOrder(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	update := func(p protocol.AppPreferences) []string {
+		t.Helper()
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.UpdatePreferences(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.SidebarThreadOrder
+	}
+	if got := update(protocol.AppPreferences{SidebarThreadOrder: []string{"a", "b", "c"}}); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("after set: %v", got)
+	}
+	if got := update(protocol.AppPreferences{UserName: "Ada"}); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("after unrelated patch: %v", got)
+	}
+	if got := update(protocol.AppPreferences{SidebarThreadOrder: []string{"c", "a"}}); !slices.Equal(got, []string{"c", "a"}) {
+		t.Fatalf("after reorder: %v", got)
 	}
 }
