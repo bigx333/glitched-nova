@@ -740,12 +740,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				})
 		})
 
-		settingRowItem("gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, pal, func() {
-			prefSwitch(st, "set-keep-awake", "Keep awake while running", func() bool { return st.Preferences.KeepAwake }, func(v bool) {
-				st.Preferences.KeepAwake = v
-			})
-		})
-
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
