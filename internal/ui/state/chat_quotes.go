@@ -41,19 +41,47 @@ func AppendQuoteToDraft(draft, text string) string {
 	return draft + "\n\n" + block + "\n\n"
 }
 
+// ChatQuote is content queued for a composer by AddToChat, quoted into
+// its draft, or by AddAnnotationToChat, attached to it.
+type ChatQuote struct {
+	Text string
+	// Annotation is a browser annotation's JSON, attached with Image, its
+	// screenshot (a PNG, or nil), as files named Name: never draft text.
+	Annotation []byte
+	Image      []byte
+	Name       string
+}
+
 // AddToChat queues text to be quoted into threadID's composer the next time
 // its chat view renders, and brings that composer into view: the thread's
 // Chat tab is activated and any maximised pane restored, when the thread has
 // a workspace layout. An empty threadID targets the Home composer and
 // navigates there when another route is showing.
 func (s *AppState) AddToChat(threadID, text string) {
-	if s == nil || QuoteMarkdown(text) == "" {
+	if QuoteMarkdown(text) == "" {
+		return
+	}
+	s.queueChat(threadID, ChatQuote{Text: text})
+}
+
+// AddAnnotationToChat is AddToChat for a browser annotation: its JSON and
+// screenshot (a PNG, or nil) go to the composer as attachments named name,
+// shown as a card, and the draft keeps only what the user types.
+func (s *AppState) AddAnnotationToChat(threadID, name string, annotation, png []byte) {
+	if len(annotation) == 0 {
+		return
+	}
+	s.queueChat(threadID, ChatQuote{Annotation: annotation, Image: png, Name: name})
+}
+
+func (s *AppState) queueChat(threadID string, q ChatQuote) {
+	if s == nil {
 		return
 	}
 	if s.pendingChatQuotes == nil {
-		s.pendingChatQuotes = make(map[string][]string)
+		s.pendingChatQuotes = make(map[string][]ChatQuote)
 	}
-	s.pendingChatQuotes[threadID] = append(s.pendingChatQuotes[threadID], text)
+	s.pendingChatQuotes[threadID] = append(s.pendingChatQuotes[threadID], q)
 	// Wake the chat and Home views already showing, so they drain the quote.
 	s.Touch(DomainMessages, DomainData)
 	if threadID == "" {
@@ -71,7 +99,7 @@ func (s *AppState) AddToChat(threadID, text string) {
 
 // TakeChatQuotes removes and returns the quotes queued for threadID ("" for
 // the Home composer), oldest first.
-func (s *AppState) TakeChatQuotes(threadID string) []string {
+func (s *AppState) TakeChatQuotes(threadID string) []ChatQuote {
 	if s == nil {
 		return nil
 	}

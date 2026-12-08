@@ -50,12 +50,8 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		snap.RunOn = "scratch"
 	}
 
-	draft := hydrated
-	caretEnd := false
-	for _, q := range quotes {
-		draft = state.AppendQuoteToDraft(draft, q)
-		caretEnd = true
-	}
+	draft, anns := quotesIntoDraft(hydrated, quotes)
+	caretEnd := len(quotes) > 0
 
 	cs := &composerState{
 		Initialized:     snap.Initialized,
@@ -74,6 +70,7 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		RunOn:           ui.NewSignal(snap.RunOn),
 		Branch:          ui.NewSignal(snap.Branch),
 	}
+	cs.mountAnnotations = anns
 	cs.initSignals()
 	return cs
 }
@@ -105,6 +102,7 @@ func HomeView(st *state.AppState) ui.Element {
 		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasBgFn), s.Overflow(s.Clip))
 
 	cs := newHomeComposerState(st)
+	postMountAnnotations(c, st, cs, "")
 	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
 	if cs.Draft.Peek() != "" {
 		c.Post(func() {
