@@ -290,6 +290,28 @@ const (
 	MethodSettingsNotifList     = "settings.notificationList"
 	MethodSettingsNotifMarkRead = "settings.notificationMarkRead"
 
+	// pool.*
+	MethodPoolStatus              = "pool.status"
+	MethodPoolConfigGet           = "pool.config.get"
+	MethodPoolConfigSet           = "pool.config.set"
+	MethodPoolAccountList         = "pool.account.list"
+	MethodPoolAccountAdd          = "pool.account.add"
+	MethodPoolAccountRemove       = "pool.account.remove"
+	MethodPoolAccountEnable       = "pool.account.enable"
+	MethodPoolAccountDisable      = "pool.account.disable"
+	MethodPoolAccountSetPriority  = "pool.account.setPriority"
+	MethodPoolAccountReorder      = "pool.account.reorder"
+	MethodPoolAccountRefreshUsage = "pool.account.refreshUsage"
+	MethodPoolLoginClaudeStart    = "pool.login.claudeStart"
+	MethodPoolLoginClaudeComplete = "pool.login.claudeComplete"
+	MethodPoolLoginCodexStart     = "pool.login.codexStart"
+	MethodPoolLoginCodexPoll      = "pool.login.codexPoll"
+	MethodPoolLoginCodexCancel    = "pool.login.codexCancel"
+	MethodPoolRoutingSet          = "pool.routing.set"
+	MethodPoolBypassSet           = "pool.bypass.set"
+	MethodPoolBypassGet           = "pool.bypass.get"
+	MethodPoolTokenRotate         = "pool.token.rotate"
+
 	// usage.*
 	MethodUsageSummary = "usage.summary"
 	MethodUsageThread  = "usage.thread"
@@ -364,6 +386,10 @@ var agentAllowedMethods = map[string]bool{
 	MethodSandboxCreate:     true,
 	MethodSandboxStart:      true,
 	MethodSandboxStop:       true,
+	MethodPoolStatus:        true,
+	MethodPoolConfigGet:     true,
+	MethodPoolAccountList:   true,
+	MethodPoolBypassGet:     true,
 }
 
 // RequiredScope returns the minimum Scope required to invoke method.
