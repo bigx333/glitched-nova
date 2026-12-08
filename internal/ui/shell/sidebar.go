@@ -474,6 +474,10 @@ func AppSidebar(st *state.AppState) ui.Element {
 		st.Track(state.DomainSidebar)
 		return st.Sidebar.NavPosition == state.NavBottom
 	})
+	useUsageStrip := ui.NewMemo(func() bool {
+		st.Track(state.DomainSidebar, state.DomainData)
+		return sidebarUsageUsesStrip(st)
+	})
 
 	sb.Children(func() {
 		// 44px Sidebar Header
@@ -698,10 +702,14 @@ func AppSidebar(st *state.AppState) ui.Element {
 				})
 		})
 
+		ui.Show(useUsageStrip.Get, func() {
+			renderSidebarUsageStrip(st)
+		})
+
 		theme.Divider()
 
 		// Sidebar Footer (Bottom Icon Nav bar + Settings)
-		renderSidebarFooter(st, showBottomNav.Get)
+		renderSidebarFooter(st, showBottomNav.Get, useUsageStrip.Get)
 	})
 
 	return sb
@@ -2910,7 +2918,7 @@ func sidebarFooterButtonBase(key string, active bool, width float32) (ui.Element
 	return btn, fg
 }
 
-func renderSidebarFooter(st *state.AppState, showBottomNav func() bool) {
+func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func() bool) {
 	ui.Row().Key("sb-footer").
 		Style(style.Width(style.Fill), style.Height(40), style.Padding(6, 0, 6, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
 		Children(func() {
@@ -2959,19 +2967,18 @@ func renderSidebarFooter(st *state.AppState, showBottomNav func() bool) {
 								})
 							}
 						})
-						renderSidebarUsageButton(st)
 					})
 			}, func() {
 				ui.Dynamic(func() {
 					st.Track(state.DomainTheme)
 					p := theme.Current()
-					theme.Label(theme.Small, "Local Workspace", p.TextMuted).Style(style.Padding(0, theme.Space6))
+					theme.Label(theme.Small, "Local Workspace", p.TextMuted).Style(style.Padding(0, theme.Space6), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 				})
 			})
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
-				ui.Show(func() bool { return !showBottomNav() }, func() {
-					renderSidebarUsageButton(st)
+				ui.Show(func() bool { return !useUsageStrip() }, func() {
+					renderSidebarUsageFooterRow(st)
 				})
 				ui.Dynamic(func() {
 					st.Track(state.DomainNav, state.DomainSidebar, state.DomainTheme)

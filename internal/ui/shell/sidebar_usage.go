@@ -1,17 +1,18 @@
 package shell
 
 import (
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/usage"
 )
 
-// usageNow is the clock the footer usage button reads; tests pin it.
 var usageNow = time.Now
 
 const (
@@ -27,12 +28,33 @@ const (
 	sidebarUsagePopMinHeight = 120
 )
 
-// renderSidebarUsageButton renders the footer's usage limits button, coloured
-// by the highest usage across providers, and its popover listing every
-// provider. It renders nothing while no provider reports limits.
-func renderSidebarUsageButton(st *state.AppState) {
+const (
+	sidebarUsageIconSize  = 28
+	sidebarUsageInlineMax = 4
+)
+
+func sidebarUsageUsesStrip(st *state.AppState) bool {
+	return st.Sidebar.NavPosition == state.NavBottom || len(usage.Reporting(st)) > sidebarUsageInlineMax
+}
+
+func renderSidebarUsageStrip(st *state.AppState) {
+	renderSidebarUsage(st, func(icons func()) {
+		theme.Divider()
+		ui.Row().Key("sb-usage-strip").
+			Style(s.Width(s.Fill), s.Padding(4, 2, 4, 2), s.Gap(4), s.Align(s.Center), s.Wrap(true), s.NoShrink(true)).
+			Children(icons)
+	})
+}
+
+func renderSidebarUsageFooterRow(st *state.AppState) {
+	renderSidebarUsage(st, func(icons func()) {
+		ui.Row().Key("sb-usage-icons").Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(icons)
+	})
+}
+
+func renderSidebarUsage(st *state.AppState, wrap func(icons func())) {
 	c := ui.Current()
-	open := ui.NewSignal(false)
+	openKey := ui.NewSignal("")
 	tick := ui.NewSignal(uint64(0))
 	var timerCancel func()
 	schedule := func(wait time.Duration) {
@@ -64,7 +86,7 @@ func renderSidebarUsageButton(st *state.AppState) {
 	}
 	ui.Watch(func() usagePollState {
 		return usagePollState{
-			open:      open.Get(),
+			open:      openKey.Get() != "",
 			winActive: c.WindowActive().Get(),
 			connGen:   st.Track(state.DomainConnection),
 			dataGen:   st.Track(state.DomainData),
@@ -87,8 +109,10 @@ func renderSidebarUsageButton(st *state.AppState) {
 			}
 		}
 		accounts := usage.Reporting(st)
-		if len(accounts) == 0 && open.Peek() {
-			open.Set(false)
+		if key := openKey.Peek(); key != "" {
+			if _, ok := sidebarUsageAccount(accounts, key); !ok {
+				openKey.Set("")
+			}
 		}
 		if cur.open && len(accounts) > 0 {
 			// Hydration loads usage and streamed deltas keep it current; the
@@ -101,21 +125,65 @@ func renderSidebarUsageButton(st *state.AppState) {
 			}
 			schedule(st.RateLimitRefreshIn(now, accounts...))
 		} else if wait, ok := state.RateLimitNextChange(now, accounts...); ok {
-			// The icon changes by itself only when a window resets.
 			schedule(max(wait, time.Second))
 		}
 	})
 
-	hasAccounts := ui.NewMemo(func() bool {
+	accountKeys := ui.NewMemoFunc(func() []string {
 		st.Track(state.DomainData)
-		return len(usage.Reporting(st)) > 0
-	})
+		accounts := usage.Reporting(st)
+		keys := make([]string, len(accounts))
+		for i, rl := range accounts {
+			keys[i] = state.RateLimitKey(rl.HostID, rl.ProviderID)
+		}
+		return keys
+	}, slices.Equal)
 	pal := watchPalette(st)
-	ui.Show(hasAccounts.Get, func() {
-		// The open flag stays false until clicked and collapses when the button unmounts.
-		hovered := ui.NewSignal(false)
-		btn, baseFG := sidebarFooterButtonBase("sb-usage-btn", false, 24)
-		btn.Style(s.Background(func() s.Color {
+	icons := func() {
+		ui.For(accountKeys.Get, func(k string) string { return k }, func(accKey string) {
+			renderSidebarUsageIcon(st, accKey, openKey, tick, pal)
+		})
+	}
+	ui.Show(func() bool { return len(accountKeys.Get()) > 0 }, func() {
+		wrap(icons)
+	})
+}
+
+func syncPopoverOpen(openKey *ui.Signal[string], accKey string) *ui.Signal[bool] {
+	open := ui.NewSignal(false)
+	ui.Watch(func() bool { return openKey.Get() == accKey }, func(v, _ bool) { open.Set(v) })
+	ui.Watch(open.Get, func(v, _ bool) {
+		if !v && openKey.Peek() == accKey {
+			openKey.Set("")
+		}
+	})
+	return open
+}
+
+func sidebarUsageAccount(accounts []protocol.ProviderRateLimits, key string) (protocol.ProviderRateLimits, bool) {
+	for _, rl := range accounts {
+		if state.RateLimitKey(rl.HostID, rl.ProviderID) == key {
+			return rl, true
+		}
+	}
+	return protocol.ProviderRateLimits{}, false
+}
+
+func renderSidebarUsageIcon(st *state.AppState, accKey string, openKey *ui.Signal[string], tick *ui.Signal[uint64], pal *ui.Signal[theme.Palette]) {
+	account := func() (protocol.ProviderRateLimits, bool) {
+		return sidebarUsageAccount(usage.Reporting(st), accKey)
+	}
+	open := syncPopoverOpen(openKey, accKey)
+	hovered := ui.NewSignal(false)
+
+	btn := ui.ButtonBase().Key("sb-usage-btn-"+accKey).Style(
+		s.Width(sidebarUsageIconSize),
+		s.Height(sidebarUsageIconSize),
+		s.Radius(theme.PillRadius),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+		theme.HoverFade,
+		s.Background(func() s.Color {
 			p := pal.Get()
 			if open.Get() {
 				return p.SurfaceActive
@@ -124,87 +192,100 @@ func renderSidebarUsageButton(st *state.AppState) {
 				return p.SurfaceHover
 			}
 			return s.Transparent
-		}))
-		btn.Label("Usage limits").
-			Tooltip(func() string {
-				st.Track(state.DomainData)
-				_ = tick.Get()
-				accounts := usage.Reporting(st)
-				_, tip := usage.Highest(st, accounts, usageNow())
-				return tip
-			}).
-			OnHover(func(in bool) { hovered.Set(in) }).
-			OnClick(func() { open.Update(func(v bool) bool { return !v }) }).
-			Children(func() {
+		}),
+	)
+	ui.Effect(func() {
+		st.Track(state.DomainData)
+		_ = tick.Get()
+		_ = pal.Get()
+		_ = open.Get()
+		_ = hovered.Get()
+		btn.Repaint()
+	})
+	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
+		rl, ok := account()
+		if !ok {
+			return
+		}
+		usage.PaintProviderRingIcon(pt, r, rl.ProviderID, usage.ProviderRings(rl, usageNow()), pal.Peek(), open.Peek() || hovered.Peek())
+	})
+	btn.Label(func() string {
+		st.Track(state.DomainData)
+		rl, ok := account()
+		if !ok {
+			return "Usage limits"
+		}
+		return usage.ProviderAccessibleLabel(st, rl)
+	}).
+		Tooltip(func() string {
+			st.Track(state.DomainData)
+			_ = tick.Get()
+			rl, ok := account()
+			if !ok {
+				return "Usage limits"
+			}
+			return usage.ProviderTooltip(st, rl, usageNow())
+		}).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		OnClick(func() {
+			if openKey.Peek() == accKey {
+				openKey.Set("")
+			} else {
+				openKey.Set(accKey)
+			}
+		})
+
+	ui.PopoverBase(btn, open, func(panel ui.Element) {
+		panel.Key("sb-usage-pop-"+accKey).Style(
+			s.Width(280),
+			s.MaxHeight(func() s.Length {
+				_ = open.Get()
+				maxH := float32(sidebarUsagePopMaxHeight)
+				if b := btn.Bounds(); b.H > 0 {
+					maxH = max(b.Y-sidebarUsagePopGap-sidebarUsagePopTop, sidebarUsagePopMinHeight)
+				}
+				return s.Px(maxH)
+			}),
+			s.Padding(theme.Space12),
+			s.Gap(10),
+			theme.Enter(theme.EnterPop),
+		)
+		theme.PopoverSurface(panel, theme.Palette{})
+		panel.Children(func() {
+			ui.ScrollView().Key("sb-usage-list-"+accKey).Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Gap(10)).Children(func() {
 				ui.Dynamic(func() {
+					if !open.Get() {
+						return
+					}
 					st.Track(state.DomainData, state.DomainTheme)
 					_ = tick.Get()
-					p := theme.Current()
-					accounts := usage.Reporting(st)
-					level, _ := usage.Highest(st, accounts, usageNow())
-					fg := baseFG
-					if open.Get() || hovered.Get() {
-						fg = p.Text
+					rl, ok := account()
+					if !ok {
+						return
 					}
-					theme.Icon("gauge.with.dots.needle.33percent", 14, usage.LevelColor(p, level, fg))
-				})
-			})
-
-		ui.PopoverBase(btn, open, func(panel ui.Element) {
-			panel.Key("sb-usage-pop").Style(
-				s.Width(280),
-				s.MaxHeight(func() s.Length {
-					_ = open.Get()
-					maxH := float32(sidebarUsagePopMaxHeight)
-					if b := btn.Bounds(); b.H > 0 {
-						maxH = max(b.Y-sidebarUsagePopGap-sidebarUsagePopTop, sidebarUsagePopMinHeight)
-					}
-					return s.Px(maxH)
-				}),
-				s.Padding(theme.Space12),
-				s.Gap(10),
-				theme.Enter(theme.EnterPop),
-			)
-			theme.PopoverSurface(panel, theme.Palette{})
-			panel.Children(func() {
-				ui.ScrollView().Key("sb-usage-list").Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Gap(10)).Children(func() {
-					ui.Dynamic(func() {
-						if !open.Get() {
-							return
-						}
-						st.Track(state.DomainData, state.DomainTheme)
-						_ = tick.Get()
-						p := theme.Current()
-						now := usageNow()
-						accounts := usage.Reporting(st)
-						for i, rl := range accounts {
-							if i > 0 {
-								theme.Divider()
-							}
-							key := "sb-usage-" + state.RateLimitKey(rl.HostID, rl.ProviderID)
-							ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(10), s.NoShrink(true)).Children(func() {
-								usage.ProviderSummary(key, st, p, rl, now)
-							})
-						}
-					})
-				})
-				theme.Divider()
-				ui.Dynamic(func() {
-					st.Track(state.DomainTheme)
 					p := theme.Current()
-					ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						sidebarUsagePopButton(p, "sb-usage-settings", "gearshape", "Usage settings", "Usage settings", func() {
-							open.Set(false)
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
-						})
-						sidebarUsagePopButton(p, "sb-usage-refresh", "arrow.clockwise", "Refresh", "Refresh usage limits", func() {
-							st.PollRateLimits(usageNow(), true, true)
-						})
+					key := "sb-usage-" + accKey
+					ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(10), s.NoShrink(true)).Children(func() {
+						usage.ProviderSummary(key, st, p, rl, usageNow())
 					})
 				})
 			})
-		}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: sidebarUsagePopGap})
-	})
+			theme.Divider()
+			ui.Dynamic(func() {
+				st.Track(state.DomainTheme)
+				p := theme.Current()
+				ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					sidebarUsagePopButton(p, "sb-usage-settings-"+accKey, "gearshape", "Usage settings", "Usage settings", func() {
+						openKey.Set("")
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
+					})
+					sidebarUsagePopButton(p, "sb-usage-refresh-"+accKey, "arrow.clockwise", "Refresh", "Refresh usage limits", func() {
+						st.PollRateLimits(usageNow(), true, true)
+					})
+				})
+			})
+		})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: sidebarUsagePopGap})
 }
 
 func sidebarUsagePopButton(p theme.Palette, key, icon, text, label string, onClick func()) {
