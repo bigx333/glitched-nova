@@ -40,7 +40,7 @@ func TestInAppAnswerOutranksAnOlderPendingSnapshot(t *testing.T) {
 	aged := time.Now().Add(-10 * time.Second) // the snapshot lands well after the answer
 	st.ActiveRequests["t"][0].ResolvedAt = &aged
 
-	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{pending}, nil, token)
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{pending}, nil, token, st.NextRequestSnapshotGen())
 	if n := len(st.PendingRequestsFor("t")); n != 0 {
 		t.Fatalf("older snapshot resurrected the answered card: pending=%d", n)
 	}

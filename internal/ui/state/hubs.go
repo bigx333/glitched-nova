@@ -142,7 +142,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.hubEpoch.Add(1)
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
-	s.lastSnapshotToken = 0
+	s.lastSnapshotGen = s.requestSnapshotGen.Load()
 	s.Issues = nil
 	s.IssueStates = nil
 	s.IssueLabels = nil

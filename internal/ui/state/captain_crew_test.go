@@ -97,7 +97,7 @@ func TestPendingSnapshotKeepsRequestsNewerThanTheFetch(t *testing.T) {
 	token := st.RequestsSeq() // hydrate takes this, then calls request.list
 	pendingDelta(st, "live", "r-live", protocol.RequestStatusPending)
 
-	st.ApplyPendingRequestSnapshot(nil, nil, token)
+	st.ApplyPendingRequestSnapshot(nil, nil, token, st.NextRequestSnapshotGen())
 	if n := len(st.PendingRequestsFor("live")); n != 1 {
 		t.Fatalf("card that arrived after the fetch was dropped: pending=%d", n)
 	}
@@ -183,7 +183,7 @@ func TestPendingSnapshotKeepsRequestsOfUnreachableHosts(t *testing.T) {
 		pendingDelta(st, tid, "r-"+tid, protocol.RequestStatusPending)
 	}
 
-	st.ApplyPendingRequestSnapshot(nil, []string{"flaky"}, st.RequestsSeq())
+	st.ApplyPendingRequestSnapshot(nil, []string{"flaky"}, st.RequestsSeq(), st.NextRequestSnapshotGen())
 
 	for _, tid := range []string{"t-down", "t-flaky"} {
 		if n := len(st.PendingRequestsFor(tid)); n != 1 {
@@ -199,42 +199,63 @@ func TestPendingSnapshotKeepsRequestsOfUnreachableHosts(t *testing.T) {
 }
 
 // Two hydrates can take the same token. Applying the first must not block
-// the second; a strictly older snapshot, or one predating a local answer,
-// must still be dropped.
+// the second; an older snapshot, or one predating a local answer, must
+// still be dropped.
 func TestPendingSnapshotOrdering(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Threads = []protocol.Thread{{ID: "th"}}
 	req := protocol.RuntimeRequest{ID: "r1", ThreadID: "th", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash"}
 
 	token := st.RequestsSeq() // both hydrates start here
-	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token)
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token, st.NextRequestSnapshotGen())
 	if n := len(st.PendingRequestsFor("th")); n != 1 {
 		t.Fatalf("first snapshot: pending=%d, want 1", n)
 	}
-	st.ApplyPendingRequestSnapshot(nil, nil, token)
+	st.ApplyPendingRequestSnapshot(nil, nil, token, st.NextRequestSnapshotGen())
 	if n := len(st.PendingRequestsFor("th")); n != 0 {
 		t.Fatalf("second same-token snapshot was blocked by the first: pending=%d", n)
 	}
 
 	// A local change after the snapshot fetch keeps its state.
 	pendingDelta(st, "th", "r2", protocol.RequestStatusPending)
-	older := token
-	newer := st.RequestsSeq()
-	st.ApplyPendingRequestSnapshot(nil, nil, newer)
+	older := st.NextRequestSnapshotGen()
+	st.ApplyPendingRequestSnapshot(nil, nil, st.RequestsSeq(), st.NextRequestSnapshotGen())
 	if n := len(st.PendingRequestsFor("th")); n != 0 {
 		t.Fatalf("newer snapshot did not clear: pending=%d", n)
 	}
 	other := protocol.RuntimeRequest{ID: "r3", ThreadID: "other", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending}
-	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{other}, nil, older)
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{other}, nil, token, older)
 	if n := len(st.PendingRequestsFor("other")); n != 0 {
 		t.Fatalf("older snapshot overwrote a newer one: pending=%d", n)
 	}
 
 	token = st.RequestsSeq()
+	gen := st.NextRequestSnapshotGen()
 	st.NoteRequestsChanged("th") // in-app answer after the fetch began
-	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token)
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token, gen)
 	if n := len(st.PendingRequestsFor("th")); n != 0 {
 		t.Fatalf("snapshot from before a local answer restored the card: pending=%d", n)
+	}
+}
+
+// Two hydrates take the same token; the hub clears the card between their
+// fetches. When the older snapshot lands second it must not restore the card.
+func TestPendingSnapshotSameTokenOlderLandsLast(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "th"}}
+	pendingDelta(st, "th", "r1", protocol.RequestStatusPending)
+	req := st.PendingRequestsFor("th")[0]
+
+	token := st.RequestsSeq()
+	gen1 := st.NextRequestSnapshotGen() // hub still lists r1
+	gen2 := st.NextRequestSnapshotGen() // hub has cleared r1
+	st.ApplyPendingRequestSnapshot(nil, nil, token, gen2)
+	if n := len(st.PendingRequestsFor("th")); n != 0 {
+		t.Fatalf("newer snapshot did not clear: pending=%d", n)
+	}
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token, gen1)
+	if n := len(st.PendingRequestsFor("th")); n != 0 {
+		t.Fatalf("older same-token snapshot restored the cleared card: pending=%d", n)
 	}
 }
 

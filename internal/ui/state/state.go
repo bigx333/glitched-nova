@@ -260,9 +260,11 @@ type AppState struct {
 	// requestsChangedAt holds, per thread, the sequence of its last change.
 	requestsSeq       atomic.Uint64
 	requestsChangedAt map[string]uint64
-	// lastSnapshotToken is the token of the newest pending-request snapshot
-	// applied; an older one is dropped.
-	lastSnapshotToken uint64
+	// requestSnapshotGen numbers pending-request snapshot fetches
+	// (NextRequestSnapshotGen); lastSnapshotGen is the newest one applied,
+	// so an older fetch that lands later is dropped.
+	requestSnapshotGen atomic.Uint64
+	lastSnapshotGen    uint64
 	// rosterApplied holds the generation of each Captain's applied roster;
 	// rosterMaxGen the newest applied fetch and rosterListed the Captains it
 	// listed; rosterFloor the generation at the last hub switch (older
@@ -2782,18 +2784,19 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 
 // ApplyPendingRequestSnapshot replaces the pending runtime requests with the
 // hub's full pending list (hydrate). token is RequestsSeq taken before the
-// list was fetched. Threads whose requests the hub no longer has pending,
-// e.g. ones a hub restart dismissed without an event, drop them so they stop
-// showing "Needs you"; threads whose requests changed after the fetch keep
+// list was fetched; gen is NextRequestSnapshotGen taken with it. Threads
+// whose requests the hub no longer has pending, e.g. ones a hub restart
+// dismissed without an event, drop them so they stop showing "Needs you";
+// threads whose requests changed after the fetch keep
 // their newer local state. Threads on a host the hub could not ask
 // (failedHostIDs) or on a remote host not online keep their cached requests,
-// since the list holds nothing for them. A snapshot older than one already
-// applied is dropped.
-func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest, failedHostIDs []string, token uint64) {
-	if token < s.lastSnapshotToken {
+// since the list holds nothing for them. A snapshot fetched before one
+// already applied is dropped, even when both took the same token.
+func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest, failedHostIDs []string, token, gen uint64) {
+	if gen <= s.lastSnapshotGen {
 		return
 	}
-	s.lastSnapshotToken = token
+	s.lastSnapshotGen = gen
 	grouped := make(map[string][]protocol.RuntimeRequest)
 	for _, req := range pending {
 		grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
@@ -2854,6 +2857,10 @@ func (s *AppState) NoteRequestsChanged(threadID string) { s.noteRequestsChanged(
 // RequestsSeq returns the runtime-request change sequence. Safe from any
 // goroutine; take it before fetching a pending-request snapshot.
 func (s *AppState) RequestsSeq() uint64 { return s.requestsSeq.Load() }
+
+// NextRequestSnapshotGen numbers a pending-request snapshot fetch. Safe from
+// any goroutine; take it with RequestsSeq before fetching.
+func (s *AppState) NextRequestSnapshotGen() uint64 { return s.requestSnapshotGen.Add(1) }
 
 // NeedsYou reports whether th is waiting on the user: flagged by the hub,
 // waiting, or holding a pending card or permission request.

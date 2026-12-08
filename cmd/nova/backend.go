@@ -787,6 +787,7 @@ type hydrateSnapshot struct {
 	pendingReqs         []protocol.RuntimeRequest
 	hasReqs             bool
 	reqsToken           uint64
+	reqsGen             uint64
 	reqsFailedHosts     []string
 	hosts               []protocol.Host
 	hasHosts            bool
@@ -1088,7 +1089,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	fetch(false, func(c context.Context) error {
 		// Changes after this point are newer than the snapshot.
-		token := st.RequestsSeq()
+		token, gen := st.RequestsSeq(), st.NextRequestSnapshotGen()
 		res, err := cli.RequestList(c, protocol.RequestListParams{Status: protocol.RequestStatusPending})
 		if err != nil {
 			return err
@@ -1096,6 +1097,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		mu.Lock()
 		snap.pendingReqs = res.Requests
 		snap.reqsToken = token
+		snap.reqsGen = gen
 		snap.reqsFailedHosts = res.FailedHostIDs
 		snap.hasReqs = true
 		mu.Unlock()
@@ -1234,7 +1236,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken)
+			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
 			b.syncTray()
