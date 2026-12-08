@@ -408,7 +408,7 @@ func settingsSectionSubtitle(section string) string {
 	case "threads":
 		return "Automatic title generation, idle archival policy, and subagent concurrency."
 	case "git":
-		return "Local commit identity, GPG signing, branch prefixes, and PR defaults."
+		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
 		return "Customize local issue code prefix and Kanban workflow columns."
 	case "usage":
@@ -696,12 +696,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				})
 		})
 
-		settingRowItem("gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, pal, func() {
-			prefSwitch(st, "set-keep-awake", "Keep awake while running", func() bool { return st.Preferences.KeepAwake }, func(v bool) {
-				st.Preferences.KeepAwake = v
-			})
-		})
-
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
@@ -780,20 +774,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				})
 			},
 		)
-
-		wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
-		settingRowItem("gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, pal, func() {
-			setField(wtSig).
-				Placeholder("~/.glitched-nova/worktrees").
-				OnChange(func() { st.Preferences.WorktreeFolder = wtSig.Peek() }).
-				Key("set-gen-wt").
-				Style(style.Width(220))
-			setButton("set-wt-save", "checkmark", "Save", false, func() {
-				st.Preferences.WorktreeFolder = wtSig.Peek()
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
-			})
-		})
 
 		settingRowItem(
 			"gen-use-rift-worktrees",
@@ -2728,26 +2708,10 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 }
 
 func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	nameSig := prefStringSignal(st, func() string { return st.Preferences.UserName })
-	emailSig := prefStringSignal(st, func() string { return st.Preferences.UserEmail })
 	branchSig := prefStringSignal(st, func() string { return st.Preferences.BranchPref })
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
-		settingRowItem("git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, pal, func() {
-			setField(nameSig).
-				Placeholder("Your Name").
-				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
-				Key("set-git-author").
-				Style(style.Width(220))
-		})
-		settingRowItem("git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, pal, func() {
-			setField(emailSig).
-				Placeholder("you@example.com").
-				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
-				Key("set-git-email").
-				Style(style.Width(220))
-		})
 		settingRowItem("git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
@@ -2765,8 +2729,6 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 	})
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
-			st.Preferences.UserName = nameSig.Peek()
-			st.Preferences.UserEmail = emailSig.Peek()
 			st.Preferences.BranchPref = branchSig.Peek()
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Git & PR settings updated")
