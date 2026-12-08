@@ -327,7 +327,7 @@ func renderMultiImageGallery(key string, items []ImageItem, cache *ImageCache, p
 							}
 						})
 						tile.Children(func() {
-							renderCachedImageContent(fmt.Sprintf("%s-img-%d", key, idx), item, cache, pal, ui.Cover, false)
+							renderCachedImageContent(fmt.Sprintf("%s-img-%d", key, idx), item, cache, pal, ui.Contain, false)
 						})
 					}
 				})
