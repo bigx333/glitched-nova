@@ -1817,11 +1817,19 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected Forest Pine theme applied, got id=%q bg=%v accent=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.AccentColor)
 	}
 
-	// 3. Settings Projects & Worktrees fetches worktree.list + project.envList and persists mutations
+	// 3. Settings Projects opens on the projects list; drilling into a project
+	// fetches worktree.list + project.envList and persists mutations.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
+	if tt.HasText("API_MODE") || tt.HasText("Managed git worktrees") {
+		t.Fatalf("expected the projects list without project detail cards; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("/Users/dev/glitched-nova"); err != nil {
+		t.Fatalf("click glitched-nova project row: %v", err)
+	}
+	tt.Frame()
 	if !bk.hasCall(protocol.MethodWorktreeList) || !bk.hasCall(protocol.MethodProjectEnvList) {
-		t.Fatalf("expected worktree.list and project.envList on Projects settings open")
+		t.Fatalf("expected worktree.list and project.envList on opening a project")
 	}
 	if !tt.HasText("API_MODE") || !tt.HasText("feat/hardening") {
 		t.Fatalf("expected daemon env var and worktree rendered; texts=%q", tt.Texts())
@@ -2378,30 +2386,28 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 		t.Fatalf("expected MacBook peer host upserted into st.Hosts, got %+v", st.Hosts)
 	}
 
-	// 4. Settings -> Projects while on remote VPS hub hides Browse Folder and supports Clone Git URL.
+	// 4. Settings -> Projects on a remote VPS hub hides Finder browse; Add
+	// Project opens the unified modal, where cloning on the hub happens.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
+	if !tt.HasText("Linked Hub Repositories") {
+		t.Fatalf("expected hub repositories heading on a remote VPS hub; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Add Project"); err != nil {
+		t.Fatalf("click Add Project: %v", err)
+	}
+	tt.Frame()
+	if !st.AddProjectModal.Open {
+		t.Fatalf("expected AddProjectModal opened from Settings -> Projects on VPS hub")
+	}
 	if tt.HasText("Browse Folder...") {
 		t.Fatalf("Browse Folder... must be hidden when connected to a remote VPS hub")
 	}
 	if browseCalled {
 		t.Fatalf("OnBrowseFolder must never be invoked on remote VPS hub")
 	}
-	if err := tt.Click("Clone Git URL"); err != nil {
-		t.Fatalf("click Clone Git URL: %v", err)
-	}
-	pg.Settings.CloneRepoURL.Set("https://github.com/org/vps-app.git")
+	st.CloseAddProjectModal()
 	tt.Frame()
-	if err := tt.Click("Clone & Link"); err != nil {
-		t.Fatalf("click Clone & Link: %v", err)
-	}
-	tt.Frame()
-	if !bk.hasCall(protocol.MethodProjectClone) {
-		t.Fatalf("expected project.clone RPC call from Settings -> Projects")
-	}
-	if len(bk.createProjects) != 1 || bk.createProjects[0].RootPath != "/srv/repos/cloned-app" {
-		t.Fatalf("expected CreateProject after clone, got %+v", bk.createProjects)
-	}
 
 	// 5. Switch back to Local machine and Remove saved VPS hub.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
@@ -3103,13 +3109,10 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 	}
 }
 
-func TestSettingsProjectsAddProjectModalAndCloneTargetBrowse(t *testing.T) {
+func TestSettingsProjectsAddProjectOpensModal(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
-	pg.OnBrowseFolder = func(cb func(path string)) {
-		cb("/Users/dev/PickedCloneDir")
-	}
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
@@ -3118,28 +3121,33 @@ func TestSettingsProjectsAddProjectModalAndCloneTargetBrowse(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
 
-	// 1. "+ Add Project" button in Settings -> Projects opens unified AddProjectModal.
-	if err := tt.Click("+ Add Project"); err != nil {
-		t.Fatalf("click + Add Project in Settings -> Projects: %v", err)
+	if tt.HasText("+ Add Project") || tt.HasText("Clone Git URL") {
+		t.Fatalf("expected one Add Project button and no inline add form; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Add Project"); err != nil {
+		t.Fatalf("click Add Project in Settings -> Projects: %v", err)
 	}
 	tt.Frame()
 	if !st.AddProjectModal.Open || st.AddProjectModal.OnCreated == nil {
 		t.Fatalf("expected AddProjectModal opened from Settings -> Projects, got %+v", st.AddProjectModal)
 	}
-	st.CloseAddProjectModal()
-	tt.Frame()
 
-	// 2. Switching to Clone Git URL mode on Local Mac shows "Browse…" next to Clone target folder.
-	if err := tt.Click("Clone Git URL"); err != nil {
-		t.Fatalf("click Clone Git URL: %v", err)
-	}
+	// The modal reports the new project (already upserted by the modal):
+	// Settings keeps one copy and opens its detail view.
+	created := protocol.Project{ID: "proj-new", Name: "fresh-app", RootPath: "/Users/dev/fresh-app"}
+	st.UpsertProject(created)
+	cb := st.AddProjectModal.OnCreated
+	st.CloseAddProjectModal()
+	cb(created)
 	tt.Frame()
-	if err := tt.Click("Browse…"); err != nil {
-		t.Fatalf("click Browse… next to Clone target folder: %v", err)
+	n := 0
+	for _, pr := range st.Projects {
+		if pr.ID == "proj-new" {
+			n++
+		}
 	}
-	tt.Frame()
-	if pg.Settings.CloneTargetDir.Peek() != "/Users/dev/PickedCloneDir" {
-		t.Fatalf("expected CloneTargetDir updated via Browse…, got %q", pg.Settings.CloneTargetDir.Peek())
+	if n != 1 || pg.Settings.SelectedProjectID.Peek() != "proj-new" || !tt.HasText("Setup scripts") {
+		t.Fatalf("expected new project once and opened, got count=%d selected=%q", n, pg.Settings.SelectedProjectID.Peek())
 	}
 }
 
@@ -3697,16 +3705,19 @@ func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
 	}, 1440, 1280)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
-	if pg.Settings.SelectedProjectID.Peek() != "p1" {
-		t.Fatalf("expected first project selected by default, got %q", pg.Settings.SelectedProjectID.Peek())
+	if pg.Settings.SelectedProjectID.Peek() != "" {
+		t.Fatalf("expected the projects list by default, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 
-	// The sidebar's "Project settings…" on Beta asks Settings to select it.
+	// The sidebar's "Project settings…" on Beta opens its detail view.
 	st.Sidebar.SettingsProjectID = "p2"
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
 	if pg.Settings.SelectedProjectID.Peek() != "p2" || st.Sidebar.SettingsProjectID != "" {
 		t.Fatalf("expected Beta selected and request cleared, got selected=%q pending=%q", pg.Settings.SelectedProjectID.Peek(), st.Sidebar.SettingsProjectID)
+	}
+	if !tt.HasText("All projects") || !tt.HasText("Setup scripts") {
+		t.Fatalf("expected Beta's detail view; texts=%q", tt.Texts())
 	}
 }
 
@@ -3722,17 +3733,17 @@ func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
 
-	// Removed from anywhere (e.g. the sidebar): Settings falls back to the first project.
+	// Removed from anywhere (e.g. the sidebar): Settings returns to the list.
 	removed, idx, _ := st.RemoveProject("p2")
 	tt.Frame()
-	if pg.Settings.SelectedProjectID.Peek() != "p1" {
-		t.Fatalf("expected fallback to Alpha after removal, got %q", pg.Settings.SelectedProjectID.Peek())
+	if pg.Settings.SelectedProjectID.Peek() != "" {
+		t.Fatalf("expected the projects list after removal, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 	// The hub rejects the removal (or the user hits Undo): Beta comes back selected.
 	st.RestoreProjectAt(removed, idx)
 	tt.Frame()
 	if pg.Settings.SelectedProjectID.Peek() != "p2" {
-		t.Fatalf("expected Beta re-selected when it comes back, got %q", pg.Settings.SelectedProjectID.Peek())
+		t.Fatalf("expected Beta re-opened when it comes back, got %q", pg.Settings.SelectedProjectID.Peek())
 	}
 
 	// If the user picked another project meanwhile, keep their choice.
@@ -3808,4 +3819,192 @@ func chooseSelectOption(tt *ui.Tester, label string) error {
 		return tt.ChooseMenuItem(label)
 	}
 	return tt.Click(label)
+}
+
+// projectSettingsBackend scopes worktree.list to the asked project and can
+// fail project.setupUpdate.
+type projectSettingsBackend struct {
+	*recordingBackend
+	worktreesByProject map[string][]protocol.Worktree
+	setupErr           error
+}
+
+func (b *projectSettingsBackend) Call(ctx context.Context, method string, params any, result any) error {
+	switch method {
+	case protocol.MethodWorktreeList:
+		_ = b.recordingBackend.Call(ctx, method, params, nil)
+		p, _ := params.(protocol.WorktreeListParams)
+		return decodeInto(protocol.WorktreeListResult{Worktrees: b.worktreesByProject[p.ProjectID]}, result)
+	case protocol.MethodProjectSetupUpdate:
+		_ = b.recordingBackend.Call(ctx, method, params, nil)
+		return b.setupErr
+	}
+	return b.recordingBackend.Call(ctx, method, params, result)
+}
+
+func newProjectSettingsTest(t *testing.T, projects []protocol.Project) (*projectSettingsBackend, *state.AppState, *pages.Pages, *ui.Tester) {
+	t.Helper()
+	bk := &projectSettingsBackend{recordingBackend: newRecordingBackend(), worktreesByProject: map[string][]protocol.Worktree{}}
+	st := state.NewAppState(bk)
+	st.Sound.SetMuted(true)
+	st.Projects = projects
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1600)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	return bk, st, pg, tt
+}
+
+func hasToast(st *state.AppState, kind state.ToastKind, title string) bool {
+	return slices.ContainsFunc(st.Toasts, func(ts state.Toast) bool { return ts.Kind == kind && ts.Title == title })
+}
+
+func TestSettingsProjectsListDrillsIntoDetailAndBack(t *testing.T) {
+	_, _, pg, tt := newProjectSettingsTest(t, []protocol.Project{
+		{ID: "p1", Name: "Alpha", RootPath: "/Users/dev/alpha", DefaultBranch: "develop"},
+		{ID: "p2", Name: "Beta", RootPath: "/Users/dev/beta"},
+	})
+	if !tt.HasText("Linked Local Repositories") || !tt.HasText("develop") || tt.HasText("Setup scripts") {
+		t.Fatalf("expected the projects list; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("/Users/dev/alpha"); err != nil {
+		t.Fatalf("click Alpha row: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"All projects", "Setup scripts", "Environment variables", "Managed git worktrees", "Danger zone", "Remove project"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in Alpha's detail view; texts=%q", want, tt.Texts())
+		}
+	}
+	if pg.Settings.SelectedProjectID.Peek() != "p1" {
+		t.Fatalf("expected Alpha open, got %q", pg.Settings.SelectedProjectID.Peek())
+	}
+	if err := tt.Click("All projects"); err != nil {
+		t.Fatalf("click All projects: %v", err)
+	}
+	tt.Frame()
+	if pg.Settings.SelectedProjectID.Peek() != "" || tt.HasText("Setup scripts") || !tt.HasText("/Users/dev/beta") {
+		t.Fatalf("expected the projects list after All projects; texts=%q", tt.Texts())
+	}
+}
+
+func TestSettingsProjectsSwitchingDoesNotLeakWorktreesOrDrafts(t *testing.T) {
+	bk, _, pg, tt := newProjectSettingsTest(t, []protocol.Project{
+		{ID: "p1", Name: "Alpha", RootPath: "/Users/dev/alpha"},
+		{ID: "p2", Name: "Beta", RootPath: "/Users/dev/beta"},
+	})
+	bk.worktreesByProject["p1"] = []protocol.Worktree{{ID: "wt-a", ProjectID: "p1", Branch: "feat/alpha-only", Path: "/tmp/wt-a"}}
+
+	if err := tt.Click("/Users/dev/alpha"); err != nil {
+		t.Fatalf("click Alpha row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("feat/alpha-only") {
+		t.Fatalf("expected Alpha's worktree; texts=%q", tt.Texts())
+	}
+	if err := tt.Focus("Environment variable key"); err != nil {
+		t.Fatalf("focus env key: %v", err)
+	}
+	tt.Type("ALPHA_DRAFT")
+	tt.Frame()
+	if pg.Settings.NewEnvKey.Peek() != "ALPHA_DRAFT" {
+		t.Fatalf("expected typed env key draft, got %q", pg.Settings.NewEnvKey.Peek())
+	}
+
+	// Jump to Beta with the switcher.
+	if err := tt.Click("Switch project"); err != nil {
+		t.Fatalf("open project switcher: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Beta"); err != nil {
+		t.Fatalf("choose Beta in switcher: %v", err)
+	}
+	tt.Frame()
+	if pg.Settings.SelectedProjectID.Peek() != "p2" {
+		t.Fatalf("expected Beta open, got %q", pg.Settings.SelectedProjectID.Peek())
+	}
+	if tt.HasText("feat/alpha-only") || !tt.HasText("No active Nova worktrees for this project yet.") {
+		t.Fatalf("expected Beta without Alpha's worktree; texts=%q", tt.Texts())
+	}
+	if pg.Settings.NewEnvKey.Peek() != "" {
+		t.Fatalf("expected env key draft cleared on switch, got %q", pg.Settings.NewEnvKey.Peek())
+	}
+
+	// Back to Alpha through the list: its cached worktree shows again.
+	if err := tt.Click("All projects"); err != nil {
+		t.Fatalf("click All projects: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("/Users/dev/alpha"); err != nil {
+		t.Fatalf("click Alpha row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("feat/alpha-only") {
+		t.Fatalf("expected Alpha's worktree after switching back; texts=%q", tt.Texts())
+	}
+}
+
+func TestSettingsProjectsSaveSetupScripts(t *testing.T) {
+	bk, st, pg, tt := newProjectSettingsTest(t, []protocol.Project{
+		{ID: "p1", Name: "Alpha", RootPath: "/Users/dev/alpha"},
+	})
+	if err := tt.Click("/Users/dev/alpha"); err != nil {
+		t.Fatalf("click Alpha row: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Unsaved changes") {
+		t.Fatalf("expected clean setup scripts on open")
+	}
+	pg.Settings.SetupInstallDraft.Set("npm ci")
+	tt.Frame()
+	if !tt.HasText("Unsaved changes") {
+		t.Fatalf("expected dirty setup scripts after editing; texts=%q", tt.Texts())
+	}
+
+	// A failed save reports the error and keeps the draft dirty.
+	bk.setupErr = fmt.Errorf("hub offline")
+	if err := tt.Click("Save scripts"); err != nil {
+		t.Fatalf("click Save scripts: %v", err)
+	}
+	tt.Frame()
+	if !hasToast(st, state.ToastError, "Save setup scripts failed") || hasToast(st, state.ToastSuccess, "Setup scripts saved") {
+		t.Fatalf("expected only an error toast, got %+v", st.Toasts)
+	}
+	if st.Projects[0].Setup != nil || !tt.HasText("Unsaved changes") {
+		t.Fatalf("expected setup unchanged and still dirty after failure, setup=%+v", st.Projects[0].Setup)
+	}
+
+	// A successful save updates the project and clears the dirty state.
+	bk.setupErr = nil
+	st.Toasts = nil
+	if err := tt.Click("Save scripts"); err != nil {
+		t.Fatalf("click Save scripts: %v", err)
+	}
+	tt.Frame()
+	if len(bk.callsFor(protocol.MethodProjectSetupUpdate)) != 2 {
+		t.Fatalf("expected two project.setupUpdate calls")
+	}
+	if s := st.Projects[0].Setup; s == nil || s.InstallScript != "npm ci" || s.ProjectID != "p1" {
+		t.Fatalf("expected saved install script on project, got %+v", s)
+	}
+	if !hasToast(st, state.ToastSuccess, "Setup scripts saved") || tt.HasText("Unsaved changes") {
+		t.Fatalf("expected success toast and clean state, toasts=%+v", st.Toasts)
+	}
+}
+
+func TestSettingsProjectsEmptyState(t *testing.T) {
+	_, st, _, tt := newProjectSettingsTest(t, nil)
+	if !tt.HasText("No projects linked") {
+		t.Fatalf("expected empty state; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Add Project"); err != nil {
+		t.Fatalf("click Add Project in empty state: %v", err)
+	}
+	tt.Frame()
+	if !st.AddProjectModal.Open {
+		t.Fatalf("expected AddProjectModal opened from empty state")
+	}
 }
