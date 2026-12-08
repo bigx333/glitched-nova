@@ -321,6 +321,15 @@ func SettingsCatalog() []SettingsSectionDef {
 			},
 		},
 		{
+			Group: "Personal", Slug: "accounts", Title: "Account pool", Icon: "person.2",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "accounts", RowID: "pool", Title: "Account pool routing", Keywords: "account pool proxy failover rotate subscription quota limit"},
+				{Group: "Personal", Section: "accounts", RowID: "routing-mode", Title: "Weekly-reset routing mode", Keywords: "weekly reset sequential priority routing mode quota"},
+				{Group: "Personal", Section: "accounts", RowID: "claude-accounts", Title: "Claude accounts", Keywords: "claude anthropic oauth api key max pro login"},
+				{Group: "Personal", Section: "accounts", RowID: "codex-accounts", Title: "Codex accounts", Keywords: "codex openai chatgpt device login"},
+			},
+		},
+		{
 			Group: "Personal", Slug: "projects", Title: "Projects & setup", Icon: "folder",
 			Rows: []SettingsRowEntry{
 				{Group: "Personal", Section: "projects", RowID: "repos", Title: "Linked local repositories", Keywords: "git repo checkout path"},

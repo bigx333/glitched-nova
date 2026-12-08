@@ -367,6 +367,8 @@ type AppState struct {
 	Preferences             protocol.AppPreferences
 	DaemonInfo              *protocol.DaemonInfo
 	Usage                   *protocol.UsageSummary
+	// PoolStatus is the daemon's account pool snapshot; nil until pool.status answers.
+	PoolStatus *protocol.PoolStatus
 	// RateLimits holds the latest subscription usage per provider account,
 	// keyed by RateLimitKey(hostID, providerID).
 	RateLimits          map[string]protocol.ProviderRateLimits
@@ -532,6 +534,50 @@ func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 	}
 	s.Models = models
 	s.Touch(DomainData)
+}
+
+// SetPoolStatus stores a copy of the account pool snapshot.
+func (s *AppState) SetPoolStatus(st *protocol.PoolStatus) {
+	if st == nil {
+		s.PoolStatus = nil
+	} else {
+		cp := *st
+		s.PoolStatus = &cp
+	}
+	s.Touch(DomainData)
+}
+
+// IsProviderPooled reports whether the pool routes providerID's traffic: its
+// routing is on and either a proxying parent serves it or an enabled account
+// for it exists.
+func (s *AppState) IsProviderPooled(providerID string) bool {
+	st := s.PoolStatus
+	if st == nil {
+		return false
+	}
+	var routed, parentServes bool
+	switch protocol.PoolProvider(providerID) {
+	case protocol.PoolProviderClaude:
+		routed = st.Routing.Claude
+		parentServes = st.Parent != nil && st.Parent.Availability.Claude
+	case protocol.PoolProviderCodex:
+		routed = st.Routing.Codex
+		parentServes = st.Parent != nil && st.Parent.Availability.Codex
+	default:
+		return false
+	}
+	if !routed {
+		return false
+	}
+	if parentServes && st.Parent.Mode == protocol.PoolParentProxy {
+		return true
+	}
+	for _, a := range st.Accounts {
+		if a.Enabled && string(a.Provider) == providerID {
+			return true
+		}
+	}
+	return false
 }
 
 // HostByID looks up a cached host by ID (or returns the local host when id is "local").
