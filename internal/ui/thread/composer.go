@@ -1529,7 +1529,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					ui.Flush()
 					return true
 				}
-				if key == ui.KeyEscape {
+				// Escape with modifiers is the window's shortcut.
+				if key == ui.KeyEscape && mods == 0 {
 					if composerPopupOpen(cs) {
 						cs.ShowAttachBar.Set(false)
 						cs.ShowEnvPanel.Set(false)
@@ -1549,9 +1550,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						return true
 					}
 					// Escape otherwise keeps the composer's focus, as it did
-					// before the window let go of an Escape nothing took;
-					// with modifiers it is the window's shortcut.
-					return mods == 0
+					// before the window let go of an Escape nothing took.
+					return true
 				}
 				if key != ui.KeyEnter {
 					return false

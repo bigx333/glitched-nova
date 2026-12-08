@@ -141,3 +141,53 @@ func TestComposerPickerEscapeRefocusesDraft(t *testing.T) {
 		t.Fatalf("typing after Escape made %q", got)
 	}
 }
+
+// Escape in the language picker goes back to the draft with the focus
+// away from its search, Tab having moved it.
+func TestComposerPickerEscapeAfterTabRefocusesDraft(t *testing.T) {
+	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	typeDraft(t, tt, "")
+	tt.SetClipboard("```go\nx\n```")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if err := tt.Click("Code language: Go"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyTab)
+	if tt.Focused("Search languages") {
+		t.Fatal("Tab kept the search focused")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if _, open := tt.AccessNamed("Search languages"); open {
+		t.Fatal("picker stayed open")
+	}
+	tt.Type("y")
+	if got := cs.Draft.Peek(); got != "```go\nxy\n```" {
+		t.Fatalf("typing after Escape made %q", got)
+	}
+}
+
+// Shift+Escape with the attachment bar open is the window's shortcut: the
+// bar stays open.
+func TestComposerShiftEscapeWithAttachBarReachesWindow(t *testing.T) {
+	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	hits := 0
+	tt := ui.NewTester(func() {
+		ui.Shortcut(ui.Shift, ui.KeyEscape, func() { hits++ })
+		renderComposer(st, cs, composerOptions{KeyPrefix: "t", IsHome: true})
+	}, 900, 500)
+	typeDraft(t, tt, "prompt")
+	cs.ShowAttachBar.Set(true)
+	tt.Frame()
+	tt.Key(ui.Shift, ui.KeyEscape)
+	if hits != 1 {
+		t.Fatalf("Shift+Escape ran the shortcut %d times", hits)
+	}
+	if !cs.ShowAttachBar.Peek() {
+		t.Fatal("Shift+Escape closed the attachment bar")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if cs.ShowAttachBar.Peek() {
+		t.Fatal("plain Escape left the attachment bar open")
+	}
+}

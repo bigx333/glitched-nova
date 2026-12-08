@@ -265,6 +265,15 @@ func renderComposerCodeLanguagePicker(cs *composerState, doc *blockedit.Doc, btn
 	ui.PopoverBase(btn, open, func(panel ui.Element) {
 		panel.Key(keyPrefix+"-code-lang-pop").
 			Style(style.Width(224), style.Padding(theme.Space6), style.Gap(theme.Space4))
+		// Escape goes back to the draft, as a language picked does, from
+		// the search or any row Tab moved to.
+		panel.OnKey(func(k ui.KeyEvent) bool {
+			if k.Key == ui.KeyEscape && k.Mods == 0 {
+				dismiss()
+				return true
+			}
+			return false
+		})
 		popoverPanel(panel, ui.Untrack(pFn)).Children(func() {
 			search := ui.TextInput(cs.codePicker.query).
 				Placeholder("Search languages").
@@ -274,14 +283,6 @@ func renderComposerCodeLanguagePicker(cs *composerState, doc *blockedit.Doc, btn
 					}
 				})
 			search.Key(keyPrefix + "-code-lang-search").Label("Search languages").Style(style.Width(style.Fill))
-			// Escape goes back to the draft, as a language picked does.
-			search.OnKey(func(k ui.KeyEvent) bool {
-				if k.Key == ui.KeyEscape && k.Mods == 0 {
-					dismiss()
-					return true
-				}
-				return false
-			})
 			ui.Watch(search.Focused, func(on, _ bool) { cs.codePicker.searchFocused.Set(on) })
 			ui.OnCleanup(func() { cs.codePicker.searchFocused.Set(false) })
 			ui.Current().Post(func() { search.Focus() })

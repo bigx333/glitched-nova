@@ -154,12 +154,12 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 	start, end := min(a, z), max(a, z)
 	switch name {
 	case "copy", "cut":
-		d.cleared = -1
 		if start == end {
 			return true
 		}
 		c.Clipboard().SetText(d.Fragment(start, end))
 		if name == "cut" {
+			d.cleared = -1
 			clears := d.clearsBlock(start, end)
 			d.rt.Edit(func(e *richtext.Edit) {
 				e.Replace(start, end, richtext.Text{})

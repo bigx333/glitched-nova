@@ -34,6 +34,29 @@ func TestReplacingWholeBlockLeavesProse(t *testing.T) {
 	}
 }
 
+// A copy between Select All and the edit leaves the edit replacing the
+// block whole: copy changes nothing.
+func TestCopyKeepsWholeBlockReplacement(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(tt *ui.Tester)
+		want string
+	}{
+		{"backspace", func(tt *ui.Tester) { tt.Key(0, ui.KeyBackspace) }, ""},
+		{"type", func(tt *ui.Tester) { tt.Type("new prompt") }, "new prompt"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, tt := editorFixture(t, "```go\nx := 1\n```")
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Key(ui.Cmd, ui.KeyC)
+			c.edit(tt)
+			if got := d.Markdown(); got != c.want {
+				t.Fatalf("markdown %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Within a block, its code replaced from a caret's edit stays code, and
 // undo brings a block replaced whole back.
 func TestReplacingInsideBlockKeepsCode(t *testing.T) {
