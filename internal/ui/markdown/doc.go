@@ -16,5 +16,8 @@
 //     header strip on code blocks, inline code as a padded chip, and
 //     tables with a caption header, hairline rows, no outer box, and
 //     tabular figures.
-//   - doc.go, mygo_shims.go and view_selectionmenu_test.go are ours.
+//   - code.go: CodeBlockWithActions lets callers inject header actions
+//     before CopyButton while keeping DefaultCodeBlock's layout.
+//   - doc.go, mygo_shims.go, view_selectionmenu_test.go and
+//     code_actions_test.go are ours.
 package markdown

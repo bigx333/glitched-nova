@@ -568,6 +568,8 @@ func SettingsSectionTitle(slug string) string {
 		return "Shortcuts"
 	case "models":
 		return "Models & providers"
+	case "accounts":
+		return "Account pool"
 	case "projects":
 		return "Projects & setup"
 	case "mcp":

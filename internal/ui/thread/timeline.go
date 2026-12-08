@@ -244,9 +244,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		ts.MarkdownDark = k.dark
 		ts.MarkdownColors = k.ov
 		p := theme.PaletteFor(k.dark, k.ov)
-		ts.MarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
+		ts.MarkdownOpts = buildMarkdownOptions(st, threadID, p, c, true)
 		// User bubbles sit on the card, so their prose reads at Text rank.
-		ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
+		ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, p, c, false)
 		ts.UserMarkdownOpts.Theme.Text = p.Text
 		if remake {
 			ts.MarkdownRev.Set(ts.MarkdownRev.Peek() + 1)
@@ -798,6 +798,7 @@ func buildMarkdownOptions(
 	threadID string,
 	p theme.Palette,
 	c *ui.Context,
+	enableShellRun bool,
 ) *markdown.Options {
 	// Chat prose: the Prose step of the type scale, headings on the scale
 	// above it, quiet inline code, code one step below the panel, and
@@ -835,7 +836,7 @@ func buildMarkdownOptions(
 	def.Headings[3].Weight, def.Headings[4].Weight, def.Headings[5].Weight = 500, 500, 500
 	def.Headings[5].Color = def.Muted
 
-	return &markdown.Options{
+	opts := &markdown.Options{
 		Theme: def,
 		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
 			m.Separator()
@@ -904,6 +905,18 @@ func buildMarkdownOptions(
 			}
 		},
 	}
+	if enableShellRun {
+		opts.CodeBlock = func(b *markdown.CodeBlockView) {
+			if !state.IsShellLanguage(b.Language) {
+				markdown.DefaultCodeBlock(b)
+				return
+			}
+			markdown.CodeBlockWithActions(b, func() {
+				renderShellCodeRunButton(st, threadID, b, p, c)
+			})
+		}
+	}
+	return opts
 }
 
 // belongsToLiveWork reports whether an item pointing at an unloaded message or

@@ -391,6 +391,28 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSettingsNotifMarkRead:
 		return s.handleSettingsRPC(ctx, req)
 
+	case protocol.MethodPoolStatus,
+		protocol.MethodPoolConfigGet,
+		protocol.MethodPoolConfigSet,
+		protocol.MethodPoolAccountList,
+		protocol.MethodPoolAccountAdd,
+		protocol.MethodPoolAccountRemove,
+		protocol.MethodPoolAccountEnable,
+		protocol.MethodPoolAccountDisable,
+		protocol.MethodPoolAccountSetPriority,
+		protocol.MethodPoolAccountReorder,
+		protocol.MethodPoolAccountRefreshUsage,
+		protocol.MethodPoolLoginClaudeStart,
+		protocol.MethodPoolLoginClaudeComplete,
+		protocol.MethodPoolLoginCodexStart,
+		protocol.MethodPoolLoginCodexPoll,
+		protocol.MethodPoolLoginCodexCancel,
+		protocol.MethodPoolRoutingSet,
+		protocol.MethodPoolBypassSet,
+		protocol.MethodPoolBypassGet,
+		protocol.MethodPoolTokenRotate:
+		return s.handlePoolRPC(ctx, req)
+
 	// --- 25. usage.* ---
 	case protocol.MethodUsageSummary,
 		protocol.MethodUsageThread:
@@ -487,6 +509,7 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		all := stampProviderHostID(providers, hosts.LocalHostIDAlias)
+		s.markPoolAuthenticated(ctx, all)
 		if strings.TrimSpace(p.HostID) == "" {
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				var remote protocol.ProviderListResult
@@ -517,15 +540,19 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 			if err != nil {
 				return nil, err
 			}
+			probed := stampProviderHostID([]protocol.ProviderInfo{info}, hosts.LocalHostIDAlias)
+			s.markPoolAuthenticated(ctx, probed)
 			s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, info.ID, protocol.HintScopes{})
-			return protocol.ProviderListResult{Providers: stampProviderHostID([]protocol.ProviderInfo{info}, hosts.LocalHostIDAlias)}, nil
+			return protocol.ProviderListResult{Providers: probed}, nil
 		}
 		providers, err := s.registry.Refresh(ctx)
 		if err != nil {
 			return nil, err
 		}
+		refreshed := stampProviderHostID(providers, hosts.LocalHostIDAlias)
+		s.markPoolAuthenticated(ctx, refreshed)
 		s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
-		return protocol.ProviderListResult{Providers: stampProviderHostID(providers, hosts.LocalHostIDAlias)}, nil
+		return protocol.ProviderListResult{Providers: refreshed}, nil
 
 	case protocol.MethodProviderModels:
 		p, err := decodeParams[protocol.ProviderModelsParams](req.Params)

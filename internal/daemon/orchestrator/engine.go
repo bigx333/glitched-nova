@@ -129,6 +129,10 @@ type Engine struct {
 	memory    *workspace.MemoryStore
 	skills    *workspace.SkillStore
 	pstack    atomic.Pointer[pstack.Manager]
+
+	poolRouterMu sync.RWMutex
+	poolRouter   AccountPoolRouter
+
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
@@ -227,6 +231,7 @@ type activeSession struct {
 	mcpConfigHash     string
 	skillsRoot        string
 	pstackHash        string
+	poolSignature     string
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -424,6 +429,40 @@ func (e *Engine) syncKeepAwake() {
 	if e.keepAwake != nil {
 		e.keepAwake.SetActiveRuns(e.ActiveRunCount())
 	}
+}
+
+// AccountPoolRouter supplies the env and CLI args that route one provider
+// session through the account pool. signature changes whenever that routing
+// does, so a live session restarts when its routing goes stale.
+type AccountPoolRouter interface {
+	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature string)
+}
+
+// SetAccountPoolRouter installs r; nil turns pool routing off.
+func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
+	e.poolRouterMu.Lock()
+	e.poolRouter = r
+	e.poolRouterMu.Unlock()
+}
+
+func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
+	e.poolRouterMu.RLock()
+	r := e.poolRouter
+	e.poolRouterMu.RUnlock()
+	if r == nil {
+		return nil, nil, ""
+	}
+	return r.SessionRouting(ctx, providerID, threadID)
+}
+
+func applyPoolRouting(req *provider.SessionRequest, env map[string]string, args []string) {
+	if len(env) > 0 && req.Env == nil {
+		req.Env = make(map[string]string, len(env))
+	}
+	for k, v := range env {
+		req.Env[k] = v
+	}
+	req.ExtraArgs = append(req.ExtraArgs, args...)
 }
 
 // SetOnThreadRunEnd registers a callback invoked whenever a thread run reaches
@@ -2739,6 +2778,7 @@ func (e *Engine) ensureSession(
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	pstackHash := e.effectivePstackHash(ctx)
+	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
@@ -2756,7 +2796,8 @@ func (e *Engine) ensureSession(
 			existing.skillsRoot == runSkills.Root &&
 			speedMatches &&
 			effortMatches &&
-			pstackMatches
+			pstackMatches &&
+			existing.poolSignature == poolSignature
 		if reusable {
 			existing.speed = speed
 			existing.effort = effort
@@ -2843,6 +2884,7 @@ func (e *Engine) ensureSession(
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
 	}
+	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	sess, err := adapter.StartSession(ctx, req, ctrl)
 	if err != nil && req.ProviderSessionID != "" && ctx.Err() == nil {
@@ -2872,6 +2914,7 @@ func (e *Engine) ensureSession(
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
 		pstackHash:        pstackHash,
+		poolSignature:     poolSignature,
 		resumedFrom:       resumeID,
 		handoffNeeded:     resumeID == "",
 		session:           sess,

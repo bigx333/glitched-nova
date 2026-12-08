@@ -57,6 +57,7 @@ const (
 	TableNotifications    = "notifications"
 	TableHosts            = "hosts"
 	TableSandboxes        = "sandboxes"
+	TableAccountPool      = "account_pool"
 )
 
 // HintScopes identifies the entity scopes touched by a HintEvent so UI stores
