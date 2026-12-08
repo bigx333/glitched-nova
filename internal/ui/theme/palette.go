@@ -45,28 +45,53 @@ type Preset struct {
 	Tagline    string
 }
 
-// DefaultThemePresetID is the canonical built-in default theme preset ID.
-const DefaultThemePresetID = "glitched"
+// DefaultThemePresetID is the canonical built-in default Dark theme preset ID.
+const DefaultThemePresetID = "glitched-dark"
+
+// DefaultLightThemePresetID is the canonical built-in default Light theme preset ID.
+const DefaultLightThemePresetID = "glitched-light"
+
+// legacyDefaultThemePresetID is the pre-consolidation ID of the default Dark
+// preset, still found in saved preferences.
+const legacyDefaultThemePresetID = "glitched"
 
 // BuiltInPresets lists Glitched Nova's curated built-in color theme presets.
 var BuiltInPresets = []Preset{
-	{ID: DefaultThemePresetID, Name: "Glitched", Appearance: "dark", AccentHex: "#8B7CF6", SurfaceHex: "#17171B", BgHex: "#111114", Tagline: "Pure obsidian dark with Glitched violet accent"},
-	{ID: "glitched-dark", Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8b7cf6", SurfaceHex: "#17171b", BgHex: "#111114", Tagline: "Glitched's default graphite canvas with signature violet accent"},
-	{ID: "glitched-light", Name: "Glitched Light", Appearance: "light", AccentHex: "#8b7cf6", SurfaceHex: "#fafafb", BgHex: "#ffffff", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
+	{ID: DefaultThemePresetID, Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8B7CF6", SurfaceHex: "#17171B", BgHex: "#111114", Tagline: "Glitched's default graphite canvas with signature violet accent"},
+	{ID: DefaultLightThemePresetID, Name: "Glitched Light", Appearance: "light", AccentHex: "#8B7CF6", SurfaceHex: "#FAFAFB", BgHex: "#FFFFFF", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
 	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
 	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
 	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},
 	{ID: "violet-dusk", Name: "Violet Dusk", Appearance: "dark", AccentHex: "#8B5CF6", SurfaceHex: "#211E2D", BgHex: "#171521", Tagline: "Deep amethyst palette inspired by Linear"},
 }
 
-// FindBuiltInPreset looks up a built-in theme preset by ID (case-insensitive).
-func FindBuiltInPreset(id string) (Preset, bool) {
+// DefaultPresetID returns the default built-in preset ID for dark or light appearance.
+func DefaultPresetID(dark bool) string {
+	if dark {
+		return DefaultThemePresetID
+	}
+	return DefaultLightThemePresetID
+}
+
+// CanonicalPresetID trims id and maps the legacy "glitched" ID
+// (case-insensitive) to DefaultThemePresetID. Other IDs pass through.
+func CanonicalPresetID(id string) string {
 	trimmed := strings.TrimSpace(id)
-	if trimmed == "" {
+	if strings.EqualFold(trimmed, legacyDefaultThemePresetID) {
+		return DefaultThemePresetID
+	}
+	return trimmed
+}
+
+// FindBuiltInPreset looks up a built-in theme preset by ID (case-insensitive),
+// accepting the legacy "glitched" ID.
+func FindBuiltInPreset(id string) (Preset, bool) {
+	canonical := CanonicalPresetID(id)
+	if canonical == "" {
 		return Preset{}, false
 	}
 	for _, p := range BuiltInPresets {
-		if strings.EqualFold(p.ID, trimmed) {
+		if strings.EqualFold(p.ID, canonical) {
 			return p, true
 		}
 	}

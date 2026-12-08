@@ -62,8 +62,7 @@ type settingsPageState struct {
 	shortcutsRev    *ui.Signal[int]
 
 	// Providers & Models
-	CompactThresholdStr *ui.Signal[string]
-	ProbingProviders    *ui.Signal[bool]
+	ProbingProviders *ui.Signal[bool]
 
 	// Projects & Worktrees
 	SelectedProjectID *ui.Signal[string]
@@ -176,6 +175,8 @@ type settingsPageState struct {
 	SnapshotTargetSandboxID string
 	SnapshotDraftName       string
 	devicesRev              *ui.Signal[int]
+
+	Pool accountPoolState
 }
 
 func newSettingsPageState() settingsPageState {
@@ -201,7 +202,6 @@ func newSettingsPageState() settingsPageState {
 		RebindingAction:         ui.NewSignal(""),
 		RebindDraftKeys:         ui.NewSignal(""),
 		shortcutsRev:            ui.NewSignal(0),
-		CompactThresholdStr:     ui.NewSignal("120000"),
 		ProbingProviders:        ui.NewSignal(false),
 		SelectedProjectID:       ui.NewSignal(""),
 		NewProjectMode:          ui.NewSignal(0),
@@ -270,6 +270,7 @@ func newSettingsPageState() settingsPageState {
 		NewSandboxRepoURL:       ui.NewSignal(""),
 		SandboxCreating:         ui.NewSignal(false),
 		devicesRev:              ui.NewSignal(0),
+		Pool:                    newAccountPoolState(),
 	}
 }
 
@@ -388,6 +389,8 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 										p.renderSettingsShortcuts(st, searchQuery, pal)
 									case "models":
 										p.renderSettingsProvidersModels(st, searchQuery, pal)
+									case "accounts":
+										p.renderSettingsAccountPool(st, searchQuery, pal)
 									case "projects":
 										p.renderSettingsProjectsWorktrees(st, searchQuery, pal)
 									case "mcp", "skills":
@@ -431,7 +434,9 @@ func settingsSectionSubtitle(section string) string {
 	case "shortcuts":
 		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
-		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
+		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, and favorites."
+	case "accounts":
+		return "Pool several Claude and Codex accounts, order their failover, and route sequentially, by weekly reset, or by load."
 	case "projects":
 		return "Linked local repositories, setup hooks, environment variables, and git worktrees."
 	case "mcp", "skills":
@@ -774,13 +779,13 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
-			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
+			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
 			pal,
 			func() {
 				prefSwitch(st, "set-auto-resume-limit", "Toggle Resume after usage limit resets", func() bool {
-					return boolPrefValue(st.Preferences.AutoResumeAfterLimit, false)
+					return st.Preferences.AutoResumeAfterLimitEnabled()
 				}, func(v bool) {
 					st.Preferences.AutoResumeAfterLimit = &v
 				})
@@ -909,7 +914,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 		}, func() {
 			setButton("app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
 				st.ClearCustomThemeColors()
-				st.Preferences.ActiveThemeID = theme.DefaultThemePresetID
+				st.Preferences.ActiveThemeID = theme.DefaultPresetID(st.DarkMode)
 				st.Accent = theme.DefaultAccentName
 				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
 				ss.CustomThemeOpen.Set(false)
@@ -2105,6 +2110,9 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 										} else {
 											theme.TonalChip(theme.ToneWarning, "Sign In Needed")
 										}
+										if st.IsProviderPooled(prov.ID) {
+											theme.TonalChip(theme.ToneAccent, "Proxied")
+										}
 									})
 									meta := nonEmpty(prov.BinaryPath, prov.ID)
 									if prov.AccountLabel != "" {
@@ -2219,23 +2227,6 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 					}
 					persistPrefs(st)
 				})
-		})
-
-		settingRowItem("mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, pal, func() {
-			setField(ss.CompactThresholdStr).
-				Placeholder("120000").
-				Key("set-compact-at").
-				Style(style.Width(120))
-			setButton("set-compact-save", "checkmark", "Apply", false, func() {
-				if n, err := strconv.ParseInt(strings.TrimSpace(ss.CompactThresholdStr.Peek()), 10, 64); err == nil && n > 0 {
-					if st.Preferences.CompactAtOverrides == nil {
-						st.Preferences.CompactAtOverrides = make(map[string]int64)
-					}
-					st.Preferences.CompactAtOverrides["default"] = n
-					persistPrefs(st)
-					st.PushToast(state.ToastSuccess, "Compaction threshold updated", fmt.Sprintf("%s tokens", formatCompactNumber(n)))
-				}
-			})
 		})
 	})
 

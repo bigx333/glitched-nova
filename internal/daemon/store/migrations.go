@@ -781,6 +781,58 @@ var schemaMigrations = []Migration{
 			      ELSE 1 END`,
 		},
 	},
+	{
+		Version: 9,
+		Name:    "account_pool_tables",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS pool_accounts (
+				id TEXT PRIMARY KEY,
+				provider TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				label TEXT NOT NULL,
+				email TEXT,
+				account_uuid TEXT,
+				codex_account_id TEXT,
+				subscription_type TEXT,
+				rate_limit_tier TEXT,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				priority INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL,
+				last_used_at INTEGER,
+				last_used_host_id TEXT
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_pool_accounts_provider_priority ON pool_accounts(provider, priority, created_at)`,
+			`CREATE TABLE IF NOT EXISTS pool_quotas (
+				account_id TEXT PRIMARY KEY,
+				five_hour_utilization REAL,
+				five_hour_reset_at INTEGER,
+				five_hour_status TEXT,
+				seven_day_utilization REAL,
+				seven_day_reset_at INTEGER,
+				seven_day_status TEXT,
+				representative_claim TEXT,
+				family_weekly_json TEXT NOT NULL DEFAULT '{"fable":null,"sonnet":null,"opus":null,"haiku":null,"other":null}',
+				limit_windows_json TEXT NOT NULL DEFAULT '[]',
+				observed_at INTEGER,
+				held_until INTEGER,
+				error TEXT
+			)`,
+			`CREATE TABLE IF NOT EXISTS pool_affinity (
+				affinity_key TEXT PRIMARY KEY,
+				account_id TEXT NOT NULL,
+				last_used_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_pool_affinity_last_used ON pool_affinity(last_used_at)`,
+			`CREATE TABLE IF NOT EXISTS pool_active_account (
+				provider TEXT PRIMARY KEY,
+				account_id TEXT NOT NULL
+			)`,
+			`CREATE TABLE IF NOT EXISTS pool_thread_bypass (
+				thread_id TEXT PRIMARY KEY,
+				created_at INTEGER NOT NULL
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

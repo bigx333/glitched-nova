@@ -781,6 +781,7 @@ type hydrateSnapshot struct {
 	prefs               *protocol.AppPreferences
 	daemonInfo          *protocol.DaemonInfo
 	usage               *protocol.UsageSummary
+	poolStatus          *protocol.PoolStatus
 	notifications       []protocol.NotificationItem
 	hasNotifs           bool
 	pendingReqs         []protocol.RuntimeRequest
@@ -1062,6 +1063,17 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		res, err := cli.PoolStatus(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.poolStatus = res
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
 		res, err := cli.SettingsNotificationList(c, protocol.SettingsNotifListParams{Limit: 100})
 		if err != nil {
 			return err
@@ -1199,6 +1211,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.daemonInfo != nil {
 			info := *snap.daemonInfo
 			st.DaemonInfo = &info
+		}
+		if snap.poolStatus != nil {
+			st.SetPoolStatus(snap.poolStatus)
 		}
 		if snap.usage != nil {
 			u := *snap.usage
@@ -1782,6 +1797,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		if err == nil && res != nil {
 			u := *res
 			r.backend.dispatchUI(r.state, func() { r.state.Usage = &u })
+		}
+
+	case protocol.TableAccountPool:
+		if res, err := cli.PoolStatus(ctx); err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.SetPoolStatus(res) })
 		}
 
 	case protocol.TableNotifications:

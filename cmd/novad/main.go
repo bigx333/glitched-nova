@@ -23,6 +23,7 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/poolcli"
 	"glitched-nova/internal/protocol"
 )
 
@@ -72,6 +73,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return runStop(args[1:], stdout, stderr)
 	case "pair":
 		return runPair(args[1:], stdout, stderr)
+	case "pool":
+		return runPool(args[1:], stdin, stdout, stderr)
 	case "mcp":
 		return runMCP(args[1:], stdin, stdout, stderr)
 	case "browser-mcp":
@@ -99,6 +102,7 @@ Usage:
   novad status   [--data-dir D] [--dev] [--json]              Probe running daemon status
   novad stop     [--data-dir D] [--dev]                       Stop running daemon
   novad pair     [--data-dir D] [--ttl 10m] [--dev] [--json]  Generate a one-time pairing code
+  novad pool     <status|account|routing|config|bypass|token>  Manage the Claude/Codex account pool (novad pool --help)
   novad mcp         [--data-dir D] --thread T [--project P]     Run stdio MCP JSON-RPC 2.0 server
   novad browser-mcp -dir D [-thread T]                          Run stdio MCP bridge for Nova browser pane
   novad version                                               Print version, build ID, and protocol version
@@ -111,6 +115,12 @@ Daemon flags:
   --remote-token-env E    Environment variable name for static bearer token (default NOVA_REMOTE_TOKEN)
   --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 28481)
 `, appVersion, protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
+}
+
+func runPool(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return poolcli.Run(ctx, "novad", args, poolcli.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, Dial: poolcli.DialDaemon})
 }
 
 func resolveCLIPaths(dataDir string, port int, dev bool) (lifecycle.Paths, error) {
