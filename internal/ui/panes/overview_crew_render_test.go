@@ -308,3 +308,37 @@ func TestOverviewCrewCardClearsWaitingOnAnswer(t *testing.T) {
 		t.Fatalf("answered crew member still shown waiting; texts=%q", tt.Texts())
 	}
 }
+
+// With the shared roster present (the sidebar's sync keeps it fresh), the
+// Overview must not fetch captain.crewList itself.
+func TestOverviewSkipsItsOwnCrewFetchWhenTheSharedRosterExists(t *testing.T) {
+	crew := protocol.Thread{
+		ID: "thr_7d8674b9", Kind: protocol.ThreadKindSubagent, CaptainID: "thr_cap", ParentThreadID: "thr_cap",
+		Title: "OK-215: fix deferred minors (no push)", Status: protocol.ThreadStatusWorking,
+	}
+	be := &crewBackend{crew: []protocol.Thread{crew}}
+	st, tid := crewCaptainState(be)
+	st.Captains = []protocol.Thread{st.Threads[0]}
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{tid: {crew}}, st.NextRosterGen())
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	tt.SetDark(true)
+	pump(tt, func() bool { return tt.HasText(crew.Title) })
+	for range 5 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	st.ThreadsSeq++ // a threads hint: the pane refetches its children
+	st.Touch(state.DomainThreads)
+	pump(tt, func() bool { return false })
+	be.mu.Lock()
+	calls := be.calls
+	be.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("Overview fetched captain.crewList %d times despite the shared roster", calls)
+	}
+	if !tt.HasText(crew.Title) || tt.HasText("Loading crew…") {
+		t.Fatalf("crew card should show the shared roster; texts=%q", tt.Texts())
+	}
+}

@@ -756,6 +756,8 @@ type hydrateSnapshot struct {
 	hasTags       bool
 	captains      []protocol.Thread
 	hasCaptains   bool
+	rosterTargets []rosterTarget
+	captainsEpoch uint64
 	issues        []protocol.Issue
 	hasIssues     bool
 	issueStates   []protocol.IssueState
@@ -889,12 +891,16 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		epoch := st.HubEpoch()
 		res, err := cli.CaptainList(c)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		snap.captains = res.Captains
+		// Copied before the list reaches the UI, which edits it in place.
+		snap.rosterTargets = rosterTargets(res.Captains)
+		snap.captainsEpoch = epoch
 		snap.hasCaptains = true
 		mu.Unlock()
 		return nil
@@ -1219,8 +1225,12 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 	// Rosters follow in their own dispatch so a slow host never delays the
 	// first paint.
+	// A (re)connect hydrate also forgets back-offs: the host may be back or
+	// upgraded.
 	if snap.hasCaptains {
-		b.rosterSyncFor(st).trigger(snap.captains)
+		rs := b.rosterSyncFor(st)
+		rs.resetBackoffs()
+		rs.trigger(snap.rosterTargets, snap.captainsEpoch)
 	}
 
 	return nil
@@ -1624,8 +1634,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 				r.backend.syncTray()
 			})
 		}
+		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
-			r.backend.rosterSyncFor(r.state).trigger(caps.Captains)
+			// Copy what the sweep needs before the list reaches the UI.
+			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Captains = caps.Captains
 				r.state.SyncPendingThreadFlags()

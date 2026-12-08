@@ -254,6 +254,8 @@ type AppState struct {
 
 	// rosterGen numbers crew roster fetches (NextRosterGen).
 	rosterGen atomic.Uint64
+	// hubEpoch counts hub switches (HubEpoch).
+	hubEpoch atomic.Uint64
 	// requestsSeq numbers runtime-request changes (RequestsSeq);
 	// requestsChangedAt holds, per thread, the sequence of its last change.
 	requestsSeq       atomic.Uint64
@@ -2747,6 +2749,14 @@ func (s *AppState) noteRequestsChanged(threadID string) {
 	}
 	s.requestsChangedAt[threadID] = s.requestsSeq.Add(1)
 }
+
+// HubEpoch counts hub switches. Safe from any goroutine; background fetches
+// take it first so results from the previous hub can be told apart.
+func (s *AppState) HubEpoch() uint64 { return s.hubEpoch.Load() }
+
+// NoteRequestsChanged records a local change to threadID's runtime requests
+// (e.g. an in-app answer), so an older pending-request snapshot leaves it be.
+func (s *AppState) NoteRequestsChanged(threadID string) { s.noteRequestsChanged(threadID) }
 
 // RequestsSeq returns the runtime-request change sequence. Safe from any
 // goroutine; take it before fetching a pending-request snapshot.

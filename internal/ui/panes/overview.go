@@ -89,6 +89,10 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 			os.loading = true
 			backend := st.Backend
 			seq := st.ThreadsSeq
+			// The shared roster (kept fresh by the backend's roster sync) makes
+			// the pane's own crew fetch redundant.
+			_, sharedRoster := st.CaptainRosters[threadID]
+			fetchCrew := isCaptain && !sharedRoster
 			go func() {
 				// Separate deadlines so a slow children call can't starve the crew call.
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -97,7 +101,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				cancel()
 				var crewRes protocol.ThreadListResult
 				var crewErr error
-				if isCaptain {
+				if fetchCrew {
 					crewCtx, crewCancel := context.WithTimeout(context.Background(), 15*time.Second)
 					crewErr = backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes)
 					crewCancel()
@@ -109,7 +113,11 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 					if err == nil {
 						os.remoteChildren = res.Children
 					}
-					if isCaptain {
+					switch {
+					case isCaptain && !fetchCrew:
+						os.crewLoaded = true
+						os.crewErr = ""
+					case isCaptain:
 						if crewErr != nil {
 							os.crewErr = crewErr.Error()
 						} else {

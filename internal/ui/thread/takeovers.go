@@ -1001,6 +1001,7 @@ func resolveRuntimeRequest(
 		}
 	}
 	st.ActiveRequests[threadID] = reqs
+	st.NoteRequestsChanged(threadID)
 
 	hasPending := len(st.PendingRequestsFor(threadID)) > 0
 	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {

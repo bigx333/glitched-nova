@@ -1,6 +1,8 @@
 package thread
 
 import (
+	"time"
+
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -22,5 +24,24 @@ func TestResolveRuntimeRequestClearsEveryThreadCopy(t *testing.T) {
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
 			t.Fatalf("%s copy still needs you: %+v", name, th)
 		}
+	}
+}
+
+// A reconnect snapshot fetched before an in-app answer (and applied later
+// than the 5s resurrect guard) must not bring the card back.
+func TestInAppAnswerOutranksAnOlderPendingSnapshot(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "t", Status: protocol.ThreadStatusWaiting, NeedsAttention: true}}
+	pending := protocol.RuntimeRequest{ID: "r1", ThreadID: "t", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending}
+	st.ActiveRequests["t"] = []protocol.RuntimeRequest{pending}
+
+	token := st.RequestsSeq() // hydrate fetches request.list here
+	resolveRuntimeRequest(st, "t", "r1", protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{})
+	aged := time.Now().Add(-10 * time.Second) // the snapshot lands well after the answer
+	st.ActiveRequests["t"][0].ResolvedAt = &aged
+
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{pending}, token)
+	if n := len(st.PendingRequestsFor("t")); n != 0 {
+		t.Fatalf("older snapshot resurrected the answered card: pending=%d", n)
 	}
 }
