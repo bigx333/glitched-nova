@@ -859,6 +859,18 @@ type ProviderInfo struct {
 	CheckedAt     *time.Time           `json:"checkedAt,omitempty"`
 }
 
+// ProviderCapabilitySummary exposes a compact provider capability and model
+// catalog view for agents and setup workflows.
+type ProviderCapabilitySummary struct {
+	ID            string               `json:"id"`
+	Name          string               `json:"name"`
+	Available     bool                 `json:"available"`
+	Authenticated bool                 `json:"authenticated"`
+	DefaultModel  string               `json:"defaultModel,omitempty"`
+	Models        []ModelInfo          `json:"models,omitempty"`
+	Capabilities  ProviderCapabilities `json:"capabilities"`
+}
+
 // ImportCandidate describes a local Claude Code or Codex session available for import.
 type ImportCandidate struct {
 	ID            string    `json:"id"`
@@ -1216,16 +1228,17 @@ type MemoryTopic struct {
 
 // Skill describes a discovered or installed agent skill (SKILL.md).
 type Skill struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Scope       string   `json:"scope"` // "global" | "project" | "drive" | "catalog"
-	ProjectID   string   `json:"projectId,omitempty"`
-	SourcePath  string   `json:"sourcePath,omitempty"`
-	Globs       []string `json:"globs,omitempty"`
-	AlwaysApply bool     `json:"alwaysApply,omitempty"`
-	Enabled     bool     `json:"enabled"`
-	Content     string   `json:"content,omitempty"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Description            string   `json:"description,omitempty"`
+	Scope                  string   `json:"scope"` // "global" | "project" | "drive" | "catalog" | "pstack"
+	ProjectID              string   `json:"projectId,omitempty"`
+	SourcePath             string   `json:"sourcePath,omitempty"`
+	Globs                  []string `json:"globs,omitempty"`
+	AlwaysApply            bool     `json:"alwaysApply,omitempty"`
+	DisableModelInvocation bool     `json:"disableModelInvocation,omitempty"`
+	Enabled                bool     `json:"enabled"`
+	Content                string   `json:"content,omitempty"`
 }
 
 // SkillLockEntry records one installed skill entry in skills-lock.json (version 2).
@@ -1266,6 +1279,41 @@ type SkillUpdateInfo struct {
 	InstalledCommit string `json:"installedCommit,omitempty"`
 	LatestCommit    string `json:"latestCommit,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable"`
+}
+
+// PstackManifest describes a published pstack release bundle.
+type PstackManifest struct {
+	Version        string `json:"version,omitempty"`
+	UpstreamSHA    string `json:"upstreamSha,omitempty"`
+	MinNovaVersion string `json:"minNovaVersion,omitempty"`
+	PublishedAt    string `json:"publishedAt,omitempty"`
+	TarballURL     string `json:"tarballUrl,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+	SkillCount     int    `json:"skillCount,omitempty"`
+}
+
+// PstackStatus reports the local installation, configuration, and update state
+// of Nova's managed pstack bundle.
+type PstackStatus struct {
+	Enabled          bool       `json:"enabled"`
+	AutoUpdate       bool       `json:"autoUpdate"`
+	Repo             string     `json:"repo,omitempty"`
+	Installed        bool       `json:"installed"`
+	InstalledVersion string     `json:"installedVersion,omitempty"`
+	UpstreamSHA      string     `json:"upstreamSha,omitempty"`
+	SkillCount       int        `json:"skillCount,omitempty"`
+	PackDir          string     `json:"packDir,omitempty"`
+	SkillsDir        string     `json:"skillsDir,omitempty"`
+	AgentsDir        string     `json:"agentsDir,omitempty"`
+	ModelsPath       string     `json:"modelsPath,omitempty"`
+	ModelsSheet      string     `json:"modelsSheet,omitempty"`
+	LatestVersion    string     `json:"latestVersion,omitempty"`
+	LatestURL        string     `json:"latestUrl,omitempty"`
+	MinNovaVersion   string     `json:"minNovaVersion,omitempty"`
+	UpdateAvailable  bool       `json:"updateAvailable,omitempty"`
+	Compatible       bool       `json:"compatible"`
+	LastCheckedAt    *time.Time `json:"lastCheckedAt,omitempty"`
+	LastError        string     `json:"lastError,omitempty"`
 }
 
 // MCPTransport identifies how Nova connects to an MCP server.
@@ -1412,6 +1460,11 @@ type AppPreferences struct {
 
 	// Issue tracker prefix
 	IssuePrefix string `json:"issuePrefix"`
+
+	// Managed pstack bundle
+	PstackEnabled    bool   `json:"pstackEnabled,omitempty"`
+	PstackAutoUpdate bool   `json:"pstackAutoUpdate,omitempty"`
+	PstackRepo       string `json:"pstackRepo,omitempty"`
 }
 
 // DefaultCaptainRolePrompt is the default system prompt appended for persistent

@@ -1851,6 +1851,7 @@ func isPassiveRemoteMethod(method string) bool {
 		protocol.MethodRequestList,
 		protocol.MethodProviderList,
 		protocol.MethodProviderModels,
+		protocol.MethodProviderCapabilities,
 		protocol.MethodProviderCheckUpdates,
 		protocol.MethodProviderRateLimits,
 		protocol.MethodPortsList,
