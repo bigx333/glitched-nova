@@ -899,3 +899,384 @@ func TestConcurrentSameSessionAffinityRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func (f *fixture) setRoutingMode(mode protocol.PoolRoutingMode) {
+	f.t.Helper()
+	if _, err := f.svc.UpdateConfig(f.ctx, protocol.PoolConfigUpdate{RoutingMode: &mode}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) setQuota(id string, fn func(*protocol.PoolQuota)) {
+	f.svc.hub.updateQuota(f.ctx, id, func(q protocol.PoolQuota) protocol.PoolQuota {
+		fn(&q)
+		return q
+	})
+}
+
+func claudeTurn(model, session, parent string) string {
+	user, _ := json.Marshal(map[string]string{
+		"account_uuid": "invalid-account-uuid", "device_id": "device", "parent_session_id": parent, "session_id": session,
+	})
+	body, _ := json.Marshal(map[string]any{"model": model, "metadata": map[string]string{"user_id": string(user)}})
+	return string(body)
+}
+
+// sendTurn sends one turn of conversation id, optionally as a subagent of
+// parent, and returns the account that served it.
+func (f *fixture) sendTurn(provider protocol.PoolProvider, id, parent string) string {
+	f.t.Helper()
+	if provider == protocol.PoolProviderClaude {
+		return f.sendOK(provider, claudeTurn("claude-fable-5", id, parent), nil)
+	}
+	hdr := map[string]string{"thread-id": id}
+	if parent != "" {
+		hdr["x-codex-parent-thread-id"] = parent
+	}
+	return f.sendOK(provider, "{}", hdr)
+}
+
+func echoAccount(w http.ResponseWriter, _ *http.Request, key string) {
+	writeJSON(w, 200, nil, map[string]string{"account": key})
+}
+
+func TestLoadBalanceSpreadsNewConversationsAndKeepsThemSticky(t *testing.T) {
+	for _, provider := range providers {
+		t.Run(string(provider), func(t *testing.T) {
+			f := newFixture(t, echoAccount, nil)
+			f.addAccounts(provider, "sk-first", "sk-second", "sk-third")
+			f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+			var got []string
+			for _, id := range []string{"a", "b", "c", "a", "b", "c", "d", "d"} {
+				got = append(got, f.sendTurn(provider, id, ""))
+			}
+			want := []string{"sk-first", "sk-second", "sk-third", "sk-first", "sk-second", "sk-third", "sk-first", "sk-first"}
+			if !slices.Equal(got, want) {
+				t.Fatalf("served\n got %v\nwant %v", got, want)
+			}
+		})
+	}
+}
+
+func TestLoadBalanceSpreadsSubagentsInsteadOfInheritingParent(t *testing.T) {
+	for _, provider := range providers {
+		t.Run(string(provider), func(t *testing.T) {
+			f := newFixture(t, echoAccount, nil)
+			f.addAccounts(provider, "sk-first", "sk-second", "sk-third")
+			f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+			got := []string{
+				f.sendTurn(provider, "main", ""),
+				f.sendTurn(provider, "sub-1", "main"),
+				f.sendTurn(provider, "sub-2", "main"),
+				f.sendTurn(provider, "sub-1", "main"),
+				f.sendTurn(provider, "main", ""),
+			}
+			want := []string{"sk-first", "sk-second", "sk-third", "sk-second", "sk-first"}
+			if !slices.Equal(got, want) {
+				t.Fatalf("served\n got %v\nwant %v", got, want)
+			}
+		})
+	}
+}
+
+func TestLoadBalancePrefersFewerInFlightRequests(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request, key string) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "slow") {
+			entered <- struct{}{}
+			<-release
+		}
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	f.addAccounts(protocol.PoolProviderClaude, "sk-first", "sk-second")
+	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+
+	slow := make(chan string, 1)
+	go func() {
+		resp := f.post(protocol.PoolProviderClaude, claudeTurn("claude-fable-5", "slow", ""), nil)
+		defer resp.Body.Close()
+		var out struct{ Account string }
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		slow <- out.Account
+	}()
+	<-entered
+	if got := f.sendTurn(protocol.PoolProviderClaude, "b", ""); got != "sk-second" {
+		t.Fatalf("b served by %s, want sk-second", got)
+	}
+	// sk-first is least recently picked, but its slow request is in flight.
+	if got := f.sendTurn(protocol.PoolProviderClaude, "c", ""); got != "sk-second" {
+		t.Fatalf("c served by %s while sk-first is busy, want sk-second", got)
+	}
+	close(release)
+	if got := <-slow; got != "sk-first" {
+		t.Fatalf("slow served by %s", got)
+	}
+	if got := f.sendTurn(protocol.PoolProviderClaude, "d", ""); got != "sk-first" {
+		t.Fatalf("d served by %s after sk-first went idle, want sk-first", got)
+	}
+}
+
+func TestLoadBalanceConcurrentNewConversationsSpread(t *testing.T) {
+	f := newFixture(t, echoAccount, nil)
+	f.addAccounts(protocol.PoolProviderClaude, "sk-first", "sk-second", "sk-third")
+	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+	served := make([]string, 9)
+	var wg sync.WaitGroup
+	for i := range served {
+		wg.Go(func() { served[i] = f.sendTurn(protocol.PoolProviderClaude, fmt.Sprintf("conv-%d", i), "") })
+	}
+	wg.Wait()
+	counts := map[string]int{}
+	for _, a := range served {
+		counts[a]++
+	}
+	// In-flight counts lag selection, so exact shares vary; every account
+	// still serves work because an unpicked idle account always ranks first.
+	if len(counts) != 3 {
+		t.Fatalf("counts = %v, want all 3 accounts used", counts)
+	}
+	for i, want := range served {
+		if got := f.sendTurn(protocol.PoolProviderClaude, fmt.Sprintf("conv-%d", i), ""); got != want {
+			t.Fatalf("conv-%d moved from %s to %s", i, want, got)
+		}
+	}
+}
+
+func TestLoadBalancePrefersLowerUtilization(t *testing.T) {
+	f := newFixture(t, echoAccount, nil)
+	accounts := f.addAccounts(protocol.PoolProviderClaude, "sk-first", "sk-second", "sk-third")
+	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+	now := f.now.Load()
+	f.setQuota(accounts[0].ID, func(q *protocol.PoolQuota) {
+		q.FiveHourUtilization, q.FiveHourResetAt = f64(0.7), i64(now+60_000)
+	})
+	f.setQuota(accounts[1].ID, func(q *protocol.PoolQuota) {
+		q.FiveHourUtilization, q.FiveHourResetAt = f64(0.9), i64(now)
+	})
+	f.setQuota(accounts[2].ID, func(q *protocol.PoolQuota) {
+		q.SevenDayUtilization, q.SevenDayResetAt = f64(0.3), i64(now+60_000)
+	})
+	for _, id := range []string{"a", "b"} {
+		if got := f.sendTurn(protocol.PoolProviderClaude, id, ""); got != "sk-second" {
+			t.Fatalf("%s served by %s, want sk-second (expired window ignored)", id, got)
+		}
+	}
+	f.setQuota(accounts[1].ID, func(q *protocol.PoolQuota) { q.FiveHourResetAt = i64(now + 60_000) })
+	if got := f.sendTurn(protocol.PoolProviderClaude, "c", ""); got != "sk-third" {
+		t.Fatalf("c served by %s, want sk-third", got)
+	}
+}
+
+func TestLoadBalancePrefersSubscriptionsOverMeteredKeys(t *testing.T) {
+	imported := 0
+	f := newFixture(t, echoAccount, func(o *ServiceOptions) {
+		o.ImportClaude = func(context.Context) (ImportedClaudeCredentials, error) {
+			imported++
+			return ImportedClaudeCredentials{
+				AccessToken: fmt.Sprintf("oauth-%d", imported), RefreshToken: "refresh",
+				ExpiresAt: i64(startMS + 86400_000), Email: fmt.Sprintf("user-%d@example.com", imported),
+			}, nil
+		}
+	})
+	f.addAccounts(protocol.PoolProviderClaude, "sk-metered")
+	var oauth []protocol.PoolAccountSummary
+	for range 2 {
+		a, err := f.svc.AddAccount(f.ctx, protocol.PoolAccountAddParams{Provider: protocol.PoolProviderClaude, SourceKind: protocol.PoolAccountSourceImport})
+		if err != nil {
+			t.Fatal(err)
+		}
+		oauth = append(oauth, a)
+	}
+	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+	var got []string
+	for _, id := range []string{"a", "b", "c"} {
+		got = append(got, f.sendTurn(protocol.PoolProviderClaude, id, ""))
+	}
+	if want := []string{"oauth-1", "oauth-2", "oauth-1"}; !slices.Equal(got, want) {
+		t.Fatalf("served\n got %v\nwant %v", got, want)
+	}
+	now := f.now.Load()
+	for _, a := range oauth {
+		f.setQuota(a.ID, func(q *protocol.PoolQuota) { q.FiveHourStatus, q.FiveHourResetAt = "rejected", i64(now+60_000) })
+	}
+	if got := f.sendTurn(protocol.PoolProviderClaude, "a", ""); got != "sk-metered" {
+		t.Fatalf("exhausted subscriptions served by %s, want sk-metered", got)
+	}
+	f.now.Add(60_000)
+	if got := f.sendTurn(protocol.PoolProviderClaude, "d", ""); got != "oauth-1" && got != "oauth-2" {
+		t.Fatalf("recovered subscriptions not preferred, served by %s", got)
+	}
+}
+
+func TestLoadBalanceFailsOverAndRebindsSession(t *testing.T) {
+	var mu sync.Mutex
+	mode := map[string]string{}
+	var f *fixture
+	f = newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+		mu.Lock()
+		m := mode[key]
+		mu.Unlock()
+		h := http.Header{}
+		switch m {
+		case "5xx":
+			writeJSON(w, 503, nil, map[string]any{})
+		case "hold":
+			h.Set("Retry-After", "60")
+			writeJSON(w, 429, h, map[string]any{})
+		case "5h":
+			h.Set("anthropic-ratelimit-unified-5h-status", "rejected")
+			h.Set("anthropic-ratelimit-unified-5h-reset", strconv.FormatInt(f.now.Load()/1000+60, 10))
+			writeJSON(w, 429, h, map[string]any{})
+		default:
+			writeJSON(w, 200, nil, map[string]string{"account": key})
+		}
+	}, nil)
+	set := func(key, m string) {
+		mu.Lock()
+		mode[key] = m
+		mu.Unlock()
+	}
+	accounts := f.addAccounts(protocol.PoolProviderClaude, "sk-first", "sk-second", "sk-third")
+	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+	expect := func(model, want string) {
+		t.Helper()
+		if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(model, "main", ""), nil); got != want {
+			t.Fatalf("main (%s) served by %s, want %s", model, got, want)
+		}
+	}
+	const fable, sonnet = "claude-fable-5", "claude-sonnet-5"
+
+	expect(fable, "sk-first")
+	set("sk-first", "5xx")
+	expect(fable, "sk-second")
+	set("sk-first", "")
+	expect(fable, "sk-second")
+
+	set("sk-second", "hold")
+	expect(fable, "sk-third")
+	set("sk-second", "")
+	expect(fable, "sk-third")
+
+	set("sk-third", "5h")
+	expect(fable, "sk-first")
+	set("sk-third", "")
+	expect(fable, "sk-first")
+
+	f.now.Add(61_000)
+	now := f.now.Load()
+	f.setQuota(accounts[0].ID, func(q *protocol.PoolQuota) {
+		q.FamilyWeekly.Set(protocol.PoolFamilyFable, &protocol.PoolFamilyQuota{Utilization: f64(0.99), ResetAt: i64(now + 7*86400_000)})
+	})
+	expect(fable, "sk-second")
+	expect(sonnet, "sk-first")
+
+	want := []string{
+		"sk-first", "sk-first", "sk-second", "sk-second",
+		"sk-second", "sk-third", "sk-third",
+		"sk-third", "sk-first", "sk-first",
+		"sk-second", "sk-first",
+	}
+	if got := f.gotAttempts(); !slices.Equal(got, want) {
+		t.Fatalf("attempts\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestLoadBalanceProvisionalBindingRebindsOnFamilyReject(t *testing.T) {
+	var f *fixture
+	f = newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+		if key == "sk-first" {
+			h := http.Header{}
+			h.Set("anthropic-ratelimit-unified-5h-utilization", "0.10")
+			h.Set("anthropic-ratelimit-unified-5h-reset", strconv.FormatInt(f.now.Load()/1000+3600, 10))
+			h.Set("anthropic-ratelimit-unified-7d-utilization", "0.20")
+			h.Set("anthropic-ratelimit-unified-7d-reset", strconv.FormatInt(f.now.Load()/1000+7*86400, 10))
+			h.Set("anthropic-ratelimit-unified-7d_sonnet-utilization", "1.0")
+			h.Set("anthropic-ratelimit-unified-7d_sonnet-status", "rejected")
+			h.Set("anthropic-ratelimit-unified-7d_sonnet-reset", strconv.FormatInt(f.now.Load()/1000+7*86400, 10))
+			writeJSON(w, 429, h, map[string]any{})
+			return
+		}
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	accounts := f.addAccounts(protocol.PoolProviderClaude, "sk-first", "sk-second", "sk-third")
+	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
+
+	const sonnet, opus = "claude-sonnet-5", "claude-opus-5"
+	if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(sonnet, "fresh", ""), nil); got != "sk-second" {
+		t.Fatalf("turn 1 served by %s, want sk-second", got)
+	}
+	if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(sonnet, "fresh", ""), nil); got != "sk-second" {
+		t.Fatalf("turn 2 served by %s, want sticky sk-second", got)
+	}
+	if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(opus, "fresh", ""), nil); got != "sk-second" {
+		t.Fatalf("turn 3 opus served by %s, want confirmed sk-second", got)
+	}
+
+	now := f.now.Load()
+	f.setQuota(accounts[1].ID, func(q *protocol.PoolQuota) {
+		q.FamilyWeekly.Set(protocol.PoolFamilySonnet, &protocol.PoolFamilyQuota{Utilization: f64(0.99), ResetAt: i64(now + 7*86400_000)})
+	})
+	if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(sonnet, "fresh", ""), nil); got != "sk-third" {
+		t.Fatalf("turn 4 detour served by %s, want sk-third", got)
+	}
+	if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(opus, "fresh", ""), nil); got != "sk-second" {
+		t.Fatalf("turn 5 opus after confirmed detour served by %s, want sk-second", got)
+	}
+}
+
+func TestSequentialExpiredBindingDoesNotPinHeldActiveAccount(t *testing.T) {
+	var mu sync.Mutex
+	holds := map[string]string{}
+	f := newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+		mu.Lock()
+		retryAfter := holds[key]
+		mu.Unlock()
+		if retryAfter != "" {
+			writeJSON(w, 429, http.Header{"Retry-After": {retryAfter}}, map[string]any{})
+			return
+		}
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	accounts := f.addAccounts(protocol.PoolProviderClaude, "sk-first", "sk-second")
+
+	if _, err := f.svc.DisableAccount(f.ctx, accounts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.sendTurn(protocol.PoolProviderClaude, "s1", ""); got != "sk-second" {
+		t.Fatalf("seed s1 served by %s, want sk-second", got)
+	}
+	if _, err := f.svc.EnableAccount(f.ctx, accounts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.DisableAccount(f.ctx, accounts[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.sendTurn(protocol.PoolProviderClaude, "other", ""); got != "sk-first" {
+		t.Fatalf("seed active served by %s, want sk-first", got)
+	}
+	if _, err := f.svc.EnableAccount(f.ctx, accounts[1].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	f.now.Add(affinityIdleTTLMS + 1000)
+	mu.Lock()
+	holds["sk-first"] = "60"
+	holds["sk-second"] = "30"
+	mu.Unlock()
+	resp := f.post(protocol.PoolProviderClaude, claudeTurn("claude-sonnet-5", "s1", ""), nil)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 429 {
+		t.Fatalf("both held status = %d, want 429", resp.StatusCode)
+	}
+
+	f.now.Add(35_000)
+	mu.Lock()
+	delete(holds, "sk-second")
+	mu.Unlock()
+	if got := f.sendTurn(protocol.PoolProviderClaude, "s1", ""); got != "sk-second" {
+		t.Fatalf("retry after B recovered served by %s, want sk-second", got)
+	}
+}

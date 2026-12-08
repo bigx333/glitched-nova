@@ -649,6 +649,26 @@ func GoverningWeeklyResetAt(q protocol.PoolQuota, family protocol.PoolModelFamil
 	return nil
 }
 
+// EffectiveUtilization returns the highest utilization across every unexpired
+// window that family draws from, or 0 when none is known.
+func EffectiveUtilization(q protocol.PoolQuota, family protocol.PoolModelFamily, nowMS int64) float64 {
+	highest := 0.0
+	include := func(util *float64, resetAt *int64) {
+		if util != nil && (resetAt == nil || *resetAt > nowMS) {
+			highest = max(highest, *util)
+		}
+	}
+	include(q.FiveHourUtilization, q.FiveHourResetAt)
+	include(q.SevenDayUtilization, q.SevenDayResetAt)
+	if fq := q.FamilyWeekly.Get(family); fq != nil {
+		include(fq.Utilization, fq.ResetAt)
+	}
+	for _, w := range q.LimitWindows {
+		include(w.Utilization, w.ResetAt)
+	}
+	return highest
+}
+
 // AccountStatus derives the router's view of one account.
 func AccountStatus(a protocol.PoolAccount, q protocol.PoolQuota, threshold float64, nowMS int64) protocol.PoolAccountStatus {
 	switch {

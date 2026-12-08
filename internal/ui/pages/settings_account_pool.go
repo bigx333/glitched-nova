@@ -211,12 +211,14 @@ func poolRefreshAll(st *state.AppState, ps *accountPoolState) {
 
 func (p *Pages) renderPoolPolicyCard(st *state.AppState, ps *accountPoolState, pal *ui.Memo[theme.Palette]) {
 	setBox("pool-policy-card").Children(func() {
-		setBoxHeader("Routing mode", "Pooled Claude and Codex traffic goes to one ready account at a time. When an account runs out, the next one takes over.", nil)
+		setBoxHeader("Routing mode", "Choose how pooled Claude and Codex traffic picks among ready accounts. When an account runs out, another one takes over.", nil)
 		ui.Row().Key("pool-mode-row").Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
 			poolModeTile(st, ps, pal, "pool-mode-sequential", protocol.PoolRoutingSequential, "Sequential",
 				"Uses accounts in priority order. A conversation stays on its account until that account runs out.")
 			poolModeTile(st, ps, pal, "pool-mode-weekly-reset", protocol.PoolRoutingWeeklyReset, "Weekly reset",
 				"Prefers the usable account whose weekly quota resets soonest, so quota that would expire is spent first. Returns to it when shorter limits clear.")
+			poolModeTile(st, ps, pal, "pool-mode-load-balance", protocol.PoolRoutingLoadBalance, "Load balance",
+				"Spreads new conversations across accounts by active load and remaining quota. Keeps each conversation sticky until failover.")
 		})
 
 		ui.Dynamic(func() {
@@ -283,7 +285,7 @@ func poolModeTile(st *state.AppState, ps *accountPoolState, pal *ui.Memo[theme.P
 	ui.ButtonBase().Key(key).
 		Label(title).
 		Style(
-			style.Grow(1), style.Basis(240), style.Padding(theme.Space12), style.Gap(theme.Space4),
+			style.Grow(1), style.Basis(200), style.Padding(theme.Space12), style.Gap(theme.Space4),
 			style.Radius(theme.RowRadius), style.Cursor(style.CursorPointer),
 			style.BorderWidth(1),
 			style.BorderColor(func() style.Color {

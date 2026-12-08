@@ -531,6 +531,13 @@ func TestConfig(t *testing.T) {
 	if !strings.Contains(h.stdout.String(), "routingMode: weekly-reset") {
 		t.Fatalf("out = %q", h.stdout.String())
 	}
+	if err := h.run(t, "config", "set", "routingMode", "load-balance"); err != nil {
+		t.Fatal(err)
+	}
+	u = h.fake.last().params.(protocol.PoolConfigUpdate)
+	if u.RoutingMode == nil || *u.RoutingMode != protocol.PoolRoutingLoadBalance {
+		t.Fatalf("update = %+v", u)
+	}
 }
 
 func TestParseConfigUpdate(t *testing.T) {

@@ -46,6 +46,7 @@ type affinityBinding struct {
 	key        string
 	accountID  string
 	lastUsedAt int64
+	confirmed  bool
 }
 
 type activeAccount struct{ accountID string }
@@ -144,6 +145,8 @@ type Hub struct {
 	active           map[protocol.PoolProvider]*activeAccount
 	usageRefreshes   map[string]chan struct{}
 	lastUsageRefresh map[string]int64
+	pickSeq          uint64
+	lastPicked       map[string]uint64
 }
 
 func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolProvider]providerAdapter, client *http.Client, now func() int64) *Hub {
@@ -159,7 +162,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 		flights: map[string]*secretFlight{}, backoffs: map[string]*refreshBackoff{},
 		pacing: map[string]*pacingFlight{}, affinity: map[string]*list.Element{}, affinityOrder: list.New(),
 		active: map[protocol.PoolProvider]*activeAccount{}, usageRefreshes: map[string]chan struct{}{},
-		lastUsageRefresh: map[string]int64{},
+		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{},
 	}
 }
 
@@ -177,7 +180,7 @@ func (h *Hub) start(ctx context.Context) error {
 	h.affinity = map[string]*list.Element{}
 	h.affinityOrder = list.New()
 	for _, b := range bindings {
-		h.affinity[b.Key] = h.affinityOrder.PushBack(&affinityBinding{key: b.Key, accountID: b.AccountID, lastUsedAt: b.LastUsedAt})
+		h.affinity[b.Key] = h.affinityOrder.PushBack(&affinityBinding{key: b.Key, accountID: b.AccountID, lastUsedAt: b.LastUsedAt, confirmed: true})
 	}
 	h.active = map[protocol.PoolProvider]*activeAccount{}
 	for p, id := range active {
@@ -300,6 +303,7 @@ func (h *Hub) removeAccount(ctx context.Context, id string) (bool, error) {
 		delete(h.backoffs, id)
 		delete(h.pacing, id)
 		delete(h.lastUsageRefresh, id)
+		delete(h.lastPicked, id)
 		for k, el := range h.affinity {
 			if el.Value.(*affinityBinding).accountID == id {
 				h.affinityOrder.Remove(el)
@@ -925,6 +929,41 @@ func (h *Hub) affinitySetLocked(key string, b *affinityBinding) {
 	h.affinity[key] = h.affinityOrder.PushBack(b)
 }
 
+func (h *Hub) bindAffinityLocked(key string, binding *affinityBinding, boundID, selectedID string, now int64) (*affinityBinding, []string) {
+	if key != "" && binding == nil {
+		binding = &affinityBinding{accountID: selectedID, lastUsedAt: now}
+		h.affinitySetLocked(key, binding)
+	} else if binding != nil && boundID != "" && binding.accountID == selectedID {
+		binding.lastUsedAt = now
+		h.affinitySetLocked(key, binding)
+	}
+	var evicted []string
+	for h.affinityOrder.Len() > h.maxAffinity {
+		oldest := h.affinityOrder.Remove(h.affinityOrder.Front()).(*affinityBinding)
+		delete(h.affinity, oldest.key)
+		evicted = append(evicted, oldest.key)
+	}
+	return binding, evicted
+}
+
+func (h *Hub) deleteAffinityKeys(ctx context.Context, keys []string) {
+	for _, k := range keys {
+		_ = h.store.DeletePoolAffinityBinding(context.WithoutCancel(ctx), k)
+	}
+}
+
+func findCandidate(list []*candidate, id string) *candidate {
+	if id == "" {
+		return nil
+	}
+	for _, c := range list {
+		if c.account.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
 func (h *Hub) selectAccount(
 	ctx context.Context,
 	provider protocol.PoolProvider,
@@ -977,7 +1016,8 @@ func (h *Hub) selectAccount(
 		}
 	}
 
-	if cfg.RoutingMode == protocol.PoolRoutingWeeklyReset {
+	switch cfg.RoutingMode {
+	case protocol.PoolRoutingWeeklyReset:
 		weeklyReset := func(c *candidate) int64 {
 			if r := GoverningWeeklyResetAt(c.quota, family); r != nil {
 				return *r
@@ -989,18 +1029,8 @@ func (h *Hub) selectAccount(
 			return nil, nil
 		}
 		return &selection{candidate: *candidates[0], accept: func() {}}, nil
-	}
-
-	find := func(list []*candidate, id string) *candidate {
-		if id == "" {
-			return nil
-		}
-		for _, c := range list {
-			if c.account.ID == id {
-				return c
-			}
-		}
-		return nil
+	case protocol.PoolRoutingLoadBalance:
+		return h.selectLoadBalanced(ctx, family, key, now, available, eligible, candidates, attempted, unattemptedID, routing), nil
 	}
 
 	h.mu.Lock()
@@ -1009,17 +1039,17 @@ func (h *Hub) selectAccount(
 	if binding != nil && now-binding.lastUsedAt < affinityIdleTTLMS {
 		boundID = binding.accountID
 	}
-	bound := find(eligible, boundID)
+	bound := findCandidate(eligible, boundID)
 	var inherited *candidate
 	if bound == nil && parentKey != "" {
 		if parent := h.affinityGetLocked(parentKey); parent != nil && now-parent.lastUsedAt < affinityIdleTTLMS {
-			inherited = find(unattempted, parent.accountID)
+			inherited = findCandidate(unattempted, parent.accountID)
 		}
 	}
 	active := h.active[provider]
 	var activeCand *candidate
 	if active != nil {
-		activeCand = find(eligible, active.accountID)
+		activeCand = findCandidate(eligible, active.accountID)
 	}
 	anchor := previous
 	if anchor == "" {
@@ -1037,7 +1067,7 @@ func (h *Hub) selectAccount(
 	}
 	var next *candidate
 	for _, a := range append(append([]protocol.PoolAccount{}, accounts[anchorIndex+1:]...), accounts[:anchorIndex+1]...) {
-		if next = find(candidates, a.ID); next != nil {
+		if next = findCandidate(candidates, a.ID); next != nil {
 			break
 		}
 	}
@@ -1058,25 +1088,15 @@ func (h *Hub) selectAccount(
 	}
 	selectedID := selected.account.ID
 	if routing.active == nil {
-		routing.pinnedID = boundID
+		if binding != nil && boundID != "" && binding.confirmed {
+			routing.pinnedID = boundID
+		}
 		if routing.pinnedID == "" && inherited != nil {
 			routing.pinnedID = inherited.account.ID
 		}
 	}
-	if key != "" && binding == nil {
-		binding = &affinityBinding{accountID: selectedID, lastUsedAt: now}
-		h.affinitySetLocked(key, binding)
-	}
-	if binding != nil && binding.accountID == selectedID {
-		binding.lastUsedAt = now
-		h.affinitySetLocked(key, binding)
-	}
-	var evicted []string
-	for h.affinityOrder.Len() > h.maxAffinity {
-		oldest := h.affinityOrder.Remove(h.affinityOrder.Front()).(*affinityBinding)
-		delete(h.affinity, oldest.key)
-		evicted = append(evicted, oldest.key)
-	}
+	binding, evicted := h.bindAffinityLocked(key, binding, boundID, selectedID, now)
+	bindingConfirmed := binding != nil && boundID != "" && binding.confirmed
 	if active == nil {
 		active = &activeAccount{accountID: selectedID}
 		h.active[provider] = active
@@ -1088,12 +1108,10 @@ func (h *Hub) selectAccount(
 		routing.active = active
 	}
 	h.mu.Unlock()
-	for _, k := range evicted {
-		_ = h.store.DeletePoolAffinityBinding(context.WithoutCancel(ctx), k)
-	}
+	h.deleteAffinityKeys(ctx, evicted)
 
-	familyDetour := func(id string) bool { return find(available, id) != nil && find(eligible, id) == nil }
-	rebind := key != "" && !familyDetour(boundID) &&
+	familyDetour := func(id string) bool { return findCandidate(available, id) != nil && findCandidate(eligible, id) == nil }
+	rebind := key != "" && !(bindingConfirmed && familyDetour(boundID)) &&
 		(bound == nil || bound.account.ID == selectedID || (binding == routing.binding && attempted[bound.account.ID]))
 	advance := !familyDetour(active.accountID) &&
 		(activeCand == nil || active.accountID == selectedID || (active == routing.active && attempted[active.accountID]))
@@ -1105,7 +1123,7 @@ func (h *Hub) selectAccount(
 			h.mu.Lock()
 			var accepted bool
 			if rebind && h.affinityGetLocked(key) == binding {
-				h.affinitySetLocked(key, &affinityBinding{accountID: selectedID, lastUsedAt: h.now()})
+				h.affinitySetLocked(key, &affinityBinding{accountID: selectedID, lastUsedAt: h.now(), confirmed: true})
 				accepted = true
 			}
 			advanced := advance && h.active[provider] == active
@@ -1121,6 +1139,103 @@ func (h *Hub) selectAccount(
 			}
 		},
 	}, nil
+}
+
+func (h *Hub) selectLoadBalanced(
+	ctx context.Context,
+	family protocol.PoolModelFamily,
+	key string,
+	now int64,
+	available, eligible, candidates []*candidate,
+	attempted map[string]bool,
+	unattemptedID func(string) bool,
+	routing *routingAttempt,
+) *selection {
+	h.mu.Lock()
+	binding := h.affinityGetLocked(key)
+	boundID := ""
+	if binding != nil && now-binding.lastUsedAt < affinityIdleTTLMS {
+		boundID = binding.accountID
+	}
+	bound := findCandidate(eligible, boundID)
+	selected := bound
+	if bound == nil || !unattemptedID(bound.account.ID) {
+		selected = h.leastLoadedLocked(candidates, family, now)
+	}
+	if selected == nil {
+		h.mu.Unlock()
+		return nil
+	}
+	selectedID := selected.account.ID
+	h.pickSeq++
+	h.lastPicked[selectedID] = h.pickSeq
+	binding, evicted := h.bindAffinityLocked(key, binding, boundID, selectedID, now)
+	bindingConfirmed := binding != nil && boundID != "" && binding.confirmed
+	if routing.binding == nil {
+		routing.binding = binding
+	}
+	h.mu.Unlock()
+	h.deleteAffinityKeys(ctx, evicted)
+
+	familyDetour := bindingConfirmed && findCandidate(available, boundID) != nil && bound == nil
+	rebind := key != "" && !familyDetour &&
+		(bound == nil || bound.account.ID == selectedID || (binding == routing.binding && attempted[bound.account.ID]))
+	persistCtx := context.WithoutCancel(ctx)
+	return &selection{
+		candidate: *selected,
+		accept: func() {
+			h.mu.Lock()
+			accepted := rebind && h.affinityGetLocked(key) == binding
+			if accepted {
+				h.affinitySetLocked(key, &affinityBinding{accountID: selectedID, lastUsedAt: h.now(), confirmed: true})
+			}
+			h.mu.Unlock()
+			if accepted {
+				h.persistAffinity(persistCtx, key)
+			}
+		},
+	}
+}
+
+func (h *Hub) leastLoadedLocked(candidates []*candidate, family protocol.PoolModelFamily, now int64) *candidate {
+	if len(candidates) == 0 {
+		return nil
+	}
+	type rank struct {
+		metered     bool
+		inFlight    int
+		utilization float64
+		lastPicked  uint64
+		lastUsedAt  int64
+	}
+	ranks := make(map[*candidate]rank, len(candidates))
+	for _, c := range candidates {
+		r := rank{
+			metered:     c.account.Kind == protocol.PoolAccountKindAPIKey,
+			inFlight:    h.inFlight[c.account.ID],
+			utilization: EffectiveUtilization(c.quota, family, now),
+			lastPicked:  h.lastPicked[c.account.ID],
+		}
+		if c.account.LastUsedAt != nil {
+			r.lastUsedAt = *c.account.LastUsedAt
+		}
+		ranks[c] = r
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := ranks[candidates[i]], ranks[candidates[j]]
+		switch {
+		case a.metered != b.metered:
+			return !a.metered
+		case a.inFlight != b.inFlight:
+			return a.inFlight < b.inFlight
+		case a.utilization != b.utilization:
+			return a.utilization < b.utilization
+		case a.lastPicked != b.lastPicked:
+			return a.lastPicked < b.lastPicked
+		}
+		return a.lastUsedAt < b.lastUsedAt
+	})
+	return candidates[0]
 }
 
 func (h *Hub) freshSecret(ctx context.Context, account protocol.PoolAccount, adapter providerAdapter, use secretUse) (AccountSecret, error) {

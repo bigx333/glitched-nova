@@ -438,7 +438,7 @@ func settingsSectionSubtitle(section string) string {
 	case "models":
 		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
 	case "accounts":
-		return "Pool several Claude and Codex accounts, order their failover, and route by weekly reset."
+		return "Pool several Claude and Codex accounts, order their failover, and route sequentially, by weekly reset, or by load."
 	case "projects":
 		return "Linked local repositories, setup hooks, environment variables, and git worktrees."
 	case "mcp", "skills":

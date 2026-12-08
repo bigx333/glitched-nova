@@ -32,7 +32,7 @@ func TestPoolEnumsRejectUnknownValues(t *testing.T) {
 	}{
 		{"provider", func(v string) bool { return PoolProvider(v).Valid() }, []string{"claude", "codex"}},
 		{"kind", func(v string) bool { return PoolAccountKind(v).Valid() }, []string{"oauth", "api-key"}},
-		{"routing", func(v string) bool { return PoolRoutingMode(v).Valid() }, []string{"sequential", "weekly-reset"}},
+		{"routing", func(v string) bool { return PoolRoutingMode(v).Valid() }, []string{"sequential", "weekly-reset", "load-balance"}},
 		{"parent", func(v string) bool { return PoolParentMode(v).Valid() }, []string{"proxy", "isolate"}},
 		{"status", func(v string) bool { return PoolAccountStatus(v).Valid() }, []string{"disabled", "ready", "held", "exhausted", "error"}},
 		{"family", func(v string) bool { return PoolModelFamily(v).Valid() }, []string{"fable", "sonnet", "opus", "haiku", "other"}},

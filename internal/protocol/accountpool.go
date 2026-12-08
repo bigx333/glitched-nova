@@ -32,16 +32,18 @@ func (k PoolAccountKind) Valid() bool {
 
 // PoolRoutingMode picks how the router orders ready accounts.
 // Sequential follows priority; weekly-reset prefers the account whose weekly
-// window resets soonest so expiring quota is spent first.
+// window resets soonest so expiring quota is spent first; load-balance spreads
+// new conversations by active load and remaining quota.
 type PoolRoutingMode string
 
 const (
 	PoolRoutingSequential  PoolRoutingMode = "sequential"
 	PoolRoutingWeeklyReset PoolRoutingMode = "weekly-reset"
+	PoolRoutingLoadBalance PoolRoutingMode = "load-balance"
 )
 
 func (m PoolRoutingMode) Valid() bool {
-	return m == PoolRoutingSequential || m == PoolRoutingWeeklyReset
+	return m == PoolRoutingSequential || m == PoolRoutingWeeklyReset || m == PoolRoutingLoadBalance
 }
 
 // PoolParentMode decides whether a paired child daemon proxies through its

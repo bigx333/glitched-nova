@@ -12,7 +12,7 @@ import (
 func (s *Server) registerPoolTools() {
 	s.registerTool(
 		"pool_status",
-		"Read-only view of Nova's Claude/Codex account pool: per-provider routing, routing mode (sequential or weekly-reset), and each account's status and observed quota. Omits emails, account IDs from the provider, machine tokens, and upstream URLs.",
+		"Read-only view of Nova's Claude/Codex account pool: per-provider routing, routing mode (sequential, weekly-reset, or load-balance), and each account's status and observed quota. Omits emails, account IDs from the provider, machine tokens, and upstream URLs.",
 		objSchema(map[string]any{}),
 		s.handlePoolStatus,
 	)

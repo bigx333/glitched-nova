@@ -286,6 +286,14 @@ func TestAccountPoolSwitchesRoutingMode(t *testing.T) {
 	if len(calls) != 2 || *calls[1].params.(protocol.PoolConfigUpdate).RoutingMode != protocol.PoolRoutingSequential {
 		t.Fatalf("calls = %+v", calls)
 	}
+	h.click(t, "Load balance")
+	calls = h.bk.callsFor(protocol.MethodPoolConfigSet)
+	if len(calls) != 3 || *calls[2].params.(protocol.PoolConfigUpdate).RoutingMode != protocol.PoolRoutingLoadBalance {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if h.st.PoolStatus.Config.RoutingMode != protocol.PoolRoutingLoadBalance {
+		t.Fatalf("state not refreshed: %s", h.st.PoolStatus.Config.RoutingMode)
+	}
 }
 
 func TestAccountPoolTogglesProviderRouting(t *testing.T) {

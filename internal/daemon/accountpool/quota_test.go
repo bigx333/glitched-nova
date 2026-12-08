@@ -197,3 +197,41 @@ func TestAccountStatusAndBlockingReset(t *testing.T) {
 		t.Fatal("disabled")
 	}
 }
+
+func TestEffectiveUtilizationTakesHighestActiveWindow(t *testing.T) {
+	const now = 1000
+	q := emptyQuota()
+	if got := EffectiveUtilization(q, protocol.PoolFamilyOpus, now); got != 0 {
+		t.Fatalf("unknown = %v, want 0", got)
+	}
+	q.FiveHourUtilization, q.FiveHourResetAt = f64(0.3), i64(now+1)
+	q.SevenDayUtilization = f64(0.5)
+	if got := EffectiveUtilization(q, protocol.PoolFamilyOpus, now); got != 0.5 {
+		t.Fatalf("claude 5h/7d = %v, want 0.5", got)
+	}
+	q.FamilyWeekly.Set(protocol.PoolFamilyOpus, &protocol.PoolFamilyQuota{Utilization: f64(0.8), ResetAt: i64(now + 1)})
+	if got := EffectiveUtilization(q, protocol.PoolFamilyOpus, now); got != 0.8 {
+		t.Fatalf("opus family weekly = %v, want 0.8", got)
+	}
+	if got := EffectiveUtilization(q, protocol.PoolFamilySonnet, now); got != 0.5 {
+		t.Fatalf("sonnet ignores opus family window = %v, want 0.5", got)
+	}
+	q.FamilyWeekly.Get(protocol.PoolFamilyOpus).ResetAt = i64(now)
+	q.SevenDayResetAt = i64(now - 1)
+	if got := EffectiveUtilization(q, protocol.PoolFamilyOpus, now); got != 0.3 {
+		t.Fatalf("expired windows ignored = %v, want 0.3", got)
+	}
+
+	codex := emptyQuota()
+	codex.LimitWindows = []protocol.PoolLimitWindow{
+		{Slot: protocol.PoolSlotPrimary, PoolFamilyQuota: protocol.PoolFamilyQuota{Utilization: f64(0.2), ResetAt: i64(now + 1)}},
+		{Slot: protocol.PoolSlotSecondary, PoolFamilyQuota: protocol.PoolFamilyQuota{Utilization: f64(0.7)}},
+	}
+	if got := EffectiveUtilization(codex, protocol.PoolFamilyOther, now); got != 0.7 {
+		t.Fatalf("codex windows = %v, want 0.7", got)
+	}
+	codex.LimitWindows[1].ResetAt = i64(now)
+	if got := EffectiveUtilization(codex, protocol.PoolFamilyOther, now); got != 0.2 {
+		t.Fatalf("codex expired secondary = %v, want 0.2", got)
+	}
+}

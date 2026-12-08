@@ -244,7 +244,7 @@ func printUsage(w io.Writer, bin string) {
 		fmt.Fprintf(w, "  %s %s\n", bin, line)
 	}
 	fmt.Fprintf(w, "\nGlobal flags: --data-dir D, --dev, --json, --help\n")
-	fmt.Fprintf(w, "Config keys: routingMode (sequential|weekly-reset), switchThreshold (0-1], anthropicUpstreamBaseUrl, codexUpstreamBaseUrl, parentMode (proxy|isolate)\n")
+	fmt.Fprintf(w, "Config keys: routingMode (sequential|weekly-reset|load-balance), switchThreshold (0-1], anthropicUpstreamBaseUrl, codexUpstreamBaseUrl, parentMode (proxy|isolate)\n")
 }
 
 type invocation struct {
@@ -636,7 +636,7 @@ func parseConfigUpdate(key, value string) (protocol.PoolConfigUpdate, error) {
 	case "routingMode":
 		m := protocol.PoolRoutingMode(value)
 		if !m.Valid() {
-			return u, fmt.Errorf("routingMode must be sequential or weekly-reset, got %q", value)
+			return u, fmt.Errorf("routingMode must be sequential|weekly-reset|load-balance, got %q", value)
 		}
 		u.RoutingMode = &m
 	case "parentMode":
