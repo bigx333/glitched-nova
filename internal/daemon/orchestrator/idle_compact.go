@@ -513,6 +513,8 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	if fresh.CacheExpires != nil {
 		req.CacheExpires = fresh.CacheExpires.UTC()
 	}
+	poolEnv, poolArgs, _ := e.poolRouting(compactCtx, adapter.DriverID(), fresh.ID)
+	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	sess, err := adapter.StartSession(compactCtx, req, ctrl)
 	if err != nil {

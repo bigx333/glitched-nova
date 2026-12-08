@@ -121,8 +121,6 @@ func rateLimitsPath(dataDir string) string {
 	return filepath.Join(dataDir, "provider-rate-limits.json")
 }
 
-// Auto-resume after a usage limit (opt-in: AppPreferences.AutoResumeAfterLimit).
-
 const (
 	// limitResumeMaxWait skips resets further out than a week plus a day:
 	// those are not a session or weekly window.

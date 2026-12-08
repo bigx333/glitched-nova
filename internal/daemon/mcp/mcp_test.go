@@ -417,9 +417,10 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"html_render",
 		"provider_capabilities",
 		"pstack_status",
+		"pool_status",
 	}
-	if len(expectedTools) != 60 {
-		t.Fatalf("expectedTools count = %d, want 60", len(expectedTools))
+	if len(expectedTools) != 61 {
+		t.Fatalf("expectedTools count = %d, want 61", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {

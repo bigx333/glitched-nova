@@ -1414,7 +1414,7 @@ type AppPreferences struct {
 	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
 	PromptSuggestions      *bool   `json:"promptSuggestions,omitempty"`
 	// AutoResumeAfterLimit sends "continue" to a thread whose run failed on a
-	// provider usage limit once that limit resets. Off unless set.
+	// provider usage limit once that limit resets. On unless set to false.
 	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
 
 	// Composer & Terminal
@@ -1546,9 +1546,9 @@ func (p AppPreferences) PromptSuggestionsEnabled() bool {
 }
 
 // AutoResumeAfterLimitEnabled reports whether threads stopped by a provider
-// usage limit resume automatically after it resets (defaults to false).
+// usage limit resume automatically after it resets (defaults to true when unset).
 func (p AppPreferences) AutoResumeAfterLimitEnabled() bool {
-	return p.AutoResumeAfterLimit != nil && *p.AutoResumeAfterLimit
+	return p.AutoResumeAfterLimit == nil || *p.AutoResumeAfterLimit
 }
 
 // QueueWhileBusy reports whether messages sent while the agent is working

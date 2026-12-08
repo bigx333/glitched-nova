@@ -329,6 +329,8 @@ func HandleGlobalShortcuts(st *state.AppState) {
 		return false
 	}
 	ui.OnCleanup(func() { st.WindowShortcut = nil })
+
+	handleThreadSwipeGestures(st)
 }
 
 func runGlobalShortcut(st *state.AppState, action string) {
