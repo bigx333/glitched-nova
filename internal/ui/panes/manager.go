@@ -231,6 +231,7 @@ func (m *Manager) dropKey(key string, force bool) {
 	changed := false
 	switch {
 	case keep:
+		br.stopAnnotating(true)
 		if !br.detached {
 			br.detached, changed = true, true
 			if keeper != nil {
