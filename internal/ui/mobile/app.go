@@ -22,6 +22,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // Top-level bottom navigation tab indices.
@@ -54,6 +55,22 @@ type Shell struct {
 	NewCaptainSheetOpen bool
 	SnoozeSheetOpen     bool
 	CLIUpdateSheetOpen  bool
+	VisualSheetOpen     bool
+
+	// Fullscreen HTML visual modal sheet state.
+	VisualSheetTitle    string
+	VisualSheetURL      string
+	VisualSheetVisualID string
+	VisualSheetVersion  int
+	VisualSheetThreadID string
+	visualSheetWV       *mygo.WebView
+	visualSheetWVToken  string
+	visualSheetWVURL    string
+	visualSheetRT       *visuals.Runtime
+	visualWidgetStates  map[string]*visuals.WidgetState
+	visualSpecs         map[string]*mobileCachedWidgetSpec
+	visualSpecRev       *ui.Signal[uint64]
+	visualImages        *visuals.ImageCache
 
 	// Composer & thread chat state.
 	DraftText               string
@@ -229,6 +246,7 @@ type Shell struct {
 	newCaptainSheetSig *ui.Signal[bool]
 	snoozeSheetSig     *ui.Signal[bool]
 	cliUpdateSheetSig  *ui.Signal[bool]
+	visualSheetSig     *ui.Signal[bool]
 	projectInitGitSig  *ui.Signal[bool]
 
 	sysNotifsSig     *ui.Signal[bool]
@@ -462,6 +480,12 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.cliUpdateSheetSig == nil {
 		s.cliUpdateSheetSig = ui.NewSignal(s.CLIUpdateSheetOpen)
 	}
+	if s.visualSheetSig == nil {
+		s.visualSheetSig = ui.NewSignal(s.VisualSheetOpen)
+	}
+	if s.visualSpecRev == nil {
+		s.visualSpecRev = ui.NewSignal(uint64(0))
+	}
 	if s.projectInitGitSig == nil {
 		s.projectInitGitSig = ui.NewSignal(s.ProjectInitGit)
 	}
@@ -549,6 +573,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
 	syncSig(s.newCaptainSheetSig, s.NewCaptainSheetOpen)
 	syncSig(s.snoozeSheetSig, s.SnoozeSheetOpen)
+	syncSig(s.visualSheetSig, s.VisualSheetOpen)
 	syncSig(s.projectInitGitSig, s.ProjectInitGit)
 
 	for k, sig := range s.clarifyOtherSigs {
@@ -655,6 +680,16 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.newCaptainSheetSig, &s.NewCaptainSheetOpen)
 	watchBool(s.snoozeSheetSig, &s.SnoozeSheetOpen)
 	watchBool(s.projectInitGitSig, &s.ProjectInitGit)
+
+	ui.Watch(s.visualSheetSig.Get, func(v, _ bool) {
+		if s.VisualSheetOpen != v {
+			s.VisualSheetOpen = v
+			if !v {
+				s.closeVisualSheetWebView()
+			}
+			s.touch()
+		}
+	})
 
 	ui.Watch(s.cliUpdateSheetSig.Get, func(v, _ bool) {
 		if s.CLIUpdateSheetOpen != v {
@@ -776,16 +811,20 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		_ = st.Track(state.DomainTheme)
 		return themeWatchKey{mode: st.ThemeMode, ov: st.ResolvedThemeOverrides()}
 	}, func(cur, _ themeWatchKey) {
+		var p theme.Palette
 		switch cur.mode {
 		case "dark":
-			theme.ApplyThemeWithOverrides(true, cur.ov)
+			p = theme.ApplyThemeWithOverrides(true, cur.ov)
 			st.DarkMode = true
 		case "light":
-			theme.ApplyThemeWithOverrides(false, cur.ov)
+			p = theme.ApplyThemeWithOverrides(false, cur.ov)
 			st.DarkMode = false
 		default:
-			p := theme.ApplySystemTheme(cur.ov)
+			p = theme.ApplySystemTheme(cur.ov)
 			st.DarkMode = p.Dark
+		}
+		if st.VisualRuntime != nil {
+			st.VisualRuntime.SyncTheme(p)
 		}
 	})
 	ui.Effect(func() {
@@ -831,6 +870,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	renderNewCaptainSheet(st, s)
 	renderSnoozeSheet(st, s)
 	renderCLIUpdateSheet(st, s)
+	renderMobileVisualSheet(st, s)
+	if st.VisualRuntime != nil {
+		st.VisualRuntime.RenderLightbox()
+	}
 
 	return root
 }
@@ -1881,7 +1924,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
-		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen
+		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

@@ -23,6 +23,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/browse"
+	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -46,6 +47,7 @@ type Manager struct {
 	OnSendReviewComment     func(threadID, comment string)
 	OnOpenExternalEditor    func(path string)
 	browserOpener           browse.Opener
+	visualPreviewFn         func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
 
 	// Shared markdown rendering options (non-transient).
 	mdOpts markdown.Options
@@ -123,6 +125,20 @@ func (m *Manager) getBrowserOpener() browse.Opener {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.browserOpener
+}
+
+// SetVisualPreviewHandler wires the offscreen HTML visual preview capture
+// handler invoked when AgentBrowser receives browsermcp.InternalVisualPreviewTool.
+func (m *Manager) SetVisualPreviewHandler(fn func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)) {
+	m.mu.Lock()
+	m.visualPreviewFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) getVisualPreviewHandler() func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.visualPreviewFn
 }
 
 // AgentBrowser returns a browsermcp controller driving this Manager's
@@ -246,9 +262,12 @@ func (m *Manager) dropKey(key string, force bool) {
 			keeper.closed(br.id)
 		}
 	}
-	if pr != nil && pr.webView != nil && !pr.webView.IsDestroyed() {
-		pr.webView.Destroy()
-		pr.webView = nil
+	if pr != nil {
+		pr.releaseVisual()
+		if pr.webView != nil && !pr.webView.IsDestroyed() {
+			pr.webView.Destroy()
+			pr.webView = nil
+		}
 	}
 	if changed {
 		m.bumpFloat()
@@ -569,6 +588,12 @@ func projectForThread(st *state.AppState, threadID string) *protocol.Project {
 		}
 	}
 	return nil
+}
+
+// OpenFileTab opens a workspace file (optionally jumping to a 1-based line
+// number) inside a PaneFile tab for threadID.
+func (m *Manager) OpenFileTab(st *state.AppState, threadID, leafID, relPath string, line int) string {
+	return m.openFileTab(st, threadID, leafID, relPath, line)
 }
 
 // openFileTab opens a workspace file (optionally with a 1-based line number) in a PaneFile tab.

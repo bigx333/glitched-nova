@@ -17,6 +17,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // --- PaneBrowser ---
@@ -695,6 +696,9 @@ type servicePreviewState struct {
 	webViewFailed bool
 	webViewReady  *ui.Signal[bool]
 	webViewErr    *ui.Signal[string]
+	visualToken   string
+	visualRT      *visuals.Runtime
+	untrusted     bool
 
 	ports       *ui.Signal[[]protocol.ListeningPort]
 	activePort  *ui.Signal[int]
@@ -739,7 +743,36 @@ func (m *Manager) SetServicePorts(threadID, tabID string, ports []protocol.Liste
 	}
 }
 
-func (ps *servicePreviewState) setDirectURL(u string) {
+func (ps *servicePreviewState) releaseVisual() {
+	if ps == nil {
+		return
+	}
+	if ps.visualToken != "" && ps.visualRT != nil {
+		ps.visualRT.ReleaseExternalWebView(ps.visualToken)
+	}
+	ps.visualToken = ""
+	ps.visualRT = nil
+}
+
+func (ps *servicePreviewState) bindVisualIfNeeded(st *state.AppState, rawURL string) {
+	if ps == nil || ps.webView == nil || ps.webView.IsDestroyed() || st == nil || st.VisualRuntime == nil {
+		return
+	}
+	tok := visuals.ExtractVisualToken(rawURL)
+	if tok == "" {
+		ps.releaseVisual()
+		return
+	}
+	if ps.visualToken == tok && ps.visualRT == st.VisualRuntime {
+		return
+	}
+	ps.releaseVisual()
+	ps.visualToken = tok
+	ps.visualRT = st.VisualRuntime
+	st.VisualRuntime.BindExternalWebView(tok, visuals.WrapMyGoWebView(ps.webView))
+}
+
+func (ps *servicePreviewState) setDirectURL(st *state.AppState, u string) {
 	u = strings.TrimSpace(u)
 	if u == "" || u == ps.activeURL.Peek() {
 		return
@@ -747,6 +780,7 @@ func (ps *servicePreviewState) setDirectURL(u string) {
 	ps.activePort.Set(0)
 	ps.activeURL.Set(u)
 	if ps.webView != nil && !ps.webView.IsDestroyed() {
+		ps.bindVisualIfNeeded(st, u)
 		_ = ps.webView.Page().LoadURL(u)
 	}
 }
@@ -768,12 +802,13 @@ func (ps *servicePreviewState) selectPort(port int, customURL string) {
 	}
 }
 
-func (ps *servicePreviewState) ensureWebView(st *state.AppState) {
+func (ps *servicePreviewState) ensureWebView(st *state.AppState, untrusted bool) {
 	u := ps.activeURL.Peek()
 	if u == "" {
 		return
 	}
 	if ps.webView != nil && !ps.webView.IsDestroyed() {
+		ps.bindVisualIfNeeded(st, u)
 		ps.webViewReady.Set(true)
 		return
 	}
@@ -784,13 +819,19 @@ func (ps *servicePreviewState) ensureWebView(st *state.AppState) {
 	if win == nil {
 		return
 	}
-	wv, err := win.NewWebView(mygo.WebViewOptions{URL: u})
+	opts := mygo.WebViewOptions{URL: u}
+	if untrusted || isVisualSchemeURL(u) {
+		opts.Page = mygo.PageOptions{Untrusted: true}
+		ps.untrusted = true
+	}
+	wv, err := win.NewWebView(opts)
 	if err != nil {
 		ps.webViewFailed = true
 		ps.webViewErr.Set(err.Error())
 		return
 	}
 	ps.webView = wv
+	ps.bindVisualIfNeeded(st, u)
 	ps.webViewReady.Set(true)
 }
 
@@ -847,16 +888,33 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 			if port, err := strconv.Atoi(strings.TrimPrefix(tabPath, ":")); err == nil && port > 0 {
 				ps.selectPort(port, "")
 			} else if isSupportedPreviewURL(tabPath) {
-				ps.setDirectURL(tabPath)
+				ps.setDirectURL(st, tabPath)
 			} else if normalized := state.NormalizeVisualURL(tabPath); isSupportedPreviewURL(normalized) {
-				ps.setDirectURL(normalized)
+				ps.setDirectURL(st, normalized)
 			}
 		}
 	}
 
 	isFilePreview := ui.NewMemo(func() bool {
-		return strings.HasPrefix(strings.ToLower(ps.activeURL.Get()), "file://") || tab.ResourceID == "visual"
+		lower := strings.ToLower(ps.activeURL.Get())
+		return strings.HasPrefix(lower, "file://") ||
+			strings.HasPrefix(lower, visuals.Scheme+"://") ||
+			tab.ResourceID == "visual"
 	})
+
+	externalURLFn := func() string {
+		u := strings.TrimSpace(ps.activeURL.Get())
+		lower := strings.ToLower(u)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "file://") {
+			return u
+		}
+		if st != nil {
+			if ext := strings.TrimSpace(st.VisualSidePaneExternalURL(tab.ID)); ext != "" {
+				return ext
+			}
+		}
+		return ""
+	}
 
 	// Both write signals, which a view body may not do.
 	c.Post(func() {
@@ -870,7 +928,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		}
 	})
 	ui.Watch(ps.activeURL.Get, func(_, _ string) {
-		ps.ensureWebView(st)
+		ps.ensureWebView(st, isFilePreview.Peek())
 	})
 
 	root := ui.Column().Key("pane-preview-"+key).
@@ -891,6 +949,33 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 					}
 					return titleLabel
 				}, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+
+				paneIconButton("prev-copy-"+key, "doc.on.doc", "Copy URL or source", false).
+					OnClick(func() {
+						if st != nil && st.VisualRuntime != nil {
+							if visID := st.VisualSidePaneID(tab.ID); visID != "" {
+								ver := 1
+								if meta, ok := st.LatestVisualMeta(visID); ok && meta.Version > 0 {
+									ver = meta.Version
+								}
+								if raw, _, errText, ready := st.VisualRuntime.LookupContent(visID, ver, ""); ready && errText == "" && len(raw) > 0 {
+									c.WriteClipboard(string(raw))
+									st.PushToast(state.ToastInfo, "Copied", "Visual source copied to clipboard")
+									return
+								}
+							}
+						}
+						target := externalURLFn()
+						if target == "" {
+							target = ps.activeURL.Peek()
+						}
+						if target != "" {
+							c.WriteClipboard(target)
+							if st != nil {
+								st.PushToast(state.ToastInfo, "Copied", "Visual URL copied to clipboard")
+							}
+						}
+					})
 
 				paneIconButton("prev-refresh-"+key, "arrow.clockwise", "Reload visual", false).
 					OnClick(func() {
@@ -933,9 +1018,9 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 			})
 
 			paneIconButton("prev-ext-"+key, "arrow.up.right.square", "Open in Browser", false).
-				Disabled(func() bool { return ps.activeURL.Get() == "" }).
+				Disabled(func() bool { return externalURLFn() == "" }).
 				OnClick(func() {
-					if u := ps.activeURL.Peek(); u != "" {
+					if u := externalURLFn(); u != "" {
 						c.OpenURL(u)
 					}
 				})
@@ -1001,10 +1086,12 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 				sub = errStr
 			}
 			theme.EmptyState("globe", activeURL, sub, func() {
-				paneButton("prev-open-browser-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open in Browser", false).
-					OnClick(func() {
-						c.OpenURL(ps.activeURL.Peek())
-					})
+				if ext := externalURLFn(); ext != "" {
+					paneButton("prev-open-browser-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open in Browser", false).
+						OnClick(func() {
+							c.OpenURL(ext)
+						})
+				}
 			})
 		})
 	})
@@ -1012,11 +1099,17 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 	return root
 }
 
+func isVisualSchemeURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, visuals.Scheme+"://") || strings.HasPrefix(lower, "file://")
+}
+
 func isSupportedPreviewURL(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	return strings.HasPrefix(lower, "http://") ||
 		strings.HasPrefix(lower, "https://") ||
-		strings.HasPrefix(lower, "file://")
+		strings.HasPrefix(lower, "file://") ||
+		strings.HasPrefix(lower, visuals.Scheme+"://")
 }
 
 func normalizeBrowserURL(raw string) string {

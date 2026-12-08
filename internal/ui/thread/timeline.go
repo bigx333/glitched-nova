@@ -21,6 +21,8 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
+	"glitched-nova/internal/ui/visuals"
+	"glitched-nova/internal/visual"
 )
 
 type timelineEntryKind uint8
@@ -31,7 +33,9 @@ const (
 	entryAgentMessage
 	entryActivityCluster
 	entryNotificationCard
-	entryHTMLVisualCard
+	entryVisual
+	entryImageGallery
+	entryVisualError
 	entryDiffCard
 	entryWaitingMarker
 	entrySummaryCard
@@ -44,7 +48,9 @@ type timelineEntry struct {
 	Key        string
 	Kind       timelineEntryKind
 	MessageIdx int                 // index into st.ActiveMessages[threadID], or -1
-	Items      []protocol.TurnItem // for entryActivityCluster / entryDiffCard / entryWaitingMarker
+	Items      []protocol.TurnItem // for entryActivityCluster / entryDiffCard / entryWaitingMarker / visuals
+	Visual     state.VisualTurnData
+	Visuals    []state.VisualTurnData
 	DiffPaths  []string
 	Title      string
 	Detail     string
@@ -82,33 +88,42 @@ type chatViewState struct {
 	HistoryRetryAfter time.Time
 	HistoryFailures   int
 	OlderLoading      *ui.Signal[bool]
-	TocOpen           *ui.Signal[bool]
-	TocTab            *ui.Signal[string]
-	TocScrolledTo     string
-	LastConn          state.ConnectionStatus
+	TocOpen            *ui.Signal[bool]
+	TocTab             *ui.Signal[string]
+	TocScrolledTo      string
+	LastConn           state.ConnectionStatus
+	VisualChrome       map[string]*visuals.ChromeState
+	VisualWidgetStates map[string]*visuals.WidgetState
+	VisualSpecs        map[string]*cachedWidgetSpec
+	VisualSpecRev      *ui.Signal[uint64]
+	VisualImages       *visuals.ImageCache
 }
 
 func newChatViewState() *chatViewState {
 	return &chatViewState{
-		ListEl:            ui.NewSignal[*ui.ListElement[timelineEntry, string]](nil).OwnedWrite(),
-		Scroll:            ui.NewScrollState(),
-		FollowEnd:         ui.NewSignal(true),
-		ExpandedCluster:   make(map[string]*ui.Signal[bool]),
-		ExpandedToolOut:   make(map[string]*ui.Signal[bool]),
-		ExpandedReason:    make(map[string]*ui.Signal[bool]),
-		ExpandedSummary:   make(map[string]*ui.Signal[bool]),
-		ExpandedBootstrap: make(map[string]*ui.Signal[bool]),
-		LoadedFullOut:     make(map[string]*ui.Signal[bool]),
-		LoadingFullOut:    make(map[string]*ui.Signal[bool]),
-		EditingMsgID:      ui.NewSignal(""),
-		MarkdownRev:       ui.NewSignal(0),
-		EditDraft:         ui.NewSignal(""),
-		CopiedMsgID:       ui.NewSignal(""),
-		OpenAnnotation:    ui.NewSignal(""),
-		HistoryHasMore:    ui.NewSignal(false),
-		OlderLoading:      ui.NewSignal(false),
-		TocOpen:           ui.NewSignal(false),
-		TocTab:            ui.NewSignal(""),
+		ListEl:             ui.NewSignal[*ui.ListElement[timelineEntry, string]](nil).OwnedWrite(),
+		Scroll:             ui.NewScrollState(),
+		FollowEnd:          ui.NewSignal(true),
+		ExpandedCluster:    make(map[string]*ui.Signal[bool]),
+		ExpandedToolOut:    make(map[string]*ui.Signal[bool]),
+		ExpandedReason:     make(map[string]*ui.Signal[bool]),
+		ExpandedSummary:    make(map[string]*ui.Signal[bool]),
+		ExpandedBootstrap:  make(map[string]*ui.Signal[bool]),
+		LoadedFullOut:      make(map[string]*ui.Signal[bool]),
+		LoadingFullOut:     make(map[string]*ui.Signal[bool]),
+		EditingMsgID:       ui.NewSignal(""),
+		MarkdownRev:        ui.NewSignal(0),
+		EditDraft:          ui.NewSignal(""),
+		CopiedMsgID:        ui.NewSignal(""),
+		OpenAnnotation:     ui.NewSignal(""),
+		HistoryHasMore:     ui.NewSignal(false),
+		OlderLoading:       ui.NewSignal(false),
+		TocOpen:            ui.NewSignal(false),
+		TocTab:             ui.NewSignal(""),
+		VisualChrome:       make(map[string]*visuals.ChromeState),
+		VisualWidgetStates: make(map[string]*visuals.WidgetState),
+		VisualSpecs:        make(map[string]*cachedWidgetSpec),
+		VisualSpecRev:      ui.NewSignal(uint64(0)),
 	}
 }
 
@@ -203,6 +218,14 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(canvasBgFn), mygostyle.Overflow(mygostyle.Clip))
 
 	ts := newChatViewState()
+	ui.OnCleanup(func() {
+		if ts.VisualImages != nil {
+			ts.VisualImages.Close()
+		}
+		for _, ws := range ts.VisualWidgetStates {
+			ws.Close()
+		}
+	})
 	cs := newComposerStateFor(st, threadID)
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
@@ -301,6 +324,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				ts.HistoryRetryAfter = time.Time{}
 				ts.HistoryHasMore.Set(loaded.HasMore)
 				st.ApplyMessageList(tid, loaded)
+				hydrateThreadVisualsAsync(st, tid)
 			} else if errors.Is(err, state.ErrBackendUnavailable) {
 				ts.HistoryLoaded = true
 			} else {
@@ -407,11 +431,15 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					})
 				}, func() {
 					list := ui.List(entriesFn, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
+						maxW := theme.ReadingWidth
+						if entry.Kind == entryVisual || entry.Kind == entryImageGallery {
+							maxW = max(theme.ReadingWidth, visualTimelineMaxWidth)
+						}
 						ui.Column().
 							Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).
 							Children(func() {
 								ui.Column().
-									Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(theme.ReadingWidth)).
+									Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(maxW)).
 									Children(func() {
 										renderTimelineRow(st, ts, threadID, entry, stopActiveRun, c)
 									})
@@ -1034,13 +1062,17 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 	}
 
 	entries := make([]timelineEntry, 0, len(msgs)+len(items)+2)
+	suppressedRetries := buildSuppressedVisualRetries(st, items)
 
 	appendItemsEntries := func(keySuffix string, group []protocol.TurnItem) {
 		if len(group) == 0 {
 			return
 		}
 		var clusterBuf []protocol.TurnItem
+		var imageBuf []protocol.TurnItem
+		var imageVisBuf []state.VisualTurnData
 		clusterSeq := 0
+		gallerySeq := 0
 		flushCluster := func() {
 			if len(clusterBuf) == 0 {
 				return
@@ -1061,10 +1093,33 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 			})
 			clusterBuf = nil
 		}
+		flushImages := func() {
+			if len(imageBuf) == 0 {
+				return
+			}
+			key := "gallery-" + keySuffix
+			if gallerySeq > 0 {
+				key = fmt.Sprintf("gallery-%s-%d", keySuffix, gallerySeq)
+			}
+			if imageBuf[0].ID != "" {
+				key = "gallery-" + imageBuf[0].ID
+			}
+			gallerySeq++
+			entries = append(entries, timelineEntry{
+				Key:        key,
+				Kind:       entryImageGallery,
+				MessageIdx: -1,
+				Items:      imageBuf,
+				Visuals:    imageVisBuf,
+			})
+			imageBuf = nil
+			imageVisBuf = nil
+		}
 
 		for idx, it := range group {
 			if it.Kind == protocol.TurnItemKindNotification {
 				flushCluster()
+				flushImages()
 				itemKey := it.ID
 				if itemKey == "" {
 					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
@@ -1081,23 +1136,53 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 			if st != nil {
 				liveOut = st.CommandOutputs[it.ID]
 			}
-			if _, isVisual := state.ParseHTMLVisualTurnItem(it, liveOut); isVisual {
-				flushCluster()
+			if vis, isVisual := state.ParseVisualTurnItem(it, liveOut); isVisual {
+				if suppressedRetries[turnItemSuppressKey(it)] || isGroupRetrySuppressed(st, group, idx, vis) {
+					continue
+				}
+				if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+					flushImages()
+					clusterBuf = append(clusterBuf, it)
+					continue
+				}
 				itemKey := it.ID
 				if itemKey == "" {
 					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
 				}
+				if vis.Failed {
+					flushCluster()
+					flushImages()
+					entries = append(entries, timelineEntry{
+						Key:        "viserr-" + itemKey,
+						Kind:       entryVisualError,
+						MessageIdx: -1,
+						Items:      []protocol.TurnItem{it},
+						Visual:     vis,
+					})
+					continue
+				}
+				if vis.VisualKind == visual.KindImage {
+					flushCluster()
+					imageBuf = append(imageBuf, it)
+					imageVisBuf = append(imageVisBuf, vis)
+					continue
+				}
+				flushCluster()
+				flushImages()
 				entries = append(entries, timelineEntry{
 					Key:        "visual-" + itemKey,
-					Kind:       entryHTMLVisualCard,
+					Kind:       entryVisual,
 					MessageIdx: -1,
 					Items:      []protocol.TurnItem{it},
+					Visual:     vis,
 				})
 				continue
 			}
+			flushImages()
 			clusterBuf = append(clusterBuf, it)
 		}
 		flushCluster()
+		flushImages()
 
 		// Emit inline DiffCard when any item is a file_edit with touched paths.
 		var diffPaths []string
@@ -1234,6 +1319,7 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 	if tail := slices.Concat(unlinkedItems[nextOrphan:], danglingItems); len(tail) > 0 {
 		appendItemsEntries("orphan", tail)
 	}
+	entries = dedupeVisualEntries(entries)
 
 	// Reply actions whose reply isn't loaded still show, at the end.
 	if st != nil && len(st.UnattachedReplyActionsFor(threadID)) > 0 {
@@ -1337,10 +1423,12 @@ func renderTimelineRow(
 		if len(entry.Items) > 0 {
 			renderNotificationCard(st, ts, entry.Key, entry.Items[0])
 		}
-	case entryHTMLVisualCard:
-		if len(entry.Items) > 0 {
-			renderHTMLVisualCard(st, threadID, entry.Key, entry.Items[0])
-		}
+	case entryVisual:
+		renderVisualEntry(st, ts, threadID, entry)
+	case entryImageGallery:
+		renderImageGalleryEntry(st, ts, entry)
+	case entryVisualError:
+		renderVisualErrorRow(st, entry.Key, entry.Visual)
 	case entryDiffCard:
 		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
@@ -2666,6 +2754,13 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	p := ui.Untrack(pFn)
 
 	title := item.Title
+	if state.IsVisualPreviewTool(item.ToolName) {
+		if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
+			title = "Previewing visual"
+		} else {
+			title = "Previewed visual"
+		}
+	}
 	if title == "" {
 		title = item.ToolName
 	}
@@ -3053,86 +3148,6 @@ func renderNotificationCard(
 				}
 			})
 		})
-}
-
-// renderHTMLVisualCard renders an inline Interactive HTML Visual Card for
-// html_render tool items whose "Open Visual" button opens the artifact
-// inside the thread's PanePreview (sysweb WebView) rather than embedding a
-// WebView inside the virtualized ui.List.
-func renderHTMLVisualCard(
-	st *state.AppState,
-	threadID, key string,
-	item protocol.TurnItem,
-) {
-	c := ui.Current()
-	pFn := func() theme.Palette {
-		if st != nil {
-			st.Track(state.DomainTheme)
-		}
-		return threadPaletteCtx(c, st)
-	}
-
-	card := theme.CardSurface(ui.Row().Key(key), theme.Palette{}).
-		Style(
-			mygostyle.Width(mygostyle.Fill),
-			mygostyle.Padding(theme.Space12),
-			mygostyle.Align(mygostyle.Center),
-			mygostyle.Justify(mygostyle.SpaceBetween),
-			mygostyle.Gap(theme.Space12),
-		)
-
-	card.Children(func() {
-		ui.Dynamic(func() {
-			p := pFn()
-			liveOut := ""
-			if st != nil {
-				st.Track(state.DomainData)
-				liveOut = st.CommandOutputs[item.ID]
-			}
-			vis, _ := state.ParseHTMLVisualTurnItem(item, liveOut)
-			hasURL := strings.TrimSpace(vis.FileURL) != ""
-
-			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space12), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-				ui.Row().
-					Style(
-						mygostyle.Width(theme.SizeLarge.Height()),
-						mygostyle.Height(theme.SizeLarge.Height()),
-						mygostyle.Align(mygostyle.Center),
-						mygostyle.Justify(mygostyle.Center),
-						mygostyle.Radius(theme.RowRadius),
-						mygostyle.Background(p.AccentSoft),
-						mygostyle.NoShrink(true),
-					).
-					Children(func() {
-						theme.Icon("sparkles", theme.IconRow, p.AccentInk)
-					})
-
-				ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(theme.Space2)).Children(func() {
-					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
-						theme.Label(theme.BodyStrong, vis.Title, p.Text).Style(mygostyle.SingleLine(true))
-						theme.TonalChip(theme.ToneAccent, "Interactive Visual")
-					})
-					if vis.Description != "" {
-						theme.Label(theme.Small, vis.Description, p.TextSecondary)
-					}
-				})
-			})
-
-			b := theme.Button(key+"-open-visual", theme.ButtonSpec{
-				Variant:  theme.ButtonPrimary,
-				Icon:     "sparkles",
-				Label:    "Open Visual",
-				Disabled: !hasURL,
-			})
-			if !hasURL {
-				b.Style(ui.LiveOpacity(0.45))
-			} else {
-				b.OnClick(func() {
-					st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
-				})
-			}
-		})
-	})
 }
 
 // renderDiffCard renders an inline DiffCard that jumps to the Diffs pane when clicked.

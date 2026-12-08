@@ -31,8 +31,10 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/tile"
+	"glitched-nova/internal/ui/visuals"
 )
 
 type guiLaunchConfig struct {
@@ -248,12 +250,17 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 	return routes
 }
 
-// renderGUIRoot renders the window's content: the shell, then what browser
-// pages need at the window's root (panes.Manager.RenderBrowserHost).
+// renderGUIRoot renders the window's content: the shell, what browser pages
+// need at the window's root (panes.Manager.RenderBrowserHost), and the
+// offscreen visual preview host + fullscreen visual lightbox.
 func renderGUIRoot(st *state.AppState, routes shell.RouteRenderer, paneMgr *panes.Manager) {
 	ui.Current().SetMenuPresentation(ui.PopoverMenus)
 	shell.RootView(st, routes)
 	paneMgr.RenderBrowserHost(st)
+	if st != nil && st.VisualRuntime != nil {
+		st.VisualRuntime.PreviewHost.RenderHost()
+		st.VisualRuntime.RenderLightbox()
+	}
 }
 
 // bindBrowserLifetimes destroys a thread's browser pages as the thread goes,
@@ -611,6 +618,34 @@ func runGUI(args []string) error {
 			return origRenderThread(st, threadID)
 		}
 
+		visualDataDir := ""
+		if pathsErr == nil {
+			visualDataDir = strings.TrimSpace(paths.DataDir)
+		}
+		visualRT := newVisualRuntime(st, backend, visualDataDir != "", visualDataDir, func(threadID, visualID, title, rawURL string) {
+			st.OpenVisualSidePane(threadID, visualID, rawURL, title)
+		})
+		if err := mygo.Protocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
+			log.Printf("nova: register %s protocol: %v", visuals.Scheme, err)
+		}
+		st.VisualRuntime = visualRT
+		st.OnOpenWorkspaceFile = func(threadID, path string, line int) string {
+			return paneMgr.OpenFileTab(st, threadID, "", path, line)
+		}
+		paneMgr.SetVisualPreviewHandler(func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error) {
+			out, err := visualRT.PreviewHost.RenderPreview(ctx, req.HTML, req.Width, req.Appearance, theme.Current())
+			if err != nil {
+				return nil, err
+			}
+			return &browsermcp.VisualPreviewResult{
+				PNG:             out.PNG,
+				Width:           out.Width,
+				ContentHeight:   out.ContentHeight,
+				CapturedHeight:  out.CapturedHeight,
+				ConsoleMessages: out.ConsoleMessages,
+			}, nil
+		})
+
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Glitched Nova",
 			Width:                1440,
@@ -628,6 +663,8 @@ func runGUI(args []string) error {
 		})
 
 		st.AttachWindow(win)
+		visualRT.AttachWindow(win)
+		visualRT.SyncTheme(theme.Current())
 		paneMgr.SetBrowserOpener(sysweb.Opener(win))
 		bindBrowserLifetimes(st, paneMgr)
 		win.OnReadyToShow(win.Show)
@@ -807,6 +844,8 @@ func runGUI(args []string) error {
 			st.OnBrowseFolder = nil
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
+			visualRT.Close()
+			mygo.Protocol.Unhandle(visuals.Scheme)
 			if hubMgr != nil {
 				stopLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_STOP_DAEMON_ON_QUIT")), "1")
 				hubMgr.Close(stopLocal)
@@ -827,6 +866,7 @@ func runGUI(args []string) error {
 		appMu.Unlock()
 
 		win.OnClosed(func() {
+			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
 			runCleanup()
 		})

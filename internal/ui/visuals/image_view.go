@@ -195,8 +195,18 @@ func (c *ImageCache) fetchAndDecode(key string, item ImageItem, version int, fet
 	}
 }
 
+// SetOnUI updates the UI dispatcher used to notify image decode completion.
+func (c *ImageCache) SetOnUI(onUI func(func())) {
+	c.mu.Lock()
+	c.onUI = onUI
+	c.mu.Unlock()
+}
+
 func (c *ImageCache) bump() {
-	dispatchUI(c.onUI, func() {
+	c.mu.Lock()
+	onUI := c.onUI
+	c.mu.Unlock()
+	dispatchUI(onUI, func() {
 		c.rev.Set(c.rev.Peek() + 1)
 	})
 }

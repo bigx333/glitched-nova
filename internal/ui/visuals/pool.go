@@ -43,6 +43,15 @@ type mygoWebViewHandle struct {
 	wv *mygo.WebView
 }
 
+// WrapMyGoWebView wraps an already-created *mygo.WebView in a WebViewHandle
+// so side-pane and modal WebViews participate in Protocol page binding and live theme sync.
+func WrapMyGoWebView(wv *mygo.WebView) WebViewHandle {
+	if wv == nil {
+		return nil
+	}
+	return &mygoWebViewHandle{wv: wv}
+}
+
 // MyGoWebViewFactory returns a WebViewFactory backed by win.NewWebView.
 func MyGoWebViewFactory(win *mygo.Window) WebViewFactory {
 	return func(opts mygo.WebViewOptions) (WebViewHandle, error) {
@@ -259,6 +268,21 @@ func (p *Pool) SetActions(actions HostActions) {
 	p.mu.Lock()
 	p.actions = actions
 	p.mu.Unlock()
+}
+
+// SetFactory updates the WebViewFactory and UI dispatcher used for new live WebViews.
+func (p *Pool) SetFactory(factory WebViewFactory, onUI func(func())) {
+	p.mu.Lock()
+	p.factory = factory
+	p.onUI = onUI
+	p.mu.Unlock()
+}
+
+// HasFactory reports whether the pool can create live native WebViews.
+func (p *Pool) HasFactory() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.factory != nil && !p.closed
 }
 
 // SetFallbackPath records an optional disk fallback path for visualID.
@@ -710,7 +734,16 @@ func (p *Pool) finishEviction(ev evictedView) {
 	if ev.wv != nil {
 		ev.wv.Destroy()
 	}
+	var poster *ui.Bitmap
+	p.mu.Lock()
+	if pe, ok := p.posters.get(visualVersionKey(ev.entry.VisualID, ev.entry.Version)); ok && pe != nil {
+		poster = pe.bitmap
+	}
+	p.mu.Unlock()
 	p.postUI(func() {
+		if poster != nil {
+			ev.entry.Poster.Set(poster)
+		}
 		ev.entry.Active.Set(false)
 		ev.entry.Revision.Set(ev.entry.Revision.Peek() + 1)
 	})
@@ -779,10 +812,11 @@ func (p *Pool) capturePoster(visualID string, version int) {
 		return
 	}
 	p.posters.put(visualVersionKey(visualID, version), pe)
+	onUI := p.onUI
 	p.mu.Unlock()
 
-	if bmp != nil {
-		p.postUI(func() {
+	if bmp != nil && onUI != nil {
+		onUI(func() {
 			entry.Poster.Set(bmp)
 		})
 	}
@@ -833,7 +867,10 @@ func (p *Pool) flushStateSave(visualID string) {
 }
 
 func (p *Pool) postUI(fn func()) {
-	dispatchUI(p.onUI, fn)
+	p.mu.Lock()
+	onUI := p.onUI
+	p.mu.Unlock()
+	dispatchUI(onUI, fn)
 }
 
 func newOfflineEntry(threadID, visualID string, version int, inline bool, initialHeight int) *LiveEntry {

@@ -1052,6 +1052,15 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	fs := m.fileStateFor(key)
+	if st != nil {
+		if line := st.TakePendingFileLine(threadID, tab.ID); line > 0 {
+			fs.pendingLine = line
+			if fs.editorState != nil && fs.loaded.Peek() {
+				fs.editorState.GoTo(editor.Pos{Line: max(0, line-1), Col: 0})
+				fs.pendingLine = 0
+			}
+		}
+	}
 	scroll := m.scrollFor(key)
 
 	type fileTargetKey struct {

@@ -16,6 +16,8 @@ import (
 
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/visuals"
 )
 
 func resolveMobileDataDir() string {
@@ -88,6 +90,12 @@ func main() {
 		st.Hubs = hubMgr
 		hubMgr.LoadInitialProfiles()
 
+		visualRT := newVisualRuntime(st, backend, false, "", nil)
+		if err := mygo.Protocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
+			log.Printf("nova mobile: register %s protocol: %v", visuals.Scheme, err)
+		}
+		st.VisualRuntime = visualRT
+
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Glitched Nova",
 			Content: ui.View(func() {
@@ -95,17 +103,22 @@ func main() {
 			}),
 		})
 		st.AttachWindow(win)
+		visualRT.AttachWindow(win)
+		visualRT.SyncTheme(theme.Current())
 
 		bgCtx, bgCancel := context.WithCancel(context.Background())
 		var closeOnce sync.Once
 		cleanup := func() {
 			closeOnce.Do(func() {
 				bgCancel()
+				visualRT.Close()
+				mygo.Protocol.Unhandle(visuals.Scheme)
 				hubMgr.Close()
 			})
 		}
 
 		win.OnClosed(func() {
+			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
 			cleanup()
 		})

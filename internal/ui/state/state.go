@@ -18,6 +18,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // SidebarMode switches between Nova's hybrid threads+captains list, split tabs,
@@ -239,8 +240,9 @@ type PstackState struct {
 // AppState is the central UI state store shared across shell, tile, and Stage 3 views.
 // Every field is persistent data or non-transient MyGo widget state (strictly mygo vet safe).
 type AppState struct {
-	Backend Backend
-	Sound   *theme.SoundPlayer
+	Backend       Backend
+	Sound         *theme.SoundPlayer
+	VisualRuntime *visuals.Runtime
 
 	winMu sync.RWMutex
 	win   *mygo.Window
@@ -362,7 +364,11 @@ type AppState struct {
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
-	PreviewURLs             map[string]string
+	PreviewURLs                map[string]string
+	VisualArtifacts            map[string]protocol.VisualArtifact
+	VisualSidePaneIDs          map[string]string
+	VisualSidePaneExternalURLs map[string]string
+	PendingFileLines           map[string]int
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
 	Captains                []protocol.Thread
@@ -405,6 +411,9 @@ type AppState struct {
 	prefsSaveMu             sync.Mutex
 	pendingPrefs            *protocol.AppPreferences
 	prefsSaving             bool
+	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
+	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
+	OnOpenWorkspaceFile func(threadID, path string, line int) string
 	// OnThreadGone, when set, hears that a thread's client-side resources
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
@@ -498,6 +507,10 @@ func NewAppState(backend Backend) *AppState {
 		ActiveReplyActions:         make(map[string][]protocol.ReplyAction),
 		PressingReplyActions:       make(map[string]bool),
 		PreviewURLs:                make(map[string]string),
+		VisualArtifacts:            make(map[string]protocol.VisualArtifact),
+		VisualSidePaneIDs:          make(map[string]string),
+		VisualSidePaneExternalURLs: make(map[string]string),
+		PendingFileLines:           make(map[string]int),
 		AutomationRuns:             make(map[string][]protocol.AutomationRun),
 		HostProviders:              make(map[string][]protocol.ProviderInfo),
 		SkillInstallBusy:           make(map[string]bool),
@@ -3479,6 +3492,15 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		}
 		if delID != "" {
 			s.RemoveHost(delID)
+		}
+	}
+	if h.Table == protocol.TableVisualArtifacts {
+		if h.Op == protocol.HintDelete {
+			if delID := strings.TrimSpace(h.EntityID); delID != "" {
+				delete(s.VisualArtifacts, delID)
+			}
+		} else if s.Window() == nil && s.Backend != nil {
+			_ = s.RefreshVisualHint(context.Background(), h)
 		}
 	}
 	if s.OnHint != nil {

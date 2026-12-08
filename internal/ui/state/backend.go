@@ -68,6 +68,12 @@ type Backend interface {
 	SkillUpdate(ctx context.Context, params protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error)
 	ListMCPServers(ctx context.Context, p protocol.MCPListParams) (protocol.MCPListResult, error)
 
+	// Generative Visuals
+	VisualGet(ctx context.Context, p protocol.VisualGetParams) (*protocol.VisualGetResult, error)
+	VisualList(ctx context.Context, p protocol.VisualListParams) (*protocol.VisualListResult, error)
+	VisualUpdateState(ctx context.Context, p protocol.VisualUpdateStateParams) (*protocol.VisualUpdateStateResult, error)
+	VisualDownload(ctx context.Context, id string, version int) ([]byte, string, error)
+
 	// Settings, Usage, Notifications & Search
 	GetSettings(ctx context.Context) (protocol.AppPreferences, error)
 	UpdateSettings(ctx context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error)
@@ -187,4 +193,16 @@ func (BaseBackend) ListNotifications(context.Context, protocol.SettingsNotifList
 }
 func (BaseBackend) SearchGlobal(context.Context, protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error) {
 	return protocol.SearchGlobalResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) VisualGet(context.Context, protocol.VisualGetParams) (*protocol.VisualGetResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) VisualList(context.Context, protocol.VisualListParams) (*protocol.VisualListResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) VisualUpdateState(context.Context, protocol.VisualUpdateStateParams) (*protocol.VisualUpdateStateResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) VisualDownload(context.Context, string, int) ([]byte, string, error) {
+	return nil, "", ErrBackendUnavailable
 }

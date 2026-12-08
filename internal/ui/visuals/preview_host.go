@@ -161,6 +161,14 @@ return {
 };
 `
 
+// SetFactory updates the offscreen WebViewFactory and UI dispatcher once a window is attached.
+func (h *PreviewHost) SetFactory(factory WebViewFactory, onUI func(func())) {
+	h.slotMu.Lock()
+	h.factory = factory
+	h.onUI = onUI
+	h.slotMu.Unlock()
+}
+
 // RenderPreview renders candidate HTML offscreen in an untrusted WebView,
 // measures its content height, resizes the unseen container, captures a PNG,
 // and tears down the preview WebView and ephemeral protocol entry.
@@ -168,7 +176,10 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 	if h.protocol == nil {
 		return nil, errors.New("visuals: preview protocol handler is nil")
 	}
-	if h.factory == nil {
+	h.slotMu.RLock()
+	factory := h.factory
+	h.slotMu.RUnlock()
+	if factory == nil {
 		return nil, errors.New("visuals: preview webview factory is nil")
 	}
 
@@ -189,7 +200,7 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 	previewID, _, rawURL := h.protocol.RegisterPreview(html, tokens)
 	defer h.protocol.UnregisterPreview(previewID)
 
-	wv, err := h.factory(mygo.WebViewOptions{
+	wv, err := factory(mygo.WebViewOptions{
 		URL:               rawURL,
 		Transparent:       false,
 		ScrollToContainer: false,
@@ -346,5 +357,8 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 }
 
 func (h *PreviewHost) postUI(fn func()) {
-	dispatchUI(h.onUI, fn)
+	h.slotMu.RLock()
+	onUI := h.onUI
+	h.slotMu.RUnlock()
+	dispatchUI(onUI, fn)
 }
