@@ -27,6 +27,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -52,6 +53,9 @@ type composerAttachment struct {
 	MimeType string
 	Size     int64
 	Thumb    *ui.Bitmap // preview of an image attachment; nil shows a chip
+	// Card is what a browser annotation's JSON shows as a card, with its
+	// screenshot, the attachment named Card.Image; nil for other files.
+	Card *annotate.Card
 }
 
 // composerEnvDraft holds a pending environment variable added via the composer + menu.
@@ -76,6 +80,7 @@ type composerState struct {
 	SpeedChangedAt         *ui.Signal[time.Time]
 	PermissionMode         *ui.Signal[protocol.PermissionMode]
 	Attachments            *ui.Signal[[]composerAttachment]
+	OpenAnnotation         *ui.Signal[string] // the annotation card opened to its detail, by attachment ID
 	EnvVars                *ui.Signal[[]composerEnvDraft]
 	FolderID               *ui.Signal[string]
 	TagIDs                 *ui.Signal[[]string]
@@ -134,6 +139,9 @@ type composerState struct {
 	PromptSugHydrated    map[string]bool
 	PromptSugInFlightKey string
 	PendingCaretEnd      bool
+	// mountAnnotations are browser annotations queued before the view
+	// mounted, attached once it has (postMountAnnotations).
+	mountAnnotations []state.ChatQuote
 
 	// Retained element references
 	TextArea  *ui.TextAreaElement
@@ -165,6 +173,9 @@ func (cs *composerState) initSignals() {
 	}
 	if cs.Attachments == nil {
 		cs.Attachments = ui.NewSignalFunc[[]composerAttachment](nil, nil)
+	}
+	if cs.OpenAnnotation == nil {
+		cs.OpenAnnotation = ui.NewSignal("")
 	}
 	if cs.EnvVars == nil {
 		cs.EnvVars = ui.NewSignalFunc[[]composerEnvDraft](nil, nil)
@@ -1168,6 +1179,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		if slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
 			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+				if dropCardScreenshots(st, cs, reason) {
+					return false
+				}
 				if st != nil {
 					st.PushToast(state.ToastWarning, "Remove images to send", reason)
 				}
@@ -1335,17 +1349,22 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		card.Children(func() {
 			theme.WorkingGlow(card, opts.isRunning, composerCardRadius, ui.Untrack(pFn).Accent)
 
+			renderComposerAnnotations(cs, opts.KeyPrefix, pFn)
 			renderAttachmentThumbs(cs, opts.KeyPrefix, tkFn)
 
 			// Staged attachments / metadata chip strip
 			hasChipsFn := func() bool {
-				hasChipAtt := slices.ContainsFunc(cs.Attachments.Get(), func(a composerAttachment) bool { return a.Thumb == nil })
+				atts := cs.Attachments.Get()
+				cardImages := annotationImages(attachmentCards(atts))
+				hasChipAtt := slices.ContainsFunc(atts, func(a composerAttachment) bool { return a.Thumb == nil && shownApart(a, cardImages) })
 				return hasChipAtt || len(cs.LinkedThreads.Get()) > 0 || len(cs.EnvVars.Get()) > 0 || cs.FolderID.Get() != "" || len(cs.TagIDs.Get()) > 0
 			}
 			attChipsFn := func() []composerAttachment {
 				var out []composerAttachment
-				for _, att := range cs.Attachments.Get() {
-					if att.Thumb == nil {
+				atts := cs.Attachments.Get()
+				cardImages := annotationImages(attachmentCards(atts))
+				for _, att := range atts {
+					if att.Thumb == nil && shownApart(att, cardImages) {
 						out = append(out, att)
 					}
 				}
@@ -1587,7 +1606,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
 				Children(func() {
 					// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Padding(0, 0, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+					// The clip keeps a Space8 inset on both sides so the model
+					// picker's effort glow is not cut beside its chevron when it
+					// is the last control.
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Padding(0, theme.Space8, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
 						renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
 						ui.Show(func() bool { return !isCaptainFn() }, func() {
 							renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID)
@@ -2273,6 +2295,9 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 }
 
 func detectAttachmentMIME(filename string, data []byte) string {
+	if strings.HasSuffix(filename, protocol.AnnotationFileSuffix) {
+		return protocol.AnnotationMIME
+	}
 	if ext := filepath.Ext(filename); ext != "" {
 		if raw := mime.TypeByExtension(ext); raw != "" {
 			if mediaType, _, err := mime.ParseMediaType(raw); err == nil && mediaType != "" {
@@ -2359,12 +2384,14 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		}
 	}
 	thumb := attachmentThumbnail(mimeType, data)
+	card := annotationCard(mimeType, data)
 
 	var backend state.Backend
 	if st != nil {
 		backend = st.Backend
 	}
 
+	hubEpoch := st.HubEpoch()
 	if uploader, ok := backend.(attachmentUploader); ok {
 		async = true
 		var uploaded protocol.Attachment
@@ -2377,6 +2404,9 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			return nil
 		}, func(uerr error) {
 			defer done()
+			if st.HubEpoch() != hubEpoch {
+				return
+			}
 			if uerr != nil {
 				if st != nil {
 					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
@@ -2409,6 +2439,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 					MimeType: mt,
 					Size:     sz,
 					Thumb:    thumb,
+					Card:     card,
 				})
 			})
 			cs.AttachPathText.Set("")
@@ -2429,6 +2460,9 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			return nil
 		}, func(uerr error) {
 			defer done()
+			if st.HubEpoch() != hubEpoch {
+				return
+			}
 			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
 				msg := "backend returned empty attachment ID"
 				if uerr != nil {
@@ -2459,6 +2493,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 					MimeType: mt,
 					Size:     sz,
 					Thumb:    thumb,
+					Card:     card,
 				})
 			})
 			cs.AttachPathText.Set("")
@@ -2476,6 +2511,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			MimeType: mimeType,
 			Size:     int64(len(data)),
 			Thumb:    thumb,
+			Card:     card,
 		})
 	})
 	cs.AttachPathText.Set("")
@@ -3800,18 +3836,17 @@ func formatCompactTokens(n int64) string {
 }
 
 // applyChatQuotes drains the "Add to chat" quotes queued for threadID ("" for
-// Home) into the composer draft and asks for the caret at the end. It reports
-// whether anything was added.
+// Home) into the composer: text quotes into the draft, browser annotations
+// as attachments. It asks for the caret at the end and reports whether
+// anything was added.
 func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) bool {
 	quotes := st.TakeChatQuotes(threadID)
 	if len(quotes) == 0 {
 		return false
 	}
 	cs.initSignals()
-	d := cs.Draft.Peek()
-	for _, q := range quotes {
-		d = state.AppendQuoteToDraft(d, q)
-	}
+	d, anns := quotesIntoDraft(cs.Draft.Peek(), quotes)
+	attachAnnotations(st, cs, threadID, anns)
 	cs.Draft.Set(d)
 	cs.PendingCaretEnd = true
 	return true

@@ -161,6 +161,8 @@ func (s *AppState) ResetForHubSwitch() {
 	s.HostProviders = make(map[string][]protocol.ProviderInfo)
 	s.resetRateLimits()
 	s.resetRenames()
+	s.pendingChatQuotes = nil
+	s.hubEpoch++
 	s.ProvidersLoaded = false
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
@@ -217,4 +219,13 @@ func (s *AppState) RefreshHubs() {
 			s.ApplyHubProfiles(list, activeID)
 		})
 	}()
+}
+
+// HubEpoch counts hub switches, so work begun under one hub can tell the
+// hub changed before it finished.
+func (s *AppState) HubEpoch() int {
+	if s == nil {
+		return 0
+	}
+	return s.hubEpoch
 }

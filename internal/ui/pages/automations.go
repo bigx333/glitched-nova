@@ -542,7 +542,7 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 						}
 					})
 
-					// Target Project / Provider / Model
+					// Target Project / Model
 					ui.Column().Style(style.Width(style.Fill), style.Margin(theme.Space8, 0, 0, 0)).Children(func() {
 						propRow("Project", func() {
 							propMenu("auto-ed-proj", "Project", func() string {
@@ -561,33 +561,14 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 								}
 							}, pal)
 						})
-						propRow("Provider", func() {
-							propMenu("auto-ed-prov", "Provider", func() string {
-								st.Track(state.DomainData)
-								return nonEmpty(providerDisplayName(st, as.DraftProvID.Get()), "Default")
-							}, func(m *ui.Menu) {
-								groups := groupedPageProviders(st)
-								if len(groups) == 0 {
-									m.Item("No CLI providers discovered yet").Disabled(true)
-									return
-								}
-								cur := as.DraftProvID.Peek()
-								for _, grp := range groups {
-									g := grp
-									m.Item(g.ProviderName).Radio(cur == g.ProviderID).OnClick(func() {
-										as.DraftProvID.Set(g.ProviderID)
-										_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
-										as.DraftModel.Set(nextModel)
-									})
-								}
-							}, pal)
-						})
 						propRow("Model", func() {
 							propMenu("auto-ed-model", "Model", func() string {
 								st.Track(state.DomainData)
-								return nonEmpty(modelLabelOrFallback(st, as.DraftProvID.Get(), as.DraftModel.Get()), "Default")
+								ep, em := resolvePageModelSelection(st, as.DraftProvID.Get(), as.DraftModel.Get())
+								return nonEmpty(pageModelControlLabel(st, ep, em), "Default")
 							}, func(m *ui.Menu) {
-								buildGroupedModelMenu(m, st, as.DraftProvID.Peek(), as.DraftModel.Peek(), "", func(provID, modelID string) {
+								ep, em := resolvePageModelSelection(st, as.DraftProvID.Peek(), as.DraftModel.Peek())
+								buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
 									as.DraftProvID.Set(provID)
 									as.DraftModel.Set(modelID)
 								})
@@ -718,17 +699,7 @@ func startNewAutomationDraft(as *automationsPageState, st *state.AppState, t aut
 	as.DraftCron.Set(nonEmpty(t.CronExpr, "0 9 * * 1-5"))
 	as.DraftEnable.Set(true)
 	as.DraftPerm.Set("")
-	provID := st.Preferences.DefaultProviderID
-	modelID := st.Preferences.DefaultModelID
-	if provID == "" || modelID == "" {
-		rp, rm := resolvePageDefaultModel(st, provID)
-		if provID == "" {
-			provID = rp
-		}
-		if modelID == "" {
-			modelID = rm
-		}
-	}
+	provID, modelID := resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
 	as.DraftProvID.Set(provID)
 	as.DraftModel.Set(modelID)
 	if len(st.Projects) > 0 {

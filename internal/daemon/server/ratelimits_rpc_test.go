@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -100,7 +101,7 @@ func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
 	}
 }
 
-func limitResumeFixture(t *testing.T, enable bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
+func limitResumeFixture(t *testing.T, autoResume *bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
 	t.Helper()
 	t.Cleanup(server.SetLimitResumeTimingForTest(10*time.Millisecond, 50*time.Millisecond))
 	ctx := context.Background()
@@ -110,8 +111,9 @@ func limitResumeFixture(t *testing.T, enable bool, runErr string) (*provider.Moc
 	)
 	srv := startTestServer(t, mock)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	if enable {
-		if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"autoResumeAfterLimit":true}`)}); err != nil {
+	if autoResume != nil {
+		patch := fmt.Sprintf(`{"autoResumeAfterLimit":%t}`, *autoResume)
+		if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(patch)}); err != nil {
 			t.Fatalf("SettingsUpdate: %v", err)
 		}
 	}
@@ -150,23 +152,24 @@ func limitResumeFixture(t *testing.T, enable bool, runErr string) (*provider.Moc
 }
 
 func TestServer_AutoResumeAfterLimitResets(t *testing.T) {
-	_, sent, _ := limitResumeFixture(t, true, limitHitError)
+	_, sent, _ := limitResumeFixture(t, nil, limitHitError)
 	waitFor(t, func() bool {
 		texts := sent()
 		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
 	}, "thread was not resumed after the limit reset")
 }
 
-func TestServer_AutoResumeOffByDefault(t *testing.T) {
-	_, sent, _ := limitResumeFixture(t, false, limitHitError)
+func TestServer_AutoResumeCanBeDisabled(t *testing.T) {
+	off := false
+	_, sent, _ := limitResumeFixture(t, &off, limitHitError)
 	time.Sleep(800 * time.Millisecond)
 	if texts := sent(); len(texts) != 1 {
-		t.Fatalf("auto-resume must be opt-in; turns=%q", texts)
+		t.Fatalf("auto-resume must not fire when disabled; turns=%q", texts)
 	}
 }
 
 func TestServer_AutoResumeSkippedAfterUserMessage(t *testing.T) {
-	_, sent, send := limitResumeFixture(t, true, limitHitError)
+	_, sent, send := limitResumeFixture(t, nil, limitHitError)
 	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
 	time.Sleep(60 * time.Millisecond) // let the failed run settle
 	send("I'll take it from here")
@@ -181,7 +184,7 @@ const limitHitError = "You've hit your session limit"
 
 func TestServer_AutoResumeIgnoresUnrelatedFailure(t *testing.T) {
 	// The window is exhausted, but the run failed for another reason.
-	_, sent, _ := limitResumeFixture(t, true, "tool crashed: exit status 2")
+	_, sent, _ := limitResumeFixture(t, nil, "tool crashed: exit status 2")
 	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
 	time.Sleep(800 * time.Millisecond)
 	if texts := sent(); len(texts) != 1 {

@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
+	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
@@ -63,6 +64,7 @@ type chatViewState struct {
 	EditingMsgID      *ui.Signal[string]
 	EditDraft         *ui.Signal[string]
 	CopiedMsgID       *ui.Signal[string]
+	OpenAnnotation    *ui.Signal[string] // the sent annotation card opened to its detail, by message and attachment ID
 	MarkdownOpts      *markdown.Options
 	UserMarkdownOpts  *markdown.Options
 	UserMarkdown      state.UserMarkdownCache
@@ -101,6 +103,7 @@ func newChatViewState() *chatViewState {
 		MarkdownRev:       ui.NewSignal(0),
 		EditDraft:         ui.NewSignal(""),
 		CopiedMsgID:       ui.NewSignal(""),
+		OpenAnnotation:    ui.NewSignal(""),
 		HistoryHasMore:    ui.NewSignal(false),
 		OlderLoading:      ui.NewSignal(false),
 		TocOpen:           ui.NewSignal(false),
@@ -203,10 +206,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
-		d := cs.Draft.Peek()
-		for _, q := range quotes {
-			d = state.AppendQuoteToDraft(d, q)
-		}
+		d, anns := quotesIntoDraft(cs.Draft.Peek(), quotes)
+		cs.mountAnnotations = anns
+		postMountAnnotations(c, st, cs, threadID)
 		cs.Draft = ui.NewSignal(d)
 		cs.PendingCaretEnd = true
 		c.Post(func() {
@@ -1706,9 +1708,11 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							})
 						})
 
-						// Image thumbnails, then chips for the other attachments
+						// Annotation cards, then image thumbnails, then chips for
+						// the other attachments.
 						ui.Dynamic(func() {
 							sentThumbsRev.Get()
+							sentCardsRev.Get()
 							m := msgFn()
 							if m == nil || len(m.Attachments) == 0 {
 								return
@@ -1716,7 +1720,57 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							p := pFn()
 							var chips []protocol.Attachment
 							thumbs := map[string]*ui.Bitmap{}
+							cards := map[string]*annotate.Card{}
+							var cardList []*annotate.Card
 							for _, att := range m.Attachments {
+								if isAnnotationAttachment(att) {
+									if card, _ := sentAnnotationCard(c, st, att); card != nil {
+										cards[att.ID] = card
+										cardList = append(cardList, card)
+									}
+								}
+							}
+							cardImages := annotationImages(cardList)
+							if len(cards) > 0 {
+								ui.Column().Style(mygostyle.Gap(theme.Space6)).Children(func() {
+									for _, att := range m.Attachments {
+										card := cards[att.ID]
+										if card == nil {
+											continue
+										}
+										var thumb *ui.Bitmap
+										for _, img := range m.Attachments {
+											if isCardImage(*card, img.Filename) {
+												thumb = sentAttachmentThumbCtx(c, st, img)
+											}
+										}
+										openKey := msgID + "/" + att.ID
+										annotationCardView("umsg-ann-"+msgID+"-"+att.ID, *card,
+											func() *ui.Bitmap { return thumb },
+											func() bool { return ts != nil && ts.OpenAnnotation.Get() == openKey },
+											pFn,
+											func() {
+												if ts == nil {
+													return
+												}
+												if ts.OpenAnnotation.Peek() == openKey {
+													ts.OpenAnnotation.Set("")
+												} else {
+													ts.OpenAnnotation.Set(openKey)
+												}
+											}, nil)
+									}
+								})
+							}
+							for _, att := range m.Attachments {
+								if cards[att.ID] != nil || cardImages[att.Filename] {
+									continue
+								}
+								if isAnnotationAttachment(att) {
+									if _, failed := sentAnnotationCard(c, st, att); !failed {
+										continue // still loading: no chip flashing first
+									}
+								}
 								if thumb := sentAttachmentThumbCtx(c, st, att); thumb != nil {
 									thumbs[att.ID] = thumb
 								} else {
@@ -3231,6 +3285,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	for _, a := range attachments {
 		attIDs = append(attIDs, a.ID)
 		cacheSentThumb(a.ID, a.Thumb)
+		cacheSentCard(a.ID, a.Card)
 		atts = append(atts, protocol.Attachment{
 			ID:        a.ID,
 			ThreadID:  threadID,

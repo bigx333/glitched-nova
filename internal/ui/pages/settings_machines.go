@@ -728,7 +728,7 @@ func (p *Pages) renderLocalMachineCard(st *state.AppState, q func() string, pal 
 
 	setCard("set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
-		awakeSub := "Prevent macOS idle sleep while local agent runs are active."
+		awakeSub := "Prevent macOS sleep while local agent runs or automations are active."
 		clonePlaceholder := "~/Projects"
 		wtTitle := "Local storage path for thread git worktrees."
 		wtPlaceholder := "~/.glitched-nova/worktrees"
