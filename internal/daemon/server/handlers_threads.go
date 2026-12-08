@@ -1026,6 +1026,22 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 		s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintUpdate, restored.ID, protocol.HintScopes{ProjectID: restored.ProjectID})
 		return restored, nil
 
+	case protocol.MethodWorktreeInstallRift:
+		p, err := decodeParams[protocol.WorktreeInstallRiftParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			rp := p
+			rp.HostID = ""
+			var remote protocol.WorktreeInstallRiftResult
+			if err := s.proxyTypedRPC(ctx, p.HostID, protocol.MethodWorktreeInstallRift, rp, &remote); err != nil {
+				return nil, err
+			}
+			return remote, nil
+		}
+		return s.worktrees.InstallRift(ctx)
+
 	case protocol.MethodWorktreeDelete:
 		p, err := decodeParams[protocol.WorktreeDeleteParams](req.Params)
 		if err != nil {
