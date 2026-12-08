@@ -67,9 +67,9 @@ func (s *Server) handleReplyActionCreate(ctx context.Context, req protocol.Reque
 	return protocol.ReplyActionCreateResult{Actions: created}, nil
 }
 
-// validateReplyActionCwd checks an optional cwd is an existing directory. An
-// agent may only point inside its own thread's workspace, its project, or the
-// daemon scratch root.
+// validateReplyActionCwd checks an optional cwd is an existing directory and
+// never points at protected daemon data. An agent may only point inside its
+// own thread's workspace, its project, or an allowed scratch/worktree workspace.
 func (s *Server) validateReplyActionCwd(ctx context.Context, src protocol.Thread, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -79,14 +79,17 @@ func (s *Server) validateReplyActionCwd(ctx context.Context, src protocol.Thread
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("%w: cwd %q is not an existing directory", store.ErrInvalidInput, raw)
 	}
-	if rpcScopeFromContext(ctx) != protocol.ScopeAgent {
-		return cwd, nil
-	}
 	target, err := canonicalWorkspacePath(cwd)
 	if err != nil {
 		return "", fmt.Errorf("%w: cwd %q: %v", store.ErrInvalidInput, raw, err)
 	}
-	roots := []string{src.WorktreePath, filepath.Join(s.cfg.DataDir, "scratch")}
+	if err := s.checkReplyActionDataDirBoundary(target, raw); err != nil {
+		return "", err
+	}
+	if rpcScopeFromContext(ctx) != protocol.ScopeAgent {
+		return target, nil
+	}
+	roots := []string{src.WorktreePath}
 	if src.ProjectID != "" {
 		if proj, perr := s.store.GetProject(ctx, src.ProjectID); perr == nil {
 			roots = append(roots, proj.RootPath)
@@ -97,7 +100,32 @@ func (s *Server) validateReplyActionCwd(ctx context.Context, src protocol.Thread
 			return target, nil
 		}
 	}
+	if dataDir := s.canonicalDataDir(); dataDir != "" && isAllowedDataDirWorkspace(dataDir, target) {
+		return target, nil
+	}
 	return "", fmt.Errorf("%w: cwd %q is outside this thread's workspace", store.ErrInvalidInput, raw)
+}
+
+func (s *Server) canonicalDataDir() string {
+	dataDirRaw := strings.TrimSpace(s.cfg.DataDir)
+	if dataDirRaw == "" {
+		return ""
+	}
+	if canon, err := canonicalWorkspacePath(dataDirRaw); err == nil {
+		return canon
+	}
+	if abs, err := filepath.Abs(filepath.Clean(dataDirRaw)); err == nil {
+		return abs
+	}
+	return ""
+}
+
+func (s *Server) checkReplyActionDataDirBoundary(target, raw string) error {
+	dataDir := s.canonicalDataDir()
+	if dataDir != "" && isPathWithinCaseFolded(target, dataDir) && !isAllowedDataDirWorkspace(dataDir, target) {
+		return fmt.Errorf("%w: cwd %q inside daemon data directory is forbidden", store.ErrInvalidInput, raw)
+	}
+	return nil
 }
 
 func (s *Server) handleReplyActionList(ctx context.Context, req protocol.Request) (any, error) {
@@ -167,23 +195,25 @@ func (s *Server) handleReplyActionPress(ctx context.Context, req protocol.Reques
 		return nil, err
 	}
 	created, err := s.startReplyAction(ctx, req.CommandID, action, src)
+	// Decouple persistence from the request context so a client disconnect
+	// after creating the thread never leaves the action ready in storage.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelPersist()
 	if err != nil {
-		if failed, ferr := s.store.MarkReplyActionFailed(ctx, action.ID, err.Error()); ferr == nil {
-			s.publishReplyAction(ctx, failed, protocol.HintUpdate)
+		if failed, ferr := s.store.MarkReplyActionFailed(persistCtx, action.ID, err.Error()); ferr == nil {
+			s.publishReplyAction(persistCtx, failed, protocol.HintUpdate)
 		}
 		return nil, err
 	}
 
-	updated, err := s.store.MarkReplyActionStarted(ctx, action.ID, created.ID, time.Now().UTC())
+	updated, err := s.store.MarkReplyActionStarted(persistCtx, action.ID, created.ID, time.Now().UTC())
 	if err != nil {
-		// The thread runs already; report it so the user is not tempted to
-		// press again and start a duplicate.
 		slog.Warn("reply action: mark started", "action", action.ID, "thread", created.ID, "err", err)
 		action.State = protocol.ReplyActionStateStarted
 		action.StartedThreadID = created.ID
 		return protocol.ReplyActionPressResult{Action: action, Thread: &created}, nil
 	}
-	s.publishReplyAction(ctx, updated, protocol.HintUpdate)
+	s.publishReplyAction(persistCtx, updated, protocol.HintUpdate)
 	return protocol.ReplyActionPressResult{Action: updated, Thread: &created}, nil
 }
 
@@ -203,15 +233,23 @@ func (s *Server) startReplyAction(ctx context.Context, commandID string, action 
 		PermissionMode: src.PermissionMode,
 	}
 	if action.Cwd != "" {
+		target, err := canonicalWorkspacePath(action.Cwd)
+		if err != nil {
+			return protocol.Thread{}, fmt.Errorf("%w: cwd %q: %v", store.ErrInvalidInput, action.Cwd, err)
+		}
+		if err := s.checkReplyActionDataDirBoundary(target, action.Cwd); err != nil {
+			return protocol.Thread{}, err
+		}
 		params.WorktreeMode = "existing_worktree"
-		params.WorktreePath = action.Cwd
+		params.WorktreePath = target
 	}
 
 	switch action.Target {
 	case protocol.ReplyActionTargetSubagent:
 		params.Kind = protocol.ThreadKindSubagent
 		params.ParentThreadID = src.ID
-		params.CaptainID = src.CaptainID
+		// Only a Captain's own subagent reports under CaptainID; a crew
+		// member's subagent must report back to the crew member via ParentThreadID.
 		if src.Kind == protocol.ThreadKindCaptain {
 			params.CaptainID = src.ID
 		}
@@ -230,8 +268,8 @@ func (s *Server) startReplyAction(ctx context.Context, commandID string, action 
 		}
 		body := action.Prompt
 		if action.MessageID != "" {
-			body = fmt.Sprintf("Started from message `%s` in %s.\n\n%s",
-				action.MessageID, protocol.FormatThreadLinkMarkdown(ref), action.Prompt)
+			body = fmt.Sprintf("Started from [this reply](thread:%s#%s) in %s (message `%s`).\n\n%s",
+				src.ID, action.MessageID, protocol.FormatThreadLinkMarkdown(ref), action.MessageID, action.Prompt)
 		}
 		params.InitialPrompt = protocol.ComposeMessageWithLinkedThreads(body, []protocol.LinkedThreadRef{ref})
 	default:

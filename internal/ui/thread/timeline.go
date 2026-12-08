@@ -416,6 +416,28 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
+					ui.Effect(func() {
+						st.Track(state.DomainNav, state.DomainMessages)
+						jumpID := st.PendingMessageJumpFor(threadID)
+						if jumpID == "" {
+							return
+						}
+						entries := entriesFn()
+						msgs := st.MessagesFor(threadID)
+						for idx, entry := range entries {
+							if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) && msgs[entry.MessageIdx].ID == jumpID {
+								st.ClearPendingMessageJump(threadID)
+								targetIdx := idx
+								c.Post(func() {
+									ts.FollowEnd.Set(false)
+									if l := ts.ListEl.Peek(); l != nil {
+										l.ScrollTo(targetIdx, mygostyle.Start)
+									}
+								})
+								return
+							}
+						}
+					})
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
 							ts.ListEl.Set(nil)
@@ -872,12 +894,16 @@ func buildMarkdownOptions(
 			return "", false
 		},
 		OnLink: func(dest string) {
-			if ref, ok := state.ParseThreadLink(dest); ok {
+			if ref, msgID, ok := state.ParseThreadLinkTarget(dest); ok {
 				targetID := ref
 				if resolved, found := st.ResolveThreadRef(ref); found {
 					targetID = resolved
 				}
-				st.OpenOrFocusThread(targetID)
+				if msgID != "" {
+					st.OpenOrFocusThreadMessage(targetID, msgID)
+				} else {
+					st.OpenOrFocusThread(targetID)
+				}
 				return
 			}
 			if route, ok := state.ParseNovaEntityRoute(dest); ok {

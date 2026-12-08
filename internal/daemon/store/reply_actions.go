@@ -189,6 +189,25 @@ func listReplyActionsConn(ctx context.Context, conn *sqlite.DB, threadID, messag
 	return out, nil
 }
 
+// listActiveReplyActionsConn returns threadID's reply actions excluding any
+// bound to a message version that is no longer active (is_active = 0).
+func listActiveReplyActionsConn(ctx context.Context, conn *sqlite.DB, threadID string) ([]protocol.ReplyAction, error) {
+	rows, err := conn.Query(ctx, `SELECT `+replyActionColumns+` FROM reply_actions
+		WHERE thread_id = ?
+		  AND (message_id = '' OR NOT EXISTS (
+		      SELECT 1 FROM messages m WHERE m.id = reply_actions.message_id AND m.is_active = 0
+		  ))
+		ORDER BY created_at, ordinal, id`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.ReplyAction, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanReplyAction(r))
+	}
+	return out, nil
+}
+
 // MarkReplyActionStarted moves a ready or failed action to started and
 // clears its error. An action already started is returned unchanged, so a
 // repeated press never replaces its started thread.

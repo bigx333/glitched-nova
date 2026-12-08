@@ -2066,7 +2066,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		if err != nil {
 			return err
 		}
-		replyActions, err := listReplyActionsConn(ctx, reader, p.ThreadID, "")
+		replyActions, err := listActiveReplyActionsConn(ctx, reader, p.ThreadID)
 		if err != nil {
 			return err
 		}

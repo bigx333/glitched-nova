@@ -150,3 +150,27 @@ func TestTriggerReplyActionPressesOnceThenOpens(t *testing.T) {
 		t.Fatalf("started click opened %q with %d presses; want thr_child and no new press", opened, be.count())
 	}
 }
+
+func TestApplyMessageListPrunesInactiveReplyActions(t *testing.T) {
+	t0 := time.Now()
+	st := state.NewAppState(nil)
+	oldMsg := protocol.Message{ID: "m_old", ThreadID: "thr", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: t0}
+	oldAct := protocol.ReplyAction{ID: "act_old", ThreadID: "thr", MessageID: "m_old", Label: "Old", Target: protocol.ReplyActionTargetThread, State: protocol.ReplyActionStateReady, CreatedAt: t0, UpdatedAt: t0}
+	st.ApplyMessageList("thr", protocol.MessageListResult{
+		Messages:     []protocol.Message{oldMsg},
+		ReplyActions: []protocol.ReplyAction{oldAct},
+	})
+	if got := st.ReplyActionsForMessage("thr", "m_old"); len(got) != 1 {
+		t.Fatalf("precondition: want old action loaded, got %+v", got)
+	}
+
+	// Switching to a new message version drops m_old and its action from message.list.
+	newMsg := protocol.Message{ID: "m_new", ThreadID: "thr", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: t0.Add(time.Second)}
+	st.ApplyMessageList("thr", protocol.MessageListResult{
+		Messages:     []protocol.Message{newMsg},
+		ReplyActions: nil,
+	})
+	if got := st.UnattachedReplyActionsFor("thr"); len(got) != 0 {
+		t.Fatalf("inactive reply action leaked into unattached list: %+v", got)
+	}
+}

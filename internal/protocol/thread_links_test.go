@@ -124,3 +124,24 @@ func TestExtractThreadLinkIDsSkipsCodeAndMidWordMentions(t *testing.T) {
 		t.Fatalf("ExtractThreadLinkIDs = %v, want %v", got, want)
 	}
 }
+
+func TestParseThreadLinkTarget(t *testing.T) {
+	cases := []struct {
+		dest    string
+		wantRef string
+		wantMsg string
+		wantOK  bool
+	}{
+		{"thread:thr_1#msg_9", "thr_1", "msg_9", true},
+		{"nova://thread/thr_1#msg_9", "thr_1", "msg_9", true},
+		{"thread:thr_1?message=msg_9", "thr_1", "msg_9", true},
+		{"thread:thr_1", "thr_1", "", true},
+		{"https://example.com#msg_9", "", "", false},
+	}
+	for _, tc := range cases {
+		ref, msg, ok := ParseThreadLinkTarget(tc.dest)
+		if ref != tc.wantRef || msg != tc.wantMsg || ok != tc.wantOK {
+			t.Fatalf("ParseThreadLinkTarget(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.dest, ref, msg, ok, tc.wantRef, tc.wantMsg, tc.wantOK)
+		}
+	}
+}

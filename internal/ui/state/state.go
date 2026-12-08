@@ -355,6 +355,8 @@ type AppState struct {
 	ActiveReplyActions map[string][]protocol.ReplyAction
 	// PressingReplyActions marks reply actions whose press RPC is in flight.
 	PressingReplyActions map[string]bool
+	// PendingMessageJump holds a pending message ID to scroll to when opening a thread.
+	PendingMessageJump map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
@@ -2685,8 +2687,20 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		actions = append(actions, merged[i].Actions...)
 	}
 	s.ActiveMessages[threadID] = merged
-	if len(actions) > 0 {
-		s.ActiveReplyActions[threadID] = protocol.MergeReplyActions(s.ActiveReplyActions[threadID], actions)
+	if len(actions) == 0 {
+		delete(s.ActiveReplyActions, threadID)
+	} else {
+		prevByID := make(map[string]protocol.ReplyAction, len(s.ActiveReplyActions[threadID]))
+		for _, a := range s.ActiveReplyActions[threadID] {
+			prevByID[a.ID] = a
+		}
+		keptPrev := make([]protocol.ReplyAction, 0, len(actions))
+		for _, a := range actions {
+			if prev, ok := prevByID[a.ID]; ok {
+				keptPrev = append(keptPrev, prev)
+			}
+		}
+		s.ActiveReplyActions[threadID] = protocol.MergeReplyActions(keptPrev, actions)
 	}
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))

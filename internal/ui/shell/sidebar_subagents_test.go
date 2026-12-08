@@ -16,16 +16,20 @@ func TestSidebarNestsSubagentsUnderParentWithLiveStatus(t *testing.T) {
 	st, _, tt := newReorderTester(t, state.SidebarHybrid, state.GroupFlat)
 	now := time.Now()
 	st.UpsertThread(protocol.Thread{ID: "sub-1", Kind: protocol.ThreadKindSubagent, ParentThreadID: "a", Title: "Audit sidebar", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", CreatedAt: now})
+	st.UpsertThread(protocol.Thread{ID: "sub-grand", Kind: protocol.ThreadKindSubagent, ParentThreadID: "sub-1", Title: "Check child tokens", Status: protocol.ThreadStatusIdle, CreatedAt: now.Add(time.Second)})
 	st.UpsertThread(protocol.Thread{ID: "sub-gone", Kind: protocol.ThreadKindSubagent, ParentThreadID: "a", Title: "Archived helper", Archived: true, CreatedAt: now})
 	tt.Frame()
 
-	assertShown(t, tt, "Alpha task", "Audit sidebar", "Bravo task")
+	assertShown(t, tt, "Alpha task", "Audit sidebar", "Check child tokens", "Bravo task")
 	if tt.HasText("Archived helper") {
 		t.Fatalf("archived subagent shows in the sidebar")
 	}
-	parent, sub := rowBounds(t, tt, "Alpha task"), rowBounds(t, tt, "Audit sidebar")
+	parent, sub, grand := rowBounds(t, tt, "Alpha task"), rowBounds(t, tt, "Audit sidebar"), rowBounds(t, tt, "Check child tokens")
 	if sub.X <= parent.X && sub.W >= parent.W {
 		t.Fatalf("subagent row %+v is not indented under its parent %+v", sub, parent)
+	}
+	if grand.X <= sub.X && grand.W >= sub.W {
+		t.Fatalf("grandchild subagent row %+v is not indented deeper than %+v", grand, sub)
 	}
 	if slices.Contains(shell.VisibleSidebarThreadIDs(st, now), "sub-1") {
 		t.Fatalf("subagent listed as a top-level sidebar thread")

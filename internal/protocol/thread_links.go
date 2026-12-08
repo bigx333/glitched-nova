@@ -342,26 +342,64 @@ func isMentionIDByte(b byte) bool {
 // Query parameters, fragments, and trailing slashes are stripped cleanly.
 // Empty or whitespace-containing IDs are rejected.
 func ParseThreadLink(dest string) (threadRef string, ok bool) {
+	ref, _, ok := ParseThreadLinkTarget(dest)
+	return ref, ok
+}
+
+// ParseThreadLinkTarget parses an explicit thread link destination and returns
+// the referenced thread ID or code plus an optional message ID from a
+// `#<messageId>` fragment (or `?message=<messageId>` query parameter).
+func ParseThreadLinkTarget(dest string) (threadRef, messageID string, ok bool) {
 	raw := strings.TrimSpace(dest)
 	if raw == "" {
-		return "", false
+		return "", "", false
 	}
 	lower := strings.ToLower(raw)
 
+	var ref string
 	switch {
 	case strings.HasPrefix(lower, "nova://"):
-		return parseNovaHostThreadRef(raw[len("nova://"):])
+		ref, ok = parseNovaHostThreadRef(raw[len("nova://"):])
 	case strings.HasPrefix(lower, "glitched-nova://"):
-		return parseNovaHostThreadRef(raw[len("glitched-nova://"):])
+		ref, ok = parseNovaHostThreadRef(raw[len("glitched-nova://"):])
 	case strings.HasPrefix(lower, "thread://"):
-		return parseDirectThreadRef(raw[len("thread://"):])
+		ref, ok = parseDirectThreadRef(raw[len("thread://"):])
 	case strings.HasPrefix(lower, "thread:"):
-		return parseDirectThreadRef(raw[len("thread:"):])
+		ref, ok = parseDirectThreadRef(raw[len("thread:"):])
 	case strings.HasPrefix(lower, "conversation://"):
-		return parseDirectThreadRef(raw[len("conversation://"):])
+		ref, ok = parseDirectThreadRef(raw[len("conversation://"):])
 	default:
-		return "", false
+		return "", "", false
 	}
+	if !ok {
+		return "", "", false
+	}
+	return ref, extractThreadLinkMessageID(raw), true
+}
+
+func extractThreadLinkMessageID(raw string) string {
+	if idx := strings.IndexByte(raw, '#'); idx >= 0 {
+		frag := strings.TrimSpace(raw[idx+1:])
+		if validThreadLinkID(frag) {
+			return frag
+		}
+	}
+	if q := strings.IndexByte(raw, '?'); q >= 0 {
+		query := raw[q+1:]
+		if h := strings.IndexByte(query, '#'); h >= 0 {
+			query = query[:h]
+		}
+		for _, pair := range strings.Split(query, "&") {
+			k, v, hasEq := strings.Cut(pair, "=")
+			if hasEq && strings.EqualFold(strings.TrimSpace(k), "message") {
+				v = strings.TrimSpace(v)
+				if validThreadLinkID(v) {
+					return v
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func parseNovaHostThreadRef(rest string) (string, bool) {

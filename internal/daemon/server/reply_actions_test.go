@@ -181,7 +181,18 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	if err != nil || ok.Actions[0].Cwd == "" {
 		t.Fatalf("agent cwd inside project = (%+v, %v), want accepted", ok, err)
 	}
-	for _, cwd := range []string{filepath.Join(f.project.RootPath, ".."), outside, link, filepath.Join(f.project.RootPath, "missing")} {
+	// Protected paths inside the daemon data dir (including dataDir itself and
+	// bare dataDir/scratch) must be rejected even if they exist on disk.
+	dataDir := f.srv.Store().DataDir()
+	bareScratch := filepath.Join(dataDir, "scratch")
+	if err := os.MkdirAll(bareScratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	protectedSub := filepath.Join(dataDir, "secrets")
+	if err := os.MkdirAll(protectedSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, cwd := range []string{filepath.Join(f.project.RootPath, ".."), outside, link, filepath.Join(f.project.RootPath, "missing"), dataDir, bareScratch, protectedSub} {
 		_, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 			ThreadID: src.ID,
 			Actions:  []protocol.ReplyActionInput{{Label: "Escape", Prompt: "Escape.", Target: protocol.ReplyActionTargetThread, Cwd: cwd}},
@@ -189,6 +200,13 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cwd") {
 			t.Fatalf("agent cwd %q: err = %v, want a cwd rejection", cwd, err)
 		}
+	}
+	// Full-scope create also rejects protected daemon data dir paths.
+	if _, err := f.full.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: src.ID,
+		Actions:  []protocol.ReplyActionInput{{Label: "Protected", Prompt: "Escape.", Target: protocol.ReplyActionTargetThread, Cwd: protectedSub}},
+	}); err == nil || !strings.Contains(err.Error(), "cwd") {
+		t.Fatalf("full-scope protected dataDir cwd: err = %v, want rejection", err)
 	}
 
 	// An agent may offer buttons but never press them.
@@ -264,7 +282,7 @@ func TestReplyAction_PressThreadStartsStandaloneThreadOnce(t *testing.T) {
 		t.Fatalf("started thread = kind %s parent %q project %q, want standalone thread in %s", started.Kind, started.ParentThreadID, started.ProjectID, f.project.ID)
 	}
 	prompt := firstUserText(t, f.full, started.ID)
-	for _, want := range []string{"thread:" + src.ID, "Started from message `" + srcMsg + "`", "Draft the docs for the plan."} {
+	for _, want := range []string{"thread:" + src.ID + "#" + srcMsg, "(message `" + srcMsg + "`)", "Draft the docs for the plan."} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("started thread prompt %q missing %q", prompt, want)
 		}
@@ -402,5 +420,109 @@ func TestReplyAction_PressFailureRetriesAndModelOverride(t *testing.T) {
 		if res.Thread.ProviderID != tc.provider || res.Thread.ModelID != tc.model {
 			t.Fatalf("%s started on %s/%s, want %s/%s", tc.action.Label, res.Thread.ProviderID, res.Thread.ModelID, tc.provider, tc.model)
 		}
+	}
+}
+
+func TestReplyAction_CrewSubagentWakesCrewNotCaptain(t *testing.T) {
+	ctx := context.Background()
+	f := newReplyActionFixture(t)
+	f.srv.Engine().CaptainReactor().SetCoalesceWindow(15 * time.Millisecond)
+
+	capThread, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:     "Captain",
+		Kind:      protocol.ThreadKindCaptain,
+		ProjectID: f.project.ID,
+	})
+	if err != nil {
+		t.Fatalf("create captain: %v", err)
+	}
+	crew, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:          "Crew worker",
+		Kind:           protocol.ThreadKindThread,
+		ProjectID:      f.project.ID,
+		ParentThreadID: capThread.ID,
+		CaptainID:      capThread.ID,
+	})
+	if err != nil {
+		t.Fatalf("create crew: %v", err)
+	}
+	created, err := f.full.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: crew.ID,
+		Actions:  []protocol.ReplyActionInput{{Label: "Check diff", Prompt: "Check the diff.", Target: protocol.ReplyActionTargetSubagent}},
+	})
+	if err != nil {
+		t.Fatalf("ReplyActionCreate: %v", err)
+	}
+	res, err := f.full.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: crew.ID, ActionID: created.Actions[0].ID})
+	if err != nil {
+		t.Fatalf("ReplyActionPress: %v", err)
+	}
+	if res.Thread.ParentThreadID != crew.ID || res.Thread.CaptainID != "" {
+		t.Fatalf("crew subagent parent=%q captain=%q, want parent=%q captain=\"\"", res.Thread.ParentThreadID, res.Thread.CaptainID, crew.ID)
+	}
+
+	// Crew receives the completion notification; Captain does not.
+	eventually(t, 4*time.Second, func() bool {
+		msgs, merr := f.full.MessageList(ctx, protocol.MessageListParams{ThreadID: crew.ID})
+		if merr != nil {
+			return false
+		}
+		for _, it := range msgs.TurnItems {
+			if it.Kind == protocol.TurnItemKindNotification && it.SubThreadID == res.Thread.ID {
+				return true
+			}
+		}
+		return false
+	}, "crew thread did not receive subagent completion notification")
+
+	capMsgs, err := f.full.MessageList(ctx, protocol.MessageListParams{ThreadID: capThread.ID})
+	if err != nil {
+		t.Fatalf("captain MessageList: %v", err)
+	}
+	for _, it := range capMsgs.TurnItems {
+		if it.Kind == protocol.TurnItemKindNotification && it.SubThreadID == res.Thread.ID {
+			t.Fatalf("captain was woken by crew's subagent %s", res.Thread.ID)
+		}
+	}
+}
+
+func TestReplyAction_PressPersistsStartedOnClientDisconnect(t *testing.T) {
+	ctx := context.Background()
+	f := newReplyActionFixture(t)
+	src, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Source", ProjectID: f.project.ID})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+	created, err := f.full.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: src.ID,
+		Actions:  []protocol.ReplyActionInput{{Label: "Run check", Prompt: "Check it.", Target: protocol.ReplyActionTargetThread}},
+	})
+	if err != nil {
+		t.Fatalf("ReplyActionCreate: %v", err)
+	}
+	actionID := created.Actions[0].ID
+
+	// Drop the pressing client's WebSocket as soon as the new thread starts,
+	// exercising the real disconnect path between thread creation and MarkReplyActionStarted.
+	ephemeral := newConnectedClient(t, f.srv, f.srv.Tokens().Full, protocol.ScopeFull)
+	f.srv.Engine().AddOnThreadRunEnd(func(tid, _ string, _ protocol.RunStatus, _ string) {
+		if tid != src.ID {
+			_ = ephemeral.Close()
+		}
+	})
+	_, _ = ephemeral.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: src.ID, ActionID: actionID})
+
+	eventually(t, 3*time.Second, func() bool {
+		stored, gerr := f.srv.Store().GetReplyAction(ctx, actionID)
+		return gerr == nil && stored.State == protocol.ReplyActionStateStarted && stored.StartedThreadID != ""
+	}, "reply action did not persist started state after client disconnect")
+
+	// A follow-up press after reconnect returns AlreadyStarted with no duplicate.
+	again, err := f.full.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: src.ID, ActionID: actionID})
+	if err != nil {
+		t.Fatalf("reconnect ReplyActionPress: %v", err)
+	}
+	if !again.AlreadyStarted || again.Thread == nil {
+		t.Fatalf("reconnect press = %+v, want AlreadyStarted with existing thread", again)
 	}
 }

@@ -191,6 +191,40 @@ func TestUnattachedReplyActionsRenderAtTimelineEnd(t *testing.T) {
 	}
 }
 
+func TestThreadLinkWithMessageFragmentJumpsToSourceMessage(t *testing.T) {
+	now := time.Now()
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: "thr_src", Title: "Source", Status: protocol.ThreadStatusIdle, CreatedAt: now})
+	st.ActiveMessages["thr_src"] = []protocol.Message{
+		{ID: "msg_1", ThreadID: "thr_src", Role: protocol.RoleAssistant, Status: "complete", Text: "First reply.", CreatedAt: now},
+		{ID: "msg_target", ThreadID: "thr_src", Role: protocol.RoleAssistant, Status: "complete", Text: "Target reply.", CreatedAt: now.Add(time.Second)},
+	}
+	st.OpenOrFocusThreadMessage("thr_src", "msg_target")
+	if got := st.PendingMessageJumpFor("thr_src"); got != "msg_target" {
+		t.Fatalf("PendingMessageJumpFor = %q, want msg_target", got)
+	}
+
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, "thr_src")
+	}, 920, 700)
+	tt.Frame()
+
+	if got := st.PendingMessageJumpFor("thr_src"); got != "" {
+		t.Fatalf("pending message jump was not consumed after mounting timeline: %q", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
 func buttonDescription(tt *ui.Tester, name string) string {
 	info, _ := tt.AccessByRole(ui.RoleButton, name)
 	return info.Description

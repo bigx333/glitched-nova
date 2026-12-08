@@ -452,6 +452,29 @@ func (s *AppState) OpenOrFocusThread(threadID string) {
 	s.Navigate(Route{Kind: RouteThread, ID: threadID})
 }
 
+// OpenOrFocusThreadMessage opens threadID and schedules the timeline to scroll
+// to messageID once that message is loaded.
+func (s *AppState) OpenOrFocusThreadMessage(threadID, messageID string) {
+	if messageID != "" {
+		if s.PendingMessageJump == nil {
+			s.PendingMessageJump = make(map[string]string)
+		}
+		s.PendingMessageJump[threadID] = messageID
+	}
+	s.OpenOrFocusThread(threadID)
+	s.Touch(DomainNav)
+}
+
+// PendingMessageJumpFor returns the pending scroll target message ID for threadID.
+func (s *AppState) PendingMessageJumpFor(threadID string) string {
+	return s.PendingMessageJump[threadID]
+}
+
+// ClearPendingMessageJump clears the pending scroll target for threadID.
+func (s *AppState) ClearPendingMessageJump(threadID string) {
+	delete(s.PendingMessageJump, threadID)
+}
+
 // CanBack reports whether the active tab can navigate backward in history.
 func (s *AppState) CanBack() bool {
 	tab := s.ActiveTab()

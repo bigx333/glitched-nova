@@ -1906,15 +1906,23 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	})
 
 	if th.Kind != protocol.ThreadKindCaptain {
+		seen := map[string]bool{th.ID: true}
 		for _, sub := range st.SubagentsForParent(th.ID) {
-			renderSubagentRow(st, groupKey, sub)
+			renderSubagentRow(st, groupKey, sub, 0, seen)
 		}
 	}
 }
 
+const maxSidebarSubagentDepth = 3
+
 // renderSubagentRow renders a subagent as a compact row indented under its
-// parent thread's row, with a connector rule and its live status.
-func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread) {
+// parent thread's row, with a connector rule and its live status, recursing
+// up to maxSidebarSubagentDepth levels for nested child subagents.
+func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread, depth int, seen map[string]bool) {
+	if sub.ID == "" || seen[sub.ID] {
+		return
+	}
+	seen[sub.ID] = true
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == sub.ID
@@ -1934,8 +1942,9 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread)
 	}
 
 	subID := sub.ID
+	indent := float32(14 + depth*12)
 	ui.Row().Key("trow-sub-indent-"+groupKey+"-"+sub.ID).
-		Style(style.Width(style.Fill), style.Padding(0, 0, 0, 14), style.NoShrink(true)).
+		Style(style.Width(style.Fill), style.Padding(0, 0, 0, indent), style.NoShrink(true)).
 		Children(func() {
 			row := ui.ButtonBase().Key("trow-sub-"+groupKey+"-"+sub.ID).
 				Style(
@@ -1958,6 +1967,12 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread)
 				theme.Label(theme.Small, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 			})
 		})
+
+	if depth+1 < maxSidebarSubagentDepth {
+		for _, child := range st.SubagentsForParent(sub.ID) {
+			renderSubagentRow(st, groupKey, child, depth+1, seen)
+		}
+	}
 }
 
 func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string, opt snoozeOption, from activityCategory, now time.Time) {

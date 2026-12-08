@@ -24,6 +24,12 @@ func ParseThreadLink(dest string) (threadRef string, ok bool) {
 	return protocol.ParseThreadLink(dest)
 }
 
+// ParseThreadLinkTarget parses an explicit thread link destination and returns
+// the referenced thread ID or code plus any `#<messageId>` fragment.
+func ParseThreadLinkTarget(dest string) (threadRef, messageID string, ok bool) {
+	return protocol.ParseThreadLinkTarget(dest)
+}
+
 func stripQueryAndFragment(s string) string {
 	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
 		return s[:idx]

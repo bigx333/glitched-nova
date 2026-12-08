@@ -355,3 +355,46 @@ func TestReplyActionsCascadeWithThreadDelete(t *testing.T) {
 		t.Fatalf("other thread's actions = (%d, %v), want 1", len(left), err)
 	}
 }
+
+func TestListMessagesExcludesInactiveMessageReplyActions(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr := newReplyActionThread(t, s)
+
+	for _, id := range []string{"msg_old", "msg_active"} {
+		if _, err := s.CreateMessage(ctx, protocol.Message{
+			ID: id, ThreadID: thr.ID, Role: protocol.RoleAssistant, Status: "complete", Text: id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.CreateReplyActions(ctx, thr.ID, "msg_old", "", replyActionInputs("stale")); err != nil {
+		t.Fatal(err)
+	}
+	activeActs, err := s.CreateReplyActions(ctx, thr.ID, "msg_active", "", replyActionInputs("keep"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unattachedActs, err := s.CreateReplyActions(ctx, thr.ID, "", "", replyActionInputs("unattached"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		_, err := w.Execute(ctx, `UPDATE messages SET is_active = 0 WHERE id = ?`, "msg_old")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.ListMessages(ctx, protocol.MessageListParams{ThreadID: thr.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ReplyActions) != 2 {
+		t.Fatalf("ReplyActions = %+v, want only active and unattached (2)", res.ReplyActions)
+	}
+	if res.ReplyActions[0].ID != activeActs[0].ID || res.ReplyActions[1].ID != unattachedActs[0].ID {
+		t.Fatalf("ReplyActions IDs = [%s, %s], want [%s, %s]", res.ReplyActions[0].ID, res.ReplyActions[1].ID, activeActs[0].ID, unattachedActs[0].ID)
+	}
+}
