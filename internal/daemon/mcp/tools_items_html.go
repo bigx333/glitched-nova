@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,10 +22,6 @@ const (
 	threadReadItemPageSize        = 200
 	maxThreadReadItemPages        = 25
 	maxJournalToolOutputBytes     = 1024 * 1024
-
-	minHTMLVisualHeight  = 160
-	maxHTMLVisualHeight  = 1200
-	maxHTMLArtifactBytes = 2 * 1024 * 1024 // 2 MiB
 )
 
 func (s *Server) registerItemAndVisualTools() {
@@ -46,18 +41,7 @@ func (s *Server) registerItemAndVisualTools() {
 		s.handleThreadReadItem,
 	)
 
-	s.registerTool(
-		"html_render",
-		"Render a self-contained interactive HTML visual (chart, diagram, diff, or mockup) from inline HTML or a workspace .html file without needing a dev server.",
-		objSchema(map[string]any{
-			"title":       strSchema("Human-readable title for the HTML visual."),
-			"html":        strSchema("Inline self-contained HTML document (HTML/CSS/JS, max 2 MiB). Provide either 'html' or 'path'."),
-			"path":        strSchema("Path to an existing .html/.htm file inside the workspace (max 2 MiB). Provide either 'html' or 'path'."),
-			"description": strSchema("Optional one-line summary of the visual."),
-			"height":      intRangeSchema("Optional suggested display height in pixels (160..1200).", minHTMLVisualHeight, maxHTMLVisualHeight),
-		}, "title"),
-		s.handleHTMLRender,
-	)
+	s.registerVisualTools()
 }
 
 type threadReadItemResponse struct {
@@ -258,107 +242,16 @@ func paginateThreadItem(itemID, kind, role, title, fullText string, textOffset, 
 	}
 }
 
-// --- Interactive HTML Visual Renderer ---
-
-type htmlRenderResponse struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Description  string `json:"description,omitempty"`
-	Height       int    `json:"height,omitempty"`
-	ArtifactPath string `json:"artifactPath"`
-	FileURL      string `json:"fileUrl"`
-	Bytes        int    `json:"bytes"`
-	Kind         string `json:"kind"`
-}
-
-func (s *Server) handleHTMLRender(ctx context.Context, raw json.RawMessage) (any, error) {
-	args, err := decodeToolArgs[struct {
-		Title       string `json:"title"`
-		HTML        string `json:"html"`
-		Path        string `json:"path"`
-		Description string `json:"description"`
-		Height      *int   `json:"height"`
-	}](raw)
-	if err != nil {
-		return nil, err
-	}
-
-	title := strings.TrimSpace(args.Title)
-	if title == "" {
-		return nil, errInvalidArgs("title is required")
-	}
-
-	hasHTML := strings.TrimSpace(args.HTML) != ""
-	rawPath := strings.TrimSpace(args.Path)
-	hasPath := rawPath != ""
-	if !hasHTML && !hasPath {
-		return nil, errInvalidArgs("either html or path is required")
-	}
-	if hasHTML && hasPath {
-		return nil, errInvalidArgs("provide either html or path, not both")
-	}
-
-	height := 0
-	if args.Height != nil {
-		height = *args.Height
-		if height < minHTMLVisualHeight || height > maxHTMLVisualHeight {
-			return nil, errInvalidArgs("height must be between %d and %d", minHTMLVisualHeight, maxHTMLVisualHeight)
-		}
-	}
-
-	var content []byte
-	if hasHTML {
-		if len(args.HTML) > maxHTMLArtifactBytes {
-			return nil, errInvalidArgs("html exceeds maximum size of %d bytes", maxHTMLArtifactBytes)
-		}
-		content = []byte(args.HTML)
-	} else {
-		content, err = s.readWorkspaceHTMLFile(ctx, rawPath)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	artifactDir, err := s.htmlArtifactDir()
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create html artifact dir: %w", err)
-	}
-
-	id := fmt.Sprintf("html_%s_%s", slugifyArtifactSegment(title, "visual", 32), randomHexBytes(4))
-	artifactPath := filepath.Join(artifactDir, id+".html")
-	if err := os.WriteFile(artifactPath, content, 0o600); err != nil {
-		return nil, fmt.Errorf("write html artifact: %w", err)
-	}
-
-	absPath, err := filepath.Abs(artifactPath)
-	if err != nil {
-		absPath = artifactPath
-	}
-	fileURL := (&url.URL{
-		Scheme: "file",
-		Path:   filepath.ToSlash(absPath),
-	}).String()
-
-	return htmlRenderResponse{
-		ID:           id,
-		Title:        title,
-		Description:  strings.TrimSpace(args.Description),
-		Height:       height,
-		ArtifactPath: absPath,
-		FileURL:      fileURL,
-		Bytes:        len(content),
-		Kind:         "html_visual",
-	}, nil
-}
-
-func (s *Server) htmlArtifactDir() (string, error) {
-	baseDir := s.dataDir
+func (s *Server) effectiveDataDir() string {
+	baseDir := strings.TrimSpace(s.dataDir)
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(os.Getenv(lifecycle.EnvDataDir))
 	}
+	return baseDir
+}
+
+func (s *Server) localArtifactDir(subdir string) string {
+	baseDir := s.effectiveDataDir()
 	if baseDir == "" {
 		baseDir = filepath.Join(os.TempDir(), "nova-mcp")
 	}
@@ -366,10 +259,10 @@ func (s *Server) htmlArtifactDir() (string, error) {
 	if threadSeg == "" {
 		threadSeg = "default"
 	}
-	return filepath.Join(baseDir, "html-artifacts", threadSeg), nil
+	return filepath.Join(baseDir, subdir, threadSeg)
 }
 
-func (s *Server) allowedHTMLRoots(ctx context.Context) []string {
+func (s *Server) allowedWorkspaceRoots(ctx context.Context) []string {
 	var roots []string
 	addRoot := func(dir string) {
 		dir = strings.TrimSpace(dir)
@@ -415,15 +308,10 @@ func (s *Server) allowedHTMLRoots(ctx context.Context) []string {
 	return roots
 }
 
-func (s *Server) readWorkspaceHTMLFile(ctx context.Context, rawPath string) ([]byte, error) {
-	ext := strings.ToLower(filepath.Ext(rawPath))
-	if ext != ".html" && ext != ".htm" {
-		return nil, errInvalidArgs("path %q must reference an .html or .htm file", rawPath)
-	}
-
-	roots := s.allowedHTMLRoots(ctx)
+func (s *Server) readWorkspaceFile(ctx context.Context, rawPath string, maxBytes int64, label string) ([]byte, string, error) {
+	roots := s.allowedWorkspaceRoots(ctx)
 	if len(roots) == 0 {
-		return nil, errInvalidArgs("cannot resolve workspace root for path %q", rawPath)
+		return nil, "", errInvalidArgs("cannot resolve workspace root for path %q", rawPath)
 	}
 
 	var candidate string
@@ -432,7 +320,7 @@ func (s *Server) readWorkspaceHTMLFile(ctx context.Context, rawPath string) ([]b
 	} else {
 		cleaned := filepath.Clean(rawPath)
 		if cleaned == "." || !filepath.IsLocal(cleaned) {
-			return nil, errInvalidArgs("path %q must stay inside the workspace", rawPath)
+			return nil, "", errInvalidArgs("path %q must stay inside the workspace", rawPath)
 		}
 		for _, root := range roots {
 			joined := filepath.Join(root, cleaned)
@@ -448,7 +336,7 @@ func (s *Server) readWorkspaceHTMLFile(ctx context.Context, rawPath string) ([]b
 
 	realTarget, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
-		return nil, fmt.Errorf("read html file %q: %w", rawPath, err)
+		return nil, "", fmt.Errorf("read %s %q: %w", label, rawPath, err)
 	}
 
 	insideRoot := false
@@ -463,37 +351,34 @@ func (s *Server) readWorkspaceHTMLFile(ctx context.Context, rawPath string) ([]b
 		}
 	}
 	if !insideRoot {
-		return nil, errInvalidArgs("path %q must be inside the workspace", rawPath)
+		return nil, "", errInvalidArgs("path %q must be inside the workspace", rawPath)
 	}
 
 	f, err := os.Open(realTarget)
 	if err != nil {
-		return nil, fmt.Errorf("open html file %q: %w", rawPath, err)
+		return nil, "", fmt.Errorf("open %s %q: %w", label, rawPath, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat html file %q: %w", rawPath, err)
+		return nil, "", fmt.Errorf("stat %s %q: %w", label, rawPath, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errInvalidArgs("path %q must be a regular file", rawPath)
+		return nil, "", errInvalidArgs("path %q must be a regular file", rawPath)
 	}
-	if info.Size() > maxHTMLArtifactBytes {
-		return nil, errInvalidArgs("html file %q exceeds maximum size of %d bytes", rawPath, maxHTMLArtifactBytes)
+	if info.Size() > maxBytes {
+		return nil, "", errInvalidArgs("%s %q exceeds maximum size of %d bytes", label, rawPath, maxBytes)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(f, maxHTMLArtifactBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read html file %q: %w", rawPath, err)
+		return nil, "", fmt.Errorf("read %s %q: %w", label, rawPath, err)
 	}
-	if len(data) > maxHTMLArtifactBytes {
-		return nil, errInvalidArgs("html file %q exceeds maximum size of %d bytes", rawPath, maxHTMLArtifactBytes)
+	if int64(len(data)) > maxBytes {
+		return nil, "", errInvalidArgs("%s %q exceeds maximum size of %d bytes", label, rawPath, maxBytes)
 	}
-	if len(strings.TrimSpace(string(data))) == 0 {
-		return nil, errInvalidArgs("html file %q is empty", rawPath)
-	}
-	return data, nil
+	return data, realTarget, nil
 }
 
 func isPathWithinRoot(root, target string) bool {

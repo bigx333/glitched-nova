@@ -395,6 +395,10 @@ var agentAllowedMethods = map[string]bool{
 	MethodSandboxStart:      true,
 	MethodSandboxStop:       true,
 	MethodPoolStatus:        true,
+	MethodVisualPublish:     true,
+	MethodVisualGet:         true,
+	MethodVisualList:        true,
+	MethodVisualUpdateState: true,
 }
 
 // RequiredScope returns the minimum Scope required to invoke method.

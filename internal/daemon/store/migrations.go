@@ -859,6 +859,32 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_reply_actions_message ON reply_actions(message_id, ordinal)`,
 		},
 	},
+	{
+		Version: 11,
+		Name:    "visual_artifacts",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS visual_artifacts (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				run_id TEXT NOT NULL DEFAULT '',
+				turn_item_id TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL,
+				version INTEGER NOT NULL DEFAULT 1,
+				title TEXT NOT NULL,
+				description TEXT NOT NULL DEFAULT '',
+				width INTEGER NOT NULL DEFAULT 0,
+				height INTEGER NOT NULL DEFAULT 0,
+				content_type TEXT NOT NULL DEFAULT '',
+				bytes INTEGER NOT NULL DEFAULT 0,
+				sha256 TEXT NOT NULL DEFAULT '',
+				storage_path TEXT NOT NULL DEFAULT '',
+				ui_state_json TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_visual_artifacts_thread ON visual_artifacts(thread_id, created_at ASC)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

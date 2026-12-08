@@ -25,7 +25,10 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
+		"show_visual",
+		"html_preview",
 		"html_render",
+		"show_image",
 	}
 	wantCrew := []string{
 		"tool_search",
@@ -37,7 +40,10 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
+		"show_visual",
+		"html_preview",
 		"html_render",
+		"show_image",
 	}
 	wantCaptain := []string{
 		"tool_search",
@@ -52,7 +58,10 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
+		"show_visual",
+		"html_preview",
 		"html_render",
+		"show_image",
 	}
 
 	listNames := func(t *testing.T, h *mcpHarness) []string {
@@ -119,8 +128,8 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		t.Setenv("NOVA_MCP_EXPOSE_ALL", "true")
 		h := newServerHarness(t, mcp.Config{ThreadID: "thr_env_all", ProjectID: "proj_1"})
 		got := listNames(t, h)
-		if len(got) != 62 {
-			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 62", len(got))
+		if len(got) != 65 {
+			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 65", len(got))
 		}
 		for _, name := range got {
 			if strings.HasPrefix(name, "nova_") {
@@ -363,8 +372,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		}
 		offset = page.NextOffset
 	}
-	if len(seen) != 62 {
-		t.Fatalf("paginated search visited %d unique tools, want 62", len(seen))
+	if len(seen) != 65 {
+		t.Fatalf("paginated search visited %d unique tools, want 65", len(seen))
 	}
 
 	// 7. Tiny max_chars=512 on a large schema tool still makes forward progress with schemaOmittedForBudget.
@@ -802,7 +811,7 @@ func TestMCP_HTMLRender_InlineFileAndSecurity(t *testing.T) {
 	}
 
 	// 3. Security & validation rejections.
-	oversized := strings.Repeat("a", 2*1024*1024+16)
+	oversized := strings.Repeat("a", 4*1024*1024+16)
 	badCases := []struct {
 		name string
 		args map[string]any
@@ -810,8 +819,8 @@ func TestMCP_HTMLRender_InlineFileAndSecurity(t *testing.T) {
 		{"missing_title", map[string]any{"html": "<p>hi</p>"}},
 		{"missing_html_and_path", map[string]any{"title": "Empty"}},
 		{"both_html_and_path", map[string]any{"title": "Both", "html": "<p>hi</p>", "path": "charts/metrics.html"}},
-		{"height_too_small", map[string]any{"title": "Small", "html": "<p>hi</p>", "height": 100}},
-		{"height_too_large", map[string]any{"title": "Large", "html": "<p>hi</p>", "height": 2000}},
+		{"height_too_small", map[string]any{"title": "Small", "html": "<p>hi</p>", "height": 40}},
+		{"height_too_large", map[string]any{"title": "Large", "html": "<p>hi</p>", "height": 2001}},
 		{"oversized_inline_html", map[string]any{"title": "Huge", "html": oversized}},
 		{"non_html_extension", map[string]any{"title": "Secret", "path": ".env"}},
 		{"relative_traversal", map[string]any{"title": "Traversal", "path": "../escape.html"}},

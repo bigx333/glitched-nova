@@ -1724,6 +1724,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
 			return nil, err
 		}
+		s.cleanupThreadVisualFiles(p.ID)
 		s.engine.NotifyThreadChanged(p.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,

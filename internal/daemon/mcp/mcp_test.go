@@ -320,7 +320,10 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
+		"show_visual",
+		"html_preview",
 		"html_render",
+		"show_image",
 	}
 	gotEagerNames := make([]string, 0, len(listResult.Tools))
 	for _, tool := range listResult.Tools {
@@ -416,13 +419,16 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"sandbox_stop",
 		"request_credentials",
 		"thread_read_item",
+		"show_visual",
+		"html_preview",
 		"html_render",
+		"show_image",
 		"provider_capabilities",
 		"pstack_status",
 		"pool_status",
 	}
-	if len(expectedTools) != 62 {
-		t.Fatalf("expectedTools count = %d, want 62", len(expectedTools))
+	if len(expectedTools) != 65 {
+		t.Fatalf("expectedTools count = %d, want 65", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -2709,7 +2715,7 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 	if err := json.Unmarshal(eagerResp.Result, &eagerList); err != nil {
 		t.Fatalf("decode eager tools/list: %v", err)
 	}
-	eagerSchemas := validateList("eager", eagerList.Tools, 7)
+	eagerSchemas := validateList("eager", eagerList.Tools, 11)
 	for _, mustExist := range []string{
 		"tool_search",
 		"tool_call",
@@ -2717,7 +2723,10 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 		"clarify_questions",
 		"request_credentials",
 		"thread_read_item",
+		"show_visual",
+		"html_preview",
 		"html_render",
+		"show_image",
 	} {
 		if _, ok := eagerSchemas[mustExist]; !ok {
 			t.Fatalf("eager tools/list missing %s", mustExist)
