@@ -180,6 +180,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		ts := newTakeoverUIState()
 		if bind != nil {
 			bind(ts)
+			ui.OnCleanup(func() { bind(nil) })
 		}
 		container := ui.Column().Key("takeover-stack-"+threadID).
 			Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
