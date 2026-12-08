@@ -144,6 +144,7 @@ const (
 	MethodProviderList          = "provider.list"
 	MethodProviderProbe         = "provider.probe"
 	MethodProviderModels        = "provider.models"
+	MethodProviderCapabilities  = "provider.capabilities"
 	MethodProviderSetModelFlags = "provider.setModelFlags"
 	MethodProviderPrewarm       = "provider.prewarm"
 	MethodProviderCheckUpdates  = "provider.checkUpdates"
@@ -262,6 +263,14 @@ const (
 	MethodSkillCheckUpdates = "skill.checkUpdates"
 	MethodSkillUpdate       = "skill.update"
 
+	// pstack.*
+	MethodPstackStatus      = "pstack.status"
+	MethodPstackCheckUpdate = "pstack.checkUpdate"
+	MethodPstackInstall     = "pstack.install"
+	MethodPstackUninstall   = "pstack.uninstall"
+	MethodPstackSaveModels  = "pstack.saveModels"
+	MethodPstackSetConfig   = "pstack.setConfig"
+
 	// mcp.*
 	MethodMCPList    = "mcp.list"
 	MethodMCPGet     = "mcp.get"
@@ -343,9 +352,11 @@ var agentAllowedMethods = map[string]bool{
 	MethodSearchContent:     true,
 	MethodGitStatus:         true,
 	MethodGitDiff:           true,
-	MethodPortsList:         true,
-	MethodSkillList:         true,
-	MethodUsageThread:       true,
+	MethodPortsList:            true,
+	MethodSkillList:            true,
+	MethodProviderCapabilities: true,
+	MethodPstackStatus:         true,
+	MethodUsageThread:          true,
 	MethodHostList:          true,
 	MethodHostGet:           true,
 	MethodSandboxProviders:  true,
@@ -954,6 +965,15 @@ type ProviderModelsParams struct {
 
 type ProviderModelsResult struct {
 	Models []ModelInfo `json:"models"`
+}
+
+type ProviderCapabilitiesParams struct {
+	HostID  string `json:"hostId,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
+}
+
+type ProviderCapabilitiesResult struct {
+	Providers []ProviderCapabilitySummary `json:"providers"`
 }
 
 type ProviderSetModelFlagsParams struct {
@@ -1615,6 +1635,32 @@ type SkillUpdateResult struct {
 	Updated  []string `json:"updated,omitempty"`
 	UpToDate []string `json:"upToDate,omitempty"`
 	Errors   []string `json:"errors,omitempty"`
+}
+
+// --- pstack.* ---
+
+type PstackCheckUpdateParams struct {
+	Force bool   `json:"force,omitempty"`
+	Repo  string `json:"repo,omitempty"`
+}
+
+type PstackInstallParams struct {
+	Source string `json:"source,omitempty"`
+	Repo   string `json:"repo,omitempty"`
+}
+
+type PstackUninstallParams struct {
+	RemoveModels bool `json:"removeModels,omitempty"`
+}
+
+type PstackSaveModelsParams struct {
+	Content string `json:"content"`
+}
+
+type PstackSetConfigParams struct {
+	Enabled    *bool   `json:"enabled,omitempty"`
+	AutoUpdate *bool   `json:"autoUpdate,omitempty"`
+	Repo       *string `json:"repo,omitempty"`
 }
 
 // --- mcp.* ---

@@ -1191,8 +1191,16 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 		errMsg = st.ThreadErrorMessage(capThread)
 	}
 
+	dragging := ui.NewSignal(false)
 	row := ui.Row().Key("crow-cap-"+capThread.ID).
-		Style(style.Width(style.Fill), style.Padding(0, theme.Space6, 0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.Cursor(style.CursorPointer), style.NoShrink(true))
+		Style(style.Width(style.Fill), style.Padding(0, theme.Space6, 0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.Cursor(style.CursorPointer), style.NoShrink(true),
+			style.Opacity(func() float32 {
+				if dragging.Get() {
+					return 0.45
+				}
+				return 1
+			}))
+	dragSidebarThread(row, capThread.ID, dragging)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	captainNeedsYou := st.NeedsYou(capThread)
@@ -1522,10 +1530,17 @@ func renderSidebarAddProjectButton(st *state.AppState) {
 	})
 }
 
-// DragSidebarThread is the typed drag payload for moving a thread between
-// sidebar folders (or unfiling it) via drag-and-drop.
-type DragSidebarThread struct {
-	ThreadID string
+// DragSidebarThread is the drag payload of sidebar thread and captain rows.
+type DragSidebarThread = state.DragSidebarThread
+
+// dragSidebarThread makes row drag threadID to folders and composers, and
+// sets dragging while it does. Pending launches have no thread to drag yet.
+func dragSidebarThread(row ui.Element, threadID string, dragging *ui.Signal[bool]) {
+	if state.IsPendingLaunchID(threadID) {
+		return
+	}
+	row.Drag(DragSidebarThread{ThreadID: threadID}).
+		OnDragging(func(d bool) { dragging.Set(d) })
 }
 
 func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
@@ -1792,9 +1807,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 			}),
 		).
 		Label(title).
-		Drag(DragSidebarThread{ThreadID: th.ID}).
-		OnHover(func(in bool) { hovered.Set(in) }).
-		OnDragging(func(d bool) { dragging.Set(d) })
+		OnHover(func(in bool) { hovered.Set(in) })
+	dragSidebarThread(row, th.ID, dragging)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
@@ -2484,9 +2498,8 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 			style.Cursor(style.CursorPointer),
 			style.NoShrink(true),
 		).
-		Drag(DragSidebarThread{ThreadID: th.ID}).
-		OnHover(func(in bool) { hovered.Set(in) }).
-		OnDragging(func(d bool) { dragging.Set(d) })
+		OnHover(func(in bool) { hovered.Set(in) })
+	dragSidebarThread(row, th.ID, dragging)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 	if !isSelected {
 		row.Style(

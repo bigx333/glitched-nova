@@ -79,6 +79,8 @@ type composerState struct {
 	EnvVars                *ui.Signal[[]composerEnvDraft]
 	FolderID               *ui.Signal[string]
 	TagIDs                 *ui.Signal[[]string]
+	LinkedThreads          *ui.Signal[[]protocol.LinkedThreadRef]
+	ThreadDragOver         *ui.Signal[bool] // a linkable sidebar thread is dragged over the view
 
 	// HomeView-specific launch configuration
 	Launching               *ui.Signal[bool]
@@ -172,6 +174,12 @@ func (cs *composerState) initSignals() {
 	}
 	if cs.TagIDs == nil {
 		cs.TagIDs = ui.NewSignalFunc[[]string](nil, slices.Equal)
+	}
+	if cs.LinkedThreads == nil {
+		cs.LinkedThreads = ui.NewSignalFunc([]protocol.LinkedThreadRef(nil), slices.Equal)
+	}
+	if cs.ThreadDragOver == nil {
+		cs.ThreadDragOver = ui.NewSignal(false)
 	}
 	if cs.Launching == nil {
 		cs.Launching = ui.NewSignal(false)
@@ -921,7 +929,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 					Children(func() {
 						theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d", it.idx+1)))).
 							Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.SingleLine(true), style.Width(14), style.NoShrink(true))
-						theme.Body.Apply(ui.Text(strings.TrimSpace(qm.Text))).
+						theme.Body.Apply(ui.Text(strings.TrimSpace(linkedMessagePreview(qm.Text)))).
 							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
 							OnClick(func() { steerQueuedMessage(st, threadID, qm) })
@@ -1175,7 +1183,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" && len(cs.Attachments.Peek()) == 0 {
+		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
 			return
 		}
 		if isCaptainFn() {
@@ -1196,19 +1204,21 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			clearInput()
 		}
 		if runSkillSlashCommand(trimmed, st, cs, opts) {
-			// The skill prompt went out with the attachments.
+			// The skill prompt went out with the attachments and linked threads.
 			cs.Draft.Set("")
 			if !opts.KeepDraftOnSubmit {
 				cs.Attachments.Set(nil)
+				cs.LinkedThreads.Set(nil)
 			}
 			return
 		}
 		if opts.OnSubmit != nil {
-			opts.OnSubmit(trimmed)
+			opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(trimmed, cs.LinkedThreads.Peek()))
 		}
 		if !opts.KeepDraftOnSubmit {
 			cs.Draft.Set("")
 			cs.Attachments.Set(nil)
+			cs.LinkedThreads.Set(nil)
 		}
 	}
 	submitNow := func(raw string) { submit(raw, func() {}) }
@@ -1297,7 +1307,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return 0
 		}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
 		dragOver := ui.NewSignal(false)
-		styleComposerCard(card, pFn, focusAnim.Get, dragOver.Get)
+		cardDragOver := func() bool { return dragOver.Get() || cs.ThreadDragOver.Get() }
+		styleComposerCard(card, pFn, focusAnim.Get, cardDragOver)
 		card.OnFileDrop(func(files []string) {
 			if !opts.disabled() && len(files) > 0 {
 				attachLocalFiles(st, cs, opts.ThreadID, files)
@@ -1308,7 +1319,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		})
 
 		baseShadow := func() []style.BoxShadow {
-			return composerCardShadows(pFn, focusAnim.Get, dragOver.Get)
+			return composerCardShadows(pFn, focusAnim.Get, cardDragOver)
 		}
 		applyAccessEffects(card, func() protocol.PermissionMode {
 			if isCaptainFn() {
@@ -1329,7 +1340,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			// Staged attachments / metadata chip strip
 			hasChipsFn := func() bool {
 				hasChipAtt := slices.ContainsFunc(cs.Attachments.Get(), func(a composerAttachment) bool { return a.Thumb == nil })
-				return hasChipAtt || len(cs.EnvVars.Get()) > 0 || cs.FolderID.Get() != "" || len(cs.TagIDs.Get()) > 0
+				return hasChipAtt || len(cs.LinkedThreads.Get()) > 0 || len(cs.EnvVars.Get()) > 0 || cs.FolderID.Get() != "" || len(cs.TagIDs.Get()) > 0
 			}
 			attChipsFn := func() []composerAttachment {
 				var out []composerAttachment
@@ -1344,6 +1355,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				ui.Row().Key(opts.KeyPrefix+"-chips").
 					Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space12, 0, theme.Space12), style.Wrap(true), style.Gap(theme.Space6), style.Align(style.Center)).
 					Children(func() {
+						renderLinkedThreadChips(cs, opts.KeyPrefix, pFn)
 						ui.For(attChipsFn, func(a composerAttachment) string { return a.ID }, func(a composerAttachment) {
 							// A neutral chip with a remove button at its end.
 							ui.Row().Key(opts.KeyPrefix+"-att-"+a.ID).
@@ -1534,7 +1546,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return false
 				})
 			cs.TextArea = ta
-			taEl := ta.Key(opts.KeyPrefix + "-textarea").
+			taEl := ta.Key(opts.KeyPrefix+"-textarea").
 				Style(
 					style.Width(style.Fill),
 					style.MinHeight(64),
@@ -1633,7 +1645,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						})
 
 						hasContentFn := func() bool {
-							return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0)
+							return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
 						}
 						ui.Show(func() bool { return opts.isRunning() && !opts.disabled() }, func() {
 							ui.Show(hasContentFn, func() {
@@ -1909,7 +1921,7 @@ func activeComposerPromptSuggestion(st *state.AppState, cs *composerState, opts 
 	if opts.IsHome || opts.ThreadID == "" || opts.isRunning() || opts.disabled() {
 		return ""
 	}
-	if cs.Draft.Get() != "" || len(cs.Attachments.Get()) > 0 || composerPopupOpen(cs) {
+	if cs.Draft.Get() != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerPopupOpen(cs) {
 		return ""
 	}
 	text, _, ok := st.ActivePromptSuggestion(opts.ThreadID)
@@ -2725,8 +2737,16 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, qu
 		for _, pr := range st.Projects {
 			add(pr.Name, pr.Name, "project", "folder", true)
 		}
-		for _, th := range st.Threads {
-			if th.ID != threadID && th.Title != "" {
+		for _, th := range slices.Concat(st.Captains, st.Threads) {
+			if th.Title == "" {
+				continue
+			}
+			if _, ok := linkableThread(st, cs, threadID, th.ID); !ok {
+				continue
+			}
+			if th.Kind == protocol.ThreadKindCaptain {
+				add(th.Title, "thread:"+th.ID, "captain", "crown", true)
+			} else {
 				add(th.Title, "thread:"+th.ID, "thread", "bubble.left.and.bubble.right", true)
 			}
 		}
@@ -2757,6 +2777,18 @@ func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, thread
 					Label("Mention " + cand.Label)
 				row.OnClick(func() {
 					d := cs.Draft.Peek()
+					if id, isThread := strings.CutPrefix(cand.Value, "thread:"); isThread && (cand.Kind == "thread" || cand.Kind == "captain") {
+						// Threads link as chips, as when dragged from the sidebar.
+						replaceTrailingToken(&d, "")
+						cs.Draft.Set(d)
+						ui.Flush()
+						if cs.TextArea != nil {
+							n := utf8.RuneCountInString(d)
+							cs.TextArea.SetTextSelection(n, n)
+						}
+						stageLinkedThread(st, cs, threadID, id)
+						return
+					}
 					replaceTrailingToken(&d, "@"+cand.Value+" ")
 					cs.Draft.Set(d)
 					ui.Flush()
@@ -2787,7 +2819,7 @@ func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCom
 	}
 	if st != nil {
 		for _, sk := range st.Skills {
-			if !sk.Enabled {
+			if !sk.Enabled || sk.DisableModelInvocation {
 				continue
 			}
 			name := strings.TrimSpace(sk.Name)
@@ -3015,7 +3047,7 @@ func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState,
 		if sc.IsSkill && sc.Command == cmd {
 			expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
 			if opts.OnSubmit != nil {
-				opts.OnSubmit(expanded)
+				opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(expanded, cs.LinkedThreads.Peek()))
 				return true
 			}
 			cs.Draft.Set(expanded)
