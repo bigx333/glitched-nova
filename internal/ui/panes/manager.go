@@ -41,10 +41,11 @@ type Manager struct {
 	mu sync.Mutex
 
 	// Optional runtime hooks wired by cmd/nova or tests.
-	TerminalOpener       TerminalOpener
-	OnSendReviewComment  func(threadID, comment string)
-	OnOpenExternalEditor func(path string)
-	browserOpener        browse.Opener
+	TerminalOpener          TerminalOpener
+	ShellReadyFallbackDelay time.Duration
+	OnSendReviewComment     func(threadID, comment string)
+	OnOpenExternalEditor    func(path string)
+	browserOpener           browse.Opener
 
 	// Shared markdown rendering options (non-transient).
 	mdOpts markdown.Options
