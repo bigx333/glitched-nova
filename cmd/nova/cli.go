@@ -25,6 +25,7 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/poolcli"
 	"glitched-nova/internal/protocol"
 )
 
@@ -69,6 +70,8 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 		return true, runPairCLI(args[1:], stdout, stderr)
 	case "hub":
 		return true, runHubCLI(args[1:], stdout, stderr)
+	case "pool":
+		return true, runPoolCLI("nova", args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "nova %s (build %s, protocol v%d)\n", appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion)
 		return true, nil
@@ -93,9 +96,16 @@ Usage:
   nova mcp         [--data-dir D] --thread T [--project P] [--dev] Run stdio MCP JSON-RPC 2.0 server
   nova browser-mcp -dir D [-thread T]                              Run stdio MCP bridge for Nova browser pane
   nova status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
+  nova pool   <status|account|routing|config|bypass|token> [...]   Manage the Claude/Codex account pool (nova pool --help)
   nova stop   [--data-dir D] [--dev]                              Stop running local daemon
   nova version                                                    Print version, build ID, and protocol version
 `, appVersion, protocol.ProtocolVersion)
+}
+
+func runPoolCLI(bin string, args []string, stdout, stderr io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return poolcli.Run(ctx, bin, args, poolcli.Env{Stdin: os.Stdin, Stdout: stdout, Stderr: stderr, Dial: poolcli.DialDaemon})
 }
 
 func resolveCLIPaths(dataDir string, port int, dev bool) (lifecycle.Paths, error) {

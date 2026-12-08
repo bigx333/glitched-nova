@@ -1606,7 +1606,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
 				Children(func() {
 					// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Padding(0, 0, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+					// The clip keeps a Space8 inset on both sides so the model
+					// picker's effort glow is not cut beside its chevron when it
+					// is the last control.
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Padding(0, theme.Space8, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
 						renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
 						ui.Show(func() bool { return !isCaptainFn() }, func() {
 							renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID)

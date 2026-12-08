@@ -1,0 +1,683 @@
+package accountpool
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// RoutePrefix is where Service.Handler is mounted on the daemon mux.
+const RoutePrefix = "/api/pool"
+
+const (
+	envAnthropicBaseURL = "ANTHROPIC_BASE_URL"
+	envAnthropicToken   = "ANTHROPIC_AUTH_TOKEN"
+	envToolSearch       = "ENABLE_TOOL_SEARCH"
+	envCodexPoolToken   = "NOVA_CODEX_POOL_AUTH_TOKEN"
+	codexPoolProviderID = "nova-account-pool"
+)
+
+// ServiceOptions configures a Service. Every external dependency (clock,
+// HTTP client, endpoints, credential importers) is injectable for tests.
+type ServiceOptions struct {
+	Store   *store.Store
+	DataDir string
+
+	Now    func() int64
+	Client *http.Client
+	Getenv func(string) string
+
+	ClaudeAuthorizeURL string
+	ClaudeTokenURL     string
+	ClaudeUsageURL     string
+	ClaudeProfileURL   string
+	CodexAuthBaseURL   string
+	CodexUsageURL      string
+
+	ImportClaude func(context.Context) (ImportedClaudeCredentials, error)
+	ImportCodex  func(context.Context) (ImportedCodexCredentials, error)
+
+	// HostNames maps enrolled host ids to display names. Tokens of hosts
+	// missing from it are pruned on Status.
+	HostNames func(context.Context) map[string]string
+
+	DrainTimeout        time.Duration
+	MaxAffinityBindings int
+	// DisableUsagePolling skips the five-minute background usage poll.
+	DisableUsagePolling bool
+	// OnChange runs after any change a UI should re-read.
+	OnChange func()
+}
+
+// Service is the account pool's public surface: HTTP hub, operations for
+// pool.* RPCs, and per-session routing.
+type Service struct {
+	store   *store.Store
+	secrets *SecretStore
+	hub     *Hub
+	now     func() int64
+
+	claudeLogin *ClaudeOAuthLogin
+	codexLogin  *CodexDeviceLogin
+
+	parent      *ParentPool
+	parentAvail *ParentAvailability
+
+	hostNames      func(context.Context) map[string]string
+	onChange       func()
+	pollingEnabled bool
+
+	pollMu     sync.Mutex
+	pollCancel context.CancelFunc
+	pollDone   chan struct{}
+}
+
+func defaultNow() int64 { return time.Now().UnixMilli() }
+
+// NewService wires the hub, adapters, and login flows.
+func NewService(opts ServiceOptions) (*Service, error) {
+	if opts.Store == nil || opts.DataDir == "" {
+		return nil, errors.New("account pool: Store and DataDir are required")
+	}
+	now := opts.Now
+	if now == nil {
+		now = defaultNow
+	}
+	client := opts.Client
+	if client == nil {
+		client = NewUpstreamClient()
+	}
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	codexAuth := strings.TrimRight(orStr(opts.CodexAuthBaseURL, codexAuthBaseURL), "/")
+	claudeToken := orStr(opts.ClaudeTokenURL, claudeOAuthTokenURL)
+	claudeProfile := orStr(opts.ClaudeProfileURL, claudeOAuthProfileURL)
+	importClaude := opts.ImportClaude
+	if importClaude == nil {
+		importClaude = ImportClaudeCredentials
+	}
+	importCodex := opts.ImportCodex
+	if importCodex == nil {
+		importCodex = ImportCodexCredentials
+	}
+	onChange := opts.OnChange
+	if onChange == nil {
+		onChange = func() {}
+	}
+	hostNames := opts.HostNames
+	if hostNames == nil {
+		hostNames = func(context.Context) map[string]string { return nil }
+	}
+
+	secrets := NewSecretStore(opts.DataDir, now)
+	adapters := map[protocol.PoolProvider]providerAdapter{
+		protocol.PoolProviderClaude: &claudeAdapter{
+			client: client, now: now, refreshURL: claudeToken,
+			usageURL: orStr(opts.ClaudeUsageURL, claudeOAuthUsageURL), profileURL: claudeProfile,
+			importCredentials: importClaude,
+		},
+		protocol.PoolProviderCodex: &codexAdapter{
+			client: client, now: now, refreshURL: codexAuth + "/oauth/token",
+			usageURL: orStr(opts.CodexUsageURL, codexUsageURL), importCredentials: importCodex,
+		},
+	}
+	s := &Service{
+		store: opts.Store, secrets: secrets, now: now,
+		hub: newHub(opts.Store, secrets, adapters, client, now),
+		claudeLogin: &ClaudeOAuthLogin{
+			client: client, now: now, authorizeURL: orStr(opts.ClaudeAuthorizeURL, claudeOAuthAuthorizeURL),
+			tokenURL: claudeToken, profileURL: claudeProfile,
+		},
+		codexLogin:     &CodexDeviceLogin{client: client, now: now, authBaseURL: codexAuth, sessions: map[string]*codexDeviceSession{}},
+		hostNames:      hostNames,
+		onChange:       onChange,
+		pollingEnabled: !opts.DisableUsagePolling,
+	}
+	if opts.DrainTimeout > 0 {
+		s.hub.drainTimeout = opts.DrainTimeout
+	}
+	if opts.MaxAffinityBindings > 0 {
+		s.hub.maxAffinity = opts.MaxAffinityBindings
+	}
+	s.hub.onChange = onChange
+	if s.parent = ReadParentPool(getenv); s.parent != nil {
+		s.parentAvail = NewParentAvailability(*s.parent, client, now)
+		s.hub.parentRoute = s.proxyingParent
+	}
+	return s, nil
+}
+
+// Start loads router state, starts accepting hub traffic, and (unless
+// disabled) polls usage every five minutes until Stop.
+func (s *Service) Start(ctx context.Context) error {
+	if err := s.hub.start(ctx); err != nil {
+		return err
+	}
+	if !s.pollingEnabled {
+		return nil
+	}
+	pollCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	s.pollMu.Lock()
+	s.pollCancel, s.pollDone = cancel, done
+	s.pollMu.Unlock()
+	go func() {
+		defer close(done)
+		t := time.NewTicker(time.Duration(usageRefreshIntervalMS) * time.Millisecond)
+		defer t.Stop()
+		for {
+			s.hub.refreshUsage(pollCtx, "", false)
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return nil
+}
+
+// Stop drains in-flight hub requests (bounded by ctx) and stops polling.
+func (s *Service) Stop(ctx context.Context) {
+	s.pollMu.Lock()
+	cancel, done := s.pollCancel, s.pollDone
+	s.pollCancel, s.pollDone = nil, nil
+	s.pollMu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+	s.hub.stop(ctx)
+}
+
+// Handler serves every hub route under RoutePrefix.
+func (s *Service) Handler() http.Handler {
+	mux := http.NewServeMux()
+	route := func(method string, provider protocol.PoolProvider, path string) {
+		mux.HandleFunc(method+" "+RoutePrefix+path, func(w http.ResponseWriter, r *http.Request) {
+			s.hub.handle(w, r, provider, path)
+		})
+	}
+	for _, p := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+		route(http.MethodPost, protocol.PoolProviderClaude, p)
+	}
+	for _, p := range []string{"/v1/responses", "/v1/images/generations", "/v1/images/edits", "/v1/alpha/search"} {
+		route(http.MethodPost, protocol.PoolProviderCodex, p)
+	}
+	route(http.MethodGet, protocol.PoolProviderCodex, "/v1/models")
+	mux.HandleFunc("GET "+RoutePrefix+availabilityPath, func(w http.ResponseWriter, r *http.Request) {
+		if s.hub.authenticate(r) == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		avail := protocol.PoolAvailability{
+			Claude: s.CanServe(r.Context(), protocol.PoolProviderClaude),
+			Codex:  s.CanServe(r.Context(), protocol.PoolProviderCodex),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(avail)
+	})
+	mux.HandleFunc("HEAD "+RoutePrefix+"/api/hello", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+func (s *Service) proxyingParent(ctx context.Context) *ParentPool {
+	if s.parent == nil {
+		return nil
+	}
+	cfg, err := s.store.GetPoolConfig(ctx)
+	if err != nil || cfg.ParentMode != protocol.PoolParentProxy {
+		return nil
+	}
+	return s.parent
+}
+
+// CanServe reports whether provider traffic should route through the pool.
+func (s *Service) CanServe(ctx context.Context, provider protocol.PoolProvider) bool {
+	enabled, err := s.store.IsPoolProviderRoutingEnabled(ctx, provider)
+	if err != nil || !enabled {
+		return false
+	}
+	if s.proxyingParent(ctx) != nil {
+		avail := s.parentAvail.Get(ctx)
+		return (provider == protocol.PoolProviderClaude && avail.Claude) || (provider == protocol.PoolProviderCodex && avail.Codex)
+	}
+	accounts, err := s.store.ListPoolAccounts(ctx)
+	if err != nil {
+		return false
+	}
+	for _, a := range accounts {
+		if a.Enabled && a.Provider == provider {
+			if _, err := s.secrets.ReadAccount(a.ID); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func shortHash(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:4])
+}
+
+func tomlString(v string) string {
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
+// SessionRouting returns the env and CLI args that send one provider
+// session through the pool, plus a signature that changes whenever that
+// routing changes. routed is false for a direct or bypassed session.
+func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, hostID, hubBaseURL string) (env map[string]string, extraArgs []string, signature string, routed bool) {
+	provider := protocol.PoolProvider(providerID)
+	if !provider.Valid() {
+		return nil, nil, "", false
+	}
+	bypassed, _ := s.store.IsPoolThreadBypassed(ctx, threadID)
+	if !bypassed && strings.TrimSpace(hubBaseURL) != "" && s.CanServe(ctx, provider) {
+		if token, err := s.secrets.ForHost(hostID); err == nil {
+			base := strings.TrimRight(hubBaseURL, "/") + RoutePrefix
+			env = map[string]string{ParentURLEnv: base, ParentTokenEnv: token}
+			switch provider {
+			case protocol.PoolProviderClaude:
+				env[envAnthropicBaseURL] = base
+				env[envAnthropicToken] = token
+				env[envToolSearch] = "true"
+			case protocol.PoolProviderCodex:
+				env[envCodexPoolToken] = token
+				v1 := base + "/v1"
+				p := "model_providers." + codexPoolProviderID + "."
+				for _, kv := range []string{
+					"openai_base_url=" + tomlString(v1),
+					"model_provider=" + tomlString(codexPoolProviderID),
+					p + "name=" + tomlString("OpenAI"),
+					p + "base_url=" + tomlString(v1),
+					p + "wire_api=" + tomlString("responses"),
+					p + "requires_openai_auth=true",
+					p + "supports_websockets=false",
+					p + "env_http_headers." + HubTokenHeader + "=" + tomlString(envCodexPoolToken),
+				} {
+					extraArgs = append(extraArgs, "-c", kv)
+				}
+			}
+			return env, extraArgs, "pooled:" + providerID + ":" + base + "#" + shortHash(token), true
+		}
+	}
+	signature = "direct"
+	if bypassed {
+		signature = "bypassed"
+	}
+	if s.parent != nil {
+		switch provider {
+		case protocol.PoolProviderClaude:
+			env = map[string]string{envAnthropicBaseURL: "", envAnthropicToken: ""}
+		case protocol.PoolProviderCodex:
+			env = map[string]string{envCodexPoolToken: ""}
+		}
+	}
+	return env, nil, signature, false
+}
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", store.ErrInvalidInput, fmt.Sprintf(format, args...))
+}
+
+func (s *Service) changed() { s.onChange() }
+
+func (s *Service) config(ctx context.Context) (protocol.PoolConfig, error) {
+	return s.store.GetPoolConfig(ctx)
+}
+
+func (s *Service) summaries(ctx context.Context, names map[string]string) ([]protocol.PoolAccountSummary, error) {
+	accounts, err := s.hub.listAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	quotas, err := s.store.ListPoolQuotas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := s.config(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	out := make([]protocol.PoolAccountSummary, 0, len(accounts))
+	for _, a := range accounts {
+		q, ok := quotas[a.ID]
+		if !ok {
+			q = protocol.PoolQuota{AccountID: a.ID, PoolQuotaState: protocol.PoolQuotaState{LimitWindows: []protocol.PoolLimitWindow{}}}
+		}
+		out = append(out, protocol.PoolAccountSummary{
+			PoolAccount: a, LastUsedHostName: names[a.LastUsedHostID], PoolQuotaState: q.PoolQuotaState,
+			InFlight: s.hub.inFlightFor(a.ID), Status: AccountStatus(a, q, cfg.SwitchThreshold, now),
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) summary(ctx context.Context, id string) (protocol.PoolAccountSummary, error) {
+	all, err := s.summaries(ctx, s.hostNames(ctx))
+	if err != nil {
+		return protocol.PoolAccountSummary{}, err
+	}
+	for _, a := range all {
+		if a.ID == id {
+			return a, nil
+		}
+	}
+	return protocol.PoolAccountSummary{}, store.ErrNotFound
+}
+
+func (s *Service) routingFlags(ctx context.Context) (protocol.PoolAvailability, error) {
+	claude, err := s.store.IsPoolProviderRoutingEnabled(ctx, protocol.PoolProviderClaude)
+	if err != nil {
+		return protocol.PoolAvailability{}, err
+	}
+	codex, err := s.store.IsPoolProviderRoutingEnabled(ctx, protocol.PoolProviderCodex)
+	return protocol.PoolAvailability{Claude: claude, Codex: codex}, err
+}
+
+// Status is the pool.status result.
+func (s *Service) Status(ctx context.Context) (protocol.PoolStatus, error) {
+	names := s.hostNames(ctx)
+	if names != nil {
+		keep := make([]string, 0, len(names))
+		for id := range names {
+			keep = append(keep, id)
+		}
+		if err := s.secrets.Prune(keep); err != nil {
+			return protocol.PoolStatus{}, err
+		}
+	}
+	accounts, err := s.summaries(ctx, names)
+	if err != nil {
+		return protocol.PoolStatus{}, err
+	}
+	hosts, err := s.secrets.List()
+	if err != nil {
+		return protocol.PoolStatus{}, err
+	}
+	for i := range hosts {
+		hosts[i].HostName = names[hosts[i].HostID]
+	}
+	routing, err := s.routingFlags(ctx)
+	if err != nil {
+		return protocol.PoolStatus{}, err
+	}
+	cfg, err := s.config(ctx)
+	if err != nil {
+		return protocol.PoolStatus{}, err
+	}
+	enabled := 0
+	for _, a := range accounts {
+		if a.Enabled {
+			enabled++
+		}
+	}
+	st := protocol.PoolStatus{
+		Route: RoutePrefix, EnabledAccountCount: enabled, InFlight: s.hub.inFlightTotal(), Accepting: s.hub.isAccepting(),
+		Hosts: hosts, Accounts: accounts, Routing: routing, Config: cfg,
+	}
+	if s.parent != nil {
+		st.Parent = &protocol.PoolParentStatus{BaseURL: s.parent.BaseURL, Mode: cfg.ParentMode, Availability: s.parentAvail.Get(ctx)}
+	}
+	return st, nil
+}
+
+func (s *Service) GetConfig(ctx context.Context) (protocol.PoolConfig, error) { return s.config(ctx) }
+
+func (s *Service) UpdateConfig(ctx context.Context, u protocol.PoolConfigUpdate) (protocol.PoolConfig, error) {
+	cfg, err := s.store.UpdatePoolConfig(ctx, u)
+	if err == nil {
+		s.changed()
+	}
+	return cfg, err
+}
+
+func (s *Service) ListAccounts(ctx context.Context) ([]protocol.PoolAccountSummary, error) {
+	return s.summaries(ctx, s.hostNames(ctx))
+}
+
+func (s *Service) nextPriority(ctx context.Context, provider protocol.PoolProvider) (int, error) {
+	accounts, err := s.store.ListPoolAccounts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	next := 1
+	for _, a := range accounts {
+		if a.Provider == provider && a.Priority >= next {
+			next = a.Priority + 1
+		}
+	}
+	return next, nil
+}
+
+func (s *Service) insertAccount(ctx context.Context, a protocol.PoolAccount, secret AccountSecret, priority *int) (protocol.PoolAccountSummary, error) {
+	if priority != nil {
+		a.Priority = *priority
+	} else {
+		p, err := s.nextPriority(ctx, a.Provider)
+		if err != nil {
+			return protocol.PoolAccountSummary{}, err
+		}
+		a.Priority = p
+	}
+	a.ID = uuid.NewString()
+	a.Enabled = true
+	a.CreatedAt = s.now()
+	if err := s.secrets.WriteAccount(a.ID, secret); err != nil {
+		return protocol.PoolAccountSummary{}, err
+	}
+	if _, err := s.store.InsertPoolAccount(ctx, a); err != nil {
+		_ = s.secrets.DeleteAccount(a.ID)
+		return protocol.PoolAccountSummary{}, err
+	}
+	s.changed()
+	s.hub.refreshUsage(ctx, a.ID, true)
+	return s.summary(ctx, a.ID)
+}
+
+// AddAccount imports the local CLI login or stores a Claude API key.
+func (s *Service) AddAccount(ctx context.Context, p protocol.PoolAccountAddParams) (protocol.PoolAccountSummary, error) {
+	if !p.Provider.Valid() {
+		return protocol.PoolAccountSummary{}, invalid("unknown provider %q", p.Provider)
+	}
+	switch p.SourceKind {
+	case protocol.PoolAccountSourceAPIKey:
+		if p.Provider != protocol.PoolProviderClaude {
+			return protocol.PoolAccountSummary{}, invalid("Codex accounts can only be added by import or device login")
+		}
+		key := strings.TrimSpace(p.APIKey)
+		if key == "" {
+			return protocol.PoolAccountSummary{}, invalid("apiKey is required")
+		}
+		return s.insertAccount(ctx, protocol.PoolAccount{
+			Provider: p.Provider, Kind: protocol.PoolAccountKindAPIKey, Label: orStr(strings.TrimSpace(p.Label), "Claude API key"),
+		}, AccountSecret{Kind: protocol.PoolAccountKindAPIKey, APIKey: key}, p.Priority)
+	case protocol.PoolAccountSourceImport:
+		imported, err := s.hub.adapters[p.Provider].importAccount(ctx)
+		if err != nil {
+			return protocol.PoolAccountSummary{}, invalid("%v", err)
+		}
+		return s.insertAccount(ctx, protocol.PoolAccount{
+			Provider: p.Provider, Kind: protocol.PoolAccountKindOAuth, Label: orStr(strings.TrimSpace(p.Label), imported.label),
+			Email: imported.email, AccountUUID: imported.accountUUID, CodexAccountID: imported.codexAccountID,
+			SubscriptionType: imported.subscriptionType, RateLimitTier: imported.rateLimitTier,
+		}, imported.secret, p.Priority)
+	}
+	return protocol.PoolAccountSummary{}, invalid("unknown sourceKind %q", p.SourceKind)
+}
+
+func (s *Service) RemoveAccount(ctx context.Context, id string) (bool, error) {
+	removed, err := s.hub.removeAccount(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if removed {
+		s.changed()
+	}
+	return removed, nil
+}
+
+// EnableAccount turns an account back on, clears its error and hold, and
+// refreshes its usage.
+func (s *Service) EnableAccount(ctx context.Context, id string) (protocol.PoolAccountSummary, error) {
+	if _, err := s.store.SetPoolAccountEnabled(ctx, id, true); err != nil {
+		return protocol.PoolAccountSummary{}, err
+	}
+	s.hub.updateQuota(ctx, id, func(q protocol.PoolQuota) protocol.PoolQuota {
+		q.Error, q.HeldUntil = "", nil
+		return q
+	})
+	s.changed()
+	s.hub.refreshUsage(ctx, id, true)
+	return s.summary(ctx, id)
+}
+
+func (s *Service) DisableAccount(ctx context.Context, id string) (protocol.PoolAccountSummary, error) {
+	if _, err := s.store.SetPoolAccountEnabled(ctx, id, false); err != nil {
+		return protocol.PoolAccountSummary{}, err
+	}
+	s.changed()
+	return s.summary(ctx, id)
+}
+
+func (s *Service) SetPriority(ctx context.Context, id string, priority int) (protocol.PoolAccountSummary, error) {
+	if _, err := s.store.SetPoolAccountPriority(ctx, id, priority); err != nil {
+		return protocol.PoolAccountSummary{}, err
+	}
+	s.changed()
+	return s.summary(ctx, id)
+}
+
+func (s *Service) ReorderAccounts(ctx context.Context, provider protocol.PoolProvider, ids []string) ([]protocol.PoolAccountSummary, error) {
+	if err := s.store.ReorderPoolAccounts(ctx, provider, ids); err != nil {
+		return nil, err
+	}
+	s.changed()
+	return s.ListAccounts(ctx)
+}
+
+func (s *Service) RefreshUsage(ctx context.Context, id string) (protocol.PoolAccountSummary, error) {
+	if _, err := s.store.GetPoolAccount(ctx, id); err != nil {
+		return protocol.PoolAccountSummary{}, err
+	}
+	s.hub.refreshUsage(ctx, id, true)
+	s.changed()
+	return s.summary(ctx, id)
+}
+
+func (s *Service) SetRouting(ctx context.Context, provider protocol.PoolProvider, enabled bool) (protocol.PoolAvailability, error) {
+	if err := s.store.SetPoolProviderRoutingEnabled(ctx, provider, enabled); err != nil {
+		return protocol.PoolAvailability{}, err
+	}
+	s.changed()
+	return s.routingFlags(ctx)
+}
+
+func (s *Service) SetBypass(ctx context.Context, threadID string, bypassed bool) (protocol.PoolBypassStatus, error) {
+	if err := s.store.SetPoolThreadBypass(ctx, threadID, bypassed); err != nil {
+		return protocol.PoolBypassStatus{}, err
+	}
+	s.changed()
+	return protocol.PoolBypassStatus{ThreadID: threadID, Bypassed: bypassed}, nil
+}
+
+func (s *Service) GetBypass(ctx context.Context, threadID string) (protocol.PoolBypassStatus, error) {
+	bypassed, err := s.store.IsPoolThreadBypassed(ctx, threadID)
+	return protocol.PoolBypassStatus{ThreadID: threadID, Bypassed: bypassed}, err
+}
+
+// RotateToken mints a new hub token for a host named by id or name.
+func (s *Service) RotateToken(ctx context.Context, host string) (protocol.PoolHubTokenSummary, error) {
+	names := s.hostNames(ctx)
+	var matches []string
+	for id, name := range names {
+		if id == host || name == host {
+			matches = append(matches, id)
+		}
+	}
+	switch {
+	case len(matches) == 0:
+		return protocol.PoolHubTokenSummary{}, fmt.Errorf("%w: host %s does not exist", store.ErrNotFound, host)
+	case len(matches) > 1:
+		return protocol.PoolHubTokenSummary{}, invalid("host name %s matches more than one host", host)
+	}
+	summary, err := s.secrets.Rotate(matches[0])
+	if err != nil {
+		return summary, err
+	}
+	summary.HostName = names[matches[0]]
+	s.changed()
+	return summary, nil
+}
+
+func (s *Service) StartClaudeLogin() protocol.PoolClaudeLoginStartResult {
+	id, u := s.claudeLogin.Start()
+	return protocol.PoolClaudeLoginStartResult{SessionID: id, AuthorizeURL: u}
+}
+
+func (s *Service) CompleteClaudeLogin(ctx context.Context, sessionID, pasted string) (protocol.PoolAccountSummary, error) {
+	a, err := s.claudeLogin.Complete(ctx, sessionID, pasted)
+	if err != nil {
+		return protocol.PoolAccountSummary{}, invalid("%v", err)
+	}
+	return s.insertAccount(ctx, protocol.PoolAccount{
+		Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth, Label: a.Label, Email: a.Email,
+		AccountUUID: a.AccountUUID, SubscriptionType: a.SubscriptionType, RateLimitTier: a.RateLimitTier,
+	}, a.Secret, nil)
+}
+
+func (s *Service) StartCodexLogin(ctx context.Context) (protocol.PoolCodexLoginStartResult, error) {
+	st, err := s.codexLogin.Start(ctx)
+	if err != nil {
+		return protocol.PoolCodexLoginStartResult{}, err
+	}
+	return protocol.PoolCodexLoginStartResult{
+		SessionID: st.SessionID, VerificationURI: st.VerificationURI, UserCode: st.UserCode,
+		ExpiresAt: st.ExpiresAt, IntervalMS: st.IntervalMS,
+	}, nil
+}
+
+func (s *Service) PollCodexLogin(ctx context.Context, sessionID string) protocol.PoolCodexLoginPollResult {
+	var saved *protocol.PoolAccountSummary
+	poll := s.codexLogin.pollWithCommit(ctx, sessionID, func(commitCtx context.Context, a CodexDeviceAccount) error {
+		summary, err := s.insertAccount(commitCtx, protocol.PoolAccount{
+			Provider: protocol.PoolProviderCodex, Kind: protocol.PoolAccountKindOAuth, Label: a.Label, Email: a.Email,
+			CodexAccountID: a.AccountID,
+		}, a.Secret, nil)
+		if err != nil {
+			return err
+		}
+		saved = &summary
+		return nil
+	})
+	switch {
+	case poll.Pending:
+		return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginPending}
+	case poll.Account == nil || saved == nil:
+		return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginError, Message: poll.Message}
+	}
+	return protocol.PoolCodexLoginPollResult{Status: protocol.PoolLoginComplete, Account: saved}
+}
+
+func (s *Service) CancelCodexLogin(sessionID string) bool { return s.codexLogin.Cancel(sessionID) }
