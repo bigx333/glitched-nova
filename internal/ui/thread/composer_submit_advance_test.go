@@ -306,21 +306,109 @@ func TestCmdEnterSlashCommands(t *testing.T) {
 	})
 }
 
-func TestResolveComposerEnterAction(t *testing.T) {
+func rebindSubmitAndNext(st *state.AppState, keys string) {
+	st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: state.ActionComposerSubmitAndNext, Keys: keys}}
+	st.Touch(state.DomainData)
+}
+
+func TestReboundSubmitAndNextReplacesCmdEnter(t *testing.T) {
+	st, _, tt := advanceApp(t, "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
+	rebindSubmitAndNext(st, "Cmd+Shift+Enter")
+	tt.Frame()
+
+	typeDraft(t, tt, "line 1")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("line 2")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if got := sentUserTexts(st, "cur"); len(got) != 0 {
+		t.Fatalf("old Cmd+Enter sent %q after the rebind", got)
+	}
+	assertOn(t, st, "cur")
+	if got := draftValue(tt); got != "line 1\nline 2" {
+		t.Fatalf("draft %q, want multiline text", got)
+	}
+
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+	assertSent(t, st, "cur", "line 1\nline 2")
+	assertOn(t, st, "next")
+
+	tt.Frame()
+	tt.Type("stay here")
+	tt.Key(0, ui.KeyEnter)
+	assertSent(t, st, "next", "stay here")
+	assertOn(t, st, "next")
+}
+
+func TestSubmitAndNextReboundToNonEnterKey(t *testing.T) {
+	st, _, tt := advanceApp(t, "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
+	rebindSubmitAndNext(st, "Cmd+Shift+S")
+	tt.Frame()
+	typeDraft(t, tt, "done")
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyS)
+	assertSent(t, st, "cur", "done")
+	assertOn(t, st, "next")
+}
+
+func TestReboundSubmitAndNextLeavesPermissionAllowOnCmdEnter(t *testing.T) {
+	setup := func(t *testing.T) (*state.AppState, *advanceBackend, *ui.Tester) {
+		cur := idleThread("cur", time.Minute)
+		cur.Status = protocol.ThreadStatusWaiting
+		st, b, tt := advanceApp(t, "cur", cur, idleThread("next", 2*time.Minute))
+		st.ActiveRequests["cur"] = []protocol.RuntimeRequest{{
+			ID: "req-perm", ThreadID: "cur", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
+			Title: "Allow Bash", ToolName: "Bash", Command: "go test ./...", CreatedAt: time.Now(),
+		}}
+		rebindSubmitAndNext(st, "Cmd+Shift+Enter")
+		tt.Frame()
+		if !tt.HasText("Allow Bash") {
+			t.Fatalf("the permission card must show, texts=%q", tt.Texts())
+		}
+		typeDraft(t, tt, "and then")
+		return st, b, tt
+	}
+	t.Run("Cmd+Enter allows", func(t *testing.T) {
+		st, b, tt := setup(t)
+		tt.Key(ui.Cmd, ui.KeyEnter)
+		if len(b.resolved) != 1 || b.resolved[0].Resolution.Decision != "allow" {
+			t.Fatalf("Cmd+Enter must allow the permission card, resolved %+v", b.resolved)
+		}
+		if got := sentUserTexts(st, "cur"); len(got) != 0 {
+			t.Fatalf("Cmd+Enter sent %q instead of allowing", got)
+		}
+		assertOn(t, st, "cur")
+	})
+	t.Run("rebound key sends and moves", func(t *testing.T) {
+		st, b, tt := setup(t)
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+		if len(b.resolved) != 0 {
+			t.Fatalf("Cmd+Shift+Enter resolved the permission card: %+v", b.resolved)
+		}
+		assertSent(t, st, "cur", "and then")
+		assertOn(t, st, "next")
+	})
+}
+
+func TestResolveComposerSubmitKey(t *testing.T) {
 	for _, tc := range []struct {
-		name                                string
-		mods                                ui.Modifiers
-		composing, content, showsPermission bool
-		want                                composerEnterAction
+		name                                         string
+		key                                          ui.Key
+		mods                                         ui.Modifiers
+		nextKey                                      ui.Key
+		nextMods                                     ui.Modifiers
+		hasNext, composing, content, conflictsPermit bool
+		want                                         composerEnterAction
 	}{
-		{"Enter sends", 0, false, true, false, composerEnterSubmit},
-		{"Shift+Enter breaks the line", ui.Shift, false, true, false, composerEnterUnhandled},
-		{"Cmd+Enter sends and moves", ui.Cmd, false, true, false, composerEnterSubmitAndAdvance},
-		{"Cmd+Enter while composing", ui.Cmd, true, true, false, composerEnterConsume},
-		{"Cmd+Enter on an empty draft", ui.Cmd, false, false, false, composerEnterUnhandled},
-		{"Cmd+Enter over a permission card", ui.Cmd, false, true, true, composerEnterUnhandled},
+		{"Enter sends", ui.KeyEnter, 0, ui.KeyEnter, ui.Cmd, true, false, true, false, composerEnterSubmit},
+		{"Shift+Enter breaks the line", ui.KeyEnter, ui.Shift, ui.KeyEnter, ui.Cmd, true, false, true, false, composerEnterUnhandled},
+		{"Cmd+Enter sends and moves", ui.KeyEnter, ui.Cmd, ui.KeyEnter, ui.Cmd, true, false, true, false, composerEnterSubmitAndAdvance},
+		{"Cmd+Enter while composing", ui.KeyEnter, ui.Cmd, ui.KeyEnter, ui.Cmd, true, true, true, false, composerEnterConsume},
+		{"Cmd+Enter on an empty draft", ui.KeyEnter, ui.Cmd, ui.KeyEnter, ui.Cmd, true, false, false, false, composerEnterUnhandled},
+		{"Cmd+Enter over a permission card", ui.KeyEnter, ui.Cmd, ui.KeyEnter, ui.Cmd, true, false, true, true, composerEnterUnhandled},
+		{"Cmd+Enter after a rebind", ui.KeyEnter, ui.Cmd, ui.KeyEnter, ui.Cmd | ui.Shift, true, false, true, false, composerEnterUnhandled},
+		{"rebound non-Enter key sends and moves", ui.KeyS, ui.Cmd | ui.Shift, ui.KeyS, ui.Cmd | ui.Shift, true, false, true, false, composerEnterSubmitAndAdvance},
+		{"no binding", ui.KeyEnter, ui.Cmd, ui.KeyUnknown, 0, false, false, true, false, composerEnterUnhandled},
 	} {
-		if got := resolveComposerEnterAction(tc.mods, tc.composing, tc.content, tc.showsPermission); got != tc.want {
+		if got := resolveComposerSubmitKey(tc.key, tc.mods, tc.nextKey, tc.nextMods, tc.hasNext, tc.composing, tc.content, tc.conflictsPermit); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
 		}
 	}

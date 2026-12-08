@@ -113,7 +113,7 @@ type composerState struct {
 	// that type to keep off them (the Needs you card's hotkeys).
 	editorFocused *ui.Signal[bool]
 	// takeovers is the state of the thread's Needs you stack, for
-	// Cmd+Enter to know whether a permission card shows.
+	// the submit-and-next key to know whether a permission card shows.
 	takeovers *takeoverUIState
 
 	// Inline drawers / popovers
@@ -1552,15 +1552,18 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					// before the window let go of an Escape nothing took.
 					return true
 				}
-				if key != ui.KeyEnter {
+				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
+				if key != ui.KeyEnter && !(hasNext && key == nextKey && mods == nextMods) {
 					return false
 				}
 				if opts.disabled() {
 					return true
 				}
 				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
-				showsPermission := st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID))
-				switch resolveComposerEnterAction(mods, doc.Composing(), hasContent, showsPermission) {
+				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
+				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
+					st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID))
+				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
 				case composerEnterConsume:
 					return true
 				case composerEnterSubmit:
@@ -1886,7 +1889,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 									}),
 								).
 								Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
-								Tooltip(composerSendTooltip(submitLabel)).
+								Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
 								Label(submitLabel).
 								Disabled(func() bool { return !hasContentFn() }).
 								OnHover(sendHover.Set).
@@ -1930,26 +1933,33 @@ const (
 	composerEnterSubmitAndAdvance
 )
 
-func resolveComposerEnterAction(mods ui.Modifiers, composing, hasContent, showsPermission bool) composerEnterAction {
+// resolveComposerSubmitKey decides what key does in the composer: Enter
+// sends, the submit-and-next binding sends and moves on, unless it is the
+// key of a shown permission card's Allow.
+func resolveComposerSubmitKey(key ui.Key, mods ui.Modifiers, nextKey ui.Key, nextMods ui.Modifiers, hasNext, composing, hasContent, conflictsWithPermission bool) composerEnterAction {
+	matchesNext := hasNext && key == nextKey && mods == nextMods
 	switch {
-	case mods == ui.Cmd && composing:
+	case matchesNext && composing:
 		return composerEnterConsume
-	case mods == ui.Cmd && (!hasContent || showsPermission):
+	case matchesNext && (!hasContent || conflictsWithPermission):
 		return composerEnterUnhandled
-	case mods == ui.Cmd:
+	case matchesNext:
 		return composerEnterSubmitAndAdvance
-	case mods == 0:
+	case key == ui.KeyEnter && mods == 0:
 		return composerEnterSubmit
 	}
 	return composerEnterUnhandled
 }
 
-func composerSendTooltip(submitLabel string) string {
-	cmdEnter := "Ctrl+Enter"
-	if ui.Cmd == ui.Super {
-		cmdEnter = "⌘+Enter"
+func composerSendTooltip(st *state.AppState, submitLabel string) string {
+	if st != nil {
+		st.Track(state.DomainData)
 	}
-	return submitLabel + " (Enter · " + cmdEnter + " to send & next)"
+	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
+	if !ok {
+		return submitLabel + " (Enter)"
+	}
+	return submitLabel + " (Enter · " + state.FormatShortcut(mods, key) + " to send & next)"
 }
 
 func composerPopupOpen(cs *composerState) bool {

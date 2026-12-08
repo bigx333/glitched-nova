@@ -301,7 +301,7 @@ func TestParseShortcutAndDynamicRebinding(t *testing.T) {
 		"commandMenu.toggle", "sidebar.toggle", "settings.open",
 		"tab.new", "tab.close", "tab.reopen",
 		"history.back", "history.forward", "thread.new",
-		"pane.toggle", "shell.focus", "diffs.open", "files.search", "request.allow",
+		"pane.toggle", "shell.focus", "diffs.open", "files.search", "request.allow", "composer.submitAndNext",
 	}
 	defaults := shell.DefaultShortcutBindings()
 	for _, act := range settingsActions {

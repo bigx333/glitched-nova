@@ -57,14 +57,14 @@ func TestGlobalShortcutsWorkFromFocusedComposer(t *testing.T) {
 // nothing): such a rebind is ignored for the action's default. Keys that
 // type nothing may go bare, and Alt+letter types only on a Mac.
 func TestTypingKeyRebindsAreIgnored(t *testing.T) {
-	mac := shell.ShortcutKeysMac
-	t.Cleanup(func() { shell.ShortcutKeysMac = mac })
+	mac := state.ShortcutKeysMac
+	t.Cleanup(func() { state.ShortcutKeysMac = mac })
 	resolve := func(keys string) (ui.Modifiers, ui.Key, bool) {
 		st := seedTestState()
 		st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: "sidebar.toggle", Keys: keys}}
 		return shell.ResolveShortcut(st, "sidebar.toggle")
 	}
-	shell.ShortcutKeysMac = true
+	state.ShortcutKeysMac = true
 	for _, keys := range []string{"K", "Shift+K", "Alt+K", "⇧⌥1", "Space", "Shift+/"} {
 		if mods, key, ok := resolve(keys); !ok || mods != ui.Cmd || key != ui.KeyB {
 			t.Errorf("mac: rebind %q resolved to %v+%v (%v), want the default Cmd+B", keys, mods, key, ok)
@@ -82,7 +82,7 @@ func TestTypingKeyRebindsAreIgnored(t *testing.T) {
 			t.Errorf("mac: rebind %q resolved to %v+%v (%v)", tc.keys, mods, key, ok)
 		}
 	}
-	shell.ShortcutKeysMac = false
+	state.ShortcutKeysMac = false
 	if mods, key, ok := resolve("Alt+K"); !ok || mods != ui.Alt || key != ui.KeyK {
 		t.Errorf("elsewhere: rebind Alt+K resolved to %v+%v (%v), want Alt+K", mods, key, ok)
 	}
