@@ -251,3 +251,19 @@ func TestProtocolHandlerBridgeValidation(t *testing.T) {
 		t.Fatalf("mismatched CallerPage status = %d, want 403", rec.Code)
 	}
 }
+
+func TestThemeTokensAccentForegroundContrast(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pal  theme.Palette
+	}{
+		{name: "dark", pal: theme.DarkPalette(style.Color{})},
+		{name: "light", pal: theme.LightPalette(style.Color{})},
+	} {
+		tokens := visuals.ThemeTokensFromPalette(tc.pal)
+		ratio := visual.ContrastRatio(tokens.AccentInk, tokens.Accent)
+		if ratio < 3.0 {
+			t.Fatalf("%s: ContrastRatio(AccentInk=%s, Accent=%s) = %.2f, want >= 3.0", tc.name, tokens.AccentInk.Hex(), tokens.Accent.Hex(), ratio)
+		}
+	}
+}

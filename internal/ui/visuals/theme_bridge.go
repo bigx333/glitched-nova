@@ -72,7 +72,7 @@ func ThemeTokensFromPalette(p theme.Palette) visual.ThemeTokens {
 		TextFaint:     rgbFromStyle(p.TextFaint),
 		Border:        rgbFromStyle(border),
 		Accent:        rgbFromStyle(p.Accent),
-		AccentInk:     rgbFromStyle(p.AccentInk),
+		AccentInk:     rgbFromStyle(p.AccentText),
 		Success:       rgbFromStyle(p.Success),
 		Warning:       rgbFromStyle(p.Warning),
 		Danger:        rgbFromStyle(p.Danger),
