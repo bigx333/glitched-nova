@@ -237,10 +237,7 @@ func threadHasActiveRun(th protocol.Thread) bool {
 }
 
 func threadNeedsAttention(st *state.AppState, th protocol.Thread) bool {
-	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
-		return true
-	}
-	return st != nil && len(st.PendingRequestsFor(th.ID)) > 0
+	return st.NeedsYou(th)
 }
 
 func activeRunThreadIDs(st *state.AppState) []string {

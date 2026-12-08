@@ -71,7 +71,9 @@ func mapRPCError(err error) *protocol.RPCError {
 		errors.Is(err, workspace.ErrForbiddenPath) {
 		return protocol.NewRPCError(protocol.ErrCodeForbidden, err.Error(), false)
 	}
-	if errors.Is(err, provider.ErrUnsupported) || errors.Is(err, sandbox.ErrNotSupported) {
+	if errors.Is(err, provider.ErrUnsupported) ||
+		errors.Is(err, sandbox.ErrNotSupported) ||
+		errors.Is(err, git.ErrRiftUnsupportedPlatform) {
 		return protocol.NewRPCError(protocol.ErrCodeUnsupported, err.Error(), false)
 	}
 	if errors.Is(err, provider.ErrNotAvailable) ||
@@ -147,7 +149,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodWorktreeEnsure,
 		protocol.MethodWorktreeArchive,
 		protocol.MethodWorktreeRestore,
-		protocol.MethodWorktreeDelete:
+		protocol.MethodWorktreeDelete,
+		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
 	// --- 4. thread.* ---

@@ -32,11 +32,12 @@ const (
 	MethodProjectEnvDelete    = "project.envDelete"
 
 	// worktree.*
-	MethodWorktreeList    = "worktree.list"
-	MethodWorktreeEnsure  = "worktree.ensure"
-	MethodWorktreeArchive = "worktree.archive"
-	MethodWorktreeRestore = "worktree.restore"
-	MethodWorktreeDelete  = "worktree.delete"
+	MethodWorktreeList        = "worktree.list"
+	MethodWorktreeEnsure      = "worktree.ensure"
+	MethodWorktreeArchive     = "worktree.archive"
+	MethodWorktreeRestore     = "worktree.restore"
+	MethodWorktreeDelete      = "worktree.delete"
+	MethodWorktreeInstallRift = "worktree.installRift"
 
 	// thread.*
 	MethodThreadList            = "thread.list"
@@ -586,6 +587,19 @@ type WorktreeDeleteParams struct {
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
 }
 
+type WorktreeInstallRiftParams struct {
+	HostID string `json:"hostId,omitempty"`
+}
+
+type WorktreeInstallRiftResult struct {
+	Installed     bool   `json:"installed"`
+	AlreadyExists bool   `json:"alreadyExists,omitempty"`
+	Version       string `json:"version,omitempty"`
+	BinaryPath    string `json:"binaryPath,omitempty"`
+	Method        string `json:"method,omitempty"` // "github-release" | "existing"
+	ManualCommand string `json:"manualCommand,omitempty"`
+}
+
 // --- thread.* ---
 
 type ThreadListParams struct {
@@ -847,6 +861,9 @@ type RequestListParams struct {
 
 type RequestListResult struct {
 	Requests []RuntimeRequest `json:"requests"`
+	// FailedHostIDs lists remote hosts a hub-wide list could not ask
+	// (offline or erroring); Requests holds nothing for their threads.
+	FailedHostIDs []string `json:"failedHostIds,omitempty"`
 }
 
 type RequestCreateParams struct {

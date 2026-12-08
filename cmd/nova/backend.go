@@ -37,6 +37,13 @@ type clientBackend struct {
 	// UI state. UpdateSettings sends the whole AppPreferences, so it must not
 	// run until the state holds this hub's prefs, or it would overwrite them.
 	prefsClient *client.Client
+
+	// crewList fetches one Captain's roster; nil uses captain.crewList.
+	// Tests swap it to simulate slow or old hosts.
+	crewList func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error)
+	// rosterCallTimeout bounds each captain.crewList call (0: default).
+	rosterCallTimeout time.Duration
+	rosters           *rosterSync
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -737,46 +744,51 @@ func classifyAttachmentDownloadErr(err error) error {
 // --- Hydration ---
 
 type hydrateSnapshot struct {
-	projects      []protocol.Project
-	hasProjects   bool
-	worktrees     []protocol.Worktree
-	hasWorktrees  bool
-	threads       []protocol.Thread
-	hasThreads    bool
-	folders       []protocol.Folder
-	hasFolders    bool
-	tags          []protocol.Tag
-	hasTags       bool
-	captains      []protocol.Thread
-	hasCaptains   bool
-	issues        []protocol.Issue
-	hasIssues     bool
-	issueStates   []protocol.IssueState
-	hasStates     bool
-	issueLabels   []protocol.IssueLabel
-	hasLabels     bool
-	automations   []protocol.Automation
-	hasAuto       bool
-	driveVolumes  []protocol.DriveVolume
-	hasDrive      bool
-	memoryTopics  []protocol.MemoryTopic
-	hasMemory     bool
-	skills        []protocol.Skill
-	hasSkills     bool
-	mcpServers    []protocol.MCPServer
-	hasMCP        bool
-	providers     []protocol.ProviderInfo
-	hasProviders  bool
-	customThemes  []protocol.CustomTheme
-	hasThemes     bool
-	prefs         *protocol.AppPreferences
-	daemonInfo    *protocol.DaemonInfo
-	usage         *protocol.UsageSummary
-	poolStatus    *protocol.PoolStatus
-	notifications []protocol.NotificationItem
-	hasNotifs     bool
+	projects            []protocol.Project
+	hasProjects         bool
+	worktrees           []protocol.Worktree
+	hasWorktrees        bool
+	threads             []protocol.Thread
+	hasThreads          bool
+	folders             []protocol.Folder
+	hasFolders          bool
+	tags                []protocol.Tag
+	hasTags             bool
+	captains            []protocol.Thread
+	hasCaptains         bool
+	rosterTargets       []rosterTarget
+	captainsEpoch       uint64
+	issues              []protocol.Issue
+	hasIssues           bool
+	issueStates         []protocol.IssueState
+	hasStates           bool
+	issueLabels         []protocol.IssueLabel
+	hasLabels           bool
+	automations         []protocol.Automation
+	hasAuto             bool
+	driveVolumes        []protocol.DriveVolume
+	hasDrive            bool
+	memoryTopics        []protocol.MemoryTopic
+	hasMemory           bool
+	skills              []protocol.Skill
+	hasSkills           bool
+	mcpServers          []protocol.MCPServer
+	hasMCP              bool
+	providers           []protocol.ProviderInfo
+	hasProviders        bool
+	customThemes        []protocol.CustomTheme
+	hasThemes           bool
+	prefs               *protocol.AppPreferences
+	daemonInfo          *protocol.DaemonInfo
+	usage               *protocol.UsageSummary
+	poolStatus          *protocol.PoolStatus
+	notifications       []protocol.NotificationItem
+	hasNotifs           bool
 	pendingReqs         []protocol.RuntimeRequest
 	hasReqs             bool
+	reqsToken           uint64
+	reqsGen             uint64
+	reqsFailedHosts     []string
 	hosts               []protocol.Host
 	hasHosts            bool
 	sandboxProviders    []protocol.SandboxProviderInfo
@@ -882,12 +894,16 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		epoch := st.HubEpoch()
 		res, err := cli.CaptainList(c)
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		snap.captains = res.Captains
+		// Copied before the list reaches the UI, which edits it in place.
+		snap.rosterTargets = rosterTargets(res.Captains)
+		snap.captainsEpoch = epoch
 		snap.hasCaptains = true
 		mu.Unlock()
 		return nil
@@ -1072,12 +1088,17 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		// Changes after this point are newer than the snapshot.
+		token, gen := st.RequestsSeq(), st.NextRequestSnapshotGen()
 		res, err := cli.RequestList(c, protocol.RequestListParams{Status: protocol.RequestStatusPending})
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		snap.pendingReqs = res.Requests
+		snap.reqsToken = token
+		snap.reqsGen = gen
+		snap.reqsFailedHosts = res.FailedHostIDs
 		snap.hasReqs = true
 		mu.Unlock()
 		return nil
@@ -1215,21 +1236,36 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			grouped := make(map[string][]protocol.RuntimeRequest)
-			for _, req := range snap.pendingReqs {
-				grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
-			}
-			for tid, reqs := range grouped {
-				st.ReconcileRuntimeRequests(tid, reqs, false)
-			}
-			st.SyncPendingThreadFlags()
+			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
 			b.syncTray()
 		}
 	})
+	// Rosters follow in their own dispatch so a slow host never delays the
+	// first paint.
+	// A (re)connect hydrate also forgets back-offs: the host may be back or
+	// upgraded.
+	if snap.hasCaptains {
+		rs := b.rosterSyncFor(st)
+		rs.resetBackoffs()
+		rs.trigger(snap.rosterTargets, snap.captainsEpoch)
+	}
 
 	return nil
+}
+
+// listCrew loads one Captain's crew roster (captain.crewList), which carries
+// kind=subagent crew that thread.list leaves out.
+func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
+	if b.crewList != nil {
+		return b.crewList(ctx, cli, captainID)
+	}
+	res, err := cli.CaptainCrewList(ctx, captainID)
+	if err != nil {
+		return nil, err
+	}
+	return res.Threads, nil
 }
 
 // --- Realtime event stream + CDC targeted refresher ---
@@ -1541,6 +1577,10 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 		return
 	}
 	key := h.Table
+	if key == protocol.TableRuns {
+		// Both refresh threads + Captains (+ rosters); one pass covers both.
+		key = protocol.TableThreads
+	}
 	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages) {
 		key = h.Table + ":" + h.Scopes.ThreadID
 	}
@@ -1613,7 +1653,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 				r.backend.syncTray()
 			})
 		}
+		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
+			// Copy what the sweep needs before the list reaches the UI.
+			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Captains = caps.Captains
 				r.state.SyncPendingThreadFlags()

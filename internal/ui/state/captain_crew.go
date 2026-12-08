@@ -1,0 +1,135 @@
+package state
+
+import "glitched-nova/internal/protocol"
+
+// CrewWorking reports whether a crew member counts as "working" in crew
+// summaries (sidebar Captain row, Overview "Captain crew" card).
+func CrewWorking(t protocol.Thread) bool {
+	return t.Status == protocol.ThreadStatusWorking
+}
+
+// ResolveCaptainCrew returns every crew member of captain. Membership is the
+// union of CaptainMeta.CrewIDs, cached threads whose CaptainID is the
+// Captain, and the fetched roster (captain.crewList, which also carries
+// kind=subagent crew that never reach the thread cache). Each member's data
+// is taken from the cache by ID when present, whatever its CaptainID says,
+// since the cache refreshes on every thread hint; otherwise from the roster.
+// Archived members are dropped. Order follows the roster, then cache-only
+// crew. unresolved counts CrewIDs with no data in either source yet.
+func ResolveCaptainCrew(captain protocol.Thread, roster, cached []protocol.Thread) (crew []protocol.Thread, unresolved int) {
+	var crewIDs []string
+	if captain.CaptainMeta != nil {
+		crewIDs = captain.CaptainMeta.CrewIDs
+	}
+	member := make(map[string]bool, len(crewIDs)+len(roster))
+	for _, id := range crewIDs {
+		member[id] = true
+	}
+	for _, t := range roster {
+		member[t.ID] = true
+	}
+	cacheByID := make(map[string]protocol.Thread)
+	var cacheOrder []string
+	archived := make(map[string]bool)
+	for _, t := range cached {
+		if t.Archived {
+			archived[t.ID] = true
+			continue
+		}
+		if !member[t.ID] && t.CaptainID != captain.ID {
+			continue
+		}
+		if _, dup := cacheByID[t.ID]; !dup {
+			cacheOrder = append(cacheOrder, t.ID)
+		}
+		cacheByID[t.ID] = t
+	}
+	seen := map[string]bool{"": true, captain.ID: true}
+	for _, t := range roster {
+		if seen[t.ID] || t.Archived || archived[t.ID] {
+			continue
+		}
+		seen[t.ID] = true
+		if ct, ok := cacheByID[t.ID]; ok {
+			t = ct
+		}
+		crew = append(crew, t)
+	}
+	for _, id := range cacheOrder {
+		if !seen[id] {
+			seen[id] = true
+			crew = append(crew, cacheByID[id])
+		}
+	}
+	for _, id := range crewIDs {
+		if !seen[id] && !archived[id] {
+			seen[id] = true
+			unresolved++
+		}
+	}
+	return crew, unresolved
+}
+
+// CaptainCrew resolves a Captain's crew from the synced cache and the shared
+// roster (see ResolveCaptainCrew).
+func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread, unresolved int) {
+	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
+}
+
+// ApplyCaptainRosters stores crew rosters fetched at generation gen
+// (NextRosterGen, taken before fetching). A Captain whose fetch failed
+// (absent from fetched) keeps its previous roster so crew status never blinks
+// out. A roster older than the one applied is ignored, and only the newest
+// fetch prunes Captains no longer listed. Fetches from before a hub switch
+// are dropped. reqsToken is RequestsSeq taken with gen: a crew member whose
+// requests changed since (e.g. answered) keeps its local attention state
+// rather than the fetched one.
+func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[string][]protocol.Thread, gen, reqsToken uint64) {
+	if gen <= s.rosterFloor {
+		return
+	}
+	if s.rosterApplied == nil {
+		s.rosterApplied = make(map[string]uint64)
+	}
+	latest := gen >= s.rosterMaxGen
+	if latest {
+		s.rosterMaxGen = gen
+		s.rosterListed = make(map[string]bool, len(captains))
+		for _, c := range captains {
+			s.rosterListed[c.ID] = true
+		}
+	}
+	next := make(map[string][]protocol.Thread, len(s.CaptainRosters)+len(fetched))
+	for id, r := range s.CaptainRosters {
+		next[id] = r
+	}
+	var changed []string
+	for id, r := range fetched {
+		// An older fetch only updates Captains the newest one still lists.
+		if gen >= s.rosterApplied[id] && s.rosterListed[id] {
+			next[id] = r
+			s.rosterApplied[id] = gen
+			for _, t := range r {
+				if s.requestsChangedAt[t.ID] > reqsToken {
+					changed = append(changed, t.ID)
+				}
+			}
+		}
+	}
+	if latest {
+		for id := range next {
+			if !s.rosterListed[id] {
+				delete(next, id)
+				delete(s.rosterApplied, id)
+			}
+		}
+	}
+	s.CaptainRosters = next
+	for _, id := range changed {
+		s.syncThreadAttention(id)
+	}
+	s.Touch(DomainThreads)
+}
+
+// NextRosterGen returns a new roster fetch generation. Safe from any goroutine.
+func (s *AppState) NextRosterGen() uint64 { return s.rosterGen.Add(1) }

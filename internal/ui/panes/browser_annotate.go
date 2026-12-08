@@ -31,7 +31,7 @@ type annotation struct {
 	annotateRun    int
 	annotateCancel context.CancelFunc
 	// annotateHub is the hub epoch the overlay opened under.
-	annotateHub int
+	annotateHub uint64
 	// sending is set while a send reads the marks and takes the
 	// screenshot; the overlay's ending then is the send's to handle, and
 	// endedWhileSending records it for when the send's answer lands.
@@ -320,10 +320,10 @@ func cssColor(c style.Color) string {
 // annotateButton is the browser toolbar's Annotate toggle. An overlay
 // opened under another hub is stopped as the hub switches.
 func (m *Manager) annotateButton(st *state.AppState, bt *browserTab, key string) {
-	ui.Watch(func() int {
+	ui.Watch(func() uint64 {
 		st.Track(state.DomainConnection)
 		return st.HubEpoch()
-	}, func(epoch, _ int) {
+	}, func(epoch, _ uint64) {
 		if bt.annotating.Peek() && bt.annotateHub != epoch {
 			bt.stopAnnotating(true)
 		}

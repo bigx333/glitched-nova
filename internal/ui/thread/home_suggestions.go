@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -170,10 +169,9 @@ func renderHomeStarters(cs *composerState, starters []homeStarter) {
 				card.OnClick(func() {
 					cs.Draft.Set(s.Prompt)
 					ui.Flush()
-					if cs.TextArea != nil {
-						n := utf8.RuneCountInString(s.Prompt)
-						cs.TextArea.SetTextSelection(n, n)
-						cs.TextArea.Focus()
+					if cs.Editor.Valid() {
+						cs.editor.caretToEnd()
+						cs.Editor.Focus()
 					}
 				})
 				card.Children(func() {
@@ -304,8 +302,8 @@ func homeSetupSteps(st *state.AppState, cs *composerState) []homeSetupStep {
 			Title: "Start a thread", Hint: "Describe a task in the composer above",
 			Done: len(st.Threads) > 0,
 			Do: func() {
-				if cs.TextArea != nil {
-					cs.TextArea.Focus()
+				if cs.Editor.Valid() {
+					cs.Editor.Focus()
 				}
 			},
 		},

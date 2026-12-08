@@ -1923,6 +1923,7 @@ func resolveMobileRequest(
 		}
 	}
 	st.ActiveRequests[threadID] = reqs
+	st.NoteRequestsChanged(threadID)
 
 	if th, ok := st.FindThread(threadID); ok {
 		hasPending := len(st.PendingRequestsFor(threadID)) > 0

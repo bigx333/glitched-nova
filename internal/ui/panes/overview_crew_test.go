@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 func TestMergeCaptainCrewIncludesSubagentCrew(t *testing.T) {
@@ -38,7 +39,7 @@ func TestMergeCaptainCrewIncludesSubagentCrew(t *testing.T) {
 	if got[1].Title != "cache-fresh" {
 		t.Fatalf("expected cache entry to win for thr_plain, got %+v", got[1])
 	}
-	if !isCrewActive(got[0]) || isCrewActive(got[1]) {
+	if !state.CrewWorking(got[0]) || state.CrewWorking(got[1]) {
 		t.Fatalf("unexpected active flags: %+v", got)
 	}
 }

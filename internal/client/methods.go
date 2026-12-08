@@ -212,6 +212,14 @@ func (c *Client) WorktreeDelete(ctx context.Context, p protocol.WorktreeDeletePa
 	return &out, nil
 }
 
+func (c *Client) WorktreeInstallRift(ctx context.Context, p protocol.WorktreeInstallRiftParams) (*protocol.WorktreeInstallRiftResult, error) {
+	var out protocol.WorktreeInstallRiftResult
+	if err := c.Call(ctx, protocol.MethodWorktreeInstallRift, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 4. thread.* ---
 
 func (c *Client) ThreadList(ctx context.Context, p protocol.ThreadListParams) (*protocol.ThreadListResult, error) {

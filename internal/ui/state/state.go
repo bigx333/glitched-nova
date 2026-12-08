@@ -252,6 +252,28 @@ type AppState struct {
 
 	idSeq atomic.Int64
 
+	// rosterGen numbers crew roster fetches (NextRosterGen).
+	rosterGen atomic.Uint64
+	// hubEpoch counts hub switches (HubEpoch).
+	hubEpoch atomic.Uint64
+	// requestsSeq numbers runtime-request changes (RequestsSeq);
+	// requestsChangedAt holds, per thread, the sequence of its last change.
+	requestsSeq       atomic.Uint64
+	requestsChangedAt map[string]uint64
+	// requestSnapshotGen numbers pending-request snapshot fetches
+	// (NextRequestSnapshotGen); lastSnapshotGen is the newest one applied,
+	// so an older fetch that lands later is dropped.
+	requestSnapshotGen atomic.Uint64
+	lastSnapshotGen    uint64
+	// rosterApplied holds the generation of each Captain's applied roster;
+	// rosterMaxGen the newest applied fetch and rosterListed the Captains it
+	// listed; rosterFloor the generation at the last hub switch (older
+	// fetches belong to the previous hub).
+	rosterApplied map[string]uint64
+	rosterMaxGen  uint64
+	rosterListed  map[string]bool
+	rosterFloor   uint64
+
 	// Appearance
 	DarkMode        bool
 	ThemeMode       string // "system" | "light" | "dark"
@@ -300,8 +322,6 @@ type AppState struct {
 	ActiveHub    HubProfileView
 	SavedHubs    []HubProfileView
 	HubSwitching bool
-	// hubEpoch counts hub switches (HubEpoch).
-	hubEpoch int
 
 	// Synced Domain Caches
 	Projects  []protocol.Project
@@ -310,7 +330,10 @@ type AppState struct {
 	// ThreadsSeq increments every time Threads is refreshed from the hub, so
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
-	ThreadsSeq      uint64
+	ThreadsSeq uint64
+	// CaptainRosters holds each Captain's captain.crewList result, refetched
+	// alongside Captains on every thread hint. Read it via CaptainCrew.
+	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message
@@ -403,6 +426,11 @@ type AppState struct {
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
+
+	// WindowShortcut runs the window's global action bound to mods+key,
+	// reporting whether one ran. The shell sets it from its bindings, for
+	// an editor to pass on the keys it keeps from its own handling.
+	WindowShortcut func(mods ui.Modifiers, key ui.Key) bool
 
 	// CDC invalidation tracking & hooks
 	DirtyTables    map[string]int64
@@ -2657,6 +2685,13 @@ func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message)
 // without dropping newly arrived DeltaRuntimeRequest items or resurrecting recently
 // resolved optimistic entries during racing CDC refreshes.
 func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol.RuntimeRequest, preserveMissingPending bool) {
+	s.reconcileRuntimeRequests(threadID, incoming, preserveMissingPending, true)
+}
+
+// reconcileRuntimeRequests is ReconcileRuntimeRequests; markChange records
+// the change so older snapshots leave the thread be (a snapshot passes false,
+// so it never blocks a newer snapshot).
+func (s *AppState) reconcileRuntimeRequests(threadID string, incoming []protocol.RuntimeRequest, preserveMissingPending, markChange bool) {
 	if threadID == "" {
 		return
 	}
@@ -2693,6 +2728,9 @@ func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol
 	}
 
 	s.ActiveRequests[threadID] = merged
+	if markChange {
+		s.noteRequestsChanged(threadID)
+	}
 	s.syncThreadAttention(threadID)
 	s.Touch(DomainMessages, DomainThreads)
 }
@@ -2709,18 +2747,17 @@ func (s *AppState) SyncPendingThreadFlags() {
 }
 
 func (s *AppState) syncThreadAttention(threadID string) {
-	th, ok := s.FindThread(threadID)
-	if !ok {
-		return
-	}
 	hasPending := len(s.PendingRequestsFor(threadID)) > 0
-	th.NeedsAttention = hasPending
-	if hasPending {
-		th.Status = protocol.ThreadStatusWaiting
-		if title := s.PendingRequestTitle(threadID); title != "" {
-			th.AttentionReason = title
+	title := s.PendingRequestTitle(threadID)
+	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.NeedsAttention = hasPending
+		if hasPending {
+			th.Status = protocol.ThreadStatusWaiting
+			if title != "" {
+				th.AttentionReason = title
+			}
+			return
 		}
-	} else {
 		th.AttentionReason = ""
 		if th.Status == protocol.ThreadStatusWaiting {
 			if th.ActiveRunID != "" {
@@ -2729,7 +2766,131 @@ func (s *AppState) syncThreadAttention(threadID string) {
 				th.Status = protocol.ThreadStatusIdle
 			}
 		}
+	})
+}
+
+// UpdateThreadCopies applies fn to every cached copy of threadID: the thread
+// list, the Captain list (a Captain is in both) and the crew rosters, so
+// attention changes reach whichever copy a surface renders. It reports
+// whether any copy was found.
+func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
+	if threadID == "" {
+		return false
 	}
+	found := false
+	for i := range s.Threads {
+		if s.Threads[i].ID == threadID {
+			fn(&s.Threads[i])
+			found = true
+		}
+	}
+	for i := range s.Captains {
+		if s.Captains[i].ID == threadID {
+			fn(&s.Captains[i])
+			found = true
+		}
+	}
+	for _, roster := range s.CaptainRosters {
+		for i := range roster {
+			if roster[i].ID == threadID {
+				fn(&roster[i])
+				found = true
+			}
+		}
+	}
+	if found {
+		s.Touch(DomainThreads)
+	}
+	return found
+}
+
+// ApplyPendingRequestSnapshot replaces the pending runtime requests with the
+// hub's full pending list (hydrate). token is RequestsSeq taken before the
+// list was fetched; gen is NextRequestSnapshotGen taken with it. Threads
+// whose requests the hub no longer has pending, e.g. ones a hub restart
+// dismissed without an event, drop them so they stop showing "Needs you";
+// threads whose requests changed after the fetch keep
+// their newer local state. Threads on a host the hub could not ask
+// (failedHostIDs) or on a remote host not online keep their cached requests,
+// since the list holds nothing for them. A snapshot fetched before one
+// already applied is dropped, even when both took the same token.
+func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest, failedHostIDs []string, token, gen uint64) {
+	if gen <= s.lastSnapshotGen {
+		return
+	}
+	s.lastSnapshotGen = gen
+	grouped := make(map[string][]protocol.RuntimeRequest)
+	for _, req := range pending {
+		grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
+	}
+	for tid := range s.ActiveRequests {
+		if _, ok := grouped[tid]; !ok && len(s.PendingRequestsFor(tid)) > 0 && !s.hostUnreachable(s.threadHostID(tid), failedHostIDs) {
+			grouped[tid] = nil
+		}
+	}
+	for tid, reqs := range grouped {
+		if s.requestsChangedAt[tid] > token {
+			continue
+		}
+		s.reconcileRuntimeRequests(tid, reqs, false, false)
+	}
+	s.SyncPendingThreadFlags()
+}
+
+// threadHostID returns the host of any cached copy of threadID ("" if none).
+func (s *AppState) threadHostID(threadID string) string {
+	if th, ok := s.FindThread(threadID); ok {
+		return th.HostID
+	}
+	for _, roster := range s.CaptainRosters {
+		for _, th := range roster {
+			if th.ID == threadID {
+				return th.HostID
+			}
+		}
+	}
+	return ""
+}
+
+// hostUnreachable reports whether hostID is in failed or is a known remote
+// host that is not online.
+func (s *AppState) hostUnreachable(hostID string, failed []string) bool {
+	if hostID == "" {
+		return false
+	}
+	if slices.Contains(failed, hostID) {
+		return true
+	}
+	h, ok := s.HostByID(hostID)
+	return ok && s.IsRemoteHost(hostID) && h.Status != protocol.HostStatusOnline
+}
+
+func (s *AppState) noteRequestsChanged(threadID string) {
+	if s.requestsChangedAt == nil {
+		s.requestsChangedAt = make(map[string]uint64)
+	}
+	s.requestsChangedAt[threadID] = s.requestsSeq.Add(1)
+}
+
+// NoteRequestsChanged records a local change to threadID's runtime requests
+// (e.g. an in-app answer), so an older pending-request snapshot leaves it be.
+func (s *AppState) NoteRequestsChanged(threadID string) { s.noteRequestsChanged(threadID) }
+
+// RequestsSeq returns the runtime-request change sequence. Safe from any
+// goroutine; take it before fetching a pending-request snapshot.
+func (s *AppState) RequestsSeq() uint64 { return s.requestsSeq.Load() }
+
+// NextRequestSnapshotGen numbers a pending-request snapshot fetch. Safe from
+// any goroutine; take it with RequestsSeq before fetching.
+func (s *AppState) NextRequestSnapshotGen() uint64 { return s.requestSnapshotGen.Add(1) }
+
+// NeedsYou reports whether th is waiting on the user: flagged by the hub,
+// waiting, or holding a pending card or permission request.
+func (s *AppState) NeedsYou(th protocol.Thread) bool {
+	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
+		return true
+	}
+	return s != nil && len(s.PendingRequestsFor(th.ID)) > 0
 }
 
 // OpenIssuesCount returns the count of non-completed, non-canceled issues for the sidebar badge.
@@ -3489,6 +3650,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			reqs = append(reqs, req)
 		}
 		s.ActiveRequests[reqThreadID] = reqs
+		s.noteRequestsChanged(reqThreadID)
 		if req.Status == protocol.RequestStatusPending {
 			delete(s.PromptSuggestions, reqThreadID)
 		}

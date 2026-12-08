@@ -1026,6 +1026,22 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 		s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintUpdate, restored.ID, protocol.HintScopes{ProjectID: restored.ProjectID})
 		return restored, nil
 
+	case protocol.MethodWorktreeInstallRift:
+		p, err := decodeParams[protocol.WorktreeInstallRiftParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			rp := p
+			rp.HostID = ""
+			var remote protocol.WorktreeInstallRiftResult
+			if err := s.proxyTypedRPC(ctx, p.HostID, protocol.MethodWorktreeInstallRift, rp, &remote); err != nil {
+				return nil, err
+			}
+			return remote, nil
+		}
+		return s.worktrees.InstallRift(ctx)
+
 	case protocol.MethodWorktreeDelete:
 		p, err := decodeParams[protocol.WorktreeDeleteParams](req.Params)
 		if err != nil {
@@ -2232,18 +2248,25 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if p.ThreadID == "" {
-			for _, h := range s.onlineRemoteHosts(ctx) {
-				var remote protocol.RequestListResult
-				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodRequestList, p, &remote); perr == nil {
-					for _, r := range remote.Requests {
-						s.rememberRemoteRequest(r.ID, h.ID)
-					}
-					reqs = append(reqs, remote.Requests...)
+		var failed []string
+		if p.ThreadID == "" && s.hosts != nil {
+			hosts, _ := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+			for _, h := range hosts {
+				if h.IsLocal || !h.Enabled {
+					continue
 				}
+				var remote protocol.RequestListResult
+				if h.Status != protocol.HostStatusOnline || s.proxyTypedRPC(ctx, h.ID, protocol.MethodRequestList, p, &remote) != nil {
+					failed = append(failed, h.ID)
+					continue
+				}
+				for _, r := range remote.Requests {
+					s.rememberRemoteRequest(r.ID, h.ID)
+				}
+				reqs = append(reqs, remote.Requests...)
 			}
 		}
-		return protocol.RequestListResult{Requests: reqs}, nil
+		return protocol.RequestListResult{Requests: reqs, FailedHostIDs: failed}, nil
 
 	case protocol.MethodRequestGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)
