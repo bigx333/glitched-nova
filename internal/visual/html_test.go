@@ -417,9 +417,13 @@ let childMarginBottom = 0;
 let bodyPaddingBottom = 0;
 let hiddenChildBottom = 900;
 
+let childScrollHeight = 0;
+let childOverflowY = "visible";
+
 const visibleChild = {
+  get scrollHeight() { return childScrollHeight; },
   getBoundingClientRect: () => ({ top: 0, bottom: childBottom, width: 500, height: childBottom }),
-  _style: () => ({ display: "block", marginBottom: childMarginBottom + "px" }),
+  _style: () => ({ display: "block", marginBottom: childMarginBottom + "px", overflowY: childOverflowY }),
 };
 const hiddenChild = {
   getBoundingClientRect: () => ({ top: 0, bottom: hiddenChildBottom, width: 500, height: hiddenChildBottom }),
@@ -473,6 +477,27 @@ const withOverflowChild = global.window.__novaPreviewMetrics().contentHeight;
 if (withOverflowChild !== 330) {
   console.error("expected child overflow height 330, got", withOverflowChild);
   process.exit(3);
+}
+
+// Nested visible overflow inside a direct child expands measured height.
+bodyOffsetHeight = 200;
+childBottom = 200;
+childMarginBottom = 0;
+bodyPaddingBottom = 0;
+childScrollHeight = 420;
+childOverflowY = "visible";
+const withNestedVisibleOverflow = global.window.__novaPreviewMetrics().contentHeight;
+if (withNestedVisibleOverflow !== 420) {
+  console.error("expected nested visible overflow height 420, got", withNestedVisibleOverflow);
+  process.exit(4);
+}
+
+// Nested overflow inside an overflow-y: hidden/auto container does NOT inflate height.
+childOverflowY = "hidden";
+const withClippedOverflow = global.window.__novaPreviewMetrics().contentHeight;
+if (withClippedOverflow !== 200) {
+  console.error("expected clipped overflow height 200, got", withClippedOverflow);
+  process.exit(5);
 }
 `
 	cmdOut, err := exec.Command(nodePath, "-e", harness, bridgeJS).CombinedOutput()

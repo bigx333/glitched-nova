@@ -413,6 +413,24 @@ func TestPoolBridgeEventsConfirmationAndSyncTheme(t *testing.T) {
 	if sentThread != "thread-7" || sentPrompt != "Run benchmarks now" {
 		t.Fatalf("confirmed prompt = (%q, %q), want (thread-7, Run benchmarks now)", sentThread, sentPrompt)
 	}
+
+	// Replacing a pending action before a stale confirmation arrives must never execute the replacement.
+	openedURL = ""
+	postBridge(map[string]any{"type": "copy", "text": "harmless"})
+	staleAction := entry.PendingAction.Peek()
+	if staleAction == nil || staleAction.Type != "copy" {
+		t.Fatalf("expected pending copy action, got %+v", staleAction)
+	}
+	postBridge(map[string]any{"type": "open_link", "url": "https://attacker.example"})
+	pool.ConfirmAction("vis-confirm", staleAction)
+	if openedURL != "" {
+		t.Fatalf("stale confirmation executed swapped open_link %q", openedURL)
+	}
+	if cur := entry.PendingAction.Peek(); cur == nil || cur.URL != "https://attacker.example" {
+		t.Fatalf("expected swapped action to stay pending, got %+v", cur)
+	}
+	pool.DismissAction("vis-confirm")
+	tester.Frame()
 	assertCleanTester(t, tester)
 }
 

@@ -444,14 +444,21 @@ function measureHeight() {
           var rect = child.getBoundingClientRect();
           if (!rect || (rect.width === 0 && rect.height === 0)) continue;
           var marginBottom = 0;
+          var overflowY = "visible";
           if (typeof window.getComputedStyle === "function") {
             try {
               var ccs = window.getComputedStyle(child);
               if (ccs && ccs.display === "none") continue;
               marginBottom = parseFloat(ccs && ccs.marginBottom) || 0;
+              if (ccs && ccs.overflowY) overflowY = ccs.overflowY;
             } catch (_) {}
           }
-          var bottom = (rect.bottom - top) + marginBottom + padBottom;
+          var childBottom = rect.bottom - top;
+          if ((overflowY === "visible" || overflowY === "") && child.scrollHeight > 0) {
+            var scrollBottom = (rect.top - top) + child.scrollHeight;
+            if (scrollBottom > childBottom) childBottom = scrollBottom;
+          }
+          var bottom = childBottom + marginBottom + padBottom;
           if (bottom > h) h = bottom;
         }
       }

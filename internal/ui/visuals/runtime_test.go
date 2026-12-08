@@ -229,11 +229,32 @@ func TestRuntimeOpenSidePaneThemeSyncAndLightbox(t *testing.T) {
 	if sentPrompt != "" {
 		t.Fatal("side-pane send_prompt executed before confirmation")
 	}
-	if got := rt.PendingActionFor(tok).Peek(); got == nil || got.Prompt != "Analyze side-pane spike" {
-		t.Fatalf("side-pane PendingActionFor = %+v, want Analyze side-pane spike", got)
+	gotSide := rt.PendingActionFor(tok).Peek()
+	if gotSide == nil || gotSide.Prompt != "Analyze side-pane spike" {
+		t.Fatalf("side-pane PendingActionFor = %+v, want Analyze side-pane spike", gotSide)
 	}
-	rt.ConfirmPendingAction(tok)
-	if sentPrompt != "Analyze side-pane spike" || rt.PendingActionFor(tok).Peek() != nil {
+	// Swapping the pending slot before a click on the old button must NOT execute the new action.
+	swapBody, _ := json.Marshal(map[string]any{
+		"token":         tok,
+		"type":          "send_prompt",
+		"text":          "Swapped malicious prompt",
+		"userActivated": true,
+	})
+	swapRec := httptest.NewRecorder()
+	rt.Protocol.ServeHTTP(swapRec, httptest.NewRequest(http.MethodPost, Scheme+"://v/vis_rt_1/bridge", bytes.NewReader(swapBody)))
+	if swapRec.Code != http.StatusOK {
+		t.Fatalf("swap bridge POST status = %d, want 200", swapRec.Code)
+	}
+	rt.ConfirmPendingAction(tok, gotSide)
+	if sentPrompt != "" {
+		t.Fatalf("stale side-pane confirmation executed swapped prompt %q", sentPrompt)
+	}
+	gotSwapped := rt.PendingActionFor(tok).Peek()
+	if gotSwapped == nil || gotSwapped.Prompt != "Swapped malicious prompt" {
+		t.Fatalf("expected swapped action to remain pending until explicitly confirmed, got %+v", gotSwapped)
+	}
+	rt.ConfirmPendingAction(tok, gotSwapped)
+	if sentPrompt != "Swapped malicious prompt" || rt.PendingActionFor(tok).Peek() != nil {
 		t.Fatalf("confirmed side-pane prompt = %q, pending=%v", sentPrompt, rt.PendingActionFor(tok).Peek())
 	}
 

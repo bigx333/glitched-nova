@@ -1069,8 +1069,8 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 			if tok == "" {
 				return
 			}
-			visuals.RenderActionConfirmBar("prev-vis-confirm-"+key, st.VisualRuntime.PendingActionFor(tok), func(*visuals.PendingBridgeAction) {
-				st.VisualRuntime.ConfirmPendingAction(tok)
+			visuals.RenderActionConfirmBar("prev-vis-confirm-"+key, st.VisualRuntime.PendingActionFor(tok), func(act *visuals.PendingBridgeAction) {
+				st.VisualRuntime.ConfirmPendingAction(tok, act)
 			}, func() {
 				st.VisualRuntime.DismissPendingAction(tok)
 			})

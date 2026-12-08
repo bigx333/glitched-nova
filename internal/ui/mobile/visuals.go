@@ -195,8 +195,8 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 					if tok == "" {
 						return
 					}
-					visuals.RenderActionConfirmBar("mobile-visual-sheet-confirm", st.VisualRuntime.PendingActionFor(tok), func(*visuals.PendingBridgeAction) {
-						st.VisualRuntime.ConfirmPendingAction(tok)
+					visuals.RenderActionConfirmBar("mobile-visual-sheet-confirm", st.VisualRuntime.PendingActionFor(tok), func(act *visuals.PendingBridgeAction) {
+						st.VisualRuntime.ConfirmPendingAction(tok, act)
 					}, func() {
 						st.VisualRuntime.DismissPendingAction(tok)
 					})

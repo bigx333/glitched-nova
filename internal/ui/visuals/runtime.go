@@ -210,9 +210,10 @@ func (rt *Runtime) setPendingTokenAction(token string, pending *PendingBridgeAct
 	})
 }
 
-// ConfirmPendingAction executes and clears the pending bridge action queued for token.
-func (rt *Runtime) ConfirmPendingAction(token string) {
-	if rt == nil || token == "" {
+// ConfirmPendingAction executes and clears the pending bridge action queued for
+// token only if expected still matches the currently pending action.
+func (rt *Runtime) ConfirmPendingAction(token string, expected *PendingBridgeAction) {
+	if rt == nil || token == "" || expected == nil {
 		return
 	}
 	rt.mu.Lock()
@@ -222,16 +223,21 @@ func (rt *Runtime) ConfirmPendingAction(token string) {
 		return
 	}
 	pending := slot.current
-	slot.current = nil
 	onUI := rt.onUI
 	actions := rt.Actions
-	rt.mu.Unlock()
-
-	if pending == nil {
-		pending = slot.sig.Peek()
-	}
-	if pending == nil {
-		return
+	if pending != nil {
+		if pending != expected {
+			rt.mu.Unlock()
+			return
+		}
+		slot.current = nil
+		rt.mu.Unlock()
+	} else {
+		rt.mu.Unlock()
+		if slot.sig.Peek() != expected {
+			return
+		}
+		pending = expected
 	}
 	dispatchUI(onUI, func() {
 		rt.mu.Lock()
@@ -644,8 +650,8 @@ func (rt *Runtime) RenderLightbox() {
 		rt.lbMu.Unlock()
 		ui.Column().Key("visual-lightbox-html-stage").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Gap(theme.Space8)).Children(func() {
 			if tok != "" {
-				RenderActionConfirmBar("visual-lightbox-confirm-"+tok, rt.PendingActionFor(tok), func(*PendingBridgeAction) {
-					rt.ConfirmPendingAction(tok)
+				RenderActionConfirmBar("visual-lightbox-confirm-"+tok, rt.PendingActionFor(tok), func(act *PendingBridgeAction) {
+					rt.ConfirmPendingAction(tok, act)
 				}, func() {
 					rt.DismissPendingAction(tok)
 				})

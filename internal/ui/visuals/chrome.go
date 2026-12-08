@@ -657,8 +657,8 @@ func RenderHTMLBody(key string, entry *LiveEntry, pool *Pool) ui.Element {
 			})
 		})
 		RenderActionConfirmBar(key+"-confirm", entry.PendingAction, func(act *PendingBridgeAction) {
-			if pool != nil {
-				pool.ConfirmAction(act.VisualID)
+			if pool != nil && act != nil {
+				pool.ConfirmAction(act.VisualID, act)
 			}
 		}, func() {
 			if pool != nil {

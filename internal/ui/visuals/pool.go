@@ -740,8 +740,12 @@ func (p *Pool) setPendingAction(entry *LiveEntry, pending *PendingBridgeAction) 
 	})
 }
 
-// ConfirmAction executes and clears the pending bridge action confirmation bar for visualID.
-func (p *Pool) ConfirmAction(visualID string) {
+// ConfirmAction executes and clears the pending bridge action confirmation bar
+// for visualID only if expected still matches the currently pending action.
+func (p *Pool) ConfirmAction(visualID string, expected *PendingBridgeAction) {
+	if expected == nil {
+		return
+	}
 	p.mu.Lock()
 	entry := p.entries[visualID]
 	actions := p.actions
@@ -751,13 +755,19 @@ func (p *Pool) ConfirmAction(visualID string) {
 	}
 	entry.mu.Lock()
 	pending := entry.pendingAction
-	entry.pendingAction = nil
-	entry.mu.Unlock()
-	if pending == nil {
-		pending = entry.PendingAction.Peek()
-	}
-	if pending == nil {
-		return
+	if pending != nil {
+		if pending != expected {
+			entry.mu.Unlock()
+			return
+		}
+		entry.pendingAction = nil
+		entry.mu.Unlock()
+	} else {
+		entry.mu.Unlock()
+		if entry.PendingAction.Peek() != expected {
+			return
+		}
+		pending = expected
 	}
 	p.postUI(func() {
 		entry.mu.RLock()
