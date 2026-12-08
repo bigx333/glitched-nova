@@ -673,15 +673,6 @@ func TestTimingOutCaptainIsAskedEachHintWithoutDelayingOthers(t *testing.T) {
 	h.backend.rosterCallTimeout = 400 * time.Millisecond
 	inner := h.backend.crewList
 	var active, slowActive atomic.Int32
-	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
-		active.Add(1)
-		defer active.Add(-1)
-		if captainID == h.slowID {
-			slowActive.Add(1)
-			defer slowActive.Add(-1)
-		}
-		return inner(ctx, cli, captainID)
-	}
 	// The fast call waits for the slow one to be running (failed Captains
 	// launch last, so the fast one could otherwise finish first).
 	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
@@ -975,14 +966,19 @@ func TestHydrateDuringAnInFlightCallRefetchesThatCaptain(t *testing.T) {
 }
 
 // The follow-up for a skipped in-flight Captain belongs to the hub and list
-// that skipped it: none after a hub switch, none once the Captain has no
-// crew.
+// that skipped it: none after a hub switch, on a muted host, or once the
+// Captain has no crew.
 func TestInFlightFollowUpIsDroppedWhenNoLongerWanted(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		after func(h *twoCaptainHub, rs *rosterSync)
 	}{
 		{"hub switch", func(h *twoCaptainHub, rs *rosterSync) { onUI(h.st.ResetForHubSwitch) }},
+		{"host muted", func(h *twoCaptainHub, rs *rosterSync) {
+			rs.mu.Lock()
+			rs.missingAt[""] = time.Now().Add(time.Hour)
+			rs.mu.Unlock()
+		}},
 		{"crew gone", func(h *twoCaptainHub, rs *rosterSync) {
 			rs.trigger([]rosterTarget{{id: h.slowID}, {id: h.fastID, hasCrew: true}}, h.st.HubEpoch())
 			waitRosterIdle(t, rs)

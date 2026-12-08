@@ -261,10 +261,12 @@ type AppState struct {
 	requestsSeq       atomic.Uint64
 	requestsChangedAt map[string]uint64
 	// rosterApplied holds the generation of each Captain's applied roster;
-	// rosterMaxGen the newest applied fetch; rosterFloor the generation at
-	// the last hub switch (older fetches belong to the previous hub).
+	// rosterMaxGen the newest applied fetch and rosterListed the Captains it
+	// listed; rosterFloor the generation at the last hub switch (older
+	// fetches belong to the previous hub).
 	rosterApplied map[string]uint64
 	rosterMaxGen  uint64
+	rosterListed  map[string]bool
 	rosterFloor   uint64
 
 	// Appearance

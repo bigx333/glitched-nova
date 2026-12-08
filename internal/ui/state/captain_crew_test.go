@@ -154,3 +154,17 @@ func TestApplyCaptainRostersDoesNotResurrectAPrunedCaptain(t *testing.T) {
 		t.Fatalf("pruned Captain's roster came back from an older sweep: %v", r)
 	}
 }
+
+// A Captain's first-ever fetch can outlive a newer sweep that no longer
+// lists it; with no entry to prune there is nothing to mark, but its late
+// result must still be dropped.
+func TestApplyCaptainRostersDropsALateFirstRosterForAnUnlistedCaptain(t *testing.T) {
+	st := state.NewAppState(nil)
+	older := st.NextRosterGen() // sweep A: first call for "new", hangs
+	newer := st.NextRosterGen() // sweep B: "new" no longer listed
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "kept"}}, map[string][]protocol.Thread{"kept": nil}, newer)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "new"}, {ID: "kept"}}, map[string][]protocol.Thread{"new": {{ID: "n1"}}}, older)
+	if r, ok := st.CaptainRosters["new"]; ok {
+		t.Fatalf("unlisted Captain's late first roster stored: %v", r)
+	}
+}

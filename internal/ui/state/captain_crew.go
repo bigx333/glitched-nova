@@ -89,28 +89,30 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 	if s.rosterApplied == nil {
 		s.rosterApplied = make(map[string]uint64)
 	}
+	latest := gen >= s.rosterMaxGen
+	if latest {
+		s.rosterMaxGen = gen
+		s.rosterListed = make(map[string]bool, len(captains))
+		for _, c := range captains {
+			s.rosterListed[c.ID] = true
+		}
+	}
 	next := make(map[string][]protocol.Thread, len(s.CaptainRosters)+len(fetched))
 	for id, r := range s.CaptainRosters {
 		next[id] = r
 	}
 	for id, r := range fetched {
-		if gen >= s.rosterApplied[id] {
+		// An older fetch only updates Captains the newest one still lists.
+		if gen >= s.rosterApplied[id] && s.rosterListed[id] {
 			next[id] = r
 			s.rosterApplied[id] = gen
 		}
 	}
-	if gen >= s.rosterMaxGen {
-		s.rosterMaxGen = gen
-		listed := make(map[string]bool, len(captains))
-		for _, c := range captains {
-			listed[c.ID] = true
-		}
+	if latest {
 		for id := range next {
-			if !listed[id] {
+			if !s.rosterListed[id] {
 				delete(next, id)
-				// Tombstone: a late result from an older sweep must not
-				// bring the entry back.
-				s.rosterApplied[id] = gen
+				delete(s.rosterApplied, id)
 			}
 		}
 	}

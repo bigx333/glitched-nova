@@ -137,6 +137,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Captains = nil
 	s.CaptainRosters = nil
 	s.rosterApplied = nil
+	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()
 	s.hubEpoch.Add(1)
 	s.rosterMaxGen = s.rosterFloor
