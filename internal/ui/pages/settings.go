@@ -914,7 +914,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 		}, func() {
 			setButton("app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
 				st.ClearCustomThemeColors()
-				st.Preferences.ActiveThemeID = theme.DefaultThemePresetID
+				st.Preferences.ActiveThemeID = theme.DefaultPresetID(st.DarkMode)
 				st.Accent = theme.DefaultAccentName
 				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
 				ss.CustomThemeOpen.Set(false)
