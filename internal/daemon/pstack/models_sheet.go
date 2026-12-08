@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"glitched-nova/internal/pstacksheet"
 )
 
 const defaultModelsSheetTemplate = `# Nova pstack model sheet
@@ -67,7 +69,7 @@ func (m *Manager) BuildSystemPromptSection(enabled bool, isSubagent bool) string
 	}
 
 	modelsContent := m.readModelsSheet()
-	hookDisabled, activeLines := parseModelsSheet(modelsContent)
+	hookDisabled, activeLines := pstacksheet.ActivePromptLines(modelsContent)
 	if hookDisabled {
 		return ""
 	}
@@ -102,61 +104,4 @@ You have Nova's managed pstack pack installed.
 - Subagent personas live under %s.
 - Use subagent_create to dispatch working subagents and review panels using the provider, model, and effort from the model sheet below.
 - Call provider_capabilities to inspect available providers, models, and supported effort levels (for example during /setup-pstack).`, potetoSkill, agentsDir)
-}
-
-// parseModelsSheet inspects models.md and reports whether the session hook is
-// explicitly disabled ("session hook: off", case-insensitive) along with the
-// active header (# defaults:, # budget:) and role assignment lines.
-func parseModelsSheet(content string) (hookDisabled bool, activeLines []string) {
-	for raw := range strings.SplitSeq(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if isSessionHookDirective(line) {
-			if isSessionHookOff(line) {
-				hookDisabled = true
-			}
-			continue
-		}
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "# defaults:") || strings.HasPrefix(lower, "# budget:") {
-			activeLines = append(activeLines, line)
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.Contains(line, ":") {
-			activeLines = append(activeLines, line)
-		}
-	}
-	return hookDisabled, activeLines
-}
-
-func stripOptionalCommentPrefix(line string) string {
-	s := strings.TrimSpace(line)
-	if strings.HasPrefix(s, "#") {
-		s = strings.TrimSpace(s[1:])
-	}
-	return s
-}
-
-func isSessionHookDirective(line string) bool {
-	s := stripOptionalCommentPrefix(line)
-	key, _, ok := strings.Cut(s, ":")
-	if !ok {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(key), "session hook")
-}
-
-func isSessionHookOff(line string) bool {
-	s := stripOptionalCommentPrefix(line)
-	key, val, ok := strings.Cut(s, ":")
-	if !ok {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(key), "session hook") &&
-		strings.EqualFold(strings.TrimSpace(val), "off")
 }
