@@ -43,9 +43,7 @@ type clientBackend struct {
 	crewList func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error)
 	// rosterCallTimeout bounds each captain.crewList call (0: default).
 	rosterCallTimeout time.Duration
-	// rosterRetryAfter overrides rosterRetryBackoff (tests).
-	rosterRetryAfter time.Duration
-	rosters          *rosterSync
+	rosters           *rosterSync
 }
 
 var _ state.Backend = (*clientBackend)(nil)
