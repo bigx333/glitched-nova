@@ -101,7 +101,7 @@ func NewPreviewHost(cfg PreviewHostConfig) *PreviewHost {
 // clipped Opacity(0) during a RenderPreview call.
 func (h *PreviewHost) RenderHost() ui.Element {
 	return ui.Box().Key("visual-preview-host").
-		Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(0), s.Height(0)).
+		Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1)).
 		PassThrough(true).
 		Children(func() {
 			ui.DynamicOn(h.slotIDSig.Get, func(slotID uint64) {
@@ -140,6 +140,9 @@ func (h *PreviewHost) RenderHost() ui.Element {
 
 const previewMetricsPollJS = `(function() {
   if (document.readyState !== "complete" || typeof window.__novaPreviewMetrics !== "function") {
+    return { ready: false };
+  }
+  if (typeof window.innerWidth === "number" && (window.innerWidth < 100 || (typeof window.innerHeight === "number" && window.innerHeight < 50))) {
     return { ready: false };
   }
   if (!window.__novaPreviewSettled) {
@@ -253,7 +256,7 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 		h.heightSig.Set(capturedHeight)
 	})
 
-	const maxCaptureAttempts = 4
+	const maxCaptureAttempts = 6
 	var pngBytes []byte
 	for attempt := 0; attempt < maxCaptureAttempts; attempt++ {
 		if h.paintWait > 0 {
