@@ -1,11 +1,15 @@
 package thread
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 func TestComposerUploadsPendingBlocksSubmit(t *testing.T) {
@@ -124,5 +128,52 @@ func TestComposerUploadQueueSkipsUnreadableFile(t *testing.T) {
 	}
 	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning {
 		t.Fatalf("pending=%d running=%v after queue drained", cs.PendingUploads.Peek(), cs.uploadRunning)
+	}
+}
+
+// hubSwitchUploader switches hubs while its first upload is in flight.
+type hubSwitchUploader struct {
+	state.Backend
+	st      *state.AppState
+	uploads []string
+}
+
+func (u *hubSwitchUploader) UploadAttachment(_ context.Context, _, filename, mimeType string, data []byte) (protocol.Attachment, error) {
+	u.uploads = append(u.uploads, filename)
+	if len(u.uploads) == 1 {
+		u.st.ResetForHubSwitch()
+	}
+	return protocol.Attachment{ID: "att-" + filename, Filename: filename, MimeType: mimeType, Size: int64(len(data))}, nil
+}
+
+func TestComposerUploadQueueDropsUploadsAcrossHubSwitch(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a.txt", "b.txt"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	up := &hubSwitchUploader{}
+	st := state.NewAppState(up)
+	up.st = st
+	cs := newComposerState()
+
+	// Both files queue before the first upload starts, as a two-file drop does.
+	cs.uploadRunning = true
+	attachLocalFiles(st, cs, "", paths)
+	cs.uploadRunning = false
+	startNextUpload(st, cs)
+
+	if want := []string{"a.txt"}; !slices.Equal(up.uploads, want) {
+		t.Fatalf("a file queued on the old hub must not upload to the new one: uploads=%v, want %v", up.uploads, want)
+	}
+	if atts := cs.Attachments.Peek(); len(atts) != 0 {
+		t.Fatalf("an upload that finished after a hub switch must not attach: %+v", atts)
+	}
+	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
+		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.PendingUploads.Peek(), cs.uploadRunning, len(cs.uploadQueue))
 	}
 }

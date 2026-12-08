@@ -112,7 +112,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	if cs == nil {
 		return
 	}
-	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath})
+	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath, hubEpoch: st.HubEpoch()})
 	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
@@ -120,6 +120,11 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 }
 
 func startNextUpload(st *state.AppState, cs *composerState) {
+	// Files queued before a hub switch are dropped, not sent to the new hub.
+	for len(cs.uploadQueue) > 0 && cs.uploadQueue[0].hubEpoch != st.HubEpoch() {
+		cs.uploadQueue = cs.uploadQueue[1:]
+		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
+	}
 	if len(cs.uploadQueue) == 0 {
 		cs.uploadRunning = false
 		return
@@ -136,6 +141,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 type queuedUpload struct {
 	threadID string
 	path     string
+	hubEpoch int
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {
@@ -217,7 +223,7 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-image-") {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-image-") && !strings.HasPrefix(e.Name(), "browser-annotation-") {
 			continue
 		}
 		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > maxAge {
@@ -246,18 +252,19 @@ func savePastedImage(png []byte) (string, error) {
 // renderAttachmentThumbs shows image attachments as previews, each with a
 // remove button; other attachments stay chips.
 func renderAttachmentThumbs(cs *composerState, keyPrefix string, tkFn func() novaTokens) {
-	hasThumbs := func() bool {
-		return slices.ContainsFunc(cs.Attachments.Get(), func(a composerAttachment) bool { return a.Thumb != nil })
-	}
+	// An annotation's screenshot shows in its card, not here.
 	thumbItems := func() []composerAttachment {
 		var out []composerAttachment
-		for _, att := range cs.Attachments.Get() {
-			if att.Thumb != nil {
+		atts := cs.Attachments.Get()
+		cardImages := annotationImages(attachmentCards(atts))
+		for _, att := range atts {
+			if att.Thumb != nil && shownApart(att, cardImages) {
 				out = append(out, att)
 			}
 		}
 		return out
 	}
+	hasThumbs := func() bool { return len(thumbItems()) > 0 }
 	ui.Show(hasThumbs, func() {
 		ui.Row().Key(keyPrefix+"-thumbs").
 			Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space12, 0, theme.Space12), s.Wrap(true), s.Gap(theme.Space8)).
