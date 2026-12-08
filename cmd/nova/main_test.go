@@ -208,8 +208,8 @@ func TestCLIMCPSubcommand(t *testing.T) {
 	}
 	resultMap, _ := listResp["result"].(map[string]any)
 	toolsSlice, _ := resultMap["tools"].([]any)
-	if len(toolsSlice) != 7 {
-		t.Fatalf("expected 7 eager core MCP tools from nova mcp CLI, got %d", len(toolsSlice))
+	if len(toolsSlice) != 8 {
+		t.Fatalf("expected 8 eager core MCP tools from nova mcp CLI, got %d", len(toolsSlice))
 	}
 	foundSearch := false
 	for _, rawTool := range toolsSlice {

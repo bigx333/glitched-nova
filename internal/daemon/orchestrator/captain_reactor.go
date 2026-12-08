@@ -256,7 +256,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 		return AgentNotificationResult{}, serr
 	}
 
-	sendRes, terr := e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, nil, providerID, modelID, effort, speed, permMode)
+	sendRes, terr := e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, nil, providerID, modelID, effort, speed, permMode, true)
 	if terr != nil {
 		return AgentNotificationResult{Item: saved}, terr
 	}
@@ -316,7 +316,7 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 	}
 
 	runID := uuid.NewString()
-	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode)
+	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, queueMode == queuedMessageModeNotification)
 }
 
 func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protocol.Thread, item protocol.TurnItem) (protocol.TurnItem, error) {
@@ -500,6 +500,7 @@ func (e *Engine) startNotificationTurnLocked(
 	effort protocol.ReasoningEffort,
 	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
+	notification bool,
 ) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
@@ -526,6 +527,7 @@ func (e *Engine) startNotificationTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
+		Notification:  notification,
 	})
 
 	threadHint := protocol.HintEvent{

@@ -67,7 +67,9 @@ type Session interface {
 	SendTurn(ctx context.Context, input TurnInput) error
 	// Steer injects a user message into the running turn. Adapters whose
 	// capabilities lack SteerAttachments may ignore attachments; the
-	// orchestrator queues such messages instead of steering them.
+	// orchestrator queues such messages instead of steering them. The
+	// provider gets text; a steer ledger entry already recorded for steerID
+	// keeps its own text for redelivery.
 	Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error
 	StopTurn(ctx context.Context) error
 	RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error
