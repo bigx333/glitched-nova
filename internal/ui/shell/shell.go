@@ -98,6 +98,9 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 			st.DarkMode = p.Dark
 		}
 		pal.Set(p)
+		if st.VisualRuntime != nil {
+			st.VisualRuntime.SyncTheme(p)
+		}
 	}
 	ui.Watch(func() themeConfig {
 		st.Track(state.DomainTheme)

@@ -29,6 +29,8 @@ const (
 	ServerName = "nova"
 	// ServerVersion is the MCP serverInfo.version advertised during initialize.
 	ServerVersion = "0.1.0"
+	// ServerInstructions is the concise guidance advertised in MCP initialize.
+	ServerInstructions = "Use show_visual for crisp native charts, KPI dashboards, tables, and interactive controls; use html_preview then html_render for custom interactive HTML/SVG/Canvas pages embedded inline in the thread; use show_image to display local image files. Never restate in prose what a visual already shows."
 )
 
 // Standard JSON-RPC 2.0 error codes.
@@ -77,6 +79,7 @@ type initializeResult struct {
 	ProtocolVersion string             `json:"protocolVersion"`
 	Capabilities    serverCapabilities `json:"capabilities"`
 	ServerInfo      serverInfo         `json:"serverInfo"`
+	Instructions    string             `json:"instructions,omitempty"`
 }
 
 type serverCapabilities struct {
@@ -110,8 +113,10 @@ type callToolParams struct {
 
 // ContentBlock represents one content item in an MCP tools/call response.
 type ContentBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 // CallToolResult is the MCP tools/call response payload.
@@ -414,6 +419,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte) error {
 				Name:    ServerName,
 				Version: ServerVersion,
 			},
+			Instructions: ServerInstructions,
 		})
 
 	case "ping":
@@ -470,6 +476,13 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 			}},
 			IsError: true,
 		})
+	}
+
+	if direct, ok := result.(*CallToolResult); ok && direct != nil {
+		return s.writeResult(id, *direct)
+	}
+	if direct, ok := result.(CallToolResult); ok {
+		return s.writeResult(id, direct)
 	}
 
 	encoded, err := json.MarshalIndent(result, "", "  ")

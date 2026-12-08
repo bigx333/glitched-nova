@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/visual"
 )
 
 func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
@@ -58,6 +59,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			delete(s.MessagesRetryAfter, threadID)
 			s.MessagesLoaded[threadID] = true
 			st.ApplyMessageList(threadID, res)
+			hydrateMobileThreadVisuals(st, threadID)
 		} else if errors.Is(err, state.ErrBackendUnavailable) {
 			s.MessagesLoaded[threadID] = true
 		} else {
@@ -1035,19 +1037,38 @@ func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threa
 		}
 		return fmt.Sprintf("ti-%d", i)
 	}
-	visual := func(it protocol.TurnItem) (state.HTMLVisualData, bool) {
+	parseVisual := func(it protocol.TurnItem) (state.VisualTurnData, bool) {
 		liveOut := ""
 		if st != nil {
 			liveOut = st.CommandOutputs[it.ID]
 		}
-		return state.ParseHTMLVisualTurnItem(it, liveOut)
+		return state.ParseVisualTurnItem(it, liveOut)
 	}
-	isCard := func(it protocol.TurnItem) bool {
+
+	// Track latest index per non-empty visual ID for show_visual / html_render
+	// so v1 -> v2 updates render once without duplicate cards.
+	latestByVisualID := make(map[string]int)
+	for i, it := range items {
+		if vis, ok := parseVisual(it); ok && !vis.Failed && vis.ID != "" &&
+			it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning &&
+			(vis.VisualKind == visual.KindWidget || vis.VisualKind == visual.KindHTML) {
+			latestByVisualID[string(vis.VisualKind)+":"+vis.ID] = i
+		}
+	}
+
+	isStandalone := func(idx int) bool {
+		it := items[idx]
 		if it.Kind == protocol.TurnItemKindNotification {
 			return true
 		}
-		_, ok := visual(it)
-		return ok
+		_, ok := parseVisual(it)
+		if !ok {
+			return false
+		}
+		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+			return false
+		}
+		return true
 	}
 
 	ui.Column().Key("mobile-tool-items").
@@ -1060,14 +1081,57 @@ func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threa
 					i++
 					continue
 				}
-				if vis, ok := visual(it); ok {
-					renderMobileHTMLVisualCard(st, p, threadID, itemKey(i), vis)
+				if vis, ok := parseVisual(it); ok && it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning {
+					if mobileVisualSuppressed(st, items, i, vis) {
+						i++
+						continue
+					}
+					if vis.Failed {
+						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText)
+						i++
+						continue
+					}
+					if vis.VisualKind == visual.KindImage {
+						startKey := itemKey(i)
+						var group []state.VisualTurnData
+						for i < len(items) {
+							iv, okImg := parseVisual(items[i])
+							if !okImg || items[i].Phase == protocol.TurnPhaseForming || items[i].Phase == protocol.TurnPhaseRunning {
+								break
+							}
+							if mobileVisualSuppressed(st, items, i, iv) {
+								i++
+								continue
+							}
+							if iv.Failed || iv.VisualKind != visual.KindImage {
+								break
+							}
+							group = append(group, iv)
+							i++
+						}
+						if len(group) > 0 {
+							renderMobileImageVisualGroup(st, s, p, startKey, group)
+						}
+						continue
+					}
+					if vis.ID != "" {
+						if latest, exists := latestByVisualID[string(vis.VisualKind)+":"+vis.ID]; exists && latest != i {
+							i++
+							continue
+						}
+					}
+					switch vis.VisualKind {
+					case visual.KindWidget:
+						renderMobileWidgetVisual(st, s, p, threadID, itemKey(i), vis)
+					case visual.KindHTML:
+						renderMobileHTMLVisualCard(st, s, p, threadID, itemKey(i), vis)
+					}
 					i++
 					continue
 				}
 				// A run of tool calls shares one group.
 				end := i + 1
-				for end < len(items) && !isCard(items[end]) {
+				for end < len(items) && !isStandalone(end) {
 					end++
 				}
 				start := i
@@ -1085,6 +1149,13 @@ func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threa
 // title, and the argument in mono on a second line.
 func renderToolActivityRow(p theme.Palette, key string, it protocol.TurnItem) {
 	title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
+	if state.IsVisualPreviewTool(it.ToolName) {
+		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+			title = "Previewing visual"
+		} else {
+			title = "Previewed visual"
+		}
+	}
 	detail := nonEmpty(it.InputSummary, it.Error)
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	ui.Row().Key("ti-"+key).
@@ -1197,9 +1268,24 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 	})
 }
 
-func renderMobileHTMLVisualCard(st *state.AppState, p theme.Palette, threadID, key string, vis state.HTMLVisualData) {
-	c := ui.Current()
-	hasURL := strings.TrimSpace(vis.FileURL) != ""
+func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, threadID, key string, vis state.VisualTurnData) {
+	if st != nil && vis.ID != "" {
+		if meta, ok := st.LatestVisualMeta(vis.ID); ok {
+			if meta.Version > vis.Version {
+				vis.Version = meta.Version
+			}
+			if strings.TrimSpace(meta.Title) != "" {
+				vis.Title = strings.TrimSpace(meta.Title)
+			}
+			if strings.TrimSpace(meta.Description) != "" {
+				vis.Description = strings.TrimSpace(meta.Description)
+			}
+			if vis.FileURL == "" && meta.FileURL != "" {
+				vis.FileURL = state.NormalizeVisualURL(meta.FileURL)
+			}
+		}
+	}
+	hasTarget := strings.TrimSpace(vis.FileURL) != "" || strings.TrimSpace(vis.ID) != ""
 
 	card := ui.Column().Key("m-vis-"+key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(14), mygostyle.Gap(12), mygostyle.Radius(RadiusGroup))
@@ -1219,7 +1305,12 @@ func renderMobileHTMLVisualCard(st *state.AppState, p theme.Palette, threadID, k
 					theme.Icon("sparkles", 18, p.AccentInk)
 				})
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(4)).Children(func() {
-				Label(Caption, "Interactive Visual", p.AccentInk).Style(mygostyle.SingleLine(true))
+				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6)).Children(func() {
+					Label(Caption, "Interactive Visual", p.AccentInk).Style(mygostyle.SingleLine(true))
+					if vis.Version > 1 {
+						Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: fmt.Sprintf("v%d", vis.Version)})
+					}
+				})
 				Label(RowTitle, vis.Title, p.Text).Style(mygostyle.MaxLines(2))
 				if vis.Description != "" {
 					Label(Meta, vis.Description, p.TextMuted).Style(mygostyle.MaxLines(2))
@@ -1231,15 +1322,21 @@ func renderMobileHTMLVisualCard(st *state.AppState, p theme.Palette, threadID, k
 			Variant:  ButtonTonal,
 			Icon:     "sparkles",
 			Label:    "Open Visual",
-			Disabled: !hasURL,
+			Disabled: !hasTarget,
 		}).Style(mygostyle.Width(mygostyle.Fill))
 		openBtn.OnClick(func() {
-			if !hasURL {
+			if !hasTarget {
 				return
 			}
 			mygo.Haptics.Selection()
-			st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
-			c.OpenURL(vis.FileURL)
+			s.openVisualSheet(st, threadID, vis)
+			artifactURL := vis.FileURL
+			if artifactURL == "" && s != nil {
+				artifactURL = s.VisualSheetURL
+			}
+			if st != nil && artifactURL != "" {
+				st.OpenVisualArtifact(threadID, artifactURL, vis.Title)
+			}
 		})
 	})
 }

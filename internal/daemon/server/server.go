@@ -232,6 +232,9 @@ type Server struct {
 	importMu         sync.Mutex
 	importCandidates map[string]protocol.ImportCandidate
 
+	// Serializes visual artifact versioning, atomic disk writes, and DB commits.
+	visualMu sync.Mutex
+
 	// CLI update checker and per-provider update serialization.
 	cliChecker   *cliupdate.Checker
 	cliUpdateMu  sync.Mutex
@@ -699,6 +702,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
+	mux.HandleFunc("GET /api/visuals/{id}", s.handleVisualDownload)
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 

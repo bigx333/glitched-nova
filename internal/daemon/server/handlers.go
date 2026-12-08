@@ -459,6 +459,13 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSandboxExec:
 		return s.handleSandboxRPC(ctx, req)
 
+	// --- 29. visual.* ---
+	case protocol.MethodVisualPublish,
+		protocol.MethodVisualGet,
+		protocol.MethodVisualList,
+		protocol.MethodVisualUpdateState:
+		return s.handleVisualRPC(ctx, req)
+
 	default:
 		return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("unknown RPC method %q", req.Method), false)
 	}

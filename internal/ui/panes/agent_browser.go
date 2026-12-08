@@ -31,6 +31,10 @@ type AgentBrowser struct {
 	st     *state.AppState
 	onView func(fn func())
 
+	// Optional handler for internal html_preview offscreen captures. When nil,
+	// falls back to Manager.SetVisualPreviewHandler.
+	VisualPreviewFn func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
+
 	// headlessMu serializes view callbacks when running headless without a
 	// live MyGo window (e.g. unit tests).
 	headlessMu sync.Mutex
@@ -216,8 +220,12 @@ type browserToolArgs struct {
 	TimeoutMS int     `json:"timeout_ms"`
 }
 
-// Call implements browsermcp.Call, dispatching one browser_* tool invocation.
+// Call implements browsermcp.Call, dispatching one browser_* tool invocation
+// or the internal visual preview bridge tool.
 func (ab *AgentBrowser) Call(ctx context.Context, tool string, raw json.RawMessage) (browsermcp.Reply, error) {
+	if tool == browsermcp.InternalVisualPreviewTool {
+		return ab.visualPreview(ctx, raw)
+	}
 	var args browserToolArgs
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -268,6 +276,43 @@ func (ab *AgentBrowser) Call(ctx context.Context, tool string, raw json.RawMessa
 		return browsermcp.Text(out), err
 	}
 	return browsermcp.Reply{}, fmt.Errorf("no tool %s", tool)
+}
+
+func (ab *AgentBrowser) visualPreview(ctx context.Context, raw json.RawMessage) (browsermcp.Reply, error) {
+	fn := ab.VisualPreviewFn
+	if fn == nil && ab.mgr != nil {
+		fn = ab.mgr.getVisualPreviewHandler()
+	}
+	if fn == nil {
+		return browsermcp.Reply{}, browsermcp.ErrNoApp
+	}
+	var req browsermcp.VisualPreviewRequest
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return browsermcp.Reply{}, fmt.Errorf("visual preview arguments: %w", err)
+		}
+	}
+	callCtx, cancel := context.WithTimeout(ctx, agentBrowserToolTime)
+	defer cancel()
+	res, err := fn(callCtx, req)
+	if err != nil {
+		return browsermcp.Reply{}, err
+	}
+	if res == nil {
+		return browsermcp.Reply{}, errors.New("visual preview returned empty result")
+	}
+	metaJSON, err := json.Marshal(res)
+	if err != nil {
+		return browsermcp.Reply{}, fmt.Errorf("encode visual preview metadata: %w", err)
+	}
+	reply := browsermcp.Reply{
+		Text: string(metaJSON),
+	}
+	if len(res.PNG) > 0 {
+		reply.Image = res.PNG
+		reply.MimeType = "image/png"
+	}
+	return reply, nil
 }
 
 func (ab *AgentBrowser) nowLocked() time.Time {

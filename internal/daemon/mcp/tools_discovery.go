@@ -34,8 +34,11 @@ var eagerCoreTools = map[string]bool{
 	"request_credentials": true,
 	"thread_read_item":    true,
 	"thread_get":          true,
+	"show_visual":         true,
+	"html_preview":        true,
 	"html_render":         true,
 	"reply_actions":       true,
+	"show_image":          true,
 }
 
 // eagerCaptainTools are additionally returned by tools/list when the calling
@@ -157,7 +160,10 @@ var toolCategories = map[string][]string{
 
 	// Secrets & Visuals
 	"request_credentials": {"secrets"},
+	"show_visual":         {"visuals"},
+	"html_preview":        {"visuals"},
 	"html_render":         {"visuals"},
+	"show_image":          {"visuals"},
 }
 
 var toolCategoryAliases = map[string]string{
@@ -172,9 +178,12 @@ var toolCategoryAliases = map[string]string{
 	"discovery":    "mcp",
 	"host":         "hosts",
 	"html":         "visuals",
+	"image":        "visuals",
+	"images":       "visuals",
 	"issue":        "issues",
 	"memories":     "memory",
 	"pr":           "pulls",
+	"preview":      "visuals",
 	"prs":          "pulls",
 	"provider":     "hosts",
 	"providers":    "hosts",
@@ -189,6 +198,8 @@ var toolCategoryAliases = map[string]string{
 	"tool":         "mcp",
 	"tools":        "mcp",
 	"visual":       "visuals",
+	"widget":       "visuals",
+	"widgets":      "visuals",
 }
 
 func normalizeToolCategory(raw string) string {
@@ -455,12 +466,15 @@ func (s *Server) handleToolSearch(ctx context.Context, raw json.RawMessage) (any
 			continue
 		}
 
-		// If even the first item with full schema exceeds max_chars, emit it without
-		// inputSchema so pagination always makes forward progress inside the budget.
-		if len(resp.Tools) == 0 && includeSchema {
+		// If even the first item exceeds max_chars, omit inputSchema (when present)
+		// and truncate description if needed so pagination always makes forward
+		// progress inside max_chars.
+		if len(resp.Tools) == 0 {
 			compact := candidate
-			compact.InputSchema = nil
-			compact.SchemaOmittedForBudget = true
+			if includeSchema && len(compact.InputSchema) > 0 {
+				compact.InputSchema = nil
+				compact.SchemaOmittedForBudget = true
+			}
 			trialCompact := resp
 			trialCompact.Tools = []toolSearchEntry{compact}
 			trialCompact.Returned = 1
@@ -468,6 +482,32 @@ func (s *Server) handleToolSearch(ctx context.Context, raw json.RawMessage) (any
 			trialCompact.HasMore = (offset + 1) < totalMatches
 			if trialCompact.HasMore {
 				trialCompact.NextOffset = offset + 1
+			}
+			if marshaledRuneLen(trialCompact) > maxChars {
+				trialCompact.Tools[0].Description = ""
+				overhead := marshaledRuneLen(trialCompact)
+				budget := maxChars - overhead - 8
+				if budget < 0 {
+					budget = 0
+				}
+				fullDescRunes := utf8.RuneCountInString(candidate.Description)
+				descLimit := min(budget, fullDescRunes)
+				fitDesc := func(limit int) string {
+					if limit <= 0 {
+						return ""
+					}
+					if limit < fullDescRunes && limit > 3 {
+						return sliceRunes(candidate.Description, 0, limit-3) + "..."
+					}
+					return sliceRunes(candidate.Description, 0, limit)
+				}
+				trialCompact.Tools[0].Description = fitDesc(descLimit)
+				for descLimit > 0 && marshaledRuneLen(trialCompact) > maxChars {
+					excess := marshaledRuneLen(trialCompact) - maxChars
+					step := max(excess, 16)
+					descLimit = max(descLimit-step, 0)
+					trialCompact.Tools[0].Description = fitDesc(descLimit)
+				}
 			}
 			resp = trialCompact
 			break
@@ -638,6 +678,12 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 	res, err := target.handler(ctx, targetArgs)
 	if err != nil {
 		return nil, err
+	}
+	if direct, ok := res.(*CallToolResult); ok && direct != nil {
+		return direct, nil
+	}
+	if direct, ok := res.(CallToolResult); ok {
+		return &direct, nil
 	}
 
 	encoded, err := json.MarshalIndent(res, "", "  ")

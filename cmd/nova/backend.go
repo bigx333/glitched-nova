@@ -620,6 +620,38 @@ func (b *clientBackend) ListMCPServers(ctx context.Context, p protocol.MCPListPa
 	return *res, nil
 }
 
+func (b *clientBackend) VisualGet(ctx context.Context, p protocol.VisualGetParams) (*protocol.VisualGetResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.VisualGet(ctx, p)
+}
+
+func (b *clientBackend) VisualList(ctx context.Context, p protocol.VisualListParams) (*protocol.VisualListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.VisualList(ctx, p)
+}
+
+func (b *clientBackend) VisualUpdateState(ctx context.Context, p protocol.VisualUpdateStateParams) (*protocol.VisualUpdateStateResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.VisualUpdateState(ctx, p)
+}
+
+func (b *clientBackend) VisualDownload(ctx context.Context, id string, version int) ([]byte, string, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, "", err
+	}
+	return cli.VisualDownload(ctx, id, version)
+}
+
 func (b *clientBackend) GetSettings(ctx context.Context) (protocol.AppPreferences, error) {
 	cli, err := b.ready()
 	if err != nil {
@@ -1610,7 +1642,7 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 		// Both refresh threads + Captains (+ rosters); one pass covers both.
 		key = protocol.TableThreads
 	}
-	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableReplyActions || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages) {
+	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableReplyActions || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages || h.Table == protocol.TableVisualArtifacts) {
 		key = h.Table + ":" + h.Scopes.ThreadID
 	}
 	r.mu.Lock()
@@ -1738,6 +1770,28 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.QueuedMessages[tid] = res.Items
 			})
+		}
+
+	case protocol.TableVisualArtifacts:
+		if h.Op == protocol.HintDelete {
+			return
+		}
+		if tid := strings.TrimSpace(h.Scopes.ThreadID); tid != "" {
+			res, err := cli.VisualList(ctx, protocol.VisualListParams{ThreadID: tid})
+			if err == nil && res != nil {
+				visuals := res.Visuals
+				r.backend.dispatchUI(r.state, func() {
+					r.state.ApplyVisualArtifacts(tid, visuals)
+				})
+			}
+		} else if id := strings.TrimSpace(h.EntityID); id != "" {
+			res, err := cli.VisualGet(ctx, protocol.VisualGetParams{ID: id})
+			if err == nil && res != nil && res.Artifact.ID != "" {
+				art := res.Artifact
+				r.backend.dispatchUI(r.state, func() {
+					r.state.ApplyVisualArtifacts(art.ThreadID, []protocol.VisualArtifact{art})
+				})
+			}
 		}
 
 	case protocol.TableFolders, protocol.TableFolderItems:

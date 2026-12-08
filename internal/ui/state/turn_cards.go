@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/visual"
 )
 
 // FormatRelativeAgo formats ts relative to now as "Just now", "5m ago",
@@ -33,14 +34,14 @@ func FormatRelativeAgo(now, ts time.Time) string {
 }
 
 // NormalizeVisualURL normalizes a visual artifact URL or local file path so
-// PanePreview / sysweb can load file://, http://, and https:// URLs cleanly.
+// PanePreview / sysweb can load novavisual://, file://, http://, and https:// URLs cleanly.
 func NormalizeVisualURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
 	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "file://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+	if strings.HasPrefix(lower, "novavisual://") || strings.HasPrefix(lower, "file://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		return s
 	}
 	if strings.HasPrefix(s, "/") || filepath.IsAbs(s) {
@@ -338,5 +339,374 @@ func ParseHTMLVisualTurnItem(item protocol.TurnItem, liveOutput string) (HTMLVis
 		ArtifactPath: strings.TrimSpace(payload.ArtifactPath),
 		Height:       payload.Height,
 		Bytes:        payload.Bytes,
+	}, true
+}
+
+// VisualTurnData is the unified presentation model for all three generative UI
+// display tools: show_visual (native widgets), html_render (interactive HTML),
+// and show_image (inline images).
+type VisualTurnData struct {
+	ID           string
+	Version      int
+	VisualKind   visual.Kind
+	PayloadKind  string
+	Title        string
+	Description  string
+	FileURL      string
+	APIURL       string
+	ArtifactPath string
+	Width        int
+	Height       int
+	Bytes        int
+	ContentType  string
+	Widget       *visual.WidgetSpec
+	Failed       bool
+	ErrorText    string
+	ToolKey      string
+}
+
+type visualTurnJSONPayload struct {
+	ID           string          `json:"id"`
+	Version      int             `json:"version"`
+	Kind         string          `json:"kind"`
+	VisualKind   string          `json:"visualKind"`
+	Title        string          `json:"title"`
+	Description  string          `json:"description"`
+	Caption      string          `json:"caption"`
+	FileURL      string          `json:"fileUrl"`
+	APIURL       string          `json:"apiUrl"`
+	ArtifactPath string          `json:"artifactPath"`
+	Width        int             `json:"width"`
+	Height       int             `json:"height"`
+	Bytes        int             `json:"bytes"`
+	ContentType  string          `json:"contentType"`
+	Spec         json.RawMessage `json:"spec"`
+}
+
+func canonicalVisualTool(toolName string) string {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if lower == "" {
+		return ""
+	}
+	for _, target := range []string{"show_visual", "html_render", "show_image", "html_preview"} {
+		if lower == target ||
+			strings.HasSuffix(lower, "__"+target) ||
+			strings.HasSuffix(lower, "_"+target) ||
+			strings.HasSuffix(lower, "."+target) ||
+			strings.HasSuffix(lower, ":"+target) ||
+			strings.HasSuffix(lower, "/"+target) {
+			return target
+		}
+	}
+	return ""
+}
+
+// IsDisplayVisualTool reports whether toolName (with or without provider/MCP
+// prefixes such as mcp__nova__, mcp_nova_, nova:, nova/, or nova.) invokes one
+// of Nova's inline display visual tools (show_visual, html_render, show_image).
+func IsDisplayVisualTool(toolName string) bool {
+	switch canonicalVisualTool(toolName) {
+	case "show_visual", "html_render", "show_image":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsVisualPreviewTool reports whether toolName invokes html_preview (with or
+// without provider/MCP prefixes).
+func IsVisualPreviewTool(toolName string) bool {
+	return canonicalVisualTool(toolName) == "html_preview"
+}
+
+func visualKindFromPayload(payload visualTurnJSONPayload) (visual.Kind, string) {
+	kind := strings.ToLower(strings.TrimSpace(payload.Kind))
+	vk := strings.ToLower(strings.TrimSpace(payload.VisualKind))
+	switch {
+	case kind == visual.PayloadKindWidget || vk == string(visual.KindWidget):
+		return visual.KindWidget, "show_visual"
+	case kind == visual.PayloadKindHTML || vk == string(visual.KindHTML):
+		return visual.KindHTML, "html_render"
+	case kind == visual.PayloadKindImage || vk == string(visual.KindImage):
+		return visual.KindImage, "show_image"
+	default:
+		return "", ""
+	}
+}
+
+func visualKindFromTool(toolKey string) visual.Kind {
+	switch toolKey {
+	case "show_visual":
+		return visual.KindWidget
+	case "html_render":
+		return visual.KindHTML
+	case "show_image":
+		return visual.KindImage
+	default:
+		return ""
+	}
+}
+
+func payloadLooksLikeVisual(p visualTurnJSONPayload) bool {
+	if vk, _ := visualKindFromPayload(p); vk != "" {
+		return true
+	}
+	return p.FileURL != "" || p.ArtifactPath != "" || p.APIURL != "" || len(p.Spec) > 0
+}
+
+func decodeVisualTurnJSONObject(raw []byte) (payload visualTurnJSONPayload, wrappedTool string, ok bool) {
+	var wrapped struct {
+		Tool   string          `json:"tool"`
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err == nil && (strings.TrimSpace(wrapped.Tool) != "" || len(wrapped.Result) > 0) {
+		wt := canonicalVisualTool(wrapped.Tool)
+		if wt == "html_preview" {
+			return visualTurnJSONPayload{}, wt, true
+		}
+		if len(wrapped.Result) > 0 {
+			var inner visualTurnJSONPayload
+			if err := json.Unmarshal(wrapped.Result, &inner); err == nil && (payloadLooksLikeVisual(inner) || wt != "") {
+				return inner, wt, true
+			}
+		}
+		if wt != "" {
+			return visualTurnJSONPayload{}, wt, true
+		}
+	}
+
+	var out visualTurnJSONPayload
+	if err := json.Unmarshal(raw, &out); err == nil && payloadLooksLikeVisual(out) {
+		return out, "", true
+	}
+	return visualTurnJSONPayload{}, "", false
+}
+
+func decodeVisualTurnJSON(raw string) (visualTurnJSONPayload, string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return visualTurnJSONPayload{}, "", false
+	}
+	if out, wt, ok := decodeVisualTurnJSONObject([]byte(s)); ok {
+		return out, wt, true
+	}
+	if start := strings.IndexByte(s, '{'); start >= 0 {
+		if end := strings.LastIndexByte(s, '}'); end > start {
+			if out, wt, ok := decodeVisualTurnJSONObject([]byte(s[start : end+1])); ok {
+				return out, wt, true
+			}
+		}
+	}
+	return visualTurnJSONPayload{}, "", false
+}
+
+func extractVisualInputMeta(raw string) (title, desc, wrappedTool string) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return "", "", ""
+	}
+	var env struct {
+		Tool        string          `json:"tool"`
+		Title       string          `json:"title"`
+		Description string          `json:"description"`
+		Caption     string          `json:"caption"`
+		Arguments   json.RawMessage `json:"arguments"`
+		Args        json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		return "", "", ""
+	}
+	wrappedTool = canonicalVisualTool(env.Tool)
+	title = strings.TrimSpace(env.Title)
+	desc = strings.TrimSpace(env.Description)
+	if desc == "" {
+		desc = strings.TrimSpace(env.Caption)
+	}
+	for _, nested := range []json.RawMessage{env.Arguments, env.Args} {
+		if len(nested) == 0 {
+			continue
+		}
+		var inner struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Caption     string `json:"caption"`
+		}
+		if err := json.Unmarshal(nested, &inner); err == nil {
+			if title == "" {
+				title = strings.TrimSpace(inner.Title)
+			}
+			if desc == "" {
+				desc = strings.TrimSpace(inner.Description)
+			}
+			if desc == "" {
+				desc = strings.TrimSpace(inner.Caption)
+			}
+		}
+	}
+	return title, desc, wrappedTool
+}
+
+func conciseVisualError(item protocol.TurnItem, liveOutput string) string {
+	for _, cand := range []string{item.Error, liveOutput, item.OutputPreview} {
+		trimmed := strings.TrimSpace(cand)
+		if trimmed == "" {
+			continue
+		}
+		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+			trimmed = strings.TrimSpace(trimmed[:nl])
+		}
+		if len(trimmed) > 200 {
+			trimmed = trimmed[:197] + "..."
+		}
+		return trimmed
+	}
+	return "Visual failed to render"
+}
+
+// ParseVisualTurnItem parses a TurnItem emitted by show_visual, html_render
+// (v1 or v2), or show_image — including provider-prefixed tool names and
+// tool_call wrapper envelopes. Returns false for html_preview and unrelated items.
+func ParseVisualTurnItem(item protocol.TurnItem, liveOutput string) (VisualTurnData, bool) {
+	toolKey := canonicalVisualTool(item.ToolName)
+	if toolKey == "html_preview" {
+		return VisualTurnData{}, false
+	}
+
+	var (
+		payload     visualTurnJSONPayload
+		wrappedTool string
+		hasPayload  bool
+	)
+	for _, candidate := range []string{liveOutput, item.OutputPreview, string(item.Meta)} {
+		if p, wt, ok := decodeVisualTurnJSON(candidate); ok {
+			payload = p
+			wrappedTool = wt
+			hasPayload = true
+			break
+		}
+	}
+	if wrappedTool == "html_preview" {
+		return VisualTurnData{}, false
+	}
+
+	inTitle, inDesc, inTool := extractVisualInputMeta(item.InputSummary)
+	if inTool == "html_preview" && toolKey == "" && wrappedTool == "" {
+		return VisualTurnData{}, false
+	}
+
+	if toolKey == "" {
+		if wrappedTool != "" {
+			toolKey = wrappedTool
+		} else if inTool != "" && inTool != "html_preview" {
+			toolKey = inTool
+		}
+	}
+
+	visKind, payloadTool := visualKindFromPayload(payload)
+	if toolKey == "" {
+		toolKey = payloadTool
+	}
+	if visKind == "" && toolKey != "" {
+		visKind = visualKindFromTool(toolKey)
+	}
+
+	if visKind == "" {
+		return VisualTurnData{}, false
+	}
+
+	// Ensure non-display tool names without an explicit display payload kind do
+	// not match accidentally just because they contain a generic fileUrl.
+	if !IsDisplayVisualTool(item.ToolName) && wrappedTool == "" && inTool == "" {
+		if _, pTool := visualKindFromPayload(payload); pTool == "" {
+			return VisualTurnData{}, false
+		}
+	}
+
+	version := payload.Version
+	if version <= 0 {
+		version = 1
+	}
+
+	title := strings.TrimSpace(payload.Title)
+	if title == "" {
+		title = inTitle
+	}
+	if title == "" {
+		title = strings.TrimSpace(item.Title)
+	}
+	if title == "" || strings.EqualFold(title, item.ToolName) || canonicalVisualTool(title) != "" {
+		switch visKind {
+		case visual.KindHTML:
+			title = "Interactive Visual"
+		case visual.KindWidget:
+			title = "Visual"
+		case visual.KindImage:
+			title = "Image"
+		}
+	}
+
+	desc := strings.TrimSpace(payload.Description)
+	if desc == "" {
+		desc = strings.TrimSpace(payload.Caption)
+	}
+	if desc == "" {
+		desc = inDesc
+	}
+	if desc == "" {
+		if sum := strings.TrimSpace(item.InputSummary); sum != "" && !strings.HasPrefix(sum, "{") {
+			desc = sum
+		}
+	}
+
+	rawURL := strings.TrimSpace(payload.FileURL)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(payload.ArtifactPath)
+	}
+	fileURL := NormalizeVisualURL(rawURL)
+
+	payloadKind := strings.TrimSpace(payload.Kind)
+	if payloadKind == "" {
+		switch visKind {
+		case visual.KindWidget:
+			payloadKind = visual.PayloadKindWidget
+		case visual.KindHTML:
+			payloadKind = visual.PayloadKindHTML
+		case visual.KindImage:
+			payloadKind = visual.PayloadKindImage
+		}
+	}
+
+	var widgetSpec *visual.WidgetSpec
+	if visKind == visual.KindWidget && hasPayload && len(payload.Spec) > 0 {
+		if validated, err := visual.ValidateWidgetRaw(payload.Spec); err == nil {
+			specCopy := validated
+			widgetSpec = &specCopy
+		}
+	}
+
+	failed := item.Phase == protocol.TurnPhaseFailed || strings.TrimSpace(item.Error) != ""
+	errText := ""
+	if failed {
+		errText = conciseVisualError(item, liveOutput)
+	}
+
+	return VisualTurnData{
+		ID:           strings.TrimSpace(payload.ID),
+		Version:      version,
+		VisualKind:   visKind,
+		PayloadKind:  payloadKind,
+		Title:        title,
+		Description:  desc,
+		FileURL:      fileURL,
+		APIURL:       strings.TrimSpace(payload.APIURL),
+		ArtifactPath: strings.TrimSpace(payload.ArtifactPath),
+		Width:        payload.Width,
+		Height:       payload.Height,
+		Bytes:        payload.Bytes,
+		ContentType:  strings.TrimSpace(payload.ContentType),
+		Widget:       widgetSpec,
+		Failed:       failed,
+		ErrorText:    errText,
+		ToolKey:      toolKey,
 	}, true
 }

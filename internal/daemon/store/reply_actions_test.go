@@ -39,8 +39,9 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 	thr := newReplyActionThread(t, s)
 	// Roll the database back to schema 9.
 	if _, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DROP TABLE IF EXISTS visual_artifacts`},
 		{SQL: `DROP TABLE reply_actions`},
-		{SQL: `DELETE FROM schema_migrations WHERE version = 10`},
+		{SQL: `DELETE FROM schema_migrations WHERE version >= 10`},
 	}); err != nil {
 		t.Fatalf("rollback to v9: %v", err)
 	}
@@ -53,8 +54,8 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer s.Close()
-	if ver, err := s.SchemaVersion(ctx); err != nil || ver != 10 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (10, nil)", ver, err)
+	if ver, err := s.SchemaVersion(ctx); err != nil || ver < 10 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (>= 10, nil)", ver, err)
 	}
 	rows, err := s.ReadQuery(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'reply_actions' ORDER BY name`)
 	if err != nil {
