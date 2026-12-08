@@ -143,6 +143,14 @@ func VerticalDivider() ui.Element {
 		Style(s.Width(HairlineWidth), s.Height(s.Fill), s.Background(func() s.Color { return Current().Hairline }), s.NoShrink(true))
 }
 
+// CmdEnterLabel is ui.Cmd+Enter as this platform writes it.
+func CmdEnterLabel() string {
+	if ui.Cmd == ui.Super {
+		return "⌘+Enter"
+	}
+	return "Ctrl+Enter"
+}
+
 // Keycap builds one keyboard key cap, as "⌘K".
 func Keycap(label string) ui.Element {
 	return ui.Row().

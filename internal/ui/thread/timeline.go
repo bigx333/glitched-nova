@@ -217,6 +217,12 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			}
 		})
 	}
+	applyRequestedComposerFocus := func() {
+		if cs.Editor.Valid() && st.ConsumeComposerFocus(threadID) && len(st.PendingRequestsFor(threadID)) == 0 {
+			cs.Editor.Focus()
+		}
+	}
+	c.Post(applyRequestedComposerFocus)
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData, state.DomainNav, state.DomainMessages)
 	}, func(_, _ uint64) {
@@ -225,6 +231,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			cs.editor.caretToEnd()
 			cs.Editor.Focus()
 		}
+		applyRequestedComposerFocus()
 	})
 
 	// Markdown views take their theme as they mount. Rebuild options and

@@ -1212,15 +1212,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return false
 	}
-	// submit sends raw. clearInput empties the live text field; it runs only
-	// once the send is going ahead, so a blocked send keeps the draft.
-	submit := func(raw string, clearInput func()) {
+	submit := func(raw string, clearInput func()) bool {
 		if opts.disabled() {
-			return
+			return false
 		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
-			return
+			return false
 		}
 		if isCaptainFn() {
 			cs.PermissionMode.Set(protocol.PermissionFullAccess)
@@ -1231,10 +1229,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				clearInput()
 			}
 			cs.resetDraft("")
-			return
+			return false
 		}
 		if submitBlocked() {
-			return
+			return false
 		}
 		if !opts.KeepDraftOnSubmit {
 			clearInput()
@@ -1246,7 +1244,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				cs.Attachments.Set(nil)
 				cs.LinkedThreads.Set(nil)
 			}
-			return
+			return true
 		}
 		if opts.OnSubmit != nil {
 			opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(trimmed, cs.LinkedThreads.Peek()))
@@ -1256,6 +1254,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			cs.Attachments.Set(nil)
 			cs.LinkedThreads.Set(nil)
 		}
+		return true
 	}
 	submitNow := func(raw string) { submit(raw, func() {}) }
 
@@ -1559,27 +1558,20 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				if opts.disabled() {
 					return true
 				}
-				// Enter in code breaks the line before this sees it. Cmd+Enter
-				// sends in either mode, as in T3 Code; plain Enter sends in
-				// the default one, and Shift+Enter breaks the line.
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
-				if mods == ui.Cmd {
-					// What an input method composes isn't the draft yet.
-					if doc.Composing() {
-						return true
-					}
-					// Cmd+Enter with nothing to send, or in the default mode
-					// while a permission card shows, goes on to the card's
-					// Allow (ui.Shortcut), as from main's text area.
-					if strings.TrimSpace(doc.Markdown()) == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 ||
-						!cmdEnterMode && st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID)) {
-						return false
-					}
+				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
+				showsPermission := st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID))
+				switch resolveComposerEnterAction(mods, cmdEnterMode, doc.Composing(), hasContent, showsPermission) {
+				case composerEnterConsume:
+					return true
+				case composerEnterSubmit:
 					submit(doc.Markdown(), func() { cs.resetDraft("") })
 					return true
-				}
-				if mods == 0 && !cmdEnterMode {
-					submit(doc.Markdown(), func() { cs.resetDraft("") })
+				case composerEnterSubmitAndAdvance:
+					nextID := st.NextTriageThreadID(opts.ThreadID, time.Now())
+					if sent := submit(doc.Markdown(), func() { cs.resetDraft("") }); sent {
+						st.AdvanceToNextTriageThread(nextID)
+					}
 					return true
 				}
 				return false
@@ -1895,7 +1887,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 									}),
 								).
 								Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
-								Tooltip(submitLabel).
+								Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
 								Label(submitLabel).
 								Disabled(func() bool { return !hasContentFn() }).
 								OnHover(sendHover.Set).
@@ -1928,6 +1920,42 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 	})
 
 	return outer
+}
+
+type composerEnterAction int
+
+const (
+	composerEnterUnhandled composerEnterAction = iota
+	composerEnterConsume
+	composerEnterSubmit
+	composerEnterSubmitAndAdvance
+)
+
+func resolveComposerEnterAction(mods ui.Modifiers, cmdEnterMode, composing, hasContent, showsPermission bool) composerEnterAction {
+	yieldToPermissionCard := !cmdEnterMode && showsPermission
+	switch {
+	case mods == ui.Cmd && composing:
+		return composerEnterConsume
+	case mods == ui.Cmd && (!hasContent || yieldToPermissionCard):
+		return composerEnterUnhandled
+	case mods == ui.Cmd && cmdEnterMode:
+		return composerEnterSubmit
+	case mods == ui.Cmd:
+		return composerEnterSubmitAndAdvance
+	case mods == 0 && !cmdEnterMode:
+		return composerEnterSubmit
+	}
+	return composerEnterUnhandled
+}
+
+func composerSendTooltip(st *state.AppState, submitLabel string) string {
+	if st != nil {
+		st.Track(state.DomainData)
+		if st.Preferences.SubmitBehavior == "cmd_enter" {
+			return submitLabel + " (" + theme.CmdEnterLabel() + ")"
+		}
+	}
+	return submitLabel + " (Enter · " + theme.CmdEnterLabel() + " to send & next)"
 }
 
 func composerPopupOpen(cs *composerState) bool {

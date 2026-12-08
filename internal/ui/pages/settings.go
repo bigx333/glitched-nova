@@ -677,8 +677,10 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 			}
 			return 0
 		})
-		settingRowItem("gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, pal, func() {
-			theme.Segmented(submitSig, "Enter", "⌘+Enter").
+		cmdEnter := theme.CmdEnterLabel()
+		submitDesc := "Choose whether Enter or " + cmdEnter + " sends a prompt. With Enter, " + cmdEnter + " sends and moves to the next Inbox or Needs you thread."
+		settingRowItem("gen-submit", "Composer submit shortcut", submitDesc, "enter cmd+enter ctrl+enter submit composer next inbox", q, pal, func() {
+			theme.Segmented(submitSig, "Enter", cmdEnter).
 				Key("set-submit-mode").
 				OnChange(func() {
 					if submitSig.Peek() == 1 {
