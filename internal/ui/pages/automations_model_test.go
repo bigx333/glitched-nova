@@ -139,3 +139,12 @@ func TestNewAutomationUsesZeroModelDefaultProvider(t *testing.T) {
 	}
 	assertNoOtherProviderModel(t, tt)
 }
+
+// chooseSelectOption picks an option from an open ui.Select: a native menu
+// when one is shown, otherwise the popup's option row.
+func chooseSelectOption(tt *ui.Tester, label string) error {
+	if len(tt.Menu()) > 0 {
+		return tt.ChooseMenuItem(label)
+	}
+	return tt.Click(label)
+}
