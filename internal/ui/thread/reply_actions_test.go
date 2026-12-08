@@ -83,8 +83,11 @@ func TestReplyActionButtonsLaunchLinkAndOpen(t *testing.T) {
 	st.ApplyReplyActionDelta(runTests)
 	st.ApplyReplyActionDelta(fixLint)
 	tt.Frame()
-	if !tt.HasText("Run the tests") || !tt.HasText("Subagent") || !tt.HasText("Fix lint") {
+	if !tt.HasText("Run the tests") || !tt.HasText("Fix lint") {
 		t.Fatalf("expected ready subagent button and failed button; texts=%q", tt.Texts())
+	}
+	if d := buttonDescription(tt, "Run the tests"); !strings.Contains(d, "Start as new subagent") {
+		t.Fatalf("ready subagent tooltip = %q, want it to name the subagent target", d)
 	}
 	if d := buttonDescription(tt, "Fix lint"); !strings.Contains(d, "provider offline") || !strings.Contains(d, "retry") {
 		t.Fatalf("failed button tooltip = %q, want the error and a retry hint", d)
@@ -107,8 +110,8 @@ func TestReplyActionButtonsLaunchLinkAndOpen(t *testing.T) {
 	if a, _ := st.ReplyAction(tid, runTests.ID); st.ReplyActionPhaseOf(a) != state.ReplyActionRunning {
 		t.Fatalf("phase = %v, want running while the subagent works", st.ReplyActionPhaseOf(a))
 	}
-	if !tt.HasText("Open") || !strings.Contains(buttonDescription(tt, "Run the tests"), "Click to open") {
-		t.Fatalf("started button shows no Open affordance; texts=%q", tt.Texts())
+	if d := buttonDescription(tt, "Run the tests"); !strings.Contains(d, "Working") || !strings.Contains(d, "Click to open") {
+		t.Fatalf("started button tooltip = %q, want working and an open hint", d)
 	}
 
 	// The subagent's run ends through the realtime path; the button turns done.
@@ -228,4 +231,145 @@ func TestThreadLinkWithMessageFragmentJumpsToSourceMessage(t *testing.T) {
 func buttonDescription(tt *ui.Tester, name string) string {
 	info, _ := tt.AccessByRole(ui.RoleButton, name)
 	return info.Description
+}
+
+func TestInlineReplyActionsRenderInBullets(t *testing.T) {
+	const tid = "thr_brief"
+	now := time.Now()
+	action := func(id, label string, target protocol.ReplyActionTarget, ord int) protocol.ReplyAction {
+		return protocol.ReplyAction{ID: id, ThreadID: tid, MessageID: "m-brief", Ordinal: ord, Label: label, Prompt: label, Target: target, State: protocol.ReplyActionStateReady, CreatedAt: now, UpdatedAt: now}
+	}
+	form := action("act_form", "Fill in the form", protocol.ReplyActionTargetThread, 0)
+	done := action("act_done", "Summarize inbox", protocol.ReplyActionTargetThread, 1)
+	done.State, done.StartedThreadID = protocol.ReplyActionStateStarted, "thr_done"
+	draft := action("act_draft", "Draft the reply", protocol.ReplyActionTargetSubagent, 2)
+	clear := action("act_clear", "Clear the old exports", protocol.ReplyActionTargetThread, 3)
+	clear.State, clear.Error = protocol.ReplyActionStateFailed, "disk busy"
+	extra := action("act_extra", "Archive newsletters", protocol.ReplyActionTargetThread, 4)
+	foreign := protocol.ReplyAction{ID: "act_foreign", ThreadID: "thr_other", MessageID: "m-other", Label: "Foreign", Target: protocol.ReplyActionTargetThread, State: protocol.ReplyActionStateReady, CreatedAt: now, UpdatedAt: now}
+
+	mb := &replyActionBackend{press: func(id string) (*protocol.ReplyActionPressResult, error) {
+		if id != form.ID {
+			return nil, errors.New("unexpected press " + id)
+		}
+		started := form
+		started.State, started.StartedThreadID, started.UpdatedAt = protocol.ReplyActionStateStarted, "thr_form", now.Add(time.Second)
+		return &protocol.ReplyActionPressResult{Action: started, Thread: &protocol.Thread{ID: "thr_form", Title: "Fill in the form", Status: protocol.ThreadStatusWorking}}, nil
+	}}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Morning Brief", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.UpsertThread(protocol.Thread{ID: "thr_done", Title: "Summarize inbox", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+	brief := "Morning Brief:\n\n" +
+		"- Pebble sent a replacement link. [Fill in the form](action:act_form)\n" +
+		"- Inbox is summarized. [Summarize inbox](action:act_done)\n" +
+		"- Kai asked for a reply. [Draft the reply](action:act_draft)\n" +
+		"- Exports are piling up. [Clear the old exports](action:act_clear)\n" +
+		"- An old idea. [Missing thing](action:missing)\n" +
+		"- From elsewhere. [Foreign](action:act_foreign)\n"
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "m-user", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Brief me", CreatedAt: now, UpdatedAt: now},
+		{ID: "m-brief", ThreadID: tid, RunID: "run_1", Role: protocol.RoleAssistant, Status: "complete", Text: brief, CreatedAt: now.Add(time.Second), UpdatedAt: now},
+	}
+	for _, a := range []protocol.ReplyAction{form, done, draft, clear, extra, foreign} {
+		st.ApplyReplyActionDelta(a)
+	}
+
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
+	}, 920, 900)
+	tt.Frame()
+
+	// Each placed action renders once, inline, and none repeats below.
+	for _, label := range []string{"Fill in the form", "Summarize inbox", "Draft the reply", "Clear the old exports", "Archive newsletters"} {
+		if n := countButtons(tt, label); n != 1 {
+			t.Fatalf("%q renders as %d buttons, want 1; texts=%q", label, n, tt.Texts())
+		}
+	}
+	for _, c := range []struct{ bullet, label string }{
+		{"Pebble sent a replacement link.", "Fill in the form"},
+		{"Inbox is summarized.", "Summarize inbox"},
+		{"Kai asked for a reply.", "Draft the reply"},
+		{"Exports are piling up.", "Clear the old exports"},
+	} {
+		line, ok := tt.Find(c.bullet + " ￼")
+		if !ok {
+			t.Fatalf("bullet %q not one line with its button; texts=%q", c.bullet, tt.Texts())
+		}
+		btn := buttonRect(t, tt, c.label)
+		if btn.Y < line.Y-4 || btn.Y+btn.H > line.Y+line.H+4 || btn.X < line.X {
+			t.Fatalf("%q at %+v, outside its bullet line %+v", c.label, btn, line)
+		}
+	}
+	// The fallback row holds only the action the reply did not place.
+	extraRect, line := buttonRect(t, tt, "Archive newsletters"), buttonRect(t, tt, "Clear the old exports")
+	if extraRect.Y <= line.Y {
+		t.Fatalf("fallback button at %+v not below the reply's bullets (%+v)", extraRect, line)
+	}
+
+	// Unknown and cross-thread links read as plain text.
+	for _, label := range []string{"Missing thing", "Foreign"} {
+		if !tt.HasText(label) {
+			t.Fatalf("%q missing; texts=%q", label, tt.Texts())
+		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
+			t.Fatalf("%q renders as a button", label)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleLink, label); ok {
+			t.Fatalf("%q renders as a link", label)
+		}
+	}
+
+	if d := buttonDescription(tt, "Summarize inbox"); !strings.Contains(d, "Done") {
+		t.Fatalf("started action tooltip = %q, want done", d)
+	}
+	if d := buttonDescription(tt, "Clear the old exports"); !strings.Contains(d, "disk busy") {
+		t.Fatalf("failed action tooltip = %q, want its error", d)
+	}
+
+	// A click on an inline button presses it, and the pill updates in place.
+	if err := tt.Click("Fill in the form"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := mb.pressCount(); got != 1 {
+		t.Fatalf("presses = %d, want 1", got)
+	}
+	if d := buttonDescription(tt, "Fill in the form"); !strings.Contains(d, "Working") {
+		t.Fatalf("pressed inline button tooltip = %q, want working", d)
+	}
+	if n := countButtons(tt, "Fill in the form"); n != 1 {
+		t.Fatalf("pressed inline action renders as %d buttons", n)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
+func countButtons(tt *ui.Tester, name string) int {
+	n := 0
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleButton && a.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+func buttonRect(t *testing.T, tt *ui.Tester, name string) ui.Rect {
+	t.Helper()
+	info, ok := tt.AccessByRole(ui.RoleButton, name)
+	if !ok {
+		t.Fatalf("no %q button; texts=%q", name, tt.Texts())
+	}
+	return info.Bounds
 }

@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,25 @@ func TestMCP_ReplyActionsAttachButtonsToLatestReply(t *testing.T) {
 	created := decodeToolJSON[protocol.ReplyActionCreateResult](t, res)
 	if len(created.Actions) != 2 {
 		t.Fatalf("created %d actions, want 2", len(created.Actions))
+	}
+	placed := decodeToolJSON[struct {
+		Actions []struct {
+			ID       string `json:"id"`
+			Markdown string `json:"markdown"`
+		} `json:"actions"`
+		PlacementHint string `json:"placementHint"`
+	}](t, res)
+	for i, label := range []string{"Write tests", "Draft docs"} {
+		want := "[" + label + "](action:" + created.Actions[i].ID + ")"
+		if got := placed.Actions[i].Markdown; got != want {
+			t.Fatalf("actions[%d].markdown = %q, want %q", i, got, want)
+		}
+		if id, ok := protocol.ParseReplyActionLink(strings.TrimSuffix(strings.SplitN(placed.Actions[i].Markdown, "](", 2)[1], ")")); !ok || id != created.Actions[i].ID {
+			t.Fatalf("actions[%d].markdown %q does not link to %s", i, placed.Actions[i].Markdown, created.Actions[i].ID)
+		}
+	}
+	if !strings.Contains(placed.PlacementHint, "inline") {
+		t.Fatalf("placementHint = %q, want inline placement guidance", placed.PlacementHint)
 	}
 	if a := created.Actions[1]; a.MessageID != replyID || a.Target != protocol.ReplyActionTargetThread ||
 		a.ModelID != "mock-sonnet" || a.State != protocol.ReplyActionStateReady {

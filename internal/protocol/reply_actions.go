@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -146,4 +147,39 @@ type ReplyActionPressResult struct {
 	Action         ReplyAction `json:"action"`
 	Thread         *Thread     `json:"thread,omitempty"`
 	AlreadyStarted bool        `json:"alreadyStarted,omitempty"`
+}
+
+// ReplyActionLinkPrefix is the destination scheme of a Markdown link that
+// places a reply action button inline in a reply: [Label](action:<id>).
+const ReplyActionLinkPrefix = "action:"
+
+// FormatReplyActionMarkdown renders a as [Label](action:<id>), or "" when its
+// ID cannot form a link.
+func FormatReplyActionMarkdown(a ReplyAction) string {
+	if !validThreadLinkID(a.ID) {
+		return ""
+	}
+	label := strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`).Replace(a.Label)
+	return "[" + label + "](" + ReplyActionLinkPrefix + a.ID + ")"
+}
+
+// ParseReplyActionLink returns the action ID of an action:<id> link
+// destination. The scheme is case-insensitive.
+func ParseReplyActionLink(dest string) (actionID string, ok bool) {
+	raw := strings.TrimSpace(dest)
+	if len(raw) < len(ReplyActionLinkPrefix) || !strings.EqualFold(raw[:len(ReplyActionLinkPrefix)], ReplyActionLinkPrefix) {
+		return "", false
+	}
+	id := strings.TrimSpace(raw[len(ReplyActionLinkPrefix):])
+	if !validThreadLinkID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// ExtractReplyActionLinkIDs returns the IDs of the action:<id> links in
+// text, in order of first appearance, skipping fenced code blocks and inline
+// code spans.
+func ExtractReplyActionLinkIDs(text string) []string {
+	return extractLinkIDs(text, ParseReplyActionLink, "")
 }

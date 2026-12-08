@@ -11,7 +11,7 @@ import (
 func (s *Server) registerReplyActionTools() {
 	s.registerTool(
 		"reply_actions",
-		"Attach clickable action buttons to your reply. Offer 1 to 4 concrete, self-contained next steps. Pick target 'subagent' when the work feeds back into this conversation: it runs as a child of this thread and its result wakes you. Pick target 'thread' for separate work the user may follow on its own. Nothing runs until the user clicks a button, and a click never interrupts this thread.",
+		"Attach clickable action buttons to your reply. Offer 1 to 4 concrete, self-contained next steps. Pick target 'subagent' when the work feeds back into this conversation: it runs as a child of this thread and its result wakes you. Pick target 'thread' for separate work the user may follow on its own. Nothing runs until the user clicks a button, and a click never interrupts this thread. Call it before you write the reply text, then put each returned markdown link, [Label](action:<id>), inline on the bullet or line it belongs to. Buttons you do not place inline render below the reply.",
 		objSchema(map[string]any{
 			"actions": map[string]any{
 				"type":        "array",
@@ -81,5 +81,23 @@ func (s *Server) handleReplyActions(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
-	return res, nil
+	out := replyActionsResult{Actions: make([]placedReplyAction, len(res.Actions)), PlacementHint: replyActionPlacementHint}
+	for i, a := range res.Actions {
+		out.Actions[i] = placedReplyAction{ReplyAction: a, Markdown: protocol.FormatReplyActionMarkdown(a)}
+	}
+	return out, nil
+}
+
+const replyActionPlacementHint = "Put each [label](action:<id>) inline in your reply on the bullet or sentence it belongs to. Any button you do not place inline still renders below the reply."
+
+// replyActionsResult is the reply_actions response: the created actions, each
+// with the Markdown link that places its button inline in the reply.
+type replyActionsResult struct {
+	Actions       []placedReplyAction `json:"actions"`
+	PlacementHint string              `json:"placementHint"`
+}
+
+type placedReplyAction struct {
+	protocol.ReplyAction
+	Markdown string `json:"markdown,omitempty"`
 }

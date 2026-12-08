@@ -8,6 +8,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type pressBackend struct {
@@ -180,6 +181,66 @@ func TestApplyMessageListPrunesInactiveReplyActions(t *testing.T) {
 	for _, m := range st.MessagesFor("thr") {
 		if len(m.Actions) != 0 {
 			t.Fatalf("message %s kept stale actions after partial refresh: %+v", m.ID, m.Actions)
+		}
+	}
+}
+
+func TestReplyActionsPlacedInlineLeaveTheRow(t *testing.T) {
+	t0 := time.Now()
+	st := state.NewAppState(nil)
+	msg := protocol.Message{ID: "m1", ThreadID: "thr", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: t0,
+		Text: "- Pebble sent a link. [Fill in the form](action:act_inline)\n- And `[x](action:act_code)` is code.\n- Also [Gone](action:act_orphan_inline)\n"}
+	st.ApplyMessageList("thr", protocol.MessageListResult{Messages: []protocol.Message{msg}})
+	for _, a := range []protocol.ReplyAction{
+		replyAction("act_inline", protocol.ReplyActionStateReady, "", t0),
+		replyAction("act_code", protocol.ReplyActionStateReady, "", t0.Add(time.Second)),
+		replyAction("act_row", protocol.ReplyActionStateReady, "", t0.Add(2*time.Second)),
+	} {
+		st.ApplyReplyActionDelta(a)
+	}
+	var ids []string
+	for _, a := range st.ReplyActionsForMessage("thr", "m1") {
+		ids = append(ids, a.ID)
+	}
+	if len(ids) != 2 || ids[0] != "act_code" || ids[1] != "act_row" {
+		t.Fatalf("row actions = %v, want [act_code act_row]", ids)
+	}
+
+	// An action whose reply is not loaded, but that a loaded message places
+	// inline, shows there only.
+	inline := replyAction("act_orphan_inline", protocol.ReplyActionStateReady, "", t0)
+	inline.MessageID = "m_unloaded"
+	orphan := replyAction("act_orphan", protocol.ReplyActionStateReady, "", t0)
+	orphan.MessageID = "m_unloaded"
+	st.ApplyReplyActionDelta(inline)
+	st.ApplyReplyActionDelta(orphan)
+	if got := st.UnattachedReplyActionsFor("thr"); len(got) != 1 || got[0].ID != "act_orphan" {
+		t.Fatalf("UnattachedReplyActionsFor = %+v, want only act_orphan", got)
+	}
+}
+
+func TestReplyActionPillLooks(t *testing.T) {
+	thread := protocol.ReplyAction{ID: "a", Label: "Go", Target: protocol.ReplyActionTargetThread}
+	sub := protocol.ReplyAction{ID: "b", Label: "Go", Target: protocol.ReplyActionTargetSubagent}
+	for _, c := range []struct {
+		a     protocol.ReplyAction
+		phase state.ReplyActionPhase
+		tone  theme.Tone
+		glyph theme.ActionGlyph
+	}{
+		{thread, state.ReplyActionReady, theme.ToneInfo, theme.ActionGlyphPlay},
+		{sub, state.ReplyActionReady, theme.ToneAccent, theme.ActionGlyphSubagent},
+		{thread, state.ReplyActionPressing, theme.ToneNeutral, theme.ActionGlyphSpinner},
+		{thread, state.ReplyActionRunning, theme.ToneInfo, theme.ActionGlyphSpinner},
+		{sub, state.ReplyActionRunning, theme.ToneAccent, theme.ActionGlyphSpinner},
+		{sub, state.ReplyActionDone, theme.ToneSuccess, theme.ActionGlyphCheck},
+		{thread, state.ReplyActionWaiting, theme.ToneWarning, theme.ActionGlyphDot},
+		{thread, state.ReplyActionFailed, theme.ToneDanger, theme.ActionGlyphAlert},
+		{sub, state.ReplyActionErrored, theme.ToneDanger, theme.ActionGlyphAlert},
+	} {
+		got := state.ReplyActionPill(c.a, c.phase)
+		if got.Tone != c.tone || got.Glyph != c.glyph || got.Disabled != (c.phase == state.ReplyActionPressing) || got.Label != "Go" {
+			t.Errorf("%s phase %d = %+v, want tone %d glyph %d", c.a.Target, c.phase, got, c.tone, c.glyph)
 		}
 	}
 }

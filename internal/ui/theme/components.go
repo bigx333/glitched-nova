@@ -58,6 +58,9 @@ func initFallbacks() {
 			"shield":                             parse(`<path d="M8 2.5l5 2v3.5c0 3-2 4.8-5 5.8-3-1-5-2.8-5-5.8V4.5l5-2z"/>`),
 			"doc.on.doc":                         parse(`<rect x="5" y="4.5" width="7.5" height="9" rx="1.5"/><path d="M3.5 11.5V3.5A1.5 1.5 0 0 1 5 2h5.5"/>`),
 			"play":                               parse(`<polygon points="4.5 3 13 8 4.5 13"/>`),
+			"play.fill":                          parse(`<polygon points="4.5 3 13 8 4.5 13"/>`),
+			"arrow.turn.down.right":              parse(`<path d="M3.5 3v5.5a2 2 0 0 0 2 2h7"/><polyline points="9.5 7.5 12.5 10.5 9.5 13.5"/>`),
+			"exclamationmark":                    parse(`<line x1="8" y1="3" x2="8" y2="10"/><line x1="8" y1="12.5" x2="8" y2="13"/>`),
 		}
 	})
 }

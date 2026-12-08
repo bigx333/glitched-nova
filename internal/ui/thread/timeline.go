@@ -861,7 +861,8 @@ func buildMarkdownOptions(
 	def.Headings[5].Color = def.Muted
 
 	opts := &markdown.Options{
-		Theme: def,
+		Theme:      def,
+		InlineLink: inlineReplyActions(st, threadID),
 		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
 			m.Separator()
 			m.Item("Add to chat").OnClick(func() {

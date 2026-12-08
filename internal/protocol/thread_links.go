@@ -155,6 +155,14 @@ func parseLeadingThreadLink(s string) (LinkedThreadRef, int, bool) {
 // takes, and @thread:<id> mentions. Fenced code blocks and inline code spans
 // are skipped so literal examples do not become links.
 func ExtractThreadLinkIDs(text string) []string {
+	return extractLinkIDs(text, ParseThreadLink, "@thread:")
+}
+
+// extractLinkIDs returns the unique IDs that parse takes from the Markdown
+// link destinations in text, and from mention (when set) followed by an ID,
+// in order of first appearance, skipping fenced code blocks and inline code
+// spans.
+func extractLinkIDs(text string, parse func(dest string) (string, bool), mention string) []string {
 	var ids []string
 	seen := map[string]bool{}
 	add := func(id string) {
@@ -168,7 +176,7 @@ func ExtractThreadLinkIDs(text string) []string {
 	var para strings.Builder
 	flushPara := func() {
 		if para.Len() > 0 {
-			scanInlineThreadLinks(para.String(), add)
+			scanInlineLinks(para.String(), parse, mention, add)
 			para.Reset()
 		}
 	}
@@ -223,8 +231,7 @@ func parseFenceMarker(line string) (byte, int, string) {
 	return ch, n, rest
 }
 
-func scanInlineThreadLinks(line string, add func(string)) {
-	const mention = "@thread:"
+func scanInlineLinks(line string, parse func(string) (string, bool), mention string, add func(string)) {
 	for i := 0; i < len(line); {
 		switch {
 		case line[i] == '\\' && i+1 < len(line):
@@ -241,13 +248,13 @@ func scanInlineThreadLinks(line string, add func(string)) {
 				i = j
 			}
 		case line[i] == '[':
-			if id, next, ok := parseMarkdownThreadLink(line, i); ok {
+			if id, next, ok := parseMarkdownLink(line, i, parse); ok {
 				add(id)
 				i = next
 				continue
 			}
 			i++
-		case strings.HasPrefix(line[i:], mention) && (i == 0 || !isMentionIDByte(line[i-1])):
+		case mention != "" && strings.HasPrefix(line[i:], mention) && (i == 0 || !isMentionIDByte(line[i-1])):
 			start := i + len(mention)
 			end := start
 			for end < len(line) && isMentionIDByte(line[end]) {
@@ -279,7 +286,7 @@ func findClosingBackticks(s string, from, want int) int {
 	return -1
 }
 
-func parseMarkdownThreadLink(s string, open int) (string, int, bool) {
+func parseMarkdownLink(s string, open int, parse func(string) (string, bool)) (string, int, bool) {
 	depth := 0
 	i := open + 1
 	for i < len(s) {
@@ -310,7 +317,7 @@ func parseMarkdownThreadLink(s string, open int) (string, int, bool) {
 				if end < 0 {
 					return "", 0, false
 				}
-				id, ok := ParseThreadLink(s[start : start+end])
+				id, ok := parse(s[start : start+end])
 				if !ok {
 					return "", 0, false
 				}

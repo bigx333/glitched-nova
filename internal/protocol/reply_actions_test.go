@@ -155,3 +155,73 @@ func TestReplyActionJSONRoundTrip(t *testing.T) {
 		t.Fatalf("delta round trip mismatch: %s", delta)
 	}
 }
+
+func TestFormatReplyActionMarkdown(t *testing.T) {
+	for _, c := range []struct {
+		a    ReplyAction
+		want string
+	}{
+		{ReplyAction{ID: "act_1", Label: "Fill in the form"}, "[Fill in the form](action:act_1)"},
+		{ReplyAction{ID: "act_2", Label: `Run [all] \ tests`}, `[Run \[all\] \\ tests](action:act_2)`},
+		{ReplyAction{ID: "", Label: "No id"}, ""},
+		{ReplyAction{ID: "bad id", Label: "Space"}, ""},
+		{ReplyAction{ID: "bad)id", Label: "Paren"}, ""},
+	} {
+		if got := FormatReplyActionMarkdown(c.a); got != c.want {
+			t.Errorf("FormatReplyActionMarkdown(%+v) = %q, want %q", c.a, got, c.want)
+		}
+	}
+}
+
+func TestParseReplyActionLink(t *testing.T) {
+	for _, c := range []struct {
+		dest, id string
+		ok       bool
+	}{
+		{"action:act_1", "act_1", true},
+		{"  ACTION:act_2  ", "act_2", true},
+		{"Action: act_3", "act_3", true},
+		{"action:", "", false},
+		{"action:a b", "", false},
+		{"action:a<b", "", false},
+		{"thread:act_1", "", false},
+		{"https://example.com", "", false},
+		{"act", "", false},
+	} {
+		id, ok := ParseReplyActionLink(c.dest)
+		if id != c.id || ok != c.ok {
+			t.Errorf("ParseReplyActionLink(%q) = (%q, %v), want (%q, %v)", c.dest, id, ok, c.id, c.ok)
+		}
+	}
+}
+
+func TestReplyActionMarkdownRoundTrips(t *testing.T) {
+	a := ReplyAction{ID: "act_9", Label: "Open [draft]"}
+	ids := ExtractReplyActionLinkIDs("- Pebble sent a link. " + FormatReplyActionMarkdown(a))
+	if !reflect.DeepEqual(ids, []string{"act_9"}) {
+		t.Fatalf("round trip ids = %v, want [act_9]", ids)
+	}
+}
+
+func TestExtractReplyActionLinkIDs(t *testing.T) {
+	text := "Morning brief:\n\n" +
+		"- Pebble sent a replacement link. [Fill in the form](action:act_b)\n" +
+		"- Exports are stale. [Clear](action:act_a) and [again](action:act_b)\n" +
+		"- See [the thread](thread:th_1) and [docs](https://example.com)\n" +
+		"- Literal `[x](action:act_code)` stays code.\n\n" +
+		"```md\n[y](action:act_fence)\n```\n\n" +
+		"~~~\n[z](action:act_tilde)\n~~~\n\n" +
+		"Last: [Go](ACTION:act_c) \\[not](action:act_escaped)\n"
+	got := ExtractReplyActionLinkIDs(text)
+	want := []string{"act_b", "act_a", "act_c"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractReplyActionLinkIDs = %v, want %v", got, want)
+	}
+	if got := ExtractReplyActionLinkIDs("no links here"); len(got) != 0 {
+		t.Fatalf("plain text ids = %v, want none", got)
+	}
+	// Thread link extraction still ignores action links, and vice versa.
+	if got := ExtractThreadLinkIDs(text); !reflect.DeepEqual(got, []string{"th_1"}) {
+		t.Fatalf("ExtractThreadLinkIDs = %v, want [th_1]", got)
+	}
+}

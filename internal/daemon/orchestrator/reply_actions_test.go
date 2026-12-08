@@ -19,6 +19,10 @@ func TestNovaBasePromptExplainsReplyActionTargets(t *testing.T) {
 		"target: \"thread\"",
 		"independent piece of work",
 		"nothing runs until the user clicks",
+		"before you write the reply text",
+		"`[Label](action:<id>)`",
+		"inline on the bullet or line",
+		"still render below the reply",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("base prompt missing %q:\n%s", want, prompt)

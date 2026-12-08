@@ -71,6 +71,18 @@ type Options struct {
 	// the link has none; a link still being written has none yet. It is
 	// asked again whenever the paragraph changes: keep what it makes.
 	LinkIcon func(dest string, size float32) (InlineObject, bool)
+	// InlineLink, when set, is asked for each finished link that is not
+	// inside another, given its destination and plain text. When it returns
+	// false, the link shows as a link. When it returns true with a nil
+	// render, the link's text shows as plain text, neither styled nor
+	// clickable. Otherwise render makes an element that stands in the
+	// link's place in the line, as an inline button, in a box of its own
+	// so that keys inside it stay unique per link. The element copies as
+	// the link's text, and as its Markdown source. It is asked again
+	// whenever the paragraph changes; render is called again only when the
+	// link's destination or text changes, so it should follow the app's
+	// state on its own, as inside ui.Dynamic. (Glitched Nova.)
+	InlineLink func(dest, text string) (render func(), ok bool)
 	// LinkColor, when set, colors the text of a link to dest, a
 	// mention's, a reference's and code's included, in place of
 	// Theme.Link when it returns true: a citation, or an aside, in a
@@ -776,7 +788,7 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	if st.o.LinkColor != nil {
 		sb.linkColor = st.o.linkColor
 	}
-	sb.math, sb.linkIcon = st.o.InlineMath, st.o.LinkIcon
+	sb.math, sb.linkIcon, sb.inlineLink = st.o.InlineMath, st.o.LinkIcon, st.o.InlineLink
 	sb.resolve, sb.resolvers = nil, st.o.resolvers()
 	if sb.resolvers != 0 {
 		sb.resolve = st.o.resolveInline
@@ -805,18 +817,24 @@ type pieceRow struct {
 	obj  mathObject
 	size *ui.Signal[[3]float32]
 	el   ui.Element
+	// widget is the link Options.InlineLink makes an element of.
+	widget *ui.Signal[inlineWidget]
 }
 
 // The kinds of pieceRow, as bits: words or an object, in a link or not,
-// and an object that is a link's icon.
+// an object that is a link's icon, and a link's widget.
 const (
 	pieceLink uint8 = 1 << iota
 	pieceObject
 	pieceIcon
+	pieceWidget
 )
 
 // kindOf returns the kind of the row showing pc of p.
 func kindOf(p *para, pc piece) uint8 {
+	if pc.widget != 0 {
+		return pieceWidget
+	}
 	var k uint8
 	if pc.link != 0 {
 		k |= pieceLink
@@ -865,7 +883,9 @@ func (st *viewState) syncPieces(r *blockRow) {
 			row.link = p.links[pc.link-1]
 			row.tip.Set(row.link.tip)
 		}
-		if pc.obj != 0 {
+		if pc.widget != 0 {
+			row.widget.Set(p.widgets[pc.widget-1])
+		} else if pc.obj != 0 {
 			row.obj = p.objects[pc.obj-1]
 			row.size.Set([3]float32{row.obj.w, row.obj.h, row.obj.depth})
 			// It may draw otherwise at the same size.
@@ -886,6 +906,11 @@ func (st *viewState) syncPieces(r *blockRow) {
 // newPieceRow returns a row for a piece of the kind.
 func newPieceRow(kind uint8) *pieceRow {
 	row := &pieceRow{kind: kind}
+	if kind&pieceWidget != 0 {
+		// Made anew only as the link it stands for changes.
+		row.widget = ui.NewSignalFunc(inlineWidget{}, func(a, b inlineWidget) bool { return a.dest == b.dest && a.text == b.text })
+		return row
+	}
 	if kind&pieceObject != 0 {
 		row.size = ui.NewSignal([3]float32{})
 	} else {
@@ -1155,6 +1180,18 @@ func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
 // of the RichText, or its object, an element in the lines that draws
 // itself at its size, standing on the baseline.
 func (st *viewState) piece(row *pieceRow) {
+	if row.kind&pieceWidget != 0 {
+		// A box of its own per link, so that the keys inside stay unique
+		// however many times a paragraph places the same link.
+		ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(func() {
+			ui.Dynamic(func() {
+				if render := row.widget.Get().render; render != nil {
+					render()
+				}
+			})
+		})
+		return
+	}
 	if row.kind&pieceObject == 0 {
 		el := ui.Spans(row.spans)
 		if row.kind&pieceLink != 0 {

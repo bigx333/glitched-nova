@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/theme"
 )
 
 // replyActionHost returns the index in msgs of the message that shows a:
@@ -49,20 +50,27 @@ func (s *AppState) ApplyReplyActionDelta(action protocol.ReplyAction) {
 	s.Touch(DomainMessages)
 }
 
-// ReplyActionsForMessage returns the reply actions shown under msgID.
+// ReplyActionsForMessage returns the reply actions shown in the row under
+// msgID: those it hosts that its text does not place inline as
+// [Label](action:<id>).
 func (s *AppState) ReplyActionsForMessage(threadID, msgID string) []protocol.ReplyAction {
 	msgs := s.ActiveMessages[threadID]
 	var out []protocol.ReplyAction
+	host := -1
 	for _, a := range s.ActiveReplyActions[threadID] {
 		if i := replyActionHost(msgs, a); i >= 0 && msgs[i].ID == msgID {
-			out = append(out, a)
+			out, host = append(out, a), i
 		}
 	}
-	return out
+	if host < 0 {
+		return out
+	}
+	return withoutInline(out, msgs[host:host+1])
 }
 
 // UnattachedReplyActionsFor returns threadID's reply actions that no loaded
-// message shows, so they render at the end of the timeline instead.
+// message shows, below it or inline in its text, so they render at the end
+// of the timeline instead.
 func (s *AppState) UnattachedReplyActionsFor(threadID string) []protocol.ReplyAction {
 	msgs := s.ActiveMessages[threadID]
 	var out []protocol.ReplyAction
@@ -71,7 +79,27 @@ func (s *AppState) UnattachedReplyActionsFor(threadID string) []protocol.ReplyAc
 			out = append(out, a)
 		}
 	}
-	return out
+	if len(out) == 0 {
+		return out
+	}
+	return withoutInline(out, msgs)
+}
+
+// withoutInline drops the actions that the text of msgs places inline.
+func withoutInline(actions []protocol.ReplyAction, msgs []protocol.Message) []protocol.ReplyAction {
+	var inline map[string]bool
+	for _, m := range msgs {
+		for _, id := range protocol.ExtractReplyActionLinkIDs(m.Text) {
+			if inline == nil {
+				inline = map[string]bool{}
+			}
+			inline[id] = true
+		}
+	}
+	if inline == nil {
+		return actions
+	}
+	return slices.DeleteFunc(actions, func(a protocol.ReplyAction) bool { return inline[a.ID] })
 }
 
 // ReplyAction returns the latest cached snapshot of actionID in threadID.
@@ -201,6 +229,30 @@ func (s *AppState) ReplyActionPhaseOf(a protocol.ReplyAction) ReplyActionPhase {
 		return ReplyActionFailed
 	}
 	return ReplyActionReady
+}
+
+// ReplyActionPill returns how a reply action button looks in phase: blue
+// with a play glyph for a ready thread, violet for a ready subagent, muted
+// while pressing, the target's tone with a spinner while its thread works,
+// green once done, amber while it needs the user, red when it failed.
+func ReplyActionPill(a protocol.ReplyAction, phase ReplyActionPhase) theme.ActionPillSpec {
+	spec := theme.ActionPillSpec{Label: a.Label, Tooltip: ReplyActionTooltip(a, phase), Tone: theme.ToneInfo, Glyph: theme.ActionGlyphPlay}
+	if a.Target == protocol.ReplyActionTargetSubagent {
+		spec.Tone, spec.Glyph = theme.ToneAccent, theme.ActionGlyphSubagent
+	}
+	switch phase {
+	case ReplyActionPressing:
+		spec.Tone, spec.Glyph, spec.Disabled = theme.ToneNeutral, theme.ActionGlyphSpinner, true
+	case ReplyActionRunning:
+		spec.Glyph = theme.ActionGlyphSpinner
+	case ReplyActionDone:
+		spec.Tone, spec.Glyph = theme.ToneSuccess, theme.ActionGlyphCheck
+	case ReplyActionWaiting:
+		spec.Tone, spec.Glyph = theme.ToneWarning, theme.ActionGlyphDot
+	case ReplyActionFailed, ReplyActionErrored:
+		spec.Tone, spec.Glyph = theme.ToneDanger, theme.ActionGlyphAlert
+	}
+	return spec
 }
 
 // ReplyActionTargetLabel names what pressing a launches.

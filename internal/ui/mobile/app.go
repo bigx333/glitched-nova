@@ -16,10 +16,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -1889,11 +1889,12 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	if s == nil || st == nil {
 		return
 	}
-	if s.markdownBoundState == st && s.MarkdownOpts.CodeLink != nil && s.MarkdownOpts.OnLink != nil {
+	if s.markdownBoundState == st && s.MarkdownOpts.CodeLink != nil && s.MarkdownOpts.OnLink != nil && s.MarkdownOpts.InlineLink != nil {
 		return
 	}
 	s.markdownBoundState = st
 	s.MarkdownOpts.WrapCode = true
+	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
 		if ref, ok := state.ParseThreadLink(code); ok {
 			return "thread:" + ref, true

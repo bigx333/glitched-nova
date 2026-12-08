@@ -24,6 +24,8 @@ type para struct {
 	// objects are its math and links' icons drawn by the app, in order
 	// (Options.InlineMath and LinkIcon).
 	objects []mathObject
+	// widgets are the links Options.InlineLink made elements of, in order.
+	widgets []inlineWidget
 	runes   int
 	// fading says its spans fade in: they are made anew as they do.
 	fading bool
@@ -42,10 +44,10 @@ type para struct {
 
 // piece is spans of a paragraph up to end, or the object of one: words
 // of a link, or not, or an object, standing in the text as an element.
-// link is 1 + the index of its link in the paragraph's, 0 for none, and
-// obj 1 + that of its object, 0 for words.
+// link is 1 + the index of its link in the paragraph's, 0 for none, obj
+// 1 + that of its object, 0 for words, and widget 1 + that of its widget.
 type piece struct {
-	end, link, obj int
+	end, link, obj, widget int
 }
 
 // paraLink is what a link of a paragraph does: it goes to dest, or to
@@ -71,6 +73,15 @@ type mathObject struct {
 	rune, src, end int
 	w, h, depth    float32
 	draw           func(p *ui.Painter, r ui.Rect)
+}
+
+// inlineWidget is a link Options.InlineLink made an element of: its rune,
+// the source of the link, its destination and plain text, and what makes
+// the element.
+type inlineWidget struct {
+	rune, src, end int
+	dest, text     string
+	render         func()
 }
 
 // spanStyle is the style inlines set as the builder descends: what
@@ -112,6 +123,9 @@ type spanBuilder struct {
 	// linkIcon the objects at the start of links (Options.LinkIcon).
 	math     func(tex string, size float32) (InlineObject, bool)
 	linkIcon func(dest string, size float32) (InlineObject, bool)
+	// inlineLink makes elements, or plain text, of links
+	// (Options.InlineLink).
+	inlineLink func(dest, text string) (func(), bool)
 	// note is the label of the reference to a footnote being added, and
 	// noteLink 1 + the index of its paraLink once made.
 	note     string
@@ -312,7 +326,7 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 	p.spans = append(p.spans, ui.Span{Text: text, Style: st})
 	p.marks = append(p.marks, runMark{rune: p.runes, src: src, end: end, exact: exact})
 	p.runes += utf8.RuneCountInString(text)
-	if k := len(p.pieces) - 1; k >= 0 && p.pieces[k].obj == 0 && p.pieces[k].link == link {
+	if k := len(p.pieces) - 1; k >= 0 && p.pieces[k].obj == 0 && p.pieces[k].widget == 0 && p.pieces[k].link == link {
 		p.pieces[k].end = len(p.spans)
 	} else {
 		p.pieces = append(p.pieces, piece{end: len(p.spans), link: link})
@@ -448,6 +462,18 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 				sb.inlines(k+1, n.Next, s)
 				continue
 			}
+			if !n.Pending && sb.inlineLink != nil {
+				text := parser.PlainText(in[k+1 : n.Next])
+				if render, ok := sb.inlineLink(n.Dest, text); ok {
+					if render == nil {
+						// Its words, as text.
+						sb.inlines(k+1, n.Next, s)
+					} else {
+						sb.addWidget(n, text, render, s)
+					}
+					continue
+				}
+			}
 			cs := s
 			cs.inLink, cs.pendingLink = true, n.Pending
 			cs.color = Color{} // the link's
@@ -539,6 +565,18 @@ func (sb *spanBuilder) addObject(o InlineObject, src, end int, s spanStyle, size
 	p.marks = append(p.marks, runMark{rune: p.runes, src: src, end: end})
 	p.runes++
 	p.pieces = append(p.pieces, piece{end: len(p.spans), link: link, obj: len(p.objects)})
+}
+
+// addWidget adds the element render makes in place of link n, of the
+// words text, in style s: one character of the paragraph's text, which
+// maps to the link's whole source.
+func (sb *spanBuilder) addWidget(n *parser.Inline, text string, render func(), s spanStyle) {
+	p := sb.p
+	p.widgets = append(p.widgets, inlineWidget{rune: p.runes, src: n.Start, end: n.End, dest: n.Dest, text: text, render: render})
+	p.spans = append(p.spans, ui.Span{Text: "\uFFFC", Style: style.FontSize(sb.objectSize(s))})
+	p.marks = append(p.marks, runMark{rune: p.runes, src: n.Start, end: n.End})
+	p.runes++
+	p.pieces = append(p.pieces, piece{end: len(p.spans), widget: len(p.widgets)})
 }
 
 // addLinkIcon adds the object Options.LinkIcon makes for link n, in style
