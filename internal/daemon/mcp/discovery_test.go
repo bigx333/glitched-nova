@@ -21,6 +21,7 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"tool_call",
 		"todos_set",
 		"clarify_questions",
+		"thread_get",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -31,6 +32,7 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"todos_set",
 		"clarify_questions",
 		"message_agent",
+		"thread_get",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -44,6 +46,7 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"clarify_questions",
 		"message_agent",
 		"captain_status",
+		"thread_get",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -290,7 +293,7 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		t.Fatalf("multi-word query 'memory save' returned %+v, want memory_save first", mwGot.Tools)
 	}
 
-	// 5. deferred_only differs between normal thread (53 deferred) and Captain thread (49 deferred).
+	// 5. deferred_only differs between normal thread (52 deferred) and Captain thread (48 deferred).
 	normDefRes, _ := h.callTool("tool_search", map[string]any{
 		"deferred_only":  true,
 		"include_schema": false,
@@ -298,8 +301,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		"max_chars":      24000,
 	})
 	normDef := decodeToolJSON[searchResp](t, normDefRes)
-	if normDef.TotalMatches != 53 {
-		t.Fatalf("normal thread deferred count = %d, want 53", normDef.TotalMatches)
+	if normDef.TotalMatches != 52 {
+		t.Fatalf("normal thread deferred count = %d, want 52", normDef.TotalMatches)
 	}
 
 	capH := newServerHarness(t, mcp.Config{
@@ -314,8 +317,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		"max_chars":      24000,
 	})
 	capDef := decodeToolJSON[searchResp](t, capDefRes)
-	if capDef.TotalMatches != 49 {
-		t.Fatalf("captain thread deferred count = %d, want 49", capDef.TotalMatches)
+	if capDef.TotalMatches != 48 {
+		t.Fatalf("captain thread deferred count = %d, want 48", capDef.TotalMatches)
 	}
 
 	// 6. Pagination with tight max_chars budget traverses full catalog cleanly with no duplicates.

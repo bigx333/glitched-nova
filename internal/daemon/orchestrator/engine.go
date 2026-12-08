@@ -780,6 +780,7 @@ type turnStartEffectPayload struct {
 	Speed         string   `json:"speed,omitempty"`
 	Permission    string   `json:"permissionMode,omitempty"`
 	RunOrdinal    int      `json:"runOrdinal"`
+	Notification  bool     `json:"notification,omitempty"`
 }
 
 type turnSteerEffectPayload struct {
@@ -2412,7 +2413,11 @@ func (e *Engine) dispatchTurnToSession(
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
 
+	// Links come from this message only, never from agent notifications or a handoff's older ones.
 	turnText := p.Text
+	if !p.Notification {
+		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
+	}
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
 			if strings.TrimSpace(turnText) != "" {
@@ -4216,7 +4221,12 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		as.mu.Unlock()
 	}
 	e.armSteer(as, p.SteerID, p.Notification)
-	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
+	// The ledger and the fallbacks keep p.Text; redelivery adds the context again.
+	steerText := p.Text
+	if !p.Notification {
+		steerText = e.appendLinkedThreadContext(ctx, p.ThreadID, p.Text)
+	}
+	if err := sess.Steer(ctx, p.SteerID, steerText, turnAtts); err != nil {
 		// Queue the steer only behind what a held run's drain takes, so the
 		// drain cannot send it.
 		<-e.disarmSteer(as, p.SteerID)
@@ -5246,6 +5256,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `issue_list`, `issue_create`, `issue_update`, `issue_comment`, `pr_list`, `pr_overview`, `pr_checks`, `pr_comments`, `pr_comment`, `automation_list`, `automation_create` (defaults `enabled: false` for human approval), `automation_update`, `automation_trigger`.\n")
 	b.WriteString("- **Threads, Subagents, & Wait:** `subagent_list`, `subagent_create` (optional `host_id` to run on a remote machine or sandbox), `subagent_stop`, `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`, `provider_capabilities`, `pstack_status`.\n")
+	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_create` or `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
 	return b.String()
 }

@@ -33,6 +33,7 @@ var eagerCoreTools = map[string]bool{
 	"clarify_questions":   true,
 	"request_credentials": true,
 	"thread_read_item":    true,
+	"thread_get":          true,
 	"html_render":         true,
 }
 

@@ -3,73 +3,21 @@ package state
 import (
 	"net/url"
 	"strings"
+
+	"glitched-nova/internal/protocol"
 )
 
+// DragSidebarThread is the typed drag payload for a sidebar thread or
+// captain row. Sidebar folders take it to move the thread; chat and Home
+// composers take it to link the thread to the next message.
+type DragSidebarThread struct {
+	ThreadID string
+}
+
 // ParseThreadLink parses an explicit Nova/agent thread link destination and
-// returns the referenced thread ID or code.
-//
-// Recognized forms (case-insensitive scheme and host):
-//   - nova://thread/<id>
-//   - glitched-nova://thread/<id>
-//   - nova://captain/<id>
-//   - glitched-nova://captain/<id>
-//   - thread:<id>
-//   - thread://<id>
-//   - conversation://<id>
-//
-// Query parameters, fragments, and trailing slashes are stripped cleanly.
-// Empty or whitespace-containing IDs are rejected.
+// returns the referenced thread ID or code. See protocol.ParseThreadLink.
 func ParseThreadLink(dest string) (threadRef string, ok bool) {
-	raw := strings.TrimSpace(dest)
-	if raw == "" {
-		return "", false
-	}
-	lower := strings.ToLower(raw)
-
-	switch {
-	case strings.HasPrefix(lower, "nova://"):
-		return parseNovaHostThreadRef(raw[len("nova://"):])
-	case strings.HasPrefix(lower, "glitched-nova://"):
-		return parseNovaHostThreadRef(raw[len("glitched-nova://"):])
-	case strings.HasPrefix(lower, "thread://"):
-		return parseDirectThreadRef(raw[len("thread://"):])
-	case strings.HasPrefix(lower, "thread:"):
-		return parseDirectThreadRef(raw[len("thread:"):])
-	case strings.HasPrefix(lower, "conversation://"):
-		return parseDirectThreadRef(raw[len("conversation://"):])
-	default:
-		return "", false
-	}
-}
-
-func parseNovaHostThreadRef(rest string) (string, bool) {
-	rest = stripQueryAndFragment(rest)
-	slash := strings.IndexByte(rest, '/')
-	if slash < 0 {
-		return "", false
-	}
-	host := strings.ToLower(strings.TrimSpace(rest[:slash]))
-	if host != "thread" && host != "captain" {
-		return "", false
-	}
-	return parseDirectThreadRef(rest[slash+1:])
-}
-
-func parseDirectThreadRef(rest string) (string, bool) {
-	rest = stripQueryAndFragment(rest)
-	rest = strings.Trim(rest, "/")
-	if rest == "" {
-		return "", false
-	}
-	// Take the first path segment if trailing segments exist (e.g. thread/th-1/messages).
-	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-		rest = rest[:slash]
-	}
-	rest = strings.TrimSpace(rest)
-	if rest == "" || strings.ContainsAny(rest, " \t\r\n") {
-		return "", false
-	}
-	return rest, true
+	return protocol.ParseThreadLink(dest)
 }
 
 func stripQueryAndFragment(s string) string {

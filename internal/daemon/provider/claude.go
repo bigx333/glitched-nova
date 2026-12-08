@@ -1429,7 +1429,7 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 		"steer_id": entry.ID,
 		"message": map[string]any{
 			"role":    "user",
-			"content": buildClaudeUserContent(TurnInput{Text: entry.Text, Attachments: entry.Attachments}),
+			"content": buildClaudeUserContent(TurnInput{Text: text, Attachments: entry.Attachments}),
 		},
 	}
 	if err := s.writeJSON(payload); err != nil {
