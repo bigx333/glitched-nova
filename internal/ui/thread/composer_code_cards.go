@@ -136,8 +136,15 @@ func paintComposerCodeCards(pt *ui.Painter, cards []composerCodeCard, clip ui.Re
 // composerCodePicker is the cards' headers as the editor last painted
 // them, and the search of a block's open language list.
 type composerCodePicker struct {
-	heads *ui.Signal[[]composerCodeHead]
-	query *ui.Signal[string]
+	heads         *ui.Signal[[]composerCodeHead]
+	query         *ui.Signal[string]
+	searchFocused *ui.Signal[bool]
+}
+
+// typing reports the composer's editor or a code block's language search
+// focused, whose typing keys are theirs.
+func (cs *composerState) typing() bool {
+	return cs.editorFocused.Get() || cs.codePicker.searchFocused.Get()
 }
 
 // composerCodeHead is a card's header in view: its block, and its top in
@@ -243,14 +250,17 @@ func renderComposerCodeLanguagePicker(cs *composerState, doc *blockedit.Doc, btn
 		b, _ := block()
 		return filterComposerCodeLanguages(composerCodeLanguageItems(b.Lang), cs.codePicker.query.Get())
 	}
-	pick := func(lang string) {
+	dismiss := func() {
 		open.Set(false)
-		if b, ok := block(); ok && lang != composerCodeLanguageID(b.Lang) {
-			doc.SetLanguage(b, lang)
-		}
 		if cs.Editor.Valid() {
 			cs.Editor.Focus()
 		}
+	}
+	pick := func(lang string) {
+		if b, ok := block(); ok && lang != composerCodeLanguageID(b.Lang) {
+			doc.SetLanguage(b, lang)
+		}
+		dismiss()
 	}
 	ui.PopoverBase(btn, open, func(panel ui.Element) {
 		panel.Key(keyPrefix+"-code-lang-pop").
@@ -264,6 +274,16 @@ func renderComposerCodeLanguagePicker(cs *composerState, doc *blockedit.Doc, btn
 					}
 				})
 			search.Key(keyPrefix + "-code-lang-search").Label("Search languages").Style(style.Width(style.Fill))
+			// Escape goes back to the draft, as a language picked does.
+			search.OnKey(func(k ui.KeyEvent) bool {
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					dismiss()
+					return true
+				}
+				return false
+			})
+			ui.Watch(search.Focused, func(on, _ bool) { cs.codePicker.searchFocused.Set(on) })
+			ui.OnCleanup(func() { cs.codePicker.searchFocused.Set(false) })
 			ui.Current().Post(func() { search.Focus() })
 			ui.Dynamic(func() {
 				its := items()

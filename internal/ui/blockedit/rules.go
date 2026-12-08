@@ -34,9 +34,10 @@ func (d *Doc) key(key ui.Key, mods ui.Modifiers) bool {
 		return d.enterInCode(ps, b, start, end)
 	case key == ui.KeyEnter && mods == ui.Shift:
 		return d.openFence(ps, start, end)
-	case key == ui.KeyTab && (mods == 0 || mods == ui.Shift) && (inCode || start != end):
+	case key == ui.KeyTab && (mods == 0 || mods == ui.Shift) && (inCode || start != end && d.touchesCode(start, end)):
 		// A selection is never replaced by a tab: across blocks, its code
-		// lines indent and its prose stays.
+		// lines indent and its prose stays. Prose alone lets Tab move the
+		// focus.
 		d.indent(ps, start, end, mods == ui.Shift)
 		return true
 	case key == ui.KeyBackspace && mods == 0 && start == end:
@@ -56,6 +57,17 @@ func (d *Doc) key(key ui.Key, mods ui.Modifiers) bool {
 				e.FormatParagraphs(b.End+1, b.End+1, func(p *richtext.ParagraphStyle) { p.CodeBlock = false })
 				e.Select(b.End+1, b.End+1)
 			})
+			return true
+		}
+	}
+	return false
+}
+
+// touchesCode reports whether the selection from start to end holds a
+// code line, as indent finds them: one it ends at the start of is not.
+func (d *Doc) touchesCode(start, end int) bool {
+	for _, b := range d.Blocks() {
+		if b.Code && b.Start < end && start <= b.End {
 			return true
 		}
 	}

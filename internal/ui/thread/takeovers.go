@@ -163,7 +163,7 @@ var clarifyDigitKeys = [9]ui.Key{
 
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
-// composerFocused reports the composer's editor focused, whose typing the
+// composerFocused reports a composer text input focused, whose typing the
 // cards' letter, digit and Enter hotkeys leave to it. bind gets the
 // stack's state as it shows, for the composer to ask which card shows
 // (showsPermission).

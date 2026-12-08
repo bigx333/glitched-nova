@@ -2,6 +2,7 @@ package blockedit
 
 import (
 	"runtime"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -40,16 +41,42 @@ type Options struct {
 // focused element, and takes those it types (see OnKey).
 func Editor(d *Doc, o Options) ui.Element {
 	c := ui.Current()
+	// The selection as an edit finds it: richtext tells of an edit once it
+	// is made, and an event's edits run before what they wake.
+	type selection struct {
+		a, z    int
+		version uint64
+	}
+	ui.Watch(func() selection {
+		a, z := d.rt.Selection()
+		return selection{a, z, d.rt.Version()}
+	}, func(s, _ selection) {
+		d.cleared = -1
+		if start, end := min(s.a, s.z), max(s.a, s.z); d.clearsBlock(start, end) {
+			d.cleared = start
+		}
+	})
 	return richtext.EditorBase(d.rt, richtext.EditorOptions{
-		Label:        o.Label,
-		Placeholder:  o.Placeholder,
-		Font:         o.Font,
-		FontSize:     o.FontSize,
-		LineHeight:   o.LineHeight,
-		Theme:        o.Theme,
-		NoMarkdown:   true,
-		OnChange:     o.OnChange,
-		Spans:        o.Spans,
+		Label:       o.Label,
+		Placeholder: o.Placeholder,
+		Font:        o.Font,
+		FontSize:    o.FontSize,
+		LineHeight:  o.LineHeight,
+		Theme:       o.Theme,
+		NoMarkdown:  true,
+		OnChange: func() {
+			d.unwrapCleared()
+			if o.OnChange != nil {
+				o.OnChange()
+			}
+		},
+		Spans: func(p int, st richtext.ParagraphStyle, spans []ui.Span) []ui.Span {
+			d.noteSpans(p, spans)
+			if o.Spans != nil {
+				return o.Spans(p, st, spans)
+			}
+			return spans
+		},
 		SpansVersion: o.SpansVersion,
 		Space:        o.Space,
 		NoScrollbar:  o.NoScrollbar,
@@ -127,23 +154,29 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 	start, end := min(a, z), max(a, z)
 	switch name {
 	case "copy", "cut":
+		d.cleared = -1
 		if start == end {
 			return true
 		}
 		c.Clipboard().SetText(d.Fragment(start, end))
 		if name == "cut" {
+			clears := d.clearsBlock(start, end)
 			d.rt.Edit(func(e *richtext.Edit) {
 				e.Replace(start, end, richtext.Text{})
+				if clears {
+					formatParagraphs(e, start, start, func(s *richtext.ParagraphStyle) { s.CodeBlock = false })
+				}
 				e.Select(start, start)
 			})
 		}
 		return true
 	case "paste", "pasteAndMatchStyle":
+		d.cleared = -1
 		if o.OnPaste != nil && o.OnPaste() {
 			return true
 		}
 		if s := c.Clipboard().Text(); s != "" {
-			d.Paste(s, d.inOneCodeBlock(start, end))
+			d.Paste(s, d.inOneCodeBlock(start, end) && !d.clearsBlock(start, end))
 		}
 		return true
 	case "bold", "italic", "underline", "strikethrough", "code", "link", "bullets", "numbers", "tasks",
@@ -152,6 +185,31 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 		return true
 	}
 	return false
+}
+
+// Composing reports whether an input method composes in the editor, as
+// it last laid out the caret's paragraph.
+func (d *Doc) Composing() bool { return d.composing }
+
+// noteSpans notes from the spans of paragraph p, as the editor lays it
+// out, whether an input method composes there: richtext draws what is
+// composed in the caret's paragraph, not yet in the text, and tells no
+// one else of it.
+func (d *Doc) noteSpans(p int, spans []ui.Span) {
+	ui.Untrack(func() struct{} {
+		t := d.rt.Text()
+		_, caret := d.rt.Selection()
+		ps, pe := t.ParagraphRange(caret)
+		if t.Slice(0, ps).ParagraphCount()-1 != p {
+			return struct{}{}
+		}
+		n := 0
+		for _, s := range spans {
+			n += utf8.RuneCountInString(s.Text)
+		}
+		d.composing = n > pe-ps
+		return struct{}{}
+	})
 }
 
 // inOneCodeBlock reports whether the runes from start to end are in one

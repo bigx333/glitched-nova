@@ -51,11 +51,18 @@ type Doc struct {
 	serialized uint64
 	markdown   string
 	starts     []int
+
+	// cleared is where the selection starts while it holds a whole code
+	// block from its start, -1 else: the edit the editor makes of it next
+	// leaves prose there (unwrapCleared).
+	cleared int
+	// composing says an input method composes in the editor (noteSpans).
+	composing bool
 }
 
 // New returns a draft of markdown, as Restore reads it.
 func New(markdown string) *Doc {
-	d := &Doc{blockOf: map[string]string{}, info: map[string]codeInfo{}}
+	d := &Doc{blockOf: map[string]string{}, info: map[string]codeInfo{}, cleared: -1}
 	d.rt = richtext.NewDocument(d.textOf(markdown))
 	d.rt.IdentifyParagraphs(d.newID)
 	return d
@@ -569,6 +576,11 @@ func (d *Doc) Paste(markdown string, literal bool) {
 	tail := []rune(ps[pz].text)[end-ps[pz].start:]
 	headStyle, tailStyle := ps[pa].style, ps[pz].style
 	headStyle.ID, tailStyle.ID = "", ""
+	headBlock, tailBlock := d.ownerOf(ps, pa), d.ownerOf(ps, pz)
+	if d.clearsBlock(start, end) {
+		// The block the paste replaces whole is gone, its style with it.
+		headStyle, headBlock = richtext.ParagraphStyle{}, ""
+	}
 
 	var out []richtext.Paragraph
 	var blocks []string
@@ -576,12 +588,16 @@ func (d *Doc) Paste(markdown string, literal bool) {
 		out = append(out, richtext.Paragraph{Style: st, Runs: []richtext.Run{{Text: text}}})
 		blocks = append(blocks, block)
 	}
-	headBlock, tailBlock := d.ownerOf(ps, pa), d.ownerOf(ps, pz)
 	caret := ps[pa].start
 	for i, fp := range fps {
 		st, text, block := fp.style, fp.text, fragBlocks[i]
 		if i == 0 && !st.CodeBlock {
-			st, text, block = headStyle, string(head)+text, headBlock
+			// A quote pasted at a line's start keeps its quote, as on
+			// the lines after it.
+			if !st.Quote || len(head) > 0 || headStyle.CodeBlock {
+				st = headStyle
+			}
+			text, block = string(head)+text, headBlock
 		} else if i == 0 && len(head) > 0 {
 			add(headStyle, string(head), headBlock)
 			caret += len(head) + 1
@@ -600,6 +616,30 @@ func (d *Doc) Paste(markdown string, literal bool) {
 		add(st, text, block)
 	}
 	d.replace(ps[pa].start, ps[pz].end, richtext.TextOf(out...), blocks, caret)
+}
+
+// clearsBlock reports whether the runes from start to end hold a whole
+// code block from its start: what replaces them there is prose.
+func (d *Doc) clearsBlock(start, end int) bool {
+	b, ok := d.CodeBlockAt(start)
+	return ok && start < end && start == b.Start && end >= b.End
+}
+
+// unwrapCleared makes prose of the paragraphs an edit of the editor put
+// where a selection held a whole code block from its start: richtext
+// gives what replaces a selection its first paragraph's style. Undo and
+// redo put back what was, and are left as they are.
+func (d *Doc) unwrapCleared() {
+	at := d.cleared
+	d.cleared = -1
+	if at < 0 || at > d.rt.Text().Len() || d.rt.CanRedo() || !d.rt.Text().ParagraphStyleAt(at).CodeBlock {
+		return
+	}
+	a, c := d.rt.Selection()
+	d.rt.Edit(func(e *richtext.Edit) {
+		formatParagraphs(e, at, max(at, a, c), func(s *richtext.ParagraphStyle) { s.CodeBlock = false })
+		e.Select(a, c)
+	})
 }
 
 func paraIndex(ps []para, i int) int {

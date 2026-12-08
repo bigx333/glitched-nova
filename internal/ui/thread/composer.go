@@ -103,8 +103,9 @@ type composerState struct {
 	editor     composerEditor
 	codeHL     composerCodeHighlighter
 	codePicker composerCodePicker
-	// editorFocused follows the editor's focus, for window shortcuts on
-	// keys that type to keep off it (the Needs you card's hotkeys).
+	// editorFocused follows the editor's focus, and codePicker's
+	// searchFocused its language search's, for window shortcuts on keys
+	// that type to keep off them (the Needs you card's hotkeys).
 	editorFocused *ui.Signal[bool]
 	// takeovers is the state of the thread's Needs you stack, for
 	// Cmd+Enter to know whether a permission card shows.
@@ -164,6 +165,7 @@ func (cs *composerState) initSignals() {
 	if cs.codePicker.heads == nil {
 		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
 		cs.codePicker.query = ui.NewSignal("")
+		cs.codePicker.searchFocused = ui.NewSignal(false)
 	}
 	if cs.ProviderID == nil {
 		cs.ProviderID = ui.NewSignal("")
@@ -1528,8 +1530,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						return true
 					}
 					// Escape otherwise keeps the composer's focus, as it did
-					// before the window let go of an Escape nothing took.
-					return true
+					// before the window let go of an Escape nothing took;
+					// with modifiers it is the window's shortcut.
+					return mods == 0
 				}
 				if key != ui.KeyEnter {
 					return false
@@ -1542,6 +1545,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				// the default one, and Shift+Enter breaks the line.
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 				if mods == ui.Cmd {
+					// What an input method composes isn't the draft yet.
+					if doc.Composing() {
+						return true
+					}
 					// Cmd+Enter with nothing to send, or in the default mode
 					// while a permission card shows, goes on to the card's
 					// Allow (ui.Shortcut), as from main's text area.
@@ -1587,13 +1594,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					placeholder string
 					text, muted style.Color
 				}
-				// The placeholder last shown stays while there is a draft:
-				// a run ending under one doesn't make the editor anew.
+				// The placeholder last shown stays while there is a draft or
+				// a composition: a run ending under one doesn't make the
+				// editor anew, nor drop what an input method composes.
 				placeholder := ui.Untrack(placeholderFn)
 				ui.DynamicOn(func() editorKey {
 					p := pFn()
-					if doc.Document().Text().Len() == 0 {
-						placeholder = placeholderFn()
+					if ph := placeholderFn(); doc.Document().Text().Len() == 0 && !doc.Composing() {
+						placeholder = ph
 					}
 					return editorKey{placeholder: placeholder, text: p.Text, muted: placeholderColorFn()}
 				}, func(k editorKey) {
