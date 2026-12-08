@@ -200,7 +200,7 @@ func TestModelPickerEffortBorderBesideFullAccess(t *testing.T) {
 				// The gap's whole device pixels; the partly covered pixel at
 				// each end belongs to the button's own anti-aliased edge.
 				x0, x1 := int(math.Ceil(float64((m.X+m.W)*scale))), int(math.Floor(float64(p.X*scale)))
-				y0, y1 := int(m.Y*scale), int((m.Y+m.H)*scale)
+				y0, y1 := int(math.Floor(float64(m.Y*scale))), int(math.Ceil(float64((m.Y+m.H)*scale)))
 				midY := (y0 + y1) / 2
 				bgc := img.RGBAAt((x0+x1)/2, y0-2)
 				bg := [3]int{int(bgc.R), int(bgc.G), int(bgc.B)}
@@ -222,7 +222,9 @@ func TestModelPickerEffortBorderBesideFullAccess(t *testing.T) {
 				}
 
 				cx := (int(m.X*scale) + x0) / 2
-				if !painted(cx, y0) || !painted(cx, y1-1) {
+				topEdge := int(math.Floor(float64((m.Y + 0.5) * scale)))
+				botEdge := int(math.Floor(float64((m.Y + m.H - 0.5) * scale)))
+				if !painted(cx, topEdge) || !painted(cx, botEdge) {
 					t.Fatalf("effort border missing on the picker's top or bottom edge at x=%d", cx)
 				}
 				for _, y := range []int{y0 - 2, y0 - 1, y1, y1 + 1} {
