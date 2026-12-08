@@ -455,7 +455,17 @@ function measureHeight() {
           }
           var childBottom = rect.bottom - top;
           if ((overflowY === "visible" || overflowY === "") && child.scrollHeight > 0) {
-            var scrollBottom = (rect.top - top) + child.scrollHeight;
+            var clientH = child.clientHeight || 0;
+            var scrollBottom = 0;
+            if (clientH > 0) {
+              var extra = child.scrollHeight - clientH;
+              if (extra > 0) {
+                var scaleY = rect.height > 0 ? (rect.height / clientH) : 1;
+                scrollBottom = childBottom + extra * scaleY;
+              }
+            } else {
+              scrollBottom = (rect.top - top) + child.scrollHeight;
+            }
             if (scrollBottom > childBottom) childBottom = scrollBottom;
           }
           var bottom = childBottom + marginBottom + padBottom;

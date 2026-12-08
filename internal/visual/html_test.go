@@ -418,10 +418,12 @@ let bodyPaddingBottom = 0;
 let hiddenChildBottom = 900;
 
 let childScrollHeight = 0;
+let childClientHeight = 0;
 let childOverflowY = "visible";
 
 const visibleChild = {
   get scrollHeight() { return childScrollHeight; },
+  get clientHeight() { return childClientHeight; },
   getBoundingClientRect: () => ({ top: 0, bottom: childBottom, width: 500, height: childBottom }),
   _style: () => ({ display: "block", marginBottom: childMarginBottom + "px", overflowY: childOverflowY }),
 };
@@ -498,6 +500,27 @@ const withClippedOverflow = global.window.__novaPreviewMetrics().contentHeight;
 if (withClippedOverflow !== 200) {
   console.error("expected clipped overflow height 200, got", withClippedOverflow);
   process.exit(5);
+}
+
+// Transformed/scaled child (e.g. scale(0.5): clientHeight=400, scrollHeight=400, rect.height=200)
+// must NOT inflate to unscaled 400px.
+bodyOffsetHeight = 200;
+childBottom = 200;
+childClientHeight = 400;
+childScrollHeight = 400;
+childOverflowY = "visible";
+const scaledNoOverflow = global.window.__novaPreviewMetrics().contentHeight;
+if (scaledNoOverflow !== 200) {
+  console.error("expected scaled child height 200, got", scaledNoOverflow);
+  process.exit(6);
+}
+
+// Scaled child WITH extra visible overflow scales the overflow delta proportionally.
+childScrollHeight = 500; // +100 unscaled overflow -> +50 scaled
+const scaledWithOverflow = global.window.__novaPreviewMetrics().contentHeight;
+if (scaledWithOverflow !== 250) {
+  console.error("expected scaled child with overflow height 250, got", scaledWithOverflow);
+  process.exit(7);
 }
 `
 	cmdOut, err := exec.Command(nodePath, "-e", harness, bridgeJS).CombinedOutput()
