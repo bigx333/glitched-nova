@@ -300,6 +300,8 @@ type AppState struct {
 	ActiveHub    HubProfileView
 	SavedHubs    []HubProfileView
 	HubSwitching bool
+	// hubEpoch counts hub switches (HubEpoch).
+	hubEpoch int
 
 	// Synced Domain Caches
 	Projects  []protocol.Project
@@ -323,9 +325,8 @@ type AppState struct {
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
-	pendingChatQuotes map[string][]ChatQuote
-	// hubEpoch counts hub switches (HubEpoch).
-	hubEpoch                int
+	pendingChatQuotes       map[string][]ChatQuote
+	pendingShellCommands    map[shellCommandKey]string
 	PreviewURLs             map[string]string
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
@@ -1703,6 +1704,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.DismissedPromptSuggestions, id)
 	delete(s.Layouts, id)
 	delete(s.pendingChatQuotes, id)
+	s.clearPendingShellCommandsForThread(id)
 	s.forgetThreadUsage(id)
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
