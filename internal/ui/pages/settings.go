@@ -781,13 +781,13 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
-			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
+			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
 			pal,
 			func() {
 				prefSwitch(st, "set-auto-resume-limit", "Toggle Resume after usage limit resets", func() bool {
-					return boolPrefValue(st.Preferences.AutoResumeAfterLimit, false)
+					return st.Preferences.AutoResumeAfterLimitEnabled()
 				}, func(v bool) {
 					st.Preferences.AutoResumeAfterLimit = &v
 				})

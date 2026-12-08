@@ -175,20 +175,22 @@ func TestLimitBannerHiddenWhileFullButAllowed(t *testing.T) {
 
 func TestLimitBannerAutoResumeOnlyForPausedRun(t *testing.T) {
 	rejected := func(rl *protocol.ProviderRateLimits) { rl.Windows[0].Status = protocol.RateLimitStatusRejected }
-	on := true
+	off := false
 	for _, tc := range []struct {
-		name   string
-		status protocol.ThreadStatus
-		runErr string
-		want   bool
+		name       string
+		status     protocol.ThreadStatus
+		runErr     string
+		autoResume *bool
+		want       bool
 	}{
-		{"idle thread", protocol.ThreadStatusIdle, "", false},
-		{"run failed on the limit", protocol.ThreadStatusError, "Claude AI usage limit reached", true},
-		{"run failed otherwise", protocol.ThreadStatusError, "tool crashed: exit status 2", false},
-		{"run failed, no error text", protocol.ThreadStatusError, "", false},
+		{"idle thread", protocol.ThreadStatusIdle, "", nil, false},
+		{"run failed on the limit", protocol.ThreadStatusError, "Claude AI usage limit reached", nil, true},
+		{"run failed on the limit, auto-resume off", protocol.ThreadStatusError, "Claude AI usage limit reached", &off, false},
+		{"run failed otherwise", protocol.ThreadStatusError, "tool crashed: exit status 2", nil, false},
+		{"run failed, no error text", protocol.ThreadStatusError, "", nil, false},
 	} {
 		st, tt, _, tid := limitsFixture(t, "claude", claudeLimits(100, 30, rejected), func(th *protocol.Thread) { th.Status = tc.status })
-		st.Preferences.AutoResumeAfterLimit = &on
+		st.Preferences.AutoResumeAfterLimit = tc.autoResume
 		if tc.runErr != "" {
 			if st.ThreadErrors == nil {
 				st.ThreadErrors = map[string]string{}
