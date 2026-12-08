@@ -1,5 +1,3 @@
-//go:build !android && !ios
-
 package main
 
 import (
@@ -184,7 +182,7 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 	if err != nil {
 		return
 	}
-	gen := r.st.NextRosterGen()
+	gen, reqs := r.st.NextRosterGen(), r.st.RequestsSeq()
 	timeout := r.b.rosterCallTimeout
 	if timeout <= 0 {
 		timeout = rosterDefaultCallTimeout
@@ -193,7 +191,7 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 	// Captains without crew resolve at once; the apply also prunes rosters
 	// of Captains no longer listed.
 	empty, due := r.dueTargets(targets, time.Now())
-	r.apply(listed, empty, gen)
+	r.apply(listed, empty, gen, reqs)
 
 	// The sweep ends when its slots drain, not when every call returns: a
 	// call past rosterSlotHold keeps running on its own (the Captain stays in
@@ -207,7 +205,7 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 			defer free()
 			hold := time.AfterFunc(rosterSlotHold, free)
 			defer hold.Stop()
-			r.fetch(cli, t, listed, gen, bgen, timeout)
+			r.fetch(cli, t, listed, gen, reqs, bgen, timeout)
 		}(t)
 	}
 	for range rosterParallel {
@@ -217,8 +215,9 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 
 // fetch asks for t's roster, records the outcome and applies a success. If a
 // sweep skipped t meanwhile (stale), it asks once more with the latest
-// trigger's list; t stays in flight until the last call returns.
-func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol.Thread, gen, bgen uint64, timeout time.Duration) {
+// trigger's list; t stays in flight until the last call returns. reqs is
+// RequestsSeq taken with gen.
+func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol.Thread, gen, reqs, bgen uint64, timeout time.Duration) {
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		threads, err := r.b.listCrew(ctx, cli, t.id)
@@ -236,11 +235,11 @@ func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol
 		}
 		next, again := r.followUpLocked(t.id)
 		var nextListed []protocol.Thread
-		var nextGen uint64
+		var nextGen, nextReqs uint64
 		if again {
 			// The generation is taken with the list, under the lock, so a
 			// later trigger's sweep always gets a newer one.
-			nextListed, nextGen, bgen = listedThreads(r.lastTargets), r.st.NextRosterGen(), r.backoffGen
+			nextListed, nextGen, nextReqs, bgen = listedThreads(r.lastTargets), r.st.NextRosterGen(), r.st.RequestsSeq(), r.backoffGen
 		} else {
 			delete(r.inflight, t.id)
 		}
@@ -248,7 +247,7 @@ func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol
 		if err == nil {
 			// Each roster lands as soon as it arrives, so a slow host only
 			// delays its own Captains.
-			r.apply(listed, map[string][]protocol.Thread{t.id: threads}, gen)
+			r.apply(listed, map[string][]protocol.Thread{t.id: threads}, gen, reqs)
 		}
 		if !again {
 			return
@@ -256,7 +255,7 @@ func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol
 		if r.followUpHook != nil {
 			r.followUpHook()
 		}
-		t, listed, gen = next, nextListed, nextGen
+		t, listed, gen, reqs = next, nextListed, nextGen, nextReqs
 	}
 }
 
@@ -279,9 +278,9 @@ func (r *rosterSync) followUpLocked(id string) (rosterTarget, bool) {
 	return rosterTarget{}, false
 }
 
-func (r *rosterSync) apply(listed []protocol.Thread, fetched map[string][]protocol.Thread, gen uint64) {
+func (r *rosterSync) apply(listed []protocol.Thread, fetched map[string][]protocol.Thread, gen, reqs uint64) {
 	r.b.dispatchUI(r.st, func() {
-		r.st.ApplyCaptainRosters(listed, fetched, gen)
+		r.st.ApplyCaptainRosters(listed, fetched, gen, reqs)
 	})
 }
 

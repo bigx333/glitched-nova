@@ -260,6 +260,9 @@ type AppState struct {
 	// requestsChangedAt holds, per thread, the sequence of its last change.
 	requestsSeq       atomic.Uint64
 	requestsChangedAt map[string]uint64
+	// lastSnapshotToken is the token of the newest pending-request snapshot
+	// applied; an older one is dropped.
+	lastSnapshotToken uint64
 	// rosterApplied holds the generation of each Captain's applied roster;
 	// rosterMaxGen the newest applied fetch and rosterListed the Captains it
 	// listed; rosterFloor the generation at the last hub switch (older
@@ -2658,6 +2661,13 @@ func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message)
 // without dropping newly arrived DeltaRuntimeRequest items or resurrecting recently
 // resolved optimistic entries during racing CDC refreshes.
 func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol.RuntimeRequest, preserveMissingPending bool) {
+	s.reconcileRuntimeRequests(threadID, incoming, preserveMissingPending, true)
+}
+
+// reconcileRuntimeRequests is ReconcileRuntimeRequests; markChange records
+// the change so older snapshots leave the thread be (a snapshot passes false,
+// so it never blocks a newer snapshot).
+func (s *AppState) reconcileRuntimeRequests(threadID string, incoming []protocol.RuntimeRequest, preserveMissingPending, markChange bool) {
 	if threadID == "" {
 		return
 	}
@@ -2694,7 +2704,9 @@ func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol
 	}
 
 	s.ActiveRequests[threadID] = merged
-	s.noteRequestsChanged(threadID)
+	if markChange {
+		s.noteRequestsChanged(threadID)
+	}
 	s.syncThreadAttention(threadID)
 	s.Touch(DomainMessages, DomainThreads)
 }
@@ -2773,14 +2785,21 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 // list was fetched. Threads whose requests the hub no longer has pending,
 // e.g. ones a hub restart dismissed without an event, drop them so they stop
 // showing "Needs you"; threads whose requests changed after the fetch keep
-// their newer local state.
-func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest, token uint64) {
+// their newer local state. Threads on a host the hub could not ask
+// (failedHostIDs) or on a remote host not online keep their cached requests,
+// since the list holds nothing for them. A snapshot older than one already
+// applied is dropped.
+func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest, failedHostIDs []string, token uint64) {
+	if token < s.lastSnapshotToken {
+		return
+	}
+	s.lastSnapshotToken = token
 	grouped := make(map[string][]protocol.RuntimeRequest)
 	for _, req := range pending {
 		grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
 	}
 	for tid := range s.ActiveRequests {
-		if _, ok := grouped[tid]; !ok && len(s.PendingRequestsFor(tid)) > 0 {
+		if _, ok := grouped[tid]; !ok && len(s.PendingRequestsFor(tid)) > 0 && !s.hostUnreachable(s.threadHostID(tid), failedHostIDs) {
 			grouped[tid] = nil
 		}
 	}
@@ -2788,9 +2807,37 @@ func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest
 		if s.requestsChangedAt[tid] > token {
 			continue
 		}
-		s.ReconcileRuntimeRequests(tid, reqs, false)
+		s.reconcileRuntimeRequests(tid, reqs, false, false)
 	}
 	s.SyncPendingThreadFlags()
+}
+
+// threadHostID returns the host of any cached copy of threadID ("" if none).
+func (s *AppState) threadHostID(threadID string) string {
+	if th, ok := s.FindThread(threadID); ok {
+		return th.HostID
+	}
+	for _, roster := range s.CaptainRosters {
+		for _, th := range roster {
+			if th.ID == threadID {
+				return th.HostID
+			}
+		}
+	}
+	return ""
+}
+
+// hostUnreachable reports whether hostID is in failed or is a known remote
+// host that is not online.
+func (s *AppState) hostUnreachable(hostID string, failed []string) bool {
+	if hostID == "" {
+		return false
+	}
+	if slices.Contains(failed, hostID) {
+		return true
+	}
+	h, ok := s.HostByID(hostID)
+	return ok && s.IsRemoteHost(hostID) && h.Status != protocol.HostStatusOnline
 }
 
 func (s *AppState) noteRequestsChanged(threadID string) {

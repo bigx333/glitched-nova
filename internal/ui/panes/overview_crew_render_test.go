@@ -285,7 +285,7 @@ func TestOverviewCrewCardClearsWaitingOnAnswer(t *testing.T) {
 	be := &crewBackend{crew: []protocol.Thread{waiting}}
 	st, tid := crewCaptainState(be)
 	st.Captains = []protocol.Thread{st.Threads[0]}
-	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{tid: {waiting}}, st.NextRosterGen())
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{tid: {waiting}}, st.NextRosterGen(), st.RequestsSeq())
 	delta := func(status protocol.RuntimeRequestStatus) {
 		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
 			Kind: protocol.DeltaRuntimeRequest, ThreadID: waiting.ID,
@@ -319,7 +319,7 @@ func TestOverviewSkipsItsOwnCrewFetchWhenTheSharedRosterExists(t *testing.T) {
 	be := &crewBackend{crew: []protocol.Thread{crew}}
 	st, tid := crewCaptainState(be)
 	st.Captains = []protocol.Thread{st.Threads[0]}
-	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{tid: {crew}}, st.NextRosterGen())
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{tid: {crew}}, st.NextRosterGen(), st.RequestsSeq())
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)

@@ -787,6 +787,7 @@ type hydrateSnapshot struct {
 	pendingReqs         []protocol.RuntimeRequest
 	hasReqs             bool
 	reqsToken           uint64
+	reqsFailedHosts     []string
 	hosts               []protocol.Host
 	hasHosts            bool
 	sandboxProviders    []protocol.SandboxProviderInfo
@@ -1095,6 +1096,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		mu.Lock()
 		snap.pendingReqs = res.Requests
 		snap.reqsToken = token
+		snap.reqsFailedHosts = res.FailedHostIDs
 		snap.hasReqs = true
 		mu.Unlock()
 		return nil
@@ -1232,7 +1234,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsToken)
+			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
 			b.syncTray()

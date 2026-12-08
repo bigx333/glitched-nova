@@ -42,7 +42,7 @@ func captainRow(t *testing.T, capStatus protocol.ThreadStatus, roster, crewThrea
 		ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: capRowTitle, Status: capStatus,
 		CaptainMeta: &protocol.CaptainMeta{AvatarEmoji: capRowAvatar, CrewIDs: []string{"c1", "c2", "c3"}},
 	}}
-	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap-1": roster}, st.NextRosterGen())
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap-1": roster}, st.NextRosterGen(), st.RequestsSeq())
 	if mutate != nil {
 		mutate(st)
 	}
@@ -306,7 +306,7 @@ func TestCaptainRowWakesOnRosterApplyAndNeverFetchesWhileRendering(t *testing.T)
 
 	roster := idleRoster()
 	roster[1].Status = protocol.ThreadStatusWorking
-	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap-1": roster}, st.NextRosterGen())
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap-1": roster}, st.NextRosterGen(), st.RequestsSeq())
 	settleFrame(tt)
 	if got := capSubtitle(t, tt); got != "3 crew · 1 working" {
 		t.Fatalf("after roster apply subtitle = %q, want %q", got, "3 crew · 1 working")

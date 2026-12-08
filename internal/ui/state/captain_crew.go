@@ -81,8 +81,10 @@ func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread,
 // (absent from fetched) keeps its previous roster so crew status never blinks
 // out. A roster older than the one applied is ignored, and only the newest
 // fetch prunes Captains no longer listed. Fetches from before a hub switch
-// are dropped.
-func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[string][]protocol.Thread, gen uint64) {
+// are dropped. reqsToken is RequestsSeq taken with gen: a crew member whose
+// requests changed since (e.g. answered) keeps its local attention state
+// rather than the fetched one.
+func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[string][]protocol.Thread, gen, reqsToken uint64) {
 	if gen <= s.rosterFloor {
 		return
 	}
@@ -101,11 +103,17 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 	for id, r := range s.CaptainRosters {
 		next[id] = r
 	}
+	var changed []string
 	for id, r := range fetched {
 		// An older fetch only updates Captains the newest one still lists.
 		if gen >= s.rosterApplied[id] && s.rosterListed[id] {
 			next[id] = r
 			s.rosterApplied[id] = gen
+			for _, t := range r {
+				if s.requestsChangedAt[t.ID] > reqsToken {
+					changed = append(changed, t.ID)
+				}
+			}
 		}
 	}
 	if latest {
@@ -117,6 +125,9 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 		}
 	}
 	s.CaptainRosters = next
+	for _, id := range changed {
+		s.syncThreadAttention(id)
+	}
 	s.Touch(DomainThreads)
 }
 

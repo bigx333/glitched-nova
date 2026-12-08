@@ -55,16 +55,16 @@ func TestCrewWorkingOnlyWhileWorking(t *testing.T) {
 func TestApplyCaptainRostersKeepsRosterOnFailedFetch(t *testing.T) {
 	st := state.NewAppState(nil)
 	caps := []protocol.Thread{{ID: "a"}, {ID: "b"}}
-	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1"}}, "b": {{ID: "b1"}}}, st.NextRosterGen())
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1"}}, "b": {{ID: "b1"}}}, st.NextRosterGen(), st.RequestsSeq())
 	// b's fetch failed this round; a now has no crew; c was removed.
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}, {ID: "b"}}, map[string][]protocol.Thread{"a": nil}, st.NextRosterGen())
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}, {ID: "b"}}, map[string][]protocol.Thread{"a": nil}, st.NextRosterGen(), st.RequestsSeq())
 	if got := st.CaptainRosters["b"]; len(got) != 1 || got[0].ID != "b1" {
 		t.Fatalf("b roster = %+v, want kept", got)
 	}
 	if got, ok := st.CaptainRosters["a"]; !ok || len(got) != 0 {
 		t.Fatalf("a roster = %+v (present %v), want emptied", got, ok)
 	}
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, nil, st.NextRosterGen())
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, nil, st.NextRosterGen(), st.RequestsSeq())
 	if _, ok := st.CaptainRosters["b"]; ok {
 		t.Fatal("roster of a removed Captain was kept")
 	}
@@ -72,7 +72,7 @@ func TestApplyCaptainRostersKeepsRosterOnFailedFetch(t *testing.T) {
 
 func TestResetForHubSwitchDropsCaptainRosters(t *testing.T) {
 	st := state.NewAppState(nil)
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}}, st.NextRosterGen())
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}}, st.NextRosterGen(), st.RequestsSeq())
 	st.ResetForHubSwitch()
 	if len(st.CaptainRosters) != 0 {
 		t.Fatalf("rosters survived hub switch: %+v", st.CaptainRosters)
@@ -97,7 +97,7 @@ func TestPendingSnapshotKeepsRequestsNewerThanTheFetch(t *testing.T) {
 	token := st.RequestsSeq() // hydrate takes this, then calls request.list
 	pendingDelta(st, "live", "r-live", protocol.RequestStatusPending)
 
-	st.ApplyPendingRequestSnapshot(nil, token)
+	st.ApplyPendingRequestSnapshot(nil, nil, token)
 	if n := len(st.PendingRequestsFor("live")); n != 1 {
 		t.Fatalf("card that arrived after the fetch was dropped: pending=%d", n)
 	}
@@ -114,13 +114,13 @@ func TestApplyCaptainRostersIgnoresOlderGeneration(t *testing.T) {
 	st := state.NewAppState(nil)
 	caps := []protocol.Thread{{ID: "a"}}
 	older, newer := st.NextRosterGen(), st.NextRosterGen()
-	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1", Status: protocol.ThreadStatusIdle}}}, newer)
-	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1", Status: protocol.ThreadStatusWorking}}}, older)
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1", Status: protocol.ThreadStatusIdle}}}, newer, st.RequestsSeq())
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1", Status: protocol.ThreadStatusWorking}}}, older, st.RequestsSeq())
 	if got := st.CaptainRosters["a"]; len(got) != 1 || got[0].Status != protocol.ThreadStatusIdle {
 		t.Fatalf("older roster overwrote newer: %+v", got)
 	}
 	// An older fetch must not prune either.
-	st.ApplyCaptainRosters(nil, nil, older)
+	st.ApplyCaptainRosters(nil, nil, older, st.RequestsSeq())
 	if _, ok := st.CaptainRosters["a"]; !ok {
 		t.Fatal("older fetch pruned a newer roster")
 	}
@@ -131,7 +131,7 @@ func TestApplyCaptainRostersDropsFetchFromBeforeHubSwitch(t *testing.T) {
 	st := state.NewAppState(nil)
 	gen := st.NextRosterGen()
 	st.ResetForHubSwitch()
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}}, gen)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}}, gen, st.RequestsSeq())
 	if len(st.CaptainRosters) != 0 {
 		t.Fatalf("pre-switch roster applied: %+v", st.CaptainRosters)
 	}
@@ -144,12 +144,12 @@ func TestApplyCaptainRostersDoesNotResurrectAPrunedCaptain(t *testing.T) {
 	st := state.NewAppState(nil)
 	older := st.NextRosterGen() // sweep listing "gone"; its call is still out
 	newer := st.NextRosterGen()
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "gone"}}, map[string][]protocol.Thread{"gone": {{ID: "g0"}}}, older)
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "kept"}}, map[string][]protocol.Thread{"kept": nil}, newer)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "gone"}}, map[string][]protocol.Thread{"gone": {{ID: "g0"}}}, older, st.RequestsSeq())
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "kept"}}, map[string][]protocol.Thread{"kept": nil}, newer, st.RequestsSeq())
 	if _, ok := st.CaptainRosters["gone"]; ok {
 		t.Fatal("precondition: the newer sweep prunes the unlisted Captain")
 	}
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "gone"}}, map[string][]protocol.Thread{"gone": {{ID: "g1"}}}, older)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "gone"}}, map[string][]protocol.Thread{"gone": {{ID: "g1"}}}, older, st.RequestsSeq())
 	if r, ok := st.CaptainRosters["gone"]; ok {
 		t.Fatalf("pruned Captain's roster came back from an older sweep: %v", r)
 	}
@@ -162,9 +162,99 @@ func TestApplyCaptainRostersDropsALateFirstRosterForAnUnlistedCaptain(t *testing
 	st := state.NewAppState(nil)
 	older := st.NextRosterGen() // sweep A: first call for "new", hangs
 	newer := st.NextRosterGen() // sweep B: "new" no longer listed
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "kept"}}, map[string][]protocol.Thread{"kept": nil}, newer)
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "new"}, {ID: "kept"}}, map[string][]protocol.Thread{"new": {{ID: "n1"}}}, older)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "kept"}}, map[string][]protocol.Thread{"kept": nil}, newer, st.RequestsSeq())
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "new"}, {ID: "kept"}}, map[string][]protocol.Thread{"new": {{ID: "n1"}}}, older, st.RequestsSeq())
 	if r, ok := st.CaptainRosters["new"]; ok {
 		t.Fatalf("unlisted Captain's late first roster stored: %v", r)
+	}
+}
+
+// A hub-wide list holds nothing for a remote host the hub could not ask, so
+// a snapshot must not drop the cached cards of that host's threads.
+func TestPendingSnapshotKeepsRequestsOfUnreachableHosts(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Hosts = []protocol.Host{
+		{ID: "down", Status: protocol.HostStatusOffline, Enabled: true},
+		{ID: "flaky", Status: protocol.HostStatusOnline, Enabled: true},
+		{ID: "up", Status: protocol.HostStatusOnline, Enabled: true},
+	}
+	st.Threads = []protocol.Thread{{ID: "t-down", HostID: "down"}, {ID: "t-flaky", HostID: "flaky"}, {ID: "t-up", HostID: "up"}}
+	for _, tid := range []string{"t-down", "t-flaky", "t-up"} {
+		pendingDelta(st, tid, "r-"+tid, protocol.RequestStatusPending)
+	}
+
+	st.ApplyPendingRequestSnapshot(nil, []string{"flaky"}, st.RequestsSeq())
+
+	for _, tid := range []string{"t-down", "t-flaky"} {
+		if n := len(st.PendingRequestsFor(tid)); n != 1 {
+			t.Fatalf("%s: card on an unreachable host was dropped: pending=%d", tid, n)
+		}
+		if th, _ := st.FindThread(tid); !th.NeedsAttention {
+			t.Fatalf("%s lost needs-you: %+v", tid, *th)
+		}
+	}
+	if n := len(st.PendingRequestsFor("t-up")); n != 0 {
+		t.Fatalf("card the reachable host no longer has survived: pending=%d", n)
+	}
+}
+
+// Two hydrates can take the same token. Applying the first must not block
+// the second; a strictly older snapshot, or one predating a local answer,
+// must still be dropped.
+func TestPendingSnapshotOrdering(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "th"}}
+	req := protocol.RuntimeRequest{ID: "r1", ThreadID: "th", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash"}
+
+	token := st.RequestsSeq() // both hydrates start here
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token)
+	if n := len(st.PendingRequestsFor("th")); n != 1 {
+		t.Fatalf("first snapshot: pending=%d, want 1", n)
+	}
+	st.ApplyPendingRequestSnapshot(nil, nil, token)
+	if n := len(st.PendingRequestsFor("th")); n != 0 {
+		t.Fatalf("second same-token snapshot was blocked by the first: pending=%d", n)
+	}
+
+	// A local change after the snapshot fetch keeps its state.
+	pendingDelta(st, "th", "r2", protocol.RequestStatusPending)
+	older := token
+	newer := st.RequestsSeq()
+	st.ApplyPendingRequestSnapshot(nil, nil, newer)
+	if n := len(st.PendingRequestsFor("th")); n != 0 {
+		t.Fatalf("newer snapshot did not clear: pending=%d", n)
+	}
+	other := protocol.RuntimeRequest{ID: "r3", ThreadID: "other", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending}
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{other}, nil, older)
+	if n := len(st.PendingRequestsFor("other")); n != 0 {
+		t.Fatalf("older snapshot overwrote a newer one: pending=%d", n)
+	}
+
+	token = st.RequestsSeq()
+	st.NoteRequestsChanged("th") // in-app answer after the fetch began
+	st.ApplyPendingRequestSnapshot([]protocol.RuntimeRequest{req}, nil, token)
+	if n := len(st.PendingRequestsFor("th")); n != 0 {
+		t.Fatalf("snapshot from before a local answer restored the card: pending=%d", n)
+	}
+}
+
+// A roster fetched before the user answered a roster-only subagent must not
+// bring back its "Needs you" when it lands.
+func TestLateRosterDoesNotRestoreAnsweredAttention(t *testing.T) {
+	st := state.NewAppState(nil)
+	caps := []protocol.Thread{{ID: "cap"}}
+	waiting := protocol.Thread{ID: "sub", NeedsAttention: true, Status: protocol.ThreadStatusWaiting}
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"cap": {waiting}}, st.NextRosterGen(), st.RequestsSeq())
+	pendingDelta(st, "sub", "r1", protocol.RequestStatusPending)
+
+	gen, reqs := st.NextRosterGen(), st.RequestsSeq() // sweep starts; hub still says waiting
+	pendingDelta(st, "sub", "r1", protocol.RequestStatusResolved)
+	if got := st.CaptainRosters["cap"][0]; got.NeedsAttention {
+		t.Fatalf("precondition: answer clears the roster copy: %+v", got)
+	}
+
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"cap": {waiting}}, gen, reqs)
+	if got := st.CaptainRosters["cap"][0]; st.NeedsYou(got) {
+		t.Fatalf("late roster restored needs-you after the answer: %+v", got)
 	}
 }
