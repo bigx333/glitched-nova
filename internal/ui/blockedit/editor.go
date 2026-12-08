@@ -87,11 +87,15 @@ func Editor(d *Doc, o Options) ui.Element {
 	})
 }
 
+// macKeys says richtext reads keys as a Mac's (its platform.MacKeys,
+// which isn't public). A var for tests.
+var macKeys = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
+
 // formatShortcut reports whether a key is one of richtext's formatting
 // shortcuts, which a draft of prose and code has no use for: richtext's
 // own table (richtext/input.go shortcut), as it differs on a Mac.
 func formatShortcut(key ui.Key, mods ui.Modifiers) bool {
-	mac := runtime.GOOS == "darwin" || runtime.GOOS == "ios"
+	mac := macKeys
 	switch mods {
 	case ui.Cmd:
 		switch key {

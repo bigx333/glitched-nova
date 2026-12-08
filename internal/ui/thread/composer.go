@@ -106,10 +106,9 @@ type composerState struct {
 	// editorFocused follows the editor's focus, for window shortcuts on
 	// keys that type to keep off it (the Needs you card's hotkeys).
 	editorFocused *ui.Signal[bool]
-	// permissionShown counts the permission cards showing, whose Allow
-	// takes Cmd+Enter: a count, as one card going away may clean up after
-	// the next one shows.
-	permissionShown *ui.Signal[int]
+	// takeovers is the state of the thread's Needs you stack, for
+	// Cmd+Enter to know whether a permission card shows.
+	takeovers *takeoverUIState
 
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
@@ -161,9 +160,6 @@ func (cs *composerState) initSignals() {
 	}
 	if cs.editorFocused == nil {
 		cs.editorFocused = ui.NewSignal(false)
-	}
-	if cs.permissionShown == nil {
-		cs.permissionShown = ui.NewSignal(0)
 	}
 	if cs.codePicker.heads == nil {
 		cs.codePicker.heads = ui.NewSignalFunc[[]composerCodeHead](nil, nil)
@@ -1550,7 +1546,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					// while a permission card shows, goes on to the card's
 					// Allow (ui.Shortcut), as from main's text area.
 					if strings.TrimSpace(doc.Markdown()) == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 ||
-						!cmdEnterMode && cs.permissionShown.Peek() > 0 {
+						!cmdEnterMode && st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID)) {
 						return false
 					}
 					submit(doc.Markdown(), func() { cs.resetDraft("") })

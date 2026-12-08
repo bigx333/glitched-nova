@@ -1,7 +1,6 @@
 package blockedit
 
 import (
-	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -207,12 +206,32 @@ func typeKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key, text string) {
 	tt.KeyRelease(mods, key)
 }
 
+// formatKeyCases are rich text's formatting keys and a few it leaves,
+// kept or not on a Mac and elsewhere.
+var formatKeyCases = []struct {
+	mods            ui.Modifiers
+	key             ui.Key
+	keptMac, keptPC bool
+}{
+	{ui.Cmd, ui.KeyB, true, true},
+	{ui.Cmd, ui.KeyBracketLeft, true, true},
+	{ui.Cmd, ui.KeyE, true, true},
+	{ui.Cmd | ui.Shift, ui.KeyL, true, true},
+	{ui.Cmd | ui.Alt, ui.Key1, true, true},
+	{ui.Cmd | ui.Shift, ui.KeyBackslash, true, false},
+	{ui.Cmd | ui.Shift, ui.KeyBracketRight, true, false},
+	{ui.Cmd, ui.KeyL, false, true},
+	{ui.Cmd, ui.KeyR, false, true},
+	{ui.Cmd | ui.Shift, ui.KeyE, false, true},
+	{ui.Cmd | ui.Alt, ui.Key7, false, false},
+	{ui.Cmd | ui.Alt, ui.Key9, false, false},
+	{ui.Cmd, ui.KeyJ, false, false},
+}
+
 // The editor keeps from rich text only the formatting keys rich text
-// binds on this platform; the others go on to the window untouched.
+// binds on this platform, passing them to the window; the others go on
+// to the window untouched.
 func TestEditorKeepsOnlyRichTextFormattingKeys(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("rich text's table here is the Mac's")
-	}
 	d := New("x")
 	var window []string
 	tt := ui.NewTester(macRoot(func() {
@@ -223,28 +242,41 @@ func TestEditorKeepsOnlyRichTextFormattingKeys(t *testing.T) {
 	if err := tt.Click("Draft"); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []struct {
-		mods ui.Modifiers
-		key  ui.Key
-		kept bool
-	}{
-		{ui.Cmd, ui.KeyB, true}, {ui.Cmd, ui.KeyBracketLeft, true}, {ui.Cmd | ui.Shift, ui.KeyBackslash, true},
-		{ui.Cmd | ui.Alt, ui.Key1, true}, {ui.Cmd | ui.Shift, ui.KeyL, true},
-		{ui.Cmd, ui.KeyL, false}, {ui.Cmd, ui.KeyR, false}, {ui.Cmd | ui.Shift, ui.KeyE, false},
-		{ui.Cmd | ui.Alt, ui.Key7, false}, {ui.Cmd | ui.Alt, ui.Key9, false},
-	} {
+	for _, k := range formatKeyCases {
+		kept := k.keptPC
+		if macKeys {
+			kept = k.keptMac
+		}
 		keyLeft = false
 		window = nil
 		tt.Key(k.mods, k.key)
 		name := ui.ShortcutText(k.mods, k.key)
-		if k.kept && (keyLeft || len(window) != 1) {
+		if kept && (keyLeft || len(window) != 1) {
 			t.Errorf("%s: left %v, passed to the window %q; want kept and passed", name, keyLeft, window)
 		}
-		if !k.kept && (!keyLeft || len(window) != 0) {
+		if !kept && (!keyLeft || len(window) != 0) {
 			t.Errorf("%s: left %v, passed to the window %q; want left untouched", name, keyLeft, window)
 		}
 	}
 	if got := d.Markdown(); got != "x" {
 		t.Fatalf("formatting keys changed the draft: %q", got)
+	}
+}
+
+// formatShortcut follows rich text's table on either platform.
+func TestFormatShortcutTables(t *testing.T) {
+	was := macKeys
+	t.Cleanup(func() { macKeys = was })
+	for _, mac := range []bool{true, false} {
+		macKeys = mac
+		for _, k := range formatKeyCases {
+			want := k.keptPC
+			if mac {
+				want = k.keptMac
+			}
+			if got := formatShortcut(k.key, k.mods); got != want {
+				t.Errorf("mac %v: %s kept %v, want %v", mac, ui.ShortcutText(k.mods, k.key), got, want)
+			}
+		}
 	}
 }

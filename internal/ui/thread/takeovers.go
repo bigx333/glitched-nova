@@ -37,6 +37,30 @@ type takeoverUIState struct {
 	OtherInput ui.Element
 }
 
+// activeTakeover is the index of the card the stack shows of n pending
+// requests, idx as chosen.
+func activeTakeover(idx, n int) int {
+	if idx < 0 || idx >= n {
+		return 0
+	}
+	return idx
+}
+
+// showsPermission reports whether the stack shows a permission card of
+// pending, whose Allow takes Cmd+Enter: expanded, the active request one
+// the stack renders as a permission card. Asked as a key comes, it reads
+// the stack's state as it is.
+func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bool {
+	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
+		return false
+	}
+	switch pending[activeTakeover(ts.ActiveIndex.Peek(), len(pending))].Kind {
+	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
+		return false
+	}
+	return true
+}
+
 func newTakeoverUIState() *takeoverUIState {
 	return &takeoverUIState{
 		ActiveIndex:     ui.NewSignal(0),
@@ -140,9 +164,10 @@ var clarifyDigitKeys = [9]ui.Key{
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
 // composerFocused reports the composer's editor focused, whose typing the
-// cards' letter, digit and Enter hotkeys leave to it. permissionShown
-// counts the permission cards showing, their Cmd+Enter the card's.
-func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool, permissionShown *ui.Signal[int]) ui.Element {
+// cards' letter, digit and Enter hotkeys leave to it. bind gets the
+// stack's state as it shows, for the composer to ask which card shows
+// (showsPermission).
+func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool, bind func(*takeoverUIState)) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -153,6 +178,9 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
 		ts := newTakeoverUIState()
+		if bind != nil {
+			bind(ts)
+		}
 		container := ui.Column().Key("takeover-stack-"+threadID).
 			Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
 
@@ -178,10 +206,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				if len(pending) == 0 {
 					return takeoverViewKey{}
 				}
-				idx := ts.ActiveIndex.Get()
-				if idx < 0 || idx >= len(pending) {
-					idx = 0
-				}
+				idx := activeTakeover(ts.ActiveIndex.Get(), len(pending))
 				req := pending[idx]
 				return takeoverViewKey{
 					minimized: ts.Minimized.Get(),
@@ -230,11 +255,11 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				case protocol.RequestKindClarify:
 					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused)
 				case protocol.RequestKindPermission:
-					renderPermissionTakeover(st, ts, threadID, activeReq, permissionShown)
+					renderPermissionTakeover(st, ts, threadID, activeReq)
 				case protocol.RequestKindEnvRequest:
 					renderEnvRequestTakeover(st, ts, threadID, activeReq)
 				default:
-					renderPermissionTakeover(st, ts, threadID, activeReq, permissionShown)
+					renderPermissionTakeover(st, ts, threadID, activeReq)
 				}
 			})
 		})
@@ -751,7 +776,7 @@ func renderClarifyTakeover(
 
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
-func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, shown *ui.Signal[int]) {
+func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	p := theme.Current()
 
 	allowNow := func() {
@@ -783,11 +808,6 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	takeoverCard("perm-card-"+req.ID, func() {
 		// Cmd+Enter approves the active permission request.
 		ui.Shortcut(ui.Cmd, ui.KeyEnter, allowNow)
-		// The composer leaves Cmd+Enter to it while it shows.
-		if shown != nil {
-			ui.Watch(func() bool { return true }, func(bool, bool) { shown.Update(func(n int) int { return n + 1 }) })
-			ui.OnCleanup(func() { shown.Update(func(n int) int { return n - 1 }) })
-		}
 
 		title := req.Title
 		if title == "" {

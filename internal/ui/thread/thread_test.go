@@ -6129,4 +6129,26 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 		}
 		assertCleanHygiene(t, "ChatView", tt)
 	})
+
+	t.Run("ChatView_with_permission_card", func(t *testing.T) {
+		st := state.NewAppState(&mockBackend{})
+		st.Sound.SetMuted(true)
+		const tid = "th-hygiene-perm"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene permission", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+		st.ActiveRequests[tid] = []protocol.RuntimeRequest{
+			{ID: "req-p1", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow one", ToolName: "Bash", CreatedAt: now},
+			{ID: "req-p2", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow two", ToolName: "Bash", CreatedAt: now},
+		}
+		tt := ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			thread.ChatView(st, tid)
+		}, 1200, 800)
+		tt.Frame()
+		if err := tt.Click("Allow two"); err != nil {
+			t.Fatalf("switch card: %v", err)
+		}
+		tt.Frame()
+		assertCleanHygiene(t, "ChatView with a permission card", tt)
+	})
 }
