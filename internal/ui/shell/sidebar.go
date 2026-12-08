@@ -1347,7 +1347,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 							stepLbl = "Setting up…"
 						}
 						theme.Label(theme.Small, stepLbl, p.AccentInk).Style(style.SingleLine(true))
-					case needsAttention:
+					case captainNeedsYou:
 						theme.Label(theme.Small, attentionLabel, p.WarningInk).Style(style.SingleLine(true))
 					case isError:
 						sub := "Error · Click for options"
@@ -1355,6 +1355,9 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 							sub = "Error · " + summary
 						}
 						theme.Label(theme.Small, sub, p.DangerInk).Style(style.SingleLine(true))
+					case needsAttention:
+						// Crew-only needs-you ranks below the Captain's own error.
+						theme.Label(theme.Small, attentionLabel, p.WarningInk).Style(style.SingleLine(true))
 					case crewCount > 0:
 						theme.Label(theme.Small, captainCrewSubtitle(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusWorking:

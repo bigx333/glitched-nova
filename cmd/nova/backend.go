@@ -37,6 +37,13 @@ type clientBackend struct {
 	// UI state. UpdateSettings sends the whole AppPreferences, so it must not
 	// run until the state holds this hub's prefs, or it would overwrite them.
 	prefsClient *client.Client
+
+	// crewList fetches one Captain's roster; nil uses captain.crewList.
+	// Tests swap it to simulate slow or old hosts.
+	crewList func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error)
+	// rosterCallTimeout bounds each captain.crewList call (0: default).
+	rosterCallTimeout time.Duration
+	rosters           *rosterSync
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -749,7 +756,6 @@ type hydrateSnapshot struct {
 	hasTags       bool
 	captains      []protocol.Thread
 	hasCaptains   bool
-	rosters       map[string][]protocol.Thread
 	issues        []protocol.Issue
 	hasIssues     bool
 	issueStates   []protocol.IssueState
@@ -777,6 +783,7 @@ type hydrateSnapshot struct {
 	hasNotifs     bool
 	pendingReqs         []protocol.RuntimeRequest
 	hasReqs             bool
+	reqsToken           uint64
 	hosts               []protocol.Host
 	hasHosts            bool
 	sandboxProviders    []protocol.SandboxProviderInfo
@@ -886,10 +893,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if err != nil {
 			return err
 		}
-		rosters := fetchCaptainRosters(c, cli, res.Captains)
 		mu.Lock()
 		snap.captains = res.Captains
-		snap.rosters = rosters
 		snap.hasCaptains = true
 		mu.Unlock()
 		return nil
@@ -1063,12 +1068,15 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		// Changes after this point are newer than the snapshot.
+		token := st.RequestsSeq()
 		res, err := cli.RequestList(c, protocol.RequestListParams{Status: protocol.RequestStatusPending})
 		if err != nil {
 			return err
 		}
 		mu.Lock()
 		snap.pendingReqs = res.Requests
+		snap.reqsToken = token
 		snap.hasReqs = true
 		mu.Unlock()
 		return nil
@@ -1140,7 +1148,6 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.hasCaptains {
 			st.Captains = snap.captains
-			st.ApplyCaptainRosters(snap.captains, snap.rosters)
 		}
 		if snap.hasIssues {
 			st.Issues = snap.issues
@@ -1204,32 +1211,32 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			st.ApplyPendingRequestSnapshot(snap.pendingReqs)
+			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsToken)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
 			b.syncTray()
 		}
 	})
+	// Rosters follow in their own dispatch so a slow host never delays the
+	// first paint.
+	if snap.hasCaptains {
+		b.rosterSyncFor(st).trigger(snap.captains)
+	}
 
 	return nil
 }
 
-// fetchCaptainRosters loads each Captain's crew roster (captain.crewList),
-// which carries kind=subagent crew that thread.list leaves out, so the
-// sidebar can show every crew member's status. A Captain whose fetch fails
-// is left out of the result and keeps its previous roster.
-func fetchCaptainRosters(ctx context.Context, cli *client.Client, captains []protocol.Thread) map[string][]protocol.Thread {
-	out := make(map[string][]protocol.Thread, len(captains))
-	for _, c := range captains {
-		if c.Archived || c.CaptainMeta == nil || len(c.CaptainMeta.CrewIDs) == 0 {
-			out[c.ID] = nil
-			continue
-		}
-		if res, err := cli.CaptainCrewList(ctx, c.ID); err == nil && res != nil {
-			out[c.ID] = res.Threads
-		}
+// listCrew loads one Captain's crew roster (captain.crewList), which carries
+// kind=subagent crew that thread.list leaves out.
+func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
+	if b.crewList != nil {
+		return b.crewList(ctx, cli, captainID)
 	}
-	return out
+	res, err := cli.CaptainCrewList(ctx, captainID)
+	if err != nil {
+		return nil, err
+	}
+	return res.Threads, nil
 }
 
 // --- Realtime event stream + CDC targeted refresher ---
@@ -1541,6 +1548,10 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 		return
 	}
 	key := h.Table
+	if key == protocol.TableRuns {
+		// Both refresh threads + Captains (+ rosters); one pass covers both.
+		key = protocol.TableThreads
+	}
 	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages) {
 		key = h.Table + ":" + h.Scopes.ThreadID
 	}
@@ -1614,10 +1625,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			})
 		}
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
-			rosters := fetchCaptainRosters(ctx, cli, caps.Captains)
+			r.backend.rosterSyncFor(r.state).trigger(caps.Captains)
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Captains = caps.Captains
-				r.state.ApplyCaptainRosters(caps.Captains, rosters)
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})

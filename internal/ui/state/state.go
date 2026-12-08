@@ -239,6 +239,19 @@ type AppState struct {
 
 	idSeq atomic.Int64
 
+	// rosterGen numbers crew roster fetches (NextRosterGen).
+	rosterGen atomic.Uint64
+	// requestsSeq numbers runtime-request changes (RequestsSeq);
+	// requestsChangedAt holds, per thread, the sequence of its last change.
+	requestsSeq       atomic.Uint64
+	requestsChangedAt map[string]uint64
+	// rosterApplied holds the generation of each Captain's applied roster;
+	// rosterMaxGen the newest applied fetch; rosterFloor the generation at
+	// the last hub switch (older fetches belong to the previous hub).
+	rosterApplied map[string]uint64
+	rosterMaxGen  uint64
+	rosterFloor   uint64
+
 	// Appearance
 	DarkMode        bool
 	ThemeMode       string // "system" | "light" | "dark"
@@ -2615,6 +2628,7 @@ func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol
 	}
 
 	s.ActiveRequests[threadID] = merged
+	s.noteRequestsChanged(threadID)
 	s.syncThreadAttention(threadID)
 	s.Touch(DomainMessages, DomainThreads)
 }
@@ -2689,10 +2703,12 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 }
 
 // ApplyPendingRequestSnapshot replaces the pending runtime requests with the
-// hub's full pending list (hydrate). Threads whose requests the hub no longer
-// has pending, e.g. ones a hub restart dismissed without an event, drop them
-// so they stop showing "Needs you".
-func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest) {
+// hub's full pending list (hydrate). token is RequestsSeq taken before the
+// list was fetched. Threads whose requests the hub no longer has pending,
+// e.g. ones a hub restart dismissed without an event, drop them so they stop
+// showing "Needs you"; threads whose requests changed after the fetch keep
+// their newer local state.
+func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest, token uint64) {
 	grouped := make(map[string][]protocol.RuntimeRequest)
 	for _, req := range pending {
 		grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
@@ -2703,10 +2719,24 @@ func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest
 		}
 	}
 	for tid, reqs := range grouped {
+		if s.requestsChangedAt[tid] > token {
+			continue
+		}
 		s.ReconcileRuntimeRequests(tid, reqs, false)
 	}
 	s.SyncPendingThreadFlags()
 }
+
+func (s *AppState) noteRequestsChanged(threadID string) {
+	if s.requestsChangedAt == nil {
+		s.requestsChangedAt = make(map[string]uint64)
+	}
+	s.requestsChangedAt[threadID] = s.requestsSeq.Add(1)
+}
+
+// RequestsSeq returns the runtime-request change sequence. Safe from any
+// goroutine; take it before fetching a pending-request snapshot.
+func (s *AppState) RequestsSeq() uint64 { return s.requestsSeq.Load() }
 
 // NeedsYou reports whether th is waiting on the user: flagged by the hub,
 // waiting, or holding a pending card or permission request.
@@ -3459,6 +3489,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			reqs = append(reqs, req)
 		}
 		s.ActiveRequests[reqThreadID] = reqs
+		s.noteRequestsChanged(reqThreadID)
 		if req.Status == protocol.RequestStatusPending {
 			delete(s.PromptSuggestions, reqThreadID)
 		}

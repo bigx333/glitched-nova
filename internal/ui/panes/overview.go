@@ -626,10 +626,12 @@ func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *
 		if th.CaptainMeta != nil {
 			crewIDs = th.CaptainMeta.CrewIDs
 		}
-		// Until the pane's own roster fetch lands, use the shared one the sidebar reads.
-		roster := os.crew
-		if !os.crewLoaded {
-			roster = st.CaptainRosters[threadID]
+		// Prefer the shared roster the sidebar reads: answers and request
+		// deltas update it in place (UpdateThreadCopies). The pane's own fetch
+		// covers a Captain the shared sync hasn't reached yet.
+		roster, shared := st.CaptainRosters[threadID]
+		if !shared {
+			roster = os.crew
 		}
 		crew := mergeCaptainCrew(threadID, crewIDs, roster, st.Threads)
 		active := 0

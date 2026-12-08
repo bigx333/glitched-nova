@@ -76,18 +76,45 @@ func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread,
 	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
 }
 
-// ApplyCaptainRosters stores freshly fetched crew rosters. Captains no longer
-// listed are dropped; a Captain whose fetch failed (absent from fetched)
-// keeps its previous roster so crew status never blinks out on a bad fetch.
-func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[string][]protocol.Thread) {
-	next := make(map[string][]protocol.Thread, len(captains))
-	for _, c := range captains {
-		if r, ok := fetched[c.ID]; ok {
-			next[c.ID] = r
-		} else if r, ok := s.CaptainRosters[c.ID]; ok {
-			next[c.ID] = r
+// ApplyCaptainRosters stores crew rosters fetched at generation gen
+// (NextRosterGen, taken before fetching). A Captain whose fetch failed
+// (absent from fetched) keeps its previous roster so crew status never blinks
+// out. A roster older than the one applied is ignored, and only the newest
+// fetch prunes Captains no longer listed. Fetches from before a hub switch
+// are dropped.
+func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[string][]protocol.Thread, gen uint64) {
+	if gen <= s.rosterFloor {
+		return
+	}
+	if s.rosterApplied == nil {
+		s.rosterApplied = make(map[string]uint64)
+	}
+	next := make(map[string][]protocol.Thread, len(s.CaptainRosters)+len(fetched))
+	for id, r := range s.CaptainRosters {
+		next[id] = r
+	}
+	for id, r := range fetched {
+		if gen >= s.rosterApplied[id] {
+			next[id] = r
+			s.rosterApplied[id] = gen
+		}
+	}
+	if gen >= s.rosterMaxGen {
+		s.rosterMaxGen = gen
+		listed := make(map[string]bool, len(captains))
+		for _, c := range captains {
+			listed[c.ID] = true
+		}
+		for id := range next {
+			if !listed[id] {
+				delete(next, id)
+				delete(s.rosterApplied, id)
+			}
 		}
 	}
 	s.CaptainRosters = next
 	s.Touch(DomainThreads)
 }
+
+// NextRosterGen returns a new roster fetch generation. Safe from any goroutine.
+func (s *AppState) NextRosterGen() uint64 { return s.rosterGen.Add(1) }

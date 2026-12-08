@@ -55,16 +55,16 @@ func TestCrewWorkingOnlyWhileWorking(t *testing.T) {
 func TestApplyCaptainRostersKeepsRosterOnFailedFetch(t *testing.T) {
 	st := state.NewAppState(nil)
 	caps := []protocol.Thread{{ID: "a"}, {ID: "b"}}
-	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1"}}, "b": {{ID: "b1"}}})
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1"}}, "b": {{ID: "b1"}}}, st.NextRosterGen())
 	// b's fetch failed this round; a now has no crew; c was removed.
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}, {ID: "b"}}, map[string][]protocol.Thread{"a": nil})
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}, {ID: "b"}}, map[string][]protocol.Thread{"a": nil}, st.NextRosterGen())
 	if got := st.CaptainRosters["b"]; len(got) != 1 || got[0].ID != "b1" {
 		t.Fatalf("b roster = %+v, want kept", got)
 	}
 	if got, ok := st.CaptainRosters["a"]; !ok || len(got) != 0 {
 		t.Fatalf("a roster = %+v (present %v), want emptied", got, ok)
 	}
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, nil)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, nil, st.NextRosterGen())
 	if _, ok := st.CaptainRosters["b"]; ok {
 		t.Fatal("roster of a removed Captain was kept")
 	}
@@ -72,9 +72,67 @@ func TestApplyCaptainRostersKeepsRosterOnFailedFetch(t *testing.T) {
 
 func TestResetForHubSwitchDropsCaptainRosters(t *testing.T) {
 	st := state.NewAppState(nil)
-	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}})
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}}, st.NextRosterGen())
 	st.ResetForHubSwitch()
 	if len(st.CaptainRosters) != 0 {
 		t.Fatalf("rosters survived hub switch: %+v", st.CaptainRosters)
+	}
+}
+
+func pendingDelta(st *state.AppState, threadID, reqID string, status protocol.RuntimeRequestStatus) {
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaRuntimeRequest, ThreadID: threadID,
+		RuntimeRequest: &protocol.RuntimeRequestDelta{Request: protocol.RuntimeRequest{ID: reqID, ThreadID: threadID, Kind: protocol.RequestKindPermission, Status: status, Title: "Allow Bash"}},
+	}})
+}
+
+// A reconnect snapshot is fetched, then applied after other fetches finish.
+// A card that arrived in between must survive; one the hub dropped before
+// the fetch must go.
+func TestPendingSnapshotKeepsRequestsNewerThanTheFetch(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "stale"}, {ID: "live"}}
+	pendingDelta(st, "stale", "r-stale", protocol.RequestStatusPending)
+
+	token := st.RequestsSeq() // hydrate takes this, then calls request.list
+	pendingDelta(st, "live", "r-live", protocol.RequestStatusPending)
+
+	st.ApplyPendingRequestSnapshot(nil, token)
+	if n := len(st.PendingRequestsFor("live")); n != 1 {
+		t.Fatalf("card that arrived after the fetch was dropped: pending=%d", n)
+	}
+	if th, _ := st.FindThread("live"); !th.NeedsAttention || th.Status != protocol.ThreadStatusWaiting {
+		t.Fatalf("live thread lost needs-you: %+v", *th)
+	}
+	if n := len(st.PendingRequestsFor("stale")); n != 0 {
+		t.Fatalf("request the hub no longer has survived: pending=%d", n)
+	}
+}
+
+// An older roster fetch finishing late must not overwrite a newer one.
+func TestApplyCaptainRostersIgnoresOlderGeneration(t *testing.T) {
+	st := state.NewAppState(nil)
+	caps := []protocol.Thread{{ID: "a"}}
+	older, newer := st.NextRosterGen(), st.NextRosterGen()
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1", Status: protocol.ThreadStatusIdle}}}, newer)
+	st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"a": {{ID: "a1", Status: protocol.ThreadStatusWorking}}}, older)
+	if got := st.CaptainRosters["a"]; len(got) != 1 || got[0].Status != protocol.ThreadStatusIdle {
+		t.Fatalf("older roster overwrote newer: %+v", got)
+	}
+	// An older fetch must not prune either.
+	st.ApplyCaptainRosters(nil, nil, older)
+	if _, ok := st.CaptainRosters["a"]; !ok {
+		t.Fatal("older fetch pruned a newer roster")
+	}
+}
+
+// A fetch started against the previous hub must not land after a switch.
+func TestApplyCaptainRostersDropsFetchFromBeforeHubSwitch(t *testing.T) {
+	st := state.NewAppState(nil)
+	gen := st.NextRosterGen()
+	st.ResetForHubSwitch()
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "a"}}, map[string][]protocol.Thread{"a": {{ID: "a1"}}}, gen)
+	if len(st.CaptainRosters) != 0 {
+		t.Fatalf("pre-switch roster applied: %+v", st.CaptainRosters)
 	}
 }

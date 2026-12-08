@@ -1,6 +1,7 @@
 package shell_test
 
 import (
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -90,5 +91,16 @@ func TestThreadRowPendingCardShowsAndClears(t *testing.T) {
 	settleFrame(tt)
 	if tt.HasText("Approve migration plan") {
 		t.Fatalf("thread row still shows the answered card; texts=%q", tt.Texts())
+	}
+}
+
+// A failed Captain run outranks its crew's needs-you in the subtitle, as it
+// already does in the dot and tooltip.
+func TestCaptainRowErrorBeatsCrewNeedsYou(t *testing.T) {
+	_, tt, _, _ := captainRow(t, protocol.ThreadStatusError, waitingRoster(), nil, func(st *state.AppState) {
+		cardDelta(st, "c1", "req-c1", "Pick a base branch", protocol.RequestStatusPending)
+	})
+	if got := capSubtitle(t, tt); !strings.HasPrefix(got, "Error") {
+		t.Fatalf("subtitle = %q, want the Captain's error", got)
 	}
 }

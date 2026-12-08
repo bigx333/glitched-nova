@@ -273,3 +273,38 @@ func TestOverviewSubagentsHidesArchivedChildren(t *testing.T) {
 		}
 	}
 }
+
+// Answering a subagent crew member's card in the app updates the shared
+// roster copy (UpdateThreadCopies); the Overview crew card must show that
+// at once rather than its own fetched roster until the next refetch.
+func TestOverviewCrewCardClearsWaitingOnAnswer(t *testing.T) {
+	waiting := protocol.Thread{
+		ID: "thr_7d8674b9", Kind: protocol.ThreadKindSubagent, CaptainID: "thr_cap", ParentThreadID: "thr_cap",
+		Title: "OK-215: fix deferred minors (no push)", Status: protocol.ThreadStatusWaiting, NeedsAttention: true,
+	}
+	be := &crewBackend{crew: []protocol.Thread{waiting}}
+	st, tid := crewCaptainState(be)
+	st.Captains = []protocol.Thread{st.Threads[0]}
+	st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{tid: {waiting}}, st.NextRosterGen())
+	delta := func(status protocol.RuntimeRequestStatus) {
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRuntimeRequest, ThreadID: waiting.ID,
+			RuntimeRequest: &protocol.RuntimeRequestDelta{Request: protocol.RuntimeRequest{ID: "req-1", ThreadID: waiting.ID, Kind: protocol.RequestKindClarify, Status: status, Title: "Pick a base"}},
+		}})
+	}
+	delta(protocol.RequestStatusPending)
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	tt.SetDark(true)
+	pump(tt, func() bool { return tt.HasText(waiting.Title) && tt.HasText("waiting") })
+	if !tt.HasText("waiting") {
+		t.Fatalf("precondition: crew shown waiting; texts=%q", tt.Texts())
+	}
+
+	delta(protocol.RequestStatusResolved)
+	tt.Frame()
+	if tt.HasText("waiting") {
+		t.Fatalf("answered crew member still shown waiting; texts=%q", tt.Texts())
+	}
+}
