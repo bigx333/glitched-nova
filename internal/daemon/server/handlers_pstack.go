@@ -10,7 +10,6 @@ import (
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/runtime/workspace"
-	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/protocol"
 )
 
@@ -202,7 +201,6 @@ func (s *Server) handlePstackRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			if prefs.PstackEnabled != prevPrefs.PstackEnabled {
-				_ = skills.ClearOverlays(s.cfg.DataDir)
 				s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, "pstack", protocol.HintScopes{})
 			}
 			s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})

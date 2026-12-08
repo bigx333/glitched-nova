@@ -228,8 +228,8 @@ func TestGitHubReleaseInstallAndAtomicUpdatePreservesModels(t *testing.T) {
 	if !strings.Contains(st1.ModelsSheet, "/setup-pstack") {
 		t.Fatalf("expected default models.md to mention /setup-pstack, got %q", st1.ModelsSheet)
 	}
-	if _, err := os.Stat(skills.OverlayRunsDir(dataDir)); !os.IsNotExist(err) {
-		t.Fatalf("expected ClearOverlays to remove %s, err=%v", skills.OverlayRunsDir(dataDir), err)
+	if _, err := os.Stat(skills.OverlayRunsDir(dataDir)); err != nil {
+		t.Fatalf("expected active staged overlays at %s to stay intact during live install, err=%v", skills.OverlayRunsDir(dataDir), err)
 	}
 
 	// Customize models.md and verify it survives update.
@@ -641,8 +641,8 @@ func TestUninstallPreserveAndRemoveModels(t *testing.T) {
 	if st.ModelsSheet != customModels {
 		t.Fatalf("Uninstall(false) should preserve models.md, got %q", st.ModelsSheet)
 	}
-	if _, err := os.Stat(skills.OverlayRunsDir(dataDir)); !os.IsNotExist(err) {
-		t.Fatalf("expected Uninstall to clear overlays")
+	if _, err := os.Stat(skills.OverlayRunsDir(dataDir)); err != nil {
+		t.Fatalf("expected active staged overlays to stay intact during live Uninstall, err=%v", err)
 	}
 
 	// Re-install and Uninstall(true) removes models.md too.
@@ -882,5 +882,66 @@ func TestStaleDirsCleanupAndConcurrentInstalls(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatalf("concurrent install error: %v", err)
+	}
+}
+
+func TestInstall_AcceptsGitArchivePaxGlobalHeader(t *testing.T) {
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	if err := tw.WriteHeader(&tar.Header{
+		Typeflag:   tar.TypeXGlobalHeader,
+		PAXRecords: map[string]string{"comment": "a4a923f85e0aeaa2e160619c4cb675d9242add15"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range validPackEntries("nova-pstack-abc123/", "1.0.0", "") {
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     entry.name,
+			Typeflag: tar.TypeReg,
+			Size:     int64(len(entry.body)),
+			Mode:     0o644,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(entry.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "git-archive.tar.gz")
+	if err := os.WriteFile(tarPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(t.TempDir())
+	st, err := mgr.InstallOrUpdate(context.Background(), true, false, "", tarPath)
+	if err != nil {
+		t.Fatalf("expected git-archive tarball with pax_global_header to install cleanly: %v", err)
+	}
+	if !st.Installed || st.SkillCount < 1 {
+		t.Fatalf("expected installed skills after pax_global_header tarball, got %+v", st)
+	}
+}
+
+func TestRejectHTTPSDowngrade(t *testing.T) {
+	if err := checkNoHTTPSDowngrade("https://example.com/manifest.json", "http://example.com/pack.tar.gz"); err == nil {
+		t.Fatal("expected https->http manifest tarballUrl downgrade to fail")
+	}
+	if err := checkNoHTTPSDowngrade("https://example.com/manifest.json", "https://example.com/pack.tar.gz"); err != nil {
+		t.Fatalf("expected https->https manifest tarballUrl to succeed: %v", err)
+	}
+	if err := checkNoHTTPSDowngrade("http://127.0.0.1/manifest.json", "http://127.0.0.1/pack.tar.gz"); err != nil {
+		t.Fatalf("expected local http->http to succeed: %v", err)
+	}
+	prevReq, _ := http.NewRequest(http.MethodGet, "https://example.com/release", nil)
+	nextReq, _ := http.NewRequest(http.MethodGet, "http://example.com/pack.tar.gz", nil)
+	if err := rejectHTTPSDowngradeRedirect(nextReq, []*http.Request{prevReq}); err == nil {
+		t.Fatal("expected https->http redirect downgrade to fail")
 	}
 }

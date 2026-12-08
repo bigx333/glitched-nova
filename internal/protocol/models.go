@@ -1231,7 +1231,7 @@ type Skill struct {
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`
 	Description            string   `json:"description,omitempty"`
-	Scope                  string   `json:"scope"` // "global" | "project" | "drive" | "catalog"
+	Scope                  string   `json:"scope"` // "global" | "project" | "drive" | "catalog" | "pstack"
 	ProjectID              string   `json:"projectId,omitempty"`
 	SourcePath             string   `json:"sourcePath,omitempty"`
 	Globs                  []string `json:"globs,omitempty"`

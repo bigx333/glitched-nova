@@ -303,8 +303,8 @@ func TestServer_PstackRPCsSkillListContextPreviewAndProviderCapabilities(t *test
 	if cfgSt.Enabled {
 		t.Fatalf("expected Enabled=false")
 	}
-	if _, err := os.Stat(skills.OverlayRunsDir(dataDir)); !os.IsNotExist(err) {
-		t.Fatalf("expected ClearOverlays when toggling PstackEnabled, stat err=%v", err)
+	if _, err := os.Stat(dummyOverlay); err != nil {
+		t.Fatalf("expected active staged overlays to stay intact when toggling PstackEnabled, stat err=%v", err)
 	}
 	listReDisabled, err := fullCli.SkillList(ctx, protocol.SkillListParams{ProjectID: proj.ID})
 	if err != nil {

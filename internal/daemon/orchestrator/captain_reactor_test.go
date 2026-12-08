@@ -975,3 +975,69 @@ func TestEngine_DeliverAgentNotification_DirectStructuredPayload(t *testing.T) {
 		return len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted
 	}, "captain wake run did not complete")
 }
+
+func TestCaptainReactor_ForkedAndSideThreadsDoNotWakeRegularParent(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	childMock := provider.NewMockAdapter()
+	childMock.SetDriverID("mock-child")
+	parentMock := provider.NewMockAdapter()
+	parentMock.SetDriverID("mock-parent")
+	reg.Register(childMock)
+	reg.Register(parentMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(10 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	parent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "Main Thread",
+		ProviderID: "mock-parent",
+		ModelID:    "mock-sonnet",
+	})
+	forked, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:           protocol.ThreadKindThread,
+		ParentThreadID: parent.ID,
+		Title:          "Forked Thread",
+		ProviderID:     "mock-child",
+		ModelID:        "mock-sonnet",
+	})
+	side, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:           protocol.ThreadKindSideThread,
+		ParentThreadID: parent.ID,
+		Title:          "Side Thread",
+		ProviderID:     "mock-child",
+		ModelID:        "mock-sonnet",
+	})
+
+	for _, child := range []protocol.Thread{forked, side} {
+		if _, err := eng.SendMessage(ctx, "non-sub-"+string(child.Kind), protocol.MessageSendParams{
+			ThreadID: child.ID,
+			Text:     "Work",
+		}); err != nil {
+			t.Fatalf("child SendMessage: %v", err)
+		}
+		waitUntil(t, 3*time.Second, func() bool {
+			runs, _ := st.ListRuns(ctx, child.ID)
+			return len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted
+		}, "child run did not complete")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	runs, _ := st.ListRuns(ctx, parent.ID)
+	if len(runs) != 0 {
+		t.Fatalf("expected forked and side threads not to wake regular parent, got %d parent runs", len(runs))
+	}
+}

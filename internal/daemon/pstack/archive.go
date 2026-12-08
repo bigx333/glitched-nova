@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	maxArchiveFiles   = 2000
-	maxArchiveEntries = 4000
-	maxArchiveBytes   = 64 << 20 // 64 MiB uncompressed
+	maxArchiveFiles         = 2000
+	maxArchiveEntries       = 4000
+	maxArchiveBytes         = 64 << 20 // 64 MiB uncompressed
+	maxDecompressedTarBytes = maxArchiveBytes + (16 << 20)
 )
 
 var (
@@ -148,11 +149,15 @@ func extractTarGz(r io.Reader, dstDir string) error {
 	}
 	defer gzr.Close()
 
-	tr := tar.NewReader(gzr)
+	limited := &io.LimitedReader{R: gzr, N: maxDecompressedTarBytes + 1}
+	tr := tar.NewReader(limited)
 	var budget copyBudget
 
 	for {
 		hdr, err := tr.Next()
+		if limited.N <= 0 {
+			return fmt.Errorf("%w: decompressed tar stream exceeds %d bytes", errArchiveLimits, maxDecompressedTarBytes)
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -160,9 +165,13 @@ func extractTarGz(r io.Reader, dstDir string) error {
 			return fmt.Errorf("pstack: read tar archive: %w", err)
 		}
 
-		// Check entry type before trusting the path.
 		switch hdr.Typeflag {
 		case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+		case tar.TypeXGlobalHeader:
+			if err := budget.addEntry(); err != nil {
+				return err
+			}
+			continue
 		case tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
 			return fmt.Errorf("%w: %q (type %q)", errUnsafeLink, hdr.Name, hdr.Typeflag)
 		default:

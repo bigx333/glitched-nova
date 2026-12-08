@@ -68,11 +68,11 @@ func TestEnginePstackPromptSkillsAndSessionInvalidation(t *testing.T) {
 	engine, err := NewEngine(Config{
 		Store:    st,
 		Registry: provider.NewRegistry(claudeAdapter, codexAdapter),
+		Pstack:   mgr,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	engine.SetPstackManager(mgr)
 	defer func() { _ = engine.Shutdown(ctx) }()
 
 	projDir := t.TempDir()
@@ -233,5 +233,27 @@ func TestEnginePstackPromptSkillsAndSessionInvalidation(t *testing.T) {
 	}
 	if cs1 != cs2 {
 		t.Fatalf("expected non-Claude session to be reused when only effort changes")
+	}
+
+	// Forked user thread and side thread keep pstack SessionStart preamble.
+	for _, kind := range []protocol.ThreadKind{protocol.ThreadKindThread, protocol.ThreadKindSideThread} {
+		child, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+			ProjectID:      proj.ID,
+			ParentThreadID: rootThread.ID,
+			Kind:           kind,
+			Title:          "NonSubagent-" + string(kind),
+			ProviderID:     provider.ClaudeDriverID,
+			ModelID:        "mock-fast",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview, err := engine.BuildContextPreview(ctx, child.ID)
+		if err != nil {
+			t.Fatalf("BuildContextPreview(%s): %v", kind, err)
+		}
+		if !strings.Contains(preview.SystemPrompt, "Custom Pstack Preamble") {
+			t.Fatalf("expected %s thread with ParentThreadID to keep pstack preamble, got:\n%s", kind, preview.SystemPrompt)
+		}
 	}
 }

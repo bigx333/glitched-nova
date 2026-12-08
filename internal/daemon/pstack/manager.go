@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/cliupdate"
-	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/protocol"
 )
 
@@ -111,11 +110,14 @@ type Manager struct {
 // stale staging or rollback directories left by an interrupted install.
 func NewManager(dataDir string, opts ...Option) *Manager {
 	m := &Manager{
-		dataDir:    dataDir,
-		rootDir:    filepath.Join(dataDir, "pstack"),
-		cacheTTL:   DefaultCacheTTL,
-		httpClient: &http.Client{Timeout: 60 * time.Second},
-		now:        time.Now,
+		dataDir:  dataDir,
+		rootDir:  filepath.Join(dataDir, "pstack"),
+		cacheTTL: DefaultCacheTTL,
+		httpClient: &http.Client{
+			Timeout:       60 * time.Second,
+			CheckRedirect: rejectHTTPSDowngradeRedirect,
+		},
+		now: time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -148,9 +150,6 @@ func (m *Manager) effectiveAPIBase() string {
 	}
 	return DefaultAPIBase
 }
-
-// RootDir returns <dataDir>/pstack.
-func (m *Manager) RootDir() string { return m.rootDir }
 
 // PackDir returns <dataDir>/pstack/pack.
 func (m *Manager) PackDir() string { return m.packDir() }
@@ -433,13 +432,12 @@ func (m *Manager) InstallOrUpdate(ctx context.Context, enabled, autoUpdate bool,
 	if err := m.ensureDefaultModelsSheet(); err != nil {
 		return m.Status(enabled, autoUpdate, repo), err
 	}
-	_ = skills.ClearOverlays(m.dataDir)
 
 	return m.Status(enabled, autoUpdate, repo), nil
 }
 
 // Uninstall removes the installed pack directory (and models.md only when
-// removeModels is true) and clears staged skill overlays.
+// removeModels is true).
 func (m *Manager) Uninstall(removeModels bool) error {
 	m.installMu.Lock()
 	defer m.installMu.Unlock()
@@ -453,7 +451,6 @@ func (m *Manager) Uninstall(removeModels bool) error {
 	}
 	m.packMu.Unlock()
 
-	_ = skills.ClearOverlays(m.dataDir)
 	return err
 }
 
@@ -659,9 +656,37 @@ func (m *Manager) fetchManifestURL(ctx context.Context, rawURL string, requirePr
 		if err != nil {
 			return protocol.PstackManifest{}, err
 		}
+		if err := checkNoHTTPSDowngrade(rawURL, resolved); err != nil {
+			return protocol.PstackManifest{}, err
+		}
 		manifest.TarballURL = resolved
 	}
 	return manifest, nil
+}
+
+func rejectHTTPSDowngradeRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("pstack: stopped after 10 redirects")
+	}
+	if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("pstack: refused redirect downgrade from %s to %s", via[len(via)-1].URL.Scheme, req.URL.Scheme)
+	}
+	return nil
+}
+
+func checkNoHTTPSDowngrade(baseRaw, targetRaw string) error {
+	base, err := url.Parse(baseRaw)
+	if err != nil {
+		return err
+	}
+	target, err := url.Parse(targetRaw)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(base.Scheme, "https") && !strings.EqualFold(target.Scheme, "https") {
+		return fmt.Errorf("pstack: refused https-to-%s tarball URL downgrade: %s", target.Scheme, targetRaw)
+	}
+	return nil
 }
 
 func (m *Manager) httpGetJSON(ctx context.Context, endpoint, accept string) ([]byte, error) {

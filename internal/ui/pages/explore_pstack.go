@@ -81,12 +81,17 @@ func fetchPstackStatus(st *state.AppState, reportUnavailable bool) {
 	if st == nil || st.Backend == nil || st.Pstack.Loading {
 		return
 	}
+	backend := st.Backend
+	gen := st.Pstack.Gen
 	st.Pstack.Loading = true
 	st.Touch(state.DomainData)
 	var status protocol.PstackStatus
 	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPstackStatus, nil, &status)
+		return backend.Call(ctx, protocol.MethodPstackStatus, nil, &status)
 	}, func(err error) {
+		if st.Pstack.Gen != gen {
+			return
+		}
 		st.Pstack.Loading = false
 		if err != nil {
 			if !reportUnavailable && errors.Is(err, state.ErrBackendUnavailable) {
@@ -106,6 +111,8 @@ func setPstackConfig(st *state.AppState, params protocol.PstackSetConfigParams, 
 	if st == nil || st.Backend == nil || st.Pstack.ActionBusy {
 		return
 	}
+	backend := st.Backend
+	gen := st.Pstack.Gen
 	st.Pstack.ActionBusy = true
 	st.Pstack.Error = ""
 	st.Touch(state.DomainData)
@@ -113,15 +120,18 @@ func setPstackConfig(st *state.AppState, params protocol.PstackSetConfigParams, 
 	var listRes protocol.SkillListResult
 	var listOK bool
 	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodPstackSetConfig, params, &status); err != nil {
+		if err := backend.Call(ctx, protocol.MethodPstackSetConfig, params, &status); err != nil {
 			return err
 		}
-		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+		if lr, lerr := backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
 		}
 		return nil
 	}, func(err error) {
+		if st.Pstack.Gen != gen {
+			return
+		}
 		st.Pstack.ActionBusy = false
 		if err != nil {
 			st.Pstack.Error = err.Error()
@@ -160,6 +170,8 @@ func checkPstackUpdate(st *state.AppState, repo string) {
 	if st == nil || st.Backend == nil || st.Pstack.CheckBusy || st.Pstack.ActionBusy {
 		return
 	}
+	backend := st.Backend
+	gen := st.Pstack.Gen
 	st.Pstack.CheckBusy = true
 	st.Pstack.Error = ""
 	st.Touch(state.DomainData)
@@ -169,8 +181,11 @@ func checkPstackUpdate(st *state.AppState, repo string) {
 		Repo:  strings.TrimSpace(repo),
 	}
 	runRPCWithTimeout(st, 30*time.Second, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPstackCheckUpdate, params, &status)
+		return backend.Call(ctx, protocol.MethodPstackCheckUpdate, params, &status)
 	}, func(err error) {
+		if st.Pstack.Gen != gen {
+			return
+		}
 		st.Pstack.CheckBusy = false
 		if err != nil {
 			st.Pstack.Error = err.Error()
@@ -192,7 +207,10 @@ func installPstack(st *state.AppState, source, repo string) {
 	if st == nil || st.Backend == nil || st.Pstack.ActionBusy || st.Pstack.CheckBusy {
 		return
 	}
+	backend := st.Backend
+	gen := st.Pstack.Gen
 	st.Pstack.ActionBusy = true
+	st.Pstack.InstallBusy = true
 	st.Pstack.Error = ""
 	st.Touch(state.DomainData)
 	var status protocol.PstackStatus
@@ -203,16 +221,20 @@ func installPstack(st *state.AppState, source, repo string) {
 		Repo:   strings.TrimSpace(repo),
 	}
 	runRPCWithTimeout(st, 60*time.Second, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodPstackInstall, params, &status); err != nil {
+		if err := backend.Call(ctx, protocol.MethodPstackInstall, params, &status); err != nil {
 			return err
 		}
-		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+		if lr, lerr := backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
 		}
 		return nil
 	}, func(err error) {
+		if st.Pstack.Gen != gen {
+			return
+		}
 		st.Pstack.ActionBusy = false
+		st.Pstack.InstallBusy = false
 		if err != nil {
 			st.Pstack.Error = err.Error()
 			st.Touch(state.DomainData)
@@ -232,6 +254,8 @@ func uninstallPstack(st *state.AppState, removeModels bool) {
 	if st == nil || st.Backend == nil || st.Pstack.ActionBusy || st.Pstack.CheckBusy {
 		return
 	}
+	backend := st.Backend
+	gen := st.Pstack.Gen
 	st.Pstack.ActionBusy = true
 	st.Pstack.Error = ""
 	st.Touch(state.DomainData)
@@ -239,15 +263,18 @@ func uninstallPstack(st *state.AppState, removeModels bool) {
 	var listRes protocol.SkillListResult
 	var listOK bool
 	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodPstackUninstall, protocol.PstackUninstallParams{RemoveModels: removeModels}, &status); err != nil {
+		if err := backend.Call(ctx, protocol.MethodPstackUninstall, protocol.PstackUninstallParams{RemoveModels: removeModels}, &status); err != nil {
 			return err
 		}
-		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+		if lr, lerr := backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
 		}
 		return nil
 	}, func(err error) {
+		if st.Pstack.Gen != gen {
+			return
+		}
 		st.Pstack.ActionBusy = false
 		if err != nil {
 			st.Pstack.Error = err.Error()
@@ -268,13 +295,18 @@ func savePstackModels(st *state.AppState, content string, onSaved func(protocol.
 	if st == nil || st.Backend == nil || st.Pstack.SaveModelsBusy {
 		return
 	}
+	backend := st.Backend
+	gen := st.Pstack.Gen
 	st.Pstack.SaveModelsBusy = true
 	st.Pstack.Error = ""
 	st.Touch(state.DomainData)
 	var status protocol.PstackStatus
 	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPstackSaveModels, protocol.PstackSaveModelsParams{Content: content}, &status)
+		return backend.Call(ctx, protocol.MethodPstackSaveModels, protocol.PstackSaveModelsParams{Content: content}, &status)
 	}, func(err error) {
+		if st.Pstack.Gen != gen {
+			return
+		}
 		st.Pstack.SaveModelsBusy = false
 		if err != nil {
 			st.Pstack.Error = err.Error()
@@ -441,7 +473,7 @@ func renderExplorePstackTab(st *state.AppState, es *explorePageState, pal *ui.Me
 								installed       bool
 								updateAvailable bool
 								latestVersion   string
-								actionBusy      bool
+								installBusy     bool
 								busy            bool
 							}
 							ui.DynamicOn(func() installKey {
@@ -451,7 +483,7 @@ func renderExplorePstackTab(st *state.AppState, es *explorePageState, pal *ui.Me
 									installed:       s.Installed,
 									updateAvailable: s.UpdateAvailable,
 									latestVersion:   s.LatestVersion,
-									actionBusy:      st.Pstack.ActionBusy,
+									installBusy:     st.Pstack.InstallBusy,
 									busy:            st.Pstack.ActionBusy || st.Pstack.CheckBusy,
 								}
 							}, func(k installKey) {
@@ -459,7 +491,7 @@ func renderExplorePstackTab(st *state.AppState, es *explorePageState, pal *ui.Me
 									Installed:       k.installed,
 									UpdateAvailable: k.updateAvailable,
 									LatestVersion:   k.latestVersion,
-								}, k.actionBusy)
+								}, k.installBusy)
 								icon := "arrow.down.circle"
 								if k.installed && !k.updateAvailable {
 									icon = "arrow.clockwise"

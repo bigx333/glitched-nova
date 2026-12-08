@@ -736,7 +736,6 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		if prefs.PstackEnabled != prevPrefs.PstackEnabled {
-			_ = skills.ClearOverlays(s.cfg.DataDir)
 			s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, "pstack", protocol.HintScopes{})
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)

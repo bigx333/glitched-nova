@@ -187,6 +187,9 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 			es.pstackAutoLoadedHub = cur.hubID
 			es.pstackRepoSynced = false
 			es.pstackModelsSynced = false
+			if es.PstackSource != nil {
+				es.PstackSource.Set("")
+			}
 			if !st.Pstack.Loaded && !st.Pstack.Loading {
 				fetchPstackStatus(st, false)
 			}

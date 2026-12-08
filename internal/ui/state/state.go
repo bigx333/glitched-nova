@@ -225,11 +225,13 @@ type PendingLaunch struct {
 
 // PstackState tracks Nova's managed pstack bundle status and in-flight RPC actions.
 type PstackState struct {
+	Gen            uint64
 	Status         protocol.PstackStatus
 	Loaded         bool
 	Loading        bool
 	CheckBusy      bool
 	ActionBusy     bool
+	InstallBusy    bool
 	SaveModelsBusy bool
 	Error          string
 }

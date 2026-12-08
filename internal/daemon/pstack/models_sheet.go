@@ -18,6 +18,12 @@ const defaultModelsSheetTemplate = `# Nova pstack model sheet
 // SaveModelsSheet atomically writes content to <dataDir>/pstack/models.md with
 // 0600 permissions.
 func (m *Manager) SaveModelsSheet(content string) error {
+	m.packMu.Lock()
+	defer m.packMu.Unlock()
+	return m.saveModelsSheetLocked(content)
+}
+
+func (m *Manager) saveModelsSheetLocked(content string) error {
 	if err := os.MkdirAll(m.rootDir, 0o700); err != nil {
 		return err
 	}
@@ -25,13 +31,15 @@ func (m *Manager) SaveModelsSheet(content string) error {
 }
 
 func (m *Manager) ensureDefaultModelsSheet() error {
+	m.packMu.Lock()
+	defer m.packMu.Unlock()
 	p := m.ModelsPath()
 	if _, err := os.Stat(p); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return m.SaveModelsSheet(defaultModelsSheetTemplate)
+	return m.saveModelsSheetLocked(defaultModelsSheetTemplate)
 }
 
 func (m *Manager) readModelsSheet() string {

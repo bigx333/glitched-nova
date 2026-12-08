@@ -383,11 +383,6 @@ func NewEngine(cfg Config) (*Engine, error) {
 	return eng, nil
 }
 
-// SetPstackManager attaches a shared pstack.Manager to the Engine.
-func (e *Engine) SetPstackManager(m *pstack.Manager) {
-	e.pstack.Store(m)
-}
-
 func (e *Engine) pstackManager() *pstack.Manager {
 	return e.pstack.Load()
 }
@@ -5323,7 +5318,7 @@ func (e *Engine) formatSystemPrompt(
 		parts = append(parts, memBlock)
 	}
 	if mgr := e.pstackManager(); mgr != nil && prefs.PstackEnabled {
-		isSubagent := thread.ParentThreadID != "" && thread.Kind != protocol.ThreadKindCaptain
+		isSubagent := thread.Kind == protocol.ThreadKindSubagent || (thread.CaptainID != "" && thread.Kind != protocol.ThreadKindCaptain)
 		if pstackSection := mgr.BuildSystemPromptSection(true, isSubagent); pstackSection != "" {
 			parts = append(parts, pstackSection)
 		}

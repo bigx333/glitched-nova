@@ -861,6 +861,9 @@ func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol
 		return protocol.Thread{}, false, false
 	}
 	isCaptainWake := viaCaptainID || parent.Kind == protocol.ThreadKindCaptain
+	if !isCaptainWake && crew.Kind != protocol.ThreadKindSubagent {
+		return protocol.Thread{}, false, false
+	}
 	return parent, isCaptainWake, true
 }
 
