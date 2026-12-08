@@ -2734,3 +2734,153 @@ func TestSetThemeModeSwapsGlitchedPresetCard(t *testing.T) {
 		t.Fatalf("after SetThemeMode(dark): ActiveThemePresetID() = %q, want glitched-dark", got)
 	}
 }
+
+func TestUnifiedMachines(t *testing.T) {
+	localHub := state.HubProfileView{ID: "local", Name: "Local machine", Kind: "local", HostID: "mac-host-id"}
+	vpsHub := state.HubProfileView{ID: "hub-vps", Name: "prod-vps", Kind: "remote", Address: "https://vps.tail.ts.net:28480", HostID: "vps-host-id"}
+	boxHub := state.HubProfileView{ID: "hub-box", Name: "box", Kind: "remote", Address: "http://box.lan:28480"}
+	activeLocalHost := protocol.Host{ID: "local", Name: "mac", Kind: protocol.HostKindLocal, IsLocal: true, Platform: "darwin", Arch: "arm64", Version: "1.2.3"}
+	sandbox := protocol.Host{ID: "sb-1", Name: "sandbox", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{}}
+
+	byKey := func(entries []state.MachineEntry) map[string]state.MachineEntry {
+		out := make(map[string]state.MachineEntry, len(entries))
+		for _, e := range entries {
+			if _, dup := out[e.Key]; dup {
+				t.Fatalf("duplicate machine key %q in %+v", e.Key, entries)
+			}
+			out[e.Key] = e
+		}
+		return out
+	}
+
+	t.Run("local only", func(t *testing.T) {
+		st := state.NewAppState(nil)
+		st.ApplyHubProfiles([]state.HubProfileView{localHub}, "local")
+		st.Connection = state.ConnConnected
+		st.Hosts = []protocol.Host{activeLocalHost, sandbox}
+		got := state.UnifiedMachines(st)
+		if len(got) != 1 {
+			t.Fatalf("want only the local machine, got %+v", got)
+		}
+		e := got[0]
+		if e.Key != "local" || !e.IsLocal || !e.IsActiveHub || e.CanSetHub {
+			t.Fatalf("unexpected local entry: %+v", e)
+		}
+		if e.Platform != "darwin" || e.Arch != "arm64" || e.Version != "1.2.3" || e.Status != protocol.HostStatusOnline {
+			t.Fatalf("local entry not enriched from active hub host: %+v", e)
+		}
+	})
+
+	t.Run("remote hubs merge peers by host id and normalized address", func(t *testing.T) {
+		st := state.NewAppState(nil)
+		st.ApplyHubProfiles([]state.HubProfileView{localHub, vpsHub, boxHub}, "local")
+		st.Hosts = []protocol.Host{
+			activeLocalHost,
+			{ID: "vps-host-id", Name: "vps", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusOnline, HTTPURL: "https://vps.tail.ts.net:28480", LatencyMs: 12},
+			{ID: "peer-box", Name: "box peer", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportDirect, Status: protocol.HostStatusError, Address: "HTTP://Box.LAN:28480/", LastError: "boom"},
+			{ID: "ssh-1", Name: "ssh box", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH, SSH: &protocol.HostSSHConfig{Target: "me@ssh-box"}},
+			sandbox,
+		}
+		got := byKey(state.UnifiedMachines(st))
+		if len(got) != 4 {
+			t.Fatalf("want local + 2 hubs + 1 ssh peer, got %+v", got)
+		}
+		vps := got["hub:hub-vps"]
+		if vps.HostID != "vps-host-id" || vps.Host == nil || vps.Transport != protocol.HostTransportTailscale || vps.Status != protocol.HostStatusOnline || vps.LatencyMs != 12 || !vps.CanSetHub {
+			t.Fatalf("vps not merged by host id: %+v", vps)
+		}
+		box := got["hub:hub-box"]
+		if box.HostID != "peer-box" || box.LastError != "boom" || !box.CanSetHub {
+			t.Fatalf("box not merged by normalized address: %+v", box)
+		}
+		ssh := got["host:ssh-1"]
+		if ssh.HubID != "" || ssh.HostID != "ssh-1" || ssh.CanSetHub || ssh.Address != "me@ssh-box" {
+			t.Fatalf("ssh-only peer must not be switchable: %+v", ssh)
+		}
+		if local := got["local"]; !local.IsActiveHub || local.Host != nil {
+			t.Fatalf("active local hub must not merge a peer: %+v", local)
+		}
+	})
+
+	t.Run("unmatched direct peer is switchable", func(t *testing.T) {
+		st := state.NewAppState(nil)
+		st.ApplyHubProfiles([]state.HubProfileView{localHub}, "local")
+		st.Hosts = []protocol.Host{{ID: "peer-only", Name: "peer", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportDirect, HTTPURL: "http://peer:28480"}}
+		e := byKey(state.UnifiedMachines(st))["host:peer-only"]
+		if e.HubID != "" || !e.CanSetHub || e.Address != "http://peer:28480" {
+			t.Fatalf("unexpected peer-only entry: %+v", e)
+		}
+	})
+
+	t.Run("remote active hub enriches itself and merges paired local machine", func(t *testing.T) {
+		st := state.NewAppState(nil)
+		st.ApplyHubProfiles([]state.HubProfileView{localHub, vpsHub}, "hub-vps")
+		st.HubSwitching = true
+		st.Hosts = []protocol.Host{
+			{ID: "local", Kind: protocol.HostKindLocal, IsLocal: true, Platform: "linux", Arch: "amd64", Version: "9.9.9"},
+			{ID: "mac-host-id", Name: "MacBook", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusOnline, HTTPURL: "http://mac.tail.ts.net:28480", Platform: "darwin", Arch: "arm64"},
+		}
+		got := byKey(state.UnifiedMachines(st))
+		if len(got) != 2 {
+			t.Fatalf("want local + vps rows only, got %+v", got)
+		}
+		vps := got["hub:hub-vps"]
+		if !vps.IsActiveHub || vps.CanSetHub || vps.Platform != "linux" || vps.Version != "9.9.9" || vps.Status != protocol.HostStatusConnecting {
+			t.Fatalf("active remote hub not enriched from st.Hosts[local]: %+v", vps)
+		}
+		local := got["local"]
+		if local.IsActiveHub || !local.CanSetHub || local.HostID != "mac-host-id" || local.Platform != "darwin" || local.Transport != protocol.HostTransportTailscale || local.Address != "http://mac.tail.ts.net:28480" {
+			t.Fatalf("paired MacBook peer not merged onto local row: %+v", local)
+		}
+	})
+
+	t.Run("mobile remote only has no local row", func(t *testing.T) {
+		st := state.NewAppState(nil)
+		st.ApplyHubProfiles([]state.HubProfileView{vpsHub, boxHub}, "hub-box")
+		st.Connection = state.ConnDisconnected
+		got := state.UnifiedMachines(st)
+		if len(got) != 2 || got[0].IsLocal || got[1].IsLocal {
+			t.Fatalf("mobile must not synthesize a local machine: %+v", got)
+		}
+		m := byKey(got)
+		if !m["hub:hub-box"].IsActiveHub || m["hub:hub-box"].Status != protocol.HostStatusOffline || !m["hub:hub-vps"].CanSetHub {
+			t.Fatalf("unexpected mobile machines: %+v", got)
+		}
+	})
+	t.Run("distinct hostIDs and distinct proxy paths never merge", func(t *testing.T) {
+		st := state.NewAppState(nil)
+		st.ApplyHubProfiles([]state.HubProfileView{
+			localHub,
+			{ID: "hub-a", Name: "Proxy A", Kind: "remote", Address: "https://proxy.example.com/nova-a", HostID: "daemon-a"},
+		}, "local")
+		st.Hosts = []protocol.Host{
+			{ID: "daemon-b", Name: "Proxy B", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportDirect, HTTPURL: "https://proxy.example.com/nova-b"},
+			{ID: "daemon-c", Name: "Different ID Same Addr", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportDirect, HTTPURL: "https://proxy.example.com/nova-a"},
+		}
+		got := byKey(state.UnifiedMachines(st))
+		if len(got) != 4 {
+			t.Fatalf("expected 4 distinct rows (local + hub-a + daemon-b + daemon-c), got %+v", got)
+		}
+		if got["hub:hub-a"].HostID != "" {
+			t.Fatalf("hub-a must not merge with daemon-b or daemon-c: %+v", got["hub:hub-a"])
+		}
+	})
+}
+
+func TestNormalizeMachineAddress(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://VPS.tail.ts.net:28480/":            "vps.tail.ts.net:28480",
+		"vps.tail.ts.net:28480":                     "vps.tail.ts.net:28480",
+		"ws://100.64.0.1:28480/ws?x=1":              "100.64.0.1:28480",
+		"https://proxy.example.com/nova-a/":         "proxy.example.com/nova-a",
+		"wss://proxy.example.com/nova-a/ws?token=x": "proxy.example.com/nova-a",
+		"https://PROXY.example.com/Nova":            "proxy.example.com/Nova",
+		"https://proxy.example.com/nova":            "proxy.example.com/nova",
+		"https://proxy.example.com/nova-b":          "proxy.example.com/nova-b",
+		"  ":                                        "",
+	} {
+		if got := state.NormalizeMachineAddress(raw); got != want {
+			t.Errorf("NormalizeMachineAddress(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
