@@ -685,6 +685,7 @@ func (ab *AgentBrowser) navigate(ctx context.Context, args browserToolArgs) (str
 			return err
 		}
 		t.floatClosed = false
+		ab.mgr.raiseFloat(t)
 		switch {
 		case u != "" && !openedFresh:
 			ab.mgr.navigateBrowserTab(ab.st, t, u)

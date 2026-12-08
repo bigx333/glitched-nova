@@ -3,6 +3,7 @@ package panes
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -42,7 +43,7 @@ func (m *Manager) floatingTab(st *state.AppState, threadID string) *browserTab {
 	if st == nil {
 		return nil
 	}
-	bt := m.threadPage(threadID)
+	bt := m.threadPage(st, threadID)
 	if bt == nil || bt.page == nil || bt.floatClosed || m.isBrowserTabVisible(st, bt) ||
 		!bt.floatOpened && !st.Preferences.AutoShowFloatingBrowserEnabled() {
 		return nil
@@ -51,19 +52,31 @@ func (m *Manager) floatingTab(st *state.AppState, threadID string) *browserTab {
 }
 
 // threadPage is the page threadID's floating browser and header toggle
-// are about: the tab its agent used last of those it leases, else the
-// newest the user floated (browserTab.userFloat), or nil. On the view's
-// thread.
-func (m *Manager) threadPage(threadID string) *browserTab {
+// are about: the tab its agent used last of those it leases, else the one
+// the user floated last (userFloatTab), or nil. The user's float wins
+// while a pane shows the leased tab, or when floated after the agent last
+// brought its tab forward (browserTab.floatSeq). On the view's thread.
+func (m *Manager) threadPage(st *state.AppState, threadID string) *browserTab {
 	if threadID == "" {
 		return nil
 	}
+	floated := m.userFloatTab(threadID)
 	if keeper := m.getKeeper(); keeper != nil {
-		if bt := keeper.threadTab(threadID); bt != nil {
+		if bt := keeper.threadTab(threadID); bt != nil &&
+			(floated == nil || bt.floatSeq > floated.floatSeq && !m.isBrowserTabVisible(st, bt)) {
 			return bt
 		}
 	}
-	return m.userFloatTab(threadID)
+	return floated
+}
+
+// raiseFloat makes bt the newest page put forward for its thread's float
+// (browserTab.floatSeq). On the view's thread.
+func (m *Manager) raiseFloat(bt *browserTab) {
+	m.mu.Lock()
+	m.lastFloatSeq++
+	bt.floatSeq = m.lastFloatSeq
+	m.mu.Unlock()
 }
 
 // paneTabOf is threadID's newest tab a pane of its layout holds, one it
@@ -86,16 +99,17 @@ func (m *Manager) paneTabOf(st *state.AppState, threadID string) *browserTab {
 	return held
 }
 
-// userFloatTab is the newest tab of threadID the user floated, or nil.
+// userFloatTab is the tab of threadID the user floated last, or nil.
 func (m *Manager) userFloatTab(threadID string) *browserTab {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for i := len(m.browserOrder) - 1; i >= 0; i-- {
-		if bt := m.browserOrder[i]; bt.threadID == threadID && bt.userFloat {
-			return bt
+	var last *browserTab
+	for _, bt := range m.browserOrder {
+		if bt.threadID == threadID && bt.userFloat && (last == nil || bt.floatSeq >= last.floatSeq) {
+			last = bt
 		}
 	}
-	return nil
+	return last
 }
 
 // floatState is how a browserTab's page stands toward its thread's
@@ -112,6 +126,9 @@ type floatState struct {
 	// header toggle) or popped it out of its pane; detached, it lives on,
 	// lease or not, until it is docked or its thread goes.
 	userFloat bool
+	// floatSeq orders the pages put forward for the float: the user
+	// floated or popped it out, or its agent navigated it (raiseFloat).
+	floatSeq uint64
 	// warm: a screenshot needs the page placed once, unseen, to give it a
 	// size (RenderBrowserHost).
 	warm bool
@@ -624,7 +641,8 @@ func (m *Manager) dragFloat(threadID string, el ui.Element, edges floatEdges, sh
 
 // RenderBrowserHost renders, at the window's root, what browser pages
 // need beyond their panes. It places, unseen, a page a screenshot needs
-// laid out (browserTab.warm). As a thread with tabs is archived it ends
+// laid out (browserTab.warm), unless a pane or the float shows it
+// (pageOnScreen). As a thread with tabs is archived it ends
 // the thread's leases and closes its detached pages, once: pages under
 // its panes stay, and an agent that works on in the archived thread keeps
 // the pages it opens after. Run once, in the view.
@@ -638,22 +656,21 @@ func (m *Manager) RenderBrowserHost(st *state.AppState) {
 			m.noteArchived(st, tabs)
 		})
 	}
+	warmTabs := func() []*browserTab {
+		tabs, _ := m.browserTabsSnapshot()
+		return slices.DeleteFunc(tabs, func(bt *browserTab) bool {
+			return !bt.warm || bt.page == nil || m.pageOnScreen(st, bt)
+		})
+	}
 	ui.DynamicOn(func() string {
 		_ = m.floatSig().Get()
-		tabs, _ := m.browserTabsSnapshot()
 		var keys []string
-		for _, bt := range tabs {
-			if bt.warm && bt.page != nil {
-				keys = append(keys, bt.key)
-			}
+		for _, bt := range warmTabs() {
+			keys = append(keys, bt.key)
 		}
 		return strings.Join(keys, "\n")
 	}, func(string) {
-		tabs, _ := m.browserTabsSnapshot()
-		for _, bt := range tabs {
-			if !bt.warm || bt.page == nil {
-				continue
-			}
+		for _, bt := range warmTabs() {
 			ui.Box().Key("browser-warm-"+bt.key).
 				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1), s.Overflow(s.Clip), s.Opacity(0)).
 				Children(func() {
@@ -661,6 +678,19 @@ func (m *Manager) RenderBrowserHost(st *state.AppState) {
 				})
 		}
 	})
+}
+
+// pageOnScreen reports whether the window shows bt's page: a pane of the
+// routed thread or its float. Read in a binding, it follows both.
+func (m *Manager) pageOnScreen(st *state.AppState, bt *browserTab) bool {
+	if st == nil {
+		return false
+	}
+	if k := m.floatKeyOf(st); k.bt == bt {
+		return true
+	}
+	route := st.ActiveRoute()
+	return route.Kind == state.RouteThread && route.ID == bt.threadID && m.isBrowserTabVisible(st, bt)
 }
 
 // noteArchived cleans up after each thread with tabs that turned archived
@@ -784,7 +814,7 @@ func (m *Manager) BrowserToggle(st *state.AppState, threadID string) (state.Brow
 	}
 	_ = m.floatSig().Get()
 	_ = st.Track(state.DomainTiles, state.DomainData)
-	bt := m.threadPage(threadID)
+	bt := m.threadPage(st, threadID)
 	switch {
 	case (bt == nil || bt.page == nil) && m.paneTabOf(st, threadID) != nil:
 		// A Browser pane of the thread no agent leases nor the user
@@ -827,6 +857,7 @@ func (m *Manager) openFloatingBrowser(st *state.AppState, threadID string) *brow
 	m.browserOrder = append(m.browserOrder, bt)
 	m.activeBrowserID = id
 	m.mu.Unlock()
+	m.raiseFloat(bt)
 	if m.ensureBrowserPage(st, bt) == nil {
 		m.closeKey(bt.key)
 		m.setActiveBrowserID(prevActive)

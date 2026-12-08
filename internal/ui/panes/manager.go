@@ -66,6 +66,8 @@ type Manager struct {
 	nextBrowserTabID int
 	browserOrder     []*browserTab
 	activeBrowserID  int
+	// lastFloatSeq is the newest browserTab.floatSeq (raiseFloat).
+	lastFloatSeq uint64
 	// keeper holds browser pages past their pane tabs: the agent browser's
 	// leases. Nil keeps none.
 	keeper pageKeeper

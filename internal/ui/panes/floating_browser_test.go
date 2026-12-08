@@ -1959,3 +1959,88 @@ func TestFailedLeasedPaneGlobeInPane(t *testing.T) {
 		t.Fatalf("a leased pane whose page failed: globe %v, want InPane, inert", mode)
 	}
 }
+
+// TestPopOutShowsPoppedPageWhileLeasedTabDocked: with the agent's leased
+// tab docked in a pane, popping out another tab shows that tab's page in
+// the float, rather than taking it out of its pane to show nothing.
+func TestPopOutShowsPoppedPageWhileLeasedTabDocked(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.mustCall(t, threadA, "browser_tabs", map[string]any{"action": "new", "url": "http://agent.example/"})
+	leaf, _, _ := browserPaneTab(r.st, threadA)
+	user := state.PaneTab{Kind: state.PaneBrowser, Title: "User page", Path: "http://user.example/", Closable: true}
+	user.ID = r.st.OpenPaneTab(threadA, leaf, user)
+	pane := r.paneRig(t, user, leaf)
+	if !pane.HasText("FakePage: http://user.example/") {
+		t.Fatal("the user's page never showed in its pane")
+	}
+	if err := pane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tab := range r.st.LayoutForThread(threadA).Root.FindNode(leaf).Tabs {
+		if tab.ID == user.ID {
+			t.Fatal("the popped-out page stayed in its pane")
+		}
+	}
+	tt, _ := r.chatRig(t)
+	if !tt.HasText("FakePage: http://user.example/") {
+		t.Fatalf("the popped-out page left its pane but the float doesn't show it; rendered %q", tt.Texts())
+	}
+}
+
+// TestPopOutShowsLastPoppedPage: of two pages popped out, the float shows
+// the one popped out last, whichever was made first.
+func TestPopOutShowsLastPoppedPage(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	first := state.PaneTab{Kind: state.PaneBrowser, Title: "First", Path: "http://first.example/", Closable: true}
+	second := state.PaneTab{Kind: state.PaneBrowser, Title: "Second", Path: "http://second.example/", Closable: true}
+	first.ID = r.st.OpenPaneTab(threadA, "", first)
+	leaf, _, _ := browserPaneTab(r.st, threadA)
+	firstPane := r.paneRig(t, first, leaf)
+	second.ID = r.st.OpenPaneTab(threadA, leaf, second)
+	secondPane := r.paneRig(t, second, leaf)
+	if err := secondPane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	if err := firstPane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	tt, _ := r.chatRig(t)
+	if !tt.HasText("FakePage: http://first.example/") || tt.HasText("FakePage: http://second.example/") {
+		t.Fatalf("the float doesn't show the page popped out last; rendered %q", tt.Texts())
+	}
+}
+
+// TestWarmHostSkipsPageOnScreen: a screenshot's warm-up never places a
+// page a pane of the routed thread shows: a second placement would take
+// the page from its pane and lay it out at the warm-up's size.
+func TestWarmHostSkipsPageOnScreen(t *testing.T) {
+	loop := &uiLoop{work: make(chan func(), 64)}
+	r := newBrowserRig(t, loop.onView)
+	r.st.Navigate(state.Route{Kind: state.RouteThread, ID: threadA})
+	ctx := browsermcp.WithThread(context.Background(), threadA)
+	call := func(tool string, args map[string]any) func() (browsermcp.Reply, error) {
+		raw, _ := json.Marshal(args)
+		return func() (browsermcp.Reply, error) { return r.ab.Call(ctx, tool, raw) }
+	}
+	host := ui.NewTester(func() { r.mgr.RenderBrowserHost(r.st) }, 1000, 700)
+	if _, err := loop.run(t, host, call("browser_navigate", map[string]any{"url": "http://localhost:3000"})); err != nil {
+		t.Fatal(err)
+	}
+	leaf, tab, _ := browserPaneTab(r.st, threadA)
+	if pane := r.paneRig(t, tab, leaf); !pane.HasText("FakePage: http://localhost:3000") {
+		t.Fatalf("the pane doesn't show the page; rendered %q", pane.Texts())
+	}
+	p := r.page(0)
+	p.mu.Lock()
+	p.notLaidOut = true
+	before := p.shows
+	p.mu.Unlock()
+
+	_, _ = loop.run(t, host, call("browser_screenshot", map[string]any{}))
+	p.mu.Lock()
+	after := p.shows
+	p.mu.Unlock()
+	if after != before {
+		t.Fatalf("the warm host placed a page its pane shows (%d -> %d shows)", before, after)
+	}
+}

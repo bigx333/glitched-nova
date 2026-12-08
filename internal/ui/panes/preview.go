@@ -346,6 +346,7 @@ func (m *Manager) popOutBrowserTab(st *state.AppState, bt *browserTab) {
 	}
 	m.dropKey(bt.key, false)
 	m.setActiveBrowserID(bt.id)
+	m.raiseFloat(bt)
 	m.bumpFloat()
 }
 
