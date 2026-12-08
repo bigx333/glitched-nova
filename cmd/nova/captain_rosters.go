@@ -58,10 +58,11 @@ type rosterSync struct {
 	b  *clientBackend
 	st *state.AppState
 
-	mu       sync.Mutex
-	running  bool
-	queued   []rosterTarget
-	hasQueue bool
+	mu          sync.Mutex
+	running     bool
+	queued      []rosterTarget
+	queuedEpoch uint64
+	hasQueue    bool
 	// epoch is the newest hub epoch (state.HubEpoch) a trigger carried;
 	// triggers from an older epoch belong to the previous hub.
 	epoch uint64
@@ -71,6 +72,14 @@ type rosterSync struct {
 	failed  map[string]bool
 	// missingAt skips a host until then after "unknown RPC method".
 	missingAt map[string]time.Time
+	// backoffGen counts back-off resets; a sweep records failures only if
+	// no reset happened since it started.
+	backoffGen uint64
+	// lastTargets/lastEpoch are the latest trigger's; retryTimer re-triggers
+	// them once when the earliest back-off among them ends.
+	lastTargets []rosterTarget
+	lastEpoch   uint64
+	retryTimer  *time.Timer
 }
 
 // rosterSyncFor returns the backend's roster fetcher for st.
@@ -85,6 +94,7 @@ func (b *clientBackend) rosterSyncFor(st *state.AppState) *rosterSync {
 }
 
 func (r *rosterSync) clearBackoffsLocked() {
+	r.backoffGen++
 	r.retryAt = make(map[string]time.Time)
 	r.failed = make(map[string]bool)
 	r.missingAt = make(map[string]time.Time)
@@ -112,7 +122,9 @@ func (r *rosterSync) trigger(targets []rosterTarget, epoch uint64) {
 		r.epoch = epoch
 		r.clearBackoffsLocked()
 	}
-	r.queued, r.hasQueue = targets, true
+	r.queued, r.queuedEpoch, r.hasQueue = targets, epoch, true
+	r.lastTargets, r.lastEpoch = targets, epoch
+	r.stopRetryLocked()
 	if r.running {
 		r.mu.Unlock()
 		return
@@ -127,17 +139,62 @@ func (r *rosterSync) loop() {
 		r.mu.Lock()
 		if !r.hasQueue {
 			r.running = false
+			r.scheduleRetryLocked()
 			r.mu.Unlock()
 			return
 		}
-		targets := r.queued
+		targets, epoch, bgen := r.queued, r.queuedEpoch, r.backoffGen
 		r.queued, r.hasQueue = nil, false
 		r.mu.Unlock()
-		r.sweep(targets)
+		// A list queued before a hub switch names the old hub's Captains.
+		if epoch != r.st.HubEpoch() {
+			continue
+		}
+		r.sweep(targets, bgen)
 	}
 }
 
-func (r *rosterSync) sweep(targets []rosterTarget) {
+func (r *rosterSync) stopRetryLocked() {
+	if r.retryTimer != nil {
+		r.retryTimer.Stop()
+		r.retryTimer = nil
+	}
+}
+
+// scheduleRetryLocked arms one timer for the earliest back-off among the
+// latest targets; nothing is armed while no Captain is backed off.
+func (r *rosterSync) scheduleRetryLocked() {
+	r.stopRetryLocked()
+	var at time.Time
+	for _, t := range r.lastTargets {
+		if until, ok := r.retryAt[t.id]; ok && t.hasCrew && (at.IsZero() || until.Before(at)) {
+			at = until
+		}
+	}
+	if at.IsZero() {
+		return
+	}
+	targets, epoch := r.lastTargets, r.lastEpoch
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Until(at), func() {
+		r.mu.Lock()
+		if r.retryTimer != timer {
+			r.mu.Unlock()
+			return
+		}
+		r.retryTimer = nil
+		r.mu.Unlock()
+		if epoch != r.st.HubEpoch() {
+			return
+		}
+		r.trigger(targets, epoch)
+	})
+	r.retryTimer = timer
+}
+
+// sweep fetches the due targets' rosters. bgen is backoffGen when the sweep
+// was taken off the queue.
+func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 	cli, err := r.b.ready()
 	if err != nil {
 		return
@@ -158,31 +215,7 @@ func (r *rosterSync) sweep(targets []rosterTarget) {
 	}
 	// Captains without crew resolve at once; the apply also prunes rosters
 	// of Captains no longer listed.
-	empty := make(map[string][]protocol.Thread)
-	var due []rosterTarget
-	now := time.Now()
-	r.mu.Lock()
-	for _, t := range targets {
-		switch {
-		case !t.hasCrew:
-			empty[t.id] = nil
-		case now.Before(r.missingAt[t.hostID]), now.Before(r.retryAt[t.id]):
-		default:
-			due = append(due, t)
-		}
-	}
-	// Captains that failed last time go last, so healthy ones get slots first.
-	slices.SortStableFunc(due, func(a, b rosterTarget) int {
-		switch fa, fb := r.failed[a.id], r.failed[b.id]; {
-		case fa == fb:
-			return 0
-		case fb:
-			return -1
-		default:
-			return 1
-		}
-	})
-	r.mu.Unlock()
+	empty, due := r.dueTargets(targets, time.Now())
 	apply(empty)
 
 	var wg sync.WaitGroup
@@ -218,11 +251,14 @@ func (r *rosterSync) sweep(targets []rosterTarget) {
 			case res.err == nil:
 				delete(r.failed, t.id)
 				delete(r.retryAt, t.id)
+			case r.backoffGen != bgen:
+				// Back-offs were reset mid-sweep (reconnect or new hub);
+				// this failure predates that.
 			case isUnknownMethod(res.err):
 				r.missingAt[t.hostID] = time.Now().Add(rosterMissingBackoff)
 			default:
 				r.failed[t.id] = true
-				r.retryAt[t.id] = time.Now().Add(rosterRetryBackoff)
+				r.retryAt[t.id] = time.Now().Add(r.retryBackoff())
 			}
 			r.mu.Unlock()
 			if res.err != nil {
@@ -234,6 +270,43 @@ func (r *rosterSync) sweep(targets []rosterTarget) {
 		}(t)
 	}
 	wg.Wait()
+}
+
+// dueTargets splits targets into Captains without crew (resolved empty) and
+// Captains to fetch now, skipping backed-off ones; Captains that failed last
+// time come last so healthy ones get slots first.
+func (r *rosterSync) dueTargets(targets []rosterTarget, now time.Time) (map[string][]protocol.Thread, []rosterTarget) {
+	empty := make(map[string][]protocol.Thread)
+	var due []rosterTarget
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, t := range targets {
+		switch {
+		case !t.hasCrew:
+			empty[t.id] = nil
+		case now.Before(r.missingAt[t.hostID]), now.Before(r.retryAt[t.id]):
+		default:
+			due = append(due, t)
+		}
+	}
+	slices.SortStableFunc(due, func(a, b rosterTarget) int {
+		switch fa, fb := r.failed[a.id], r.failed[b.id]; {
+		case fa == fb:
+			return 0
+		case fb:
+			return -1
+		default:
+			return 1
+		}
+	})
+	return empty, due
+}
+
+func (r *rosterSync) retryBackoff() time.Duration {
+	if r.b.rosterRetryAfter > 0 {
+		return r.b.rosterRetryAfter
+	}
+	return rosterRetryBackoff
 }
 
 // isUnknownMethod reports the hub's (or a proxied host's) answer for an RPC

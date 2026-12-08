@@ -43,7 +43,9 @@ type clientBackend struct {
 	crewList func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error)
 	// rosterCallTimeout bounds each captain.crewList call (0: default).
 	rosterCallTimeout time.Duration
-	rosters           *rosterSync
+	// rosterRetryAfter overrides rosterRetryBackoff (tests).
+	rosterRetryAfter time.Duration
+	rosters          *rosterSync
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -744,45 +746,45 @@ func classifyAttachmentDownloadErr(err error) error {
 // --- Hydration ---
 
 type hydrateSnapshot struct {
-	projects      []protocol.Project
-	hasProjects   bool
-	worktrees     []protocol.Worktree
-	hasWorktrees  bool
-	threads       []protocol.Thread
-	hasThreads    bool
-	folders       []protocol.Folder
-	hasFolders    bool
-	tags          []protocol.Tag
-	hasTags       bool
-	captains      []protocol.Thread
-	hasCaptains   bool
-	rosterTargets []rosterTarget
-	captainsEpoch uint64
-	issues        []protocol.Issue
-	hasIssues     bool
-	issueStates   []protocol.IssueState
-	hasStates     bool
-	issueLabels   []protocol.IssueLabel
-	hasLabels     bool
-	automations   []protocol.Automation
-	hasAuto       bool
-	driveVolumes  []protocol.DriveVolume
-	hasDrive      bool
-	memoryTopics  []protocol.MemoryTopic
-	hasMemory     bool
-	skills        []protocol.Skill
-	hasSkills     bool
-	mcpServers    []protocol.MCPServer
-	hasMCP        bool
-	providers     []protocol.ProviderInfo
-	hasProviders  bool
-	customThemes  []protocol.CustomTheme
-	hasThemes     bool
-	prefs         *protocol.AppPreferences
-	daemonInfo    *protocol.DaemonInfo
-	usage         *protocol.UsageSummary
-	notifications []protocol.NotificationItem
-	hasNotifs     bool
+	projects            []protocol.Project
+	hasProjects         bool
+	worktrees           []protocol.Worktree
+	hasWorktrees        bool
+	threads             []protocol.Thread
+	hasThreads          bool
+	folders             []protocol.Folder
+	hasFolders          bool
+	tags                []protocol.Tag
+	hasTags             bool
+	captains            []protocol.Thread
+	hasCaptains         bool
+	rosterTargets       []rosterTarget
+	captainsEpoch       uint64
+	issues              []protocol.Issue
+	hasIssues           bool
+	issueStates         []protocol.IssueState
+	hasStates           bool
+	issueLabels         []protocol.IssueLabel
+	hasLabels           bool
+	automations         []protocol.Automation
+	hasAuto             bool
+	driveVolumes        []protocol.DriveVolume
+	hasDrive            bool
+	memoryTopics        []protocol.MemoryTopic
+	hasMemory           bool
+	skills              []protocol.Skill
+	hasSkills           bool
+	mcpServers          []protocol.MCPServer
+	hasMCP              bool
+	providers           []protocol.ProviderInfo
+	hasProviders        bool
+	customThemes        []protocol.CustomTheme
+	hasThemes           bool
+	prefs               *protocol.AppPreferences
+	daemonInfo          *protocol.DaemonInfo
+	usage               *protocol.UsageSummary
+	notifications       []protocol.NotificationItem
+	hasNotifs           bool
 	pendingReqs         []protocol.RuntimeRequest
 	hasReqs             bool
 	reqsToken           uint64

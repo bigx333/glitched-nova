@@ -3,8 +3,9 @@
 package main
 
 import (
-	"errors"
 	"context"
+	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -326,20 +327,41 @@ func TestThreadsAndRunsHintsCoalesce(t *testing.T) {
 }
 
 // A host without captain.crewList answers NotFound; don't ask it again on
-// every hint.
+// every hint, nor ask its other Captains, while Captains on other hosts keep
+// refreshing.
 func TestCrewListBacksOffWhenMethodIsMissing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	missing := protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown RPC method "captain.crewList"`, false)
-	h := newTwoCaptainHub(ctx, t, missing)
-	r := &cdcRefresher{ctx: ctx, backend: h.backend, state: h.st}
+	h := newNCaptainHub(ctx, t, 3, func(int) bool { return false })
+	oldA, local, oldC := h.ids[0], h.ids[1], h.ids[2]
+	inner := h.backend.crewList
+	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
+		if captainID != local {
+			h.mu.Lock()
+			h.calls[captainID]++
+			h.mu.Unlock()
+			return nil, missing
+		}
+		return inner(ctx, cli, captainID)
+	}
 	rs := h.backend.rosterSyncFor(h.st)
-	for range 3 {
-		r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
+	targets := rosterTargetsFor([]string{oldA, local}, "old-host", "")
+	for i := range 3 {
+		if i == 1 {
+			targets = rosterTargetsFor([]string{oldA, local, oldC}, "old-host", "", "old-host")
+		}
+		rs.trigger(targets, h.st.HubEpoch())
 		waitRosterIdle(t, rs)
 	}
-	if n := h.slowCalls.Load(); n != 1 {
+	if n := h.callsFor(oldA); n != 1 {
 		t.Fatalf("captain.crewList asked of a host without it %d times over 3 hints, want 1", n)
+	}
+	if n := h.callsFor(oldC); n != 0 {
+		t.Fatalf("another Captain on the muted host was asked %d times, want 0", n)
+	}
+	if n := h.callsFor(local); n != 3 {
+		t.Fatalf("healthy Captain on another host asked %d times over 3 hints, want 3", n)
 	}
 }
 
@@ -604,4 +626,131 @@ func TestRosterTriggerFromAnOlderHubIsDropped(t *testing.T) {
 	if len(rs.queued) != 1 || rs.queued[0].id != "new-hub-cap" {
 		t.Fatalf("queued = %+v, want the new hub's list", rs.queued)
 	}
+}
+
+// rosterTargetsFor lists ids as Captains with crew on the given hosts.
+func rosterTargetsFor(ids []string, hosts ...string) []rosterTarget {
+	out := make([]rosterTarget, len(ids))
+	for i, id := range ids {
+		out[i] = rosterTarget{id: id, hostID: hosts[i], hasCrew: true}
+	}
+	return out
+}
+
+// A reset (reconnect hydrate) during a sweep must not be undone by that
+// sweep's late failure: the trailing sweep the reset asked for still asks
+// the Captain that was backed off.
+func TestBackoffResetSurvivesTheSweepInFlight(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	h.backend.rosterCallTimeout = 300 * time.Millisecond
+	rs := h.backend.rosterSyncFor(h.st)
+	targets := rosterTargetsFor([]string{h.slowID, h.fastID}, "", "")
+	rs.trigger(targets, h.st.HubEpoch())
+	for h.slowCalls.Load() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// What Hydrate does after a reconnect, while the hung call is in flight.
+	rs.resetBackoffs()
+	rs.trigger(targets, h.st.HubEpoch())
+	waitRosterIdle(t, rs)
+	if n := h.slowCalls.Load(); n != 2 {
+		t.Fatalf("after a reset mid-sweep the timed-out Captain was asked %d times, want 2 (the reset's trailing sweep must ask again)", n)
+	}
+}
+
+// A Captain skipped for its back-off gets one timer re-trigger at the
+// expiry; with no further hints its roster still lands. Once every Captain
+// is healthy, no timer is left pending.
+func TestBackedOffCaptainIsRetriedWhenTheBackoffEnds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	h.backend.rosterCallTimeout = 150 * time.Millisecond
+	h.backend.rosterRetryAfter = 300 * time.Millisecond
+	rs := h.backend.rosterSyncFor(h.st)
+	rs.trigger(rosterTargetsFor([]string{h.slowID, h.fastID}, "", ""), h.st.HubEpoch())
+	waitRosterIdle(t, rs)
+	if n := h.slowCalls.Load(); n != 1 {
+		t.Fatalf("precondition: slow Captain asked %d times, want 1", n)
+	}
+	close(h.release) // the host recovers; no hint follows
+	waitUI(t, "backed-off Captain's roster via the retry timer", func() bool {
+		return len(h.st.CaptainRosters[h.slowID]) == 1
+	})
+	waitRosterIdle(t, rs)
+	rs.mu.Lock()
+	pending := rs.retryTimer != nil
+	rs.mu.Unlock()
+	if pending {
+		t.Fatal("a retry timer is still pending with every Captain healthy")
+	}
+}
+
+// The retry timer belongs to the hub it was armed on: after a hub switch it
+// must not ask the old hub's Captains.
+func TestRetryTimerDoesNotFireAcrossAHubSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	missing := errors.New("host went away")
+	h := newTwoCaptainHub(ctx, t, missing)
+	h.backend.rosterRetryAfter = 150 * time.Millisecond
+	rs := h.backend.rosterSyncFor(h.st)
+	rs.trigger(rosterTargetsFor([]string{h.slowID}, ""), h.st.HubEpoch())
+	waitRosterIdle(t, rs)
+	onUI(h.st.ResetForHubSwitch)
+	time.Sleep(500 * time.Millisecond)
+	waitRosterIdle(t, rs)
+	if n := h.slowCalls.Load(); n != 1 {
+		t.Fatalf("old hub's Captain asked %d times after the hub switch, want 1", n)
+	}
+}
+
+// A list queued behind a running sweep belongs to the hub it was listed on;
+// after a hub switch the loop drops it instead of sweeping it.
+func TestQueuedRosterListIsDroppedAfterAHubSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	rs := h.backend.rosterSyncFor(h.st)
+	rs.mu.Lock()
+	rs.running = true // hold the queue: no sweep goroutine
+	rs.mu.Unlock()
+	rs.trigger(rosterTargetsFor([]string{h.slowID, h.fastID}, "", ""), h.st.HubEpoch())
+	onUI(h.st.ResetForHubSwitch)
+	rs.loop()
+	if n := h.slowCalls.Load() + h.fastC.Load(); n != 0 {
+		t.Fatalf("old hub's queued list swept after a hub switch: %d crewList calls, want 0", n)
+	}
+}
+
+// Captains whose last fetch failed launch after healthy ones.
+func TestFailedCaptainsLaunchLast(t *testing.T) {
+	rs := newClientBackend(nil).rosterSyncFor(state.NewAppState(nil))
+	rs.failed["a"], rs.failed["c"] = true, true
+	_, due := rs.dueTargets(rosterTargetsFor([]string{"a", "b", "c", "d"}, "", "", "", ""), time.Now())
+	var got []string
+	for _, t := range due {
+		got = append(got, t.id)
+	}
+	if want := []string{"b", "d", "a", "c"}; !slices.Equal(got, want) {
+		t.Fatalf("launch order = %v, want %v", got, want)
+	}
+}
+
+// A slow call that outlives its slot hold (but not its timeout) still
+// applies its roster when it finally answers.
+func TestSlotReleasedCallStillAppliesItsLateSuccess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	h.backend.rosterCallTimeout = 5 * time.Second
+	rs := h.backend.rosterSyncFor(h.st)
+	rs.trigger(rosterTargetsFor([]string{h.slowID, h.fastID}, "", ""), h.st.HubEpoch())
+	time.Sleep(rosterSlotHold + 300*time.Millisecond)
+	close(h.release)
+	waitUI(t, "slow Captain's late roster", func() bool {
+		return len(h.st.CaptainRosters[h.slowID]) == 1
+	})
 }
