@@ -453,3 +453,39 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 			darkBg.R, darkBg.G, darkBg.B, wantDark.R, wantDark.G, wantDark.B)
 	}
 }
+
+func TestBuiltInPresetsHaveOneCanonicalGlitchedDark(t *testing.T) {
+	type paletteKey struct {
+		appearance          string
+		bg, surface, accent s.Color
+	}
+	seen := map[paletteKey]string{}
+	for _, p := range theme.BuiltInPresets {
+		bg, okBg := theme.ParseHex(p.BgHex)
+		surf, okSurf := theme.ParseHex(p.SurfaceHex)
+		acc, okAcc := theme.ParseHex(p.AccentHex)
+		if !okBg || !okSurf || !okAcc {
+			t.Fatalf("preset %q has unparsable hex: %+v", p.ID, p)
+		}
+		key := paletteKey{p.Appearance, bg, surf, acc}
+		if prev, dup := seen[key]; dup {
+			t.Fatalf("presets %q and %q share the same palette", prev, p.ID)
+		}
+		seen[key] = p.ID
+	}
+
+	if len(theme.BuiltInPresets) < 2 {
+		t.Fatalf("expected at least 2 built-in presets, got %d", len(theme.BuiltInPresets))
+	}
+	if first := theme.BuiltInPresets[0]; first.ID != "glitched-dark" || first.Name != "Glitched Dark" {
+		t.Fatalf("BuiltInPresets[0] = %q/%q, want glitched-dark/Glitched Dark", first.ID, first.Name)
+	}
+	if second := theme.BuiltInPresets[1]; second.ID != "glitched-light" || second.Name != "Glitched Light" {
+		t.Fatalf("BuiltInPresets[1] = %q/%q, want glitched-light/Glitched Light", second.ID, second.Name)
+	}
+
+	legacy, ok := theme.FindBuiltInPreset("glitched")
+	if !ok || legacy.ID != "glitched-dark" {
+		t.Fatalf("FindBuiltInPreset(\"glitched\") = %q (ok=%v), want glitched-dark", legacy.ID, ok)
+	}
+}
