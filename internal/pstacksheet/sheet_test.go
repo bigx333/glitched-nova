@@ -39,11 +39,11 @@ func TestTargetEffort(t *testing.T) {
 		in, level, want string
 	}{
 		{"claudeAgent/opus effort=high", "low", "claudeAgent/opus effort=low"},
-		{"codex/gpt-6 reasoningEffort=high fastMode=true", "medium", "codex/gpt-6 reasoningEffort=medium fastMode=true"},
-		{"codex/gpt-6 fastMode=true", "xhigh", "codex/gpt-6 fastMode=true reasoningEffort=xhigh"},
-		{"Grok/grok-5", "high", "Grok/grok-5 reasoningEffort=high"},
-		{"antigravity/gemini-4 thinking_level=low x=1", "high", "antigravity/gemini-4 thought_level=high x=1"},
-		{"antigravity/gemini-4", "high", "antigravity/gemini-4 thought_level=high"},
+		{"codex/gpt-6 reasoningEffort=high fastMode=true", "medium", "codex/gpt-6 effort=medium fastMode=true"},
+		{"codex/gpt-6 fastMode=true", "xhigh", "codex/gpt-6 fastMode=true effort=xhigh"},
+		{"Grok/grok-5", "high", "Grok/grok-5 effort=high"},
+		{"antigravity/gemini-4 thinking_level=low x=1", "high", "antigravity/gemini-4 effort=high x=1"},
+		{"antigravity/gemini-4", "high", "antigravity/gemini-4 effort=high"},
 		{"claude/opus", "high", "claude/opus effort=high"},
 		{"claudeAgent/opus effort=high x=1", "", "claudeAgent/opus x=1"},
 		{"auto", "high", "auto"},
@@ -86,10 +86,24 @@ func TestBudgetEfforts(t *testing.T) {
 			t.Errorf("TargetEffortForRole(%q, %q) = %q, want %q", c.role, c.b, got, c.want)
 		}
 	}
-	for provider, want := range map[string]string{"codex": "reasoningEffort", "GROK": "reasoningEffort", "Antigravity": "thought_level", "claude": "effort", "claudeAgent": "effort", "opencode": "effort"} {
-		if got := EffortOptionKey(provider); got != want {
-			t.Errorf("EffortOptionKey(%q) = %q, want %q", provider, got, want)
+	for _, provider := range []string{"codex", "GROK", "Antigravity", "claude", "claudeAgent", "opencode"} {
+		if got := EffortOptionKey(provider); got != "effort" {
+			t.Errorf("EffortOptionKey(%q) = %q, want effort", provider, got)
 		}
+	}
+	if got := PanelFamilyCount([]Target{
+		ParseTarget("claude/claude-opus-5-5 effort=high"),
+		ParseTarget("claude/claude-sonnet-5-5 effort=high"),
+		ParseTarget("auto"),
+	}); got != 1 {
+		t.Errorf("PanelFamilyCount(same family + alias) = %d, want 1", got)
+	}
+	if got := PanelFamilyCount([]Target{
+		ParseTarget("claude/claude-opus-5-5 effort=high"),
+		ParseTarget("claude/claude-fable-5-2 effort=high"),
+		ParseTarget("opencode/openai/gpt-6.2-sol effort=medium"),
+	}); got != 3 {
+		t.Errorf("PanelFamilyCount(claude, claude-fable, gpt) = %d, want 3", got)
 	}
 }
 
@@ -183,12 +197,22 @@ func TestApplyBudget(t *testing.T) {
 		"# defaults: 3",
 		"# budget: small (medium)",
 		"bug-fix: claudeAgent/opus effort=medium",
-		"swarm workers: codex/gpt-6 reasoningEffort=low",
-		"arena runners: claudeAgent/opus effort=low, antigravity/gemini thought_level=low, inherit-parent",
-		"custom: codex/x reasoningEffort=medium",
+		"swarm workers: codex/gpt-6 effort=low",
+		"arena runners: claudeAgent/opus effort=low, antigravity/gemini effort=low, inherit-parent",
+		"custom: codex/x effort=medium",
 	)
 	if got := s.Format(); got != want {
 		t.Fatalf("ApplyBudget(small):\n%s\nwant:\n%s", got, want)
+	}
+
+	s.ApplyBudgetWith(BudgetLarge, func(provider, want string) string {
+		if provider == "antigravity" && want == "high" {
+			return "medium"
+		}
+		return want
+	})
+	if got := s.RoleTargets("arena runners")[1].Format(); got != "antigravity/gemini effort=medium" {
+		t.Fatalf("ApplyBudgetWith clamp got %q, want antigravity/gemini effort=medium", got)
 	}
 }
 
@@ -216,5 +240,12 @@ func TestActivePromptLines(t *testing.T) {
 		if off, _ := ActivePromptLines(sheet); !off {
 			t.Errorf("hook not disabled by %q", sheet)
 		}
+	}
+	mixed := lines("# session hook: off", "session hook: on")
+	if off, _ := ActivePromptLines(mixed); !off {
+		t.Fatalf("ActivePromptLines did not keep off precedence for %q", mixed)
+	}
+	if parsed := Parse(mixed); parsed.SessionHook != SessionHookOff {
+		t.Fatalf("Parse SessionHook = %v, want SessionHookOff for %q", parsed.SessionHook, mixed)
 	}
 }

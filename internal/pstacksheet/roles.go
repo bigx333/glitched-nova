@@ -112,14 +112,41 @@ func stepDown(level string, steps int) string {
 	return effortLevels[max(i-steps, 0)]
 }
 
-// EffortOptionKey is the option ID that sets reasoning effort for a provider.
-func EffortOptionKey(providerID string) string {
-	switch strings.ToLower(providerID) {
-	case "codex", "grok":
-		return "reasoningEffort"
-	case "antigravity":
-		return "thought_level"
-	default:
-		return "effort"
+// EffortOptionKey is the option ID that sets reasoning effort for a provider in
+// Nova's pstack sheet. Nova's validator accepts only effort=<level> because
+// every entry maps onto subagent_create's effort parameter.
+func EffortOptionKey(_ string) string {
+	return "effort"
+}
+
+// ModelFamily returns the hyphen-delimited family of modelID's last path
+// segment, keeping claude-fable as its own family to match nova-sheet.mjs.
+func ModelFamily(modelID string) string {
+	id := strings.TrimSpace(modelID)
+	if idx := strings.LastIndex(id, "/"); idx >= 0 {
+		id = id[idx+1:]
 	}
+	lower := strings.ToLower(id)
+	if lower == "claude-fable" || strings.HasPrefix(lower, "claude-fable-") {
+		return "claude-fable"
+	}
+	if fam, _, ok := strings.Cut(lower, "-"); ok {
+		return fam
+	}
+	return lower
+}
+
+// PanelFamilyCount returns the count of distinct concrete model families in
+// targets (omitting inherit-parent/auto aliases and raw targets).
+func PanelFamilyCount(targets []Target) int {
+	seen := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		if t.Kind != TargetModel {
+			continue
+		}
+		if fam := ModelFamily(t.Model); fam != "" {
+			seen[fam] = struct{}{}
+		}
+	}
+	return len(seen)
 }

@@ -82,9 +82,10 @@ func (t Target) Effort() string {
 	return ""
 }
 
-// SetEffort sets the reasoning level of a TargetModel, keeping the option's
-// position. An empty level removes it. Antigravity's legacy thinking_level
-// becomes thought_level. Aliases and raw targets are left alone.
+// SetEffort sets the reasoning level of a TargetModel using Nova's canonical
+// effort=<level> option key, keeping the option's position. An empty level
+// removes it. Legacy keys (reasoningEffort, thought_level, thinking_level) are
+// normalized to effort=. Aliases and raw targets are left alone.
 func (t *Target) SetEffort(level string) {
 	if t.Kind != TargetModel {
 		return
@@ -100,11 +101,7 @@ func (t *Target) SetEffort(level string) {
 		if set || level == "" {
 			continue
 		}
-		key := o.Key
-		if canonical == "thought_level" && strings.EqualFold(key, "thinking_level") {
-			key = canonical
-		}
-		opts = append(opts, Option{Key: key, Value: level})
+		opts = append(opts, Option{Key: canonical, Value: level})
 		set = true
 	}
 	if !set && level != "" {

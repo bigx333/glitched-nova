@@ -114,7 +114,9 @@ func Parse(content string) Sheet {
 		case lineSessionHook:
 			switch strings.ToLower(l.value) {
 			case "on":
-				s.SessionHook = SessionHookOn
+				if s.SessionHook != SessionHookOff {
+					s.SessionHook = SessionHookOn
+				}
 			case "off":
 				s.SessionHook = SessionHookOff
 			}
@@ -196,12 +198,27 @@ func (s *Sheet) CustomRoles() []RoleAssignment {
 // ApplyBudget records b in the header and sets every model target's effort to
 // its role's level under b.
 func (s *Sheet) ApplyBudget(b Budget) {
+	s.ApplyBudgetWith(b, nil)
+}
+
+// ApplyBudgetWith records b in the header and sets every model target's effort
+// to its role's level under b, passing each (provider, want) through clamp when
+// non-nil so callers can fit each provider's supported effort levels.
+func (s *Sheet) ApplyBudgetWith(b Budget, clamp func(provider, want string) string) {
 	s.Budget = b
 	s.BudgetRaw = BudgetHeaderValue(b)
 	for i := range s.Roles {
-		effort := TargetEffortForRole(s.Roles[i].Role, b)
+		want := TargetEffortForRole(s.Roles[i].Role, b)
 		for j := range s.Roles[i].Targets {
-			s.Roles[i].Targets[j].SetEffort(effort)
+			t := &s.Roles[i].Targets[j]
+			if t.Kind != TargetModel {
+				continue
+			}
+			effort := want
+			if clamp != nil {
+				effort = clamp(t.Provider, want)
+			}
+			t.SetEffort(effort)
 		}
 	}
 }

@@ -88,17 +88,27 @@ func pstackEffortOptions(st *state.AppState, provID, current string) []string {
 	return opts
 }
 
-// pstackClampEffort lowers want to the closest level the provider advertises.
+// pstackClampEffort fits want to the levels a provider advertises, preferring
+// the highest supported level at or below want and falling back upward when
+// want sits below every supported level.
 func pstackClampEffort(levels []string, want string) string {
-	if len(levels) == 0 || slices.Contains(levels, want) {
+	if len(levels) == 0 || want == "" || slices.Contains(levels, want) {
 		return want
 	}
-	for i := slices.Index(pstackEffortOrder, want); i >= 0; i-- {
-		if slices.Contains(levels, pstackEffortOrder[i]) {
-			return pstackEffortOrder[i]
+	idx := slices.Index(pstackEffortOrder, want)
+	if idx >= 0 {
+		for i := idx; i >= 0; i-- {
+			if slices.Contains(levels, pstackEffortOrder[i]) {
+				return pstackEffortOrder[i]
+			}
+		}
+		for i := idx + 1; i < len(pstackEffortOrder); i++ {
+			if slices.Contains(levels, pstackEffortOrder[i]) {
+				return pstackEffortOrder[i]
+			}
 		}
 	}
-	return want
+	return levels[0]
 }
 
 func pstackTargetLabel(st *state.AppState, t pstacksheet.Target) string {
@@ -123,7 +133,8 @@ func pstackTargetLabel(st *state.AppState, t pstacksheet.Target) string {
 }
 
 // pstackModelTarget builds the target for a model picked for role. It keeps
-// prev's effort, else uses the role's level under the sheet budget.
+// prev's effort, else uses the role's level under the sheet budget, clamped to
+// the target provider's advertised effort levels.
 func pstackModelTarget(st *state.AppState, es *explorePageState, role string, prev pstacksheet.Target, provID, modelID string) pstacksheet.Target {
 	effort := ""
 	if prev.Kind == pstacksheet.TargetModel {
@@ -134,8 +145,9 @@ func pstackModelTarget(st *state.AppState, es *explorePageState, role string, pr
 		if budget == pstacksheet.BudgetUnset {
 			budget = pstacksheet.BudgetMedium
 		}
-		effort = pstackClampEffort(pstackProviderEfforts(st, provID), pstacksheet.TargetEffortForRole(role, budget))
+		effort = pstacksheet.TargetEffortForRole(role, budget)
 	}
+	effort = pstackClampEffort(pstackProviderEfforts(st, provID), effort)
 	t := pstacksheet.Target{Kind: pstacksheet.TargetModel, Provider: provID, Model: modelID}
 	t.SetEffort(effort)
 	return t
@@ -328,7 +340,9 @@ func renderPstackVisualEditor(st *state.AppState, es *explorePageState, pal *ui.
 				next := pstackBudgets[idx]
 				mutatePstackSheet(es, func(s *pstacksheet.Sheet) {
 					if s.Budget != next {
-						s.ApplyBudget(next)
+						s.ApplyBudgetWith(next, func(prov, want string) string {
+							return pstackClampEffort(pstackProviderEfforts(st, prov), want)
+						})
 					}
 				})
 			})
@@ -398,9 +412,9 @@ func renderPstackVisualEditor(st *state.AppState, es *explorePageState, pal *ui.
 	})
 }
 
-func pstackRoleHeading(pal *ui.Memo[theme.Palette], spec pstacksheet.RoleSpec, count int) {
+func pstackRoleHeading(pal *ui.Memo[theme.Palette], spec pstacksheet.RoleSpec, count int, warnFamilies bool) {
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(200), style.Gap(theme.Space2)).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
 			theme.BodyStrong.Apply(ui.Text(spec.Label)).Style(style.TextColor(style.Palette.Text))
 			if count > 0 {
 				noun := "models"
@@ -409,9 +423,23 @@ func pstackRoleHeading(pal *ui.Memo[theme.Palette], spec pstacksheet.RoleSpec, c
 				}
 				theme.NeutralChip(fmt.Sprintf("%d %s", count, noun))
 			}
+			if warnFamilies {
+				theme.TonalChip(theme.ToneWarning, "Needs 2+ families")
+			}
 		})
 		theme.Small.Apply(ui.Text(spec.Description)).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 	})
+}
+
+func pstackPanelNeedsMoreFamilies(targets []pstacksheet.Target) bool {
+	hasModel := false
+	for _, t := range targets {
+		if t.Kind == pstacksheet.TargetModel {
+			hasModel = true
+			break
+		}
+	}
+	return hasModel && pstacksheet.PanelFamilyCount(targets) < 2
 }
 
 func renderPstackSingleRole(st *state.AppState, es *explorePageState, pal *ui.Memo[theme.Palette], spec pstacksheet.RoleSpec, targets []pstacksheet.Target) {
@@ -428,7 +456,7 @@ func renderPstackSingleRole(st *state.AppState, es *explorePageState, pal *ui.Me
 		updatePstackRole(es, role, func([]pstacksheet.Target) []pstacksheet.Target { return []pstacksheet.Target{t} })
 	}
 	ui.Row().Key("pstack-role-"+slug).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
-		pstackRoleHeading(pal, spec, 0)
+		pstackRoleHeading(pal, spec, 0, false)
 		ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
 			pstackPicker("pstack-role-"+slug+"-model", spec.Label+" model", display, func(m *ui.Menu) {
 				buildPstackTargetMenu(m, st, cur,
@@ -463,7 +491,7 @@ func renderPstackPanelRole(st *state.AppState, es *explorePageState, pal *ui.Mem
 	}
 	ui.Column().Key("pstack-role-"+slug).Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
-			pstackRoleHeading(pal, spec, len(targets))
+			pstackRoleHeading(pal, spec, len(targets), pstackPanelNeedsMoreFamilies(targets))
 			pstackPicker("pstack-role-"+slug+"-add", "Add model to "+spec.Label, "+ Add model", func(m *ui.Menu) {
 				add := func(t pstacksheet.Target) {
 					updatePstackRole(es, role, func(ts []pstacksheet.Target) []pstacksheet.Target { return append(ts, t) })
@@ -556,7 +584,8 @@ func openPstackSetupThread(st *state.AppState, th protocol.Thread) {
 }
 
 // runPstackSetupThread starts a "Setup pstack" scratch thread with the user's
-// default model and opens it.
+// default model and opens it. When pstack loading is paused, it enables pstack
+// and refreshes skills first so the installed setup-pstack skill runs.
 func runPstackSetupThread(st *state.AppState) {
 	if st == nil || st.Backend == nil || st.Pstack.ActionBusy || st.Pstack.CheckBusy {
 		return
@@ -570,7 +599,25 @@ func runPstackSetupThread(st *state.AppState) {
 	st.Pstack.ActionBusy = true
 	st.Touch(state.DomainData)
 	var created protocol.Thread
+	var updatedStatus protocol.PstackStatus
+	var statusUpdated bool
+	var listRes protocol.SkillListResult
+	var listOK bool
 	runRPC(st, func(ctx context.Context) error {
+		if !status.Enabled {
+			enabled := true
+			var enabledStatus protocol.PstackStatus
+			if err := backend.Call(ctx, protocol.MethodPstackSetConfig, protocol.PstackSetConfigParams{Enabled: &enabled}, &enabledStatus); err == nil {
+				status = enabledStatus
+				updatedStatus = enabledStatus
+				statusUpdated = true
+			}
+			if lr, lerr := backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+				listRes = lr
+				listOK = true
+				skills = lr.Skills
+			}
+		}
 		var err error
 		created, err = launchPstackSetupThread(ctx, backend, provID, modelID, effort, skills, status)
 		return err
@@ -579,6 +626,12 @@ func runPstackSetupThread(st *state.AppState) {
 			return
 		}
 		st.Pstack.ActionBusy = false
+		if statusUpdated {
+			applyPstackStatus(st, updatedStatus)
+		}
+		if listOK {
+			st.Skills = listRes.Skills
+		}
 		st.Touch(state.DomainData)
 		if err != nil {
 			st.PushToast(state.ToastError, "Run pstack setup failed", err.Error())

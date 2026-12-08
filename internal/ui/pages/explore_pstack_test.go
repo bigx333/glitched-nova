@@ -470,7 +470,7 @@ func pstackTestProviders() []protocol.ProviderInfo {
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-6.2-sol",
-			Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "xhigh"}},
+			Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high"}},
 			Models: []protocol.ModelInfo{
 				{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2 Sol", Enabled: true},
 			},
@@ -533,11 +533,32 @@ func TestExplorePstackModelSheetVisualEditor(t *testing.T) {
 	if !tt.Checked("Medium") || !tt.Checked("Toggle Session preamble hook") {
 		t.Fatalf("expected Medium budget and hook on from the parsed sheet")
 	}
+	if !tt.HasText("Needs 2+ families") {
+		t.Fatalf("expected single-family panel warning on load; texts=%q", tt.Texts())
+	}
 
 	clickPath(t, tt, "Feature & refactoring model", "Sonnet 5.5")
 	clickPath(t, tt, "Feature & refactoring effort", "XHigh")
+	// Switching to a provider without xhigh clamps effort to high and writes effort=.
+	clickPath(t, tt, "Feature & refactoring model", "GPT-6.2 Sol")
+	if !strings.Contains(pg.Explore.PstackModels.Peek(), "feature, refactoring: codex/gpt-6.2-sol effort=high\n") {
+		t.Fatalf("expected codex pick to clamp xhigh->high and write effort=, got %q", pg.Explore.PstackModels.Peek())
+	}
+	clickPath(t, tt, "Large")
+	if !strings.Contains(pg.Explore.PstackModels.Peek(), "feature, refactoring: codex/gpt-6.2-sol effort=high\n") {
+		t.Fatalf("expected Large budget to clamp codex effort to high, got %q", pg.Explore.PstackModels.Peek())
+	}
+	clickPath(t, tt, "Medium")
+	clickPath(t, tt, "Feature & refactoring model", "Sonnet 5.5")
+	clickPath(t, tt, "Feature & refactoring effort", "XHigh")
 	clickPath(t, tt, "Add model to Interrogate reviewers", "Opus 5.5")
+	if tt.HasText("Needs 2+ families") {
+		t.Fatalf("expected warning to clear once panel spans 2 families; texts=%q", tt.Texts())
+	}
 	clickPath(t, tt, "Remove Interrogate reviewers slot 1")
+	if !tt.HasText("Needs 2+ families") {
+		t.Fatalf("expected warning to return with 1 family; texts=%q", tt.Texts())
+	}
 	clickPath(t, tt, "Toggle Session preamble hook")
 	clickPath(t, tt, "Large")
 
@@ -611,10 +632,18 @@ func TestExplorePstackSetupThreadOnFreshInstallAndRunSetup(t *testing.T) {
 		t.Fatalf("reinstall should not enable or create threads: installs=%d threads=%d setConfig=%d", len(bk.installCalls), len(bk.createdThreads), len(bk.setConfigCalls))
 	}
 
-	// Run setup starts and opens a new setup thread anytime.
+	// Pause pstack, then click Run setup: it re-enables pstack, refreshes skills,
+	// and launches the installed setup-pstack prompt.
+	clickPath(t, tt, "Toggle Enable pstack loading")
+	if len(st.Skills) != 0 {
+		t.Fatalf("expected skills paused while disabled, got %+v", st.Skills)
+	}
 	clickPath(t, tt, "Run setup")
-	if len(bk.createdThreads) != 2 || bk.createdThreads[1].Title != "Setup pstack" || !strings.Contains(bk.createdThreads[1].InitialPrompt, "Detect providers") {
+	if len(bk.createdThreads) != 2 || bk.createdThreads[1].Title != "Setup pstack" || bk.createdThreads[1].InitialPrompt != setupSkill {
 		t.Fatalf("unexpected Run setup thread params: %+v", bk.createdThreads)
+	}
+	if !st.Pstack.Status.Enabled {
+		t.Fatalf("expected Run setup to re-enable pstack loading")
 	}
 	assertOpenedThread(t, st, "th-setup-2")
 }
