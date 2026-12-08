@@ -66,6 +66,26 @@ func (m *Manager) threadPage(threadID string) *browserTab {
 	return m.userFloatTab(threadID)
 }
 
+// paneTabOf is threadID's newest tab a pane of its layout holds, one it
+// shows first, or nil.
+func (m *Manager) paneTabOf(st *state.AppState, threadID string) *browserTab {
+	tabs, _ := m.browserTabsSnapshot()
+	var held *browserTab
+	for i := len(tabs) - 1; i >= 0; i-- {
+		bt := tabs[i]
+		if bt.threadID != threadID || bt.detached {
+			continue
+		}
+		if m.isBrowserTabVisible(st, bt) {
+			return bt
+		}
+		if held == nil && findLeafContainingTab(st.LayoutForThread(threadID).Root, bt.tabID) != nil {
+			held = bt
+		}
+	}
+	return held
+}
+
 // userFloatTab is the newest tab of threadID the user floated, or nil.
 func (m *Manager) userFloatTab(threadID string) *browserTab {
 	m.mu.Lock()
@@ -744,6 +764,10 @@ func (m *Manager) BrowserToggle(st *state.AppState, threadID string) (state.Brow
 	_ = st.Track(state.DomainTiles, state.DomainData)
 	bt := m.threadPage(threadID)
 	switch {
+	case bt == nil && m.paneTabOf(st, threadID) != nil:
+		// A Browser pane of the thread no agent leases nor the user
+		// floated: the globe would open a second page.
+		return state.BrowserToggleInPane, nil
 	case bt == nil || bt.page == nil:
 		if m.getBrowserOpener() == nil {
 			return state.BrowserToggleNone, nil

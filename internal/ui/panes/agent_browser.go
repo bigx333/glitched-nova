@@ -109,8 +109,8 @@ func (ab *AgentBrowser) closed(id int) {
 	ab.mu.Unlock()
 }
 
-// armReap has the reap timer fire as the first lease ends. reapDue arms
-// it again only while a detached page is still kept.
+// armReap has the reap timer fire as the first lease ends; none while no
+// lease is held. Each reap arms it again.
 func (ab *AgentBrowser) armReap() {
 	ab.mu.Lock()
 	defer ab.mu.Unlock()
@@ -142,8 +142,9 @@ func (ab *AgentBrowser) reapInLocked(d time.Duration) {
 	}
 }
 
-// reapDue destroys the detached pages whose leases ended, and waits on for
-// those still held, or tries again if the view didn't answer.
+// reapDue destroys the detached pages whose leases ended and tells the
+// floats, whose leased tabs may have lost their leases, then waits for the
+// next lease to end, or tries again if the view didn't answer.
 func (ab *AgentBrowser) reapDue() {
 	ab.mu.Lock()
 	ab.reapAt, ab.reaping = time.Time{}, true
@@ -153,28 +154,25 @@ func (ab *AgentBrowser) reapDue() {
 		// to, the reap goes to the views mounted (Manager.postUI), whose
 		// signals it writes.
 		ab.mgr.postUI(ab.st, func() {
-			left := ab.mgr.reapDetached()
+			ab.mgr.reapDetached()
 			ab.mgr.bumpFloat()
 			ab.mu.Lock()
 			ab.reaping = false
 			ab.mu.Unlock()
-			if left {
-				ab.armReap()
-			}
+			ab.armReap()
 		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), agentBrowserToolTime)
 	defer cancel()
-	left := false
-	err := ab.view(ctx, func() error { left = ab.mgr.reapDetached(); return nil })
+	err := ab.view(ctx, func() error { ab.mgr.reapDetached(); return nil })
 	ab.mu.Lock()
 	ab.reaping = false
 	if err != nil {
 		ab.reapInLocked(0)
 	}
 	ab.mu.Unlock()
-	if left && err == nil {
+	if err == nil {
 		ab.armReap()
 	}
 }
@@ -314,6 +312,9 @@ func (ab *AgentBrowser) claimLease(tabID int, thread string) error {
 	}
 	if thread != "" {
 		ab.leases[tabID] = tabLease{thread: thread, expires: now.Add(ab.leaseTTL)}
+		// As it ends the reap runs, which tells the floats: a tab hidden
+		// in its pane floats only while leased.
+		ab.reapInLocked(ab.leaseTTL)
 	}
 	return nil
 }

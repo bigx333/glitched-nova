@@ -220,15 +220,17 @@ func (m *Manager) closeKey(key string, force bool) {
 	if sh != nil {
 		sh.closeTerminal()
 	}
+	changed := false
 	switch {
 	case keep:
 		if !br.detached {
-			br.detached = true
+			br.detached, changed = true, true
 			if keeper != nil {
 				keeper.detached()
 			}
 		}
 	case br != nil:
+		changed = true
 		delete(m.zooms, br.id)
 		br.closePage()
 		if keeper != nil {
@@ -239,7 +241,7 @@ func (m *Manager) closeKey(key string, force bool) {
 		pr.webView.Destroy()
 		pr.webView = nil
 	}
-	if br != nil {
+	if changed {
 		m.bumpFloat()
 	}
 }

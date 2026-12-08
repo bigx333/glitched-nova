@@ -3,6 +3,7 @@ package panes_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -1088,7 +1089,7 @@ func TestFloatShowsDesktopLayoutScaled(t *testing.T) {
 	tt := r.freeRig(t)
 	pg := r.page(0)
 	if z, _ := pg.zoomed(); z != 0.4 {
-		t.Fatalf("the 480-wide float's page zoom = %v, want 0.4 (1280 wide, held at the least zoom)", z)
+		t.Fatalf("the 480-wide float's page zoom = %v, want 0.4, the least zoom (laid out 1200 wide)", z)
 	}
 	drag(tt, barOf(findFloat(t, tt)), -400, 0)
 	grip, _ := tt.Find("Resize floating browser")
@@ -1325,26 +1326,25 @@ func TestPopOutMovesPaneToFloat(t *testing.T) {
 }
 
 // TestAgentUsesUserFloatOverShownPane: a call naming no tab uses the page
-// the user opened in the float, even while a Browser pane of the thread
-// shows another.
+// the user floated, even while a Browser pane of the thread shows another.
 func TestAgentUsesUserFloatOverShownPane(t *testing.T) {
 	r := newBrowserRig(t, nil)
-	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "http://pane.example/", Closable: true})
-	leafID, tab, _ := browserPaneTab(r.st, threadA)
-	pane := ui.NewTester(func() {
-		theme.ApplyTheme(true, s.Color{})
-		r.mgr.RenderPane(r.st, threadA, tab, leafID, true)
-	}, 900, 700)
-	pane.Frame()
-	mode, toggle := r.mgr.BrowserToggle(r.st, threadA)
-	if mode != state.BrowserToggleOpen {
-		t.Fatalf("an unleased pane page's toggle is %v, want Open", mode)
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Pane", Path: "http://pane.example/", Closable: true, ResourceID: "pane-a"})
+	leafID, paneTab, _ := browserPaneTab(r.st, threadA)
+	floatTab := state.PaneTab{Kind: state.PaneBrowser, Title: "Float", Path: "http://float.example/", Closable: true, ResourceID: "pane-b"}
+	floatTab.ID = r.st.OpenPaneTab(threadA, leafID, floatTab)
+	pane := r.paneRig(t, paneTab, leafID)
+	float := r.paneRig(t, floatTab, leafID)
+	if err := float.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
 	}
-	toggle()
-	pane.Frame() // the pane is the shown tab again
+	pane.Frame() // the pane's is the shown tab
+	if mode, _ := r.mgr.BrowserToggle(r.st, threadA); mode != state.BrowserToggleHide {
+		t.Fatalf("with a page floated the toggle is %v, want Hide", mode)
+	}
 	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
 	if r.pageCount() != 2 || r.page(1).currentURL() != "http://localhost:3000" || r.page(0).currentURL() != "http://pane.example/" {
-		t.Fatalf("the agent's call: %d pages, pane %q, float %q; want it in the float", r.pageCount(), r.page(0).currentURL(), r.page(1).currentURL())
+		t.Fatalf("the agent's call: %d pages, float %q, pane %q; want it in the float", r.pageCount(), r.page(1).currentURL(), r.page(0).currentURL())
 	}
 }
 
@@ -1689,5 +1689,177 @@ func TestUnplacedFloatFollowsChatMovedByPanes(t *testing.T) {
 	tt.Advance(2 * time.Second)
 	if tt.FrameRequested() {
 		t.Fatal("following the moved chat asks for frames while idle")
+	}
+}
+
+// paneRig renders thread A's Browser pane tab of tab's id, as its pane
+// shows it, the active one.
+func (r *browserRig) paneRig(t *testing.T, tab state.PaneTab, leafID string) *ui.Tester {
+	t.Helper()
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		r.mgr.RenderPane(r.st, threadA, tab, leafID, true)
+	}, 900, 700)
+	tt.Frame()
+	tt.Frame() // the page is made after the first frame
+	return tt
+}
+
+// TestGlobeInPaneForAnyPaneBrowser: a Browser pane no agent leases, one
+// the user opened (+ > Browser) or a float the user docked, makes the
+// globe say the browser is in a pane, inert, rather than offer to open a
+// second page.
+func TestGlobeInPaneForAnyPaneBrowser(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "http://pane.example/", Closable: true})
+	leafID, tab, _ := browserPaneTab(r.st, threadA)
+	r.paneRig(t, tab, leafID)
+	if mode, toggle := r.mgr.BrowserToggle(r.st, threadA); mode != state.BrowserToggleInPane || toggle != nil {
+		t.Fatalf("with the user's Browser pane showing, the globe is %v (toggle %v), want InPane, inert", mode, toggle != nil)
+	}
+
+	r2 := newBrowserRig(t, nil)
+	tt, _ := r2.chatRig(t)
+	_, open := r2.mgr.BrowserToggle(r2.st, threadA)
+	open()
+	tt.Frame()
+	if err := tt.Click("Dock to pane"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if mode, _ := r2.mgr.BrowserToggle(r2.st, threadA); mode != state.BrowserToggleInPane {
+		t.Fatalf("a docked float's globe is %v, want InPane", mode)
+	}
+	if r2.pageCount() != 1 {
+		t.Fatalf("%d pages, want the one", r2.pageCount())
+	}
+}
+
+// TestPopOutKeepsTabItCantFloat: a pane whose page isn't made, which a
+// float can't show, or whose tab won't close, stays as it is on Pop out.
+func TestPopOutKeepsTabItCantFloat(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.mgr.SetBrowserOpener(func(string, browse.Events) (browse.Page, error) { return nil, errors.New("no engine") })
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "http://pane.example/", Closable: true})
+	leafID, tab, _ := browserPaneTab(r.st, threadA)
+	pane := r.paneRig(t, tab, leafID)
+	if err := pane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	if _, still, ok := browserPaneTab(r.st, threadA); !ok || still.ID != tab.ID {
+		t.Fatal("Pop out of a pane with no page closed its tab, which nothing can show now")
+	}
+	if mode, _ := r.mgr.BrowserToggle(r.st, threadA); mode != state.BrowserToggleInPane {
+		t.Fatalf("after a Pop out that can't float, the globe is %v, want InPane", mode)
+	}
+
+	// The thread's last pane tab, which can't close.
+	r2 := newBrowserRig(t, nil)
+	only := state.PaneTab{ID: "only-browser", Kind: state.PaneBrowser, Title: "Browser", Icon: "safari", Path: "http://pane.example/"}
+	r2.st.LayoutForThread(threadA).Root = &state.TileNode{ID: "only", Tabs: []state.PaneTab{only}, ActiveTabID: only.ID}
+	pane2 := r2.paneRig(t, only, "only")
+	if err := pane2.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	if _, still, ok := browserPaneTab(r2.st, threadA); !ok || still.ID != only.ID {
+		t.Fatal("the last pane tab went")
+	}
+	if mode, _ := r2.mgr.BrowserToggle(r2.st, threadA); mode != state.BrowserToggleInPane {
+		t.Fatalf("a Pop out whose tab didn't close left the globe at %v, want InPane", mode)
+	}
+	pane2.Frame()
+	tt, _ := r2.chatRig(t)
+	if _, ok := tt.Find("Floating browser"); ok || !pane2.HasText("FakePage: http://pane.example/") {
+		t.Fatalf("a Pop out whose tab didn't close: floats %v, pane shows %q; want the pane's page in the pane", ok, pane2.Texts())
+	}
+	// A Browser pane the user opens next gets a page of its own, not the
+	// one this pane shows.
+	second := state.PaneTab{Kind: state.PaneBrowser, Title: "Second", Path: "http://second.example/", Closable: true}
+	second.ID = r2.st.OpenPaneTab(threadA, "only", second)
+	r2.paneRig(t, second, "only")
+	if r2.pageCount() != 2 {
+		t.Fatalf("a second Browser pane made %d pages, want 2: it took the first pane's page", r2.pageCount())
+	}
+}
+
+// TestDockedPopOutHonoursAutoShowOff: with Auto-show off, a page once
+// popped out and docked back doesn't float by itself later, as the agent
+// leases it and the user closes its pane.
+func TestDockedPopOutHonoursAutoShowOff(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	off := false
+	r.st.Preferences.AutoShowFloatingBrowser = &off
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "http://pane.example/", Closable: true})
+	leafID, tab, _ := browserPaneTab(r.st, threadA)
+	pane := r.paneRig(t, tab, leafID)
+	if err := pane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	r.mgr.PruneThread(threadA, r.st.LayoutForThread(threadA))
+	tt, _ := r.chatRig(t)
+	if err := tt.Click("Dock to pane"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
+	r.closeBrowserPane(t, threadA)
+	tt.Frame()
+	if _, ok := tt.Find("Floating browser"); ok {
+		t.Fatal("with Auto-show off, the once popped-out page floated by itself")
+	}
+	if r.pageCount() != 1 {
+		t.Fatalf("%d pages, want the one", r.pageCount())
+	}
+}
+
+// TestHiddenLeasedFloatGoesAsLeaseEnds: a leased tab hidden behind another
+// tab of its pane floats while leased, and stops as the lease ends, with
+// nothing else happening.
+func TestHiddenLeasedFloatGoesAsLeaseEnds(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.ab.SetClock(time.Now)
+	r.ab.SetTimings(0, 2*time.Second, 150*time.Millisecond)
+	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
+	leafID, _, _ := browserPaneTab(r.st, threadA)
+	r.st.OpenPaneTab(threadA, leafID, state.PaneTab{Kind: state.PaneFiles})
+	tt, _ := r.chatRig(t)
+	findFloat(t, tt)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tt.Frame()
+		if _, ok := tt.Find("Floating browser"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the hidden tab still floats after its lease ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if r.page(0).isClosed() {
+		t.Fatal("the lease's end closed a page its pane holds")
+	}
+}
+
+// TestBrowserPaneReactiveHygiene: the Browser pane, which adopts tabs and
+// zooms pages as it is made, reads and writes signals as the float does.
+func TestBrowserPaneReactiveHygiene(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
+	r.closeBrowserPane(t, threadA) // detached: the next Browser pane adopts it
+	r.st.OpenPaneTab(threadA, "", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Closable: true})
+	leafID, tab, _ := browserPaneTab(r.st, threadA)
+	pane := r.paneRig(t, tab, leafID)
+	if err := pane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	pane.Frame()
+	if u := pane.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := pane.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := pane.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
 	}
 }

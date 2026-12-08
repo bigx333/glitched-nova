@@ -610,12 +610,19 @@ func renderThreadActionHeader(
 // AppState.BrowserToggle says: "Open browser" opens a page in a floating
 // browser, "Show browser" brings up the hidden one, and, active, "Hide
 // browser" puts it away; active and inert while a pane shows the page.
+// It rebuilds only as its mode changes, and a click does what the toggle
+// says then.
 func renderBrowserToggle(st *state.AppState, threadID string) {
 	if st.BrowserToggle == nil {
 		return
 	}
-	ui.Dynamic(func() {
-		mode, toggle := st.BrowserToggle(threadID)
+	ui.DynamicOn(func() state.BrowserToggleMode {
+		mode, _ := st.BrowserToggle(threadID)
+		return mode
+	}, func(mode state.BrowserToggleMode) {
+		if onBrowserToggleBuilt != nil {
+			onBrowserToggleBuilt()
+		}
 		var label string
 		switch mode {
 		case state.BrowserToggleOpen:
@@ -625,20 +632,28 @@ func renderBrowserToggle(st *state.AppState, threadID string) {
 		case state.BrowserToggleHide:
 			label = "Hide browser"
 		case state.BrowserToggleInPane:
-			label, toggle = "Browser is in a pane", nil
+			label = "Browser is in a pane"
 		default:
 			return
 		}
 		on := mode == state.BrowserToggleHide || mode == state.BrowserToggleInPane
 		b := theme.IconButton("globe", label, on).Key("chat-hdr-browser-" + threadID)
-		if toggle != nil {
-			b.OnClick(toggle)
+		if mode != state.BrowserToggleInPane {
+			b.OnClick(func() {
+				if _, toggle := st.BrowserToggle(threadID); toggle != nil {
+					toggle()
+				}
+			})
 		}
 		if on {
 			b.Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(0.18) }))
 		}
 	})
 }
+
+// onBrowserToggleBuilt, set by tests, hears each build of a header's
+// browser toggle.
+var onBrowserToggleBuilt func()
 
 // ghostAction builds a compact ghost button showing text beside an optional
 // icon, named label for assistive technology and tests. A non-zero ink

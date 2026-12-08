@@ -23,3 +23,10 @@ func SetNowForTest(now time.Time) (restore func()) {
 		nowTick.Set(nowTick.Peek() + 1)
 	}
 }
+
+// CountBrowserToggleBuilds counts the builds of headers' browser toggles.
+func CountBrowserToggleBuilds() (builds *int, restore func()) {
+	n := 0
+	onBrowserToggleBuilt = func() { n++ }
+	return &n, func() { onBrowserToggleBuilt = nil }
+}

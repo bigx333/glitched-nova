@@ -207,7 +207,7 @@ func (m *Manager) browserTabForPane(threadID, tabID, initialURL string) *browser
 	for i := len(m.browserOrder) - 1; i >= 0; i-- {
 		if s := m.browserOrder[i]; s.threadID == threadID && s.detached && s.page != nil {
 			delete(m.browsers, s.key)
-			s.key, s.tabID, s.detached, s.userFloat = key, tabID, false, false
+			s.key, s.tabID, s.detached, s.userFloat, s.floatOpened = key, tabID, false, false, false
 			m.browsers[key] = s
 			return s
 		}
@@ -317,7 +317,7 @@ func (m *Manager) dockBrowserTab(st *state.AppState, bt *browserTab) {
 	if bt == nil {
 		return
 	}
-	bt.floatClosed, bt.userFloat = false, false
+	bt.floatClosed, bt.userFloat, bt.floatOpened = false, false, false
 	m.setActiveBrowserID(bt.id)
 	defer m.bumpFloat()
 	if st == nil || bt.threadID == "" {
@@ -343,13 +343,21 @@ func (m *Manager) dockBrowserTab(st *state.AppState, bt *browserTab) {
 
 // popOutBrowserTab moves bt's page out of its pane into its thread's
 // floating browser, the same page, unreloaded: Dock to pane in reverse.
-// Must run on the UI thread.
+// A tab with no page yet, which a float can't show, or whose pane tab
+// won't close, stays in its pane. Must run on the UI thread.
 func (m *Manager) popOutBrowserTab(st *state.AppState, bt *browserTab) {
+	if bt == nil || bt.page == nil {
+		return
+	}
+	// Floated before its pane tab closes, so the prune that follows keeps
+	// its page.
+	was := [3]bool{bt.userFloat, bt.floatOpened, bt.floatClosed}
 	bt.userFloat, bt.floatOpened, bt.floatClosed = true, true, false
 	if st != nil && bt.threadID != "" {
 		l := st.LayoutForThread(bt.threadID)
-		if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
-			st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID)
+		if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil && !st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID) {
+			bt.userFloat, bt.floatOpened, bt.floatClosed = was[0], was[1], was[2]
+			return
 		}
 	}
 	m.closeKey(bt.key, false)
