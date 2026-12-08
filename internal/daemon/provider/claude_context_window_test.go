@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -797,5 +798,156 @@ func TestClaudeLiveContextUsageSurvivesFirstInitNotModelSwitch(t *testing.T) {
 	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":85000,"output_tokens":5}}}`))
 	if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 967_000 {
 		t.Fatalf("after model switch ContextUsage = %+v, want settings compactAt 967000", cu)
+	}
+}
+
+const claudeFullContextUsageBody = `{"autoCompactThreshold":967000,"isAutoCompactEnabled":true,
+	"categories":[
+		{"id":"system_prompt","name":"System prompt","tokens":2508,"kind":"used"},
+		{"id":"system_tools","name":"System tools","tokens":11267,"kind":"used"},
+		{"id":"mcp_instructions","name":"MCP server instructions","tokens":315,"kind":"used"},
+		{"id":"mcp_tools","name":"MCP tools","tokens":1200,"kind":"used"},
+		{"id":"mcp_tools_deferred","name":"MCP tools (deferred)","tokens":9455,"isDeferred":true,"kind":"deferred"},
+		{"id":"system_tools_deferred","name":"System tools (deferred)","tokens":15732,"isDeferred":true,"kind":"deferred"},
+		{"id":"memory_files","name":"Memory files","tokens":1947,"kind":"used"},
+		{"id":"skills","name":"Skills","tokens":5718,"kind":"used"},
+		{"id":"custom_agents","name":"Custom agents","tokens":400,"kind":"used"},
+		{"id":"messages","name":"Messages","tokens":50000,"kind":"used"},
+		{"id":"autocompact_buffer","name":"Autocompact buffer","tokens":33000,"kind":"buffer"},
+		{"id":"free_space","name":"Free space","tokens":900000,"kind":"free"}],
+	"messageBreakdown":{"toolCallTokens":12000,"toolResultTokens":18000,"attachmentTokens":73,
+		"assistantMessageTokens":10000,"userMessageTokens":9000,"redirectedContextTokens":0,"unattributedTokens":927}}`
+
+var claudeFullContextSegments = []protocol.ContextSegment{
+	{ID: "system_prompt", Label: "System prompt", Tokens: 2508},
+	{ID: "tools", Label: "Tools", Tokens: 12782},
+	{ID: "memory", Label: "Memory files", Tokens: 1947},
+	{ID: "skills", Label: "Skills & subagents", Tokens: 6118},
+	{ID: "tool_calls", Label: "Tool calls & results", Tokens: 30000},
+	{ID: "messages", Label: "Messages", Tokens: 20000},
+}
+
+func parseTestCategories(t *testing.T, body string) ([]claudeContextCategory, *claudeMessageBreakdown) {
+	t.Helper()
+	var r struct {
+		Categories       []claudeContextCategory `json:"categories"`
+		MessageBreakdown *claudeMessageBreakdown `json:"messageBreakdown"`
+	}
+	if err := json.Unmarshal([]byte(body), &r); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return r.Categories, r.MessageBreakdown
+}
+
+func TestParseClaudeContextSegments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []protocol.ContextSegment
+	}{
+		{name: "full answer", body: claudeFullContextUsageBody, want: claudeFullContextSegments},
+		{
+			name: "tool tokens above messages clamp",
+			body: `{"categories":[{"id":"messages","name":"Messages","tokens":5000,"kind":"used"}],
+				"messageBreakdown":{"toolCallTokens":4000,"toolResultTokens":3000}}`,
+			want: []protocol.ContextSegment{{ID: "tool_calls", Label: "Tool calls & results", Tokens: 5000}},
+		},
+		{
+			name: "no breakdown keeps messages whole",
+			body: `{"categories":[{"id":"messages","name":"Messages","tokens":5000,"kind":"used"},{"id":"skills","name":"Skills","tokens":700,"kind":"used"}]}`,
+			want: []protocol.ContextSegment{{ID: "skills", Label: "Skills", Tokens: 700}, {ID: "messages", Label: "Messages", Tokens: 5000}},
+		},
+		{
+			name: "older CLI without kind",
+			body: `{"categories":[{"name":"System prompt","tokens":2000},{"name":"MCP tools (deferred)","tokens":900},
+				{"name":"Autocompact buffer","tokens":33000},{"name":"Free space","tokens":800000},{"name":"Plugins","tokens":300}]}`,
+			want: []protocol.ContextSegment{{ID: "system_prompt", Label: "System prompt", Tokens: 2000}, {ID: "other", Label: "Other", Tokens: 300}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cats, mb := parseTestCategories(t, tc.body)
+			if got := parseClaudeContextSegments(cats, mb); !slices.Equal(got, tc.want) {
+				t.Fatalf("segments = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// startLiveContextSession returns a session past its first turn on a known
+// 1M window with the settings threshold already emitted.
+func startLiveContextSession(t *testing.T) *claudeSession {
+	t.Helper()
+	sess := newContextTestClaudeSession(SessionRequest{})
+	sess.stdin = &captureWriteCloser{}
+	claudeInit(sess, "claude-opus-5-5[1m]")
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
+	if cu := lastContextUsage(t, sess); cu.CompactAtTokens != 967_000 || len(cu.Segments) != 0 {
+		t.Fatalf("setup ContextUsage = %+v, want settings compactAt and no segments", cu)
+	}
+	return sess
+}
+
+// A get_context_usage answer with categories emits the breakdown at once,
+// even when the threshold is unchanged, and later turns keep carrying it.
+func TestClaudeLiveContextUsageEmitsSegments(t *testing.T) {
+	sess := startLiveContextSession(t)
+	sess.handleLine(contextUsageResponse("ctx_1", claudeFullContextUsageBody))
+	cu := lastContextUsage(t, sess)
+	if !slices.Equal(cu.Segments, claudeFullContextSegments) || cu.CompactAtTokens != 967_000 {
+		t.Fatalf("ContextUsage = %+v, want the live breakdown", cu)
+	}
+
+	// The same answer again emits nothing; a minimal one keeps the breakdown.
+	sess.handleLine(contextUsageResponse("ctx_2", claudeFullContextUsageBody))
+	sess.handleLine(contextUsageResponse("ctx_3", `{"autoCompactThreshold":967000,"isAutoCompactEnabled":true}`))
+	if got := drainContextUsage(sess); len(got) != 0 {
+		t.Fatalf("unchanged answers emitted %+v", got)
+	}
+
+	// A changed breakdown with the same threshold emits.
+	changed := strings.Replace(claudeFullContextUsageBody, `"tokens":2508`, `"tokens":2600`, 1)
+	sess.handleLine(contextUsageResponse("ctx_4", changed))
+	if cu := lastContextUsage(t, sess); cu.Segments[0].Tokens != 2600 {
+		t.Fatalf("changed breakdown ContextUsage = %+v, want system prompt 2600", cu)
+	}
+
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":85000,"output_tokens":5}}}`))
+	if cu := lastContextUsage(t, sess); len(cu.Segments) != len(claudeFullContextSegments) {
+		t.Fatalf("next turn ContextUsage = %+v, want the breakdown kept", cu)
+	}
+}
+
+// A compaction or a model switch drops the old breakdown, even when a
+// compact_boundary omits post_tokens.
+func TestClaudeLiveContextSegmentsClearedOnCompactAndModelSwitch(t *testing.T) {
+	for name, line := range map[string]string{
+		"compact_boundary":         `{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":400000,"post_tokens":40000}}`,
+		"compact_boundary no post": `{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"manual","pre_tokens":400000}}`,
+		"model switch":             `{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-5-5[1m]"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := startLiveContextSession(t)
+			sess.handleLine(contextUsageResponse("ctx_1", claudeFullContextUsageBody))
+			drainContextUsage(sess)
+			sess.handleLine([]byte(line))
+			drainContextUsage(sess)
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":45000,"output_tokens":5}}}`))
+			if cu := lastContextUsage(t, sess); len(cu.Segments) != 0 {
+				t.Fatalf("ContextUsage = %+v, want no stale segments", cu)
+			}
+		})
+	}
+}
+
+// Before turn 1, a get_context_usage answer with categories and totalTokens
+// publishes the startup breakdown when the model window is already known.
+func TestClaudeLiveContextUsagePublishesStartupBreakdownFromTotalTokens(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	claudeInit(sess, "claude-opus-5-5[1m]")
+	body := strings.Replace(claudeFullContextUsageBody, `"autoCompactThreshold":967000,`, `"totalTokens":73355,"autoCompactThreshold":967000,"apiUsage":null,`, 1)
+	sess.handleLine(contextUsageResponse("ctx_startup", body))
+	cu := lastContextUsage(t, sess)
+	if cu.UsedTokens != 73_355 || cu.LimitTokens != 1_000_000 || !slices.Equal(cu.Segments, claudeFullContextSegments) {
+		t.Fatalf("ContextUsage = %+v, want startup breakdown with 73355 used", cu)
 	}
 }
