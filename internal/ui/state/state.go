@@ -252,6 +252,11 @@ type AppState struct {
 
 	idSeq atomic.Int64
 
+	// WindowShortcut runs the window's global action bound to mods+key,
+	// reporting whether one ran. The shell sets it from its bindings, for
+	// an editor to pass on the keys it keeps from its own handling.
+	WindowShortcut func(mods ui.Modifiers, key ui.Key) bool
+
 	// Appearance
 	DarkMode        bool
 	ThemeMode       string // "system" | "light" | "dark"

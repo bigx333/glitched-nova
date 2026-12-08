@@ -296,6 +296,18 @@ func HandleGlobalShortcuts(st *state.AppState) {
 			})
 		}
 	})
+	// The same bindings for an editor keeping a key from the window, as
+	// the composer does its rich text's formatting keys.
+	st.WindowShortcut = func(mods ui.Modifiers, key ui.Key) bool {
+		for _, sc := range bindings.Peek() {
+			if sc.mods == mods && sc.key == key {
+				runGlobalShortcut(st, sc.action)
+				return true
+			}
+		}
+		return false
+	}
+	ui.OnCleanup(func() { st.WindowShortcut = nil })
 }
 
 func runGlobalShortcut(st *state.AppState, action string) {

@@ -328,6 +328,17 @@ func (o composerOptions) isRunning() bool {
 	return o.IsRunning
 }
 
+// composerPermissionPending reports a permission card pending in the
+// thread, whose Allow takes Cmd+Enter.
+func composerPermissionPending(st *state.AppState, threadID string) bool {
+	if st == nil || threadID == "" {
+		return false
+	}
+	return slices.ContainsFunc(st.PendingRequestsFor(threadID), func(r protocol.RuntimeRequest) bool {
+		return r.Kind == protocol.RequestKindPermission
+	})
+}
+
 func (o composerOptions) disabled() bool {
 	if o.DisabledFn != nil {
 		return o.DisabledFn()
@@ -1538,7 +1549,18 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				// sends in either mode, as in T3 Code; plain Enter sends in
 				// the default one, and Shift+Enter breaks the line.
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
-				if mods == ui.Cmd || mods == 0 && !cmdEnterMode {
+				if mods == ui.Cmd {
+					// Cmd+Enter with nothing to send, or in the default mode
+					// over a pending permission card, goes on to the card's
+					// Allow (ui.Shortcut), as from main's text area.
+					if strings.TrimSpace(doc.Markdown()) == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 ||
+						!cmdEnterMode && composerPermissionPending(st, opts.ThreadID) {
+						return false
+					}
+					submit(doc.Markdown(), func() { cs.resetDraft("") })
+					return true
+				}
+				if mods == 0 && !cmdEnterMode {
 					submit(doc.Markdown(), func() { cs.resetDraft("") })
 					return true
 				}
@@ -1573,24 +1595,29 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					placeholder string
 					text, muted style.Color
 				}
+				// The placeholder last shown stays while there is a draft:
+				// a run ending under one doesn't make the editor anew.
+				placeholder := ui.Untrack(placeholderFn)
 				ui.DynamicOn(func() editorKey {
 					p := pFn()
-					k := editorKey{text: p.Text, muted: placeholderColorFn()}
 					if doc.Document().Text().Len() == 0 {
-						k.placeholder = placeholderFn()
-					} else {
-						k.placeholder = ui.Untrack(placeholderFn)
+						placeholder = placeholderFn()
 					}
-					return k
+					return editorKey{placeholder: placeholder, text: p.Text, muted: placeholderColorFn()}
 				}, func(k editorKey) {
 					focused := cs.Editor.Valid() && cs.Editor.Focused()
 					ed := blockedit.Editor(doc, blockedit.Options{
-						Label:        k.placeholder,
-						Placeholder:  k.placeholder,
-						FontSize:     composerEditorFontSize,
-						LineHeight:   composerEditorLineHeight,
-						Theme:        composerEditorTheme(k.text, k.muted),
-						OnKey:        onKey,
+						Label:       k.placeholder,
+						Placeholder: k.placeholder,
+						FontSize:    composerEditorFontSize,
+						LineHeight:  composerEditorLineHeight,
+						Theme:       composerEditorTheme(k.text, k.muted),
+						OnKey:       onKey,
+						WindowKey: func(key ui.Key, mods ui.Modifiers) {
+							if st != nil && st.WindowShortcut != nil {
+								st.WindowShortcut(mods, key)
+							}
+						},
 						Spans:        spans,
 						SpansVersion: spansVersion,
 						Space:        composerCodeSpace(doc),

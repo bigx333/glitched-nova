@@ -745,3 +745,41 @@ func typeKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key, text string) {
 	}
 	tt.KeyRelease(mods, key)
 }
+
+// A placeholder changing under a draft, as a run ends or starts, leaves
+// the editor as it is: made anew it would drop a composition, the
+// scroll and a drag. With the draft empty the placeholder follows.
+func TestComposerEditorKeptAsPlaceholderChangesUnderDraft(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	cs := newComposerState()
+	running := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		renderComposer(st, cs, composerOptions{KeyPrefix: "ph", ThreadID: "th-ph", IsRunningFn: running.Get, OnSubmit: func(string) {}})
+	}, 900, 500)
+	idle := submitTestPlaceholder
+	if err := tt.Click(idle); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("half a thought")
+	before := cs.Editor
+	running.Set(true)
+	tt.Frame()
+	running.Set(false)
+	tt.Frame()
+	running.Set(true)
+	tt.Frame()
+	if cs.Editor != before {
+		t.Fatal("the editor was made anew as the placeholder changed under a draft")
+	}
+	if !cs.Editor.Focused() || cs.Draft.Peek() != "half a thought" {
+		t.Fatalf("focused %v, draft %q", cs.Editor.Focused(), cs.Draft.Peek())
+	}
+	cs.resetDraft("")
+	tt.Frame()
+	if _, ok := tt.AccessNamed(idle); ok {
+		t.Fatalf("the empty draft's placeholder didn't follow the run: still %q", idle)
+	}
+}

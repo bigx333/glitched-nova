@@ -75,3 +75,38 @@ func TestClarifyHotkeysYieldToFocusedComposer(t *testing.T) {
 		t.Fatalf("typing in the composer toggled the card's options: answers %q", got)
 	}
 }
+
+// Cmd+Enter in the focused composer, default Enter mode, goes on to a
+// pending permission card's Allow, as it did from main's text area: on
+// an empty draft and over a typed one, which stays unsent.
+func TestCmdEnterAllowsPermissionOverFocusedComposer(t *testing.T) {
+	for _, draft := range []string{"", "half a thought"} {
+		mb := &mockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		tid := "th-perm-composer"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Allow and type", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+		st.ActiveRequests[tid] = []protocol.RuntimeRequest{{
+			ID: "req-perm", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
+			Title: "Allow Bash", ToolName: "Bash", Command: "go test ./...", CreatedAt: now,
+		}}
+		tt := ui.NewTester(func() {
+			theme.ApplyTheme(true, s.Color{})
+			thread.ChatView(st, tid)
+		}, 980, 900)
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		tt.Type(draft)
+		tt.Key(ui.Cmd, ui.KeyEnter)
+		if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].Resolution.Decision != "allow" {
+			t.Fatalf("draft %q: Cmd+Enter didn't allow the card: %+v", draft, mb.resolvedRequests)
+		}
+		for _, m := range st.ActiveMessages[tid] {
+			if m.Role == "user" {
+				t.Fatalf("draft %q: Cmd+Enter sent %q instead of allowing", draft, m.Text)
+			}
+		}
+	}
+}

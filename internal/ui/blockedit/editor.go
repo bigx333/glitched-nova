@@ -15,6 +15,10 @@ type Options struct {
 	// OnKey sees a key before the editor does, as richtext's: true takes
 	// it.
 	OnKey func(key ui.Key, mods ui.Modifiers) bool
+	// WindowKey gets the keys the editor keeps from rich text's
+	// formatting, which never reach the window's shortcuts, to run the
+	// window's action on one.
+	WindowKey func(key ui.Key, mods ui.Modifiers)
 	// OnPaste sees a paste first, as a composer takes pasted images: true
 	// takes it.
 	OnPaste func() bool
@@ -56,6 +60,10 @@ func Editor(d *Doc, o Options) ui.Element {
 				return true
 			}
 			if formatShortcut(key, mods) {
+				// Kept from rich text, the key is still the window's.
+				if o.WindowKey != nil {
+					o.WindowKey(key, mods)
+				}
 				return true
 			}
 			if mods == ui.Cmd {
