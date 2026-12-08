@@ -56,12 +56,13 @@ type PreviewHost struct {
 	paintWait     time.Duration
 	initialHeight int
 
-	slotMu    sync.RWMutex
-	slotSeq   uint64
-	activeWV  WebViewHandle
-	slotIDSig *ui.Signal[uint64]
-	widthSig  *ui.Signal[int]
-	heightSig *ui.Signal[int]
+	slotMu       sync.RWMutex
+	slotSeq      uint64
+	activeWV     WebViewHandle
+	flushFrameFn func()
+	slotIDSig    *ui.Signal[uint64]
+	widthSig     *ui.Signal[int]
+	heightSig    *ui.Signal[int]
 }
 
 // NewPreviewHost creates a PreviewHost with production defaults.
@@ -139,11 +140,15 @@ func (h *PreviewHost) RenderHost() ui.Element {
 }
 
 const previewMetricsPollJS = `(function() {
-  if (document.readyState !== "complete" || typeof window.__novaPreviewMetrics !== "function") {
-    return { ready: false };
+  var iw = typeof window.innerWidth === "number" ? window.innerWidth : -1;
+  var ih = typeof window.innerHeight === "number" ? window.innerHeight : -1;
+  var rs = document.readyState || "";
+  var hasFn = typeof window.__novaPreviewMetrics === "function";
+  if (rs !== "complete" || !hasFn) {
+    return { ready: false, reason: "loading", rs: rs, hasFn: hasFn, iw: iw, ih: ih };
   }
-  if (typeof window.innerWidth === "number" && (window.innerWidth < 100 || (typeof window.innerHeight === "number" && window.innerHeight < 50))) {
-    return { ready: false };
+  if (iw >= 0 && (iw < 100 || (ih >= 0 && ih < 50))) {
+    return { ready: false, reason: "viewport", rs: rs, hasFn: hasFn, iw: iw, ih: ih };
   }
   if (!window.__novaPreviewSettled) {
     if (!window.__novaPreviewSettling) {
@@ -157,7 +162,7 @@ const previewMetricsPollJS = `(function() {
         window.__novaPreviewSettled = true;
       }, 50);
     }
-    return { ready: false };
+    return { ready: false, reason: "settling", rs: rs, hasFn: hasFn, iw: iw, ih: ih };
   }
   var m = window.__novaPreviewMetrics();
   return {
@@ -173,6 +178,24 @@ func (h *PreviewHost) SetFactory(factory WebViewFactory, onUI func(func())) {
 	h.factory = factory
 	h.onUI = onUI
 	h.slotMu.Unlock()
+}
+
+// SetFrameFlusher sets an optional callback that synchronously runs a UI frame
+// when the host window is occluded (MyGo holds display-link frames while
+// occluded, which would otherwise leave offscreen preview WebViews unplaced).
+func (h *PreviewHost) SetFrameFlusher(fn func()) {
+	h.slotMu.Lock()
+	h.flushFrameFn = fn
+	h.slotMu.Unlock()
+}
+
+func (h *PreviewHost) flushFrame() {
+	h.slotMu.RLock()
+	fn := h.flushFrameFn
+	h.slotMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // RenderPreview renders candidate HTML offscreen in an untrusted WebView,
@@ -246,7 +269,7 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 		h.slotIDSig.Set(slotID)
 	})
 
-	metrics, err := h.waitForMetrics(runCtx, wv)
+	metrics, flushed, err := h.waitForMetrics(runCtx, wv)
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +278,9 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 	h.postUI(func() {
 		h.heightSig.Set(capturedHeight)
 	})
+	if flushed && runCtx.Err() == nil {
+		h.flushFrame()
+	}
 
 	const maxCaptureAttempts = 6
 	var pngBytes []byte
@@ -270,6 +296,9 @@ func (h *PreviewHost) RenderPreview(ctx context.Context, html string, width int,
 		}
 		if len(pngBytes) > 0 {
 			break
+		}
+		if runCtx.Err() == nil {
+			h.flushFrame()
 		}
 		if h.paintWait <= 0 {
 			break
@@ -294,17 +323,30 @@ type previewMetrics struct {
 	consoleMessages []string
 }
 
-func (h *PreviewHost) waitForMetrics(ctx context.Context, wv WebViewHandle) (previewMetrics, error) {
+func (h *PreviewHost) waitForMetrics(ctx context.Context, wv WebViewHandle) (previewMetrics, bool, error) {
 	ticker := time.NewTicker(h.pollInterval)
 	defer ticker.Stop()
 
-	var lastErr error
+	var (
+		lastErr       error
+		lastRaw       any
+		viewportPolls int
+		flushed       bool
+	)
 	for {
 		raw, err := wv.EvalContext(ctx, previewMetricsPollJS)
 		if err == nil {
 			lastErr = nil
+			lastRaw = raw
 			if m, ok := parsePreviewMetrics(raw); ok && m.ready {
-				return m, nil
+				return m, flushed, nil
+			}
+			if pollReason(raw) == "viewport" {
+				viewportPolls++
+				if (viewportPolls == 2 || viewportPolls%25 == 0) && ctx.Err() == nil {
+					h.flushFrame()
+					flushed = true
+				}
 			}
 		} else if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 			lastErr = err
@@ -314,12 +356,24 @@ func (h *PreviewHost) waitForMetrics(ctx context.Context, wv WebViewHandle) (pre
 		select {
 		case <-ctx.Done():
 			if lastErr != nil {
-				return previewMetrics{}, fmt.Errorf("wait for preview metrics: %w (last eval err: %v)", ctx.Err(), lastErr)
+				return previewMetrics{}, flushed, fmt.Errorf("wait for preview metrics: %w (last eval err: %v)", ctx.Err(), lastErr)
 			}
-			return previewMetrics{}, fmt.Errorf("wait for preview metrics: %w", ctx.Err())
+			if lastRaw != nil {
+				return previewMetrics{}, flushed, fmt.Errorf("wait for preview metrics: %w (last poll: %v)", ctx.Err(), lastRaw)
+			}
+			return previewMetrics{}, flushed, fmt.Errorf("wait for preview metrics: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
+}
+
+func pollReason(raw any) string {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	r, _ := m["reason"].(string)
+	return r
 }
 
 func parsePreviewMetrics(raw any) (previewMetrics, bool) {

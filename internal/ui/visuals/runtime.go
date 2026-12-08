@@ -299,6 +299,9 @@ func (rt *Runtime) AttachWindow(win *mygo.Window) {
 		return
 	}
 	if win == nil {
+		if rt.PreviewHost != nil {
+			rt.PreviewHost.SetFrameFlusher(nil)
+		}
 		rt.AttachFactory(nil, nil)
 		return
 	}
@@ -309,6 +312,13 @@ func (rt *Runtime) AttachWindow(win *mygo.Window) {
 		win.Update(fn)
 	}
 	rt.AttachFactory(MyGoWebViewFactory(win), onUI)
+	if rt.PreviewHost != nil {
+		rt.PreviewHost.SetFrameFlusher(func() {
+			if !win.IsDestroyed() {
+				_, _ = win.CapturePage()
+			}
+		})
+	}
 }
 
 // AttachFactory connects a custom WebViewFactory and UI dispatcher (used by

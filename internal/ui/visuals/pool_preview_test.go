@@ -607,6 +607,46 @@ setTimeout(() => {
 	}
 }
 
+func TestPreviewHostFlushesOccludedFrames(t *testing.T) {
+	samplePNG := makeTestPNG(t, 8, 8, color.RGBA{R: 20, G: 184, B: 166, A: 255})
+	proto := visuals.NewProtocolHandler(newStubFetcher(), visuals.ThemeTokensFromPalette(theme.DarkPalette(style.Color{})), nil)
+
+	var flushes atomic.Int32
+	host := visuals.NewPreviewHost(visuals.PreviewHostConfig{
+		Protocol: proto,
+		Factory: func(opts mygo.WebViewOptions) (visuals.WebViewHandle, error) {
+			return &fakeWebView{
+				id:       "occluded",
+				opts:     opts,
+				pngBytes: samplePNG,
+				evalHandler: func(_ context.Context, _ string) (any, error) {
+					if flushes.Load() == 0 {
+						return map[string]any{"ready": false, "reason": "viewport", "iw": float64(0), "ih": float64(0)}, nil
+					}
+					return map[string]any{"ready": true, "contentHeight": float64(520)}, nil
+				},
+			}, nil
+		},
+		Timeout:      500 * time.Millisecond,
+		PollInterval: 5 * time.Millisecond,
+		PaintWait:    5 * time.Millisecond,
+	})
+	host.SetFrameFlusher(func() {
+		flushes.Add(1)
+	})
+
+	out, err := host.RenderPreview(context.Background(), "<h1>Occluded</h1>", 760, "dark", theme.DarkPalette(style.Color{}))
+	if err != nil {
+		t.Fatalf("RenderPreview on occluded host failed: %v", err)
+	}
+	if out.CapturedHeight != 520 || len(out.PNG) == 0 {
+		t.Fatalf("unexpected preview output: %+v", out)
+	}
+	if got := flushes.Load(); got < 2 {
+		t.Fatalf("expected at least 2 frame flushes (initial placement + resize), got %d", got)
+	}
+}
+
 type fallbackCapturingFetcher struct {
 	mu           sync.Mutex
 	seenFallback string
