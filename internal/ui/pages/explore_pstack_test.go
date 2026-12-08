@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +33,7 @@ type pstackTestBackend struct {
 	installCalls     []protocol.PstackInstallParams
 	uninstallCalls   []protocol.PstackUninstallParams
 	saveModelsCalls  []protocol.PstackSaveModelsParams
+	createdThreads   []protocol.ThreadCreateParams
 	nextCheckUpdate  *protocol.PstackStatus
 	failMethod       string
 	failErr          error
@@ -89,7 +93,6 @@ func (b *pstackTestBackend) Call(_ context.Context, method string, params any, r
 		p, _ := params.(protocol.PstackInstallParams)
 		b.installCalls = append(b.installCalls, p)
 		b.status.Installed = true
-		b.status.Enabled = true
 		b.status.InstalledVersion = "1.0.0"
 		b.status.UpstreamSHA = "abcdef1234567"
 		b.status.SkillCount = 62
@@ -129,6 +132,13 @@ func (b *pstackTestBackend) Call(_ context.Context, method string, params any, r
 	}
 
 	return nil
+}
+
+func (b *pstackTestBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.createdThreads = append(b.createdThreads, p)
+	return protocol.Thread{ID: fmt.Sprintf("th-setup-%d", len(b.createdThreads)), Title: p.Title}, nil
 }
 
 func (b *pstackTestBackend) ListSkills(_ context.Context, _ protocol.SkillListParams) (protocol.SkillListResult, error) {
@@ -303,9 +313,17 @@ func TestExplorePstackTabLifecycleAndRPCWiring(t *testing.T) {
 	if len(bk.installCalls) != 1 || bk.installCalls[0].Source != "/tmp/local-pstack.tar.gz" || bk.installCalls[0].Repo != "acme/pstack-releases" {
 		t.Fatalf("unexpected pstack.install calls: %+v", bk.installCalls)
 	}
+	if len(bk.setConfigCalls) != 2 || bk.setConfigCalls[1].Enabled == nil || !*bk.setConfigCalls[1].Enabled {
+		t.Fatalf("expected fresh install to enable pstack via setConfig, got %+v", bk.setConfigCalls)
+	}
 	if len(st.Skills) != 3 {
 		t.Fatalf("expected st.Skills refreshed with pstack skills after install, got %d", len(st.Skills))
 	}
+	if len(bk.createdThreads) != 1 || st.ActiveRoute().Kind != state.RouteThread {
+		t.Fatalf("expected fresh install to open a setup thread, created=%+v route=%+v", bk.createdThreads, st.ActiveRoute())
+	}
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "skills"})
+	tt.Frame()
 	if !tt.HasText("1.0.0 (abcdef1)") || !tt.HasText("Enabled") || !tt.HasText("Compatible") || !tt.HasText("Reinstall") || !tt.HasText("Uninstall") {
 		t.Fatalf("expected installed status details, Reinstall, and Uninstall; texts=%q", tt.Texts())
 	}
@@ -315,7 +333,7 @@ func TestExplorePstackTabLifecycleAndRPCWiring(t *testing.T) {
 		t.Fatalf("click Toggle Enable pstack loading switch: %v", err)
 	}
 	tt.Frame()
-	if len(bk.setConfigCalls) != 2 || bk.setConfigCalls[1].Enabled == nil || *bk.setConfigCalls[1].Enabled {
+	if len(bk.setConfigCalls) != 3 || bk.setConfigCalls[2].Enabled == nil || *bk.setConfigCalls[2].Enabled {
 		t.Fatalf("expected setConfig Enabled=false, got %+v", bk.setConfigCalls)
 	}
 	if len(st.Skills) != 1 {
@@ -330,7 +348,7 @@ func TestExplorePstackTabLifecycleAndRPCWiring(t *testing.T) {
 		t.Fatalf("click Toggle Auto-update pstack switch: %v", err)
 	}
 	tt.Frame()
-	if len(bk.setConfigCalls) != 3 || bk.setConfigCalls[2].AutoUpdate == nil || !*bk.setConfigCalls[2].AutoUpdate {
+	if len(bk.setConfigCalls) != 4 || bk.setConfigCalls[3].AutoUpdate == nil || !*bk.setConfigCalls[3].AutoUpdate {
 		t.Fatalf("expected setConfig AutoUpdate=true, got %+v", bk.setConfigCalls)
 	}
 
@@ -365,6 +383,11 @@ func TestExplorePstackTabLifecycleAndRPCWiring(t *testing.T) {
 	}
 
 	// 7. Unsaved models.md edits survive external status updates and save via pstack.saveModels.
+	// Raw edits happen in Raw mode; the test writes the bound signal directly.
+	if err := tt.Click("Raw"); err != nil {
+		t.Fatalf("click Raw editor mode: %v", err)
+	}
+	tt.Frame()
 	const editedModels = "# defaults: 3\nfeature, refactoring: claude/claude-opus-4-6 effort=high\n"
 	pg.Explore.PstackModels.Set(editedModels)
 	tt.Frame()
@@ -432,5 +455,180 @@ func TestExplorePstackTabLifecycleAndRPCWiring(t *testing.T) {
 	st.ResetForHubSwitch()
 	if st.Pstack.Loaded || st.Pstack.Error != "" || st.Pstack.Status.Installed {
 		t.Fatalf("expected ResetForHubSwitch to clear PstackState, got %+v", st.Pstack)
+	}
+}
+
+func pstackTestProviders() []protocol.ProviderInfo {
+	return []protocol.ProviderInfo{
+		{
+			ID: "claudeAgent", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-5-5",
+			Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "xhigh", "max"}},
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-5-5", ProviderID: "claudeAgent", Name: "Opus 5.5", Enabled: true},
+				{ID: "claude-sonnet-5-5", ProviderID: "claudeAgent", Name: "Sonnet 5.5", Enabled: true},
+			},
+		},
+		{
+			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-6.2-sol",
+			Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "xhigh"}},
+			Models: []protocol.ModelInfo{
+				{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2 Sol", Enabled: true},
+			},
+		},
+	}
+}
+
+func openPstackTab(t *testing.T, st *state.AppState) (*pages.Pages, *ui.Tester) {
+	t.Helper()
+	pg := pages.NewPages()
+	routes := pg.RouteRenderer()
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "skills"})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1400, 2600)
+	tt.Frame()
+	if err := tt.Click("pstack"); err != nil {
+		t.Fatalf("click pstack tab: %v", err)
+	}
+	tt.Frame()
+	return pg, tt
+}
+
+func clickPath(t *testing.T, tt *ui.Tester, labels ...string) {
+	t.Helper()
+	for _, l := range labels {
+		if err := tt.Click(l); err != nil {
+			t.Fatalf("click %q: %v", l, err)
+		}
+		tt.Frame()
+	}
+}
+
+func TestExplorePstackModelSheetVisualEditor(t *testing.T) {
+	const original = "# defaults: 3\n" +
+		"# budget: medium (high)\n" +
+		"feature, refactoring: claudeAgent/claude-opus-5-5 effort=high\n" +
+		"interrogate reviewers: codex/gpt-6.2-sol reasoningEffort=medium\n" +
+		"my custom role: claudeAgent/claude-haiku-5-5 effort=low\n"
+	bk := &pstackTestBackend{status: protocol.PstackStatus{
+		Installed: true, Enabled: true, Compatible: true, SkillCount: 3,
+		ModelsPath: "/tmp/nova/pstack/models.md", ModelsSheet: original,
+	}}
+	st := state.NewAppState(bk)
+	st.Sound.SetMuted(true)
+	st.SetProviders(pstackTestProviders())
+	pg, tt := openPstackTab(t, st)
+
+	if got := pg.Explore.PstackModels.Peek(); got != original {
+		t.Fatalf("rendering the visual editor rewrote models.md: got %q", got)
+	}
+	for _, want := range []string{"Model Sheet", "Reasoning budget", "Session preamble hook", "Feature & refactoring", "Opus 5.5", "High", "GPT-6.2 Sol", "Custom roles", "my custom role", "claudeAgent/claude-haiku-5-5 effort=low", "Using skill defaults. Add models to customize this panel."} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected visual editor to show %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Unsaved changes") {
+		t.Fatalf("expected a clean sheet on load; texts=%q", tt.Texts())
+	}
+	if !tt.Checked("Medium") || !tt.Checked("Toggle Session preamble hook") {
+		t.Fatalf("expected Medium budget and hook on from the parsed sheet")
+	}
+
+	clickPath(t, tt, "Feature & refactoring model", "Sonnet 5.5")
+	clickPath(t, tt, "Feature & refactoring effort", "XHigh")
+	clickPath(t, tt, "Add model to Interrogate reviewers", "Opus 5.5")
+	clickPath(t, tt, "Remove Interrogate reviewers slot 1")
+	clickPath(t, tt, "Toggle Session preamble hook")
+	clickPath(t, tt, "Large")
+
+	const want = "# defaults: 3\n" +
+		"# budget: large (xhigh)\n" +
+		"feature, refactoring: claudeAgent/claude-sonnet-5-5 effort=xhigh\n" +
+		"interrogate reviewers: claudeAgent/claude-opus-5-5 effort=high\n" +
+		"my custom role: claudeAgent/claude-haiku-5-5 effort=xhigh\n" +
+		"session hook: off\n"
+	if got := pg.Explore.PstackModels.Peek(); got != want {
+		t.Fatalf("visual edits produced %q, want %q", got, want)
+	}
+	if !tt.HasText("Unsaved changes") || !tt.HasText("my custom role") {
+		t.Fatalf("expected Unsaved changes chip and preserved custom role; texts=%q", tt.Texts())
+	}
+
+	clickPath(t, tt, "Raw")
+	if _, ok := tt.Find("pstack models.md"); !ok {
+		t.Fatalf("expected Raw mode to show the models.md text area; texts=%q", tt.Texts())
+	}
+	clickPath(t, tt, "Save models.md")
+	if len(bk.saveModelsCalls) != 1 || bk.saveModelsCalls[0].Content != want {
+		t.Fatalf("unexpected saveModels calls: %+v", bk.saveModelsCalls)
+	}
+	if tt.HasText("Unsaved changes") {
+		t.Fatalf("expected clean state after save; texts=%q", tt.Texts())
+	}
+}
+
+func TestExplorePstackSetupThreadOnFreshInstallAndRunSetup(t *testing.T) {
+	const setupSkill = "# Setup pstack\n\nDetect providers and write models.md."
+	bk := &pstackTestBackend{
+		status: protocol.PstackStatus{ModelsPath: "/tmp/nova/pstack/models.md"},
+		pstackSkills: []protocol.Skill{
+			{ID: "sk-setup", Name: "setup-pstack", Scope: "pstack", Enabled: true, Content: "\n" + setupSkill + "\n"},
+		},
+	}
+	st := state.NewAppState(bk)
+	st.Sound.SetMuted(true)
+	st.SetProviders(pstackTestProviders())
+	st.Preferences.DefaultProviderID = "codex"
+	st.Preferences.DefaultModelID = "gpt-6.2-sol"
+	st.Preferences.DefaultEffort = protocol.ReasoningEffort("high")
+	_, tt := openPstackTab(t, st)
+
+	clickPath(t, tt, "Install pstack")
+	if len(bk.installCalls) != 1 {
+		t.Fatalf("expected one pstack.install, got %+v", bk.installCalls)
+	}
+	if len(bk.setConfigCalls) != 1 || bk.setConfigCalls[0].Enabled == nil || !*bk.setConfigCalls[0].Enabled {
+		t.Fatalf("expected fresh install to enable pstack, got %+v", bk.setConfigCalls)
+	}
+	if bk.listSkillsCalls == 0 {
+		t.Fatalf("expected skill list refresh after install")
+	}
+	wantParams := protocol.ThreadCreateParams{
+		Title: "Setup pstack", WorktreeMode: "scratch",
+		ProviderID: "codex", ModelID: "gpt-6.2-sol", Effort: "high",
+		InitialPrompt: setupSkill,
+	}
+	if len(bk.createdThreads) != 1 || !reflect.DeepEqual(bk.createdThreads[0], wantParams) {
+		t.Fatalf("unexpected setup thread params: %+v", bk.createdThreads)
+	}
+	assertOpenedThread(t, st, "th-setup-1")
+
+	// Reinstall never starts another setup thread on its own.
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "skills"})
+	tt.Frame()
+	clickPath(t, tt, "Reinstall")
+	if len(bk.installCalls) != 2 || len(bk.createdThreads) != 1 || len(bk.setConfigCalls) != 1 {
+		t.Fatalf("reinstall should not enable or create threads: installs=%d threads=%d setConfig=%d", len(bk.installCalls), len(bk.createdThreads), len(bk.setConfigCalls))
+	}
+
+	// Run setup starts and opens a new setup thread anytime.
+	clickPath(t, tt, "Run setup")
+	if len(bk.createdThreads) != 2 || bk.createdThreads[1].Title != "Setup pstack" || !strings.Contains(bk.createdThreads[1].InitialPrompt, "Detect providers") {
+		t.Fatalf("unexpected Run setup thread params: %+v", bk.createdThreads)
+	}
+	assertOpenedThread(t, st, "th-setup-2")
+}
+
+func assertOpenedThread(t *testing.T, st *state.AppState, id string) {
+	t.Helper()
+	if r := st.ActiveRoute(); r.Kind != state.RouteThread || r.ID != id {
+		t.Fatalf("expected active route on thread %s, got %+v", id, r)
+	}
+	found := false
+	for _, th := range st.Threads {
+		found = found || th.ID == id
+	}
+	if !found {
+		t.Fatalf("expected thread %s upserted into st.Threads", id)
 	}
 }

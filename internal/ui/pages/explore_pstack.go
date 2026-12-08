@@ -34,6 +34,15 @@ func ensurePstackSignals(es *explorePageState) {
 	if es.PstackScroll == nil {
 		es.PstackScroll = ui.NewScrollState()
 	}
+	if es.PstackModelsMode == nil {
+		es.PstackModelsMode = ui.NewSignal(0)
+	}
+	if es.PstackBudget == nil {
+		es.PstackBudget = ui.NewSignal(-1)
+	}
+	if es.PstackSessionHook == nil {
+		es.PstackSessionHook = ui.NewSignal(true)
+	}
 }
 
 func pstackTabBadge(status protocol.PstackStatus) string {
@@ -209,6 +218,9 @@ func installPstack(st *state.AppState, source, repo string) {
 	}
 	backend := st.Backend
 	gen := st.Pstack.Gen
+	wasInstalled := st.Pstack.Status.Installed
+	defProv, defModel := resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
+	defEffort := st.Preferences.DefaultEffort
 	st.Pstack.ActionBusy = true
 	st.Pstack.InstallBusy = true
 	st.Pstack.Error = ""
@@ -216,6 +228,8 @@ func installPstack(st *state.AppState, source, repo string) {
 	var status protocol.PstackStatus
 	var listRes protocol.SkillListResult
 	var listOK bool
+	var setupThread protocol.Thread
+	var setupErr error
 	params := protocol.PstackInstallParams{
 		Source: strings.TrimSpace(source),
 		Repo:   strings.TrimSpace(repo),
@@ -224,9 +238,20 @@ func installPstack(st *state.AppState, source, repo string) {
 		if err := backend.Call(ctx, protocol.MethodPstackInstall, params, &status); err != nil {
 			return err
 		}
+		if !wasInstalled && !status.Enabled {
+			// A fresh install loads its skills so the setup thread can run them.
+			enabled := true
+			var enabledStatus protocol.PstackStatus
+			if err := backend.Call(ctx, protocol.MethodPstackSetConfig, protocol.PstackSetConfigParams{Enabled: &enabled}, &enabledStatus); err == nil {
+				status = enabledStatus
+			}
+		}
 		if lr, lerr := backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
+		}
+		if !wasInstalled {
+			setupThread, setupErr = launchPstackSetupThread(ctx, backend, defProv, defModel, defEffort, listRes.Skills, status)
 		}
 		return nil
 	}, func(err error) {
@@ -246,7 +271,17 @@ func installPstack(st *state.AppState, source, repo string) {
 			st.Skills = listRes.Skills
 		}
 		st.Touch(state.DomainData)
-		st.PushToast(state.ToastSuccess, "pstack installed", fmt.Sprintf("%s (%d skills)", nonEmpty(status.InstalledVersion, "ready"), status.SkillCount))
+		installed := fmt.Sprintf("%s (%d skills)", nonEmpty(status.InstalledVersion, "ready"), status.SkillCount)
+		switch {
+		case wasInstalled:
+			st.PushToast(state.ToastSuccess, "pstack installed", installed)
+		case setupErr != nil:
+			st.PushToast(state.ToastSuccess, "pstack installed", installed)
+			st.PushToast(state.ToastWarning, "Setup pstack thread failed", setupErr.Error())
+		default:
+			openPstackSetupThread(st, setupThread)
+			st.PushToast(state.ToastSuccess, "pstack installed", installed+". Opened the Setup pstack thread.")
+		}
 	})
 }
 
@@ -380,6 +415,7 @@ func renderExplorePstackTab(st *state.AppState, es *explorePageState, pal *ui.Me
 		es.pstackLastModels = sheet
 		es.pstackModelsSynced = true
 	})
+	syncPstackSheetControls(es)
 
 	activeErr := func() string {
 		st.Track(state.DomainData)
@@ -698,45 +734,7 @@ func renderExplorePstackTab(st *state.AppState, es *explorePageState, pal *ui.Me
 					})
 				})
 
-				cardBox("pstack-models-card").Children(func() {
-					saveModels := func() {
-						savePstackModels(st, es.PstackModels.Peek(), func(saved protocol.PstackStatus) {
-							es.pstackLastModels = saved.ModelsSheet
-							es.pstackModelsSynced = true
-							es.PstackModels.Set(saved.ModelsSheet)
-						})
-					}
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
-						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(180), style.Gap(theme.Space2)).Children(func() {
-							theme.Title.Apply(ui.Text("Model Sheet (models.md)")).Style(style.TextColor(style.Palette.Text))
-							theme.Mono.Apply(ui.Text(func() string {
-								st.Track(state.DomainData)
-								return nonEmpty(st.Pstack.Status.ModelsPath, "models.md")
-							})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-						})
-
-						ui.DynamicOn(func() bool {
-							st.Track(state.DomainData)
-							return st.Pstack.SaveModelsBusy
-						}, func(busy bool) {
-							lbl := "Save models.md"
-							if busy {
-								lbl = "Saving…"
-							}
-							btn := subtleActionButton("pstack-models-save", "checkmark", lbl, false, saveModels).Label("Save models.md")
-							if busy {
-								btn.Disabled(true)
-							}
-						})
-					})
-
-					ui.TextArea(es.PstackModels).
-						Placeholder("# defaults: 3\n# budget: medium\nfeature, refactoring: claude/claude-opus-4-6 effort=high").
-						OnSubmit(saveModels).
-						Key("pstack-models-input").
-						Label("pstack models.md").
-						Style(style.Width(style.Fill), style.Height(180), theme.Mono.StyleAttr())
-				})
+				renderPstackModelsCard(st, es, pal)
 			})
 		})
 }

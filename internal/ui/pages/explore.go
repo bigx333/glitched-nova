@@ -58,6 +58,11 @@ type explorePageState struct {
 	PstackSource     *ui.Signal[string]
 	PstackModels     *ui.Signal[string]
 	PstackScroll     *ui.ScrollState
+	// Model sheet visual editor: mode 0=Visual 1=Raw, budget -1=unset
+	// 0=Small 1=Medium 2=Large, session hook on unless models.md turns it off.
+	PstackModelsMode  *ui.Signal[int]
+	PstackBudget      *ui.Signal[int]
+	PstackSessionHook *ui.Signal[bool]
 
 	pstackAutoLoadedHub string
 	pstackLastRepo      string
@@ -91,6 +96,9 @@ func newExplorePageState() explorePageState {
 		PstackSource:      ui.NewSignal(""),
 		PstackModels:      ui.NewSignal(""),
 		PstackScroll:      ui.NewScrollState(),
+		PstackModelsMode:  ui.NewSignal(0),
+		PstackBudget:      ui.NewSignal(-1),
+		PstackSessionHook: ui.NewSignal(true),
 		ListScroll:        ui.NewScrollState(),
 		DetailScroll:      ui.NewScrollState(),
 		RegistryScroll:    ui.NewScrollState(),
