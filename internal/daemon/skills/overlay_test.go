@@ -136,3 +136,74 @@ func TestOverlayPrecedenceWorktreeDisabledAndSafety(t *testing.T) {
 		t.Fatalf("ClearOverlays did not remove run-skills: err=%v", err)
 	}
 }
+
+func TestOverlayPstackTierPrecedenceAndDisableModelInvocation(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	dataDir := filepath.Join(tmp, "data")
+	projectRoot := filepath.Join(tmp, "repo")
+	pstackSkillsDir := filepath.Join(dataDir, "pstack", "pack", "skills")
+
+	// Pstack skills living inside dataDir (<dataDir>/pstack/pack/skills).
+	writeOverlaySkillFixture(t, pstackSkillsDir, "poteto-mode", "poteto-mode", "from pstack", "pstack body")
+	writeOverlaySkillFixture(t, pstackSkillsDir, "override-by-datadir", "override-by-datadir", "pstack version", "pstack body")
+	writeOverlaySkillFixture(t, pstackSkillsDir, "override-by-project", "override-by-project", "pstack version", "pstack body")
+
+	leafDir := filepath.Join(pstackSkillsDir, "principle-leaf")
+	if err := os.MkdirAll(leafDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leafMD := "---\nname: principle-leaf\ndescription: leaf skill\ndisable-model-invocation: true\n---\n\nLeaf body\n"
+	if err := os.WriteFile(filepath.Join(leafDir, "SKILL.md"), []byte(leafMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// User overrides in <dataDir>/skills and <project>/.glitched-nova/skills.
+	writeOverlaySkillFixture(t, filepath.Join(dataDir, "skills"), "override-by-datadir", "override-by-datadir", "datadir override", "datadir body")
+	writeOverlaySkillFixture(t, filepath.Join(projectRoot, ".glitched-nova", "skills"), "override-by-project", "override-by-project", "project override", "project body")
+
+	// (a) Non-empty pstackSkillsDir merges pstack skills into the single overlay.
+	withPstack := FindOverlaySkillsWithPstack(dataDir, home, projectRoot, projectRoot, pstackSkillsDir, nil)
+	byName := make(map[string]OverlaySkill, len(withPstack.Skills))
+	for _, sk := range withPstack.Skills {
+		byName[sk.Name] = sk
+	}
+	if len(byName) != 4 {
+		t.Fatalf("expected 4 skills with pstack enabled, got %+v", byName)
+	}
+	if sk := byName["poteto-mode"]; sk.Source != OverlaySourcePstack || sk.Description != "from pstack" || sk.DisableModelInvocation {
+		t.Fatalf("unexpected poteto-mode skill: %+v", sk)
+	}
+	if sk := byName["principle-leaf"]; sk.Source != OverlaySourcePstack || !sk.DisableModelInvocation {
+		t.Fatalf("expected principle-leaf to have DisableModelInvocation=true, got %+v", sk)
+	}
+	// (c) Higher-precedence tiers override pstack skills of the same name.
+	if sk := byName["override-by-datadir"]; sk.Source != OverlaySourceDataDir || sk.Description != "datadir override" {
+		t.Fatalf("expected dataDir override to win over pstack, got %+v", sk)
+	}
+	if sk := byName["override-by-project"]; sk.Source != OverlaySourceProject || sk.Description != "project override" {
+		t.Fatalf("expected project override to win over pstack, got %+v", sk)
+	}
+
+	// Single overlay stages both entry-point and disable-model-invocation leaf skills.
+	root, err := BuildOverlay(dataDir, withPstack)
+	if err != nil {
+		t.Fatalf("BuildOverlay: %v", err)
+	}
+	for _, name := range []string{"poteto-mode", "principle-leaf", "override-by-datadir", "override-by-project"} {
+		if _, err := os.Stat(OverlaySkillFile(root, name)); err != nil {
+			t.Fatalf("expected %s staged in single overlay: %v", name, err)
+		}
+	}
+
+	// (b) Omitting pstackSkillsDir excludes all pstack skills.
+	withoutPstack := FindOverlaySkillsWithPstack(dataDir, home, projectRoot, projectRoot, "", nil)
+	if len(withoutPstack.Skills) != 2 {
+		t.Fatalf("expected 2 skills when pstackSkillsDir is empty, got %+v", withoutPstack.Skills)
+	}
+	for _, sk := range withoutPstack.Skills {
+		if sk.Source == OverlaySourcePstack {
+			t.Fatalf("unexpected pstack skill when pstack disabled: %+v", sk)
+		}
+	}
+}

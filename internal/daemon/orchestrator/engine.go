@@ -29,6 +29,7 @@ import (
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/pstack"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/secrets"
@@ -66,6 +67,7 @@ type Config struct {
 	Drive              *workspace.DriveStore
 	Memory             *workspace.MemoryStore
 	Skills             *workspace.SkillStore
+	Pstack             *pstack.Manager
 	Hub                *EventPubSub
 	CmdHub             *CommandOutputHub
 	KeepAwake          *KeepAwakeController
@@ -126,6 +128,7 @@ type Engine struct {
 	drive     *workspace.DriveStore
 	memory    *workspace.MemoryStore
 	skills    *workspace.SkillStore
+	pstack    atomic.Pointer[pstack.Manager]
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
@@ -216,12 +219,14 @@ type activeSession struct {
 	threadID          string
 	providerID        string
 	modelID           string
+	effort            protocol.ReasoningEffort
 	speed             protocol.ModelSpeed
 	permissionMode    protocol.PermissionMode
 	cwd               string
 	providerSessionID string
 	mcpConfigHash     string
 	skillsRoot        string
+	pstackHash        string
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -326,9 +331,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 
 	var vault *secrets.Vault
+	pstackMgr := cfg.Pstack
 	if dataDir := strings.TrimSpace(cfg.Store.DataDir()); dataDir != "" {
 		vault = secrets.New(secrets.Under(dataDir))
 		_ = skills.ClearOverlays(dataDir)
+		if pstackMgr == nil {
+			pstackMgr = pstack.NewManager(dataDir)
+		}
 	}
 
 	eng := &Engine{
@@ -368,7 +377,14 @@ func NewEngine(cfg Config) (*Engine, error) {
 	eng.steerEnqueueBackoff = 50 * time.Millisecond
 	eng.idleCompactEnabled.Store(idleCompact)
 	eng.promptSuggestionsEnabled.Store(promptSuggestions)
+	if pstackMgr != nil {
+		eng.pstack.Store(pstackMgr)
+	}
 	return eng, nil
+}
+
+func (e *Engine) pstackManager() *pstack.Manager {
+	return e.pstack.Load()
 }
 
 // Hub returns the Engine's EventPubSub.
@@ -2722,12 +2738,15 @@ func (e *Engine) ensureSession(
 ) (*activeSession, error) {
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
+	pstackHash := e.effectivePstackHash(ctx)
 
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
 	if existing != nil {
 		existing.mu.Lock()
 		speedMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.speed == speed
+		effortMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.effort == effort
+		pstackMatches := existing.pstackHash == pstackHash
 		reusable := !existing.closed &&
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
@@ -2735,9 +2754,12 @@ func (e *Engine) ensureSession(
 			existing.permissionMode == perm &&
 			existing.mcpConfigHash == mcpHash &&
 			existing.skillsRoot == runSkills.Root &&
-			speedMatches
+			speedMatches &&
+			effortMatches &&
+			pstackMatches
 		if reusable {
 			existing.speed = speed
+			existing.effort = effort
 		}
 		existing.mu.Unlock()
 		if reusable {
@@ -2842,12 +2864,14 @@ func (e *Engine) ensureSession(
 		threadID:          thread.ID,
 		providerID:        adapter.DriverID(),
 		modelID:           modelID,
+		effort:            effort,
 		speed:             speed,
 		permissionMode:    perm,
 		cwd:               cwd,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
+		pstackHash:        pstackHash,
 		resumedFrom:       resumeID,
 		handoffNeeded:     resumeID == "",
 		session:           sess,
@@ -2863,6 +2887,18 @@ func (e *Engine) ensureSession(
 
 	go e.pumpSessionEvents(as)
 	return as, nil
+}
+
+func (e *Engine) effectivePstackHash(ctx context.Context) string {
+	mgr := e.pstackManager()
+	if mgr == nil || e.store == nil {
+		return ""
+	}
+	prefs, err := e.store.GetPreferences(ctx)
+	if err != nil || !prefs.PstackEnabled {
+		return ""
+	}
+	return mgr.ContentHash()
 }
 
 func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, cwd string) provider.SessionSkills {
@@ -2898,8 +2934,13 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 			}
 		}
 	}
+	prefs, _ := e.store.GetPreferences(ctx)
+	var pstackSkillsDir string
+	if mgr := e.pstackManager(); prefs.PstackEnabled && mgr != nil {
+		pstackSkillsDir = mgr.SkillsDir()
+	}
 	homeDir, _ := os.UserHomeDir()
-	set := skills.FindOverlaySkills(dataDir, homeDir, cwd, projectRoot, disabled)
+	set := skills.FindOverlaySkillsWithPstack(dataDir, homeDir, cwd, projectRoot, pstackSkillsDir, disabled)
 	if len(set.Skills) == 0 {
 		return provider.SessionSkills{}
 	}
@@ -2910,9 +2951,10 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 	list := make([]provider.SessionSkill, 0, len(set.Skills))
 	for _, sk := range set.Skills {
 		list = append(list, provider.SessionSkill{
-			Name:        sk.Name,
-			Description: sk.Description,
-			Path:        skills.OverlaySkillFile(root, sk.Name),
+			Name:                   sk.Name,
+			Description:            sk.Description,
+			Path:                   skills.OverlaySkillFile(root, sk.Name),
+			DisableModelInvocation: sk.DisableModelInvocation,
 		})
 	}
 	return provider.SessionSkills{Root: root, List: list}
@@ -5213,7 +5255,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `issue_list`, `issue_create`, `issue_update`, `issue_comment`, `pr_list`, `pr_overview`, `pr_checks`, `pr_comments`, `pr_comment`, `automation_list`, `automation_create` (defaults `enabled: false` for human approval), `automation_update`, `automation_trigger`.\n")
-	b.WriteString("- **Threads, Subagents, & Wait:** `subagent_list`, `subagent_create` (optional `host_id` to run on a remote machine or sandbox), `subagent_stop`, `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`.\n")
+	b.WriteString("- **Threads, Subagents, & Wait:** `subagent_list`, `subagent_create` (optional `host_id` to run on a remote machine or sandbox), `subagent_stop`, `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`, `provider_capabilities`, `pstack_status`.\n")
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_create` or `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
 	return b.String()
@@ -5286,6 +5328,12 @@ func (e *Engine) formatSystemPrompt(
 	if memBlock := formatMemoryAppendix(memories); memBlock != "" {
 		parts = append(parts, memBlock)
 	}
+	if mgr := e.pstackManager(); mgr != nil && prefs.PstackEnabled {
+		isSubagent := thread.Kind == protocol.ThreadKindSubagent || (thread.CaptainID != "" && thread.Kind != protocol.ThreadKindCaptain)
+		if pstackSection := mgr.BuildSystemPromptSection(true, isSubagent); pstackSection != "" {
+			parts = append(parts, pstackSection)
+		}
+	}
 	return strings.Join(parts, "\n\n")
 }
 
@@ -5318,24 +5366,79 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 		MemoryCount:  len(memories),
 	}
 
+	seenSkills := make(map[string]bool)
+	disabledSkills := make(map[string]bool)
 	if e.skills != nil && cwd != "" {
 		if discovered, derr := e.skills.Discover(cwd, thread.ProjectID); derr == nil {
 			for _, sk := range discovered {
 				if sk.Enabled {
 					res.Skills = append(res.Skills, sk.Name)
+					seenSkills[strings.ToLower(strings.TrimSpace(sk.Name))] = true
+					if sk.SourcePath != "" {
+						seenSkills[strings.ToLower(filepath.Base(filepath.Dir(sk.SourcePath)))] = true
+					}
 				}
 			}
 		}
 	}
 	if dbSkills, serr := e.store.ListSkills(ctx, protocol.SkillListParams{ProjectID: thread.ProjectID}); serr == nil {
 		for _, sk := range dbSkills {
+			key := strings.ToLower(strings.TrimSpace(sk.Name))
 			if sk.Enabled {
 				res.Skills = append(res.Skills, sk.Name)
+				seenSkills[key] = true
+			} else {
+				disabledSkills[key] = true
+			}
+			if sk.SourcePath != "" {
+				dirKey := strings.ToLower(filepath.Base(filepath.Dir(sk.SourcePath)))
+				if sk.Enabled {
+					seenSkills[dirKey] = true
+				} else {
+					disabledSkills[dirKey] = true
+				}
 			}
 		}
 	}
+	if prefs.PstackEnabled {
+		res.Skills = e.appendPstackPreviewSkills(res.Skills, seenSkills, disabledSkills)
+	}
 
 	return res, nil
+}
+
+func (e *Engine) appendPstackPreviewSkills(skillsList []string, seen, disabled map[string]bool) []string {
+	mgr := e.pstackManager()
+	if mgr == nil {
+		return skillsList
+	}
+	pstackDir := mgr.SkillsDir()
+	if pstackDir == "" {
+		return skillsList
+	}
+	entries, err := os.ReadDir(pstackDir)
+	if err != nil {
+		return skillsList
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		sk, perr := workspace.ParseSkillFile(filepath.Join(pstackDir, ent.Name(), "SKILL.md"), "pstack", "")
+		if perr != nil {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(sk.Name))
+		dirKey := strings.ToLower(ent.Name())
+		if seen[key] || seen[dirKey] || disabled[key] || disabled[dirKey] {
+			continue
+		}
+		seen[key] = true
+		seen[dirKey] = true
+		skillsList = append(skillsList, sk.Name)
+	}
+	return skillsList
 }
 
 // --- Smart Local Heuristic Title Generation ---

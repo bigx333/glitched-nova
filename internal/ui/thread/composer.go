@@ -1546,7 +1546,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return false
 				})
 			cs.TextArea = ta
-			taEl := ta.Key(opts.KeyPrefix + "-textarea").
+			taEl := ta.Key(opts.KeyPrefix+"-textarea").
 				Style(
 					style.Width(style.Fill),
 					style.MinHeight(64),
@@ -2819,7 +2819,7 @@ func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCom
 	}
 	if st != nil {
 		for _, sk := range st.Skills {
-			if !sk.Enabled {
+			if !sk.Enabled || sk.DisableModelInvocation {
 				continue
 			}
 			name := strings.TrimSpace(sk.Name)
