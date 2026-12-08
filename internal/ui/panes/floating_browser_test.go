@@ -139,6 +139,13 @@ func (r *browserRig) closeBrowserPane(t *testing.T, thread string) {
 	r.mgr.PruneThread(thread, r.st.LayoutForThread(thread))
 }
 
+// hostWindow is a window with the browser host at its root, as the app
+// has: the reap timer, with no window to dispatch to, posts its work to
+// it, which its frames run, on this goroutine.
+func (r *browserRig) hostWindow() *ui.Tester {
+	return ui.NewTester(func() { r.mgr.RenderBrowserHost(r.st) }, 100, 100)
+}
+
 // floating renders the window's float layer with thread routed.
 func (r *browserRig) floating(t *testing.T, thread string) *ui.Tester {
 	t.Helper()
@@ -204,12 +211,14 @@ func TestDetachedPageGoesWhenLeaseExpires(t *testing.T) {
 	if r.page(0).isClosed() {
 		t.Fatal("closing the pane destroyed a leased page")
 	}
+	host := r.hostWindow()
 	deadline := time.Now().Add(3 * time.Second)
 	for !r.page(0).isClosed() {
 		if time.Now().After(deadline) {
 			t.Fatal("a detached page outlived its lease with nothing else happening")
 		}
 		time.Sleep(10 * time.Millisecond)
+		host.Frame()
 	}
 }
 
@@ -694,12 +703,14 @@ func TestDetachedPageGoesWhenItsLeaseIsPrunedSilently(t *testing.T) {
 	r.advance(6 * time.Minute)
 	// B's call prunes A's expired lease.
 	r.mustCall(t, threadB, "browser_navigate", map[string]any{"url": "http://b.example/"})
+	host := r.hostWindow()
 	deadline := time.Now().Add(2 * time.Second)
 	for !r.page(0).isClosed() {
 		if time.Now().After(deadline) {
 			t.Fatal("a detached page whose lease was pruned waited for the next lease's end")
 		}
 		time.Sleep(10 * time.Millisecond)
+		host.Frame()
 	}
 }
 

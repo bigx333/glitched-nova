@@ -168,10 +168,20 @@ func (m *Manager) floatSig() *ui.Signal[uint64] {
 	return m.floatRev
 }
 
+// mountUI has the view being made take the work posted to the UI while
+// it is mounted (postUI), and what waits for one now. Run once, in the
+// view.
+func (m *Manager) mountUI() {
+	c := ui.Current()
+	m.registerUICtx(c)
+	c.Post(m.drainPending)
+}
+
 // bumpFloat tells the floating browsers, the header toggles and the
 // browser host that what they show may have changed: a tab opened,
 // closed, docked, popped out, floated or hidden, a page made, a lease
-// taken or ended. From handlers and posts, never a view body.
+// taken or ended. On the UI thread, from handlers and posts, never a
+// view body.
 func (m *Manager) bumpFloat() {
 	sig := m.floatSig()
 	sig.Set(sig.Peek() + 1)
@@ -251,6 +261,7 @@ func (m *Manager) RenderFloatingBrowser(st *state.AppState) {
 	if st == nil {
 		return
 	}
+	m.mountUI()
 	ui.DynamicOn(func() floatKey { return m.floatKeyOf(st) }, func(k floatKey) {
 		if k.bt != nil {
 			m.floatingCard(st, k.bt, k.threadID, k.address)
@@ -576,6 +587,7 @@ func (m *Manager) dragFloat(threadID string, el ui.Element, edges floatEdges, sh
 // its panes stay, and an agent that works on in the archived thread keeps
 // the pages it opens after. Run once, in the view.
 func (m *Manager) RenderBrowserHost(st *state.AppState) {
+	m.mountUI()
 	if st != nil {
 		ui.Watch(func() uint64 {
 			return st.Track(state.DomainThreads) + m.floatSig().Get()

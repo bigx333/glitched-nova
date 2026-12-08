@@ -148,6 +148,22 @@ func (ab *AgentBrowser) reapDue() {
 	ab.mu.Lock()
 	ab.reapAt, ab.reaping = time.Time{}, true
 	ab.mu.Unlock()
+	if ab.headless() {
+		// The timer's goroutine is no view's: with no window to dispatch
+		// to, the reap goes to the views mounted (Manager.postUI), whose
+		// signals it writes.
+		ab.mgr.postUI(ab.st, func() {
+			left := ab.mgr.reapDetached()
+			ab.mgr.bumpFloat()
+			ab.mu.Lock()
+			ab.reaping = false
+			ab.mu.Unlock()
+			if left {
+				ab.armReap()
+			}
+		})
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), agentBrowserToolTime)
 	defer cancel()
 	left := false
@@ -414,6 +430,12 @@ func (ab *AgentBrowser) targetThreadID(thread string) string {
 		}
 	}
 	return "default"
+}
+
+// headless reports whether view runs its work on the caller's goroutine:
+// no onView and no window to dispatch to.
+func (ab *AgentBrowser) headless() bool {
+	return ab.onView == nil && (ab.st == nil || ab.st.Window() == nil)
 }
 
 // view runs fn on the view's UI thread and returns its result.
