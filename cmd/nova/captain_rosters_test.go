@@ -682,6 +682,24 @@ func TestTimingOutCaptainIsAskedEachHintWithoutDelayingOthers(t *testing.T) {
 		}
 		return inner(ctx, cli, captainID)
 	}
+	// The fast call waits for the slow one to be running (failed Captains
+	// launch last, so the fast one could otherwise finish first).
+	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
+		active.Add(1)
+		defer active.Add(-1)
+		if captainID == h.slowID {
+			slowActive.Add(1)
+			defer slowActive.Add(-1)
+		} else {
+			for slowActive.Load() == 0 {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+		return inner(ctx, cli, captainID)
+	}
 	// Count fresh healthy rosters applied while the slow call is running.
 	var lastFast *protocol.Thread
 	var whileSlow atomic.Int32
@@ -872,5 +890,134 @@ func TestFailedIsPrunedForUnlistedCaptains(t *testing.T) {
 	rs.dueTargets(rosterTargetsFor([]string{"kept"}, ""), time.Now())
 	if rs.failed["gone"] || !rs.failed["kept"] {
 		t.Fatalf("failed = %v, want only the listed Captain", rs.failed)
+	}
+}
+
+// versionedSlowCrew makes the slow Captain's first call hang until release
+// and answer roster "v1"; later calls answer "v2" at once (its crew changed
+// while the first call was out).
+func versionedSlowCrew(h *twoCaptainHub) {
+	inner := h.backend.crewList
+	h.backend.crewList = func(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
+		if captainID != h.slowID {
+			return inner(ctx, cli, captainID)
+		}
+		if h.slowCalls.Add(1) == 1 {
+			select {
+			case <-h.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []protocol.Thread{{ID: "v1"}}, nil
+		}
+		return []protocol.Thread{{ID: "v2"}}, nil
+	}
+}
+
+func slowRosterIs(h *twoCaptainHub, id string) func() bool {
+	return func() bool {
+		r := h.st.CaptainRosters[h.slowID]
+		return len(r) == 1 && r[0].ID == id
+	}
+}
+
+// A hint that arrives while a Captain's call is out skips that Captain; when
+// the call returns, the Captain is asked once more so the change the hint
+// announced isn't lost.
+func TestHintDuringAnInFlightCallIsNotLost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	h.backend.rosterCallTimeout = 10 * time.Second
+	versionedSlowCrew(h)
+	r := &cdcRefresher{ctx: ctx, backend: h.backend, state: h.st}
+	rs := h.backend.rosterSyncFor(h.st)
+	r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
+	for h.slowCalls.Load() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The crew changes; this hint's sweep skips the in-flight Captain.
+	r.refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
+	waitRosterIdle(t, rs)
+	close(h.release)
+	waitUI(t, "slow Captain's newer roster", slowRosterIs(h, "v2"))
+	waitRosterIdle(t, rs)
+	if n := h.slowCalls.Load(); n != 2 {
+		t.Fatalf("slow Captain asked %d times, want 2 (one follow-up)", n)
+	}
+}
+
+// Same on reconnect: Hydrate during an outstanding call still ends with a
+// fresh roster for that Captain.
+func TestHydrateDuringAnInFlightCallRefetchesThatCaptain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newTwoCaptainHub(ctx, t, nil)
+	h.backend.rosterCallTimeout = 10 * time.Second
+	versionedSlowCrew(h)
+	rs := h.backend.rosterSyncFor(h.st)
+	if err := h.backend.Hydrate(ctx, h.st); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	for h.slowCalls.Load() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := h.backend.Hydrate(ctx, h.st); err != nil { // reconnect
+		t.Fatalf("Hydrate: %v", err)
+	}
+	waitRosterIdle(t, rs)
+	close(h.release)
+	waitUI(t, "slow Captain's roster after reconnect", slowRosterIs(h, "v2"))
+	waitRosterIdle(t, rs)
+	if n := h.slowCalls.Load(); n != 2 {
+		t.Fatalf("slow Captain asked %d times, want 2 (one follow-up)", n)
+	}
+}
+
+// The follow-up for a skipped in-flight Captain belongs to the hub and list
+// that skipped it: none after a hub switch, none once the Captain has no
+// crew.
+func TestInFlightFollowUpIsDroppedWhenNoLongerWanted(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func(h *twoCaptainHub, rs *rosterSync)
+	}{
+		{"hub switch", func(h *twoCaptainHub, rs *rosterSync) { onUI(h.st.ResetForHubSwitch) }},
+		{"crew gone", func(h *twoCaptainHub, rs *rosterSync) {
+			rs.trigger([]rosterTarget{{id: h.slowID}, {id: h.fastID, hasCrew: true}}, h.st.HubEpoch())
+			waitRosterIdle(t, rs)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			h := newTwoCaptainHub(ctx, t, nil)
+			h.backend.rosterCallTimeout = 10 * time.Second
+			versionedSlowCrew(h)
+			rs := h.backend.rosterSyncFor(h.st)
+			targets := rosterTargetsFor([]string{h.slowID, h.fastID}, "", "")
+			rs.trigger(targets, h.st.HubEpoch())
+			for h.slowCalls.Load() < 1 {
+				time.Sleep(5 * time.Millisecond)
+			}
+			rs.trigger(targets, h.st.HubEpoch()) // marks the slow Captain stale
+			waitRosterIdle(t, rs)
+			tc.after(h, rs)
+			close(h.release)
+			deadline := time.Now().Add(time.Second)
+			for {
+				rs.mu.Lock()
+				out := rs.inflight[h.slowID]
+				rs.mu.Unlock()
+				if !out || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(100 * time.Millisecond)
+			if n := h.slowCalls.Load(); n != 1 {
+				t.Fatalf("slow Captain asked %d times, want 1 (no follow-up)", n)
+			}
+		})
 	}
 }

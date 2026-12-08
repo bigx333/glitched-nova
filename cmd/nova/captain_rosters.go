@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -70,6 +71,14 @@ type rosterSync struct {
 	// inflight marks Captains with a crewList call outstanding (possibly
 	// from an earlier sweep); they aren't asked again until it returns.
 	inflight map[string]bool
+	// stale marks in-flight Captains a sweep had to skip: their answer may
+	// predate the change that sweep was for, so they're asked once more when
+	// the call returns.
+	stale map[string]bool
+	// lastTargets/lastEpoch are the latest accepted trigger's, for those
+	// follow-ups.
+	lastTargets []rosterTarget
+	lastEpoch   uint64
 	// missingAt skips a host until then after "unknown RPC method".
 	missingAt map[string]time.Time
 	// backoffGen counts back-off resets; a sweep mutes a host only if no
@@ -82,7 +91,7 @@ func (b *clientBackend) rosterSyncFor(st *state.AppState) *rosterSync {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.rosters == nil || b.rosters.st != st {
-		b.rosters = &rosterSync{b: b, st: st, inflight: make(map[string]bool)}
+		b.rosters = &rosterSync{b: b, st: st, inflight: make(map[string]bool), stale: make(map[string]bool)}
 		b.rosters.clearBackoffsLocked()
 	}
 	return b.rosters
@@ -118,6 +127,7 @@ func (r *rosterSync) trigger(targets []rosterTarget, epoch uint64) {
 		r.clearBackoffsLocked()
 	}
 	r.queued, r.queuedEpoch, r.hasQueue = targets, epoch, true
+	r.lastTargets, r.lastEpoch = targets, epoch
 	if r.running {
 		r.mu.Unlock()
 		return
@@ -177,19 +187,11 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 	if timeout <= 0 {
 		timeout = rosterDefaultCallTimeout
 	}
-	listed := make([]protocol.Thread, 0, len(targets))
-	for _, t := range targets {
-		listed = append(listed, protocol.Thread{ID: t.id})
-	}
-	apply := func(fetched map[string][]protocol.Thread) {
-		r.b.dispatchUI(r.st, func() {
-			r.st.ApplyCaptainRosters(listed, fetched, gen)
-		})
-	}
+	listed := listedThreads(targets)
 	// Captains without crew resolve at once; the apply also prunes rosters
 	// of Captains no longer listed.
 	empty, due := r.dueTargets(targets, time.Now())
-	apply(empty)
+	r.apply(listed, empty, gen)
 
 	// The sweep ends when its slots drain, not when every call returns: a
 	// call past rosterSlotHold keeps running on its own (the Captain stays in
@@ -200,35 +202,86 @@ func (r *rosterSync) sweep(targets []rosterTarget, bgen uint64) {
 		go func(t rosterTarget) {
 			var once sync.Once
 			free := func() { once.Do(func() { <-slots }) }
+			defer free()
 			hold := time.AfterFunc(rosterSlotHold, free)
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			threads, err := r.b.listCrew(ctx, cli, t.id)
-			cancel()
-			hold.Stop()
-			r.mu.Lock()
-			delete(r.inflight, t.id)
-			switch {
-			case err == nil:
-				delete(r.failed, t.id)
-			case !isUnknownMethod(err):
-				r.failed[t.id] = true
-			case r.backoffGen == bgen:
-				// Not if back-offs were reset mid-sweep (reconnect or new
-				// hub): this answer predates that.
-				r.missingAt[t.hostID] = time.Now().Add(rosterMissingBackoff)
-			}
-			r.mu.Unlock()
-			if err == nil {
-				// Each roster lands as soon as it arrives, so a slow host
-				// only delays its own Captains.
-				apply(map[string][]protocol.Thread{t.id: threads})
-			}
-			free()
+			defer hold.Stop()
+			r.fetch(cli, t, listed, gen, bgen, timeout)
 		}(t)
 	}
 	for range rosterParallel {
 		slots <- struct{}{}
 	}
+}
+
+// fetch asks for t's roster, records the outcome and applies a success. If a
+// sweep skipped t meanwhile (stale), it asks once more with the latest
+// trigger's list; t stays in flight until the last call returns.
+func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol.Thread, gen, bgen uint64, timeout time.Duration) {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		threads, err := r.b.listCrew(ctx, cli, t.id)
+		cancel()
+		r.mu.Lock()
+		switch {
+		case err == nil:
+			delete(r.failed, t.id)
+		case !isUnknownMethod(err):
+			r.failed[t.id] = true
+		case r.backoffGen == bgen:
+			// Not if back-offs were reset mid-call (reconnect or new hub):
+			// this answer predates that.
+			r.missingAt[t.hostID] = time.Now().Add(rosterMissingBackoff)
+		}
+		next, again := r.followUpLocked(t.id)
+		if again {
+			listed, bgen = listedThreads(r.lastTargets), r.backoffGen
+		} else {
+			delete(r.inflight, t.id)
+		}
+		r.mu.Unlock()
+		if err == nil {
+			// Each roster lands as soon as it arrives, so a slow host only
+			// delays its own Captains.
+			r.apply(listed, map[string][]protocol.Thread{t.id: threads}, gen)
+		}
+		if !again {
+			return
+		}
+		t, gen = next, r.st.NextRosterGen()
+	}
+}
+
+// followUpLocked clears id's stale mark and reports whether to ask again:
+// only while id is still listed with crew, on the current hub, on a host
+// that isn't muted.
+func (r *rosterSync) followUpLocked(id string) (rosterTarget, bool) {
+	if !r.stale[id] {
+		return rosterTarget{}, false
+	}
+	delete(r.stale, id)
+	if r.lastEpoch != r.st.HubEpoch() {
+		return rosterTarget{}, false
+	}
+	for _, t := range r.lastTargets {
+		if t.id == id {
+			return t, t.hasCrew && !time.Now().Before(r.missingAt[t.hostID])
+		}
+	}
+	return rosterTarget{}, false
+}
+
+func (r *rosterSync) apply(listed []protocol.Thread, fetched map[string][]protocol.Thread, gen uint64) {
+	r.b.dispatchUI(r.st, func() {
+		r.st.ApplyCaptainRosters(listed, fetched, gen)
+	})
+}
+
+func listedThreads(targets []rosterTarget) []protocol.Thread {
+	out := make([]protocol.Thread, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, protocol.Thread{ID: t.id})
+	}
+	return out
 }
 
 // dueTargets splits targets into Captains without crew (resolved empty) and
@@ -246,7 +299,9 @@ func (r *rosterSync) dueTargets(targets []rosterTarget, now time.Time) (map[stri
 		switch {
 		case !t.hasCrew:
 			empty[t.id] = nil
-		case now.Before(r.missingAt[t.hostID]), r.inflight[t.id]:
+		case now.Before(r.missingAt[t.hostID]):
+		case r.inflight[t.id]:
+			r.stale[t.id] = true
 		default:
 			due = append(due, t)
 			r.inflight[t.id] = true

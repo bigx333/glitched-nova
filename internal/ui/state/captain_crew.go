@@ -108,7 +108,9 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 		for id := range next {
 			if !listed[id] {
 				delete(next, id)
-				delete(s.rosterApplied, id)
+				// Tombstone: a late result from an older sweep must not
+				// bring the entry back.
+				s.rosterApplied[id] = gen
 			}
 		}
 	}

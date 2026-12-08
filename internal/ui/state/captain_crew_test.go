@@ -136,3 +136,21 @@ func TestApplyCaptainRostersDropsFetchFromBeforeHubSwitch(t *testing.T) {
 		t.Fatalf("pre-switch roster applied: %+v", st.CaptainRosters)
 	}
 }
+
+// A sweep's late result for a Captain a newer sweep has already pruned must
+// not bring the entry back (an open Overview would trust it and skip its own
+// fetch).
+func TestApplyCaptainRostersDoesNotResurrectAPrunedCaptain(t *testing.T) {
+	st := state.NewAppState(nil)
+	older := st.NextRosterGen() // sweep listing "gone"; its call is still out
+	newer := st.NextRosterGen()
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "gone"}}, map[string][]protocol.Thread{"gone": {{ID: "g0"}}}, older)
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "kept"}}, map[string][]protocol.Thread{"kept": nil}, newer)
+	if _, ok := st.CaptainRosters["gone"]; ok {
+		t.Fatal("precondition: the newer sweep prunes the unlisted Captain")
+	}
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "gone"}}, map[string][]protocol.Thread{"gone": {{ID: "g1"}}}, older)
+	if r, ok := st.CaptainRosters["gone"]; ok {
+		t.Fatalf("pruned Captain's roster came back from an older sweep: %v", r)
+	}
+}
