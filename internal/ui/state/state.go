@@ -303,6 +303,8 @@ type AppState struct {
 	// goroutine and hands the result back through it.
 	asyncDispatch func(func())
 
+	pendingComposerFocusThreadID string
+
 	// Per-Thread Tiling Tree Layouts
 	Layouts map[string]*ThreadLayout
 

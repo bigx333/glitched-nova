@@ -1,9 +1,7 @@
 package shell
 
 import (
-	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -34,52 +32,10 @@ func isCaptainThread(st *state.AppState, th protocol.Thread) bool {
 	return false
 }
 
-// AttentionThreads returns all non-archived threads (including Captains) where
-// threadNeedsAttention(st, th) is true, ordered deterministically:
-// Captains first, then regular threads, sorted by UpdatedAt descending
-// (tie-breaking by ID ascending).
+// AttentionThreads returns the threads that need the user, in Needs you
+// order (state.AppState.AttentionThreads).
 func AttentionThreads(st *state.AppState) []protocol.Thread {
-	if st == nil {
-		return nil
-	}
-
-	captainIDs := make(map[string]struct{}, len(st.Captains))
-	for _, capThread := range st.Captains {
-		if capThread.ID != "" {
-			captainIDs[capThread.ID] = struct{}{}
-		}
-	}
-
-	var out []protocol.Thread
-	for _, th := range collectNonArchivedThreads(st) {
-		if threadNeedsAttention(st, th) {
-			out = append(out, th)
-		}
-	}
-
-	isCap := func(th protocol.Thread) bool {
-		if th.Kind == protocol.ThreadKindCaptain {
-			return true
-		}
-		_, ok := captainIDs[th.ID]
-		return ok
-	}
-
-	slices.SortFunc(out, func(a, b protocol.Thread) int {
-		aCap := isCap(a)
-		bCap := isCap(b)
-		if aCap != bCap {
-			if aCap {
-				return -1
-			}
-			return 1
-		}
-		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
-	return out
+	return st.AttentionThreads()
 }
 
 // JumpToNextNeedsYou cycles through AttentionThreads(st). If the active route
