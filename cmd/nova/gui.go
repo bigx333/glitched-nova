@@ -242,7 +242,30 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 		}
 		return thread.ThreadWorkspaceView(st, threadID, paneRenderer)
 	}
+	if paneMgr != nil {
+		routes.RenderFloating = paneMgr.RenderFloatingBrowser
+	}
 	return routes
+}
+
+// renderGUIRoot renders the window's content: the shell, then what browser
+// pages need at the window's root (panes.Manager.RenderBrowserHost).
+func renderGUIRoot(st *state.AppState, routes shell.RouteRenderer, paneMgr *panes.Manager) {
+	ui.Current().SetMenuPresentation(ui.PopoverMenus)
+	shell.RootView(st, routes)
+	paneMgr.RenderBrowserHost(st)
+}
+
+// bindBrowserLifetimes destroys a thread's browser pages as the thread goes,
+// or every thread's on a hub switch.
+func bindBrowserLifetimes(st *state.AppState, paneMgr *panes.Manager) {
+	st.OnThreadGone = paneMgr.ForgetBrowserThread
+	st.ChatOverlay = func(threadID string, timeline, chat ui.Element) {
+		paneMgr.FloatingBrowserInChat(st, threadID, timeline, chat)
+	}
+	st.BrowserToggle = func(threadID string) (state.BrowserToggleMode, func()) {
+		return paneMgr.BrowserToggle(st, threadID)
+	}
 }
 
 // newTerminalOpener returns a panes.TerminalOpener backed by client.OpenTerminalConn
@@ -600,14 +623,13 @@ func runGUI(args []string) error {
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			TitleBarHeight:       40,
 			Content: ui.View(func() {
-				c := ui.Current()
-				c.SetMenuPresentation(ui.PopoverMenus)
-				shell.RootView(st, routes)
+				renderGUIRoot(st, routes, paneMgr)
 			}),
 		})
 
 		st.AttachWindow(win)
 		paneMgr.SetBrowserOpener(sysweb.Opener(win))
+		bindBrowserLifetimes(st, paneMgr)
 		win.OnReadyToShow(win.Show)
 
 		// Start the local browsermcp Unix socket bridge so live agent runs can

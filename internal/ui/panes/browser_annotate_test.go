@@ -977,3 +977,62 @@ func TestAnnotateMarkLeavesTheHotkeysToThePage(t *testing.T) {
 		t.Fatalf("comment = %q after clicking the field and typing", got)
 	}
 }
+
+// TestPopOutStopsAnnotating: popping a pane out to the float, which has
+// no annotation popover and scales the page, stops its overlay.
+func TestPopOutStopsAnnotating(t *testing.T) {
+	h := newAnnotateHarness(t, "t1")
+	h.click("Annotate")
+	ctx := h.waitStarted()
+	h.mark(annotateRect{10, 10, 200, 40}, 1)
+
+	h.click("Pop out to floating browser")
+	if h.br.annotating.Peek() {
+		t.Fatal("popping out left annotating on")
+	}
+	waitDone(t, ctx, "popping out")
+	h.waitFor("the overlay to be closed", func() bool { return lastOp(h.page) == "stop" })
+	h.settle()
+	if len(h.st.Toasts) != 0 {
+		t.Fatalf("popping out raised a toast: %+v", h.st.Toasts)
+	}
+	if q := h.st.TakeChatQuotes("t1"); len(q) != 0 {
+		t.Fatalf("popping out queued %+v", q)
+	}
+}
+
+// leaseKeeper is a pageKeeper whose lease holds every page.
+type leaseKeeper struct{ detaches int }
+
+func (k *leaseKeeper) keeps(int) bool               { return true }
+func (k *leaseKeeper) threadTab(string) *browserTab { return nil }
+func (k *leaseKeeper) detached()                    { k.detaches++ }
+func (k *leaseKeeper) closed(int)                   {}
+func (k *leaseKeeper) release(string)               {}
+
+// TestCloseLeasedPaneStopsAnnotating: closing a pane whose page an agent
+// leases detaches the page to the float, which has no annotation popover
+// and scales the page, so it stops the overlay as Pop out does.
+func TestCloseLeasedPaneStopsAnnotating(t *testing.T) {
+	h := newAnnotateHarness(t, "t1")
+	k := &leaseKeeper{}
+	h.m.setKeeper(k)
+	h.click("Annotate")
+	ctx := h.waitStarted()
+	h.mark(annotateRect{10, 10, 200, 40}, 1)
+
+	h.m.ClosePane("t1", "tab-br")
+	if !h.br.detached || h.br.page == nil || k.detaches != 1 {
+		t.Fatalf("closing the leased pane didn't keep its page (detached %v, page %v, detaches %d)",
+			h.br.detached, h.br.page != nil, k.detaches)
+	}
+	if h.br.annotating.Peek() {
+		t.Fatal("closing the leased pane left annotating on")
+	}
+	waitDone(t, ctx, "closing the leased pane")
+	h.waitFor("the overlay to be closed", func() bool { return lastOp(h.page) == "stop" })
+	h.settle()
+	if q := h.st.TakeChatQuotes("t1"); len(q) != 0 {
+		t.Fatalf("closing the leased pane queued %+v", q)
+	}
+}

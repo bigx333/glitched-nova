@@ -638,3 +638,26 @@ func TestBrowserMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 		validateBrowserGeminiSchema(t, name+".parameters", tool["inputSchema"], true)
 	}
 }
+
+// TestToolDocsTellTabScoping: the tools tell agents the rule the desktop
+// app applies (panes.AgentBrowser.callerTab and tab): a call reaches only
+// its own thread's tabs, and one naming none never falls back to another
+// thread's tab.
+func TestToolDocsTellTabScoping(t *testing.T) {
+	var all strings.Builder
+	for _, tool := range Tools {
+		all.WriteString(tool.Description)
+		all.Write(tool.InputSchema)
+	}
+	docs := all.String()
+	for _, stale := range []string{"the tab the user is shown", "Shows the browser pane and the tab"} {
+		if strings.Contains(docs, stale) {
+			t.Errorf("tool docs still say %q", stale)
+		}
+	}
+	for _, rule := range []string{"the tab this thread leases and used last", "only this thread's tabs", "otherwise it fails"} {
+		if !strings.Contains(docs, rule) {
+			t.Errorf("tool docs don't say %q", rule)
+		}
+	}
+}

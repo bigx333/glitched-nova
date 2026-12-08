@@ -38,6 +38,11 @@ type RouteRenderer struct {
 	// RenderPane is used by the default RouteThread renderer (tile.Surface) when
 	// RenderThread is nil.
 	RenderPane tile.PaneRenderer
+
+	// RenderFloating, when set, renders what floats over the window's
+	// content, at its root: above the sidebar and panels, under the
+	// palette, dialogs, menus and toasts.
+	RenderFloating func(st *state.AppState)
 }
 
 // watchPalette returns a signal holding the active theme.Palette, kept in
@@ -215,6 +220,10 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 					})
 			})
 		})
+
+		if routes.RenderFloating != nil {
+			routes.RenderFloating(st)
+		}
 
 		// 3. Global Overlays
 		CommandPalette(st)

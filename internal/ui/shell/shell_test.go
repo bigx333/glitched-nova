@@ -2450,3 +2450,35 @@ func TestTabStripDisablesNewTabButtonWhenNewThreadOpen(t *testing.T) {
 		t.Fatalf("expected New Tab button to stay disabled while New thread tab exists, got %d tabs", len(st.Tabs))
 	}
 }
+
+// TestFloatingLayerSitsBetweenContentAndOverlays: what RenderFloating
+// builds covers the sidebar and panels, and lies under the palette and
+// the toasts, so those take the pointer over it.
+func TestFloatingLayerSitsBetweenContentAndOverlays(t *testing.T) {
+	st := seedTestState()
+	routes := shell.RouteRenderer{
+		RenderFloating: func(*state.AppState) {
+			ui.Box().Key("test-float").
+				Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1440), s.Height(900)).
+				Label("Test float").
+				OnClick(func() {})
+		},
+	}
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 900)
+	if err := tt.Click("Start a new thread"); err == nil {
+		t.Fatal("a sidebar control took a click the floating layer covers")
+	}
+	// mygo paints window content under every overlay, so the checks below
+	// fail only if the floating layer itself is built as an overlay.
+	st.PushToast(state.ToastSuccess, "Saved layout", "All tiles synced locally.")
+	tt.Advance(time.Second) // the toast slides in
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatalf("the floating layer covers the toast: %v", err)
+	}
+	st.CommandPalette.Open = true
+	st.Touch(state.DomainPalette)
+	tt.Advance(time.Second)
+	if err := tt.Click("Jump to Next Needs You"); err != nil {
+		t.Fatalf("the floating layer covers the palette: %v", err)
+	}
+}

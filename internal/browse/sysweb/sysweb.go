@@ -40,12 +40,17 @@ func (p page) GoForward()               { p.crash.asked(); p.Page.GoForward() }
 func (p page) LoadHTML(html string) { p.Page.LoadHTML(html, "") }
 func (p page) Show() ui.Element     { return ui.WebView(p.view) }
 
+// page zooms with mygo's Page.SetZoomFactor (WKWebView's pageZoom).
+var _ browse.Zoomer = page{}
+
 func (p page) Close() {
 	*p.closed = true
 	p.view.Destroy()
 }
 
-// CapturePage captures a PNG screenshot of the web view's visible page.
+// CapturePage captures a PNG screenshot of the web view's page, shown or
+// hidden. A web view never placed has no size: WKWebView snapshots it to
+// no image, which is browse.ErrNotLaidOut.
 func (p page) CapturePage(ctx context.Context) ([]byte, error) {
 	type res struct {
 		png []byte
@@ -58,6 +63,9 @@ func (p page) CapturePage(ctx context.Context) ([]byte, error) {
 	}()
 	select {
 	case r := <-ch:
+		if r.err == nil && len(r.png) == 0 {
+			return nil, browse.ErrNotLaidOut
+		}
 		return r.png, r.err
 	case <-ctx.Done():
 		return nil, ctx.Err()

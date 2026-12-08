@@ -479,6 +479,10 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			// Right-edge message table of contents rail
 			tlSize := timelineWrap.Size()
 			renderChatTOC(st, ts, threadID, entriesFn, func() float32 { return tlSize.Get().Width })
+
+			if st.ChatOverlay != nil {
+				st.ChatOverlay(threadID, timelineWrap, root)
+			}
 		})
 
 		// 2. Bottom dock in the reading column: takeovers, message queue, composer, env row.
@@ -592,6 +596,7 @@ func renderThreadActionHeader(
 			})
 			if !state.IsPendingLaunchID(threadID) {
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2), mygostyle.NoShrink(true)).Children(func() {
+					renderBrowserToggle(st, threadID)
 					ghostAction("chat-hdr-fork-"+threadID, "Fork thread", "Fork", "arrow.triangle.branch", nil, onFork).
 						Tooltip("Fork thread into a new conversation (/fork)")
 					ghostAction("chat-hdr-rollback-"+threadID, "Rollback", "Rollback", "arrow.uturn.backward", nil, onRollback).
@@ -601,6 +606,55 @@ func renderThreadActionHeader(
 		})
 	hairlineDivider(st)
 }
+
+// renderBrowserToggle renders the header's browser toggle, as
+// AppState.BrowserToggle says: "Open browser" opens a page in a floating
+// browser, "Show browser" brings up the hidden one, and, active, "Hide
+// browser" puts it away; active and inert while a pane shows the page.
+// It rebuilds only as its mode changes, and a click does what the toggle
+// says then.
+func renderBrowserToggle(st *state.AppState, threadID string) {
+	if st.BrowserToggle == nil {
+		return
+	}
+	ui.DynamicOn(func() state.BrowserToggleMode {
+		mode, _ := st.BrowserToggle(threadID)
+		return mode
+	}, func(mode state.BrowserToggleMode) {
+		if onBrowserToggleBuilt != nil {
+			onBrowserToggleBuilt()
+		}
+		var label string
+		switch mode {
+		case state.BrowserToggleOpen:
+			label = "Open browser"
+		case state.BrowserToggleShow:
+			label = "Show browser"
+		case state.BrowserToggleHide:
+			label = "Hide browser"
+		case state.BrowserToggleInPane:
+			label = "Browser is in a pane"
+		default:
+			return
+		}
+		on := mode == state.BrowserToggleHide || mode == state.BrowserToggleInPane
+		b := theme.IconButton("globe", label, on).Key("chat-hdr-browser-" + threadID)
+		if mode != state.BrowserToggleInPane {
+			b.OnClick(func() {
+				if _, toggle := st.BrowserToggle(threadID); toggle != nil {
+					toggle()
+				}
+			})
+		}
+		if on {
+			b.Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(0.18) }))
+		}
+	})
+}
+
+// onBrowserToggleBuilt, set by tests, hears each build of a header's
+// browser toggle.
+var onBrowserToggleBuilt func()
 
 // ghostAction builds a compact ghost button showing text beside an optional
 // icon, named label for assistive technology and tests. A non-zero ink

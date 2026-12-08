@@ -390,8 +390,22 @@ type AppState struct {
 	Sandboxes               []protocol.SandboxInstance
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
-	DaemonInfo              *protocol.DaemonInfo
-	Usage                   *protocol.UsageSummary
+	// OnThreadGone, when set, hears that a thread's client-side resources
+	// (its browser pages) can go: its id as RemoveThread drops it, or ""
+	// for every thread on a hub switch. Wiring, kept across hub switches.
+	OnThreadGone func(threadID string)
+	// ChatOverlay, when set, runs once as a thread's chat view is made,
+	// inside its timeline, the room between its header and its dock
+	// (banners, queue, composer): timeline and chat are the timeline's and
+	// the whole chat column's elements, whose boxes it may follow. Wiring,
+	// kept across hub switches.
+	ChatOverlay func(threadID string, timeline, chat ui.Element)
+	// BrowserToggle, when set, is what threadID's header browser toggle
+	// does, and the toggle; read in a binding, it follows what changes it.
+	// Wiring, kept across hub switches.
+	BrowserToggle func(threadID string) (mode BrowserToggleMode, toggle func())
+	DaemonInfo    *protocol.DaemonInfo
+	Usage         *protocol.UsageSummary
 	// PoolStatus is the daemon's account pool snapshot; nil until pool.status answers.
 	PoolStatus *protocol.PoolStatus
 	// RateLimits holds the latest subscription usage per provider account,
@@ -1780,6 +1794,9 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.pendingChatQuotes, id)
 	s.clearPendingShellCommandsForThread(id)
 	s.forgetThreadUsage(id)
+	if s.OnThreadGone != nil {
+		s.OnThreadGone(id)
+	}
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id
