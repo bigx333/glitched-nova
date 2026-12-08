@@ -33,6 +33,7 @@ var eagerCoreTools = map[string]bool{
 	"clarify_questions":   true,
 	"request_credentials": true,
 	"thread_read_item":    true,
+	"thread_get":          true,
 	"html_render":         true,
 }
 
@@ -141,14 +142,16 @@ var toolCategories = map[string][]string{
 	"automation_trigger": {"automations"},
 
 	// Hosts, Sandboxes, Workspace & Skills
-	"ports_list":        {"hosts", "threads"},
-	"skills_list":       {"skills"},
-	"host_list":         {"hosts", "sandbox"},
-	"sandbox_providers": {"sandbox", "hosts"},
-	"sandbox_list":      {"sandbox", "hosts"},
-	"sandbox_create":    {"sandbox", "hosts", "git"},
-	"sandbox_start":     {"sandbox", "hosts"},
-	"sandbox_stop":      {"sandbox", "hosts"},
+	"ports_list":            {"hosts", "threads"},
+	"skills_list":           {"skills"},
+	"host_list":             {"hosts", "sandbox"},
+	"sandbox_providers":     {"sandbox", "hosts"},
+	"sandbox_list":          {"sandbox", "hosts"},
+	"sandbox_create":        {"sandbox", "hosts", "git"},
+	"sandbox_start":         {"sandbox", "hosts"},
+	"sandbox_stop":          {"sandbox", "hosts"},
+	"provider_capabilities": {"hosts", "skills", "subagent"},
+	"pstack_status":         {"skills"},
 
 	// Secrets & Visuals
 	"request_credentials": {"secrets"},
@@ -171,6 +174,9 @@ var toolCategoryAliases = map[string]string{
 	"memories":     "memory",
 	"pr":           "pulls",
 	"prs":          "pulls",
+	"provider":     "hosts",
+	"providers":    "hosts",
+	"pstack":       "skills",
 	"pull":         "pulls",
 	"pull_request": "pulls",
 	"sandboxes":    "sandbox",

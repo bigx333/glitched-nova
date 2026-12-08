@@ -299,7 +299,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		t.Fatalf("ping result = %s, want {}", string(pingResp.Result))
 	}
 
-	// 3a. tools/list in default deferred mode returns the 7 eager core tools with valid JSON Schema.
+	// 3a. tools/list in default deferred mode returns the 8 eager core tools with valid JSON Schema.
 	listResp := h.call("tools/list", nil)
 	if listResp.Error != nil {
 		t.Fatalf("tools/list error: %+v", listResp.Error)
@@ -316,6 +316,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"tool_call",
 		"todos_set",
 		"clarify_questions",
+		"thread_get",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -414,9 +415,11 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
+		"provider_capabilities",
+		"pstack_status",
 	}
-	if len(expectedTools) != 58 {
-		t.Fatalf("expectedTools count = %d, want 58", len(expectedTools))
+	if len(expectedTools) != 60 {
+		t.Fatalf("expectedTools count = %d, want 60", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {

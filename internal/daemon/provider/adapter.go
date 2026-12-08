@@ -67,7 +67,9 @@ type Session interface {
 	SendTurn(ctx context.Context, input TurnInput) error
 	// Steer injects a user message into the running turn. Adapters whose
 	// capabilities lack SteerAttachments may ignore attachments; the
-	// orchestrator queues such messages instead of steering them.
+	// orchestrator queues such messages instead of steering them. The
+	// provider gets text; a steer ledger entry already recorded for steerID
+	// keeps its own text for redelivery.
 	Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error
 	StopTurn(ctx context.Context) error
 	RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error
@@ -93,9 +95,10 @@ const (
 
 // SessionSkill identifies one staged Nova skill available to a session.
 type SessionSkill struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Path        string `json:"path"`
+	Name                   string `json:"name"`
+	Description            string `json:"description,omitempty"`
+	Path                   string `json:"path"`
+	DisableModelInvocation bool   `json:"disableModelInvocation,omitempty"`
 }
 
 // SessionSkills describes the staged skill plugin overlay for StartSession.
@@ -105,14 +108,22 @@ type SessionSkills struct {
 }
 
 // FormatPromptSkillList formats staged skills for prompt-based harnesses (ACP
-// and Codex fallback when skills/extraRoots/set is refused).
+// and Codex fallback when skills/extraRoots/set is refused). Skills with
+// DisableModelInvocation are omitted from the prompt list while remaining
+// staged on disk for relative references.
 func FormatPromptSkillList(s SessionSkills) string {
-	if len(s.List) == 0 {
+	var visible []SessionSkill
+	for _, sk := range s.List {
+		if !sk.DisableModelInvocation {
+			visible = append(visible, sk)
+		}
+	}
+	if len(visible) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("<glitched-nova-skills>\nGlitched Nova gives you these skills. When a task matches one, read its SKILL.md and follow it.\n")
-	for _, sk := range s.List {
+	for _, sk := range visible {
 		desc := strings.Join(strings.Fields(sk.Description), " ")
 		if desc != "" {
 			fmt.Fprintf(&b, "- %s: %s (SKILL.md: %s)\n", sk.Name, desc, sk.Path)

@@ -200,6 +200,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	ts := newChatViewState()
 	cs := newComposerStateFor(st, threadID)
+	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
 		d := cs.Draft.Peek()
@@ -367,6 +368,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 
 	root.Children(func() {
+		// Drawn last, over the whole view.
+		defer renderThreadDropOverlay("chat-link-drop-"+threadID, cs, pFn)
 		// The thread header sits on the panel; the timeline scrolls under it.
 
 		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
@@ -1658,20 +1661,33 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
 					).
 					Children(func() {
-						ui.Show(func() bool {
+						// Linked threads lead the message as chips that open them.
+						ui.Dynamic(func() {
 							m := msgFn()
-							return m != nil && strings.TrimSpace(m.Text) != ""
-						}, func() {
+							if m == nil {
+								return
+							}
+							if refs, _ := protocol.SplitMessageLinkedThreads(m.Text); len(refs) > 0 {
+								st.Track(state.DomainThreads)
+								renderSentLinkedThreads(st, "umsg-link-"+msgID+"-", refs, pFn())
+							}
+						})
+						bodyFn := func() string {
+							m := msgFn()
+							if m == nil {
+								return ""
+							}
+							_, body := protocol.SplitMessageLinkedThreads(m.Text)
+							return body
+						}
+						ui.Show(func() bool { return strings.TrimSpace(bodyFn()) != "" }, func() {
 							chatMarkdown(ts, true, func(mdOpts *markdown.Options) {
 								markdown.View(func() string {
-									m := msgFn()
-									if m == nil {
-										return ""
-									}
+									body := bodyFn()
 									if ts != nil {
-										return ts.UserMarkdown.Text(msgID, m.Text)
+										return ts.UserMarkdown.Text(msgID, body)
 									}
-									return m.Text
+									return body
 								}, mdOpts).Key("umsg-md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
 							})
 						})

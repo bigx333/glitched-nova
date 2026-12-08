@@ -1546,7 +1546,7 @@ func (s *codexSession) Steer(ctx context.Context, steerID, text string, attachme
 
 	params := map[string]any{
 		"threadId": threadID,
-		"input":    buildCodexUserInputs(entry.Text, entry.Attachments),
+		"input":    buildCodexUserInputs(text, entry.Attachments),
 	}
 	if turnID != "" {
 		params["expectedTurnId"] = turnID
