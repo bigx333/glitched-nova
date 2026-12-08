@@ -25,17 +25,19 @@ const (
 	OverlaySourceDataDir OverlaySource = "datadir"
 	OverlaySourceHome    OverlaySource = "home"
 	OverlaySourceDrive   OverlaySource = "drive"
+	OverlaySourcePstack  OverlaySource = "pstack"
 )
 
 // OverlaySkill is one validated skill directory ready to stage into a run
 // plugin overlay.
 type OverlaySkill struct {
-	Name        string
-	Description string
-	Source      OverlaySource
-	Dir         string
-	Hash        string
-	folder      os.FileInfo
+	Name                   string
+	Description            string
+	DisableModelInvocation bool
+	Source                 OverlaySource
+	Dir                    string
+	Hash                   string
+	folder                 os.FileInfo
 }
 
 // OverlaySet is the resolved set of skills staged for a harness session.
@@ -72,10 +74,19 @@ func OverlaySkillFile(root, name string) string {
 // Code and Codex discover those natively. Precedence is project > dataDir >
 // home > drive; disabled keys are excluded.
 func FindOverlaySkills(dataDir, homeDir, cwd, projectRoot string, disabled map[string]bool) OverlaySet {
+	return FindOverlaySkillsWithPstack(dataDir, homeDir, cwd, projectRoot, "", disabled)
+}
+
+// FindOverlaySkillsWithPstack collects Nova-owned skills into a single overlay
+// with precedence project > dataDir > home > drive > pstack. When
+// pstackSkillsDir is non-empty, its skills are merged as the lowest-precedence
+// tier; disabled keys are excluded.
+func FindOverlaySkillsWithPstack(dataDir, homeDir, cwd, projectRoot, pstackSkillsDir string, disabled map[string]bool) OverlaySet {
 	dataDir = strings.TrimSpace(dataDir)
 	homeDir = strings.TrimSpace(homeDir)
 	cwd = strings.TrimSpace(cwd)
 	projectRoot = strings.TrimSpace(projectRoot)
+	pstackSkillsDir = strings.TrimSpace(pstackSkillsDir)
 
 	dataCanon := ""
 	worktreesCanon := ""
@@ -104,6 +115,9 @@ func FindOverlaySkills(dataDir, homeDir, cwd, projectRoot string, disabled map[s
 	if dataDir != "" {
 		driveSkillsDir := filepath.Join(dataDir, "drive", "skills")
 		tiers = append(tiers, scanOverlayRoot(OverlaySourceDrive, driveSkillsDir, "", dataCanon, disabled))
+	}
+	if pstackSkillsDir != "" {
+		tiers = append(tiers, scanOverlayRoot(OverlaySourcePstack, pstackSkillsDir, "", dataCanon, disabled))
 	}
 
 	seen := make(map[string]bool)
@@ -150,7 +164,7 @@ func scanOverlayRoot(src OverlaySource, dir, projectBaseCanon, dataCanon string,
 	if src == OverlaySourceProject && !isWithinOverlayDir(rootCanon, projectBaseCanon) {
 		return nil
 	}
-	if src != OverlaySourceProject && dataCanon != "" && src != OverlaySourceDataDir && src != OverlaySourceDrive && isWithinOverlayDir(rootCanon, dataCanon) {
+	if src != OverlaySourceProject && dataCanon != "" && src != OverlaySourceDataDir && src != OverlaySourceDrive && src != OverlaySourcePstack && isWithinOverlayDir(rootCanon, dataCanon) {
 		return nil
 	}
 
@@ -210,24 +224,25 @@ func loadOverlaySkill(src OverlaySource, skillPath, rootCanon, projectBaseCanon,
 	if err != nil || md == nil {
 		return OverlaySkill{}, false
 	}
-	fmName, fmDesc := parseOverlayFrontmatter(md)
+	fmName, fmDesc, fmDisableModel := parseOverlayFrontmatter(md)
 	if fmName != "" && disabled[strings.ToLower(fmName)] {
 		return OverlaySkill{}, false
 	}
 	return OverlaySkill{
-		Name:        dirName,
-		Description: fmDesc,
-		Source:      src,
-		Dir:         target,
-		Hash:        hash,
-		folder:      fi,
+		Name:                   dirName,
+		Description:            fmDesc,
+		DisableModelInvocation: fmDisableModel,
+		Source:                 src,
+		Dir:                    target,
+		Hash:                   hash,
+		folder:                 fi,
 	}, true
 }
 
-func parseOverlayFrontmatter(raw []byte) (name, description string) {
+func parseOverlayFrontmatter(raw []byte) (name, description string, disableModelInvocation bool) {
 	norm := bytes.ReplaceAll(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), []byte("\r\n"), []byte("\n"))
 	if !bytes.HasPrefix(norm, []byte("---\n")) {
-		return "", ""
+		return "", "", false
 	}
 	rest := norm[4:]
 	var fm []byte
@@ -236,16 +251,17 @@ func parseOverlayFrontmatter(raw []byte) (name, description string) {
 	} else if bytes.HasSuffix(rest, []byte("\n---")) {
 		fm = rest[:len(rest)-4]
 	} else {
-		return "", ""
+		return "", "", false
 	}
 	var doc struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
+		Name                   string `yaml:"name"`
+		Description            string `yaml:"description"`
+		DisableModelInvocation bool   `yaml:"disable-model-invocation"`
 	}
 	if yaml.Unmarshal(fm, &doc) != nil {
-		return "", ""
+		return "", "", false
 	}
-	return strings.TrimSpace(doc.Name), strings.TrimSpace(doc.Description)
+	return strings.TrimSpace(doc.Name), strings.TrimSpace(doc.Description), doc.DisableModelInvocation
 }
 
 func validOverlaySkillName(name string) bool {

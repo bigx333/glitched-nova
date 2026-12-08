@@ -769,7 +769,9 @@ func (s *MockSession) Steer(ctx context.Context, steerID, text string, attachmen
 		return ErrSessionClosed
 	}
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
-	s.steers = append(s.steers, entry)
+	sent := entry
+	sent.Text = text
+	s.steers = append(s.steers, sent)
 	s.mu.Unlock()
 
 	select {
