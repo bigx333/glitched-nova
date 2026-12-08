@@ -171,26 +171,37 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 			renderMainPanel(st, routes, sidebarOpen.Get)
 
 			ui.Show(sidebarOpen.Get, func() {
-				// Crisp 5px Glitched resize edge straddling sidebar right boundary; lights up with accent on hover/drag.
 				dragging := ui.NewSignal(false)
 				hovered := ui.NewSignal(false)
 				var startX, startWidth float32
 
-				ui.Box().Key("nova-sidebar-rail").
+				rail := ui.Box().Key("nova-sidebar-rail").
 					Style(
 						s.Position(s.Absolute),
-						s.Left(func() s.Length { return s.Px(sidebarWidth.Get() - 2.5) }),
+						s.Left(func() s.Length { return s.Px(sidebarWidth.Get() - 4) }),
 						s.Top(0),
 						s.Bottom(0),
-						s.Width(5),
+						s.Width(8),
 						s.Cursor(s.CursorResizeEW),
-						s.Background(func() s.Color {
-							if dragging.Get() || hovered.Get() {
-								return pal.Get().Accent.Alpha(0.5)
-							}
-							return s.Transparent
-						}),
-					).
+					)
+				ui.Effect(func() {
+					_ = dragging.Get()
+					_ = hovered.Get()
+					_ = pal.Get()
+					rail.Repaint()
+				})
+				rail.Draw(func(pt *ui.Painter, r ui.Rect) {
+					if !dragging.Peek() && !hovered.Peek() {
+						return
+					}
+					pt.Fill(ui.Rect{
+						X: r.X + r.W/2 - 1,
+						Y: r.Y + tabPanelOverlap,
+						W: 3,
+						H: max(r.H-tabPanelOverlap-theme.Space8, 0),
+					}, pal.Peek().Accent, 1.5)
+				})
+				rail.
 					Focusable().
 					Role(ui.RoleSplitter).
 					Label("Resize sidebar").
