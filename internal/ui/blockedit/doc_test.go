@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -448,5 +449,76 @@ func TestAddToChatDraftRoundTrips(t *testing.T) {
 		if st := d.Document().Text().ParagraphStyleAt(n); st.Quote {
 			t.Errorf("%q: the reply's line is in the quote", md)
 		}
+	}
+}
+
+// Markdown read and written again is as it was the first time: the draft
+// written is one the editor reads back to itself. Those the editor
+// writes itself come back exactly, a blank line between a quote and code
+// among them; a quote's reply line gets #154's break (TestQuoteEndsBeforeReply).
+func TestMarkdownRoundTripIsIdempotent(t *testing.T) {
+	exact := []string{
+		"> a\n\n",
+		"> a",
+		"> a\n```go\nx\n```",
+		"> a\n\n```go\nx\n```",
+		"> a\n\nb",
+		"> a\n>\n> b\n\nc",
+		">\n> a",
+		"```go\nx\n```\n\n> a",
+		"a\n\n```\nx\n```\n\nb",
+		"```\n\n```",
+		"````md\n```go\nx\n```\n````",
+		"> > deep\n\nout",
+		"a\n",
+		"\n",
+	}
+	normalized := []string{
+		"> a\n",
+		"> a\nb",
+		"```go\nunclosed",
+		"x\n```\n\n```py\ny\n```\n\n```",
+		"> a\n\n\n```\nx\n```\n\n\n> b\n",
+	}
+	for _, x := range append(exact, normalized...) {
+		once := New(x).Markdown()
+		if twice := New(once).Markdown(); twice != once {
+			t.Errorf("%q: written %q, then %q", x, once, twice)
+		}
+	}
+	for _, x := range exact {
+		if got := New(x).Markdown(); got != x {
+			t.Errorf("%q written back as %q", x, got)
+		}
+	}
+}
+
+// Many unclosed fences read in one pass, as text: each scan for a closing
+// fence that one before already failed is skipped.
+func TestManyUnclosedFencesReadAsText(t *testing.T) {
+	md := strings.Repeat("```go\nx\n", 20000)
+	start := time.Now()
+	d := New(md)
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("reading %d unclosed fences took %v", 20000, el)
+	}
+	for _, b := range d.Blocks() {
+		if b.Code {
+			t.Fatal("an unclosed fence read as code")
+		}
+	}
+	// A shorter fence after a longer unclosed one still finds its closer.
+	d = New("````\na\n```\nb\n```")
+	if got := d.Markdown(); got != "````\na\n```\nb\n```" {
+		t.Fatalf("markdown %q", got)
+	}
+	code := 0
+	for _, b := range d.Blocks() {
+		if b.Code {
+			code++
+		}
+	}
+	if code != 1 {
+		t.Fatalf("%d code blocks, want the ``` one", code)
 	}
 }

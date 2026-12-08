@@ -156,6 +156,11 @@ func parseOpeningFence(line string) (fence, lang string, ok bool) {
 	return m[1], strings.TrimSpace(m[2]), true
 }
 
+func isOpeningFence(line string) bool {
+	_, _, ok := parseOpeningFence(line)
+	return ok
+}
+
 func isClosingFence(line, fence string) bool {
 	// Up to three spaces may indent it, as CommonMark's.
 	if l := strings.TrimLeft(line, " "); len(line)-len(l) <= 3 {
@@ -174,6 +179,9 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 	var paras []richtext.Paragraph
 	var blocks []string
 	quoted := false // the last line was a quote's
+	// unclosed is, by fence character, the shortest fence found to have
+	// no closing fence after it.
+	unclosed := map[byte]int{}
 	prose := func(line string) {
 		st := richtext.ParagraphStyle{}
 		line, depth := quoteOf(line)
@@ -186,20 +194,27 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 	}
 	for i := 0; i < len(lines); i++ {
 		// The blank line that ends a quote before prose is the break
-		// markdownOf writes there, no paragraph.
-		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 {
+		// markdownOf writes there, no paragraph; before a fence it is a
+		// line of its own, as no break goes there.
+		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 && !isOpeningFence(lines[i+1]) {
 			quoted = false
 			continue
 		}
 		quoted = false
 		fence, lang, ok := parseOpeningFence(lines[i])
 		end := -1
-		if ok {
+		// A fence no line after closes, nor does one of its kind as long
+		// or longer after it: the scan for those is skipped, so a paste
+		// of many unclosed fences reads in one pass.
+		if ok && !(unclosed[fence[0]] > 0 && len(fence) >= unclosed[fence[0]]) {
 			for j := i + 1; j < len(lines); j++ {
 				if isClosingFence(lines[j], fence) {
 					end = j
 					break
 				}
+			}
+			if end < 0 {
+				unclosed[fence[0]] = len(fence)
 			}
 		}
 		if end < 0 {
@@ -387,8 +402,9 @@ func markdownOf(ps []para, blocks []Block) (string, []int) {
 				if k > bl.First {
 					w.write("\n")
 					// A blank line ends a quote, or the prose after it
-					// would be the quote's lazy continuation.
-					if ps[k-1].style.Quote && !ps[k].style.Quote {
+					// would be the quote's lazy continuation. Before code
+					// an empty line is that blank line itself (parse).
+					if ps[k-1].style.Quote && !ps[k].style.Quote && !(ps[k].text == "" && k == bl.Last && k < len(ps)-1) {
 						w.write("\n")
 					}
 				}
