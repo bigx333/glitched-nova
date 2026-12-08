@@ -559,12 +559,15 @@ type composerMarkdownCache struct {
 	pal    composerMarkdownPalette
 	ranges []ui.TextRange
 	valid  bool
+	// gen counts the scans, as the editor's SpansVersion.
+	gen int
 }
 
 func (m *composerMarkdownCache) rangesFor(text string, pal composerMarkdownPalette) []ui.TextRange {
 	if !m.valid || m.text != text || m.pal != pal {
 		m.text, m.pal, m.valid = text, pal, true
 		m.ranges = composerMarkdownRanges(text, pal)
+		m.gen++
 	}
 	return m.ranges
 }

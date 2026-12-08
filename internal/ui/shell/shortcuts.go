@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -107,6 +108,26 @@ func ParseShortcut(spec string) (ui.Modifiers, ui.Key, bool) {
 	return mods, key, true
 }
 
+// ShortcutKeysMac says the keyboard is a Mac's, where Option+letter
+// types a character; elsewhere Alt+letter types nothing. A var for tests.
+var ShortcutKeysMac = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
+
+// ShortcutTypesText reports whether mods+key types text, as a key with no
+// Cmd, Ctrl or Super does (Alt+letter on a Mac only): a window shortcut
+// on it would take it from every text field, where on macOS a key a
+// shortcut takes types nothing. Such a binding is not taken.
+func ShortcutTypesText(mods ui.Modifiers, key ui.Key) bool {
+	if mods&(ui.Cmd|ui.Ctrl|ui.Super) != 0 || !ShortcutKeysMac && mods&ui.Alt != 0 {
+		return false
+	}
+	switch key {
+	case ui.KeySpace, ui.KeyMinus, ui.KeyEqual, ui.KeyComma, ui.KeyPeriod, ui.KeySlash, ui.KeySemicolon,
+		ui.KeyQuote, ui.KeyBracketLeft, ui.KeyBracketRight, ui.KeyBackslash, ui.KeyBackquote:
+		return true
+	}
+	return key >= ui.Key0 && key <= ui.Key9 || key >= ui.KeyA && key <= ui.KeyZ
+}
+
 func hasMacModifierGlyph(s string) bool {
 	return strings.ContainsAny(s, "⌘⇧⌥⌃")
 }
@@ -205,7 +226,7 @@ func ResolveShortcut(st *state.AppState, action string) (ui.Modifiers, ui.Key, b
 	if st != nil {
 		for _, sc := range st.Preferences.Shortcuts {
 			if sc.Action == action {
-				if mods, key, ok := ParseShortcut(sc.Keys); ok {
+				if mods, key, ok := ParseShortcut(sc.Keys); ok && !ShortcutTypesText(mods, key) {
 					return mods, key, true
 				}
 				break
@@ -296,6 +317,18 @@ func HandleGlobalShortcuts(st *state.AppState) {
 			})
 		}
 	})
+	// The same bindings for an editor keeping a key from the window, as
+	// the composer does its rich text's formatting keys.
+	st.WindowShortcut = func(mods ui.Modifiers, key ui.Key) bool {
+		for _, sc := range bindings.Peek() {
+			if sc.mods == mods && sc.key == key {
+				runGlobalShortcut(st, sc.action)
+				return true
+			}
+		}
+		return false
+	}
+	ui.OnCleanup(func() { st.WindowShortcut = nil })
 
 	handleThreadSwipeGestures(st)
 }
