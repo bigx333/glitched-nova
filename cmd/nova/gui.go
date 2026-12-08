@@ -31,7 +31,6 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/visuals"
@@ -633,7 +632,7 @@ func runGUI(args []string) error {
 			return paneMgr.OpenFileTab(st, threadID, "", path, line)
 		}
 		paneMgr.SetVisualPreviewHandler(func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error) {
-			out, err := visualRT.PreviewHost.RenderPreview(ctx, req.HTML, req.Width, req.Appearance, theme.Current())
+			out, err := visualRT.PreviewHost.RenderPreview(ctx, req.HTML, req.Width, req.Appearance, visualRT.CurrentPalette())
 			if err != nil {
 				return nil, err
 			}
@@ -664,7 +663,6 @@ func runGUI(args []string) error {
 
 		st.AttachWindow(win)
 		visualRT.AttachWindow(win)
-		visualRT.SyncTheme(theme.Current())
 		paneMgr.SetBrowserOpener(sysweb.Opener(win))
 		bindBrowserLifetimes(st, paneMgr)
 		win.OnReadyToShow(win.Show)

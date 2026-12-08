@@ -16,7 +16,6 @@ import (
 
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -104,7 +103,6 @@ func main() {
 		})
 		st.AttachWindow(win)
 		visualRT.AttachWindow(win)
-		visualRT.SyncTheme(theme.Current())
 
 		bgCtx, bgCancel := context.WithCancel(context.Background())
 		var closeOnce sync.Once

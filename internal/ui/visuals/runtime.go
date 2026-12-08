@@ -61,6 +61,7 @@ type Runtime struct {
 	mu           sync.Mutex
 	factory      WebViewFactory
 	onUI         func(func())
+	palette      theme.Palette
 	closed       bool
 	chromeStates map[string]*ChromeState
 	externalWVs  map[string]WebViewHandle
@@ -85,7 +86,11 @@ type Runtime struct {
 // Register Protocol with mygo.Protocol.Handle(Scheme, rt.Protocol) before
 // creating windows, then call AttachWindow(win) once the window exists.
 func NewRuntime(cfg RuntimeConfig) *Runtime {
-	tokens := ThemeTokensFromPalette(cfg.InitialPalette)
+	initialPal := cfg.InitialPalette
+	if initialPal == (theme.Palette{}) {
+		initialPal = theme.DarkPalette(s.Color{})
+	}
+	tokens := ThemeTokensFromPalette(initialPal)
 	proto := NewProtocolHandler(cfg.Fetcher, tokens, nil)
 	pool := NewPool(PoolConfig{
 		Protocol: proto,
@@ -116,6 +121,7 @@ func NewRuntime(cfg RuntimeConfig) *Runtime {
 		Fetcher:       cfg.Fetcher,
 		factory:       cfg.Factory,
 		onUI:          cfg.OnUI,
+		palette:       initialPal,
 		chromeStates:  make(map[string]*ChromeState),
 		externalWVs:   make(map[string]WebViewHandle),
 		sourceLRU:     newLRUCache[cachedSource](defaultMaxSourceCacheEntries),
@@ -189,12 +195,30 @@ func (rt *Runtime) HasLiveWebViews() bool {
 	return rt.Pool.HasFactory()
 }
 
+// CurrentPalette returns the most recently synced palette, safe to call from
+// any goroutine outside a window view build.
+func (rt *Runtime) CurrentPalette() theme.Palette {
+	if rt == nil {
+		return theme.DarkPalette(s.Color{})
+	}
+	rt.mu.Lock()
+	p := rt.palette
+	rt.mu.Unlock()
+	if p == (theme.Palette{}) {
+		return theme.DarkPalette(s.Color{})
+	}
+	return p
+}
+
 // SyncTheme updates Protocol theme tokens and pushes live CSS variable updates
 // across all open inline, side-pane, and lightbox WebViews with zero reload.
 func (rt *Runtime) SyncTheme(p theme.Palette) {
 	if rt == nil {
 		return
 	}
+	rt.mu.Lock()
+	rt.palette = p
+	rt.mu.Unlock()
 	tokens := ThemeTokensFromPalette(p)
 	if rt.Protocol != nil {
 		rt.Protocol.SetTheme(tokens)

@@ -226,9 +226,15 @@ func newVisualRuntime(
 			})
 		}
 	}
+	initialDark := true
+	var initialOverrides theme.Overrides
+	if st != nil {
+		initialDark = st.DarkMode || !strings.EqualFold(strings.TrimSpace(st.ThemeMode), "light")
+		initialOverrides = st.ResolvedThemeOverrides()
+	}
 	return visuals.NewRuntime(visuals.RuntimeConfig{
 		Fetcher:        fetcher,
 		Actions:        actions,
-		InitialPalette: theme.Current(),
+		InitialPalette: theme.PaletteFor(initialDark, initialOverrides),
 	})
 }
