@@ -261,6 +261,14 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func(
 				return theme.Space8
 			}),
 			s.Overflow(s.Clip),
+			// An active first tab stands on the top-left corner, so square it.
+			s.Dynamic(func() s.Attr {
+				st.Track(state.DomainNav)
+				if sidebarOpen() && len(st.Tabs) > 0 && st.Tabs[0].ID == st.ActiveTabID {
+					return s.Radius(0, theme.PanelRadius, theme.PanelRadius, theme.PanelRadius)
+				}
+				return s.Radius(theme.PanelRadius)
+			}),
 		)
 
 	bgKind := ui.NewMemo(func() string {

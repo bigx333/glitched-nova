@@ -126,7 +126,7 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 			})
 
 		// Tabs stand on the strip's bottom edge and reach into the panel below.
-		// The left padding keeps the first tab clear of the panel's corner.
+		// The first tab starts flush with the panel's left edge.
 		tabsMemo := ui.NewMemoFunc(func() []tabRowItem {
 			_ = st.Track(state.DomainNav)
 			out := make([]tabRowItem, len(st.Tabs))
@@ -168,7 +168,6 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 				s.Grow(1),
 				s.Height(func() s.Length { return s.Px(heightFn() + tabPanelOverlap) }),
 				s.AlignSelf(s.Start),
-				s.Padding(0, 0, 0, theme.Space12),
 				s.Align(s.End),
 				s.Gap(theme.Space4),
 			)
