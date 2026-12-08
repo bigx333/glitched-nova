@@ -147,3 +147,32 @@ func TestMobileInlineReplyActionPills(t *testing.T) {
 		t.Errorf("static effects detected: %v", got)
 	}
 }
+
+func TestMobileChatTabRendersInlineReplyActionForLastThread(t *testing.T) {
+	now := time.Now()
+	mb := &mockMobileBackend{}
+	st := seededAppState(mb, &mockMobileHubs{})
+	st.Backend = &replyActionMobileBackend{mockMobileBackend: mb}
+	act := protocol.ReplyAction{
+		ID: "act_tab", ThreadID: "th-1", MessageID: "m-asst",
+		Label: "Run checks", Prompt: "Run checks", Target: protocol.ReplyActionTargetSubagent,
+		State: protocol.ReplyActionStateReady, CreatedAt: now, UpdatedAt: now,
+	}
+	st.ActiveMessages["th-1"] = []protocol.Message{
+		{ID: "m-asst", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", Text: "- Ready to verify. [Run checks](action:act_tab)", CreatedAt: now},
+	}
+	st.ApplyReplyActionDelta(act)
+
+	sh := NewShell()
+	sh.MessagesLoaded["th-1"] = true
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+	sh.ActiveTab = TabChat
+	sh.LastThreadID = "th-1"
+	sh.ActiveThreadID = ""
+	tt := newPhoneTester(st, sh)
+
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Run checks"); !ok {
+		t.Fatalf("inline reply action missing on mobile Chat tab with ActiveThreadID empty; texts=%q", tt.Texts())
+	}
+}

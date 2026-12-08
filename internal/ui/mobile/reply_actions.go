@@ -56,6 +56,9 @@ func (s *Shell) inlineReplyActions(st *state.AppState) func(dest, text string) (
 			return nil, false
 		}
 		threadID := s.ActiveThreadID
+		if threadID == "" {
+			threadID = s.chatTabThreadID(st)
+		}
 		return func() {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainMessages, state.DomainThreads, state.DomainTheme)

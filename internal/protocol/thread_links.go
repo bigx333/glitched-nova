@@ -247,6 +247,12 @@ func scanInlineLinks(line string, parse func(string) (string, bool), mention str
 			} else {
 				i = j
 			}
+		case line[i] == '!' && i+1 < len(line) && line[i+1] == '[':
+			if _, next, ok := parseMarkdownLink(line, i+1, parse); ok {
+				i = next
+				continue
+			}
+			i += 2
 		case line[i] == '[':
 			if id, next, ok := parseMarkdownLink(line, i, parse); ok {
 				add(id)

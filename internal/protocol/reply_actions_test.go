@@ -211,7 +211,7 @@ func TestExtractReplyActionLinkIDs(t *testing.T) {
 		"- Literal `[x](action:act_code)` stays code.\n\n" +
 		"```md\n[y](action:act_fence)\n```\n\n" +
 		"~~~\n[z](action:act_tilde)\n~~~\n\n" +
-		"Last: [Go](ACTION:act_c) \\[not](action:act_escaped)\n"
+		"Last: [Go](ACTION:act_c) \\[not](action:act_escaped) ![Preview](action:act_image)\n"
 	got := ExtractReplyActionLinkIDs(text)
 	want := []string{"act_b", "act_a", "act_c"}
 	if !reflect.DeepEqual(got, want) {
