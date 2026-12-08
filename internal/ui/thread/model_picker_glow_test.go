@@ -129,6 +129,11 @@ func TestModelPickerEffortGlowNotClippedBesideChevron(t *testing.T) {
 					if left < 4 {
 						t.Fatalf("left glow reach %d px; the probe is not seeing the glow", left)
 					}
+					// The glow spans about 18 device px; a longer run means bg
+					// was sampled off something painted and the compare is void.
+					if left > 40 || right > 40 {
+						t.Fatalf("glow reach left=%d right=%d px exceeds the glow; background sample is wrong", left, right)
+					}
 					if right+4 < left { // the still conic gradient is not symmetric; a clip leaves 0-1 px
 						t.Fatalf("glow clipped beside the chevron: reaches %d px right of the picker, %d px left", right, left)
 					}
