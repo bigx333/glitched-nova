@@ -84,10 +84,10 @@ func EffortGlow(_ ui.Element, strength func() float32, spin func() bool, blurred
 			ui.Box().
 				Style(
 					style.Position(style.Absolute),
-					style.Top(-1),
-					style.Left(-1),
-					style.Right(-1),
-					style.Bottom(-1),
+					style.Top(0),
+					style.Left(0),
+					style.Right(0),
+					style.Bottom(0),
 					style.Blur(layer.blur),
 					style.Opacity(func() float32 { return k.Get() * layer.alpha }),
 				).
@@ -102,7 +102,7 @@ func EffortGlow(_ ui.Element, strength func() float32, spin func() bool, blurred
 						p.AnimationFrame()
 					}
 					g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
-					p.StrokePathConicGradient(roundedRectPath(r, radius+1, layer.width/2), layer.width, g)
+					p.StrokePathConicGradient(roundedRectPath(r, radius, layer.width/2), layer.width, g)
 				})
 		}
 	})
