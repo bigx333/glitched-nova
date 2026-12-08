@@ -107,6 +107,23 @@ func attachAnnotations(st *state.AppState, cs *composerState, threadID string, a
 	}
 }
 
+// dropCardScreenshots drops the cards' screenshots, hidden in them, from a
+// send the provider can't take images in (the agent's envelope then names
+// none), saying why. false, dropping nothing, while another image is
+// attached: the user's own still blocks the send.
+func dropCardScreenshots(st *state.AppState, cs *composerState, reason string) bool {
+	atts := cs.Attachments.Peek()
+	cardImages := annotationImages(attachmentCards(atts))
+	if slices.ContainsFunc(atts, func(a composerAttachment) bool { return isImageMIME(a.MimeType) && !cardImages[a.Filename] }) {
+		return false
+	}
+	cs.Attachments.Set(slices.DeleteFunc(slices.Clone(atts), func(a composerAttachment) bool { return cardImages[a.Filename] }))
+	if st != nil {
+		st.PushToast(state.ToastWarning, "Screenshot not attached", reason)
+	}
+	return true
+}
+
 // postMountAnnotations attaches the annotations a view took as it mounted
 // once it has, as attaching writes the composer's signals.
 func postMountAnnotations(c *ui.Context, st *state.AppState, cs *composerState, threadID string) {

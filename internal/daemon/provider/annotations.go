@@ -2,6 +2,8 @@ package provider
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
@@ -18,13 +20,24 @@ const annotationNote = "The user marked this in the in-app browser; their commen
 // anything re-queued from it keep the user's text and the annotation
 // file. Each goes in a <browser_annotation> tag, headed by
 // annotationNote, as annotate.Envelope re-encodes it: the known fields
-// only, with < and > escaped so the page's text can't close the tag.
+// only, with < and > escaped so the page's text can't close the tag, and
+// naming a screenshot only when one of atts is that image.
 // What isn't a browser annotation stays an attachment, which the agent
 // gets as a file, as before.
 func inlineAnnotations(text string, atts []TurnAttachment) (string, []TurnAttachment) {
+	images := map[string]bool{}
+	for _, att := range atts {
+		if strings.HasPrefix(att.MimeType, "image/") {
+			name := att.Filename
+			if name == "" {
+				name = filepath.Base(att.Path)
+			}
+			images[name] = true
+		}
+	}
 	var rest []TurnAttachment
 	for _, att := range atts {
-		block, ok := annotationBlock(att)
+		block, ok := annotationBlock(att, images)
 		if !ok {
 			rest = append(rest, att)
 			continue
@@ -37,7 +50,7 @@ func inlineAnnotations(text string, atts []TurnAttachment) (string, []TurnAttach
 	return text, rest
 }
 
-func annotationBlock(att TurnAttachment) (string, bool) {
+func annotationBlock(att TurnAttachment, images map[string]bool) (string, bool) {
 	if att.MimeType != protocol.AnnotationMIME || att.Path == "" {
 		return "", false
 	}
@@ -49,7 +62,7 @@ func annotationBlock(att TurnAttachment) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	env, err := annotate.Envelope(data)
+	env, err := annotate.Envelope(data, images)
 	if err != nil {
 		return "", false
 	}

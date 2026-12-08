@@ -124,3 +124,22 @@ func TestUserInputBuildersInlineAnnotations(t *testing.T) {
 		}
 	}
 }
+
+// A screenshot the send dropped (the provider takes no images) isn't named
+// to the agent: the envelope names only an image the turn carries.
+func TestInlineAnnotationsNamesOnlyAnAttachedScreenshot(t *testing.T) {
+	ann := writeAnnotationFile(t, "a"+protocol.AnnotationFileSuffix,
+		`{"kind":"browser-annotation","version":1,"comment":"Make it red","screenshot":{"file":"browser-annotation-1.png","crop":{"x":0,"y":0,"width":1,"height":1}}}`)
+	text, _ := inlineAnnotations("", []TurnAttachment{{ID: "ann", Path: ann, MimeType: protocol.AnnotationMIME}})
+	if strings.Contains(text, "screenshot") || !strings.Contains(text, "Make it red") {
+		t.Fatalf("envelope names a screenshot the turn lacks: %q", text)
+	}
+	// The user's own photo of the same name in another case isn't it either.
+	text, _ = inlineAnnotations("", []TurnAttachment{
+		{ID: "doc", Path: "/x/browser-annotation-1.png", Filename: "browser-annotation-1.png", MimeType: "text/plain"},
+		{ID: "ann", Path: ann, MimeType: protocol.AnnotationMIME},
+	})
+	if strings.Contains(text, "screenshot") {
+		t.Fatalf("a non-image file stood in for the screenshot: %q", text)
+	}
+}

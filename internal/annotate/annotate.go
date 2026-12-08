@@ -353,10 +353,14 @@ func line(s string, n int) string {
 	return clip(strings.TrimSpace(s), n)
 }
 
-// clip cuts s to n characters, the last an ellipsis marking the cut.
+// clip cuts s to n characters, the last an ellipsis marking the cut;
+// nothing at all for n of 0 or less.
 func clip(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s
+	}
+	if n <= 0 {
+		return ""
 	}
 	r := []rune(s)
 	return string(r[:n-1]) + "…"

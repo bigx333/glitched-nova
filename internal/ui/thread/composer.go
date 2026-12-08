@@ -1179,6 +1179,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		if slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
 			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+				if dropCardScreenshots(st, cs, reason) {
+					return false
+				}
 				if st != nil {
 					st.PushToast(state.ToastWarning, "Remove images to send", reason)
 				}

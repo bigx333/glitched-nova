@@ -85,7 +85,14 @@ func Payload(a Annotation, shot *Rect, image string) []byte {
 	for _, r := range a.Regions {
 		p.Targets = append(p.Targets, target{Kind: "region", Rect: toBox(r)})
 	}
-	data := encodePayload(p)
+	return fit(p, encodePayload)
+}
+
+// fit is p encoded within MaxPayloadBytes, measured as encode writes it:
+// the targets' HTML is cut first, then their selectors, then the last
+// targets dropped; never the comment.
+func fit(p payload, encode func(payload) []byte) []byte {
+	data := encode(p)
 	for len(data) > MaxPayloadBytes {
 		if !shrinkTargets(p.Targets) {
 			if len(p.Targets) == 0 {
@@ -93,7 +100,7 @@ func Payload(a Annotation, shot *Rect, image string) []byte {
 			}
 			p.Targets = p.Targets[:len(p.Targets)-1]
 		}
-		data = encodePayload(p)
+		data = encode(p)
 	}
 	return data
 }
@@ -148,8 +155,9 @@ func readPayload(data []byte) (payload, error) {
 // Envelope is a browser annotation's JSON as the agent reads it: only the
 // fields Payload writes, bounded as the page's answer is, compact, with
 // <, > and & escaped so the page's text in it can't close the tag around
-// it. Any other file, though named as an annotation, is an error.
-func Envelope(data []byte) ([]byte, error) {
+// it. It names the screenshot only when images, the image files sent with
+// it, has it. Any other file, though named as an annotation, is an error.
+func Envelope(data []byte, images map[string]bool) ([]byte, error) {
 	p, err := readPayload(data)
 	if err != nil {
 		return nil, err
@@ -164,7 +172,9 @@ func Envelope(data []byte) ([]byte, error) {
 		Targets:  []target{},
 	}
 	if p.Screenshot != nil && p.Screenshot.File != "" {
-		out.Screenshot = &screenshot{File: path.Base(strings.ReplaceAll(line(p.Screenshot.File, maxTitle), "\\", "/")), Crop: p.Screenshot.Crop}
+		if file := path.Base(strings.ReplaceAll(line(p.Screenshot.File, maxTitle), "\\", "/")); images[file] {
+			out.Screenshot = &screenshot{File: file, Crop: p.Screenshot.Crop}
+		}
 	}
 	for _, t := range p.Targets {
 		if len(out.Targets) == maxElements+maxRegions {
@@ -178,7 +188,12 @@ func Envelope(data []byte) ([]byte, error) {
 			out.Targets = append(out.Targets, target{Kind: "region", Rect: t.Rect})
 		}
 	}
-	return json.Marshal(out) // escapes <, > and &
+	// json.Marshal escapes <, > and & to 6 bytes each, so the envelope is
+	// fitted to the budget as it is written, not as the payload was.
+	return fit(out, func(p payload) []byte {
+		data, _ := json.Marshal(p) // fixed types: it can't fail
+		return data
+	}), nil
 }
 
 // WithoutScreenshot is a browser annotation's JSON naming no screenshot,
