@@ -1700,12 +1700,22 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
 								Key("sc-rebind-input-"+act).
+								Label("Keys for "+sc.Label).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
 									st.Preferences.Shortcuts = defaultShortcutsCatalog()
 								}
-								if trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek()); trimmed != "" {
+								trimmed := strings.TrimSpace(ss.RebindDraftKeys.Peek())
+								// A key that types is no shortcut the app takes
+								// (shell.ResolveShortcut): refused, the row
+								// keeping its binding, the field open to fix it.
+								if mods, key, ok := shell.ParseShortcut(trimmed); ok && shell.ShortcutTypesText(mods, key) {
+									st.PushToast(state.ToastError, "Shortcut not set",
+										trimmed+" types text, so it can't be a shortcut: add Cmd or Ctrl.")
+									return
+								}
+								if trimmed != "" {
 									for idx := range st.Preferences.Shortcuts {
 										if st.Preferences.Shortcuts[idx].Action == act {
 											st.Preferences.Shortcuts[idx].Keys = trimmed

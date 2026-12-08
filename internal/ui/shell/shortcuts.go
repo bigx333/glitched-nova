@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -107,11 +108,16 @@ func ParseShortcut(spec string) (ui.Modifiers, ui.Key, bool) {
 	return mods, key, true
 }
 
-// typesText reports whether mods+key types text, as a key with no Cmd,
-// Ctrl or Super does: a window shortcut on it would take it from every
-// text field, where on macOS a key a shortcut takes types nothing.
-func typesText(mods ui.Modifiers, key ui.Key) bool {
-	if mods&(ui.Cmd|ui.Ctrl|ui.Super) != 0 {
+// ShortcutKeysMac says the keyboard is a Mac's, where Option+letter
+// types a character; elsewhere Alt+letter types nothing. A var for tests.
+var ShortcutKeysMac = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
+
+// ShortcutTypesText reports whether mods+key types text, as a key with no
+// Cmd, Ctrl or Super does (Alt+letter on a Mac only): a window shortcut
+// on it would take it from every text field, where on macOS a key a
+// shortcut takes types nothing. Such a binding is not taken.
+func ShortcutTypesText(mods ui.Modifiers, key ui.Key) bool {
+	if mods&(ui.Cmd|ui.Ctrl|ui.Super) != 0 || !ShortcutKeysMac && mods&ui.Alt != 0 {
 		return false
 	}
 	switch key {
@@ -220,7 +226,7 @@ func ResolveShortcut(st *state.AppState, action string) (ui.Modifiers, ui.Key, b
 	if st != nil {
 		for _, sc := range st.Preferences.Shortcuts {
 			if sc.Action == action {
-				if mods, key, ok := ParseShortcut(sc.Keys); ok && !typesText(mods, key) {
+				if mods, key, ok := ParseShortcut(sc.Keys); ok && !ShortcutTypesText(mods, key) {
 					return mods, key, true
 				}
 				break

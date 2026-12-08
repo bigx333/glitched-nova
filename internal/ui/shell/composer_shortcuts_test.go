@@ -55,18 +55,38 @@ func TestGlobalShortcutsWorkFromFocusedComposer(t *testing.T) {
 // A binding on a key that types, with no Cmd, Ctrl or Super, would take
 // the key from every text field (on macOS a key a shortcut takes types
 // nothing): such a rebind is ignored for the action's default. Keys that
-// type nothing may go bare.
+// type nothing may go bare, and Alt+letter types only on a Mac.
 func TestTypingKeyRebindsAreIgnored(t *testing.T) {
-	st := seedTestState()
-	for _, keys := range []string{"K", "Shift+K", "Alt+K", "⇧⌥1", "Space", "Shift+/"} {
+	mac := shell.ShortcutKeysMac
+	t.Cleanup(func() { shell.ShortcutKeysMac = mac })
+	resolve := func(keys string) (ui.Modifiers, ui.Key, bool) {
+		st := seedTestState()
 		st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: "sidebar.toggle", Keys: keys}}
-		mods, key, ok := shell.ResolveShortcut(st, "sidebar.toggle")
-		if !ok || mods != ui.Cmd || key != ui.KeyB {
-			t.Errorf("rebind %q resolved to %v+%v (%v), want the default Cmd+B", keys, mods, key, ok)
+		return shell.ResolveShortcut(st, "sidebar.toggle")
+	}
+	shell.ShortcutKeysMac = true
+	for _, keys := range []string{"K", "Shift+K", "Alt+K", "⇧⌥1", "Space", "Shift+/"} {
+		if mods, key, ok := resolve(keys); !ok || mods != ui.Cmd || key != ui.KeyB {
+			t.Errorf("mac: rebind %q resolved to %v+%v (%v), want the default Cmd+B", keys, mods, key, ok)
 		}
 	}
-	st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: "sidebar.toggle", Keys: "F5"}}
-	if mods, key, ok := shell.ResolveShortcut(st, "sidebar.toggle"); !ok || mods != 0 || key != ui.KeyF5 {
-		t.Errorf("rebind F5 resolved to %v+%v (%v)", mods, key, ok)
+	for _, tc := range []struct {
+		keys string
+		mods ui.Modifiers
+		key  ui.Key
+	}{
+		{"F5", 0, ui.KeyF5}, {"Escape", 0, ui.KeyEscape}, {"Ctrl+K", ui.Ctrl, ui.KeyK},
+		{"Super+K", ui.Super, ui.KeyK}, {"Cmd+K", ui.Cmd, ui.KeyK},
+	} {
+		if mods, key, ok := resolve(tc.keys); !ok || mods != tc.mods || key != tc.key {
+			t.Errorf("mac: rebind %q resolved to %v+%v (%v)", tc.keys, mods, key, ok)
+		}
+	}
+	shell.ShortcutKeysMac = false
+	if mods, key, ok := resolve("Alt+K"); !ok || mods != ui.Alt || key != ui.KeyK {
+		t.Errorf("elsewhere: rebind Alt+K resolved to %v+%v (%v), want Alt+K", mods, key, ok)
+	}
+	if mods, key, ok := resolve("Shift+K"); !ok || mods != ui.Cmd || key != ui.KeyB {
+		t.Errorf("elsewhere: rebind Shift+K resolved to %v+%v (%v), want the default", mods, key, ok)
 	}
 }
