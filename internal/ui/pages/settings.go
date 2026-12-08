@@ -2209,21 +2209,21 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 				})
 		})
 
-		busyOpts := []string{busyDeliverySteerLabel, busyDeliveryQueueLabel}
-		curBusySig := prefStringSignal(st, func() string {
+		busySig := prefIntSignal(st, func() int {
 			if st.Preferences.BusyDelivery == "queue" {
-				return busyDeliveryQueueLabel
+				return 1
 			}
-			return busyDeliverySteerLabel
+			return 0
 		})
 		settingRowItem("mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, pal, func() {
-			ui.Select(curBusySig, busyOpts).
+			theme.Segmented(busySig, "Steer", "Queue").
 				Key("set-busy-delivery").
-				Style(style.Width(230)).
+				Label("Messages sent while the agent is working").
 				OnChange(func() {
-					st.Preferences.BusyDelivery = ""
-					if curBusySig.Peek() == busyDeliveryQueueLabel {
+					if busySig.Peek() == 1 {
 						st.Preferences.BusyDelivery = "queue"
+					} else {
+						st.Preferences.BusyDelivery = ""
 					}
 					persistPrefs(st)
 				})
@@ -2299,11 +2299,6 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		})
 	})
 }
-
-const (
-	busyDeliverySteerLabel = "Steer into the current turn"
-	busyDeliveryQueueLabel = "Queue until it finishes"
-)
 
 // --- 7. Projects & Worktrees ---
 
