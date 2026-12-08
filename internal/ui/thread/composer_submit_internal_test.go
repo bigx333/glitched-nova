@@ -23,11 +23,10 @@ const submitTestPlaceholder = "Ask anything, / for commands, @ for context"
 
 // composerSubmitFixture renders a bare composer over a state whose two
 // providers differ only in image support, recording what it sends.
-func composerSubmitFixture(t *testing.T, submitBehavior string) (*state.AppState, *composerState, *ui.Tester, *[]string) {
+func composerSubmitFixture(t *testing.T) (*state.AppState, *composerState, *ui.Tester, *[]string) {
 	t.Helper()
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
-	st.Preferences.SubmitBehavior = submitBehavior
 	provider := func(id, name string, images bool) protocol.ProviderInfo {
 		return protocol.ProviderInfo{
 			ID: id, Name: name, Available: true, Authenticated: true, DefaultModel: "m-" + id,
@@ -75,14 +74,14 @@ func hasToast(st *state.AppState, sub string) bool {
 
 func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 	for _, tc := range []struct {
-		behavior string
-		mods     ui.Modifiers
+		name string
+		mods ui.Modifiers
 	}{
 		{"enter", 0},
 		{"cmd_enter", ui.Cmd},
 	} {
-		t.Run(tc.behavior, func(t *testing.T) {
-			st, cs, tt, sent := composerSubmitFixture(t, tc.behavior)
+		t.Run(tc.name, func(t *testing.T) {
+			st, cs, tt, sent := composerSubmitFixture(t)
 			typeDraft(t, tt, "hello there")
 			cs.PendingUploads.Set(1)
 
@@ -110,7 +109,7 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 }
 
 func TestComposerSendBlocksImagesForProviderWithoutImages(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	cs.Attachments.Set([]composerAttachment{
 		{ID: "a1", Filename: "shot.png", MimeType: "image/png"},
 		{ID: "a2", Filename: "notes.txt", MimeType: "text/plain"},
@@ -193,7 +192,7 @@ func TestAttachmentThumbnailSkipsHugeDimensions(t *testing.T) {
 }
 
 func TestComposerBuiltinCommandRunsWithBlockedImages(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	cs.Attachments.Set([]composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}})
 	cs.ProviderID.Set("textonly")
 	tt.Frame()
@@ -223,7 +222,7 @@ func TestComposerBuiltinCommandRunsWithBlockedImages(t *testing.T) {
 }
 
 func TestComposerSkillCommandClearsSentAttachments(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	st.Skills = []protocol.Skill{{Name: "review-pr", Enabled: true, Content: "Review it."}}
 	cs.Attachments.Set([]composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}})
 	typeDraft(t, tt, "/review-pr now")
@@ -266,7 +265,7 @@ func TestRetryFailedThreadLeavesComposerAttachments(t *testing.T) {
 // block a send after a switch to one that doesn't: it's hidden in the card,
 // so the send drops it. A photo the user attached still blocks.
 func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
-	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	st, cs, _, _ := composerSubmitFixture(t)
 	var sentAtts [][]composerAttachment
 	tt := ui.NewTester(func() {
 		c := ui.Current()

@@ -671,25 +671,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 
 	setGroupTitle("Composer & runtime", nil)
 	setCard("set-gen-run-card", func() {
-		submitSig := prefIntSignal(st, func() int {
-			if st.Preferences.SubmitBehavior == "cmd_enter" {
-				return 1
-			}
-			return 0
-		})
-		settingRowItem("gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, pal, func() {
-			theme.Segmented(submitSig, "Enter", "⌘+Enter").
-				Key("set-submit-mode").
-				OnChange(func() {
-					if submitSig.Peek() == 1 {
-						st.Preferences.SubmitBehavior = "cmd_enter"
-					} else {
-						st.Preferences.SubmitBehavior = "enter"
-					}
-					persistPrefs(st)
-				})
-		})
-
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",
@@ -1589,8 +1570,27 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "shell.focus", Keys: "Cmd+J", Category: "Panes", Label: "Open / Focus Shell Terminal"},
 		{Action: "diffs.open", Keys: "Cmd+D", Category: "Panes", Label: "Open Diffs Pane"},
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
-		{Action: "request.allow", Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
+		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
+		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
 	}
+}
+
+// effectiveShortcutsCatalog is the catalog with saved keys in place of the
+// defaults, so actions added after the shortcuts were saved still show.
+func effectiveShortcutsCatalog(saved []protocol.ShortcutBinding) []protocol.ShortcutBinding {
+	out := defaultShortcutsCatalog()
+	known := make(map[string]int, len(out))
+	for i, sc := range out {
+		known[sc.Action] = i
+	}
+	for _, sc := range saved {
+		if i, ok := known[sc.Action]; ok {
+			out[i].Keys = sc.Keys
+		} else {
+			out = append(out, sc)
+		}
+	}
+	return out
 }
 
 func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
@@ -1621,10 +1621,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 	filteredShortcuts := ui.NewMemoFunc(func() []protocol.ShortcutBinding {
 		st.Track(state.DomainData)
 		_ = ss.shortcutsRev.Get()
-		list := st.Preferences.Shortcuts
-		if len(list) == 0 {
-			list = defaultShortcutsCatalog()
-		}
+		list := effectiveShortcutsCatalog(st.Preferences.Shortcuts)
 		filterQ := strings.TrimSpace(ss.ShortcutSearch.Get())
 		if filterQ == "" && q != nil {
 			filterQ = q()
@@ -1673,17 +1670,24 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 								// (shell.ResolveShortcut): refused, the row
 								// keeping its binding, the field open to fix it.
 								if trimmed != "" {
-									if reason := shortcutRefusal(trimmed); reason != "" {
+									if reason := shortcutRefusal(act, trimmed); reason != "" {
 										st.PushToast(state.ToastError, "Shortcut not set", reason)
 										return
 									}
 								}
 								if trimmed != "" {
+									found := false
 									for idx := range st.Preferences.Shortcuts {
 										if st.Preferences.Shortcuts[idx].Action == act {
 											st.Preferences.Shortcuts[idx].Keys = trimmed
+											found = true
 											break
 										}
+									}
+									if !found {
+										entry := sc
+										entry.Keys = trimmed
+										st.Preferences.Shortcuts = append(st.Preferences.Shortcuts, entry)
 									}
 									ss.shortcutsRev.Set(ss.shortcutsRev.Peek() + 1)
 									persistPrefs(st)
@@ -1695,7 +1699,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 							// (from before Settings refused it) shows the
 							// action's default, the saved keys noted.
 							keys, ignored := sc.Keys, ""
-							if shortcutRefusal(sc.Keys) != "" {
+							if shortcutRefusal(act, sc.Keys) != "" {
 								keys, ignored = defaultShortcutKeys(act), sc.Keys
 							}
 							label := sc.Label + ": " + keys
@@ -1722,13 +1726,15 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 // shortcutRefusal says why keys can't bind a shortcut, "" when they can:
 // not a key combination, or a key that types text, which the app ignores
 // (shell.ResolveShortcut).
-func shortcutRefusal(keys string) string {
+func shortcutRefusal(action, keys string) string {
 	mods, key, ok := shell.ParseShortcut(keys)
 	switch {
 	case !ok:
 		return keys + " is not a key combination, as Cmd+K or Ctrl+Shift+P."
 	case shell.ShortcutTypesText(mods, key):
 		return keys + " types text, so it can't be a shortcut: add Cmd or Ctrl."
+	case state.ShortcutReservedForAction(action, mods, key):
+		return keys + " is reserved by the composer: add Cmd, Ctrl, or Alt."
 	}
 	return ""
 }

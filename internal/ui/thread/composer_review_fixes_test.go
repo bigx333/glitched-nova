@@ -9,7 +9,7 @@ import (
 // Cmd+Enter while an input method composes sends nothing: what it
 // composes isn't the draft yet.
 func TestComposerCmdEnterWaitsForComposition(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "cmd_enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "a")
 	tt.Compose("に", 1)
 	tt.Key(ui.Cmd, ui.KeyEnter)
@@ -55,7 +55,7 @@ func TestComposerSelectAllOverCodeLeavesProse(t *testing.T) {
 		{"paste", func(tt *ui.Tester) { tt.SetClipboard("new prompt"); tt.Key(ui.Cmd, ui.KeyV) }, "new prompt"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, cs, tt, _ := composerSubmitFixture(t, "enter")
+			_, cs, tt, _ := composerSubmitFixture(t)
 			typeDraft(t, tt, "")
 			tt.SetClipboard("```go\nx\n```\nprose\n```py\ny\n```")
 			tt.Key(ui.Cmd, ui.KeyV)
@@ -72,7 +72,7 @@ func TestComposerSelectAllOverCodeLeavesProse(t *testing.T) {
 // A Markdown quote pasted into the empty draft keeps its first line's
 // quote.
 func TestComposerPastedQuoteKeepsFirstLine(t *testing.T) {
-	_, _, tt, sent := composerSubmitFixture(t, "enter")
+	_, _, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	tt.SetClipboard("> one\n> two")
 	tt.Key(ui.Cmd, ui.KeyV)
@@ -84,7 +84,7 @@ func TestComposerPastedQuoteKeepsFirstLine(t *testing.T) {
 
 // Tab with prose selected moves the focus on.
 func TestComposerTabWithProseSelectedMovesFocus(t *testing.T) {
-	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	st, cs, _, _ := composerSubmitFixture(t)
 	tt := ui.NewTester(func() {
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t", IsHome: true})
 		ui.Button("Other Button")
@@ -102,7 +102,7 @@ func TestComposerTabWithProseSelectedMovesFocus(t *testing.T) {
 
 // Escape with modifiers is the window's shortcut, focused composer or not.
 func TestComposerModifiedEscapeReachesWindow(t *testing.T) {
-	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	st, cs, _, _ := composerSubmitFixture(t)
 	hits := 0
 	tt := ui.NewTester(func() {
 		ui.Shortcut(ui.Shift, ui.KeyEscape, func() { hits++ })
@@ -121,7 +121,7 @@ func TestComposerModifiedEscapeReachesWindow(t *testing.T) {
 
 // Escape in the language picker goes back to the draft, as picking does.
 func TestComposerPickerEscapeRefocusesDraft(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	tt.SetClipboard("```go\nx\n```")
 	tt.Key(ui.Cmd, ui.KeyV)
@@ -145,7 +145,7 @@ func TestComposerPickerEscapeRefocusesDraft(t *testing.T) {
 // Escape in the language picker goes back to the draft with the focus
 // away from its search, Tab having moved it.
 func TestComposerPickerEscapeAfterTabRefocusesDraft(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	tt.SetClipboard("```go\nx\n```")
 	tt.Key(ui.Cmd, ui.KeyV)
@@ -170,7 +170,7 @@ func TestComposerPickerEscapeAfterTabRefocusesDraft(t *testing.T) {
 // Shift+Escape with the attachment bar open is the window's shortcut: the
 // bar stays open.
 func TestComposerShiftEscapeWithAttachBarReachesWindow(t *testing.T) {
-	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	st, cs, _, _ := composerSubmitFixture(t)
 	hits := 0
 	tt := ui.NewTester(func() {
 		ui.Shortcut(ui.Shift, ui.KeyEscape, func() { hits++ })

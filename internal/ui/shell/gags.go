@@ -14,14 +14,13 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// activityCategory partitions normal (non-Captain) threads in Sidebar Activity mode.
-type activityCategory int
+type activityCategory = state.ActivityCategory
 
 const (
-	actCatInbox activityCategory = iota
-	actCatWorking
-	actCatSnoozed
-	actCatSettled
+	actCatInbox   = state.ActivityInbox
+	actCatWorking = state.ActivityWorking
+	actCatSnoozed = state.ActivitySnoozed
+	actCatSettled = state.ActivitySettled
 )
 
 // gagKind identifies Glitched's micro-animations played on Activity thread rows.
@@ -432,38 +431,10 @@ func formatSnoozeRemaining(until *time.Time, now time.Time) string {
 	return u.Format("Jan 2")
 }
 
-// isActivityWorking reports whether a normal thread is currently running/streaming
-// or awaiting approval/clarification.
-func isActivityWorking(st *state.AppState, th protocol.Thread) bool {
-	if th.Status == protocol.ThreadStatusWorking ||
-		th.Status == protocol.ThreadStatusWaiting ||
-		th.NeedsAttention ||
-		th.ActiveRunID != "" {
-		return true
-	}
-	return st != nil && len(st.PendingRequestsFor(th.ID)) > 0
-}
-
 // classifyActivityThread assigns a normal (non-Captain) thread to one of Glitched's
 // 4 Activity categories: Inbox, Working, Snoozed, or Settled.
 func classifyActivityThread(st *state.AppState, th protocol.Thread, now time.Time) activityCategory {
-	switch th.Disposition {
-	case protocol.DispositionSnoozed:
-		if th.SnoozedUntil == nil || now.Before(*th.SnoozedUntil) {
-			return actCatSnoozed
-		}
-		// Snooze has expired: return to open flow (Working if active, else Inbox).
-	case protocol.DispositionSettled:
-		return actCatSettled
-	case "":
-		if th.Settled {
-			return actCatSettled
-		}
-	}
-	if isActivityWorking(st, th) {
-		return actCatWorking
-	}
-	return actCatInbox
+	return st.ClassifyActivityThread(th, now)
 }
 
 // shownActivityCategory returns the bucket in which th should currently render,

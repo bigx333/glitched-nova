@@ -807,8 +807,11 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	}
 
 	takeoverCard("perm-card-"+req.ID, func() {
-		// Cmd+Enter approves the active permission request.
-		ui.Shortcut(ui.Cmd, ui.KeyEnter, allowNow)
+		// The request.allow binding (Cmd+Enter by default) approves the
+		// active permission request; the composer yields that key to it.
+		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
+			ui.Shortcut(mods, key, allowNow)
+		}
 
 		title := req.Title
 		if title == "" {

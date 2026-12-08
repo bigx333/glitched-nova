@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -15,8 +15,8 @@ import (
 // text, with no Cmd, Ctrl or Super (Alt+letter on a Mac too), is refused
 // with a toast and not saved, the row keeping the binding in force.
 func TestSettingsRefusesTypingKeyRebinds(t *testing.T) {
-	mac := shell.ShortcutKeysMac
-	t.Cleanup(func() { shell.ShortcutKeysMac = mac })
+	mac := state.ShortcutKeysMac
+	t.Cleanup(func() { state.ShortcutKeysMac = mac })
 	for _, tc := range []struct {
 		keys   string
 		mac    bool
@@ -28,7 +28,7 @@ func TestSettingsRefusesTypingKeyRebinds(t *testing.T) {
 		{"Ctrl+K", true, false},
 		{"Alt+K", false, false},
 	} {
-		shell.ShortcutKeysMac = tc.mac
+		state.ShortcutKeysMac = tc.mac
 		st := state.NewAppState(nil)
 		pg := NewPages()
 		tt := ui.NewTester(func() {
@@ -112,9 +112,9 @@ func TestSettingsRefusesUnparseableRebinds(t *testing.T) {
 // A binding saved before Settings refused it shows as what is in force,
 // the action's default, with a note that the saved keys are ignored.
 func TestSettingsShowsBindingInForce(t *testing.T) {
-	mac := shell.ShortcutKeysMac
-	t.Cleanup(func() { shell.ShortcutKeysMac = mac })
-	shell.ShortcutKeysMac = true
+	mac := state.ShortcutKeysMac
+	t.Cleanup(func() { state.ShortcutKeysMac = mac })
+	state.ShortcutKeysMac = true
 	st := state.NewAppState(nil)
 	st.Preferences.Shortcuts = defaultShortcutsCatalog()
 	for i, sc := range st.Preferences.Shortcuts {
@@ -140,5 +140,113 @@ func TestSettingsShowsBindingInForce(t *testing.T) {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("no row labeled %q; texts=%q", want, tt.Texts())
 		}
+	}
+}
+
+// Send & Next Thread shows in Settings, on fresh defaults and on a list
+// saved before the action existed, and a rebind there saves it.
+func TestSettingsRebindsSendAndNextThread(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved []protocol.ShortcutBinding
+	}{
+		{"fresh defaults", nil},
+		{"older saved list", []protocol.ShortcutBinding{
+			{Action: "sidebar.toggle", Keys: "Cmd+Shift+L", Category: "Navigation", Label: "Toggle Left Sidebar"},
+			{Action: "request.allow", Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewAppState(nil)
+			st.Preferences.Shortcuts = tc.saved
+			pg := NewPages()
+			tt := ui.NewTester(func() {
+				theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+				pg.RenderSettings(st, "shortcuts")
+			}, 1024, 900)
+			if err := tt.Click("Search shortcuts..."); err != nil {
+				t.Fatalf("search: %v", err)
+			}
+			tt.Type("Send & Next Thread")
+			if _, ok := tt.Find("Send & Next Thread: Cmd+Enter"); !ok {
+				t.Fatalf("no Send & Next Thread row; texts=%q", tt.Texts())
+			}
+			if err := tt.Click("Rebind"); err != nil {
+				t.Fatalf("rebind: %v; texts=%q", err, tt.Texts())
+			}
+			if err := tt.Click("Keys for Send & Next Thread"); err != nil {
+				t.Fatalf("keys field: %v", err)
+			}
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("Cmd+Shift+Enter")
+			if err := tt.Click("Set"); err != nil {
+				t.Fatalf("set: %v", err)
+			}
+			saved := ""
+			for _, sc := range st.Preferences.Shortcuts {
+				if sc.Action == state.ActionComposerSubmitAndNext {
+					saved = sc.Keys
+				}
+			}
+			if saved != "Cmd+Shift+Enter" {
+				t.Fatalf("saved %q for %s, want Cmd+Shift+Enter; prefs=%+v", saved, state.ActionComposerSubmitAndNext, st.Preferences.Shortcuts)
+			}
+			if mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext); !ok || mods != ui.Cmd|ui.Shift || key != ui.KeyEnter {
+				t.Fatalf("resolved %v+%v (%v), want Cmd+Shift+Enter", mods, key, ok)
+			}
+			if tc.name == "older saved list" {
+				sidebarKeys := ""
+				for _, sc := range st.Preferences.Shortcuts {
+					if sc.Action == "sidebar.toggle" {
+						sidebarKeys = sc.Keys
+					}
+				}
+				if sidebarKeys != "Cmd+Shift+L" {
+					t.Fatalf("older sidebar.toggle binding = %q, want Cmd+Shift+L", sidebarKeys)
+				}
+			}
+		})
+	}
+}
+
+func TestSettingsRefusesComposerReservedRebinds(t *testing.T) {
+	for _, keys := range []string{"Escape", "Enter", "Shift+Enter", "Tab"} {
+		t.Run(keys, func(t *testing.T) {
+			st := state.NewAppState(nil)
+			pg := NewPages()
+			tt := ui.NewTester(func() {
+				theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+				pg.RenderSettings(st, "shortcuts")
+			}, 1024, 900)
+			if err := tt.Click("Search shortcuts..."); err != nil {
+				t.Fatalf("search: %v", err)
+			}
+			tt.Type("Send & Next Thread")
+			if err := tt.Click("Rebind"); err != nil {
+				t.Fatalf("rebind: %v", err)
+			}
+			if err := tt.Click("Keys for Send & Next Thread"); err != nil {
+				t.Fatalf("keys field: %v", err)
+			}
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type(keys)
+			if err := tt.Click("Set"); err != nil {
+				t.Fatalf("set: %v", err)
+			}
+			for _, sc := range st.Preferences.Shortcuts {
+				if sc.Action == state.ActionComposerSubmitAndNext && sc.Keys == keys {
+					t.Fatalf("reserved composer key %q was saved", keys)
+				}
+			}
+			toasted := false
+			for _, to := range st.Toasts {
+				if to.Kind == state.ToastError && strings.Contains(to.Body, "reserved by the composer") {
+					toasted = true
+				}
+			}
+			if !toasted {
+				t.Fatalf("%q: expected reserved-by-composer error toast, got %+v", keys, st.Toasts)
+			}
+		})
 	}
 }
