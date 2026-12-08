@@ -39,7 +39,7 @@ flowchart LR
 ### Launch the Desktop App
 
 ```bash
-# Start local hub daemon + macOS GUI (auto-builds Glitched Nova.app if needed)
+# Start local hub daemon + macOS GUI (auto-rebuilds Glitched Nova.app when repo sources change)
 ./scripts/start.sh
 
 # Start hub + GUI for remote/phone pairing (0.0.0.0:3773 + pairing code)
