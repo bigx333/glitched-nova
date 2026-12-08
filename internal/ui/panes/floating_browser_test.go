@@ -2044,3 +2044,32 @@ func TestWarmHostSkipsPageOnScreen(t *testing.T) {
 		t.Fatalf("the warm host placed a page its pane shows (%d -> %d shows)", before, after)
 	}
 }
+
+// TestSelectRaisesDetachedTabInFloat: with the agent's leased tab's pane
+// closed and a user page popped out after, browser_tabs select on the
+// agent's tab brings its page to the float.
+func TestSelectRaisesDetachedTabInFloat(t *testing.T) {
+	r := newBrowserRig(t, nil)
+	r.mustCall(t, threadA, "browser_tabs", map[string]any{"action": "new", "url": "http://agent.example/"})
+	leaf, _, _ := browserPaneTab(r.st, threadA)
+	user := state.PaneTab{Kind: state.PaneBrowser, Title: "User page", Path: "http://user.example/", Closable: true}
+	user.ID = r.st.OpenPaneTab(threadA, leaf, user)
+	pane := r.paneRig(t, user, leaf)
+	if !pane.HasText("FakePage: http://user.example/") {
+		t.Fatalf("the user's page never showed in its pane; rendered %q", pane.Texts())
+	}
+	r.closeBrowserPane(t, threadA) // the agent's tab, first in the pane
+	if err := pane.Click("Pop out to floating browser"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := browserPaneTab(r.st, threadA); ok {
+		t.Fatal("a browser tab stayed in a pane")
+	}
+	if tt, _ := r.chatRig(t); !tt.HasText("FakePage: http://user.example/") {
+		t.Fatalf("the float doesn't show the popped-out page; rendered %q", tt.Texts())
+	}
+	r.mustCall(t, threadA, "browser_tabs", map[string]any{"action": "select", "tab": 1})
+	if tt, _ := r.chatRig(t); !tt.HasText("FakePage: http://agent.example/") {
+		t.Fatalf("select left the agent's tab behind the float; rendered %q", tt.Texts())
+	}
+}

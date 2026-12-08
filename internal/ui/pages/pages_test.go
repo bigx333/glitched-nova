@@ -4026,15 +4026,6 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 	}
 }
 
-// chooseSelectOption picks an option from an open ui.Select: a native menu
-// when one is shown, otherwise the popup's option row.
-func chooseSelectOption(tt *ui.Tester, label string) error {
-	if len(tt.Menu()) > 0 {
-		return tt.ChooseMenuItem(label)
-	}
-	return tt.Click(label)
-}
-
 func TestSettingsAutoShowFloatingBrowserToggle(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)

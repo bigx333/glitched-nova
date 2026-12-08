@@ -348,6 +348,8 @@ func (m *Manager) popOutBrowserTab(st *state.AppState, bt *browserTab) {
 			return
 		}
 	}
+	// The float has no annotation popover and scales the page.
+	bt.stopAnnotating(true)
 	m.dropKey(bt.key, false)
 	m.setActiveBrowserID(bt.id)
 	m.raiseFloat(bt)

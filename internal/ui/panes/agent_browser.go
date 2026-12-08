@@ -567,6 +567,8 @@ func (ab *AgentBrowser) tabs(ctx context.Context, args browserToolArgs) (string,
 			if err := ab.claimLease(t.id, thread); err != nil {
 				return err
 			}
+			t.floatClosed = false
+			ab.mgr.raiseFloat(t)
 			ab.mgr.showBrowserTab(ab.st, t)
 		case "close":
 			t, err := ab.needTab(args.Tab, "close", thread)
