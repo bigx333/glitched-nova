@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -243,6 +244,40 @@ func (m *mockDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
 
 			case protocol.MethodProjectGet:
 				sendResp(ctx, protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeNotFound, "project not found", false)))
+
+			case protocol.MethodReplyActionCreate:
+				var p protocol.ReplyActionCreateParams
+				_ = protocol.UnmarshalParams(req.Params, &p)
+				out := protocol.ReplyActionCreateResult{}
+				for i, in := range p.Actions {
+					out.Actions = append(out.Actions, protocol.ReplyAction{
+						ID: fmt.Sprintf("act_%d", i), ThreadID: p.ThreadID, MessageID: p.MessageID, RunID: p.RunID,
+						Ordinal: i, Label: in.Label, Prompt: in.Prompt, Target: in.Target, State: protocol.ReplyActionStateReady,
+					})
+				}
+				resp, _ := protocol.NewOKResponse(req.ID, out)
+				sendResp(ctx, resp)
+
+			case protocol.MethodReplyActionList:
+				var p protocol.ReplyActionListParams
+				_ = protocol.UnmarshalParams(req.Params, &p)
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.ReplyActionListResult{Actions: []protocol.ReplyAction{{
+					ID: "act_listed", ThreadID: p.ThreadID, MessageID: p.MessageID, Target: protocol.ReplyActionTargetThread, State: protocol.ReplyActionStateReady,
+				}}})
+				sendResp(ctx, resp)
+
+			case protocol.MethodReplyActionPress:
+				var p protocol.ReplyActionPressParams
+				_ = protocol.UnmarshalParams(req.Params, &p)
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.ReplyActionPressResult{
+					Action: protocol.ReplyAction{
+						ID: p.ActionID, ThreadID: p.ThreadID, Target: protocol.ReplyActionTargetSubagent,
+						State: protocol.ReplyActionStateStarted, StartedThreadID: "thr_started",
+					},
+					Thread:         &protocol.Thread{ID: "thr_started"},
+					AlreadyStarted: true,
+				})
+				sendResp(ctx, resp)
 
 			case "test.slow":
 				// Never answers immediately so caller ctx cancellation can be tested.
@@ -1006,5 +1041,53 @@ func TestClientCloseConcurrentWithActiveStream(t *testing.T) {
 			t.Fatalf("iter %d: stream reader did not exit after Client.Close", iter)
 		}
 		cancel()
+	}
+}
+
+func TestClientReplyActionMethods(t *testing.T) {
+	srv := newMockDaemon(t, "token-v1")
+	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+		return srv.bootstrap(), nil
+	}})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	created, err := c.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: "thr_1", MessageID: "msg_1", RunID: "run_1",
+		Actions: []protocol.ReplyActionInput{
+			{Label: "Fix it", Prompt: "fix the bug", Target: protocol.ReplyActionTargetThread},
+			{Label: "Test it", Prompt: "run tests", Target: protocol.ReplyActionTargetSubagent},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ReplyActionCreate: %v", err)
+	}
+	if len(created.Actions) != 2 || created.Actions[1].Label != "Test it" || created.Actions[1].Target != protocol.ReplyActionTargetSubagent ||
+		created.Actions[0].MessageID != "msg_1" || created.Actions[0].RunID != "run_1" || created.Actions[0].State != protocol.ReplyActionStateReady {
+		t.Fatalf("unexpected create result: %+v", created)
+	}
+
+	listed, err := c.ReplyActionList(ctx, protocol.ReplyActionListParams{ThreadID: "thr_1", MessageID: "msg_1"})
+	if err != nil {
+		t.Fatalf("ReplyActionList: %v", err)
+	}
+	if len(listed.Actions) != 1 || listed.Actions[0].ID != "act_listed" || listed.Actions[0].ThreadID != "thr_1" || listed.Actions[0].MessageID != "msg_1" {
+		t.Fatalf("unexpected list result: %+v", listed)
+	}
+
+	pressed, err := c.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: "thr_1", ActionID: "act_7"})
+	if err != nil {
+		t.Fatalf("ReplyActionPress: %v", err)
+	}
+	if pressed.Action.ID != "act_7" || pressed.Action.State != protocol.ReplyActionStateStarted ||
+		pressed.Action.StartedThreadID != "thr_started" || pressed.Thread == nil || pressed.Thread.ID != "thr_started" || !pressed.AlreadyStarted {
+		t.Fatalf("unexpected press result: %+v", pressed)
 	}
 }

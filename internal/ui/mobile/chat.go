@@ -13,10 +13,10 @@ import (
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -219,6 +219,11 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 						ui.Show(hasTimelineContent, func() {
 							ui.For(msgRowKeys, func(k string) string { return k }, func(k string) {
 								renderMessageItem(st, s, threadID, k)
+							})
+
+							// Reply actions whose reply isn't loaded still show.
+							renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
+								return st.UnattachedReplyActionsFor(threadID)
 							})
 
 							ui.Dynamic(func() {
@@ -723,6 +728,10 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 						s.markdownView(func(o *markdown.Options) {
 							markdown.Stream(src, done, o).Key("md-" + key)
 						})
+					})
+					renderMobileReplyActions(st, s, "a-actions-"+key, threadID, func() []protocol.ReplyAction {
+						m, _ := findMessageByKey(st, threadID, key)
+						return st.ReplyActionsForMessage(threadID, m.ID)
 					})
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainMessages)

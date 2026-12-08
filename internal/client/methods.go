@@ -400,6 +400,30 @@ func (c *Client) MessageList(ctx context.Context, p protocol.MessageListParams) 
 	return &out, nil
 }
 
+func (c *Client) ReplyActionCreate(ctx context.Context, p protocol.ReplyActionCreateParams) (*protocol.ReplyActionCreateResult, error) {
+	var out protocol.ReplyActionCreateResult
+	if err := c.Call(ctx, protocol.MethodReplyActionCreate, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ReplyActionList(ctx context.Context, p protocol.ReplyActionListParams) (*protocol.ReplyActionListResult, error) {
+	var out protocol.ReplyActionListResult
+	if err := c.Call(ctx, protocol.MethodReplyActionList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ReplyActionPress(ctx context.Context, p protocol.ReplyActionPressParams) (*protocol.ReplyActionPressResult, error) {
+	var out protocol.ReplyActionPressResult
+	if err := c.Call(ctx, protocol.MethodReplyActionPress, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) MessageSend(ctx context.Context, p protocol.MessageSendParams) (*protocol.MessageSendResult, error) {
 	var out protocol.MessageSendResult
 	if err := c.Call(ctx, protocol.MethodMessageSend, p, &out); err != nil {

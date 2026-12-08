@@ -37,6 +37,7 @@ const (
 	entrySummaryCard
 	entryErrorRow
 	entrySetupProgress
+	entryReplyActions
 )
 
 type timelineEntry struct {
@@ -422,6 +423,28 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
+					ui.Effect(func() {
+						st.Track(state.DomainNav, state.DomainMessages)
+						jumpID := st.PendingMessageJumpFor(threadID)
+						if jumpID == "" {
+							return
+						}
+						entries := entriesFn()
+						msgs := st.MessagesFor(threadID)
+						for idx, entry := range entries {
+							if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) && msgs[entry.MessageIdx].ID == jumpID {
+								st.ClearPendingMessageJump(threadID)
+								targetIdx := idx
+								c.Post(func() {
+									ts.FollowEnd.Set(false)
+									if l := ts.ListEl.Peek(); l != nil {
+										l.ScrollTo(targetIdx, mygostyle.Start)
+									}
+								})
+								return
+							}
+						}
+					})
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
 							ts.ListEl.Set(nil)
@@ -845,7 +868,8 @@ func buildMarkdownOptions(
 	def.Headings[5].Color = def.Muted
 
 	opts := &markdown.Options{
-		Theme: def,
+		Theme:      def,
+		InlineLink: inlineReplyActions(st, threadID),
 		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
 			m.Separator()
 			m.Item("Add to chat").OnClick(func() {
@@ -878,12 +902,16 @@ func buildMarkdownOptions(
 			return "", false
 		},
 		OnLink: func(dest string) {
-			if ref, ok := state.ParseThreadLink(dest); ok {
+			if ref, msgID, ok := state.ParseThreadLinkTarget(dest); ok {
 				targetID := ref
 				if resolved, found := st.ResolveThreadRef(ref); found {
 					targetID = resolved
 				}
-				st.OpenOrFocusThread(targetID)
+				if msgID != "" {
+					st.OpenOrFocusThreadMessage(targetID, msgID)
+				} else {
+					st.OpenOrFocusThread(targetID)
+				}
 				return
 			}
 			if route, ok := state.ParseNovaEntityRoute(dest); ok {
@@ -1207,6 +1235,15 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		appendItemsEntries("orphan", tail)
 	}
 
+	// Reply actions whose reply isn't loaded still show, at the end.
+	if st != nil && len(st.UnattachedReplyActionsFor(threadID)) > 0 {
+		entries = append(entries, timelineEntry{
+			Key:        "reply-actions-" + threadID,
+			Kind:       entryReplyActions,
+			MessageIdx: -1,
+		})
+	}
+
 	// Render the live Setup Progress Card right below the initial prompt while
 	// this thread or Captain is still provisioning its environment.
 	if st != nil && st.PendingLaunch(threadID) != nil {
@@ -1314,6 +1351,10 @@ func renderTimelineRow(
 		renderErrorRow(st, threadID, entry.Key, entry.MessageIdx, entry.Detail)
 	case entrySetupProgress:
 		renderSetupProgressCard(st, threadID)
+	case entryReplyActions:
+		renderReplyActions(st, entry.Key, threadID, func() []protocol.ReplyAction {
+			return st.UnattachedReplyActionsFor(threadID)
+		})
 	}
 }
 
@@ -2362,6 +2403,11 @@ func renderAgentMessage(
 						})
 					}
 				})
+			})
+
+			// Buttons the agent attached to this reply.
+			renderReplyActions(st, "amsg-actions-"+msgID, threadID, func() []protocol.ReplyAction {
+				return st.ReplyActionsForMessage(threadID, msgID)
 			})
 
 			// Footer: live state, the model and tokens, then the actions,

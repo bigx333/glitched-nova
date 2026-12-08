@@ -43,6 +43,7 @@ type Backend interface {
 	ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error)
 	SendMessage(ctx context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error)
 	ResolveRequest(ctx context.Context, p protocol.RequestResolveParams) error
+	PressReplyAction(ctx context.Context, threadID, actionID string) (*protocol.ReplyActionPressResult, error)
 
 	// Organization
 	ListFolders(ctx context.Context) (protocol.FolderListResult, error)
@@ -117,6 +118,9 @@ func (BaseBackend) SendMessage(context.Context, protocol.MessageSendParams) (pro
 }
 func (BaseBackend) ResolveRequest(context.Context, protocol.RequestResolveParams) error {
 	return ErrBackendUnavailable
+}
+func (BaseBackend) PressReplyAction(context.Context, string, string) (*protocol.ReplyActionPressResult, error) {
+	return nil, ErrBackendUnavailable
 }
 func (BaseBackend) ListFolders(context.Context) (protocol.FolderListResult, error) {
 	return protocol.FolderListResult{}, ErrBackendUnavailable

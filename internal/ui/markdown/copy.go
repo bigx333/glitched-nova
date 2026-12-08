@@ -94,15 +94,16 @@ func (st *viewState) copyText(parts []ui.SelectedText) string {
 }
 
 // writeText writes the text of a selected part, with the source of the
-// math drawn as objects, as $x_i$, in place of their characters, and
-// without links' icons, which have no source, or their joiners.
+// math drawn as objects, as $x_i$, and the words of links made widgets
+// (Options.InlineLink), in place of their characters, and without links'
+// icons, which have no source, or their joiners.
 func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedText) {
 	text := runeSlice(p.Text, p.Start, p.End)
-	if inf.line != -1 || inf.row == nil || len(inf.row.para.objects) == 0 {
+	if inf.line != -1 || inf.row == nil || len(inf.row.para.objects) == 0 && len(inf.row.para.widgets) == 0 {
 		b.WriteString(text)
 		return
 	}
-	objects := inf.row.para.objects
+	objects, widgets := inf.row.para.objects, inf.row.para.widgets
 	src := st.doc.Source()
 	r := p.Start
 	for _, c := range text {
@@ -113,9 +114,13 @@ func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedTe
 			}
 		}
 		k, found := slices.BinarySearchFunc(objects, r, func(o mathObject, r int) int { return o.rune - r })
-		if found && c == '\uFFFC' && objects[k].end <= len(src) {
+		w, isWidget := slices.BinarySearchFunc(widgets, r, func(o inlineWidget, r int) int { return o.rune - r })
+		switch {
+		case found && c == '\uFFFC' && objects[k].end <= len(src):
 			b.WriteString(src[objects[k].src:objects[k].end])
-		} else {
+		case isWidget && c == '\uFFFC':
+			b.WriteString(widgets[w].text)
+		default:
 			b.WriteRune(c)
 		}
 		r++

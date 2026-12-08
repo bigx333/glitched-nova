@@ -155,6 +155,14 @@ func parseLeadingThreadLink(s string) (LinkedThreadRef, int, bool) {
 // takes, and @thread:<id> mentions. Fenced code blocks and inline code spans
 // are skipped so literal examples do not become links.
 func ExtractThreadLinkIDs(text string) []string {
+	return extractLinkIDs(text, ParseThreadLink, "@thread:")
+}
+
+// extractLinkIDs returns the unique IDs that parse takes from the Markdown
+// link destinations in text, and from mention (when set) followed by an ID,
+// in order of first appearance, skipping fenced code blocks and inline code
+// spans.
+func extractLinkIDs(text string, parse func(dest string) (string, bool), mention string) []string {
 	var ids []string
 	seen := map[string]bool{}
 	add := func(id string) {
@@ -168,7 +176,7 @@ func ExtractThreadLinkIDs(text string) []string {
 	var para strings.Builder
 	flushPara := func() {
 		if para.Len() > 0 {
-			scanInlineThreadLinks(para.String(), add)
+			scanInlineLinks(para.String(), parse, mention, add)
 			para.Reset()
 		}
 	}
@@ -223,8 +231,7 @@ func parseFenceMarker(line string) (byte, int, string) {
 	return ch, n, rest
 }
 
-func scanInlineThreadLinks(line string, add func(string)) {
-	const mention = "@thread:"
+func scanInlineLinks(line string, parse func(string) (string, bool), mention string, add func(string)) {
 	for i := 0; i < len(line); {
 		switch {
 		case line[i] == '\\' && i+1 < len(line):
@@ -240,14 +247,20 @@ func scanInlineThreadLinks(line string, add func(string)) {
 			} else {
 				i = j
 			}
+		case line[i] == '!' && i+1 < len(line) && line[i+1] == '[':
+			if _, next, ok := parseMarkdownLink(line, i+1, parse); ok {
+				i = next
+				continue
+			}
+			i += 2
 		case line[i] == '[':
-			if id, next, ok := parseMarkdownThreadLink(line, i); ok {
+			if id, next, ok := parseMarkdownLink(line, i, parse); ok {
 				add(id)
 				i = next
 				continue
 			}
 			i++
-		case strings.HasPrefix(line[i:], mention) && (i == 0 || !isMentionIDByte(line[i-1])):
+		case mention != "" && strings.HasPrefix(line[i:], mention) && (i == 0 || !isMentionIDByte(line[i-1])):
 			start := i + len(mention)
 			end := start
 			for end < len(line) && isMentionIDByte(line[end]) {
@@ -279,7 +292,7 @@ func findClosingBackticks(s string, from, want int) int {
 	return -1
 }
 
-func parseMarkdownThreadLink(s string, open int) (string, int, bool) {
+func parseMarkdownLink(s string, open int, parse func(string) (string, bool)) (string, int, bool) {
 	depth := 0
 	i := open + 1
 	for i < len(s) {
@@ -310,7 +323,7 @@ func parseMarkdownThreadLink(s string, open int) (string, int, bool) {
 				if end < 0 {
 					return "", 0, false
 				}
-				id, ok := ParseThreadLink(s[start : start+end])
+				id, ok := parse(s[start : start+end])
 				if !ok {
 					return "", 0, false
 				}
@@ -342,26 +355,64 @@ func isMentionIDByte(b byte) bool {
 // Query parameters, fragments, and trailing slashes are stripped cleanly.
 // Empty or whitespace-containing IDs are rejected.
 func ParseThreadLink(dest string) (threadRef string, ok bool) {
+	ref, _, ok := ParseThreadLinkTarget(dest)
+	return ref, ok
+}
+
+// ParseThreadLinkTarget parses an explicit thread link destination and returns
+// the referenced thread ID or code plus an optional message ID from a
+// `#<messageId>` fragment (or `?message=<messageId>` query parameter).
+func ParseThreadLinkTarget(dest string) (threadRef, messageID string, ok bool) {
 	raw := strings.TrimSpace(dest)
 	if raw == "" {
-		return "", false
+		return "", "", false
 	}
 	lower := strings.ToLower(raw)
 
+	var ref string
 	switch {
 	case strings.HasPrefix(lower, "nova://"):
-		return parseNovaHostThreadRef(raw[len("nova://"):])
+		ref, ok = parseNovaHostThreadRef(raw[len("nova://"):])
 	case strings.HasPrefix(lower, "glitched-nova://"):
-		return parseNovaHostThreadRef(raw[len("glitched-nova://"):])
+		ref, ok = parseNovaHostThreadRef(raw[len("glitched-nova://"):])
 	case strings.HasPrefix(lower, "thread://"):
-		return parseDirectThreadRef(raw[len("thread://"):])
+		ref, ok = parseDirectThreadRef(raw[len("thread://"):])
 	case strings.HasPrefix(lower, "thread:"):
-		return parseDirectThreadRef(raw[len("thread:"):])
+		ref, ok = parseDirectThreadRef(raw[len("thread:"):])
 	case strings.HasPrefix(lower, "conversation://"):
-		return parseDirectThreadRef(raw[len("conversation://"):])
+		ref, ok = parseDirectThreadRef(raw[len("conversation://"):])
 	default:
-		return "", false
+		return "", "", false
 	}
+	if !ok {
+		return "", "", false
+	}
+	return ref, extractThreadLinkMessageID(raw), true
+}
+
+func extractThreadLinkMessageID(raw string) string {
+	if idx := strings.IndexByte(raw, '#'); idx >= 0 {
+		frag := strings.TrimSpace(raw[idx+1:])
+		if validThreadLinkID(frag) {
+			return frag
+		}
+	}
+	if q := strings.IndexByte(raw, '?'); q >= 0 {
+		query := raw[q+1:]
+		if h := strings.IndexByte(query, '#'); h >= 0 {
+			query = query[:h]
+		}
+		for _, pair := range strings.Split(query, "&") {
+			k, v, hasEq := strings.Cut(pair, "=")
+			if hasEq && strings.EqualFold(strings.TrimSpace(k), "message") {
+				v = strings.TrimSpace(v)
+				if validThreadLinkID(v) {
+					return v
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func parseNovaHostThreadRef(rest string) (string, bool) {

@@ -22,6 +22,7 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"todos_set",
 		"clarify_questions",
 		"thread_get",
+		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -33,6 +34,7 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"clarify_questions",
 		"message_agent",
 		"thread_get",
+		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -47,6 +49,7 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"message_agent",
 		"captain_status",
 		"thread_get",
+		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -116,8 +119,8 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		t.Setenv("NOVA_MCP_EXPOSE_ALL", "true")
 		h := newServerHarness(t, mcp.Config{ThreadID: "thr_env_all", ProjectID: "proj_1"})
 		got := listNames(t, h)
-		if len(got) != 61 {
-			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 61", len(got))
+		if len(got) != 62 {
+			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 62", len(got))
 		}
 		for _, name := range got {
 			if strings.HasPrefix(name, "nova_") {
@@ -360,8 +363,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		}
 		offset = page.NextOffset
 	}
-	if len(seen) != 61 {
-		t.Fatalf("paginated search visited %d unique tools, want 61", len(seen))
+	if len(seen) != 62 {
+		t.Fatalf("paginated search visited %d unique tools, want 62", len(seen))
 	}
 
 	// 7. Tiny max_chars=512 on a large schema tool still makes forward progress with schemaOmittedForBudget.

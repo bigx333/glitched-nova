@@ -309,8 +309,18 @@ func RateLimitNextChange(now time.Time, shown ...protocol.ProviderRateLimits) (d
 }
 
 // runAsync runs work off the UI thread when a window is attached and applies
-// the result on it; headless (tests) it runs synchronously.
+// the result on it; headless (tests) it runs synchronously unless a test set
+// asyncDispatch.
 func (s *AppState) runAsync(timeout time.Duration, work func(ctx context.Context) error, apply func(err error)) {
+	if s.asyncDispatch != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := work(ctx)
+			s.asyncDispatch(func() { apply(err) })
+		}()
+		return
+	}
 	if s.Window() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()

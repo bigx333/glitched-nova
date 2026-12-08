@@ -458,6 +458,9 @@ type Message struct {
 	// provider has not taken yet (it waits for the current step to finish).
 	// Set by message.list from live hub state; never persisted.
 	SteerPending bool `json:"steerPending,omitempty"`
+	// Actions are the reply action buttons attached to this message,
+	// hydrated by message.list.
+	Actions []ReplyAction `json:"actions,omitempty"`
 }
 
 // TurnItemKind classifies structured tool activity rows in a turn.

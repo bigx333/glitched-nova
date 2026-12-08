@@ -833,6 +833,32 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 10,
+		Name:    "reply_actions_table",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS reply_actions (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				message_id TEXT NOT NULL DEFAULT '',
+				run_id TEXT NOT NULL DEFAULT '',
+				ordinal INTEGER NOT NULL DEFAULT 0,
+				label TEXT NOT NULL,
+				prompt TEXT NOT NULL,
+				target TEXT NOT NULL,
+				model_id TEXT NOT NULL DEFAULT '',
+				cwd TEXT NOT NULL DEFAULT '',
+				state TEXT NOT NULL DEFAULT 'ready',
+				started_thread_id TEXT NOT NULL DEFAULT '',
+				started_at INTEGER,
+				error TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_reply_actions_thread ON reply_actions(thread_id, created_at, ordinal)`,
+			`CREATE INDEX IF NOT EXISTS idx_reply_actions_message ON reply_actions(message_id, ordinal)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

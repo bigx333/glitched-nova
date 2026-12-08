@@ -243,6 +243,9 @@ type Server struct {
 	newbornCaptainsMu sync.Mutex
 	newbornCaptains   map[string]newbornCaptainWatch
 
+	// replyActionLocks serializes presses of one reply action.
+	replyActionLocks *orchestrator.KeyedLock
+
 	ephemeralTeardownMu sync.Mutex
 	ephemeralTeardowns  map[string]chan struct{}
 
@@ -480,6 +483,7 @@ func New(cfg Config) (*Server, error) {
 		cliRunUpdate:             cfg.CLIRunUpdate,
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
+		replyActionLocks:         orchestrator.NewKeyedLock(),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
 		sandboxLastActivity:      make(map[string]time.Time),

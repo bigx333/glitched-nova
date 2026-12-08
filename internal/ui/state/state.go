@@ -329,6 +329,9 @@ type AppState struct {
 	Projects  []protocol.Project
 	Worktrees []protocol.Worktree
 	Threads   []protocol.Thread
+	// Subagents holds the synced kind=subagent threads, kept apart from
+	// Threads so the top-level thread list never shows them.
+	Subagents []protocol.Thread
 	// ThreadsSeq increments every time Threads is refreshed from the hub, so
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
@@ -349,6 +352,13 @@ type AppState struct {
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
+	// ActiveReplyActions holds each thread's reply actions, merged
+	// monotonically so a stale snapshot never regresses a started one.
+	ActiveReplyActions map[string][]protocol.ReplyAction
+	// PressingReplyActions marks reply actions whose press RPC is in flight.
+	PressingReplyActions map[string]bool
+	// PendingMessageJump holds a pending message ID to scroll to when opening a thread.
+	PendingMessageJump map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
@@ -485,6 +495,8 @@ func NewAppState(backend Backend) *AppState {
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
 		CommandOutputs:             make(map[string]string),
+		ActiveReplyActions:         make(map[string][]protocol.ReplyAction),
+		PressingReplyActions:       make(map[string]bool),
 		PreviewURLs:                make(map[string]string),
 		AutomationRuns:             make(map[string][]protocol.AutomationRun),
 		HostProviders:              make(map[string][]protocol.ProviderInfo),
@@ -1740,7 +1752,8 @@ func (s *AppState) UpsertWorktree(wt protocol.Worktree) {
 	s.Touch(DomainData)
 }
 
-// FindThread returns a pointer to the cached thread by ID (searching Threads and Captains).
+// FindThread returns a pointer to the cached thread by ID (searching Threads,
+// Captains and Subagents).
 func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Threads {
 		if s.Threads[i].ID == id {
@@ -1752,11 +1765,26 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 			return &s.Captains[i], true
 		}
 	}
+	for i := range s.Subagents {
+		if s.Subagents[i].ID == id {
+			return &s.Subagents[i], true
+		}
+	}
 	return nil, false
 }
 
-// UpsertThread inserts or updates a thread in the local cache and refreshes open tab titles.
+// UpsertThread inserts or updates a thread in the local cache and refreshes
+// open tab titles. A subagent goes to Subagents, never Threads.
 func (s *AppState) UpsertThread(th protocol.Thread) {
+	if th.Kind == protocol.ThreadKindSubagent {
+		if idx := slices.IndexFunc(s.Subagents, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
+			s.Subagents[idx] = th
+		} else {
+			s.Subagents = append(s.Subagents, th)
+		}
+		s.syncTabTitle(th)
+		return
+	}
 	if th.Kind == protocol.ThreadKindCaptain {
 		if idx := slices.IndexFunc(s.Captains, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
 			s.Captains[idx] = th
@@ -1769,6 +1797,10 @@ func (s *AppState) UpsertThread(th protocol.Thread) {
 	} else {
 		s.Threads = append([]protocol.Thread{th}, s.Threads...)
 	}
+	s.syncTabTitle(th)
+}
+
+func (s *AppState) syncTabTitle(th protocol.Thread) {
 	for i := range s.Tabs {
 		if s.Tabs[i].Route.Kind == RouteThread && s.Tabs[i].Route.ID == th.ID && th.Title != "" {
 			s.Tabs[i].Title = th.Title
@@ -1787,7 +1819,9 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.PendingLaunches, id)
 	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
+	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
+	delete(s.ActiveReplyActions, id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
@@ -2641,6 +2675,42 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	sortMessagesByCreatedAt(merged)
+	incomingActions := slices.Clone(res.ReplyActions)
+	for _, m := range res.Messages {
+		incomingActions = append(incomingActions, m.Actions...)
+	}
+	prevByID := make(map[string]protocol.ReplyAction, len(s.ActiveReplyActions[threadID]))
+	for _, a := range s.ActiveReplyActions[threadID] {
+		prevByID[a.ID] = a
+	}
+	for _, m := range existing {
+		for _, a := range m.Actions {
+			if cur, ok := prevByID[a.ID]; !ok || protocol.ReplyActionSupersedes(a, cur) {
+				prevByID[a.ID] = a
+			}
+		}
+	}
+	var mergedActions []protocol.ReplyAction
+	if len(incomingActions) == 0 {
+		delete(s.ActiveReplyActions, threadID)
+	} else {
+		keptPrev := make([]protocol.ReplyAction, 0, len(incomingActions))
+		for _, a := range incomingActions {
+			if prev, ok := prevByID[a.ID]; ok {
+				keptPrev = append(keptPrev, prev)
+			}
+		}
+		mergedActions = protocol.MergeReplyActions(keptPrev, incomingActions)
+		s.ActiveReplyActions[threadID] = mergedActions
+	}
+	for i := range merged {
+		merged[i].Actions = nil
+	}
+	for _, a := range mergedActions {
+		if idx := replyActionHost(merged, a); idx >= 0 {
+			merged[idx].Actions = append(merged[idx].Actions, a)
+		}
+	}
 	s.ActiveMessages[threadID] = merged
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
@@ -2792,6 +2862,12 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 	for i := range s.Captains {
 		if s.Captains[i].ID == threadID {
 			fn(&s.Captains[i])
+			found = true
+		}
+	}
+	for i := range s.Subagents {
+		if s.Subagents[i].ID == threadID {
+			fn(&s.Subagents[i])
 			found = true
 		}
 	}
@@ -3464,6 +3540,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				applyRunStart(&s.Captains[i])
 			}
 		}
+		for i := range s.Subagents {
+			if s.Subagents[i].ID == tid {
+				applyRunStart(&s.Subagents[i])
+			}
+		}
 
 	case protocol.DeltaRunEnd:
 		delete(s.threadUsageAt, tid)
@@ -3510,6 +3591,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		for i := range s.Captains {
 			if s.Captains[i].ID == tid {
 				applyRunEnd(&s.Captains[i])
+			}
+		}
+		for i := range s.Subagents {
+			if s.Subagents[i].ID == tid {
+				applyRunEnd(&s.Subagents[i])
 			}
 		}
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" {
@@ -3660,6 +3746,16 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			delete(s.PromptSuggestions, reqThreadID)
 		}
 		s.syncThreadAttention(reqThreadID)
+
+	case protocol.DeltaReplyAction:
+		if d.ReplyAction == nil {
+			return
+		}
+		action := d.ReplyAction.Action
+		if action.ThreadID == "" {
+			action.ThreadID = tid
+		}
+		s.ApplyReplyActionDelta(action)
 
 	case protocol.DeltaTerminalData:
 		if d.TerminalData != nil && s.OnTerminalData != nil {
