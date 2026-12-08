@@ -1928,7 +1928,10 @@ func modelLabelOrFallback(st *state.AppState, providerID, modelID string) string
 
 func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID string) {
 	st.Track(state.DomainData)
-	provID, modelID = st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID
+	return resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
+}
+
+func resolvePageModelSelection(st *state.AppState, provID, modelID string) (string, string) {
 	switch {
 	case provID != "" && modelID != "":
 		return provID, modelID
@@ -1950,7 +1953,7 @@ func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID strin
 	}
 }
 
-func defaultModelControlLabel(st *state.AppState, provID, modelID string) string {
+func pageModelControlLabel(st *state.AppState, provID, modelID string) string {
 	modelLabel := modelLabelOrFallback(st, provID, modelID)
 	if provID == "" || modelID == "" {
 		return modelLabel
@@ -2174,7 +2177,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex", q, pal, func() {
 			ui.DynamicOn(func() string {
 				ep, em := resolveEffectiveDefaultSelection(st)
-				return defaultModelControlLabel(st, ep, em)
+				return pageModelControlLabel(st, ep, em)
 			}, func(disp string) {
 				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
 					ep, em := resolveEffectiveDefaultSelection(st)
