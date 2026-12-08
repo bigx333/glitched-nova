@@ -975,7 +975,7 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 	if err := tt.Click("42%"); err != nil {
 		t.Fatalf("click ContextMeter pill failed: %v", err)
 	}
-	if !tt.HasText("Context Window") || !tt.HasText("Compact") {
+	if !tt.HasText("Context") || !tt.HasText("Compact") {
 		t.Fatalf("expected ContextMeter popover with Compact button; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Compact"); err != nil {
