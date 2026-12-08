@@ -88,7 +88,7 @@ func tocItemsFromEntries(entries []timelineEntry, msgs []protocol.Message) []toc
 // tocPreviewLabel is the message text with whitespace collapsed, or an
 // attachment summary for attachment-only messages; empty when it has neither.
 func tocPreviewLabel(m protocol.Message) string {
-	text := m.Text
+	text := linkedMessagePreview(m.Text)
 	if strings.TrimSpace(text) == "" {
 		for _, part := range m.Parts {
 			if part.Type == "text" && strings.TrimSpace(part.Text) != "" {
