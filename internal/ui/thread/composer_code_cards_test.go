@@ -131,7 +131,7 @@ func TestComposerCodeHighlightLimit(t *testing.T) {
 // Each card has a language button in its header, adjacent blocks too, and
 // picking a language from its list names it in the draft.
 func TestComposerCodeLanguagePicker(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	cs.Draft.Set("```go\nx\n```\n```\ny\n```")
 	tt.Frame()

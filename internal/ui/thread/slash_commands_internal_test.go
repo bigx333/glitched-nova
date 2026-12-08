@@ -69,7 +69,7 @@ func TestAvailableSlashCommandsFiltersDisableModelInvocation(t *testing.T) {
 }
 
 func TestComposerSlashPopupHidesDisableModelInvocationSkills(t *testing.T) {
-	st, _, tt, _ := composerSubmitFixture(t, "enter")
+	st, _, tt, _ := composerSubmitFixture(t)
 	st.Skills = []protocol.Skill{
 		{
 			ID:          "pstack-poteto",

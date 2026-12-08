@@ -1558,10 +1558,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				if opts.disabled() {
 					return true
 				}
-				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
 				showsPermission := st != nil && cs.takeovers.showsPermission(st.PendingRequestsFor(opts.ThreadID))
-				switch resolveComposerEnterAction(mods, cmdEnterMode, doc.Composing(), hasContent, showsPermission) {
+				switch resolveComposerEnterAction(mods, doc.Composing(), hasContent, showsPermission) {
 				case composerEnterConsume:
 					return true
 				case composerEnterSubmit:
@@ -1887,7 +1886,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 									}),
 								).
 								Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
-								Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
+								Tooltip(composerSendTooltip(submitLabel)).
 								Label(submitLabel).
 								Disabled(func() bool { return !hasContentFn() }).
 								OnHover(sendHover.Set).
@@ -1931,31 +1930,26 @@ const (
 	composerEnterSubmitAndAdvance
 )
 
-func resolveComposerEnterAction(mods ui.Modifiers, cmdEnterMode, composing, hasContent, showsPermission bool) composerEnterAction {
-	yieldToPermissionCard := !cmdEnterMode && showsPermission
+func resolveComposerEnterAction(mods ui.Modifiers, composing, hasContent, showsPermission bool) composerEnterAction {
 	switch {
 	case mods == ui.Cmd && composing:
 		return composerEnterConsume
-	case mods == ui.Cmd && (!hasContent || yieldToPermissionCard):
+	case mods == ui.Cmd && (!hasContent || showsPermission):
 		return composerEnterUnhandled
-	case mods == ui.Cmd && cmdEnterMode:
-		return composerEnterSubmit
 	case mods == ui.Cmd:
 		return composerEnterSubmitAndAdvance
-	case mods == 0 && !cmdEnterMode:
+	case mods == 0:
 		return composerEnterSubmit
 	}
 	return composerEnterUnhandled
 }
 
-func composerSendTooltip(st *state.AppState, submitLabel string) string {
-	if st != nil {
-		st.Track(state.DomainData)
-		if st.Preferences.SubmitBehavior == "cmd_enter" {
-			return submitLabel + " (" + theme.CmdEnterLabel() + ")"
-		}
+func composerSendTooltip(submitLabel string) string {
+	cmdEnter := "Ctrl+Enter"
+	if ui.Cmd == ui.Super {
+		cmdEnter = "⌘+Enter"
 	}
-	return submitLabel + " (Enter · " + theme.CmdEnterLabel() + " to send & next)"
+	return submitLabel + " (Enter · " + cmdEnter + " to send & next)"
 }
 
 func composerPopupOpen(cs *composerState) bool {

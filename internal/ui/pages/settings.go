@@ -671,27 +671,6 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 
 	setGroupTitle("Composer & runtime", nil)
 	setCard("set-gen-run-card", func() {
-		submitSig := prefIntSignal(st, func() int {
-			if st.Preferences.SubmitBehavior == "cmd_enter" {
-				return 1
-			}
-			return 0
-		})
-		cmdEnter := theme.CmdEnterLabel()
-		submitDesc := "Choose whether Enter or " + cmdEnter + " sends a prompt. With Enter, " + cmdEnter + " sends and moves to the next Inbox or Needs you thread."
-		settingRowItem("gen-submit", "Composer submit shortcut", submitDesc, "enter cmd+enter ctrl+enter submit composer next inbox", q, pal, func() {
-			theme.Segmented(submitSig, "Enter", cmdEnter).
-				Key("set-submit-mode").
-				OnChange(func() {
-					if submitSig.Peek() == 1 {
-						st.Preferences.SubmitBehavior = "cmd_enter"
-					} else {
-						st.Preferences.SubmitBehavior = "enter"
-					}
-					persistPrefs(st)
-				})
-		})
-
 		settingRowItem(
 			"gen-compact-before-expire",
 			"Compact before cache expires",

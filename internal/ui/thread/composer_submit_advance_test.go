@@ -36,12 +36,11 @@ func (b *advanceBackend) ResolveRequest(_ context.Context, p protocol.RequestRes
 	return nil
 }
 
-func advanceApp(t *testing.T, behavior, start string, threads ...protocol.Thread) (*state.AppState, *advanceBackend, *ui.Tester) {
+func advanceApp(t *testing.T, start string, threads ...protocol.Thread) (*state.AppState, *advanceBackend, *ui.Tester) {
 	t.Helper()
 	b := &advanceBackend{}
 	st := state.NewAppState(b)
 	st.Sound.SetMuted(true)
-	st.Preferences.SubmitBehavior = behavior
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "vision", Name: "Vision", Available: true, Authenticated: true, DefaultModel: "m-vision",
 		Capabilities: protocol.ProviderCapabilities{Images: true},
@@ -116,7 +115,7 @@ func assertOn(t *testing.T, st *state.AppState, want string) {
 }
 
 func TestEnterSendsAndStays(t *testing.T) {
-	st, _, tt := advanceApp(t, "enter", "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
+	st, _, tt := advanceApp(t, "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
 	typeDraft(t, tt, "hello")
 	tt.Key(0, ui.KeyEnter)
 	assertSent(t, st, "cur", "hello")
@@ -124,7 +123,7 @@ func TestEnterSendsAndStays(t *testing.T) {
 }
 
 func TestCmdEnterSendsAndMovesToNextDecision(t *testing.T) {
-	st, _, tt := advanceApp(t, "enter", "cur",
+	st, _, tt := advanceApp(t, "cur",
 		needsYouThread("cur", time.Minute), needsYouThread("wait", 5*time.Minute), idleThread("inbox", 2*time.Minute))
 	typeDraft(t, tt, "answer")
 	tt.Key(ui.Cmd, ui.KeyEnter)
@@ -137,7 +136,7 @@ func TestCmdEnterSendsAndMovesToNextDecision(t *testing.T) {
 }
 
 func TestCmdEnterMovesToNextInboxAndFocusesComposer(t *testing.T) {
-	st, _, tt := advanceApp(t, "enter", "cur", needsYouThread("cur", time.Minute), idleThread("inbox", 2*time.Minute))
+	st, _, tt := advanceApp(t, "cur", needsYouThread("cur", time.Minute), idleThread("inbox", 2*time.Minute))
 	typeDraft(t, tt, "done here")
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	assertSent(t, st, "cur", "done here")
@@ -155,7 +154,7 @@ func TestCmdEnterIntoClarifyCardLeavesComposerUnfocused(t *testing.T) {
 	now := time.Now()
 	clarify := needsYouThread("clarify", 5*time.Minute)
 	clarify.Status = protocol.ThreadStatusWaiting
-	st, _, tt := advanceApp(t, "enter", "cur", needsYouThread("cur", time.Minute), clarify)
+	st, _, tt := advanceApp(t, "cur", needsYouThread("cur", time.Minute), clarify)
 	st.ActiveRequests["clarify"] = []protocol.RuntimeRequest{{
 		ID: "req-clarify", ThreadID: "clarify", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending,
 		Title: "Choose stores", CreatedAt: now,
@@ -178,25 +177,32 @@ func TestCmdEnterIntoClarifyCardLeavesComposerUnfocused(t *testing.T) {
 }
 
 func TestCmdEnterWithNothingElseStays(t *testing.T) {
-	st, _, tt := advanceApp(t, "enter", "cur", idleThread("cur", time.Minute))
+	st, _, tt := advanceApp(t, "cur", idleThread("cur", time.Minute))
 	typeDraft(t, tt, "only one")
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	assertSent(t, st, "cur", "only one")
 	assertOn(t, st, "cur")
 }
 
-func TestCmdEnterInCmdEnterModeSendsAndStays(t *testing.T) {
-	st, _, tt := advanceApp(t, "cmd_enter", "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
-	typeDraft(t, tt, "plain send")
-	tt.Key(ui.Cmd, ui.KeyEnter)
-	assertSent(t, st, "cur", "plain send")
+func TestShiftEnterAddsNewlineAndStays(t *testing.T) {
+	st, _, tt := advanceApp(t, "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
+	typeDraft(t, tt, "line 1")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("line 2")
+	tt.Frame()
+	if got := sentUserTexts(st, "cur"); len(got) != 0 {
+		t.Fatalf("Shift+Enter sent %q", got)
+	}
+	if got := draftValue(tt); got != "line 1\nline 2" {
+		t.Fatalf("draft %q, want multiline text", got)
+	}
 	assertOn(t, st, "cur")
 }
 
 func TestCmdEnterAllowsPermissionWithoutSendingOrMoving(t *testing.T) {
 	cur := idleThread("cur", time.Minute)
 	cur.Status = protocol.ThreadStatusWaiting
-	st, b, tt := advanceApp(t, "enter", "cur", cur, idleThread("next", 2*time.Minute))
+	st, b, tt := advanceApp(t, "cur", cur, idleThread("next", 2*time.Minute))
 	st.ActiveRequests["cur"] = []protocol.RuntimeRequest{{
 		ID: "req-perm", ThreadID: "cur", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
 		Title: "Allow Bash", ToolName: "Bash", Command: "go test ./...", CreatedAt: time.Now(),
@@ -218,7 +224,7 @@ func TestCmdEnterAllowsPermissionWithoutSendingOrMoving(t *testing.T) {
 }
 
 func TestCmdEnterSendsFromCodeAndMoves(t *testing.T) {
-	st, _, tt := advanceApp(t, "enter", "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
+	st, _, tt := advanceApp(t, "cur", idleThread("cur", time.Minute), idleThread("next", 2*time.Minute))
 	typeCode(t, tt, "look:", "```go", "x := 1")
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	assertSent(t, st, "cur", "```go\nx := 1\n```")
@@ -226,7 +232,7 @@ func TestCmdEnterSendsFromCodeAndMoves(t *testing.T) {
 }
 
 func TestCmdEnterFromHomeLaunchesAndMoves(t *testing.T) {
-	st, b, tt := advanceApp(t, "enter", "", idleThread("inbox", time.Minute))
+	st, b, tt := advanceApp(t, "", idleThread("inbox", time.Minute))
 	typeDraft(t, tt, "start something")
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(b.created) != 1 {
@@ -237,7 +243,7 @@ func TestCmdEnterFromHomeLaunchesAndMoves(t *testing.T) {
 
 func advanceComposerFixture(t *testing.T) (*state.AppState, *composerState, *ui.Tester, *[]string) {
 	t.Helper()
-	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	st, cs, _, _ := composerSubmitFixture(t)
 	st.UpsertThread(idleThread("cur", time.Minute))
 	st.UpsertThread(idleThread("next", 2*time.Minute))
 	st.OpenOrFocusThread("cur")
@@ -302,22 +308,19 @@ func TestCmdEnterSlashCommands(t *testing.T) {
 
 func TestResolveComposerEnterAction(t *testing.T) {
 	for _, tc := range []struct {
-		name                                              string
-		mods                                              ui.Modifiers
-		cmdEnterMode, composing, content, showsPermission bool
-		want                                              composerEnterAction
+		name                                string
+		mods                                ui.Modifiers
+		composing, content, showsPermission bool
+		want                                composerEnterAction
 	}{
-		{"Enter sends", 0, false, false, true, false, composerEnterSubmit},
-		{"Enter in cmd_enter mode breaks the line", 0, true, false, true, false, composerEnterUnhandled},
-		{"Shift+Enter breaks the line", ui.Shift, false, false, true, false, composerEnterUnhandled},
-		{"Cmd+Enter sends and moves", ui.Cmd, false, false, true, false, composerEnterSubmitAndAdvance},
-		{"Cmd+Enter in cmd_enter mode sends", ui.Cmd, true, false, true, false, composerEnterSubmit},
-		{"Cmd+Enter while composing", ui.Cmd, false, true, true, false, composerEnterConsume},
-		{"Cmd+Enter on an empty draft", ui.Cmd, false, false, false, false, composerEnterUnhandled},
-		{"Cmd+Enter over a permission card", ui.Cmd, false, false, true, true, composerEnterUnhandled},
-		{"Cmd+Enter over a permission card, cmd_enter mode", ui.Cmd, true, false, true, true, composerEnterSubmit},
+		{"Enter sends", 0, false, true, false, composerEnterSubmit},
+		{"Shift+Enter breaks the line", ui.Shift, false, true, false, composerEnterUnhandled},
+		{"Cmd+Enter sends and moves", ui.Cmd, false, true, false, composerEnterSubmitAndAdvance},
+		{"Cmd+Enter while composing", ui.Cmd, true, true, false, composerEnterConsume},
+		{"Cmd+Enter on an empty draft", ui.Cmd, false, false, false, composerEnterUnhandled},
+		{"Cmd+Enter over a permission card", ui.Cmd, false, true, true, composerEnterUnhandled},
 	} {
-		if got := resolveComposerEnterAction(tc.mods, tc.cmdEnterMode, tc.composing, tc.content, tc.showsPermission); got != tc.want {
+		if got := resolveComposerEnterAction(tc.mods, tc.composing, tc.content, tc.showsPermission); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
 		}
 	}

@@ -60,7 +60,7 @@ func typeCode(t *testing.T, tt *ui.Tester, before, fence, code string) {
 }
 
 func TestComposerDraftIsEditorMarkdown(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeCode(t, tt, "look:", "```go", "x := 1")
 	tt.Frame()
 	if want := "look:\n```go\nx := 1\n```"; cs.Draft.Peek() != want {
@@ -72,7 +72,7 @@ func TestComposerDraftIsEditorMarkdown(t *testing.T) {
 }
 
 func TestComposerEnterOnFenceSends(t *testing.T) {
-	_, _, tt, sent := composerSubmitFixture(t, "enter")
+	_, _, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "```go")
 	tt.Key(0, ui.KeyEnter)
 	if len(*sent) != 1 || (*sent)[0] != "```go" {
@@ -81,45 +81,42 @@ func TestComposerEnterOnFenceSends(t *testing.T) {
 }
 
 func TestComposerCmdEnterSendsFromInsideCode(t *testing.T) {
-	for _, mode := range []string{"enter", "cmd_enter"} {
-		t.Run(mode, func(t *testing.T) {
-			_, cs, tt, sent := composerSubmitFixture(t, mode)
-			typeCode(t, tt, "look:", "```go", "x := 1")
-			tt.Key(0, ui.KeyEnter)
-			if len(*sent) != 0 {
-				t.Fatalf("Enter in code sent %q", *sent)
-			}
-			tt.Type("y")
-			tt.Key(ui.Cmd, ui.KeyEnter)
-			if want := "look:\n```go\nx := 1\ny\n```"; len(*sent) != 1 || (*sent)[0] != want {
-				t.Fatalf("Cmd+Enter in code sent %q, want %q", *sent, want)
-			}
-			if got := draftValue(tt); got != "" || cs.Draft.Peek() != "" {
-				t.Fatalf("send left editor %q draft %q", got, cs.Draft.Peek())
-			}
-		})
+	_, cs, tt, sent := composerSubmitFixture(t)
+	typeCode(t, tt, "look:", "```go", "x := 1")
+	tt.Key(0, ui.KeyEnter)
+	if len(*sent) != 0 {
+		t.Fatalf("Enter in code sent %q", *sent)
+	}
+	tt.Type("y")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if want := "look:\n```go\nx := 1\ny\n```"; len(*sent) != 1 || (*sent)[0] != want {
+		t.Fatalf("Cmd+Enter in code sent %q, want %q", *sent, want)
+	}
+	if got := draftValue(tt); got != "" || cs.Draft.Peek() != "" {
+		t.Fatalf("send left editor %q draft %q", got, cs.Draft.Peek())
 	}
 }
 
 // Ctrl+Enter and Alt+Enter aren't code's keys: they neither edit the code
 // nor send.
 func TestComposerCtrlAltEnterInCodeUntouched(t *testing.T) {
-	for _, mode := range []string{"enter", "cmd_enter"} {
-		for _, m := range []ui.Modifiers{ui.Ctrl, ui.Alt} {
-			_, cs, tt, sent := composerSubmitFixture(t, mode)
-			typeCode(t, tt, "", "```go", "  x")
-			tt.Key(m, ui.KeyEnter)
-			tt.Frame()
-			if cs.Draft.Peek() != "```go\n  x\n```" || len(*sent) != 0 {
-				t.Fatalf("%s mods %v: draft %q sent %q", mode, m, cs.Draft.Peek(), *sent)
-			}
+	for _, m := range []ui.Modifiers{ui.Ctrl, ui.Alt} {
+		if m == ui.Cmd {
+			continue
+		}
+		_, cs, tt, sent := composerSubmitFixture(t)
+		typeCode(t, tt, "", "```go", "  x")
+		tt.Key(m, ui.KeyEnter)
+		tt.Frame()
+		if cs.Draft.Peek() != "```go\n  x\n```" || len(*sent) != 0 {
+			t.Fatalf("mods %v: draft %q sent %q", m, cs.Draft.Peek(), *sent)
 		}
 	}
 }
 
 // A send empties the editor: what is typed next is a draft of its own.
 func TestComposerSendEmptiesEditor(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "first")
 	tt.Key(0, ui.KeyEnter)
 	tt.Type("second")
@@ -132,7 +129,7 @@ func TestComposerSendEmptiesEditor(t *testing.T) {
 // The app writes the draft as mentions, slash commands, suggestions and
 // restored drafts do: the editor shows it, the caret at its end.
 func TestComposerOutsideDraftShowsInEditor(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "mine")
 	cs.Draft.Set("a\n```py\nx\n```\nb")
 	tt.Frame()
@@ -160,7 +157,7 @@ func TestComposerKeepDraftOnSubmit(t *testing.T) {
 // after them (#154), and the reply typed after them sends outside the
 // quote.
 func TestComposerAddToChatQuotes(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "see")
 	st.AddToChat("", "the answer")
 	applyChatQuotes(st, cs, "")
@@ -202,7 +199,7 @@ func TestComposerEscapeStopsEmptyRun(t *testing.T) {
 
 // A paste of Markdown makes its fences code blocks.
 func TestComposerPasteMakesCodeBlocks(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	tt.SetClipboard("see\n```go\nx\n```")
 	tt.Key(ui.Cmd, ui.KeyV)
@@ -213,7 +210,7 @@ func TestComposerPasteMakesCodeBlocks(t *testing.T) {
 }
 
 func TestComposerFormattingAddsNoMarkup(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	tt.Key(ui.Cmd, ui.KeyB)
 	tt.Key(ui.Cmd|ui.Alt, ui.Key1)
@@ -226,7 +223,7 @@ func TestComposerFormattingAddsNoMarkup(t *testing.T) {
 
 // What an input method composes isn't the draft until it is committed.
 func TestComposerIMEComposition(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "a")
 	tt.Compose("ni", 2)
 	tt.Frame()
@@ -347,7 +344,7 @@ func TestComposerSpansStyleProseOnly(t *testing.T) {
 // The app's write wins over the editor's edit before it, as a mention
 // picked replaces the token typed, and edits after it go into Draft.
 func TestComposerEditorAppWriteWins(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "a")
 	doc := cs.editor.doc
 	doc.Document().Edit(func(ed *richtext.Edit) { ed.ReplaceString(1, 1, "b", richtext.Attributes{}) })
@@ -366,7 +363,7 @@ func TestComposerEditorAppWriteWins(t *testing.T) {
 // PendingCaretEnd puts the caret at the end of an unchanged draft as the
 // composer mounts again, as a thread's does with quotes drained into it.
 func TestComposerPendingCaretEnd(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "abc")
 	tt.Key(ui.Cmd, ui.KeyLeft)
 	tt.Frame()
@@ -387,7 +384,7 @@ func TestComposerPendingCaretEnd(t *testing.T) {
 // A Draft written while the composer was away goes into the editor as it
 // mounts again.
 func TestComposerTakesDraftWrittenAway(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "old")
 	tt.Frame()
 	cs.Draft = ui.NewSignal("> quoted\n\n")
@@ -405,7 +402,7 @@ func TestComposerTakesDraftWrittenAway(t *testing.T) {
 // Keys read the editor as it is, not Draft as of the last frame: events
 // can come between frames.
 func TestComposerKeysReadEditsSinceFrame(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "ab")
 	edit := func(f func(e *richtext.Edit)) { cs.editor.doc.Document().Edit(f) }
 	edit(func(e *richtext.Edit) { e.ReplaceString(2, 2, "c", richtext.Attributes{}) })
@@ -429,11 +426,10 @@ func TestComposerKeysReadEditsSinceFrame(t *testing.T) {
 	}
 }
 
-// In the cmd_enter mode, plain Enter breaks the line and Cmd+Enter sends.
-func TestComposerCmdEnterModeEnterBreaksLine(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "cmd_enter")
+func TestComposerShiftEnterBreaksLine(t *testing.T) {
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "a")
-	tt.Key(0, ui.KeyEnter)
+	tt.Key(ui.Shift, ui.KeyEnter)
 	tt.Type("b")
 	tt.Frame()
 	if len(*sent) != 0 || cs.Draft.Peek() != "a\nb" {
@@ -473,7 +469,7 @@ func TestComposerKeysBeatWindowShortcuts(t *testing.T) {
 // A send empties the draft for good: undo doesn't bring the sent text
 // back to send twice. A draft restored has no history either.
 func TestComposerUndoAfterSend(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "x")
 	tt.Key(0, ui.KeyEnter)
 	tt.Key(ui.Cmd, ui.KeyZ)
@@ -496,7 +492,7 @@ func TestComposerUndoAfterSend(t *testing.T) {
 
 // A mention picked is one step of undo, the typing before it kept.
 func TestComposerAppWriteIsOneUndoStep(t *testing.T) {
-	_, cs, tt, _ := composerSubmitFixture(t, "enter")
+	_, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "see @rea")
 	d := cs.Draft.Peek()
 	replaceTrailingToken(&d, "@README.md ")
@@ -511,7 +507,7 @@ func TestComposerAppWriteIsOneUndoStep(t *testing.T) {
 
 // Quotes go after the edits since the last frame, not over them.
 func TestComposerQuoteKeepsEditsSinceFrame(t *testing.T) {
-	st, cs, tt, _ := composerSubmitFixture(t, "enter")
+	st, cs, tt, _ := composerSubmitFixture(t)
 	typeDraft(t, tt, "ab")
 	cs.editor.doc.Document().Edit(func(e *richtext.Edit) { e.ReplaceString(2, 2, "c", richtext.Attributes{}) })
 	st.AddToChat("", "q")
@@ -525,7 +521,7 @@ func TestComposerQuoteKeepsEditsSinceFrame(t *testing.T) {
 // The buttons send the editor as it is when they run: an edit made right
 // before, with no frame between, is in what is sent.
 func TestComposerSendButtonReadsEditsSinceBuild(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "go")
 	tt.Frame()
 	doc := cs.editor.doc
@@ -566,7 +562,7 @@ func TestComposerMentionPickKeepsEditsSinceBuild(t *testing.T) {
 // An Add to chat quote of paragraphs is one quote, its blank lines its
 // own, and the reply after it.
 func TestComposerQuoteOfParagraphsIsOneQuote(t *testing.T) {
-	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	st.AddToChat("", "one\n\ntwo")
 	applyChatQuotes(st, cs, "")
@@ -617,7 +613,7 @@ func TestComposerCodeHeaderClippedToView(t *testing.T) {
 // A send empties the editor then and there: what is typed after it,
 // before the next frame, is the new draft, not lost to the empty one.
 func TestComposerTypingAfterSendStays(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "msg")
 	tt.Key(0, ui.KeyEnter)
 	if len(*sent) != 1 || (*sent)[0] != "msg" {
@@ -704,7 +700,7 @@ func testScrolledCodeStaysInView(t *testing.T, home bool) {
 // A block pasted into an empty composer has a line above it for the
 // asking: Up on its first line, and what is typed there sends before it.
 func TestComposerArrowUpAboveLeadingBlock(t *testing.T) {
-	_, cs, tt, sent := composerSubmitFixture(t, "enter")
+	_, cs, tt, sent := composerSubmitFixture(t)
 	typeDraft(t, tt, "")
 	tt.SetClipboard("```csharp\nstring name = \"Alex\";\nvar x = 1;\n```")
 	tt.Key(ui.Cmd, ui.KeyV)
