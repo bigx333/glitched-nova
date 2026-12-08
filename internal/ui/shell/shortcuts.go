@@ -296,6 +296,8 @@ func HandleGlobalShortcuts(st *state.AppState) {
 			})
 		}
 	})
+
+	handleThreadSwipeGestures(st)
 }
 
 func runGlobalShortcut(st *state.AppState, action string) {
