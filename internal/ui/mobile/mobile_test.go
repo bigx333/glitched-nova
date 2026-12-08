@@ -771,11 +771,11 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	if tt.HasText("Accent") {
 		t.Fatalf("expected standalone Accent row removed from mobile Appearance; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Themes") || !tt.HasText("Glitched") || !tt.HasText("Glitched Dark") {
+	if !tt.HasText("Themes") || !tt.HasText("Glitched Dark") || !tt.HasText("Glitched Light") {
 		t.Fatalf("expected Themes presets rendered in mobile Appearance; texts=%q", tt.Texts())
 	}
 
-	// Toggle Dark theme mode and select Glitched Light, then restore Glitched default.
+	// Toggle Dark theme mode and select Glitched Light, then restore Glitched Dark default.
 	tapByLabel(t, tt, "Dark")
 	if st.ThemeMode != "dark" || !st.DarkMode {
 		t.Fatalf("expected dark mode enabled, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
@@ -785,7 +785,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Theme Glitched Light")
 	}
-	// Glitched Light is the 3rd chip in the horizontal presets scroller; tap its visible left half inside the 374pt Group edge.
+	// Glitched Light is the 2nd chip in the horizontal presets scroller; tap its visible left half inside the 374pt Group edge.
 	tapRect(tt, ui.Rect{X: rThemeLight.X, Y: rThemeLight.Y, W: min(rThemeLight.W, 48), H: rThemeLight.H})
 	if st.Preferences.ActiveThemeID != "glitched-light" || st.ThemeMode != "light" {
 		t.Fatalf("expected Glitched Light preset applied, got id=%q mode=%q", st.Preferences.ActiveThemeID, st.ThemeMode)
@@ -794,7 +794,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 		t.Fatalf("expected resolved accent color to match Glitched Light violet")
 	}
 
-	tapByLabel(t, tt, "Theme Glitched")
+	tapByLabel(t, tt, "Theme Glitched Dark")
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || !st.DarkMode {
 		t.Fatalf("expected Glitched default theme restored, got id=%q dark=%v", st.Preferences.ActiveThemeID, st.DarkMode)
 	}

@@ -61,8 +61,7 @@ type settingsPageState struct {
 	shortcutsRev    *ui.Signal[int]
 
 	// Providers & Models
-	CompactThresholdStr *ui.Signal[string]
-	ProbingProviders    *ui.Signal[bool]
+	ProbingProviders *ui.Signal[bool]
 
 	// Projects & setup (settings_projects.go)
 	projectSettingsState
@@ -176,7 +175,6 @@ func newSettingsPageState() settingsPageState {
 		RebindingAction:         ui.NewSignal(""),
 		RebindDraftKeys:         ui.NewSignal(""),
 		shortcutsRev:            ui.NewSignal(0),
-		CompactThresholdStr:     ui.NewSignal("120000"),
 		ProbingProviders:        ui.NewSignal(false),
 		projectSettingsState:    newProjectSettingsState(),
 		ImportSelected:          ui.NewSet[string](),
@@ -394,7 +392,7 @@ func settingsSectionSubtitle(section string) string {
 	case "shortcuts":
 		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
-		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
+		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, and favorites."
 	case "accounts":
 		return "Pool several Claude and Codex accounts, order their failover, and route sequentially, by weekly reset, or by load."
 	case "projects":
@@ -739,13 +737,13 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
-			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
+			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
 			pal,
 			func() {
 				prefSwitch(st, "set-auto-resume-limit", "Toggle Resume after usage limit resets", func() bool {
-					return boolPrefValue(st.Preferences.AutoResumeAfterLimit, false)
+					return st.Preferences.AutoResumeAfterLimitEnabled()
 				}, func(v bool) {
 					st.Preferences.AutoResumeAfterLimit = &v
 				})
@@ -874,7 +872,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 		}, func() {
 			setButton("app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
 				st.ClearCustomThemeColors()
-				st.Preferences.ActiveThemeID = theme.DefaultThemePresetID
+				st.Preferences.ActiveThemeID = theme.DefaultPresetID(st.DarkMode)
 				st.Accent = theme.DefaultAccentName
 				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
 				ss.CustomThemeOpen.Set(false)
@@ -1886,6 +1884,45 @@ func modelLabelOrFallback(st *state.AppState, providerID, modelID string) string
 	return "Select model"
 }
 
+func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID string) {
+	st.Track(state.DomainData)
+	return resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
+}
+
+func resolvePageModelSelection(st *state.AppState, provID, modelID string) (string, string) {
+	switch {
+	case provID != "" && modelID != "":
+		return provID, modelID
+	case provID == "" && modelID != "":
+		for _, g := range groupedPageProviders(st) {
+			if slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
+				return g.ProviderID, modelID
+			}
+		}
+		rp, _ := resolvePageDefaultModel(st, "")
+		return rp, modelID
+	case provID != "":
+		if rp, rm := resolvePageDefaultModel(st, provID); rp == provID {
+			return provID, rm
+		}
+		return provID, ""
+	default:
+		return resolvePageDefaultModel(st, "")
+	}
+}
+
+func pageModelControlLabel(st *state.AppState, provID, modelID string) string {
+	modelLabel := modelLabelOrFallback(st, provID, modelID)
+	if provID == "" || modelID == "" {
+		return modelLabel
+	}
+	provName := providerDisplayName(st, provID)
+	if provName != "" && !strings.HasPrefix(strings.ToLower(modelLabel), strings.ToLower(provName)) {
+		return provName + " · " + modelLabel
+	}
+	return modelLabel
+}
+
 func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selectedModelID, filterProvID string, onSelect func(provID, modelID string)) {
 	groups := groupedPageProviders(st)
 	rendered := 0
@@ -2093,58 +2130,15 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		})
 	})
 
-	// Default Provider / Model / Effort
-	effectiveDefaults := func() (string, string) {
-		st.Track(state.DomainData, state.DomainData)
-		effectiveProv := st.Preferences.DefaultProviderID
-		effectiveModel := st.Preferences.DefaultModelID
-		if effectiveProv == "" || effectiveModel == "" {
-			rp, rm := resolvePageDefaultModel(st, effectiveProv)
-			if effectiveProv == "" {
-				effectiveProv = rp
-			}
-			if effectiveModel == "" {
-				effectiveModel = rm
-			}
-		}
-		return effectiveProv, effectiveModel
-	}
-
 	setGroupTitle("Defaults", nil)
 	setCard("set-mod-defaults-card", func() {
-		settingRowItem("mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, pal, func() {
+		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex", q, pal, func() {
 			ui.DynamicOn(func() string {
-				ep, _ := effectiveDefaults()
-				return providerDisplayName(st, ep)
+				ep, em := resolveEffectiveDefaultSelection(st)
+				return pageModelControlLabel(st, ep, em)
 			}, func(disp string) {
-				ui.PopoverMenuButton("Provider: "+disp, func(m *ui.Menu) {
-					ep, _ := effectiveDefaults()
-					groups := groupedPageProviders(st)
-					if len(groups) == 0 {
-						m.Item("No CLI providers discovered yet").Disabled(true)
-						return
-					}
-					for _, grp := range groups {
-						g := grp
-						m.Item(g.ProviderName).Radio(ep == g.ProviderID).OnClick(func() {
-							st.Preferences.DefaultProviderID = g.ProviderID
-							_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
-							st.Preferences.DefaultModelID = nextModel
-							persistPrefs(st)
-						})
-					}
-				}, ui.PopoverMenuButtonOptions{}).Key("set-def-prov").
-					Style(style.Justify(style.SpaceBetween))
-			})
-		})
-
-		settingRowItem("mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, pal, func() {
-			ui.DynamicOn(func() string {
-				ep, em := effectiveDefaults()
-				return modelLabelOrFallback(st, ep, em)
-			}, func(disp string) {
-				ui.PopoverMenuButton("Model: "+disp, func(m *ui.Menu) {
-					ep, em := effectiveDefaults()
+				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
+					ep, em := resolveEffectiveDefaultSelection(st)
 					buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
 						st.Preferences.DefaultProviderID = provID
 						st.Preferences.DefaultModelID = modelID
@@ -2169,41 +2163,24 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 				})
 		})
 
-		busyOpts := []string{busyDeliverySteerLabel, busyDeliveryQueueLabel}
-		curBusySig := prefStringSignal(st, func() string {
+		busySig := prefIntSignal(st, func() int {
 			if st.Preferences.BusyDelivery == "queue" {
-				return busyDeliveryQueueLabel
+				return 1
 			}
-			return busyDeliverySteerLabel
+			return 0
 		})
 		settingRowItem("mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, pal, func() {
-			ui.Select(curBusySig, busyOpts).
+			theme.Segmented(busySig, "Steer", "Queue").
 				Key("set-busy-delivery").
-				Style(style.Width(230)).
+				Label("Messages sent while the agent is working").
 				OnChange(func() {
-					st.Preferences.BusyDelivery = ""
-					if curBusySig.Peek() == busyDeliveryQueueLabel {
+					if busySig.Peek() == 1 {
 						st.Preferences.BusyDelivery = "queue"
+					} else {
+						st.Preferences.BusyDelivery = ""
 					}
 					persistPrefs(st)
 				})
-		})
-
-		settingRowItem("mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, pal, func() {
-			setField(ss.CompactThresholdStr).
-				Placeholder("120000").
-				Key("set-compact-at").
-				Style(style.Width(120))
-			setButton("set-compact-save", "checkmark", "Apply", false, func() {
-				if n, err := strconv.ParseInt(strings.TrimSpace(ss.CompactThresholdStr.Peek()), 10, 64); err == nil && n > 0 {
-					if st.Preferences.CompactAtOverrides == nil {
-						st.Preferences.CompactAtOverrides = make(map[string]int64)
-					}
-					st.Preferences.CompactAtOverrides["default"] = n
-					persistPrefs(st)
-					st.PushToast(state.ToastSuccess, "Compaction threshold updated", fmt.Sprintf("%s tokens", formatCompactNumber(n)))
-				}
-			})
 		})
 	})
 
@@ -2276,11 +2253,6 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		})
 	})
 }
-
-const (
-	busyDeliverySteerLabel = "Steer into the current turn"
-	busyDeliveryQueueLabel = "Queue until it finishes"
-)
 
 // --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---
 

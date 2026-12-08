@@ -58,3 +58,40 @@ func TestSettingsUsageSubscriptionLimitsAndProviderPlan(t *testing.T) {
 		t.Fatalf("expected plan next to account; texts=%q", tt.Texts())
 	}
 }
+
+func TestSettingsAutoResumeAfterLimitDefaultsOn(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.Preferences.AutoResumeAfterLimit = nil
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1280)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	if !tt.HasText("Resume after usage limit resets") {
+		t.Fatalf("expected auto-resume row in General; texts=%q", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "Off by default") {
+			t.Fatalf("auto-resume description must not say it is off by default: %q", txt)
+		}
+	}
+
+	before := len(bk.updateSettings)
+	if err := tt.Click("Toggle Resume after usage limit resets"); err != nil {
+		t.Fatalf("click Toggle Resume after usage limit resets: %v", err)
+	}
+	tt.Frame()
+	if p := st.Preferences.AutoResumeAfterLimit; p == nil || *p {
+		t.Fatalf("expected AutoResumeAfterLimit=false after toggling the default-on switch, got %v", p)
+	}
+	if len(bk.updateSettings) <= before {
+		t.Fatalf("expected UpdateSettings called on toggle, before=%d after=%d", before, len(bk.updateSettings))
+	}
+	if last := bk.updateSettings[len(bk.updateSettings)-1]; last.AutoResumeAfterLimit == nil || *last.AutoResumeAfterLimit {
+		t.Fatalf("expected persisted AutoResumeAfterLimit=false, got %v", last.AutoResumeAfterLimit)
+	}
+}

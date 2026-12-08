@@ -771,6 +771,21 @@ func TestPromptPredictionProtocolRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAutoResumeAfterLimitDefaultsOn(t *testing.T) {
+	var defaultPrefs AppPreferences
+	if !defaultPrefs.AutoResumeAfterLimitEnabled() {
+		t.Fatalf("expected AutoResumeAfterLimitEnabled() default true when nil")
+	}
+	f := false
+	tr := true
+	if roundTrip(t, AppPreferences{AutoResumeAfterLimit: &f}).AutoResumeAfterLimitEnabled() {
+		t.Fatalf("expected AutoResumeAfterLimitEnabled() == false when explicitly false")
+	}
+	if !roundTrip(t, AppPreferences{AutoResumeAfterLimit: &tr}).AutoResumeAfterLimitEnabled() {
+		t.Fatalf("expected AutoResumeAfterLimitEnabled() == true when explicitly true")
+	}
+}
+
 func TestDockerAutoSleepProtocolRoundTrip(t *testing.T) {
 	var defaultPrefs AppPreferences
 	if got := defaultPrefs.EffectiveDockerAutoSleepMinutes(); got != DefaultDockerAutoSleepMinutes {

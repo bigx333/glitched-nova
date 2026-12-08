@@ -2802,9 +2802,10 @@ func (s *AppState) HasCanvasBackground() bool {
 	return s.ActiveBackgroundMode() != theme.BgEffectColor
 }
 
-// ActiveThemePresetID returns the active theme preset ID, implicitly resolving
-// to theme.DefaultThemePresetID ("glitched") whenever ActiveThemeID is empty
-// (or a legacy accent name) and no custom color overrides are active.
+// ActiveThemePresetID returns the canonical active theme preset ID, implicitly
+// resolving to the Glitched Dark or Glitched Light default for DarkMode whenever
+// ActiveThemeID is empty (or a legacy accent name) and no custom color
+// overrides are active.
 func (s *AppState) ActiveThemePresetID() string {
 	if s == nil {
 		return theme.DefaultThemePresetID
@@ -2812,11 +2813,11 @@ func (s *AppState) ActiveThemePresetID() string {
 	id := strings.TrimSpace(s.Preferences.ActiveThemeID)
 	if id == "" || theme.NormalizeAccentName(id) != "" {
 		if !s.HasCustomThemeColors() {
-			return theme.DefaultThemePresetID
+			return theme.DefaultPresetID(s.DarkMode)
 		}
 		return ""
 	}
-	return id
+	return theme.CanonicalPresetID(id)
 }
 
 // ReseedWind bumps WindSeed to a new non-zero seed so the wind texture
@@ -3032,7 +3033,7 @@ func (s *AppState) SetThemeMode(mode string) {
 	default:
 		s.ThemeMode = "system"
 		s.Preferences.ThemeMode = "system"
-		if s.HasCustomThemeColors() {
+		if _, builtIn := theme.FindBuiltInPreset(s.Preferences.ActiveThemeID); builtIn || s.HasCustomThemeColors() {
 			s.ClearCustomThemeColors()
 			if theme.NormalizeAccentName(s.Preferences.ActiveThemeID) == "" {
 				s.Preferences.ActiveThemeID = ""
@@ -3050,6 +3051,9 @@ func (s *AppState) clearConflictingThemeColors(targetDark bool) {
 	if s.SurfaceColor != (style.Color{}) && theme.IsColorDark(s.SurfaceColor) != targetDark {
 		conflict = true
 	}
+	if preset, ok := theme.FindBuiltInPreset(s.Preferences.ActiveThemeID); ok && (preset.Appearance == "dark") != targetDark {
+		conflict = true
+	}
 	if !conflict {
 		return
 	}
@@ -3065,23 +3069,39 @@ func (s *AppState) ApplyThemePreset(preset theme.Preset) {
 	if s == nil {
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(preset.ID), theme.DefaultThemePresetID) {
-		s.ThemeMode = "dark"
-		s.DarkMode = true
-		s.ClearCustomThemeColors()
-		s.Accent = theme.DefaultAccentName
-		s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
-		s.Preferences.ThemeMode = "dark"
-		s.Preferences.ActiveThemeID = theme.DefaultThemePresetID
-		s.Touch(DomainTheme)
-		return
+	id := theme.CanonicalPresetID(preset.ID)
+	if !s.applyDefaultThemePreset(id) {
+		s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
 	}
-	s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
 	s.Preferences.ThemeMode = s.ThemeMode
-	if preset.ID != "" {
-		s.Preferences.ActiveThemeID = preset.ID
+	if id != "" {
+		s.Preferences.ActiveThemeID = id
 	}
 	s.Touch(DomainTheme)
+}
+
+// applyDefaultThemePreset applies the Glitched Dark or Glitched Light default
+// as Glitched's base palette without custom color overrides. It reports
+// whether id names one of those defaults.
+func (s *AppState) applyDefaultThemePreset(id string) bool {
+	var dark bool
+	switch {
+	case strings.EqualFold(id, theme.DefaultThemePresetID):
+		dark = true
+	case strings.EqualFold(id, theme.DefaultLightThemePresetID):
+		dark = false
+	default:
+		return false
+	}
+	s.DarkMode = dark
+	s.ThemeMode = "light"
+	if dark {
+		s.ThemeMode = "dark"
+	}
+	s.ClearCustomThemeColors()
+	s.Accent = theme.DefaultAccentName
+	s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+	return true
 }
 
 // ApplyThemePresetByID resolves id against theme.BuiltInPresets and
@@ -3091,16 +3111,11 @@ func (s *AppState) ApplyThemePresetByID(id string) bool {
 	if s == nil {
 		return false
 	}
-	trimmed := strings.TrimSpace(id)
+	trimmed := theme.CanonicalPresetID(id)
 	if trimmed == "" {
 		return false
 	}
-	if strings.EqualFold(trimmed, theme.DefaultThemePresetID) {
-		s.ThemeMode = "dark"
-		s.DarkMode = true
-		s.ClearCustomThemeColors()
-		s.Accent = theme.DefaultAccentName
-		s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+	if s.applyDefaultThemePreset(trimmed) {
 		s.Touch(DomainTheme)
 		return true
 	}

@@ -1803,7 +1803,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if tt.HasText("Default (Glitched)") {
 		t.Fatalf("expected implicit Glitched card without 'Default (Glitched)' label; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Themes") || !tt.HasText("Glitched") || !tt.HasText("Forest Pine") || !tt.HasText("Custom") {
+	if !tt.HasText("Themes") || !tt.HasText("Glitched Dark") || !tt.HasText("Glitched Light") || !tt.HasText("Forest Pine") || !tt.HasText("Custom") {
 		t.Fatalf("expected Themes preset cards in Settings -> Appearance; texts=%q", tt.Texts())
 	}
 	beforeSettings := len(bk.updateSettings)
@@ -2564,19 +2564,19 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatal("expected settings.theme.upsert RPC call for custom theme")
 	}
 
-	// Clicking Glitched default theme card restores the default panel #111114 + #8B7CF6 and collapses Custom panel.
-	if err := tt.Click("Glitched"); err != nil {
-		t.Fatalf("click Glitched theme card: %v", err)
+	// Clicking Glitched Dark default theme card restores the default panel #111114 + #8B7CF6 and collapses Custom panel.
+	if err := tt.Click("Glitched Dark"); err != nil {
+		t.Fatalf("click Glitched Dark theme card: %v", err)
 	}
 	tt.Frame()
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default restored without custom overrides, got id=%q bg=%v surf=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.SurfaceColor)
 	}
 	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") || capturedPal.Accent != s.Hex("#8b7cf6") {
-		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
+		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched Dark, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
 	}
 	if pg.Settings.CustomThemeOpen.Peek() {
-		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched preset")
+		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched Dark preset")
 	}
 
 	// Re-apply Forest Pine, then verify Reset to default button appears and clears custom theme overrides.
@@ -3771,12 +3771,12 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 	if !tt.HasText("Messages sent while the agent is working") {
 		t.Fatalf("expected busy-delivery setting on the Models page; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Steer into the current turn"); err != nil {
-		t.Fatalf("open busy-delivery select (default Steer): %v; texts=%q", err, tt.Texts())
+	if !tt.HasText("Steer") || !tt.HasText("Queue") {
+		t.Fatalf("expected Steer and Queue segments; texts=%q", tt.Texts())
 	}
-	tt.Frame()
-	if err := chooseSelectOption(tt, "Queue until it finishes"); err != nil {
-		t.Fatalf("choose Queue: %v; texts=%q", err, tt.Texts())
+
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 	if st.Preferences.BusyDelivery != "queue" {
@@ -3793,12 +3793,8 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 		t.Fatalf("expected UpdateSettings with BusyDelivery=queue, got %d calls, last=%q", n, last.BusyDelivery)
 	}
 
-	if err := tt.Click("Queue until it finishes"); err != nil {
-		t.Fatalf("reopen busy-delivery select: %v", err)
-	}
-	tt.Frame()
-	if err := chooseSelectOption(tt, "Steer into the current turn"); err != nil {
-		t.Fatalf("choose Steer: %v; texts=%q", err, tt.Texts())
+	if err := tt.Click("Steer"); err != nil {
+		t.Fatalf("click Steer: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 	if st.Preferences.BusyDelivery != "" {
@@ -3812,13 +3808,34 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 	}
 }
 
-// chooseSelectOption picks an option from an open ui.Select: a native menu
-// when one is shown, otherwise the popup's option row.
-func chooseSelectOption(tt *ui.Tester, label string) error {
-	if len(tt.Menu()) > 0 {
-		return tt.ChooseMenuItem(label)
+func TestSettingsModelsOmitsAutoCompactionThreshold(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1600)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+	tt.Frame()
+	for _, want := range []string{
+		"Default model",
+		"Default reasoning effort",
+		"Messages sent while the agent is working",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Models default %q; texts=%q", want, tt.Texts())
+		}
 	}
-	return tt.Click(label)
+	for _, forbidden := range []string{
+		"Auto-compaction threshold (tokens)",
+		"auto-compaction",
+	} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected %q to be absent from Models settings; texts=%q", forbidden, tt.Texts())
+		}
+	}
 }
 
 // projectSettingsBackend scopes worktree.list to the asked project and can
@@ -4007,4 +4024,13 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 	if !st.AddProjectModal.Open {
 		t.Fatalf("expected AddProjectModal opened from empty state")
 	}
+}
+
+// chooseSelectOption picks an option from an open ui.Select: a native menu
+// when one is shown, otherwise the popup's option row.
+func chooseSelectOption(tt *ui.Tester, label string) error {
+	if len(tt.Menu()) > 0 {
+		return tt.ChooseMenuItem(label)
+	}
+	return tt.Click(label)
 }

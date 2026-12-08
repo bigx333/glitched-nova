@@ -2679,3 +2679,58 @@ func TestPrepareCloudSandboxProjectCloneBranchAndFallback(t *testing.T) {
 		t.Fatalf("expected cloned default branch master, got proj=%+v created=%+v", proj2, bk2.createdProj)
 	}
 }
+
+func TestGlitchedPresetsApplyAsCleanDefaults(t *testing.T) {
+	for _, id := range []string{"glitched-dark", "glitched-light"} {
+		preset, ok := theme.FindBuiltInPreset(id)
+		if !ok {
+			t.Fatalf("missing built-in preset %q", id)
+		}
+
+		st := state.NewAppState(nil)
+		st.ApplyThemePreset(preset)
+		if st.HasCustomThemeColors() {
+			t.Fatalf("ApplyThemePreset(%q) set custom colors bg=%v surf=%v", id, st.BackgroundColor, st.SurfaceColor)
+		}
+		if got := st.ActiveThemePresetID(); got != id {
+			t.Fatalf("ApplyThemePreset(%q): ActiveThemePresetID() = %q", id, got)
+		}
+
+		st = state.NewAppState(nil)
+		if !st.ApplyThemePresetByID(id) {
+			t.Fatalf("ApplyThemePresetByID(%q) = false", id)
+		}
+		if st.HasCustomThemeColors() {
+			t.Fatalf("ApplyThemePresetByID(%q) set custom colors bg=%v surf=%v", id, st.BackgroundColor, st.SurfaceColor)
+		}
+	}
+}
+
+func TestLegacyGlitchedPreferenceResolvesToGlitchedDark(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ApplyPreferences(protocol.AppPreferences{ThemeMode: "dark", ActiveThemeID: "glitched"})
+	if got := st.ActiveThemePresetID(); got != "glitched-dark" {
+		t.Fatalf("ActiveThemePresetID() = %q, want glitched-dark", got)
+	}
+	if st.HasCustomThemeColors() {
+		t.Fatalf("expected legacy glitched preference to stay a clean default, bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
+	}
+}
+
+func TestSetThemeModeSwapsGlitchedPresetCard(t *testing.T) {
+	st := state.NewAppState(nil)
+	if !st.ApplyThemePresetByID("glitched-dark") {
+		t.Fatal("ApplyThemePresetByID(glitched-dark) = false")
+	}
+	st.Preferences.ActiveThemeID = "glitched-dark"
+
+	st.SetThemeMode("light")
+	if got := st.ActiveThemePresetID(); got != "glitched-light" {
+		t.Fatalf("after SetThemeMode(light): ActiveThemePresetID() = %q, want glitched-light", got)
+	}
+
+	st.SetThemeMode("dark")
+	if got := st.ActiveThemePresetID(); got != "glitched-dark" {
+		t.Fatalf("after SetThemeMode(dark): ActiveThemePresetID() = %q, want glitched-dark", got)
+	}
+}
