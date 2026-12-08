@@ -243,12 +243,7 @@ func persistShellLayoutPrefs(st *state.AppState) {
 	st.Preferences.SidebarLayout = string(st.Sidebar.Mode)
 	st.Preferences.SidebarGroup = string(st.Sidebar.ThreadGrouping)
 	st.Preferences.PagesAtTop = st.Sidebar.NavPosition == state.NavTop
-	prefs := st.Preferences
-	prefs.SidebarThreadOrder = slices.Clone(st.Preferences.SidebarThreadOrder)
-	runShellBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	})
+	st.SavePreferences(st.Preferences)
 }
 
 // SettingsRowEntry represents a searchable settings row in SettingsSidebar.

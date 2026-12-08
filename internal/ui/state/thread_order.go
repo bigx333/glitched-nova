@@ -1,7 +1,9 @@
 package state
 
 import (
+	"context"
 	"slices"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -83,25 +85,46 @@ func uniqueIDs(ids, dst []string, skip map[string]bool) []string {
 	return dst
 }
 
-// ReorderSidebarThread moves draggedID to the edge of targetID among the
-// sidebar's Captains (isCaptain) or threads, and stores the new order in
-// Preferences. It reports whether the order changed.
-func (s *AppState) ReorderSidebarThread(draggedID, targetID string, edge ThreadDropEdge, isCaptain, forceRank bool) bool {
+// ReorderSidebarThread moves draggedID to the edge of targetID within
+// groupIDs (the display order of that sidebar group) and stores the new
+// order in Preferences. Untouched groups stay unranked so live activity
+// keeps sorting them. When groupIDs is empty, all live items of that kind
+// are used. It reports whether the order changed.
+func (s *AppState) ReorderSidebarThread(groupIDs []string, draggedID, targetID string, edge ThreadDropEdge, isCaptain, forceRank bool) bool {
 	source := s.Threads
 	if isCaptain {
 		source = s.Captains
 	}
 	live := make([]protocol.Thread, 0, len(source))
+	liveSet := make(map[string]bool, len(source))
 	for _, th := range source {
 		if th.Archived || IsPendingLaunchID(th.ID) || (!isCaptain && th.Kind == protocol.ThreadKindCaptain) {
 			continue
 		}
 		live = append(live, th)
+		liveSet[th.ID] = true
 	}
-	live = ApplySidebarThreadOrder(live, s.Preferences.SidebarThreadOrder)
-	baseIDs := make([]string, len(live))
-	for i, th := range live {
-		baseIDs[i] = th.ID
+	if !liveSet[draggedID] || !liveSet[targetID] {
+		return false
+	}
+
+	var baseIDs []string
+	if len(groupIDs) > 0 {
+		baseIDs = make([]string, 0, len(groupIDs)+1)
+		for _, id := range groupIDs {
+			if liveSet[id] {
+				baseIDs = append(baseIDs, id)
+			}
+		}
+		if forceRank && !slices.Contains(baseIDs, draggedID) {
+			baseIDs = append(baseIDs, draggedID)
+		}
+	} else {
+		live = ApplySidebarThreadOrder(live, s.Preferences.SidebarThreadOrder)
+		baseIDs = make([]string, len(live))
+		for i, th := range live {
+			baseIDs[i] = th.ID
+		}
 	}
 
 	archived := make(map[string]bool)
@@ -120,4 +143,51 @@ func (s *AppState) ReorderSidebarThread(draggedID, targetID string, edge ThreadD
 	s.Preferences.SidebarThreadOrder = order
 	s.Touch(DomainThreads, DomainSidebar)
 	return true
+}
+
+// SavePreferences persists prefs via Backend.UpdateSettings. When a window is
+// attached, concurrent saves are serialized with latest-wins coalescing so an
+// earlier drop can never overwrite a later one on the daemon.
+func (s *AppState) SavePreferences(prefs protocol.AppPreferences) {
+	if s == nil || s.Backend == nil {
+		return
+	}
+	prefs.SidebarThreadOrder = slices.Clone(prefs.SidebarThreadOrder)
+	if s.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = s.Backend.UpdateSettings(ctx, prefs)
+		return
+	}
+	s.enqueuePreferencesSave(prefs)
+}
+
+func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences) {
+	s.prefsSaveMu.Lock()
+	p := prefs
+	s.pendingPrefs = &p
+	if s.prefsSaving {
+		s.prefsSaveMu.Unlock()
+		return
+	}
+	s.prefsSaving = true
+	s.prefsSaveMu.Unlock()
+
+	go func() {
+		for {
+			s.prefsSaveMu.Lock()
+			next := s.pendingPrefs
+			s.pendingPrefs = nil
+			if next == nil {
+				s.prefsSaving = false
+				s.prefsSaveMu.Unlock()
+				return
+			}
+			s.prefsSaveMu.Unlock()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, _ = s.Backend.UpdateSettings(ctx, *next)
+			cancel()
+		}
+	}()
 }

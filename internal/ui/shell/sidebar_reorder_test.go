@@ -141,7 +141,7 @@ func TestSidebarDragReordersFlatThreadsAndPersists(t *testing.T) {
 	dragRow(t, tt, "Alpha task", "Charlie task", state.DropAfter)
 	assertShown(t, tt, "Delta task", "Bravo task", "Charlie task", "Alpha task")
 
-	want := []string{"d", "b", "c", "a", "p"}
+	want := []string{"d", "b", "c", "a"}
 	if order, n := be.lastSaved(); n != 2 || !slices.Equal(order, want) {
 		t.Fatalf("saved %d times, last %v; want 2 saves ending %v", n, order, want)
 	}
@@ -172,17 +172,24 @@ func TestSidebarDragAcrossFlatOrProjectGroupsIsIgnored(t *testing.T) {
 }
 
 func TestSidebarDragReordersWithinProject(t *testing.T) {
-	_, be, tt := newReorderTester(t, state.SidebarHybrid, state.GroupProjects)
+	st, be, tt := newReorderTester(t, state.SidebarHybrid, state.GroupProjects)
 	dragRow(t, tt, "Bravo task", "Alpha task", state.DropBefore)
 	assertShown(t, tt, "Bravo task", "Alpha task", "Charlie task", "Delta task")
-	if _, n := be.lastSaved(); n != 1 {
-		t.Fatalf("saved %d times, want 1", n)
+	if order, n := be.lastSaved(); n != 1 || !slices.Equal(order, []string{"b", "a"}) {
+		t.Fatalf("saved %d times, last %v; want 1 save [b a]", n, order)
 	}
 	// Dropping a row back onto its own slot does nothing.
 	dragRow(t, tt, "Bravo task", "Alpha task", state.DropBefore)
 	if _, n := be.lastSaved(); n != 1 {
 		t.Fatalf("no-op drop saved; %d saves", n)
 	}
+	// An untouched project still follows fresh activity order from the daemon.
+	refreshed := reorderThreads()
+	refreshed[2], refreshed[3] = refreshed[3], refreshed[2] // Delta now newer than Charlie
+	st.Threads = refreshed
+	st.Touch(state.DomainThreads, state.DomainData)
+	tt.Frame()
+	assertShown(t, tt, "Bravo task", "Alpha task", "Delta task", "Charlie task")
 }
 
 func TestSidebarDragFilesAndPositionsAcrossFolders(t *testing.T) {
@@ -207,6 +214,12 @@ func TestSidebarDragFilesAndPositionsAcrossFolders(t *testing.T) {
 	dragRowTo(t, tt, "Charlie task", center(hdr))
 	if th, _ := st.FindThread("c"); th.FolderID != "fld-1" {
 		t.Fatalf("Charlie folder = %q, want fld-1", th.FolderID)
+	}
+
+	// Dropping a Captain onto an occupied folder row does not silently file it.
+	dragRow(t, tt, "Release Captain", "Alpha task", state.DropBefore)
+	if capTh, _ := st.FindThread("cap-1"); capTh.FolderID != "" {
+		t.Fatalf("Captain folder = %q, want empty", capTh.FolderID)
 	}
 }
 

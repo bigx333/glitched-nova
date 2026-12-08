@@ -1,8 +1,10 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -121,22 +123,39 @@ func TestAppStateReorderSidebarThread(t *testing.T) {
 
 	t.Run("threads order covers live threads only", func(t *testing.T) {
 		st := newState()
-		if !st.ReorderSidebarThread("t3", "t1", DropBefore, false, false) {
+		if !st.ReorderSidebarThread(nil, "t3", "t1", DropBefore, false, false) {
 			t.Fatal("reorder reported no change")
 		}
 		want := []string{"t3", "t1", "t2"}
 		if got := st.Preferences.SidebarThreadOrder; !slices.Equal(got, want) {
 			t.Fatalf("order = %v, want %v", got, want)
 		}
-		if st.ReorderSidebarThread("t3", "t1", DropBefore, false, false) {
+		if st.ReorderSidebarThread(nil, "t3", "t1", DropBefore, false, false) {
 			t.Fatal("repeating the same drop changed the order")
+		}
+	})
+
+	t.Run("group scoped reorder leaves untouched groups unranked", func(t *testing.T) {
+		st := newState()
+		st.Threads = []protocol.Thread{
+			{ID: "a1", ProjectID: "p1"},
+			{ID: "a2", ProjectID: "p1"},
+			{ID: "b1", ProjectID: "p2"},
+			{ID: "b2", ProjectID: "p2"},
+		}
+		if !st.ReorderSidebarThread([]string{"a1", "a2"}, "a2", "a1", DropBefore, false, false) {
+			t.Fatal("project reorder reported no change")
+		}
+		want := []string{"a2", "a1"}
+		if got := st.Preferences.SidebarThreadOrder; !slices.Equal(got, want) {
+			t.Fatalf("order = %v, want %v (untouched project must stay unranked)", got, want)
 		}
 	})
 
 	t.Run("captains and threads keep independent ranks", func(t *testing.T) {
 		st := newState()
-		st.ReorderSidebarThread("t3", "t1", DropBefore, false, false)
-		if !st.ReorderSidebarThread("cap-2", "cap-1", DropBefore, true, false) {
+		st.ReorderSidebarThread(nil, "t3", "t1", DropBefore, false, false)
+		if !st.ReorderSidebarThread(nil, "cap-2", "cap-1", DropBefore, true, false) {
 			t.Fatal("captain reorder reported no change")
 		}
 		order := st.Preferences.SidebarThreadOrder
@@ -146,7 +165,7 @@ func TestAppStateReorderSidebarThread(t *testing.T) {
 		if got := idsOf(ApplySidebarThreadOrder(st.Captains, order)); !slices.Equal(got, []string{"cap-2", "cap-1"}) {
 			t.Fatalf("captains = %v", got)
 		}
-		if st.ReorderSidebarThread("cap-1", "t1", DropBefore, true, false) || st.ReorderSidebarThread("t1", "cap-1", DropBefore, false, false) {
+		if st.ReorderSidebarThread(nil, "cap-1", "t1", DropBefore, true, false) || st.ReorderSidebarThread(nil, "t1", "cap-1", DropBefore, false, false) {
 			t.Fatal("a drag across captains and threads changed the order")
 		}
 	})
@@ -154,11 +173,11 @@ func TestAppStateReorderSidebarThread(t *testing.T) {
 	t.Run("archived and pending are never ranked", func(t *testing.T) {
 		st := newState()
 		st.Preferences.SidebarThreadOrder = []string{"t-arch", "t2"}
-		if st.ReorderSidebarThread("pending-1", "t1", DropBefore, false, false) {
+		if st.ReorderSidebarThread(nil, "pending-1", "t1", DropBefore, false, false) {
 			t.Fatal("a pending launch was reordered")
 		}
 		// Live order is t1, t3 (unranked) then t2.
-		st.ReorderSidebarThread("t1", "t3", DropAfter, false, false)
+		st.ReorderSidebarThread(nil, "t1", "t3", DropAfter, false, false)
 		want := []string{"t3", "t1", "t2"}
 		if got := st.Preferences.SidebarThreadOrder; !slices.Equal(got, want) {
 			t.Fatalf("order = %v, want %v", got, want)
@@ -167,16 +186,78 @@ func TestAppStateReorderSidebarThread(t *testing.T) {
 
 	t.Run("forceRank ranks an unmoved drop", func(t *testing.T) {
 		st := newState()
-		if st.ReorderSidebarThread("t1", "t2", DropBefore, false, false) {
+		if st.ReorderSidebarThread(nil, "t1", "t2", DropBefore, false, false) {
 			t.Fatal("unforced no-op changed the order")
 		}
-		if !st.ReorderSidebarThread("t1", "t2", DropBefore, false, true) {
+		if !st.ReorderSidebarThread(nil, "t1", "t2", DropBefore, false, true) {
 			t.Fatal("forced drop reported no change")
 		}
 		if got := st.Preferences.SidebarThreadOrder; !slices.Equal(got, []string{"t1", "t2", "t3"}) {
-			t.Fatalf("order = %v", got)
+			t.Fatalf("order = %v, want [t1 t2 t3]", got)
 		}
 	})
+}
+
+type blockingPrefsBackend struct {
+	BaseBackend
+	mu        sync.Mutex
+	inFlight  int
+	maxFlight int
+	saved     [][]string
+	firstGate chan struct{}
+	firstHit  chan struct{}
+	done      chan struct{}
+	wantCalls int
+}
+
+func (b *blockingPrefsBackend) UpdateSettings(_ context.Context, p protocol.AppPreferences) (protocol.AppPreferences, error) {
+	b.mu.Lock()
+	b.inFlight++
+	if b.inFlight > b.maxFlight {
+		b.maxFlight = b.inFlight
+	}
+	callIdx := len(b.saved)
+	b.mu.Unlock()
+
+	if callIdx == 0 {
+		close(b.firstHit)
+		<-b.firstGate
+	}
+
+	b.mu.Lock()
+	b.saved = append(b.saved, slices.Clone(p.SidebarThreadOrder))
+	b.inFlight--
+	if len(b.saved) == b.wantCalls {
+		close(b.done)
+	}
+	b.mu.Unlock()
+	return p, nil
+}
+
+func TestEnqueuePreferencesSaveSerializesAndCoalesces(t *testing.T) {
+	be := &blockingPrefsBackend{
+		firstGate: make(chan struct{}),
+		firstHit:  make(chan struct{}),
+		done:      make(chan struct{}),
+		wantCalls: 2,
+	}
+	st := &AppState{Backend: be}
+
+	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"first"}})
+	<-be.firstHit
+	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"middle"}})
+	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"latest"}})
+	close(be.firstGate)
+	<-be.done
+
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if be.maxFlight != 1 {
+		t.Fatalf("max concurrent UpdateSettings calls = %d, want 1", be.maxFlight)
+	}
+	if len(be.saved) != 2 || !slices.Equal(be.saved[0], []string{"first"}) || !slices.Equal(be.saved[1], []string{"latest"}) {
+		t.Fatalf("saved sequence = %v, want [[first] [latest]]", be.saved)
+	}
 }
 
 func TestSidebarThreadOrderJSON(t *testing.T) {

@@ -2,6 +2,8 @@ package shell
 
 import (
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -50,6 +52,46 @@ func dropEdgeForPoint(row ui.Element, at ui.Point) state.ThreadDropEdge {
 	return state.DropAfter
 }
 
+// reorderGroupIDs returns the unfiltered display order of target's group so
+// reordering ranks only that group while preserving hidden siblings when a
+// sidebar filter is active.
+func reorderGroupIDs(st *state.AppState, target sidebarReorderTarget, now time.Time) []string {
+	if st == nil || strings.TrimSpace(st.Sidebar.ThreadFilter) == "" {
+		return target.groupIDs
+	}
+	if target.isCaptain {
+		visible := make([]protocol.Thread, 0, len(st.Captains))
+		for _, capThread := range st.Captains {
+			if !capThread.Archived {
+				visible = append(visible, capThread)
+			}
+		}
+		return threadIDsOf(state.ApplySidebarThreadOrder(visible, st.Preferences.SidebarThreadOrder))
+	}
+	all := make([]protocol.Thread, 0, len(st.Threads))
+	for _, th := range st.Threads {
+		if !th.Archived && th.Kind != protocol.ThreadKindCaptain {
+			all = append(all, th)
+		}
+	}
+	all = state.ApplySidebarThreadOrder(all, st.Preferences.SidebarThreadOrder)
+	if st.Sidebar.Mode == state.SidebarModeActivity {
+		buckets := collectActivityBucketsAt(st, nil, all, now)
+		for _, spec := range append(slices.Clone(activitySections), activitySettledSection) {
+			if spec.key == target.groupKey {
+				return threadIDsOf(buckets[spec.cat])
+			}
+		}
+		return target.groupIDs
+	}
+	for _, g := range sidebarGroupedThreads(st, all) {
+		if g.key == target.groupKey {
+			return threadIDsOf(g.threads)
+		}
+	}
+	return target.groupIDs
+}
+
 // attachSidebarReorderTarget makes row take dragged sidebar threads and
 // move them before or after target, drawing an insertion line at that edge
 // while one is over it.
@@ -57,14 +99,35 @@ func attachSidebarReorderTarget(st *state.AppState, row ui.Element, target sideb
 	if state.IsPendingLaunchID(target.threadID) {
 		return
 	}
-	edge := state.DropNone
-	setEdge := func(next state.ThreadDropEdge) {
-		if next != edge {
-			edge = next
+	var (
+		hoverActive bool
+		hoverDrag   DragSidebarThread
+		hoverAt     ui.Point
+		paintedEdge state.ThreadDropEdge
+	)
+	edgeAt := func(drag DragSidebarThread, at ui.Point) state.ThreadDropEdge {
+		edge := dropEdgeForPoint(row, at)
+		if !target.canAccept(drag, edge) {
+			return state.DropNone
+		}
+		return edge
+	}
+	clearHover := func() {
+		hoverActive = false
+		if paintedEdge != state.DropNone {
+			paintedEdge = state.DropNone
 			row.Repaint()
 		}
 	}
 	row.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+		if !hoverActive {
+			paintedEdge = state.DropNone
+			return
+		}
+		// Compute against live geometry each paint so auto-scroll never shows a
+		// stale edge while the pointer stands still.
+		edge := edgeAt(hoverDrag, hoverAt)
+		paintedEdge = edge
 		if edge == state.DropNone {
 			return
 		}
@@ -77,27 +140,30 @@ func attachSidebarReorderTarget(st *state.AppState, row ui.Element, target sideb
 		pt.Fill(ui.Rect{X: r.X + 4, Y: y - 1, W: 4, H: 4}, accent, 2)
 	})
 	row.OnDragMove(func(drag DragSidebarThread, at ui.Point) {
-		next := dropEdgeForPoint(row, at)
-		if !target.canAccept(drag, next) {
-			next = state.DropNone
+		hoverActive = true
+		hoverDrag = drag
+		hoverAt = at
+		if next := edgeAt(drag, at); next != paintedEdge {
+			row.Repaint()
 		}
-		setEdge(next)
 	})
 	row.OnDragOver(func(_ DragSidebarThread, over bool) {
 		if !over {
-			setEdge(state.DropNone)
+			clearHover()
 		}
 	})
 	row.OnDrop(func(drag DragSidebarThread, at ui.Point) {
-		setEdge(state.DropNone)
+		clearHover()
 		dropEdge := dropEdgeForPoint(row, at)
-		accepted := target.canAccept(drag, dropEdge)
-		// A row of a folder files what drops on it, as the folder does.
-		filing := target.crossGroup && drag.FolderID != target.folderID
+		if !target.canAccept(drag, dropEdge) {
+			return
+		}
+		filing := target.crossGroup && !drag.IsCaptain && drag.FolderID != target.folderID
 		if filing {
 			moveThreadToFolder(st, drag.ThreadID, target.folderID)
 		}
-		if accepted && st.ReorderSidebarThread(drag.ThreadID, target.threadID, dropEdge, target.isCaptain, filing) {
+		groupIDs := reorderGroupIDs(st, target, time.Now())
+		if st.ReorderSidebarThread(groupIDs, drag.ThreadID, target.threadID, dropEdge, target.isCaptain, filing) {
 			persistShellLayoutPrefs(st)
 		}
 	})

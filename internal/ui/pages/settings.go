@@ -470,11 +470,7 @@ func settingRowCard(key, title, desc, keywords string, searchQuery func() string
 func persistPrefs(st *state.AppState) {
 	st.ApplyPreferences(st.Preferences)
 	st.Touch(state.DomainData)
-	prefs := st.Preferences
-	runRPC(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	}, nil)
+	st.SavePreferences(st.Preferences)
 }
 
 func ensureBoolPref(ptr **bool, defaultVal bool) *bool {
