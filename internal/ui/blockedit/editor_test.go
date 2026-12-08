@@ -1,6 +1,7 @@
 package blockedit
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -204,4 +205,46 @@ func typeKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key, text string) {
 		tt.Type(text)
 	}
 	tt.KeyRelease(mods, key)
+}
+
+// The editor keeps from rich text only the formatting keys rich text
+// binds on this platform; the others go on to the window untouched.
+func TestEditorKeepsOnlyRichTextFormattingKeys(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("rich text's table here is the Mac's")
+	}
+	d := New("x")
+	var window []string
+	tt := ui.NewTester(macRoot(func() {
+		Editor(d, Options{Label: "Draft", WindowKey: func(k ui.Key, m ui.Modifiers) {
+			window = append(window, ui.ShortcutText(m, k))
+		}})
+	}), 600, 400)
+	if err := tt.Click("Draft"); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []struct {
+		mods ui.Modifiers
+		key  ui.Key
+		kept bool
+	}{
+		{ui.Cmd, ui.KeyB, true}, {ui.Cmd, ui.KeyBracketLeft, true}, {ui.Cmd | ui.Shift, ui.KeyBackslash, true},
+		{ui.Cmd | ui.Alt, ui.Key1, true}, {ui.Cmd | ui.Shift, ui.KeyL, true},
+		{ui.Cmd, ui.KeyL, false}, {ui.Cmd, ui.KeyR, false}, {ui.Cmd | ui.Shift, ui.KeyE, false},
+		{ui.Cmd | ui.Alt, ui.Key7, false}, {ui.Cmd | ui.Alt, ui.Key9, false},
+	} {
+		keyLeft = false
+		window = nil
+		tt.Key(k.mods, k.key)
+		name := ui.ShortcutText(k.mods, k.key)
+		if k.kept && (keyLeft || len(window) != 1) {
+			t.Errorf("%s: left %v, passed to the window %q; want kept and passed", name, keyLeft, window)
+		}
+		if !k.kept && (!keyLeft || len(window) != 0) {
+			t.Errorf("%s: left %v, passed to the window %q; want left untouched", name, keyLeft, window)
+		}
+	}
+	if got := d.Markdown(); got != "x" {
+		t.Fatalf("formatting keys changed the draft: %q", got)
+	}
 }

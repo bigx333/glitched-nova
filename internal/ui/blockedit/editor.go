@@ -1,6 +1,8 @@
 package blockedit
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 )
@@ -86,21 +88,29 @@ func Editor(d *Doc, o Options) ui.Element {
 }
 
 // formatShortcut reports whether a key is one of richtext's formatting
-// shortcuts, which a draft of prose and code has no use for.
+// shortcuts, which a draft of prose and code has no use for: richtext's
+// own table (richtext/input.go shortcut), as it differs on a Mac.
 func formatShortcut(key ui.Key, mods ui.Modifiers) bool {
+	mac := runtime.GOOS == "darwin" || runtime.GOOS == "ios"
 	switch mods {
 	case ui.Cmd:
 		switch key {
-		case ui.KeyB, ui.KeyI, ui.KeyU, ui.KeyK, ui.KeyE, ui.KeyL, ui.KeyR, ui.KeyBracketLeft, ui.KeyBracketRight:
+		case ui.KeyB, ui.KeyI, ui.KeyU, ui.KeyK, ui.KeyE, ui.KeyBracketLeft, ui.KeyBracketRight:
 			return true
+		case ui.KeyL, ui.KeyR:
+			return !mac
 		}
 	case ui.Cmd | ui.Shift:
 		switch key {
-		case ui.KeyX, ui.Key7, ui.Key8, ui.KeyL, ui.KeyE, ui.KeyBracketLeft, ui.KeyBracketRight, ui.KeyBackslash:
+		case ui.KeyX, ui.Key7, ui.Key8, ui.KeyL:
 			return true
+		case ui.KeyBracketLeft, ui.KeyBracketRight, ui.KeyBackslash:
+			return mac
+		case ui.KeyE:
+			return !mac
 		}
 	case ui.Cmd | ui.Alt:
-		return key >= ui.Key0 && key <= ui.Key9
+		return key >= ui.Key0 && key <= ui.Key6
 	}
 	return false
 }

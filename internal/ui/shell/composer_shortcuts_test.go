@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -48,5 +49,24 @@ func TestGlobalShortcutsWorkFromFocusedComposer(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyI)
 	if st.Sidebar.Open == open {
 		t.Fatal("rebound Cmd+I from the composer didn't toggle the sidebar")
+	}
+}
+
+// A binding on a key that types, with no Cmd, Ctrl or Super, would take
+// the key from every text field (on macOS a key a shortcut takes types
+// nothing): such a rebind is ignored for the action's default. Keys that
+// type nothing may go bare.
+func TestTypingKeyRebindsAreIgnored(t *testing.T) {
+	st := seedTestState()
+	for _, keys := range []string{"K", "Shift+K", "Alt+K", "⇧⌥1", "Space", "Shift+/"} {
+		st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: "sidebar.toggle", Keys: keys}}
+		mods, key, ok := shell.ResolveShortcut(st, "sidebar.toggle")
+		if !ok || mods != ui.Cmd || key != ui.KeyB {
+			t.Errorf("rebind %q resolved to %v+%v (%v), want the default Cmd+B", keys, mods, key, ok)
+		}
+	}
+	st.Preferences.Shortcuts = []protocol.ShortcutBinding{{Action: "sidebar.toggle", Keys: "F5"}}
+	if mods, key, ok := shell.ResolveShortcut(st, "sidebar.toggle"); !ok || mods != 0 || key != ui.KeyF5 {
+		t.Errorf("rebind F5 resolved to %v+%v (%v)", mods, key, ok)
 	}
 }
