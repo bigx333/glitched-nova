@@ -135,6 +135,14 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Folders = nil
 	s.Tags = nil
 	s.Captains = nil
+	s.CaptainRosters = nil
+	s.rosterApplied = nil
+	s.rosterListed = nil
+	s.rosterFloor = s.rosterGen.Load()
+	s.hubEpoch.Add(1)
+	s.rosterMaxGen = s.rosterFloor
+	s.requestsChangedAt = nil
+	s.lastSnapshotGen = s.requestSnapshotGen.Load()
 	s.Issues = nil
 	s.IssueStates = nil
 	s.IssueLabels = nil
@@ -162,7 +170,6 @@ func (s *AppState) ResetForHubSwitch() {
 	s.resetRateLimits()
 	s.resetRenames()
 	s.pendingChatQuotes = nil
-	s.hubEpoch++
 	s.ProvidersLoaded = false
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
@@ -222,10 +229,10 @@ func (s *AppState) RefreshHubs() {
 }
 
 // HubEpoch counts hub switches, so work begun under one hub can tell the
-// hub changed before it finished.
-func (s *AppState) HubEpoch() int {
+// hub changed before it finished. Safe from any goroutine.
+func (s *AppState) HubEpoch() uint64 {
 	if s == nil {
 		return 0
 	}
-	return s.hubEpoch
+	return s.hubEpoch.Load()
 }

@@ -1033,9 +1033,10 @@ func resolveRuntimeRequest(
 		}
 	}
 	st.ActiveRequests[threadID] = reqs
+	st.NoteRequestsChanged(threadID)
 
-	if th, ok := st.FindThread(threadID); ok {
-		hasPending := len(st.PendingRequestsFor(threadID)) > 0
+	hasPending := len(st.PendingRequestsFor(threadID)) > 0
+	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
 		th.NeedsAttention = hasPending
 		if !hasPending {
 			th.AttentionReason = ""
@@ -1047,7 +1048,7 @@ func resolveRuntimeRequest(
 				}
 			}
 		}
-	}
+	})
 	st.Touch(state.DomainData, state.DomainThreads)
 
 	params := protocol.RequestResolveParams{

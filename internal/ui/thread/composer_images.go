@@ -141,7 +141,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 type queuedUpload struct {
 	threadID string
 	path     string
-	hubEpoch int
+	hubEpoch uint64
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {

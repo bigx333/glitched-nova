@@ -847,6 +847,9 @@ type RequestListParams struct {
 
 type RequestListResult struct {
 	Requests []RuntimeRequest `json:"requests"`
+	// FailedHostIDs lists remote hosts a hub-wide list could not ask
+	// (offline or erroring); Requests holds nothing for their threads.
+	FailedHostIDs []string `json:"failedHostIds,omitempty"`
 }
 
 type RequestCreateParams struct {
