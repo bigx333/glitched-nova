@@ -537,6 +537,20 @@ func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	return count
 }
 
+// ActiveTurnContext returns the run and assistant message IDs of threadID's
+// in-flight turn, or empty strings when it has none.
+func (e *Engine) ActiveTurnContext(threadID string) (runID, messageID string) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return "", ""
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.activeRunID, as.activeMessageID
+}
+
 // RecoveryReport summarizes actions taken by RecoverOnBoot.
 type RecoveryReport struct {
 	AbortedRuns     int64
@@ -5299,6 +5313,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `issue_list`, `issue_create`, `issue_update`, `issue_comment`, `pr_list`, `pr_overview`, `pr_checks`, `pr_comments`, `pr_comment`, `automation_list`, `automation_create` (defaults `enabled: false` for human approval), `automation_update`, `automation_trigger`.\n")
 	b.WriteString("- **Threads, Subagents, & Wait:** `subagent_list`, `subagent_create` (optional `host_id` to run on a remote machine or sandbox), `subagent_stop`, `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`, `provider_capabilities`, `pstack_status`.\n")
+	b.WriteString("- **Reply Actions:** Use `reply_actions` (`actions: [{ label, prompt, target: \"thread\" | \"subagent\", model?, cwd? }]`) to attach 1 to 4 concrete, self-contained next-step buttons to your reply when helpful. Pick `target: \"subagent\"` when the result should come back to this conversation so you can carry on with it. Pick `target: \"thread\"` when it is an independent piece of work the user may want to follow on its own. Write each `prompt` as a complete, self-contained brief; nothing runs until the user clicks a button.\n")
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_create` or `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
 	return b.String()

@@ -190,6 +190,13 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodMessageInterruptSteer:
 		return s.handleMessageRPC(ctx, req)
 
+	case protocol.MethodReplyActionCreate:
+		return s.handleReplyActionCreate(ctx, req)
+	case protocol.MethodReplyActionList:
+		return s.handleReplyActionList(ctx, req)
+	case protocol.MethodReplyActionPress:
+		return s.handleReplyActionPress(ctx, req)
+
 	// --- 6. request.* ---
 	case protocol.MethodRequestList,
 		protocol.MethodRequestGet,

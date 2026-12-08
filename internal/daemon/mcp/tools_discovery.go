@@ -35,6 +35,7 @@ var eagerCoreTools = map[string]bool{
 	"thread_read_item":    true,
 	"thread_get":          true,
 	"html_render":         true,
+	"reply_actions":       true,
 }
 
 // eagerCaptainTools are additionally returned by tools/list when the calling
@@ -110,6 +111,7 @@ var toolCategories = map[string][]string{
 	"thread_rename":    {"threads"},
 	"thread_archive":   {"threads"},
 	"clarify_questions": {"threads"},
+	"reply_actions":    {"threads", "subagent"},
 	"wait":             {"threads", "crew", "subagent"},
 
 	// Captain / Crew / Subagents

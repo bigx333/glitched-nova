@@ -317,6 +317,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"todos_set",
 		"clarify_questions",
 		"thread_get",
+		"reply_actions",
 		"request_credentials",
 		"thread_read_item",
 		"html_render",
@@ -406,6 +407,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"automation_update",
 		"automation_trigger",
 		"memory_supersede",
+		"reply_actions",
 		"host_list",
 		"sandbox_providers",
 		"sandbox_list",
@@ -419,8 +421,8 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"pstack_status",
 		"pool_status",
 	}
-	if len(expectedTools) != 61 {
-		t.Fatalf("expectedTools count = %d, want 61", len(expectedTools))
+	if len(expectedTools) != 62 {
+		t.Fatalf("expectedTools count = %d, want 62", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -508,6 +510,11 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		{"automation_create", map[string]any{"name": "n", "prompt": "p", "permission_mode": "root"}},
 		{"automation_update", map[string]any{"id": "auto_1", "permission_mode": "root"}},
 		{"memory_supersede", map[string]any{"id": "mem_1"}},
+		{"reply_actions", map[string]any{}},
+		{"reply_actions", map[string]any{"actions": []any{}}},
+		{"reply_actions", map[string]any{"actions": []map[string]any{{"label": "Go", "prompt": "Do it", "target": "captain"}}}},
+		{"reply_actions", map[string]any{"actions": []map[string]any{{"label": "Go", "target": "thread"}}}},
+		{"reply_actions", map[string]any{"actions": []map[string]any{{"prompt": "Do it", "target": "subagent"}}}},
 		{"host_list", map[string]any{"kind": "bogus"}},
 		{"sandbox_list", map[string]any{"provider_id": "bogus"}},
 		{"sandbox_create", map[string]any{}},
