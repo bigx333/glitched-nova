@@ -659,7 +659,7 @@ func (m *Manager) noteArchived(st *state.AppState, tabs []*browserTab) {
 			}
 			for _, t := range tabs {
 				if t.threadID == bt.threadID && t.detached {
-					m.closeKey(t.key, true)
+					m.closeKey(t.key)
 				}
 			}
 		}
@@ -680,7 +680,7 @@ func (m *Manager) reapDetached() (left bool) {
 			left = true
 			continue
 		}
-		m.closeKey(bt.key, true)
+		m.closeKey(bt.key)
 	}
 	return left
 }
@@ -697,7 +697,7 @@ func (m *Manager) ForgetBrowserThread(threadID string) {
 	tabs, _ := m.browserTabsSnapshot()
 	for _, bt := range tabs {
 		if threadID == "" || bt.threadID == threadID {
-			m.closeKey(bt.key, true)
+			m.closeKey(bt.key)
 		}
 	}
 }
@@ -791,10 +791,11 @@ func (m *Manager) BrowserToggle(st *state.AppState, threadID string) (state.Brow
 // openFloatingBrowser opens a new page for threadID, the user's, in its
 // floating browser, at the page a new Browser pane opens at, its address
 // field focused. The thread's agent uses it next (AgentBrowser.callerTab).
-// Where no page can be made it leaves no tab, and returns nil. On the
-// view's thread.
+// Where no page can be made it says why in a toast, leaves no tab and the
+// active one as it was, and returns nil. On the view's thread.
 func (m *Manager) openFloatingBrowser(st *state.AppState, threadID string) *browserTab {
 	m.mu.Lock()
+	prevActive := m.activeBrowserID
 	m.nextBrowserTabID++
 	id := m.nextBrowserTabID
 	tabID := fmt.Sprintf("btab-%d", id)
@@ -805,7 +806,13 @@ func (m *Manager) openFloatingBrowser(st *state.AppState, threadID string) *brow
 	m.activeBrowserID = id
 	m.mu.Unlock()
 	if m.ensureBrowserPage(st, bt) == nil {
-		m.closeKey(bt.key, true)
+		m.closeKey(bt.key)
+		m.setActiveBrowserID(prevActive)
+		why := bt.errMsg
+		if why == "" {
+			why = "The page could not be made."
+		}
+		st.PushToast(state.ToastError, "Browser couldn't start", why)
 		return nil
 	}
 	m.bumpFloat()

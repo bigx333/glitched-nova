@@ -47,7 +47,7 @@ type browserTab struct {
 	omniboxInput ui.Element
 
 	// detached: the user closed the tab's pane while an agent leased it,
-	// so the page lives on without one (Manager.closeKey).
+	// so the page lives on without one (Manager.dropKey).
 	detached bool
 	// floatClosed: the user closed the floating browser for this tab; the
 	// agent's next navigation, or the header's toggle, shows it again.
@@ -360,7 +360,7 @@ func (m *Manager) popOutBrowserTab(st *state.AppState, bt *browserTab) {
 			return
 		}
 	}
-	m.closeKey(bt.key, false)
+	m.dropKey(bt.key, false)
 	m.setActiveBrowserID(bt.id)
 	m.bumpFloat()
 }
@@ -377,7 +377,7 @@ func (m *Manager) closeBrowserTab(st *state.AppState, bt *browserTab) {
 			st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID)
 		}
 	}
-	m.closeKey(bt.key, true)
+	m.closeKey(bt.key)
 }
 
 func (m *Manager) isBrowserTabOpen(bt *browserTab) bool {

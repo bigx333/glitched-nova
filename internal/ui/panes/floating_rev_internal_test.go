@@ -1,11 +1,14 @@
 package panes
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/browse"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -51,5 +54,27 @@ func TestQueuedWorkRunsOutsidePaneBody(t *testing.T) {
 	}
 	if w := tt.OwnedWrites(); len(w) > 0 {
 		t.Fatalf("owned writes: %v", w)
+	}
+}
+
+// TestOpenBrowserFailureToastsAndKeepsActiveTab: Open browser where no
+// page can start says why in an error toast, and leaves the tab the agent
+// and the user had active as it was.
+func TestOpenBrowserFailureToastsAndKeepsActiveTab(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+	st := state.NewAppState(nil)
+	first := m.browserTabForPane("th", "tab-1", "http://one.example/")
+	m.browserTabForPane("th", "tab-2", "http://two.example/")
+	m.setActiveBrowserID(first.id)
+	m.SetBrowserOpener(func(string, browse.Events) (browse.Page, error) { return nil, errors.New("no engine") })
+	if bt := m.openFloatingBrowser(st, "th"); bt != nil {
+		t.Fatal("Open browser with no page to make returned a tab")
+	}
+	if got := m.activeBrowserTab(); got != first {
+		t.Fatalf("the active tab is %v after a failed Open browser, want the first (%d)", got, first.id)
+	}
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError || st.Toasts[0].Title != "Browser couldn't start" || !strings.Contains(st.Toasts[0].Body, "no engine") {
+		t.Fatalf("toasts %+v, want one error toast saying the opener's error", st.Toasts)
 	}
 }

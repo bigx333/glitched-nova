@@ -175,12 +175,17 @@ func (m *Manager) getKeeper() pageKeeper {
 // detached instead, and lives on until the lease ends.
 func (m *Manager) ClosePane(threadID, tabID string) {
 	key := paneKey(threadID, tabID)
-	m.closeKey(key, false)
+	m.dropKey(key, false)
 }
 
-// closeKey releases key's pane state. Unless force, a browser page the
+// closeKey releases key's pane state, destroying its browser page.
+func (m *Manager) closeKey(key string) {
+	m.dropKey(key, true)
+}
+
+// dropKey releases key's pane state. Unless force, a browser page the
 // keeper keeps is detached from its pane tab rather than destroyed.
-func (m *Manager) closeKey(key string, force bool) {
+func (m *Manager) dropKey(key string, force bool) {
 	m.mu.Lock()
 	br := m.browsers[key]
 	keeper := m.keeper
@@ -298,7 +303,7 @@ func (m *Manager) PruneThread(threadID string, layout *state.ThreadLayout) {
 	for _, k := range stale {
 		if !seen[k] {
 			seen[k] = true
-			m.closeKey(k, false)
+			m.dropKey(k, false)
 		}
 	}
 }
@@ -361,7 +366,7 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 
 	for _, k := range keys {
-		m.closeKey(k, true)
+		m.closeKey(k)
 	}
 }
 
