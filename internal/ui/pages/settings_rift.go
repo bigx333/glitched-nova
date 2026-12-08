@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -13,6 +14,8 @@ import (
 )
 
 const defaultRiftManualCommand = "npm install -g rift-snapshot"
+
+var enableRiftWorktreesPatch = json.RawMessage(`{"useRiftWorktrees":true}`)
 
 type riftInstallPhase int
 
@@ -121,26 +124,16 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 	backend := st.Backend
 	ss.riftReqSeq++
 	seq := ss.riftReqSeq
-	shouldEnable := !st.Preferences.UseRiftWorktrees
-	nextPrefs := st.Preferences
-	nextPrefs.UseRiftWorktrees = true
 
 	ss.setRiftInstall(riftInstallState{HubID: hubID, Phase: riftInstallRunning, ManualCommand: cur.ManualCommand})
-	var (
-		res          protocol.WorktreeInstallRiftResult
-		updatedPrefs protocol.AppPreferences
-		enableErr    error
-	)
+	var res protocol.WorktreeInstallRiftResult
 	runRPCWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		if err := backend.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res); err != nil {
-			return err
-		}
-		if res.Installed && shouldEnable {
-			updatedPrefs, enableErr = backend.UpdateSettings(ctx, nextPrefs)
-		}
-		return nil
+		return backend.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res)
 	}, func(err error) {
 		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
+			if ss.RiftInstall.HubID == hubID && ss.riftReqSeq == seq {
+				ss.setRiftInstall(riftInstallState{})
+			}
 			return
 		}
 		if err != nil {
@@ -156,35 +149,50 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 		} else {
 			refreshRiftDaemonInfo(st, ss, false)
 		}
-		enabled := st.Preferences.UseRiftWorktrees
-		if res.Installed && shouldEnable && enableErr == nil {
-			st.ApplyPreferences(updatedPrefs)
-			enabled = st.Preferences.UseRiftWorktrees
-		}
-		title := "Rift installed"
-		if res.AlreadyExists {
-			title = "Rift detected"
-		}
-		var body string
-		switch {
-		case res.Installed && shouldEnable && enableErr != nil:
-			if res.Version != "" {
-				body = "Installed rift " + res.Version + ", but could not enable Rift worktrees: " + enableErr.Error()
-			} else {
-				body = "Rift is available, but could not enable Rift worktrees: " + enableErr.Error()
-			}
-		case enabled && res.Version != "":
-			body = "Installed rift " + res.Version + ". Rift worktrees are enabled."
-		case enabled:
-			body = "Rift worktrees are enabled."
-		case res.Version != "":
-			body = "Installed rift " + res.Version + "."
-		default:
-			body = "The rift CLI is ready for worktrees."
-		}
-		st.PushToast(state.ToastSuccess, title, body)
 		st.Touch(state.DomainData)
+		if !res.Installed || st.Preferences.UseRiftWorktrees {
+			pushRiftInstallToast(st, res, st.Preferences.UseRiftWorktrees, nil)
+			return
+		}
+		var updated protocol.AppPreferences
+		runRPC(st, func(ctx context.Context) error {
+			return backend.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: enableRiftWorktreesPatch}, &updated)
+		}, func(enableErr error) {
+			if st.ActiveHub.ID != hubID || st.Backend != backend {
+				return
+			}
+			enabled := st.Preferences.UseRiftWorktrees
+			if enableErr == nil {
+				st.Preferences.UseRiftWorktrees = true
+				enabled = true
+				st.Touch(state.DomainData)
+			}
+			pushRiftInstallToast(st, res, enabled, enableErr)
+		})
 	})
+}
+
+func pushRiftInstallToast(st *state.AppState, res protocol.WorktreeInstallRiftResult, enabled bool, enableErr error) {
+	title := "Rift installed"
+	if res.AlreadyExists {
+		title = "Rift detected"
+	}
+	var body string
+	switch {
+	case enableErr != nil && res.Version != "":
+		body = "Installed rift " + res.Version + ", but could not enable Rift worktrees: " + enableErr.Error()
+	case enableErr != nil:
+		body = "Rift is available, but could not enable Rift worktrees: " + enableErr.Error()
+	case enabled && res.Version != "":
+		body = "Installed rift " + res.Version + ". Rift worktrees are enabled."
+	case enabled:
+		body = "Rift worktrees are enabled."
+	case res.Version != "":
+		body = "Installed rift " + res.Version + "."
+	default:
+		body = "The rift CLI is ready for worktrees."
+	}
+	st.PushToast(state.ToastSuccess, title, body)
 }
 
 func recheckRiftCLI(st *state.AppState, ss *settingsPageState) {
@@ -217,6 +225,9 @@ func refreshRiftDaemonInfo(st *state.AppState, ss *settingsPageState, toast bool
 		return backend.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
 	}, func(err error) {
 		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
+			if ss.RiftInstall.HubID == hubID && ss.riftReqSeq == seq {
+				ss.setRiftInstall(riftInstallState{})
+			}
 			return
 		}
 		next := riftInstallState{HubID: hubID, ManualCommand: cur.ManualCommand}

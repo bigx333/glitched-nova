@@ -470,6 +470,16 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			b.onRiftCall(method)
 		}
 		return decodeInto(b.daemonInfo, result)
+	case protocol.MethodSettingsUpdate:
+		if b.updateSettingsErr != nil {
+			return b.updateSettingsErr
+		}
+		p, _ := params.(protocol.SettingsUpdateParams)
+		var patched protocol.AppPreferences
+		if len(p.Patch) > 0 {
+			_ = json.Unmarshal(p.Patch, &patched)
+		}
+		return decodeInto(patched, result)
 
 	case protocol.MethodSkillToggle:
 		p, _ := params.(protocol.SkillToggleParams)
@@ -3595,10 +3605,15 @@ func TestSettingsRiftInstallWorkflow(t *testing.T) {
 		t.Fatalf("last toast = %q, want Rift not found", got)
 	}
 
-	// A successful retry flips availability, enables Rift worktrees and hides the well.
+	// A successful retry flips availability, patches only useRiftWorktrees, and hides the well.
 	bk.riftInstallErr = nil
 	bk.riftInstall = protocol.WorktreeInstallRiftResult{Installed: true, Version: "v0.4.2", BinaryPath: "/data/bin/rift", Method: "github-release", ManualCommand: "npm install -g rift-snapshot"}
-	before := len(bk.updateSettings)
+	bk.onRiftCall = func(method string) {
+		if method == protocol.MethodWorktreeInstallRift {
+			st.Preferences.WorktreeFolder = "/custom/worktrees"
+		}
+	}
+	beforeCalls := len(bk.callsFor(protocol.MethodSettingsUpdate))
 	if err := tt.Click("Retry install"); err != nil {
 		t.Fatalf("click Retry install: %v", err)
 	}
@@ -3606,11 +3621,16 @@ func TestSettingsRiftInstallWorkflow(t *testing.T) {
 	if !st.DaemonInfo.RiftAvailable || st.DaemonInfo.Version != "1.2.3" {
 		t.Fatalf("DaemonInfo = %+v, want RiftAvailable with version kept", st.DaemonInfo)
 	}
-	if !st.Preferences.UseRiftWorktrees {
-		t.Fatal("expected UseRiftWorktrees auto-enabled after install")
+	if !st.Preferences.UseRiftWorktrees || st.Preferences.WorktreeFolder != "/custom/worktrees" {
+		t.Fatalf("prefs = %+v, want UseRiftWorktrees=true and preserved WorktreeFolder", st.Preferences)
 	}
-	if len(bk.updateSettings) <= before || !bk.updateSettings[len(bk.updateSettings)-1].UseRiftWorktrees {
-		t.Fatalf("expected UpdateSettings persisting UseRiftWorktrees=true, got %d calls", len(bk.updateSettings)-before)
+	patchCalls := bk.callsFor(protocol.MethodSettingsUpdate)
+	if len(patchCalls) != beforeCalls+1 {
+		t.Fatalf("expected 1 settings.update patch call, got %d", len(patchCalls)-beforeCalls)
+	}
+	patchParams, ok := patchCalls[len(patchCalls)-1].Params.(protocol.SettingsUpdateParams)
+	if !ok || string(patchParams.Patch) != `{"useRiftWorktrees":true}` {
+		t.Fatalf("settings.update params = %#v, want single-field useRiftWorktrees patch", patchCalls[len(patchCalls)-1].Params)
 	}
 	if got := lastToastTitle(st); got != "Rift installed" {
 		t.Fatalf("last toast = %q, want Rift installed", got)
@@ -3699,6 +3719,18 @@ func TestSettingsRiftInstallRespectsHubSwitchAndPrefsWriteError(t *testing.T) {
 	tt2.Frame()
 	if st2.DaemonInfo.Version != "hub-b" || st2.DaemonInfo.RiftAvailable || st2.Preferences.UseRiftWorktrees {
 		t.Fatalf("stale install mutated new hub: daemon=%+v useRift=%v", st2.DaemonInfo, st2.Preferences.UseRiftWorktrees)
+	}
+	if len(bk2.callsFor(protocol.MethodSettingsUpdate)) != 0 {
+		t.Fatalf("expected no settings.update after hub switch, got %d", len(bk2.callsFor(protocol.MethodSettingsUpdate)))
+	}
+	// Returning to hub-a must not leave it stuck in busy state.
+	st2.ActiveHub.ID = "hub-a"
+	st2.DaemonInfo = &protocol.DaemonInfo{Version: "hub-a", RiftAvailable: false}
+	bk2.onRiftCall = nil
+	st2.Touch(state.DomainData)
+	tt2.Frame()
+	if !tt2.HasText("Install Rift") || tt2.HasText("Installing…") {
+		t.Fatalf("hub-a stuck busy after discarded reply; texts=%q", tt2.Texts())
 	}
 
 	st2.ActiveHub.ID = "hub-c"
