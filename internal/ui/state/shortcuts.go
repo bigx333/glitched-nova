@@ -224,6 +224,19 @@ func parseKeyToken(tok string) (ui.Key, bool) {
 	return k, ok
 }
 
+// ShortcutReservedForAction reports whether mods+key is reserved by the
+// composer editor itself (bare or Shift editing/control keys like Enter,
+// Shift+Enter, Escape, or Tab) and cannot bind action.
+func ShortcutReservedForAction(action string, mods ui.Modifiers, key ui.Key) bool {
+	if action != ActionComposerSubmitAndNext {
+		return false
+	}
+	if mods&(ui.Cmd|ui.Ctrl|ui.Super|ui.Alt) != 0 {
+		return false
+	}
+	return key < ui.KeyF1 || key > ui.KeyF12
+}
+
 // ResolveShortcut looks up the effective (ui.Modifiers, ui.Key) binding for an
 // action ID by checking st.Preferences.Shortcuts first and falling back to
 // DefaultShortcutBindings when unset or invalid.
@@ -231,7 +244,7 @@ func ResolveShortcut(st *AppState, action string) (ui.Modifiers, ui.Key, bool) {
 	if st != nil {
 		for _, sc := range st.Preferences.Shortcuts {
 			if sc.Action == action {
-				if mods, key, ok := ParseShortcut(sc.Keys); ok && !ShortcutTypesText(mods, key) {
+				if mods, key, ok := ParseShortcut(sc.Keys); ok && !ShortcutTypesText(mods, key) && !ShortcutReservedForAction(action, mods, key) {
 					return mods, key, true
 				}
 				break

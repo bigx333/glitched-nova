@@ -208,3 +208,45 @@ func TestSettingsRebindsSendAndNextThread(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsRefusesComposerReservedRebinds(t *testing.T) {
+	for _, keys := range []string{"Escape", "Enter", "Shift+Enter", "Tab"} {
+		t.Run(keys, func(t *testing.T) {
+			st := state.NewAppState(nil)
+			pg := NewPages()
+			tt := ui.NewTester(func() {
+				theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+				pg.RenderSettings(st, "shortcuts")
+			}, 1024, 900)
+			if err := tt.Click("Search shortcuts..."); err != nil {
+				t.Fatalf("search: %v", err)
+			}
+			tt.Type("Send & Next Thread")
+			if err := tt.Click("Rebind"); err != nil {
+				t.Fatalf("rebind: %v", err)
+			}
+			if err := tt.Click("Keys for Send & Next Thread"); err != nil {
+				t.Fatalf("keys field: %v", err)
+			}
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type(keys)
+			if err := tt.Click("Set"); err != nil {
+				t.Fatalf("set: %v", err)
+			}
+			for _, sc := range st.Preferences.Shortcuts {
+				if sc.Action == state.ActionComposerSubmitAndNext && sc.Keys == keys {
+					t.Fatalf("reserved composer key %q was saved", keys)
+				}
+			}
+			toasted := false
+			for _, to := range st.Toasts {
+				if to.Kind == state.ToastError && strings.Contains(to.Body, "reserved by the composer") {
+					toasted = true
+				}
+			}
+			if !toasted {
+				t.Fatalf("%q: expected reserved-by-composer error toast, got %+v", keys, st.Toasts)
+			}
+		})
+	}
+}

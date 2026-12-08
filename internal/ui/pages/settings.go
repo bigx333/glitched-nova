@@ -1670,7 +1670,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 								// (shell.ResolveShortcut): refused, the row
 								// keeping its binding, the field open to fix it.
 								if trimmed != "" {
-									if reason := shortcutRefusal(trimmed); reason != "" {
+									if reason := shortcutRefusal(act, trimmed); reason != "" {
 										st.PushToast(state.ToastError, "Shortcut not set", reason)
 										return
 									}
@@ -1699,7 +1699,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 							// (from before Settings refused it) shows the
 							// action's default, the saved keys noted.
 							keys, ignored := sc.Keys, ""
-							if shortcutRefusal(sc.Keys) != "" {
+							if shortcutRefusal(act, sc.Keys) != "" {
 								keys, ignored = defaultShortcutKeys(act), sc.Keys
 							}
 							label := sc.Label + ": " + keys
@@ -1726,13 +1726,15 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 // shortcutRefusal says why keys can't bind a shortcut, "" when they can:
 // not a key combination, or a key that types text, which the app ignores
 // (shell.ResolveShortcut).
-func shortcutRefusal(keys string) string {
+func shortcutRefusal(action, keys string) string {
 	mods, key, ok := shell.ParseShortcut(keys)
 	switch {
 	case !ok:
 		return keys + " is not a key combination, as Cmd+K or Ctrl+Shift+P."
 	case shell.ShortcutTypesText(mods, key):
 		return keys + " types text, so it can't be a shortcut: add Cmd or Ctrl."
+	case state.ShortcutReservedForAction(action, mods, key):
+		return keys + " is reserved by the composer: add Cmd, Ctrl, or Alt."
 	}
 	return ""
 }

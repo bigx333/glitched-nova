@@ -25,8 +25,14 @@ func TestSubmitAndNextShortcutResolves(t *testing.T) {
 		{"default", "", ui.Cmd, ui.KeyEnter},
 		{"rebound to Cmd+Shift+Enter", "Cmd+Shift+Enter", ui.Cmd | ui.Shift, ui.KeyEnter},
 		{"rebound to Cmd+Shift+S", "Cmd+Shift+S", ui.Cmd | ui.Shift, ui.KeyS},
+		{"rebound to Alt+Enter", "Alt+Enter", ui.Alt, ui.KeyEnter},
+		{"rebound to F5", "F5", 0, ui.KeyF5},
 		{"unparseable falls back", "Cmd+Foo", ui.Cmd, ui.KeyEnter},
 		{"typing key falls back", "Shift+S", ui.Cmd, ui.KeyEnter},
+		{"bare Escape falls back", "Escape", ui.Cmd, ui.KeyEnter},
+		{"bare Enter falls back", "Enter", ui.Cmd, ui.KeyEnter},
+		{"Shift+Enter falls back", "Shift+Enter", ui.Cmd, ui.KeyEnter},
+		{"bare Tab falls back", "Tab", ui.Cmd, ui.KeyEnter},
 	} {
 		if mods, key, ok := resolve(tc.keys); !ok || mods != tc.mods || key != tc.key {
 			t.Errorf("%s: resolved %v+%v (%v), want %v+%v", tc.name, mods, key, ok, tc.mods, tc.key)
