@@ -140,11 +140,12 @@ func (s *SkillStore) Discover(projectRoot, projectID string) ([]protocol.Skill, 
 }
 
 type skillFrontmatter struct {
-	Name          string   `yaml:"name"`
-	Description   string   `yaml:"description"`
-	Globs         any      `yaml:"globs"`
-	AlwaysApply   *bool    `yaml:"alwaysApply"`
-	AlwaysApplySn *bool    `yaml:"always_apply"`
+	Name                   string `yaml:"name"`
+	Description            string `yaml:"description"`
+	Globs                  any    `yaml:"globs"`
+	AlwaysApply            *bool  `yaml:"alwaysApply"`
+	AlwaysApplySn          *bool  `yaml:"always_apply"`
+	DisableModelInvocation bool   `yaml:"disable-model-invocation"`
 }
 
 // ParseSkillFile reads a SKILL.md file and parses its YAML frontmatter using
@@ -185,16 +186,17 @@ func ParseSkillFile(path, scope, projectID string) (protocol.Skill, error) {
 	sum := sha256.Sum256([]byte(scope + ":" + canon))
 
 	return protocol.Skill{
-		ID:          "skill_" + hex.EncodeToString(sum[:8]),
-		Name:        name,
-		Description: strings.TrimSpace(fm.Description),
-		Scope:       scope,
-		ProjectID:   projectID,
-		SourcePath:  canon,
-		Globs:       globs,
-		AlwaysApply: alwaysApply,
-		Enabled:     true,
-		Content:     strings.TrimSpace(string(body)),
+		ID:                     "skill_" + hex.EncodeToString(sum[:8]),
+		Name:                   name,
+		Description:            strings.TrimSpace(fm.Description),
+		Scope:                  scope,
+		ProjectID:              projectID,
+		SourcePath:             canon,
+		Globs:                  globs,
+		AlwaysApply:            alwaysApply,
+		DisableModelInvocation: fm.DisableModelInvocation,
+		Enabled:                true,
+		Content:                strings.TrimSpace(string(body)),
 	}, nil
 }
 
@@ -214,15 +216,17 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	}
 
 	fmDoc := struct {
-		Name        string   `yaml:"name"`
-		Description string   `yaml:"description,omitempty"`
-		Globs       []string `yaml:"globs,omitempty"`
-		AlwaysApply bool     `yaml:"alwaysApply,omitempty"`
+		Name                   string   `yaml:"name"`
+		Description            string   `yaml:"description,omitempty"`
+		Globs                  []string `yaml:"globs,omitempty"`
+		AlwaysApply            bool     `yaml:"alwaysApply,omitempty"`
+		DisableModelInvocation bool     `yaml:"disable-model-invocation,omitempty"`
 	}{
-		Name:        strings.TrimSpace(skill.Name),
-		Description: strings.TrimSpace(skill.Description),
-		Globs:       skill.Globs,
-		AlwaysApply: skill.AlwaysApply,
+		Name:                   strings.TrimSpace(skill.Name),
+		Description:            strings.TrimSpace(skill.Description),
+		Globs:                  skill.Globs,
+		AlwaysApply:            skill.AlwaysApply,
+		DisableModelInvocation: skill.DisableModelInvocation,
 	}
 	fmBytes, err := yaml.Marshal(&fmDoc)
 	if err != nil {

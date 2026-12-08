@@ -103,6 +103,7 @@ func HomeView(st *state.AppState) ui.Element {
 
 	cs := newHomeComposerState(st)
 	postMountAnnotations(c, st, cs, "")
+	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
 	if cs.Draft.Peek() != "" {
 		c.Post(func() {
 			if cs.TextArea != nil {
@@ -162,6 +163,8 @@ func HomeView(st *state.AppState) ui.Element {
 
 	root.Children(func() {
 		winSize := c.Size()
+		// Drawn last, over the whole view.
+		defer renderThreadDropOverlay("home-link-drop", cs, pFn)
 
 		ui.ScrollView().Key("nova-home-scroll").
 			Style(s.Width(s.Fill), s.Height(s.Fill)).
@@ -350,6 +353,14 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	cs.initSignals()
 	norm := st.NormalizeLaunchHostID(hostID)
 	cs.HostID.Set(norm)
+	if len(cs.LinkedThreads.Peek()) > 0 {
+		cs.LinkedThreads.Update(func(prev []protocol.LinkedThreadRef) []protocol.LinkedThreadRef {
+			return slices.DeleteFunc(slices.Clone(prev), func(r protocol.LinkedThreadRef) bool {
+				_, ok := linkableThread(st, cs, "", r.ThreadID)
+				return !ok
+			})
+		})
+	}
 	cs.WorktreePath.Set("")
 	cs.ShowCustomWorktreeInput.Set(false)
 	cs.UserPickedBranch = false
@@ -1131,9 +1142,13 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	for _, a := range curAtts {
 		attIDs = append(attIDs, a.ID)
 	}
-	title := strings.TrimSpace(prompt)
+	links, body := protocol.SplitMessageLinkedThreads(prompt)
+	title := strings.TrimSpace(body)
 	if len(title) > 56 {
 		title = title[:56] + "…"
+	}
+	if title == "" && len(links) > 0 {
+		title = "Linked: " + linkedThreadTitle(links[0])
 	}
 	if title == "" {
 		title = "New thread"
@@ -1181,6 +1196,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	// Clear Home draft immediately so the user can start other threads if they return.
 	cs.Draft.Set("")
 	cs.Attachments.Set(nil)
+	cs.LinkedThreads.Set(nil)
 
 	snap := homeLaunchSnapshot{
 		Params:          params,

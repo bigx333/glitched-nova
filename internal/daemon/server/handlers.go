@@ -230,6 +230,7 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 	case protocol.MethodProviderList,
 		protocol.MethodProviderProbe,
 		protocol.MethodProviderModels,
+		protocol.MethodProviderCapabilities,
 		protocol.MethodProviderSetModelFlags,
 		protocol.MethodProviderPrewarm,
 		protocol.MethodProviderCheckUpdates,
@@ -359,6 +360,15 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSkillCheckUpdates,
 		protocol.MethodSkillUpdate:
 		return s.handleSkillRPC(ctx, req)
+
+	// --- 22b. pstack.* ---
+	case protocol.MethodPstackStatus,
+		protocol.MethodPstackCheckUpdate,
+		protocol.MethodPstackInstall,
+		protocol.MethodPstackUninstall,
+		protocol.MethodPstackSaveModels,
+		protocol.MethodPstackSetConfig:
+		return s.handlePstackRPC(ctx, req)
 
 	// --- 23. mcp.* ---
 	case protocol.MethodMCPList,
@@ -537,6 +547,9 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		return protocol.ProviderModelsResult{Models: stampModelHostID(models, hosts.LocalHostIDAlias)}, nil
+
+	case protocol.MethodProviderCapabilities:
+		return s.handleProviderCapabilities(ctx, req)
 
 	case protocol.MethodProviderSetModelFlags:
 		p, err := decodeParams[protocol.ProviderSetModelFlagsParams](req.Params)
@@ -717,9 +730,13 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if len(patch) == 0 {
 			patch = req.Params
 		}
+		prevPrefs, _ := s.store.GetPreferences(ctx)
 		prefs, err := s.store.UpdatePreferences(ctx, patch)
 		if err != nil {
 			return nil, err
+		}
+		if prefs.PstackEnabled != prevPrefs.PstackEnabled {
+			s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, "pstack", protocol.HintScopes{})
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
