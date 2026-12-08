@@ -47,6 +47,8 @@ type browserTab struct {
 	navGen       *ui.Signal[uint64]
 	pageGen      *ui.Signal[uint64]
 	omniboxInput ui.Element
+
+	annotation
 }
 
 func (b *browserTab) bumpNav() {
@@ -73,10 +75,12 @@ func newBrowserTab(id int, key, threadID, tabID, u string) *browserTab {
 		urlInput:   ui.NewSignal(u),
 		navGen:     ui.NewSignal(uint64(0)),
 		pageGen:    ui.NewSignal(uint64(0)),
+		annotation: newAnnotation(),
 	}
 }
 
 func (b *browserTab) closePage() {
+	b.stopAnnotating(false)
 	hadPage := b.page != nil
 	if b.page != nil {
 		b.page.Close()
@@ -473,6 +477,7 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 			if !m.isBrowserTabOpen(bt) {
 				return
 			}
+			bt.stopAnnotating(true)
 			m.browserTabNavigated(st, bt, u)
 		},
 		Titled: func(title string) {
@@ -634,6 +639,8 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 				m.navigateBrowserTab(st, br, br.urlInput.Peek())
 			})
 
+			m.annotateButton(st, br, key)
+
 			paneIconButton("br-ext-"+key, "arrow.up.right.square", "Open in System Browser", false).
 				OnClick(func() {
 					if br.url != "" {
@@ -651,11 +658,12 @@ func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.P
 		// Persistent web page container: only remounts when br.page is created or closed.
 		ui.DynamicOn(func() uint64 { return br.pageGen.Get() }, func(_ uint64) {
 			if br.page != nil {
-				ui.Column().Key("br-page-"+key).
+				ui.Column().Key("br-page-"+key).Ref(&br.pageBox).
 					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
 					Children(func() {
 						m.zoomPage(br, 1)
 						br.page.Show().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
+						m.annotatePopover(st, br, key)
 					})
 				return
 			}

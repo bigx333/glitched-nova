@@ -1171,6 +1171,15 @@ type DriveVersion struct {
 // so the largest a client downloads back.
 const MaxAttachmentBytes = 64 << 20 // 64 MiB
 
+// AnnotationMIME types an attachment holding a browser annotation: the JSON
+// of what the user marked on a page and their comment. novad hands its JSON
+// to the agent in the turn's text, so the message shows only what the user
+// typed; clients show it as a card. AnnotationFileSuffix names such files.
+const (
+	AnnotationMIME       = "application/vnd.glitched-nova.annotation+json"
+	AnnotationFileSuffix = ".annotation.json"
+)
+
 // MaxPreviewImagePixels caps the dimensions of an image the desktop app
 // decodes for display: the decoder holds every pixel, so a small but highly
 // compressible file with huge dimensions would allocate gigabytes.

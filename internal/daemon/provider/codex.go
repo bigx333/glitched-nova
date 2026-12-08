@@ -1509,6 +1509,7 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 // buildCodexUserInputs converts a prompt and its attachments into app-server
 // UserInput items, shared by turn/start and turn/steer.
 func buildCodexUserInputs(text string, attachments []TurnAttachment) []map[string]any {
+	text, attachments = inlineAnnotations(text, attachments)
 	inputs := make([]map[string]any, 0, 1+len(attachments))
 	if text != "" || len(attachments) == 0 {
 		inputs = append(inputs, map[string]any{

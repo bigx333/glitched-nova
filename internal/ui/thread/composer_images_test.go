@@ -41,6 +41,13 @@ func testPNG(t *testing.T) []byte {
 // with the given image capability, backed by an upload-capable mock.
 func imageComposerFixture(t *testing.T, images bool) (*state.AppState, *mockUploadBackend, *ui.Tester, string) {
 	t.Helper()
+	return imageComposerFixtureView(t, images, nil, nil)
+}
+
+// imageComposerFixtureView is imageComposerFixture with before run on the
+// state before view, ChatView of the thread when nil, mounts.
+func imageComposerFixtureView(t *testing.T, images bool, before func(st *state.AppState), view func(st *state.AppState)) (*state.AppState, *mockUploadBackend, *ui.Tester, string) {
+	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir()) // pasted images land here
 	ub := &mockUploadBackend{}
 	st := state.NewAppState(ub)
@@ -64,10 +71,16 @@ func imageComposerFixture(t *testing.T, images bool) (*state.AppState, *mockUplo
 		ModelID:      "gpt-5",
 		WorktreePath: dir,
 	})
+	if before != nil {
+		before(st)
+	}
+	if view == nil {
+		view = func(st *state.AppState) { thread.ChatView(st, tid) }
+	}
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
-		thread.ChatView(st, tid)
+		view(st)
 	}, 920, 760)
 	return st, ub, tt, dir
 }

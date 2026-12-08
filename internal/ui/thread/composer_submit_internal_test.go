@@ -13,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -258,5 +259,49 @@ func TestRetryFailedThreadLeavesComposerAttachments(t *testing.T) {
 	}
 	if len(cs.Attachments.Peek()) != 1 {
 		t.Fatalf("the user's staged attachments must stay in the composer, got %d", len(cs.Attachments.Peek()))
+	}
+}
+
+// A card's screenshot, attached while the provider took images, doesn't
+// block a send after a switch to one that doesn't: it's hidden in the card,
+// so the send drops it. A photo the user attached still blocks.
+func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
+	st, cs, _, _ := composerSubmitFixture(t, "enter")
+	var sentAtts [][]composerAttachment
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		renderComposer(st, cs, composerOptions{
+			KeyPrefix: "t",
+			IsHome:    true,
+			OnSubmit:  func(string) { sentAtts = append(sentAtts, cs.Attachments.Peek()) },
+		})
+	}, 900, 500)
+	shot := composerAttachment{ID: "a1", Filename: "browser-annotation-1.png", MimeType: "image/png"}
+	card := composerAttachment{ID: "a2", Filename: "browser-annotation-1" + protocol.AnnotationFileSuffix, MimeType: protocol.AnnotationMIME,
+		Card: &annotate.Card{Comment: "Make it red", Image: "browser-annotation-1.png"}}
+	photo := composerAttachment{ID: "a3", Filename: "photo.png", MimeType: "image/png"}
+
+	cs.Attachments.Set([]composerAttachment{shot, card, photo})
+	cs.ProviderID.Set("textonly")
+	tt.Frame()
+	typeDraft(t, tt, "fix")
+	tt.Key(0, ui.KeyEnter)
+	if len(sentAtts) != 0 || !hasToast(st, "Remove images to send") {
+		t.Fatalf("the user's photo must still block: sent=%v toasts=%+v", sentAtts, st.Toasts)
+	}
+
+	st.Toasts = nil
+	cs.Attachments.Set([]composerAttachment{shot, card})
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	if hasToast(st, "Remove images to send") || len(sentAtts) != 1 {
+		t.Fatalf("a card's hidden screenshot blocked the send: sent=%d toasts=%+v", len(sentAtts), st.Toasts)
+	}
+	if got := sentAtts[0]; len(got) != 1 || got[0].ID != "a2" {
+		t.Fatalf("sent attachments = %+v, want the card's JSON alone", got)
+	}
+	if !hasToast(st, "Screenshot not attached") {
+		t.Fatalf("dropping the screenshot must say so, toasts=%+v", st.Toasts)
 	}
 }

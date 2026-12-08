@@ -1287,6 +1287,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 // text prompt, inline base64 image blocks for supported images under 4 MiB, and
 // local file path references for non-image or oversized attachments.
 func buildClaudeUserContent(input TurnInput) []map[string]any {
+	input.Text, input.Attachments = inlineAnnotations(input.Text, input.Attachments)
 	content := make([]map[string]any, 0, 1+len(input.Attachments))
 	if input.Text != "" {
 		content = append(content, map[string]any{

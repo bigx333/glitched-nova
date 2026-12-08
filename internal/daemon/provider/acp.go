@@ -1755,17 +1755,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 			})
 		}
 	}
-	if input.Text != "" || len(input.Attachments) == 0 {
-		blocks = append(blocks, map[string]any{
-			"type": "text",
-			"text": input.Text,
-		})
-	}
-
-	allowImages := s.supportsImagePrompt()
-	for _, att := range input.Attachments {
-		blocks = append(blocks, buildACPAttachmentBlock(att, allowImages))
-	}
+	blocks = append(blocks, buildACPUserBlocks(input.Text, input.Attachments, s.supportsImagePrompt())...)
 
 	rpcID := s.nextID.Add(1)
 
@@ -1819,6 +1809,23 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 		go func() { _ = s.StopTurn(context.Background()) }()
 	}
 	return nil
+}
+
+// buildACPUserBlocks converts a prompt and its attachments into ACP prompt
+// content blocks.
+func buildACPUserBlocks(text string, attachments []TurnAttachment, allowImages bool) []map[string]any {
+	text, attachments = inlineAnnotations(text, attachments)
+	blocks := make([]map[string]any, 0, 1+len(attachments))
+	if text != "" || len(attachments) == 0 {
+		blocks = append(blocks, map[string]any{
+			"type": "text",
+			"text": text,
+		})
+	}
+	for _, att := range attachments {
+		blocks = append(blocks, buildACPAttachmentBlock(att, allowImages))
+	}
+	return blocks
 }
 
 func buildACPAttachmentBlock(att TurnAttachment, allowImages bool) map[string]any {

@@ -300,6 +300,8 @@ type AppState struct {
 	ActiveHub    HubProfileView
 	SavedHubs    []HubProfileView
 	HubSwitching bool
+	// hubEpoch counts hub switches (HubEpoch).
+	hubEpoch int
 
 	// Synced Domain Caches
 	Projects  []protocol.Project
@@ -323,7 +325,7 @@ type AppState struct {
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
-	pendingChatQuotes       map[string][]string
+	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
 	PreviewURLs             map[string]string
 	Folders                 []protocol.Folder
