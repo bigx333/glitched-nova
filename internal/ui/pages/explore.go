@@ -1502,11 +1502,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 
 func applyThemePreset(st *state.AppState, preset theme.Preset) {
 	st.ApplyThemePreset(preset)
-	prefs := st.Preferences
-	runRPC(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	}, nil)
+	st.SavePreferences(st.Preferences)
 	st.PushToast(state.ToastSuccess, "Theme applied", preset.Name)
 }
 

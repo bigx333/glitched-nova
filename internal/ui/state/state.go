@@ -390,6 +390,9 @@ type AppState struct {
 	Sandboxes               []protocol.SandboxInstance
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
+	prefsSaveMu             sync.Mutex
+	pendingPrefs            *protocol.AppPreferences
+	prefsSaving             bool
 	// OnThreadGone, when set, hears that a thread's client-side resources
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.

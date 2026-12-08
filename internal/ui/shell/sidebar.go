@@ -243,11 +243,7 @@ func persistShellLayoutPrefs(st *state.AppState) {
 	st.Preferences.SidebarLayout = string(st.Sidebar.Mode)
 	st.Preferences.SidebarGroup = string(st.Sidebar.ThreadGrouping)
 	st.Preferences.PagesAtTop = st.Sidebar.NavPosition == state.NavTop
-	prefs := st.Preferences
-	runShellBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	})
+	st.SavePreferences(st.Preferences)
 }
 
 // SettingsRowEntry represents a searchable settings row in SettingsSidebar.
@@ -932,7 +928,7 @@ func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) 
 		}
 		visible = append(visible, capThread)
 	}
-	return visible, total
+	return state.ApplySidebarThreadOrder(visible, st.Preferences.SidebarThreadOrder), total
 }
 
 const captainsGroupKey = "captains"
@@ -963,7 +959,7 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 			// Made once: updates while renaming must not remake the field.
 			ui.Untrack(func() struct{} {
 				if capThread, ok := findCaptain(st, id); ok {
-					renderCaptainRow(st, capThread)
+					renderCaptainRow(st, capThread, nil)
 				}
 				return struct{}{}
 			})
@@ -971,7 +967,8 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 			ui.Dynamic(func() {
 				st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
 				if capThread, ok := findCaptain(st, id); ok {
-					renderCaptainRow(st, capThread)
+					visible, _ := sidebarCaptains(st)
+					renderCaptainRow(st, capThread, threadIDsOf(visible))
 				}
 			})
 		})
@@ -1183,7 +1180,9 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 	})
 }
 
-func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
+// renderCaptainRow renders a Captain row. groupIDs are the visible
+// Captains' IDs; a row being renamed takes no drops.
+func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []string) {
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
@@ -1209,7 +1208,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 				}
 				return 1
 			}))
-	dragSidebarThread(row, capThread.ID, dragging)
+	dragSidebarThread(row, DragSidebarThread{ThreadID: capThread.ID, GroupKey: captainsGroupKey, FolderID: capThread.FolderID, IsCaptain: true}, dragging)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	captainNeedsYou := st.NeedsYou(capThread)
@@ -1294,6 +1293,9 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 	})
 
 	renaming := st.Rename.Editing(captainID, state.RenameSurfaceSidebar)
+	if !renaming {
+		attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: captainID, groupKey: captainsGroupKey, isCaptain: true, groupIDs: groupIDs})
+	}
 	row.Children(func() {
 		// While renaming, a plain row hosts the field so its clicks don't open the thread.
 		var openBtn ui.Element
@@ -1416,7 +1418,7 @@ func filteredSidebarThreads(st *state.AppState) []protocol.Thread {
 		}
 		filtered = append(filtered, th)
 	}
-	return filtered
+	return state.ApplySidebarThreadOrder(filtered, st.Preferences.SidebarThreadOrder)
 }
 
 func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
@@ -1505,13 +1507,14 @@ func renderSidebarAddProjectButton(st *state.AppState) {
 // DragSidebarThread is the drag payload of sidebar thread and captain rows.
 type DragSidebarThread = state.DragSidebarThread
 
-// dragSidebarThread makes row drag threadID to folders and composers, and
-// sets dragging while it does. Pending launches have no thread to drag yet.
-func dragSidebarThread(row ui.Element, threadID string, dragging *ui.Signal[bool]) {
-	if state.IsPendingLaunchID(threadID) {
+// dragSidebarThread makes row drag payload to folders, rows and composers,
+// and sets dragging while it does. Pending launches have no thread to drag
+// yet.
+func dragSidebarThread(row ui.Element, payload DragSidebarThread, dragging *ui.Signal[bool]) {
+	if state.IsPendingLaunchID(payload.ThreadID) {
 		return
 	}
-	row.Drag(DragSidebarThread{ThreadID: threadID}).
+	row.Drag(payload).
 		OnDragging(func(d bool) { dragging.Set(d) })
 }
 
@@ -1615,8 +1618,9 @@ func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, fold
 			theme.Label(theme.Small, "Drop threads here", p.TextFaint).Style(style.Padding(theme.Space4, 10, theme.Space6, 30))
 			return
 		}
+		target := sidebarReorderTarget{groupKey: groupKey, folderID: folderID, crossGroup: true, groupIDs: threadIDsOf(items)}
 		for _, th := range items {
-			renderThreadRow(st, act, th, groupKey)
+			renderThreadRow(st, act, th, target)
 		}
 	})
 }
@@ -1659,8 +1663,9 @@ func renderThreadGroupWithMenu(st *state.AppState, act *sidebarActivityState, gr
 	if collapsed {
 		return
 	}
+	target := sidebarReorderTarget{groupKey: groupKey, groupIDs: threadIDsOf(items)}
 	for _, th := range items {
-		renderThreadRow(st, act, th, groupKey)
+		renderThreadRow(st, act, th, target)
 	}
 }
 
@@ -1735,8 +1740,11 @@ func sidebarDiffStat(ds *protocol.DiffStat) {
 	})
 }
 
-func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.Thread, groupKey string) {
+// renderThreadRow renders th as a row of the group target names.
+func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.Thread, target sidebarReorderTarget) {
 	c := ui.Current()
+	groupKey := target.groupKey
+	target.threadID = th.ID
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == th.ID
@@ -1767,7 +1775,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		).
 		Label(title).
 		OnHover(func(in bool) { hovered.Set(in) })
-	dragSidebarThread(row, th.ID, dragging)
+	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
+	attachSidebarReorderTarget(st, row, target)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
@@ -2394,24 +2403,25 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 			return
 		}
 
+		groupIDs := threadIDsOf(items)
 		if spec.cat == actCatSettled {
 			ui.ScrollView().Key("act-settled-scroll").
 				Style(style.Width(style.Fill), style.MaxHeight(220), style.Gap(2)).
 				Children(func() {
 					for _, th := range items {
-						renderActivityRow(st, act, th, spec)
+						renderActivityRow(st, act, th, spec, groupIDs)
 					}
 				})
 			return
 		}
 
 		for _, th := range items {
-			renderActivityRow(st, act, th, spec)
+			renderActivityRow(st, act, th, spec, groupIDs)
 		}
 	})
 }
 
-func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protocol.Thread, spec activitySectionSpec) {
+func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protocol.Thread, spec activitySectionSpec, groupIDs []string) {
 	c := ui.Current()
 	p := theme.Current()
 	now := c.Now()
@@ -2443,7 +2453,8 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 			style.NoShrink(true),
 		).
 		OnHover(func(in bool) { hovered.Set(in) })
-	dragSidebarThread(row, th.ID, dragging)
+	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: spec.key}, dragging)
+	attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: th.ID, groupKey: spec.key, groupIDs: groupIDs})
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 	if !isSelected {
 		row.Style(

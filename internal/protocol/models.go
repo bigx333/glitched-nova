@@ -1407,6 +1407,9 @@ type AppPreferences struct {
 	SidebarGroup    string           `json:"sidebarGroup"`  // "flat" | "projects" | "folders"
 	PagesAtTop      bool             `json:"pagesAtTop"`
 	SidebarNavItems []SidebarNavItem `json:"sidebarNavItems,omitempty"`
+	// SidebarThreadOrder ranks sidebar threads and Captains by ID, as the
+	// user dragged them. Threads it does not name sort above it.
+	SidebarThreadOrder []string `json:"sidebarThreadOrder,omitempty"`
 
 	// Appearance
 	ThemeMode              string  `json:"themeMode"` // "system" | "light" | "dark"
