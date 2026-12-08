@@ -254,6 +254,8 @@ type activeSession struct {
 	lastFlush          time.Time
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
+	hasLastCompactAt   bool
+	lastCompactAt      int64
 	latestCacheExpires time.Time
 
 	openItems    map[string]*protocol.TurnItem
@@ -3594,9 +3596,16 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		u := ev.UsageUpdate.Usage
 		as.latestUsage = &u
+		prev := as.latestContext
+		prevHasCompactAt, prevCompactAt := as.hasLastCompactAt, as.lastCompactAt
+		idle := as.activeRunID == ""
 		if ev.UsageUpdate.ContextUsage != nil {
 			cu := *ev.UsageUpdate.ContextUsage
 			as.latestContext = &cu
+			if cu.LimitTokens > 0 {
+				as.hasLastCompactAt = true
+				as.lastCompactAt = cu.CompactAtTokens
+			}
 		}
 		if !ev.UsageUpdate.CacheExpires.IsZero() {
 			as.latestCacheExpires = ev.UsageUpdate.CacheExpires.UTC()
@@ -3604,8 +3613,20 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.latestCacheExpires = time.Time{}
 		}
 		as.mu.Unlock()
-		if ev.UsageUpdate.ContextUsage != nil {
-			_ = e.store.UpdateThreadContextUsage(ctx, as.threadID, ev.UsageUpdate.ContextUsage)
+		if cu := ev.UsageUpdate.ContextUsage; cu != nil {
+			_ = e.store.UpdateThreadContextUsage(ctx, as.threadID, cu)
+			// A turn's end pushes the thread to the UI, but an update after it
+			// (a get_context_usage answer, an idle compaction) or a mid-turn
+			// threshold change would wait for the next turn without a hint.
+			changed := prev == nil || prev.UsedTokens != cu.UsedTokens || prev.LimitTokens != cu.LimitTokens || prev.CompactAtTokens != cu.CompactAtTokens
+			compactAtMoved := prevHasCompactAt && cu.LimitTokens > 0 && prevCompactAt != cu.CompactAtTokens
+			if changed && (idle || compactAtMoved) {
+				var projectID string
+				if thread, err := e.store.GetThread(ctx, as.threadID); err == nil {
+					projectID = thread.ProjectID
+				}
+				e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{ProjectID: projectID, ThreadID: as.threadID})
+			}
 		}
 
 	case provider.EventError:
