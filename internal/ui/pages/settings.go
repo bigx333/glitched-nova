@@ -62,8 +62,7 @@ type settingsPageState struct {
 	shortcutsRev    *ui.Signal[int]
 
 	// Providers & Models
-	CompactThresholdStr *ui.Signal[string]
-	ProbingProviders    *ui.Signal[bool]
+	ProbingProviders *ui.Signal[bool]
 
 	// Projects & Worktrees
 	SelectedProjectID *ui.Signal[string]
@@ -203,7 +202,6 @@ func newSettingsPageState() settingsPageState {
 		RebindingAction:         ui.NewSignal(""),
 		RebindDraftKeys:         ui.NewSignal(""),
 		shortcutsRev:            ui.NewSignal(0),
-		CompactThresholdStr:     ui.NewSignal("120000"),
 		ProbingProviders:        ui.NewSignal(false),
 		SelectedProjectID:       ui.NewSignal(""),
 		NewProjectMode:          ui.NewSignal(0),
@@ -436,7 +434,7 @@ func settingsSectionSubtitle(section string) string {
 	case "shortcuts":
 		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
-		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
+		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, and favorites."
 	case "accounts":
 		return "Pool several Claude and Codex accounts, order their failover, and route sequentially, by weekly reset, or by load."
 	case "projects":
@@ -2229,23 +2227,6 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 					}
 					persistPrefs(st)
 				})
-		})
-
-		settingRowItem("mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, pal, func() {
-			setField(ss.CompactThresholdStr).
-				Placeholder("120000").
-				Key("set-compact-at").
-				Style(style.Width(120))
-			setButton("set-compact-save", "checkmark", "Apply", false, func() {
-				if n, err := strconv.ParseInt(strings.TrimSpace(ss.CompactThresholdStr.Peek()), 10, 64); err == nil && n > 0 {
-					if st.Preferences.CompactAtOverrides == nil {
-						st.Preferences.CompactAtOverrides = make(map[string]int64)
-					}
-					st.Preferences.CompactAtOverrides["default"] = n
-					persistPrefs(st)
-					st.PushToast(state.ToastSuccess, "Compaction threshold updated", fmt.Sprintf("%s tokens", formatCompactNumber(n)))
-				}
-			})
 		})
 	})
 

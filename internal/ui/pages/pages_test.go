@@ -3801,6 +3801,37 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 	}
 }
 
+func TestSettingsModelsOmitsAutoCompactionThreshold(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1600)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+	tt.Frame()
+	for _, want := range []string{
+		"Default provider",
+		"Default model",
+		"Default reasoning effort",
+		"Messages sent while the agent is working",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Models default %q; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, forbidden := range []string{
+		"Auto-compaction threshold (tokens)",
+		"auto-compaction",
+	} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected %q to be absent from Models settings; texts=%q", forbidden, tt.Texts())
+		}
+	}
+}
+
 // chooseSelectOption picks an option from an open ui.Select: a native menu
 // when one is shown, otherwise the popup's option row.
 func chooseSelectOption(tt *ui.Tester, label string) error {
