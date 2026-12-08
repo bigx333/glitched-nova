@@ -1017,3 +1017,51 @@ func TestInFlightFollowUpIsDroppedWhenNoLongerWanted(t *testing.T) {
 		})
 	}
 }
+
+// A trigger that lands between a follow-up's decision and its call must not
+// be overtaken: the follow-up's list is the older one, so its generation
+// must be too, or it would prune the newer list's Captains and bring back
+// the ones it dropped.
+func TestFollowUpDoesNotOvertakeANewerList(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newNCaptainHub(ctx, t, 3, func(i int) bool { return i == 0 })
+	h.backend.rosterCallTimeout = 10 * time.Second
+	s, k, x := h.ids[0], h.ids[1], h.ids[2]
+	l1 := rosterTargetsFor([]string{s, k}, "", "")
+	l2 := rosterTargetsFor([]string{k, x}, "", "") // drops S, adds X
+	rs := h.backend.rosterSyncFor(h.st)
+	rs.trigger(l1, h.st.HubEpoch())
+	for h.callsFor(s) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	rs.trigger(l1, h.st.HubEpoch()) // skips in-flight S: marks it stale
+	waitRosterIdle(t, rs)
+	rs.followUpHook = func() {
+		rs.trigger(l2, h.st.HubEpoch())
+		waitRosterIdle(t, rs)
+		waitUI(t, "X's roster from the newer list", func() bool { return len(h.st.CaptainRosters[x]) == 1 })
+	}
+	close(h.release)
+	for h.callsFor(s) < 2 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	waitRosterIdle(t, rs)
+	for {
+		rs.mu.Lock()
+		out := rs.inflight[s]
+		rs.mu.Unlock()
+		if !out {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	onUI(func() {
+		if _, ok := h.st.CaptainRosters[s]; ok {
+			t.Error("S, dropped by the newer list, was brought back by the follow-up")
+		}
+		if len(h.st.CaptainRosters[x]) != 1 {
+			t.Error("X, added by the newer list, was pruned by the follow-up")
+		}
+	})
+}

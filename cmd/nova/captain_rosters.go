@@ -79,6 +79,8 @@ type rosterSync struct {
 	// follow-ups.
 	lastTargets []rosterTarget
 	lastEpoch   uint64
+	// followUpHook runs between deciding a follow-up and making it (tests).
+	followUpHook func()
 	// missingAt skips a host until then after "unknown RPC method".
 	missingAt map[string]time.Time
 	// backoffGen counts back-off resets; a sweep mutes a host only if no
@@ -233,8 +235,12 @@ func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol
 			r.missingAt[t.hostID] = time.Now().Add(rosterMissingBackoff)
 		}
 		next, again := r.followUpLocked(t.id)
+		var nextListed []protocol.Thread
+		var nextGen uint64
 		if again {
-			listed, bgen = listedThreads(r.lastTargets), r.backoffGen
+			// The generation is taken with the list, under the lock, so a
+			// later trigger's sweep always gets a newer one.
+			nextListed, nextGen, bgen = listedThreads(r.lastTargets), r.st.NextRosterGen(), r.backoffGen
 		} else {
 			delete(r.inflight, t.id)
 		}
@@ -247,7 +253,10 @@ func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol
 		if !again {
 			return
 		}
-		t, gen = next, r.st.NextRosterGen()
+		if r.followUpHook != nil {
+			r.followUpHook()
+		}
+		t, listed, gen = next, nextListed, nextGen
 	}
 }
 
