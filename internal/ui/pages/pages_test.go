@@ -1201,6 +1201,42 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	assertReactiveHygiene(t, tt)
 }
 
+func TestSettingsKeepAwakeHasSingleToggle(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() {
+		shell.RootView(st, routes)
+	}, 1440, 1280)
+
+	const label = "Keep awake while running"
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	if tt.HasText(label) {
+		t.Fatalf("Settings/general renders %q; it belongs only under Machines & sandboxes", label)
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt.Frame()
+	var switches []ui.AccessInfo
+	for _, a := range tt.AccessAll() {
+		if a.Role == ui.RoleSwitch && a.Name == label {
+			switches = append(switches, a)
+		}
+	}
+	if len(switches) != 1 {
+		t.Fatalf("Settings/devices: want 1 %q switch, got %d", label, len(switches))
+	}
+
+	before := st.Preferences.KeepAwake
+	tt.ClickAt(switches[0].Bounds.Center())
+	tt.Frame()
+	if st.Preferences.KeepAwake == before {
+		t.Fatalf("toggling %q left Preferences.KeepAwake at %v", label, before)
+	}
+	assertReactiveHygiene(t, tt)
+}
+
 func assertReactiveHygiene(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if u := tt.Untracked(); len(u) > 0 {
