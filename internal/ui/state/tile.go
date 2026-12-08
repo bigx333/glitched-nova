@@ -19,13 +19,13 @@ const (
 	PaneBrowser        PaneKind = "browser"
 	PaneServicePreview PaneKind = "service_preview"
 	// PanePreview aliases PaneServicePreview for visual artifact & localhost previews.
-	PanePreview        PaneKind = PaneServicePreview
-	PanePR             PaneKind = "pr"
-	PaneIssue          PaneKind = "issue"
-	PaneCaptainIssues  PaneKind = "captain_issues"
-	PaneTask           PaneKind = "task"
-	PaneSideThread     PaneKind = "side_thread"
-	PaneSetup          PaneKind = "setup"
+	PanePreview       PaneKind = PaneServicePreview
+	PanePR            PaneKind = "pr"
+	PaneIssue         PaneKind = "issue"
+	PaneCaptainIssues PaneKind = "captain_issues"
+	PaneTask          PaneKind = "task"
+	PaneSideThread    PaneKind = "side_thread"
+	PaneSetup         PaneKind = "setup"
 )
 
 // PaneKindInfo provides display label and SF Symbol icon metadata for a PaneKind.
@@ -375,6 +375,49 @@ func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
 	return tab.ID
 }
 
+// EnsureShellTab activates an existing PaneShell tab in threadID's layout or
+// opens a new one when none exists, returning the targeted tab's ID.
+func (s *AppState) EnsureShellTab(threadID string) string {
+	if s == nil {
+		return ""
+	}
+	l := s.LayoutForThread(threadID)
+
+	var foundLeaf *TileNode
+	var foundTab *PaneTab
+
+	if l.ActivePaneID != "" {
+		if activeLeaf := l.Root.FindNode(l.ActivePaneID); activeLeaf != nil && !activeLeaf.IsSplit {
+			if tab := activeLeaf.ActiveTab(); tab != nil && tab.Kind == PaneShell {
+				foundLeaf, foundTab = activeLeaf, tab
+			}
+		}
+	}
+	if foundLeaf == nil {
+		foundLeaf, foundTab = findActiveTabOfKind(l.Root, PaneShell)
+	}
+	if foundLeaf == nil {
+		foundLeaf, foundTab = findFirstTabOfKind(l.Root, PaneShell)
+	}
+
+	if foundLeaf != nil && foundTab != nil {
+		foundLeaf.ActiveTabID = foundTab.ID
+		l.ActivePaneID = foundLeaf.ID
+		if l.ExpandedPaneID != "" && l.ExpandedPaneID != foundLeaf.ID {
+			l.ExpandedPaneID = ""
+		}
+		s.Touch(DomainTiles)
+		return foundTab.ID
+	}
+
+	return s.OpenPaneTab(threadID, "", PaneTab{
+		Kind:     PaneShell,
+		Title:    "Shell",
+		Icon:     "terminal",
+		Closable: true,
+	})
+}
+
 // ClosePaneTab removes tabID from leafID, collapsing the leaf and promoting its
 // sibling split when no tabs remain. Never leaves a thread with zero panes.
 func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
@@ -397,7 +440,11 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 	if !leaf.Tabs[idx].Closable && l.Root.LeafCount() == 1 && len(leaf.Tabs) == 1 {
 		return false
 	}
+	closedTab := leaf.Tabs[idx]
 	leaf.Tabs = slices.Delete(leaf.Tabs, idx, idx+1)
+	if closedTab.Kind == PaneShell {
+		delete(s.pendingShellCommands, shellCommandKey{threadID: threadID, tabID: closedTab.ID})
+	}
 	if len(leaf.Tabs) > 0 {
 		if leaf.ActiveTabID == tabID {
 			nextIdx := min(idx, len(leaf.Tabs)-1)
@@ -445,6 +492,11 @@ func (s *AppState) CloseLeaf(threadID, leafID string) bool {
 	leaf := l.Root.FindNode(leafID)
 	if leaf == nil || leaf.IsSplit {
 		return false
+	}
+	for _, tab := range leaf.Tabs {
+		if tab.Kind == PaneShell {
+			delete(s.pendingShellCommands, shellCommandKey{threadID: threadID, tabID: tab.ID})
+		}
 	}
 	// Remember closed right-side tabs so ToggleRightPane can restore them.
 	l.LastSideTabs = slices.Clone(leaf.Tabs)
@@ -650,6 +702,40 @@ func findMatchingTab(n *TileNode, want PaneTab) (*TileNode, *PaneTab) {
 		cur := &n.Tabs[i]
 		if cur.Kind == want.Kind && cur.ResourceID == want.ResourceID && cur.Path == want.Path {
 			return n, cur
+		}
+	}
+	return nil, nil
+}
+
+func findActiveTabOfKind(n *TileNode, kind PaneKind) (*TileNode, *PaneTab) {
+	if n == nil {
+		return nil, nil
+	}
+	if n.IsSplit {
+		if l, t := findActiveTabOfKind(n.First, kind); l != nil {
+			return l, t
+		}
+		return findActiveTabOfKind(n.Second, kind)
+	}
+	if tab := n.ActiveTab(); tab != nil && tab.Kind == kind {
+		return n, tab
+	}
+	return nil, nil
+}
+
+func findFirstTabOfKind(n *TileNode, kind PaneKind) (*TileNode, *PaneTab) {
+	if n == nil {
+		return nil, nil
+	}
+	if n.IsSplit {
+		if l, t := findFirstTabOfKind(n.First, kind); l != nil {
+			return l, t
+		}
+		return findFirstTabOfKind(n.Second, kind)
+	}
+	for i := range n.Tabs {
+		if n.Tabs[i].Kind == kind {
+			return n, &n.Tabs[i]
 		}
 	}
 	return nil, nil
