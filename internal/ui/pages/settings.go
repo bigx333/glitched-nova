@@ -1926,6 +1926,45 @@ func modelLabelOrFallback(st *state.AppState, providerID, modelID string) string
 	return "Select model"
 }
 
+func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID string) {
+	st.Track(state.DomainData)
+	return resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
+}
+
+func resolvePageModelSelection(st *state.AppState, provID, modelID string) (string, string) {
+	switch {
+	case provID != "" && modelID != "":
+		return provID, modelID
+	case provID == "" && modelID != "":
+		for _, g := range groupedPageProviders(st) {
+			if slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
+				return g.ProviderID, modelID
+			}
+		}
+		rp, _ := resolvePageDefaultModel(st, "")
+		return rp, modelID
+	case provID != "":
+		if rp, rm := resolvePageDefaultModel(st, provID); rp == provID {
+			return provID, rm
+		}
+		return provID, ""
+	default:
+		return resolvePageDefaultModel(st, "")
+	}
+}
+
+func pageModelControlLabel(st *state.AppState, provID, modelID string) string {
+	modelLabel := modelLabelOrFallback(st, provID, modelID)
+	if provID == "" || modelID == "" {
+		return modelLabel
+	}
+	provName := providerDisplayName(st, provID)
+	if provName != "" && !strings.HasPrefix(strings.ToLower(modelLabel), strings.ToLower(provName)) {
+		return provName + " · " + modelLabel
+	}
+	return modelLabel
+}
+
 func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selectedModelID, filterProvID string, onSelect func(provID, modelID string)) {
 	groups := groupedPageProviders(st)
 	rendered := 0
@@ -2133,58 +2172,15 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		})
 	})
 
-	// Default Provider / Model / Effort
-	effectiveDefaults := func() (string, string) {
-		st.Track(state.DomainData, state.DomainData)
-		effectiveProv := st.Preferences.DefaultProviderID
-		effectiveModel := st.Preferences.DefaultModelID
-		if effectiveProv == "" || effectiveModel == "" {
-			rp, rm := resolvePageDefaultModel(st, effectiveProv)
-			if effectiveProv == "" {
-				effectiveProv = rp
-			}
-			if effectiveModel == "" {
-				effectiveModel = rm
-			}
-		}
-		return effectiveProv, effectiveModel
-	}
-
 	setGroupTitle("Defaults", nil)
 	setCard("set-mod-defaults-card", func() {
-		settingRowItem("mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, pal, func() {
+		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex", q, pal, func() {
 			ui.DynamicOn(func() string {
-				ep, _ := effectiveDefaults()
-				return providerDisplayName(st, ep)
+				ep, em := resolveEffectiveDefaultSelection(st)
+				return pageModelControlLabel(st, ep, em)
 			}, func(disp string) {
-				ui.PopoverMenuButton("Provider: "+disp, func(m *ui.Menu) {
-					ep, _ := effectiveDefaults()
-					groups := groupedPageProviders(st)
-					if len(groups) == 0 {
-						m.Item("No CLI providers discovered yet").Disabled(true)
-						return
-					}
-					for _, grp := range groups {
-						g := grp
-						m.Item(g.ProviderName).Radio(ep == g.ProviderID).OnClick(func() {
-							st.Preferences.DefaultProviderID = g.ProviderID
-							_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
-							st.Preferences.DefaultModelID = nextModel
-							persistPrefs(st)
-						})
-					}
-				}, ui.PopoverMenuButtonOptions{}).Key("set-def-prov").
-					Style(style.Justify(style.SpaceBetween))
-			})
-		})
-
-		settingRowItem("mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, pal, func() {
-			ui.DynamicOn(func() string {
-				ep, em := effectiveDefaults()
-				return modelLabelOrFallback(st, ep, em)
-			}, func(disp string) {
-				ui.PopoverMenuButton("Model: "+disp, func(m *ui.Menu) {
-					ep, em := effectiveDefaults()
+				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
+					ep, em := resolveEffectiveDefaultSelection(st)
 					buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
 						st.Preferences.DefaultProviderID = provID
 						st.Preferences.DefaultModelID = modelID
