@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/usage"
 )
 
 var usageNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -215,6 +217,39 @@ func TestSidebarUsageRingPerProvider(t *testing.T) {
 	}
 	if !iconHas(tt, codex, pal.Tone(theme.ToneWarning).Solid) || iconHas(tt, codex, pal.Tone(theme.ToneDanger).Solid) {
 		t.Fatal("Codex stays amber beside a red Claude")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSidebarUsageFableRingWithoutSessionLimit(t *testing.T) {
+	claude := usageLimits("claude", 0, 54)
+	r := usageNow.Add(3 * 24 * time.Hour)
+	claude.Windows = []protocol.RateLimitWindow{
+		claude.Windows[1],
+		{ID: "seven_day_fable", Kind: protocol.RateLimitWeekly, Label: "Weekly (Fable)", Scope: "Fable", WindowDurationMins: 10080, UsedPercent: usagePct(73), ResetsAt: &r},
+	}
+	_, tt, pal, _ := usageFooter(t, state.NavBottom, claude)
+	tip, btn := mustUsageIcon(t, tt, claudeIcon)
+	if tip != "Claude Code · 7d 46% left · Fable 27% left" {
+		t.Fatalf("tooltip %q", tip)
+	}
+	// Both arcs start at 12 o'clock; sample each 45° clockwise along it.
+	l := usage.ComputeRingLayout(btn.W, 2)
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1280
+	arcPixel := func(radius float32) color.RGBA {
+		d := radius * float32(math.Sqrt2/2)
+		return img.RGBAAt(int((btn.X+btn.W/2+d)*scale), int((btn.Y+btn.H/2-d)*scale))
+	}
+	green := pal.Tone(theme.ToneSuccess).Solid
+	if px := arcPixel(l.Radii[0]); !near(px, green.R, green.G, green.B) {
+		t.Fatalf("7d ring %v, want green %v", px, green)
+	}
+	if px := arcPixel(l.Radii[1]); !near(px, pal.Complete.R, pal.Complete.G, pal.Complete.B) {
+		t.Fatalf("Fable ring %v, want violet %v", px, pal.Complete)
+	}
+	if iconHas(tt, btn, pal.Tone(theme.ToneWarning).Solid) || iconHas(tt, btn, pal.Tone(theme.ToneDanger).Solid) {
+		t.Fatal("Claude at 54%/73% must show no amber or red")
 	}
 	assertReactiveClean(t, tt)
 }

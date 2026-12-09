@@ -24,11 +24,21 @@ const (
 	RingRejected
 )
 
+type RingTint uint8
+
+const (
+	RingTintDefault RingTint = iota
+	// RingTintFable: a Fable model limit, violet while normal.
+	RingTintFable
+)
+
 // RingSpec is one limit type of a provider account, drawn as one ring.
 type RingSpec struct {
 	WindowID string
 	Kind     protocol.RateLimitWindowKind
+	Scope    string
 	Label    string
+	Tint     RingTint
 	// Remaining is the fraction of quota left, 0..1; 0 when unknown or
 	// rejected.
 	Remaining float32
@@ -40,11 +50,30 @@ type RingSpec struct {
 
 const MaxProviderRings = 3
 
-var ringKindsOutermostFirst = [...]protocol.RateLimitWindowKind{
-	protocol.RateLimitSession,
-	protocol.RateLimitWeekly,
-	protocol.RateLimitMonthly,
-	protocol.RateLimitOther,
+// ringSlot selects the windows one ring may show: Fable windows, or the
+// non-Fable windows of one kind.
+type ringSlot struct {
+	kind  protocol.RateLimitWindowKind
+	fable bool
+}
+
+var ringSlotsOutermostFirst = [...]ringSlot{
+	{kind: protocol.RateLimitSession},
+	{kind: protocol.RateLimitWeekly},
+	{fable: true},
+	{kind: protocol.RateLimitMonthly},
+	{kind: protocol.RateLimitOther},
+}
+
+func (s ringSlot) holds(w protocol.RateLimitWindow) bool {
+	if isFableWindow(w) {
+		return s.fable
+	}
+	return !s.fable && ringKind(w.Kind) == s.kind
+}
+
+func isFableWindow(w protocol.RateLimitWindow) bool {
+	return strings.Contains(strings.ToLower(w.Scope), "fable") || strings.Contains(strings.ToLower(w.ID), "fable")
 }
 
 func ringKind(k protocol.RateLimitWindowKind) protocol.RateLimitWindowKind {
@@ -55,14 +84,15 @@ func ringKind(k protocol.RateLimitWindowKind) protocol.RateLimitWindowKind {
 	return protocol.RateLimitOther
 }
 
-// ProviderRings returns one ring per limit type of rl, outermost first:
-// session, weekly, monthly, other, at most MaxProviderRings. Within each type,
-// account-wide windows take precedence over model-scoped ones, and the tightest
-// competing window wins.
+// ProviderRings returns one ring per limit type rl reports, outermost first:
+// session, weekly, Fable, monthly, other, at most MaxProviderRings. Fable
+// windows get their own ring. Within each other type, account-wide windows
+// take precedence over model-scoped ones, and the tightest competing window
+// wins.
 func ProviderRings(rl protocol.ProviderRateLimits, now time.Time) []RingSpec {
 	var out []RingSpec
-	for _, kind := range ringKindsOutermostFirst {
-		ring, ok := kindRing(rl, kind, now)
+	for _, slot := range ringSlotsOutermostFirst {
+		ring, ok := slotRing(rl, slot, now)
 		if !ok {
 			continue
 		}
@@ -74,12 +104,12 @@ func ProviderRings(rl protocol.ProviderRateLimits, now time.Time) []RingSpec {
 	return out
 }
 
-func kindRing(rl protocol.ProviderRateLimits, kind protocol.RateLimitWindowKind, now time.Time) (RingSpec, bool) {
+func slotRing(rl protocol.ProviderRateLimits, slot ringSlot, now time.Time) (RingSpec, bool) {
 	var best RingSpec
 	found := false
 	bestScoped := true
 	for _, w := range rl.Windows {
-		if ringKind(w.Kind) != kind {
+		if !slot.holds(w) {
 			continue
 		}
 		scoped := w.Scope != ""
@@ -95,12 +125,15 @@ func kindRing(rl protocol.ProviderRateLimits, kind protocol.RateLimitWindowKind,
 }
 
 func windowRing(rl protocol.ProviderRateLimits, w protocol.RateLimitWindow, now time.Time) RingSpec {
-	label := w.ShortLabel()
+	label, tint := w.ShortLabel(), RingTintDefault
 	if label == "" {
 		label = w.Label
 	}
+	if isFableWindow(w) {
+		label, tint = "Fable", RingTintFable
+	}
 	used, known := state.RateLimitWindowPercent(rl, w, now)
-	ring := RingSpec{WindowID: w.ID, Kind: ringKind(w.Kind), Label: label, Known: known}
+	ring := RingSpec{WindowID: w.ID, Kind: ringKind(w.Kind), Scope: w.Scope, Label: label, Tint: tint, Known: known}
 	if known {
 		ring.Used = min(max(used, 0), 100)
 	}
@@ -176,10 +209,11 @@ func ComputeRingLayout(size float32, count int) RingLayout {
 	return l
 }
 
-// RingColors returns a ring's arc and track colours. Unknown and rejected
-// rings draw no arc; critical and rejected tracks tint red so an exhausted
-// limit reads red with no arc left.
-func RingColors(p theme.Palette, st RingState) (arc, track s.Color) {
+// RingColors returns a ring's arc and track colours. A normal Fable arc is
+// violet; warning and worse share every ring's amber and red. Unknown and
+// rejected rings draw no arc; critical and rejected tracks tint red so an
+// exhausted limit reads red with no arc left.
+func RingColors(p theme.Palette, st RingState, tint RingTint) (arc, track s.Color) {
 	track = p.Text.Alpha(0.14)
 	if p.Dark {
 		track = p.Text.Alpha(0.18)
@@ -188,6 +222,9 @@ func RingColors(p theme.Palette, st RingState) (arc, track s.Color) {
 	switch st {
 	case RingNormal:
 		arc = p.Tone(theme.ToneSuccess).Solid
+		if tint == RingTintFable {
+			arc = p.Complete
+		}
 	case RingWarning:
 		arc = p.Tone(theme.ToneWarning).Solid
 	case RingCritical:
@@ -210,7 +247,7 @@ func PaintProviderRingIcon(pt *ui.Painter, r ui.Rect, providerID string, rings [
 	layout := ComputeRingLayout(size, len(rings))
 	for i, ring := range rings[:min(len(rings), len(layout.Radii))] {
 		radius := layout.Radii[i]
-		arcCol, trackCol := RingColors(p, ring.State)
+		arcCol, trackCol := RingColors(p, ring.State, ring.Tint)
 		var track ui.Path
 		track.Circle(cx, cy, radius)
 		pt.StrokePath(&track, layout.Stroke, trackCol)
