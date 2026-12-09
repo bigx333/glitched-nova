@@ -145,7 +145,9 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		s.markdownColors = k.ov
 		pal := theme.PaletteFor(k.dark, k.ov)
 		s.MarkdownOpts.Theme = mobileMarkdownTheme(pal)
-		s.MarkdownOpts.Code = mermaid.CodeHooks(mermaid.Options{Palette: pal, OnExpand: st.VisualRuntime.SVGLightbox()})
+		// A phone's message column is about 340 DIPs wide: diagrams fit it
+		// rather than letterbox in a taller box.
+		s.MarkdownOpts.Code = mermaid.CodeHooks(mermaid.Options{Palette: pal, MaxWidth: 340, OnExpand: st.VisualRuntime.SVGLightbox()})
 		if remake {
 			s.markdownRev.Set(s.markdownRev.Peek() + 1)
 		}

@@ -349,3 +349,112 @@ func TestBlockDropsStaleRendersAndSurvivesUnmount(t *testing.T) {
 	}
 	assertClean(t, tt)
 }
+
+// TestBlockFollowsThemeWithoutRemount switches the window from dark to
+// light: a block on PaletteFunc re-renders in the new theme in place.
+func TestBlockFollowsThemeWithoutRemount(t *testing.T) {
+	dark := ui.NewSignal(true)
+	cache := NewCache(4)
+	mounts := 0
+	f := CodeBlock(Options{PaletteFunc: theme.Current, Cache: cache, OnExpand: func(*ui.SVG, string) {}})
+	o := &markdown.Options{Code: map[string]func(*markdown.CodeBlockView){"mermaid": func(b *markdown.CodeBlockView) {
+		mounts++
+		f(b)
+	}}}
+	tt := ui.NewTester(func() {
+		ui.Watch(dark.Get, func(d, _ bool) { theme.ApplyTheme(d, style.Color{}) })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			markdown.View("```mermaid\n"+diagrams["flowchart"]+"```\n", o)
+		})
+	}, 800, 700)
+	waitFor(t, tt, "dark diagram", func() bool { return tt.HasText("mermaid · flowchart") })
+	r, ok := tt.Find("Expand mermaid diagram")
+	if !ok {
+		t.Fatalf("no diagram: %q", tt.Texts())
+	}
+	before := region(tt, r)
+
+	dark.Set(false)
+	waitFor(t, tt, "light render", func() bool { return cache.Len() == 2 && tt.HasText("mermaid · flowchart") })
+	for range 5 {
+		tt.Frame()
+	}
+	if mounts != 1 {
+		t.Fatalf("block mounted %d times, want 1", mounts)
+	}
+	if r2, ok := tt.Find("Expand mermaid diagram"); !ok || r2 != r {
+		t.Fatalf("diagram moved or vanished: %v %v", r2, ok)
+	}
+	if region(tt, r) == before {
+		t.Fatal("diagram pixels did not change with the theme")
+	}
+	assertClean(t, tt)
+}
+
+// region is the pixels of r in tt's frame.
+func region(tt *ui.Tester, r ui.Rect) string {
+	img := tt.Image()
+	var sb strings.Builder
+	for y := int(r.Y); y < int(r.Y+r.H); y += 2 {
+		for x := int(r.X); x < int(r.X+r.W); x += 2 {
+			c := img.RGBAAt(x, y)
+			sb.Write([]byte{c.R, c.G, c.B})
+		}
+	}
+	return sb.String()
+}
+
+func TestWrapFence(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"flowchart LR\n  A --> B\n", "```mermaid\nflowchart LR\n  A --> B\n```\n"},
+		{"flowchart LR\n  A --> B", "```mermaid\nflowchart LR\n  A --> B\n```\n"},
+		{"flowchart LR\n  A[\"```\"] --> B\n", "````mermaid\nflowchart LR\n  A[\"```\"] --> B\n````\n"},
+		{"%% `````\nflowchart LR\n", "``````mermaid\n%% `````\nflowchart LR\n``````\n"},
+	} {
+		if got := WrapFence(tc.src); got != tc.want {
+			t.Errorf("WrapFence(%q) = %q, want %q", tc.src, got, tc.want)
+		}
+	}
+
+	// The wrapped file renders as one diagram.
+	tt := newBlockTester(WrapFence("%% a ``` run\nflowchart LR\n  A --> B\n"), Options{Palette: theme.DarkPalette(style.Color{}), Cache: NewCache(4)})
+	waitFor(t, tt, "diagram", func() bool { return tt.HasText("mermaid · flowchart") })
+}
+
+func TestFitSize(t *testing.T) {
+	for _, tc := range []struct{ w, h, maxW, maxH, wantW, wantH float32 }{
+		{300, 200, 680, 480, 300, 200},     // fits as is
+		{1360, 340, 680, 480, 680, 170},    // too wide
+		{400, 960, 680, 480, 200, 480},     // too tall
+		{2000, 1000, 680, 480, 680, 340},   // both: width binds
+		{1000, 2000, 680, 480, 240, 480},   // both: height binds
+		{680, 340, 340, 480, 340, 170},     // phone width
+		{4000, 20, 680, 480, 680, minSide}, // a sliver stays visible
+	} {
+		w, h := fitSize(tc.w, tc.h, tc.maxW, tc.maxH)
+		if w != tc.wantW || h != tc.wantH {
+			t.Errorf("fitSize(%v, %v, %v, %v) = %vx%v, want %vx%v", tc.w, tc.h, tc.maxW, tc.maxH, w, h, tc.wantW, tc.wantH)
+		}
+	}
+}
+
+// TestDiagramBoxKeepsSize lays a wide diagram out narrower than its box:
+// the box keeps the fitted height, so rows below never overlap it.
+func TestDiagramBoxKeepsSize(t *testing.T) {
+	opts := Options{Palette: theme.DarkPalette(style.Color{}), Cache: NewCache(4), MaxWidth: 340, OnExpand: func(*ui.SVG, string) {}}
+	tt := newBlockTester("```mermaid\n"+diagrams["sequence"]+"```\n", opts)
+	tt.Resize(240, 700)
+	waitFor(t, tt, "diagram", func() bool { return tt.HasText("mermaid · sequence") })
+	r, ok := tt.Find("Expand mermaid diagram")
+	if !ok {
+		t.Fatalf("no diagram: %q", tt.Texts())
+	}
+	res := Render(context.Background(), diagrams["sequence"], opts.Palette)
+	_, h := fitSize(res.Width, res.Height, 340, defaultMaxHeight)
+	if want := h + 2*theme.Space12; r.H < want-0.5 || r.H > want+0.5 {
+		t.Fatalf("diagram frame height = %v, want %v", r.H, want)
+	}
+	if r.W > 240 {
+		t.Fatalf("diagram frame width = %v overflows the 240 DIP view", r.W)
+	}
+}
