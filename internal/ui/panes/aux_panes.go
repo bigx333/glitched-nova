@@ -8,9 +8,9 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -299,6 +299,7 @@ func (m *Manager) renderSideThread(st *state.AppState, threadID string, tab stat
 }
 
 func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID string, tab state.PaneTab, defaultLabel, iconName string) ui.Element {
+	m.ensureMarkdownOpts(st)
 	key := paneKey(parentThreadID, tab.ID)
 	aux := m.auxStateFor(key)
 	scroll := m.scrollFor(key)
@@ -451,6 +452,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 // --- PanePR (Compact inline Pull Request viewer) ---
 
 func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	m.ensureMarkdownOpts(st)
 	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
@@ -585,6 +587,7 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 // --- PaneIssue (Compact inline Issue viewer) ---
 
 func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+	m.ensureMarkdownOpts(st)
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 

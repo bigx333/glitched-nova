@@ -1,6 +1,7 @@
 // Package markdown is Glitched Nova's own copy of MyGo's ui/markdown view
 // (github.com/egoist/mygo v1.0.0-beta.4, MIT; see LICENSE in this directory),
-// used for chat messages on desktop and mobile so the view's context menu
+// used for chat messages on desktop and mobile, and for pages and panes,
+// so code blocks take Mermaid hooks and the view's context menu
 // and inline links can carry our items.
 // It still imports MyGo's public ui/markdown/parser.
 //
