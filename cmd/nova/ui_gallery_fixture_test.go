@@ -205,8 +205,19 @@ func galleryThreads() []protocol.Thread {
 		}
 		return t
 	}
+	galleryChatContextUsage := &protocol.ContextUsage{
+		UsedTokens: 86_000, LimitTokens: 200_000, PercentUsed: 43, CompactAtTokens: 167_000,
+		Segments: []protocol.ContextSegment{
+			{ID: "system_prompt", Label: "System prompt", Tokens: 2_500},
+			{ID: "tools", Label: "Tools", Tokens: 12_800},
+			{ID: "memory", Label: "Memory files", Tokens: 1_900},
+			{ID: "skills", Label: "Skills & subagents", Tokens: 6_100},
+			{ID: "tool_calls", Label: "Tool calls & results", Tokens: 38_400},
+			{ID: "messages", Label: "Messages", Tokens: 24_300},
+		},
+	}
 	return []protocol.Thread{
-		th(protocol.Thread{ID: galleryChatThread, Code: "NOVA-88", ProjectID: "proj-nova", FolderID: "fld-polish", Title: "Polish markdown tables and code blocks", Status: protocol.ThreadStatusWaiting, ActiveRunID: "run-chat-3", NeedsAttention: true, AttentionReason: "Approval needed", Pinned: true, Branch: "feat/markdown-polish", WorktreeMode: "worktree", WorktreePath: "/Users/dev/glitched-nova", Effort: protocol.EffortHigh, DiffStat: &protocol.DiffStat{FilesChanged: 3, Additions: 61, Deletions: 18}, ContextUsage: &protocol.ContextUsage{UsedTokens: 86_000, LimitTokens: 200_000, PercentUsed: 43}, Tags: []string{"tag-ui"}, CreatedAt: ago(2 * time.Hour), UpdatedAt: ago(3 * time.Minute)}),
+		th(protocol.Thread{ID: galleryChatThread, Code: "NOVA-88", ProjectID: "proj-nova", FolderID: "fld-polish", Title: "Polish markdown tables and code blocks", Status: protocol.ThreadStatusWaiting, ActiveRunID: "run-chat-3", NeedsAttention: true, AttentionReason: "Approval needed", Pinned: true, Branch: "feat/markdown-polish", WorktreeMode: "worktree", WorktreePath: "/Users/dev/glitched-nova", Effort: protocol.EffortHigh, DiffStat: &protocol.DiffStat{FilesChanged: 3, Additions: 61, Deletions: 18}, ContextUsage: galleryChatContextUsage, Tags: []string{"tag-ui"}, CreatedAt: ago(2 * time.Hour), UpdatedAt: ago(3 * time.Minute)}),
 		th(protocol.Thread{ID: galleryStreamThread, Code: "NOVA-91", ProjectID: "proj-nova", Title: "Build PR review queue", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-stream-1", Branch: "feat/review-queue", WorktreeMode: "worktree", WorktreePath: "/Users/dev/glitched-nova", ProviderID: "codex", ModelID: "gpt-5.3-codex", Effort: protocol.EffortMedium, DiffStat: &protocol.DiffStat{FilesChanged: 5, Additions: 142, Deletions: 27}, Todos: []protocol.TodoItem{{ID: "t1", Title: "Model the review queue", Status: "completed"}, {ID: "t2", Title: "Render queue rows", Status: "in_progress"}, {ID: "t3", Title: "Keyboard shortcuts", Status: "pending"}}, CreatedAt: ago(40 * time.Minute), UpdatedAt: ago(time.Minute)}),
 		th(protocol.Thread{ID: "th-sidebar", Code: "NOVA-85", ProjectID: "proj-nova", FolderID: "fld-polish", Title: "Redesign sidebar density", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-sb", Pinned: true, Branch: "feat/sidebar-density", DiffStat: &protocol.DiffStat{FilesChanged: 4, Additions: 88, Deletions: 41}, Tags: []string{"tag-ui"}, CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(2 * time.Minute)}),
 		th(protocol.Thread{ID: "th-migrate", Code: "NOVA-86", ProjectID: "proj-nova", Title: "Approve SQLite schema migration", Status: protocol.ThreadStatusWaiting, ActiveRunID: "run-mig", NeedsAttention: true, AttentionReason: "Clarify: which index strategy?", Branch: "chore/schema-v14", CreatedAt: ago(3 * time.Hour), UpdatedAt: ago(12 * time.Minute)}),

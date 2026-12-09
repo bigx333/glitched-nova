@@ -305,6 +305,41 @@ func (p Palette) Tint(hue style.Color) ToneColors {
 	return ToneColors{Solid: hue, Ink: ensureContrast(hue, Over(soft, p.inkSurface()), ContrastText), Soft: soft}
 }
 
+// ContextSegmentColor returns the color of a context-window category in the
+// composer's context breakdown, keyed by protocol.ContextSegment ID, plus
+// "free_space" for the unused track.
+func (p Palette) ContextSegmentColor(id string) style.Color {
+	pick := func(dark, light string) style.Color {
+		if p.Dark {
+			return style.Hex(dark)
+		}
+		return style.Hex(light)
+	}
+	switch id {
+	case "system_prompt":
+		return p.Blue
+	case "tools":
+		return pick("#a78bfa", "#7c3aed")
+	case "memory":
+		return pick("#f472b6", "#db2777")
+	case "skills":
+		return pick("#2dd4bf", "#0d9488")
+	case "tool_calls":
+		return pick("#f97316", "#ea580c")
+	case "messages":
+		if p.Dark {
+			return p.Text.Alpha(0.88)
+		}
+		return p.TextSecondary
+	case "free_space":
+		if p.Dark {
+			return style.Hex("#ffffff").Alpha(0.11)
+		}
+		return style.Hex("#000000").Alpha(0.09)
+	}
+	return p.TextFaint
+}
+
 // inkSurface is the surface on which text contrast is hardest to reach: the
 // lightest of the ladder in dark mode, the darkest in light mode.
 func (p Palette) inkSurface() style.Color {

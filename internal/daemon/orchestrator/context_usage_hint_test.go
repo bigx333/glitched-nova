@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +53,12 @@ func (s *manualTurnSession) SendTurn(_ context.Context, input provider.TurnInput
 func (s *manualTurnSession) emitContext(used, compactAt int64) {
 	s.emit(provider.AgentEvent{Kind: provider.EventUsageUpdate, UsageUpdate: &provider.UsageUpdateEvent{
 		ContextUsage: &protocol.ContextUsage{UsedTokens: used, LimitTokens: 1_000_000, PercentUsed: float64(used) / 10_000, CompactAtTokens: compactAt},
+	}})
+}
+
+func (s *manualTurnSession) emitSegments(used, compactAt int64, segs []protocol.ContextSegment) {
+	s.emit(provider.AgentEvent{Kind: provider.EventUsageUpdate, UsageUpdate: &provider.UsageUpdateEvent{
+		ContextUsage: &protocol.ContextUsage{UsedTokens: used, LimitTokens: 1_000_000, PercentUsed: float64(used) / 10_000, CompactAtTokens: compactAt, Segments: segs},
 	}})
 }
 
@@ -179,4 +186,62 @@ func TestEngineContextUsageUpdateEmitsThreadHint(t *testing.T) {
 	waitContextCompactAt(t, eng, th.ID, 190_000)
 	sess.completeTurn()
 	waitThreadIdle(t, st, th.ID)
+}
+
+// A get_context_usage answer after the turn that changes only the category
+// breakdown persists it and reaches the UI at once.
+func TestEngineContextSegmentsUpdateEmitsThreadHint(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ad := &manualTurnAdapter{recordingSpeedAdapter: recordingSpeedAdapter{driverID: provider.ClaudeDriverID}}
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(ad)})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer eng.Shutdown(context.Background())
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Context segments",
+		ProviderID: provider.ClaudeDriverID,
+		ModelID:    provider.ClaudeDriverID + "-model",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "first"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	var sess *manualTurnSession
+	deadline := time.Now().Add(2 * time.Second)
+	for sess == nil && time.Now().Before(deadline) {
+		if s := ad.session(); s != nil {
+			s.mu.Lock()
+			if s.input.TurnID != "" {
+				sess = s
+			}
+			s.mu.Unlock()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if sess == nil {
+		t.Fatal("turn never reached the session")
+	}
+	segs := []protocol.ContextSegment{{ID: "system_prompt", Label: "System prompt", Tokens: 2_000}}
+	sess.emitSegments(50_000, 967_000, segs)
+	sess.completeTurn()
+	waitThreadIdle(t, st, th.ID)
+	waitContextCompactAt(t, eng, th.ID, 967_000)
+
+	sub := eng.Hub().Subscribe(EventFilter{})
+	defer sub.Close()
+	segs = append(slices.Clone(segs), protocol.ContextSegment{ID: "messages", Label: "Messages", Tokens: 48_000})
+	sess.emitSegments(50_000, 967_000, segs)
+	if !threadHintWithin(sub, th.ID, 2*time.Second) {
+		t.Fatal("post-turn segments-only ContextUsage change emitted no TableThreads hint")
+	}
+	got, err := eng.store.GetThread(ctx, th.ID)
+	if err != nil || got.ContextUsage == nil || !slices.Equal(got.ContextUsage.Segments, segs) {
+		t.Fatalf("stored ContextUsage = %+v (err %v), want segments %+v", got.ContextUsage, err, segs)
+	}
 }

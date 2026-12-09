@@ -1149,6 +1149,10 @@ type claudeSession struct {
 	// with a known window, so a live answer emits only on a change.
 	hasEmittedCompactAt  bool
 	lastEmittedCompactAt int64
+	// liveSegments is the category breakdown from the last get_context_usage
+	// answer; lastEmittedSegments is what the last ContextUsage carried.
+	liveSegments        []protocol.ContextSegment
+	lastEmittedSegments []protocol.ContextSegment
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -2131,6 +2135,7 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				// answer, given before the first init, is this one's.
 				if s.model != "" {
 					s.liveAutoCompact = claudeLiveAutoCompact{}
+					s.liveSegments = nil
 					modelSwitched = true
 				}
 			}
@@ -3225,6 +3230,10 @@ func (s *claudeSession) contextUsageForPromptLocked(prompt, limit int64) *protoc
 		cu.CompactAtTokens = s.effectiveCompactAtLocked(limit, model)
 		s.hasEmittedCompactAt, s.lastEmittedCompactAt = true, cu.CompactAtTokens
 	}
+	if len(s.liveSegments) > 0 {
+		cu.Segments = slices.Clone(s.liveSegments)
+	}
+	s.lastEmittedSegments = slices.Clone(cu.Segments)
 	return cu
 }
 
@@ -3237,13 +3246,23 @@ func (s *claudeSession) handleCompactBoundary(raw []byte) {
 			PostTokens int64 `json:"post_tokens"`
 		} `json:"compact_metadata"`
 	}
-	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" || frame.Meta.PostTokens <= 0 {
+	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
+		return
+	}
+	if frame.Meta.PostTokens <= 0 {
+		s.stateMu.Lock()
+		s.liveSegments = nil
+		s.stateMu.Unlock()
+		s.probeContextUsage()
 		return
 	}
 	limit := s.contextLimit()
 	s.stateMu.Lock()
 	s.lastPromptTokens = frame.Meta.PostTokens
 	s.knownPromptTokens = frame.Meta.PostTokens
+	// The breakdown describes the pre-compaction context; the probe below
+	// fetches the new one.
+	s.liveSegments = nil
 	ctxUsage := s.contextUsageLocked(limit)
 	compactExpires := s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
 	usage := s.lastUsage
@@ -3276,13 +3295,17 @@ func (s *claudeSession) probeContextUsage() {
 }
 
 // applyContextUsageResponse records a get_context_usage answer and emits a
-// ContextUsage when it moves the auto-compact threshold. An answer without
-// isAutoCompactEnabled (an older CLI) leaves the settings estimate in place.
+// ContextUsage when it moves the auto-compact threshold or the category
+// breakdown. An answer without isAutoCompactEnabled (an older CLI) leaves the
+// settings estimate in place.
 func (s *claudeSession) applyContextUsageResponse(body json.RawMessage) {
 	var r struct {
-		IsAutoCompactEnabled *bool `json:"isAutoCompactEnabled"`
-		AutoCompactThreshold int64 `json:"autoCompactThreshold"`
-		AutoWindowAhead      int64 `json:"autoWindowAhead"`
+		IsAutoCompactEnabled *bool                   `json:"isAutoCompactEnabled"`
+		AutoCompactThreshold int64                   `json:"autoCompactThreshold"`
+		AutoWindowAhead      int64                   `json:"autoWindowAhead"`
+		TotalTokens          int64                   `json:"totalTokens"`
+		Categories           []claudeContextCategory `json:"categories"`
+		MessageBreakdown     *claudeMessageBreakdown `json:"messageBreakdown"`
 		APIUsage             *struct {
 			InputTokens              int64 `json:"input_tokens"`
 			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
@@ -3299,6 +3322,9 @@ func (s *claudeSession) applyContextUsageResponse(body json.RawMessage) {
 		enabled:     *r.IsAutoCompactEnabled,
 		threshold:   r.AutoCompactThreshold,
 		windowAhead: r.AutoWindowAhead,
+	}
+	if len(r.Categories) > 0 {
+		s.liveSegments = parseClaudeContextSegments(r.Categories, r.MessageBreakdown)
 	}
 	// A resumed session knows no prompt size until its first turn, and
 	// SendTurn clears lastPromptTokens before a zero-token command such as
@@ -3317,13 +3343,16 @@ func (s *claudeSession) applyContextUsageResponse(body json.RawMessage) {
 	if prompt <= 0 {
 		prompt = s.knownPromptTokens
 	}
-	prevHas, prev := s.hasEmittedCompactAt, s.lastEmittedCompactAt
+	if prompt <= 0 && r.TotalTokens > 0 && len(r.Categories) > 0 {
+		prompt = r.TotalTokens
+	}
+	prevHas, prev, prevSegments := s.hasEmittedCompactAt, s.lastEmittedCompactAt, s.lastEmittedSegments
 	if prompt <= 0 || limit <= 0 {
 		s.stateMu.Unlock()
 		return
 	}
 	cu := s.contextUsageForPromptLocked(prompt, limit)
-	if prevHas && cu.CompactAtTokens == prev {
+	if prevHas && cu.CompactAtTokens == prev && slices.Equal(prevSegments, cu.Segments) {
 		s.stateMu.Unlock()
 		return
 	}
@@ -3338,6 +3367,103 @@ func (s *claudeSession) applyContextUsageResponse(body json.RawMessage) {
 			CacheExpires: compactExpires,
 		},
 	})
+}
+
+// claudeContextCategory is one entry of a get_context_usage answer's
+// categories.
+type claudeContextCategory struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Tokens     int64  `json:"tokens"`
+	Kind       string `json:"kind"` // "used" | "deferred" | "buffer" | "free"; empty on older CLIs
+	IsDeferred bool   `json:"isDeferred"`
+}
+
+// claudeMessageBreakdown splits a get_context_usage answer's messages
+// category.
+type claudeMessageBreakdown struct {
+	ToolCallTokens   int64 `json:"toolCallTokens"`
+	ToolResultTokens int64 `json:"toolResultTokens"`
+}
+
+// claudeContextBuckets maps Claude Code category IDs and names to the
+// display bucket they count toward.
+var claudeContextBuckets = map[string]string{
+	"system_prompt": "system_prompt", "System prompt": "system_prompt",
+	"system_tools": "tools", "System tools": "tools",
+	"mcp_tools": "tools", "MCP tools": "tools",
+	"mcp_instructions": "tools", "MCP server instructions": "tools",
+	"memory_files": "memory", "Memory files": "memory",
+	"skills": "skills", "Skills": "skills",
+	"custom_agents": "skills", "Custom agents": "skills",
+	"messages": "messages", "Messages": "messages",
+}
+
+// parseClaudeContextSegments folds get_context_usage categories into the
+// fixed display buckets, splitting tool calls and results out of messages.
+// Deferred, buffer and free categories take no context and are dropped.
+func parseClaudeContextSegments(categories []claudeContextCategory, mb *claudeMessageBreakdown) []protocol.ContextSegment {
+	sums := map[string]int64{}
+	var agents int64
+	for _, c := range categories {
+		if c.Tokens <= 0 || c.IsDeferred || !claudeCategoryUsed(c) {
+			continue
+		}
+		bucket, ok := claudeContextBuckets[c.ID]
+		if !ok {
+			bucket, ok = claudeContextBuckets[c.Name]
+		}
+		if !ok {
+			bucket = "other"
+		}
+		if c.ID == "custom_agents" || c.Name == "Custom agents" {
+			agents += c.Tokens
+		}
+		sums[bucket] += c.Tokens
+	}
+	if mb != nil {
+		calls := min(max(mb.ToolCallTokens+mb.ToolResultTokens, 0), sums["messages"])
+		sums["tool_calls"] = calls
+		sums["messages"] -= calls
+	}
+	skills := "Skills"
+	if agents > 0 {
+		skills = "Skills & subagents"
+	}
+	var out []protocol.ContextSegment
+	for _, b := range []protocol.ContextSegment{
+		{ID: "system_prompt", Label: "System prompt"},
+		{ID: "tools", Label: "Tools"},
+		{ID: "memory", Label: "Memory files"},
+		{ID: "skills", Label: skills},
+		{ID: "tool_calls", Label: "Tool calls & results"},
+		{ID: "messages", Label: "Messages"},
+		{ID: "other", Label: "Other"},
+	} {
+		if b.Tokens = sums[b.ID]; b.Tokens > 0 {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// claudeCategoryUsed reports whether a category occupies the context. Older
+// CLIs send no kind, so their free, buffer and deferred entries are known by
+// ID or name.
+func claudeCategoryUsed(c claudeContextCategory) bool {
+	switch c.Kind {
+	case "used":
+		return true
+	case "":
+		switch {
+		case c.ID == "free_space", c.Name == "Free space",
+			c.ID == "autocompact_buffer", c.Name == "Autocompact buffer",
+			strings.HasSuffix(c.ID, "_deferred"), strings.HasSuffix(c.Name, "(deferred)"):
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // effectiveCompactAtLocked returns Claude Code's live auto-compact threshold

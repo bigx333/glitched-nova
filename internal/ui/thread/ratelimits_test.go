@@ -116,10 +116,33 @@ func TestContextPopoverThreadUsage(t *testing.T) {
 	if err := tt.Click("42%"); err != nil {
 		t.Fatalf("open context popover: %v", err)
 	}
-	for _, want := range []string{"This thread", "2 runs", "Input", "Output", "Cache read", "Estimated cost", "$1.23"} {
+	for _, want := range []string{"This thread", "2 runs", "Input", "12K", "Output", "3.4K", "Cache read", "50K", "Cache write", "2K", "Total", "67.4K", "Estimated cost", "$1.23"} {
 		if !tt.HasText(want) {
 			t.Fatalf("thread usage missing %q; texts=%q", want, tt.Texts())
 		}
+	}
+}
+
+func TestContextPopoverThreadUsageHidesZeroCacheWrite(t *testing.T) {
+	_, tt, b, tid := limitsFixture(t, "codex", nil)
+	b.threadUsage = &protocol.UsageThreadResult{
+		ThreadID: tid,
+		Usage: protocol.TokenUsage{
+			InputTokens: 62_400, OutputTokens: 19_800, CacheReadTokens: 510_000, ReasoningTokens: 34_200,
+			TotalTokens: 626_400, EstimatedCostUSD: 1.42,
+		},
+		Runs: []protocol.Run{{ID: "r1"}},
+	}
+	if err := tt.Click("42%"); err != nil {
+		t.Fatalf("open context popover: %v", err)
+	}
+	for _, want := range []string{"62.4K", "510K", "Reasoning", "34.2K", "626.4K"} {
+		if !tt.HasText(want) {
+			t.Fatalf("thread usage missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Cache write") {
+		t.Fatalf("zero CacheWriteTokens should omit Cache write row; texts=%q", tt.Texts())
 	}
 }
 

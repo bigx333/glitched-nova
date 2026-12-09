@@ -13,77 +13,149 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-func TestContextMeterLabelUnknownLimitShowsTokensOnly(t *testing.T) {
-	label, pct, known := contextMeterLabel(&protocol.ContextUsage{UsedTokens: 32500})
-	if known || pct != 0 || label != "32.5k" {
-		t.Fatalf("contextMeterLabel = (%q, %v, %v), want (\"32.5k\", 0, false)", label, pct, known)
-	}
-}
-
-func TestContextMeterLabelKnownLimit(t *testing.T) {
-	label, pct, known := contextMeterLabel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000})
-	if !known || pct != 25 || label != "50.0k / 200.0k (25%)" {
-		t.Fatalf("contextMeterLabel = (%q, %v, %v)", label, pct, known)
-	}
-}
-
-// renderMeterTexts renders the context meter and returns the painted pill
-// texts, then the texts with its popover open, and whether the popover's
-// progress bar is in the tree.
-func renderMeterTexts(t *testing.T, usage *protocol.ContextUsage) (pill, popover []string, bar bool) {
-	t.Helper()
-	st := state.NewAppState(nil)
-	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
-	cs := newComposerState()
-	tt := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
-		renderContextMeter(st, cs, "thr_meter", nil)
-	}, 400, 400)
-	pill = tt.Texts()
-	cs.ShowContextPop.Set(true)
-	tt.Frame()
-	_, bar = tt.AccessByRole(ui.RoleMeter, "Context used")
-	return pill, tt.Texts(), bar
-}
-
-// With no known limit the pill and popover read the token count alone.
-func TestContextMeterRendersTokensOnlyWhenLimitUnknown(t *testing.T) {
-	pill, popover, bar := renderMeterTexts(t, &protocol.ContextUsage{UsedTokens: 32500})
-	if bar {
-		t.Fatal("progress bar rendered with no known limit")
-	}
-	if !slices.Contains(pill, "32.5k") {
-		t.Fatalf("pill texts = %q, want %q", pill, "32.5k")
-	}
-	if !slices.Contains(popover, "Context Window") || !slices.Contains(popover, "32.5k") {
-		t.Fatalf("popover texts = %q, want the token count", popover)
-	}
-	for _, n := range append(pill, popover...) {
-		if strings.Contains(n, "%") || strings.Contains(n, "/ 0") {
-			t.Fatalf("texts = %q, want no percent or %q", append(pill, popover...), "/ 0")
+func TestFormatContextTokens(t *testing.T) {
+	for n, want := range map[int64]string{
+		0: "0", 516: "516", 999: "999", 1_000: "1K", 6_700: "6.7K", 50_000: "50K", 301_800: "301.8K",
+		400_000: "400K", 999_949: "999.9K", 999_950: "1M", 1_000_000: "1M", 1_250_000: "1.3M",
+	} {
+		if got := formatContextTokens(n); got != want {
+			t.Errorf("formatContextTokens(%d) = %q, want %q", n, got, want)
 		}
 	}
 }
 
-func TestContextMeterRendersPercentWhenLimitKnown(t *testing.T) {
-	pill, popover, bar := renderMeterTexts(t, &protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 25})
-	if !bar {
-		t.Fatal("progress bar missing with a known limit")
+func TestContextMeterModelUnknownLimitShowsTokensOnly(t *testing.T) {
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 32500}, false, contextTrackWidth)
+	if m.LimitKnown || m.HeaderValue != "32.5K" || m.ShortLabel != "32.5K" || len(m.BarSegments) != 0 || len(m.Rows) != 0 {
+		t.Fatalf("model = %+v, want tokens only with no bar or rows", m)
 	}
-	if !slices.Contains(pill, "25%") {
-		t.Fatalf("pill texts = %q, want %q", pill, "25%")
+}
+
+func TestContextMeterModelKnownLimitWithoutSegments(t *testing.T) {
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000}, false, contextTrackWidth)
+	if !m.LimitKnown || m.Pct != 25 || m.HeaderValue != "50K / 200K (25%)" || m.ShortLabel != "25%" {
+		t.Fatalf("model = %+v", m)
 	}
-	if !slices.Contains(popover, "50.0k / 200.0k (25%)") {
-		t.Fatalf("popover texts = %q, want the full label", popover)
+	want := []contextBreakdownRow{
+		{ID: contextUsedID, Label: "Used", Tokens: 50000},
+		{ID: contextFreeID, Label: "Free space", Tokens: 150000, IsFree: true},
+	}
+	if !slices.Equal(m.Rows, want) {
+		t.Fatalf("rows = %+v, want %+v", m.Rows, want)
+	}
+	if len(m.BarSegments) != 2 || m.BarSegments[0].ID != contextUsedID || !m.BarSegments[1].IsFree {
+		t.Fatalf("bar = %+v, want one used and one free pill", m.BarSegments)
+	}
+	assertBarFits(t, m.BarSegments, m.BarGap)
+	wantW := 0.25*contextTrackWidth - m.BarGap/2
+	if w := m.BarSegments[0].Width; w < wantW-0.01 || w > wantW+0.01 {
+		t.Fatalf("used width = %v, want %v", w, wantW)
 	}
 }
 
 // A reported PercentUsed wins over the ratio computed from the counts.
-func TestContextMeterLabelPrefersReportedPercent(t *testing.T) {
-	label, pct, known := contextMeterLabel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 40})
-	if !known || pct != 40 || label != "50.0k / 200.0k (40%)" {
-		t.Fatalf("contextMeterLabel = (%q, %v, %v), want reported 40%%", label, pct, known)
+func TestContextMeterModelPrefersReportedPercent(t *testing.T) {
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 40}, false, contextTrackWidth)
+	if m.Pct != 40 || m.HeaderValue != "50K / 200K (40%)" {
+		t.Fatalf("model = %+v, want reported 40%%", m)
+	}
+}
+
+func assertBarFits(t *testing.T, segs []contextBarSegment, gap float32) {
+	t.Helper()
+	var total float32
+	for _, seg := range segs {
+		if seg.Width <= 0 {
+			t.Fatalf("pill %q width %v must be positive", seg.ID, seg.Width)
+		}
+		total += seg.Width
+	}
+	total += gap * float32(len(segs)-1)
+	if total < contextTrackWidth-0.05 || total > contextTrackWidth+0.05 {
+		t.Fatalf("pills plus gaps = %v, want %v (%+v)", total, contextTrackWidth, segs)
+	}
+}
+
+var fullContextSegments = []protocol.ContextSegment{
+	{ID: "system_prompt", Label: "System prompt", Tokens: 2508},
+	{ID: "tools", Label: "Tools", Tokens: 12782},
+	{ID: "memory", Label: "Memory files", Tokens: 1947},
+	{ID: "skills", Label: "Skills & subagents", Tokens: 6118},
+	{ID: "tool_calls", Label: "Tool calls & results", Tokens: 30000},
+	{ID: "messages", Label: "Messages", Tokens: 20000},
+}
+
+func TestContextMeterModelFullBreakdown(t *testing.T) {
+	usage := &protocol.ContextUsage{UsedTokens: 75_000, LimitTokens: 1_000_000, CompactAtTokens: 967_000, Segments: fullContextSegments}
+	m := buildContextMeterModel(usage, false, contextTrackWidth)
+	var ids []string
+	for _, r := range m.Rows {
+		ids = append(ids, r.ID)
+	}
+	// 75000 used against 73355 in segments: the 1645 mid-turn delta lands in Other.
+	wantIDs := []string{"system_prompt", "tools", "memory", "skills", "tool_calls", "messages", "other", contextFreeID}
+	if !slices.Equal(ids, wantIDs) {
+		t.Fatalf("row IDs = %v, want %v", ids, wantIDs)
+	}
+	if other := m.Rows[6]; other.Label != "Other" || other.Tokens != 1645 {
+		t.Fatalf("other row = %+v, want Other 1645", other)
+	}
+	if free := m.Rows[7]; free.Tokens != 925_000 {
+		t.Fatalf("free row = %+v, want 925000", free)
+	}
+	if len(m.BarSegments) != 8 || !m.BarSegments[7].IsFree {
+		t.Fatalf("bar = %+v, want seven used pills and a free pill", m.BarSegments)
+	}
+	assertBarFits(t, m.BarSegments, m.BarGap)
+	if !m.HasTick || m.CompactAtTokens != 967_000 {
+		t.Fatalf("model = %+v, want the compact tick", m)
+	}
+}
+
+// Small differences between UsedTokens and the segment sum stay out of the
+// legend; full windows draw no free pill.
+func TestContextMeterModelEdges(t *testing.T) {
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 73_500, LimitTokens: 1_000_000, Segments: fullContextSegments}, false, contextTrackWidth)
+	if slices.ContainsFunc(m.Rows, func(r contextBreakdownRow) bool { return r.ID == "other" }) {
+		t.Fatalf("rows = %+v, want no Other for a 145-token delta", m.Rows)
+	}
+	full := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 200_000, LimitTokens: 200_000, Segments: fullContextSegments[:2]}, false, contextTrackWidth)
+	if slices.ContainsFunc(full.BarSegments, func(s contextBarSegment) bool { return s.IsFree }) {
+		t.Fatalf("bar = %+v, want no free pill in a full window", full.BarSegments)
+	}
+	assertBarFits(t, full.BarSegments, full.BarGap)
+	legacy := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 3_000, LimitTokens: 200_000, Segments: []protocol.ContextSegment{
+		{Label: "system", Tokens: 1_000}, {Label: "instructions", Tokens: 500}, {Label: "files", Tokens: 500}, {Label: "plugins", Tokens: 1_000},
+	}}, false, contextTrackWidth)
+	var got []string
+	for _, r := range legacy.Rows {
+		got = append(got, r.ID+":"+r.Label)
+	}
+	want := []string{"system_prompt:System prompt", "memory:Memory files", "other:Files", "other:Plugins", "free_space:Free space"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("legacy rows = %v, want %v", got, want)
+	}
+
+	// Below a low auto-compact threshold, category minimum widths must not
+	// push the used fill past the threshold tick.
+	lowTick := buildContextMeterModel(&protocol.ContextUsage{
+		UsedTokens: 60_000, LimitTokens: 1_000_000, PercentUsed: 6, CompactAtTokens: 67_000,
+		Segments: fullContextSegments,
+	}, false, contextTrackWidth)
+	assertBarFits(t, lowTick.BarSegments, lowTick.BarGap)
+	var usedEdge float32
+	var usedPills int
+	for _, seg := range lowTick.BarSegments {
+		if seg.IsFree {
+			continue
+		}
+		usedEdge += seg.Width
+		usedPills++
+	}
+	usedEdge += lowTick.BarGap * float32(usedPills-1)
+	tickX := contextTrackWidth * lowTick.TickFrac
+	if usedEdge >= tickX {
+		t.Fatalf("used right edge %v crossed uncrossed compact tick at %v", usedEdge, tickX)
 	}
 }
 
@@ -109,21 +181,89 @@ func TestContextMeterCompactTickFraction(t *testing.T) {
 	}
 }
 
+// renderMeter renders the context meter and returns the painted pill texts,
+// then the tester with its popover open.
+func renderMeter(t *testing.T, usage *protocol.ContextUsage) (pill []string, tt *ui.Tester) {
+	t.Helper()
+	st := state.NewAppState(nil)
+	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
+	cs := newComposerState()
+	tt = ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, s.Color{})
+		renderContextMeter(st, cs, "thr_meter", nil)
+	}, 400, 700)
+	pill = tt.Texts()
+	cs.ShowContextPop.Set(true)
+	tt.Frame()
+	return pill, tt
+}
+
+// With no known limit the pill and popover read the token count alone.
+func TestContextMeterRendersTokensOnlyWhenLimitUnknown(t *testing.T) {
+	pill, tt := renderMeter(t, &protocol.ContextUsage{UsedTokens: 32500})
+	if _, bar := tt.AccessByRole(ui.RoleMeter, "Context used"); bar {
+		t.Fatal("progress bar rendered with no known limit")
+	}
+	if !slices.Contains(pill, "32.5K") {
+		t.Fatalf("pill texts = %q, want %q", pill, "32.5K")
+	}
+	popover := tt.Texts()
+	if !slices.Contains(popover, "Context") || !slices.Contains(popover, "32.5K") || slices.Contains(popover, "Free space") {
+		t.Fatalf("popover texts = %q, want the token count and no free space", popover)
+	}
+	for _, n := range append(pill, popover...) {
+		if strings.Contains(n, "%") || strings.Contains(n, "/ 0") {
+			t.Fatalf("texts = %q, want no percent or %q", append(pill, popover...), "/ 0")
+		}
+	}
+}
+
+func TestContextMeterRendersPercentWhenLimitKnown(t *testing.T) {
+	pill, tt := renderMeter(t, &protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 25})
+	if _, bar := tt.AccessByRole(ui.RoleMeter, "Context used"); !bar {
+		t.Fatal("progress bar missing with a known limit")
+	}
+	if !slices.Contains(pill, "25%") {
+		t.Fatalf("pill texts = %q, want %q", pill, "25%")
+	}
+	for _, want := range []string{"50K / 200K (25%)", "Used", "50K", "Free space", "150K"} {
+		if !tt.HasText(want) {
+			t.Fatalf("popover texts = %q, want %q", tt.Texts(), want)
+		}
+	}
+}
+
+func TestContextMeterRendersBreakdown(t *testing.T) {
+	_, tt := renderMeter(t, &protocol.ContextUsage{UsedTokens: 75_000, LimitTokens: 1_000_000, PercentUsed: 7.5, Segments: fullContextSegments})
+	for _, want := range []string{
+		"System prompt", "2.5K", "Tools", "12.8K", "Memory files", "1.9K", "Skills & subagents", "6.1K",
+		"Tool calls & results", "30K", "Messages", "20K", "Other", "1.6K", "Free space", "925K",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("popover texts = %q, want %q", tt.Texts(), want)
+		}
+	}
+	if tt.HasText("Estimated from visible messages") {
+		t.Fatal("live usage labelled as estimated")
+	}
+}
+
+func TestContextMeterEstimatesWithoutUsage(t *testing.T) {
+	_, tt := renderMeter(t, nil)
+	for _, want := range []string{"Estimated from visible messages", "System prompt", "Messages", "Free space"} {
+		if !tt.HasText(want) {
+			t.Fatalf("popover texts = %q, want %q", tt.Texts(), want)
+		}
+	}
+}
+
 // renderMeterTick renders the meter with its popover open and returns the
 // popover texts, the meter and the auto-compact tick as assistive
 // technology sees them.
 func renderMeterTick(t *testing.T, usage *protocol.ContextUsage) (texts []string, meter, tick ui.AccessInfo, hasTick bool) {
 	t.Helper()
-	st := state.NewAppState(nil)
-	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
-	cs := newComposerState()
-	cs.ShowContextPop.Set(true)
-	tt := ui.NewTester(func() {
-		c := ui.Current()
-		theme.ApplyTheme(c.Theme().Dark, s.Color{})
-		renderContextMeter(st, cs, "thr_meter", nil)
-	}, 400, 400)
-	tt.Frame()
+	_, tt := renderMeter(t, usage)
 	meter, ok := tt.AccessByRole(ui.RoleMeter, "Context used")
 	if !ok {
 		t.Fatal("progress bar missing with a known limit")
@@ -132,7 +272,8 @@ func renderMeterTick(t *testing.T, usage *protocol.ContextUsage) (texts []string
 	return tt.Texts(), meter, tick, hasTick
 }
 
-// The tick marks the threshold on a bar still scaled to the full window.
+// The tick marks the threshold on a bar still scaled to the full window, and
+// the Compact at card names the threshold against the window.
 func TestContextMeterRendersCompactTick(t *testing.T) {
 	texts, meter, tick, ok := renderMeterTick(t, &protocol.ContextUsage{UsedTokens: 500_000, LimitTokens: 1_000_000, PercentUsed: 50, CompactAtTokens: 967_000})
 	if !ok {
@@ -141,8 +282,13 @@ func TestContextMeterRendersCompactTick(t *testing.T) {
 	if meter.Value != "50%" {
 		t.Fatalf("meter value = %q, want 50%% of the full window", meter.Value)
 	}
-	if !slices.Contains(texts, "500.0k / 1.0M (50%)") || !slices.Contains(texts, "Auto-compact at 967.0k") {
-		t.Fatalf("popover texts = %q, want the full-window label and the threshold", texts)
+	for _, want := range []string{"500K / 1M (50%)", "Compact at", "967K", "/ 1M"} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("popover texts = %q, want %q", texts, want)
+		}
+	}
+	if meter.Bounds.W < contextTrackWidth-0.5 || meter.Bounds.W > contextTrackWidth+0.5 {
+		t.Fatalf("meter width = %v, want %v", meter.Bounds.W, contextTrackWidth)
 	}
 	wantX := meter.Bounds.X + meter.Bounds.W*0.967
 	if d := tick.Bounds.X - wantX; d < -1.5 || d > 1.5 {
@@ -156,12 +302,15 @@ func TestContextMeterRendersCompactTick(t *testing.T) {
 func TestContextMeterOmitsCompactTickOutsideWindow(t *testing.T) {
 	for name, compactAt := range map[string]int64{"none": 0, "at limit": 200_000, "above limit": 250_000} {
 		t.Run(name, func(t *testing.T) {
-			_, meter, _, ok := renderMeterTick(t, &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: compactAt})
+			texts, meter, _, ok := renderMeterTick(t, &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: compactAt})
 			if ok {
 				t.Fatal("auto-compact tick rendered without a threshold inside the window")
 			}
 			if meter.Value != "25%" {
 				t.Fatalf("meter value = %q, want 25%%", meter.Value)
+			}
+			if hasCard := slices.Contains(texts, "Compact at"); hasCard != (compactAt > 0) {
+				t.Fatalf("Compact at card shown = %v, want %v", hasCard, compactAt > 0)
 			}
 		})
 	}

@@ -3615,6 +3615,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		idle := as.activeRunID == ""
 		if ev.UsageUpdate.ContextUsage != nil {
 			cu := *ev.UsageUpdate.ContextUsage
+			cu.Segments = slices.Clone(cu.Segments)
 			as.latestContext = &cu
 			if cu.LimitTokens > 0 {
 				as.hasLastCompactAt = true
@@ -3632,7 +3633,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			// A turn's end pushes the thread to the UI, but an update after it
 			// (a get_context_usage answer, an idle compaction) or a mid-turn
 			// threshold change would wait for the next turn without a hint.
-			changed := prev == nil || prev.UsedTokens != cu.UsedTokens || prev.LimitTokens != cu.LimitTokens || prev.CompactAtTokens != cu.CompactAtTokens
+			changed := prev == nil || prev.UsedTokens != cu.UsedTokens || prev.LimitTokens != cu.LimitTokens || prev.CompactAtTokens != cu.CompactAtTokens || !slices.Equal(prev.Segments, cu.Segments)
 			compactAtMoved := prevHasCompactAt && cu.LimitTokens > 0 && prevCompactAt != cu.CompactAtTokens
 			if changed && (idle || compactAtMoved) {
 				var projectID string

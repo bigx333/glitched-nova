@@ -135,6 +135,11 @@ func galleryScenes() []galleryScene {
 		kitchenSinkScene(),
 		dangerChargedScene("danger-charged-hover", false),
 		dangerChargedScene("danger-charged-press", true),
+		{name: "chat-context-popover", setup: func(g *gallery) {
+			g.st.OpenOrFocusThread(galleryChatThread)
+			g.settle()
+			g.clickAccessPrefix("Context ")
+		}},
 	}
 }
 

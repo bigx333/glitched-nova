@@ -306,7 +306,11 @@ type DiffStat struct {
 
 // ContextSegment accounts for a named slice of the model context window.
 type ContextSegment struct {
-	Label  string `json:"label"` // "system" | "instructions" | "messages" | "tools" | "files"
+	// ID is the canonical category key: "system_prompt" | "tools" | "memory" |
+	// "skills" | "tool_calls" | "messages" | "other". Empty on older values,
+	// which carry only Label.
+	ID     string `json:"id,omitempty"`
+	Label  string `json:"label"`
 	Tokens int64  `json:"tokens"`
 }
 
