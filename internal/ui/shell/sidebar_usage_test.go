@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/usage"
 )
 
 var usageNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -36,8 +38,6 @@ func usageLimits(providerID string, session, weekly float64) protocol.ProviderRa
 	}
 }
 
-// usageFooter renders the shell in dark mode with limits and returns the
-// tester, the palette in use and a frame counter.
 func usageFooter(t *testing.T, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, func() int) {
 	t.Helper()
 	return usageFooterSized(t, 800, nil, nav, limits...)
@@ -57,13 +57,13 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	}
 	st.Hosts = hosts
 	st.SetRateLimits(limits)
-	pal := new(theme.Palette)
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
-		*pal = theme.Current()
 	}, 1280, float32(height))
 	tt.SetDark(true)
 	settleFrame(tt)
+	pal := new(theme.Palette)
+	*pal = theme.DarkPalette(s.Color{})
 	frames := func() int { return tt.Stats().Frames }
 	return st, tt, pal, frames
 }
@@ -99,20 +99,36 @@ func advanceBounded(t *testing.T, tt *ui.Tester, d time.Duration) {
 	}
 }
 
-// usageButton finds the footer usage button and returns its tooltip.
-func usageButton(tt *ui.Tester) (ui.AccessInfo, bool) {
-	return tt.AccessByRole(ui.RoleButton, "Usage limits")
+const (
+	claudeIcon = "Claude Code usage limits"
+	codexIcon  = "Codex usage limits"
+)
+
+func usageIcon(tt *ui.Tester, label string) (ui.AccessInfo, ui.Rect, bool) {
+	a, ok := tt.AccessByRole(ui.RoleButton, label)
+	if !ok {
+		return a, ui.Rect{}, false
+	}
+	r, _ := tt.Find(label)
+	return a, r, true
 }
 
-func usageButtonLabel(t *testing.T, tt *ui.Tester) (string, ui.Rect) {
+func mustUsageIcon(t *testing.T, tt *ui.Tester, label string) (string, ui.Rect) {
 	t.Helper()
-	a, ok := usageButton(tt)
+	a, r, ok := usageIcon(tt, label)
 	if !ok {
-		t.Fatal("usage button missing")
+		t.Fatalf("%q ring button missing", label)
 	}
-	r, _ := tt.Find("Usage limits")
 	return a.Description, r
 }
+
+func remoteLimits(providerID string, session, weekly float64) protocol.ProviderRateLimits {
+	rl := usageLimits(providerID, session, weekly)
+	rl.HostID = "vps-1"
+	return rl
+}
+
+var usageHosts = []protocol.Host{{ID: "vps-1", Name: "VPS", Kind: protocol.HostKindMachine}}
 
 // iconHas reports whether the button paints a pixel tinted with want
 // (accounting for antialiased alpha blending over the button's background).
@@ -163,70 +179,121 @@ func near(px color.RGBA, r, g, b uint8) bool {
 func TestSidebarUsageHiddenWithoutLimits(t *testing.T) {
 	// Codex reports no windows yet: still nothing to show.
 	_, tt, _, frames := usageFooter(t, state.NavBottom, protocol.ProviderRateLimits{ProviderID: "codex", HostID: "local"})
-	if a, ok := usageButton(tt); ok {
-		t.Fatalf("usage button must be hidden without limits; got %+v", a)
+	if a, _, ok := usageIcon(tt, codexIcon); ok {
+		t.Fatalf("usage icon must be hidden without limits; got %+v", a)
 	}
 	before := frames()
 	advanceBounded(t, tt, 10*time.Minute)
 	if frames() != before {
-		t.Fatalf("hidden usage button redrew %d times", frames()-before)
+		t.Fatalf("hidden usage icons redrew %d times", frames()-before)
 	}
 }
 
-func TestSidebarUsageNormalSitsAfterDrive(t *testing.T) {
-	_, tt, pal, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
-	label, r := usageButtonLabel(t, tt)
-	if label != "Usage: Claude Code 7d 54%" {
-		t.Fatalf("tooltip %q", label)
+func TestSidebarUsageRingPerProvider(t *testing.T) {
+	_, tt, pal, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54), usageLimits("codex", 82, 10))
+	claudeTip, claude := mustUsageIcon(t, tt, claudeIcon)
+	codexTip, codex := mustUsageIcon(t, tt, codexIcon)
+	if claudeTip != "Claude Code · 5h 58% left · 7d 46% left" || codexTip != "Codex · 5h 18% left · 7d 90% left" {
+		t.Fatalf("tooltips %q, %q", claudeTip, codexTip)
 	}
-	drive, ok := tt.Find("Drive")
-	if !ok {
-		t.Fatal("Drive button missing")
+	if claude.W != 28 || claude.H != 28 || claude.Y != codex.Y || claude.X+claude.W > codex.X {
+		t.Fatalf("Claude %+v and Codex %+v must be 28×28 side by side, local accounts sorted by provider", claude, codex)
 	}
-	settings, _ := tt.Find("Settings (⌘,)")
-	if !(r.X > drive.X && r.X < drive.X+drive.W+8 && r.X+r.W <= settings.X) {
-		t.Fatalf("usage button %+v must sit right after Drive %+v and before Settings %+v", r, drive, settings)
+	green, amber, red := pal.Tone(theme.ToneSuccess).Solid, pal.Tone(theme.ToneWarning).Solid, pal.Tone(theme.ToneDanger).Solid
+	if !iconHas(tt, claude, green) || iconHas(tt, claude, amber) || iconHas(tt, claude, red) {
+		t.Fatalf("Claude at 42%%/54%% must be green only")
 	}
-	if iconHas(tt, r, pal.Amber) || iconHas(tt, r, pal.Red) {
-		t.Fatal("normal usage must not be coloured")
-	}
-}
-
-func TestSidebarUsageWarningAndReachedColours(t *testing.T) {
-	_, tt, pal, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 20, 30), usageLimits("codex", 82, 10))
-	label, r := usageButtonLabel(t, tt)
-	if label != "Usage: Codex 5h 82%" || !iconHas(tt, r, pal.Amber) || iconHas(tt, r, pal.Red) {
-		t.Fatalf("warning: label %q amber=%v red=%v", label, iconHas(tt, r, pal.Amber), iconHas(tt, r, pal.Red))
+	if !iconHas(tt, codex, amber) || iconHas(tt, codex, red) {
+		t.Fatalf("Codex at 82%% must show amber, not red")
 	}
 
 	reached := usageLimits("claude", 100, 30)
 	reached.Windows[0].Status = protocol.RateLimitStatusRejected
 	_, tt, pal, _ = usageFooter(t, state.NavBottom, reached, usageLimits("codex", 82, 10))
-	label, r = usageButtonLabel(t, tt)
-	if label != "Usage: Claude Code 5h limit reached" || !iconHas(tt, r, pal.Red) {
-		t.Fatalf("reached: label %q red=%v", label, iconHas(tt, r, pal.Red))
+	claudeTip, claude = mustUsageIcon(t, tt, claudeIcon)
+	_, codex = mustUsageIcon(t, tt, codexIcon)
+	if claudeTip != "Claude Code · 5h limit reached · 7d 70% left" || !iconHas(tt, claude, pal.Tone(theme.ToneDanger).Solid) {
+		t.Fatalf("reached: tooltip %q red=%v", claudeTip, iconHas(tt, claude, pal.Tone(theme.ToneDanger).Solid))
 	}
+	if !iconHas(tt, codex, pal.Tone(theme.ToneWarning).Solid) || iconHas(tt, codex, pal.Tone(theme.ToneDanger).Solid) {
+		t.Fatal("Codex stays amber beside a red Claude")
+	}
+	assertReactiveClean(t, tt)
 }
 
-func TestSidebarUsagePopoverListsProviders(t *testing.T) {
+func TestSidebarUsageFableRingWithoutSessionLimit(t *testing.T) {
+	claude := usageLimits("claude", 0, 54)
+	r := usageNow.Add(3 * 24 * time.Hour)
+	claude.Windows = []protocol.RateLimitWindow{
+		claude.Windows[1],
+		{ID: "seven_day_fable", Kind: protocol.RateLimitWeekly, Label: "Weekly (Fable)", Scope: "Fable", WindowDurationMins: 10080, UsedPercent: usagePct(73), ResetsAt: &r},
+	}
+	_, tt, pal, _ := usageFooter(t, state.NavBottom, claude)
+	tip, btn := mustUsageIcon(t, tt, claudeIcon)
+	if tip != "Claude Code · 7d 46% left · Fable 27% left" {
+		t.Fatalf("tooltip %q", tip)
+	}
+	// Both arcs start at 12 o'clock; sample each 45° clockwise along it.
+	l := usage.ComputeRingLayout(btn.W, 2)
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1280
+	arcPixel := func(radius float32) color.RGBA {
+		d := radius * float32(math.Sqrt2/2)
+		return img.RGBAAt(int((btn.X+btn.W/2+d)*scale), int((btn.Y+btn.H/2-d)*scale))
+	}
+	green := pal.Tone(theme.ToneSuccess).Solid
+	if px := arcPixel(l.Radii[0]); !near(px, green.R, green.G, green.B) {
+		t.Fatalf("7d ring %v, want green %v", px, green)
+	}
+	if px := arcPixel(l.Radii[1]); !near(px, pal.Complete.R, pal.Complete.G, pal.Complete.B) {
+		t.Fatalf("Fable ring %v, want violet %v", px, pal.Complete)
+	}
+	if iconHas(tt, btn, pal.Tone(theme.ToneWarning).Solid) || iconHas(tt, btn, pal.Tone(theme.ToneDanger).Solid) {
+		t.Fatal("Claude at 54%/73% must show no amber or red")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSidebarUsageRingsFollowTheme(t *testing.T) {
+	_, tt, pal, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
+	_, r := mustUsageIcon(t, tt, claudeIcon)
+	if !iconHas(tt, r, pal.Tone(theme.ToneSuccess).Solid) || !iconHas(tt, r, pal.Text) {
+		t.Fatal("rings and mark must paint in the dark palette")
+	}
+	tt.SetDark(false)
+	settleFrame(tt)
+	light := theme.LightPalette(s.Color{})
+	if !iconHas(tt, r, light.Tone(theme.ToneSuccess).Solid) || !iconHas(tt, r, light.Text) {
+		t.Fatal("rings and mark must repaint in the light palette")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSidebarUsagePopoverPerProvider(t *testing.T) {
 	st, tt, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54), usageLimits("codex", 12, 3))
-	_, r := usageButtonLabel(t, tt)
-	if a, _ := usageButton(tt); a.Expanded || a.Name == a.Description {
+	_, r := mustUsageIcon(t, tt, claudeIcon)
+	if a, _, _ := usageIcon(tt, claudeIcon); a.Expanded {
 		t.Fatalf("closed button: %+v", a)
 	}
-	if err := tt.Click("Usage limits"); err != nil {
+	if err := tt.Click(claudeIcon); err != nil {
 		t.Fatal(err)
 	}
-	if a, _ := usageButton(tt); !a.Expanded {
+	if a, _, _ := usageIcon(tt, claudeIcon); !a.Expanded {
 		t.Fatalf("open button must report Expanded: %+v", a)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Refresh usage limits"); !ok {
 		t.Fatal("Refresh button label")
 	}
-	for _, want := range []string{"Claude Code usage", "Codex usage", "Max", "Session (5h)", "Weekly", "42%", "54%", "12%", "Updated 1 min ago", "Usage settings", "Refresh"} {
+	if !tt.HasExactText("Claude Code usage") {
+		t.Fatalf("Claude's popover header missing; texts=%q", tt.Texts())
+	}
+	for _, want := range []string{"Max", "Session (5h)", "Weekly", "42%", "54%", "Updated 1 min ago", "Usage settings", "Refresh"} {
 		if !tt.HasText(want) {
 			t.Fatalf("popover missing %q; texts=%q", want, tt.Texts())
 		}
+	}
+	if tt.HasExactText("Codex usage") {
+		t.Fatal("Claude's popover must not list Codex")
 	}
 	resets := false
 	for _, txt := range tt.Texts() {
@@ -235,9 +302,31 @@ func TestSidebarUsagePopoverListsProviders(t *testing.T) {
 	if !resets {
 		t.Fatalf("expected 'Resets in 2 hr 13 min · <clock>'; texts=%q", tt.Texts())
 	}
-	claude, _ := tt.Find("Claude Code usage")
-	if claude.Y >= r.Y {
-		t.Fatalf("popover must open above the footer: header y=%.0f button y=%.0f", claude.Y, r.Y)
+	header, _ := tt.Find("Claude Code usage")
+	if header.Y >= r.Y {
+		t.Fatalf("popover must open above the icon: header y=%.0f icon y=%.0f", header.Y, r.Y)
+	}
+
+	if err := tt.Click(codexIcon); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasExactText("Codex usage") || !tt.HasText("12%") || tt.HasExactText("Claude Code usage") {
+		t.Fatalf("Codex's popover must replace Claude's; texts=%q", tt.Texts())
+	}
+	if a, _, _ := usageIcon(tt, claudeIcon); a.Expanded {
+		t.Fatal("Claude's button must collapse when Codex opens")
+	}
+	if err := tt.Click(codexIcon); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasExactText("Codex usage") {
+		t.Fatal("clicking the open icon closes its popover")
+	}
+
+	if err := tt.Click(claudeIcon); err != nil {
+		t.Fatal(err)
 	}
 	if err := tt.Click("Usage settings"); err != nil {
 		t.Fatal(err)
@@ -245,33 +334,97 @@ func TestSidebarUsagePopoverListsProviders(t *testing.T) {
 	if rt := st.ActiveRoute(); rt.Kind != state.RouteSettings || rt.Section != "usage" {
 		t.Fatalf("Usage settings opened %+v", rt)
 	}
-	if tt.HasText("Claude Code usage") {
+	if tt.HasExactText("Claude Code usage") {
 		t.Fatal("popover closes on navigation")
 	}
 	assertReactiveClean(t, tt)
 }
 
-func TestSidebarUsageTopNavSitsBeforeSettings(t *testing.T) {
-	_, tt, _, _ := usageFooter(t, state.NavTop, usageLimits("claude", 42, 54))
-	if !tt.HasText("Local Workspace") {
-		t.Fatalf("expected top-nav footer; texts=%q", tt.Texts())
+func TestSidebarUsagePopoverClosesWhenAccountGoes(t *testing.T) {
+	st, tt, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54), usageLimits("codex", 12, 3))
+	if err := tt.Click(codexIcon); err != nil {
+		t.Fatal(err)
 	}
-	_, r := usageButtonLabel(t, tt)
-	settings, _ := tt.Find("Settings (⌘,)")
-	if r.Y != settings.Y || r.X+r.W > settings.X {
-		t.Fatalf("usage button %+v must sit before Settings %+v", r, settings)
+	delete(st.RateLimits, state.RateLimitKey("local", "codex"))
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if _, _, ok := usageIcon(tt, codexIcon); ok || tt.HasExactText("Codex usage") {
+		t.Fatal("Codex's icon and popover must go with its limits")
+	}
+	if _, _, ok := usageIcon(tt, claudeIcon); !ok {
+		t.Fatal("Claude's icon stays")
 	}
 }
 
-// The closed icon rebuilds only when what it shows can change on its own: at
-// a window reset (or a rejection's expiry), not on a countdown or poll tick.
+func TestSidebarUsageTopNavSitsBeforeSettings(t *testing.T) {
+	_, tt, _, _ := usageFooterSized(t, 800, usageHosts, state.NavTop, usageLimits("claude", 42, 54), usageLimits("codex", 12, 3), remoteLimits("claude", 5, 6), remoteLimits("codex", 7, 8))
+	if !tt.HasText("Local Workspace") {
+		t.Fatalf("expected top-nav footer; texts=%q", tt.Texts())
+	}
+	settings, _ := tt.Find("Settings (⌘,)")
+	prevRight := float32(0)
+	for _, label := range []string{claudeIcon, codexIcon, "Claude Code · VPS usage limits", "Codex · VPS usage limits"} {
+		_, r := mustUsageIcon(t, tt, label)
+		if r.Y+r.H/2 != settings.Y+settings.H/2 || r.X+r.W > settings.X || r.X < prevRight {
+			t.Fatalf("%q %+v must sit in order on the footer row before Settings %+v", label, r, settings)
+		}
+		prevRight = r.X + r.W
+	}
+	if settings.X+settings.W > theme.SidebarDefaultWidth {
+		t.Fatalf("Settings clips past %dpx: %+v", int(theme.SidebarDefaultWidth), settings)
+	}
+}
+
+func TestSidebarUsageTopNavManyAccountsMoveToStripWithoutClippingSettings(t *testing.T) {
+	hosts := []protocol.Host{
+		{ID: "vps-1", Name: "VPS 1", Kind: protocol.HostKindMachine},
+		{ID: "vps-2", Name: "VPS 2", Kind: protocol.HostKindMachine},
+		{ID: "vps-3", Name: "VPS 3", Kind: protocol.HostKindMachine},
+	}
+	var all []protocol.ProviderRateLimits
+	all = append(all, usageLimits("claude", 42, 54), usageLimits("codex", 12, 3))
+	for _, h := range hosts {
+		for _, pid := range []string{"claude", "codex"} {
+			rl := usageLimits(pid, 15, 25)
+			rl.HostID = h.ID
+			all = append(all, rl)
+		}
+	}
+	wantLabels := []string{
+		claudeIcon, codexIcon,
+		"Claude Code · VPS 1 usage limits", "Codex · VPS 1 usage limits",
+		"Claude Code · VPS 2 usage limits", "Codex · VPS 2 usage limits",
+		"Claude Code · VPS 3 usage limits", "Codex · VPS 3 usage limits",
+	}
+	for _, width := range []float32{theme.SidebarDefaultWidth, theme.SidebarMinWidth} {
+		st, tt, _, _ := usageFooterSized(t, 800, hosts, state.NavTop, all...)
+		st.Sidebar.Width = width
+		st.Touch(state.DomainSidebar)
+		settleFrame(tt)
+		settings, ok := tt.Find("Settings (⌘,)")
+		if !ok {
+			t.Fatal("Settings button missing")
+		}
+		if settings.X+settings.W > width {
+			t.Fatalf("width %v: Settings clips past sidebar: %+v", width, settings)
+		}
+		for _, label := range wantLabels {
+			_, r := mustUsageIcon(t, tt, label)
+			if r.Y+r.H > settings.Y || r.X < 0 || r.X+r.W > width {
+				t.Fatalf("width %v: %q %+v must sit inside the strip above Settings %+v", width, label, r, settings)
+			}
+		}
+		assertReactiveClean(t, tt)
+	}
+}
+
 func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 	soon := usageLimits("claude", 96, 54)
 	resetAt := usageNow.Add(30 * time.Second)
 	soon.Windows[0].ResetsAt = &resetAt
 	_, tt, _, frames := usageFooter(t, state.NavBottom, soon)
-	if label, _ := usageButtonLabel(t, tt); label != "Usage: Claude Code 5h 96%" {
-		t.Fatalf("before reset: %q", label)
+	if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != "Claude Code · 5h 4% left · 7d 46% left" {
+		t.Fatalf("before reset: %q", tip)
 	}
 	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(31 * time.Second)))
 	before := frames()
@@ -279,8 +432,8 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 	if n := frames() - before; n != 1 {
 		t.Fatalf("want one rebuild at the reset 30s out, got %d", n)
 	}
-	if label, _ := usageButtonLabel(t, tt); label != "Usage: Claude Code 7d 54%" {
-		t.Fatalf("after reset: %q", label)
+	if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != "Claude Code · 5h — · 7d 46% left" {
+		t.Fatalf("after reset: %q", tip)
 	}
 	// The next reset is days away: nothing to wake for.
 	before = frames()
@@ -293,7 +446,7 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 // The open popover shows countdowns, so it keeps the minute cadence.
 func TestSidebarUsagePopoverRedrawsEachMinute(t *testing.T) {
 	_, tt, _, frames := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
-	if err := tt.Click("Usage limits"); err != nil {
+	if err := tt.Click(claudeIcon); err != nil {
 		t.Fatal(err)
 	}
 	settleFrame(tt)
@@ -308,10 +461,10 @@ func TestSidebarUsagePopoverDoesNotReopen(t *testing.T) {
 	st, tt, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
 	open := func() {
 		t.Helper()
-		if err := tt.Click("Usage limits"); err != nil {
+		if err := tt.Click(claudeIcon); err != nil {
 			t.Fatal(err)
 		}
-		if !tt.HasText("Claude Code usage") {
+		if !tt.HasExactText("Claude Code usage") {
 			t.Fatal("popover did not open")
 		}
 	}
@@ -322,7 +475,7 @@ func TestSidebarUsagePopoverDoesNotReopen(t *testing.T) {
 	st.Sidebar.Open = true
 	st.Touch(state.DomainSidebar)
 	tt.Frame()
-	if tt.HasText("Claude Code usage") {
+	if tt.HasExactText("Claude Code usage") {
 		t.Fatal("popover reopened after toggling the sidebar")
 	}
 	open()
@@ -330,7 +483,7 @@ func TestSidebarUsagePopoverDoesNotReopen(t *testing.T) {
 	tt.Frame()
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	tt.Frame()
-	if tt.HasText("Claude Code usage") {
+	if tt.HasExactText("Claude Code usage") {
 		t.Fatal("popover reopened after a trip to Settings")
 	}
 }
@@ -338,27 +491,21 @@ func TestSidebarUsagePopoverDoesNotReopen(t *testing.T) {
 func TestSidebarUsagePopoverFitsShortWindow(t *testing.T) {
 	claude := usageLimits("claude", 42, 54)
 	r3 := usageNow.Add(3 * 24 * time.Hour)
-	claude.Windows = append(claude.Windows, protocol.RateLimitWindow{ID: "seven_day_opus", Kind: protocol.RateLimitWeekly, Label: "Weekly (Opus)", Scope: "Opus", WindowDurationMins: 10080, UsedPercent: usagePct(20), ResetsAt: &r3})
-	remote := usageLimits("claude", 5, 6)
-	remote.HostID = "vps-1"
-	remoteCodex := usageLimits("codex", 7, 8)
-	remoteCodex.HostID = "vps-1"
-	hosts := []protocol.Host{{ID: "vps-1", Name: "VPS", Kind: protocol.HostKindMachine}}
-	st, tt, _, _ := usageFooterSized(t, 600, hosts, state.NavBottom, claude, usageLimits("codex", 12, 3), remote, remoteCodex)
-	_, btn := usageButtonLabel(t, tt)
-	if err := tt.Click("Usage limits"); err != nil {
+	claude.Windows = append(claude.Windows,
+		protocol.RateLimitWindow{ID: "seven_day_opus", Kind: protocol.RateLimitWeekly, Label: "Weekly (Opus)", Scope: "Opus", WindowDurationMins: 10080, UsedPercent: usagePct(20), ResetsAt: &r3},
+		protocol.RateLimitWindow{ID: "seven_day_sonnet", Kind: protocol.RateLimitWeekly, Label: "Weekly (Sonnet)", Scope: "Sonnet", WindowDurationMins: 10080, UsedPercent: usagePct(30), ResetsAt: &r3},
+		protocol.RateLimitWindow{ID: "monthly", Kind: protocol.RateLimitMonthly, Label: "Monthly extra usage", WindowDurationMins: 43200, UsedPercent: usagePct(10), ResetsAt: &r3},
+	)
+	st, tt, _, _ := usageFooterSized(t, 600, usageHosts, state.NavBottom, claude, usageLimits("codex", 12, 3), remoteLimits("claude", 5, 6), remoteLimits("codex", 7, 8))
+	_, btn := mustUsageIcon(t, tt, claudeIcon)
+	if err := tt.Click(claudeIcon); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"Claude Code usage", "Codex usage"} {
-		if !tt.HasText(want) {
-			t.Fatalf("popover missing %q; texts=%q", want, tt.Texts())
-		}
-	}
 	top, _ := tt.Find("Claude Code usage")
 	settings, ok := tt.Find("Usage settings")
 	if !ok || top.Y < 0 || settings.Y < top.Y || settings.Y+settings.H > btn.Y {
-		t.Fatalf("popover must fit above the button %+v: first header %+v, Usage settings %+v", btn, top, settings)
+		t.Fatalf("popover must fit above the icon %+v: header %+v, Usage settings %+v", btn, top, settings)
 	}
 	if err := tt.Click("Usage settings"); err != nil {
 		t.Fatal(err)
@@ -368,28 +515,43 @@ func TestSidebarUsagePopoverFitsShortWindow(t *testing.T) {
 	}
 }
 
-func TestSidebarUsageDoesNotShiftFooterIcons(t *testing.T) {
+func TestSidebarUsageStripDoesNotShiftFooterIcons(t *testing.T) {
 	labels := []string{"Threads", "Issues", "Pull requests", "Automations", "Drive", "Settings (⌘,)"}
-	rects := func(tt *ui.Tester) []ui.Rect {
-		out := make([]ui.Rect, len(labels))
-		for i, l := range labels {
-			r, ok := tt.Find(l)
-			if !ok {
-				t.Fatalf("%q missing", l)
+	all := []protocol.ProviderRateLimits{usageLimits("claude", 42, 54), usageLimits("codex", 12, 3), remoteLimits("claude", 5, 6), remoteLimits("codex", 7, 8)}
+	icons := []string{claudeIcon, codexIcon, "Claude Code · VPS usage limits", "Codex · VPS usage limits"}
+	for _, width := range []float32{theme.SidebarDefaultWidth, theme.SidebarMinWidth} {
+		var base []ui.Rect
+		for n := 0; n <= len(all); n++ {
+			st, tt, _, _ := usageFooterSized(t, 800, usageHosts, state.NavBottom, all[:n]...)
+			st.Sidebar.Width = width
+			st.Touch(state.DomainSidebar)
+			settleFrame(tt)
+			rects := make([]ui.Rect, len(labels))
+			for i, l := range labels {
+				r, ok := tt.Find(l)
+				if !ok {
+					t.Fatalf("%q missing", l)
+				}
+				rects[i] = r
 			}
-			out[i] = r
-		}
-		return out
-	}
-	_, hidden, _, _ := usageFooter(t, state.NavBottom)
-	_, shown, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
-	if _, ok := usageButton(shown); !ok {
-		t.Fatal("usage button missing")
-	}
-	a, b := rects(hidden), rects(shown)
-	for i := range labels {
-		if a[i] != b[i] {
-			t.Fatalf("%q moved when the usage button appeared: %+v -> %+v", labels[i], a[i], b[i])
+			if right := rects[len(rects)-1].X + rects[len(rects)-1].W; right > width {
+				t.Fatalf("width %v, %d accounts: Settings clips at %.1f", width, n, right)
+			}
+			if n == 0 {
+				base = rects
+				continue
+			}
+			for i := range labels {
+				if rects[i] != base[i] {
+					t.Fatalf("width %v: %q moved with %d accounts: %+v -> %+v", width, labels[i], n, base[i], rects[i])
+				}
+			}
+			for _, label := range icons[:n] {
+				_, r := mustUsageIcon(t, tt, label)
+				if r.Y+r.H > rects[0].Y || r.X < 0 || r.X+r.W > width {
+					t.Fatalf("width %v: %q %+v must sit in the sidebar above the footer %+v", width, label, r, rects[0])
+				}
+			}
 		}
 	}
 }
@@ -422,14 +584,14 @@ func TestSidebarUsageRetriesFailedLoad(t *testing.T) {
 	st.Backend = b
 	st.ReloadRateLimits(usageNow) // hydration's load fails
 	tt.Frame()
-	if _, ok := usageButton(tt); ok || b.calls != 1 {
+	if _, _, ok := usageIcon(tt, claudeIcon); ok || b.calls != 1 {
 		t.Fatalf("failed load: button shown=%v calls=%d", ok, b.calls)
 	}
 	b.fail = false
 	b.limits = []protocol.ProviderRateLimits{usageLimits("claude", 42, 54)}
 	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(state.RateLimitRetryInterval + time.Second)))
 	advanceBounded(t, tt, state.RateLimitRetryInterval+time.Second)
-	if _, ok := usageButton(tt); !ok || b.calls != 2 {
+	if _, _, ok := usageIcon(tt, claudeIcon); !ok || b.calls != 2 {
 		t.Fatalf("hidden icon must retry after the back-off and appear: calls=%d", b.calls)
 	}
 
@@ -468,7 +630,7 @@ func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
 	st.Touch(state.DomainConnection)
 	st.ReloadRateLimits(usageNow) // the reconnect's hydration
 	tt.Frame()
-	if _, ok := usageButton(tt); !ok {
+	if _, _, ok := usageIcon(tt, claudeIcon); !ok {
 		t.Fatal("the reconnect's load must show the icon")
 	}
 }

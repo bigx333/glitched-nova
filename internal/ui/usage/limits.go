@@ -80,11 +80,12 @@ func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now
 		if rejected {
 			valueText = "Limit reached"
 		}
+		fable := isFableWindow(w)
 		fillColor := func(pal theme.Palette) s.Color {
 			if rejected {
 				return pal.Tone(theme.ToneDanger).Solid
 			}
-			return LevelColor(pal, level, pal.Accent)
+			return LevelColor(pal, level, pal.Tone(theme.ToneSuccess).Solid)
 		}
 		valColor := func(pal theme.Palette) s.Color {
 			if rejected || level == 2 {
@@ -100,7 +101,14 @@ func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now
 		}
 		ui.Column().Key(key+"-w-"+w.ID).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-				styledText(theme.Small, w.Label, p, live, func(pal theme.Palette) s.Color { return pal.TextSecondary }, s.SingleLine(true))
+				if fable {
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.Shrink(1), s.MinWidth(0)).Children(func() {
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(theme.PillRadius), bgAttr(p, live, func(pal theme.Palette) s.Color { return pal.Complete }), s.NoShrink(true))
+						styledText(theme.Small, w.Label, p, live, func(pal theme.Palette) s.Color { return pal.TextSecondary }, s.SingleLine(true))
+					})
+				} else {
+					styledText(theme.Small, w.Label, p, live, func(pal theme.Palette) s.Color { return pal.TextSecondary }, s.SingleLine(true))
+				}
 				theme.Tabular(styledText(theme.SmallStrong, valueText, p, live, valColor, s.SingleLine(true)))
 			})
 			bar := float32(0)

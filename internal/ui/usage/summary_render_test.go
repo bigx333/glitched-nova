@@ -156,3 +156,49 @@ func TestProviderSummaryThemeSwitchUpdatesColors(t *testing.T) {
 		t.Fatal("expected rendered pixels to update when switching from light to dark theme")
 	}
 }
+
+func TestWindowRowsBarColours(t *testing.T) {
+	hasColor := func(tt *ui.Tester, want s.Color) bool {
+		img := tt.Image()
+		for y := 0; y < img.Bounds().Dy(); y++ {
+			for x := 0; x < img.Bounds().Dx(); x++ {
+				if close(img.RGBAAt(x, y), want) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, dark := range []bool{true, false} {
+		for _, tc := range []struct {
+			name      string
+			window    protocol.RateLimitWindow
+			wantBar   func(theme.Palette) s.Color
+			wantFable bool
+		}{
+			{"normal green", session(42), func(p theme.Palette) s.Color { return p.Tone(theme.ToneSuccess).Solid }, false},
+			{"warning amber", session(85), func(p theme.Palette) s.Color { return p.Tone(theme.ToneWarning).Solid }, false},
+			{"critical red", session(97), func(p theme.Palette) s.Color { return p.Tone(theme.ToneDanger).Solid }, false},
+			{"rejected red", session(100, rejected), func(p theme.Palette) s.Color { return p.Tone(theme.ToneDanger).Solid }, false},
+			{"fable normal green with violet dot", fable(50), func(p theme.Palette) s.Color { return p.Tone(theme.ToneSuccess).Solid }, true},
+			{"fable warning amber with violet dot", fable(85), func(p theme.Palette) s.Color { return p.Tone(theme.ToneWarning).Solid }, true},
+			{"fable rejected red with violet dot", fable(100, rejected), func(p theme.Palette) s.Color { return p.Tone(theme.ToneDanger).Solid }, true},
+		} {
+			var pal theme.Palette
+			tt := ui.NewTester(func() {
+				pal = theme.ApplyTheme(dark, s.Color{})
+				ui.Column().Style(s.Width(240), s.Padding(12), s.Background(pal.Panel)).Children(func() {
+					usage.WindowRows("bar", pal, account(tc.window), now)
+				})
+			}, 260, 100)
+			tt.Frame()
+			assertReactiveHygiene(t, tt)
+			if want := tc.wantBar(pal); !hasColor(tt, want) {
+				t.Fatalf("dark=%v %s: bar missing expected colour %v", dark, tc.name, want)
+			}
+			if got := hasColor(tt, pal.Complete); got != tc.wantFable {
+				t.Fatalf("dark=%v %s: violet dot present=%v, want %v", dark, tc.name, got, tc.wantFable)
+			}
+		}
+	}
+}
