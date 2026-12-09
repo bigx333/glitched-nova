@@ -140,21 +140,25 @@ func renderThreadUsageSection(st *state.AppState, threadID string) {
 				theme.Tabular(theme.Label(theme.Small, value, p.TextMuted))
 			})
 		}
-		row("Input", formatCompactTokens(u.InputTokens))
-		row("Output", formatCompactTokens(u.OutputTokens))
-		if u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 {
-			row("Cache read", formatCompactTokens(u.CacheReadTokens))
-			row("Cache write", formatCompactTokens(u.CacheWriteTokens))
-		}
-		if u.ReasoningTokens > 0 {
-			row("Reasoning", formatCompactTokens(u.ReasoningTokens))
-		}
-		row("Total", formatCompactTokens(u.TotalTokens))
-		cost := "—"
-		if u.EstimatedCostUSD > 0 {
-			cost = fmt.Sprintf("$%.2f", u.EstimatedCostUSD)
-		}
-		row("Estimated cost", cost)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
+			row("Input", formatContextTokens(u.InputTokens))
+			row("Output", formatContextTokens(u.OutputTokens))
+			if u.CacheReadTokens > 0 {
+				row("Cache read", formatContextTokens(u.CacheReadTokens))
+			}
+			if u.CacheWriteTokens > 0 {
+				row("Cache write", formatContextTokens(u.CacheWriteTokens))
+			}
+			if u.ReasoningTokens > 0 {
+				row("Reasoning", formatContextTokens(u.ReasoningTokens))
+			}
+			row("Total", formatContextTokens(u.TotalTokens))
+			cost := "—"
+			if u.EstimatedCostUSD > 0 {
+				cost = fmt.Sprintf("$%.2f", u.EstimatedCostUSD)
+			}
+			row("Estimated cost", cost)
+		})
 	})
 }
 
