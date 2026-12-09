@@ -20,14 +20,16 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // TerminalOpener opens or attaches to a daemon-backed PTY connection suitable
@@ -49,8 +51,11 @@ type Manager struct {
 	browserOpener           browse.Opener
 	visualPreviewFn         func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
 
-	// Shared markdown rendering options (non-transient).
-	mdOpts markdown.Options
+	// Shared markdown rendering options (non-transient), and the state and
+	// visual runtime their Mermaid hooks were made for (ensureMarkdownOpts).
+	mdOpts    markdown.Options
+	mdState   *state.AppState
+	mdRuntime *visuals.Runtime
 
 	// Per-pane persistent state maps keyed by paneKey(threadID, tab.ID).
 	scrolls   map[string]*ui.ScrollState
@@ -97,7 +102,7 @@ type Manager struct {
 
 // NewManager constructs an empty Manager ready to render panes inside tile.Surface.
 func NewManager() *Manager {
-	return &Manager{
+	m := &Manager{
 		scrolls:   make(map[string]*ui.ScrollState),
 		overviews: make(map[string]*overviewPaneState),
 		fileTrees: make(map[string]*filesPaneState),
@@ -110,6 +115,18 @@ func NewManager() *Manager {
 		auxPanes:  make(map[string]*auxPaneState),
 		uiCtxs:    make(map[*ui.Context]int),
 	}
+	m.mdOpts.Code = mermaid.CodeHooks(mermaid.Options{PaletteFunc: theme.Current})
+	return m
+}
+
+// ensureMarkdownOpts binds mdOpts' Mermaid hooks to st's theme and
+// lightbox, again whenever st or its visual runtime changes.
+func (m *Manager) ensureMarkdownOpts(st *state.AppState) {
+	if st == nil || (m.mdState == st && m.mdRuntime == st.VisualRuntime) {
+		return
+	}
+	m.mdState, m.mdRuntime = st, st.VisualRuntime
+	m.mdOpts.Code = mermaid.CodeHooks(mermaid.Options{PaletteFunc: st.ThemePalette, OnExpand: st.VisualRuntime.SVGLightbox()})
 }
 
 // SetBrowserOpener configures the browse.Opener used by PaneBrowser tabs

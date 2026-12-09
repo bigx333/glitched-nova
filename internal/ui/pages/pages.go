@@ -19,13 +19,15 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // OnPickBackgroundImage is an optional native image-file picker hook wired by
@@ -50,9 +52,10 @@ type Pages struct {
 	EditorEnv func() exteditor.Env
 
 	// Shared Markdown rendering options (reused across pages).
-	MarkdownOpts       markdown.Options
-	markdownBoundState *state.AppState
-	markdownBoundCtx   *ui.Context
+	MarkdownOpts         markdown.Options
+	markdownBoundState   *state.AppState
+	markdownBoundCtx     *ui.Context
+	markdownBoundRuntime *visuals.Runtime
 
 	// Per-page persistent states.
 	Threads     threadsPageState
@@ -71,6 +74,7 @@ func NewPages() *Pages {
 		CheckPermission: permissionflow.Check,
 		EditorEnv:       exteditor.SystemEnv,
 	}
+	p.MarkdownOpts.Code = mermaid.CodeHooks(mermaid.Options{PaletteFunc: theme.Current})
 	p.Threads = newThreadsPageState()
 	p.Issues = newIssuesPageState()
 	p.Pulls = newPullsPageState()
@@ -106,17 +110,21 @@ func (p *Pages) RouteRenderer() shell.RouteRenderer {
 
 // ensureMarkdownLinks lazily binds Markdown CodeLink and OnLink handlers to st
 // so clickable thread links, inline code thread IDs/codes, Nova entity links,
-// and external URLs work across Drive, Memory, Issues, PRs, Skills, and Settings.
+// and external URLs work across Drive, Memory, Issues, PRs, Skills, and Settings,
+// and Mermaid diagrams follow st's theme and expand into its lightbox.
 func (p *Pages) ensureMarkdownLinks(st *state.AppState) {
 	c := ui.Current()
 	if p == nil || st == nil {
 		return
 	}
-	if p.markdownBoundState == st && p.markdownBoundCtx == c && p.MarkdownOpts.CodeLink != nil && p.MarkdownOpts.OnLink != nil {
+	if p.markdownBoundState == st && p.markdownBoundCtx == c && p.markdownBoundRuntime == st.VisualRuntime &&
+		p.MarkdownOpts.CodeLink != nil && p.MarkdownOpts.OnLink != nil {
 		return
 	}
 	p.markdownBoundState = st
 	p.markdownBoundCtx = c
+	p.markdownBoundRuntime = st.VisualRuntime
+	p.MarkdownOpts.Code = mermaid.CodeHooks(mermaid.Options{PaletteFunc: st.ThemePalette, OnExpand: st.VisualRuntime.SVGLightbox()})
 	p.MarkdownOpts.CodeLink = func(code string) (string, bool) {
 		if ref, ok := state.ParseThreadLink(code); ok {
 			return "thread:" + ref, true

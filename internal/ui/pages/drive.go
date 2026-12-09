@@ -12,9 +12,10 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -788,8 +789,10 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 		}
 	})
 
+	// Markdown and Mermaid files have a rendered preview.
 	isMarkdown := func() bool {
-		return strings.HasSuffix(strings.ToLower(ds.SelectedPath.Get()), ".md")
+		ext := strings.ToLower(path.Ext(ds.SelectedPath.Get()))
+		return ext == ".md" || isMermaidExt(ext)
 	}
 
 	isModified := func() bool {
@@ -896,14 +899,25 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 							_ = ds.readRev.Get()
 							vid := activeVolID.Get()
 							curPath := ds.SelectedPath.Get()
+							text := ""
+							loaded := false
 							if ds.LoadedVolID == vid && ds.LoadedPath == curPath && ds.EditorState != nil && ds.EditorState.Buffer != nil {
 								_ = ds.EditorState.Version()
-								return ds.EditorState.Buffer.String()
+								text = ds.EditorState.Buffer.String()
+								loaded = true
+							} else if ds.Contents[vid] != nil {
+								if v, ok := ds.Contents[vid][curPath]; ok {
+									text = v
+									loaded = true
+								}
 							}
-							if ds.Contents[vid] != nil {
-								return ds.Contents[vid][curPath]
+							if isMermaidExt(strings.ToLower(path.Ext(curPath))) {
+								if !loaded || strings.TrimSpace(text) == "" {
+									return ""
+								}
+								return mermaid.WrapFence(text)
 							}
-							return ""
+							return text
 						}, &p.MarkdownOpts).Key("drv-md-view").Style(style.Width(style.Fill))
 					})
 				}, func() {
@@ -1179,3 +1193,6 @@ func capitalizeWord(s string) string {
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
 }
+
+// isMermaidExt reports whether ext, lowercased, names a Mermaid file.
+func isMermaidExt(ext string) bool { return ext == ".mmd" || ext == ".mermaid" }

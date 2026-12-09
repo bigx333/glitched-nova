@@ -17,10 +17,11 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/netimage"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -1049,6 +1050,7 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 }
 
 func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+	m.ensureMarkdownOpts(st)
 	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	fs := m.fileStateFor(key)
@@ -1150,7 +1152,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 	if displayPath == "" {
 		displayPath = tab.Title
 	}
-	isMD := isMarkdownPath(displayPath)
+	// Mermaid files preview as their diagram, through the Markdown view.
+	isMermaid := isMermaidPath(displayPath)
+	isMD := isMarkdownPath(displayPath) || isMermaid
 	isCSV := isCSVPath(displayPath)
 
 	if isMD || isCSV {
@@ -1268,11 +1272,18 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			case "md-preview":
 				src := func() string {
 					_ = fs.contentRev.Get()
+					text := ""
 					if fs.editorState != nil && fs.editorState.Buffer != nil {
 						_ = fs.editorState.Version()
-						return fs.editorState.Buffer.String()
+						text = fs.editorState.Buffer.String()
 					}
-					return ""
+					if isMermaid {
+						if strings.TrimSpace(text) == "" {
+							return ""
+						}
+						return mermaid.WrapFence(text)
+					}
+					return text
 				}
 				ui.ScrollView().Key("file-md-scroll-"+key).
 					TrackScroll(scroll).
@@ -1402,6 +1413,11 @@ func fileIconName(path string, isDir bool) string {
 func isMarkdownPath(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
+}
+
+func isMermaidPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".mmd" || ext == ".mermaid"
 }
 
 func isCSVPath(path string) bool {

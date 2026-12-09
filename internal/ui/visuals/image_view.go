@@ -117,6 +117,20 @@ func (c *ImageCache) Put(id string, version int, bmp *ui.Bitmap) {
 	c.bump()
 }
 
+// PutSVG stores a parsed SVG directly into the cache and notifies UI listeners.
+func (c *ImageCache) PutSVG(id string, version int, svg *ui.SVG) {
+	if version <= 0 {
+		version = 1
+	}
+	w, h := svg.Size()
+	entry := CachedImage{SVG: svg, Width: int(w), Height: int(h)}
+	c.mu.Lock()
+	c.lru.put(visualVersionKey(id, version), entry)
+	delete(c.loading, visualVersionKey(id, version))
+	c.mu.Unlock()
+	c.bump()
+}
+
 // Lookup returns the cached image for item if already decoded. When missing and
 // a fetcher is configured, it kicks off a deduplicated async fetch off the UI thread.
 func (c *ImageCache) Lookup(item ImageItem) (CachedImage, bool) {

@@ -18,6 +18,7 @@ import (
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
@@ -969,6 +970,11 @@ func buildMarkdownOptions(
 			}
 		},
 	}
+	var expand func(*ui.SVG, string)
+	if st != nil {
+		expand = st.VisualRuntime.SVGLightbox()
+	}
+	opts.Code = mermaid.CodeHooks(mermaid.Options{Palette: p, OnExpand: expand})
 	if enableShellRun {
 		opts.CodeBlock = func(b *markdown.CodeBlockView) {
 			if !state.IsShellLanguage(b.Language) {

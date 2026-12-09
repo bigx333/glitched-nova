@@ -3264,6 +3264,13 @@ func (s *AppState) ThemeColors() theme.Overrides {
 	return theme.Overrides{Accent: s.ResolvedAccentColor(), Background: s.BackgroundColor, Surface: s.SurfaceColor}
 }
 
+// ThemePalette is the window's appearance in the app's colors, as chat
+// draws with. Read in a reactive scope, it follows both.
+func (s *AppState) ThemePalette() theme.Palette {
+	s.Track(DomainTheme)
+	return theme.PaletteFor(theme.Current().Dark, s.ThemeColors())
+}
+
 // HasCustomThemeColors reports whether a custom or preset background or
 // surface color override is currently active.
 func (s *AppState) HasCustomThemeColors() bool {

@@ -17,6 +17,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/visual"
@@ -142,7 +143,11 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		remake := s.MarkdownOpts.Theme != nil
 		s.markdownDark = k.dark
 		s.markdownColors = k.ov
-		s.MarkdownOpts.Theme = mobileMarkdownTheme(theme.PaletteFor(k.dark, k.ov))
+		pal := theme.PaletteFor(k.dark, k.ov)
+		s.MarkdownOpts.Theme = mobileMarkdownTheme(pal)
+		// A phone's message column is about 340 DIPs wide: diagrams fit it
+		// rather than letterbox in a taller box.
+		s.MarkdownOpts.Code = mermaid.CodeHooks(mermaid.Options{Palette: pal, MaxWidth: 340, OnExpand: st.VisualRuntime.SVGLightbox()})
 		if remake {
 			s.markdownRev.Set(s.markdownRev.Peek() + 1)
 		}
