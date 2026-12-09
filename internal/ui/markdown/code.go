@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -192,7 +193,11 @@ func chunkSpans(cs *codeState, first, last int) int {
 func (st *viewState) codeBlock(r *blockRow) {
 	b := st.doc.Block(r.i)
 	cb := &CodeBlockView{Language: b.Language(), Info: b.Info(), st: st, r: r, cs: r.code}
-	if f := st.o.Code[cb.Language]; f != nil {
+	f := st.o.Code[cb.Language]
+	if f == nil {
+		f = st.o.Code[strings.ToLower(cb.Language)]
+	}
+	if f != nil {
 		f(cb)
 		return
 	}
@@ -206,6 +211,13 @@ func (st *viewState) codeBlock(r *blockRow) {
 // CodeBlockWithActions makes the default code block with optional extra header
 // controls built by actions between the spacer and the copy button.
 func CodeBlockWithActions(b *CodeBlockView, actions func()) ui.Element {
+	return CodeBlockFrame(b, nil, actions, nil)
+}
+
+// CodeBlockFrame makes the code block's box: a header strip with caption
+// on the left (the language when nil), actions between the spacer and the
+// copy button, and body below it (Body when nil).
+func CodeBlockFrame(b *CodeBlockView, caption func() string, actions, body func()) ui.Element {
 	th := &b.st.th
 	box := ui.Column().Direction(ui.LeftToRight).Style(style.Background(th.CodeBlockBackground),
 		style.BorderWidth(theme.HairlineWidth), style.BorderColor(th.CodeBlockBorder),
@@ -215,14 +227,24 @@ func CodeBlockWithActions(b *CodeBlockView, actions func()) ui.Element {
 		ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space2), style.Height(theme.SizeLarge.Height()),
 			style.Padding(0, theme.Space4, 0, th.em(th.CodeBlockPadding)),
 			style.BorderColor(th.Rule), style.BorderWidth(0, 0, theme.HairlineWidth, 0)).Children(func() {
-			theme.Caption.Apply(ui.Text(b.Language)).Style(style.TextColor(th.Muted)).Unselectable()
+			var text ui.Element
+			if caption != nil {
+				text = ui.Text(caption)
+			} else {
+				text = ui.Text(b.Language)
+			}
+			theme.Caption.Apply(text).Style(style.TextColor(th.Muted)).Unselectable()
 			ui.Spacer()
 			if actions != nil {
 				actions()
 			}
 			b.CopyButton()
 		})
-		b.Body()
+		if body != nil {
+			body()
+		} else {
+			b.Body()
+		}
 	})
 }
 

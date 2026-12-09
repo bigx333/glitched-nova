@@ -18,7 +18,9 @@
 //     tables with a caption header, hairline rows, no outer box, and
 //     tabular figures.
 //   - code.go: CodeBlockWithActions lets callers inject header actions
-//     before CopyButton while keeping DefaultCodeBlock's layout.
+//     before CopyButton while keeping DefaultCodeBlock's layout, and
+//     CodeBlockFrame also swaps the caption and body. Options.Code falls
+//     back to the lowercased fence language.
 //   - view.go, spans.go and copy.go: Options.InlineLink makes a link an
 //     inline element (a widget piece) or plain text; it copies as the
 //     link's text, and as its Markdown source.

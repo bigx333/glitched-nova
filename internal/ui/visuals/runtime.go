@@ -575,6 +575,27 @@ func (rt *Runtime) OpenWidgetLightbox(threadID, title, description string, spec 
 	rt.Lightbox.OpenWidget(title, description)
 }
 
+// SVGLightbox returns OpenSVGLightbox, nil when rt has no image lightbox.
+func (rt *Runtime) SVGLightbox() func(svg *ui.SVG, title string) {
+	if rt == nil || rt.Lightbox == nil || rt.Images == nil {
+		return nil
+	}
+	return rt.OpenSVGLightbox
+}
+
+// OpenSVGLightbox opens the fullscreen zoomable image lightbox on an
+// in-memory SVG, as a rendered diagram.
+func (rt *Runtime) OpenSVGLightbox(svg *ui.SVG, title string) {
+	if rt.SVGLightbox() == nil || svg == nil {
+		return
+	}
+	rt.releaseLightboxHTML()
+	id := fmt.Sprintf("svg-%p", svg)
+	rt.Images.PutSVG(id, 1, svg)
+	w, h := svg.Size()
+	rt.Lightbox.OpenImages([]ImageItem{{ID: id, Version: 1, Title: title, Width: int(w), Height: int(h), ContentType: "image/svg+xml"}}, 0)
+}
+
 // OpenHTMLLightbox opens the fullscreen lightbox displaying an HTML visual in
 // a dedicated full-size sandboxed WebView.
 func (rt *Runtime) OpenHTMLLightbox(threadID, visualID string, version int, title, description, initialUIState, fallbackPath string) {
