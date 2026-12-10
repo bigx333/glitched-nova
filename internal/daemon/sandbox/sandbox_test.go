@@ -457,9 +457,10 @@ func TestBoatAdapter(t *testing.T) {
 		t.Fatalf("Endpoint: %v", err)
 	}
 	if ep.Transport != EndpointHTTPSProxy || !ep.TLSRequired ||
-		ep.HTTPURL != "https://swift-otter-27480.on.boat.dev?_token=tok_secret_xyz" ||
-		ep.WSURL != "wss://swift-otter-27480.on.boat.dev/ws?_token=tok_secret_xyz" ||
-		ep.QueryParams["_token"] != "tok_secret_xyz" {
+		ep.HTTPURL != "https://swift-otter-27480.on.boat.dev" ||
+		ep.WSURL != "wss://swift-otter-27480.on.boat.dev/ws" ||
+		ep.Headers["Cookie"] != "_port_auth=tok_secret_xyz" ||
+		len(ep.QueryParams) != 0 {
 		t.Fatalf("unexpected Boat endpoint: %+v", ep)
 	}
 	deskURL, err := adapter.DesktopURL(ctx, creds, "bx_23456789")
@@ -1374,7 +1375,8 @@ func TestRegistryEndToEnd(t *testing.T) {
 		t.Fatalf("Registry.Create: %+v err=%v", inst, err)
 	}
 	ep, err := reg.EnsureEndpoint(ctx, protocol.SandboxProviderBoat, "bx_reg12345", DefaultNovadPort)
-	if err != nil || ep.WSURL != "wss://reg-27480.on.boat.dev/ws?_token=t1" {
+	if err != nil || ep.HTTPURL != "https://reg-27480.on.boat.dev" || ep.WSURL != "wss://reg-27480.on.boat.dev/ws" ||
+		ep.Headers["Cookie"] != "_port_auth=t1" || len(ep.QueryParams) != 0 {
 		t.Fatalf("Registry.EnsureEndpoint: %+v err=%v", ep, err)
 	}
 
@@ -3172,5 +3174,145 @@ func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
 	}
 	if got := getRecs(); !reflect.DeepEqual(got, wantBootCached) {
 		t.Fatalf("BootstrapNovad cached progress mismatch:\ngot:  %+v\nwant: %+v", got, wantBootCached)
+	}
+}
+
+type boatEndpointBootstrapAdapter struct {
+	*mockBootstrapAdapter
+	boat *BoatAdapter
+}
+
+func (a *boatEndpointBootstrapAdapter) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (EndpointInfo, error) {
+	return a.boat.Endpoint(ctx, creds, id, port)
+}
+
+func TestBoatBootstrapNovadWithRedirectingTokenProxy(t *testing.T) {
+	origInterval := BootstrapPollInterval
+	origTimeout := BootstrapHealthTimeout
+	BootstrapPollInterval = 10 * time.Millisecond
+	BootstrapHealthTimeout = 500 * time.Millisecond
+	t.Cleanup(func() {
+		BootstrapPollInterval = origInterval
+		BootstrapHealthTimeout = origTimeout
+	})
+
+	const tok = "tok_boat_123"
+	var redirects, healthOK atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if qt := r.URL.Query().Get("_token"); qt != "" {
+			redirects.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "_port_auth", Value: qt, Path: "/", HttpOnly: true})
+			w.Header().Set("Location", r.URL.Path)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		if c, err := r.Cookie("_port_auth"); err != nil || c.Value != tok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/healthz" {
+			healthOK.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ready":true}`))
+	}))
+	defer proxy.Close()
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_redirect/host" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"type": "port.hosted",
+				"url":  proxy.URL + "?_token=" + tok + "&_generation=1",
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	fakeBinPath := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(fakeBinPath, []byte("ELF-FAKE-NOVAD"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+
+	adapter := &boatEndpointBootstrapAdapter{
+		mockBootstrapAdapter: &mockBootstrapAdapter{},
+		boat:                 &BoatAdapter{BaseURL: api.URL, HTTPClient: api.Client()},
+	}
+	creds := map[string]string{CredAPIKey: "boat_test_key"}
+	inst := protocol.SandboxInstance{ID: "bx_redirect", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	ep, err := BootstrapNovad(context.Background(), adapter, creds, inst, fakeBinPath, "remote_tok", DefaultNovadPort)
+	if err != nil {
+		t.Fatalf("BootstrapNovad through redirecting Boat proxy: %v", err)
+	}
+	if n := redirects.Load(); n != 0 {
+		t.Fatalf("expected no token redirects, got %d", n)
+	}
+	if healthOK.Load() == 0 {
+		t.Fatalf("expected an authenticated /healthz hit")
+	}
+	if ep.HTTPURL != proxy.URL || ep.WSURL != httpToWSURL(proxy.URL) {
+		t.Fatalf("expected clean endpoint URLs, got HTTPURL=%q WSURL=%q", ep.HTTPURL, ep.WSURL)
+	}
+	if strings.Contains(ep.HTTPURL+ep.WSURL, "_token") || strings.Contains(ep.HTTPURL+ep.WSURL, "_generation") {
+		t.Fatalf("endpoint URLs leak Boat query params: %+v", ep)
+	}
+	if ep.Headers["Cookie"] != "_port_auth="+tok {
+		t.Fatalf("expected _port_auth cookie header, got %+v", ep.Headers)
+	}
+	if len(ep.QueryParams) != 0 {
+		t.Fatalf("expected no query params, got %+v", ep.QueryParams)
+	}
+}
+
+func TestWaitForNovadHealthPreservesPriorErrorOnDeadlineCancel(t *testing.T) {
+	origInterval := BootstrapPollInterval
+	origTimeout := BootstrapHealthTimeout
+	BootstrapPollInterval = 10 * time.Millisecond
+	BootstrapHealthTimeout = 200 * time.Millisecond
+	t.Cleanup(func() {
+		BootstrapPollInterval = origInterval
+		BootstrapHealthTimeout = origTimeout
+	})
+
+	const secret = "qtok_must_not_leak"
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) <= 3 {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ep := EndpointInfo{
+		Transport:   EndpointHTTPSProxy,
+		HTTPURL:     srv.URL,
+		QueryParams: map[string]string{"_token": secret},
+	}
+	err := waitForNovadHealth(context.Background(), &mockBootstrapAdapter{}, nil, "bx_hang", ep, DefaultNovadPort)
+	if err == nil {
+		t.Fatalf("expected timeout error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "GET /healthz returned status 404") {
+		t.Fatalf("expected prior 404 to survive the deadline, got: %v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaks query token: %v", err)
+	}
+
+	probeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	probeErr := probeHTTPHealthz(probeCtx, &http.Client{Timeout: time.Second}, ep)
+	if probeErr == nil {
+		t.Fatalf("expected probeHTTPHealthz timeout error")
+	}
+	if strings.Contains(probeErr.Error(), secret) {
+		t.Fatalf("probeHTTPHealthz url.Error leaks query token: %v", probeErr)
 	}
 }

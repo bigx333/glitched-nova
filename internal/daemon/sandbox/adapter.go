@@ -292,8 +292,6 @@ func redactURLForError(rawURL string) string {
 	return u.String()
 }
 
-// httpToWSURL converts an http(s) base URL to its corresponding ws(s) URL pointing
-// to /ws, preserving any query parameters (such as Boat's _token).
 func httpToWSURL(rawHTTPURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawHTTPURL))
 	if err != nil || u.Scheme == "" {
