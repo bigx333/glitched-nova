@@ -120,6 +120,52 @@ func BootstrapNovad(
 	remoteToken string,
 	port int,
 ) (EndpointInfo, error) {
+	return BootstrapNovadWithEnv(ctx, adapter, creds, inst, novadBinaryPath, remoteToken, port, nil)
+}
+
+// BootstrapNovadWithEnv is BootstrapNovad plus launchEnv, passed via
+// SandboxExecParams.Env so adapters with native env support (Docker, E2B,
+// Sprites) keep secrets out of command argv and Docker exec events, while
+// shell-exec adapters (Boat, Daytona) export them into the novad shell.
+// launchEnv never reaches the installed bundle, so snapshots stay
+// credential-free, and launchEnv["GH_TOKEN"] is scrubbed from errors.
+func BootstrapNovadWithEnv(
+	ctx context.Context,
+	adapter Adapter,
+	creds map[string]string,
+	inst protocol.SandboxInstance,
+	novadBinaryPath string,
+	remoteToken string,
+	port int,
+	launchEnv map[string]string,
+) (EndpointInfo, error) {
+	ghToken := launchEnv["GH_TOKEN"]
+	if ghToken == "" {
+		return bootstrapNovad(ctx, adapter, creds, inst, novadBinaryPath, remoteToken, port, launchEnv)
+	}
+	scrub := func(s string) string { return strings.ReplaceAll(s, ghToken, "[REDACTED]") }
+	if fn, ok := ctx.Value(progressKey{}).(ProgressFunc); ok && fn != nil {
+		ctx = WithProgress(ctx, func(step, label, detail, phase string) {
+			fn(step, label, scrub(detail), phase)
+		})
+	}
+	ep, err := bootstrapNovad(ctx, adapter, creds, inst, novadBinaryPath, remoteToken, port, launchEnv)
+	if err != nil && strings.Contains(err.Error(), ghToken) {
+		err = errors.New(scrub(err.Error()))
+	}
+	return ep, err
+}
+
+func bootstrapNovad(
+	ctx context.Context,
+	adapter Adapter,
+	creds map[string]string,
+	inst protocol.SandboxInstance,
+	novadBinaryPath string,
+	remoteToken string,
+	port int,
+	launchEnv map[string]string,
+) (EndpointInfo, error) {
 	if adapter == nil {
 		return EndpointInfo{}, errors.New("sandbox adapter is nil")
 	}
@@ -230,11 +276,16 @@ func BootstrapNovad(
 		remoteNovadData,
 		remoteNovadData,
 	)
+	execEnv := make(map[string]string, len(launchEnv)+1)
+	for k, v := range launchEnv {
+		if isValidEnvKey(k) {
+			execEnv[k] = v
+		}
+	}
+	execEnv[lifecycle.EnvRemoteToken] = remoteToken
 	startRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command: launchCmd,
-		Env: map[string]string{
-			lifecycle.EnvRemoteToken: remoteToken,
-		},
+		Command:        launchCmd,
+		Env:            execEnv,
 		TimeoutSeconds: 30,
 		Detached:       true,
 	})

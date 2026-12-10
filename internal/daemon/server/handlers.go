@@ -99,6 +99,13 @@ func mapRPCError(err error) *protocol.RPCError {
 	return protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)
 }
 
+// scrubbedRPCError maps err like mapRPCError and redacts secrets from its message.
+func scrubbedRPCError(err error, secrets ...string) *protocol.RPCError {
+	out := *mapRPCError(err)
+	out.Message = git.ScrubSecrets(out.Message, secrets...)
+	return &out
+}
+
 func decodeParams[T any](raw json.RawMessage) (T, error) {
 	var out T
 	if err := protocol.UnmarshalParams(raw, &out); err != nil {

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
 
@@ -3314,5 +3315,147 @@ func TestWaitForNovadHealthPreservesPriorErrorOnDeadlineCancel(t *testing.T) {
 	}
 	if strings.Contains(probeErr.Error(), secret) {
 		t.Fatalf("probeHTTPHealthz url.Error leaks query token: %v", probeErr)
+	}
+}
+
+func sandboxGitLaunchEnv(token string) map[string]string {
+	env := git.SandboxGitHubConfigEnv()
+	env["GH_TOKEN"] = token
+	env["GIT_AUTHOR_NAME"] = "O'Brien"
+	env["GIT_AUTHOR_EMAIL"] = "42+octocat@users.noreply.github.com"
+	return env
+}
+
+func TestCommandStringFromExecParamsExportsRoundTripUnderShell(t *testing.T) {
+	env := sandboxGitLaunchEnv("gho_tok'quoted")
+	env["bad-key"] = "dropped"
+	cmdStr := commandStringFromExecParams(protocol.SandboxExecParams{
+		Command: "{ nohup env -0 & }; wait",
+		Env:     env,
+	})
+	if cmdStr != commandStringFromExecParams(protocol.SandboxExecParams{Command: "{ nohup env -0 & }; wait", Env: env}) {
+		t.Fatal("commandStringFromExecParams is not deterministic")
+	}
+	cmd := exec.Command("/bin/sh", "-c", cmdStr)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("launch subshell: %v", err)
+	}
+	got := map[string]string{}
+	for _, kv := range strings.Split(string(out), "\x00") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			got[k] = v
+		}
+	}
+	delete(env, "bad-key")
+	for k, want := range env {
+		if got[k] != want {
+			t.Errorf("subshell %s = %q, want %q", k, got[k], want)
+		}
+	}
+	if _, ok := got["bad-key"]; ok {
+		t.Error("invalid env key was exported")
+	}
+	if got["GIT_CONFIG_VALUE_1"] != git.GitHubCredentialHelper {
+		t.Errorf("credential helper did not survive quoting: %q", got["GIT_CONFIG_VALUE_1"])
+	}
+}
+
+func newReadyHealthServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	origInterval := BootstrapPollInterval
+	BootstrapPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { BootstrapPollInterval = origInterval })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, Version: "0.1.0-test"})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func writeFakeNovad(t *testing.T) string {
+	t.Helper()
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", "")
+	path := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(path, []byte("ELF-FAKE-NOVAD"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestBootstrapNovadWithEnvPassesEnvOutOfCommand(t *testing.T) {
+	health := newReadyHealthServer(t)
+	mock := &mockBootstrapAdapter{endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: health.URL, WSURL: httpToWSURL(health.URL)}}
+	inst := protocol.SandboxInstance{ID: "bx_git_env", ProviderID: protocol.SandboxProviderDocker, Arch: "amd64"}
+	const token = "gho_launch_env_token"
+	if _, err := BootstrapNovadWithEnv(context.Background(), mock, nil, inst, writeFakeNovad(t), "remote_tok", DefaultNovadPort, sandboxGitLaunchEnv(token)); err != nil {
+		t.Fatalf("BootstrapNovadWithEnv: %v", err)
+	}
+	var launchCall *protocol.SandboxExecParams
+	for i := range mock.execCalls {
+		call := &mock.execCalls[i]
+		if strings.Contains(call.Command, `nohup "$NOVAD_BIN"`) {
+			launchCall = call
+		} else if strings.Contains(call.Command, token) || call.Env["GH_TOKEN"] != "" {
+			t.Errorf("GH_TOKEN reached a non-launch call: %+v", call)
+		}
+	}
+	if bytes.Contains(mock.uploadedData, []byte(token)) {
+		t.Error("GH_TOKEN reached the installed novad bundle")
+	}
+	if launchCall == nil {
+		t.Fatal("expected novad launch exec call")
+	}
+	if strings.Contains(launchCall.Command, token) {
+		t.Errorf("GH_TOKEN must not appear in Command (Docker logs Cmd in exec events): %s", launchCall.Command)
+	}
+	if launchCall.Env["GH_TOKEN"] != token {
+		t.Errorf("launch Env[GH_TOKEN] = %q, want %q", launchCall.Env["GH_TOKEN"], token)
+	}
+	if launchCall.Env["GIT_CONFIG_COUNT"] != "4" || launchCall.Env["GIT_CONFIG_KEY_1"] != "credential.https://github.com.helper" || launchCall.Env["GIT_CONFIG_VALUE_2"] != "git@github.com:" {
+		t.Errorf("launch Env missing GitHub GIT_CONFIG_*: %+v", launchCall.Env)
+	}
+	if launchCall.Env["NOVA_REMOTE_TOKEN"] != "remote_tok" {
+		t.Errorf("launch Env[NOVA_REMOTE_TOKEN] = %q, want remote_tok", launchCall.Env["NOVA_REMOTE_TOKEN"])
+	}
+}
+
+type failingLaunchAdapter struct {
+	*mockBootstrapAdapter
+}
+
+func (a *failingLaunchAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if strings.Contains(params.Command, `nohup "$NOVAD_BIN"`) {
+		return protocol.SandboxExecResult{}, fmt.Errorf("exec %q: connection reset", commandStringFromExecParams(params))
+	}
+	return a.mockBootstrapAdapter.Exec(ctx, creds, id, params)
+}
+
+func TestBootstrapNovadWithEnvScrubsTokenFromErrors(t *testing.T) {
+	const token = "gho_must_not_leak"
+	var mu sync.Mutex
+	var details []string
+	ctx := WithProgress(context.Background(), func(_, _, detail, _ string) {
+		mu.Lock()
+		details = append(details, detail)
+		mu.Unlock()
+	})
+	adapter := &failingLaunchAdapter{mockBootstrapAdapter: &mockBootstrapAdapter{}}
+	inst := protocol.SandboxInstance{ID: "bx_git_env_fail", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	_, err := BootstrapNovadWithEnv(ctx, adapter, nil, inst, writeFakeNovad(t), "remote_tok", DefaultNovadPort, sandboxGitLaunchEnv(token))
+	if err == nil {
+		t.Fatal("expected launch failure")
+	}
+	if strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Errorf("error must redact GH_TOKEN: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, d := range details {
+		if strings.Contains(d, token) {
+			t.Errorf("progress detail leaks GH_TOKEN: %s", d)
+		}
 	}
 }

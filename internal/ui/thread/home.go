@@ -1325,8 +1325,8 @@ func runHomeThreadLaunch(st *state.AppState, pendingID string, snap homeLaunchSn
 			params.WorktreePath = ""
 			reportStep("sandbox", "", "Sandbox ready", "done", "")
 			if snap.HasSelectedProj && snap.CloudRepoURL != "" {
-				reportStep("clone_repo", "", snap.CloudRepoURL, "running", "")
-				if rp, ok := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.BaseBranch, pendingID); ok {
+				reportStep("clone_repo", "", state.RedactCloneURL(snap.CloudRepoURL), "running", "")
+				if rp, err := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.BaseBranch, pendingID); err == nil {
 					remoteProj = rp
 					hasRemoteProj = true
 					params.ProjectID = rp.ID

@@ -1450,6 +1450,9 @@ type AppPreferences struct {
 	// Local Machine
 	KeepAwake              bool   `json:"keepAwake"`
 	DockerAutoSleepMinutes *int   `json:"dockerAutoSleepMinutes,omitempty"`
+	// SandboxGitCredentials passes the hub's GitHub login and git identity
+	// into managed sandboxes as process env. On unless set.
+	SandboxGitCredentials *bool  `json:"sandboxGitCredentials,omitempty"`
 	CloneFolder            string `json:"cloneFolder"`
 	WorktreeFolder         string `json:"worktreeFolder"`
 	UseRiftWorktrees       bool   `json:"useRiftWorktrees"`
@@ -1572,6 +1575,12 @@ func (p AppPreferences) PromptSuggestionsEnabled() bool {
 // (defaults to true when unset).
 func (p AppPreferences) AutoShowFloatingBrowserEnabled() bool {
 	return p.AutoShowFloatingBrowser == nil || *p.AutoShowFloatingBrowser
+}
+
+// SandboxGitCredentialsEnabled reports whether managed sandboxes receive the
+// hub's GitHub credentials and git identity (defaults to true when unset).
+func (p AppPreferences) SandboxGitCredentialsEnabled() bool {
+	return p.SandboxGitCredentials == nil || *p.SandboxGitCredentials
 }
 
 // AutoResumeAfterLimitEnabled reports whether threads stopped by a provider

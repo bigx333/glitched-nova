@@ -256,11 +256,15 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			hostID := p.HostID
 			p.HostID = ""
 			p.LaunchID = ""
+			urlSecrets := git.URLSecrets(remoteURL)
 			if launchID != "" {
-				s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", remoteURL), "running", "")
+				s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
 			}
 			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
 			if perr != nil {
+				if len(urlSecrets) > 0 {
+					perr = scrubbedRPCError(perr, urlSecrets...)
+				}
 				if launchID != "" {
 					s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", perr.Error())
 				}
@@ -316,10 +320,12 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			args = append(args, "--branch", p.Branch)
 		}
 		args = append(args, remoteURL, target)
-		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", remoteURL), "running", "")
+		urlSecrets := git.URLSecrets(remoteURL)
+		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
 		if _, _, err := s.git.Run(ctx, "", git.PriorityInteractive, nil, args...); err != nil {
-			s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", err.Error())
-			return nil, err
+			rpcErr := scrubbedRPCError(err, urlSecrets...)
+			s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", rpcErr.Message)
+			return nil, rpcErr
 		}
 		checkout, _ := s.git.CheckoutIdentity(ctx, target)
 		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "Repository cloned", "done", "")

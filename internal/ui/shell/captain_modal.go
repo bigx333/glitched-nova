@@ -427,8 +427,8 @@ func runCaptainLaunch(st *state.AppState, pendingID string, snap captainLaunchSn
 				hasCreatedSB = false
 				return errors.New("selected project has no Git remote URL to clone into the sandbox")
 			}
-			reportStep("clone_repo", "", snap.CloudRepoURL, "running", "")
-			if rp, ok := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.Branch, pendingID); ok {
+			reportStep("clone_repo", "", state.RedactCloneURL(snap.CloudRepoURL), "running", "")
+			if rp, err := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.Branch, pendingID); err == nil {
 				remoteProj = rp
 				hasRemoteProj = true
 				params.ProjectID = rp.ID
@@ -438,11 +438,10 @@ func runCaptainLaunch(st *state.AppState, pendingID string, snap captainLaunchSn
 				}
 				reportStep("clone_repo", "", rp.RootPath, "done", "")
 			} else {
-				errMsg := "failed to clone project repository into sandbox"
-				reportStep("clone_repo", "", "", "error", errMsg)
+				reportStep("clone_repo", "", "", "error", err.Error())
 				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
 				hasCreatedSB = false
-				return errors.New(errMsg)
+				return err
 			}
 			reportStep("create_thread", "", "", "running", "")
 		} else if params.WorktreeMode == "worktree" {

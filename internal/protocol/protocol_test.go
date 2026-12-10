@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -783,6 +784,28 @@ func TestAutoResumeAfterLimitDefaultsOn(t *testing.T) {
 	}
 	if !roundTrip(t, AppPreferences{AutoResumeAfterLimit: &tr}).AutoResumeAfterLimitEnabled() {
 		t.Fatalf("expected AutoResumeAfterLimitEnabled() == true when explicitly true")
+	}
+}
+
+func TestSandboxGitCredentialsDefaultsOn(t *testing.T) {
+	var defaultPrefs AppPreferences
+	if !defaultPrefs.SandboxGitCredentialsEnabled() {
+		t.Fatalf("expected SandboxGitCredentialsEnabled() default true when nil")
+	}
+	if raw, err := json.Marshal(defaultPrefs); err != nil || bytes.Contains(raw, []byte("sandboxGitCredentials")) {
+		t.Fatalf("unset sandboxGitCredentials must be omitted, got %s (err=%v)", raw, err)
+	}
+	f := false
+	tr := true
+	if roundTrip(t, AppPreferences{SandboxGitCredentials: &f}).SandboxGitCredentialsEnabled() {
+		t.Fatalf("expected SandboxGitCredentialsEnabled() == false when explicitly false")
+	}
+	if !roundTrip(t, AppPreferences{SandboxGitCredentials: &tr}).SandboxGitCredentialsEnabled() {
+		t.Fatalf("expected SandboxGitCredentialsEnabled() == true when explicitly true")
+	}
+	var decoded AppPreferences
+	if err := json.Unmarshal([]byte(`{"sandboxGitCredentials":false}`), &decoded); err != nil || decoded.SandboxGitCredentialsEnabled() {
+		t.Fatalf("decode sandboxGitCredentials=false: %+v err=%v", decoded, err)
 	}
 }
 
