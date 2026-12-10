@@ -39,7 +39,7 @@ func TestHeaderBrowserToggle(t *testing.T) {
 		}
 	}
 	tt := ui.NewTester(func() {
-		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
+		theme.ApplyTheme(ui.Untrack(ui.Current().Theme).Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 920, 760)
 

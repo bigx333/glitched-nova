@@ -516,15 +516,11 @@ func clampBgOpacity(opacity float32) float32 {
 // the composer remain legible. If path is empty or unreadable, it returns a
 // zero-size non-interactive no-op element.
 func RenderBackgroundImage(path string, opacity float32, pal Palette) ui.Element {
-	if pal.Canvas == (s.Color{}) {
-		pal = Current()
-	}
 	bmp, err := LoadBackgroundImage(path)
 	if err != nil || bmp == nil {
 		return ui.Box().Style(s.Position(s.Absolute), s.Width(0), s.Height(0)).PassThrough(true)
 	}
 	clamped := clampBgOpacity(opacity)
-	scrim := pal.Canvas.Alpha(1 - clamped)
 	return ui.Box().
 		Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
 		PassThrough(true).
@@ -532,6 +528,11 @@ func RenderBackgroundImage(path string, opacity float32, pal Palette) ui.Element
 			if r.W <= 0 || r.H <= 0 {
 				return
 			}
+			canvas := pal.Canvas
+			if canvas == (s.Color{}) {
+				canvas = Current().Canvas
+			}
+			scrim := canvas.Alpha(1 - clamped)
 			p.Clip(r, 0, func() {
 				p.Image(bmp, r, ui.Cover)
 				p.Fill(r, scrim, 0)

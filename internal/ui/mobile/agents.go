@@ -94,7 +94,7 @@ type agentRowSpec struct {
 // one meta line, and the status glyph with a short status. The accessible
 // name is "Title, Meta".
 func agentRow(key string, spec agentRowSpec, onClick func()) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	RowSeparator(ScreenMargin + leadingSlot + rowGap)
 	metaInk := spec.MetaInk
 	if metaInk == (style.Color{}) {

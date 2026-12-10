@@ -100,10 +100,9 @@ func envControl(key, iconName string, text func() string, label func() string, t
 	}
 	return el.Children(func() {
 		ui.DynamicOn(func() bool { return menu && (pressed.Get() || hovered.Get()) }, func(lit bool) {
-			p := paletteFromContext(c)
-			col := p.TextMuted
+			col := s.Palette.TextMuted
 			if lit {
-				col = p.Text
+				col = s.Palette.Text
 			}
 			theme.Icon(iconName, 12, col)
 		})

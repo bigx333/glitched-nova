@@ -125,8 +125,11 @@ func ZapIcon(key string, size float32, ultra, filled bool, col style.Color, chan
 		Children(func() {
 			ui.Icon(ZapSVG(filled)).Style(style.Width(size), style.Height(size), style.TextColor(col))
 		})
-	if strike && filled && (c == nil || !c.Preferences().ReduceMotion) && !changedAt.IsZero() && c != nil && c.Now().Sub(changedAt) < zapStrikeTime {
+	if strike && filled && !changedAt.IsZero() && c != nil && c.Now().Sub(changedAt) < zapStrikeTime {
 		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if p.Preferences().ReduceMotion {
+				return
+			}
 			since := p.Now().Sub(changedAt)
 			if since < 0 || since >= zapStrikeTime {
 				return

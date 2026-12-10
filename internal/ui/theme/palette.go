@@ -730,7 +730,7 @@ func ApplyThemeWithOverrides(dark bool, ov Overrides) Palette {
 	c := ui.Current()
 	var existing *ui.Theme
 	if c != nil {
-		existing = c.Theme()
+		existing = ui.Untrack(c.Theme)
 	}
 	base, p := buildMyGoTheme(dark, ov, existing)
 	if c == nil {
@@ -748,7 +748,7 @@ func ApplySystemTheme(ov Overrides) Palette {
 	c := ui.Current()
 	var existing *ui.Theme
 	if c != nil {
-		existing = c.Theme()
+		existing = ui.Untrack(c.Theme)
 	}
 	lightT, lightP := buildMyGoTheme(false, ov, existing)
 	darkT, darkP := buildMyGoTheme(true, ov, existing)
@@ -759,7 +759,7 @@ func ApplySystemTheme(ov Overrides) Palette {
 	// differ from the explicit mode set before it.
 	c.SetThemes(&lightT, &darkT)
 	c.SetMenuPresentation(ui.PopoverMenus)
-	if c.Theme().Dark {
+	if ui.Untrack(c.Theme).Dark {
 		return darkP
 	}
 	return lightP

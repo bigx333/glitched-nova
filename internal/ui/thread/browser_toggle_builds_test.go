@@ -50,7 +50,7 @@ func TestHeaderBrowserToggleBuildsOnModeChange(t *testing.T) {
 		return mgr.BrowserToggle(st, threadID)
 	}
 	tt := ui.NewTester(func() {
-		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
+		theme.ApplyTheme(ui.Untrack(ui.Current().Theme).Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 920, 760)
 	tt.Frame()

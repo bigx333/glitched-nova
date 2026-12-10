@@ -252,7 +252,7 @@ func newAnnotateHarnessThemed(t *testing.T, threadID string, ov theme.Overrides)
 	tab := state.PaneTab{ID: "tab-br", Kind: state.PaneBrowser, Path: "https://example.com/", Closable: true}
 	h.tt = ui.NewTester(func() {
 		c := ui.Current()
-		theme.ApplyThemeWithOverrides(c.Theme().Dark, ov)
+		theme.ApplyThemeWithOverrides(ui.Untrack(c.Theme).Dark, ov)
 		h.m.RenderPane(h.st, threadID, tab, "side", true)
 	}, 1000, 700)
 	h.tt.Frame()

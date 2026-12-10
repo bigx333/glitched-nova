@@ -150,7 +150,6 @@ func renderHomeStarters(cs *composerState, starters []homeStarter) {
 	if len(starters) == 0 {
 		return
 	}
-	p := theme.Current()
 	ui.Box().Key("home-starters").
 		Style(style.Width(style.Fill), style.Columns(style.Repeat(
 			len(starters), style.Fr(1))), style.Gap(theme.Space8)).
@@ -162,7 +161,7 @@ func renderHomeStarters(cs *composerState, starters []homeStarter) {
 						style.Padding(theme.Space12),
 						style.MinWidth(0),
 						style.Background(style.Transparent),
-						style.BorderColor(p.Hairline),
+						style.BorderColor(func() style.Color { return theme.Current().Hairline }),
 					).
 					Label(s.Title).
 					Tooltip(s.Hint)
@@ -176,9 +175,9 @@ func renderHomeStarters(cs *composerState, starters []homeStarter) {
 				})
 				card.Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
-						theme.Icon(s.Icon, theme.IconRow, p.TextMuted).Style(style.Margin(0, 0, theme.Space4, 0))
-						theme.Label(theme.BodyStrong, s.Title, p.Text).Style(style.SingleLine(true))
-						theme.Label(theme.Small, s.Hint, p.TextMuted).Style(style.SingleLine(true))
+						theme.Icon(s.Icon, theme.IconRow, style.Palette.TextMuted).Style(style.Margin(0, 0, theme.Space4, 0))
+						theme.Label(theme.BodyStrong, s.Title, style.Color{}).Style(style.SingleLine(true))
+						theme.Label(theme.Small, s.Hint, style.Palette.TextMuted).Style(style.SingleLine(true))
 					})
 				})
 			}
@@ -190,7 +189,6 @@ func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
 	if len(threads) == 0 {
 		return
 	}
-	p := theme.Current()
 	now := c.Now()
 	ui.Column().Key("home-recent").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 		theme.SectionLabel(theme.SectionLabelSpec{Title: "Jump back in"}).Style(style.Padding(0, theme.Space4))
@@ -208,11 +206,12 @@ func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
 					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
 							homeStatusGlyph(th)
-							theme.Label(theme.BodyStrong, homeThreadTitle(th), p.Text).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							theme.Label(theme.BodyStrong, homeThreadTitle(th), style.Color{}).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						})
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Padding(0, 0, 0, theme.IconRow+theme.Space8)).Children(func() {
-							theme.Label(theme.Small, homeThreadMeta(st, th), p.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-							theme.Tabular(theme.Label(theme.Small, state.FormatRelativeAgo(now, homeThreadActivity(th)), p.TextFaint)).Style(style.SingleLine(true), style.NoShrink(true))
+							theme.Label(theme.Small, homeThreadMeta(st, th), style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							theme.Tabular(theme.Small.Apply(ui.Text(state.FormatRelativeAgo(now, homeThreadActivity(th))))).
+								Style(style.TextColor(func() style.Color { return theme.Current().TextFaint }), style.SingleLine(true), style.NoShrink(true))
 						})
 					})
 				})
@@ -242,17 +241,16 @@ func homeThreadMeta(st *state.AppState, th protocol.Thread) string {
 // while running, amber when it needs you, danger when failed, a check when
 // settled, and a hollow dot otherwise.
 func homeStatusGlyph(th protocol.Thread) {
-	p := theme.Current()
 	ui.Box().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 		switch {
 		case th.Status == protocol.ThreadStatusWorking:
-			theme.Spinner(12, p.Accent)
+			theme.Spinner(12, style.Palette.Accent)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-			theme.Dot(p.Tone(theme.ToneWarning).Solid)
+			theme.Dot(style.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:
-			theme.Dot(p.Tone(theme.ToneDanger).Solid)
+			theme.Dot(style.Palette.Danger)
 		case th.Settled:
-			theme.Icon("checkmark", 12, p.TextMuted)
+			theme.Icon("checkmark", 12, style.Palette.TextMuted)
 		default:
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(theme.PillRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return theme.Current().TextMuted }))
 		}
@@ -311,7 +309,6 @@ func homeSetupSteps(st *state.AppState, cs *composerState) []homeSetupStep {
 }
 
 func renderHomeSetup(steps []homeSetupStep) {
-	p := theme.Current()
 	ui.Column().Key("home-setup").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 		done := 0
 		for _, s := range steps {
@@ -332,10 +329,10 @@ func renderHomeSetup(steps []homeSetupStep) {
 					}
 				})
 				row.Children(func() {
-					icon, ink, fill, titleCol := s.Icon, p.TextMuted, p.Hover, p.Text
+					icon, ink := s.Icon, style.Palette.TextMuted
+					titleCol := style.Color{}
 					if s.Done {
-						doneTone := p.Tone(theme.ToneSuccess)
-						icon, ink, fill, titleCol = "checkmark", doneTone.Ink, doneTone.Soft, p.TextMuted
+						icon, ink, titleCol = "checkmark", style.Palette.Success, style.Palette.TextMuted
 					}
 					ui.Box().Style(
 						style.Width(theme.SizeCompact.Height()),
@@ -344,17 +341,23 @@ func renderHomeSetup(steps []homeSetupStep) {
 						style.Align(style.Center),
 						style.Justify(style.Center),
 						style.NoShrink(true),
-						style.Background(fill),
+						style.Background(func() style.Color {
+							p := theme.Current()
+							if s.Done {
+								return p.Tone(theme.ToneSuccess).Soft
+							}
+							return p.Hover
+						}),
 					).
 						Children(func() { theme.Icon(icon, 12, ink) })
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
 						theme.Label(theme.BodyStrong, s.Title, titleCol).Style(style.SingleLine(true))
-						theme.Label(theme.Small, s.Hint, p.TextMuted).Style(style.SingleLine(true))
+						theme.Label(theme.Small, s.Hint, style.Palette.TextMuted).Style(style.SingleLine(true))
 					})
 					if s.Done {
-						theme.Label(theme.Small, "Done", p.TextFaint).Style(style.SingleLine(true), style.NoShrink(true))
+						theme.Small.Apply(ui.Text("Done")).Style(style.TextColor(func() style.Color { return theme.Current().TextFaint }), style.SingleLine(true), style.NoShrink(true))
 					} else {
-						theme.Icon("chevron.right", 12, p.TextFaint)
+						theme.Icon("chevron.right", 12, style.Palette.TextMuted)
 					}
 				})
 			}

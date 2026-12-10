@@ -82,7 +82,7 @@ func Icon(sfName string, size float32, color s.Color) ui.Element {
 	if color == (s.Color{}) {
 		color = s.Palette.TextMuted
 	}
-	return sfsymbols.Symbol(sfName).
+	return ui.Untrack(func() sfsymbols.SymbolElement { return sfsymbols.Symbol(sfName) }).
 		Size(size).
 		Color(color).
 		Weight(sfsymbols.Medium).
@@ -97,7 +97,7 @@ func IconFilled(sfName string, size float32, color s.Color) ui.Element {
 	if color == (s.Color{}) {
 		color = s.Palette.Accent
 	}
-	return sfsymbols.Symbol(sfName).
+	return ui.Untrack(func() sfsymbols.SymbolElement { return sfsymbols.Symbol(sfName) }).
 		Size(size).
 		Color(color).
 		Weight(sfsymbols.Medium).

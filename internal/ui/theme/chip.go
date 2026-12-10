@@ -129,36 +129,6 @@ func liveChip(icon, label string, iconCol style.Color, ink, fill, dot func() sty
 		})
 }
 
-// chip is the one chip layout. A zero fill draws no background and takes no
-// side padding; a non-zero dot draws a leading dot.
-func chip(icon, label string, ink, fill, dot style.Color) ui.Element {
-	attrs := []style.Attr{
-		style.Align(style.Center),
-		style.Justify(style.Center),
-		style.Gap(5),
-		style.Height(chipHeight),
-		style.MinWidth(chipHeight),
-		style.Radius(PillRadius),
-		style.NoShrink(true),
-	}
-	if fill.A > 0 {
-		attrs = append(attrs, style.Background(fill), style.Padding(0, Space8))
-	}
-	return ui.Row().
-		Style(attrs...).
-		Children(func() {
-			if dot.A > 0 {
-				Dot(dot)
-			}
-			if icon != "" {
-				Icon(icon, 12, ink)
-			}
-			if label != "" {
-				Tabular(SmallStrong.Apply(ui.Text(label))).Style(style.TextColor(ink), style.SingleLine(true))
-			}
-		})
-}
-
 // isSurface reports whether col is one of the palette's own surface or state
 // fills, which a legacy caller passes to ask for a neutral chip.
 func (p Palette) isSurface(col style.Color) bool {
@@ -195,13 +165,21 @@ func legacyChipColors(p Palette, fg, bg style.Color) (ink, fill style.Color) {
 // for existing callers. New code uses TonalChip, NeutralChip, DotChip or
 // CountChip.
 func Badge(text string, fg, bg style.Color) ui.Element {
-	ink, fill := legacyChipColors(Current(), fg, bg)
-	return chip("", text, ink, fill, style.Color{})
+	ink, _ := legacyChipColors(ui.Untrack(Current), fg, bg)
+	return liveChip("", text, ink,
+		func() style.Color { c, _ := legacyChipColors(Current(), fg, bg); return c },
+		func() style.Color { _, fill := legacyChipColors(Current(), fg, bg); return fill },
+		nil,
+	)
 }
 
 // Pill builds a chip with an optional icon from a free text and background
 // color, kept for existing callers. New code uses Chip.
 func Pill(iconName, text string, fg, bg style.Color) ui.Element {
-	ink, fill := legacyChipColors(Current(), fg, bg)
-	return chip(iconName, text, ink, fill, style.Color{})
+	ink, _ := legacyChipColors(ui.Untrack(Current), fg, bg)
+	return liveChip(iconName, text, ink,
+		func() style.Color { c, _ := legacyChipColors(Current(), fg, bg); return c },
+		func() style.Color { _, fill := legacyChipColors(Current(), fg, bg); return fill },
+		nil,
+	)
 }

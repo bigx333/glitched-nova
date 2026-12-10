@@ -187,9 +187,8 @@ func CardFill(el ui.Element, _ theme.Palette) ui.Element {
 // PressFill gives a tappable el the press feedback of a row: it fills while
 // a finger is on it. The fill is translucent, so it reads on every surface.
 func PressFill(el ui.Element, _ theme.Palette) ui.Element {
-	p := theme.Current()
 	return el.Style(
-		mygostyle.Pressed(mygostyle.Background(p.Active)),
+		mygostyle.Dynamic(func() mygostyle.Attr { return mygostyle.Pressed(mygostyle.Background(theme.Current().Active)) }),
 		theme.PressFade,
 	)
 }
@@ -336,7 +335,7 @@ func Button(key any, spec ButtonSpec) ui.Element {
 }
 
 func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Color)) ui.Element {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	f := buttonFaceOf(p, spec.Variant, spec.Tone)
 	if spec.Disabled {
 		f = disabledFace(p)
@@ -394,14 +393,13 @@ func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Co
 // Absolute, 16 from the edges. draw paints the icon in a 24-point box.
 func FloatingButton(label string, draw func(pt *ui.Painter, r ui.Rect, color mygostyle.Color)) ui.Element {
 	const size = FloatingButtonSize
-	p := theme.Current()
 	b := ui.ButtonBase().
 		Style(
 			mygostyle.Width(size),
 			mygostyle.Height(size),
 			mygostyle.Radius(size/2),
 			mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent }),
-			mygostyle.Pressed(mygostyle.Background(p.AccentPressed)),
+			mygostyle.Dynamic(func() mygostyle.Attr { return mygostyle.Pressed(mygostyle.Background(theme.Current().AccentPressed)) }),
 			mygostyle.Shadow(func() []mygostyle.BoxShadow {
 				cur := theme.Current()
 				return []mygostyle.BoxShadow{
@@ -578,14 +576,15 @@ func ChoiceChip(key any, spec ChoiceChipSpec) ui.Element {
 // spec: tonal for a status, neutral for a count or plain property, dot for a
 // label. It is not tappable; a tappable choice is a ChoiceChip.
 func Chip(spec theme.ChipSpec) ui.Element {
-	p := theme.Current()
-	tone := p.Tone(spec.Tone)
-	if spec.Hue != (mygostyle.Color{}) {
-		tone = p.Tint(spec.Hue)
-	}
-	ink, fill := tone.Ink, tone.Solid.Alpha(tonalAlpha)
-	if spec.Kind != theme.ChipTonal || spec.Tone == theme.ToneNeutral && spec.Hue == (mygostyle.Color{}) {
-		ink, fill = p.TextSecondary, p.Hover
+	colors := func(p theme.Palette) (ink, fill, solid mygostyle.Color) {
+		tone := p.Tone(spec.Tone)
+		if spec.Hue != (mygostyle.Color{}) {
+			tone = p.Tint(spec.Hue)
+		}
+		if spec.Kind != theme.ChipTonal || spec.Tone == theme.ToneNeutral && spec.Hue == (mygostyle.Color{}) {
+			return p.TextSecondary, p.Hover, tone.Solid
+		}
+		return tone.Ink, tone.Solid.Alpha(tonalAlpha), tone.Solid
 	}
 	attrs := []mygostyle.Attr{
 		mygostyle.Height(24),
@@ -595,16 +594,20 @@ func Chip(spec theme.ChipSpec) ui.Element {
 		mygostyle.NoShrink(true),
 	}
 	if spec.Kind != theme.ChipDot {
-		attrs = append(attrs, mygostyle.Padding(0, 9), mygostyle.Background(fill))
+		attrs = append(attrs, mygostyle.Padding(0, 9), mygostyle.Background(func() mygostyle.Color { _, fill, _ := colors(theme.Current()); return fill }))
 	}
+	ink0, _, _ := colors(ui.Untrack(theme.Current))
 	row := ui.Row().Style(attrs...)
 	return row.Children(func() {
 		if spec.Kind == theme.ChipDot {
-			theme.Dot(tone.Solid)
+			ui.Box().Style(mygostyle.Width(6), mygostyle.Height(6), mygostyle.Radius(3), mygostyle.Background(func() mygostyle.Color { _, _, solid := colors(theme.Current()); return solid }), mygostyle.NoShrink(true))
 		} else if spec.Icon != "" {
-			theme.Icon(spec.Icon, 13, ink)
+			theme.Icon(spec.Icon, 13, ink0)
 		}
-		theme.Tabular(Label(MetaStrong, spec.Label, ink)).Style(mygostyle.SingleLine(true))
+		theme.Tabular(Label(MetaStrong, spec.Label, mygostyle.Color{})).Style(
+			mygostyle.TextColor(func() mygostyle.Color { ink, _, _ := colors(theme.Current()); return ink }),
+			mygostyle.SingleLine(true),
+		)
 	})
 }
 
@@ -615,9 +618,8 @@ var groupRowStack []int
 // Group builds a list on a Card surface with radius 14. Its rows are
 // GroupRows, or custom rows that each start with RowSeparator.
 func Group(rows func()) ui.Element {
-	p := theme.Current()
 	g := ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(RadiusGroup), mygostyle.Overflow(mygostyle.Clip), mygostyle.NoShrink(true))
-	return CardFill(g, p).Children(func() {
+	return CardFill(g, theme.Palette{}).Children(func() {
 		groupRowStack = append(groupRowStack, 0)
 		defer func() {
 			if len(groupRowStack) > 0 {
@@ -645,7 +647,6 @@ func RowSeparator(inset float32) {
 // IconTile builds the 28-point leading tile of a GroupRow: an SF Symbol
 // name, or svg when it is set, on a quiet fill.
 func IconTile(name string, svg *ui.SVG) ui.Element {
-	p := theme.Current()
 	return ui.Row().Style(
 		mygostyle.Width(leadingSlot),
 		mygostyle.Height(leadingSlot),
@@ -655,7 +656,7 @@ func IconTile(name string, svg *ui.SVG) ui.Element {
 		mygostyle.Background(func() mygostyle.Color { return theme.Current().Hover }),
 		mygostyle.NoShrink(true),
 	).Children(func() {
-		icon(name, svg, 16, p.TextSecondary)
+		icon(name, svg, 16, mygostyle.Palette.TextMuted)
 	})
 }
 
@@ -687,7 +688,6 @@ type GroupRowSpec struct {
 // GroupRow builds a row in a Group: 52 high, or 64 with a subtitle. Set
 // OnClick on the result. A nil key keeps the positional identity.
 func GroupRow(key any, spec GroupRowSpec) ui.Element {
-	p := theme.Current()
 	inset := ScreenMargin
 	if spec.Leading != nil {
 		inset += leadingSlot + rowGap
@@ -710,7 +710,7 @@ func GroupRow(key any, spec GroupRowSpec) ui.Element {
 				label += ", " + spec.Subtitle
 			}
 		}
-		PressFill(row.Role(ui.RoleButton).Label(label), p)
+		PressFill(row.Role(ui.RoleButton).Label(label), theme.Palette{})
 	}
 	return row.Children(func() {
 		if spec.Leading != nil {
@@ -729,10 +729,10 @@ func GroupRow(key any, spec GroupRowSpec) ui.Element {
 			spec.Trailing()
 		}
 		if spec.Checked {
-			theme.Icon("checkmark", 16, p.Accent).Style(mygostyle.NoShrink(true))
+			theme.Icon("checkmark", 16, mygostyle.Palette.Accent).Style(mygostyle.NoShrink(true))
 		}
 		if spec.Chevron {
-			theme.Icon("chevron.right", 13, p.TextFaint).Style(mygostyle.NoShrink(true))
+			theme.Icon("chevron.right", 13, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 		}
 	})
 }
@@ -799,11 +799,14 @@ func Field(key any, value *ui.Signal[string], spec FieldSpec) *ui.TextInputEleme
 					return 0
 				}),
 				mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().Border }),
-				mygostyle.FocusWithin(
-					mygostyle.BorderWidth(theme.HairlineWidth),
-					mygostyle.BorderColor(theme.Current().FocusRing),
-					mygostyle.Shadow(mygostyle.BoxShadow{Spread: 3, Color: theme.Current().Accent.Alpha(0.16)}),
-				),
+				mygostyle.Dynamic(func() mygostyle.Attr {
+					p := theme.Current()
+					return mygostyle.FocusWithin(
+						mygostyle.BorderWidth(theme.HairlineWidth),
+						mygostyle.BorderColor(p.FocusRing),
+						mygostyle.Shadow(mygostyle.BoxShadow{Spread: 3, Color: p.Accent.Alpha(0.16)}),
+					)
+				}),
 				theme.PressFade,
 			)
 		frame.Children(func() {
@@ -855,20 +858,19 @@ const (
 // StatusGlyph builds the leading status of a thread or agent row in a fixed
 // 20-point column, so titles line up down the list.
 func StatusGlyph(s Status) ui.Element {
-	p := theme.Current()
 	dot := func(col mygostyle.Color, size float32) {
 		ui.Box().Style(mygostyle.Width(size), mygostyle.Height(size), mygostyle.Radius(size/2), mygostyle.Background(col))
 	}
 	return ui.Row().Style(mygostyle.Width(IconRow), mygostyle.Height(IconRow), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
 		switch s {
 		case StatusRunning:
-			theme.Spinner(14, p.Accent)
+			theme.Spinner(14, mygostyle.Palette.Accent)
 		case StatusNeedsYou:
-			dot(p.Warning, 8)
+			dot(mygostyle.Palette.Warning, 8)
 		case StatusSettled:
-			theme.Icon("checkmark", 14, p.Success)
+			theme.Icon("checkmark", 14, mygostyle.Palette.Success)
 		case StatusFailed:
-			dot(p.Danger, 8)
+			dot(mygostyle.Palette.Danger, 8)
 		case StatusUnread:
 			ui.Box().Style(
 				mygostyle.Width(8),
@@ -878,7 +880,7 @@ func StatusGlyph(s Status) ui.Element {
 				mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 			)
 		default:
-			dot(p.TextFaint, 6)
+			ui.Box().Style(mygostyle.Width(6), mygostyle.Height(6), mygostyle.Radius(3), mygostyle.Background(func() mygostyle.Color { return theme.Current().TextFaint }))
 		}
 	})
 }
@@ -887,14 +889,18 @@ func StatusGlyph(s Status) ui.Element {
 // ink of tone. Danger and warning show a warning triangle, success a check.
 // Use it for a form error, a row warning, a result. It is never pure red.
 func Notice(tone theme.Tone, text string) ui.Element {
-	t := theme.Current().Tone(tone)
+	t := ui.Untrack(theme.Current).Tone(tone)
 	name := "exclamationmark.triangle"
 	if tone == theme.ToneSuccess {
 		name = "checkmark"
 	}
 	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
 		theme.Icon(name, 14, t.Ink).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
-		Label(Meta, text, t.Ink).Style(mygostyle.Grow(1), mygostyle.Basis(0))
+		Label(Meta, text, mygostyle.Color{}).Style(
+			mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Tone(tone).Ink }),
+			mygostyle.Grow(1),
+			mygostyle.Basis(0),
+		)
 	})
 }
 
@@ -902,7 +908,6 @@ func Notice(tone theme.Tone, text string) ui.Element {
 // spec: the icon in a circle over a soft accent glow, a title, one line, and
 // one action. Hints are for keyboards and are not drawn.
 func EmptyState(spec theme.EmptyStateSpec) ui.Element {
-	p := theme.Current()
 	const badge = 64
 	return ui.Column().
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(48, 32)).
@@ -927,7 +932,7 @@ func EmptyState(spec theme.EmptyStateSpec) ui.Element {
 						pt.Border(r, cur.Border, theme.HairlineWidth, badge/2)
 					}).
 					Children(func() {
-						theme.Icon(spec.Icon, IconTab, p.TextSecondary)
+						theme.Icon(spec.Icon, IconTab, mygostyle.Palette.TextMuted)
 					})
 			}
 			Label(NavTitle, spec.Title, mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center))

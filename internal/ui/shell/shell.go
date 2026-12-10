@@ -50,7 +50,7 @@ type RouteRenderer struct {
 // ui.Current() inside reactive style bindings.
 func watchPalette(st *state.AppState) *ui.Signal[theme.Palette] {
 	c := ui.Current()
-	pal := ui.NewSignal(theme.Current())
+	pal := ui.NewSignal(ui.Untrack(theme.Current))
 	type palKey struct {
 		themeGen uint64
 		dark     bool
@@ -78,7 +78,7 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 		st = state.NewAppState(nil)
 	}
 
-	pal := ui.NewSignal(theme.Current())
+	pal := ui.NewSignal(ui.Untrack(theme.Current))
 	type themeConfig struct {
 		mode      string
 		overrides theme.Overrides
@@ -454,7 +454,7 @@ func syncWindLayer(c *ui.Context, st *state.AppState, wl *windLayerState, getBox
 }
 
 func renderGlobalBanner(st *state.AppState) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	var tone theme.ToneColors
 	var icon, text string
 	var spinning bool
@@ -529,7 +529,7 @@ func renderGlobalBanner(st *state.AppState) {
 // AppTopBar renders Nova's sticky 44px page header bar with leading context,
 // route title, and trailing quick actions.
 func AppTopBar(st *state.AppState, route state.Route) ui.Element {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	title := route.DefaultTitle()
 	if tab := st.ActiveTab(); tab != nil && tab.Title != "" {
 		title = tab.Title

@@ -601,7 +601,7 @@ func TestComposerCodeHeaderClippedToView(t *testing.T) {
 	}
 	check("caret at the end")
 	for _, dy := range []float32{-1000, 15, 15, 15} {
-		tt.Wheel(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, dy, false, 0)
+		tt.Scroll(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, dy)
 		tt.Frame()
 		check(fmt.Sprintf("after a wheel of %v", dy))
 	}
@@ -669,7 +669,7 @@ func testScrolledCodeStaysInView(t *testing.T, home bool) {
 	// user scrolled a pasted snippet.
 	for i, dy := range []float32{0, -7, -13, -1000, 9, 15, 15} {
 		if i > 0 {
-			tt.Wheel(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, dy, false, 0)
+			tt.Scroll(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, dy)
 			tt.Frame()
 		}
 		img := tt.Image()
@@ -687,7 +687,7 @@ func testScrolledCodeStaysInView(t *testing.T, home bool) {
 		}
 	}
 	// The wheel still reaches the block's top, its header in view.
-	tt.Wheel(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, -1000, false, 0)
+	tt.Scroll(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, -1000)
 	tt.Frame()
 	if boxes := cs.editor.doc.Document().VisibleParagraphs(); len(boxes) == 0 || boxes[0].Index != 0 {
 		t.Fatalf("scrolled up, the first line isn't in view: %+v", boxes)

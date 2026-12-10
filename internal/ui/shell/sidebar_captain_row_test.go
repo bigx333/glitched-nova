@@ -49,7 +49,7 @@ func captainRow(t *testing.T, capStatus protocol.ThreadStatus, roster, crewThrea
 	pal := new(theme.Palette)
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
-		*pal = theme.Current()
+		*pal = ui.Untrack(theme.Current)
 	}, 1280, 800)
 	tt.SetDark(true)
 	settleFrame(tt)

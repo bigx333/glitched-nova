@@ -610,16 +610,15 @@ func renderMobilePreferencesSection(st *state.AppState, s *Shell) {
 				}
 			}
 			// Render row without duplicate separator since RowSeparator is above.
-			p := theme.Current()
 			row := ui.Row().Key("pref-cli-check-now").
 				Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 				Role(ui.RoleButton).
 				Label(checkTitle + ", " + checkSub).
 				OnClick(checkNow)
-			PressFill(row, p).Children(func() {
+			PressFill(row, theme.Palette{}).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-					Label(RowTitle, "CLI updates", p.Text).Style(style.SingleLine(true))
-					Label(Meta, checkSub, p.TextMuted).Style(style.MaxLines(3))
+					Label(RowTitle, "CLI updates", style.Color{}).Style(style.SingleLine(true))
+					Label(Meta, checkSub, style.Color{}).Style(style.MaxLines(3))
 				})
 				Button("pref-cli-check-now-btn", ButtonSpec{
 					Variant:     ButtonTonal,

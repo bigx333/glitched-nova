@@ -36,7 +36,6 @@ func EmptyState(iconName, title, subtitle string, action func()) ui.Element {
 
 // EmptyStateWith builds a centered empty state from spec.
 func EmptyStateWith(spec EmptyStateSpec) ui.Element {
-	p := Current()
 	hints := spec.Hints
 	if len(hints) > maxEmptyHints {
 		hints = hints[:maxEmptyHints]
@@ -45,7 +44,7 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 		Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space32, Space24)).
 		Children(func() {
 			if spec.Icon != "" {
-				emptyBadgeIcon(p, spec.Icon).Style(s.Margin(0, 0, Space16, 0))
+				emptyBadgeIcon(spec.Icon).Style(s.Margin(0, 0, Space16, 0))
 			}
 			if spec.Title != "" {
 				Title.Apply(ui.Text(spec.Title)).
@@ -62,7 +61,7 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 				ui.Column().Style(s.Gap(Space8), s.Margin(Space20, 0, 0, 0)).Children(func() {
 					for _, h := range hints {
 						ui.Row().Style(s.Align(s.Center), s.Gap(Space8)).Children(func() {
-							Kbd(p, h.Keys...)
+							Kbd(Palette{}, h.Keys...)
 							Small.Apply(ui.Text(h.Text)).Style(s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true))
 						})
 					}
@@ -72,16 +71,16 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 }
 
 // emptyBadgeIcon is the 20px icon in a 56px circle over a soft accent glow.
-func emptyBadgeIcon(p Palette, icon string) ui.Element {
-	glow := float32(0.20)
-	if !p.Dark {
-		glow = 0.14
-	}
-	accent := p.Accent
+func emptyBadgeIcon(icon string) ui.Element {
 	return ui.Box().
 		Style(s.Width(emptyBadge), s.Height(emptyBadge), s.NoShrink(true)).
 		Draw(func(pt *ui.Painter, r ui.Rect) {
-			DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, emptyBadge*1.15, accent, glow)
+			p := Current()
+			glow := float32(0.20)
+			if !p.Dark {
+				glow = 0.14
+			}
+			DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, emptyBadge*1.15, p.Accent, glow)
 		}).
 		Children(func() {
 			ui.Row().
@@ -96,7 +95,7 @@ func emptyBadgeIcon(p Palette, icon string) ui.Element {
 					s.BorderColor(func() s.Color { return Current().Border }),
 				).
 				Children(func() {
-					Icon(icon, IconEmpty, p.TextSecondary)
+					Icon(icon, IconEmpty, s.Palette.TextMuted)
 				})
 		})
 }

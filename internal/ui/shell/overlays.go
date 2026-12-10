@@ -81,8 +81,8 @@ func ToastStack(st *state.AppState) {
 
 func renderToastCard(st *state.AppState, t state.Toast) {
 	c := ui.Current()
-	p := theme.Current()
-	reduceMotion := c != nil && c.Preferences().ReduceMotion
+	p := ui.Untrack(theme.Current)
+	reduceMotion := c != nil && ui.Untrack(c.Preferences).ReduceMotion
 	fg, icon := toastVisuals(p, t.Kind)
 
 	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
@@ -167,7 +167,7 @@ func GlobalModal(st *state.AppState) {
 		if st == nil || st.Modal == nil {
 			return
 		}
-		p := theme.Current()
+		p := ui.Untrack(theme.Current)
 		pal := watchPalette(st)
 		m := st.Modal
 

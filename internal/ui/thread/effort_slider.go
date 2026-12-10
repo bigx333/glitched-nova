@@ -422,7 +422,6 @@ func renderEffortSlider(
 	rightControls func(),
 ) {
 	c := ui.Current()
-	reduceMotion := c.Preferences().ReduceMotion
 	initES := ui.Untrack(esFn)
 	if len(initES) == 0 {
 		return
@@ -475,7 +474,7 @@ func renderEffortSlider(
 						style.Margin(0, 0, 0, theme.Space8),
 						style.SingleLine(true),
 					)
-				if !reduceMotion {
+				if !ui.Untrack(c.Preferences).ReduceMotion {
 					lvlTxt.Style(
 						style.Enter(style.Opacity(0), style.Y(8)),
 						ui.Animate(&ui.Transition{
@@ -629,7 +628,7 @@ func renderEffortSlider(
 			trackBg := p.Text.Alpha(0.08)
 			stopMuted := p.Text.Alpha(0.25)
 			pos := posAnim.Peek()
-			if drawEffortTrack(painter, r, pos, es, level, s.maxAtSig.Peek(), &s.flow, reduceMotion, trackBg, stopMuted) {
+			if drawEffortTrack(painter, r, pos, es, level, s.maxAtSig.Peek(), &s.flow, painter.Preferences().ReduceMotion, trackBg, stopMuted) {
 				painter.AnimationFrame()
 			}
 		})

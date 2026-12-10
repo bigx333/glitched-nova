@@ -74,5 +74,5 @@ func Enter(kind EnterKind) s.Attr {
 // ReduceMotion reports whether the desktop asks for less motion.
 func ReduceMotion() bool {
 	c := ui.Current()
-	return c != nil && c.Preferences().ReduceMotion
+	return c != nil && ui.Untrack(c.Preferences).ReduceMotion
 }
