@@ -46,6 +46,17 @@ type mockSandboxAdapter struct {
 	nextSeq          int
 }
 
+// stubNovadBinary writes a fake novad binary so BootstrapNovad uploads it
+// instead of cross-compiling cmd/novad or downloading libSqlitecore.
+func stubNovadBinary(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(path, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatalf("write stub novad binary: %v", err)
+	}
+	return path
+}
+
 func newMockSandboxAdapter(providerID protocol.SandboxProviderID, target *server.Server) *mockSandboxAdapter {
 	return &mockSandboxAdapter{
 		providerID:     providerID,
@@ -457,12 +468,13 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	sbReg := sandbox.NewRegistry(sbSecrets, mockAdapter)
 
 	hubA, err := server.New(server.Config{
-		DataDir:    hubDir,
-		ListenAddr: "127.0.0.1:0",
-		Version:    "0.2.0-hub",
-		BuildID:    "build-hub",
-		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes:  sbReg,
+		DataDir:         hubDir,
+		ListenAddr:      "127.0.0.1:0",
+		Version:         "0.2.0-hub",
+		BuildID:         "build-hub",
+		Registry:        provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:       sbReg,
+		NovadBinaryPath: stubNovadBinary(t),
 	})
 	if err != nil {
 		t.Fatalf("server.New Hub A: %v", err)
@@ -1068,11 +1080,12 @@ func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
 	})
 	sbReg := sandbox.NewRegistry(sbSecrets, okAdapter)
 	hub, err := server.New(server.Config{
-		DataDir:    hubDir,
-		ListenAddr: "127.0.0.1:0",
-		Version:    "0.2.0-hub",
-		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes:  sbReg,
+		DataDir:         hubDir,
+		ListenAddr:      "127.0.0.1:0",
+		Version:         "0.2.0-hub",
+		Registry:        provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:       sbReg,
+		NovadBinaryPath: stubNovadBinary(t),
 	})
 	if err != nil {
 		t.Fatalf("hub server.New: %v", err)
@@ -1115,14 +1128,6 @@ func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
 	okAdapter.failExec = true
 	okAdapter.getCalls.Store(0)
 	okAdapter.execCalls.Store(0)
-
-	// Provide a dummy novad binary path via NOVA_LINUX_NOVAD_BIN so BootstrapNovad skips `go build`
-	// and reaches the failing install/start Exec step quickly.
-	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
-	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
-		t.Fatalf("write dummy novad bin: %v", err)
-	}
-	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
 
 	_, bootErr := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID: protocol.SandboxProviderBoat,
