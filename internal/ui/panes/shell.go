@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	defaultShellReadyFallbackDelay = 1500 * time.Millisecond
-	defaultShellOutputSettleDelay  = 250 * time.Millisecond
+	shellReadyFallbackDelay = 1500 * time.Millisecond
+	shellOutputSettleDelay  = 250 * time.Millisecond
 )
 
 type shellStageReadiness uint8
@@ -272,15 +272,6 @@ func (m *Manager) ShellFindOpen(threadID, tabID string) bool {
 	return m.shellStateFor(paneKey(threadID, tabID)).findOpen.Peek()
 }
 
-func (m *Manager) shellReadyDelays() (fallback, settle time.Duration) {
-	fallback = m.ShellReadyFallbackDelay
-	if fallback <= 0 {
-		fallback = defaultShellReadyFallbackDelay
-	}
-	settle = min(defaultShellOutputSettleDelay, fallback)
-	return fallback, settle
-}
-
 func (m *Manager) armShellReadyTimerLocked(c *ui.Context, st *state.AppState, sh *shellPaneState, gen uint64, delay time.Duration) {
 	sh.stopReadyTimerLocked()
 	sh.readyTimerGen++
@@ -397,7 +388,6 @@ func (m *Manager) flushStagedShellCommand(c *ui.Context, sh *shellPaneState) {
 func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneState, threadID, leafID, workspaceRoot, existingSessionID string) {
 	hostID := resolveThreadHostID(st, threadID)
 	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
-	fallbackDelay, settleDelay := m.shellReadyDelays()
 
 	sh.mu.Lock()
 	if sh.connecting.Peek() {
@@ -482,7 +472,7 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 						return
 					}
 					if sawOut && sh.ready == shellStageWaiting {
-						m.armShellReadyTimerLocked(c, st, sh, gen, settleDelay)
+						m.armShellReadyTimerLocked(c, st, sh, gen, shellOutputSettleDelay)
 					}
 					sh.mu.Unlock()
 				})
@@ -557,7 +547,7 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 			sh.termPtr = term
 			readyNow := sh.ready != shellStageWaiting
 			if !readyNow && sh.readyTimer == nil {
-				m.armShellReadyTimerLocked(c, st, sh, gen, fallbackDelay)
+				m.armShellReadyTimerLocked(c, st, sh, gen, shellReadyFallbackDelay)
 			}
 			sh.mu.Unlock()
 			sh.term.Set(term)
