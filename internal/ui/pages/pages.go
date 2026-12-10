@@ -290,9 +290,8 @@ func toolbarFilters(build func()) ui.Element {
 // pageSearch builds the toolbar search field: a magnifying glass and a bare
 // field inside one field frame. The key names the input.
 func pageSearch(key string, value *ui.Signal[string], ref *ui.Element, placeholder string, width float32) ui.Element {
-	p := theme.Current()
 	box := ui.Row().Style(s.Width(width), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space6), s.Shrink(1))
-	theme.FieldFrame(box, p, theme.SizeDefault)
+	theme.FieldFrame(box, theme.Palette{}, theme.SizeDefault)
 	return box.Children(func() {
 		theme.Icon("magnifyingglass", theme.IconControl, s.Palette.TextMuted)
 		in := theme.Field(value, theme.FieldSpec{Bare: true}).Placeholder(placeholder)
@@ -497,7 +496,8 @@ func cell(ts theme.TextStyle, text string, col s.Color, w float32) ui.Element {
 
 // dateCell builds the date column: faint, tabular, right-aligned.
 func dateCell(t time.Time) ui.Element {
-	return cell(theme.Small, formatRelTime(t), theme.Current().TextFaint, colDate)
+	return theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(t)))).
+		Style(s.TextColor(func() s.Color { return theme.Current().TextFaint }), s.Width(colDate), s.TextAlign(s.End), s.SingleLine(true), s.NoShrink(true))
 }
 
 // codeCell builds the fixed-width code column before a row title.
@@ -512,10 +512,9 @@ func rowTitle(title string) ui.Element {
 
 // diffStat builds a tabular +a −d pair.
 func diffStat(add, del int) ui.Element {
-	p := theme.Current()
 	return ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
-		theme.Tabular(theme.Small.Apply(ui.Textf("+%d", add))).Style(s.TextColor(p.DiffAdd), s.SingleLine(true))
-		theme.Tabular(theme.Small.Apply(ui.Textf("−%d", del))).Style(s.TextColor(p.DiffDel), s.SingleLine(true))
+		theme.Tabular(theme.Small.Apply(ui.Textf("+%d", add))).Style(s.TextColor(func() s.Color { return theme.Current().DiffAdd }), s.SingleLine(true))
+		theme.Tabular(theme.Small.Apply(ui.Textf("−%d", del))).Style(s.TextColor(func() s.Color { return theme.Current().DiffDel }), s.SingleLine(true))
 	})
 }
 
@@ -584,11 +583,10 @@ func detailSection(key, title string, count int, trailing func(), body func()) {
 
 // commentCard builds one comment: author, age, and the body in prose.
 func commentCard(key, author string, at time.Time, body func()) {
-	p := theme.Current()
 	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).Style(s.Width(s.Fill), s.Padding(theme.Space12), s.Gap(theme.Space6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
 			theme.BodyStrong.Apply(ui.Text(author)).Style(s.TextColor(s.Palette.Text), s.SingleLine(true))
-			theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(at)))).Style(s.TextColor(p.TextFaint), s.SingleLine(true))
+			theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(at)))).Style(s.TextColor(func() s.Color { return theme.Current().TextFaint }), s.SingleLine(true))
 		})
 		body()
 	})

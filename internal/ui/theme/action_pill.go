@@ -36,11 +36,12 @@ const (
 // agent offered, inline in prose or in a row. Attach OnClick on the result.
 // Build it inside a view that tracks the theme: its colors are read once.
 func ActionPill(key any, spec ActionPillSpec) ui.Element {
-	p := Current()
-	tone := p.Tone(spec.Tone)
-	bg, border, ink := tone.Soft, tone.Solid.Alpha(0.38), tone.Ink
-	if spec.Tone == ToneNeutral {
-		bg, border, ink = p.Hover, p.Border, p.TextMuted
+	colors := func(p Palette) (bg, border, ink, solid style.Color) {
+		tone := p.Tone(spec.Tone)
+		if spec.Tone == ToneNeutral {
+			return p.Hover, p.Border, p.TextMuted, tone.Solid
+		}
+		return tone.Soft, tone.Solid.Alpha(0.38), tone.Ink, tone.Solid
 	}
 	b := ui.ButtonBase()
 	if key != nil {
@@ -61,20 +62,26 @@ func ActionPill(key any, spec ActionPillSpec) ui.Element {
 		style.Align(style.Center),
 		style.NoShrink(true),
 		style.BorderWidth(1),
-		style.BorderColor(border),
-		style.Background(bg),
-		style.TextColor(ink),
+		style.BorderColor(func() style.Color { _, border, _, _ := colors(Current()); return border }),
+		style.Background(func() style.Color { bg, _, _, _ := colors(Current()); return bg }),
+		style.TextColor(func() style.Color { _, _, ink, _ := colors(Current()); return ink }),
 		SmallStrong.StyleAttr(),
 		PressFade,
 	}
 	if !spec.Disabled {
 		attrs = append(attrs, style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(tone.Solid.Alpha(0.2))),
-			style.Pressed(style.Background(tone.Solid.Alpha(0.28))))
+			style.Dynamic(func() style.Attr {
+				_, _, _, solid := colors(Current())
+				return style.Of(
+					style.Hover(style.Background(solid.Alpha(0.2))),
+					style.Pressed(style.Background(solid.Alpha(0.28))),
+				)
+			}))
 	}
 	b.Style(attrs...)
+	_, _, ink, solid := colors(ui.Untrack(Current))
 	b.Children(func() {
-		actionGlyph(spec.Glyph, tone.Solid, ink)
+		actionGlyph(spec.Glyph, solid, ink)
 		ui.Text(spec.Label).Style(style.SingleLine(true), style.Shrink(1))
 	})
 	return b

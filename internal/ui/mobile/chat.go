@@ -210,7 +210,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					theme.DrawBackgroundEffect(painter, r, theme.BgEffectAurora, theme.Current(), c.Preferences().ReduceMotion, -1, -1)
 				})
 		}, func() {
-			theme.AmbientGlow(theme.Current().Accent)
+			theme.AmbientGlow(ui.Untrack(theme.Current).Accent)
 		})
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
@@ -319,7 +319,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					return
 				}
 				req := pendingReqs[tk.activeIdx]
-				p := theme.Current()
+				p := ui.Untrack(theme.Current)
 				// It shrinks and scrolls when the card does not fit above
 				// the composer, so the composer stays whole on a short phone.
 				// It reaches 24 under the dock, which draws over it, so the
@@ -664,7 +664,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 	if !ok {
 		return
 	}
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	switch msg.Role {
 	case protocol.RoleUser:
 		if state.IsCaptainBootstrapMessage(msg) {
@@ -694,7 +694,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			return isMobileErrorMessage(m)
 		}, func() {
 			m, _ := findMessageByKey(st, threadID, key)
-			renderMobileErrorBubble(theme.Current(), key, m)
+			renderMobileErrorBubble(ui.Untrack(theme.Current), key, m)
 		}, func() {
 			ui.Row().Key("sys-"+key).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(2, 12)).
@@ -714,7 +714,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			return isMobileErrorMessage(m)
 		}, func() {
 			m, _ := findMessageByKey(st, threadID, key)
-			renderMobileErrorBubble(theme.Current(), key, m)
+			renderMobileErrorBubble(ui.Untrack(theme.Current), key, m)
 		}, func() {
 			src := func() string {
 				_ = st.Track(state.DomainMessages)
@@ -766,7 +766,7 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
 		Children(func() {
 			ui.DynamicOn(isOpen, func(open bool) {
-				p := theme.Current()
+				p := ui.Untrack(theme.Current)
 				toggleText := "✦ Captain initialized · Show instructions ▸"
 				action, chevron := "Show instructions", "chevron.right"
 				if open {
@@ -1348,7 +1348,6 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 
 func renderThinkingRow() {
 	c := ui.Current()
-	p := theme.Current()
 	ui.Row().Key("mobile-thinking").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(2, 0)).
 		Children(func() {
@@ -1359,11 +1358,11 @@ func renderThinkingRow() {
 				mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent }),
 				mygostyle.NoShrink(true),
 			)
-			if c.Preferences().ReduceMotion {
+			ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() {
 				Label(Meta, "Thinking…", mygostyle.Color{})
-			} else {
-				theme.ShimmerText("Thinking…", typeScale[Meta].Size, p.TextMuted, p.Text)
-			}
+			}, func() {
+				theme.ShimmerText("Thinking…", typeScale[Meta].Size, mygostyle.Color{}, mygostyle.Color{})
+			})
 		})
 }
 
@@ -2117,29 +2116,31 @@ func renderTouchComposer(
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs.
-			p := theme.Current()
 			card := ui.Column().Key("mobile-composer-card").
 				Style(
 					mygostyle.Width(mygostyle.Fill),
 					mygostyle.Radius(RadiusComposer),
 					mygostyle.Padding(8, 8, 8, 14),
 					mygostyle.Gap(4),
-					mygostyle.FocusWithin(
-						mygostyle.Shadow(
-							mygostyle.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.6)},
-							mygostyle.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.14)},
-						),
-					),
+					mygostyle.Dynamic(func() mygostyle.Attr {
+						accent := theme.Current().Accent
+						return mygostyle.FocusWithin(
+							mygostyle.Shadow(
+								mygostyle.BoxShadow{Spread: 1, Color: accent.Alpha(0.6)},
+								mygostyle.BoxShadow{Y: 8, Blur: 30, Color: accent.Alpha(0.14)},
+							),
+						)
+					}),
 					ui.Animate(&ui.Transition{Shadow: true, Animation: ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}}),
 				)
-			CardFill(card, p)
+			CardFill(card, theme.Palette{})
 
 			card.Children(func() {
 				theme.WorkingGlow(card, func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
 					return isWorking && !isPending
-				}, RadiusComposer, theme.Current().Accent)
+				}, RadiusComposer, ui.Untrack(theme.Current).Accent)
 
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2210,7 +2211,7 @@ func renderTouchComposer(
 					s.projectSheetSig.Set(true)
 					s.touch()
 				})
-			PressFill(bar, theme.Current()).Children(func() {
+			PressFill(bar, theme.Palette{}).Children(func() {
 				LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(
 					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 					mygostyle.SingleLine(true),
@@ -2223,7 +2224,7 @@ func renderTouchComposer(
 					mygostyle.SingleLine(true),
 					mygostyle.NoShrink(true),
 				)
-				theme.Icon("chevron.right", 11, theme.Current().TextFaint).Style(mygostyle.NoShrink(true))
+				theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 			})
 		})
 }

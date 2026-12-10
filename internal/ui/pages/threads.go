@@ -718,21 +718,20 @@ func renderThreadGroup(st *state.AppState, ts *threadsPageState, kind, suffix, t
 
 // threadStatusGlyph builds the 16px leading status column of a thread row.
 func threadStatusGlyph(th protocol.Thread) {
-	pal := theme.Current()
 	ui.Row().Style(s.Width(theme.IconRow), s.Height(theme.IconRow), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 		switch {
 		case th.Status == protocol.ThreadStatusWorking:
-			theme.Spinner(12, pal.Accent)
+			theme.Spinner(12, s.Palette.Accent)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-			theme.Dot(pal.Tone(theme.ToneWarning).Solid)
+			theme.Dot(s.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:
-			theme.Dot(pal.Tone(theme.ToneDanger).Solid)
+			theme.Dot(s.Palette.Danger)
 		case th.Settled:
-			theme.Icon("checkmark", 12, pal.Tone(theme.ToneSuccess).Solid)
+			theme.Icon("checkmark", 12, s.Palette.Success)
 		case th.UnreadCount > 0:
-			hollowDot(pal.TextMuted)
+			hollowDot(s.Palette.TextMuted)
 		default:
-			hollowDot(pal.TextFaint)
+			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.BorderWidth(1.5), s.BorderColor(func() s.Color { return theme.Current().TextFaint }), s.NoShrink(true))
 		}
 	})
 }

@@ -3239,7 +3239,6 @@ func hoverFill(hovered bool, p theme.Palette) mygostyle.Color {
 
 func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel func()) {
 	c := ui.Current()
-	p := threadPalette(st)
 	if strings.TrimSpace(title) == "" {
 		title = "Thinking…"
 	}
@@ -3247,18 +3246,19 @@ func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-				dot := theme.Dot(p.Accent).Key(key + "-dot")
-				if !c.Preferences().ReduceMotion {
+				ui.Show(func() bool { return !c.Preferences().ReduceMotion }, func() {
 					pulse := ui.Keyframes([]ui.Keyframe{
 						{Value: 0.45, Ease: ui.EaseInOut},
 						{At: 700 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
 						{At: 1400 * time.Millisecond, Value: 0.45},
 					}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
-					dot.Style(ui.LiveOpacity(pulse))
-				}
-				theme.ShimmerText(title, theme.Small.Spec().Size, p.TextMuted, p.Text)
+					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot").Style(ui.LiveOpacity(pulse))
+				}, func() {
+					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot")
+				})
+				theme.ShimmerText(title, theme.Small.Spec().Size, mygostyle.Color{}, mygostyle.Color{})
 				if detail != "" {
-					theme.Label(theme.Small, detail, p.TextFaint).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+					theme.Small.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return threadPaletteCtx(c, st).TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				}
 			})
 			if onCancel != nil {
@@ -3538,12 +3538,11 @@ const pendingSteerNote = "Waiting for the agent's current step to finish"
 // renderPendingSteer marks a steered message the provider has not taken yet
 // and offers to interrupt the running turn to deliver it now.
 func renderPendingSteer(st *state.AppState, threadID, msgID string) {
-	p := theme.Current()
 	ui.Row().Key("umsg-steer-pending-"+msgID).
 		Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6)).
 		Children(func() {
-			theme.Icon("clock", 12, p.TextMuted)
-			theme.Label(theme.Small, pendingSteerNote, p.TextMuted).Style(mygostyle.SingleLine(true))
+			theme.Icon("clock", 12, mygostyle.Palette.TextMuted)
+			theme.Label(theme.Small, pendingSteerNote, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
 			theme.Button("umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
 				Variant: theme.ButtonDangerCharged,
 				Size:    theme.SizeCompact,

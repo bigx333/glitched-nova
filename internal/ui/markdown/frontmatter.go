@@ -61,13 +61,13 @@ func (st *viewState) frontmatter(r *blockRow) {
 // chevron makes the arrow of a disclosure, as ui.Collapsible's: pointing
 // along the line, right, or left right to left, and down while open.
 func chevron(th *Theme, open *ui.Signal[bool]) ui.Element {
+	c := ui.Current()
 	size := th.em(1)
-	rtl := ui.Current().Direction() == ui.RightToLeft
-	turn := float32(90)
-	if rtl {
-		turn = -90
-	}
 	return ui.Box().Style(style.Dynamic(func() style.Attr {
+		turn := float32(90)
+		if c.Direction() == ui.RightToLeft {
+			turn = -90
+		}
 		s := style.Of(style.Width(size), style.Height(size), style.NoShrink(true), ui.Animate(chevronTurn))
 		if open.Get() {
 			s = style.Of(s, style.Rotate(turn))
@@ -76,7 +76,7 @@ func chevron(th *Theme, open *ui.Signal[bool]) ui.Element {
 	})).Draw(func(p *ui.Painter, r ui.Rect) {
 		cx, cy, d := r.X+r.W/2, r.Y+r.H/2, r.W/8
 		sx := float32(1)
-		if rtl {
+		if c.Direction() == ui.RightToLeft {
 			sx = -1
 		}
 		var path ui.Path

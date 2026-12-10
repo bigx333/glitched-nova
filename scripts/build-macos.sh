@@ -10,7 +10,7 @@ BUILD_STAMP_FILE="${RESOURCES_DIR}/.build-stamp"
 # shellcheck source=scripts/build-fingerprint.sh
 source "${SCRIPT_DIR}/build-fingerprint.sh"
 
-# Official prebuilt Linux libSqlitecore.so artifacts from github.com/egoist/mygo@v1.0.0-beta.4
+# Official prebuilt Linux libSqlitecore.so artifacts from github.com/egoist/mygo@v1.0.0-beta.10
 # (plugins/sqlite/internal/sqlitecore/mygo-plugin.json).
 SQLITECORE_AMD64_URL="https://github.com/egoist/mygo/releases/download/native-sqlitecore/Sqlitecore-linux-amd64-81aad721b6fd.so"
 SQLITECORE_AMD64_SHA256="81aad721b6fd3673bca25436d9521b2896e4b01e75fa6d41af1b52cd1485fd33"

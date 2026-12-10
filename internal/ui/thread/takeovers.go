@@ -272,7 +272,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 // renderTakeoverBar renders the minimized stack: one line reading
 // "● Needs you i/N · <title>". Clicking it or Expand restores the card.
 func renderTakeoverBar(ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	expand := func() { ts.Minimized.Set(false) }
 
 	bar := ui.Row().Key("takeover-bar-"+threadID).
@@ -314,7 +314,7 @@ func takeoverBarTitle(req protocol.RuntimeRequest, idx int) string {
 }
 
 // takeoverHeaderButton is the 24x24 icon button used in takeover headers.
-func takeoverHeaderButton(key, label, tooltip string, icon func(fg func() s.Color), onClick func()) {
+func takeoverHeaderButton(key, label, tooltip string, icon func(fg func() s.Color), onClick func()) ui.Element {
 	c := ui.Current()
 	hovered := ui.NewSignal(false)
 	btn := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, false).
@@ -331,6 +331,7 @@ func takeoverHeaderButton(key, label, tooltip string, icon func(fg func() s.Colo
 	}
 	btn.OnClick(onClick)
 	btn.Children(func() { icon(fgFn) })
+	return btn
 }
 
 // takeoverAccentWidth is the amber edge of a card that needs you.
@@ -339,9 +340,8 @@ const takeoverAccentWidth float32 = 3
 // takeoverCard builds a request card: the popover surface with an amber edge
 // along its start, and body padded inside it.
 func takeoverCard(key string, body func()) ui.Element {
-	p := theme.Current()
 	card := ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip))
-	theme.PopoverSurface(card, p)
+	theme.PopoverSurface(card, theme.Palette{})
 	return card.Children(func() {
 		ui.Box().Style(s.Width(takeoverAccentWidth), s.Background(func() s.Color { return theme.Current().Warning }), s.NoShrink(true))
 		ui.Column().
@@ -385,7 +385,7 @@ func renderClarifyTakeover(
 	composerFocused func() bool,
 ) {
 	c := ui.Current()
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	questions := req.Questions
 	if len(questions) == 0 {
 		questions = []protocol.ClarifyQuestion{
@@ -451,7 +451,13 @@ func renderClarifyTakeover(
 			return len(selSig.Get()) > 0 || (useOtherFn() && strings.TrimSpace(otherSig.Get()) != "")
 		}
 
+		actionFocus := ui.NewSignal("")
+		clearActionFocus := func() {
+			actionFocus.Set("")
+			ui.Flush()
+		}
 		dismissClarify := func() {
+			clearActionFocus()
 			resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
@@ -460,6 +466,7 @@ func renderClarifyTakeover(
 			if !ui.Untrack(canConfirmFn) {
 				return
 			}
+			clearActionFocus()
 			answers := make(map[string][]string, len(questions))
 			for qi, qq := range questions {
 				qID := qq.ID
@@ -651,7 +658,7 @@ func renderClarifyTakeover(
 						takeoverMinimizeButton(ts, req.ID)
 						takeoverHeaderButton("clarify-close-"+req.ID, "Close", "Dismiss", func(fg func() s.Color) {
 							ui.Dynamic(func() { theme.Icon("xmark", 11, fg()) })
-						}, dismissClarify)
+						}, dismissClarify).FocusBind(actionFocus, "close")
 					})
 				})
 
@@ -743,6 +750,7 @@ func renderClarifyTakeover(
 				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6)).
 				Children(func() {
 					theme.Button("clarify-dismiss-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Dismiss"}).
+						FocusBind(actionFocus, "dismiss").
 						OnClick(dismissClarify)
 					key, label, text := "clarify-confirm-"+req.ID, "Confirm", "Confirm"
 					next := step < len(questions)-1
@@ -750,6 +758,7 @@ func renderClarifyTakeover(
 						key, label, text = "clarify-step-next-"+req.ID, "Next question", "Next"
 					}
 					b := theme.ButtonFrame(key, theme.ButtonPrimary, theme.SizeDefault, false).
+						FocusBind(actionFocus, "confirm").
 						Style(s.Opacity(func() float32 {
 							if !canConfirmFn() {
 								return 0.45
@@ -778,7 +787,7 @@ func renderClarifyTakeover(
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
 func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 
 	allowNow := func() {
 		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
@@ -870,11 +879,10 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 // takeoverHeader is a request card's top row: an amber icon, the title, then
 // trailing chips and the minimize button.
 func takeoverHeader(ts *takeoverUIState, reqID, icon, title string, trailing func()) {
-	p := theme.Current()
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.Grow(1), s.MinWidth(0)).Children(func() {
-			theme.Icon(icon, theme.IconRow, p.Warning).Style(s.NoShrink(true))
-			theme.Label(theme.Title, title, p.Text).Style(s.SingleLine(true))
+			theme.Icon(icon, theme.IconRow, s.Palette.Warning).Style(s.NoShrink(true))
+			theme.Label(theme.Title, title, s.Color{}).Style(s.SingleLine(true))
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
 			if trailing != nil {
@@ -889,7 +897,7 @@ func takeoverHeader(ts *takeoverUIState, reqID, icon, title string, trailing fun
 // "Save to Thread" and "Save to Project" actions.
 func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	c := ui.Current()
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 
 	saveEnv := func(scope protocol.EnvVarScope) {
 		vals := make(map[string]string, len(req.EnvFields))

@@ -29,7 +29,6 @@ func Segmented(selected *ui.Signal[int], labels ...string) ui.Element {
 // SegmentedItems builds a segmented control of the given size from items,
 // for icon segments and compact pane toolbars.
 func SegmentedItems(selected *ui.Signal[int], size Size, items ...SegmentedItem) ui.Element {
-	p := Current()
 	sz := sizeTable[size]
 	slide := !ReduceMotion()
 	parts := ui.SegmentedBase(selected)
@@ -57,7 +56,7 @@ func SegmentedItems(selected *ui.Signal[int], size Size, items ...SegmentedItem)
 					}
 					return Current().TextMuted
 				}),
-				s.Hover(s.TextColor(p.TextSecondary)),
+				s.Dynamic(func() s.Attr { return s.Hover(s.TextColor(Current().TextSecondary)) }),
 			)
 			if name := firstNonEmpty(it.Label, it.Tooltip); name != "" {
 				seg.Label(name)

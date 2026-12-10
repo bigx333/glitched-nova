@@ -908,7 +908,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 
 	navBar("mobile-pushed-header", titleFn, func() {
 		navIconButton("mobile-back-btn", "Back", func() {
-			theme.Icon("chevron.left", IconNav, theme.Current().Text)
+			theme.Icon("chevron.left", IconNav, style.Palette.Text)
 		}).OnClick(goBack)
 	}, func() {
 		ui.Dynamic(func() {
@@ -1282,11 +1282,6 @@ func tabBar(st *state.AppState, s *Shell) {
 // tabBadge builds the count on a tab icon: an opaque tonal fill, ringed in
 // the bar's surface so it reads over the icon's strokes.
 func tabBadge(tone theme.Tone, badge string) {
-	p := theme.Current()
-	ink := p.TextSecondary
-	if tone != theme.ToneNeutral {
-		ink = p.Tone(tone).Ink
-	}
 	ui.Row().
 		Style(
 			style.Position(style.Absolute),
@@ -1313,7 +1308,13 @@ func tabBadge(tone theme.Tone, badge string) {
 			theme.Tabular(Caption.Apply(ui.Text(badge))).Style(
 				style.FontSize(badgeTextSize),
 				style.LetterSpacing(0),
-				style.TextColor(ink),
+				style.TextColor(func() style.Color {
+					cur := theme.Current()
+					if tone != theme.ToneNeutral {
+						return cur.Tone(tone).Ink
+					}
+					return cur.TextSecondary
+				}),
 				style.NoWrap(true),
 			)
 		})

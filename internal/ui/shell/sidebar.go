@@ -2439,7 +2439,7 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 						style.Background(spec.color),
 						style.NoShrink(true),
 					}
-					if !c.Preferences().ReduceMotion {
+					ui.Show(func() bool { return !c.Preferences().ReduceMotion }, func() {
 						op := ui.Keyframes([]ui.Keyframe{
 							{Value: 1},
 							{At: 900 * time.Millisecond, Value: 0.35, Ease: theme.EaseInOut},
@@ -2447,9 +2447,10 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 							Repeat:    ui.RepeatForever,
 							Alternate: true,
 						})
-						dotAttrs = append(dotAttrs, ui.LiveOpacity(op))
-					}
-					ui.Box().Key("act-working-dot").Style(dotAttrs...)
+						ui.Box().Key("act-working-dot").Style(append(slices.Clone(dotAttrs), ui.LiveOpacity(op))...)
+					}, func() {
+						ui.Box().Key("act-working-dot").Style(dotAttrs...)
+					})
 				} else if svg := theme.GlitchedSVG(spec.svgName); svg != nil {
 					ui.Icon(svg).Style(style.FontSize(12), style.TextColor(spec.color))
 				}
@@ -2673,7 +2674,7 @@ func renderActivityRowTile(st *state.AppState, th protocol.Thread, fx rowGagFx, 
 }
 
 func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityCategory, selected bool, now, ts time.Time) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	dim := p.TextFaint
 	if selected {
 		dim = p.TextMuted
@@ -2704,7 +2705,7 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 }
 
 func renderActivityRowQuickActions(st *state.AppState, act *sidebarActivityState, th protocol.Thread, cat activityCategory) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	threadID := th.ID
 
 	ui.Row().Key("act-qa-"+threadID).Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
@@ -2840,7 +2841,7 @@ func renderActivityRowQuickActions(st *state.AppState, act *sidebarActivityState
 
 func renderSnoozePopover(st *state.AppState, act *sidebarActivityState, anchor ui.Element, openSig *ui.Signal[bool], threadID string, from activityCategory) {
 	c := ui.Current()
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 
 	ui.PopoverBase(anchor, openSig, func(panel ui.Element) {
 		panel.Key("act-snooze-pop-" + threadID).Style(

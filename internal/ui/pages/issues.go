@@ -757,22 +757,21 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 
 // linkedThreadsMark shows how many threads work on an issue.
 func linkedThreadsMark(n int) {
-	pal := theme.Current()
 	ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Tooltip(fmt.Sprintf("%d linked threads", n)).Children(func() {
-		theme.Icon("bubble.left.and.bubble.right", 12, pal.TextMuted)
-		theme.Tabular(theme.Small.Apply(ui.Textf("%d", n))).Style(style.TextColor(pal.TextMuted))
+		theme.Icon("bubble.left.and.bubble.right", 12, style.Palette.TextMuted)
+		theme.Tabular(theme.Small.Apply(ui.Textf("%d", n))).Style(style.TextColor(style.Palette.TextMuted))
 	})
 }
 
 // issueLabelChips draws an issue's labels as dot chips, at most two then +n.
 func issueLabelChips(st *state.AppState, ids []string) {
-	pal := theme.Current()
+	fallback := ui.Untrack(theme.Current).Info
 	var names []string
 	var hues []style.Color
 	for _, lid := range ids {
 		if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
 			names = append(names, lb.Name)
-			hues = append(hues, parseColorOr(lb.Color, pal.Info))
+			hues = append(hues, parseColorOr(lb.Color, fallback))
 		}
 	}
 	dotChips(names, hues)
@@ -780,15 +779,16 @@ func issueLabelChips(st *state.AppState, ids []string) {
 
 // priorityCell is the fixed-width priority column: icon and Small text.
 func priorityCell(pr protocol.IssuePriority) {
-	pal := theme.Current()
-	icon, col := priorityGlyph(pal, pr)
-	fg := pal.TextSecondary
-	if pr == protocol.IssuePriorityNone {
-		fg = pal.TextFaint
-	}
+	icon, col := priorityGlyph(ui.Untrack(theme.Current), pr)
 	ui.Row().Style(style.Width(colPriority), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 		theme.Icon(icon, 12, col)
-		theme.Small.Apply(ui.Text(issuePriorityLabel(pr))).Style(style.TextColor(fg), style.SingleLine(true))
+		theme.Small.Apply(ui.Text(issuePriorityLabel(pr))).Style(style.TextColor(func() style.Color {
+			pal := theme.Current()
+			if pr == protocol.IssuePriorityNone {
+				return pal.TextFaint
+			}
+			return pal.TextSecondary
+		}), style.SingleLine(true))
 	})
 }
 

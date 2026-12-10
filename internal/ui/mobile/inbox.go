@@ -43,7 +43,7 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 				Children(func() {
 					Field("mobile-inbox-search", s.searchQuerySig, FieldSpec{
 						Leading: func() {
-							theme.Icon("magnifyingglass", IconRow, theme.Current().TextMuted).Style(style.NoShrink(true))
+							theme.Icon("magnifyingglass", IconRow, style.Palette.TextMuted).Style(style.NoShrink(true))
 						},
 						Trailing: func() {
 							ui.Show(func() bool {

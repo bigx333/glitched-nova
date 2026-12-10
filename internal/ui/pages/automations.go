@@ -436,15 +436,14 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 // runStatusMark shows a run status: a tonal chip when it failed, a dot and
 // Small text otherwise.
 func runStatusMark(s protocol.AutomationRunStatus) {
-	pal := theme.Current()
 	tone := runStatusTone(s)
 	if tone == theme.ToneDanger {
 		theme.TonalChip(tone, string(s))
 		return
 	}
 	ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-		theme.Dot(pal.Tone(tone).Solid)
-		theme.Small.Apply(ui.Text(string(s))).Style(style.TextColor(pal.TextSecondary), style.SingleLine(true))
+		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(func() style.Color { return theme.Current().Tone(tone).Solid }), style.NoShrink(true))
+		theme.Small.Apply(ui.Text(string(s))).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }), style.SingleLine(true))
 	})
 }
 

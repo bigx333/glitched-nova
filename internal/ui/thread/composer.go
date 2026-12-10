@@ -1077,7 +1077,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		return threadPaletteCtx(c, st)
 	}
 	tkFn := func() novaTokens { return novaStyle(pFn()) }
-	reduceMotion := c.Preferences().ReduceMotion
+	reduceMotion := func() bool { return c.Preferences().ReduceMotion }
 
 	isCaptainFn := func() bool {
 		if st != nil && opts.ThreadID != "" {
@@ -1365,7 +1365,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				m = cs.PermissionMode.Get()
 			}
 			return m
-		}, cs.AccessChangedAt.Get, func() bool { return reduceMotion }, baseShadow)
+		}, cs.AccessChangedAt.Get, reduceMotion, baseShadow)
 
 		card.Children(func() {
 			theme.WorkingGlow(card, opts.isRunning, composerCardRadius, ui.Untrack(pFn).Accent)
@@ -1520,6 +1520,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			// cards with a language picker (composer_code_cards.go).
 			cs.editor.bind(cs.Draft)
 			doc := cs.editor.doc
+			editorFocus := ui.NewSignal(false)
 			onKey := func(key ui.Key, mods ui.Modifiers) bool {
 				empty := doc.Document().Text().Len() == 0
 				sug := ui.Untrack(offeredSuggestionFn)
@@ -1572,6 +1573,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				case composerEnterSubmitAndAdvance:
 					nextID := st.NextTriageThreadID(opts.ThreadID, time.Now())
 					if sent := submit(doc.Markdown(), func() { cs.resetDraft("") }); sent {
+						if nextID != "" {
+							editorFocus.Set(false)
+							ui.Flush()
+						}
 						st.AdvanceToNextTriageThread(nextID)
 					}
 					return true
@@ -1643,7 +1648,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								st.WakeWind()
 							}
 						},
-					}).Key(opts.KeyPrefix + "-editor").Ref(&cs.Editor)
+					}).Key(opts.KeyPrefix + "-editor").Ref(&cs.Editor).FocusBind(editorFocus, true)
 					ed.Label(placeholderFn)
 					// The editor, a scroll container, clips the lines it
 					// scrolls out of view, and the cards it draws behind them.
@@ -1797,7 +1802,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								return p.Accent
 							}, composerSendAnim)
 							stopScale := ui.AnimateTo(func() float32 {
-								if !reduceMotion && stopPress.Get() {
+								if !reduceMotion() && stopPress.Get() {
 									return 0.97
 								}
 								return 1
@@ -1862,7 +1867,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}
 							}, composerSendAnim)
 							sendScale := ui.AnimateTo(func() float32 {
-								if !reduceMotion && sendPress.Get() && hasContentFn() {
+								if !reduceMotion() && sendPress.Get() && hasContentFn() {
 									return 0.97
 								}
 								return 1
@@ -2420,7 +2425,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 }
 
 func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions) {
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	keyPrefix := opts.KeyPrefix
 	submitAttach := func() {
 		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText.Peek())
@@ -2701,7 +2706,7 @@ func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, thread
 	if len(items) == 0 {
 		return
 	}
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	theme.PopoverSurface(ui.Column().Key(keyPrefix+"-mention-pop"), p).
 		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
 		Children(func() {
@@ -2807,7 +2812,7 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 	if len(matches) == 0 {
 		return
 	}
-	p := theme.Current()
+	p := ui.Untrack(theme.Current)
 	theme.PopoverSurface(ui.Column().Key(opts.KeyPrefix+"-slash-pop"), p).
 		Style(style.Width(style.Fill), style.Padding(theme.Space4), theme.Enter(theme.EnterPop)).
 		Children(func() {

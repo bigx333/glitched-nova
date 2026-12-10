@@ -65,7 +65,7 @@ func AmbientGlow(_ s.Color) ui.Element {
 // border so there is zero vibrancy bleed in tests.
 func Frosted(el ui.Element, p Palette) ui.Element {
 	if p.Surface == (s.Color{}) {
-		p = Current()
+		p = ui.Untrack(Current)
 	}
 	if p.Dark && gpuAccelerated.Load() {
 		return el.Style(s.Shadow(s.BoxShadow{Spread: 1, Color: p.Border})).Material(glass.Blur{Radius: 18})
@@ -218,30 +218,31 @@ func ShimmerText(text string, size float32, base, shine s.Color) ui.Element {
 	if size <= 0 {
 		size = 13
 	}
-	if base == (s.Color{}) || shine == (s.Color{}) {
-		p := Current()
-		if base == (s.Color{}) {
-			base = p.TextMuted
-		}
-		if shine == (s.Color{}) {
-			shine = p.Text
-		}
-	}
 	box := ui.Box().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(size*1.4), s.Overflow(s.Clip))
 	box.Label(text).Draw(func(p *ui.Painter, r ui.Rect) {
+		bCol, sCol := base, shine
+		if bCol == (s.Color{}) || sCol == (s.Color{}) {
+			pal := Current()
+			if bCol == (s.Color{}) {
+				bCol = pal.TextMuted
+			}
+			if sCol == (s.Color{}) {
+				sCol = pal.Text
+			}
+		}
 		shown := fitShimmer(p, text, size, r.W)
 		layout := p.ShapeText(shown, s.FontSize(size), 0)
 		y := r.Y + (r.H-layout.Height)/2
 		prog, uTime, uBase, uShine := loadShimmerShader()
 		if !p.Accelerated() || prog == nil {
-			p.Text(layout, r.X, y, base)
+			p.Text(layout, r.X, y, bCol)
 			return
 		}
 		secs := float32(p.Now().Sub(shimmerStart).Seconds())
 		vals := prog.NewValues().
 			Float(uTime, secs).
-			Color(uBase, base).
-			Color(uShine, shine)
+			Color(uBase, bCol).
+			Color(uShine, sCol)
 		prog.Text(p, r.X, y, shown, size, shader.Options{Values: vals})
 		p.AnimationFrame()
 	})

@@ -46,7 +46,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		keyPrefix = "launch"
 	}
 
-	reduceMotion := c.Preferences().ReduceMotion
+	reduceMotion := func() bool { return c.Preferences().ReduceMotion }
 	requireProject := cfg != nil && cfg.RequireProject
 	hidePerm := cfg != nil && cfg.HidePermissionPicker
 
@@ -170,7 +170,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 					m = cs.PermissionMode.Get()
 				}
 				return m
-			}, cs.AccessChangedAt.Get, func() bool { return reduceMotion }, nil)
+			}, cs.AccessChangedAt.Get, reduceMotion, nil)
 		}
 
 		bar.Children(func() {
