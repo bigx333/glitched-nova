@@ -1240,6 +1240,7 @@ type captainCreateMockBackend struct {
 	calls                  []recordedCall
 	updateSettings         []protocol.AppPreferences
 	captainCreateErr       error
+	cloneErr               error
 	sandboxCreateRemaining time.Duration
 	seq                    int
 }
@@ -1274,6 +1275,9 @@ func (b *captainCreateMockBackend) Call(ctx context.Context, method string, para
 		return nil
 	}
 	if method == protocol.MethodProjectClone {
+		if b.cloneErr != nil {
+			return b.cloneErr
+		}
 		if out, ok := result.(*protocol.ProjectCloneResult); ok {
 			p, _ := params.(protocol.ProjectCloneParams)
 			*out = protocol.ProjectCloneResult{
@@ -1722,6 +1726,74 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 	}
 	if _, exists := st.HostByID("host-cap-sb-boat-1"); exists {
 		t.Fatalf("expected failed cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
+	}
+}
+
+func TestNewCaptainModalCloudCloneFailureSurfacesGitError(t *testing.T) {
+	const gitErr = "git clone --branch master git@github.com:Ayvu-io/ayvu.git /tmp/clones/ayvu (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+	mb := &captainCreateMockBackend{cloneErr: fmt.Errorf("%s", gitErr)}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.Projects = []protocol.Project{
+		{
+			ID:            "proj-1",
+			Name:          "ayvu",
+			RootPath:      "/tmp/ayvu",
+			RepoIdentity:  "git@github.com:Ayvu-io/ayvu.git",
+			DefaultBranch: "master",
+		},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+	st.OpenNewCaptainModal()
+
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
+	}, 1280, 820)
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu: %v", err)
+	}
+	if err := choosePopoverMenuItem(tt, "Cloud"); err != nil {
+		t.Fatalf("choose Cloud: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	if len(st.PendingLaunches) != 1 {
+		t.Fatalf("expected one pending launch, got %d", len(st.PendingLaunches))
+	}
+	var pl *state.PendingLaunch
+	for _, v := range st.PendingLaunches {
+		pl = v
+	}
+	if !pl.Failed {
+		t.Fatalf("expected failed launch, got %+v", pl)
+	}
+	if !strings.Contains(pl.Error, "could not read Username") {
+		t.Errorf("PendingLaunch.Error = %q, want the git error", pl.Error)
+	}
+	idx := slices.IndexFunc(pl.Steps, func(s state.LaunchStep) bool { return s.Key == "clone_repo" })
+	if idx < 0 {
+		t.Fatalf("missing clone_repo step: %+v", pl.Steps)
+	}
+	if step := pl.Steps[idx]; step.Status != state.LaunchStepError || !strings.Contains(step.Error, "could not read Username") {
+		t.Errorf("clone_repo step = %+v, want error status with the git error", step)
+	}
+	if hint := state.ErrorRecoveryHint(pl.Error); strings.Contains(hint, "Sandbox or host could not be reached") {
+		t.Errorf("ErrorRecoveryHint(%q) = %q, must not blame sandbox reachability", pl.Error, hint)
 	}
 }
 

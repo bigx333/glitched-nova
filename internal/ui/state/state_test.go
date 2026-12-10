@@ -2899,3 +2899,22 @@ func TestNormalizeMachineAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
+	for _, msg := range []string{
+		"failed to clone project repository into sandbox",
+		"clone repository: git clone (exit 128): Permission denied (publickey)",
+		"git clone (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+	} {
+		hint := state.ErrorRecoveryHint(msg)
+		if containsSubstring(hint, "Sandbox or host could not be reached") {
+			t.Errorf("ErrorRecoveryHint(%q) = %q, must not blame sandbox reachability", msg, hint)
+		}
+		if !containsSubstring(hint, "GitHub") {
+			t.Errorf("ErrorRecoveryHint(%q) = %q, want a GitHub access hint", msg, hint)
+		}
+		if state.ErrorNeedsModelsSettings(msg) {
+			t.Errorf("ErrorNeedsModelsSettings(%q) = true, want false", msg)
+		}
+	}
+}
