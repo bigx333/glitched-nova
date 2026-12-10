@@ -361,9 +361,10 @@ func (a *BoatAdapter) Exec(ctx context.Context, creds map[string]string, id stri
 	return res, nil
 }
 
-// Endpoint exposes port via POST /sandboxes/{sandboxId}/host, returning Boat's
-// token-gated https://<subdomain>-<port>.on.boat.dev?_token=... endpoint which
-// natively relays HTTP and WebSockets (wss://).
+// Endpoint exposes port via POST /sandboxes/{sandboxId}/host. Boat answers
+// ?_token= requests with a cookie-setting redirect, so Endpoint strips the
+// token query parameters and sends Cookie: _port_auth=<token> instead
+// (https://docs.boat.dev/hosting).
 func (a *BoatAdapter) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (EndpointInfo, error) {
 	if err := a.requireKey(creds); err != nil {
 		return EndpointInfo{}, err
@@ -399,8 +400,15 @@ func (a *BoatAdapter) Endpoint(ctx context.Context, creds map[string]string, id 
 		TLSRequired: isHTTPSURL(rawURL),
 	}
 	if u, perr := url.Parse(rawURL); perr == nil {
-		if tok := u.Query().Get("_token"); tok != "" {
-			ep.QueryParams = map[string]string{"_token": tok}
+		q := u.Query()
+		if tok := q.Get("_token"); tok != "" {
+			q.Del("_token")
+			q.Del("_generation")
+			u.RawQuery = q.Encode()
+			cleanURL := u.String()
+			ep.HTTPURL = cleanURL
+			ep.WSURL = httpToWSURL(cleanURL)
+			ep.Headers = map[string]string{"Cookie": "_port_auth=" + tok}
 		}
 	}
 	return ep, nil

@@ -939,7 +939,7 @@ func waitForNovadHealth(
 			if err == nil {
 				return nil
 			}
-			lastErr = err
+			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
 				Command: fmt.Sprintf(
@@ -952,7 +952,7 @@ func waitForNovadHealth(
 				return nil
 			}
 			if err != nil {
-				lastErr = err
+				lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 			} else {
 				lastErr = fmt.Errorf("in-sandbox /healthz exit=%d stderr=%s", res.ExitCode, strings.TrimSpace(res.Stderr))
 			}
@@ -977,6 +977,13 @@ func waitForNovadHealth(
 		case <-time.After(interval):
 		}
 	}
+}
+
+func mergeProbeErr(deadlineCtx context.Context, prev, next error) error {
+	if prev != nil && deadlineCtx.Err() != nil && errors.Is(next, deadlineCtx.Err()) {
+		return prev
+	}
+	return next
 }
 
 func readRemoteNovadLogTail(ctx context.Context, adapter Adapter, creds map[string]string, sandboxID string) string {
@@ -1025,6 +1032,10 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 
 	resp, err := client.Do(req)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL = redactURLForError(ue.URL)
+		}
 		return err
 	}
 	defer resp.Body.Close()

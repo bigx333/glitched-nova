@@ -457,9 +457,10 @@ func TestBoatAdapter(t *testing.T) {
 		t.Fatalf("Endpoint: %v", err)
 	}
 	if ep.Transport != EndpointHTTPSProxy || !ep.TLSRequired ||
-		ep.HTTPURL != "https://swift-otter-27480.on.boat.dev?_token=tok_secret_xyz" ||
-		ep.WSURL != "wss://swift-otter-27480.on.boat.dev/ws?_token=tok_secret_xyz" ||
-		ep.QueryParams["_token"] != "tok_secret_xyz" {
+		ep.HTTPURL != "https://swift-otter-27480.on.boat.dev" ||
+		ep.WSURL != "wss://swift-otter-27480.on.boat.dev/ws" ||
+		ep.Headers["Cookie"] != "_port_auth=tok_secret_xyz" ||
+		len(ep.QueryParams) != 0 {
 		t.Fatalf("unexpected Boat endpoint: %+v", ep)
 	}
 	deskURL, err := adapter.DesktopURL(ctx, creds, "bx_23456789")
@@ -1374,7 +1375,8 @@ func TestRegistryEndToEnd(t *testing.T) {
 		t.Fatalf("Registry.Create: %+v err=%v", inst, err)
 	}
 	ep, err := reg.EnsureEndpoint(ctx, protocol.SandboxProviderBoat, "bx_reg12345", DefaultNovadPort)
-	if err != nil || ep.WSURL != "wss://reg-27480.on.boat.dev/ws?_token=t1" {
+	if err != nil || ep.HTTPURL != "https://reg-27480.on.boat.dev" || ep.WSURL != "wss://reg-27480.on.boat.dev/ws" ||
+		ep.Headers["Cookie"] != "_port_auth=t1" || len(ep.QueryParams) != 0 {
 		t.Fatalf("Registry.EnsureEndpoint: %+v err=%v", ep, err)
 	}
 
