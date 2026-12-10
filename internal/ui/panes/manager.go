@@ -44,12 +44,11 @@ type Manager struct {
 	mu sync.Mutex
 
 	// Optional runtime hooks wired by cmd/nova or tests.
-	TerminalOpener          TerminalOpener
-	ShellReadyFallbackDelay time.Duration
-	OnSendReviewComment     func(threadID, comment string)
-	OnOpenExternalEditor    func(path string)
-	browserOpener           browse.Opener
-	visualPreviewFn         func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
+	TerminalOpener       TerminalOpener
+	OnSendReviewComment  func(threadID, comment string)
+	OnOpenExternalEditor func(path string)
+	browserOpener        browse.Opener
+	visualPreviewFn      func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
 
 	// Shared markdown rendering options (non-transient), and the state and
 	// visual runtime their Mermaid hooks were made for (ensureMarkdownOpts).
