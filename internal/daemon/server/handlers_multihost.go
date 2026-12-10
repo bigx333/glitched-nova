@@ -2748,5 +2748,13 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 		if err := emit(raw); err != nil {
 			return err
 		}
+		// The peer credit-windows this stream; the viewer's ACKs only refill
+		// the hub's own window, so return the credit once emit has passed the
+		// item on. Without it the peer stops after PTYWindowMaxChunks items.
+		if hasOutputWindow(method) {
+			if err := stream.Ack(1); err != nil {
+				return err
+			}
+		}
 	}
 }

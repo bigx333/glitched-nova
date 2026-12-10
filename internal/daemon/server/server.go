@@ -1756,6 +1756,12 @@ func (s *Server) closeTerminalLanes() {
 
 // --- Credit-Windowed Output Flow Control (T3 Code withOutputWindow) ---
 
+// hasOutputWindow reports whether streams of method are credit-windowed, so
+// readers must ACK each item they consume.
+func hasOutputWindow(method string) bool {
+	return method == protocol.MethodTerminalAttach
+}
+
 type outputWindow struct {
 	maxChunks int
 	maxBytes  int
@@ -1995,7 +2001,7 @@ func (c *wsConn) dispatchUnary(req protocol.Request) {
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
 	var win *outputWindow
-	if req.Method == protocol.MethodTerminalAttach {
+	if hasOutputWindow(req.Method) {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)
 	}
 	c.streamsMu.Lock()
