@@ -2614,6 +2614,7 @@ func TestApplyMessageListKeepsTurnEndStatusDespiteStaleThreadStatus(t *testing.T
 type cloudCloneFallbackBackend struct {
 	state.BaseBackend
 	cloneCalls   []protocol.ProjectCloneParams
+	cloneErr     error
 	failBranches map[string]bool
 	defaultHead  string
 	createdProj  protocol.ProjectCreateParams
@@ -2625,6 +2626,9 @@ func (b *cloudCloneFallbackBackend) Call(_ context.Context, method string, param
 	}
 	p, _ := params.(protocol.ProjectCloneParams)
 	b.cloneCalls = append(b.cloneCalls, p)
+	if b.cloneErr != nil {
+		return b.cloneErr
+	}
 	if p.Branch != "" && b.failBranches[p.Branch] {
 		return errors.New("remote branch not found: " + p.Branch)
 	}
@@ -2658,9 +2662,9 @@ func (b *cloudCloneFallbackBackend) CreateProject(_ context.Context, p protocol.
 func TestPrepareCloudSandboxProjectCloneBranchAndFallback(t *testing.T) {
 	// 1. Existing remote branch clones directly with --branch.
 	bk1 := &cloudCloneFallbackBackend{defaultHead: "main"}
-	proj1, ok := state.PrepareCloudSandboxProject(context.Background(), bk1, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "release")
-	if !ok || len(bk1.cloneCalls) != 1 || bk1.cloneCalls[0].Branch != "release" || proj1.DefaultBranch != "release" {
-		t.Fatalf("direct branch clone failed: ok=%v calls=%+v proj=%+v", ok, bk1.cloneCalls, proj1)
+	proj1, err := state.PrepareCloudSandboxProject(context.Background(), bk1, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "release")
+	if err != nil || len(bk1.cloneCalls) != 1 || bk1.cloneCalls[0].Branch != "release" || proj1.DefaultBranch != "release" {
+		t.Fatalf("direct branch clone failed: err=%v calls=%+v proj=%+v", err, bk1.cloneCalls, proj1)
 	}
 
 	// 2. Missing/unpushed branch falls back to remote default branch instead of dropping to scratch.
@@ -2668,15 +2672,27 @@ func TestPrepareCloudSandboxProjectCloneBranchAndFallback(t *testing.T) {
 		failBranches: map[string]bool{"main": true},
 		defaultHead:  "master",
 	}
-	proj2, ok := state.PrepareCloudSandboxProject(context.Background(), bk2, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "main")
-	if !ok {
-		t.Fatalf("expected fallback clone to succeed, calls=%+v", bk2.cloneCalls)
+	proj2, err := state.PrepareCloudSandboxProject(context.Background(), bk2, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "main")
+	if err != nil {
+		t.Fatalf("expected fallback clone to succeed, err=%v calls=%+v", err, bk2.cloneCalls)
 	}
 	if len(bk2.cloneCalls) != 2 || bk2.cloneCalls[0].Branch != "main" || bk2.cloneCalls[1].Branch != "" {
 		t.Fatalf("expected [main, \"\"] clone attempts, got %+v", bk2.cloneCalls)
 	}
 	if proj2.DefaultBranch != "master" || bk2.createdProj.DefaultBranch != "master" {
 		t.Fatalf("expected cloned default branch master, got proj=%+v created=%+v", proj2, bk2.createdProj)
+	}
+}
+
+func TestPrepareCloudSandboxProjectReturnsCloneErrorWithoutRetry(t *testing.T) {
+	const gitErr = "git_error: git clone --branch master https://github.com/org/repo.git /tmp/clones/repo (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+	bk := &cloudCloneFallbackBackend{cloneErr: errors.New(gitErr)}
+	_, err := state.PrepareCloudSandboxProject(context.Background(), bk, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "master")
+	if err == nil || !containsSubstring(err.Error(), "could not read Username") {
+		t.Fatalf("expected the git error back, got %v", err)
+	}
+	if len(bk.cloneCalls) != 1 {
+		t.Fatalf("auth failure must not retry without --branch, got calls %+v", bk.cloneCalls)
 	}
 }
 
@@ -2904,17 +2920,33 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 	for _, msg := range []string{
 		"failed to clone project repository into sandbox",
 		"clone repository: git clone (exit 128): Permission denied (publickey)",
+		"Host key verification failed.",
 		"git clone (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+		"clone repository: git clone https://git.example/r.git (exit 128): fatal: unable to access: Connection refused",
 	} {
 		hint := state.ErrorRecoveryHint(msg)
 		if containsSubstring(hint, "Sandbox or host could not be reached") {
 			t.Errorf("ErrorRecoveryHint(%q) = %q, must not blame sandbox reachability", msg, hint)
 		}
-		if !containsSubstring(hint, "GitHub") {
-			t.Errorf("ErrorRecoveryHint(%q) = %q, want a GitHub access hint", msg, hint)
+		if !containsSubstring(hint, "Git access") {
+			t.Errorf("ErrorRecoveryHint(%q) = %q, want a Git access hint", msg, hint)
 		}
 		if state.ErrorNeedsModelsSettings(msg) {
 			t.Errorf("ErrorNeedsModelsSettings(%q) = true, want false", msg)
+		}
+	}
+	if hint := state.ErrorRecoveryHint("clone repository: dial tcp 127.0.0.1:28480: connection refused"); !containsSubstring(hint, "Sandbox or host could not be reached") {
+		t.Errorf("transport failure wrapped as clone repository got %q, want reachability hint", hint)
+	}
+	for raw, want := range map[string]string{
+		"https://ghp_secret@github.com/o/r.git":               "https://xxxxx@github.com/o/r.git",
+		"https://ghp_secret:@github.com/o/r.git":              "https://xxxxx:xxxxx@github.com/o/r.git",
+		"https://ghp_secret:x-oauth-basic@github.com/o/r.git": "https://xxxxx:xxxxx@github.com/o/r.git",
+		"https://x-access-token:pass@github.com/o/r.git":      "https://x-access-token:xxxxx@github.com/o/r.git",
+		"git@github.com:Ayvu-io/ayvu.git":                     "git@github.com:Ayvu-io/ayvu.git",
+	} {
+		if got := state.RedactCloneURL(raw); got != want {
+			t.Errorf("RedactCloneURL(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }

@@ -60,6 +60,10 @@ type PullsClient struct {
 	recentCache map[int]recentReposCacheEntry
 	account     string
 	accountAt   time.Time
+
+	sandboxCredsMu sync.Mutex
+	sandboxCreds   map[string]string
+	sandboxCredsAt time.Time
 }
 
 // PullsOption configures a PullsClient.
@@ -93,6 +97,10 @@ func NewPullsClient(runner *Runner, opts ...PullsOption) *PullsClient {
 }
 
 func (c *PullsClient) runGH(ctx context.Context, repoPath string, args ...string) ([]byte, error) {
+	return c.runGHWithEnv(ctx, repoPath, nil, args...)
+}
+
+func (c *PullsClient) runGHWithEnv(ctx context.Context, repoPath string, extraEnv map[string]string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -104,11 +112,14 @@ func (c *PullsClient) runGH(ctx context.Context, repoPath string, args ...string
 	if repoPath != "" {
 		cmd.Dir = repoPath
 	}
-	env := nonInteractiveGitEnv(os.Environ(), map[string]string{
+	mergedExtra := map[string]string{
 		"GH_PROMPT_DISABLED": "1",
 		"NO_COLOR":           "1",
-	})
-	cmd.Env = env
+	}
+	for k, v := range extraEnv {
+		mergedExtra[k] = v
+	}
+	cmd.Env = nonInteractiveGitEnv(os.Environ(), mergedExtra)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

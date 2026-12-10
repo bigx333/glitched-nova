@@ -19,27 +19,27 @@ import (
 
 const sandboxGitEnvTestToken = "gho_test_sandbox_token"
 
-// execRecordingAdapter records every command the hub runs inside a sandbox.
+// execRecordingAdapter records every exec call the hub runs inside a sandbox.
 type execRecordingAdapter struct {
 	*mockSandboxAdapter
-	mu   sync.Mutex
-	cmds []string
+	mu    sync.Mutex
+	calls []protocol.SandboxExecParams
 }
 
 func (a *execRecordingAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	a.mu.Lock()
-	a.cmds = append(a.cmds, params.Command)
+	a.calls = append(a.calls, params)
 	a.mu.Unlock()
 	return a.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
 
-// launchCommands returns the recorded novad launch commands, oldest first.
-func (a *execRecordingAdapter) launchCommands() []string {
+// launchCalls returns the recorded novad launch exec calls, oldest first.
+func (a *execRecordingAdapter) launchCalls() []protocol.SandboxExecParams {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var out []string
-	for _, c := range a.cmds {
-		if strings.Contains(c, `nohup "$NOVAD_BIN" daemon`) {
+	var out []protocol.SandboxExecParams
+	for _, c := range a.calls {
+		if strings.Contains(c.Command, `nohup "$NOVAD_BIN" daemon`) {
 			out = append(out, c)
 		}
 	}
@@ -91,7 +91,7 @@ func startGitEnvServer(t *testing.T, cfg server.Config) *server.Server {
 
 // startGitEnvHub starts a hub whose gh CLI is logged in to github.com and
 // whose mock Boat adapter records sandbox exec commands.
-func startGitEnvHub(t *testing.T, ctx context.Context, sandboxPeer *server.Server) (*client.Client, *execRecordingAdapter) {
+func startGitEnvHub(t *testing.T, ctx context.Context, sandboxPeer *server.Server) (*server.Server, *client.Client, *execRecordingAdapter) {
 	t.Helper()
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
@@ -115,48 +115,194 @@ func startGitEnvHub(t *testing.T, ctx context.Context, sandboxPeer *server.Serve
 	}); err != nil {
 		t.Fatalf("SandboxSetCredentials: %v", err)
 	}
-	return cli, adapter
+	return hub, cli, adapter
 }
 
-var wantSandboxGitEnv = []string{
-	"GH_TOKEN='" + sandboxGitEnvTestToken + "'",
-	"GIT_CONFIG_COUNT='4'",
-	"GIT_CONFIG_KEY_0='credential.helper'",
-	"GIT_CONFIG_KEY_1='credential.helper'",
-	"GIT_CONFIG_KEY_2='url.https://github.com/.insteadOf'",
-	"GIT_CONFIG_VALUE_2='git@github.com:'",
-	"GIT_CONFIG_VALUE_3='ssh://git@github.com/'",
-	"GIT_AUTHOR_NAME='octocat'",
-	"GIT_AUTHOR_EMAIL='42+octocat@users.noreply.github.com'",
-	"GIT_COMMITTER_NAME='octocat'",
-	"GIT_COMMITTER_EMAIL='42+octocat@users.noreply.github.com'",
+var wantSandboxGitEnv = map[string]string{
+	"GH_TOKEN":            sandboxGitEnvTestToken,
+	"GIT_CONFIG_COUNT":    "4",
+	"GIT_CONFIG_KEY_0":    "credential.https://github.com.helper",
+	"GIT_CONFIG_KEY_1":    "credential.https://github.com.helper",
+	"GIT_CONFIG_KEY_2":    "url.https://github.com/.insteadOf",
+	"GIT_CONFIG_VALUE_2":  "git@github.com:",
+	"GIT_CONFIG_VALUE_3":  "ssh://git@github.com/",
+	"GIT_AUTHOR_NAME":     "octocat",
+	"GIT_AUTHOR_EMAIL":    "42+octocat@users.noreply.github.com",
+	"GIT_COMMITTER_NAME":  "octocat",
+	"GIT_COMMITTER_EMAIL": "42+octocat@users.noreply.github.com",
 }
 
-func assertLaunchExportsGitHubEnv(t *testing.T, launch string) {
+func assertLaunchExportsGitHubEnv(t *testing.T, call protocol.SandboxExecParams) {
 	t.Helper()
-	nohup := strings.Index(launch, `nohup "$NOVAD_BIN"`)
-	var missing []string
-	for _, want := range wantSandboxGitEnv {
-		if i := strings.Index(launch, want); i < 0 || i > nohup {
-			missing = append(missing, want)
-		}
+	if strings.Contains(call.Command, sandboxGitEnvTestToken) {
+		t.Errorf("novad launch Command must not inline GH_TOKEN (Docker logs Cmd in exec events)")
 	}
-	if len(missing) > 0 {
-		t.Errorf("novad launch command must export before nohup novad:\n  %s\nlaunch tail:\n%s", strings.Join(missing, "\n  "), launch[max(0, nohup-600):])
+	for k, want := range wantSandboxGitEnv {
+		if got := call.Env[k]; got != want {
+			t.Errorf("novad launch Env[%s] = %q, want %q", k, got, want)
+		}
 	}
 }
 
 func TestSandboxCreate_BootstrapExportsGitHubGitEnv(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cli, adapter := startGitEnvHub(t, ctx, startGitEnvServer(t, server.Config{}))
+	_, cli, adapter := startGitEnvHub(t, ctx, startGitEnvServer(t, server.Config{}))
 
 	if _, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "git-env-box"}); err != nil {
 		t.Fatalf("SandboxCreate: %v", err)
 	}
-	launches := adapter.launchCommands()
+	launches := adapter.launchCalls()
 	if len(launches) != 1 {
 		t.Fatalf("expected one novad launch, got %d", len(launches))
 	}
 	assertLaunchExportsGitHubEnv(t, launches[0])
+}
+
+func TestSandboxCreate_GitCredentialsPreferenceOffSkipsGitHubEnv(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, cli, adapter := startGitEnvHub(t, ctx, startGitEnvServer(t, server.Config{}))
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"sandboxGitCredentials":false}`)}); err != nil {
+		t.Fatalf("SettingsUpdate: %v", err)
+	}
+
+	if _, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "no-git-env-box"}); err != nil {
+		t.Fatalf("SandboxCreate: %v", err)
+	}
+	launches := adapter.launchCalls()
+	if len(launches) != 1 {
+		t.Fatalf("expected one novad launch, got %d", len(launches))
+	}
+	for _, leak := range []string{"GH_TOKEN", "GIT_CONFIG_COUNT", "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		if launches[0].Env[leak] != "" || strings.Contains(launches[0].Command, leak) {
+			t.Errorf("launch with sandboxGitCredentials=false must not carry %s", leak)
+		}
+	}
+}
+
+func TestSandboxStart_BootstrapExportsGitHubGitEnv(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, cli, adapter := startGitEnvHub(t, ctx, startGitEnvServer(t, server.Config{}))
+
+	sb, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "restart-box"})
+	if err != nil {
+		t.Fatalf("SandboxCreate: %v", err)
+	}
+	if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err != nil {
+		t.Fatalf("SandboxStop: %v", err)
+	}
+	if _, err := cli.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err != nil {
+		t.Fatalf("SandboxStart: %v", err)
+	}
+	launches := adapter.launchCalls()
+	if len(launches) != 2 {
+		t.Fatalf("expected novad launches on create and start, got %d", len(launches))
+	}
+	assertLaunchExportsGitHubEnv(t, launches[1])
+}
+
+// collectSetupProgress records setup progress events from srv until the test ends.
+func collectSetupProgress(t *testing.T, ctx context.Context, srv *server.Server, cli *client.Client) func() []protocol.SetupProgressDelta {
+	t.Helper()
+	stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	t.Cleanup(func() { _ = stream.Cancel() })
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	var mu sync.Mutex
+	var got []protocol.SetupProgressDelta
+	go func() {
+		for {
+			var ev protocol.RealtimeEvent
+			if ok, _ := stream.NextContext(ctx, &ev); !ok {
+				return
+			}
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaSetupProgress && ev.Delta.SetupProgress != nil {
+				mu.Lock()
+				got = append(got, *ev.Delta.SetupProgress)
+				mu.Unlock()
+			}
+		}
+	}()
+	return func() []protocol.SetupProgressDelta {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]protocol.SetupProgressDelta(nil), got...)
+	}
+}
+
+// echoArgsGit fails every git command and echoes its argv, URL included, to stderr.
+func echoArgsGit(t *testing.T) *git.Runner {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"fatal: git $*\" >&2\nexit 128\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return git.NewRunner(git.WithGitBinary(path))
+}
+
+func TestProjectClone_ScrubsEmbeddedURLPassword(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	const secret = "url_embedded_secret_999"
+	remoteURL := "https://user:" + secret + "@github.com/Ayvu-io/ayvu.git"
+
+	sandboxPeer := startGitEnvServer(t, server.Config{Git: echoArgsGit(t)})
+	hub, cli, _ := startGitEnvHub(t, ctx, sandboxPeer)
+	sb, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "scrub-box"})
+	if err != nil || sb.Host == nil {
+		t.Fatalf("SandboxCreate: %+v err=%v", sb, err)
+	}
+
+	local := startGitEnvServer(t, server.Config{Git: echoArgsGit(t)})
+	localCli := newConnectedClient(t, local, local.Tokens().Full, protocol.ScopeFull)
+
+	for _, tc := range []struct {
+		name   string
+		srv    *server.Server
+		cli    *client.Client
+		hostID string
+	}{
+		{"local", local, localCli, ""},
+		{"sandbox", hub, cli, sb.Host.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			progress := collectSetupProgress(t, ctx, tc.srv, tc.cli)
+			launchID := "scrub-" + tc.name
+			_, err := tc.cli.ProjectClone(ctx, protocol.ProjectCloneParams{
+				HostID:    tc.hostID,
+				RemoteURL: remoteURL,
+				TargetDir: filepath.Join(t.TempDir(), "ayvu"),
+				LaunchID:  launchID,
+			})
+			if err == nil {
+				t.Fatal("expected clone to fail")
+			}
+			if strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Errorf("clone error must redact the URL password: %v", err)
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			var events []protocol.SetupProgressDelta
+			for time.Now().Before(deadline) {
+				if events = progress(); len(events) >= 2 {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			if len(events) < 2 {
+				t.Fatalf("expected clone progress events, got %+v", events)
+			}
+			for _, ev := range events {
+				if strings.Contains(ev.Detail, secret) || strings.Contains(ev.Error, secret) {
+					t.Errorf("progress leaks the URL password: %+v", ev)
+				}
+			}
+		})
+	}
 }

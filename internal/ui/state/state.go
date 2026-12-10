@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -803,6 +804,37 @@ func ProjectCloneURL(proj protocol.Project) string {
 	return normalizeProjectCloneURL(proj.RepoIdentity)
 }
 
+// RedactCloneURL masks any embedded credentials in an HTTP/HTTPS clone URL
+// (user:pass@host, token:@host, token:x-oauth-basic@host, token@host) before
+// displaying it in setup progress UI.
+func RedactCloneURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.User == nil {
+		return rawURL
+	}
+	if u.Scheme == "http" || u.Scheme == "https" {
+		redacted := *u
+		user := u.User.Username()
+		switch strings.ToLower(user) {
+		case "", "git", "x-access-token", "oauth2":
+		default:
+			user = "xxxxx"
+		}
+		if _, hasPass := u.User.Password(); hasPass {
+			redacted.User = url.UserPassword(user, "xxxxx")
+		} else if user != u.User.Username() {
+			redacted.User = url.User(user)
+		} else {
+			return rawURL
+		}
+		return redacted.String()
+	}
+	if _, hasPass := u.User.Password(); hasPass {
+		return u.Redacted()
+	}
+	return rawURL
+}
+
 func normalizeProjectCloneURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -872,20 +904,21 @@ func EnsureCloudSandboxWithLaunchID(ctx context.Context, backend Backend, provid
 }
 
 // PrepareCloudSandboxProject clones repoURL onto targetHostID and registers a
-// bound project record on that sandbox host. Returns (project, true) on
-// success, or (zero, false) when repoURL is empty or cloning/binding fails.
-func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch string) (protocol.Project, bool) {
+// bound project record on that sandbox host.
+func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch string) (protocol.Project, error) {
 	return PrepareCloudSandboxProjectWithLaunchID(ctx, backend, targetHostID, proj, repoURL, branch, "")
 }
 
 // PrepareCloudSandboxProjectWithLaunchID clones repoURL onto targetHostID and
 // registers a bound project record on that sandbox host, associating live
 // daemon setup progress events with launchID when supported by the protocol.
-func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch, launchID string) (protocol.Project, bool) {
+// When branch does not exist on the remote it retries with the remote's
+// default branch. Any other clone error is returned as is.
+func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch, launchID string) (protocol.Project, error) {
 	targetHostID = strings.TrimSpace(targetHostID)
 	repoURL = strings.TrimSpace(repoURL)
 	if backend == nil || targetHostID == "" || repoURL == "" {
-		return protocol.Project{}, false
+		return protocol.Project{}, errors.New("clone repository: missing backend, sandbox host, or repository URL")
 	}
 	var cloneRes protocol.ProjectCloneResult
 	cloneBranch := strings.TrimSpace(branch)
@@ -895,18 +928,17 @@ func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend
 		Branch:    cloneBranch,
 		LaunchID:  strings.TrimSpace(launchID),
 	}
-	if err := backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes); err != nil {
-		if cloneBranch == "" {
-			return protocol.Project{}, false
-		}
+	err := backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes)
+	if err != nil && cloneBranch != "" && isMissingRemoteBranch(err) {
 		cloneParams.Branch = ""
-		if err := backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes); err != nil {
-			return protocol.Project{}, false
-		}
+		err = backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes)
+	}
+	if err != nil {
+		return protocol.Project{}, fmt.Errorf("clone repository: %w", err)
 	}
 	clonedPath := strings.TrimSpace(cloneRes.Path)
 	if clonedPath == "" {
-		return protocol.Project{}, false
+		return protocol.Project{}, errors.New("clone repository: sandbox returned no clone path")
 	}
 	name := strings.TrimSpace(proj.Name)
 	if name == "" {
@@ -929,13 +961,23 @@ func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend
 	if errors.Is(err, ErrBackendUnavailable) {
 		err = backend.Call(ctx, protocol.MethodProjectCreate, createParams, &remoteProj)
 	}
-	if err != nil || strings.TrimSpace(remoteProj.ID) == "" {
-		return protocol.Project{}, false
+	if err != nil {
+		return protocol.Project{}, fmt.Errorf("register sandbox project: %w", err)
+	}
+	if strings.TrimSpace(remoteProj.ID) == "" {
+		return protocol.Project{}, errors.New("register sandbox project: daemon returned empty project ID")
 	}
 	if remoteProj.HostID == "" {
 		remoteProj.HostID = targetHostID
 	}
-	return remoteProj, true
+	return remoteProj, nil
+}
+
+// isMissingRemoteBranch reports whether a clone failed only because the
+// requested branch does not exist on the remote.
+func isMissingRemoteBranch(err error) bool {
+	return errorMatchesAny(strings.ToLower(err.Error()),
+		"remote branch", "not found in upstream", "couldn't find remote ref", "could not find remote branch")
 }
 
 func cloudSandboxAutoName(providerID protocol.SandboxProviderID, hintTitle string) string {
@@ -2396,6 +2438,8 @@ func errorMatchesAny(lower string, needles ...string) bool {
 func ErrorRecoveryHint(errMsg string) string {
 	lower := strings.ToLower(strings.TrimSpace(errMsg))
 	switch {
+	case isGitCloneError(lower):
+		return "Could not clone the repository. Check your Git access (run gh auth login for GitHub) and repository URL, then retry."
 	case errorMatchesAny(lower, "not found in path", "provider binary not available", "unregistered"):
 		return "Provider CLI is unavailable on this host. Switch model/provider or install it in Settings → Models."
 	case errorMatchesAny(lower, "not authenticated", "unauthorized", "api key", "401"):
@@ -2409,11 +2453,24 @@ func ErrorRecoveryHint(errMsg string) string {
 	}
 }
 
+// isGitCloneError reports whether lower (a lowercased error) comes from
+// cloning a repository rather than from a provider or an unreachable host.
+func isGitCloneError(lower string) bool {
+	if errorMatchesAny(lower, "git clone", "could not read username",
+		"permission denied (publickey)", "host key verification failed", "repository not found") {
+		return true
+	}
+	if errorMatchesAny(lower, "healthz", "unreachable", "connection refused") {
+		return false
+	}
+	return errorMatchesAny(lower, "clone repository", "clone project repository")
+}
+
 // ErrorNeedsModelsSettings reports whether errMsg indicates a provider CLI or
 // authentication problem resolvable in Settings → Models.
 func ErrorNeedsModelsSettings(errMsg string) bool {
 	lower := strings.ToLower(strings.TrimSpace(errMsg))
-	return errorMatchesAny(lower,
+	return !isGitCloneError(lower) && errorMatchesAny(lower,
 		"not found in path",
 		"provider binary not available",
 		"unregistered",
