@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -229,7 +228,6 @@ func newWorkspaceStageTest(
 	rec := &fakePTYRecorder{onOpen: onOpen}
 	mgr := panes.NewManager()
 	mgr.TerminalOpener = rec.opener()
-	mgr.ShellReadyFallbackDelay = 20 * time.Millisecond
 	t.Cleanup(mgr.Close)
 
 	tt := ui.NewTester(func() {
@@ -427,7 +425,6 @@ func TestShellStageThreadIsolationUsesOwnWorktree(t *testing.T) {
 	}
 	mgr := panes.NewManager()
 	mgr.TerminalOpener = rec.opener()
-	mgr.ShellReadyFallbackDelay = 20 * time.Millisecond
 	defer mgr.Close()
 
 	activeThread := ui.NewSignal(tidA)
