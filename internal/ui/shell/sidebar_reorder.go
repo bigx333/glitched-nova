@@ -20,6 +20,7 @@ type sidebarReorderTarget struct {
 	folderID   string
 	crossGroup bool
 	isCaptain  bool
+	project    bool // a project group's row, indented under its heading
 	groupIDs   []string
 }
 

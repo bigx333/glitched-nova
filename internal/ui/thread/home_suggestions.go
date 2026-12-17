@@ -394,6 +394,9 @@ func renderProjectOverview(st *state.AppState, cs *composerState, size ui.Reader
 			st.Touch(state.DomainSidebar)
 		}
 	})
+	// Home leaving takes its rail with it. The route change that unmounts
+	// it already redraws the tab strip's toggle, so no touch is needed.
+	ui.OnCleanup(func() { st.Sidebar.HomeInspectorAvailable = false })
 	ui.Show(func() bool { st.Track(state.DomainSidebar); return available() && !st.Sidebar.HomeInspectorHidden }, func() {
 		theme.TideGlass(ui.ScrollView().Key("home-overview")).Style(style.Width(288), style.NoShrink(true), style.Height(style.Fill), style.Padding(theme.Space16), style.Gap(theme.Space12)).Children(func() {
 			ui.Dynamic(func() {
@@ -475,14 +478,12 @@ func renderProjectTasks(st *state.AppState, project string, target, title *ui.Si
 		}
 		name := homeThreadTitle(th)
 		owners = append(owners, owner{ID: th.ID, Label: name})
+		d, _ := state.TodoProgress(th.Todos)
+		done += d
 		for _, td := range th.Todos {
-			if td.Status == "canceled" {
-				continue
+			if td.Status != "canceled" {
+				tasks = append(tasks, task{th.ID, name, td})
 			}
-			if td.Status == "completed" {
-				done++
-			}
-			tasks = append(tasks, task{th.ID, name, td})
 		}
 	}
 	if len(owners) == 0 {
@@ -552,8 +553,9 @@ func renderProjectTasks(st *state.AppState, project string, target, title *ui.Si
 				return
 			}
 			target.Set("")
+			item := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: text, Status: "pending"}
 			saveHomeTasks(st, id, func(items []protocol.TodoItem) []protocol.TodoItem {
-				return append(items, protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: text, Status: "pending"})
+				return append(items, item)
 			})
 		}
 		if th, ok := st.FindThread(id); ok {
@@ -569,27 +571,10 @@ func renderProjectTasks(st *state.AppState, project string, target, title *ui.Si
 }
 
 func saveHomeTasks(st *state.AppState, id string, update func([]protocol.TodoItem) []protocol.TodoItem) {
-	th, ok := st.FindThread(id)
-	if !ok || st.Backend == nil {
-		return
-	}
-	before := slices.Clone(th.Todos)
-	next := update(slices.Clone(before))
-	st.UpdateThreadCopies(id, func(th *protocol.Thread) { th.Todos = slices.Clone(next) })
-	st.Touch(state.DomainThreads)
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, Todos: &next})
-		return err
-	}, func(err error) {
-		if err == nil {
-			return
-		}
-		st.UpdateThreadCopies(id, func(th *protocol.Thread) {
-			if slices.Equal(th.Todos, next) {
-				th.Todos = slices.Clone(before)
-			}
-		})
-		st.Touch(state.DomainThreads)
-		st.PushToast(state.ToastError, "Couldn’t save task", err.Error())
+	st.SaveThreadTodos(id, update, func(id string, todos []protocol.TodoItem, done func(error)) {
+		runBackend(st, func(ctx context.Context) error {
+			_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, Todos: &todos})
+			return err
+		}, done)
 	})
 }

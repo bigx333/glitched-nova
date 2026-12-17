@@ -428,7 +428,7 @@ func renderLeaf(
 	leafBox.Children(func() {
 		ui.Show(func() bool {
 			st.Track(state.DomainTheme)
-			return !overview() && (!st.HasCanvasBackground() || st.ActiveBackgroundMode() == theme.BgEffectTide)
+			return !overview() && !st.HasCanvasBackground()
 		}, func() {
 			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Canvas }))
 		})
@@ -468,10 +468,13 @@ func renderLeaf(
 			// tab of the active pane is raised and in Text, the rest are flat
 			// and muted, and close shows on hover and on the selected tab.
 			headerSize := header.Size()
-			ui.Show(func() bool {
+			// A lone Chat tab in a wide header leaves room for the project
+			// breadcrumb, and the tabs move to the end.
+			showBreadcrumb := ui.NewMemo(func() bool {
 				t := tabs.Get()
 				return len(t) == 1 && t[0].Kind == state.PaneChat && headerSize.Get().Width > 540
-			}, func() {
+			})
+			ui.Show(showBreadcrumb.Get, func() {
 				ui.Dynamic(func() {
 					st.Track(state.DomainThreads, state.DomainData, state.DomainTheme)
 					th, ok := st.FindThread(threadID)
@@ -500,10 +503,7 @@ func renderLeaf(
 				Style(
 					s.Direction(s.Horizontal),
 					s.Overflow(s.ScrollX),
-					s.Grow(1), s.MinWidth(0), s.When(func() bool {
-						t := tabs.Get()
-						return len(t) == 1 && t[0].Kind == state.PaneChat && headerSize.Get().Width > 540
-					}, s.Justify(s.End)),
+					s.Grow(1), s.MinWidth(0), s.When(showBreadcrumb.Get, s.Justify(s.End)),
 					s.Height(s.Fill),
 					s.Align(s.Center),
 					s.Gap(2),

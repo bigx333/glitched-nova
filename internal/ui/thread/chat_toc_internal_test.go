@@ -4,7 +4,11 @@ import (
 	"fmt"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/theme"
 )
 
 func tocTestTimeline(n int) ([]timelineEntry, []protocol.Message) {
@@ -164,5 +168,44 @@ func TestTocActiveAndTabDefault(t *testing.T) {
 	userOnly := tocItemsByRole(items, tocRoleUser)
 	if tab := tocPanelTab(tocTabAgent, userOnly, 0); tab != tocRoleUser {
 		t.Fatal("agent tab needs agent messages")
+	}
+}
+
+// The rail marks the message in view even with the pointer away: its
+// envelope is drawn brighter than the rest, and only its own.
+func TestTocWaveMarksActiveMessage(t *testing.T) {
+	entries, msgs := tocTestTimeline(4)
+	items := tocItemsFromEntries(entries, msgs)
+	active := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		box := ui.Box().Style(s.Width(tocRailWidth), s.Height(160))
+		box.Draw(func(p *ui.Painter, r ui.Rect) {
+			drawMessageWave(p, r, items, "", active.Peek(), ui.Untrack(theme.Current))
+		})
+		ui.Effect(func() { active.Get(); box.Repaint() })
+	}, 60, 160)
+	slotInk := func(i int) (sum int) {
+		img := tt.Image()
+		scale := img.Bounds().Dy() / 160
+		for y := i * 40 * scale; y < (i+1)*40*scale; y++ {
+			for x := 0; x < img.Bounds().Dx(); x++ {
+				sum += int(img.RGBAAt(x, y).G) + int(img.RGBAAt(x, y).R) + int(img.RGBAAt(x, y).B)
+			}
+		}
+		return sum
+	}
+	before := []int{slotInk(0), slotInk(1), slotInk(2), slotInk(3)}
+	active.Set(items[2].MessageID)
+	tt.Frame()
+	after := []int{slotInk(0), slotInk(1), slotInk(2), slotInk(3)}
+	if after[2] <= before[2] {
+		t.Fatalf("active message not raised: slot ink %d -> %d", before[2], after[2])
+	}
+	if after[0] != before[0] {
+		t.Fatalf("a message far from the active one changed: %d -> %d", before[0], after[0])
+	}
+	if a, h, n := tocWaveAlpha("m", "", "m"), tocWaveAlpha("m", "m", "m"), tocWaveAlpha("m", "", "x"); !(h > a && a > n) {
+		t.Fatalf("alphas hovered %v > active %v > rest %v", h, a, n)
 	}
 }

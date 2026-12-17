@@ -467,26 +467,12 @@ func renderInspectorToggle(st *state.AppState) {
 				return
 			}
 			var chat, overview string
-			var visit func(*state.TileNode)
-			visit = func(n *state.TileNode) {
-				if n == nil {
-					return
-				}
-				if n.IsSplit {
-					visit(n.First)
-					visit(n.Second)
-					return
-				}
-				if t := n.ActiveTab(); t != nil {
-					if t.Kind == state.PaneChat {
-						chat = n.ID
-					}
-					if t.Kind == state.PaneOverview {
-						overview = n.ID
-					}
-				}
+			if leaf := layout.Root.FindLeafByActiveKind(state.PaneChat); leaf != nil {
+				chat = leaf.ID
 			}
-			visit(layout.Root)
+			if leaf := layout.Root.FindLeafByActiveKind(state.PaneOverview); leaf != nil {
+				overview = leaf.ID
+			}
 			if chat == "" && overview != "" {
 				return
 			}

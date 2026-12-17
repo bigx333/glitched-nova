@@ -2509,15 +2509,15 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 		t.Fatalf("expected circular 34x34 Stop button while running, got ok=%v rect=%+v", okStop, stopRect)
 	}
 
-	// Typing a draft replaces Stop with Queue in the same spot.
+	// Typing a draft puts Queue in Stop's spot and keeps Stop beside it.
 	if err := ct.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 		t.Fatalf("focus running composer failed: %v", err)
 	}
 	ct.Type("Also run race tests")
 	ct.Frame()
 	qRect, okQueue := ct.Find("Queue")
-	if _, visible := ct.Find("Stop"); visible {
-		t.Fatal("Stop and Queue shown together")
+	if r, visible := ct.Find("Stop"); !visible || r.X >= qRect.X {
+		t.Fatalf("expected Stop beside Queue while working with draft, got ok=%v rect=%+v", visible, r)
 	}
 	if !okQueue || qRect != stopRect {
 		t.Fatalf("expected Queue in place of Stop while working with draft, got ok=%v rect=%+v", okQueue, qRect)

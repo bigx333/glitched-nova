@@ -668,7 +668,7 @@ func TestSidebarSettingsAndDisplayOptions(t *testing.T) {
 	if err := tt.Click("Sidebar display options"); err != nil {
 		t.Fatalf("click Sidebar display options failed: %v", err)
 	}
-	for _, want := range []string{"Activity", "Hybrid", "Split Threads / Captains", "Pages at top"} {
+	for _, want := range []string{"Activity", "Hybrid", "Split Threads / Captains", "Pages navigation"} {
 		if !tt.HasText(want) {
 			t.Fatalf("sidebar display options menu missing %q; texts=%q", want, tt.Texts())
 		}

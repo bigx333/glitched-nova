@@ -570,7 +570,10 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					}, func() {
 						renderRateLimitBanner(st, threadID)
 					})
-					renderTakeoverStack(st, threadID, cs.typing, func(ts *takeoverUIState) { cs.takeovers = ts })
+					renderTakeoverStack(st, threadID, cs.typing, func() bool {
+						st.Track(state.DomainNav, state.DomainTiles)
+						return !crewOpen.Get() && st.ChatPaneShown(threadID)
+					}, func(ts *takeoverUIState) { cs.takeovers = ts })
 					renderMessageQueue(st, threadID)
 
 					renderComposer(st, cs, composerOptions{

@@ -287,7 +287,7 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer) ui.Element {
 			s.Overflow(s.Clip),
 			s.When(func() bool {
 				st.Track(state.DomainNav, state.DomainTheme, state.DomainData)
-				return (st.ActiveRoute().Kind == state.RouteNew || st.ActiveRoute().Kind == state.RouteThread) && st.ActiveBackgroundMode() == theme.BgEffectTide
+				return (st.ActiveRoute().Kind == state.RouteNew || st.ActiveRoute().Kind == state.RouteThread) && st.IsTideBackground()
 			}, s.Background(s.Transparent), s.BorderWidth(0), s.Shadow([]s.BoxShadow{})),
 		)
 

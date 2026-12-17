@@ -136,3 +136,26 @@ func TestHomeProjectTasksUseOwningThread(t *testing.T) {
 		t.Fatal("failed save did not restore the previous task and explain the error")
 	}
 }
+
+// Home leaving takes its inspector's availability with it, so no other
+// route's tab strip offers a rail that is gone.
+func TestHomeInspectorAvailabilityEndsWithHome(t *testing.T) {
+	st, _ := homeTestState()
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Sample", RootPath: "/tmp/sample"}}
+	st.Threads = []protocol.Thread{{ID: "owner", ProjectID: "p1"}}
+	home := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
+		ui.Show(home.Get, func() { thread.HomeView(st) })
+	}, 1280, 900)
+	tt.Frame()
+	if !st.Sidebar.HomeInspectorAvailable {
+		t.Fatal("wide Home with a project offered no inspector")
+	}
+	home.Set(false)
+	tt.Frame()
+	if st.Sidebar.HomeInspectorAvailable {
+		t.Fatal("inspector stayed available after Home unmounted")
+	}
+}

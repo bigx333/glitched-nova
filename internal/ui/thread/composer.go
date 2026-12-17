@@ -1373,7 +1373,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		card.Children(func() {
 			ui.Show(func() bool {
 				st.Track(state.DomainData, state.DomainTheme)
-				return st.ActiveBackgroundMode() == theme.BgEffectTide
+				return st.IsTideBackground()
 			}, func() { cs.light.Reflection(composerCardRadius) })
 			if opts.IsRunningFn != nil {
 				theme.WorkingGlow(card, opts.IsRunningFn, composerCardRadius, ui.Untrack(pFn).Accent)
@@ -1713,65 +1713,115 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			})
 
 			// Bottom controls row INSIDE the floating card.
+			cardWidth := func() float32 {
+				if cs.toolbarSize == nil {
+					return 0
+				}
+				return cs.toolbarSize.Get().Width
+			}
 			ui.Row().Key(opts.KeyPrefix+"-toolbar").
-				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
+				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.When(func() bool { w := cardWidth(); return w > 0 && w < 88 }, style.Justify(style.End), style.Gap(0))).
 				Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, 0, 0, theme.Space12), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
-						attachTipFn := func() string {
-							if st != nil {
-								st.Track(state.DomainData, state.DomainThreads)
+					ui.Show(func() bool { w := cardWidth(); return w <= 0 || w >= 88 }, func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, 0, 0, theme.Space12), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+							attachTipFn := func() string {
+								if st != nil {
+									st.Track(state.DomainData, state.DomainThreads)
+								}
+								if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+									return "Attach files (images disabled: " + reason + ")"
+								}
+								return "Attach files"
 							}
-							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
-								return "Attach files (images disabled: " + reason + ")"
+							attachHover := ui.NewSignal(false)
+							attachBtn := theme.ButtonFrame(opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, false).
+								Style(
+									style.Width(theme.SizeDefault.Height()),
+									style.Padding(0), style.Radius(theme.PillRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(style.Palette.Border),
+									style.Dynamic(func() style.Attr {
+										if cs.ShowAttachBar.Get() {
+											p := pFn()
+											return style.Of(style.Background(p.Active), style.TextColor(p.Text))
+										}
+										return style.Attr{}
+									}),
+								).
+								Tooltip(attachTipFn).
+								Label("Attach files").
+								OnHover(attachHover.Set)
+							attachColorFn := func() style.Color {
+								p := pFn()
+								if cs.ShowAttachBar.Get() || attachHover.Get() {
+									return p.Text
+								}
+								return p.TextMuted
 							}
-							return "Attach files"
-						}
-						attachHover := ui.NewSignal(false)
-						attachBtn := theme.ButtonFrame(opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, false).
-							Style(
-								style.Width(theme.SizeDefault.Height()),
-								style.Padding(0), style.Radius(theme.PillRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(style.Palette.Border),
-								style.Dynamic(func() style.Attr {
-									if cs.ShowAttachBar.Get() {
-										p := pFn()
-										return style.Of(style.Background(p.Active), style.TextColor(p.Text))
-									}
-									return style.Attr{}
-								}),
-							).
-							Tooltip(attachTipFn).
-							Label("Attach files").
-							OnHover(attachHover.Set)
-						attachColorFn := func() style.Color {
-							p := pFn()
-							if cs.ShowAttachBar.Get() || attachHover.Get() {
-								return p.Text
-							}
-							return p.TextMuted
-						}
-						attachBtn.OnClick(func() {
-							cs.ShowEnvPanel.Set(false)
-							if OnPickAttachmentFiles != nil {
-								pickComposerAttachments(st, cs, opts.ThreadID)
-								return
-							}
-							cs.ShowAttachBar.Set(!cs.ShowAttachBar.Peek())
-						})
-						attachBtn.Children(func() {
-							ui.Dynamic(func() { theme.Icon("plus", theme.IconRow, attachColorFn()) })
-						})
+							attachBtn.OnClick(func() {
+								cs.ShowEnvPanel.Set(false)
+								if OnPickAttachmentFiles != nil {
+									pickComposerAttachments(st, cs, opts.ThreadID)
+									return
+								}
+								cs.ShowAttachBar.Set(!cs.ShowAttachBar.Peek())
+							})
+							attachBtn.Children(func() {
+								ui.Dynamic(func() { theme.Icon("plus", theme.IconRow, attachColorFn()) })
+							})
 
-						renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
+							renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
+						})
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(func() {
+					hasContentFn := func() bool {
+						return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
+					}
+					showStopBeside := func() bool {
+						w := cardWidth()
+						return opts.isRunning() && !opts.disabled() && hasContentFn() && (w <= 0 || w >= 88)
+					}
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.When(func() bool { w := cardWidth(); return w > 0 && w < 320 }, style.Gap(theme.Space4)), style.NoShrink(true)).Children(func() {
 						if !opts.IsHome && opts.ThreadID != "" {
-							renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
+							ui.Show(func() bool {
+								w := cardWidth()
+								if w <= 0 {
+									return true
+								}
+								if showStopBeside() {
+									return w >= 320
+								}
+								return w >= 260
+							}, func() {
+								renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
+							})
 						}
-						ui.Show(func() bool { return !isCaptainFn() }, func() { renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID) })
-						hasContentFn := func() bool {
-							return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
-						}
+						ui.Show(func() bool {
+							if isCaptainFn() {
+								return false
+							}
+							w := cardWidth()
+							if w <= 0 {
+								return true
+							}
+							if showStopBeside() {
+								return w >= 240
+							}
+							return w >= 200
+						}, func() { renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID) })
 
+						// With a follow-up typed during a run, the primary key turns
+						// to Steer or Queue; Stop stays one click away beside it.
+						ui.Show(showStopBeside, func() {
+							theme.Button(opts.KeyPrefix+"-stop-btn", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "stop.fill", Tooltip: "Stop run (⌘.)"}).
+								Label("Stop").
+								OnClick(func() {
+									if opts.OnStop != nil {
+										opts.OnStop()
+									}
+								})
+						})
+						tideMode := ui.NewMemo(func() bool {
+							st.Track(state.DomainData, state.DomainTheme)
+							return st.IsTideBackground()
+						})
 						ui.DynamicOn(func() string {
 							if opts.isRunning() && !opts.disabled() {
 								if !hasContentFn() {
@@ -1807,7 +1857,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							}, composerSendAnim)
 							// Keep the reflected light on the metal even when the action is disabled.
 							ui.Box().Style(style.Width(composerSendSize), style.Height(composerSendSize), style.NoShrink(true), ui.LivePose(ui.AnimatedPose{Scale: scale})).Children(func() {
-								ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) { cs.light.Paint(p, r, ui.Untrack(pFn), true) })
+								metal := ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+									cs.light.PaintKey(p, r, ui.Untrack(pFn), tideMode.Peek())
+								})
+								ui.Effect(func() { tideMode.Get(); metal.Repaint() })
 								btn := ui.ButtonBase().Key(opts.KeyPrefix+"-"+key+"-btn").Label(label).Tooltip(func() string {
 									if tip != "" {
 										return tip

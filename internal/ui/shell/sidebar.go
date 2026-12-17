@@ -555,19 +555,26 @@ func AppSidebar(st *state.AppState) ui.Element {
 		}
 	})
 
-	ui.Watch(func() uint64 {
+	// The key holds the activity version and filter, so each wake or filter
+	// change schedules the next snooze's wake.
+	type wakeKey struct {
+		active         bool
+		threads, wakes uint64
+		filter         string
+	}
+	ui.Watch(func() wakeKey {
 		st.Track(state.DomainSidebar)
-		_ = act.version.Get()
+		wakes := act.version.Get()
 		if st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping != state.GroupStatusProjects {
-			return 0
+			return wakeKey{}
 		}
-		return st.Track(state.DomainThreads) + 1
-	}, func(v, _ uint64) {
+		return wakeKey{active: true, threads: st.Track(state.DomainThreads), wakes: wakes, filter: st.Sidebar.ThreadFilter}
+	}, func(k, _ wakeKey) {
 		if snoozeCancel != nil {
 			snoozeCancel()
 			snoozeCancel = nil
 		}
-		if v == 0 {
+		if !k.active {
 			return
 		}
 		now := c.Now()
@@ -706,55 +713,42 @@ func AppSidebar(st *state.AppState) ui.Element {
 						})
 						m.Separator()
 						m.Submenu("Group threads by", func(m *ui.Menu) {
-							m.Item("Status & projects").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupStatusProjects).OnClick(func() {
-								st.Sidebar.ThreadGrouping = state.GroupStatusProjects
-								if st.Sidebar.Mode == state.SidebarModeActivity {
-									st.Sidebar.Mode = state.SidebarHybrid
-								}
-								persistShellLayoutPrefs(st)
-								st.Touch(state.DomainSidebar)
-							})
-							m.Item("Flat").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFlat).OnClick(func() {
-								st.Sidebar.ThreadGrouping = state.GroupFlat
-								if st.Sidebar.Mode == state.SidebarModeActivity {
-									st.Sidebar.Mode = state.SidebarHybrid
-								}
-								persistShellLayoutPrefs(st)
-								st.Touch(state.DomainSidebar)
-							})
-							m.Item("Projects").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupProjects).OnClick(func() {
-								st.Sidebar.ThreadGrouping = state.GroupProjects
-								if st.Sidebar.Mode == state.SidebarModeActivity {
-									st.Sidebar.Mode = state.SidebarHybrid
-								}
-								persistShellLayoutPrefs(st)
-								st.Touch(state.DomainSidebar)
-							})
-							m.Item("Folders").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFolders).OnClick(func() {
-								st.Sidebar.ThreadGrouping = state.GroupFolders
-								if st.Sidebar.Mode == state.SidebarModeActivity {
-									st.Sidebar.Mode = state.SidebarHybrid
-								}
-								persistShellLayoutPrefs(st)
-								st.Touch(state.DomainSidebar)
-							})
-						})
-						m.Separator()
-						m.Item("Pages at top").Checked(st.Sidebar.NavPosition == state.NavTop).OnClick(func() {
-							if st.Sidebar.NavPosition == state.NavTop {
-								st.Sidebar.NavPosition = state.NavBottom
-							} else {
-								st.Sidebar.NavPosition = state.NavTop
+							for _, g := range []struct {
+								label string
+								by    state.ThreadGrouping
+							}{
+								{"Status & projects", state.GroupStatusProjects},
+								{"Flat", state.GroupFlat},
+								{"Projects", state.GroupProjects},
+								{"Folders", state.GroupFolders},
+							} {
+								m.Item(g.label).Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == g.by).OnClick(func() {
+									st.Sidebar.ThreadGrouping = g.by
+									if st.Sidebar.Mode == state.SidebarModeActivity {
+										st.Sidebar.Mode = state.SidebarHybrid
+									}
+									persistShellLayoutPrefs(st)
+									st.Touch(state.DomainSidebar)
+								})
 							}
-							persistShellLayoutPrefs(st)
-							st.Touch(state.DomainSidebar)
+						})
+						m.Submenu("Pages navigation", func(m *ui.Menu) {
+							for _, nav := range []struct {
+								label string
+								at    state.NavPosition
+							}{
+								{"Page dock", state.NavDock},
+								{"Pages at top", state.NavTop},
+								{"Bottom bar", state.NavBottom},
+							} {
+								m.Item(nav.label).Radio(st.Sidebar.NavPosition == nav.at).OnClick(func() {
+									st.Sidebar.NavPosition = nav.at
+									persistShellLayoutPrefs(st)
+									st.Touch(state.DomainSidebar)
+								})
+							}
 						})
 						m.Separator()
-						m.Item("Page dock").Checked(st.Sidebar.NavPosition == state.NavDock).OnClick(func() {
-							st.Sidebar.NavPosition = state.NavDock
-							persistShellLayoutPrefs(st)
-							st.Touch(state.DomainSidebar)
-						})
 						m.Item("Add project…").OnClick(func() {
 							st.OpenAddProjectModal("", "", nil)
 						})
@@ -776,6 +770,13 @@ func AppSidebar(st *state.AppState) ui.Element {
 					mode state.SidebarMode
 					tab  state.SplitSidebarTab
 				}
+				// One grouping per change feeds the rows above Captains and
+				// those below them.
+				sections := ui.NewMemoFunc(func() sidebarSections {
+					st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav)
+					_ = act.version.Get()
+					return planSidebarSections(st, filteredSidebarThreads(st), c.Now())
+				}, func(_, _ sidebarSections) bool { return false })
 				ui.DynamicOn(func() listLayout {
 					st.Track(state.DomainSidebar)
 					return listLayout{mode: st.Sidebar.Mode, tab: st.Sidebar.ActiveSplitTab}
@@ -789,16 +790,9 @@ func AppSidebar(st *state.AppState) ui.Element {
 						// Keep priority rows above Captains without rebuilding a
 						// Captain rename field on each background update.
 						ui.Dynamic(func() {
-							st.Track(state.DomainSidebar)
-							if st.Sidebar.Mode != state.SidebarHybrid || st.Sidebar.ThreadGrouping != state.GroupStatusProjects {
-								return
-							}
-							st.Track(state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
-							_ = act.version.Get()
-							for _, g := range sidebarGroupedThreads(st, filteredSidebarThreads(st), c.Now()) {
-								if g.priority() {
-									renderThreadGroup(st, act, g.key, g.title, g.threads)
-								}
+							st.Track(state.DomainTheme)
+							for _, g := range sections.Get().above {
+								renderThreadGroup(st, act, g)
 							}
 						})
 						renderSidebarCaptains(st, true)
@@ -806,7 +800,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 					ui.Dynamic(func() {
 						st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
 						if l.mode != state.SidebarModeActivity {
-							renderSidebarThreads(st, act)
+							renderSidebarThreads(st, act, sections.Get())
 							return
 						}
 						// Inbox / Working / Snoozed stay in the top scroll area;
@@ -1015,7 +1009,7 @@ func captainCrewSubtitle(crewCount, workingCrew int) string {
 // sidebarGroupHeader builds a collapsible group heading in the SectionLabel
 // language: caption title, faint tabular count, and a chevron that shows only
 // while the heading is hovered or the group is collapsed. Ask Clicked on it.
-func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool) ui.Element {
+func sidebarGroupHeader(key, title string, count int, showCount, collapsed, project bool) ui.Element {
 	p := theme.Current()
 	hovered := ui.NewSignal(false)
 	hdr := ui.ButtonBase().Key(key).
@@ -1033,7 +1027,7 @@ func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool)
 		Label(title).
 		OnHover(func(in bool) { hovered.Set(in) })
 	hdr.Children(func() {
-		if strings.HasPrefix(key, "tgrp-proj-") {
+		if project {
 			theme.Icon("cube", theme.IconControl, p.AccentInk)
 		}
 		theme.Label(theme.SmallStrong, title, p.TextMuted).Style(style.Grow(1),
@@ -1148,7 +1142,7 @@ func renderSidebarCaptainsHeader(st *state.AppState, collapsible bool) {
 		ui.Row().Key("sb-captains-hdr").
 			Style(style.Width(style.Fill), style.Padding(theme.Space4, 0, 0, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4)).
 			Children(func() {
-				toggle := sidebarGroupHeader("tgrp-"+captainsGroupKey, "Captains", len(visible), totalCaptains > 0, collapsed).Style(style.Grow(1))
+				toggle := sidebarGroupHeader("tgrp-"+captainsGroupKey, "Captains", len(visible), totalCaptains > 0, collapsed, false).Style(style.Grow(1))
 				toggle.OnClick(func() {
 					if st.Sidebar.CollapsedGroups == nil {
 						st.Sidebar.CollapsedGroups = make(map[string]bool)
@@ -1573,12 +1567,11 @@ func filteredSidebarThreads(st *state.AppState) []protocol.Thread {
 	return state.ApplySidebarThreadOrder(filtered, st.Preferences.SidebarThreadOrder)
 }
 
-func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
+func renderSidebarThreads(st *state.AppState, act *sidebarActivityState, sec sidebarSections) {
 	p := theme.Current()
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-	filtered := filteredSidebarThreads(st)
 
-	if len(filtered) == 0 {
+	if len(filteredSidebarThreads(st)) == 0 {
 		msg := "No threads yet. Enjoy the silence."
 		if filter != "" {
 			msg = "No threads match filter"
@@ -1596,43 +1589,28 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 		return
 	}
 
-	switch st.Sidebar.ThreadGrouping {
-	case state.GroupProjects, state.GroupStatusProjects:
-		_ = act.version.Get()
-		renderThreadsByProject(st, act, filtered)
-	case state.GroupFolders:
-		renderThreadsByFolder(st, act, filtered)
-	default:
-		renderThreadsFlat(st, act, filtered)
-	}
-}
-
-func renderThreadsFlat(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range sidebarFlatGroups(threads) {
-		renderThreadGroup(st, act, g.key, g.title, g.threads)
-	}
-}
-
-func renderThreadsByProject(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
 	projects := false
-	for _, g := range sidebarGroupedThreads(st, threads, ui.Current().Now()) {
-		if st.Sidebar.Mode == state.SidebarHybrid && st.Sidebar.ThreadGrouping == state.GroupStatusProjects && g.priority() {
+	for _, g := range sec.below {
+		switch {
+		case st.Sidebar.ThreadGrouping == state.GroupFolders:
+			renderFolderDropSection(st, act, g.folderID, g.key, g.title, g.threads)
 			continue
-		}
-		if st.Sidebar.ThreadGrouping == state.GroupStatusProjects && !projects && strings.HasPrefix(g.key, "proj-") {
+		case st.Sidebar.ThreadGrouping == state.GroupStatusProjects && g.project && !projects:
 			theme.SectionLabel(theme.SectionLabelSpec{Title: "Projects"}).Style(style.Margin(theme.Space8, 0, 0, 0))
 			projects = true
 		}
 		if g.projectID != "" {
 			projID := g.projectID
-			renderThreadGroupWithMenu(st, act, g.key, g.title, g.threads, func(m *ui.Menu) {
+			renderThreadGroupWithMenu(st, act, g, func(m *ui.Menu) {
 				buildProjectGroupMenu(m, st, projID)
 			})
 		} else {
-			renderThreadGroup(st, act, g.key, g.title, g.threads)
+			renderThreadGroup(st, act, g)
 		}
 	}
-	renderSidebarAddProjectButton(st)
+	if st.Sidebar.ThreadGrouping == state.GroupProjects || st.Sidebar.ThreadGrouping == state.GroupStatusProjects {
+		renderSidebarAddProjectButton(st)
+	}
 }
 
 func renderSidebarAddProjectButton(st *state.AppState) {
@@ -1722,12 +1700,6 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 	}
 }
 
-func renderThreadsByFolder(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range sidebarFolderGroups(st, threads) {
-		renderFolderDropSection(st, act, g.folderID, g.key, g.title, g.threads)
-	}
-}
-
 func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, folderID, groupKey, title string, items []protocol.Thread) {
 	p := theme.Current()
 	collapsed := st.Sidebar.CollapsedGroups[groupKey]
@@ -1763,7 +1735,7 @@ func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, fold
 		})
 
 	sec.Children(func() {
-		hdr := sidebarGroupHeader("tgrp-"+groupKey, title, len(items), true, collapsed).Style(style.Width(style.Fill))
+		hdr := sidebarGroupHeader("tgrp-"+groupKey, title, len(items), true, collapsed, false).Style(style.Width(style.Fill))
 		hdr.OnClick(func() {
 			if st.Sidebar.CollapsedGroups == nil {
 				st.Sidebar.CollapsedGroups = make(map[string]bool)
@@ -1798,17 +1770,18 @@ func buildProjectGroupMenu(m *ui.Menu, st *state.AppState, projectID string) {
 	})
 }
 
-func renderThreadGroup(st *state.AppState, act *sidebarActivityState, groupKey, title string, items []protocol.Thread) {
-	renderThreadGroupWithMenu(st, act, groupKey, title, items, nil)
+func renderThreadGroup(st *state.AppState, act *sidebarActivityState, g sidebarThreadGroup) {
+	renderThreadGroupWithMenu(st, act, g, nil)
 }
 
-func renderThreadGroupWithMenu(st *state.AppState, act *sidebarActivityState, groupKey, title string, items []protocol.Thread, menu func(m *ui.Menu)) {
+func renderThreadGroupWithMenu(st *state.AppState, act *sidebarActivityState, g sidebarThreadGroup, menu func(m *ui.Menu)) {
+	groupKey, items := g.key, g.threads
 	if len(items) == 0 {
 		return
 	}
 	collapsed := st.Sidebar.CollapsedGroups[groupKey]
 
-	hdr := sidebarGroupHeader("tgrp-"+groupKey, title, len(items), true, collapsed).
+	hdr := sidebarGroupHeader("tgrp-"+groupKey, g.title, len(items), true, collapsed, g.project).
 		Style(style.Width(style.Fill), style.Margin(theme.Space6, 0, 0, 0))
 	hdr.OnClick(func() {
 		if st.Sidebar.CollapsedGroups == nil {
@@ -1824,7 +1797,7 @@ func renderThreadGroupWithMenu(st *state.AppState, act *sidebarActivityState, gr
 	if collapsed {
 		return
 	}
-	target := sidebarReorderTarget{groupKey: groupKey, groupIDs: threadIDsOf(items)}
+	target := sidebarReorderTarget{groupKey: groupKey, project: g.project, groupIDs: threadIDsOf(items)}
 	for _, th := range items {
 		renderThreadRow(st, act, th, target)
 	}
@@ -1944,7 +1917,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	compact := st.Sidebar.ThreadGrouping == state.GroupStatusProjects && st.PendingLaunch(th.ID) == nil && th.Status != protocol.ThreadStatusError && th.DiffStat == nil && !st.IsRemoteHost(th.HostID)
 	if compact {
 		row.Style(style.Height(34))
-		if strings.HasPrefix(groupKey, "proj-") {
+		if target.project {
 			row.Style(style.Padding(0, theme.Space8, 0, theme.Space20))
 		}
 	}
@@ -2155,80 +2128,44 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 	}
 }
 
+// triage is the part of a thread that Snooze, Settle and Back to inbox set.
+// setTriage delegates to AppState.SaveThreadTriage so overlapping triage
+// clicks on the same thread serialize in order and roll back only to the
+// last server-confirmed state.
+func setTriage(st *state.AppState, threadID string, next state.TriageState, failTitle string, confirm func() string) {
+	st.SaveThreadTriage(threadID, next, failTitle, confirm, func(id string, target state.TriageState, done func(protocol.Thread, error)) {
+		disp := target.Disposition
+		params := protocol.ThreadUpdateParams{ID: id, Disposition: &disp, SnoozedUntil: target.SnoozedUntil, ClearSnooze: target.SnoozedUntil == nil}
+		var updated protocol.Thread
+		runShellBackendResult(st, func(ctx context.Context) error {
+			th, err := st.Backend.UpdateThread(ctx, params)
+			updated = th
+			return err
+		}, func(err error) {
+			done(updated, err)
+		})
+	})
+}
+
+func threadTitle(st *state.AppState, threadID string) string {
+	if th, ok := st.FindThread(threadID); ok {
+		return th.Title
+	}
+	return ""
+}
+
 func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string, opt snoozeOption, from activityCategory, now time.Time) {
 	if st == nil || threadID == "" {
 		return
 	}
 	until := opt.until(now)
-	title := ""
-	if cur, ok := st.FindThread(threadID); ok {
-		title = cur.Title
-		u := until
-		cur.Disposition = protocol.DispositionSnoozed
-		cur.SnoozedUntil = &u
-		cur.Settled = false
-	}
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			u := until
-			st.Threads[i].Disposition = protocol.DispositionSnoozed
-			st.Threads[i].SnoozedUntil = &u
-			st.Threads[i].Settled = false
+	title := threadTitle(st, threadID)
+	setTriage(st, threadID, state.TriageState{Disposition: protocol.DispositionSnoozed, SnoozedUntil: &until}, "Failed to snooze thread", func() string {
+		if act != nil {
+			act.snoozeFor.Set("")
+			playGag(act, threadID, gagSnooze, from)
 		}
-	}
-	st.Touch(state.DomainThreads)
-	if act != nil {
-		act.snoozeFor.Set("")
-		playGag(act, threadID, gagSnooze, from)
-	}
-	st.PushToastEffect(state.ToastInfo, state.ToastSleep, "Sleeping until "+lowerSnoozeWhen(opt.label), title, "z-index: 1", "z-index: 2", "z-index: 3")
-
-	disp := protocol.DispositionSnoozed
-	u := until
-	params := protocol.ThreadUpdateParams{
-		ID:           threadID,
-		Disposition:  &disp,
-		SnoozedUntil: &u,
-	}
-	var updated protocol.Thread
-	runShellBackendResult(st, func(ctx context.Context) error {
-		th, err := st.Backend.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		return nil
-	}, func(err error) {
-		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to snooze thread", err.Error())
-			}
-			return
-		}
-		if updated.ID != "" {
-			if prev, ok := st.FindThread(threadID); ok {
-				if updated.Title == "" {
-					updated.Title = prev.Title
-				}
-				if updated.Kind == "" {
-					updated.Kind = prev.Kind
-				}
-				if updated.Status == "" {
-					updated.Status = prev.Status
-				}
-				if updated.ProjectID == "" {
-					updated.ProjectID = prev.ProjectID
-				}
-			}
-			if updated.Disposition == "" {
-				updated.Disposition = protocol.DispositionSnoozed
-			}
-			if updated.SnoozedUntil == nil {
-				u2 := until
-				updated.SnoozedUntil = &u2
-			}
-			st.UpsertThread(updated)
-		}
+		return st.PushToastEffect(state.ToastInfo, state.ToastSleep, "Sleeping until "+lowerSnoozeWhen(opt.label), title, "z-index: 1", "z-index: 2", "z-index: 3")
 	})
 }
 
@@ -2236,72 +2173,15 @@ func settleThread(st *state.AppState, act *sidebarActivityState, threadID string
 	if st == nil || threadID == "" {
 		return
 	}
-	title := ""
-	if cur, ok := st.FindThread(threadID); ok {
-		title = cur.Title
-		cur.Disposition = protocol.DispositionSettled
-		cur.Settled = true
-		cur.SnoozedUntil = nil
-	}
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			st.Threads[i].Disposition = protocol.DispositionSettled
-			st.Threads[i].Settled = true
-			st.Threads[i].SnoozedUntil = nil
-		}
-	}
-	st.Touch(state.DomainThreads)
-	if act != nil {
-		if act.snoozeFor.Peek() == threadID {
-			act.snoozeFor.Set("")
-		}
-		playGag(act, threadID, gagSettle, from)
-	}
-	st.PushToastEffect(state.ToastSuccess, state.ToastStamp, "Settled.", title, "FINAL", "FINAL_FINAL", "FINAL_FINAL_v2")
-
-	disp := protocol.DispositionSettled
-	params := protocol.ThreadUpdateParams{
-		ID:          threadID,
-		Disposition: &disp,
-		ClearSnooze: true,
-	}
-	var updated protocol.Thread
-	runShellBackendResult(st, func(ctx context.Context) error {
-		th, err := st.Backend.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		return nil
-	}, func(err error) {
-		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to settle thread", err.Error())
+	title := threadTitle(st, threadID)
+	setTriage(st, threadID, state.TriageState{Disposition: protocol.DispositionSettled, Settled: true}, "Failed to settle thread", func() string {
+		if act != nil {
+			if act.snoozeFor.Peek() == threadID {
+				act.snoozeFor.Set("")
 			}
-			return
+			playGag(act, threadID, gagSettle, from)
 		}
-		if updated.ID != "" {
-			if prev, ok := st.FindThread(threadID); ok {
-				if updated.Title == "" {
-					updated.Title = prev.Title
-				}
-				if updated.Kind == "" {
-					updated.Kind = prev.Kind
-				}
-				if updated.Status == "" {
-					updated.Status = prev.Status
-				}
-				if updated.ProjectID == "" {
-					updated.ProjectID = prev.ProjectID
-				}
-			}
-			if updated.Disposition == "" {
-				updated.Disposition = protocol.DispositionSettled
-			}
-			updated.Settled = true
-			updated.SnoozedUntil = nil
-			st.UpsertThread(updated)
-		}
+		return st.PushToastEffect(state.ToastSuccess, state.ToastStamp, "Settled.", title, "FINAL", "FINAL_FINAL", "FINAL_FINAL_v2")
 	})
 }
 
@@ -2309,69 +2189,14 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 	if st == nil || threadID == "" {
 		return
 	}
-	if cur, ok := st.FindThread(threadID); ok {
-		cur.Disposition = protocol.DispositionOpen
-		cur.Settled = false
-		cur.SnoozedUntil = nil
-	}
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			st.Threads[i].Disposition = protocol.DispositionOpen
-			st.Threads[i].Settled = false
-			st.Threads[i].SnoozedUntil = nil
-		}
-	}
-	st.Touch(state.DomainThreads)
-	if act != nil {
-		if act.snoozeFor.Peek() == threadID {
-			act.snoozeFor.Set("")
-		}
-		playGag(act, threadID, gagUndo, from)
-	}
-
-	disp := protocol.DispositionOpen
-	params := protocol.ThreadUpdateParams{
-		ID:          threadID,
-		Disposition: &disp,
-		ClearSnooze: true,
-	}
-	var updated protocol.Thread
-	runShellBackendResult(st, func(ctx context.Context) error {
-		th, err := st.Backend.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		return nil
-	}, func(err error) {
-		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to reopen thread", err.Error())
+	setTriage(st, threadID, state.TriageState{Disposition: protocol.DispositionOpen}, "Failed to reopen thread", func() string {
+		if act != nil {
+			if act.snoozeFor.Peek() == threadID {
+				act.snoozeFor.Set("")
 			}
-			return
+			playGag(act, threadID, gagUndo, from)
 		}
-		if updated.ID != "" {
-			if prev, ok := st.FindThread(threadID); ok {
-				if updated.Title == "" {
-					updated.Title = prev.Title
-				}
-				if updated.Kind == "" {
-					updated.Kind = prev.Kind
-				}
-				if updated.Status == "" {
-					updated.Status = prev.Status
-				}
-				if updated.ProjectID == "" {
-					updated.ProjectID = prev.ProjectID
-				}
-			}
-			if updated.Disposition == "" {
-				updated.Disposition = protocol.DispositionOpen
-			}
-			updated.Settled = false
-			updated.SnoozedUntil = nil
-			st.UpsertThread(updated)
-		}
+		return ""
 	})
 }
 
@@ -3341,8 +3166,36 @@ func renderThreadActions(st *state.AppState, threadID string, wide func() bool) 
 		})
 	}
 	c := ui.Current()
+	// A snooze ends by the clock, not by a change to the thread: wake when
+	// it does so Back to inbox goes with it.
+	wakeRev := ui.NewSignal(uint64(0))
+	var cancelWake func()
+	ui.OnCleanup(func() {
+		if cancelWake != nil {
+			cancelWake()
+		}
+	})
+	ui.Watch(func() time.Time {
+		st.Track(state.DomainThreads)
+		if th, ok := st.FindThread(threadID); ok && th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil {
+			return *th.SnoozedUntil
+		}
+		return time.Time{}
+	}, func(until, _ time.Time) {
+		if cancelWake != nil {
+			cancelWake()
+			cancelWake = nil
+		}
+		if d := until.Sub(c.Now()); !until.IsZero() && d > 0 {
+			cancelWake = c.After(d, func() {
+				cancelWake = nil
+				wakeRev.Update(func(v uint64) uint64 { return v + 1 })
+			})
+		}
+	})
 	ui.DynamicOn(func() activityCategory {
 		st.Track(state.DomainThreads)
+		_ = wakeRev.Get()
 		th, ok := st.FindThread(threadID)
 		if !ok {
 			return -1

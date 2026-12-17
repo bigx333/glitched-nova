@@ -43,26 +43,39 @@ func (l *TideLight) fronts(now time.Time) (v [4]float32) {
 	return
 }
 
-// Paint draws either the whole sheet or the small curved reflection.
-func (l *TideLight) Paint(p *ui.Painter, r ui.Rect, pal Palette, metal bool) {
-	mode := float32(0)
-	if metal {
-		mode = 1
-	}
-	l.paint(p, r, pal, mode)
+// PaintSheet draws the whole drifting sheet.
+func (l *TideLight) PaintSheet(p *ui.Painter, r ui.Rect, pal Palette) {
+	l.paint(p, r, pal, 0, true)
 }
 
-func (l *TideLight) paint(p *ui.Painter, r ui.Rect, pal Palette, face float32) {
+// PaintKey draws the metal of the send key. Outside Tide mode (animate
+// false) the metal holds still and asks for no frames.
+func (l *TideLight) PaintKey(p *ui.Painter, r ui.Rect, pal Palette, animate bool) {
+	l.paint(p, r, pal, 1, animate)
+}
+
+// motion is the shader's time and typing fronts at now, and whether the
+// light needs another frame: while it drifts or a pulse is still running.
+func (l *TideLight) motion(now time.Time, animate, reduceMotion bool) (t float32, fronts [4]float32, frames bool) {
+	if reduceMotion {
+		return 0, fronts, false
+	}
+	fronts = l.fronts(now)
+	if animate {
+		t = float32(now.Sub(bgEpoch).Seconds())
+	}
+	return t, fronts, animate || fronts != [4]float32{}
+}
+
+func (l *TideLight) paint(p *ui.Painter, r ui.Rect, pal Palette, face float32, animate bool) {
 	if r.W <= 0 || r.H <= 0 {
 		return
 	}
 	if p.Accelerated() {
 		if prog, err := tideProgram(); err == nil {
-			var t, light float32
-			var pulse [4]float32
-			if !p.Preferences().ReduceMotion {
-				t = float32(p.Now().Sub(bgEpoch).Seconds())
-				pulse = l.fronts(p.Now())
+			var light float32
+			t, pulse, frames := l.motion(p.Now(), animate, p.Preferences().ReduceMotion)
+			if frames {
 				p.AnimationFrameRate(bgEffectFPS)
 			}
 			if !pal.Dark {
@@ -143,7 +156,7 @@ func (l *TideLight) Reflection(radius float32) {
 		if !p.Accelerated() || p.Preferences().ReduceTransparency {
 			return
 		}
-		p.Clip(r, radius, func() { l.paint(p, r, ui.Untrack(Current), 2) })
+		p.Clip(r, radius, func() { l.paint(p, r, ui.Untrack(Current), 2, true) })
 	})
 }
 
@@ -241,6 +254,12 @@ func MatrixKey(action string) ui.Element {
 	return ui.Box().Style(s.Width(18), s.Height(18), s.NoShrink(true)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		var path ui.Path
 		ink := s.Hex("#121629")
+		switch action {
+		case "deny":
+			ink = ui.Untrack(Current).DangerInk
+		case "allow":
+			ink = ui.Untrack(Current).AccentText
+		}
 		age := float32(p.Now().Sub(born).Seconds())
 		sweep := p.Accelerated() && !p.Preferences().ReduceMotion && age < .28
 		if sweep {
@@ -258,10 +277,8 @@ func MatrixKey(action string) ui.Element {
 				case "steer":
 					on = y == 6-dx && x <= 0 || x == 0 || y == dx
 				case "deny":
-					ink = ui.Untrack(Current).DangerInk
 					on = dx == max(y-3, 3-y) && dx < 3
 				case "allow":
-					ink = ui.Untrack(Current).AccentText
 					on = y == 5-max(x+1, -x-1)
 				}
 				if on {
