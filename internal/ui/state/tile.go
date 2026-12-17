@@ -273,8 +273,8 @@ func DefaultThreadLayout(threadID string) *ThreadLayout {
 		ID:       "split-root",
 		IsSplit:  true,
 		Axis:     AxisRow,
-		Ratio:    0.55,
-		RatioPct: 55,
+		Ratio:    0.71,
+		RatioPct: 71,
 		First:    mainLeaf,
 		Second:   sideLeaf,
 	}

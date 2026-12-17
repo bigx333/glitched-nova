@@ -28,6 +28,7 @@ type RingTint uint8
 
 const (
 	RingTintDefault RingTint = iota
+	RingTintWeekly
 	// RingTintFable: a Fable model limit, violet while normal.
 	RingTintFable
 )
@@ -57,10 +58,11 @@ type ringSlot struct {
 	fable bool
 }
 
+// Keep the same outer-to-inner order across updates, rejections and resets.
 var ringSlotsOutermostFirst = [...]ringSlot{
-	{kind: protocol.RateLimitSession},
-	{kind: protocol.RateLimitWeekly},
 	{fable: true},
+	{kind: protocol.RateLimitWeekly},
+	{kind: protocol.RateLimitSession},
 	{kind: protocol.RateLimitMonthly},
 	{kind: protocol.RateLimitOther},
 }
@@ -84,11 +86,8 @@ func ringKind(k protocol.RateLimitWindowKind) protocol.RateLimitWindowKind {
 	return protocol.RateLimitOther
 }
 
-// ProviderRings returns one ring per limit type rl reports, outermost first:
-// session, weekly, Fable, monthly, other, at most MaxProviderRings. Fable
-// windows get their own ring. Within each other type, account-wide windows
-// take precedence over model-scoped ones, and the tightest competing window
-// wins.
+// ProviderRings returns up to three reported limits, outermost first.
+// Within each type, account-wide windows take precedence over scoped ones.
 func ProviderRings(rl protocol.ProviderRateLimits, now time.Time) []RingSpec {
 	var out []RingSpec
 	for _, slot := range ringSlotsOutermostFirst {
@@ -131,6 +130,8 @@ func windowRing(rl protocol.ProviderRateLimits, w protocol.RateLimitWindow, now 
 	}
 	if isFableWindow(w) {
 		label, tint = "Fable", RingTintFable
+	} else if w.Kind == protocol.RateLimitWeekly {
+		tint = RingTintWeekly
 	}
 	used, known := state.RateLimitWindowPercent(rl, w, now)
 	ring := RingSpec{WindowID: w.ID, Kind: ringKind(w.Kind), Scope: w.Scope, Label: label, Tint: tint, Known: known}
@@ -222,8 +223,11 @@ func RingColors(p theme.Palette, st RingState, tint RingTint) (arc, track s.Colo
 	switch st {
 	case RingNormal:
 		arc = p.Tone(theme.ToneSuccess).Solid
-		if tint == RingTintFable {
+		switch tint {
+		case RingTintFable:
 			arc = p.Complete
+		case RingTintWeekly:
+			arc = p.Blue
 		}
 	case RingWarning:
 		arc = p.Tone(theme.ToneWarning).Solid
@@ -289,8 +293,8 @@ func ProviderAccessibleLabel(st *state.AppState, rl protocol.ProviderRateLimits)
 	return accountName(st, rl) + " usage limits"
 }
 
-// ProviderTooltip summarises an account's rings: "Claude Code · 5h 58%
-// left · 7d 46% left".
+// ProviderTooltip summarises an account's rings: "Claude Code · 7d 46%
+// left · 5h 58% left".
 func ProviderTooltip(st *state.AppState, rl protocol.ProviderRateLimits, now time.Time) string {
 	parts := []string{accountName(st, rl)}
 	for _, ring := range ProviderRings(rl, now) {

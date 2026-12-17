@@ -294,7 +294,7 @@ func TestOverviewLinkedPRsOnlyMergedShowsToggleOnly(t *testing.T) {
 	if !tt.HasText("Show 1 merged/closed") {
 		t.Fatalf("missing collapsed toggle; texts=%q", texts)
 	}
-	if got := textAfter(texts, "Linked pull requests"); got != "chevron.right" {
+	if got := textAfter(texts, "Linked pull requests"); got != "Open Pull requests" {
 		t.Errorf("no badge expected with zero open PRs; next text = %q", got)
 	}
 }

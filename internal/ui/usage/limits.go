@@ -85,7 +85,13 @@ func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now
 			if rejected {
 				return pal.Tone(theme.ToneDanger).Solid
 			}
-			return LevelColor(pal, level, pal.Tone(theme.ToneSuccess).Solid)
+			normal := pal.Tone(theme.ToneSuccess).Solid
+			if fable {
+				normal = pal.Complete
+			} else if w.Kind == protocol.RateLimitWeekly {
+				normal = pal.Blue
+			}
+			return LevelColor(pal, level, normal)
 		}
 		valColor := func(pal theme.Palette) s.Color {
 			if rejected || level == 2 {

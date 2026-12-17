@@ -19,18 +19,20 @@ var EffortSpectrum = []ui.GradientStop{
 // EffortColor is the tint of a reasoning effort level, for its chip and its
 // slider stop. An unknown level takes the Medium violet.
 func EffortColor(effort string, dark bool) style.Color {
-	light, night := "#7c3aed", "#a78bfa"
+	light, night := "#7c3aed", "#b297ff"
 	switch effort {
 	case "instant":
 		light, night = "#0284c7", "#38bdf8"
-	case "minimal", "low":
-		light, night = "#2563eb", "#60a5fa"
+	case "minimal":
+		light, night = "#0369a1", "#61acff"
+	case "low":
+		light, night = "#2563eb", "#829bff"
 	case "high":
-		light, night = "#db2777", "#f472b6"
+		light, night = "#db2777", "#eb94ff"
 	case "xhigh":
-		light, night = "#e11d48", "#fb7185"
+		light, night = "#e11d48", "#ff8cb6"
 	case "max":
-		light, night = "#dc2626", "#f87171"
+		light, night = "#dc2626", "#ff8e72"
 	}
 	if dark {
 		return style.Hex(night)

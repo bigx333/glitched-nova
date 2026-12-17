@@ -665,21 +665,27 @@ func testScrolledCodeStaysInView(t *testing.T, home bool) {
 	}
 	// Scrolled to the caret at the end, then a little up: both cut lines
 	// at the view's top.
-	// Up a little from the end, then from the top down a little, as the
-	// user scrolled a pasted snippet.
+	// Put the pointer at the wheel location before capturing the glass:
+	// moving it also moves the highlight above the editor.
+	wheel := ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}
+	tt.MoveTo(wheel)
+	tt.Frame()
+	baseline := tt.Image()
+	// Scroll both ways through the same pasted snippet.
 	for i, dy := range []float32{0, -7, -13, -1000, 9, 15, 15} {
 		if i > 0 {
-			tt.Scroll(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, dy)
+			tt.Scroll(wheel, 0, dy)
 			tt.Frame()
 		}
 		img := tt.Image()
 		s := float32(img.Bounds().Dx()) / 700
 		// The composer's room above the editor, from below its edge to
-		// the editor's top: one color, the composer's, without text.
+		// the editor's top: only the original glass surface, without text.
 		top, bottom := int((ed.Bounds.Y-composerTextPadTop+3)*s), int(ed.Bounds.Y*s)-1
-		want := img.RGBAAt(int((ed.Bounds.X+2)*s), top)
+
 		for y := top; y <= bottom; y++ {
 			for x := int(ed.Bounds.X * s); x < int((ed.Bounds.X+300)*s); x++ {
+				want := baseline.RGBAAt(x, y)
 				if got := img.RGBAAt(x, y); got != want {
 					t.Fatalf("wheel %v: %v painted at (%d, %d) above the editor at y %v, the room's color %v", dy, got, x, y, ed.Bounds.Y, want)
 				}
@@ -687,7 +693,7 @@ func testScrolledCodeStaysInView(t *testing.T, home bool) {
 		}
 	}
 	// The wheel still reaches the block's top, its header in view.
-	tt.Scroll(ui.Point{X: ed.Bounds.X + 50, Y: ed.Bounds.Y + 50}, 0, -1000)
+	tt.Scroll(wheel, 0, -1000)
 	tt.Frame()
 	if boxes := cs.editor.doc.Document().VisibleParagraphs(); len(boxes) == 0 || boxes[0].Index != 0 {
 		t.Fatalf("scrolled up, the first line isn't in view: %+v", boxes)

@@ -73,10 +73,10 @@ func DefaultPreferences() protocol.AppPreferences {
 		DefaultProviderID:   "", // empty = CLI default
 		DefaultModelID:      "", // empty = CLI default
 		SidebarOpen:         true,
-		SidebarWidth:        240,
+		SidebarWidth:        268,
 		SidebarLayout:       "hybrid",
-		SidebarGroup:        "flat",
-		PagesAtTop:          true,
+		SidebarGroup:        "status-projects",
+		PagesDocked:         true,
 		ThemeMode:           "system",
 		CodeFontSize:        13,
 		DiffLayout:          "split",
@@ -107,6 +107,12 @@ func getPreferencesConn(ctx context.Context, db *sqlite.DB) (protocol.AppPrefere
 	if len(rows.Values) == 0 {
 		return prefs, nil
 	}
+	// Older settings records omitted some navigation fields. Decode those
+	// against the defaults they were saved with, preserving existing layouts.
+	prefs.PagesDocked = false
+	prefs.PagesAtTop = true
+	prefs.SidebarGroup = "flat"
+	prefs.SidebarWidth = 240
 	if err := json.Unmarshal([]byte(asString(rows.Values[0][0])), &prefs); err != nil {
 		return prefs, err
 	}

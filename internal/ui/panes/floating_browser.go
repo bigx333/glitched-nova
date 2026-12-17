@@ -350,7 +350,8 @@ func (m *Manager) floatShown(threadID string, win ui.Reader[ui.Size]) *ui.Memo[u
 
 // defaultFloat is where a float the user hasn't moved shows in a w by h
 // window: floatingBrowserWidth by floatingBrowserHeight in its
-// bottom-right corner, floatingBrowserGap in from its edges, smaller
+// bottom-right corner, narrowed to fit an adjacent inspector if it can,
+// floatingBrowserGap in from its edges, smaller
 // toward the least size in a small window. One that would cover the
 // composer, as with the chat the window's rightmost pane, moves up to end
 // floatingBrowserGap above it, shorter where the room there is short; with
@@ -363,6 +364,13 @@ func defaultFloat(w, h float32, composer ui.Rect) ui.Rect {
 	if composer.W <= 0 || composer.H <= 0 ||
 		r.X >= composer.X+composer.W || r.X+r.W <= composer.X ||
 		r.Y >= composer.Y+composer.H || r.Y+r.H <= composer.Y-gap {
+		return r
+	}
+	// On a compact side pane, use the available width before displacing
+	// the browser vertically over the conversation.
+	if room := w - composer.X - composer.W - 2*gap; room >= floatingBrowserMinWidth {
+		r.W = room
+		r.X = w - gap - room
 		return r
 	}
 	least := min(floatingBrowserMinHeight, r.H)
@@ -508,7 +516,7 @@ func (m *Manager) floatingCard(st *state.AppState, bt *browserTab, threadID stri
 				m.bumpFloat()
 			})
 		})
-		m.dragFloat(threadID, bar, 0, shown, win)
+		m.dragFloat(threadID, bar, 0, card, win)
 		theme.Divider()
 		ui.DynamicOn(func() uint64 { return bt.pageGen.Get() }, func(uint64) {
 			if bt.page == nil {
@@ -520,7 +528,7 @@ func (m *Manager) floatingCard(st *state.AppState, bt *browserTab, threadID stri
 		})
 		for i, z := range floatZones {
 			zone := floatZoneBox(key, i, z.edges).Style(s.Cursor(z.cursor)).Label(z.label)
-			m.dragFloat(threadID, zone, z.edges, shown, win)
+			m.dragFloat(threadID, zone, z.edges, card, win)
 			if i == len(floatZones)-1 {
 				floatGrip(zone)
 			}
@@ -597,13 +605,16 @@ func resizeFloat(from ui.Rect, edges floatEdges, dx, dy, w, h float32) ui.Rect {
 // press, from where it showed as the drag began, kept in the window
 // (clampFloat, resizeFloat). The first drag places it. Only input moves
 // it: a float at rest asks for no frames.
-func (m *Manager) dragFloat(threadID string, el ui.Element, edges floatEdges, shown *ui.Memo[ui.Rect], win ui.Reader[ui.Size]) {
+func (m *Manager) dragFloat(threadID string, el ui.Element, edges floatEdges, card ui.Element, win ui.Reader[ui.Size]) {
 	g := m.floatGeomOf(threadID)
 	el.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 0 {
 				g.pressed, g.pressAt, g.dragEdges = true, ev.Window, edges
+				// The inspector may still be settling when the user grabs the bar.
+				// Anchor the drag to the frame that received the press.
+				g.dragFrom = card.LayoutBounds()
 			}
 		case ui.PointerMove:
 			if !g.pressed || g.dragEdges != edges {
@@ -616,7 +627,6 @@ func (m *Manager) dragFloat(threadID string, el ui.Element, edges floatEdges, sh
 					return
 				}
 				p.placed, p.dragging = true, true
-				g.dragFrom = shown.Peek()
 			}
 			size := win.Peek()
 			r := g.dragFrom

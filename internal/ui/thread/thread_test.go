@@ -2294,7 +2294,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		t.Fatalf("expected Effort slider with RoleSlider in model popover")
 	}
 	sr := sliderInfo.Bounds
-	highX := sr.X + 10 + (sr.W-20)*2/3
+	highX := sr.X + 15 + (sr.W-30)*2/3
 	tt.ClickAt(ui.Point{X: highX, Y: sr.Y + sr.H/2})
 	tt.Advance(350 * time.Millisecond)
 	tt.Frame()
@@ -2474,13 +2474,13 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 		t.Fatalf("expected Project/Worktree env-row tucked below hero composer (projY=%.1f, composerY=%.1f)", projRect.Y, taRect.Y)
 	}
 	sendRect, okSend := ht.Find("Start")
-	if !okSend || sendRect.W != 30 || sendRect.H != 30 {
-		t.Fatalf("expected circular 30x30 Start button, got ok=%v rect=%+v", okSend, sendRect)
+	if !okSend || sendRect.W != 34 || sendRect.H != 34 {
+		t.Fatalf("expected circular 34x34 Start button, got ok=%v rect=%+v", okSend, sendRect)
 	}
 	assertValidRGBA(t, ht.Image())
 
-	// 2. Working ChatView: ShimmerText "Thinking…" row, pill Queue button when typing,
-	// and circular 30x30 Stop button.
+	// 2. Working ChatView: ShimmerText "Thinking…" row, Queue key when typing,
+	// and circular 34x34 Stop button.
 	tid := "th-working-1"
 	st.UpsertThread(protocol.Thread{
 		ID:          tid,
@@ -2505,19 +2505,22 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 		t.Fatalf("expected Glitched ShimmerText 'Thinking…' working row; texts=%q", ct.Texts())
 	}
 	stopRect, okStop := ct.Find("Stop")
-	if !okStop || stopRect.W != 30 || stopRect.H != 30 {
-		t.Fatalf("expected circular 30x30 Stop button while running, got ok=%v rect=%+v", okStop, stopRect)
+	if !okStop || stopRect.W != 34 || stopRect.H != 34 {
+		t.Fatalf("expected circular 34x34 Stop button while running, got ok=%v rect=%+v", okStop, stopRect)
 	}
 
-	// Typing a draft while working reveals the Height(30) Queue pill button.
+	// Typing a draft replaces Stop with Queue in the same spot.
 	if err := ct.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 		t.Fatalf("focus running composer failed: %v", err)
 	}
 	ct.Type("Also run race tests")
 	ct.Frame()
 	qRect, okQueue := ct.Find("Queue")
-	if !okQueue || qRect.H != 30 {
-		t.Fatalf("expected Height(30) Queue pill button while working with draft, got ok=%v rect=%+v", okQueue, qRect)
+	if _, visible := ct.Find("Stop"); visible {
+		t.Fatal("Stop and Queue shown together")
+	}
+	if !okQueue || qRect != stopRect {
+		t.Fatalf("expected Queue in place of Stop while working with draft, got ok=%v rect=%+v", okQueue, qRect)
 	}
 	if err := ct.Click("Queue"); err != nil {
 		t.Fatalf("click Queue pill failed: %v", err)
@@ -2779,6 +2782,7 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	st.Preferences.WindBackground = true
+	st.Preferences.BackgroundMode = theme.BgEffectWind
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
 		{ID: "host-remote-1", Name: "gpu-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true},
@@ -2858,7 +2862,7 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 	assertValidRGBA(t, ct.Image())
 }
 
-func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testing.T) {
+func TestGlitchedEffortSliderClickDragKeyboardFilamentAndDynamicLevels(t *testing.T) {
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -2923,13 +2927,27 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 		t.Fatalf("expected Effort RoleSlider")
 	}
 	sr := sliderInfo.Bounds
-	if sr.W <= 40 || sr.H != 28 {
-		t.Fatalf("expected slider bounds W>40 H=28, got %+v", sr)
+	if sr.W <= 40 || sr.H != 56 {
+		t.Fatalf("expected slider bounds W>40 H=56, got %+v", sr)
 	}
 	stopX := func(idx, count int) float32 {
-		return sr.X + 10 + (sr.W-20)*float32(idx)/float32(count-1)
+		return sr.X + 15 + (sr.W-30)*float32(idx)/float32(count-1)
 	}
 	cy := sr.Y + sr.H/2
+
+	if !tt.HasText("02 / 05") {
+		t.Fatal("expected selected stop within the provider's effort range")
+	}
+	tt.MoveTo(ui.Point{X: stopX(3, 5), Y: cy})
+	tt.Frame()
+	if !tt.HasText("Extra high") || !tt.HasText("Medium") || len(mb.updatedThreads) != 0 {
+		t.Fatal("hover should preview the nearest effort without committing it")
+	}
+	tt.MoveTo(ui.Point{X: sr.X, Y: sr.Y - 4})
+	tt.Frame()
+	if !tt.HasText("02 / 05") || tt.HasText("Extra high") {
+		t.Fatal("leaving the slider should clear the preview")
+	}
 
 	// 1. Click stop 3 ("Extra high" on 5-level Claude effort spectrum) -> updates label & persists EffortXHigh.
 	tt.ClickAt(ui.Point{X: stopX(3, 5), Y: cy})
@@ -2942,7 +2960,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 		t.Fatalf("expected UpdateThread with EffortXHigh, got %+v", mb.updatedThreads)
 	}
 
-	// 2. Keyboard right arrow advances from Extra high -> Max, triggering Max arrival glow/burst.
+	// 2. Keyboard right arrow advances from Extra high -> Max, triggering the Max aside.
 	tt.Key(0, ui.KeyRight)
 	tt.Advance(100 * time.Millisecond)
 	tt.Frame()
@@ -2954,9 +2972,15 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	}
 	assertValidRGBA(t, tt.Image())
 
-	// Advance past burst duration (650ms) and verify clean render.
+	if !tt.HasText("Quick fix.") {
+		t.Fatal("expected the first Max beat")
+	}
+	// The aside changes without another interaction.
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
+	if !tt.HasText("Research project.") {
+		t.Fatal("expected the second Max beat")
+	}
 	assertValidRGBA(t, tt.Image())
 
 	// 3. Keyboard left arrow steps back from Max -> Extra high.
@@ -2970,10 +2994,14 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 		t.Fatalf("expected UpdateThread with EffortXHigh after KeyLeft, got %+v", mb.updatedThreads)
 	}
 
+	if tt.HasText("Research project.") {
+		t.Fatal("leaving Max should dismiss its aside")
+	}
+
 	// 4. Pointer drag from Extra high (3) partway toward High (2.55 — outside snapZone) and release
 	// must NOT change level; dragging into stop 0 ("Low") snapZone locks onto Low.
 	tt.Press(ui.Point{X: stopX(3, 5), Y: cy}, 0)
-	midPt := ui.Point{X: sr.X + 10 + (sr.W-20)*2.55/4.0, Y: cy}
+	midPt := ui.Point{X: sr.X + 15 + (sr.W-30)*2.55/4.0, Y: cy}
 	tt.MoveTo(midPt)
 	tt.Release(midPt)
 	tt.Advance(350 * time.Millisecond)
@@ -3003,6 +3031,9 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	tt.Frame()
 	if !tt.HasText("Max") {
 		t.Fatalf("expected Max selected in Light+ReduceMotion; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Quick fix.") || !tt.HasText("05 / 05") {
+		t.Fatal("reduced motion should keep the position visible at Max")
 	}
 	assertValidRGBA(t, tt.Image())
 }

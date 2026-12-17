@@ -2761,8 +2761,12 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if !ok {
 		t.Fatal("missing emerald-pine preset")
 	}
-	if !tt.HasText(forest.Name) || !tt.HasText(forest.Tagline) || !tt.HasText(forest.BgHex+" · "+forest.AccentHex) {
-		t.Fatalf("expected %q with tagline & hex preview in Settings -> Appearance; texts=%q", forest.Name, tt.Texts())
+	if err := tt.Hover(forest.Name); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText(forest.Tagline + " · " + forest.BgHex + " · " + forest.AccentHex) {
+		t.Fatalf("missing %q palette tooltip; texts=%q", forest.Name, tt.Texts())
 	}
 	if tt.HasText("Explore → Themes") {
 		t.Fatalf("expected no stale 'Explore → Themes' reference in Settings -> Appearance; texts=%q", tt.Texts())
@@ -3096,10 +3100,10 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 		shell.RootView(st, routes)
 	}, 1440, 1400)
 
-	// 1. Appearance: Unified Background mode (Wind default, Color, Aurora, Dot Grid, Starfield, Image + browse/opacity; no "New wind" reseed button).
+	// 1. Appearance: Unified Background mode (Tide default, Color, Aurora, Dot Grid, Starfield, Image + browse/opacity; no "New wind" reseed button).
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
-	for _, want := range []string{"Background", "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image"} {
+	for _, want := range []string{"Background", "Tide", "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected unified Background mode option %q; texts=%q", want, tt.Texts())
 		}
@@ -3107,8 +3111,8 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 	if tt.HasText("New wind") {
 		t.Fatalf("expected no New wind reseed button in Appearance; texts=%q", tt.Texts())
 	}
-	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
-		t.Fatalf("expected default background mode %q, got %q", theme.BgEffectWind, got)
+	if got := st.ActiveBackgroundMode(); got != theme.BgEffectTide {
+		t.Fatalf("expected default background mode %q, got %q", theme.BgEffectTide, got)
 	}
 	beforeSettings := len(bk.updateSettings)
 	if err := tt.Click("Aurora"); err != nil {

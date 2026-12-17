@@ -682,6 +682,7 @@ func TestSidebarModeActivityAndWindState(t *testing.T) {
 	if st.WindWakeSeq != 0 {
 		t.Fatalf("expected initial WindWakeSeq=0, got %d", st.WindWakeSeq)
 	}
+	st.Preferences.BackgroundMode = theme.BgEffectWind
 	st.WakeWind()
 	st.WakeWind()
 	if st.WindWakeSeq != 2 {

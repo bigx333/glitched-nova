@@ -243,6 +243,7 @@ func persistShellLayoutPrefs(st *state.AppState) {
 	st.Preferences.SidebarLayout = string(st.Sidebar.Mode)
 	st.Preferences.SidebarGroup = string(st.Sidebar.ThreadGrouping)
 	st.Preferences.PagesAtTop = st.Sidebar.NavPosition == state.NavTop
+	st.Preferences.PagesDocked = st.Sidebar.NavPosition == state.NavDock
 	st.SavePreferences(st.Preferences)
 }
 
@@ -281,6 +282,8 @@ func SettingsCatalog() []SettingsSectionDef {
 		{
 			Group: "Personal", Slug: "appearance", Title: "Appearance", Icon: "paintbrush",
 			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "appearance", RowID: "app-motion", Title: "Reduce motion", Keywords: "animations effects accessibility"},
+				{Group: "Personal", Section: "appearance", RowID: "app-compact", Title: "Compact timeline", Keywords: "density spacing messages"},
 				{Group: "Personal", Section: "appearance", RowID: "themes", Title: "Themes & custom colors", Keywords: "themes presets custom colors palette accent dark light"},
 				{Group: "Personal", Section: "appearance", RowID: "theme-mode", Title: "Light / Dark / System mode", Keywords: "dark light system theme themes presets custom colors palette"},
 				{Group: "Personal", Section: "appearance", RowID: "code-font", Title: "Code font size", Keywords: "font monospace size"},
@@ -402,6 +405,140 @@ func LeftSidebar(st *state.AppState) ui.Element {
 		})
 }
 
+// Reserve a separate drag area above the sidebar title when the native
+// window buttons occupy this corner. The title keeps its left edge at every
+// sidebar width, including during the wordmark's test sequence.
+func sidebarHeader(key string) ui.Element {
+	bar := ui.Current().TitleBar()
+	return ui.Row().Key(key).DragWindow().Style(
+		style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true),
+		style.Dynamic(func() style.Attr {
+			b := bar.Get()
+			var top float32
+			if b.Left > 0 {
+				top = max(0, b.Bottom-theme.Space8+theme.Space4)
+			}
+			return style.Of(
+				style.Height(theme.HeaderHeight-2*theme.HairlineWidth+top),
+				style.Padding(top, theme.Space2, 0, theme.Space2),
+			)
+		}),
+	)
+}
+
+// sidebarWordmark runs a local visual test. It never changes navigation.
+func sidebarWordmark(p theme.Palette, compact func() bool) {
+	c := ui.Current()
+	brand := ui.ButtonBase().Key("sb-brand").
+		Style(style.Height(theme.HeaderHeight-2*theme.HairlineWidth), style.Shrink(1), style.MinWidth(0),
+			style.Padding(0, theme.Space2), style.Radius(theme.RowRadius), style.Align(style.Center),
+			style.Gap(theme.Space8), style.Cursor(style.CursorPointer), style.Background(style.Transparent)).
+		Label("Glitched Nova")
+
+	const (
+		idle = iota
+		checking
+		failed
+		passed
+		reduced
+	)
+	phase := ui.NewSignal(idle)
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	brand.OnClick(func() {
+		if phase.Peek() != idle {
+			return
+		}
+		reset := func() { phase.Set(idle) }
+		if c.Preferences().ReduceMotion {
+			phase.Set(reduced)
+			cancel = c.After(2300*time.Millisecond, reset)
+			return
+		}
+		phase.Set(checking)
+		cancel = c.After(850*time.Millisecond, func() {
+			phase.Set(failed)
+			cancel = c.After(1320*time.Millisecond, func() {
+				phase.Set(passed)
+				cancel = c.After(1230*time.Millisecond, reset)
+			})
+		})
+	})
+	brand.Children(func() {
+		// Only two scan lines shift inside the mark. Its frame stays fixed.
+		const size = 26
+		logo := ui.Box().Key("sb-logo").Style(style.Width(size), style.Height(size), style.NoShrink(true))
+		splice := ui.NewAnimated(0, ui.Animation{})
+		ui.Watch(phase.Get, func(v, _ int) {
+			if (v == checking || v == passed) && !c.Preferences().ReduceMotion {
+				splice.Play([]ui.Keyframe{
+					{Value: 0}, {At: 45 * time.Millisecond, Value: 3},
+					{At: 95 * time.Millisecond, Value: -3}, {At: 145 * time.Millisecond, Value: 1.5},
+					{At: 215 * time.Millisecond, Value: 0},
+				})
+			}
+		})
+		ui.Effect(func() { splice.Get(); logo.Repaint() })
+		logo.Draw(func(painter *ui.Painter, r ui.Rect) {
+			bmp := theme.AppLogoBitmap()
+			if bmp == nil {
+				return
+			}
+			painter.Image(bmp, r, ui.FillBox)
+			dx := splice.Peek()
+			if dx == 0 || painter.Preferences().ReduceMotion {
+				return
+			}
+			for _, y := range []float32{.24, .62} {
+				band := ui.Rect{X: r.X, Y: r.Y + r.H*y, W: r.W, H: r.H * .17}
+				painter.Clip(band, 0, func() {
+					shift := r
+					shift.X += dx
+					painter.Image(bmp, shift, ui.FillBox)
+				})
+				dx = -dx
+			}
+		})
+		ui.Column().Style(style.MinWidth(0), style.Shrink(1)).Children(func() {
+			theme.Title.Apply(ui.Text(func() string {
+				if v := phase.Get(); v == checking || v == failed {
+					return "Fixed Nova"
+				}
+				return "Glitched Nova"
+			})).Style(style.TextColor(p.Text), style.SingleLine(true))
+			ui.Dynamic(func() {
+				i := phase.Get()
+				if i == idle {
+					return
+				}
+				result, ink := "0 glitches found", p.TextSecondary
+				switch i {
+				case failed:
+					result, ink = "Expected 1. Reverting…", p.DangerInk
+					if compact() {
+						result = "Expected 1. Undo."
+					}
+				case passed:
+					result, ink = "1 test passed", p.SuccessInk
+				case reduced:
+					result, ink = "1 glitch. As expected.", p.SuccessInk
+					if compact() {
+						result = "1 glitch. Passed."
+					}
+				}
+				line := theme.Label(theme.Caption, result, ink).Style(style.Font("monospace"), style.LetterSpacing(-.3), style.SingleLine(true))
+				if !c.Preferences().ReduceMotion {
+					line.Style(theme.Enter(theme.EnterPop))
+				}
+			})
+		})
+	})
+}
+
 // AppSidebar renders Nova's primary workspace sidebar: 44px header with
 // Hybrid/Split mode toggle + Search + New Thread, optional Top Nav,
 // collapsible Captains section (in Hybrid mode) above grouped SidebarThreads
@@ -421,7 +558,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 	ui.Watch(func() uint64 {
 		st.Track(state.DomainSidebar)
 		_ = act.version.Get()
-		if st.Sidebar.Mode != state.SidebarModeActivity {
+		if st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping != state.GroupStatusProjects {
 			return 0
 		}
 		return st.Track(state.DomainThreads) + 1
@@ -452,14 +589,13 @@ func AppSidebar(st *state.AppState) ui.Element {
 		}
 	})
 
-	pal := watchPalette(st)
-	sb := ui.Column().Key("app-sidebar").
+	sb := theme.TideGlass(ui.Column().Key("app-sidebar")).
 		Style(
 			style.Width(style.Fill),
 			style.Height(style.Fill),
-			style.Padding(0, 8, 0, 8),
+			style.Padding(0, theme.Space8, theme.Space4, theme.Space8),
 			style.Gap(2),
-			style.Background(func() style.Color { return pal.Get().Chrome }),
+			style.Overflow(style.Clip),
 		)
 
 	isSplit := ui.NewMemo(func() bool {
@@ -480,9 +616,9 @@ func AppSidebar(st *state.AppState) ui.Element {
 	})
 
 	sb.Children(func() {
-		// 44px Sidebar Header
-		ui.Row().Key("sb-header").
-			Style(style.Width(style.Fill), style.Height(theme.HeaderHeight), style.Padding(0, 2), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
+		header := sidebarHeader("sb-header")
+		size := header.Size()
+		header.Style(style.Justify(style.SpaceBetween), style.MarginBottom(theme.Space6)).
 			Children(func() {
 				ui.Show(isSplit.Get, func() {
 					ui.Dynamic(func() {
@@ -505,51 +641,18 @@ func AppSidebar(st *state.AppState) ui.Element {
 				}, func() {
 					ui.Dynamic(func() {
 						st.Track(state.DomainTheme)
-						p := theme.Current()
-						// Hybrid mode: Nova home logo button
-						brand := ui.ButtonBase().Key("sb-brand").
-							Style(
-								style.Height(theme.SizeDefault.Height()),
-								style.Padding(0, theme.Space6),
-								style.Radius(theme.RowRadius),
-								style.Align(style.Center),
-								style.Gap(6),
-								style.Cursor(style.CursorPointer),
-								style.Background(style.Transparent),
-								style.Hover(style.Background(p.Hover)),
-								theme.HoverFade,
-							).
-							Label("Nova Home")
-						brand.OnClick(func() {
-							st.Navigate(state.Route{Kind: state.RouteNew})
-						})
-						brand.Children(func() {
-							theme.AppLogo(22)
-							theme.Label(theme.BodyStrong, "Glitched Nova", p.Text).Style(style.SingleLine(true))
-						})
+						sidebarWordmark(theme.Current(), func() bool { return size.Get().Width < 224 })
 					})
 				})
 
-				ui.Dynamic(func() {
-					st.Track(state.DomainTheme)
-					ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
-						theme.IconButton("magnifyingglass", "Search (⌘K)", false).
-							Key("sb-search-btn").
-							OnClick(func() {
-								st.ToggleCommandPalette(state.CmdModeSearch)
-							})
-						theme.IconButton("square.and.pencil", "New Thread (⌘N)", false).
-							Key("sb-new-thread-btn").
-							OnClick(func() {
-								st.Navigate(state.Route{Kind: state.RouteNew})
-							})
-					})
+				theme.IconButton("square.and.pencil", "New Thread (⌘N)", false).Key("sb-new-thread-btn").OnClick(func() {
+					st.Navigate(state.Route{Kind: state.RouteNew})
 				})
 			})
 
 		// Optional Top Nav Pages mode
 		ui.Show(showTopNav.Get, func() {
-			renderTopNavPages(st)
+			renderNavPages(st, false)
 		})
 
 		// Filter & View Controls row (filter input + grouping/layout popover)
@@ -572,10 +675,15 @@ func AppSidebar(st *state.AppState) ui.Element {
 		ui.Row().Key("sb-filter-row").
 			Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4), style.Padding(0, 0, theme.Space4, 0), style.NoShrink(true)).
 			Children(func() {
-				filterField := theme.Field(filterSig, theme.FieldSpec{}).
-					Placeholder("Filter threads...")
-				filterField.Key("sb-thread-filter").Style(style.Grow(1))
-				st.Sidebar.FilterInputHandle = filterField.Element
+				theme.FieldFrame(ui.Row(), theme.Palette{}, theme.SizeDefault).Style(style.Grow(1), style.MinWidth(0), style.Height(35), style.Radius(theme.CardRadius), style.Padding(0, theme.Space6, 0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space6), style.Background(func() style.Color { return theme.Current().Hover })).Children(func() {
+					theme.Icon("magnifyingglass", 13, style.Palette.TextMuted)
+					filterField := theme.Field(filterSig, theme.FieldSpec{Bare: true}).Placeholder("Search")
+					filterField.Key("sb-thread-filter").Label("Filter threads...").Style(style.Grow(1), style.MinWidth(0))
+					st.Sidebar.FilterInputHandle = filterField.Element
+					theme.ButtonFrame("sb-search-btn", theme.ButtonGhost, theme.SizeCompact, false).Style(style.Padding(0, theme.Space2)).Label("Search (⌘K)").Tooltip("Search threads and commands").OnClick(func() { st.ToggleCommandPalette(state.CmdModeSearch) }).Children(func() {
+						theme.Label(theme.Caption, "⌘ K", style.Palette.TextMuted)
+					})
+				})
 
 				ui.Dynamic(func() {
 					st.Track(state.DomainTheme)
@@ -598,6 +706,14 @@ func AppSidebar(st *state.AppState) ui.Element {
 						})
 						m.Separator()
 						m.Submenu("Group threads by", func(m *ui.Menu) {
+							m.Item("Status & projects").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupStatusProjects).OnClick(func() {
+								st.Sidebar.ThreadGrouping = state.GroupStatusProjects
+								if st.Sidebar.Mode == state.SidebarModeActivity {
+									st.Sidebar.Mode = state.SidebarHybrid
+								}
+								persistShellLayoutPrefs(st)
+								st.Touch(state.DomainSidebar)
+							})
 							m.Item("Flat").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFlat).OnClick(func() {
 								st.Sidebar.ThreadGrouping = state.GroupFlat
 								if st.Sidebar.Mode == state.SidebarModeActivity {
@@ -634,6 +750,11 @@ func AppSidebar(st *state.AppState) ui.Element {
 							st.Touch(state.DomainSidebar)
 						})
 						m.Separator()
+						m.Item("Page dock").Checked(st.Sidebar.NavPosition == state.NavDock).OnClick(func() {
+							st.Sidebar.NavPosition = state.NavDock
+							persistShellLayoutPrefs(st)
+							st.Touch(state.DomainSidebar)
+						})
 						m.Item("Add project…").OnClick(func() {
 							st.OpenAddProjectModal("", "", nil)
 						})
@@ -665,7 +786,21 @@ func AppSidebar(st *state.AppState) ui.Element {
 						return
 					}
 					if !split {
-						// Hybrid and Activity modes keep Captains at the top.
+						// Keep priority rows above Captains without rebuilding a
+						// Captain rename field on each background update.
+						ui.Dynamic(func() {
+							st.Track(state.DomainSidebar)
+							if st.Sidebar.Mode != state.SidebarHybrid || st.Sidebar.ThreadGrouping != state.GroupStatusProjects {
+								return
+							}
+							st.Track(state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+							_ = act.version.Get()
+							for _, g := range sidebarGroupedThreads(st, filteredSidebarThreads(st), c.Now()) {
+								if g.priority() {
+									renderThreadGroup(st, act, g.key, g.title, g.threads)
+								}
+							}
+						})
 						renderSidebarCaptains(st, true)
 					}
 					ui.Dynamic(func() {
@@ -702,6 +837,10 @@ func AppSidebar(st *state.AppState) ui.Element {
 				})
 		})
 
+		ui.Show(func() bool { st.Track(state.DomainSidebar); return st.Sidebar.NavPosition == state.NavDock }, func() {
+			theme.Divider()
+			renderNavPages(st, true)
+		})
 		ui.Show(useUsageStrip.Get, func() {
 			renderSidebarUsageStrip(st)
 		})
@@ -720,7 +859,7 @@ func renderMiniSegment(key, label string, active bool, onClick func()) {
 	hovered := ui.NewSignal(false)
 	attrs := []style.Attr{
 		style.Height(theme.SizeCompact.Height()),
-		style.Padding(0, theme.Space8),
+		style.Padding(0, theme.Space4),
 		style.Radius(theme.ControlRadius),
 		style.Align(style.Center),
 		style.Justify(style.Center),
@@ -785,8 +924,12 @@ func navPageCount(st *state.AppState, route state.RouteKind) int {
 	return 0
 }
 
-func renderTopNavPages(st *state.AppState) {
-	ui.Column().Key("sb-top-nav").Style(style.Width(style.Fill), style.Gap(1), style.Padding(0, 0, theme.Space6, 0), style.NoShrink(true)).Children(func() {
+func renderNavPages(st *state.AppState, docked bool) {
+	key := "sb-top-nav"
+	if docked {
+		key = "sb-page-dock"
+	}
+	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(1), style.Padding(0, 0, theme.Space6, 0), style.NoShrink(true)).Children(func() {
 		ui.Dynamic(func() {
 			st.Track(state.DomainNav, state.DomainData, state.DomainThreads, state.DomainSidebar, state.DomainTheme)
 			p := theme.Current()
@@ -890,7 +1033,10 @@ func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool)
 		Label(title).
 		OnHover(func(in bool) { hovered.Set(in) })
 	hdr.Children(func() {
-		theme.Label(theme.Caption, title, p.TextMuted).Style(
+		if strings.HasPrefix(key, "tgrp-proj-") {
+			theme.Icon("cube", theme.IconControl, p.AccentInk)
+		}
+		theme.Label(theme.SmallStrong, title, p.TextMuted).Style(style.Grow(1),
 			style.SingleLine(true),
 			style.TextColor(func() style.Color {
 				if hovered.Get() {
@@ -902,7 +1048,6 @@ func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool)
 		if showCount {
 			theme.Tabular(theme.Label(theme.Caption, fmt.Sprintf("%d", count), p.TextFaint)).Style(style.SingleLine(true))
 		}
-		ui.Box().Style(style.Grow(1))
 		ui.Show(func() bool { return hovered.Get() || collapsed }, func() {
 			chev := "chevron.down"
 			if collapsed {
@@ -1216,7 +1361,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 				return 1
 			}))
 	dragSidebarThread(row, DragSidebarThread{ThreadID: capThread.ID, GroupKey: captainsGroupKey, FolderID: capThread.FolderID, IsCaptain: true}, dragging)
-	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
+	styleThreadLink(st, row, p, capThread.ID, isSelected)
 
 	captainNeedsYou := st.NeedsYou(capThread)
 	needsAttention := captainNeedsYou || len(crewNeedYou) > 0
@@ -1354,7 +1499,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 					}
 					switch {
 					case capThread.Status == protocol.ThreadStatusWorking:
-						theme.Spinner(12, p.AccentInk)
+						theme.WorkingMeter(theme.IconRow)
 					case isError:
 						theme.Dot(p.Danger)
 					case needsAttention:
@@ -1434,7 +1579,7 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 	filtered := filteredSidebarThreads(st)
 
 	if len(filtered) == 0 {
-		msg := "No threads yet"
+		msg := "No threads yet. Enjoy the silence."
 		if filter != "" {
 			msg = "No threads match filter"
 		}
@@ -1444,7 +1589,7 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 				theme.Keycap("⌘N")
 				theme.Label(theme.Small, "Start a conversation", p.TextMuted)
 			})
-			if st.Sidebar.ThreadGrouping == state.GroupProjects && filter == "" {
+			if (st.Sidebar.ThreadGrouping == state.GroupProjects || st.Sidebar.ThreadGrouping == state.GroupStatusProjects) && filter == "" {
 				renderSidebarAddProjectButton(st)
 			}
 		})
@@ -1452,7 +1597,8 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 	}
 
 	switch st.Sidebar.ThreadGrouping {
-	case state.GroupProjects:
+	case state.GroupProjects, state.GroupStatusProjects:
+		_ = act.version.Get()
 		renderThreadsByProject(st, act, filtered)
 	case state.GroupFolders:
 		renderThreadsByFolder(st, act, filtered)
@@ -1468,7 +1614,15 @@ func renderThreadsFlat(st *state.AppState, act *sidebarActivityState, threads []
 }
 
 func renderThreadsByProject(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range sidebarProjectGroups(st, threads) {
+	projects := false
+	for _, g := range sidebarGroupedThreads(st, threads, ui.Current().Now()) {
+		if st.Sidebar.Mode == state.SidebarHybrid && st.Sidebar.ThreadGrouping == state.GroupStatusProjects && g.priority() {
+			continue
+		}
+		if st.Sidebar.ThreadGrouping == state.GroupStatusProjects && !projects && strings.HasPrefix(g.key, "proj-") {
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Projects"}).Style(style.Margin(theme.Space8, 0, 0, 0))
+			projects = true
+		}
 		if g.projectID != "" {
 			projID := g.projectID
 			renderThreadGroupWithMenu(st, act, g.key, g.title, g.threads, func(m *ui.Menu) {
@@ -1720,13 +1874,15 @@ func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 		case th.Status == protocol.ThreadStatusError:
 			theme.Dot(p.Danger)
 		case needsAttention:
-			theme.Dot(p.Warning)
+			theme.Icon("hand.raised", theme.IconControl, p.WarningInk)
 		case th.Status == protocol.ThreadStatusWorking:
-			theme.Spinner(12, p.AccentInk)
+			theme.WorkingMeter(theme.IconRow)
 		case th.Settled || th.Disposition == protocol.DispositionSettled:
-			theme.Icon("checkmark", 10, p.TextFaint)
+			theme.Icon("checkmark.circle", theme.IconControl, p.SuccessInk)
 		case th.UnreadCount > 0:
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
+		default:
+			theme.Icon("checkmark.circle", 13, p.TextMuted)
 		}
 	})
 }
@@ -1784,7 +1940,14 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		OnHover(func(in bool) { hovered.Set(in) })
 	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
 	attachSidebarReorderTarget(st, row, target)
-	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
+	styleThreadLink(st, row, p, th.ID, isSelected)
+	compact := st.Sidebar.ThreadGrouping == state.GroupStatusProjects && st.PendingLaunch(th.ID) == nil && th.Status != protocol.ThreadStatusError && th.DiffStat == nil && !st.IsRemoteHost(th.HostID)
+	if compact {
+		row.Style(style.Height(34))
+		if strings.HasPrefix(groupKey, "proj-") {
+			row.Style(style.Padding(0, theme.Space8, 0, theme.Space20))
+		}
+	}
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
@@ -1812,10 +1975,17 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		ts = *th.LastMessageAt
 	}
 	relTime := formatRelativeTime(now, ts)
+	if groupKey == "snoozed" {
+		relTime = formatSnoozeRemaining(th.SnoozedUntil, now)
+	}
 	projName := sidebarProjectName(st, th.ProjectID)
 
 	row.Children(func() {
-		sidebarStatusGlyph(th, needsAttention)
+		if groupKey == "snoozed" {
+			theme.Icon("clock", theme.IconControl, p.WarningInk)
+		} else {
+			sidebarStatusGlyph(th, needsAttention)
+		}
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
@@ -1857,6 +2027,9 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 				}
 			})
 
+			if compact {
+				return
+			}
 			// The meta line: project and branch, or the reason the thread needs you.
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
 				if th.Pinned {
@@ -2008,7 +2181,7 @@ func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string
 		act.snoozeFor.Set("")
 		playGag(act, threadID, gagSnooze, from)
 	}
-	st.PushToast(state.ToastInfo, "Sleeping until "+lowerSnoozeWhen(opt.label)+" 💤", title)
+	st.PushToastEffect(state.ToastInfo, state.ToastSleep, "Sleeping until "+lowerSnoozeWhen(opt.label), title, "z-index: 1", "z-index: 2", "z-index: 3")
 
 	disp := protocol.DispositionSnoozed
 	u := until
@@ -2084,7 +2257,7 @@ func settleThread(st *state.AppState, act *sidebarActivityState, threadID string
 		}
 		playGag(act, threadID, gagSettle, from)
 	}
-	st.PushToast(state.ToastSuccess, "Settled. Phew.", title)
+	st.PushToastEffect(state.ToastSuccess, state.ToastStamp, "Settled.", title, "FINAL", "FINAL_FINAL", "FINAL_FINAL_v2")
 
 	disp := protocol.DispositionSettled
 	params := protocol.ThreadUpdateParams{
@@ -2532,7 +2705,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		OnHover(func(in bool) { hovered.Set(in) })
 	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: spec.key}, dragging)
 	attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: th.ID, groupKey: spec.key, groupIDs: groupIDs})
-	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
+	styleThreadLink(st, row, p, th.ID, isSelected)
 	if !isSelected {
 		row.Style(
 			style.Background(func() style.Color {
@@ -2693,7 +2866,7 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
 			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(style.SingleLine(true), style.Shrink(0))
 		} else {
-			theme.Spinner(11, activityTintWorking)
+			theme.WorkingMeter(theme.IconRow)
 		}
 	case th.UnreadCount > 0:
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
@@ -2844,7 +3017,7 @@ func renderSnoozePopover(st *state.AppState, act *sidebarActivityState, anchor u
 	p := ui.Untrack(theme.Current)
 
 	ui.PopoverBase(anchor, openSig, func(panel ui.Element) {
-		panel.Key("act-snooze-pop-" + threadID).Style(
+		panel.Key("act-snooze-pop-"+threadID).Style(
 			style.Width(210),
 			style.Padding(theme.Space6),
 			style.Gap(2),
@@ -2973,6 +3146,13 @@ func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func()
 				ui.Dynamic(func() {
 					st.Track(state.DomainTheme)
 					p := theme.Current()
+					st.Track(state.DomainSidebar, state.DomainConnection)
+					if st.Sidebar.NavPosition == state.NavDock {
+						renderConnectionBadge(st)
+						ui.Spacer()
+						theme.Button("sb-usage-page", theme.ButtonSpec{Icon: "chart.bar", Label: "Usage", Variant: theme.ButtonGhost, Size: theme.SizeCompact}).OnClick(func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"}) })
+						return
+					}
 					theme.Label(theme.Small, "Local Workspace", p.TextMuted).Style(style.Padding(0, theme.Space6), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 				})
 			})
@@ -2997,14 +3177,12 @@ func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func()
 func SettingsSidebar(st *state.AppState) ui.Element {
 	catalog := SettingsCatalog()
 
-	pal := watchPalette(st)
-	sb := ui.Column().Key("settings-sidebar").
+	sb := theme.TideGlass(ui.Column().Key("settings-sidebar")).
 		Style(
 			style.Width(style.Fill),
 			style.Height(style.Fill),
 			style.Padding(0, theme.Space8, theme.Space8, theme.Space8),
-			style.Gap(theme.Space4),
-			style.Background(func() style.Color { return pal.Get().Chrome }),
+			style.Gap(theme.Space4), style.Overflow(style.Clip),
 		)
 
 	searchSig := ui.NewSignal(st.Sidebar.SettingsSearch)
@@ -3024,9 +3202,8 @@ func SettingsSidebar(st *state.AppState) ui.Element {
 	})
 
 	sb.Children(func() {
-		// 44px header with back-to-workspace button
-		ui.Row().Key("ssb-header").
-			Style(style.Width(style.Fill), style.Height(theme.HeaderHeight), style.Padding(0, 2), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
+		header := sidebarHeader("ssb-header")
+		header.Style(style.MarginBottom(theme.Space4)).
 			Children(func() {
 				ui.Dynamic(func() {
 					st.Track(state.DomainTheme)
@@ -3050,15 +3227,15 @@ func SettingsSidebar(st *state.AppState) ui.Element {
 							}
 							theme.Icon("chevron.left", theme.IconControl, backFg)
 						})
-						theme.Label(theme.BodyStrong, "Settings", p.Text).Style(style.SingleLine(true))
+						theme.Label(theme.Title, "Settings", p.Text).Style(style.SingleLine(true))
 					})
 				})
 			})
 
 		// Crisp live row-level settings search input
 		searchField := theme.Field(searchSig, theme.FieldSpec{}).
-			Placeholder("Search settings...")
-		searchField.Key("ssb-search").Style(style.Width(style.Fill))
+			Placeholder("Search settings…")
+		searchField.Key("ssb-search").Style(style.Width(style.Fill), style.Height(34), style.Radius(theme.CardRadius), style.Background(func() style.Color { return theme.Current().Hover }))
 		st.Sidebar.SettingsSearchHand = searchField.Element
 
 		ui.ScrollView().Key("ssb-list").
@@ -3083,14 +3260,15 @@ func SettingsSidebar(st *state.AppState) ui.Element {
 								ui.Box().Style(style.Height(theme.Space6), style.NoShrink(true))
 							}
 							lastGroup = sec.Group
-							theme.SectionLabel(theme.SectionLabelSpec{Title: sec.Group})
+							theme.SectionLabel(theme.SectionLabelSpec{Title: sec.Group}).Style(style.Height(32), style.Padding(theme.Space4, theme.Space8, 0, theme.Space8))
 						}
 						secDef := sec
 						isActive := activeSection == secDef.Slug
-						btn := theme.ListRow("ssec-"+secDef.Slug, theme.ListRowSpec{Height: 30, Selected: isActive}).Label(secDef.Title)
+						btn := theme.ListRow("ssec-"+secDef.Slug, theme.ListRowSpec{Height: 33, Selected: isActive}).Label(secDef.Title)
 						fg := p.TextSecondary
 						if isActive {
 							fg = p.Text
+							btn.Style(style.Background(p.Text.Alpha(.095)), style.Radius(theme.CardRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(p.Border))
 						}
 						btn.OnClick(func() {
 							st.Sidebar.ActiveSettingsSection = secDef.Slug
@@ -3098,8 +3276,15 @@ func SettingsSidebar(st *state.AppState) ui.Element {
 							st.Navigate(state.Route{Kind: state.RouteSettings, Section: secDef.Slug})
 						})
 						btn.Children(func() {
-							theme.Icon(secDef.Icon, theme.IconRow, fg)
-							theme.Label(theme.Body, secDef.Title, fg).Style(style.SingleLine(true))
+							ink, weight := fg, theme.Body
+							if isActive {
+								ink, weight = p.AccentInk, theme.BodyStrong
+							}
+							theme.Icon(secDef.Icon, theme.IconRow, ink)
+							theme.Label(weight, secDef.Title, fg).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+							if isActive {
+								theme.Icon("chevron.right", 10, p.TextMuted)
+							}
 						})
 					}
 				})
@@ -3141,5 +3326,55 @@ func renderSettingsSearchResults(st *state.AppState, catalog []SettingsSectionDe
 	}
 	if matches == 0 {
 		theme.Label(theme.Small, "No matching settings", p.TextMuted).Style(style.Padding(theme.Space12, theme.Space8))
+	}
+}
+
+// The header and the sidebar use the same optimistic triage transactions,
+// including the rollback on daemon failure.
+func renderThreadActions(st *state.AppState, threadID string, wide func() bool) {
+	action := func(key, icon, label string, tone theme.Tone) ui.Element {
+		return theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeCompact, false).Label(label).Tooltip(label).Style(style.Padding(0, theme.Space6)).Children(func() {
+			ui.DynamicOn(func() style.Color { return theme.Current().Tone(tone).Ink }, func(ink style.Color) { theme.Icon(icon, theme.IconControl, ink) })
+			ui.Show(wide, func() {
+				theme.Label(theme.Small, label, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }))
+			})
+		})
+	}
+	c := ui.Current()
+	ui.DynamicOn(func() activityCategory {
+		st.Track(state.DomainThreads)
+		th, ok := st.FindThread(threadID)
+		if !ok {
+			return -1
+		}
+		return classifyActivityThread(st, *th, c.Now())
+	}, func(cat activityCategory) {
+		if cat < 0 {
+			return
+		}
+		if cat == actCatSettled || cat == actCatSnoozed {
+			theme.IconButton("tray", "Back to inbox", false).Key("chat-reopen-" + threadID).OnClick(func() { reopenThread(st, nil, threadID, cat) })
+		}
+		if cat != actCatSettled {
+			action("chat-snooze-"+threadID, "clock", "Snooze", theme.ToneWarning).PopoverMenuButton(func(m *ui.Menu) {
+				for _, opt := range snoozeOptions {
+					m.Item(opt.label).OnClick(func() { snoozeThread(st, nil, threadID, opt, cat, c.Now()) })
+				}
+			})
+			action("chat-settle-"+threadID, "checkmark", "Settle", theme.ToneSuccess).OnClick(func() { settleThread(st, nil, threadID, cat) })
+		}
+	})
+}
+
+// Open tabs stay in the library. A soft fill identifies the current thread,
+// a faint outline the other open ones. The status column remains independent.
+func styleThreadLink(st *state.AppState, row ui.Element, p theme.Palette, id string, selected bool) {
+	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: selected})
+	open := slices.ContainsFunc(st.Tabs, func(tab state.Tab) bool { return tab.Route.Kind == state.RouteThread && tab.Route.ID == id })
+	if selected || open {
+		row.Style(style.BorderWidth(theme.HairlineWidth), style.BorderColor(p.Border), style.Radius(theme.CardRadius))
+	}
+	if selected {
+		row.Style(style.Background(p.Text.Alpha(.09)))
 	}
 }

@@ -180,7 +180,7 @@ func TestWindowRowsBarColours(t *testing.T) {
 			{"warning amber", session(85), func(p theme.Palette) s.Color { return p.Tone(theme.ToneWarning).Solid }, false},
 			{"critical red", session(97), func(p theme.Palette) s.Color { return p.Tone(theme.ToneDanger).Solid }, false},
 			{"rejected red", session(100, rejected), func(p theme.Palette) s.Color { return p.Tone(theme.ToneDanger).Solid }, false},
-			{"fable normal green with violet dot", fable(50), func(p theme.Palette) s.Color { return p.Tone(theme.ToneSuccess).Solid }, true},
+			{"fable normal violet", fable(50), func(p theme.Palette) s.Color { return p.Complete }, true},
 			{"fable warning amber with violet dot", fable(85), func(p theme.Palette) s.Color { return p.Tone(theme.ToneWarning).Solid }, true},
 			{"fable rejected red with violet dot", fable(100, rejected), func(p theme.Palette) s.Color { return p.Tone(theme.ToneDanger).Solid }, true},
 		} {

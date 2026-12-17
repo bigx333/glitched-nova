@@ -1,0 +1,112 @@
+// The home ribbon and its reflection on the send key share the same
+// folds, clock and two travelling wavefronts. All coordinates are local.
+var Time float
+var Light float
+var Fronts vec4
+var Metal float
+
+func hash(p vec2) float {
+ q := fract(p.xyx*.1031)
+ q += dot(q,q.yzx+33.33)
+ return fract((q.x+q.y)*q.z)
+}
+
+func bell(x float) float { return exp(-x*x) }
+
+func glimmer(x float, front vec2) vec2 {
+ d := abs(x-.46)-front.x
+ return vec2(bell(d/.037),bell(d/mix(.135,.056,step(0,d))))*front.y
+}
+
+func fold(x,t float) float {
+ return .155*sin(8.8*x+.6*t+.95)+.092*sin(14*x-.83*t+.4)+.018*sin(22*x+t+1.570796)
+}
+
+func spectrum(a float) vec3 {
+ c := mix(vec3(.056,.16,.94),vec3(.04,.80,1),bell((a-.245)*9))
+ c = mix(c,vec3(.49,.21,1),smoothstep(.28,.51,a))
+ c = mix(c,vec3(1,.19,.64),smoothstep(.52,.69,a))
+ c = mix(c,vec3(1,.54,.21),smoothstep(.67,.82,a))
+ return mix(c,vec3(.61,.23,.95),smoothstep(.82,1,a))
+}
+
+func sheet(uv vec2, seed float, pulse vec2) vec3 {
+ x,y := uv.x,uv.y
+ t := Time*.47+seed*.93
+ h := .43+.82*(.105*sin(x*8.6+t*.54+1.1)+.068*sin(x*13-t+1)+.08*cos(x*6-2.4+t*.23))
+ w := fold(x,t)
+ d := y-h+.024*sin(x*14+y*4+t)
+ u := d/(abs(w)+.006)
+ // Keep the color continuous at a fold where the sheet turns over.
+ z := u*w/sqrt(w*w+.00014)
+ phase := 84*z+seed*9+3*sin(z*3+x*10+t)
+ grooves := .5+.5*cos(phase)
+ fine := mix(pow(grooves,5),.20,smoothstep(.35,1.9,abs(u)*.12+.018/(abs(w)+.001)))
+ rim,far := abs(d-w),abs(d+w)
+ band := 1-smoothstep(.78,1.03,abs(u))
+ lum := .14*bell(d/.18)+.13*bell(d/.09)+(.09+.46*fine+.14*(z+1))*band
+ lum += .67*bell(rim/.025)+.78*bell(rim/.004)+.19*bell(far/.013)+.46*bell(far/.0025)
+ lum += .64*bell(d/.032)*bell(w/.046)
+ c := spectrum(x+.054*clamp(z,-1,1)+.05*cos(t+x*5)+.037*seed)
+ c += vec3(.24,.39,.36)*pow(max(lum-.6,0),1.8)
+ edge := bell(rim/.012)+.48*bell(far/.008)
+ glow := bell(rim/.078)+.52*bell(far/.062)
+ pearl := mix(c,vec3(.88,.98,1),.74)
+ flare := pearl*(edge*1.1+glow*.27)*pulse.x
+ return c*lum+flare+c*(glow*.38+band*(.14+fine*.69))*pulse.y
+}
+
+func keyFace(uv vec2) vec4 {
+ p := uv*2-1
+ r := length(p)
+ tilt := fold(.38,Time*.47)
+ angle := -.48+tilt*2.32
+ q := vec2(dot(p,vec2(cos(angle),sin(angle))),dot(p,vec2(-sin(angle),cos(angle))))
+ x := .38+.36*q.x+.5*tilt
+ pulse := max(glimmer(x,Fronts.xy),glimmer(x,Fronts.zw))
+ reflection := sheet(vec2(x,1.1+.99*q.y),0,pulse)
+ silver := .84-.12*q.y+.12*bell((q.y+.51)/.26)-.19*bell((q.y-.59)/.31)+.12*bell((q.y-.98)/.21)
+ color := vec3(.94,.96,1)*silver
+ color += (.62*min(reflection,vec3(1))-.27)*smoothstep(.36,.72,-q.y)
+ color += .13*spectrum(x)*bell((q.y-.62)/.23)
+ color += .18*bell((r-.92)/.054)+.06*bell((r-.99)/.023)
+ a := 1-smoothstep(.95,1,r)
+ return vec4(clamp(color,vec3(0),vec3(1))*a,a)
+}
+
+// The upper lip of the composer catches a defocused, inverted image of
+// the sheet. Integrate its two bright edges instead of blurring a texture.
+func reflectedLight(uv vec2) vec4 {
+ x := .05+.90*uv.x
+ t := Time*.47
+ h := .43+.82*(.105*sin(x*8.6+t*.54+1.1)+.068*sin(x*13-t+1)+.08*cos(x*6-2.4+t*.23))
+ w := fold(x,t)
+ y := .56-.71*uv.y-h
+ pulse := max(glimmer(x,Fronts.xy),glimmer(x,Fronts.zw))
+ glow := .5*bell((y-w)/.25)+.5*bell((y+w)/.25)
+ color := spectrum(x+.05*cos(t+x*5))
+ edge := bell(uv.y/.016)
+ a := (.07+.26*glow+.16*pulse.y+.18*edge)*(1-smoothstep(0,.94,uv.y))*mix(1,.6,Light)
+ return vec4(mix(color,vec3(1),.39*edge+.24*pulse.x)*a,a)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+ size := max(rectSize(),vec2(1))
+ uv := pos/size
+ if Metal > 1.5 {return reflectedLight(uv)}
+ if Metal > .5 {return keyFace(uv)}
+ x := uv.x
+ pulse := max(glimmer(x,Fronts.xy),glimmer(x,Fronts.zw))
+ col := sheet(uv,0,pulse)+.41*sheet(uv,1.1,pulse*.42)+.12*sheet(uv,2.4,pulse*.2)
+ strength := smoothstep(0,.28,x)*(1-smoothstep(.72,1,x))
+ col *= .17+strength*.88
+ col += .018*(hash(pos)-.5)
+ cell := pos/(size.y*.029)
+ star := hash(floor(cell))
+ col += step(.84,star)*bell(length(fract(cell)-.5)*12)*(.24+.14*sin(star*200+Time)+.52*pulse.x)*vec3(.7,.78,1)*strength
+ a := clamp(max(col.x,max(col.y,col.z))*1.45,0,1)*smoothstep(0,.12,uv.y)*(1-smoothstep(.82,1,uv.y))
+ // On white, wash in the local hue without a grey fringe.
+ rgb := clamp(col,vec3(0),vec3(1))
+ pigment := rgb/max(.08,max(rgb.x,max(rgb.y,rgb.z)))
+ return vec4(mix(rgb,pigment*.84,Light)*a,a)
+}

@@ -861,7 +861,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-					theme.Button("perm-deny-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).
+					theme.Button("perm-deny-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Deny", Icon: "matrix-deny"}).
 						OnClick(denyNow)
 					theme.Button("perm-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
 						OnClick(deferLater)
@@ -869,7 +869,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					theme.Button("perm-always-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
 						OnClick(alwaysAllow)
-					theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).
+					theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Icon: "matrix-allow", Keys: []string{"⌘", "↵"}}).
 						OnClick(allowNow)
 				})
 			})

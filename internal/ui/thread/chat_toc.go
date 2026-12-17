@@ -3,6 +3,8 @@ package thread
 import (
 	"context"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -13,9 +15,7 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// Chat table of contents: a compact right-edge rail of message ticks with a
-// hover popover listing message previews, modelled on bb's
-// ThreadTableOfContents.
+// The waveform is one continuous drawing over individually focusable messages.
 const (
 	tocMinUserMessages = 3
 	tocMaxRailTicks    = 20
@@ -24,11 +24,6 @@ const (
 	tocMinPaneWidth float32 = 600
 
 	tocRailWidth       float32 = 28
-	tocTickHeight      float32 = 3
-	tocTickSlot        float32 = 11 // tick plus an 8pt gap; the whole slot is the click target
-	tocTickWidth       float32 = 12
-	tocActiveTickWidth float32 = 20
-
 	tocPanelWidth      float32 = 292
 	tocPanelListMax    float32 = 256
 	tocHistoryPage             = 200
@@ -310,14 +305,6 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 			}
 			return tocActiveIndex(items, visFirst, visLast, atEnd)
 		}
-		activeIDFn := func() string {
-			items := itemsFn()
-			active := activeFn()
-			if active >= 0 && active < len(items) {
-				return items[active].MessageID
-			}
-			return ""
-		}
 		jump := func(it tocItem) {
 			ts.FollowEnd.Set(false)
 			if list := ts.ListEl.Peek(); list != nil {
@@ -349,8 +336,10 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 			}
 		})
 
-		ui.Column().Key("chat-toc-"+threadID).
-			Style(s.Width(tocRailWidth), s.Height(s.Fill), s.Padding(12, 0), s.Align(s.Center), s.NoShrink(true)).
+		rail := ui.Column().Key("chat-toc-" + threadID)
+		size := rail.Size()
+		rail.
+			Style(s.Width(tocRailWidth), s.Height(s.Fill), s.Padding(theme.Space12, 0), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).
 			Children(func() {
 				stack := ui.Column().Key("chat-toc-rail-"+threadID).
 					Style(s.Width(tocRailWidth), s.Align(s.Center)).
@@ -360,49 +349,42 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 						updateTocHover()
 					})
 
-				railItemsFn := func() []tocItem {
-					return selectTocRailItems(itemsFn(), activeFn())
+				items := ui.NewMemoFunc(func() []tocItem { return selectTocRailItems(itemsFn(), activeFn()) }, slices.Equal)
+				hovered := ui.NewSignal("")
+				height := func() float32 {
+					return min(36, max(3, (size.Get().Height-theme.Space24)/float32(max(1, len(items.Get())))))
 				}
+				ui.Effect(func() { items.Get(); hovered.Get(); pFn(); stack.Repaint() })
+				stack.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawMessageWave(p, r, items.Peek(), hovered.Peek(), ui.Untrack(theme.Current))
+				})
 				stack.Children(func() {
-					ui.For(railItemsFn, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
-						isActiveFn := func() bool { return it.MessageID == activeIDFn() }
-						slotHover := ui.NewSignal(false)
-						name := tocTickName(it)
+					ui.For(items.Get, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
+
+						// ui.For retains matching IDs when history is prepended.
+						current := func() tocItem {
+							for _, entry := range items.Get() {
+								if entry.MessageID == it.MessageID {
+									return entry
+								}
+							}
+							return it
+						}
 						slot := ui.ButtonBase().Key("chat-toc-tick-"+threadID+"-"+it.MessageID).
-							Style(s.Width(tocRailWidth), s.Height(tocTickSlot), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
-							Label(name).
-							OnHover(slotHover.Set)
+							Style(s.Width(tocRailWidth), s.Height(height), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+							Label(func() string { return tocTickName(current()) }).
+							OnHover(func(in bool) {
+								if in {
+									hovered.Set(it.MessageID)
+								} else if hovered.Peek() == it.MessageID {
+									hovered.Set("")
+								}
+							})
 						slot.OnClick(func() {
 							ts.TocOpen.Set(true)
-							jump(it)
+							jump(ui.Untrack(current))
 						})
-						slot.Children(func() {
-							ui.Box().
-								Style(
-									s.Width(func() float32 {
-										if isActiveFn() {
-											return tocActiveTickWidth
-										}
-										return tocTickWidth
-									}),
-									s.Height(tocTickHeight),
-									s.Radius(tocTickHeight/2),
-									s.Background(func() s.Color {
-										p := pFn()
-										if isActiveFn() {
-											return p.Accent
-										}
-										if slotHover.Get() {
-											return p.TextMuted
-										}
-										if ts.TocOpen.Get() {
-											return p.TextFaint
-										}
-										return p.TextFaint.Alpha(0.55)
-									}),
-								).
-								PassThrough(true)
-						})
+
 					})
 				})
 
@@ -413,7 +395,14 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 							panelHover.Set(in)
 							updateTocHover()
 						})
-					renderTOCPanel(st, ts, threadID, itemsFn, activeFn, pFn, jump)
+					renderTOCPanel(st, ts, threadID, itemsFn, activeFn, pFn, jump, func() string {
+						for _, it := range items.Get() {
+							if it.MessageID == hovered.Get() {
+								return tocTickName(it)
+							}
+						}
+						return "Jump to message"
+					})
 				}, ui.Placement{Side: ui.SideLeft, Align: s.Start})
 			})
 	})
@@ -426,7 +415,7 @@ func renderTOCPanel(
 	itemsFn func() []tocItem,
 	activeFn func() int,
 	pFn func() theme.Palette,
-	jump func(tocItem),
+	jump func(tocItem), preview func() string,
 ) {
 	panelTabFn := func() tocRole {
 		return tocPanelTab(ts.TocTab.Get(), itemsFn(), activeFn())
@@ -468,6 +457,8 @@ func renderTOCPanel(
 		Style(s.Width(s.Fill), s.Padding(theme.Space4))
 	theme.PopoverSurface(card, ui.Untrack(pFn)).Style(theme.Enter(theme.EnterPop))
 	card.Children(func() {
+		theme.SmallStrong.Apply(ui.Text(preview)).Style(s.TextColor(func() s.Color { return pFn().Text }), s.Padding(theme.Space8), s.SingleLine(true), s.Width(s.Fill))
+
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Gap(theme.Space2),
@@ -627,4 +618,41 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 		ts.HistoryHasMore.Set(loaded.HasMore)
 		st.MergeOlderMessages(threadID, loaded.Messages)
 	})
+}
+
+// Each message contributes a soft envelope to the same grid. The hovered
+// message changes opacity only inside its hit area, even across a peak.
+func drawMessageWave(p *ui.Painter, r ui.Rect, items []tocItem, hovered string, pal theme.Palette) {
+	if len(items) == 0 || r.H <= 0 {
+		return
+	}
+	slot := float64(r.H) / float64(len(items))
+	rows := max(1, int(math.Round(slot/3)))
+	for i, item := range items {
+		start, end := pal.Accent, pal.Red
+		if item.Role == tocRoleUser {
+			start, end = pal.Green, pal.Blue
+		}
+		alpha := float32(.29)
+		if item.MessageID == hovered {
+			alpha = 1
+		}
+		for y := range rows {
+			t := (float64(y) + .5) / float64(rows)
+			position := float64(i) + t
+			radius := 0.0
+			for j := max(0, i-1); j <= min(i+1, len(items)-1); j++ {
+				n := float64(len(items[j].Label))
+				d := (position - float64(j) - .5 - .12*math.Sin(n)) / (.28 + .06*math.Cos(7*float64(j)+2*n))
+				radius += (.45 + .55*min(1, n/95)) * math.Exp(-.5*d*d)
+			}
+			radius *= 3 * (.89 + .19*math.Sin(position*slot*.24) + .16*math.Cos(position*slot*.41))
+			ink := start.Mix(end, float32(t)).Mix(pal.Text, .23)
+			for x := -3; x <= 3; x++ {
+				k := float32(min(1, max(0, radius+1-math.Abs(float64(x)))))
+				size := 1.25 + .89*k
+				p.Fill(ui.Rect{X: r.X + r.W/2 + float32(x)*3 - size/2, Y: r.Y + float32(position*slot) - size/2, W: size, H: size}, ink.Alpha(alpha*(.1+.9*k)), size/2)
+			}
+		}
+	}
 }

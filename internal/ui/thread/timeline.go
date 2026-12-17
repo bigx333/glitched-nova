@@ -408,12 +408,13 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		// The thread header sits on the panel; the timeline scrolls under it.
 
 		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
-		renderThreadActionHeader(st, cs, threadID, forkCurrentThread, func() {
+		crewOpen := ui.NewSignal(false)
+		renderThreadActionHeader(st, cs, threadID, crewOpen, forkCurrentThread, func() {
 			rollbackCurrentThread("")
 		})
 
 		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
-		timelineWrap := ui.Row().Key("chat-tl-wrap-"+threadID).
+		timelineWrap := ui.Row().Key("chat-tl-wrap-"+threadID).Hidden(crewOpen.Get).
 			Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip))
 
 		timelineWrap.Children(func() {
@@ -425,9 +426,6 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					ui.Dynamic(func() {
 						st.Track(state.DomainThreads)
 						title := "Start the conversation"
-						if th, ok := st.FindThread(threadID); ok && th != nil && th.Title != "" {
-							title = th.Title
-						}
 						theme.EmptyState("bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
 					})
 				}, func() {
@@ -450,7 +448,13 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-" + threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(func() float32 {
+							st.Track(state.DomainData)
+							if st.Preferences.CompactTimeline {
+								return theme.Space8
+							}
+							return theme.Space16
+						}))
 					ts.ListEl.Set(list)
 					ui.Effect(func() {
 						st.Track(state.DomainNav, state.DomainMessages)
@@ -545,7 +549,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		})
 
 		// 2. Bottom dock in the reading column: takeovers, message queue, composer, env row.
-		dock := ui.Column().Key("chat-dock-"+threadID).
+		ui.Show(crewOpen.Get, func() { renderCrewMap(st, threadID, func() { crewOpen.Set(false) }) })
+		dock := ui.Column().Key("chat-dock-"+threadID).Hidden(crewOpen.Get).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(theme.Space4, theme.Space24, theme.Space12, theme.Space24), mygostyle.Background(canvasBgFn), mygostyle.NoShrink(true))
 
 		dock.Children(func() {
@@ -619,6 +624,7 @@ func renderThreadActionHeader(
 	st *state.AppState,
 	cs *composerState,
 	threadID string,
+	crewOpen *ui.Signal[bool],
 	onFork func(),
 	onRollback func(),
 ) {
@@ -644,8 +650,10 @@ func renderThreadActionHeader(
 		return false
 	}
 
-	ui.Row().Key("chat-hdr-"+threadID).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(theme.HeaderHeight), mygostyle.Padding(0, theme.Space8, 0, theme.Space16), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8), mygostyle.NoShrink(true)).
+	header := ui.Row().Key("chat-hdr-" + threadID)
+	size := header.Size()
+	header.
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(58), mygostyle.When(func() bool { return size.Get().Width > 0 && size.Get().Width < 580 }, mygostyle.Direction(mygostyle.Vertical), mygostyle.Align(mygostyle.Start)), mygostyle.Padding(theme.Space6, theme.Space16, theme.Space6, theme.Space24), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8), mygostyle.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
 				renderThreadHeaderTitle(st, threadID, titleFn)
@@ -655,6 +663,22 @@ func renderThreadActionHeader(
 			})
 			if !state.IsPendingLaunchID(threadID) {
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2), mygostyle.NoShrink(true)).Children(func() {
+					ui.Show(func() bool {
+						st.Track(state.DomainThreads)
+						th, ok := st.FindThread(threadID)
+						return ok && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+					}, func() {
+						ui.DynamicOn(crewOpen.Get, func(open bool) {
+							label, icon := "Crew", "person.2"
+							if open {
+								label, icon = "Thread", "bubble.left"
+							}
+							theme.Button("chat-crew-toggle-"+threadID, theme.ButtonSpec{Label: label, Icon: icon, Variant: theme.ButtonSecondary, Size: theme.SizeCompact}).OnClick(func() { crewOpen.Set(!open) })
+						})
+					})
+					if st.ThreadActions != nil {
+						st.ThreadActions(threadID, func() bool { return size.Get().Width >= 735 })
+					}
 					renderBrowserToggle(st, threadID)
 					ghostAction("chat-hdr-fork-"+threadID, "Fork thread", "Fork", "arrow.triangle.branch", nil, onFork).
 						Tooltip("Fork thread into a new conversation (/fork)")
@@ -663,7 +687,6 @@ func renderThreadActionHeader(
 				})
 			}
 		})
-	hairlineDivider(st)
 }
 
 // renderBrowserToggle renders the header's browser toggle, as
@@ -790,7 +813,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 		}
 	}
 	if !isCaptain {
-		theme.Title.Apply(ui.Text(titleFn)).
+		theme.PageTitle.Apply(ui.Text(titleFn)).Style(mygostyle.Shrink(1), mygostyle.MinWidth(0)).
 			Style(mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
 		return
 	}
@@ -823,7 +846,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 			Style(mygostyle.Align(mygostyle.Center), mygostyle.Shrink(1), mygostyle.MinWidth(0)).
 			Tooltip("Double-click to rename").
 			Children(func() {
-				theme.Title.Apply(ui.Text(titleFn)).
+				theme.PageTitle.Apply(ui.Text(titleFn)).
 					Style(mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
 			})
 		el.PopoverMenu(func(m *ui.Menu) {
@@ -3246,20 +3269,14 @@ func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-				ui.Show(func() bool { return !c.Preferences().ReduceMotion }, func() {
-					pulse := ui.Keyframes([]ui.Keyframe{
-						{Value: 0.45, Ease: ui.EaseInOut},
-						{At: 700 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
-						{At: 1400 * time.Millisecond, Value: 0.45},
-					}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
-					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot").Style(ui.LiveOpacity(pulse))
-				}, func() {
-					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot")
-				})
-				theme.ShimmerText(title, theme.Small.Spec().Size, mygostyle.Color{}, mygostyle.Color{})
+				theme.WorkingMeter(theme.IconRow).Key(key + "-dot")
+				theme.ShimmerText(title, theme.Small.Spec().Size, mygostyle.Color{}, mygostyle.Color{}).Style(mygostyle.Grow(0), mygostyle.Width(min(280, max(68, float32(len([]rune(title)))*7))))
 				if detail != "" {
 					theme.Small.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return threadPaletteCtx(c, st).TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				}
+				ui.Box().Key(key+"-trace").Style(mygostyle.Width(102), mygostyle.Height(20), mygostyle.Shrink(1), mygostyle.MinWidth(0)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+					theme.TideTrace(p, r, ui.Untrack(theme.Current), true, true)
+				})
 			})
 			if onCancel != nil {
 				ghostAction(key+"-cancel", "Cancel active run", "Cancel", "", nil, onCancel)
