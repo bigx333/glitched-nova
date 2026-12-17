@@ -12,7 +12,7 @@ import (
 // on the left and the control right-aligned.
 
 // settingsDescWidth keeps row descriptions to a readable line length.
-const settingsDescWidth float32 = 440
+const settingsDescWidth float32 = 496
 
 // setGroupTitle builds the Title heading above a settings group, with
 // optional actions at its right edge.
@@ -20,7 +20,7 @@ func setGroupTitle(title string, trailing func()) ui.Element {
 	return ui.Row().
 		Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(theme.Space12, theme.Space4, 0, theme.Space4), s.Gap(theme.Space8)).
 		Children(func() {
-			theme.Label(theme.Title, title, s.Color{}).Style(s.SingleLine(true))
+			theme.Label(theme.Title, title, s.Color{}).Style(s.SingleLine(true), s.Grow(1))
 			if trailing != nil {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(trailing)
 			}
@@ -31,7 +31,7 @@ func setGroupTitle(title string, trailing func()) ui.Element {
 func setCard(key string, children func()) ui.Element {
 	pal := pagePalette(nil)
 	el := theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
-		Style(s.Width(s.Fill), s.Overflow(s.Clip)).
+		Style(s.Width(s.Fill), s.Overflow(s.Clip), s.Radius(theme.PanelRadius)).
 		Children(children)
 	ui.Effect(func() {
 		el.Dividers(s.Rule{Width: theme.HairlineWidth, Color: pal.Get().Hairline})
@@ -42,7 +42,7 @@ func setCard(key string, children func()) ui.Element {
 // setBox builds a padded card for free-form content: lists, charts, forms.
 func setBox(key string) ui.Element {
 	return theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
-		Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12))
+		Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12), s.Radius(theme.PanelRadius))
 }
 
 // setInset builds a well inside a card: a sub-form or a nested list.

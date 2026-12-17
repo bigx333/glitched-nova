@@ -654,7 +654,7 @@ func runGUI(args []string) error {
 			StateKey:             "main",
 			Hidden:               true,
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
-			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
+			TrafficLightPosition: &mygo.Point{X: 20, Y: 23},
 			TitleBarHeight:       40,
 			Content: ui.View(func() {
 				renderGUIRoot(st, routes, paneMgr)

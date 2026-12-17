@@ -314,7 +314,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	}
 	tt.Advance(1200 * time.Millisecond) // finish undo gag
 
-	// 3. Right-click -> "Mark settled" -> pushes "Settled. Phew." toast + plays 650ms settle gag ("phew.").
+	// 3. Right-click -> "Mark settled" -> pushes "Settled." toast + plays 650ms settle gag ("phew.").
 	if err := tt.RightClick("Triage alert"); err != nil {
 		t.Fatalf("right-click inbox thread for settle failed: %v", err)
 	}
@@ -326,13 +326,13 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	}
 	foundPhewToast := false
 	for _, toast := range st.Toasts {
-		if toast.Title == "Settled. Phew." {
+		if toast.Title == "Settled." {
 			foundPhewToast = true
 			break
 		}
 	}
 	if !foundPhewToast {
-		t.Fatalf("expected 'Settled. Phew.' toast, got %+v", st.Toasts)
+		t.Fatalf("expected 'Settled.' toast, got %+v", st.Toasts)
 	}
 	if !tt.HasText("phew.") {
 		t.Fatalf("expected floating 'phew.' settle gag during hold; texts=%q", tt.Texts())

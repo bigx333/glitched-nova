@@ -83,7 +83,7 @@ func writeTestJPEG(t *testing.T, path string, w, h int, col color.RGBA) {
 }
 
 func TestBackgroundEffectCatalogAndNormalization(t *testing.T) {
-	if theme.BgEffectColor != "color" ||
+	if theme.BgEffectTide != "tide" || theme.BgEffectColor != "color" ||
 		theme.BgEffectNone != "none" ||
 		theme.BgEffectWind != "wind" ||
 		theme.BgEffectAurora != "aurora" ||
@@ -130,6 +130,7 @@ func TestBackgroundEffectCatalogAndNormalization(t *testing.T) {
 		"none":    theme.BgEffectColor,
 		"NONE":    theme.BgEffectColor,
 		"color":   theme.BgEffectColor,
+		"Tide":    theme.BgEffectTide,
 		"wind":    theme.BgEffectWind,
 		"Aurora":  theme.BgEffectAurora,
 		"  dots ": theme.BgEffectDots,

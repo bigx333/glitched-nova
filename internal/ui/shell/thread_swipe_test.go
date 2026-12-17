@@ -525,3 +525,22 @@ func TestRootViewMacThreadSwipeGestures(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyBracketRight)
 	assertRouteThread(t, st, "th-2")
 }
+
+func TestStatusProjectsKeepsOpenThreadAndFollowsVisualOrder(t *testing.T) {
+	st := newSwipeTestState()
+	st.Sidebar.Mode = state.SidebarHybrid
+	st.Sidebar.ThreadGrouping = state.GroupStatusProjects
+	st.Projects = []protocol.Project{{ID: "p", Name: "Project"}}
+	st.Captains = []protocol.Thread{{ID: "crew", Kind: protocol.ThreadKindCaptain, Title: "Captain"}}
+	st.Threads = []protocol.Thread{
+		{ID: "open", ProjectID: "p", Title: "Open"},
+		{ID: "busy", ProjectID: "p", Title: "Busy", Status: protocol.ThreadStatusWorking},
+		{ID: "review", ProjectID: "p", Title: "Review", Status: protocol.ThreadStatusWaiting},
+		{ID: "done", ProjectID: "p", Title: "Done", Disposition: protocol.DispositionSettled, Settled: true},
+	}
+	st.OpenOrFocusThread("open")
+	want := []string{"review", "busy", "crew", "open", "done"}
+	if got := shell.VisibleSidebarThreadIDs(st, time.Now()); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

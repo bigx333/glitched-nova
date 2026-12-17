@@ -8,17 +8,17 @@ import (
 )
 
 // composerCardRadius is the composer card's corner, shared by Home and threads.
-const composerCardRadius = theme.ModalRadius
+const composerCardRadius = theme.ComposerRadius
 
 // composerCardShadows returns the composer card's focus ring + drop shadow + drag-over ring.
 func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver func() bool) []s.BoxShadow {
 	p := pal()
-	var sh []s.BoxShadow
+	sh := []s.BoxShadow{{Inset: true, Y: 1, Color: p.Text.Alpha(.14)}, {Y: 6, Blur: 18, Color: p.CardShadow.Alpha(.13)}}
 	kv := k()
 	if kv > 0.01 {
 		sh = append(sh,
-			s.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.6 * kv)},
-			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.14 * kv)},
+			s.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.33 * kv)},
+			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.08 * kv)},
 		)
 	} else if p.PanelShadow.A > 0 {
 		sh = append(sh, s.BoxShadow{Y: 1, Blur: 2, Color: p.PanelShadow})
@@ -33,11 +33,11 @@ func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver fu
 // composer holds focus (k fades it in), the edge turns into an accent ring
 // with a soft accent glow under it.
 func styleComposerCard(el ui.Element, pal func() theme.Palette, k func() float32, dragOver func() bool) ui.Element {
-	return el.Style(
+	return theme.ComposerGlass(el).Style(
 		s.Radius(composerCardRadius),
 		s.BorderWidth(theme.HairlineWidth),
-		s.Background(func() s.Color { return pal().Card }),
-		s.BorderColor(func() s.Color { return pal().Border }),
+
+		s.BorderColor(func() s.Color { return pal().Text.Alpha(.21) }),
 		s.Shadow(func() []s.BoxShadow { return composerCardShadows(pal, k, dragOver) }),
 	)
 }
@@ -115,8 +115,8 @@ func envControl(key, iconName string, text func() string, label func() string, t
 	})
 }
 
-// The send and stop buttons are 30px circles; their color and press settle
+// The composer action is one circular key. Press feedback settles
 // on the fast motion token.
-const composerSendSize float32 = 30
+const composerSendSize float32 = 34
 
 var composerSendAnim = ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}

@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,14 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 		{ID: "i2", Code: "NOVA-2", ProjectID: "p1", Title: "Low", StateID: "todo", Priority: protocol.IssuePriorityLow},
 		{ID: "i3", Code: "NOVA-3", ProjectID: "p1", Title: "High", StateID: "todo", Priority: protocol.IssuePriorityHigh},
 	}
-	st.Touch(state.DomainThreads, state.DomainData)
+	st.Sidebar.Open = true
+	st.Touch(state.DomainSidebar, state.DomainThreads, state.DomainData)
+	tt.Frame()
+	if tt.HasText("Jump back in") {
+		t.Fatal("recent threads duplicate the visible sidebar")
+	}
+	st.Sidebar.Open = false
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	for _, want := range []string{"Continue last thread", "Review pull requests", "Pick up NOVA-3", "Jump back in", "Refactor composer"} {
 		if !tt.HasText(want) {
@@ -97,5 +105,34 @@ func TestHomeSetupChecklist(t *testing.T) {
 	}
 	if r := st.ActiveRoute(); r.Kind != state.RouteSettings || r.Section != "models" {
 		t.Fatalf("expected the models settings section, got %+v", r)
+	}
+}
+
+func TestHomeProjectTasksUseOwningThread(t *testing.T) {
+	st, backend := homeTestState()
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Sample", RootPath: "/tmp/sample"}}
+	st.Threads = []protocol.Thread{
+		{ID: "other", ProjectID: "p2", Todos: []protocol.TodoItem{{ID: "1", Title: "Unrelated", Status: "pending"}}},
+		{ID: "owner", ProjectID: "p1", Todos: []protocol.TodoItem{{ID: "1", Title: "Review stream", Status: "pending"}}},
+	}
+	tt := homeTester(st)
+	tt.Frame() // the inspector mounts after the workspace is measured
+	if tt.HasText("Unrelated") {
+		t.Fatal("task from unselected project")
+	}
+	if err := tt.Click("Toggle Review stream"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(backend.updatedThreads) != 1 || backend.updatedThreads[0].ID != "owner" || backend.updatedThreads[0].Todos == nil || (*backend.updatedThreads[0].Todos)[0].Status != "completed" || !tt.HasText("1 / 1") {
+		t.Fatal("task update did not reach its thread and progress indicator")
+	}
+	backend.updateThreadErr = errors.New("offline")
+	if err := tt.Click("Toggle Review stream"); err != nil {
+		t.Fatalf("%v %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if st.Threads[1].Todos[0].Status != "completed" || len(st.Toasts) == 0 || st.Toasts[0].Kind != state.ToastError {
+		t.Fatal("failed save did not restore the previous task and explain the error")
 	}
 }

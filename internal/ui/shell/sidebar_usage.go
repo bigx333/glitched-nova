@@ -34,7 +34,7 @@ const (
 )
 
 func sidebarUsageUsesStrip(st *state.AppState) bool {
-	return st.Sidebar.NavPosition == state.NavBottom || len(usage.Reporting(st)) > sidebarUsageInlineMax
+	return st.Sidebar.NavPosition != state.NavTop || len(usage.Reporting(st)) > sidebarUsageInlineMax
 }
 
 func renderSidebarUsageStrip(st *state.AppState) {
@@ -141,7 +141,31 @@ func renderSidebarUsage(st *state.AppState, wrap func(icons func())) {
 	pal := watchPalette(st)
 	icons := func() {
 		ui.For(accountKeys.Get, func(k string) string { return k }, func(accKey string) {
-			renderSidebarUsageIcon(st, accKey, openKey, tick, pal)
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
+				renderSidebarUsageIcon(st, accKey, openKey, tick, pal)
+				ui.Show(func() bool {
+					st.Track(state.DomainSidebar)
+					return st.Sidebar.NavPosition == state.NavDock && len(accountKeys.Get()) <= 3
+				}, func() {
+					theme.Tabular(theme.Caption.Apply(ui.Text(func() string {
+						st.Track(state.DomainData)
+						_ = tick.Get()
+						rl, ok := sidebarUsageAccount(usage.Reporting(st), accKey)
+						if ok {
+							if rings := usage.ProviderRings(rl, usageNow()); len(rings) > 0 {
+								ring := rings[0]
+								if ring.State == usage.RingRejected {
+									return "0%"
+								}
+								if ring.Known {
+									return state.FormatRateLimitPercent(100 - ring.Used)
+								}
+							}
+						}
+						return "—"
+					}))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.SingleLine(true))
+				})
+			})
 		})
 	}
 	ui.Show(func() bool { return len(accountKeys.Get()) > 0 }, func() {

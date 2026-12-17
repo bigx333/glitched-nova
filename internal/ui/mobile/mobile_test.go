@@ -1179,9 +1179,9 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Unified Background mode selector (Wind default, no "New wind" reseed row).
-	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
-		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectWind, got)
+	// 1. Unified Background mode selector (Tide default, no "New wind" reseed row).
+	if got := st.ActiveBackgroundMode(); got != theme.BgEffectTide {
+		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectTide, got)
 	}
 	tapByLabel(t, tt, "Background Aurora")
 	if st.Preferences.BackgroundMode != theme.BgEffectAurora || st.Preferences.WindBackground {

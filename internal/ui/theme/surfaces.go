@@ -45,7 +45,10 @@ func PanelSurface(el ui.Element, p Palette) ui.Element {
 func CardSurface(el ui.Element, p Palette) ui.Element {
 	if p == (Palette{}) || p == ui.Untrack(Current) {
 		return el.Style(
-			s.Background(func() s.Color { return Current().Card }),
+			s.Dynamic(func() s.Attr {
+				p := Current()
+				return ui.GradientFill(ui.LinearGradient{Angle: 158, From: p.Card.Mix(p.Text, .024), To: p.Card})
+			}),
 			s.Radius(CardRadius),
 			s.BorderWidth(HairlineWidth),
 			s.BorderColor(func() s.Color { return Current().Border }),
@@ -83,7 +86,7 @@ func CardButton(key any) ui.Element {
 // PopoverSurface styles el as a floating surface: menus, pickers, the
 // "jump to latest" pill. Pair it with Enter(EnterPop).
 func PopoverSurface(el ui.Element, p Palette) ui.Element {
-	return floating(el, p, CardRadius)
+	return floating(el, p, CardRadius+Space4)
 }
 
 // ModalSurface styles el as a modal or the command palette. Put p.Scrim
@@ -99,13 +102,13 @@ func floating(el ui.Element, p Palette, radius float32) ui.Element {
 			ambientBlur = 50
 		}
 		return []s.BoxShadow{
-			{X: 0, Y: 18, Blur: ambientBlur, Spread: 0, Color: pal.ShadowAmbient},
+			{Inset: true, Y: 1, Color: pal.Text.Alpha(.09)},
+			{X: 0, Y: 14, Blur: ambientBlur, Spread: 0, Color: pal.ShadowAmbient},
 			{X: 0, Y: 2, Blur: 6, Spread: 0, Color: pal.ShadowKey},
 		}
 	}
 	if p == (Palette{}) || p == ui.Untrack(Current) {
-		return el.Style(
-			s.Background(func() s.Color { return Current().Popover }),
+		return el.Material(overlayGlass{}).Style(
 			s.Radius(radius),
 			s.BorderWidth(HairlineWidth),
 			s.BorderColor(func() s.Color { return Current().PopoverBorder }),

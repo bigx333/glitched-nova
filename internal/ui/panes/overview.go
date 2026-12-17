@@ -134,7 +134,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 
 	scroll := m.scrollFor(key)
 	root := ui.Column().Key("pane-overview-"+key).
-		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
+		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 
 	// The flag lives on this mounted overview root, so it starts over each time
 	// the pane is shown again (tab re-selected, thread switched back to).
@@ -184,7 +184,15 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 	}
 	root.Children(func() {
 		paneToolbar("ov-bar-"+key, func() {
-			theme.Label(theme.SmallStrong, "Workspace Overview", style.Color{}).Style(style.Padding(0, theme.Space4), style.SingleLine(true))
+			ui.Dynamic(func() {
+				st.Track(state.DomainThreads, state.DomainData, state.DomainTheme)
+				name := "Workspace Overview"
+				if proj := projectForThread(st, threadID); proj != nil {
+					name = proj.Name
+				}
+				theme.Icon("cube", theme.IconControl, theme.Current().AccentInk)
+				theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.Shrink(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(name)
+			})
 			ui.Spacer()
 			paneIconButton("ov-act-files-"+key, "folder", "Files", false).OnClick(open(state.PaneFiles, "Files"))
 			paneIconButton("ov-act-diffs-"+key, "doc.on.doc", "Diffs", false).OnClick(open(state.PaneDiffs, "Diffs"))
@@ -208,6 +216,38 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				})
 				m.renderOverviewTodos(st, threadID, os, key)
 				theme.Divider()
+				ui.Dynamic(func() {
+					st.Track(state.DomainThreads, state.DomainData, state.DomainTheme)
+					var linked []protocol.Issue
+					for _, issue := range st.Issues {
+						if issue.ArchivedAt == nil && (issue.CaptainID == threadID || slices.Contains(issue.LinkedThreadIDs, threadID)) {
+							linked = append(linked, issue)
+						}
+					}
+					overviewSection("ov-issues-"+key, theme.SectionLabelSpec{Title: "Issues", Count: fmt.Sprint(len(linked)), Trailing: func() {
+						paneIconButton("ov-open-issues-"+key, "chevron.right", "Open Issues", false).OnClick(func() { st.Navigate(state.Route{Kind: state.RouteIssues}) })
+					}}, "", func() {
+						if len(linked) == 0 {
+							theme.Label(theme.Small, "No linked issues.", theme.Current().TextMuted).Style(style.Padding(0, theme.Space8))
+						}
+						for _, is := range linked {
+							ref := is.Code
+							if ref == "" {
+								ref = fmt.Sprintf("#%d", is.Number)
+							}
+							overviewRow("ov-issue-"+key+"-"+is.ID, 0).Label(ref + " " + is.Title).OnClick(func() {
+								st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: is.ID})
+							}).Children(func() {
+								theme.Icon("circle.inset.filled", theme.IconControl, theme.Current().WarningInk)
+								theme.Label(theme.Mono, ref, style.Color{}).Style(style.SingleLine(true))
+								theme.Label(theme.Small, is.Title, theme.Current().TextSecondary).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							})
+						}
+					})
+					theme.Divider()
+				})
+				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
+				theme.Divider()
 				renderOverviewSubagents(st, threadID, leafID, os, key)
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
@@ -217,8 +257,6 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 					theme.Divider()
 					renderOverviewCaptainCrew(st, threadID, leafID, os, key)
 				})
-				theme.Divider()
-				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
 				theme.Divider()
 				renderOverviewDriveSection(st, threadID, leafID, key)
 			})
@@ -231,7 +269,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 // rows, or one muted line when it is empty.
 func overviewSection(key string, label theme.SectionLabelSpec, empty string, rows func()) {
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
-		theme.SectionLabel(label)
+		overviewHeading(label)
 		if rows == nil {
 			theme.Label(theme.Small, empty, style.Color{}).Style(style.Padding(0, theme.Space8))
 			return
@@ -251,11 +289,11 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 		Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-				title := th.Title
-				if title == "" {
-					title = "Untitled Thread"
+				if th.Branch != "" {
+					theme.Icon("arrow.triangle.branch", theme.IconControl, style.Palette.TextMuted)
+					theme.Label(theme.Mono, th.Branch, style.Palette.TextMuted).Style(style.Shrink(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(th.Branch)
 				}
-				theme.Label(theme.Title, title, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
+				ui.Spacer()
 				theme.TonalChip(threadStatusTone(th.Status), string(th.Status))
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
@@ -274,15 +312,11 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 					}
 					prop(hostIcon, st.HostDisplayName(hostID))
 				}
-				if th.Branch != "" {
-					prop("arrow.triangle.branch", th.Branch)
-				}
+
 				if th.ModelID != "" {
 					prop("sparkles", th.ModelID)
 				}
-				if pr := projectForThread(st, th.ID); pr != nil {
-					prop("folder", pr.Name)
-				}
+
 				if ds := th.DiffStat; ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
 					ui.Row().Style(
 						style.Align(style.Center),
@@ -373,7 +407,7 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 
 	ui.Column().Key("ov-todos-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 		ui.Dynamic(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{
+			overviewHeading(theme.SectionLabelSpec{
 				Title: "Todos",
 				Count: countText.Get(),
 				Trailing: func() {
@@ -389,6 +423,18 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 			})
 		})
 
+		ui.DynamicOn(countText.Get, func(count string) {
+			th, _ := st.FindThread(threadID)
+			if th != nil && len(th.Todos) > 0 {
+				completed := 0
+				for _, td := range th.Todos {
+					if td.Status == "completed" {
+						completed++
+					}
+				}
+				theme.TaskProgress(completed, len(th.Todos)).Style(style.Margin(theme.Space4, theme.Space8, theme.Space8, theme.Space8))
+			}
+		})
 		ui.Show(os.showNewTodo, func() {
 			ui.Row().Key("ov-todo-new-row-"+key).
 				Style(style.Width(style.Fill), style.Padding(theme.Space2, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
@@ -468,16 +514,25 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 						theme.HoverFade,
 					)
 				row.Children(func() {
-					ui.Checkbox(checkedSig, "").Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)).
-						Label("Toggle " + td.Title)
+					ui.CheckboxBase(checkedSig).Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)).
+						Label("Toggle "+td.Title).Style(style.Width(18), style.Height(22), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Children(func() {
+						ui.Dynamic(func() {
+							pal := theme.Current()
+							if checkedSig.Get() {
+								theme.Icon("checkmark.circle", theme.IconRow, pal.SuccessInk)
+							} else {
+								theme.Icon("circle", theme.IconRow, pal.TextMuted)
+							}
+						})
+					})
 					dynLabel(theme.Body, td.Title, func(p theme.Palette) style.Color {
 						if checkedSig.Get() {
 							return p.TextMuted
 						}
 						return p.Text
-					}).Style(style.Grow(1), style.Shrink(1))
+					}).Style(style.Grow(1), style.Shrink(1), style.Strikethrough(checkedSig.Get))
 					if td.Status == "in_progress" {
-						theme.TonalChip(theme.ToneAccent, "active")
+						ui.Show(func() bool { return !checkedSig.Get() }, func() { theme.WorkingMeter(theme.IconRow).Tooltip("In progress") })
 					}
 					paneIconButton(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
 						tCur, _ := st.FindThread(threadID)
@@ -905,7 +960,9 @@ func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *ov
 				}
 			}
 		}
-		overviewSection("ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, empty, rows)
+		overviewSection("ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count, Trailing: func() {
+			paneIconButton("ov-open-pulls-"+key, "chevron.right", "Open Pull requests", false).OnClick(func() { st.Navigate(state.Route{Kind: state.RoutePulls}) })
+		}}, empty, rows)
 	})
 }
 
@@ -1110,4 +1167,20 @@ func isPermanentPullsError(err error) bool {
 	var rpcErr *protocol.RPCError
 	return state.IsPermanentRPCError(err) ||
 		errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable && !rpcErr.Retryable
+}
+
+func overviewHeading(spec theme.SectionLabelSpec) {
+	icons := map[string]string{"Issues": "circle.inset.filled", "Todos": "checklist", "Captain crew": "person.2", "Subagents & tasks": "point.3.connected.trianglepath.dotted", "Linked pull requests": "arrow.triangle.pull", "Recent Drive volumes": "externaldrive"}
+	ui.Row().Style(style.Width(style.Fill), style.Padding(0, theme.Space8), style.MinHeight(theme.RowHeight), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+		if icon := icons[spec.Title]; icon != "" {
+			theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
+		}
+		theme.Label(theme.BodyStrong, spec.Title, style.Color{}).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+		if spec.Count != "" {
+			theme.Label(theme.Mono, spec.Count, style.Palette.TextMuted)
+		}
+		if spec.Trailing != nil {
+			spec.Trailing()
+		}
+	})
 }
