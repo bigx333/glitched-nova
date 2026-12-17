@@ -1179,9 +1179,9 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Unified Background mode selector (Wind default, no "New wind" reseed row).
-	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
-		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectWind, got)
+	// 1. Unified Background mode selector (Tide default, no "New wind" reseed row).
+	if got := st.ActiveBackgroundMode(); got != theme.BgEffectTide {
+		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectTide, got)
 	}
 	tapByLabel(t, tt, "Background Aurora")
 	if st.Preferences.BackgroundMode != theme.BgEffectAurora || st.Preferences.WindBackground {
@@ -3580,5 +3580,31 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 	}
 	if st.ActiveHub.ID != "hub-box" {
 		t.Fatalf("expected Build box active after switch, got %+v", st.ActiveHub)
+	}
+}
+
+// Tide, the default background, is a chip of its own: selected while no
+// mode is chosen and chosen again after switching to Color.
+func TestMobileBackgroundChipsOfferTide(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	sh := NewShell()
+	sh.ActiveTab = TabMachines
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+	tt := newPhoneTester(st, sh)
+	sh.MachinesScroll.ScrollTo(0, 580)
+	tt.Frame()
+	tt.Frame()
+
+	if st.Preferences.BackgroundMode != "" || !tt.Checked("Background Tide") {
+		t.Fatalf("Tide chip not selected by default: mode=%q texts=%q", st.Preferences.BackgroundMode, tt.Texts())
+	}
+	tapByLabel(t, tt, "Background Color")
+	if st.ActiveBackgroundMode() != theme.BgEffectColor || tt.Checked("Background Tide") {
+		t.Fatalf("Color not chosen: mode=%q", st.ActiveBackgroundMode())
+	}
+	tapByLabel(t, tt, "Background Tide")
+	if st.ActiveBackgroundMode() != theme.BgEffectTide || !tt.Checked("Background Tide") || tt.Checked("Background Color") {
+		t.Fatalf("Tide not reselected: mode=%q", st.ActiveBackgroundMode())
 	}
 }

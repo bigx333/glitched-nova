@@ -7,8 +7,7 @@ import (
 )
 
 const (
-	TabStripHeight        float32 = 40
-	TrafficLightInset     float32 = 76
+	TabStripHeight        float32 = HeaderHeight
 	HeaderHeight          float32 = 44
 	PageBarHeight         float32 = 48
 	SidebarDefaultWidth   float32 = 240
@@ -24,8 +23,9 @@ const (
 	ControlRadius    float32 = 7
 	RowRadius        float32 = 8
 	CardRadius       float32 = 10
-	PanelRadius      float32 = 12
-	ModalRadius      float32 = 14
+	ComposerRadius   float32 = 22
+	PanelRadius      float32 = 18
+	ModalRadius      float32 = 20
 	PillRadius       float32 = 999
 	InnerRadius      float32 = 2
 	SidebarRowRadius float32 = RowRadius
@@ -102,9 +102,10 @@ const (
 	Caption                      // 11 / 500 / +0.3: section labels, column headers, keycaps
 	Title                        // 15 / 600 / -0.1: card, empty-state and thread titles
 	Heading                      // 18 / 600 / -0.25: page, settings and modal titles
-	Display                      // 28 / 600 / -0.6: Home hero only
+	Display                      // 38 / 600 / -1.1: Home hero only
 	Mono                         // 12.5 / 400 monospace: code, paths, branches, commands
 	Prose                        // 14 / 400 / line height 1.55: chat message prose
+	PageTitle                    // 30 / 600: workspace page titles
 )
 
 // TypeSpec is one row of the type scale.
@@ -124,9 +125,10 @@ var typeScale = [...]TypeSpec{
 	Caption:     {Size: 11, Weight: 500, Tracking: 0.3},
 	Title:       {Size: 15, Weight: 600, Tracking: -0.1},
 	Heading:     {Size: 18, Weight: 600, Tracking: -0.25},
-	Display:     {Size: 28, Weight: 600, Tracking: -0.6},
+	Display:     {Size: 38, Weight: 600, Tracking: -1.1},
 	Mono:        {Size: 12.5, Weight: 400, Mono: true},
 	Prose:       {Size: 14, Weight: 400, LineHeight: 1.55},
+	PageTitle:   {Size: 30, Weight: 600, Tracking: -.85},
 }
 
 // Spec returns the size, weight and tracking of s.

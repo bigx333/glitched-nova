@@ -272,7 +272,7 @@ func TestNoLimitsRedrawWhenNothingShown(t *testing.T) {
 }
 
 // Usage limits live in the sidebar gauge and Settings, not the composer:
-// the right toolbar is context meter, then attach.
+// attach precedes the model while context is grouped with permissions.
 func TestComposerHasNoUsageChip(t *testing.T) {
 	for _, width := range []int{1100, 560} {
 		// Session 57% differs from the 42% context meter, so even a bare
@@ -304,8 +304,12 @@ func TestComposerHasNoUsageChip(t *testing.T) {
 		if !ok {
 			t.Fatalf("width %d: attach button missing", width)
 		}
-		if gap := attach.X - (meter.X + meter.W); gap != 6 {
-			t.Fatalf("width %d: attach must sit right after the meter (6px gap), got %.1f", width, gap)
+		if attach.X+attach.W >= meter.X {
+			t.Fatalf("width %d: attach overlaps meter", width)
+		}
+		perm, ok := tt.AccessByRole(ui.RoleButton, "Permissions: Ask for approval")
+		if !ok || perm.Bounds.X < meter.X+meter.W {
+			t.Fatalf("width %d: context meter %+v must precede permissions %+v", width, meter, perm)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package thread
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,7 +26,7 @@ type homeStarter struct {
 // data does not exist is left out.
 func homeStarters(st *state.AppState, proj *protocol.Project) []homeStarter {
 	var out []homeStarter
-	if recent := homeRecentThreads(st, 1); len(recent) > 0 {
+	if recent := homeRecentThreads(st, 1); !st.Sidebar.Open && len(recent) > 0 {
 		th := recent[0]
 		where := ""
 		if b := strings.TrimSpace(th.Branch); b != "" {
@@ -121,6 +122,14 @@ func homeOpenPulls(st *state.AppState, projectID string) []protocol.PullRequest 
 // homeTopIssue is the project's most urgent open issue: by priority, with no
 // priority last, then by board position.
 func homeTopIssue(st *state.AppState, projectID string) (protocol.Issue, bool) {
+	issues := homeOpenIssues(st, projectID)
+	if len(issues) == 0 {
+		return protocol.Issue{}, false
+	}
+	return issues[0], true
+}
+
+func homeOpenIssues(st *state.AppState, projectID string) []protocol.Issue {
 	closed := map[string]bool{}
 	for _, s := range st.IssueStates {
 		if s.Category == protocol.IssueCategoryCompleted || s.Category == protocol.IssueCategoryCanceled {
@@ -133,36 +142,32 @@ func homeTopIssue(st *state.AppState, projectID string) (protocol.Issue, bool) {
 		}
 		return int(p)
 	}
-	var best protocol.Issue
-	found := false
+	var issues []protocol.Issue
 	for _, is := range st.Issues {
-		if is.ProjectID != projectID || is.ArchivedAt != nil || closed[is.StateID] {
-			continue
-		}
-		if !found || rank(is.Priority) < rank(best.Priority) || (rank(is.Priority) == rank(best.Priority) && is.Position < best.Position) {
-			best, found = is, true
+		if is.ProjectID == projectID && is.ArchivedAt == nil && !closed[is.StateID] {
+			issues = append(issues, is)
 		}
 	}
-	return best, found
+	slices.SortStableFunc(issues, func(a, b protocol.Issue) int {
+		if v := cmp.Compare(rank(a.Priority), rank(b.Priority)); v != 0 {
+			return v
+		}
+		return cmp.Compare(a.Position, b.Position)
+	})
+	return issues
 }
 
 func renderHomeStarters(cs *composerState, starters []homeStarter) {
 	if len(starters) == 0 {
 		return
 	}
-	ui.Box().Key("home-starters").
-		Style(style.Width(style.Fill), style.Columns(style.Repeat(
-			len(starters), style.Fr(1))), style.Gap(theme.Space8)).
+	ui.Row().Key("home-starters").
+		Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Wrap(true), style.Gap(theme.Space8)).
 		Children(func() {
 			for _, stItem := range starters {
 				s := stItem
-				card := theme.CardButton("home-starter-"+s.Key).
-					Style(
-						style.Padding(theme.Space12),
-						style.MinWidth(0),
-						style.Background(style.Transparent),
-						style.BorderColor(func() style.Color { return theme.Current().Hairline }),
-					).
+				card := theme.ButtonFrame("home-starter-"+s.Key, theme.ButtonSecondary, theme.SizeDefault, false).
+					Style(style.Radius(theme.PillRadius), style.Gap(theme.Space6), style.Padding(0, theme.Space12)).
 					Label(s.Title).
 					Tooltip(s.Hint)
 				card.OnClick(func() {
@@ -174,11 +179,20 @@ func renderHomeStarters(cs *composerState, starters []homeStarter) {
 					}
 				})
 				card.Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
-						theme.Icon(s.Icon, theme.IconRow, style.Palette.TextMuted).Style(style.Margin(0, 0, theme.Space4, 0))
-						theme.Label(theme.BodyStrong, s.Title, style.Color{}).Style(style.SingleLine(true))
-						theme.Label(theme.Small, s.Hint, style.Palette.TextMuted).Style(style.SingleLine(true))
+					ui.Dynamic(func() {
+						p := theme.Current()
+						ink := p.Blue
+						switch s.Key {
+						case "review-pulls":
+							ink = p.Green
+						case "top-issue":
+							ink = p.Amber
+						case "continue":
+							ink = p.Accent
+						}
+						theme.Icon(s.Icon, theme.IconControl, p.Tint(ink).Ink)
 					})
+					theme.Label(theme.SmallStrong, s.Title, style.Color{}).Style(style.SingleLine(true))
 				})
 			}
 		})
@@ -362,5 +376,205 @@ func renderHomeSetup(steps []homeSetupStep) {
 				})
 			}
 		})
+	})
+}
+
+// The project rail uses the selected host and project. The main Issues and
+// Pull requests pages remain available when there isn't room for a rail.
+func renderProjectOverview(st *state.AppState, cs *composerState, size ui.Reader[ui.Size]) {
+	// Retain the form across background thread updates and inspector toggles.
+	taskTarget, taskTitle := ui.NewSignal(""), ui.NewSignal("")
+	available := func() bool {
+		st.Track(state.DomainData, state.DomainThreads)
+		return size.Get().Width >= 1010 && homeActiveProject(st, cs) != nil
+	}
+	ui.Watch(available, func(v, _ bool) {
+		if st.Sidebar.HomeInspectorAvailable != v {
+			st.Sidebar.HomeInspectorAvailable = v
+			st.Touch(state.DomainSidebar)
+		}
+	})
+	// Home leaving takes its rail with it. The route change that unmounts
+	// it already redraws the tab strip's toggle, so no touch is needed.
+	ui.OnCleanup(func() { st.Sidebar.HomeInspectorAvailable = false })
+	ui.Show(func() bool { st.Track(state.DomainSidebar); return available() && !st.Sidebar.HomeInspectorHidden }, func() {
+		theme.TideGlass(ui.ScrollView().Key("home-overview")).Style(style.Width(288), style.NoShrink(true), style.Height(style.Fill), style.Padding(theme.Space16), style.Gap(theme.Space12)).Children(func() {
+			ui.Dynamic(func() {
+				st.Track(state.DomainData, state.DomainThreads, state.DomainTheme)
+				proj := homeActiveProject(st, cs)
+				if proj == nil {
+					return
+				}
+				p := theme.Current()
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+					theme.Icon("cube", theme.IconControl, p.AccentInk)
+					theme.Label(theme.BodyStrong, proj.Name, p.Text).Style(style.SingleLine(true), style.Shrink(1))
+				})
+				section := func(title string, count int, route state.RouteKind) {
+					theme.Divider()
+					theme.ListRow(nil, theme.ListRowSpec{}).Label("Open " + title).OnClick(func() { st.Navigate(state.Route{Kind: route}) }).Children(func() {
+						icon := "circle.inset.filled"
+						if route == state.RoutePulls {
+							icon = "arrow.triangle.pull"
+						}
+						theme.Icon(icon, theme.IconControl, p.TextMuted)
+						theme.Label(theme.BodyStrong, title, p.Text)
+						ui.Spacer()
+						theme.Label(theme.Mono, fmt.Sprint(count), p.TextMuted)
+						theme.Icon("chevron.right", theme.IconControl, p.TextMuted)
+					})
+				}
+				row := func(ref, title string, route state.Route, color style.Color) {
+					key := fmt.Sprintf("home-link-%s-%s", route.Kind, route.ID)
+					item := theme.ListRow(key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).Label(ref + " " + title)
+					item.OnClick(func() { st.Navigate(route) })
+					item.Children(func() {
+						icon := "circle.inset.filled"
+						if route.Kind == state.RoutePullDetail {
+							icon = "arrow.triangle.pull"
+						}
+						theme.Icon(icon, theme.IconControl, p.Tint(color).Ink)
+						ui.Column().Style(style.Gap(theme.Space4), style.Grow(1), style.MinWidth(0)).Children(func() {
+							theme.Label(theme.Mono, ref, p.TextMuted).Style(style.SingleLine(true))
+							theme.Label(theme.Small, title, p.TextSecondary).Style(style.SingleLine(true))
+						})
+					})
+				}
+				renderProjectTasks(st, proj.ID, taskTarget, taskTitle)
+				issues := homeOpenIssues(st, proj.ID)
+				section("Issues", len(issues), state.RouteIssues)
+				for _, is := range issues[:min(5, len(issues))] {
+					row(cmp.Or(is.Code, fmt.Sprintf("#%d", is.Number)), is.Title, state.Route{Kind: state.RouteIssueDetail, ID: is.ID}, p.Amber)
+				}
+				if len(issues) == 0 {
+					theme.Label(theme.Small, "No open issues", p.TextMuted)
+				}
+				pulls := homeOpenPulls(st, proj.ID)
+				section("Pull requests", len(pulls), state.RoutePulls)
+				for _, pr := range pulls[:min(5, len(pulls))] {
+					row(fmt.Sprintf("#%d", pr.Number), pr.Title, state.Route{Kind: state.RoutePullDetail, ID: pr.ID}, p.Green)
+				}
+				if len(pulls) == 0 {
+					theme.Label(theme.Small, "No open pull requests", p.TextMuted)
+				}
+			})
+		})
+	})
+}
+
+// Tasks belong to threads. Make the destination explicit before adding one.
+func renderProjectTasks(st *state.AppState, project string, target, title *ui.Signal[string]) {
+	type task struct {
+		thread, owner string
+		item          protocol.TodoItem
+	}
+	var tasks []task
+	type owner struct{ ID, Label string }
+	var owners []owner
+	done := 0
+	for _, th := range st.Threads {
+		if th.ProjectID != project || th.Settled || th.Archived {
+			continue
+		}
+		name := homeThreadTitle(th)
+		owners = append(owners, owner{ID: th.ID, Label: name})
+		d, _ := state.TodoProgress(th.Todos)
+		done += d
+		for _, td := range th.Todos {
+			if td.Status != "canceled" {
+				tasks = append(tasks, task{th.ID, name, td})
+			}
+		}
+	}
+	if len(owners) == 0 {
+		return
+	}
+	p := theme.Current()
+	theme.Divider()
+	theme.ListRow("home-tasks", theme.ListRowSpec{}).Label("Open Tasks").OnClick(func() { st.Navigate(state.Route{Kind: state.RouteThreads}) }).Children(func() {
+		theme.Icon("checklist", theme.IconControl, p.TextMuted)
+		theme.Label(theme.BodyStrong, "Tasks", p.Text)
+		ui.Spacer()
+		theme.Label(theme.Mono, fmt.Sprintf("%d / %d", done, len(tasks)), p.TextMuted)
+	})
+	if len(tasks) > 0 {
+		theme.TaskProgress(done, len(tasks))
+	}
+	for i, t := range tasks[:min(5, len(tasks))] {
+		complete := t.item.Status == "completed"
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space6)).Children(func() {
+			toggle := theme.ButtonFrame(fmt.Sprintf("home-toggle-%d", i), theme.ButtonGhost, theme.SizeCompact, false).Style(style.Width(20), style.Padding(0)).Label("Toggle " + t.item.Title)
+			toggle.Children(func() {
+				if complete {
+					theme.Icon("checkmark.circle", theme.IconRow, p.SuccessInk)
+				} else {
+					theme.Icon("circle", theme.IconRow, p.TextMuted)
+				}
+			})
+			toggle.OnClick(func() {
+				saveHomeTasks(st, t.thread, func(items []protocol.TodoItem) []protocol.TodoItem {
+					for j := range items {
+						if items[j].ID == t.item.ID {
+							if complete {
+								items[j].Status = "pending"
+							} else {
+								items[j].Status = "completed"
+							}
+							break
+						}
+					}
+					return items
+				})
+			})
+			ink := p.TextSecondary
+			if complete {
+				ink = p.TextMuted
+			}
+			theme.ButtonFrame(fmt.Sprintf("home-link-thread-%s-%d", t.thread, i), theme.ButtonGhost, theme.SizeCompact, false).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Justify(style.Start), style.Padding(0)).Label(t.owner + " " + t.item.Title).Tooltip(t.owner).OnClick(func() { st.OpenOrFocusThread(t.thread) }).Children(func() {
+				theme.Label(theme.Small, t.item.Title, ink).Style(style.SingleLine(true), style.Shrink(1), style.Strikethrough(complete))
+			})
+		})
+	}
+
+	ui.DynamicOn(target.Get, func(id string) {
+		if !slices.ContainsFunc(owners, func(o owner) bool { return o.ID == id }) {
+			btn := theme.Button("home-add-task", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "plus", Label: "Add task"}).Style(style.AlignSelf(style.Start))
+			btn.PopoverMenuButton(func(m *ui.Menu) {
+				for _, owner := range owners {
+					m.Item(owner.Label).OnClick(func() { title.Set(""); target.Set(owner.ID) })
+				}
+			})
+			return
+		}
+
+		save := func() {
+			text := strings.TrimSpace(title.Peek())
+			if text == "" {
+				return
+			}
+			target.Set("")
+			item := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: text, Status: "pending"}
+			saveHomeTasks(st, id, func(items []protocol.TodoItem) []protocol.TodoItem {
+				return append(items, item)
+			})
+		}
+		if th, ok := st.FindThread(id); ok {
+			theme.Label(theme.Small, homeThreadTitle(*th), p.TextMuted).Style(style.SingleLine(true))
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+			field := theme.Field(title, theme.FieldSpec{}).Placeholder("Task title").OnSubmit(save)
+			field.Key("home-task-input").Label("Task title").Style(style.Grow(1), style.MinWidth(0))
+			theme.IconButton("checkmark", "Save task", false).OnClick(save)
+			theme.IconButton("xmark", "Cancel task", false).OnClick(func() { target.Set("") })
+		})
+	})
+}
+
+func saveHomeTasks(st *state.AppState, id string, update func([]protocol.TodoItem) []protocol.TodoItem) {
+	st.SaveThreadTodos(id, update, func(id string, todos []protocol.TodoItem, done func(error)) {
+		runBackend(st, func(ctx context.Context) error {
+			_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, Todos: &todos})
+			return err
+		}, done)
 	})
 }

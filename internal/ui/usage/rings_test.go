@@ -86,9 +86,9 @@ func TestProviderRingsOnePerLimitTypeOutermostFirst(t *testing.T) {
 	checkRings(t, usage.ProviderRings(account(monthly(30)), now),
 		ringWant{"30d", usage.RingNormal, 0.7})
 	checkRings(t, usage.ProviderRings(account(weekly(54), session(42)), now),
-		ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46})
+		ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58})
 	checkRings(t, usage.ProviderRings(account(monthly(10), weekly(54), session(42)), now),
-		ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"30d", usage.RingNormal, 0.9})
+		ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"30d", usage.RingNormal, 0.9})
 	other := window("extra", protocol.RateLimitOther, 0, pct(1))
 	if got := usage.ProviderRings(account(other, monthly(10), weekly(54), session(42)), now); len(got) != usage.MaxProviderRings || got[2].Label != "30d" {
 		t.Fatalf("rings capped at %d, innermost monthly: %+v", usage.MaxProviderRings, got)
@@ -97,11 +97,11 @@ func TestProviderRingsOnePerLimitTypeOutermostFirst(t *testing.T) {
 
 func TestProviderRingsScopedWindows(t *testing.T) {
 	checkRings(t, usage.ProviderRings(account(session(42), weekly(54), weekly(99, scoped("Opus"))), now),
-		ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46})
+		ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58})
 	checkRings(t, usage.ProviderRings(account(weekly(99, scoped("Opus")), weekly(54), session(42)), now),
-		ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46})
+		ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58})
 	checkRings(t, usage.ProviderRings(account(session(42), weekly(85, scoped("Opus")), weekly(30, scoped("Sonnet"))), now),
-		ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingWarning, 0.15})
+		ringWant{"7d", usage.RingWarning, 0.15}, ringWant{"5h", usage.RingNormal, 0.58})
 	checkRings(t, usage.ProviderRings(account(weekly(20, scoped("Opus")), weekly(70, scoped("Sonnet"))), now),
 		ringWant{"7d", usage.RingNormal, 0.3})
 	checkRings(t, usage.ProviderRings(account(weekly(99, scoped("Opus")), weekly(10, scoped("Sonnet"), rejected)), now),
@@ -120,15 +120,15 @@ func checkTints(t *testing.T, got []usage.RingSpec, want ...usage.RingTint) {
 func TestProviderRingsWithoutSessionLimit(t *testing.T) {
 	got := usage.ProviderRings(account(weekly(54)), now)
 	checkRings(t, got, ringWant{"7d", usage.RingNormal, 0.46})
-	checkTints(t, got, usage.RingTintDefault)
+	checkTints(t, got, usage.RingTintWeekly)
 
 	got = usage.ProviderRings(account(weekly(54), fable(73)), now)
-	checkRings(t, got, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingNormal, 0.27})
-	checkTints(t, got, usage.RingTintDefault, usage.RingTintFable)
+	checkRings(t, got, ringWant{"Fable", usage.RingNormal, 0.27}, ringWant{"7d", usage.RingNormal, 0.46})
+	checkTints(t, got, usage.RingTintFable, usage.RingTintWeekly)
 
 	got = usage.ProviderRings(account(weekly(54), fable(73), monthlySpend(10)), now)
-	checkRings(t, got, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingNormal, 0.27}, ringWant{"30d", usage.RingNormal, 0.9})
-	checkTints(t, got, usage.RingTintDefault, usage.RingTintFable, usage.RingTintDefault)
+	checkRings(t, got, ringWant{"Fable", usage.RingNormal, 0.27}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"30d", usage.RingNormal, 0.9})
+	checkTints(t, got, usage.RingTintFable, usage.RingTintWeekly, usage.RingTintDefault)
 
 	checkRings(t, usage.ProviderRings(codexAccount(window("secondary", protocol.RateLimitWeekly, 10080, pct(20))), now),
 		ringWant{"7d", usage.RingNormal, 0.8})
@@ -140,23 +140,23 @@ func TestProviderRingsWithoutSessionLimit(t *testing.T) {
 
 func TestProviderRingsFableGetsOwnRing(t *testing.T) {
 	got := usage.ProviderRings(account(fable(73), weekly(54), session(42)), now)
-	checkRings(t, got, ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingNormal, 0.27})
-	checkTints(t, got, usage.RingTintDefault, usage.RingTintDefault, usage.RingTintFable)
-	if got[2].WindowID != "seven_day_fable" || got[2].Scope != "Fable" {
-		t.Fatalf("Fable ring %+v", got[2])
+	checkRings(t, got, ringWant{"Fable", usage.RingNormal, 0.27}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58})
+	checkTints(t, got, usage.RingTintFable, usage.RingTintWeekly, usage.RingTintDefault)
+	if got[0].WindowID != "seven_day_fable" || got[0].Scope != "Fable" {
+		t.Fatalf("Fable ring %+v", got[0])
 	}
 
 	got = usage.ProviderRings(account(session(42), weekly(54), fable(73), monthlySpend(10)), now)
-	checkRings(t, got, ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingNormal, 0.27})
-	checkTints(t, got, usage.RingTintDefault, usage.RingTintDefault, usage.RingTintFable)
+	checkRings(t, got, ringWant{"Fable", usage.RingNormal, 0.27}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58})
+	checkTints(t, got, usage.RingTintFable, usage.RingTintWeekly, usage.RingTintDefault)
 
 	got = usage.ProviderRings(account(session(42), weekly(54), weekly(99, scoped("Opus")), fable(10)), now)
-	checkRings(t, got, ringWant{"5h", usage.RingNormal, 0.58}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingNormal, 0.9})
+	checkRings(t, got, ringWant{"Fable", usage.RingNormal, 0.9}, ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"5h", usage.RingNormal, 0.58})
 
 	checkRings(t, usage.ProviderRings(account(weekly(54), fable(85)), now),
-		ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingWarning, 0.15})
+		ringWant{"Fable", usage.RingWarning, 0.15}, ringWant{"7d", usage.RingNormal, 0.46})
 	checkRings(t, usage.ProviderRings(account(weekly(54), fable(100, rejected)), now),
-		ringWant{"7d", usage.RingNormal, 0.46}, ringWant{"Fable", usage.RingRejected, 0})
+		ringWant{"Fable", usage.RingRejected, 0}, ringWant{"7d", usage.RingNormal, 0.46})
 }
 
 func TestProviderRingsStates(t *testing.T) {
@@ -192,13 +192,13 @@ func TestProviderTooltipAndLabel(t *testing.T) {
 		tip    string
 		access string
 	}{
-		{"normal", account(session(42), weekly(54)), "Claude Code · 5h 58% left · 7d 46% left", "Claude Code usage limits"},
-		{"rejected", account(session(100, rejected), weekly(30)), "Claude Code · 5h limit reached · 7d 70% left", "Claude Code usage limits"},
-		{"unknown", account(window("five_hour", protocol.RateLimitSession, 300, nil), weekly(54)), "Claude Code · 5h — · 7d 46% left", "Claude Code usage limits"},
+		{"normal", account(session(42), weekly(54)), "Claude Code · 7d 46% left · 5h 58% left", "Claude Code usage limits"},
+		{"rejected", account(session(100, rejected), weekly(30)), "Claude Code · 7d 70% left · 5h limit reached", "Claude Code usage limits"},
+		{"unknown", account(window("five_hour", protocol.RateLimitSession, 300, nil), weekly(54)), "Claude Code · 7d 46% left · 5h —", "Claude Code usage limits"},
 		{"full but allowed", account(session(100)), "Claude Code · 5h 0% left", "Claude Code usage limits"},
-		{"fable", account(session(42), weekly(54), fable(73)), "Claude Code · 5h 58% left · 7d 46% left · Fable 27% left", "Claude Code usage limits"},
-		{"fable without 5h", account(weekly(54), fable(73)), "Claude Code · 7d 46% left · Fable 27% left", "Claude Code usage limits"},
-		{"fable reached", account(weekly(54), fable(100, rejected)), "Claude Code · 7d 46% left · Fable limit reached", "Claude Code usage limits"},
+		{"fable", account(session(42), weekly(54), fable(73)), "Claude Code · Fable 27% left · 7d 46% left · 5h 58% left", "Claude Code usage limits"},
+		{"fable without 5h", account(weekly(54), fable(73)), "Claude Code · Fable 27% left · 7d 46% left", "Claude Code usage limits"},
+		{"fable reached", account(weekly(54), fable(100, rejected)), "Claude Code · Fable limit reached · 7d 46% left", "Claude Code usage limits"},
 		{"unlabelled window", account(protocol.RateLimitWindow{ID: "other", Kind: protocol.RateLimitOther, UsedPercent: pct(40), ResetsAt: func() *time.Time { t := now.Add(time.Hour); return &t }()}), "Claude Code · 60% left", "Claude Code usage limits"},
 		{"remote codex", func() protocol.ProviderRateLimits {
 			rl := account(monthly(12))
@@ -421,4 +421,13 @@ func TestPaintProviderRingIconFableColour(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestProviderRingOrderSurvivesRejectionsAndResets(t *testing.T) {
+	// Even a rejected session stays inside the weekly and Fable rings.
+	got := usage.ProviderRings(account(monthly(8), session(100, rejected), weekly(67), fable(2)), now)
+	checkRings(t, got, ringWant{"Fable", usage.RingNormal, .98}, ringWant{"7d", usage.RingNormal, .33}, ringWant{"5h", usage.RingRejected, 0})
+	expired := func(w *protocol.RateLimitWindow) { past := now.Add(-time.Minute); w.ResetsAt = &past }
+	got = usage.ProviderRings(account(weekly(34), session(99), fable(80, expired)), now)
+	checkRings(t, got, ringWant{"Fable", usage.RingUnknown, 0}, ringWant{"7d", usage.RingNormal, .66}, ringWant{"5h", usage.RingCritical, .01})
 }

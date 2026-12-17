@@ -177,6 +177,26 @@ func (n *TileNode) ActiveTab() *PaneTab {
 	return &n.Tabs[0]
 }
 
+// FindLeafByActiveKind returns the first leaf in the subtree whose active
+// tab is of kind, or nil.
+func (n *TileNode) FindLeafByActiveKind(kind PaneKind) *TileNode {
+	leaf, _ := findActiveTabOfKind(n, kind)
+	return leaf
+}
+
+// ChatPaneShown reports whether threadID's Chat pane is on screen: no other
+// thread is the active route, a leaf shows Chat as its active tab, and no
+// other leaf is expanded over it. A view mounted on its own, under the
+// default New tab, counts as shown. Callers track DomainNav and DomainTiles.
+func (s *AppState) ChatPaneShown(threadID string) bool {
+	if r := s.ActiveRoute(); r.Kind == RouteThread && r.ID != threadID {
+		return false
+	}
+	l := s.LayoutForThread(threadID)
+	leaf := l.Root.FindLeafByActiveKind(PaneChat)
+	return leaf != nil && (l.ExpandedPaneID == "" || l.ExpandedPaneID == leaf.ID)
+}
+
 // FindNode locates any node (split or leaf) by ID.
 func (n *TileNode) FindNode(id string) *TileNode {
 	if n == nil {
@@ -273,8 +293,8 @@ func DefaultThreadLayout(threadID string) *ThreadLayout {
 		ID:       "split-root",
 		IsSplit:  true,
 		Axis:     AxisRow,
-		Ratio:    0.55,
-		RatioPct: 55,
+		Ratio:    0.71,
+		RatioPct: 71,
 		First:    mainLeaf,
 		Second:   sideLeaf,
 	}

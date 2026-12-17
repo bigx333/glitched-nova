@@ -346,7 +346,23 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 		cs.ShowContextPop.Set(!cs.ShowContextPop.Peek())
 	})
 	anchor.Children(func() {
-		theme.Dot(ui.Untrack(snapFn).dot).Style(style.Background(func() style.Color { return snapFn().dot }))
+		ui.Show(func() bool { return cs.toolbarSize != nil && cs.toolbarSize.Get().Width >= 630 }, func() {
+			theme.Small.Apply(ui.Text("Context")).Style(style.TextColor(func() style.Color { return pFn().TextSecondary }))
+			ui.Dynamic(func() {
+				v, p := snapFn(), pFn()
+				const width = 52
+				ui.Row().Style(style.Width(width), style.Height(5), style.Radius(theme.InnerRadius), style.Overflow(style.Clip), style.Background(p.Active)).Children(func() {
+					for _, seg := range v.BarSegments {
+						ui.Box().Style(style.Width(width*seg.Width/contextTrackWidth), style.Height(style.Fill), style.Background(colorFor(v, p, seg.ID)))
+					}
+					if v.HasTick {
+						ui.Box().Style(style.Position(style.Absolute), style.Left(width*v.TickFrac), style.Height(style.Fill), style.Width(theme.HairlineWidth), style.Background(p.Text))
+					}
+				})
+			})
+		}, func() {
+			theme.Dot(ui.Untrack(snapFn).dot).Style(style.Background(func() style.Color { return snapFn().dot }))
+		})
 		theme.Tabular(theme.SmallStrong.Apply(ui.Text(func() string { return snapFn().ShortLabel }))).
 			Style(style.TextColor(func() style.Color { return snapFn().fg }), style.SingleLine(true))
 	})

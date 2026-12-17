@@ -74,9 +74,9 @@ func SegmentedItems(selected *ui.Signal[int], size Size, items ...SegmentedItem)
 						s.Bottom(0),
 						s.ZIndex(-1),
 						s.Radius(ControlRadius - 2),
-						s.Background(func() s.Color { return Current().Thumb }),
+						s.Background(func() s.Color { return Current().Card.Mix(Current().Accent, .19) }),
 						s.BorderWidth(HairlineWidth),
-						s.BorderColor(func() s.Color { return Current().Hairline }),
+						s.BorderColor(func() s.Color { return Current().Accent.Alpha(.28) }),
 						s.Shadow(func() []s.BoxShadow {
 							return []s.BoxShadow{{X: 0, Y: 1, Blur: 2, Spread: 0, Color: Current().CardShadow}}
 						}),

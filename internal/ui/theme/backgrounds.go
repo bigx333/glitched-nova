@@ -18,6 +18,7 @@ import (
 
 // Workspace canvas background effect identifiers.
 const (
+	BgEffectTide   = "tide"
 	BgEffectColor  = "color"
 	BgEffectNone   = "none"
 	BgEffectWind   = "wind"
@@ -27,7 +28,7 @@ const (
 	BgEffectImage  = "image"
 
 	// DefaultBgEffect is Glitched Nova's default workspace canvas background effect.
-	DefaultBgEffect = BgEffectWind
+	DefaultBgEffect = BgEffectTide
 )
 
 // BackgroundEffectSpec describes a selectable workspace canvas background effect.
@@ -38,6 +39,7 @@ type BackgroundEffectSpec struct {
 }
 
 var backgroundEffectCatalog = []BackgroundEffectSpec{
+	{ID: BgEffectTide, Label: "Tide", Description: "A ribbon of light on Home that responds to typing"},
 	{
 		ID:          BgEffectWind,
 		Label:       "Wind",
@@ -80,9 +82,11 @@ func BackgroundEffects() []BackgroundEffectSpec {
 
 // NormalizeBackgroundEffect resolves an effect string (case-insensitive) into a
 // canonical background mode ID. BgEffectNone aliases cleanly to BgEffectColor,
-// and empty or unrecognized values default to DefaultBgEffect (BgEffectWind).
+// and empty or unrecognized values default to DefaultBgEffect.
 func NormalizeBackgroundEffect(effect string) string {
 	switch strings.ToLower(strings.TrimSpace(effect)) {
+	case BgEffectTide:
+		return BgEffectTide
 	case BgEffectColor, BgEffectNone:
 		return BgEffectColor
 	case BgEffectWind:

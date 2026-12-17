@@ -193,7 +193,7 @@ func TestSidebarUsageRingPerProvider(t *testing.T) {
 	_, tt, pal, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54), usageLimits("codex", 82, 10))
 	claudeTip, claude := mustUsageIcon(t, tt, claudeIcon)
 	codexTip, codex := mustUsageIcon(t, tt, codexIcon)
-	if claudeTip != "Claude Code · 5h 58% left · 7d 46% left" || codexTip != "Codex · 5h 18% left · 7d 90% left" {
+	if claudeTip != "Claude Code · 7d 46% left · 5h 58% left" || codexTip != "Codex · 7d 90% left · 5h 18% left" {
 		t.Fatalf("tooltips %q, %q", claudeTip, codexTip)
 	}
 	if claude.W != 28 || claude.H != 28 || claude.Y != codex.Y || claude.X+claude.W > codex.X {
@@ -201,7 +201,7 @@ func TestSidebarUsageRingPerProvider(t *testing.T) {
 	}
 	green, amber, red := pal.Tone(theme.ToneSuccess).Solid, pal.Tone(theme.ToneWarning).Solid, pal.Tone(theme.ToneDanger).Solid
 	if !iconHas(tt, claude, green) || iconHas(tt, claude, amber) || iconHas(tt, claude, red) {
-		t.Fatalf("Claude at 42%%/54%% must be green only")
+		t.Fatalf("Claude at 42%%/54%% should have no warning colors")
 	}
 	if !iconHas(tt, codex, amber) || iconHas(tt, codex, red) {
 		t.Fatalf("Codex at 82%% must show amber, not red")
@@ -212,7 +212,7 @@ func TestSidebarUsageRingPerProvider(t *testing.T) {
 	_, tt, pal, _ = usageFooter(t, state.NavBottom, reached, usageLimits("codex", 82, 10))
 	claudeTip, claude = mustUsageIcon(t, tt, claudeIcon)
 	_, codex = mustUsageIcon(t, tt, codexIcon)
-	if claudeTip != "Claude Code · 5h limit reached · 7d 70% left" || !iconHas(tt, claude, pal.Tone(theme.ToneDanger).Solid) {
+	if claudeTip != "Claude Code · 7d 70% left · 5h limit reached" || !iconHas(tt, claude, pal.Tone(theme.ToneDanger).Solid) {
 		t.Fatalf("reached: tooltip %q red=%v", claudeTip, iconHas(tt, claude, pal.Tone(theme.ToneDanger).Solid))
 	}
 	if !iconHas(tt, codex, pal.Tone(theme.ToneWarning).Solid) || iconHas(tt, codex, pal.Tone(theme.ToneDanger).Solid) {
@@ -230,7 +230,7 @@ func TestSidebarUsageFableRingWithoutSessionLimit(t *testing.T) {
 	}
 	_, tt, pal, _ := usageFooter(t, state.NavBottom, claude)
 	tip, btn := mustUsageIcon(t, tt, claudeIcon)
-	if tip != "Claude Code · 7d 46% left · Fable 27% left" {
+	if tip != "Claude Code · Fable 27% left · 7d 46% left" {
 		t.Fatalf("tooltip %q", tip)
 	}
 	// Both arcs start at 12 o'clock; sample each 45° clockwise along it.
@@ -241,11 +241,10 @@ func TestSidebarUsageFableRingWithoutSessionLimit(t *testing.T) {
 		d := radius * float32(math.Sqrt2/2)
 		return img.RGBAAt(int((btn.X+btn.W/2+d)*scale), int((btn.Y+btn.H/2-d)*scale))
 	}
-	green := pal.Tone(theme.ToneSuccess).Solid
-	if px := arcPixel(l.Radii[0]); !near(px, green.R, green.G, green.B) {
-		t.Fatalf("7d ring %v, want green %v", px, green)
+	if px := arcPixel(l.Radii[1]); !near(px, pal.Blue.R, pal.Blue.G, pal.Blue.B) {
+		t.Fatalf("inner weekly ring %v, want blue %v", px, pal.Blue)
 	}
-	if px := arcPixel(l.Radii[1]); !near(px, pal.Complete.R, pal.Complete.G, pal.Complete.B) {
+	if px := arcPixel(l.Radii[0]); !near(px, pal.Complete.R, pal.Complete.G, pal.Complete.B) {
 		t.Fatalf("Fable ring %v, want violet %v", px, pal.Complete)
 	}
 	if iconHas(tt, btn, pal.Tone(theme.ToneWarning).Solid) || iconHas(tt, btn, pal.Tone(theme.ToneDanger).Solid) {
@@ -423,7 +422,7 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 	resetAt := usageNow.Add(30 * time.Second)
 	soon.Windows[0].ResetsAt = &resetAt
 	_, tt, _, frames := usageFooter(t, state.NavBottom, soon)
-	if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != "Claude Code · 5h 4% left · 7d 46% left" {
+	if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != "Claude Code · 7d 46% left · 5h 4% left" {
 		t.Fatalf("before reset: %q", tip)
 	}
 	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(31 * time.Second)))
@@ -432,7 +431,7 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 	if n := frames() - before; n != 1 {
 		t.Fatalf("want one rebuild at the reset 30s out, got %d", n)
 	}
-	if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != "Claude Code · 5h — · 7d 46% left" {
+	if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != "Claude Code · 7d 46% left · 5h —" {
 		t.Fatalf("after reset: %q", tip)
 	}
 	// The next reset is days away: nothing to wake for.
@@ -632,5 +631,25 @@ func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
 	tt.Frame()
 	if _, _, ok := usageIcon(tt, claudeIcon); !ok {
 		t.Fatal("the reconnect's load must show the icon")
+	}
+}
+
+func TestSidebarDockReportsOutermostRing(t *testing.T) {
+	rl := usageLimits("claude", 95, 54)
+	reset := usageNow.Add(24 * time.Hour)
+	rl.Windows = append(rl.Windows, protocol.RateLimitWindow{ID: "seven_day_fable", Kind: protocol.RateLimitWeekly, Scope: "Fable", Label: "Weekly (Fable)", UsedPercent: usagePct(10), ResetsAt: &reset})
+	_, tt, _, _ := usageFooter(t, state.NavDock, rl)
+	if !tt.HasExactText("90%") || tt.HasExactText("46%") || tt.HasExactText("5%") {
+		t.Fatalf("dock should show Fable headroom, got %q", tt.Texts())
+	}
+	if err := tt.Click(claudeIcon); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	fable, fok := tt.Find("Weekly (Fable)")
+	weekly, wok := tt.Find("Weekly")
+	session, sok := tt.Find("Session (5h)")
+	if !fok || !wok || !sok || fable.Y >= weekly.Y || weekly.Y >= session.Y {
+		t.Fatalf("popover should follow ring order: Fable %+v, weekly %+v, session %+v", fable, weekly, session)
 	}
 }

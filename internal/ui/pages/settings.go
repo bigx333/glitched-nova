@@ -239,7 +239,7 @@ func prefSwitch(st *state.AppState, key, label string, get func() bool, set func
 			sig.Set(v)
 		}
 	})
-	return ui.Switch(sig, "").
+	return theme.TideSwitch(sig).
 		Key(key).
 		Label(label).
 		OnChange(func() {
@@ -314,11 +314,11 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 					Style(style.Width(style.Fill), style.Align(style.Center)).
 					Children(func() {
 						ui.Column().Key("settings-container").
-							Style(style.Width(style.Fill), style.MaxWidth(768), style.Gap(theme.Space12)).
+							Style(style.Width(style.Fill), style.MaxWidth(828), style.Gap(theme.Space12), theme.Enter(theme.EnterFade)).
 							Children(func() {
 								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Padding(0, theme.Space4, theme.Space8, theme.Space4)).Children(func() {
 									ui.Column().Style(style.Gap(theme.Space4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-										theme.Heading.Apply(ui.Text(func() string {
+										theme.PageTitle.Apply(ui.Text(func() string {
 											return state.SettingsSectionTitle(activeSection())
 										})).Style(style.TextColor(style.Palette.Text))
 										theme.Body.Apply(ui.Text(func() string {
@@ -379,9 +379,9 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 func settingsSectionSubtitle(section string) string {
 	switch section {
 	case "general":
-		return "Sidebar layout, navigation placement, external editor, submit behavior, and worktree defaults."
+		return "Choose how you navigate, start threads and work with your editor."
 	case "appearance":
-		return "Theme presets, appearance mode, custom theme tokens, code font sizing, and diff layout."
+		return "Set the palette, background and typography for your workspace."
 	case "profile":
 		return "Local author identity used for comments, commits, and local profile metadata."
 	case "notifications":
@@ -430,8 +430,8 @@ func settingRowItem(key, title, desc, keywords string, searchQuery func() string
 	ui.Row().Key("set-row-"+key).
 		Style(
 			style.Width(style.Fill),
-			style.MinHeight(56),
-			style.Padding(theme.Space12, theme.Space16),
+			style.MinHeight(64),
+			style.Padding(theme.Space12, theme.Space16), style.Hover(style.Background(style.Palette.Text.Alpha(.026))),
 			style.Align(style.Center),
 			style.Justify(style.SpaceBetween),
 			style.Gap(theme.Space24),
@@ -443,7 +443,7 @@ func settingRowItem(key, title, desc, keywords string, searchQuery func() string
 			}),
 		).
 		Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 					theme.Label(theme.BodyStrong, title, style.Color{})
 					ui.Show(matched, func() {
@@ -638,7 +638,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 			}
 			return 0
 		})
-		settingRowItem("gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, pal, func() {
+		settingRowItem("gen-sidebar-layout", "Sidebar layout", "Keep Threads and Captains together or give each its own tab.", "sidebar hybrid split captains", q, pal, func() {
 			theme.Segmented(layoutSig, "Hybrid", "Split").
 				Key("set-sb-layout").
 				OnChange(func() {
@@ -652,16 +652,20 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		})
 
 		navSig := prefIntSignal(st, func() int {
+			if st.Sidebar.NavPosition == state.NavDock {
+				return 2
+			}
 			if st.Sidebar.NavPosition == state.NavTop {
 				return 1
 			}
 			return 0
 		})
-		settingRowItem("gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, pal, func() {
-			theme.Segmented(navSig, "Bottom Bar", "Top List").
+		settingRowItem("gen-pages-pos", "Sidebar pages navigation", "Show page shortcuts below your threads or list them above.", "pages top bottom icon bar nav", q, pal, func() {
+			theme.Segmented(navSig, "Bottom Bar", "Top List", "Dock").
 				Key("set-pages-pos").
 				OnChange(func() {
 					st.Preferences.PagesAtTop = navSig.Peek() == 1
+					st.Preferences.PagesDocked = navSig.Peek() == 2
 					persistPrefs(st)
 				})
 		})
@@ -844,6 +848,40 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 		return st.ActiveThemePresetID()
 	}
 
+	setCard("set-display", func() {
+		modeSig := ui.NewSignal(0)
+		ui.Watch(func() string {
+			st.Track(state.DomainTheme)
+			return st.ThemeMode
+		}, func(mode, _ string) {
+			idx := 0
+			switch mode {
+			case "light":
+				idx = 1
+			case "dark":
+				idx = 2
+			}
+			if modeSig.Peek() != idx {
+				modeSig.Set(idx)
+			}
+		})
+		settingRowItem("app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, pal, func() {
+			theme.Segmented(modeSig, "System", "Light", "Dark").
+				Key("set-theme-mode").
+				OnChange(func() {
+					modes := []string{"system", "light", "dark"}
+					st.SetThemeMode(modes[modeSig.Peek()])
+					persistPrefs(st)
+				})
+		})
+
+		settingRowItem("app-motion", "Reduce motion", "Pause animated effects and transitions. macOS settings always apply.", "motion animations accessibility", q, pal, func() {
+			prefSwitch(st, "set-motion", "Reduce motion", func() bool { return st.Preferences.ReduceMotion }, func(v bool) { st.Preferences.ReduceMotion = v })
+		})
+		settingRowItem("app-compact", "Compact timeline", "Reduce the space between messages.", "density spacing", q, pal, func() {
+			prefSwitch(st, "set-compact-timeline", "Compact timeline", func() bool { return st.Preferences.CompactTimeline }, func(v bool) { st.Preferences.CompactTimeline = v })
+		})
+	})
 	// Coordinated Themes preset gallery with implicit Glitched default and folded Custom card
 	setGroupTitle("Themes", func() {
 		ui.Show(func() bool {
@@ -863,8 +901,6 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 	})
 
 	ui.Column().Key("set-themes-card").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
-		theme.Small.Apply(ui.Text("Choose a coordinated canvas, surface, and accent palette, or create a custom theme.")).
-			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Padding(0, theme.Space4))
 
 		ui.Row().Key("set-themes-grid").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
 			for _, tp := range theme.BuiltInPresets {
@@ -885,33 +921,23 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				)
 			}
 
-			// Folded Custom theme option card directly inside the Themes grid
-			isCustomActive := func() bool {
-				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
+		})
+		theme.CardButton("set-theme-custom").Label("Custom").Style(style.Width(style.Fill), style.Radius(theme.PanelRadius), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Gap(theme.Space12)).OnClick(func() {
+			ss.CustomThemeOpen.Set(!ss.CustomThemeOpen.Peek())
+		}).Children(func() {
+			for _, color := range []*ui.Signal[style.Color]{ss.CustomThemeBgCol, ss.CustomThemeSurfaceCol, ss.CustomThemeAccentCol} {
+				ui.Box().Style(style.Width(18), style.Height(18), style.Radius(theme.PillRadius), style.Background(color.Get), style.BorderWidth(theme.HairlineWidth), style.BorderColor(style.Palette.BorderStrong))
 			}
-			customMode := func() string {
-				if ss.CustomThemeMode.Get() == 0 {
-					return "light"
+			theme.Label(theme.BodyStrong, "Custom", style.Color{})
+			theme.Label(theme.Small, "Edit your accent, background and surface colors", style.Palette.TextMuted).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			ui.Show(func() bool { return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") }, func() { theme.TonalChip(theme.ToneAccent, "Active") })
+			ui.DynamicOn(ss.CustomThemeOpen.Get, func(open bool) {
+				icon := "chevron.down"
+				if open {
+					icon = "chevron.up"
 				}
-				return "dark"
-			}
-			customHexPreview := func() string {
-				return nonEmpty(strings.TrimSpace(ss.CustomThemeBackground.Get()), "#111917") + " · " + nonEmpty(strings.TrimSpace(ss.CustomThemeAccent.Get()), "#8b7cf6")
-			}
-			renderSettingsThemeCardDynamic(
-				"custom",
-				"Custom",
-				"Pick your own accent, background, and surface colors.",
-				customHexPreview,
-				customMode,
-				func() style.Color { return parseColorOr(ss.CustomThemeBackground.Get(), pal.Get().Canvas) },
-				func() style.Color { return parseColorOr(ss.CustomThemeSurface.Get(), pal.Get().Surface) },
-				func() style.Color { return parseColorOr(ss.CustomThemeAccent.Get(), pal.Get().Accent) },
-				isCustomActive, pal,
-				func() {
-					ss.CustomThemeOpen.Set(!ss.CustomThemeOpen.Peek())
-				},
-			)
+				theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
+			})
 		})
 
 		// Inline custom theme editor with native color wells.
@@ -1040,34 +1066,8 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 		})
 	})
 
-	setGroupTitle("Appearance & typography", nil)
+	setGroupTitle("Typography & layout", nil)
 	setCard("set-app-card", func() {
-		modeSig := ui.NewSignal(0)
-		ui.Watch(func() string {
-			st.Track(state.DomainTheme)
-			return st.ThemeMode
-		}, func(mode, _ string) {
-			idx := 0
-			switch mode {
-			case "light":
-				idx = 1
-			case "dark":
-				idx = 2
-			}
-			if modeSig.Peek() != idx {
-				modeSig.Set(idx)
-			}
-		})
-		settingRowItem("app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, pal, func() {
-			theme.Segmented(modeSig, "System", "Light", "Dark").
-				Key("set-theme-mode").
-				OnChange(func() {
-					modes := []string{"system", "light", "dark"}
-					st.SetThemeMode(modes[modeSig.Peek()])
-					persistPrefs(st)
-				})
-		})
-
 		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
 		curSizeSig := prefStringSignal(st, func() string {
 			return fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
@@ -1103,8 +1103,9 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				})
 		})
 
-		// Unified Background mode selector (Wind default, Color, Aurora, Dot Grid, Starfield, Image)
+		// Unified Background mode selector (Tide default, Wind, Color, Aurora, Dot Grid, Starfield, Image)
 		bgModes := []string{
+			theme.BgEffectTide,
 			theme.BgEffectWind,
 			theme.BgEffectColor,
 			theme.BgEffectAurora,
@@ -1131,7 +1132,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 
 		bgMatched := func() bool {
 			query := q()
-			return query != "" && matchesQuery(query, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
+			return query != "" && matchesQuery(query, "Background", "tide wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
 		}
 		bgImgSig := prefStringSignal(st, func() string { return st.Preferences.BackgroundImage })
 
@@ -1159,7 +1160,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						theme.Small.Apply(ui.Text("Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.")).
 							Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
 					})
-					theme.Segmented(bgSig, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
+					theme.Segmented(bgSig, "Tide", "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
 						Key("set-bg-mode").
 						Label("Background mode").
 						OnChange(func() {
@@ -1243,29 +1244,13 @@ func renderSettingsThemeCard(
 	pal *ui.Memo[theme.Palette],
 	onClick func(),
 ) {
-	renderSettingsThemeCardDynamic(
-		id, name, tagline,
-		func() string { return hexPreview },
-		func() string { return appearance },
-		bgCol, surfCol, accCol,
-		isActive, pal, onClick,
-	)
-}
-
-func renderSettingsThemeCardDynamic(
-	id, name, tagline string,
-	hexPreview, appearance func() string,
-	bgCol, surfCol, accCol func() style.Color,
-	isActive func() bool,
-	pal *ui.Memo[theme.Palette],
-	onClick func(),
-) {
+	hover := ui.NewSignal(false)
 	card := theme.CardButton("set-theme-"+id).
 		Style(
 			style.Direction(style.Vertical),
 			style.Grow(1),
-			style.Basis(220),
-			style.MaxWidth(248),
+			style.Basis(236),
+			style.MaxWidth(268), style.Radius(theme.PanelRadius),
 			style.Padding(theme.Space6, theme.Space6, theme.Space8, theme.Space6),
 			style.Gap(theme.Space8),
 			style.Dynamic(func() style.Attr {
@@ -1273,106 +1258,49 @@ func renderSettingsThemeCardDynamic(
 					acc := pal.Get().Accent
 					return style.Of(
 						style.BorderColor(acc),
-						style.Shadow([]style.BoxShadow{{X: 0, Y: 0, Blur: 0, Spread: 3, Color: acc.Alpha(0.18)}}),
+						style.Shadow([]style.BoxShadow{{X: 0, Y: 0, Blur: 0, Spread: 2, Color: acc.Alpha(0.14)}}),
 					)
 				}
 				return style.Attr{}
 			}),
 		).
-		Label(name)
+		Label(name).Tooltip(tagline + " · " + hexPreview).OnHover(hover.Set)
 	card.OnClick(onClick)
 	card.Children(func() {
-		themeMiniature(appearance, bgCol, surfCol, accCol)
-		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2), style.Padding(0, theme.Space4)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
-				theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.SingleLine(true))
-				theme.Small.Apply(ui.Text(func() string {
-					if appearance() == "light" {
-						return "light"
-					}
-					return "dark"
-				})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-			})
-			if tagline != "" {
-				theme.Small.Apply(ui.Text(tagline)).
-					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxLines(2))
+		mp := ui.NewMemo(func() theme.Palette {
+			acc := accCol()
+			base := theme.DarkPalette(acc)
+			if appearance == "light" {
+				base = theme.LightPalette(acc)
 			}
+			return theme.ApplyPaletteOverrides(base, theme.Overrides{Accent: acc, Background: bgCol(), Surface: surfCol()})
 		})
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
-			theme.Small.Apply(ui.Text(hexPreview)).
-				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.Font("monospace"), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			ui.Show(isActive, func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
-					theme.Icon("checkmark.circle.fill", theme.IconControl, style.Palette.Accent)
-					theme.SmallStrong.Apply(ui.Text("Active")).
-						Style(style.TextColor(func() style.Color { return pal.Get().AccentInk }), style.SingleLine(true))
-				})
-			})
-		})
-	})
-}
-
-// themeMiniature draws a small window in a preset's own palette: chrome with
-// a sidebar, the panel above it, a card with a line of text and the accent.
-func themeMiniature(appearance func() string, bgCol, surfCol, accCol func() style.Color) {
-	mp := ui.NewMemo(func() theme.Palette {
-		acc := accCol()
-		base := theme.DarkPalette(acc)
-		if appearance() == "light" {
-			base = theme.LightPalette(acc)
-		}
-		return theme.ApplyPaletteOverrides(base, theme.Overrides{Accent: acc, Background: bgCol(), Surface: surfCol()})
-	})
-	ui.Row().
-		Style(
-			style.Width(style.Fill),
-			style.Height(64),
-			style.Padding(theme.Space6),
-			style.Gap(theme.Space6),
-			style.Radius(theme.RowRadius),
-			style.Background(func() style.Color { return mp.Get().Chrome }),
-			style.BorderWidth(theme.HairlineWidth),
-			style.BorderColor(func() style.Color { return mp.Get().Border }),
-			style.Overflow(style.Clip),
-		).
-		Children(func() {
-			ui.Column().Style(style.Width(26), style.Gap(theme.Space4), style.Padding(theme.Space4, theme.Space2)).Children(func() {
-				ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(func() style.Color { return mp.Get().Accent }))
-				for _, w := range []float32{18, 14, 20} {
-					ui.Box().Style(style.Width(w), style.Height(4), style.Radius(2), style.Background(func() style.Color { return mp.Get().TextFaint.Alpha(0.6) }))
+		sample := ui.Box().Style(style.Width(style.Fill), style.Height(72), style.Radius(theme.CardRadius), style.Background(func() style.Color { return mp.Get().Canvas })).PassThrough(true)
+		ui.Effect(func() { _ = mp.Get(); _ = hover.Get(); _ = isActive(); sample.Repaint() })
+		sample.Draw(func(p *ui.Painter, r ui.Rect) {
+			colors := mp.Peek()
+			p.Clip(r, theme.CardRadius, func() {
+				theme.DrawGlowDot(p, r.X+r.W*.24, r.Y, r.W*.48, colors.Accent, .31)
+				p.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 6, W: r.W * .21, H: r.H - 12}, colors.Card.Alpha(.8), theme.ControlRadius)
+				for i := range 6 {
+					col := colors.TextMuted.Alpha(.38)
+					if i == 0 {
+						col = colors.Accent
+					}
+					p.Fill(ui.Rect{X: r.X + 13, Y: r.Y + 13 + float32(i)*8, W: r.W * (.10 + .026*float32((i+1)%3)), H: 3}, col, 1.5)
 				}
+				theme.TideTrace(p, ui.Rect{X: r.X + r.W*.26, Y: r.Y + 5, W: r.W * .73, H: r.H - 26}, colors, hover.Peek() || ui.Untrack(isActive), false)
+				bar := ui.Rect{X: r.X + r.W*.34, Y: r.Y + r.H - 21, W: r.W * .58, H: 14}
+				p.Fill(bar, colors.Card.Mix(colors.Text, .08), 6)
+				p.Fill(ui.Rect{X: bar.X + 5, Y: bar.Y + 5, W: bar.W * .31, H: 3}, colors.TextMuted.Alpha(.45), 1.5)
+				p.Fill(ui.Rect{X: bar.X + bar.W - 11, Y: bar.Y + 3, W: 8, H: 8}, colors.Accent, 4)
 			})
-			ui.Column().
-				Style(
-					style.Grow(1),
-					style.Padding(theme.Space6, theme.Space8),
-					style.Gap(theme.Space4),
-					style.Radius(theme.ControlRadius),
-					style.Background(func() style.Color { return mp.Get().Panel }),
-					style.BorderWidth(theme.HairlineWidth),
-					style.BorderColor(func() style.Color { return mp.Get().PanelBorder }),
-				).
-				Children(func() {
-					theme.SmallStrong.Apply(ui.Text("Aa")).Style(style.TextColor(func() style.Color { return mp.Get().Text }), style.SingleLine(true))
-					ui.Row().
-						Style(
-							style.Width(style.Fill),
-							style.Height(18),
-							style.Padding(0, theme.Space6),
-							style.Gap(theme.Space6),
-							style.Align(style.Center),
-							style.Radius(theme.KbdRadius),
-							style.Background(func() style.Color { return mp.Get().Card }),
-							style.BorderWidth(theme.HairlineWidth),
-							style.BorderColor(func() style.Color { return mp.Get().Border }),
-						).
-						Children(func() {
-							ui.Box().Style(style.Width(40), style.Height(4), style.Radius(2), style.Background(func() style.Color { return mp.Get().TextMuted.Alpha(0.7) }))
-							ui.Box().Style(style.Grow(1))
-							ui.Box().Style(style.Width(18), style.Height(10), style.Radius(theme.PillRadius), style.Background(func() style.Color { return mp.Get().Accent }))
-						})
-				})
 		})
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(theme.Space4, theme.Space6), style.Gap(theme.Space6)).Children(func() {
+			theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
+			ui.Show(isActive, func() { theme.TonalChip(theme.ToneAccent, "Active") }, func() { theme.Label(theme.Small, appearance, style.Palette.TextMuted) })
+		})
+	})
 }
 
 // --- 3. Profile ---

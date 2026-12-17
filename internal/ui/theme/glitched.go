@@ -190,14 +190,19 @@ func glowAngle(now time.Time) float32 {
 // roundedRectPath outlines r, rounded by radius, inset by in on every side,
 // so a stroke in+in wide covers the band a border that wide would.
 func roundedRectPath(r ui.Rect, radius, in float32) *ui.Path {
+	path := new(ui.Path)
+	appendRoundedRect(path, r, radius, in)
+	return path
+}
+
+func appendRoundedRect(path *ui.Path, r ui.Rect, radius, in float32) {
 	x0, y0, x1, y1 := r.X+in, r.Y+in, r.X+r.W-in, r.Y+r.H-in
 	if x1 <= x0 || y1 <= y0 {
-		return new(ui.Path)
+		return
 	}
 	rad := max(min(max(radius-in, 0), (x1-x0)/2, (y1-y0)/2), 0)
 	const kappa = 0.5523 // cubic Bézier control distance for a quarter circle
 	d := rad * (1 - kappa)
-	path := new(ui.Path)
 	path.MoveTo(x0+rad, y0).
 		LineTo(x1-rad, y0).
 		CubeTo(x1-d, y0, x1, y0+d, x1, y0+rad).
@@ -208,7 +213,6 @@ func roundedRectPath(r ui.Rect, radius, in float32) *ui.Path {
 		LineTo(x0, y0+rad).
 		CubeTo(x0, y0+d, x0+d, y0, x0+rad, y0).
 		Close()
-	return path
 }
 
 // ShimmerText renders a single-line label with Glitched's sweeping highlight
@@ -234,7 +238,7 @@ func ShimmerText(text string, size float32, base, shine s.Color) ui.Element {
 		layout := p.ShapeText(shown, s.FontSize(size), 0)
 		y := r.Y + (r.H-layout.Height)/2
 		prog, uTime, uBase, uShine := loadShimmerShader()
-		if !p.Accelerated() || prog == nil {
+		if !p.Accelerated() || prog == nil || p.Preferences().ReduceMotion {
 			p.Text(layout, r.X, y, bCol)
 			return
 		}
@@ -244,7 +248,7 @@ func ShimmerText(text string, size float32, base, shine s.Color) ui.Element {
 			Color(uBase, bCol).
 			Color(uShine, sCol)
 		prog.Text(p, r.X, y, shown, size, shader.Options{Values: vals})
-		p.AnimationFrame()
+		p.AnimationFrameRate(24)
 	})
 	return box
 }

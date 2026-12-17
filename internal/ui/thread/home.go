@@ -79,7 +79,7 @@ func newHomeComposerState(st *state.AppState) *composerState {
 //   - a Display greeting and one line that states where the thread will run
 //   - the hero composer (MinHeight 156)
 //   - the Host / Project / Worktree / Branch row under the card
-//   - with a project: up to four starters and "Jump back in"; without one:
+//   - with a project: starters and, when the sidebar is hidden, recent threads. Otherwise:
 //     the setup checklist
 func HomeView(st *state.AppState) ui.Element {
 	c := ui.Current()
@@ -92,14 +92,14 @@ func HomeView(st *state.AppState) ui.Element {
 	}
 	canvasBgFn := func() s.Color {
 		st.Track(state.DomainTheme)
-		if st.HasCanvasBackground() {
+		if st.HasCanvasBackground() || st.IsTideBackground() {
 			return s.Color{}
 		}
 		return pFn().Canvas
 	}
 
-	root := ui.Box().Key("nova-home-root").
-		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasBgFn), s.Overflow(s.Clip))
+	root := ui.Row().Key("nova-home-root").
+		Style(s.Grow(1), s.Gap(theme.Space8), s.Width(s.Fill), s.Height(s.Fill), s.Background(canvasBgFn), s.Overflow(s.Clip))
 
 	cs := newHomeComposerState(st)
 	postMountAnnotations(c, st, cs, "")
@@ -161,41 +161,61 @@ func HomeView(st *state.AppState) ui.Element {
 	})
 
 	root.Children(func() {
-		winSize := c.Size()
+		size := root.Size()
+		tide := func() bool {
+			st.Track(state.DomainTheme, state.DomainData)
+			return st.IsTideBackground()
+		}
+		ui.Watch(cs.Draft.Get, func(next, prev string) {
+			if next != prev && next != "" && !c.Preferences().ReduceMotion && tide() {
+				cs.light.Pulse(c.Now())
+			}
+		})
 		// Drawn last, over the whole view.
 		defer renderThreadDropOverlay("home-link-drop", cs, pFn)
 
 		ui.ScrollView().Key("nova-home-scroll").
-			Style(s.Width(s.Fill), s.Height(s.Fill)).
+			Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill),
+				s.Dynamic(func() s.Attr {
+					if !tide() {
+						return s.Attr{}
+					}
+					p := pFn()
+					return s.Of(s.Radius(theme.PanelRadius), s.Background(p.Canvas), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Border))
+				})).
 			Children(func() {
-				// Centered hero column lifted slightly above vertical center.
 				centerCol := ui.Column().Key("nova-home-center").
 					Style(
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Padding(theme.Space32, theme.Space24, 96, theme.Space24),
+						s.Padding(0, 0, theme.Space32, 0),
 						s.MinHeight(func() s.Length {
-							if heroMinH := max(winSize.Get().Height-86, 0); heroMinH > 0 {
-								return s.Length(heroMinH)
+							if heroMinH := size.Get().Height; heroMinH > 0 {
+								return s.Length(heroMinH - 2*theme.HairlineWidth)
 							}
 							return s.Percent(100)
 						}),
 					)
 				centerCol.Children(func() {
+					ui.Show(tide, func() {
+						ui.Box().Key("home-tide").PassThrough(true).Style(s.Width(s.Fill), s.Height(func() float32 {
+							h := size.Get().Height
+							st.Track(state.DomainData, state.DomainThreads)
+							if len(st.ProjectsForHost(cs.HostID.Get())) == 0 {
+								h -= 136
+							}
+							return min(max(h-448, 132), 420)
+						}), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) { cs.light.PaintSheet(p, r, ui.Untrack(pFn)) })
+					})
 					ui.Column().Key("nova-home-hero").
-						Style(s.Width(s.Fill), s.MaxWidth(712)).
+						Style(s.Width(s.Fill), s.MaxWidth(768), s.Padding(0, theme.Space24), s.When(tide, s.Margin(-theme.Space24, 0, 0, 0))).
 						Children(func() {
 							ui.Column().Key("nova-home-greeting").
 								Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(0, 0, theme.Space24, 0)).
 								Children(func() {
-									theme.Display.Apply(ui.Text("What should we build?")).
+									theme.Display.Apply(ui.Text("What should we build?")).Style(s.FontSize(func() float32 { return min(theme.Display.Spec().Size, max(21, (size.Get().Width-54)/11)) })).
 										Style(s.TextColor(func() s.Color { return pFn().Text }), s.SingleLine(true))
-									theme.Body.Apply(ui.Text(func() string {
-										st.Track(state.DomainData, state.DomainThreads)
-										cs.BranchRev.Get()
-										return homeTargetLine(st, cs)
-									})).Style(s.TextColor(func() s.Color { return pFn().TextSecondary }), s.SingleLine(true))
 								})
 
 							renderComposer(st, cs, composerOptions{
@@ -209,8 +229,9 @@ func HomeView(st *state.AppState) ui.Element {
 								},
 							})
 
-							// Env row under the card: Host, Project, Worktree, Branch.
+							// Keep the project, worktree and branch together, opposite the host.
 							renderHomeControlBar(st, cs, "home")
+							homeWorkspaceHint(st, cs)
 
 							ui.Column().Key("nova-home-below").
 								Style(s.Width(s.Fill), s.Gap(theme.Space24), s.Padding(theme.Space24, 0, 0, 0)).
@@ -223,12 +244,17 @@ func HomeView(st *state.AppState) ui.Element {
 											return
 										}
 										renderHomeStarters(cs, homeStarters(st, homeActiveProject(st, cs)))
-										renderHomeJumpBackIn(st, homeRecentThreads(st, 3))
+										st.Track(state.DomainSidebar)
+										if !st.Sidebar.Open {
+											renderHomeJumpBackIn(st, homeRecentThreads(st, 3))
+										}
+
 									})
 								})
 						})
 				})
 			})
+		renderProjectOverview(st, cs, size)
 	})
 
 	return root
@@ -693,110 +719,6 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 	}
 	bar.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2), s.Wrap(true)).Children(func() {
-			// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
-			ui.Show(func() bool { return snapFn().showHostSelector }, func() {
-				hostIconKeyFn := func() string {
-					s := snapFn()
-					hostIcon := "laptopcomputer"
-					if pid, ok := state.ParseCloudProviderHostID(s.hostID); ok {
-						hostIcon = state.SandboxProviderIcon(pid)
-					} else if h, ok := st.HostByID(s.hostID); ok && h.Kind == protocol.HostKindSandbox {
-						if h.Sandbox != nil {
-							hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
-						} else {
-							hostIcon = "cloud"
-						}
-					} else if st.IsRemoteHub() && !st.IsRemoteHost(s.hostID) {
-						hostIcon = "server.rack"
-					}
-					return hostIcon
-				}
-				ui.DynamicOn(hostIconKeyFn, func(hostIcon string) {
-					hostBtn := envControl(
-						keyPrefix+"-host-btn",
-						hostIcon,
-						func() string { return truncateLabel(st.HostDisplayName(snapFn().hostID), 18) },
-						func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
-						func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
-						true,
-					)
-					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
-						curHost := cs.HostID.Peek()
-						localName := st.HostDisplayName("")
-						localSub := "This computer"
-						if st.IsRemoteHub() {
-							localSub = "Active VPS hub"
-						}
-						m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
-							selectHomeHost(st, cs, "")
-						})
-
-						configured := st.ConfiguredSandboxProviders()
-						var localSandboxes, cloudSandboxes []protocol.SandboxProviderInfo
-						for _, sp := range configured {
-							if state.SandboxProviderIsLocal(sp.ID) {
-								localSandboxes = append(localSandboxes, sp)
-							} else {
-								cloudSandboxes = append(cloudSandboxes, sp)
-							}
-						}
-						for _, sp := range localSandboxes {
-							cloudID := state.CloudProviderHostID(sp.ID)
-							m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(curHost == cloudID).OnClick(func() {
-								selectHomeHost(st, cs, cloudID)
-							})
-						}
-						if len(cloudSandboxes) == 1 {
-							sp := cloudSandboxes[0]
-							cloudID := state.CloudProviderHostID(sp.ID)
-							m.Item("Cloud").Subtitle("New " + state.SandboxProviderShortName(sp.ID) + " sandbox").Radio(curHost == cloudID).OnClick(func() {
-								selectHomeHost(st, cs, cloudID)
-							})
-						} else if len(cloudSandboxes) > 1 {
-							m.Separator()
-							m.Item("Cloud").Disabled(true)
-							for _, sp := range cloudSandboxes {
-								cloudID := state.CloudProviderHostID(sp.ID)
-								m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(curHost == cloudID).OnClick(func() {
-									selectHomeHost(st, cs, cloudID)
-								})
-							}
-						}
-
-						var machines []protocol.Host
-						for _, h := range st.Hosts {
-							if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-								continue
-							}
-							machines = append(machines, h)
-						}
-
-						if len(machines) > 0 {
-							m.Separator()
-							m.Item("Remote machines").Disabled(true)
-							for _, h := range machines {
-								host := h
-								name := host.Name
-								if name == "" {
-									name = host.ID
-								}
-								m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(curHost == host.ID).OnClick(func() {
-									selectHomeHost(st, cs, host.ID)
-								})
-							}
-						}
-
-						m.Separator()
-						m.Item("Manage Sandboxes").OnClick(func() {
-							st.CloseNewCaptainModal()
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-						})
-					}, ui.PopoverMenuButtonOptions{
-						Placement: ui.Placement{Side: ui.SideBottom, Align: s.Start},
-					})
-				})
-			})
-
 			// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
 			projBtn := envControl(
 				keyPrefix+"-proj-btn",
@@ -900,13 +822,114 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 					renderHomeWorkspaceSelect(st, cs, keyPrefix, snapFn)
 				}
 			})
+			ui.Show(func() bool { return snapFn().hasProject }, func() {
+				renderHomeBranchControl(cs, keyPrefix, snapFn)
+			})
+		})
+		// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
+		ui.Show(func() bool { return snapFn().showHostSelector }, func() {
+			hostIconKeyFn := func() string {
+				s := snapFn()
+				hostIcon := "laptopcomputer"
+				if pid, ok := state.ParseCloudProviderHostID(s.hostID); ok {
+					hostIcon = state.SandboxProviderIcon(pid)
+				} else if h, ok := st.HostByID(s.hostID); ok && h.Kind == protocol.HostKindSandbox {
+					if h.Sandbox != nil {
+						hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
+					} else {
+						hostIcon = "cloud"
+					}
+				} else if st.IsRemoteHub() && !st.IsRemoteHost(s.hostID) {
+					hostIcon = "server.rack"
+				}
+				return hostIcon
+			}
+			ui.DynamicOn(hostIconKeyFn, func(hostIcon string) {
+				hostBtn := envControl(
+					keyPrefix+"-host-btn",
+					hostIcon,
+					func() string { return truncateLabel(st.HostDisplayName(snapFn().hostID), 18) },
+					func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
+					func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
+					true,
+				)
+				hostBtn.PopoverMenuButton(func(m *ui.Menu) {
+					curHost := cs.HostID.Peek()
+					localName := st.HostDisplayName("")
+					localSub := "This computer"
+					if st.IsRemoteHub() {
+						localSub = "Active VPS hub"
+					}
+					m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
+						selectHomeHost(st, cs, "")
+					})
+
+					configured := st.ConfiguredSandboxProviders()
+					var localSandboxes, cloudSandboxes []protocol.SandboxProviderInfo
+					for _, sp := range configured {
+						if state.SandboxProviderIsLocal(sp.ID) {
+							localSandboxes = append(localSandboxes, sp)
+						} else {
+							cloudSandboxes = append(cloudSandboxes, sp)
+						}
+					}
+					for _, sp := range localSandboxes {
+						cloudID := state.CloudProviderHostID(sp.ID)
+						m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(curHost == cloudID).OnClick(func() {
+							selectHomeHost(st, cs, cloudID)
+						})
+					}
+					if len(cloudSandboxes) == 1 {
+						sp := cloudSandboxes[0]
+						cloudID := state.CloudProviderHostID(sp.ID)
+						m.Item("Cloud").Subtitle("New " + state.SandboxProviderShortName(sp.ID) + " sandbox").Radio(curHost == cloudID).OnClick(func() {
+							selectHomeHost(st, cs, cloudID)
+						})
+					} else if len(cloudSandboxes) > 1 {
+						m.Separator()
+						m.Item("Cloud").Disabled(true)
+						for _, sp := range cloudSandboxes {
+							cloudID := state.CloudProviderHostID(sp.ID)
+							m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(curHost == cloudID).OnClick(func() {
+								selectHomeHost(st, cs, cloudID)
+							})
+						}
+					}
+
+					var machines []protocol.Host
+					for _, h := range st.Hosts {
+						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+							continue
+						}
+						machines = append(machines, h)
+					}
+
+					if len(machines) > 0 {
+						m.Separator()
+						m.Item("Remote machines").Disabled(true)
+						for _, h := range machines {
+							host := h
+							name := host.Name
+							if name == "" {
+								name = host.ID
+							}
+							m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(curHost == host.ID).OnClick(func() {
+								selectHomeHost(st, cs, host.ID)
+							})
+						}
+					}
+
+					m.Separator()
+					m.Item("Manage Sandboxes").OnClick(func() {
+						st.CloseNewCaptainModal()
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+					})
+				}, ui.PopoverMenuButtonOptions{
+					Placement: ui.Placement{Side: ui.SideBottom, Align: s.Start},
+				})
+			})
 		})
 
-		// 3. Branch, right-aligned: a base-branch picker for new worktrees
-		// and sandboxes, or the branch already checked out, read-only.
-		ui.Show(func() bool { return snapFn().hasProject }, func() {
-			renderHomeBranchControl(cs, keyPrefix, snapFn)
-		})
 	})
 
 	ui.Show(func() bool {
@@ -1401,5 +1424,70 @@ func runHomeThreadLaunch(st *state.AppState, pendingID string, snap homeLaunchSn
 			st.Touch(state.DomainData)
 		}
 		st.CompletePendingLaunch(pendingID, created)
+	})
+}
+
+// Keep the full launch description available without repeating each picker.
+func homeWorkspaceHint(st *state.AppState, cs *composerState) {
+	c := ui.Current()
+	type hint struct {
+		line, after, detail string
+		fork                bool
+	}
+	ui.DynamicOn(func() hint {
+		st.Track(state.DomainData, state.DomainThreads)
+		cs.BranchRev.Get()
+		h := hint{detail: homeTargetLine(st, cs)}
+		branch := currentHomeBranchState(st, cs)
+		switch {
+		case homeActiveProject(st, cs) == nil:
+			h.line, h.after = "Scratch workspace.", "Nothing to accidentally push."
+		case st.IsCloudProviderHost(cs.HostID.Get()):
+			h.line = h.detail
+		case branch.Base:
+			h.line, h.after, h.fork = "Changes stay in a new worktree.", truncateLabel(branch.Branch, 24)+" suspects nothing.", true
+		case cs.RunOn.Get() == "existing_worktree":
+			h.line, h.after = "Using the existing worktree.", "Previous decisions included."
+		case branch.Branch != "":
+			h.line, h.after = "Editing "+truncateLabel(branch.Branch, 24)+" directly.", "A vote of confidence."
+		default:
+			h.line = h.detail
+		}
+		return h
+	}, func(h hint) {
+		ui.Row().Key("home-workspace-hint").Tooltip(h.detail).Style(s.Width(s.Fill), s.Justify(s.Center), s.Align(s.Center), s.Gap(theme.Space6), s.Margin(theme.Space16, 0, 0, 0), s.Wrap(true)).Children(func() {
+			theme.Label(theme.Small, h.line, s.Palette.TextMuted).Style(s.SingleLine(true))
+			if h.after == "" {
+				return
+			}
+			born := c.Now()
+			if h.fork {
+				ui.Box().Style(s.Width(36), s.Height(20)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+					pal := ui.Untrack(theme.Current)
+					k := float32(1)
+					if !p.Preferences().ReduceMotion && p.Accelerated() {
+						k = min(1, max(0, float32(p.Now().Sub(born).Seconds())*1.65))
+						if k < 1 {
+							p.AnimationFrameRate(30)
+						}
+					}
+					p.Line(r.X+2, r.Y+14, r.X+34, r.Y+14, 1.25, pal.TextFaint)
+					var fork ui.Path
+					fork.MoveTo(r.X+8, r.Y+14).CubeTo(r.X+18, r.Y+14, r.X+12, r.Y+5, r.X+24, r.Y+5).LineTo(r.X+32, r.Y+5).Trim(0, k)
+					p.StrokePath(&fork, 1.5, pal.AccentInk)
+					for _, pt := range []ui.Point{{X: 8, Y: 14}, {X: 32, Y: 5}} {
+						if pt.Y == 5 && k < .97 {
+							continue
+						}
+						p.Fill(ui.Rect{X: r.X + pt.X - 2.25, Y: r.Y + pt.Y - 2.25, W: 4.5, H: 4.5}, pal.AccentInk, 2.25)
+					}
+				})
+			}
+			line := theme.Label(theme.Small, h.after, s.Palette.TextMuted).Style(s.SingleLine(true))
+			if !ui.Untrack(c.Preferences).ReduceMotion {
+				opacity := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 550 * time.Millisecond, Value: 0}, {At: 840 * time.Millisecond, Value: 1, Ease: theme.EaseOut}}, ui.KeyframeOptions{})
+				line.Style(ui.LiveOpacity(opacity), s.Y(func() float32 { return (1 - opacity.Get()) * 3 }))
+			}
+		})
 	})
 }

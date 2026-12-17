@@ -239,7 +239,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 
 	btnHover := ui.NewSignal(false)
 	btn := theme.ButtonFrame(keyPrefix+"-model-picker", theme.ButtonGhost, theme.SizeDefault, false).
-		Style(
+		Style(style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return pFn().Accent.Mix(pFn().Blue, .42).Alpha(.52) }), style.Background(func() style.Color { return pFn().Panel.Alpha(.44) }), style.Shrink(1), style.MinWidth(0),
 			style.Padding(0, theme.Space8),
 			style.Gap(theme.Space6),
 			style.Dynamic(func() style.Attr {
@@ -296,7 +296,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 			theme.ProviderTile(prov, 18)
 		})
 		theme.BodyStrong.Apply(ui.Text(func() string { return snapFn().label })).
-			Style(style.TextColor(fgFn), style.SingleLine(true))
+			Style(style.TextColor(fgFn), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		ui.Dynamic(func() {
 			s := snapFn()
 			if s.effPill != "" {

@@ -46,12 +46,14 @@ type NavPosition string
 const (
 	NavBottom NavPosition = "bottom"
 	NavTop    NavPosition = "top"
+	NavDock   NavPosition = "dock"
 )
 
 // ThreadGrouping controls how SidebarThreads groups items.
 type ThreadGrouping string
 
 const (
+	GroupStatusProjects ThreadGrouping = "status-projects"
 	GroupFlat     ThreadGrouping = "flat"
 	GroupProjects ThreadGrouping = "projects"
 	GroupFolders  ThreadGrouping = "folders"
@@ -69,7 +71,7 @@ type NavPage struct {
 // DefaultNavPages returns Nova's 6 configurable sidebar navigation pages.
 func DefaultNavPages() []NavPage {
 	return []NavPage{
-		{ID: "new", Route: RouteNew, Label: "New thread", Icon: "square.and.pencil", Visible: true},
+		{ID: "new", Route: RouteNew, Label: "New thread", Icon: "square.and.pencil", Visible: false},
 		{ID: "threads", Route: RouteThreads, Label: "Threads", Icon: "tray.full", Visible: true},
 		{ID: "issues", Route: RouteIssues, Label: "Issues", Icon: "circle.inset.filled", Visible: true},
 		{ID: "pulls", Route: RoutePulls, Label: "Pull requests", Icon: "arrow.triangle.pull", Visible: true},
@@ -80,6 +82,8 @@ func DefaultNavPages() []NavPage {
 
 // SidebarState holds all persistent left-sidebar layout and filter state.
 type SidebarState struct {
+	HomeInspectorAvailable bool
+	HomeInspectorHidden    bool
 	Open                  bool
 	Width                 float32
 	Mode                  SidebarMode
@@ -139,7 +143,17 @@ const (
 )
 
 // Toast is one transient notification displayed in the bottom-right toast stack.
+type ToastEffect uint8
+
+const (
+	ToastPlain ToastEffect = iota
+	ToastStamp
+	ToastSleep
+)
+
 type Toast struct {
+	Effect      ToastEffect
+	Beats       [3]string // optional, timed detail below the notification
 	ID          string
 	Kind        ToastKind
 	Title       string
@@ -247,6 +261,10 @@ type AppState struct {
 
 	winMu sync.RWMutex
 	win   *mygo.Window
+
+	// todoSaves and triageSaves hold each thread's save in flight (todos.go, triage.go).
+	todoSaves   map[string]*todoSave
+	triageSaves map[string]*triageSave
 
 	sigMu       sync.Mutex
 	revSig      *ui.Signal[uint64]
@@ -425,6 +443,8 @@ type AppState struct {
 	// the whole chat column's elements, whose boxes it may follow. Wiring,
 	// kept across hub switches.
 	ChatOverlay func(threadID string, timeline, chat ui.Element)
+	// ThreadActions mounts the shell’s snooze and settle controls in chat.
+	ThreadActions func(threadID string, wide func() bool)
 	// BrowserToggle, when set, is what threadID's header browser toggle
 	// does, and the toggle; read in a binding, it follows what changes it.
 	// Wiring, kept across hub switches.
@@ -1710,25 +1730,34 @@ const maxToasts = 5
 
 // PushToast adds a toast to the bottom-right stack (keeping up to 5 visible).
 func (s *AppState) PushToast(kind ToastKind, title, body string) string {
-	return s.pushToast(kind, title, body, "", nil, 4500*time.Millisecond)
+	return s.pushToast(kind, title, body, "", nil, 4500*time.Millisecond, ToastPlain)
+}
+
+// PushToastSequence keeps the action visible while its detail changes.
+func (s *AppState) PushToastSequence(kind ToastKind, title, body string, beats ...string) {
+	s.PushToastEffect(kind, ToastPlain, title, body, beats...)
+}
+
+func (s *AppState) PushToastEffect(kind ToastKind, effect ToastEffect, title, body string, beats ...string) string {
+	return s.pushToast(kind, title, body, "", nil, 3150*time.Millisecond, effect, beats...)
 }
 
 // PushToastAction pushes a toast with an inline action button (e.g. "Undo")
 // that stays visible longer than a plain toast.
 func (s *AppState) PushToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
-	return s.pushToast(kind, title, body, actionLabel, onAction, 8*time.Second)
+	return s.pushToast(kind, title, body, actionLabel, onAction, 8*time.Second, ToastPlain)
 }
 
 // PushStickyToastAction pushes an action toast that stays until the user acts
 // on it or dismisses it, for recovery paths that must not expire. Sticky
 // toasts are never evicted by the stack cap.
 func (s *AppState) PushStickyToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
-	return s.pushToast(kind, title, body, actionLabel, onAction, 0)
+	return s.pushToast(kind, title, body, actionLabel, onAction, 0, ToastPlain)
 }
 
 // pushToast appends a toast; ttl 0 makes it sticky (no expiry). When the stack
 // exceeds maxToasts, the oldest non-sticky toasts are evicted first.
-func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, onAction func(), ttl time.Duration) string {
+func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, onAction func(), ttl time.Duration, effect ToastEffect, beats ...string) string {
 	if kind == "" {
 		kind = ToastInfo
 	}
@@ -1742,6 +1771,8 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 		OnAction:    onAction,
 		CreatedAt:   now,
 	}
+	t.Effect = effect
+	copy(t.Beats[:], beats)
 	if ttl > 0 {
 		t.ExpiresAt = now.Add(ttl)
 	}
@@ -3076,6 +3107,8 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 		s.Sidebar.Mode = SidebarHybrid
 	}
 	switch prefs.SidebarGroup {
+	case string(GroupStatusProjects):
+		s.Sidebar.ThreadGrouping = GroupStatusProjects
 	case string(GroupProjects):
 		s.Sidebar.ThreadGrouping = GroupProjects
 	case string(GroupFolders):
@@ -3085,6 +3118,8 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 	}
 	if prefs.PagesAtTop {
 		s.Sidebar.NavPosition = NavTop
+	} else if prefs.PagesDocked {
+		s.Sidebar.NavPosition = NavDock
 	} else {
 		s.Sidebar.NavPosition = NavBottom
 	}
@@ -3119,7 +3154,7 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 }
 
 // ActiveBackgroundMode returns the normalized workspace canvas background mode,
-// defaulting to theme.BgEffectWind ("wind") whenever unset.
+// defaulting to Tide whenever unset.
 func (s *AppState) ActiveBackgroundMode() string {
 	if s == nil {
 		return theme.DefaultBgEffect
@@ -3128,9 +3163,16 @@ func (s *AppState) ActiveBackgroundMode() string {
 }
 
 // HasCanvasBackground reports whether a visual background overlay (wind, image,
-// aurora, dots, or stars) is active behind Home and Chat views.
+// aurora, dots, or stars) is active behind Home and Chat views. Tide is not
+// one: it draws its own light on Home and glass on the chrome.
 func (s *AppState) HasCanvasBackground() bool {
-	return s.ActiveBackgroundMode() != theme.BgEffectColor
+	mode := s.ActiveBackgroundMode()
+	return mode != theme.BgEffectColor && mode != theme.BgEffectTide
+}
+
+// IsTideBackground reports whether the Tide background is active.
+func (s *AppState) IsTideBackground() bool {
+	return s.ActiveBackgroundMode() == theme.BgEffectTide
 }
 
 // ActiveThemePresetID returns the canonical active theme preset ID, implicitly
