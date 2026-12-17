@@ -1965,7 +1965,11 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if len(bk.updateSettings) <= beforeSettings {
 		t.Fatalf("expected UpdateSettings call on Theme preset click")
 	}
-	if st.Preferences.ActiveThemeID != "emerald-pine" || st.BackgroundColor != s.Hex("#111917") || st.AccentColor != s.Hex("#10B981") {
+	forest, ok := theme.FindBuiltInPreset("emerald-pine")
+	if !ok {
+		t.Fatal("missing emerald-pine preset")
+	}
+	if st.Preferences.ActiveThemeID != forest.ID || st.BackgroundColor != s.Hex(forest.BgHex) || st.AccentColor != s.Hex(forest.AccentHex) {
 		t.Fatalf("expected Forest Pine theme applied, got id=%q bg=%v accent=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.AccentColor)
 	}
 
@@ -2749,7 +2753,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		})
 	}, 1440, 1000)
 
-	// 1. Navigate to Settings -> Appearance and apply Forest Pine (#111917 bg / #18221F surface / #10B981 accent).
+	// 1. Navigate to Settings -> Appearance and apply Forest Pine (emerald-pine).
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
 
@@ -2771,9 +2775,12 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatalf("expected Active badge on selected Forest Pine theme card; texts=%q", tt.Texts())
 	}
 
-	wantBg := s.Hex("#111917")
-	wantSurf := s.Hex("#18221F")
-	wantAcc := s.Hex("#10B981")
+	wantBg := s.Hex(forest.BgHex)
+	wantSurf := s.Hex(forest.SurfaceHex)
+	wantAcc := s.Hex(forest.AccentHex)
+	lightCanvas := theme.LightPalette(s.Color{}).Canvas
+	darkCanvas := theme.DarkPalette(s.Color{}).Canvas
+	defaultAccent := theme.AccentByName(theme.DefaultAccentName)
 
 	if st.BackgroundColor != wantBg || st.SurfaceColor != wantSurf || st.AccentColor != wantAcc {
 		t.Fatalf("AppState theme colors = (bg=%v, surf=%v, acc=%v), want (%v, %v, %v)",
@@ -2787,7 +2794,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 			capturedPal.Canvas, capturedPal.Panel, capturedPal.Surface, capturedPal.Card, wantBg, wantSurf)
 	}
 
-	// Verify actual rendered MainPanel pixels reflect Forest Pine's #111917 background.
+	// Verify actual rendered MainPanel pixels reflect Forest Pine's background.
 	img := tt.Image()
 	bgPixelHits := 0
 	for y := 120; y < 900; y += 8 {
@@ -2799,7 +2806,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		}
 	}
 	if bgPixelHits < 20 {
-		t.Fatalf("expected Forest Pine background (#111917) pixels painted in MainPanel, found only %d", bgPixelHits)
+		t.Fatalf("expected Forest Pine background (%v) pixels painted in MainPanel, found only %d", wantBg, bgPixelHits)
 	}
 
 	// 2. Switching from dark Forest Pine to Light mode via Settings -> Appearance clears dark background.
@@ -2815,8 +2822,8 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected dark preset background/surface cleared on Light switch, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != s.Hex("#ffffff") || capturedPal.Canvas != s.Hex("#ffffff") {
-		t.Fatalf("expected clean Light canvas (#ffffff) after switching from dark preset, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
+	if capturedThemeBg != lightCanvas || capturedPal.Canvas != lightCanvas {
+		t.Fatalf("expected clean Light canvas (%v) after switching from dark preset, got themeBg=%v canvas=%v", lightCanvas, capturedThemeBg, capturedPal.Canvas)
 	}
 
 	// 3. Settings -> Appearance -> folded Custom theme card expands inline with native ColorWell pickers.
@@ -2860,7 +2867,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatal("expected settings.theme.upsert RPC call for custom theme")
 	}
 
-	// Clicking Glitched Dark default theme card restores the default panel #111114 + #8B7CF6 and collapses Custom panel.
+	// Clicking Glitched Dark default theme card restores the default dark canvas and accent and collapses Custom panel.
 	if err := tt.Click("Glitched Dark"); err != nil {
 		t.Fatalf("click Glitched Dark theme card: %v", err)
 	}
@@ -2868,8 +2875,8 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default restored without custom overrides, got id=%q bg=%v surf=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") || capturedPal.Accent != s.Hex("#8b7cf6") {
-		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched Dark, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
+	if capturedThemeBg != darkCanvas || capturedPal.Canvas != darkCanvas || capturedPal.Accent != defaultAccent {
+		t.Fatalf("expected default panel %v + %v after clicking Glitched Dark, got themeBg=%v canvas=%v accent=%v", darkCanvas, defaultAccent, capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
 	}
 	if pg.Settings.CustomThemeOpen.Peek() {
 		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched Dark preset")
@@ -2890,8 +2897,8 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected custom colors cleared after Reset to default, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != s.Hex("#111114") || capturedPal.Canvas != s.Hex("#111114") {
-		t.Fatalf("expected default dark canvas (#111114) after Reset to default, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
+	if capturedThemeBg != darkCanvas || capturedPal.Canvas != darkCanvas {
+		t.Fatalf("expected default dark canvas (%v) after Reset to default, got themeBg=%v canvas=%v", darkCanvas, capturedThemeBg, capturedPal.Canvas)
 	}
 
 	// 4. Restoring saved custom theme via ApplyPreferences on a fresh AppState restores bg & surface.

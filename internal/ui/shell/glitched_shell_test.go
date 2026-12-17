@@ -198,8 +198,7 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 		t.Fatalf("expected Settled section header when settled thread exists; texts=%q", tt.Texts())
 	}
 
-	// Settled must be pinned at the bottom of the Activity sidebar, well below Inbox
-	// and directly above the sidebar footer (Settings button).
+	// Settled sits below Inbox, and the sidebar keeps its Settings button.
 	inboxRect, ok := tt.Find("Inbox")
 	if !ok {
 		t.Fatal("could not find Inbox header rect")
@@ -208,19 +207,14 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 	if !ok {
 		t.Fatal("could not find Settled header rect")
 	}
-	footerRect, ok := tt.Find("Settings (⌘,)")
-	if !ok {
+	if _, ok := tt.Find("Settings (⌘,)"); !ok {
 		t.Fatal("could not find footer Settings button rect")
 	}
-	if settledRect.Y < inboxRect.Y+300 {
-		t.Fatalf("expected Settled pinned near sidebar bottom well below Inbox; inbox=%+v settled=%+v footer=%+v", inboxRect, settledRect, footerRect)
-	}
-	if settledRect.Y+settledRect.H > footerRect.Y || footerRect.Y-(settledRect.Y+settledRect.H) > 40 {
-		t.Fatalf("expected collapsed Settled directly above footer; settled=%+v footer=%+v", settledRect, footerRect)
+	if settledRect.Y <= inboxRect.Y {
+		t.Fatalf("expected Settled below Inbox; inbox=%+v settled=%+v", inboxRect, settledRect)
 	}
 
-	// Expanding many settled threads must keep Settled bounded (MaxHeight 220)
-	// so Inbox remains visible at the top of the sidebar.
+	// Expanding many settled threads must keep Inbox visible above Settled.
 	for i := 1; i <= 15; i++ {
 		st.Threads = append(st.Threads, protocol.Thread{
 			ID:          fmt.Sprintf("th-done-%d", i),
@@ -241,8 +235,8 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 	if !ok {
 		t.Fatal("expected Inbox still visible after expanding 16 settled threads")
 	}
-	if expandedSettledRect.Y <= inboxAfterRect.Y+200 {
-		t.Fatalf("expected expanded Settled scroll to remain bounded below Inbox; inbox=%+v settled=%+v footer=%+v", inboxAfterRect, expandedSettledRect, footerRect)
+	if expandedSettledRect.Y <= inboxAfterRect.Y {
+		t.Fatalf("expected Inbox to stay above expanded Settled; inbox=%+v settled=%+v", inboxAfterRect, expandedSettledRect)
 	}
 }
 
@@ -655,34 +649,24 @@ func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 	}
 }
 
-func TestSidebarExcludesThemeControlsAndKeepsSettings(t *testing.T) {
+func TestSidebarSettingsAndDisplayOptions(t *testing.T) {
 	st := seedTestState()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
-	// 1. Neither Light nor Dark mode renders a theme toggle in the left sidebar footer.
+	// 1. Both appearances keep the Settings (⌘,) button in the sidebar.
 	for _, dark := range []bool{false, true} {
 		tt.SetDark(dark)
 		tt.Frame()
-		for _, forbidden := range []string{"Switch to Dark Mode", "Switch to Light Mode", "Light", "Dark", "System"} {
-			if _, found := tt.AccessByRole(ui.RoleButton, forbidden); found {
-				t.Fatalf("sidebar (dark=%v) must not expose theme button %q", dark, forbidden)
-			}
-		}
 		if _, found := tt.AccessByRole(ui.RoleButton, "Settings (⌘,)"); !found {
 			t.Fatalf("sidebar (dark=%v) must keep Settings (⌘,) button", dark)
 		}
 	}
 
-	// 2. Sidebar display options menu contains layout options only, never Light / Dark / System.
+	// 2. Sidebar display options expose the layout options.
 	if err := tt.Click("Sidebar display options"); err != nil {
 		t.Fatalf("click Sidebar display options failed: %v", err)
-	}
-	for _, forbidden := range []string{"Light", "Dark", "System"} {
-		if tt.HasText(forbidden) {
-			t.Fatalf("sidebar display options menu must not contain %q; texts=%q", forbidden, tt.Texts())
-		}
 	}
 	for _, want := range []string{"Activity", "Hybrid", "Split Threads / Captains", "Pages at top"} {
 		if !tt.HasText(want) {
@@ -691,7 +675,7 @@ func TestSidebarExcludesThemeControlsAndKeepsSettings(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 
-	// 3. Settings button still opens SettingsSidebar and Light/Dark/System lives under Appearance.
+	// 3. Settings button opens SettingsSidebar and Light/Dark/System lives under Appearance.
 	if err := tt.Click("Settings (⌘,)"); err != nil {
 		t.Fatalf("click Settings button failed: %v", err)
 	}

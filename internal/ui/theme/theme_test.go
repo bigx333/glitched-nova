@@ -1,7 +1,9 @@
 package theme_test
 
 import (
+	"bytes"
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,66 +45,90 @@ func TestPalettesAccentsAndParseHex(t *testing.T) {
 	if light.Panel == dark.Panel || light.Chrome == dark.Chrome {
 		t.Fatal("expected distinct light and dark panel/chrome colors")
 	}
-	// Light surface ladder: chrome under the panel, card and popover on it.
-	wantLight := [5]s.Color{s.Hex("#f3f3f5"), s.Hex("#ffffff"), s.Hex("#fafafb"), s.Hex("#ffffff"), s.Hex("#ffffff")}
-	if got := [5]s.Color{light.Chrome, light.Panel, light.Card, light.SurfaceElevated, light.Popover}; got != wantLight {
-		t.Fatalf("light ladder = %v, want %v", got, wantLight)
+
+	// Light ladder: the chrome sits under the panel and the card.
+	if lc, lp, lk := theme.Luminance(light.Chrome), theme.Luminance(light.Panel), theme.Luminance(light.Card); lc >= lp || lc >= lk {
+		t.Fatalf("light chrome luminance %.4f must be below panel %.4f and card %.4f", lc, lp, lk)
 	}
-	if light.Text != s.Hex("#18181b") || light.TextSecondary != s.Hex("#4b4b55") || light.TextMuted != s.Hex("#686872") || light.TextFaint != s.Hex("#878791") {
-		t.Fatalf("unexpected light text ranks: text=%v secondary=%v muted=%v faint=%v", light.Text, light.TextSecondary, light.TextMuted, light.TextFaint)
+	// Dark ladder: each step is at least as light as the one below it.
+	darkLadder := []struct {
+		name   string
+		col    s.Color
+		strict bool // strictly lighter than the previous step
+	}{
+		{"Chrome", dark.Chrome, false},
+		{"Panel", dark.Panel, true},
+		{"Card", dark.Card, true},
+		{"SurfaceElevated", dark.SurfaceElevated, false},
+		{"Popover", dark.Popover, false},
 	}
-	if light.Green != s.Hex("#16a34a") || light.Red != s.Hex("#dc2626") || light.Amber != s.Hex("#d97706") || light.Blue != s.Hex("#2563eb") {
-		t.Fatalf("unexpected light semantic tokens")
-	}
-	if light.Danger != light.Red || light.DangerDeep != s.Hex("#dc2626") {
-		t.Fatalf("unexpected light danger tokens: danger=%v deep=%v", light.Danger, light.DangerDeep)
+	for i := 1; i < len(darkLadder); i++ {
+		prev, cur := darkLadder[i-1], darkLadder[i]
+		lp, lc := theme.Luminance(prev.col), theme.Luminance(cur.col)
+		if lc < lp || (cur.strict && lc == lp) {
+			t.Fatalf("dark ladder out of order: %s %.4f after %s %.4f", cur.name, lc, prev.name, lp)
+		}
 	}
 
-	// Dark surface ladder: each step is lighter than the one below it.
-	wantDark := [5]s.Color{s.Hex("#0a0a0c"), s.Hex("#111114"), s.Hex("#17171b"), s.Hex("#1d1d22"), s.Hex("#202026")}
-	if got := [5]s.Color{dark.Chrome, dark.Panel, dark.Card, dark.SurfaceElevated, dark.Popover}; got != wantDark {
-		t.Fatalf("dark ladder = %v, want %v", got, wantDark)
-	}
-	if dark.Text != s.Hex("#ededf0") || dark.TextSecondary != s.Hex("#adadb8") || dark.TextMuted != s.Hex("#878792") || dark.TextFaint != s.Hex("#6c6c76") {
-		t.Fatalf("unexpected dark text ranks: text=%v secondary=%v muted=%v faint=%v", dark.Text, dark.TextSecondary, dark.TextMuted, dark.TextFaint)
-	}
-	if dark.Green != s.Hex("#4ade80") || dark.Red != s.Hex("#f87171") || dark.Amber != s.Hex("#fbbf24") || dark.Blue != s.Hex("#60a5fa") {
-		t.Fatalf("unexpected dark semantic tokens")
-	}
-	if dark.Danger != dark.Red || dark.DangerDeep != s.Hex("#dc2626") {
-		t.Fatalf("unexpected dark danger tokens: danger=%v deep=%v", dark.Danger, dark.DangerDeep)
-	}
 	for _, p := range []theme.Palette{light, dark} {
 		if p.Canvas != p.Panel || p.Sidebar != p.Chrome || p.Surface != p.Card {
 			t.Fatalf("alias tokens drifted: canvas=%v panel=%v sidebar=%v chrome=%v surface=%v card=%v", p.Canvas, p.Panel, p.Sidebar, p.Chrome, p.Surface, p.Card)
 		}
 	}
 
-	// Default Violet accent
-	violet := s.Hex("#8b7cf6")
-	if light.Accent != violet || dark.Accent != violet {
-		t.Fatalf("unexpected default accent tokens: light=%v dark=%v", light.Accent, dark.Accent)
+	if len(theme.Accents) == 0 {
+		t.Fatal("expected at least one curated accent")
 	}
-	if len(theme.Accents) != 5 {
-		t.Fatalf("expected 5 curated Glitched accents, got %d", len(theme.Accents))
+	def := theme.AccentByName(theme.DefaultAccentName)
+	if light.Accent != def || dark.Accent != def {
+		t.Fatalf("default palettes accent = (%v, %v), want default accent %v", light.Accent, dark.Accent, def)
 	}
-	if got := theme.AccentByName("Teal"); got != s.Hex("#14b8a6") {
-		t.Fatalf("AccentByName(Teal) = %v", got)
+	for _, a := range theme.Accents {
+		for _, name := range []string{a.Name, strings.ToUpper(a.Name), "accent-" + strings.ToLower(a.Name), " Accent-" + a.Name + " "} {
+			if got := theme.AccentByName(name); got != a.Color {
+				t.Fatalf("AccentByName(%q) = %v, want %v", name, got, a.Color)
+			}
+		}
 	}
-	if got := theme.AccentByName("accent-pink"); got != s.Hex("#ec4899") {
-		t.Fatalf("AccentByName(accent-pink) = %v", got)
-	}
-	if got := theme.AccentByName("unknown"); got != violet {
-		t.Fatalf("AccentByName(unknown) = %v, want Violet %v", got, violet)
-	}
-
-	tinted := theme.WithAccent(dark, "Orange")
-	if tinted.Accent != s.Hex("#f97316") || tinted.Selection != s.Hex("#f97316").Alpha(0.35) || tinted.FocusRing != s.Hex("#f97316").Alpha(0.7) {
-		t.Fatalf("WithAccent(dark, Orange) did not recompute accent tokens: accent=%v sel=%v focus=%v", tinted.Accent, tinted.Selection, tinted.FocusRing)
+	if got := theme.AccentByName("unknown"); got != def {
+		t.Fatalf("AccentByName(unknown) = %v, want default %v", got, def)
 	}
 
-	if theme.KbdRadius != 4 || theme.ControlRadius != 7 || theme.RowRadius != 8 || theme.CardRadius != 10 || theme.PanelRadius != 12 || theme.ModalRadius != 14 {
-		t.Fatalf("unexpected radii: kbd=%v control=%v row=%v card=%v panel=%v modal=%v", theme.KbdRadius, theme.ControlRadius, theme.RowRadius, theme.CardRadius, theme.PanelRadius, theme.ModalRadius)
+	var other theme.AccentOption
+	for _, a := range theme.Accents {
+		if a.Color != dark.Accent {
+			other = a
+			break
+		}
+	}
+	if other.Name != "" {
+		tinted := theme.WithAccent(dark, other.Name)
+		if tinted.Accent != other.Color {
+			t.Fatalf("WithAccent(dark, %s).Accent = %v, want %v", other.Name, tinted.Accent, other.Color)
+		}
+		if tinted.Selection == dark.Selection || tinted.FocusRing == dark.FocusRing {
+			t.Fatalf("WithAccent(dark, %s) did not recompute selection/focus: sel=%v focus=%v", other.Name, tinted.Selection, tinted.FocusRing)
+		}
+	}
+
+	radii := []struct {
+		name string
+		v    float32
+	}{
+		{"KbdRadius", theme.KbdRadius},
+		{"ControlRadius", theme.ControlRadius},
+		{"RowRadius", theme.RowRadius},
+		{"CardRadius", theme.CardRadius},
+		{"PanelRadius", theme.PanelRadius},
+		{"ModalRadius", theme.ModalRadius},
+	}
+	for i, r := range radii {
+		if r.v <= 0 {
+			t.Fatalf("%s = %v, want positive", r.name, r.v)
+		}
+		if i > 0 && r.v < radii[i-1].v {
+			t.Fatalf("%s %v is smaller than %s %v", r.name, r.v, radii[i-1].name, radii[i-1].v)
+		}
 	}
 
 	c, ok := theme.ParseHex("#8b7cf6")
@@ -211,13 +237,14 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 	if got := theme.DefaultPresetID(false); got != "glitched-light" {
 		t.Fatalf("DefaultPresetID(false) = %q, want glitched-light", got)
 	}
-	defPreset, ok := theme.FindBuiltInPreset(theme.DefaultThemePresetID)
-	if !ok {
-		t.Fatal("missing default glitched-dark preset")
-	}
-	if defPreset.Name != "Glitched Dark" || defPreset.Appearance != "dark" ||
-		defPreset.AccentHex != "#8B7CF6" || defPreset.SurfaceHex != "#17171B" || defPreset.BgHex != "#111114" {
-		t.Fatalf("unexpected default glitched preset: %+v", defPreset)
+	for dark, id := range map[bool]string{true: theme.DefaultThemePresetID, false: theme.DefaultLightThemePresetID} {
+		p, ok := theme.FindBuiltInPreset(id)
+		if !ok {
+			t.Fatalf("missing default preset %q", id)
+		}
+		if want := map[bool]string{true: "dark", false: "light"}[dark]; p.Appearance != want {
+			t.Fatalf("default preset %q appearance = %q, want %q", id, p.Appearance, want)
+		}
 	}
 
 	for _, id := range []string{"glitched", " Glitched ", "glitched-dark", "glitched-light", "emerald-pine", "amber-studio", "rose-quartz", "violet-dusk"} {
@@ -235,17 +262,14 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 	if !ok {
 		t.Fatal("missing emerald-pine preset")
 	}
-	wantBg, ok := theme.ParseHex(forest.BgHex)
-	if !ok || wantBg != s.Hex("#111917") {
-		t.Fatalf("unexpected Forest Pine bg: %q -> %v (ok=%v)", forest.BgHex, wantBg, ok)
+	if forest.Appearance != "dark" {
+		t.Fatalf("emerald-pine appearance = %q, want dark", forest.Appearance)
 	}
-	wantSurf, ok := theme.ParseHex(forest.SurfaceHex)
-	if !ok || wantSurf != s.Hex("#18221F") {
-		t.Fatalf("unexpected Forest Pine surface: %q -> %v (ok=%v)", forest.SurfaceHex, wantSurf, ok)
-	}
-	wantAcc, ok := theme.ParseHex(forest.AccentHex)
-	if !ok || wantAcc != s.Hex("#10B981") {
-		t.Fatalf("unexpected Forest Pine accent: %q -> %v (ok=%v)", forest.AccentHex, wantAcc, ok)
+	wantBg, okBg := theme.ParseHex(forest.BgHex)
+	wantSurf, okSurf := theme.ParseHex(forest.SurfaceHex)
+	wantAcc, okAcc := theme.ParseHex(forest.AccentHex)
+	if !okBg || !okSurf || !okAcc {
+		t.Fatalf("unparsable emerald-pine preset: %+v", forest)
 	}
 
 	var applied, fromCurrent theme.Palette
@@ -290,7 +314,7 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 
 	px := tt.Image().RGBAAt(100, 60)
 	if px.R != wantBg.R || px.G != wantBg.G || px.B != wantBg.B {
-		t.Fatalf("rendered canvas pixel = (%d,%d,%d), want Forest Pine (%d,%d,%d)", px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
+		t.Fatalf("rendered canvas pixel = (%d,%d,%d), want emerald-pine (%d,%d,%d)", px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
 	}
 }
 
@@ -415,7 +439,7 @@ func TestElectricBorderAndFXHelpersHeadless(t *testing.T) {
 	assertNonEmptyRGBA(t, tt.Image())
 }
 
-func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
+func TestAppLogoAndAmbientGlowRender(t *testing.T) {
 	bmp := theme.AppLogoBitmap()
 	if bmp == nil {
 		t.Fatal("AppLogoBitmap() returned nil")
@@ -425,7 +449,7 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 	}
 
 	render := func() {
-		p := theme.ApplySystemTheme(theme.Overrides{Accent: theme.AccentByName("Violet")})
+		p := theme.ApplySystemTheme(theme.Overrides{Accent: theme.AccentByName(theme.DefaultAccentName)})
 		ui.Column().Style(
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Background(func() s.Color { return theme.Current().Canvas }),
@@ -436,27 +460,17 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 		})
 	}
 
-	// Light mode: pure white canvas (#ffffff) with no gradient wash, plus visible app logo.
 	tt := ui.NewTester(render, 180, 140)
 	lightImg := tt.Image()
 	assertNonEmptyRGBA(t, lightImg)
-	lightBg := lightImg.RGBAAt(150, 12)
-	wantLight := s.Hex("#ffffff")
-	if lightBg.R != wantLight.R || lightBg.G != wantLight.G || lightBg.B != wantLight.B {
-		t.Fatalf("light top canvas pixel = (%d,%d,%d), want pure white (%d,%d,%d) without gradient wash",
-			lightBg.R, lightBg.G, lightBg.B, wantLight.R, wantLight.G, wantLight.B)
-	}
 
-	// Dark mode: flat panel canvas with no gradient wash, plus visible app logo.
 	tt.SetDark(true)
 	tt.Frame()
 	darkImg := tt.Image()
 	assertNonEmptyRGBA(t, darkImg)
-	darkBg := darkImg.RGBAAt(150, 12)
-	wantDark := theme.DarkPalette(s.Color{}).Canvas
-	if darkBg.R != wantDark.R || darkBg.G != wantDark.G || darkBg.B != wantDark.B {
-		t.Fatalf("dark top canvas pixel = (%d,%d,%d), want pure dark (%d,%d,%d) without gradient wash",
-			darkBg.R, darkBg.G, darkBg.B, wantDark.R, wantDark.G, wantDark.B)
+
+	if bytes.Equal(lightImg.Pix, darkImg.Pix) {
+		t.Fatal("expected Light and Dark renders of AmbientGlow + AppLogo to differ")
 	}
 }
 

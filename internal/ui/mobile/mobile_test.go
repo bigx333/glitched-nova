@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/client"
@@ -801,8 +800,8 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default to use pure black dark canvas without custom overrides")
 	}
-	if st.ResolvedAccentColor() != style.Hex("#8b7cf6") {
-		t.Fatalf("expected Glitched default accent #8b7cf6, got %v", st.ResolvedAccentColor())
+	if want := theme.AccentByName(theme.DefaultAccentName); st.ResolvedAccentColor() != want {
+		t.Fatalf("expected Glitched default accent %v, got %v", want, st.ResolvedAccentColor())
 	}
 	be.mu.Lock()
 	prefsCount := len(be.prefsUpdated)

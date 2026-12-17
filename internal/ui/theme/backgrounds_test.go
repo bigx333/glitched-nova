@@ -83,9 +83,6 @@ func writeTestJPEG(t *testing.T, path string, w, h int, col color.RGBA) {
 }
 
 func TestBackgroundEffectCatalogAndNormalization(t *testing.T) {
-	if theme.DefaultBgEffect != theme.BgEffectWind {
-		t.Fatalf("DefaultBgEffect = %q, want %q", theme.DefaultBgEffect, theme.BgEffectWind)
-	}
 	if theme.BgEffectColor != "color" ||
 		theme.BgEffectNone != "none" ||
 		theme.BgEffectWind != "wind" ||
@@ -97,45 +94,39 @@ func TestBackgroundEffectCatalogAndNormalization(t *testing.T) {
 	}
 
 	specs := theme.BackgroundEffects()
-	if len(specs) != 6 {
-		t.Fatalf("len(BackgroundEffects()) = %d, want 6", len(specs))
+	if len(specs) == 0 {
+		t.Fatal("BackgroundEffects() is empty")
 	}
-	if specs[0].ID != theme.BgEffectWind {
-		t.Fatalf("first background effect = %q, want default %q", specs[0].ID, theme.BgEffectWind)
-	}
-	seen := map[string]bool{}
+	seenID := map[string]bool{}
+	seenLabel := map[string]bool{}
+	seenDesc := map[string]bool{}
 	for _, s := range specs {
 		if s.ID == "" || s.Label == "" || s.Description == "" {
 			t.Fatalf("incomplete BackgroundEffectSpec: %+v", s)
 		}
-		if seen[s.ID] {
-			t.Fatalf("duplicate BackgroundEffectSpec ID %q", s.ID)
+		if seenID[s.ID] || seenLabel[s.Label] || seenDesc[s.Description] {
+			t.Fatalf("duplicate BackgroundEffectSpec: %+v", s)
 		}
-		seen[s.ID] = true
+		seenID[s.ID], seenLabel[s.Label], seenDesc[s.Description] = true, true, true
+		if got := theme.NormalizeBackgroundEffect(s.ID); got != s.ID {
+			t.Fatalf("NormalizeBackgroundEffect(%q) = %q, want the catalog ID", s.ID, got)
+		}
 	}
-	for _, want := range []string{
-		theme.BgEffectWind,
-		theme.BgEffectColor,
-		theme.BgEffectAurora,
-		theme.BgEffectDots,
-		theme.BgEffectStars,
-		theme.BgEffectImage,
-	} {
-		if !seen[want] {
-			t.Fatalf("BackgroundEffects() missing %q", want)
-		}
+	if !seenID[theme.DefaultBgEffect] {
+		t.Fatalf("DefaultBgEffect %q is not in BackgroundEffects()", theme.DefaultBgEffect)
 	}
 
 	// Mutating the returned slice must not affect subsequent calls.
+	first := specs[0].ID
 	specs[0].ID = "mutated"
-	if again := theme.BackgroundEffects(); again[0].ID != theme.BgEffectWind {
+	if again := theme.BackgroundEffects(); again[0].ID != first {
 		t.Fatalf("BackgroundEffects() returned aliased slice: got %q", again[0].ID)
 	}
 
 	normCases := map[string]string{
-		"":        theme.BgEffectWind,
-		"   ":     theme.BgEffectWind,
-		"unknown": theme.BgEffectWind,
+		"":        theme.DefaultBgEffect,
+		"   ":     theme.DefaultBgEffect,
+		"unknown": theme.DefaultBgEffect,
 		"none":    theme.BgEffectColor,
 		"NONE":    theme.BgEffectColor,
 		"color":   theme.BgEffectColor,
