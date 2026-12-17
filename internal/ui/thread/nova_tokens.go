@@ -22,35 +22,10 @@ const (
 	heroComposerMinH float32 = 156
 )
 
-// paletteFromContext resolves the active theme.Palette from c.Theme() without
-// calling ui.Current(), so reactive style bindings can evaluate safely.
-func paletteFromContext(c *ui.Context) theme.Palette {
-	if c == nil {
-		return theme.LightPalette(s.Color{})
-	}
-	t := c.Theme()
-	if t == nil {
-		return theme.LightPalette(s.Color{})
-	}
-	var base theme.Palette
-	if t.Dark {
-		base = theme.DarkPalette(t.Accent)
-	} else {
-		base = theme.LightPalette(t.Accent)
-	}
-	var ov theme.Overrides
-	if t.Background != (s.Color{}) && t.Background != base.Panel {
-		ov.Background, ov.Surface = t.Background, t.Surface
-	} else if t.Surface != (s.Color{}) && t.Surface != base.Card {
-		ov.Surface = t.Surface
-	}
-	return theme.ApplyPaletteOverrides(base, ov)
-}
-
 // threadPaletteCtx resolves the active Glitched Light/Dark Palette from c and
 // merges any compatible accent, background, and surface overrides from st.
 func threadPaletteCtx(c *ui.Context, st *state.AppState) theme.Palette {
-	p := paletteFromContext(c)
+	p := theme.PaletteFromContext(c)
 	if st == nil {
 		return p
 	}

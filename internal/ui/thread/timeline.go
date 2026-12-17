@@ -741,7 +741,7 @@ func ghostAction[V ui.StringValue](key, label string, text V, icon string, inkFn
 				return col
 			}
 		}
-		p := paletteFromContext(c)
+		p := theme.PaletteFromContext(c)
 		if hovered.Get() || pressed.Get() {
 			return p.Text
 		}
@@ -791,7 +791,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 	}
 	if !isCaptain {
 		theme.Title.Apply(ui.Text(titleFn)).
-			Style(mygostyle.TextColor(func() mygostyle.Color { return paletteFromContext(c).Text }), mygostyle.SingleLine(true))
+			Style(mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
 		return
 	}
 	isEditingFn := func() bool {
@@ -824,7 +824,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 			Tooltip("Double-click to rename").
 			Children(func() {
 				theme.Title.Apply(ui.Text(titleFn)).
-					Style(mygostyle.TextColor(func() mygostyle.Color { return paletteFromContext(c).Text }), mygostyle.SingleLine(true))
+					Style(mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
 			})
 		el.PopoverMenu(func(m *ui.Menu) {
 			m.Item("Rename…").OnClick(rename)
