@@ -1,6 +1,8 @@
 package shell_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -217,5 +219,156 @@ func TestTideWordmarkFitsDuringLogoTest(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(reduced)
+	}
+}
+
+// refusingBackend rejects every thread update, as a daemon that is up but
+// will not save does.
+type refusingBackend struct{ state.BaseBackend }
+
+func (refusingBackend) UpdateThread(context.Context, protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return protocol.Thread{}, errors.New("daemon refused")
+}
+
+// A triage the daemon refuses comes undone: the thread returns to its
+// bucket and the confirmation gives way to the error.
+func TestTideTriageRollsBackRefusedSave(t *testing.T) {
+	for _, tc := range []struct {
+		name, fail string
+		do         []string
+	}{
+		{"settle", "Failed to settle thread", []string{"Settle"}},
+		{"snooze", "Failed to snooze thread", []string{"Snooze", "Later today"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewAppState(refusingBackend{})
+			st.Threads = []protocol.Thread{{ID: "a", Kind: protocol.ThreadKindThread, Title: "Runner", Status: protocol.ThreadStatusIdle}}
+			st.Navigate(state.Route{Kind: state.RouteThread, ID: "a"})
+			tt := ui.NewTester(func() {
+				ui.Current().SetMenuPresentation(ui.PopoverMenus)
+				shell.RootView(st, shell.RouteRenderer{RenderThread: thread.ChatView})
+			}, 1150, 820)
+			for _, label := range tc.do {
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("%s: %v; %q", label, err, tt.Texts())
+				}
+				tt.Frame()
+			}
+			th, _ := st.FindThread("a")
+			if th.Disposition != "" || th.Settled || th.SnoozedUntil != nil {
+				t.Fatalf("refused %s stayed applied: %+v", tc.name, th)
+			}
+			if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError || st.Toasts[0].Title != tc.fail {
+				t.Fatalf("toasts = %+v, want only %q", st.Toasts, tc.fail)
+			}
+		})
+	}
+}
+
+// Staggered snoozes each wake on time, the second included, and the chat
+// header drops Back to inbox once its thread's snooze ends.
+func TestTideSnoozesWakeOnTime(t *testing.T) {
+	start := time.Unix(1_000_000, 0)
+	first, second := start.Add(10*time.Minute), start.Add(20*time.Minute)
+	st := state.NewAppState(&glitchedShellMockBackend{})
+	st.Threads = []protocol.Thread{
+		{ID: "x", ProjectID: "p", Title: "First nap", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &first},
+		{ID: "y", ProjectID: "p", Title: "Second nap", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &second},
+	}
+	st.Sidebar.Mode = state.SidebarModeActivity
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "y"})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{RenderThread: thread.ChatView})
+	}, 1280, 800)
+	tt.Frame()
+	// The open tab and the chat header name y too; a woken thread adds
+	// its sidebar row.
+	shown := map[string]int{"First nap": 0, "Second nap": 2}
+	inbox := func(title string) bool {
+		n := 0
+		for _, text := range tt.Texts() {
+			if text == title {
+				n++
+			}
+		}
+		return n > shown[title]
+	}
+	if inbox("First nap") || inbox("Second nap") {
+		t.Fatalf("snoozed threads shown before waking; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Back to inbox"); !ok {
+		t.Fatal("snoozed thread's header lacks Back to inbox")
+	}
+	tt.Advance(11 * time.Minute)
+	if !inbox("First nap") || inbox("Second nap") {
+		t.Fatalf("after 11m want only First nap awake; texts=%q", tt.Texts())
+	}
+	tt.Advance(10 * time.Minute)
+	if !inbox("Second nap") {
+		t.Fatalf("second snooze never woke; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Back to inbox"); ok {
+		t.Fatal("header kept Back to inbox after the snooze ended")
+	}
+}
+
+// Clearing a sidebar filter that hid a snoozed thread schedules its wake
+// before it expires.
+func TestTideClearingFilterSchedulesSnoozeWake(t *testing.T) {
+	start := time.Unix(1_000_000, 0)
+	until := start.Add(10 * time.Minute)
+	st := state.NewAppState(&glitchedShellMockBackend{})
+	st.Threads = []protocol.Thread{
+		{ID: "x", ProjectID: "p", Title: "Hidden nap", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &until},
+	}
+	st.Sidebar.Mode = state.SidebarModeActivity
+	st.Sidebar.ThreadFilter = "other"
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
+	}, 1280, 800)
+	tt.Frame()
+	st.Sidebar.ThreadFilter = ""
+	st.Touch(state.DomainSidebar)
+	tt.Frame()
+	if tt.HasText("Hidden nap") {
+		t.Fatalf("snoozed thread appeared before waking; texts=%q", tt.Texts())
+	}
+	tt.Advance(11 * time.Minute)
+	if !tt.HasText("Hidden nap") {
+		t.Fatalf("snoozed thread did not wake after clearing filter; texts=%q", tt.Texts())
+	}
+}
+
+// Each of the three page navigation positions is one choice away in the
+// sidebar's display options, from any other, as in Settings.
+func TestSidebarMenuSelectsEveryPagesPosition(t *testing.T) {
+	st := state.NewAppState(&glitchedShellMockBackend{})
+	tt := ui.NewTester(func() {
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		shell.RootView(st, shell.RouteRenderer{})
+	}, 1280, 800)
+	for _, tc := range []struct {
+		label         string
+		want          state.NavPosition
+		atTop, docked bool
+	}{
+		{"Bottom bar", state.NavBottom, false, false},
+		{"Page dock", state.NavDock, false, true},
+		{"Pages at top", state.NavTop, true, false},
+		{"Bottom bar", state.NavBottom, false, false},
+	} {
+		if err := tt.Click("Sidebar display options"); err != nil {
+			t.Fatalf("open display options: %v", err)
+		}
+		if err := tt.Hover("Pages navigation"); err != nil {
+			t.Fatalf("open Pages navigation: %v", err)
+		}
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("choose %s: %v; %q", tc.label, err, tt.Texts())
+		}
+		tt.Frame()
+		if st.Sidebar.NavPosition != tc.want || st.Preferences.PagesAtTop != tc.atTop || st.Preferences.PagesDocked != tc.docked {
+			t.Fatalf("%s: nav=%q atTop=%v docked=%v", tc.label, st.Sidebar.NavPosition, st.Preferences.PagesAtTop, st.Preferences.PagesDocked)
+		}
 	}
 }

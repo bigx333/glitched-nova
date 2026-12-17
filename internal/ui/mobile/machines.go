@@ -446,25 +446,13 @@ func renderAppearanceSection(st *state.AppState) {
 			})
 		})
 
-		// Unified Background mode selector
-		bgOptions := []struct {
-			ID    string
-			Label string
-		}{
-			{theme.BgEffectWind, "Wind"},
-			{theme.BgEffectColor, "Color"},
-			{theme.BgEffectAurora, "Aurora"},
-			{theme.BgEffectDots, "Dot Grid"},
-			{theme.BgEffectStars, "Starfield"},
-			{theme.BgEffectImage, "Image"},
-		}
+		// Unified Background mode selector, one chip per catalog effect.
 		settingRow("pref-bg-mode", "Background", func() {
 			edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-bg-modes"), ScreenMargin, 8, func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainTheme, state.DomainData)
 					activeBg := st.ActiveBackgroundMode()
-					for _, opt := range bgOptions {
-						mode := opt
+					for _, mode := range theme.BackgroundEffects() {
 						ChoiceChip("bg-chip-"+mode.ID, ChoiceChipSpec{
 							Label:       mode.Label,
 							Selected:    activeBg == mode.ID,

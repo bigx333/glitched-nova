@@ -92,7 +92,7 @@ func HomeView(st *state.AppState) ui.Element {
 	}
 	canvasBgFn := func() s.Color {
 		st.Track(state.DomainTheme)
-		if st.HasCanvasBackground() {
+		if st.HasCanvasBackground() || st.IsTideBackground() {
 			return s.Color{}
 		}
 		return pFn().Canvas
@@ -164,7 +164,7 @@ func HomeView(st *state.AppState) ui.Element {
 		size := root.Size()
 		tide := func() bool {
 			st.Track(state.DomainTheme, state.DomainData)
-			return st.ActiveBackgroundMode() == theme.BgEffectTide
+			return st.IsTideBackground()
 		}
 		ui.Watch(cs.Draft.Get, func(next, prev string) {
 			if next != prev && next != "" && !c.Preferences().ReduceMotion && tide() {
@@ -206,7 +206,7 @@ func HomeView(st *state.AppState) ui.Element {
 								h -= 136
 							}
 							return min(max(h-448, 132), 420)
-						}), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) { cs.light.Paint(p, r, ui.Untrack(pFn), false) })
+						}), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) { cs.light.PaintSheet(p, r, ui.Untrack(pFn)) })
 					})
 					ui.Column().Key("nova-home-hero").
 						Style(s.Width(s.Fill), s.MaxWidth(768), s.Padding(0, theme.Space24), s.When(tide, s.Margin(-theme.Space24, 0, 0, 0))).

@@ -681,9 +681,14 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 
 // paneToolbar renders a pane's 40px toolbar on the pane surface.
 func paneToolbar(key string, children func()) ui.Element {
+	return paneToolbarRow(key).Children(children)
+}
+
+// paneToolbarRow is paneToolbar's row before its children, for a toolbar
+// that lays them out by its own width.
+func paneToolbarRow(key string) ui.Element {
 	return ui.Row().Key(key).
-		Style(style.Width(style.Fill), style.MinHeight(40), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).
-		Children(children)
+		Style(style.Width(style.Fill), style.MinHeight(40), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true))
 }
 
 // compactButton renders a compact ghost button with an icon and a label.

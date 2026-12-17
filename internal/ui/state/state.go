@@ -249,6 +249,10 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 
+	// todoSaves and triageSaves hold each thread's save in flight (todos.go, triage.go).
+	todoSaves   map[string]*todoSave
+	triageSaves map[string]*triageSave
+
 	sigMu       sync.Mutex
 	revSig      *ui.Signal[uint64]
 	domainSigs  [domainCount]*ui.Signal[uint64]
@@ -1714,8 +1718,8 @@ func (s *AppState) PushToastSequence(kind ToastKind, title, body string, beats .
 	s.PushToastEffect(kind, ToastPlain, title, body, beats...)
 }
 
-func (s *AppState) PushToastEffect(kind ToastKind, effect ToastEffect, title, body string, beats ...string) {
-	s.pushToast(kind, title, body, "", nil, 3150*time.Millisecond, effect, beats...)
+func (s *AppState) PushToastEffect(kind ToastKind, effect ToastEffect, title, body string, beats ...string) string {
+	return s.pushToast(kind, title, body, "", nil, 3150*time.Millisecond, effect, beats...)
 }
 
 // PushToastAction pushes a toast with an inline action button (e.g. "Undo")
@@ -3139,9 +3143,16 @@ func (s *AppState) ActiveBackgroundMode() string {
 }
 
 // HasCanvasBackground reports whether a visual background overlay (wind, image,
-// aurora, dots, or stars) is active behind Home and Chat views.
+// aurora, dots, or stars) is active behind Home and Chat views. Tide is not
+// one: it draws its own light on Home and glass on the chrome.
 func (s *AppState) HasCanvasBackground() bool {
-	return s.ActiveBackgroundMode() != theme.BgEffectColor
+	mode := s.ActiveBackgroundMode()
+	return mode != theme.BgEffectColor && mode != theme.BgEffectTide
+}
+
+// IsTideBackground reports whether the Tide background is active.
+func (s *AppState) IsTideBackground() bool {
+	return s.ActiveBackgroundMode() == theme.BgEffectTide
 }
 
 // ActiveThemePresetID returns the canonical active theme preset ID, implicitly

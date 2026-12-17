@@ -164,10 +164,13 @@ var clarifyDigitKeys = [9]ui.Key{
 // renderTakeoverStack renders inline takeover cards above the composer when
 // st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
 // composerFocused reports a composer text input focused, whose typing the
-// cards' letter, digit and Enter hotkeys leave to it. bind gets the
+// cards' letter, digit and Enter hotkeys leave to it. shown reports the
+// stack on screen: a stack kept mounted but hidden (Crew map open, another
+// tile expanded, another tab active) registers no window-wide hotkeys, so
+// none of them can answer a request the user cannot see. bind gets the
 // stack's state as it shows, for the composer to ask which card shows
 // (showsPermission).
-func renderTakeoverStack(st *state.AppState, threadID string, composerFocused func() bool, bind func(*takeoverUIState)) ui.Element {
+func renderTakeoverStack(st *state.AppState, threadID string, composerFocused, shown func() bool, bind func(*takeoverUIState)) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
@@ -254,13 +257,13 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 
 				switch activeReq.Kind {
 				case protocol.RequestKindClarify:
-					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused)
+					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused, shown)
 				case protocol.RequestKindPermission:
-					renderPermissionTakeover(st, ts, threadID, activeReq)
+					renderPermissionTakeover(st, ts, threadID, activeReq, shown)
 				case protocol.RequestKindEnvRequest:
 					renderEnvRequestTakeover(st, ts, threadID, activeReq)
 				default:
-					renderPermissionTakeover(st, ts, threadID, activeReq)
+					renderPermissionTakeover(st, ts, threadID, activeReq, shown)
 				}
 			})
 		})
@@ -382,7 +385,7 @@ func renderClarifyTakeover(
 	req protocol.RuntimeRequest,
 	pendingIdx int,
 	pendingCount int,
-	composerFocused func() bool,
+	composerFocused, shown func() bool,
 ) {
 	c := ui.Current()
 	p := ui.Untrack(theme.Current)
@@ -597,7 +600,7 @@ func renderClarifyTakeover(
 			// Register A-Z, 1-9, and Enter hotkeys when not typing into the
 			// custom "Other" text input or the composer: a typing key the
 			// tree takes types nothing on macOS.
-			ui.Show(func() bool { return !otherFocusedFn() && !composerFocused() }, func() {
+			ui.Show(func() bool { return shown() && !otherFocusedFn() && !composerFocused() }, func() {
 				for i := 0; i < len(q.Options); i++ {
 					optID := q.Options[i].ID
 					if optID == "" {
@@ -786,7 +789,7 @@ func renderClarifyTakeover(
 
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
-func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
+func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, shown func() bool) {
 	p := ui.Untrack(theme.Current)
 
 	allowNow := func() {
@@ -819,7 +822,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
 		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
-			ui.Shortcut(mods, key, allowNow)
+			ui.Show(shown, func() { ui.Shortcut(mods, key, allowNow) })
 		}
 
 		title := req.Title

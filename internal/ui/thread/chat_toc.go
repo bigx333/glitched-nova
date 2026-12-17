@@ -350,13 +350,20 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 					})
 
 				items := ui.NewMemoFunc(func() []tocItem { return selectTocRailItems(itemsFn(), activeFn()) }, slices.Equal)
+				activeID := ui.NewMemo(func() string {
+					all, i := itemsFn(), activeFn()
+					if i < 0 || i >= len(all) {
+						return ""
+					}
+					return all[i].MessageID
+				})
 				hovered := ui.NewSignal("")
 				height := func() float32 {
 					return min(36, max(3, (size.Get().Height-theme.Space24)/float32(max(1, len(items.Get())))))
 				}
-				ui.Effect(func() { items.Get(); hovered.Get(); pFn(); stack.Repaint() })
+				ui.Effect(func() { items.Get(); activeID.Get(); hovered.Get(); pFn(); stack.Repaint() })
 				stack.Draw(func(p *ui.Painter, r ui.Rect) {
-					drawMessageWave(p, r, items.Peek(), hovered.Peek(), ui.Untrack(theme.Current))
+					drawMessageWave(p, r, items.Peek(), hovered.Peek(), activeID.Peek(), ui.Untrack(theme.Current))
 				})
 				stack.Children(func() {
 					ui.For(items.Get, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
@@ -620,9 +627,22 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 	})
 }
 
+// tocWaveAlpha is a message's opacity in the rail: full when hovered,
+// raised for the message in view, faint otherwise.
+func tocWaveAlpha(id, hovered, active string) float32 {
+	switch id {
+	case hovered:
+		return 1
+	case active:
+		return .78
+	}
+	return .29
+}
+
 // Each message contributes a soft envelope to the same grid. The hovered
-// message changes opacity only inside its hit area, even across a peak.
-func drawMessageWave(p *ui.Painter, r ui.Rect, items []tocItem, hovered string, pal theme.Palette) {
+// and current messages change opacity only inside their hit areas, even
+// across a peak.
+func drawMessageWave(p *ui.Painter, r ui.Rect, items []tocItem, hovered, active string, pal theme.Palette) {
 	if len(items) == 0 || r.H <= 0 {
 		return
 	}
@@ -633,10 +653,7 @@ func drawMessageWave(p *ui.Painter, r ui.Rect, items []tocItem, hovered string, 
 		if item.Role == tocRoleUser {
 			start, end = pal.Green, pal.Blue
 		}
-		alpha := float32(.29)
-		if item.MessageID == hovered {
-			alpha = 1
-		}
+		alpha := tocWaveAlpha(item.MessageID, hovered, active)
 		for y := range rows {
 			t := (float64(y) + .5) / float64(rows)
 			position := float64(i) + t

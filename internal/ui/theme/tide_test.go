@@ -58,3 +58,26 @@ func TestComposerRimFollowsPointerAcrossChildren(t *testing.T) {
 		t.Fatalf("rim moved with Reduce Motion: %d, %d", left, right)
 	}
 }
+
+// Outside Tide mode the send key's metal holds still: it asks for no
+// frames while idle, and only a running pulse wakes it. In Tide it drifts.
+func TestTideKeyMotion(t *testing.T) {
+	var l TideLight
+	now := time.Unix(100, 0)
+	if tm, fronts, frames := l.motion(now, false, false); tm != 0 || fronts != [4]float32{} || frames {
+		t.Fatalf("idle Color key: t=%v fronts=%v frames=%v, want still", tm, fronts, frames)
+	}
+	if tm, _, frames := l.motion(now, true, false); tm == 0 || !frames {
+		t.Fatalf("Tide key: t=%v frames=%v, want drifting", tm, frames)
+	}
+	if _, _, frames := l.motion(now, true, true); frames {
+		t.Fatal("Reduce Motion still asked for frames")
+	}
+	l.Pulse(now)
+	if _, _, frames := l.motion(now.Add(tideDuration/2), false, false); !frames {
+		t.Fatal("a running pulse asked for no frames")
+	}
+	if _, _, frames := l.motion(now.Add(2*tideDuration), false, false); frames {
+		t.Fatal("a finished pulse kept asking for frames")
+	}
+}

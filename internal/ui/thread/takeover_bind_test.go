@@ -23,7 +23,7 @@ func TestTakeoverStackUnbindsAsItGoes(t *testing.T) {
 	var bound *takeoverUIState
 	tt := ui.NewTester(func() {
 		theme.ApplyTheme(true, s.Color{})
-		renderTakeoverStack(st, tid, func() bool { return false }, func(ts *takeoverUIState) { bound = ts })
+		renderTakeoverStack(st, tid, func() bool { return false }, func() bool { return true }, func(ts *takeoverUIState) { bound = ts })
 	}, 900, 600)
 	tt.Frame()
 	if bound == nil {

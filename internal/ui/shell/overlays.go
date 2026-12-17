@@ -114,10 +114,11 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 		}
 		if !t.ExpiresAt.IsZero() && !reduceMotion {
 			badge.Draw(func(p *ui.Painter, r ui.Rect) {
-				if p.Preferences().ReduceMotion {
+				span := t.ExpiresAt.Sub(t.CreatedAt)
+				if p.Preferences().ReduceMotion || span <= 0 {
 					return
 				}
-				k := min(1, max(0, float32(t.ExpiresAt.Sub(p.Now()))/float32(t.ExpiresAt.Sub(t.CreatedAt))))
+				k := min(1, max(0, float32(t.ExpiresAt.Sub(p.Now()))/float32(span)))
 				if k <= 0 {
 					return
 				}
@@ -180,7 +181,7 @@ func toastReceipt(c *ui.Context, t state.Toast, ink func() s.Color) {
 			if !still {
 				angle := [...]float32{-3, 2, -2}
 				scale := ui.Keyframes([]ui.Keyframe{{Value: 1.27}, {At: 95 * time.Millisecond, Value: .92, Ease: theme.EaseOut}, {At: 210 * time.Millisecond, Value: 1, Ease: theme.EaseOut}}, ui.KeyframeOptions{})
-				line.Style(s.Rotate(angle[i]), s.Scale(scale.Get))
+				line.Style(s.Rotate(angle[i%len(angle)]), s.Scale(scale.Get))
 			}
 		} else if !still {
 			rise := ui.Keyframes([]ui.Keyframe{{Value: 6}, {At: theme.MotionBase, Value: 0, Ease: theme.EaseOut}}, ui.KeyframeOptions{})
