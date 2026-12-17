@@ -646,7 +646,13 @@ func PaletteFor(dark bool, ov Overrides) Palette {
 // including a custom background, surface or accent applied with
 // ApplyThemeWithOverrides or ApplySystemTheme.
 func Current() Palette {
-	c := ui.Current()
+	return PaletteFromContext(ui.Current())
+}
+
+// PaletteFromContext resolves the active Palette from c.Theme() without
+// calling ui.Current(), so reactive style bindings can evaluate safely. A nil
+// context or theme resolves to the default Light palette.
+func PaletteFromContext(c *ui.Context) Palette {
 	if c == nil {
 		return LightPalette(style.Color{})
 	}

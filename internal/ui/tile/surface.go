@@ -57,7 +57,7 @@ func Surface(st *state.AppState, threadID string, render PaneRenderer) ui.Elemen
 	}
 	_ = st.LayoutForThread(threadID)
 
-	pal := ui.NewMemo(func() theme.Palette { return paletteFromContext(c) })
+	pal := ui.NewMemo(func() theme.Palette { return theme.PaletteFromContext(c) })
 	draggingTab := ui.NewSignal(false)
 
 	root := ui.Column().Key("tile-surface-"+threadID).
@@ -100,29 +100,6 @@ func Surface(st *state.AppState, threadID string, render PaneRenderer) ui.Elemen
 	})
 
 	return root
-}
-
-func paletteFromContext(c *ui.Context) theme.Palette {
-	if c == nil {
-		return theme.LightPalette(s.Color{})
-	}
-	t := c.Theme()
-	if t == nil {
-		return theme.LightPalette(s.Color{})
-	}
-	var base theme.Palette
-	if t.Dark {
-		base = theme.DarkPalette(t.Accent)
-	} else {
-		base = theme.LightPalette(t.Accent)
-	}
-	var ov theme.Overrides
-	if t.Background != (s.Color{}) && t.Background != base.Panel {
-		ov.Background, ov.Surface = t.Background, t.Surface
-	} else if t.Surface != (s.Color{}) && t.Surface != base.Card {
-		ov.Surface = t.Surface
-	}
-	return theme.ApplyPaletteOverrides(base, ov)
 }
 
 func keyForNode(n *state.TileNode) nodeSlotKey {

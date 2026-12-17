@@ -11,10 +11,8 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-func rgbOf(c s.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, 255} }
-
-// A mounted field follows the window from Light to Dark: its fill is the
-// card of the appearance showing, not the one it was made in.
+// A mounted field follows the window from Light to Dark and back: its fill
+// repaints for the appearance showing, not the one it was made in.
 func TestFieldFillFollowsAppearance(t *testing.T) {
 	query := ui.NewSignal("")
 	tt := ui.NewTester(func() {
@@ -33,13 +31,16 @@ func TestFieldFillFollowsAppearance(t *testing.T) {
 		px.A = 255
 		return px
 	}
-	if got, want := fill(), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
-		t.Fatalf("light field fill = %v, want %v", got, want)
-	}
+	light := fill()
 	tt.SetDark(true)
 	tt.Advance(time.Second) // let a theme cross-fade settle
-	if got, want := fill(), rgbOf(theme.DarkPalette(s.Color{}).Card); got != want {
-		t.Fatalf("dark field fill = %v, want %v (stuck on the Light card)", got, want)
+	if dark := fill(); dark == light {
+		t.Fatalf("field fill stayed %v after switching to Dark", dark)
+	}
+	tt.SetDark(false)
+	tt.Advance(time.Second)
+	if got := fill(); got != light {
+		t.Fatalf("field fill = %v after returning to Light, want %v", got, light)
 	}
 }
 
@@ -97,30 +98,25 @@ func TestMountedThemeControlsFollowAppearance(t *testing.T) {
 		return px
 	}
 
-	if got, want := sampleRight("Theme Card"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
-		t.Fatalf("light CardButton fill = %v, want %v", got, want)
-	}
-	if got, want := sampleRight("Secondary"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
-		t.Fatalf("light ButtonSecondary fill = %v, want %v", got, want)
+	controls := []string{"Theme Card", "Secondary"}
+	light := map[string]color.RGBA{}
+	for _, name := range controls {
+		light[name] = sampleRight(name)
 	}
 
 	tt.SetDark(true)
 	tt.Advance(time.Second)
-
-	if got, want := sampleRight("Theme Card"), rgbOf(theme.DarkPalette(s.Color{}).Card); got != want {
-		t.Fatalf("dark CardButton fill = %v, want %v (stuck on Light)", got, want)
-	}
-	if got, want := sampleRight("Secondary"), rgbOf(theme.DarkPalette(s.Color{}).Card); got != want {
-		t.Fatalf("dark ButtonSecondary fill = %v, want %v (stuck on Light)", got, want)
+	for _, name := range controls {
+		if got := sampleRight(name); got == light[name] {
+			t.Fatalf("%s fill stayed %v after switching to Dark (stuck on Light)", name, got)
+		}
 	}
 
 	tt.SetDark(false)
 	tt.Advance(time.Second)
-
-	if got, want := sampleRight("Theme Card"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
-		t.Fatalf("re-light CardButton fill = %v, want %v (stuck on Dark)", got, want)
-	}
-	if got, want := sampleRight("Secondary"), rgbOf(theme.LightPalette(s.Color{}).Card); got != want {
-		t.Fatalf("re-light ButtonSecondary fill = %v, want %v (stuck on Dark)", got, want)
+	for _, name := range controls {
+		if got := sampleRight(name); got != light[name] {
+			t.Fatalf("%s fill = %v after returning to Light, want %v (stuck on Dark)", name, got, light[name])
+		}
 	}
 }

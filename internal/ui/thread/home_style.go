@@ -61,7 +61,7 @@ func envControl(key, iconName string, text func() string, label func() string, t
 			s.Cursor(s.CursorPointer),
 			s.Background(s.Transparent),
 			s.Dynamic(func() s.Attr {
-				p := paletteFromContext(c)
+				p := theme.PaletteFromContext(c)
 				return s.Of(s.Hover(s.Background(p.Hover)), s.Pressed(s.Background(p.Active)))
 			}),
 			theme.HoverFade,
@@ -92,7 +92,7 @@ func envControl(key, iconName string, text func() string, label func() string, t
 		el.Tooltip(tooltip)
 	}
 	fg := func() s.Color {
-		p := paletteFromContext(c)
+		p := theme.PaletteFromContext(c)
 		if menu && (pressed.Get() || hovered.Get()) {
 			return p.Text
 		}
@@ -109,7 +109,7 @@ func envControl(key, iconName string, text func() string, label func() string, t
 		theme.Small.Apply(ui.Text(text)).Style(s.TextColor(fg), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		if menu {
 			ui.Dynamic(func() {
-				theme.Icon("chevron.down", 9, paletteFromContext(c).TextFaint)
+				theme.Icon("chevron.down", 9, theme.PaletteFromContext(c).TextFaint)
 			})
 		}
 	})

@@ -323,7 +323,7 @@ func takeoverHeaderButton(key, label, tooltip string, icon func(fg func() s.Colo
 		Label(label).
 		OnHover(hovered.Set)
 	fgFn := func() s.Color {
-		p := paletteFromContext(c)
+		p := theme.PaletteFromContext(c)
 		if hovered.Get() {
 			return p.Text
 		}
@@ -545,7 +545,7 @@ func renderClarifyTakeover(
 					s.Gap(theme.Space12),
 					s.Cursor(s.CursorPointer),
 					s.Dynamic(func() s.Attr {
-						pl := paletteFromContext(c)
+						pl := theme.PaletteFromContext(c)
 						if chosenFn() {
 							return s.Background(pl.AccentSoft)
 						}
@@ -565,7 +565,7 @@ func renderClarifyTakeover(
 						s.Radius(theme.KbdRadius),
 						s.NoShrink(true),
 						s.Dynamic(func() s.Attr {
-							pl := paletteFromContext(c)
+							pl := theme.PaletteFromContext(c)
 							if chosenFn() {
 								return s.Background(pl.Accent)
 							}
@@ -576,7 +576,7 @@ func renderClarifyTakeover(
 					theme.Caption.Apply(ui.Text(letter)).
 						Style(
 							s.TextColor(func() s.Color {
-								pl := paletteFromContext(c)
+								pl := theme.PaletteFromContext(c)
 								if chosenFn() {
 									return pl.AccentText
 								}

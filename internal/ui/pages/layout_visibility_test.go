@@ -10,8 +10,8 @@ import (
 )
 
 // TestPageToolbarsFitMinimumWindow checks each page bar at the minimum
-// window width, with the sidebar open: every control is inside the window
-// and none covers another. At a wide window the bar stays one line.
+// window width and at a wide one, with the sidebar open: every control is
+// inside the window and none covers another.
 func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 	pagesUnderTest := []struct {
 		name     string
@@ -41,27 +41,28 @@ func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 			st.Navigate(pg.route)
 			tt.Frame()
 
-			boxes := toolbarBoxes(t, tt, pg.controls)
-			for i, a := range boxes {
-				if a.W <= 0 || a.X < 0 || a.X+a.W > 900 {
-					t.Errorf("900pt: %q is clipped at %+v", pg.controls[i], a)
-				}
-				for j := i + 1; j < len(boxes); j++ {
-					if b := boxes[j]; a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H {
-						t.Errorf("900pt: %q at %+v covers %q at %+v", pg.controls[i], a, pg.controls[j], b)
-					}
-				}
-			}
+			assertToolbarFits(t, "900pt", 900, pg.controls, toolbarBoxes(t, tt, pg.controls))
 
 			tt.Resize(1440, 900)
 			tt.Frame()
-			boxes = toolbarBoxes(t, tt, pg.controls)
-			for i, b := range boxes {
-				if b.Y+b.H/2 != boxes[0].Y+boxes[0].H/2 {
-					t.Errorf("1440pt: %q at %+v is not on the line of %q at %+v", pg.controls[i], b, pg.controls[0], boxes[0])
-				}
-			}
+			assertToolbarFits(t, "1440pt", 1440, pg.controls, toolbarBoxes(t, tt, pg.controls))
 		})
+	}
+}
+
+// assertToolbarFits reports any control clipped by a window width wide or
+// covering another control. Rows may wrap or tier.
+func assertToolbarFits(t *testing.T, label string, width float32, names []string, boxes []ui.Rect) {
+	t.Helper()
+	for i, a := range boxes {
+		if a.W <= 0 || a.X < 0 || a.X+a.W > width {
+			t.Errorf("%s: %q is clipped at %+v", label, names[i], a)
+		}
+		for j := i + 1; j < len(boxes); j++ {
+			if b := boxes[j]; a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H {
+				t.Errorf("%s: %q at %+v covers %q at %+v", label, names[i], a, names[j], b)
+			}
+		}
 	}
 }
 

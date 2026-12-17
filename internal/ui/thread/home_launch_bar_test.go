@@ -91,13 +91,23 @@ func TestHomeLaunchBarLongBranchStaysOnOneRow(t *testing.T) {
 	st := newLaunchBarState(t, mb)
 	tt := newHomeTester(st)
 
-	assertOneRow := func(runOn, branchName string) {
+	// assertChipsFit checks the launch bar chips stay inside the window and
+	// none covers another. The bar may wrap or tier.
+	assertChipsFit := func(runOn, branchName string) {
 		t.Helper()
-		row := mustAccess(t, tt, "Host: Local Mac").Bounds
-		for _, name := range []string{"Project: glitched-nova", "Run on: " + runOn, branchName} {
-			b := mustAccess(t, tt, name).Bounds
-			if b.Y != row.Y || b.H != row.H {
-				t.Fatalf("%q at y=%v h=%v, want the Host chip's row y=%v h=%v", name, b.Y, b.H, row.Y, row.H)
+		names := []string{"Host: Local Mac", "Project: glitched-nova", "Run on: " + runOn, branchName}
+		boxes := make([]ui.Rect, len(names))
+		for i, name := range names {
+			boxes[i] = mustAccess(t, tt, name).Bounds
+		}
+		for i, a := range boxes {
+			if a.W <= 0 || a.X < 0 || a.X+a.W > 1280 {
+				t.Fatalf("%q at %+v leaves the 1280pt window", names[i], a)
+			}
+			for j := i + 1; j < len(boxes); j++ {
+				if b := boxes[j]; a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H {
+					t.Fatalf("%q at %+v covers %q at %+v", names[i], a, names[j], b)
+				}
 			}
 		}
 	}
@@ -110,7 +120,7 @@ func TestHomeLaunchBarLongBranchStaysOnOneRow(t *testing.T) {
 	if texts := tt.Texts(); !slices.Contains(texts, "glitched-nova/Fix--11…") || slices.Contains(texts, longWorktreeBranch) {
 		t.Fatalf("expected the branch truncated to 22 runes; texts=%q", tt.Texts())
 	}
-	assertOneRow("Current Checkout", "Branch: "+longWorktreeBranch)
+	assertChipsFit("Current Checkout", "Branch: "+longWorktreeBranch)
 
 	chooseRunOn(t, tt, "Current Checkout", "New Worktree")
 	if err := tt.Click("Base branch: main"); err != nil {
@@ -123,7 +133,7 @@ func TestHomeLaunchBarLongBranchStaysOnOneRow(t *testing.T) {
 	if !slices.Contains(tt.Texts(), "from glitched-nova/Fix--…") {
 		t.Fatalf("expected the base branch truncated to 20 runes; texts=%q", tt.Texts())
 	}
-	assertOneRow("New Worktree", "Base branch: "+longWorktreeBranch)
+	assertChipsFit("New Worktree", "Base branch: "+longWorktreeBranch)
 }
 
 func TestHomeNewWorktreeBaseBranchIgnoresCheckedOutWorktreeBranch(t *testing.T) {

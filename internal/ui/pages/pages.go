@@ -212,31 +212,6 @@ const (
 	propLabelW  float32 = 104
 )
 
-// paletteFromContext resolves the active theme.Palette from c.Theme() without
-// calling ui.Current(), so reactive style bindings can evaluate safely.
-func paletteFromContext(c *ui.Context) theme.Palette {
-	if c == nil {
-		return theme.LightPalette(s.Color{})
-	}
-	t := c.Theme()
-	if t == nil {
-		return theme.LightPalette(s.Color{})
-	}
-	var base theme.Palette
-	if t.Dark {
-		base = theme.DarkPalette(t.Accent)
-	} else {
-		base = theme.LightPalette(t.Accent)
-	}
-	var ov theme.Overrides
-	if t.Background != (s.Color{}) && t.Background != base.Panel {
-		ov.Background, ov.Surface = t.Background, t.Surface
-	} else if t.Surface != (s.Color{}) && t.Surface != base.Card {
-		ov.Surface = t.Surface
-	}
-	return theme.ApplyPaletteOverrides(base, ov)
-}
-
 // pagePalette returns a memoized theme.Palette that tracks both st's theme
 // domain and the window context's Theme without calling ui.Current() inside
 // reactive closures.
@@ -246,7 +221,7 @@ func pagePalette(st *state.AppState) *ui.Memo[theme.Palette] {
 		if st != nil {
 			_ = st.Track(state.DomainTheme)
 		}
-		return paletteFromContext(c)
+		return theme.PaletteFromContext(c)
 	})
 }
 

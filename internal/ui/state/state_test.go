@@ -607,11 +607,16 @@ func TestThemePresetsCustomThemesAndModeGuard(t *testing.T) {
 		ThemeMode:     "dark",
 		ActiveThemeID: "emerald-pine",
 	})
-	if !st.DarkMode || st.BackgroundColor != style.Hex("#111917") || st.SurfaceColor != style.Hex("#18221F") || st.AccentColor != style.Hex("#10B981") {
+	forest, ok := theme.FindBuiltInPreset("emerald-pine")
+	if !ok {
+		t.Fatal("missing emerald-pine preset")
+	}
+	forestBg, forestSurf, forestAcc := style.Hex(forest.BgHex), style.Hex(forest.SurfaceHex), style.Hex(forest.AccentHex)
+	if !st.DarkMode || st.BackgroundColor != forestBg || st.SurfaceColor != forestSurf || st.AccentColor != forestAcc {
 		t.Fatalf("unexpected Forest Pine state: dark=%v bg=%v surf=%v accent=%v", st.DarkMode, st.BackgroundColor, st.SurfaceColor, st.AccentColor)
 	}
 	ov := st.ResolvedThemeOverrides()
-	if ov.Background != style.Hex("#111917") || ov.Surface != style.Hex("#18221F") || ov.Accent != style.Hex("#10B981") {
+	if ov.Background != forestBg || ov.Surface != forestSurf || ov.Accent != forestAcc {
 		t.Fatalf("unexpected ResolvedThemeOverrides: %+v", ov)
 	}
 

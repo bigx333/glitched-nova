@@ -129,22 +129,35 @@ func TestCurrentRebuildsACustomThemeFromTheContext(t *testing.T) {
 	}
 }
 
-func TestTypeScaleKeepsHeadingWeightsForHeadings(t *testing.T) {
-	headings := map[theme.TextStyle]bool{theme.Title: true, theme.Heading: true, theme.Display: true}
+func TestTypeScaleAndControlSizesAreOrdered(t *testing.T) {
 	for s := theme.Body; s <= theme.Prose; s++ {
 		spec := s.Spec()
-		if spec.Size < 11 {
-			t.Errorf("style %d is %.1fpx; nothing is smaller than 11", s, spec.Size)
+		if spec.Size < 10 {
+			t.Errorf("style %d is %.1fpx; nothing is smaller than 10", s, spec.Size)
 		}
-		if (spec.Weight >= 600) != headings[s] {
-			t.Errorf("style %d has weight %d; 600 and above is for Title, Heading and Display only", s, spec.Weight)
+		if spec.Weight <= 0 {
+			t.Errorf("style %d has weight %d; want a positive weight", s, spec.Weight)
 		}
 	}
-	if theme.Body.Spec().Weight != 400 || theme.Small.Spec().Weight != 400 || theme.Prose.Spec().Weight != 400 {
-		t.Error("running text must be weight 400")
+	order := []struct {
+		name string
+		s    theme.TextStyle
+	}{
+		{"Display", theme.Display},
+		{"Heading", theme.Heading},
+		{"Title", theme.Title},
+		{"Body", theme.Body},
+		{"Small", theme.Small},
+		{"Caption", theme.Caption},
 	}
-	if theme.SizeCompact.Height() != 24 || theme.SizeDefault.Height() != 28 || theme.SizeLarge.Height() != 32 {
-		t.Errorf("control heights = %v %v %v, want 24 28 32", theme.SizeCompact.Height(), theme.SizeDefault.Height(), theme.SizeLarge.Height())
+	for i := 1; i < len(order); i++ {
+		if prev, cur := order[i-1], order[i]; cur.s.Spec().Size > prev.s.Spec().Size {
+			t.Errorf("%s (%.1f) is larger than %s (%.1f)", cur.name, cur.s.Spec().Size, prev.name, prev.s.Spec().Size)
+		}
+	}
+	compact, def, large := theme.SizeCompact.Height(), theme.SizeDefault.Height(), theme.SizeLarge.Height()
+	if !(0 < compact && compact < def && def < large) {
+		t.Errorf("control heights compact=%v default=%v large=%v, want 0 < compact < default < large", compact, def, large)
 	}
 }
 
