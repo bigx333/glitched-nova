@@ -21,7 +21,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	creackpty "github.com/creack/pty"
@@ -569,17 +568,17 @@ type viewerState struct {
 }
 
 type session struct {
-	mu       sync.Mutex
-	id       string
-	threadID string
-	title    string
-	cwd      string
-	shell    string
-	cols     int
-	rows     int
-	pid      int
-	running  bool
-	exitCode *int
+	mu        sync.Mutex
+	id        string
+	threadID  string
+	title     string
+	cwd       string
+	shell     string
+	cols      int
+	rows      int
+	pid       int
+	running   bool
+	exitCode  *int
 	createdAt time.Time
 	exitedAt  *time.Time
 
@@ -592,13 +591,13 @@ type session struct {
 	clientInputSeq   map[string]uint64
 	clientInputOrder []string
 
-	lane          chan laneOp
-	laneStop      chan struct{}
-	laneClosed    bool
-	laneDone      chan struct{}
-	readerDone    chan struct{}
-	killOnce      sync.Once
-	cleanupOnce   sync.Once
+	lane        chan laneOp
+	laneStop    chan struct{}
+	laneClosed  bool
+	laneDone    chan struct{}
+	readerDone  chan struct{}
+	killOnce    sync.Once
+	cleanupOnce sync.Once
 
 	maxQueuedOutput int
 	batchWindow     time.Duration
@@ -1368,20 +1367,4 @@ func base64DecodedLen(s string) int {
 		return 0
 	}
 	return base64.StdEncoding.DecodedLen(len(s))
-}
-
-func terminateProcessGroup(pid int) error {
-	if pid <= 0 {
-		return nil
-	}
-	// creack/pty starts child with Setsid: true, so pgid == pid.
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-pid, 0); err != nil {
-			return nil
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	return syscall.Kill(-pid, syscall.SIGKILL)
 }

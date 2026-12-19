@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+
 	"time"
 )
 
@@ -67,12 +67,12 @@ func AcquireLockWithRetry(dataDir string, attempts int, interval time.Duration) 
 
 	acquired := false
 	for i := 0; i < attempts; i++ {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err = tryLockFile(f)
 		if err == nil {
 			acquired = true
 			break
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+		if !isLockBusy(err) {
 			_ = f.Close()
 			return nil, fmt.Errorf("flock %s: %w", lockPath, err)
 		}
@@ -92,7 +92,7 @@ func AcquireLockWithRetry(dataDir string, attempts int, interval time.Duration) 
 
 	pid := os.Getpid()
 	if err := writeLockPID(f, pid); err != nil {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = unlockFile(f)
 		_ = f.Close()
 		return nil, fmt.Errorf("write lock pid: %w", err)
 	}
@@ -133,7 +133,7 @@ func (l *InstanceLock) Unlock() error {
 	}
 	l.unlocked = true
 
-	unlockErr := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	unlockErr := unlockFile(l.file)
 	closeErr := l.file.Close()
 	l.file = nil
 
@@ -163,12 +163,12 @@ func IsLockHeld(dataDir string) (bool, int, error) {
 	}
 	defer f.Close()
 
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	err = tryLockFile(f)
 	if err == nil {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = unlockFile(f)
 		return false, 0, nil
 	}
-	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+	if isLockBusy(err) {
 		return true, readLockPID(f), nil
 	}
 	return false, 0, fmt.Errorf("probe flock %s: %w", lockPath, err)
