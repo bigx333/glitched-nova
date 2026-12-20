@@ -17,29 +17,16 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// TestHelperACPProcess is invoked as a subprocess by ACP tests to emulate
-// a full ACP JSON-RPC 2.0 stdio agent (like `agy acp --stdio`).
-func TestHelperACPProcess(t *testing.T) {
-	if os.Getenv("NOVA_ACP_HELPER") != "1" {
-		return
+// Reuse this test binary as the fake CLI, including for --version probes.
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 4 && os.Args[1] == "--fixture-shell" {
+		os.Exit(runScriptFixture(os.Args[2:]))
 	}
-	args := extractHelperArgs(os.Args)
-	runHelperACP(args)
-	os.Exit(0)
-}
-
-func makeACPHelperBinary(t *testing.T) string {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
+	if os.Getenv("NOVA_ACP_HELPER") == "1" {
+		runHelperACP(os.Args[1:])
+		os.Exit(0)
 	}
-	scriptPath := filepath.Join(t.TempDir(), "fake-agy")
-	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestHelperACPProcess$ -- \"$@\"\n", exe)
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake-agy script: %v", err)
-	}
-	return scriptPath
+	os.Exit(m.Run())
 }
 
 func helperAntigravityAdapter(t *testing.T, mode string, extraEnv map[string]string) *ACPAdapter {
@@ -52,7 +39,7 @@ func helperAntigravityAdapter(t *testing.T, mode string, extraEnv map[string]str
 		env[k] = v
 	}
 	return NewAntigravityAdapter(AntigravityConfig{
-		BinaryPath:            makeACPHelperBinary(t),
+		BinaryPath:            os.Args[0],
 		ProbeTimeout:          3 * time.Second,
 		ModelDiscoveryTimeout: 5 * time.Second,
 		KillGrace:             300 * time.Millisecond,

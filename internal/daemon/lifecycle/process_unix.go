@@ -14,3 +14,6 @@ func signalProcess(pid int, sig syscall.Signal) error {
 func configureDetached(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
+
+// WatchShutdown needs no additional listener on Unix, where SIGTERM is available.
+func WatchShutdown(stop func()) (func(), error) { return func() {}, nil }

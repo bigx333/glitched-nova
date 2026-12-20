@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -187,7 +188,7 @@ func TestTokensAtomic0600AndConstantTimeValidate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat %s: %v", name, err)
 		}
-		if perm := fi.Mode().Perm(); perm != 0o600 {
+		if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 			t.Fatalf("expected %s mode 0600, got %04o", name, perm)
 		}
 	}
@@ -252,7 +253,7 @@ func TestTokensAtomic0600AndConstantTimeValidate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat daemon.json: %v", err)
 	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
+	if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("expected daemon.json mode 0600, got %04o", perm)
 	}
 
@@ -303,8 +304,8 @@ func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
 	}
 
 	mgr, err := NewDaemonManager(ManagerOptions{
-		Paths:               paths,
-		BinaryPath:          os.Args[0],
+		Paths:      paths,
+		BinaryPath: os.Args[0],
 		ArgsBuilder: func(p Paths) []string {
 			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
 		},
@@ -377,6 +378,10 @@ func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
 	}
 	if held {
 		t.Fatalf("expected lock released after Stop")
+	}
+	// The helper removes daemon.json only on graceful exit.
+	if _, err := os.Stat(filepath.Join(dataDir, "daemon.json")); !os.IsNotExist(err) {
+		t.Fatalf("daemon did not clean up before exiting: %v", err)
 	}
 }
 
@@ -621,11 +626,21 @@ func TestHelperProcess(t *testing.T) {
 
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+		closeWatcher, err := WatchShutdown(func() {
+			select {
+			case sigCh <- syscall.SIGTERM:
+			default:
+			}
+		})
+		if err != nil {
+			panic(err)
+		}
 		select {
 		case <-sigCh:
 		case <-time.After(30 * time.Second):
 		}
 
+		closeWatcher()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = srv.Shutdown(shutCtx)
 		cancel()
@@ -672,7 +687,7 @@ func TestEnsureHostIDPersistenceAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat host-id: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("host-id perm = %#o, want 0600", perm)
 	}
 	again, err := EnsureHostID(dir)
@@ -699,7 +714,7 @@ func TestRemoteTokensAndPairingCodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat remote-token: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("remote-token perm = %#o, want 0600", st.Mode().Perm())
 	}
 

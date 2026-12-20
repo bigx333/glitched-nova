@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,13 @@ import (
 
 	"glitched-nova/internal/protocol"
 )
+
+func testShell(mode string, unixArgs ...string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return os.Args[0], []string{"-test.run=^TestConsoleHelper$", "--", mode}
+	}
+	return "/bin/sh", unixArgs
+}
 
 func collectUntil(t *testing.T, ch <-chan protocol.TerminalEvent, timeout time.Duration, pred func(accum string, evs []protocol.TerminalEvent) bool) (string, []protocol.TerminalEvent) {
 	t.Helper()
@@ -45,13 +54,13 @@ func TestPTYEchoWriteResizeAndDetach(t *testing.T) {
 	defer mgr.CloseAll()
 
 	cwd := t.TempDir()
+	shell, args := testShell("interactive", "-i")
 	sess, err := mgr.Create(context.Background(), CreateParams{
 		ThreadID: "thread-1",
 		Cwd:      cwd,
-		Shell:    "/bin/sh",
-		Args:     []string{"-i"},
-		Cols:     100,
-		Rows:     40,
+		Shell:    shell, Args: args,
+		Cols: 100,
+		Rows: 40,
 		Env: map[string]string{
 			"PS1":      "$ ",
 			"NOVA_TAG": "hello-pty",
@@ -92,7 +101,11 @@ func TestPTYEchoWriteResizeAndDetach(t *testing.T) {
 	}
 
 	// Write commands and check echo + stty size + clean env.
-	if err := mgr.Write(sess.ID, []byte("echo MARKER_$NOVA_TAG && stty size\n")); err != nil {
+	command := "echo MARKER_$NOVA_TAG && stty size\n"
+	if runtime.GOOS == "windows" {
+		command = "size\r"
+	}
+	if err := mgr.Write(sess.ID, []byte(command)); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -195,15 +208,16 @@ func TestPTYWriteCapAndInputDedupAndEnvBlocklist(t *testing.T) {
 	defer mgr.CloseAll()
 
 	cwd := t.TempDir()
-	s1, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: "/bin/sh", Args: []string{"-c", "cat"}})
+	shell, args := testShell("cat", "-c", "cat")
+	s1, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: shell, Args: args})
 	if err != nil {
 		t.Fatalf("Create s1: %v", err)
 	}
-	if _, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: "/bin/sh", Args: []string{"-c", "cat"}}); err != nil {
+	if _, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: shell, Args: args}); err != nil {
 		t.Fatalf("Create s2: %v", err)
 	}
 	// Third session hits cap.
-	if _, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: "/bin/sh", Args: []string{"-c", "cat"}}); !errors.Is(err, ErrTooManyTerminals) {
+	if _, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: shell, Args: args}); !errors.Is(err, ErrTooManyTerminals) {
 		t.Fatalf("expected ErrTooManyTerminals, got %v", err)
 	}
 
@@ -252,14 +266,8 @@ func TestPTYSlowSubscriberOverflowResyncAndExitFlush(t *testing.T) {
 
 	cwd := t.TempDir()
 	// Wait briefly so slow-viewer subscribes before output bursts, then emit ~40 KiB and exit 0.
-	sess, err := mgr.Create(context.Background(), CreateParams{
-		Cwd:   cwd,
-		Shell: "/bin/sh",
-		Args: []string{
-			"-c",
-			`sleep 0.05; i=0; while [ $i -lt 500 ]; do printf "LINE_%04d_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n" $i; i=$((i+1)); done; printf "FINAL_MARKER_END\n"`,
-		},
-	})
+	shell, args := testShell("burst", "-c", `sleep 0.05; i=0; while [ $i -lt 500 ]; do printf "LINE_%04d_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n" $i; i=$((i+1)); done; printf "FINAL_MARKER_END\n"`)
+	sess, err := mgr.Create(context.Background(), CreateParams{Cwd: cwd, Shell: shell, Args: args})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -360,16 +368,16 @@ func TestPTYConcurrentWriteResizeDuringExit(t *testing.T) {
 
 	cwd := t.TempDir()
 	for iter := 0; iter < 20; iter++ {
-		args := []string{"-c", "sleep 0.015"}
+		shell, args := testShell("sleep", "-c", "sleep 0.015")
 		useKill := iter%2 == 1
 		if useKill {
-			args = []string{"-c", "cat"}
+			shell, args = testShell("cat", "-c", "cat")
 		}
 
 		sess, err := mgr.Create(context.Background(), CreateParams{
 			ThreadID: "race-thread",
 			Cwd:      cwd,
-			Shell:    "/bin/sh",
+			Shell:    shell,
 			Args:     args,
 			Cols:     80,
 			Rows:     24,

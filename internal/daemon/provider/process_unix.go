@@ -86,3 +86,14 @@ func isProcessGroupAlive(pgid int) bool {
 	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
+
+type processJob struct{}
+
+func (processJob) close() {}
+func (tc *TurnControl) startProcess(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	tc.TrackProcess(cmd.Process.Pid)
+	return nil
+}

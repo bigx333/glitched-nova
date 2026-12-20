@@ -468,6 +468,7 @@ type TurnControl struct {
 	pgid      int
 	startedAt time.Time
 	exited    bool
+	job       processJob
 	killGrace time.Duration
 
 	routedSteers []RoutedSteer
@@ -616,6 +617,7 @@ func (tc *TurnControl) MarkProcessExited() {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
 	tc.exited = true
+	tc.job.close()
 }
 
 // PID returns the tracked subprocess PID.
