@@ -109,12 +109,7 @@ func startGitEnvHub(t *testing.T, ctx context.Context, sandboxPeer *server.Serve
 		Pulls:           git.NewPullsClient(nil, git.WithGHBinary(stubGitHubCLI(t))),
 	})
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_git_env_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, secrets, "boat_live_git_env_1234")
 	return hub, cli, adapter
 }
 

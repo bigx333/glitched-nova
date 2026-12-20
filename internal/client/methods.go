@@ -1874,6 +1874,46 @@ func (c *Client) SandboxSnapshotList(ctx context.Context, p protocol.SandboxSnap
 	return &out, nil
 }
 
+func (c *Client) SandboxSnapshotDelete(ctx context.Context, p protocol.SandboxSnapshotDeleteParams) error {
+	return c.Call(ctx, protocol.MethodSandboxSnapshotDelete, p, nil)
+}
+
+func (c *Client) SandboxStreamURL(ctx context.Context, p protocol.SandboxStreamURLParams) (*protocol.SandboxStreamURLResult, error) {
+	var out protocol.SandboxStreamURLResult
+	if err := c.Call(ctx, protocol.MethodSandboxStreamURL, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxOAuthStart(ctx context.Context, p protocol.SandboxOAuthStartParams) (*protocol.SandboxOAuthStatusResult, error) {
+	var out protocol.SandboxOAuthStatusResult
+	if err := c.Call(ctx, protocol.MethodSandboxOAuthStart, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxOAuthComplete(ctx context.Context, p protocol.SandboxOAuthCompleteParams) (*protocol.SandboxOAuthStatusResult, error) {
+	var out protocol.SandboxOAuthStatusResult
+	if err := c.Call(ctx, protocol.MethodSandboxOAuthComplete, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxOAuthStatus(ctx context.Context, p protocol.SandboxOAuthStatusParams) (*protocol.SandboxOAuthStatusResult, error) {
+	var out protocol.SandboxOAuthStatusResult
+	if err := c.Call(ctx, protocol.MethodSandboxOAuthStatus, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxOAuthDisconnect(ctx context.Context, p protocol.SandboxOAuthDisconnectParams) error {
+	return c.Call(ctx, protocol.MethodSandboxOAuthDisconnect, p, nil)
+}
+
 func (c *Client) SandboxExec(ctx context.Context, p protocol.SandboxExecParams) (*protocol.SandboxExecResult, error) {
 	var out protocol.SandboxExecResult
 	if err := c.Call(ctx, protocol.MethodSandboxExec, p, &out); err != nil {

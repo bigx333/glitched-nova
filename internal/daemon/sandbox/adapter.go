@@ -35,12 +35,20 @@ const (
 	StateDeleted  = "deleted"
 
 	// Canonical keys in credential maps passed to adapters and SecretStore.
-	CredAPIKey     = "api_key"
-	CredBaseURL    = "base_url"
-	CredOrg        = "org"
-	CredSocketPath = "socket_path"
-	CredToolboxURL = "toolbox_url"
-	CredEnvdURL    = "envd_url"
+	CredAPIKey            = "api_key"
+	CredBaseURL           = "base_url"
+	CredOrg               = "org"
+	CredSocketPath        = "socket_path"
+	CredAuthMethod        = "auth_method" // "api_key" | "oauth"
+	CredAccessToken       = "access_token"
+	CredRefreshToken      = "refresh_token"
+	CredTokenExpiresAt    = "token_expires_at" // RFC3339 timestamp
+	CredOAuthScope        = "oauth_scope"
+	CredOAuthLogin        = "oauth_login"
+	CredOAuthEmail        = "oauth_email"
+	CredOAuthClientID     = "oauth_client_id"
+	CredOAuthClientSecret = "oauth_client_secret"
+	CredOAuthRevoked      = "oauth_revoked"
 )
 
 var (
@@ -61,7 +69,7 @@ type EndpointTransport string
 
 const (
 	EndpointDirect     EndpointTransport = "direct"      // e.g. Docker loopback port 127.0.0.1:<port>
-	EndpointHTTPSProxy EndpointTransport = "https_proxy" // e.g. Boat *.on.boat.dev, Daytona, Sprites, E2B
+	EndpointHTTPSProxy EndpointTransport = "https_proxy" // e.g. Boat *.on.boat.dev
 	EndpointSSHTunnel  EndpointTransport = "ssh_tunnel"  // e.g. Boat /sshkey -> ssh -N -L
 )
 
@@ -117,9 +125,25 @@ type Snapshotter interface {
 	ListSnapshots(ctx context.Context, creds map[string]string) ([]protocol.SandboxSnapshot, error)
 }
 
+// SnapshotDeleter is an optional interface for providers supporting deleting saved snapshots.
+type SnapshotDeleter interface {
+	DeleteSnapshot(ctx context.Context, creds map[string]string, name string) error
+}
+
+// KeepAliver is an optional interface for providers whose idle auto-stop timer
+// must be explicitly renewed while long-running work or terminals are active.
+type KeepAliver interface {
+	KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error
+}
+
 // FileUploader is an optional interface for providers supporting direct file upload.
 type FileUploader interface {
 	UploadFile(ctx context.Context, creds map[string]string, id, remotePath string, data []byte) error
+}
+
+// FileReader is an optional interface for providers supporting direct file download.
+type FileReader interface {
+	ReadFile(ctx context.Context, creds map[string]string, id, remotePath string) ([]byte, error)
 }
 
 // SSHKeyConfigurer is an optional interface for providers supporting SSH key injection.
@@ -130,6 +154,12 @@ type SSHKeyConfigurer interface {
 // DesktopProvider is an optional interface for providers offering a virtual desktop stream URL.
 type DesktopProvider interface {
 	DesktopURL(ctx context.Context, creds map[string]string, id string) (string, error)
+}
+
+// StreamProvider is an optional interface for providers offering interactive
+// stream URLs ("desktop" and "browser").
+type StreamProvider interface {
+	StreamURL(ctx context.Context, creds map[string]string, id, surface string) (string, error)
 }
 
 // APIError captures a structured HTTP error response from a sandbox provider API.

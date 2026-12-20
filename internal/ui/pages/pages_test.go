@@ -595,6 +595,13 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 
 	case protocol.MethodSandboxSetCredentials:
 		p, _ := params.(protocol.SandboxSetCredentialsParams)
+		if p.ProviderID == protocol.SandboxProviderBoat {
+			return decodeInto(protocol.SandboxCredentialStatus{
+				Configured: false,
+				Source:     "none",
+				BaseURL:    p.BaseURL,
+			}, result)
+		}
 		valid := true
 		return decodeInto(protocol.SandboxCredentialStatus{
 			Configured: true,
@@ -606,6 +613,17 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 	case protocol.MethodSandboxTestCredentials:
 		p, _ := params.(protocol.SandboxTestCredentialsParams)
 		valid := true
+		if p.ProviderID == protocol.SandboxProviderBoat {
+			return decodeInto(protocol.SandboxCredentialStatus{
+				Configured:   true,
+				Source:       "oauth",
+				AuthMethod:   "oauth",
+				AccountLogin: "boat-user",
+				AccountEmail: "user@boat.dev",
+				MaskedHint:   "boat-user (user@boat.dev)",
+				Valid:        &valid,
+			}, result)
+		}
 		return decodeInto(protocol.SandboxCredentialStatus{
 			Configured: true,
 			Source:     "keychain",
@@ -2145,7 +2163,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		st.DarkMode = dark
 		tt.Frame()
-		for _, want := range []string{"Machines & sandboxes", "Machines", "Local machine", "Hub", "Active hub settings", "Sandbox providers (BYOA/K)", "Managed sandboxes", "boat.dev", "Docker / OrbStack", "Daytona", "Fly Sprites", "E2B"} {
+		for _, want := range []string{"Machines & sandboxes", "Machines", "Local machine", "Hub", "Active hub settings", "Sandbox providers (BYOA/K)", "Managed sandboxes", "boat.dev", "Docker / OrbStack"} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v: expected %q in Machines & Sandboxes page; texts=%q", dark, want, tt.Texts())
 			}
@@ -2251,18 +2269,18 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		t.Fatalf("expected host.disconnect RPC call")
 	}
 
-	// 4. boat.dev BYOK key save + test + remove.
+	// 4. boat.dev OAuth2 + PKCE sign-in, optional settings save, and session test.
 	if err := tt.Click("Configure boat.dev"); err != nil {
 		t.Fatalf("click Configure boat.dev: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("boat.dev API key"); err != nil {
-		t.Fatalf("focus boat.dev API key: %v", err)
+	if err := tt.Click("Boat OAuth Client ID"); err != nil {
+		t.Fatalf("focus Boat OAuth Client ID: %v", err)
 	}
-	tt.Type("boat_live_secret_key")
+	tt.Type("boatapp_test_client")
 	tt.Frame()
-	if err := tt.Click("Save Key boat.dev"); err != nil {
-		t.Fatalf("click Save Key boat.dev: %v", err)
+	if err := tt.Click("Save boat.dev settings"); err != nil {
+		t.Fatalf("click Save boat.dev settings: %v", err)
 	}
 	tt.Frame()
 	setCreds := bk.callsFor(protocol.MethodSandboxSetCredentials)
@@ -2270,9 +2288,26 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		t.Fatalf("expected sandbox.setCredentials RPC call")
 	}
 	scParams := setCreds[0].Params.(protocol.SandboxSetCredentialsParams)
-	if scParams.ProviderID != protocol.SandboxProviderBoat || scParams.APIKey != "boat_live_secret_key" {
+	if scParams.ProviderID != protocol.SandboxProviderBoat || scParams.APIKey != "" || scParams.Extra["oauth_client_id"] != "boatapp_test_client" {
 		t.Fatalf("unexpected sandbox.setCredentials params: %+v", scParams)
 	}
+	if err := tt.Click("Sign in with Boat"); err != nil {
+		t.Fatalf("click Sign in with Boat: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodSandboxOAuthStart) {
+		t.Fatalf("expected sandbox.oauthStart RPC call")
+	}
+	// Simulate completed OAuth sign-in saved on the active hub.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
+		Configured:   true,
+		Source:       "oauth",
+		AuthMethod:   "oauth",
+		AccountLogin: "boat-user",
+		AccountEmail: "user@boat.dev",
+		MaskedHint:   "boat-user (user@boat.dev)",
+	}
+	st.Touch(state.DomainData)
+	tt.Frame()
 	if err := tt.Click("Test boat.dev"); err != nil {
 		t.Fatalf("click Test boat.dev: %v", err)
 	}
@@ -2280,8 +2315,8 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		t.Fatalf("expected sandbox.testCredentials RPC call")
 	}
 	tt.Frame()
-	if !tt.HasText("Configured") || !tt.HasText("boat_••••9999") {
-		t.Fatalf("expected Configured + masked hint after boat.dev save/test; texts=%q", tt.Texts())
+	if !tt.HasText("Configured") || !tt.HasText("Disconnect Boat") {
+		t.Fatalf("expected Configured + Disconnect Boat after boat.dev OAuth; texts=%q", tt.Texts())
 	}
 
 	// 5. Managed Sandbox create -> stop (hidden by default) -> show stopped -> start -> snapshot -> delete.
@@ -3388,10 +3423,9 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 		t.Fatalf("expected empty configured-provider guidance; texts=%q", tt.Texts())
 	}
 
-	// Configure only Daytona and E2B -> form only exposes those two providers.
+	// Configure only Docker -> form only exposes Docker.
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
-		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
-		{ID: protocol.SandboxProviderE2B, Name: "E2B", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		{ID: protocol.SandboxProviderDocker, Name: "Docker / OrbStack", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
@@ -3407,8 +3441,8 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 		t.Fatalf("expected sandbox.create RPC call")
 	}
 	gotProv := createCalls[0].Params.(protocol.SandboxCreateParams).ProviderID
-	if gotProv != protocol.SandboxProviderDaytona {
-		t.Fatalf("expected first configured provider Daytona, got %q", gotProv)
+	if gotProv != protocol.SandboxProviderDocker {
+		t.Fatalf("expected first configured provider Docker, got %q", gotProv)
 	}
 }
 
@@ -4579,5 +4613,105 @@ func TestSettingsAutoShowFloatingBrowserToggle(t *testing.T) {
 	tt.Frame()
 	if route := st.ActiveRoute(); route.SubPath != "gen-floating-browser" {
 		t.Fatalf("search result went to %+v, want gen-floating-browser", route)
+	}
+}
+
+func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{
+			ID:        protocol.SandboxProviderBoat,
+			Name:      "boat.dev",
+			Available: true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     false,
+				SupportsBaseURL:    true,
+				SupportsStopResume: true,
+				SupportsSnapshots:  true,
+				SupportsFork:       true,
+				SupportsDesktopURL: true,
+				SupportsBrowserURL: true,
+				SupportsOAuth:      true,
+			},
+		},
+	}
+	st.Sandboxes = []protocol.SandboxInstance{
+		{
+			ID:         "sb-boat-ui-1",
+			ProviderID: protocol.SandboxProviderBoat,
+			HostID:     "sbx_boat_sb-boat-ui-1",
+			Name:       "boat-dev",
+			State:      "running",
+			Size:       "default",
+		},
+	}
+
+	pg := pages.NewPages()
+	pg.Settings.DevicesFetched = true
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, pg.RouteRenderer())
+	}, 1400, 2200)
+	tt.Frame()
+
+	// Expand boat.dev provider card -> OAuth sign-in section is visible and invokes sandbox.oauthStart.
+	if err := tt.Click("Configure boat.dev"); err != nil {
+		t.Fatalf("click Configure boat.dev: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Sign in with Boat (OAuth2 + PKCE)") {
+		t.Fatalf("expected Boat OAuth section in expanded card; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Save Key") || tt.HasText("Remove Key") {
+		t.Fatalf("Boat card should be OAuth-only without Save Key / Remove Key; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Sign in with Boat"); err != nil {
+		t.Fatalf("click Sign in with Boat: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodSandboxOAuthStart) {
+		t.Fatalf("expected %s RPC call", protocol.MethodSandboxOAuthStart)
+	}
+
+	// Desktop & Browser preview buttons on Boat sandbox rows invoke sandbox.streamUrl.
+	if err := tt.Click("Desktop boat-dev"); err != nil {
+		t.Fatalf("click Desktop boat-dev: %v", err)
+	}
+	if err := tt.Click("Browser boat-dev"); err != nil {
+		t.Fatalf("click Browser boat-dev: %v", err)
+	}
+	tt.Frame()
+	streamCalls := bk.callsFor(protocol.MethodSandboxStreamURL)
+	if len(streamCalls) != 2 {
+		t.Fatalf("expected 2 sandbox.streamUrl calls, got %d", len(streamCalls))
+	}
+	if streamCalls[0].Params.(protocol.SandboxStreamURLParams).Surface != "desktop" {
+		t.Fatalf("first stream call = %+v, want desktop", streamCalls[0].Params)
+	}
+	if streamCalls[1].Params.(protocol.SandboxStreamURLParams).Surface != "browser" {
+		t.Fatalf("second stream call = %+v, want browser", streamCalls[1].Params)
+	}
+
+	// When connected via OAuth, shows Disconnect Boat button and invokes sandbox.oauthDisconnect.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
+		Configured:   true,
+		Source:       "oauth",
+		AuthMethod:   "oauth",
+		AccountLogin: "capt-nova",
+		AccountEmail: "nova@boat.test",
+		MaskedHint:   "nova@boat.test",
+	}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if !tt.HasText("Disconnect Boat") {
+		t.Fatalf("expected Disconnect Boat button when OAuth connected; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Disconnect Boat"); err != nil {
+		t.Fatalf("click Disconnect Boat: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodSandboxOAuthDisconnect) {
+		t.Fatalf("expected %s RPC call", protocol.MethodSandboxOAuthDisconnect)
 	}
 }

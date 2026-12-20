@@ -89,6 +89,12 @@ const (
 	MethodSandboxFork              = "sandbox.fork"
 	MethodSandboxSnapshotCreate    = "sandbox.snapshotCreate"
 	MethodSandboxSnapshotList      = "sandbox.snapshotList"
+	MethodSandboxSnapshotDelete    = "sandbox.snapshotDelete"
+	MethodSandboxStreamURL         = "sandbox.streamUrl"
+	MethodSandboxOAuthStart        = "sandbox.oauthStart"
+	MethodSandboxOAuthComplete     = "sandbox.oauthComplete"
+	MethodSandboxOAuthStatus       = "sandbox.oauthStatus"
+	MethodSandboxOAuthDisconnect   = "sandbox.oauthDisconnect"
 	MethodSandboxExec              = "sandbox.exec"
 
 	// message.*
@@ -270,14 +276,6 @@ const (
 	MethodSkillCheckUpdates = "skill.checkUpdates"
 	MethodSkillUpdate       = "skill.update"
 
-	// pstack.*
-	MethodPstackStatus      = "pstack.status"
-	MethodPstackCheckUpdate = "pstack.checkUpdate"
-	MethodPstackInstall     = "pstack.install"
-	MethodPstackUninstall   = "pstack.uninstall"
-	MethodPstackSaveModels  = "pstack.saveModels"
-	MethodPstackSetConfig   = "pstack.setConfig"
-
 	// mcp.*
 	MethodMCPList    = "mcp.list"
 	MethodMCPGet     = "mcp.get"
@@ -385,7 +383,6 @@ var agentAllowedMethods = map[string]bool{
 	MethodPortsList:            true,
 	MethodSkillList:            true,
 	MethodProviderCapabilities: true,
-	MethodPstackStatus:         true,
 	MethodUsageThread:          true,
 	MethodHostList:          true,
 	MethodHostGet:           true,
@@ -1688,32 +1685,6 @@ type SkillUpdateResult struct {
 	Errors   []string `json:"errors,omitempty"`
 }
 
-// --- pstack.* ---
-
-type PstackCheckUpdateParams struct {
-	Force bool   `json:"force,omitempty"`
-	Repo  string `json:"repo,omitempty"`
-}
-
-type PstackInstallParams struct {
-	Source string `json:"source,omitempty"`
-	Repo   string `json:"repo,omitempty"`
-}
-
-type PstackUninstallParams struct {
-	RemoveModels bool `json:"removeModels,omitempty"`
-}
-
-type PstackSaveModelsParams struct {
-	Content string `json:"content"`
-}
-
-type PstackSetConfigParams struct {
-	Enabled    *bool   `json:"enabled,omitempty"`
-	AutoUpdate *bool   `json:"autoUpdate,omitempty"`
-	Repo       *string `json:"repo,omitempty"`
-}
-
 // --- mcp.* ---
 
 type MCPListParams struct {
@@ -2017,6 +1988,63 @@ type SandboxSnapshotListParams struct {
 
 type SandboxSnapshotListResult struct {
 	Snapshots []SandboxSnapshot `json:"snapshots"`
+}
+
+type SandboxSnapshotDeleteParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+	Name       string            `json:"name"`
+}
+
+type SandboxStreamURLParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+	SandboxID  string            `json:"sandboxId,omitempty"`
+	HostID     string            `json:"hostId,omitempty"`
+	Surface    string            `json:"surface,omitempty"` // "desktop" | "browser"
+}
+
+type SandboxStreamURLResult struct {
+	URL       string `json:"url"`
+	Surface   string `json:"surface"`
+	SandboxID string `json:"sandboxId"`
+}
+
+type SandboxOAuthStartParams struct {
+	ProviderID   SandboxProviderID `json:"providerId,omitempty"`
+	ClientID     string            `json:"clientId,omitempty"`
+	ClientSecret string            `json:"clientSecret,omitempty"`
+	BaseURL      string            `json:"baseUrl,omitempty"`
+	Org          string            `json:"org,omitempty"`
+	RedirectURI  string            `json:"redirectUri,omitempty"`
+}
+
+type SandboxOAuthCompleteParams struct {
+	ProviderID       SandboxProviderID `json:"providerId,omitempty"`
+	State            string            `json:"state"`
+	Code             string            `json:"code,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	ErrorDescription string            `json:"errorDescription,omitempty"`
+}
+
+type SandboxOAuthStatusParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+}
+
+type SandboxOAuthDisconnectParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+}
+
+type SandboxOAuthStatusResult struct {
+	ProviderID       SandboxProviderID `json:"providerId"`
+	ClientConfigured bool              `json:"clientConfigured"`
+	Connected        bool              `json:"connected"`
+	Revoked          bool              `json:"revoked,omitempty"`
+	Pending          bool              `json:"pending,omitempty"`
+	AuthURL          string            `json:"authUrl,omitempty"`
+	RedirectURI      string            `json:"redirectUri,omitempty"`
+	Login            string            `json:"login,omitempty"`
+	Email            string            `json:"email,omitempty"`
+	ExpiresAt        *time.Time        `json:"expiresAt,omitempty"`
+	LastError        string            `json:"lastError,omitempty"`
 }
 
 type SandboxExecParams struct {

@@ -906,8 +906,8 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 	if got := state.CloudProviderHostID(""); got != "" {
 		t.Fatalf("CloudProviderHostID(\"\") = %q, want empty", got)
 	}
-	if pid, ok := state.ParseCloudProviderHostID("cloud:daytona"); !ok || pid != protocol.SandboxProviderDaytona {
-		t.Fatalf("ParseCloudProviderHostID(cloud:daytona) = (%q, %v), want (daytona, true)", pid, ok)
+	if pid, ok := state.ParseCloudProviderHostID("cloud:boat"); !ok || pid != protocol.SandboxProviderBoat {
+		t.Fatalf("ParseCloudProviderHostID(cloud:boat) = (%q, %v), want (boat, true)", pid, ok)
 	}
 	if _, ok := state.ParseCloudProviderHostID("cloud:"); ok {
 		t.Fatal("expected ParseCloudProviderHostID(cloud:) to return false")
@@ -949,35 +949,36 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 		t.Fatalf("ModelsForHost(cloud:boat) = %+v, want local claude-opus-4-6 model", mods)
 	}
 
-	// With >1 configured provider, display name includes provider short name.
+	// With >1 configured remote provider, display name includes provider short name.
+	customCloud := protocol.SandboxProviderID("custom")
 	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
-		ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+		ID: customCloud, Name: "Custom", Credentials: protocol.SandboxCredentialStatus{Configured: true},
 	})
 	if got := st.HostDisplayName(boatCloud); got != "Cloud · boat.dev" {
 		t.Fatalf("HostDisplayName(cloud:boat) with 2 configured = %q, want Cloud · boat.dev", got)
 	}
-	if got := st.HostDisplayName(state.CloudProviderHostID(protocol.SandboxProviderDaytona)); got != "Cloud · Daytona" {
-		t.Fatalf("HostDisplayName(cloud:daytona) with 2 configured = %q, want Cloud · Daytona", got)
+	if got := st.HostDisplayName(state.CloudProviderHostID(customCloud)); got != "Cloud · custom" {
+		t.Fatalf("HostDisplayName(cloud:custom) with 2 configured = %q, want Cloud · custom", got)
 	}
 
 	// EnsureCloudSandbox + ApplyCreatedSandbox provisions and upserts sandbox & host.
 	bk := &cloudSandboxTestBackend{}
-	res, targetHostID, err := state.EnsureCloudSandbox(context.Background(), bk, protocol.SandboxProviderDaytona, "Ship OAuth fix!", "https://github.com/org/repo.git")
+	res, targetHostID, err := state.EnsureCloudSandbox(context.Background(), bk, protocol.SandboxProviderBoat, "Ship OAuth fix!", "https://github.com/org/repo.git")
 	if err != nil {
 		t.Fatalf("EnsureCloudSandbox failed: %v", err)
 	}
-	if targetHostID != "host-sb-daytona" {
-		t.Fatalf("targetHostID = %q, want host-sb-daytona", targetHostID)
+	if targetHostID != "host-sb-boat" {
+		t.Fatalf("targetHostID = %q, want host-sb-boat", targetHostID)
 	}
-	if len(bk.calls) != 1 || bk.calls[0].ProviderID != protocol.SandboxProviderDaytona || !bk.calls[0].Ephemeral || bk.calls[0].RepoURL != "https://github.com/org/repo.git" {
+	if len(bk.calls) != 1 || bk.calls[0].ProviderID != protocol.SandboxProviderBoat || !bk.calls[0].Ephemeral || bk.calls[0].RepoURL != "https://github.com/org/repo.git" {
 		t.Fatalf("unexpected sandbox.create params: %+v", bk.calls)
 	}
 	st.ApplyCreatedSandbox(res)
-	if _, ok := st.HostByID("host-sb-daytona"); !ok {
-		t.Fatal("expected ApplyCreatedSandbox to upsert host-sb-daytona")
+	if _, ok := st.HostByID("host-sb-boat"); !ok {
+		t.Fatal("expected ApplyCreatedSandbox to upsert host-sb-boat")
 	}
-	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-daytona" {
-		t.Fatalf("expected ApplyCreatedSandbox to upsert sb-daytona, got %+v", st.Sandboxes)
+	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-boat" {
+		t.Fatalf("expected ApplyCreatedSandbox to upsert sb-boat, got %+v", st.Sandboxes)
 	}
 
 	// ProjectsForHost: Cloud includes both local checkout and Cloud Git-URL hub projects;
@@ -985,7 +986,7 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 	st.Projects = []protocol.Project{
 		{ID: "p-local", Name: "local-app", RootPath: "/tmp/local-app"},
 		{ID: "p-cloud", Name: "cloud-app", RepoIdentity: "https://github.com/org/cloud-app.git"},
-		{ID: "p-remote", HostID: "host-sb-daytona", Name: "remote-app", RootPath: "/workspace/remote-app"},
+		{ID: "p-remote", HostID: "host-sb-boat", Name: "remote-app", RootPath: "/workspace/remote-app"},
 	}
 	localProjs := st.ProjectsForHost("")
 	if len(localProjs) != 1 || localProjs[0].ID != "p-local" {
@@ -995,9 +996,9 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 	if len(cloudProjs) != 2 || cloudProjs[0].ID != "p-local" || cloudProjs[1].ID != "p-cloud" {
 		t.Fatalf("ProjectsForHost(cloud:boat) = %+v, want [p-local, p-cloud]", cloudProjs)
 	}
-	remoteProjs := st.ProjectsForHost("host-sb-daytona")
+	remoteProjs := st.ProjectsForHost("host-sb-boat")
 	if len(remoteProjs) != 1 || remoteProjs[0].ID != "p-remote" {
-		t.Fatalf("ProjectsForHost(host-sb-daytona) = %+v, want [p-remote]", remoteProjs)
+		t.Fatalf("ProjectsForHost(host-sb-boat) = %+v, want [p-remote]", remoteProjs)
 	}
 
 	// ProjectCloneURL extracts linked repo remote URL or RepoIdentity and normalizes owner/repo.
@@ -1084,15 +1085,15 @@ func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
 			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb-1"},
 		},
 		{
-			ID:      "host-e2b-1",
-			Name:    "e2b-api",
+			ID:      "host-docker-1",
+			Name:    "docker-api",
 			Kind:    protocol.HostKindSandbox,
-			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderE2B, SandboxID: "sb-2"},
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb-2"},
 		},
 	}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
-		{ID: protocol.SandboxProviderE2B, Name: "E2B", Credentials: protocol.SandboxCredentialStatus{Configured: false}},
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: false}},
 	}
 
 	if got := st.NormalizeLaunchHostID(""); got != "" {
@@ -1107,13 +1108,13 @@ func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
 	if got := st.NormalizeLaunchHostID("cloud:boat"); got != "cloud:boat" {
 		t.Fatalf("NormalizeLaunchHostID(cloud:boat) = %q, want cloud:boat", got)
 	}
-	if got := st.NormalizeLaunchHostID("cloud:e2b"); got != "" {
-		t.Fatalf("NormalizeLaunchHostID(unconfigured cloud:e2b) = %q, want empty", got)
+	if got := st.NormalizeLaunchHostID("cloud:docker"); got != "" {
+		t.Fatalf("NormalizeLaunchHostID(unconfigured cloud:docker) = %q, want empty", got)
 	}
 	if got := st.NormalizeLaunchHostID("host-boat-1"); got != "cloud:boat" {
 		t.Fatalf("NormalizeLaunchHostID(sandbox with configured provider) = %q, want cloud:boat", got)
 	}
-	if got := st.NormalizeLaunchHostID("host-e2b-1"); got != "" {
+	if got := st.NormalizeLaunchHostID("host-docker-1"); got != "" {
 		t.Fatalf("NormalizeLaunchHostID(sandbox with unconfigured provider) = %q, want empty", got)
 	}
 	if got := st.NormalizeLaunchHostID("host-deleted"); got != "" {
@@ -2211,7 +2212,7 @@ func TestDockerLocalSandboxHelpersAndCaptainBootstrapDetection(t *testing.T) {
 
 	// Adding a 2nd remote cloud provider qualifies remote cloud names while Docker stays "Docker".
 	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
-		ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+		ID: protocol.SandboxProviderID("custom"), Name: "Custom", Credentials: protocol.SandboxCredentialStatus{Configured: true},
 	})
 	if got := st.HostDisplayName(dockerID); got != "Docker" {
 		t.Fatalf("HostDisplayName(cloud:docker) with 2 remote providers = %q, want Docker", got)

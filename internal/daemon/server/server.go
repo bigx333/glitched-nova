@@ -34,7 +34,6 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
-	"glitched-nova/internal/daemon/pstack"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/daemon/runtime/workspace"
@@ -92,7 +91,6 @@ type Config struct {
 	Ports         *workspace.PortScanner
 	Skills        *workspace.SkillStore
 	SkillRegistry *skills.Registry
-	Pstack        *pstack.Manager
 	Drive         *workspace.DriveStore
 	Memory        *workspace.MemoryStore
 	MCP           *workspace.MCPHost
@@ -104,10 +102,6 @@ type Config struct {
 	// Optional background skill auto-update timing overrides (defaults: 30s initial, 6h periodic).
 	SkillAutoUpdateInitialDelay time.Duration
 	SkillAutoUpdateInterval     time.Duration
-
-	// Optional background pstack auto-update timing overrides (defaults: 45s initial, 6h periodic).
-	PstackAutoUpdateInitialDelay time.Duration
-	PstackAutoUpdateInterval     time.Duration
 
 	// Optional CLI update checker configuration & test hooks (defaults: HTTP lookup, 20s initial, 6h periodic).
 	CLILookup                  cliupdate.Lookup
@@ -175,7 +169,6 @@ type Server struct {
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
-	pstack        *pstack.Manager
 	drive         *workspace.DriveStore
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost
@@ -249,6 +242,9 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks *orchestrator.KeyedLock
 
+	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
+	sandboxLifecycleLocks *orchestrator.KeyedLock
+
 	ephemeralTeardownMu sync.Mutex
 	ephemeralTeardowns  map[string]chan struct{}
 
@@ -257,6 +253,7 @@ type Server struct {
 
 	sandboxActivityMu   sync.Mutex
 	sandboxLastActivity map[string]time.Time
+	sandboxLastBusy     map[string]time.Time
 
 	pairingMu        sync.Mutex
 	pairingExpiresAt *time.Time
@@ -381,10 +378,6 @@ func New(cfg Config) (*Server, error) {
 	if skillReg == nil {
 		skillReg = skills.NewRegistry(cfg.DataDir)
 	}
-	pstackMgr := cfg.Pstack
-	if pstackMgr == nil {
-		pstackMgr = pstack.NewManager(cfg.DataDir, pstack.WithNovaVersion(cfg.Version))
-	}
 	driveStore := cfg.Drive
 	if driveStore == nil {
 		driveStore = workspace.NewDriveStore(cfg.DataDir)
@@ -412,7 +405,6 @@ func New(cfg Config) (*Server, error) {
 		Drive:     driveStore,
 		Memory:    memStore,
 		Skills:    skillStore,
-		Pstack:    pstackMgr,
 		KeepAwake: cfg.KeepAwake,
 	})
 	if err != nil {
@@ -460,7 +452,6 @@ func New(cfg Config) (*Server, error) {
 		ports:                    portScanner,
 		skills:                   skillStore,
 		skillRegistry:            skillReg,
-		pstack:                   pstackMgr,
 		drive:                    driveStore,
 		memory:                   memStore,
 		mcp:                      mcpHost,
@@ -487,9 +478,11 @@ func New(cfg Config) (*Server, error) {
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		replyActionLocks:         orchestrator.NewKeyedLock(),
+		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
 		sandboxLastActivity:      make(map[string]time.Time),
+		sandboxLastBusy:          make(map[string]time.Time),
 		pairAttempts:             make(map[string][]time.Time),
 	}
 
@@ -562,6 +555,14 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("init account pool: %w", err)
 	}
 	engine.SetAccountPoolRouter(poolRouter{s})
+	if sbReg != nil && sbReg.BoatOAuth() != nil {
+		sbReg.BoatOAuth().SetOnChange(func() {
+			if s.engine != nil && !s.shutting.Load() {
+				s.engine.EmitHint(context.Background(), protocol.TableSandboxes, protocol.HintUpdate, string(protocol.SandboxProviderBoat), protocol.HintScopes{})
+			}
+		})
+	}
+
 	return s, nil
 }
 
@@ -791,10 +792,6 @@ func (s *Server) Start(ctx context.Context) error {
 	s.serveWG.Add(1)
 	go s.runSkillAutoUpdater(bgCtx)
 
-	// Background pstack pack auto-updater (initial check after 45s, then every 6h).
-	s.serveWG.Add(1)
-	go s.runPstackAutoUpdater(bgCtx)
-
 	// Background CLI update checker (check-only, NEVER auto-updates; 20s initial, then every 6h).
 	if !s.cfg.DisableCLIUpdateChecker && s.CLIChecker() != nil {
 		s.serveWG.Add(1)
@@ -870,55 +867,6 @@ func (s *Server) runSkillAutoUpdateOnce(ctx context.Context) {
 	}
 }
 
-// Pstack returns the server's managed pstack pack manager.
-func (s *Server) Pstack() *pstack.Manager { return s.pstack }
-
-func (s *Server) runPstackAutoUpdater(ctx context.Context) {
-	defer s.serveWG.Done()
-
-	initDelay := s.cfg.PstackAutoUpdateInitialDelay
-	if initDelay <= 0 {
-		initDelay = 45 * time.Second
-	}
-	interval := s.cfg.PstackAutoUpdateInterval
-	if interval <= 0 {
-		interval = 6 * time.Hour
-	}
-
-	timer := time.NewTimer(initDelay)
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			s.runPstackAutoUpdateOnce(ctx)
-			timer.Reset(interval)
-		}
-	}
-}
-
-func (s *Server) runPstackAutoUpdateOnce(ctx context.Context) {
-	if s.store == nil || s.pstack == nil {
-		return
-	}
-	prefs, err := s.store.GetPreferences(ctx)
-	if err != nil || !prefs.PstackEnabled || !prefs.PstackAutoUpdate {
-		return
-	}
-	updateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	st, err := s.pstack.CheckUpdate(updateCtx, prefs.PstackRepo, false)
-	if err != nil || !st.UpdateAvailable || !st.Compatible {
-		return
-	}
-	if _, err := s.pstack.InstallOrUpdate(updateCtx, prefs.PstackEnabled, prefs.PstackAutoUpdate, prefs.PstackRepo, ""); err == nil && ctx.Err() == nil {
-		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, "pstack", protocol.HintScopes{})
-		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "pstack", protocol.HintScopes{})
-	}
-}
-
 func (s *Server) goCleanup(fn func()) {
 	s.cleanupMu.Lock()
 	if s.cleanupClosed || s.shutting.Load() {
@@ -951,6 +899,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	_ = s.scheduler.Stop(ctx)
+	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
+		s.sandboxes.BoatOAuth().CancelFlow()
+	}
 
 	// Close all active WebSocket connections first so HTTP Shutdown returns promptly.
 	s.connsMu.Lock()

@@ -124,9 +124,9 @@ func BootstrapNovad(
 }
 
 // BootstrapNovadWithEnv is BootstrapNovad plus launchEnv, passed via
-// SandboxExecParams.Env so adapters with native env support (Docker, E2B,
-// Sprites) keep secrets out of command argv and Docker exec events, while
-// shell-exec adapters (Boat, Daytona) export them into the novad shell.
+// SandboxExecParams.Env so adapters with native env support (Docker) keep
+// secrets out of command argv and Docker exec events, while shell-exec
+// adapters (Boat) export them into the novad shell.
 // launchEnv never reaches the installed bundle, so snapshots stay
 // credential-free, and launchEnv["GH_TOKEN"] is scrubbed from errors.
 func BootstrapNovadWithEnv(
@@ -240,11 +240,12 @@ func bootstrapNovad(
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Reusing pre-installed novad", "running")
 	}
 
-	// 4. Choose bind address: 0.0.0.0:<port> when exposed via provider HTTP/WSS proxy or
-	// Docker port forwarding; 127.0.0.1:<port> when reached strictly via SSH loopback tunnel.
+	// 4. Choose bind address: 127.0.0.1:<port> for Boat.dev (relayed over
+	// localhost: true hosted port so novad stays off the VM's public IP) and
+	// SSH-only tunnels; 0.0.0.0:<port> for Docker port-forwarded containers.
 	caps := adapter.Info().Capabilities
 	listenAddr := fmt.Sprintf("0.0.0.0:%d", port)
-	if caps.SupportsSSH && !caps.SupportsPortProxy && adapter.ID() != protocol.SandboxProviderDocker {
+	if adapter.ID() == protocol.SandboxProviderBoat || (caps.SupportsSSH && !caps.SupportsPortProxy && adapter.ID() != protocol.SandboxProviderDocker) {
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
 	}
 

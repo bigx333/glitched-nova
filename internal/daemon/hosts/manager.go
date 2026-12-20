@@ -1028,6 +1028,21 @@ func (m *Manager) DisconnectAndRun(ctx context.Context, hostID string, fn func()
 	return fn()
 }
 
+// WithHostLock acquires hostID's connect lock and invokes fn with a disconnect
+// helper that tears down any active peer while the lock is held. Callers can
+// verify state first, invoke disconnect(), and then persist the final host
+// status without disconnectLocked overwriting it.
+func (m *Manager) WithHostLock(ctx context.Context, hostID string, fn func(disconnect func())) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || m.IsLocalHost(hostID) {
+		fn(func() {})
+		return
+	}
+	unlock := m.lockHost(hostID)
+	defer unlock()
+	fn(func() { m.disconnectLocked(ctx, hostID) })
+}
+
 // disconnectLocked requires the caller to hold lockHost(hostID).
 func (m *Manager) disconnectLocked(ctx context.Context, hostID string) {
 	m.mu.Lock()

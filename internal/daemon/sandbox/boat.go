@@ -15,12 +15,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/protocol"
 )
 
 const (
 	// DefaultBoatBaseURL is the verified Boat Public API v1 server URL from boat-v1.yaml.
 	DefaultBoatBaseURL = "https://boat.dev/api/v1"
+
+	// DefaultBoatTTLSeconds is the default idle auto-stop TTL for Boat sandboxes (15 min).
+	// Active sandboxes renew this via KeepAlive (PATCH /sandboxes/{id}).
+	DefaultBoatTTLSeconds = 900
 
 	boatInlineFileMaxBytes = 5 * 1024 * 1024 // 5 MiB cap on PUT /sandboxes/{id}/files
 	boatMaxCommandTimeout  = 600             // 1..600s cap on CommandRequest.timeoutSeconds
@@ -37,10 +43,19 @@ var (
 	// BoatBaseSnapshotReadyTimeout bounds how long EnsureBaseSnapshot waits for
 	// a newly saved Boat snapshot to transition from saving to ready.
 	BoatBaseSnapshotReadyTimeout = 60 * time.Second
+	// BoatLifecyclePollInterval controls polling cadence for archiving/snapshot/stream waits.
+	BoatLifecyclePollInterval = 2 * time.Second
+	// BoatArchivingWaitTimeout bounds waiting for an archiving Boat VM before start/fork.
+	BoatArchivingWaitTimeout = 2 * time.Minute
+	// BoatForkSnapshotTimeout bounds waiting for a fresh Boat live snapshot before forking a running VM.
+	BoatForkSnapshotTimeout = 2 * time.Minute
+	// BoatStreamReadyTimeout bounds waiting for Boat desktop/browser streams to finish provisioning.
+	BoatStreamReadyTimeout = 60 * time.Second
 )
 
-// BoatAdapter implements Adapter, Forker, Snapshotter, FileUploader,
-// SSHKeyConfigurer, and DesktopProvider against boat.dev's Public API v1
+// BoatAdapter implements Adapter, Forker, Snapshotter, SnapshotDeleter,
+// KeepAliver, FileUploader, FileReader, SSHKeyConfigurer, DesktopProvider,
+// and StreamProvider against boat.dev's Public API v1
 // (https://docs.boat.dev/openapi/boat-v1.yaml).
 type BoatAdapter struct {
 	BaseURL    string
@@ -67,7 +82,7 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 		DocsURL:     "https://docs.boat.dev",
 		Available:   true,
 		Capabilities: protocol.SandboxCapabilities{
-			RequiresAPIKey:     true,
+			RequiresAPIKey:     false,
 			SupportsBaseURL:    true,
 			SupportsStopResume: true,
 			SupportsSnapshots:  true,
@@ -75,6 +90,8 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 			SupportsSSH:        true,
 			SupportsPortProxy:  true,
 			SupportsDesktopURL: true,
+			SupportsBrowserURL: true,
+			SupportsOAuth:      true,
 			SupportsExecStream: true,
 			PreinstalledAgents: []string{"claude", "codex"},
 			Sizes: []protocol.SandboxSizeSpec{
@@ -85,15 +102,6 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 			},
 		},
 		CredentialFields: []protocol.SandboxCredentialField{
-			{
-				Key:         CredAPIKey,
-				Label:       "API Key",
-				Description: "Boat bearer API key (boat_...). Stored locally in 0600 config file.",
-				EnvVar:      "BOAT_API_KEY",
-				Secret:      true,
-				Required:    true,
-				Placeholder: "boat_...",
-			},
 			{
 				Key:         CredOrg,
 				Label:       "Organization Wallet",
@@ -114,9 +122,9 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 
 func (a *BoatAdapter) ValidateCredentials(ctx context.Context, creds map[string]string) (protocol.SandboxCredentialStatus, error) {
 	now := time.Now().UTC()
-	apiKey := strings.TrimSpace(creds[CredAPIKey])
+	token := BoatBearerToken(creds)
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
-	if apiKey == "" {
+	if token == "" {
 		return protocol.SandboxCredentialStatus{
 			Configured: false,
 			Source:     "none",
@@ -127,12 +135,16 @@ func (a *BoatAdapter) ValidateCredentials(ctx context.Context, creds map[string]
 		}, ErrMissingCredentials
 	}
 
+	authMethod := "oauth"
+
 	var resp boatMeResponse
 	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodGet, baseURL+"/me", a.headers(creds), nil, &resp)
 	if err != nil {
 		return protocol.SandboxCredentialStatus{
 			Configured: true,
-			MaskedHint: MaskSecret(apiKey),
+			Source:     "oauth",
+			AuthMethod: authMethod,
+			MaskedHint: firstNonEmpty(creds[CredOAuthEmail], creds[CredOAuthLogin], "Boat OAuth"),
 			BaseURL:    baseURL,
 			Valid:      boolPtr(false),
 			Error:      err.Error(),
@@ -140,16 +152,22 @@ func (a *BoatAdapter) ValidateCredentials(ctx context.Context, creds map[string]
 		}, err
 	}
 
-	hint := MaskSecret(apiKey)
-	if login := strings.TrimSpace(resp.User.Login); login != "" {
-		hint = fmt.Sprintf("%s (%s)", login, hint)
+	login := strings.TrimSpace(resp.User.Login)
+	email := strings.TrimSpace(resp.User.Email)
+	hint := firstNonEmpty(email, login, "Boat OAuth")
+	if login != "" && email != "" {
+		hint = fmt.Sprintf("%s (%s)", login, email)
 	}
 	return protocol.SandboxCredentialStatus{
-		Configured: true,
-		MaskedHint: hint,
-		BaseURL:    baseURL,
-		Valid:      boolPtr(true),
-		CheckedAt:  timePtr(now),
+		Configured:   true,
+		Source:       "oauth",
+		AuthMethod:   authMethod,
+		AccountLogin: login,
+		AccountEmail: email,
+		MaskedHint:   hint,
+		BaseURL:      baseURL,
+		Valid:        boolPtr(true),
+		CheckedAt:    timePtr(now),
 	}, nil
 }
 
@@ -159,22 +177,33 @@ func (a *BoatAdapter) Create(ctx context.Context, creds map[string]string, param
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
 
+	ttl := params.TTLSeconds
+	if ttl <= 0 {
+		ttl = DefaultBoatTTLSeconds
+	}
+	if ttl > boatMaxTTLSeconds {
+		ttl = boatMaxTTLSeconds
+	}
+
+	// Match autopr ADR 0001 isolation defaults:
+	// - noEnv: true (do not leak Boat account GitHub/agent/Boat credentials into VM)
+	// - visibility: "private" (never inherit org shared default)
+	// - monitoring: false (do not record command outputs containing secrets/files)
+	// - snapshots: true (enable live incremental snapshots for fast/accurate forking)
 	reqBody := boatCreateSandboxRequest{
-		Name:   truncateBoatName(params.Name),
-		Labels: sanitizeBoatLabels(mergeLabels(params.Labels)),
-		From:   strings.TrimSpace(params.SnapshotID),
+		Name:       truncateBoatName(params.Name),
+		Labels:     sanitizeBoatLabels(mergeLabels(params.Labels)),
+		From:       strings.TrimSpace(params.SnapshotID),
+		NoEnv:      true,
+		Visibility: "private",
+		Monitoring: boolPtr(false),
+		Snapshots:  boolPtr(true),
+		TTLSeconds: &ttl,
 	}
 	if size := strings.TrimSpace(params.Size); size != "" {
 		reqBody.Type = size
 	} else if reqBody.From == "" {
 		reqBody.Type = "default"
-	}
-	if params.TTLSeconds > 0 {
-		ttl := params.TTLSeconds
-		if ttl > boatMaxTTLSeconds {
-			ttl = boatMaxTTLSeconds
-		}
-		reqBody.TTLSeconds = &ttl
 	}
 	if len(params.Env) > 0 {
 		env := make(map[string]string, len(params.Env))
@@ -190,8 +219,11 @@ func (a *BoatAdapter) Create(ctx context.Context, creds map[string]string, param
 
 	ReportProgress(ctx, "create_sandbox", "Creating cloud VM", "Requesting Boat.dev VM…", "running")
 
+	hdrs := a.headers(creds)
+	hdrs["Idempotency-Key"] = uuid.NewString()
+
 	var resp boatCreateSandboxResponse
-	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes", a.headers(creds), reqBody, &resp)
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes", hdrs, reqBody, &resp)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -256,8 +288,26 @@ func (a *BoatAdapter) Start(ctx context.Context, creds map[string]string, id str
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
 
+	// Wait out any in-progress archiving state first, and avoid issuing /resume
+	// on a VM that is already running or starting (matches autopr startBoatSandbox).
+	if cur, gerr := a.waitUntilNotArchiving(ctx, creds, id); gerr == nil && cur.ID != "" {
+		if cur.State == StateRunning {
+			_ = a.KeepAlive(ctx, creds, id, DefaultBoatTTLSeconds)
+			return cur, nil
+		}
+		if cur.State == StateStarting {
+			return cur, nil
+		}
+	} else if errors.Is(gerr, ErrSandboxNotFound) || errors.Is(gerr, ErrUnauthorized) {
+		return protocol.SandboxInstance{}, gerr
+	}
+
+	ttl := DefaultBoatTTLSeconds
 	var resp boatSandboxActionResponse
-	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/resume", a.headers(creds), map[string]any{}, &resp)
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/resume", a.headers(creds), boatResumeRequest{
+		TTLSeconds: &ttl,
+		NoEnv:      true,
+	}, &resp)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -265,6 +315,74 @@ func (a *BoatAdapter) Start(ctx context.Context, creds map[string]string, id str
 		return a.toInstance(*resp.Sandbox), nil
 	}
 	return a.Get(ctx, creds, id)
+}
+
+// KeepAlive implements KeepAliver via PATCH /sandboxes/{sandboxId} with ttlSeconds.
+// Boat's ttlSeconds timer does not count exec commands or novad HTTP requests as
+// activity, so active sandboxes must renew their deadline periodically.
+func (a *BoatAdapter) KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error {
+	if err := a.requireKey(creds); err != nil {
+		return err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("sandbox ID is required")
+	}
+	if ttlSeconds <= 0 {
+		ttlSeconds = DefaultBoatTTLSeconds
+	}
+	if ttlSeconds > boatMaxTTLSeconds {
+		ttlSeconds = boatMaxTTLSeconds
+	}
+	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPatch, baseURL+"/sandboxes/"+url.PathEscape(id), a.headers(creds), boatUpdateSandboxRequest{
+		TTLSeconds: &ttlSeconds,
+		ExtendOnly: true,
+	}, nil)
+	return err
+}
+
+func (a *BoatAdapter) waitUntilNotArchiving(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	cur, err := a.Get(ctx, creds, id)
+	if err != nil {
+		return protocol.SandboxInstance{}, err
+	}
+	if !isBoatArchiving(cur) {
+		return cur, nil
+	}
+	timeout := BoatArchivingWaitTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	interval := BoatLifecyclePollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for isBoatArchiving(cur) {
+		select {
+		case <-waitCtx.Done():
+			return cur, fmt.Errorf("boat sandbox %s did not finish archiving in time: %w", id, waitCtx.Err())
+		case <-time.After(interval):
+		}
+		next, gerr := a.Get(waitCtx, creds, id)
+		if gerr != nil {
+			if errors.Is(gerr, ErrSandboxNotFound) || errors.Is(gerr, ErrUnauthorized) || waitCtx.Err() != nil {
+				return cur, gerr
+			}
+			continue
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func isBoatArchiving(inst protocol.SandboxInstance) bool {
+	if inst.ProviderMeta != nil && strings.EqualFold(strings.TrimSpace(inst.ProviderMeta["rawState"]), "archiving") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(inst.State), StateStopping)
 }
 
 func (a *BoatAdapter) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
@@ -378,10 +496,13 @@ func (a *BoatAdapter) Endpoint(ctx context.Context, creds map[string]string, id 
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
 
+	// Relay to loopback-bound novad (localhost: true) so novad stays off the VM's
+	// public IP, matching autopr ADR 0002.
 	reqBody := boatHostPortRequest{
-		Port:   port,
-		Public: false,
-		Title:  "novad",
+		Port:      port,
+		Public:    false,
+		Localhost: true,
+		Title:     "novad",
 	}
 	var resp boatHostPortResponse
 	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/host", a.headers(creds), reqBody, &resp)
@@ -415,6 +536,10 @@ func (a *BoatAdapter) Endpoint(ctx context.Context, creds map[string]string, id 
 }
 
 // Fork implements Forker via POST /sandboxes/{sandboxId}/fork (+ PATCH rename if name != "").
+// For running source VMs, Fork waits for Boat's snapshotVerifiedAt timestamp to
+// advance to at least the fork request time so the copy never misses recent writes
+// or stalls on unchanged disks. Shared organization sources are rejected because
+// Boat's fork endpoint does not accept a visibility override.
 func (a *BoatAdapter) Fork(ctx context.Context, creds map[string]string, id, name string) (protocol.SandboxInstance, error) {
 	if err := a.requireKey(creds); err != nil {
 		return protocol.SandboxInstance{}, err
@@ -424,27 +549,107 @@ func (a *BoatAdapter) Fork(ctx context.Context, creds map[string]string, id, nam
 		return protocol.SandboxInstance{}, errors.New("sandbox ID is required")
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+	requestedAt := time.Now().UTC()
 
-	reqBody := boatForkRequest{
-		Labels: sanitizeBoatLabels(map[string]string{LabelManaged: "true"}),
+	// Wait out archiving, verify source visibility, and ensure a post-request
+	// snapshot verification when forking a running VM.
+	source, gerr := a.waitUntilNotArchiving(ctx, creds, id)
+	if gerr != nil {
+		return protocol.SandboxInstance{}, gerr
 	}
+	if strings.EqualFold(strings.TrimSpace(source.ProviderMeta["visibility"]), "shared") {
+		return protocol.SandboxInstance{}, fmt.Errorf("cannot fork shared organization boat sandbox %s: Boat fork cannot guarantee private visibility; unshare the source sandbox first", id)
+	}
+	if source.State == StateRunning || source.State == StateStarting {
+		if serr := a.waitForFreshSnapshot(ctx, creds, source, requestedAt); serr != nil {
+			return protocol.SandboxInstance{}, serr
+		}
+	}
+
+	ttl := DefaultBoatTTLSeconds
+	reqBody := boatForkRequest{
+		NoEnv:      true,
+		Monitoring: boolPtr(false),
+		TTLSeconds: &ttl,
+		Labels:     sanitizeBoatLabels(map[string]string{LabelManaged: "true"}),
+	}
+	hdrs := a.headers(creds)
+	hdrs["Idempotency-Key"] = uuid.NewString()
+
 	var resp boatSandboxActionResponse
-	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/fork", a.headers(creds), reqBody, &resp)
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/fork", hdrs, reqBody, &resp)
 	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && (strings.Contains(strings.ToLower(apiErr.Code), "snapshot_data_expired") ||
+			strings.Contains(strings.ToLower(apiErr.Message), "snapshot_data_expired") ||
+			strings.Contains(strings.ToLower(apiErr.Body), "snapshot_data_expired")) {
+			return protocol.SandboxInstance{}, fmt.Errorf("%w: %v", ErrSandboxNotFound, err)
+		}
 		return protocol.SandboxInstance{}, err
 	}
 
 	var inst protocol.SandboxInstance
 	if resp.Sandbox != nil {
 		inst = a.toInstance(*resp.Sandbox)
+		if inst.ID == "" {
+			inst.ID = strings.TrimSpace(resp.ID)
+		}
 	} else {
 		inst = protocol.SandboxInstance{
-			ID:         resp.ID,
+			ID:         strings.TrimSpace(resp.ID),
 			ProviderID: a.ID(),
 			State:      normalizeBoatState(resp.Status),
 			CreatedAt:  time.Now().UTC(),
 			UpdatedAt:  time.Now().UTC(),
 		}
+	}
+	if inst.ID == "" {
+		return protocol.SandboxInstance{}, errors.New("boat /fork response missing sandbox id")
+	}
+
+	forkID := inst.ID
+	deleteFork := func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		_ = a.Delete(cleanCtx, creds, forkID)
+		cancel()
+	}
+
+	// Boat's /fork response may omit the sandbox object or return a partial one
+	// without visibility/team metadata. Always fetch full sandbox details whenever
+	// visibility is absent so an org default can never leave a shared fork unchecked.
+	if resp.Sandbox == nil || strings.TrimSpace(inst.ProviderMeta["visibility"]) == "" {
+		fetched, ferr := a.Get(ctx, creds, forkID)
+		if ferr != nil {
+			deleteFork()
+			return protocol.SandboxInstance{}, fmt.Errorf("failed to verify forked boat sandbox %s visibility: %w", forkID, ferr)
+		}
+		if fetched.ID == "" {
+			fetched.ID = forkID
+		}
+		inst = fetched
+	}
+	isOrgFork := source.ProviderMeta["teamId"] != "" ||
+		inst.ProviderMeta["teamId"] != "" ||
+		strings.TrimSpace(creds[CredOrg]) != "" ||
+		strings.EqualFold(strings.TrimSpace(inst.ProviderMeta["visibility"]), "shared")
+	if isOrgFork && !strings.EqualFold(strings.TrimSpace(inst.ProviderMeta["visibility"]), "private") {
+		if _, _, uerr := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(forkID)+"/unshare", a.headers(creds), map[string]any{}, nil); uerr != nil {
+			deleteFork()
+			return protocol.SandboxInstance{}, fmt.Errorf("failed to make forked boat sandbox %s private: %w", forkID, uerr)
+		}
+		verified, verr := a.Get(ctx, creds, forkID)
+		if verr != nil {
+			deleteFork()
+			return protocol.SandboxInstance{}, fmt.Errorf("failed to confirm private visibility on forked boat sandbox %s: %w", forkID, verr)
+		}
+		if verified.ID == "" {
+			verified.ID = forkID
+		}
+		if !strings.EqualFold(strings.TrimSpace(verified.ProviderMeta["visibility"]), "private") {
+			deleteFork()
+			return protocol.SandboxInstance{}, fmt.Errorf("forked boat organization sandbox %s did not confirm private visibility (got %q)", forkID, verified.ProviderMeta["visibility"])
+		}
+		inst = verified
 	}
 
 	// ForkRequest in boat-v1.yaml does not accept name; apply via PATCH /sandboxes/{id}.
@@ -458,6 +663,55 @@ func (a *BoatAdapter) Fork(ctx context.Context, creds map[string]string, id, nam
 		}
 	}
 	return inst, nil
+}
+
+func boatSnapshotVerifiedAt(inst protocol.SandboxInstance) time.Time {
+	if inst.ProviderMeta == nil {
+		return time.Time{}
+	}
+	if ts := parseTimeRFC3339(inst.ProviderMeta["snapshotVerifiedAt"]); !ts.IsZero() {
+		return ts
+	}
+	return parseTimeRFC3339(inst.ProviderMeta["snapshotCompletedAt"])
+}
+
+func (a *BoatAdapter) waitForFreshSnapshot(ctx context.Context, creds map[string]string, source protocol.SandboxInstance, since time.Time) error {
+	if ts := boatSnapshotVerifiedAt(source); !ts.IsZero() && !ts.Before(since) {
+		return nil
+	}
+	timeout := BoatForkSnapshotTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	interval := BoatLifecyclePollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("boat did not verify snapshot for sandbox %s in time to fork with latest changes: %w", source.ID, waitCtx.Err())
+		case <-time.After(interval):
+		}
+
+		cur, err := a.Get(waitCtx, creds, source.ID)
+		if err != nil {
+			var apiErr *APIError
+			if errors.Is(err, ErrSandboxNotFound) || errors.Is(err, ErrUnauthorized) || waitCtx.Err() != nil {
+				return err
+			}
+			if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusTooManyRequests {
+				return err
+			}
+			continue
+		}
+		if ts := boatSnapshotVerifiedAt(cur); !ts.IsZero() && !ts.Before(since) {
+			return nil
+		}
+	}
 }
 
 // CreateSnapshot implements Snapshotter via POST /saved-snapshots.
@@ -504,6 +758,43 @@ func (a *BoatAdapter) ListSnapshots(ctx context.Context, creds map[string]string
 		out = append(out, a.toSnapshot(s))
 	}
 	return out, nil
+}
+
+// GetSnapshot retrieves a single saved snapshot by name via GET /saved-snapshots/{name}.
+func (a *BoatAdapter) GetSnapshot(ctx context.Context, creds map[string]string, name string) (protocol.SandboxSnapshot, error) {
+	if err := a.requireKey(creds); err != nil {
+		return protocol.SandboxSnapshot{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return protocol.SandboxSnapshot{}, errors.New("snapshot name is required")
+	}
+	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+
+	var resp boatSavedSnapshotGetResponse
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodGet, baseURL+"/saved-snapshots/"+url.PathEscape(name), a.headers(creds), nil, &resp)
+	if err != nil {
+		return protocol.SandboxSnapshot{}, err
+	}
+	return a.toSnapshot(resp.Snapshot), nil
+}
+
+// DeleteSnapshot implements SnapshotDeleter via DELETE /saved-snapshots/{name}.
+// Missing snapshots (404) are treated as already deleted.
+func (a *BoatAdapter) DeleteSnapshot(ctx context.Context, creds map[string]string, name string) error {
+	if err := a.requireKey(creds); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("snapshot name is required")
+	}
+	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodDelete, baseURL+"/saved-snapshots/"+url.PathEscape(name), a.headers(creds), nil, nil)
+	if errors.Is(err, ErrSandboxNotFound) {
+		return nil
+	}
+	return err
 }
 
 // EnsureBaseSnapshot guarantees that a clean, credential-free Boat.dev saved
@@ -699,8 +990,14 @@ func (a *BoatAdapter) waitForBoatSnapshotReady(ctx context.Context, creds map[st
 	defer cancel()
 
 	for {
-		snaps, err := a.ListSnapshots(waitCtx, creds)
-		if err == nil {
+		if snap, gerr := a.GetSnapshot(waitCtx, creds, snapName); gerr == nil && snap.Status != "" {
+			if boatSnapshotReady(snap.Status) {
+				return nil
+			}
+			if boatSnapshotFailed(snap.Status) {
+				return fmt.Errorf("snapshot %s entered failed state %q", snapName, snap.Status)
+			}
+		} else if snaps, err := a.ListSnapshots(waitCtx, creds); err == nil {
 			for _, s := range snaps {
 				if !strings.EqualFold(strings.TrimSpace(s.Name), snapName) {
 					continue
@@ -808,6 +1105,38 @@ func (a *BoatAdapter) UploadFile(ctx context.Context, creds map[string]string, i
 	return nil
 }
 
+// ReadFile implements FileReader via GET /sandboxes/{sandboxId}/files?path=...&encoding=base64.
+func (a *BoatAdapter) ReadFile(ctx context.Context, creds map[string]string, id, remotePath string) ([]byte, error) {
+	if err := a.requireKey(creds); err != nil {
+		return nil, err
+	}
+	id = strings.TrimSpace(id)
+	remotePath = strings.TrimSpace(remotePath)
+	if id == "" || remotePath == "" {
+		return nil, errors.New("sandbox ID and remotePath are required")
+	}
+	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+	endpoint := baseURL + "/sandboxes/" + url.PathEscape(id) + "/files?path=" + url.QueryEscape(remotePath) + "&encoding=base64"
+
+	var resp boatFileReadResponse
+	status, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodGet, endpoint, a.headers(creds), nil, &resp)
+	if err != nil {
+		switch status {
+		case http.StatusBadRequest, http.StatusNotFound:
+			return nil, fmt.Errorf("sandbox file not found (%s): %w", remotePath, err)
+		case http.StatusRequestEntityTooLarge:
+			return nil, fmt.Errorf("sandbox file exceeds Boat 5 MiB direct read limit (%s): %w", remotePath, err)
+		default:
+			return nil, err
+		}
+	}
+	raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(resp.Content))
+	if decErr != nil {
+		return nil, fmt.Errorf("decode boat base64 file content: %w", decErr)
+	}
+	return raw, nil
+}
+
 // ConfigureSSHKey implements SSHKeyConfigurer via POST /sandboxes/{sandboxId}/sshkey.
 func (a *BoatAdapter) ConfigureSSHKey(ctx context.Context, creds map[string]string, id, publicKey string) (SSHEndpointInfo, error) {
 	if err := a.requireKey(creds); err != nil {
@@ -850,8 +1179,15 @@ func (a *BoatAdapter) ConfigureSSHKey(ctx context.Context, creds map[string]stri
 	return info, nil
 }
 
-// DesktopURL implements DesktopProvider via POST /sandboxes/{sandboxId}/desktop.
+// DesktopURL implements DesktopProvider via StreamURL(..., "desktop").
 func (a *BoatAdapter) DesktopURL(ctx context.Context, creds map[string]string, id string) (string, error) {
+	return a.StreamURL(ctx, creds, id, "desktop")
+}
+
+// StreamURL implements StreamProvider via POST /sandboxes/{sandboxId}/{surface}
+// for "desktop" and "browser" streams. It polls while Boat reports provisioning:true
+// or HTTP 503 browser_not_ready (retryable per boat-v1.yaml).
+func (a *BoatAdapter) StreamURL(ctx context.Context, creds map[string]string, id, surface string) (string, error) {
 	if err := a.requireKey(creds); err != nil {
 		return "", err
 	}
@@ -859,18 +1195,57 @@ func (a *BoatAdapter) DesktopURL(ctx context.Context, creds map[string]string, i
 	if id == "" {
 		return "", errors.New("sandbox ID is required")
 	}
-	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
-
-	var resp boatDesktopResponse
-	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/desktop", a.headers(creds), map[string]any{}, &resp)
-	if err != nil {
-		return "", err
+	surface = strings.ToLower(strings.TrimSpace(surface))
+	if surface == "" {
+		surface = "desktop"
 	}
-	return strings.TrimSpace(resp.DesktopURL), nil
+	if surface != "desktop" && surface != "browser" {
+		return "", fmt.Errorf("unsupported boat stream surface %q (expected desktop or browser)", surface)
+	}
+	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
+	endpoint := baseURL + "/sandboxes/" + url.PathEscape(id) + "/" + surface
+
+	timeout := BoatStreamReadyTimeout
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	interval := BoatLifecyclePollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	for {
+		var resp boatStreamResponse
+		status, _, err := doJSONRequest(waitCtx, a.HTTPClient, a.ID(), http.MethodPost, endpoint, a.headers(creds), map[string]any{}, &resp)
+		if err != nil {
+			// Per boat-v1.yaml, 503 browser_not_ready is retryable while Chrome boots.
+			if status != http.StatusServiceUnavailable || waitCtx.Err() != nil {
+				return "", err
+			}
+		} else {
+			streamURL := strings.TrimSpace(resp.DesktopURL)
+			if surface == "browser" {
+				streamURL = strings.TrimSpace(resp.BrowserURL)
+			}
+			if streamURL != "" {
+				return streamURL, nil
+			}
+			if !resp.Provisioning {
+				return "", fmt.Errorf("boat /%s response returned empty stream URL", surface)
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			return "", fmt.Errorf("boat did not prepare %s stream in time: %w", surface, waitCtx.Err())
+		case <-time.After(interval):
+		}
+	}
 }
 
 func (a *BoatAdapter) requireKey(creds map[string]string) error {
-	if strings.TrimSpace(creds[CredAPIKey]) == "" {
+	if BoatBearerToken(creds) == "" {
 		return ErrMissingCredentials
 	}
 	return nil
@@ -878,7 +1253,7 @@ func (a *BoatAdapter) requireKey(creds map[string]string) error {
 
 func (a *BoatAdapter) headers(creds map[string]string) map[string]string {
 	hdrs := map[string]string{
-		"Authorization": "Bearer " + strings.TrimSpace(creds[CredAPIKey]),
+		"Authorization": "Bearer " + BoatBearerToken(creds),
 	}
 	if org := strings.TrimSpace(creds[CredOrg]); org != "" {
 		hdrs["X-Boat-Org"] = org
@@ -899,6 +1274,18 @@ func (a *BoatAdapter) toInstance(sb boatSandbox) protocol.SandboxInstance {
 	}
 	if sb.State != "" {
 		meta["rawState"] = sb.State
+	}
+	if sb.SnapshotCompletedAt != "" {
+		meta["snapshotCompletedAt"] = sb.SnapshotCompletedAt
+	}
+	if sb.SnapshotVerifiedAt != "" {
+		meta["snapshotVerifiedAt"] = sb.SnapshotVerifiedAt
+	}
+	if sb.Visibility != "" {
+		meta["visibility"] = sb.Visibility
+	}
+	if sb.Team != nil && sb.Team.ID != "" {
+		meta["teamId"] = sb.Team.ID
 	}
 	if len(meta) == 0 {
 		meta = nil
@@ -1023,25 +1410,34 @@ type boatPageInfo struct {
 	Limit      int     `json:"limit"`
 }
 
+type boatTeam struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type boatSandbox struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	State             string            `json:"state"`
-	Error             string            `json:"error"`
-	Labels            map[string]string `json:"labels"`
-	Type              string            `json:"type"`
-	VCPU              int               `json:"vcpu"`
-	MemoryGB          int               `json:"memoryGB"`
-	URL               string            `json:"url"`
-	IP                string            `json:"ip"`
-	SSHEndpoint       string            `json:"sshEndpoint"`
-	CreatedAt         string            `json:"createdAt"`
-	UpdatedAt         string            `json:"updatedAt"`
-	ArchiveAfter      string            `json:"archiveAfter"`
-	TTLSeconds        *int              `json:"ttlSeconds"`
-	DesktopAvailable  bool              `json:"desktopAvailable"`
-	DesktopURL        string            `json:"desktopUrl"`
-	SnapshotAvailable bool              `json:"snapshotAvailable"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	State               string            `json:"state"`
+	Error               string            `json:"error"`
+	Labels              map[string]string `json:"labels"`
+	Type                string            `json:"type"`
+	VCPU                int               `json:"vcpu"`
+	MemoryGB            int               `json:"memoryGB"`
+	URL                 string            `json:"url"`
+	IP                  string            `json:"ip"`
+	SSHEndpoint         string            `json:"sshEndpoint"`
+	CreatedAt           string            `json:"createdAt"`
+	UpdatedAt           string            `json:"updatedAt"`
+	ArchiveAfter        string            `json:"archiveAfter"`
+	TTLSeconds          *int              `json:"ttlSeconds"`
+	DesktopAvailable    bool              `json:"desktopAvailable"`
+	DesktopURL          string            `json:"desktopUrl"`
+	SnapshotAvailable   bool              `json:"snapshotAvailable"`
+	SnapshotCompletedAt string            `json:"snapshotCompletedAt"`
+	SnapshotVerifiedAt  string            `json:"snapshotVerifiedAt"`
+	Visibility          string            `json:"visibility"`
+	Team                *boatTeam         `json:"team"`
 }
 
 type boatCreateSandboxRequest struct {
@@ -1051,6 +1447,15 @@ type boatCreateSandboxRequest struct {
 	Env        map[string]string `json:"env,omitempty"`
 	Name       string            `json:"name,omitempty"`
 	From       string            `json:"from,omitempty"`
+	NoEnv      bool              `json:"noEnv,omitempty"`
+	Visibility string            `json:"visibility,omitempty"`
+	Monitoring *bool             `json:"monitoring,omitempty"`
+	Snapshots  *bool             `json:"snapshots,omitempty"`
+}
+
+type boatResumeRequest struct {
+	TTLSeconds *int `json:"ttlSeconds,omitempty"`
+	NoEnv      bool `json:"noEnv,omitempty"`
 }
 
 type boatCreateSandboxResponse struct {
@@ -1075,7 +1480,9 @@ type boatSandboxInfoResponse struct {
 }
 
 type boatUpdateSandboxRequest struct {
-	Name string `json:"name,omitempty"`
+	Name       string `json:"name,omitempty"`
+	TTLSeconds *int   `json:"ttlSeconds,omitempty"`
+	ExtendOnly bool   `json:"extendOnly,omitempty"`
 }
 
 type boatStopRequest struct {
@@ -1083,7 +1490,10 @@ type boatStopRequest struct {
 }
 
 type boatForkRequest struct {
-	Labels map[string]string `json:"labels,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	NoEnv      bool              `json:"noEnv,omitempty"`
+	Monitoring *bool             `json:"monitoring,omitempty"`
+	TTLSeconds *int              `json:"ttlSeconds,omitempty"`
 }
 
 type boatSandboxActionResponse struct {
@@ -1119,6 +1529,12 @@ type boatFileWriteRequest struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
 	Encoding string `json:"encoding,omitempty"`
+}
+
+type boatFileReadResponse struct {
+	OK       bool   `json:"ok"`
+	Encoding string `json:"encoding"`
+	Content  string `json:"content"`
 }
 
 type boatFileURLRequest struct {
@@ -1167,12 +1583,19 @@ type boatSSHKeyResponse struct {
 	HostKey     string `json:"hostKey"`
 }
 
-type boatDesktopResponse struct {
+type boatStreamResponse struct {
 	OK           bool   `json:"ok"`
 	Type         string `json:"type"`
 	Success      bool   `json:"success"`
 	DesktopURL   string `json:"desktopUrl"`
+	BrowserURL   string `json:"browserUrl"`
 	Provisioning bool   `json:"provisioning"`
+}
+
+type boatSavedSnapshotGetResponse struct {
+	OK       bool              `json:"ok"`
+	Type     string            `json:"type"`
+	Snapshot boatSavedSnapshot `json:"snapshot"`
 }
 
 type boatSavedSnapshot struct {

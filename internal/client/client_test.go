@@ -802,7 +802,7 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 			http.Error(w, "missing edge Authorization", http.StatusUnauthorized)
 			return
 		}
-		if r.Header.Get("X-Daytona-Preview-Token") != "preview-123" {
+		if r.Header.Get("X-Proxy-Preview-Token") != "preview-123" {
 			http.Error(w, "missing preview header", http.StatusUnauthorized)
 			return
 		}
@@ -864,7 +864,7 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		TokenHeader: "X-Nova-Token",
 		ExtraHeaders: map[string]string{
 			"Authorization":           "Bearer edge-proxy-token",
-			"X-Daytona-Preview-Token": "preview-123",
+			"X-Proxy-Preview-Token": "preview-123",
 		},
 	})
 	if err != nil {
@@ -910,8 +910,8 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		if h.Get("Authorization") != "Bearer edge-proxy-token" {
 			t.Fatalf("%s missing edge Authorization: %v", name, h)
 		}
-		if h.Get("X-Daytona-Preview-Token") != "preview-123" {
-			t.Fatalf("%s missing X-Daytona-Preview-Token: %v", name, h)
+		if h.Get("X-Proxy-Preview-Token") != "preview-123" {
+			t.Fatalf("%s missing X-Proxy-Preview-Token: %v", name, h)
 		}
 	}
 }

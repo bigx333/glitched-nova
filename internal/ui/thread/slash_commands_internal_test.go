@@ -14,39 +14,39 @@ func TestAvailableSlashCommandsFiltersDisableModelInvocation(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Skills = []protocol.Skill{
 		{
-			ID:          "pstack-poteto-mode",
-			Name:        "poteto-mode",
-			Description: "Poteto agent style",
-			Scope:       "pstack",
+			ID:          "skill-plan-mode",
+			Name:        "plan-mode",
+			Description: "Planning workflow",
+			Scope:       "global",
 			Enabled:     true,
 		},
 		{
-			ID:          "pstack-setup-pstack",
-			Name:        "setup-pstack",
-			Description: "Configure pstack models",
-			Scope:       "pstack",
+			ID:          "skill-setup-project",
+			Name:        "setup-project",
+			Description: "Configure project setup",
+			Scope:       "global",
 			Enabled:     true,
 		},
 		{
-			ID:          "pstack-deslop",
+			ID:          "skill-deslop",
 			Name:        "deslop",
 			Description: "Remove AI code slop",
-			Scope:       "pstack",
+			Scope:       "global",
 			Enabled:     true,
 		},
 		{
-			ID:                     "pstack-principle-laziness",
+			ID:                     "skill-principle-laziness",
 			Name:                   "principle-laziness-protocol",
 			Description:            "Internal principle leaf",
-			Scope:                  "pstack",
+			Scope:                  "global",
 			Enabled:                true,
 			DisableModelInvocation: true,
 		},
 		{
-			ID:          "pstack-disabled",
-			Name:        "disabled-pstack",
-			Description: "Disabled pstack skill",
-			Scope:       "pstack",
+			ID:          "skill-disabled",
+			Name:        "disabled-skill",
+			Description: "Disabled skill",
+			Scope:       "global",
 			Enabled:     false,
 		},
 	}
@@ -56,12 +56,12 @@ func TestAvailableSlashCommandsFiltersDisableModelInvocation(t *testing.T) {
 		return slices.ContainsFunc(cmds, func(c slashCommandSpec) bool { return c.Command == slug })
 	}
 
-	for _, want := range []string{"/poteto-mode", "/setup-pstack", "/deslop"} {
+	for _, want := range []string{"/plan-mode", "/setup-project", "/deslop"} {
 		if !has(want) {
-			t.Fatalf("expected enabled invocable pstack skill %q in slash commands, got %+v", want, cmds)
+			t.Fatalf("expected enabled invocable skill %q in slash commands, got %+v", want, cmds)
 		}
 	}
-	for _, hidden := range []string{"/principle-laziness-protocol", "/disabled-pstack"} {
+	for _, hidden := range []string{"/principle-laziness-protocol", "/disabled-skill"} {
 		if has(hidden) {
 			t.Fatalf("expected %q to be excluded from slash commands, got %+v", hidden, cmds)
 		}
@@ -72,18 +72,18 @@ func TestComposerSlashPopupHidesDisableModelInvocationSkills(t *testing.T) {
 	st, _, tt, _ := composerSubmitFixture(t)
 	st.Skills = []protocol.Skill{
 		{
-			ID:          "pstack-poteto",
-			Name:        "poteto-mode",
-			Description: "Poteto workflow",
-			Scope:       "pstack",
+			ID:          "skill-plan",
+			Name:        "plan-mode",
+			Description: "Planning workflow",
+			Scope:       "global",
 			Enabled:     true,
-			Content:     "Run poteto mode.",
+			Content:     "Run plan mode.",
 		},
 		{
-			ID:                     "pstack-principle",
+			ID:                     "skill-principle",
 			Name:                   "principle-foundational-thinking",
 			Description:            "Internal principle leaf",
-			Scope:                  "pstack",
+			Scope:                  "global",
 			Enabled:                true,
 			DisableModelInvocation: true,
 			Content:                "Internal leaf.",
@@ -93,8 +93,8 @@ func TestComposerSlashPopupHidesDisableModelInvocationSkills(t *testing.T) {
 	tt.Frame()
 
 	typeDraft(t, tt, "/p")
-	if !tt.HasText("/poteto-mode") {
-		t.Fatalf("expected invocable pstack skill /poteto-mode in slash popup; texts=%q", tt.Texts())
+	if !tt.HasText("/plan-mode") {
+		t.Fatalf("expected invocable skill /plan-mode in slash popup; texts=%q", tt.Texts())
 	}
 	if tt.HasText("/principle-foundational-thinking") {
 		t.Fatalf("expected DisableModelInvocation skill excluded from slash popup; texts=%q", tt.Texts())

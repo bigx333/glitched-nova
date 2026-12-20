@@ -3350,9 +3350,10 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.Hosts = []protocol.Host{
 			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
 		}
+		customCloud := protocol.SandboxProviderID("custom")
 		st.SandboxProviders = []protocol.SandboxProviderInfo{
 			{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
-			{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+			{ID: customCloud, Name: "Custom", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 		}
 		st.SetProviders([]protocol.ProviderInfo{
 			{
@@ -3370,35 +3371,35 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if err := tt.Click("Host: This machine"); err != nil {
 			t.Fatalf("open Host menu: %v", err)
 		}
-		for _, want := range []string{"Cloud", "boat.dev", "Daytona", "New cloud sandbox", "Manage Sandboxes"} {
+		for _, want := range []string{"Cloud", "boat.dev", "custom", "New cloud sandbox", "Manage Sandboxes"} {
 			if !tt.HasText(want) {
 				t.Fatalf("expected %q in multi-provider Host menu; texts=%q", want, tt.Texts())
 			}
 		}
-		if err := chooseMenuItem(tt, "Daytona"); err != nil {
-			t.Fatalf("choose Daytona: %v", err)
+		if err := chooseMenuItem(tt, "custom"); err != nil {
+			t.Fatalf("choose custom: %v", err)
 		}
 		tt.Frame()
 
-		if _, ok := tt.Find("Host: Cloud · Daytona"); !ok {
-			t.Fatalf("expected 'Host: Cloud · Daytona' pill; texts=%q", tt.Texts())
+		if _, ok := tt.Find("Host: Cloud · custom"); !ok {
+			t.Fatalf("expected 'Host: Cloud · custom' pill; texts=%q", tt.Texts())
 		}
 
 		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 			t.Fatalf("focus composer: %v", err)
 		}
-		tt.Type("Spin up Daytona box")
+		tt.Type("Spin up custom box")
 		tt.Frame()
 		if err := tt.Click("Start"); err != nil {
 			t.Fatalf("click Start: %v", err)
 		}
 		tt.Frame()
 
-		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderDaytona || !mb.sandboxParams[0].Ephemeral {
-			t.Fatalf("expected ephemeral daytona sandbox.create, got %+v", mb.sandboxParams)
+		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != customCloud || !mb.sandboxParams[0].Ephemeral {
+			t.Fatalf("expected ephemeral custom sandbox.create, got %+v", mb.sandboxParams)
 		}
-		if len(mb.threadParams) != 1 || mb.threadParams[0].HostID != "host-cloud-daytona-1" {
-			t.Fatalf("expected thread created on host-cloud-daytona-1, got %+v", mb.threadParams)
+		if len(mb.threadParams) != 1 || mb.threadParams[0].HostID != "host-cloud-custom-1" {
+			t.Fatalf("expected thread created on host-cloud-custom-1, got %+v", mb.threadParams)
 		}
 	})
 
@@ -4376,7 +4377,6 @@ func TestHomeHostMenuSplitsDockerFromRemoteCloudProviders(t *testing.T) {
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
-		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 	}
 
 	tt := ui.NewTester(func() {
@@ -4388,7 +4388,7 @@ func TestHomeHostMenuSplitsDockerFromRemoteCloudProviders(t *testing.T) {
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	for _, want := range []string{"Docker", "New local Docker sandbox", "Cloud", "boat.dev", "Daytona", "New cloud sandbox"} {
+	for _, want := range []string{"Docker", "New local Docker sandbox", "Cloud", "New boat.dev sandbox"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in split Docker+Cloud Host menu; texts=%q", want, tt.Texts())
 		}

@@ -225,19 +225,6 @@ type PendingLaunch struct {
 	RetryFn       func()
 }
 
-// PstackState tracks Nova's managed pstack bundle status and in-flight RPC actions.
-type PstackState struct {
-	Gen            uint64
-	Status         protocol.PstackStatus
-	Loaded         bool
-	Loading        bool
-	CheckBusy      bool
-	ActionBusy     bool
-	InstallBusy    bool
-	SaveModelsBusy bool
-	Error          string
-}
-
 // AppState is the central UI state store shared across shell, tile, and Stage 3 views.
 // Every field is persistent data or non-transient MyGo widget state (strictly mygo vet safe).
 type AppState struct {
@@ -389,7 +376,6 @@ type AppState struct {
 	SkillUpdates            []protocol.SkillUpdateInfo
 	SkillUpdateCheckLoading bool
 	SkillUpdateBusy         map[string]bool
-	Pstack                  PstackState
 	MCPServers              []protocol.MCPServer
 	Providers               []protocol.ProviderInfo
 	Models                  []protocol.ModelInfo
@@ -692,7 +678,7 @@ func (s *AppState) IsRemoteHost(hostID string) bool {
 }
 
 // CloudProviderHostPrefix prefixes virtual host IDs representing on-demand
-// cloud sandbox launches (e.g. "cloud:boat", "cloud:daytona").
+// sandbox launches (e.g. "cloud:boat", "cloud:docker").
 const CloudProviderHostPrefix = "cloud:"
 
 // CloudProviderHostID returns the virtual host ID for launching a fresh cloud
@@ -1194,12 +1180,6 @@ func SandboxProviderShortName(id protocol.SandboxProviderID) string {
 		return "boat.dev"
 	case protocol.SandboxProviderDocker:
 		return "Docker"
-	case protocol.SandboxProviderDaytona:
-		return "Daytona"
-	case protocol.SandboxProviderSprites:
-		return "Sprites"
-	case protocol.SandboxProviderE2B:
-		return "E2B"
 	default:
 		if id == "" {
 			return "Sandbox"

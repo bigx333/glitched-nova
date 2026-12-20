@@ -1247,7 +1247,7 @@ type Skill struct {
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`
 	Description            string   `json:"description,omitempty"`
-	Scope                  string   `json:"scope"` // "global" | "project" | "drive" | "catalog" | "pstack"
+	Scope                  string   `json:"scope"` // "global" | "project" | "drive" | "catalog"
 	ProjectID              string   `json:"projectId,omitempty"`
 	SourcePath             string   `json:"sourcePath,omitempty"`
 	Globs                  []string `json:"globs,omitempty"`
@@ -1295,41 +1295,6 @@ type SkillUpdateInfo struct {
 	InstalledCommit string `json:"installedCommit,omitempty"`
 	LatestCommit    string `json:"latestCommit,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable"`
-}
-
-// PstackManifest describes a published pstack release bundle.
-type PstackManifest struct {
-	Version        string `json:"version,omitempty"`
-	UpstreamSHA    string `json:"upstreamSha,omitempty"`
-	MinNovaVersion string `json:"minNovaVersion,omitempty"`
-	PublishedAt    string `json:"publishedAt,omitempty"`
-	TarballURL     string `json:"tarballUrl,omitempty"`
-	SHA256         string `json:"sha256,omitempty"`
-	SkillCount     int    `json:"skillCount,omitempty"`
-}
-
-// PstackStatus reports the local installation, configuration, and update state
-// of Nova's managed pstack bundle.
-type PstackStatus struct {
-	Enabled          bool       `json:"enabled"`
-	AutoUpdate       bool       `json:"autoUpdate"`
-	Repo             string     `json:"repo,omitempty"`
-	Installed        bool       `json:"installed"`
-	InstalledVersion string     `json:"installedVersion,omitempty"`
-	UpstreamSHA      string     `json:"upstreamSha,omitempty"`
-	SkillCount       int        `json:"skillCount,omitempty"`
-	PackDir          string     `json:"packDir,omitempty"`
-	SkillsDir        string     `json:"skillsDir,omitempty"`
-	AgentsDir        string     `json:"agentsDir,omitempty"`
-	ModelsPath       string     `json:"modelsPath,omitempty"`
-	ModelsSheet      string     `json:"modelsSheet,omitempty"`
-	LatestVersion    string     `json:"latestVersion,omitempty"`
-	LatestURL        string     `json:"latestUrl,omitempty"`
-	MinNovaVersion   string     `json:"minNovaVersion,omitempty"`
-	UpdateAvailable  bool       `json:"updateAvailable,omitempty"`
-	Compatible       bool       `json:"compatible"`
-	LastCheckedAt    *time.Time `json:"lastCheckedAt,omitempty"`
-	LastError        string     `json:"lastError,omitempty"`
 }
 
 // MCPTransport identifies how Nova connects to an MCP server.
@@ -1482,11 +1447,6 @@ type AppPreferences struct {
 
 	// Issue tracker prefix
 	IssuePrefix string `json:"issuePrefix"`
-
-	// Managed pstack bundle
-	PstackEnabled    bool   `json:"pstackEnabled,omitempty"`
-	PstackAutoUpdate bool   `json:"pstackAutoUpdate,omitempty"`
-	PstackRepo       string `json:"pstackRepo,omitempty"`
 }
 
 // DefaultCaptainRolePrompt is the default system prompt appended for persistent
@@ -1805,11 +1765,8 @@ type TailscalePeer struct {
 type SandboxProviderID string
 
 const (
-	SandboxProviderBoat    SandboxProviderID = "boat"
-	SandboxProviderDocker  SandboxProviderID = "docker"
-	SandboxProviderDaytona SandboxProviderID = "daytona"
-	SandboxProviderSprites SandboxProviderID = "sprites"
-	SandboxProviderE2B     SandboxProviderID = "e2b"
+	SandboxProviderBoat   SandboxProviderID = "boat"
+	SandboxProviderDocker SandboxProviderID = "docker"
 )
 
 // SandboxSizeSpec describes a selectable compute tier offered by a sandbox provider.
@@ -1832,6 +1789,8 @@ type SandboxCapabilities struct {
 	SupportsSSH        bool              `json:"supportsSsh,omitempty"`
 	SupportsPortProxy  bool              `json:"supportsPortProxy,omitempty"`
 	SupportsDesktopURL bool              `json:"supportsDesktopUrl,omitempty"`
+	SupportsBrowserURL bool              `json:"supportsBrowserUrl,omitempty"`
+	SupportsOAuth      bool              `json:"supportsOAuth,omitempty"`
 	SupportsExecStream bool              `json:"supportsExecStream,omitempty"`
 	PreinstalledAgents []string          `json:"preinstalledAgents,omitempty"`
 	Sizes              []SandboxSizeSpec `json:"sizes,omitempty"`
@@ -1850,13 +1809,17 @@ type SandboxCredentialField struct {
 
 // SandboxCredentialStatus reports non-secret configuration status for a provider's credentials.
 type SandboxCredentialStatus struct {
-	Configured bool       `json:"configured"`
-	Source     string     `json:"source,omitempty"` // "keychain" | "file" | "env" | "socket" | "none"
-	MaskedHint string     `json:"maskedHint,omitempty"`
-	BaseURL    string     `json:"baseUrl,omitempty"`
-	Valid      *bool      `json:"valid,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	CheckedAt  *time.Time `json:"checkedAt,omitempty"`
+	Configured   bool       `json:"configured"`
+	Source       string     `json:"source,omitempty"`     // "keychain" | "file" | "env" | "socket" | "oauth" | "none"
+	AuthMethod   string     `json:"authMethod,omitempty"` // "api_key" | "oauth"
+	AccountLogin string     `json:"accountLogin,omitempty"`
+	AccountEmail string     `json:"accountEmail,omitempty"`
+	Revoked      bool       `json:"revoked,omitempty"`
+	MaskedHint   string     `json:"maskedHint,omitempty"`
+	BaseURL      string     `json:"baseUrl,omitempty"`
+	Valid        *bool      `json:"valid,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	CheckedAt    *time.Time `json:"checkedAt,omitempty"`
 }
 
 // SandboxProviderInfo describes a registered BYOA/K sandbox provider adapter.

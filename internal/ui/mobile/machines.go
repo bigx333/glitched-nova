@@ -22,9 +22,6 @@ var mobileSandboxProviders = []struct {
 }{
 	{protocol.SandboxProviderBoat, "boat.dev"},
 	{protocol.SandboxProviderDocker, "Docker"},
-	{protocol.SandboxProviderDaytona, "Daytona"},
-	{protocol.SandboxProviderSprites, "Sprites"},
-	{protocol.SandboxProviderE2B, "E2B"},
 }
 
 func renderMachinesTab(st *state.AppState, s *Shell) {
@@ -325,7 +322,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 			GroupRow("mach-new-sandbox", GroupRowSpec{
 				Leading:  func() { IconTile("plus", nil) },
 				Title:    "New sandbox",
-				Subtitle: "Launch on boat.dev, Docker, Daytona, Sprites, or E2B",
+				Subtitle: "Launch on boat.dev or local Docker",
 				Chevron:  true,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()

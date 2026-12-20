@@ -18,21 +18,19 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-type fakePstackRPCDaemon struct {
+type fakeProviderCapsRPCDaemon struct {
 	srv *httptest.Server
 
 	mu            sync.Mutex
 	capCalls      []protocol.ProviderCapabilitiesParams
-	statusCalls   int
 	capResult     protocol.ProviderCapabilitiesResult
-	statusResult  protocol.PstackStatus
 	errByMethod   map[string]*protocol.RPCError
 	calledMethods []string
 }
 
-func newFakePstackRPCDaemon(t *testing.T) (*fakePstackRPCDaemon, *client.Client) {
+func newFakeProviderCapsRPCDaemon(t *testing.T) (*fakeProviderCapsRPCDaemon, *client.Client) {
 	t.Helper()
-	f := &fakePstackRPCDaemon{
+	f := &fakeProviderCapsRPCDaemon{
 		errByMethod: make(map[string]*protocol.RPCError),
 	}
 
@@ -44,7 +42,7 @@ func newFakePstackRPCDaemon(t *testing.T) (*fakePstackRPCDaemon, *client.Client)
 	cfg := protocol.BootstrapConfig{
 		HTTPURL:         f.srv.URL,
 		WSURL:           wsURL,
-		Token:           "agent-pstack-test-token",
+		Token:           "agent-provider-caps-test-token",
 		Scope:           protocol.ScopeAgent,
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
@@ -62,7 +60,7 @@ func newFakePstackRPCDaemon(t *testing.T) (*fakePstackRPCDaemon, *client.Client)
 	return f, c
 }
 
-func (f *fakePstackRPCDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
+func (f *fakeProviderCapsRPCDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -108,7 +106,7 @@ func (f *fakePstackRPCDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakePstackRPCDaemon) dispatch(req protocol.Request) (any, *protocol.RPCError) {
+func (f *fakeProviderCapsRPCDaemon) dispatch(req protocol.Request) (any, *protocol.RPCError) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calledMethods = append(f.calledMethods, req.Method)
@@ -129,15 +127,12 @@ func (f *fakePstackRPCDaemon) dispatch(req protocol.Request) (any, *protocol.RPC
 		}
 		f.capCalls = append(f.capCalls, p)
 		return f.capResult, nil
-	case protocol.MethodPstackStatus:
-		f.statusCalls++
-		return f.statusResult, nil
 	default:
 		return nil, &protocol.RPCError{Code: protocol.ErrCodeUnsupported, Message: "unknown method: " + req.Method}
 	}
 }
 
-func TestMCP_ProviderCapabilitiesAndPstackStatus_DiscoveryAndSchemas(t *testing.T) {
+func TestMCP_ProviderCapabilities_DiscoveryAndSchemas(t *testing.T) {
 	type searchEntry struct {
 		Name        string          `json:"name"`
 		Description string          `json:"description"`
@@ -152,26 +147,23 @@ func TestMCP_ProviderCapabilitiesAndPstackStatus_DiscoveryAndSchemas(t *testing.
 
 	h := newServerHarness(t, mcp.Config{ThreadID: "thr_disc", ProjectID: "proj_disc"})
 
-	for _, toolName := range []string{"provider_capabilities", "pstack_status"} {
-		res, rpc := h.callTool("tool_search", map[string]any{"query": toolName})
-		if rpc.Error != nil {
-			t.Fatalf("tool_search(%s) RPC error: %+v", toolName, rpc.Error)
-		}
-		got := decodeToolJSON[searchResp](t, res)
-		if got.TotalMatches == 0 || got.Tools[0].Name != toolName {
-			t.Fatalf("tool_search(%s) returned %+v, want %s first", toolName, got.Tools, toolName)
-		}
-		if !got.Tools[0].Deferred {
-			t.Fatalf("expected %s to be deferred", toolName)
-		}
-		var parsed any
-		if err := json.Unmarshal(got.Tools[0].InputSchema, &parsed); err != nil {
-			t.Fatalf("unmarshal %s inputSchema: %v", toolName, err)
-		}
-		validateGeminiSchema(t, toolName+".inputSchema", parsed, true)
+	res, rpc := h.callTool("tool_search", map[string]any{"query": "provider_capabilities"})
+	if rpc.Error != nil {
+		t.Fatalf("tool_search(provider_capabilities) RPC error: %+v", rpc.Error)
 	}
+	got := decodeToolJSON[searchResp](t, res)
+	if got.TotalMatches == 0 || got.Tools[0].Name != "provider_capabilities" {
+		t.Fatalf("tool_search(provider_capabilities) returned %+v, want provider_capabilities first", got.Tools)
+	}
+	if !got.Tools[0].Deferred {
+		t.Fatalf("expected provider_capabilities to be deferred")
+	}
+	var parsed any
+	if err := json.Unmarshal(got.Tools[0].InputSchema, &parsed); err != nil {
+		t.Fatalf("unmarshal provider_capabilities inputSchema: %v", err)
+	}
+	validateGeminiSchema(t, "provider_capabilities.inputSchema", parsed, true)
 
-	// Category search ("skills") finds both tools.
 	skillsRes, rpc := h.callTool("tool_search", map[string]any{
 		"category":       "skills",
 		"include_schema": false,
@@ -181,17 +173,19 @@ func TestMCP_ProviderCapabilitiesAndPstackStatus_DiscoveryAndSchemas(t *testing.
 		t.Fatalf("tool_search(category=skills) RPC error: %+v", rpc.Error)
 	}
 	skillsGot := decodeToolJSON[searchResp](t, skillsRes)
-	found := make(map[string]bool)
+	found := false
 	for _, entry := range skillsGot.Tools {
-		found[entry.Name] = true
+		if entry.Name == "provider_capabilities" {
+			found = true
+		}
 	}
-	if !found["provider_capabilities"] || !found["pstack_status"] {
-		t.Fatalf("expected category=skills to include provider_capabilities and pstack_status, got %+v", skillsGot.Tools)
+	if !found {
+		t.Fatalf("expected category=skills to include provider_capabilities, got %+v", skillsGot.Tools)
 	}
 }
 
-func TestMCP_ProviderCapabilitiesAndPstackStatus_RPCDispatch(t *testing.T) {
-	fake, rpcClient := newFakePstackRPCDaemon(t)
+func TestMCP_ProviderCapabilities_RPCDispatch(t *testing.T) {
+	fake, rpcClient := newFakeProviderCapsRPCDaemon(t)
 	fake.capResult = protocol.ProviderCapabilitiesResult{
 		Providers: []protocol.ProviderCapabilitySummary{
 			{
@@ -215,22 +209,10 @@ func TestMCP_ProviderCapabilitiesAndPstackStatus_RPCDispatch(t *testing.T) {
 			},
 		},
 	}
-	fake.statusResult = protocol.PstackStatus{
-		Enabled:          true,
-		AutoUpdate:       true,
-		Installed:        true,
-		InstalledVersion: "1.4.0",
-		SkillCount:       42,
-		PackDir:          "/data/pstack/pack",
-		SkillsDir:        "/data/pstack/pack/skills",
-		AgentsDir:        "/data/pstack/pack/agents",
-		ModelsPath:       "/data/pstack/models.md",
-		Compatible:       true,
-	}
 
 	h := newServerHarness(t, mcp.Config{
-		ThreadID:   "thr_pstack",
-		ProjectID:  "proj_pstack",
+		ThreadID:   "thr_caps",
+		ProjectID:  "proj_caps",
 		ThreadKind: protocol.ThreadKindThread,
 		Client:     rpcClient,
 	})
@@ -273,16 +255,6 @@ func TestMCP_ProviderCapabilitiesAndPstackStatus_RPCDispatch(t *testing.T) {
 		t.Fatalf("wrapped provider_capabilities = %+v, want %+v", wrappedCaps, fake.capResult)
 	}
 
-	// 3. Direct tools/call for pstack_status with no args.
-	stRes, rpc := h.callTool("pstack_status", map[string]any{})
-	if rpc.Error != nil {
-		t.Fatalf("pstack_status RPC error: %+v", rpc.Error)
-	}
-	gotStatus := decodeToolJSON[protocol.PstackStatus](t, stRes)
-	if !reflect.DeepEqual(gotStatus, fake.statusResult) {
-		t.Fatalf("pstack_status result = %+v, want %+v", gotStatus, fake.statusResult)
-	}
-
 	// Verify exact RPC calls and forwarded params.
 	fake.mu.Lock()
 	wantCapCalls := []protocol.ProviderCapabilitiesParams{
@@ -292,30 +264,26 @@ func TestMCP_ProviderCapabilitiesAndPstackStatus_RPCDispatch(t *testing.T) {
 	if !reflect.DeepEqual(fake.capCalls, wantCapCalls) {
 		t.Fatalf("forwarded provider.capabilities params = %+v, want %+v", fake.capCalls, wantCapCalls)
 	}
-	if fake.statusCalls != 1 {
-		t.Fatalf("pstack.status RPC count = %d, want 1", fake.statusCalls)
-	}
 	wantMethods := []string{
 		protocol.MethodProviderCapabilities,
 		protocol.MethodProviderCapabilities,
-		protocol.MethodPstackStatus,
 	}
 	if !reflect.DeepEqual(fake.calledMethods, wantMethods) {
 		t.Fatalf("called RPC methods = %v, want %v", fake.calledMethods, wantMethods)
 	}
 
-	// 4. Daemon RPC errors surface as MCP tool errors (isError=true).
-	fake.errByMethod[protocol.MethodPstackStatus] = &protocol.RPCError{
+	// 3. Daemon RPC errors surface as MCP tool errors (isError=true).
+	fake.errByMethod[protocol.MethodProviderCapabilities] = &protocol.RPCError{
 		Code:    protocol.ErrCodeInternal,
-		Message: "pstack unavailable",
+		Message: "providers unavailable",
 	}
 	fake.mu.Unlock()
 
-	errRes, errRPC := h.callTool("pstack_status", map[string]any{})
+	errRes, errRPC := h.callTool("provider_capabilities", map[string]any{})
 	if errRPC.Error != nil {
 		t.Fatalf("expected tool-level error, got JSON-RPC error: %+v", errRPC.Error)
 	}
-	if !errRes.IsError || len(errRes.Content) == 0 || !strings.Contains(errRes.Content[0].Text, "pstack unavailable") {
+	if !errRes.IsError || len(errRes.Content) == 0 || !strings.Contains(errRes.Content[0].Text, "providers unavailable") {
 		t.Fatalf("expected isError=true with daemon message, got %+v", errRes)
 	}
 }

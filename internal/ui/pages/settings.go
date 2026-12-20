@@ -131,6 +131,12 @@ type settingsPageState struct {
 	ExpandedSandboxProvider *ui.Signal[protocol.SandboxProviderID]
 	SandboxDrafts           map[protocol.SandboxProviderID]*sandboxCredDraft
 	SandboxCredBusy         protocol.SandboxProviderID
+	BoatOAuthBusy           *ui.Signal[bool]
+	BoatOAuthClientID       *ui.Signal[string]
+	BoatOAuthAuthURL        *ui.Signal[string]
+	boatOAuthLocalListener  *boatLocalOAuthListener
+	boatOAuthFlowID         uint64
+	SandboxStreamBusy       *ui.Signal[string]
 	ShowNewSandbox          *ui.Signal[bool]
 	ShowStoppedSandboxes    *ui.Signal[bool]
 	NewSandboxProviderIdx   *ui.Signal[int]
@@ -214,6 +220,10 @@ func newSettingsPageState() settingsPageState {
 		HostTestResults:         make(map[string]protocol.HostTestResult),
 		ExpandedSandboxProvider: ui.NewSignal(protocol.SandboxProviderID("")),
 		SandboxDrafts:           make(map[protocol.SandboxProviderID]*sandboxCredDraft),
+		BoatOAuthBusy:           ui.NewSignal(false),
+		BoatOAuthClientID:       ui.NewSignal(""),
+		BoatOAuthAuthURL:        ui.NewSignal(""),
+		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),
 		ShowStoppedSandboxes:    ui.NewSignal(false),
 		NewSandboxProviderIdx:   ui.NewSignal(0),

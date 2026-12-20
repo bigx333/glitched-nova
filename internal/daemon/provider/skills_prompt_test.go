@@ -10,9 +10,9 @@ func TestFormatPromptSkillListSkipsDisableModelInvocation(t *testing.T) {
 		Root: "/tmp/overlay",
 		List: []SessionSkill{
 			{
-				Name:        "poteto-mode",
+				Name:        "review-workflow",
 				Description: "Primary workflow entry point",
-				Path:        "/tmp/overlay/skills/poteto-mode/SKILL.md",
+				Path:        "/tmp/overlay/skills/review-workflow/SKILL.md",
 			},
 			{
 				Name:                   "principle-foundational-thinking",
@@ -28,8 +28,8 @@ func TestFormatPromptSkillListSkipsDisableModelInvocation(t *testing.T) {
 		},
 	})
 
-	if !strings.Contains(out, "poteto-mode") {
-		t.Fatalf("expected entry skill poteto-mode in prompt list, got:\n%s", out)
+	if !strings.Contains(out, "review-workflow") {
+		t.Fatalf("expected entry skill review-workflow in prompt list, got:\n%s", out)
 	}
 	if !strings.Contains(out, "deslop") {
 		t.Fatalf("expected entry skill deslop in prompt list, got:\n%s", out)

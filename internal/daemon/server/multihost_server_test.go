@@ -75,14 +75,29 @@ func (m *mockSandboxAdapter) targetForSandboxLocked(id string) *server.Server {
 
 func (m *mockSandboxAdapter) ID() protocol.SandboxProviderID { return m.providerID }
 
+func seedMockBoatOAuth(t *testing.T, secrets *sandbox.SecretStore, token string) {
+	t.Helper()
+	if err := secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		sandbox.CredAuthMethod:   "oauth",
+		sandbox.CredAccessToken:  token,
+		sandbox.CredRefreshToken: "ref_" + token,
+		sandbox.CredOAuthLogin:   "boat-tester",
+		sandbox.CredOAuthEmail:   "tester@boat.dev",
+	}); err != nil {
+		t.Fatalf("seedMockBoatOAuth: %v", err)
+	}
+}
+
 func (m *mockSandboxAdapter) Info() protocol.SandboxProviderInfo {
+	isBoat := m.providerID == protocol.SandboxProviderBoat
 	return protocol.SandboxProviderInfo{
 		ID:          m.providerID,
 		Name:        "Boat.dev (Mock)",
 		Description: "Mock cloud sandbox adapter for E2E tests",
 		Available:   true,
 		Capabilities: protocol.SandboxCapabilities{
-			RequiresAPIKey:     true,
+			RequiresAPIKey:     !isBoat,
+			SupportsOAuth:      isBoat,
 			SupportsStopResume: true,
 			SupportsFork:       true,
 			SupportsSnapshots:  true,
@@ -97,10 +112,13 @@ func (m *mockSandboxAdapter) Info() protocol.SandboxProviderInfo {
 
 func (m *mockSandboxAdapter) ValidateCredentials(_ context.Context, creds map[string]string) (protocol.SandboxCredentialStatus, error) {
 	key := strings.TrimSpace(creds[sandbox.CredAPIKey])
+	if m.providerID == protocol.SandboxProviderBoat {
+		key = sandbox.BoatBearerToken(creds)
+	}
 	if key == "" {
 		return protocol.SandboxCredentialStatus{
 			Configured: false,
-			Error:      "missing api_key",
+			Error:      "missing credentials",
 		}, sandbox.ErrMissingCredentials
 	}
 	if key == "bad-key" {
@@ -110,9 +128,19 @@ func (m *mockSandboxAdapter) ValidateCredentials(_ context.Context, creds map[st
 		}, sandbox.ErrUnauthorized
 	}
 	valid := true
+	hint := sandbox.MaskSecret(key)
+	source := "file"
+	authMethod := "api_key"
+	if m.providerID == protocol.SandboxProviderBoat {
+		hint = "boat-tester (tester@boat.dev)"
+		source = "oauth"
+		authMethod = "oauth"
+	}
 	return protocol.SandboxCredentialStatus{
 		Configured: true,
-		MaskedHint: sandbox.MaskSecret(key),
+		Source:     source,
+		AuthMethod: authMethod,
+		MaskedHint: hint,
 		Valid:      &valid,
 	}, nil
 }
@@ -755,14 +783,15 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 		t.Fatalf("unexpected SandboxProviders: %+v", sbProvs.Providers)
 	}
 
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_secret_1234567890")
 	credStatus, err := hubClient.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
 		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_secret_1234567890",
+		Extra:      map[string]string{sandbox.CredOrg: "e2e-org"},
 	})
 	if err != nil {
 		t.Fatalf("SandboxSetCredentials: %v", err)
 	}
-	if !credStatus.Configured || strings.Contains(credStatus.MaskedHint, "1234567890") {
+	if !credStatus.Configured || credStatus.AuthMethod != "oauth" || strings.Contains(credStatus.MaskedHint, "1234567890") {
 		t.Fatalf("expected configured redacted credential status, got %+v", credStatus)
 	}
 
@@ -1096,12 +1125,7 @@ func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_test_token_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_test_token_1234")
 
 	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID: protocol.SandboxProviderBoat,
@@ -1196,12 +1220,7 @@ func TestSandboxCreateEphemeralFailureCleansUpRemoteAndStore(t *testing.T) {
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_ephemeral_test_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_ephemeral_test_1234")
 
 	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
 	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
@@ -1285,12 +1304,7 @@ func TestSandboxCreateEphemeralFailureCleansUpRemoteAndStore(t *testing.T) {
 	t.Cleanup(func() { _ = skipHub.Shutdown(context.Background()) })
 
 	skipCli := newConnectedClient(t, skipHub, skipHub.Tokens().Full, protocol.ScopeFull)
-	if _, err := skipCli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_skip_test_1234",
-	}); err != nil {
-		t.Fatalf("skipCli SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, skipSecrets, "boat_live_skip_test_1234")
 	if _, err := skipCli.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID: protocol.SandboxProviderBoat,
 		Name:       "skip-bootstrap-box",
@@ -1342,12 +1356,7 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_lifecycle_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_lifecycle_1234")
 
 	// 1. Ephemeral sandbox with 2 threads: deleting 1st preserves sandbox, deleting 2nd tears it down.
 	ephSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
@@ -1497,12 +1506,7 @@ func TestEphemeralSandbox_ThreadArchiveStopsAndWakeReBootstraps(t *testing.T) {
 	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_archive_wake_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_archive_wake_1234")
 
 	// Create an ephemeral sandbox with 2 threads.
 	ephSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
@@ -1657,12 +1661,7 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_captain_multihost_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_captain_multihost_1234")
 
 	// 1. Fresh bootstrapped sandbox host connects eagerly and reports online immediately.
 	createdSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
@@ -1936,12 +1935,7 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_newborn_teardown_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_newborn_teardown_1234")
 
 	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
 	if err != nil {
@@ -2134,12 +2128,7 @@ func TestSandboxCreateStreamsSetupProgress(t *testing.T) {
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_progress_test_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_progress_test_1234")
 
 	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
 	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-PROGRESS"), 0o755); err != nil {
@@ -2277,12 +2266,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
 
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_live_linked_captain_1234",
-	}); err != nil {
-		t.Fatalf("SandboxSetCredentials: %v", err)
-	}
+	seedMockBoatOAuth(t, sbSecrets, "boat_live_linked_captain_1234")
 
 	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
 	if err != nil {

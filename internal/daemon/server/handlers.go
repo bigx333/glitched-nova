@@ -58,12 +58,15 @@ func mapRPCError(err error) *protocol.RPCError {
 	}
 	if errors.Is(err, store.ErrInvalidInput) ||
 		errors.Is(err, hosts.ErrLocalHost) ||
+		errors.Is(err, sandbox.ErrBoatOAuthNotConfigured) ||
 		errors.Is(err, skills.ErrInvalidSource) ||
 		errors.Is(err, skills.ErrPathTraversal) ||
 		errors.Is(err, skills.ErrAmbiguous) {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
 	}
-	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrMissingCredentials) {
+	if errors.Is(err, sandbox.ErrUnauthorized) ||
+		errors.Is(err, sandbox.ErrMissingCredentials) ||
+		errors.Is(err, sandbox.ErrBoatOAuthRevoked) {
 		return protocol.NewRPCError(protocol.ErrCodeUnauthorized, err.Error(), false)
 	}
 	if errors.Is(err, hosts.ErrHostIdentityMismatch) ||
@@ -378,15 +381,6 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSkillUpdate:
 		return s.handleSkillRPC(ctx, req)
 
-	// --- 22b. pstack.* ---
-	case protocol.MethodPstackStatus,
-		protocol.MethodPstackCheckUpdate,
-		protocol.MethodPstackInstall,
-		protocol.MethodPstackUninstall,
-		protocol.MethodPstackSaveModels,
-		protocol.MethodPstackSetConfig:
-		return s.handlePstackRPC(ctx, req)
-
 	// --- 23. mcp.* ---
 	case protocol.MethodMCPList,
 		protocol.MethodMCPGet,
@@ -463,6 +457,12 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSandboxFork,
 		protocol.MethodSandboxSnapshotCreate,
 		protocol.MethodSandboxSnapshotList,
+		protocol.MethodSandboxSnapshotDelete,
+		protocol.MethodSandboxStreamURL,
+		protocol.MethodSandboxOAuthStart,
+		protocol.MethodSandboxOAuthComplete,
+		protocol.MethodSandboxOAuthStatus,
+		protocol.MethodSandboxOAuthDisconnect,
 		protocol.MethodSandboxExec:
 		return s.handleSandboxRPC(ctx, req)
 
@@ -781,13 +781,9 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if len(patch) == 0 {
 			patch = req.Params
 		}
-		prevPrefs, _ := s.store.GetPreferences(ctx)
 		prefs, err := s.store.UpdatePreferences(ctx, patch)
 		if err != nil {
 			return nil, err
-		}
-		if prefs.PstackEnabled != prevPrefs.PstackEnabled {
-			s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, "pstack", protocol.HintScopes{})
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
