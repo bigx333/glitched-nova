@@ -346,7 +346,7 @@ func TestBoatAdapter(t *testing.T) {
 	defer srv.Close()
 
 	adapter := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	creds := map[string]string{CredAPIKey: apiKey, CredOrg: orgHeader}
+	creds := map[string]string{CredAuthMethod: "oauth", CredAccessToken: apiKey, CredOrg: orgHeader}
 	ctx := context.Background()
 
 	// Validate credentials (valid + unauthorized).
@@ -355,9 +355,9 @@ func TestBoatAdapter(t *testing.T) {
 		t.Fatalf("ValidateCredentials valid failed: status=%+v err=%v", status, err)
 	}
 	if strings.Contains(status.MaskedHint, apiKey) {
-		t.Fatalf("MaskedHint leaked raw API key: %q", status.MaskedHint)
+		t.Fatalf("MaskedHint leaked raw OAuth token: %q", status.MaskedHint)
 	}
-	_, err = adapter.ValidateCredentials(ctx, map[string]string{CredAPIKey: "boat_wrong"})
+	_, err = adapter.ValidateCredentials(ctx, map[string]string{CredAuthMethod: "oauth", CredAccessToken: "boat_wrong"})
 	if !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized, got %v", err)
 	}
@@ -396,7 +396,7 @@ func TestBoatAdapter(t *testing.T) {
 		t.Fatalf("Stop: %+v err=%v", stopped, err)
 	}
 	resumed, err := adapter.Start(ctx, creds, "bx_23456789")
-	if err != nil || resumed.State != StateStarting {
+	if err != nil || (resumed.State != StateRunning && resumed.State != StateStarting) {
 		t.Fatalf("Start: %+v err=%v", resumed, err)
 	}
 
@@ -664,283 +664,6 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestDaytonaAdapter(t *testing.T) {
-	const apiKey = "dtn_test_key_9999"
-
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+apiKey {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox":
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"id": "dtn_sb_1", "name": "work-1", "state": "started"},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "dtn_sb_1", "name": "work-1", "state": "started",
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/dtn_sb_1":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "dtn_sb_1", "name": "work-1", "state": "started",
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox/dtn_sb_1/stop":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "dtn_sb_1", "state": "stopped"})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox/dtn_sb_1/start":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "dtn_sb_1", "state": "started"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/sandbox/dtn_sb_1":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/dtn_sb_1/toolbox-proxy-url":
-			_ = json.NewEncoder(w).Encode(map[string]string{"url": srv.URL + "/toolbox"})
-		case r.Method == http.MethodPost && r.URL.Path == "/toolbox/dtn_sb_1/process/execute":
-			_ = json.NewEncoder(w).Encode(map[string]any{"exitCode": 0, "result": "daytona-ok\n"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/dtn_sb_1/ports/27480/preview-url":
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"url":   "https://27480-dtn_sb_1.proxy.daytona.work",
-				"token": "preview_tok_abc",
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	adapter := &DaytonaAdapter{BaseURL: srv.URL + "/api", ToolboxBaseURL: srv.URL + "/toolbox", HTTPClient: srv.Client()}
-	creds := map[string]string{CredAPIKey: apiKey}
-	ctx := context.Background()
-
-	st, err := adapter.ValidateCredentials(ctx, creds)
-	if err != nil || st.Valid == nil || !*st.Valid {
-		t.Fatalf("ValidateCredentials: %+v err=%v", st, err)
-	}
-	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{Name: "work-1", Size: "default"})
-	if err != nil || inst.ID != "dtn_sb_1" || inst.State != StateRunning {
-		t.Fatalf("Create: %+v err=%v", inst, err)
-	}
-	list, err := adapter.List(ctx, creds)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("List: %+v err=%v", list, err)
-	}
-	res, err := adapter.Exec(ctx, creds, "dtn_sb_1", protocol.SandboxExecParams{Command: "uname -a"})
-	if err != nil || res.Stdout != "daytona-ok\n" {
-		t.Fatalf("Exec: %+v err=%v", res, err)
-	}
-	ep, err := adapter.Endpoint(ctx, creds, "dtn_sb_1", DefaultNovadPort)
-	if err != nil || ep.Headers["X-Daytona-Preview-Token"] != "preview_tok_abc" || ep.WSURL != "wss://27480-dtn_sb_1.proxy.daytona.work/ws" {
-		t.Fatalf("Endpoint: %+v err=%v", ep, err)
-	}
-	if stopped, err := adapter.Stop(ctx, creds, "dtn_sb_1"); err != nil || stopped.State != StateStopped {
-		t.Fatalf("Stop: %+v err=%v", stopped, err)
-	}
-	if started, err := adapter.Start(ctx, creds, "dtn_sb_1"); err != nil || started.State != StateRunning {
-		t.Fatalf("Start: %+v err=%v", started, err)
-	}
-	if err := adapter.Delete(ctx, creds, "dtn_sb_1"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-}
-
-func TestSpritesAdapter(t *testing.T) {
-	const token = "spr_test_token_1234"
-	var serviceRegistered bool
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+token {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sprites":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"sprites": []map[string]any{
-					{"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running"},
-				},
-			})
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running",
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sprites/my-sprite":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running",
-			})
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite/services/novad":
-			serviceRegistered = true
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/novad/start":
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/novad/stop":
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/exec":
-			_ = json.NewEncoder(w).Encode(map[string]any{"exit_code": 0, "stdout": "sprite-ok\n"})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/checkpoints":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "cp_1", "comment": "base-cp", "create_time": "2026-05-31T12:00:00Z"})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sprites/my-sprite/checkpoints":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"checkpoints": []map[string]any{{"id": "cp_1", "comment": "base-cp", "create_time": "2026-05-31T12:00:00Z"}},
-			})
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite/fs/write":
-			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sprites/my-sprite":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	adapter := &SpritesAdapter{BaseURL: srv.URL + "/v1", HTTPClient: srv.Client()}
-	creds := map[string]string{CredAPIKey: token}
-	ctx := context.Background()
-
-	st, err := adapter.ValidateCredentials(ctx, creds)
-	if err != nil || st.Valid == nil || !*st.Valid {
-		t.Fatalf("ValidateCredentials: %+v err=%v", st, err)
-	}
-	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{Name: "my-sprite"})
-	if err != nil || inst.ID != "my-sprite" || inst.State != StateRunning {
-		t.Fatalf("Create: %+v err=%v", inst, err)
-	}
-	res, err := adapter.Exec(ctx, creds, "my-sprite", protocol.SandboxExecParams{Command: "echo ok"})
-	if err != nil || res.Stdout != "sprite-ok\n" {
-		t.Fatalf("Exec: %+v err=%v", res, err)
-	}
-	if err := adapter.UploadFile(ctx, creds, "my-sprite", "/tmp/a.bin", []byte("data")); err != nil {
-		t.Fatalf("UploadFile: %v", err)
-	}
-	ep, err := adapter.Endpoint(ctx, creds, "my-sprite", DefaultNovadPort)
-	if err != nil || !serviceRegistered || ep.TokenHeader != "X-Nova-Token" ||
-		ep.WSURL != "wss://my-sprite-org.sprites.app/ws" || ep.Headers["Authorization"] != "Bearer "+token {
-		t.Fatalf("Endpoint: %+v registered=%v err=%v", ep, serviceRegistered, err)
-	}
-	cp, err := adapter.CreateSnapshot(ctx, creds, "my-sprite", "base-cp")
-	if err != nil || cp.ID != "cp_1" {
-		t.Fatalf("CreateSnapshot: %+v err=%v", cp, err)
-	}
-	cps, err := adapter.ListSnapshots(ctx, creds)
-	if err != nil || len(cps) != 1 {
-		t.Fatalf("ListSnapshots: %+v err=%v", cps, err)
-	}
-	if stopped, err := adapter.Stop(ctx, creds, "my-sprite"); err != nil || stopped.State != StateStopped {
-		t.Fatalf("Stop: %+v err=%v", stopped, err)
-	}
-	if started, err := adapter.Start(ctx, creds, "my-sprite"); err != nil || started.State != StateRunning {
-		t.Fatalf("Start: %+v err=%v", started, err)
-	}
-	if err := adapter.Delete(ctx, creds, "my-sprite"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-}
-
-func TestE2BAdapter(t *testing.T) {
-	const apiKey = "e2b_test_secret_7777"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/envd/process.Process/Start" {
-			if r.Header.Get("Content-Type") != "application/connect+json" ||
-				r.Header.Get("Connect-Protocol-Version") != "1" ||
-				r.Header.Get("E2b-Sandbox-Id") != "sbx_e2b_1" ||
-				r.Header.Get("X-Access-Token") != "envd_tok_1" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			// Verify 5-byte Connect-RPC frame on request.
-			reqBytes, _ := io.ReadAll(r.Body)
-			if len(reqBytes) < 5 || int(binary.BigEndian.Uint32(reqBytes[1:5])) != len(reqBytes)-5 {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			var out bytes.Buffer
-			frame1, _ := json.Marshal(map[string]any{"event": map[string]any{"start": map[string]any{"pid": 99}}})
-			frame2, _ := json.Marshal(map[string]any{"event": map[string]any{"data": map[string]any{
-				"stdout": base64.StdEncoding.EncodeToString([]byte("e2b-stdout\n")),
-				"stderr": base64.StdEncoding.EncodeToString([]byte("e2b-stderr\n")),
-			}}})
-			frame3, _ := json.Marshal(map[string]any{"event": map[string]any{"end": map[string]any{"exitCode": 0}}})
-			out.Write(encodeConnectFrame(0x00, frame1))
-			out.Write(encodeConnectFrame(0x00, frame2))
-			out.Write(encodeConnectFrame(0x00, frame3))
-			out.Write(encodeConnectFrame(0x02, []byte("{}")))
-			w.Header().Set("Content-Type", "application/connect+json")
-			_, _ = w.Write(out.Bytes())
-			return
-		}
-
-		if r.Header.Get("X-API-Key") != apiKey {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/sandboxes":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"sandboxID":          "sbx_e2b_1",
-				"templateID":         "base",
-				"state":              "running",
-				"domain":             "e2b.app",
-				"envdAccessToken":    "envd_tok_1",
-				"trafficAccessToken": "traffic_tok_1",
-				"metadata":           map[string]string{"nova.name": "e2b-box"},
-				"startedAt":          "2026-05-31T12:00:00Z",
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/sandboxes":
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"sandboxID": "sbx_e2b_1", "templateID": "base", "state": "running", "metadata": map[string]string{"nova.name": "e2b-box"}},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/sbx_e2b_1/pause":
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/sandboxes/sbx_e2b_1/connect":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"sandboxID":          "sbx_e2b_1",
-				"templateID":         "base",
-				"state":              "running",
-				"envdAccessToken":    "envd_tok_1",
-				"trafficAccessToken": "traffic_tok_1",
-			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/sandboxes/sbx_e2b_1":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	adapter := &E2BAdapter{BaseURL: srv.URL, EnvdBaseURL: srv.URL + "/envd", HTTPClient: srv.Client()}
-	creds := map[string]string{CredAPIKey: apiKey}
-	ctx := context.Background()
-
-	st, err := adapter.ValidateCredentials(ctx, creds)
-	if err != nil || st.Valid == nil || !*st.Valid {
-		t.Fatalf("ValidateCredentials: %+v err=%v", st, err)
-	}
-	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{Name: "e2b-box"})
-	if err != nil || inst.ID != "sbx_e2b_1" || inst.State != StateRunning {
-		t.Fatalf("Create: %+v err=%v", inst, err)
-	}
-	res, err := adapter.Exec(ctx, creds, "sbx_e2b_1", protocol.SandboxExecParams{Command: "echo hi"})
-	if err != nil || res.ExitCode != 0 || res.Stdout != "e2b-stdout\n" || res.Stderr != "e2b-stderr\n" || res.CommandID != "99" {
-		t.Fatalf("Exec Connect-RPC: %+v err=%v", res, err)
-	}
-	ep, err := adapter.Endpoint(ctx, creds, "sbx_e2b_1", DefaultNovadPort)
-	if err != nil || ep.HTTPURL != "https://27480-sbx_e2b_1.e2b.app" || ep.WSURL != "wss://27480-sbx_e2b_1.e2b.app/ws" ||
-		ep.Headers["e2b-traffic-access-token"] != "traffic_tok_1" {
-		t.Fatalf("Endpoint: %+v err=%v", ep, err)
-	}
-	if stopped, err := adapter.Stop(ctx, creds, "sbx_e2b_1"); err != nil || stopped.State != StateStopped {
-		t.Fatalf("Stop: %+v err=%v", stopped, err)
-	}
-	if started, err := adapter.Start(ctx, creds, "sbx_e2b_1"); err != nil || started.State != StateRunning {
-		t.Fatalf("Start: %+v err=%v", started, err)
-	}
-	if err := adapter.Delete(ctx, creds, "sbx_e2b_1"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-}
-
 type mockKeychain struct {
 	mu          sync.Mutex
 	unsupported bool
@@ -988,7 +711,11 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 	defaultDir := t.TempDir()
 	storeDefault := NewSecretStore(defaultDir)
 	if err := storeDefault.Set(protocol.SandboxProviderBoat, map[string]string{
-		CredAPIKey: "boat_default_file_5555",
+		CredAuthMethod:   "oauth",
+		CredAccessToken:  "boat_default_oauth_5555",
+		CredRefreshToken: "boat_default_ref_5555",
+		CredOAuthLogin:   "octocat",
+		CredOAuthEmail:   "octocat@boat.dev",
 	}); err != nil {
 		t.Fatalf("Set default 0600 file: %v", err)
 	}
@@ -997,11 +724,11 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 	} else if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected 0600 permissions on default sandbox-secrets.json, got %04o", perm)
 	}
-	if stDef := storeDefault.Status(protocol.SandboxProviderBoat); !stDef.Configured || stDef.Source != "file" || stDef.MaskedHint != "boat_...5555" {
+	if stDef := storeDefault.Status(protocol.SandboxProviderBoat); !stDef.Configured || stDef.Source != "oauth" || stDef.MaskedHint != "octocat (octocat@boat.dev)" {
 		t.Fatalf("unexpected default file status: %+v", stDef)
 	}
 
-	// 1. Optional custom SecretBackend hook (mock path).
+	// 1. Optional custom SecretBackend hook (mock path) never leaks OAuth tokens in Status JSON.
 	kc := &mockKeychain{}
 	storeKC := NewSecretStoreWithOptions(SecretStoreOptions{
 		DataDir:   t.TempDir(),
@@ -1009,11 +736,15 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 		EnvLookup: func(string) string { return "" },
 	})
 	rawSecret := "boat_super_secret_token_9876"
-	if err := storeKC.Set(protocol.SandboxProviderBoat, map[string]string{CredAPIKey: rawSecret}); err != nil {
+	if err := storeKC.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:  "oauth",
+		CredAccessToken: rawSecret,
+		CredOAuthEmail:  "user@boat.dev",
+	}); err != nil {
 		t.Fatalf("Set keychain: %v", err)
 	}
 	st := storeKC.Status(protocol.SandboxProviderBoat)
-	if !st.Configured || st.Source != "keychain" || st.MaskedHint != "boat_...9876" {
+	if !st.Configured || st.Source != "oauth" || st.MaskedHint != "user@boat.dev" {
 		t.Fatalf("unexpected keychain status: %+v", st)
 	}
 	statusJSON, _ := json.Marshal(st)
@@ -1021,7 +752,7 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 		t.Fatalf("Status JSON leaked raw secret: %s", string(statusJSON))
 	}
 	got, err := storeKC.Get(protocol.SandboxProviderBoat)
-	if err != nil || got[CredAPIKey] != rawSecret {
+	if err != nil || got[CredAccessToken] != rawSecret {
 		t.Fatalf("Get keychain: %+v err=%v", got, err)
 	}
 
@@ -1032,9 +763,11 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 		Backend:   &mockKeychain{unsupported: true},
 		EnvLookup: func(string) string { return "" },
 	})
-	if err := storeFile.Set(protocol.SandboxProviderDaytona, map[string]string{
-		CredAPIKey:  "dtn_file_secret_abcd",
-		CredBaseURL: "https://daytona.internal/api",
+	if err := storeFile.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:  "oauth",
+		CredAccessToken: "boat_file_secret_abcd",
+		CredOAuthLogin:  "devuser",
+		CredBaseURL:     "https://boat.internal/api/v1",
 	}); err != nil {
 		t.Fatalf("Set file fallback: %v", err)
 	}
@@ -1045,46 +778,40 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 	if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected 0600 permissions on sandbox-secrets.json, got %04o", perm)
 	}
-	stFile := storeFile.Status(protocol.SandboxProviderDaytona)
-	if !stFile.Configured || stFile.Source != "file" || stFile.MaskedHint != "dtn_...abcd" || stFile.BaseURL != "https://daytona.internal/api" {
+	stFile := storeFile.Status(protocol.SandboxProviderBoat)
+	if !stFile.Configured || stFile.Source != "oauth" || stFile.MaskedHint != "devuser" || stFile.BaseURL != "https://boat.internal/api/v1" {
 		t.Fatalf("unexpected file status: %+v", stFile)
 	}
-	if err := storeFile.Delete(protocol.SandboxProviderDaytona); err != nil {
+	if err := storeFile.Delete(protocol.SandboxProviderBoat); err != nil {
 		t.Fatalf("Delete file fallback: %v", err)
 	}
-	if stAfter := storeFile.Status(protocol.SandboxProviderDaytona); stAfter.Configured || stAfter.Source != "none" {
+	if stAfter := storeFile.Status(protocol.SandboxProviderBoat); stAfter.Configured || stAfter.Source != "none" {
 		t.Fatalf("expected unconfigured after delete, got %+v", stAfter)
 	}
 
-	// 3. Env-var fallback (BOAT_API_KEY, DAYTONA_API_KEY, SPRITES_TOKEN, E2B_API_KEY).
+	// 3. Env-var fallback (BOAT_OAUTH_CLIENT_ID / BOAT_ORG / DOCKER_HOST; static BOAT_API_KEY is ignored).
 	envMap := map[string]string{
-		"BOAT_API_KEY":    "boat_env_secret_1111",
-		"DAYTONA_API_KEY": "dtn_env_secret_2222",
-		"SPRITES_TOKEN":   "spr_env_secret_3333",
-		"E2B_API_KEY":     "e2b_env_secret_4444",
+		"BOAT_API_KEY":         "boat_env_secret_1111",
+		"BOAT_OAUTH_CLIENT_ID": "boatapp_env_123",
+		"BOAT_ORG":             "acme-org",
+		"DOCKER_HOST":          "unix:///var/run/docker.sock",
 	}
 	storeEnv := NewSecretStoreWithOptions(SecretStoreOptions{
 		DataDir:         t.TempDir(),
 		DisableKeychain: true,
 		EnvLookup:       func(k string) string { return envMap[k] },
 	})
-	for _, pid := range []protocol.SandboxProviderID{
-		protocol.SandboxProviderBoat,
-		protocol.SandboxProviderDaytona,
-		protocol.SandboxProviderSprites,
-		protocol.SandboxProviderE2B,
-	} {
-		est := storeEnv.Status(pid)
-		if !est.Configured || est.Source != "env" || est.MaskedHint == "" {
-			t.Fatalf("env fallback status for %s failed: %+v", pid, est)
-		}
-		creds, err := storeEnv.Get(pid)
-		if err != nil || creds[CredAPIKey] == "" {
-			t.Fatalf("env fallback get for %s failed: %+v err=%v", pid, creds, err)
-		}
-		if strings.Contains(est.MaskedHint, creds[CredAPIKey]) {
-			t.Fatalf("env status leaked raw key for %s", pid)
-		}
+	est := storeEnv.Status(protocol.SandboxProviderBoat)
+	if est.Configured {
+		t.Fatalf("BOAT_API_KEY env var must not configure OAuth-only Boat provider: %+v", est)
+	}
+	creds, err := storeEnv.Get(protocol.SandboxProviderBoat)
+	if err != nil || creds[CredOAuthClientID] != "boatapp_env_123" || creds[CredOrg] != "acme-org" || creds[CredAPIKey] != "" {
+		t.Fatalf("unexpected env fallback creds for boat: %+v err=%v", creds, err)
+	}
+	dst := storeEnv.Status(protocol.SandboxProviderDocker)
+	if !dst.Configured || dst.Source != "env" || dst.MaskedHint != "unix:///var/run/docker.sock" {
+		t.Fatalf("env fallback status for docker failed: %+v", dst)
 	}
 }
 
@@ -1165,7 +892,7 @@ type mockBootstrapExecOnlyAdapter struct {
 }
 
 func (m *mockBootstrapExecOnlyAdapter) ID() protocol.SandboxProviderID {
-	return protocol.SandboxProviderDaytona
+	return protocol.SandboxProviderID("exec-only")
 }
 
 func readTarGzEntries(t *testing.T, data []byte) map[string]struct {
@@ -1283,7 +1010,7 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 			strings.Contains(call.Command, `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH" IS_SANDBOX=1`) &&
 			strings.Contains(call.Command, "/run/nova-host-auth") &&
 			strings.Contains(call.Command, "--data-dir") &&
-			strings.Contains(call.Command, "--listen '0.0.0.0:27480'") &&
+			strings.Contains(call.Command, "--listen '127.0.0.1:27480'") &&
 			strings.Contains(call.Command, "MYGO_NATIVE_SQLITECORE") &&
 			call.Env[lifecycle.EnvRemoteToken] == "remote_tok_abc" {
 			foundLaunch = true
@@ -1348,16 +1075,27 @@ func TestRegistryEndToEnd(t *testing.T) {
 
 	ctx := context.Background()
 	providers := reg.ListProviders(ctx)
-	if len(providers) != 5 {
-		t.Fatalf("expected 5 registered providers, got %d", len(providers))
+	if len(providers) != 2 {
+		t.Fatalf("expected 2 registered providers (boat, docker), got %d", len(providers))
 	}
 
-	// Set and test Boat credentials through Registry.
+	// Seed Boat OAuth tokens in SecretStore, then verify SetCredentials updates
+	// optional settings without clobbering OAuth tokens or storing static API keys.
+	if err := secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:   "oauth",
+		CredAccessToken:  "boat_registry_oauth_5555",
+		CredRefreshToken: "boat_registry_refresh_5555",
+		CredOAuthLogin:   "reg-user",
+		CredOAuthEmail:   "reg@boat.dev",
+	}); err != nil {
+		t.Fatalf("seed boat oauth creds: %v", err)
+	}
 	setStatus, err := reg.SetCredentials(ctx, protocol.SandboxSetCredentialsParams{
 		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_registry_secret_5555",
+		APIKey:     "boat_should_be_ignored",
+		Extra:      map[string]string{CredOrg: "reg-org"},
 	})
-	if err != nil || !setStatus.Configured || setStatus.MaskedHint != "boat_...5555" {
+	if err != nil || !setStatus.Configured || setStatus.AuthMethod != "oauth" || setStatus.MaskedHint != "reg-user (reg@boat.dev)" {
 		t.Fatalf("SetCredentials: %+v err=%v", setStatus, err)
 	}
 	testStatus, err := reg.TestCredentials(ctx, protocol.SandboxTestCredentialsParams{
@@ -2192,7 +1930,7 @@ func TestBoatEnsureBaseSnapshotBuildReuseAndCleanup(t *testing.T) {
 	defer srv.Close()
 
 	adapter := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	creds := map[string]string{CredAPIKey: "boat_snap_key_1234"}
+	creds := map[string]string{CredAuthMethod: "oauth", CredAccessToken: "boat_snap_oauth_1234"}
 	ctx := context.Background()
 
 	// 1. Error path: CreateSnapshot fails -> temporary builder MUST still be deleted.
@@ -2331,9 +2069,9 @@ func TestRegistryCreatePrebakedBaseEnvAndFallback(t *testing.T) {
 	)
 	reg.AllowBaseEnvInTests = true
 	ctx := context.Background()
-	if _, err := reg.SetCredentials(ctx, protocol.SandboxSetCredentialsParams{
-		ProviderID: protocol.SandboxProviderBoat,
-		APIKey:     "boat_reg_key_1234",
+	if err := secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:  "oauth",
+		CredAccessToken: "boat_reg_oauth_1234",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -3082,7 +2820,7 @@ func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
 	defer boatSrv.Close()
 
 	boatAdapter := &BoatAdapter{BaseURL: boatSrv.URL, HTTPClient: boatSrv.Client()}
-	boatCreds := map[string]string{CredAPIKey: "boat_progress_test"}
+	boatCreds := map[string]string{CredAuthMethod: "oauth", CredAccessToken: "boat_progress_test"}
 
 	pctx, getRecs = collect(context.Background())
 	if snap, err := boatAdapter.EnsureBaseSnapshot(pctx, boatCreds, "default", novadPath, sqlitePath, fp); err != nil || snap != expectedSnap {
@@ -3241,7 +2979,7 @@ func TestBoatBootstrapNovadWithRedirectingTokenProxy(t *testing.T) {
 		mockBootstrapAdapter: &mockBootstrapAdapter{},
 		boat:                 &BoatAdapter{BaseURL: api.URL, HTTPClient: api.Client()},
 	}
-	creds := map[string]string{CredAPIKey: "boat_test_key"}
+	creds := map[string]string{CredAuthMethod: "oauth", CredAccessToken: "boat_test_oauth_tok"}
 	inst := protocol.SandboxInstance{ID: "bx_redirect", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
 	ep, err := BootstrapNovad(context.Background(), adapter, creds, inst, fakeBinPath, "remote_tok", DefaultNovadPort)
 	if err != nil {

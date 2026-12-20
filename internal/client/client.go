@@ -97,7 +97,7 @@ type Options struct {
 	// ReadLimit sets the max inbound WebSocket message size in bytes (default 64 MiB).
 	ReadLimit int64
 	// ExtraHeaders are sent on every HTTP request and WebSocket dial handshake
-	// (e.g. sandbox proxy auth headers like X-Daytona-Preview-Token or edge Authorization).
+	// (e.g. sandbox proxy auth headers like Cookie: _port_auth=... or custom headers).
 	ExtraHeaders map[string]string
 	// TokenHeader selects the HTTP header carrying the daemon auth token.
 	// Defaults to "Authorization" (formatted as "Bearer <token>").

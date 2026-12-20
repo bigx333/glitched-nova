@@ -1099,7 +1099,7 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 			for _, r := range sec.Rows {
 				allKeywords += " " + r.Keywords
 			}
-			for _, kw := range []string{"machines", "tailscale", "boat", "docker", "daytona", "sprites", "e2b"} {
+			for _, kw := range []string{"machines", "tailscale", "boat", "docker"} {
 				if !strings.Contains(allKeywords, kw) {
 					t.Fatalf("expected keyword %q in devices settings catalog rows, got %q", kw, allKeywords)
 				}

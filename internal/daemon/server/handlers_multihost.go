@@ -624,7 +624,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", aerr.Error())
 				return handleCreateFailure(inst, aerr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, aerr))
 			}
-			creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+			creds, cerr := s.sandboxes.ResolvedCreds(progressCtx, inst.ProviderID)
+			if cerr != nil {
+				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", cerr.Error())
+				return handleCreateFailure(inst, cerr, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr))
+			}
 			remoteTok, terr := lifecycle.GenerateToken()
 			if terr != nil {
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", terr.Error())
@@ -736,7 +740,12 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		hasToken := false
 		if !s.cfg.SkipSandboxBootstrap {
 			if adapter, aerr := s.sandboxes.Adapter(inst.ProviderID); aerr == nil && adapter != nil {
-				creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+				creds, cerr := s.sandboxes.ResolvedCreds(ctx, inst.ProviderID)
+				if cerr != nil {
+					inst.LastError = cerr.Error()
+					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr), true)
+				}
 				remoteTok, terr := lifecycle.GenerateToken()
 				if terr != nil {
 					inst.LastError = terr.Error()
@@ -890,6 +899,19 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.Name = firstString(p.Name, fmt.Sprintf("%s-fork-%s", existing.Name, inst.ID))
 		}
 
+		// Wait until the forked sandbox reaches running state; delete it on boot
+		// failure so failed forks never leave orphaned billable VMs (autopr pattern).
+		if !s.cfg.SkipSandboxBootstrap && inst.State != sandbox.StateRunning {
+			readyFork, werr := s.waitForSandboxRunning(ctx, inst.ProviderID, inst, 90*time.Second)
+			if werr != nil {
+				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				_ = s.sandboxes.Delete(cleanCtx, inst.ProviderID, inst.ID)
+				cancel()
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to boot: %v", inst.ID, werr), true)
+			}
+			inst = readyFork
+		}
+
 		var ep *sandbox.EndpointInfo
 		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultNovadPort); eperr == nil {
 			ep = &resolvedEP
@@ -924,6 +946,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if savedHost != nil {
 			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 		}
+		if hasToken && savedHost != nil && s.hosts != nil {
+			connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			if connected, cerr := s.hosts.Connect(connectCtx, savedHost.ID); cerr == nil {
+				savedHost = &connected
+			}
+			cancel()
+		}
 		if savedHost != nil {
 			s.touchSandboxActivity(savedHost.ID, time.Now().UTC())
 		}
@@ -954,6 +983,155 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return protocol.SandboxSnapshotListResult{Snapshots: snaps}, nil
 
+	case protocol.MethodSandboxSnapshotDelete:
+		p, err := decodeParams[protocol.SandboxSnapshotDeleteParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID := p.ProviderID
+		if providerID == "" {
+			providerID = protocol.SandboxProviderBoat
+		}
+		if err := s.sandboxes.DeleteSnapshot(ctx, providerID, p.Name); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodSandboxStreamURL:
+		p, err := decodeParams[protocol.SandboxStreamURLParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		surface := strings.ToLower(strings.TrimSpace(p.Surface))
+		if surface == "" {
+			surface = "desktop"
+		}
+		if strings.EqualFold(strings.TrimSpace(existing.State), sandbox.StateStopped) {
+			if started, serr := s.sandboxes.Start(ctx, providerID, sandboxID); serr == nil {
+				_, _ = s.waitForSandboxRunning(ctx, providerID, started, 90*time.Second)
+			}
+		}
+		streamURL, err := s.sandboxes.StreamURL(ctx, providerID, sandboxID, surface)
+		if err != nil {
+			return nil, err
+		}
+		if existing.HostID != "" {
+			s.touchSandboxActivity(existing.HostID, time.Now().UTC())
+		}
+		return protocol.SandboxStreamURLResult{
+			URL:       streamURL,
+			Surface:   surface,
+			SandboxID: sandboxID,
+		}, nil
+
+	case protocol.MethodSandboxOAuthStart:
+		p, err := decodeParams[protocol.SandboxOAuthStartParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID := p.ProviderID
+		if providerID == "" {
+			providerID = protocol.SandboxProviderBoat
+		}
+		if providerID != protocol.SandboxProviderBoat {
+			return nil, fmt.Errorf("%w: %s does not support OAuth sign-in", sandbox.ErrNotSupported, providerID)
+		}
+		oauth := s.sandboxes.BoatOAuth()
+		if oauth == nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "boat oauth manager unavailable", false)
+		}
+		st, err := oauth.StartFlow(ctx, sandbox.BoatOAuthStartOptions{
+			ClientID:     p.ClientID,
+			ClientSecret: p.ClientSecret,
+			BaseURL:      p.BaseURL,
+			Org:          p.Org,
+			RedirectURI:  p.RedirectURI,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return boatOAuthStatusResult(providerID, st), nil
+
+	case protocol.MethodSandboxOAuthComplete:
+		p, err := decodeParams[protocol.SandboxOAuthCompleteParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID := p.ProviderID
+		if providerID == "" {
+			providerID = protocol.SandboxProviderBoat
+		}
+		if providerID != protocol.SandboxProviderBoat {
+			return nil, fmt.Errorf("%w: %s does not support OAuth sign-in", sandbox.ErrNotSupported, providerID)
+		}
+		oauth := s.sandboxes.BoatOAuth()
+		if oauth == nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "boat oauth manager unavailable", false)
+		}
+		st, err := oauth.CompleteFlow(ctx, sandbox.BoatOAuthCompleteRequest{
+			State:            p.State,
+			Code:             p.Code,
+			Error:            p.Error,
+			ErrorDescription: p.ErrorDescription,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, string(providerID), protocol.HintScopes{})
+		return boatOAuthStatusResult(providerID, st), nil
+
+	case protocol.MethodSandboxOAuthStatus:
+		var p protocol.SandboxOAuthStatusParams
+		if len(req.Params) > 0 {
+			var err error
+			p, err = decodeParams[protocol.SandboxOAuthStatusParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		providerID := p.ProviderID
+		if providerID == "" {
+			providerID = protocol.SandboxProviderBoat
+		}
+		if providerID != protocol.SandboxProviderBoat {
+			return nil, fmt.Errorf("%w: %s does not support OAuth sign-in", sandbox.ErrNotSupported, providerID)
+		}
+		oauth := s.sandboxes.BoatOAuth()
+		if oauth == nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "boat oauth manager unavailable", false)
+		}
+		return boatOAuthStatusResult(providerID, oauth.Status()), nil
+
+	case protocol.MethodSandboxOAuthDisconnect:
+		var p protocol.SandboxOAuthDisconnectParams
+		if len(req.Params) > 0 {
+			var err error
+			p, err = decodeParams[protocol.SandboxOAuthDisconnectParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		providerID := p.ProviderID
+		if providerID == "" {
+			providerID = protocol.SandboxProviderBoat
+		}
+		if providerID != protocol.SandboxProviderBoat {
+			return nil, fmt.Errorf("%w: %s does not support OAuth sign-in", sandbox.ErrNotSupported, providerID)
+		}
+		oauth := s.sandboxes.BoatOAuth()
+		if oauth == nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "boat oauth manager unavailable", false)
+		}
+		if err := oauth.Disconnect(ctx); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, string(providerID), protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
 	case protocol.MethodSandboxExec:
 		p, err := decodeParams[protocol.SandboxExecParams](req.Params)
 		if err != nil {
@@ -977,6 +1155,22 @@ func (s *Server) sandboxBootstrapEnv(ctx context.Context) map[string]string {
 		}
 	}
 	return s.pulls.SandboxGitCredentials(ctx)
+}
+
+func boatOAuthStatusResult(providerID protocol.SandboxProviderID, st sandbox.BoatOAuthStatus) protocol.SandboxOAuthStatusResult {
+	return protocol.SandboxOAuthStatusResult{
+		ProviderID:       providerID,
+		ClientConfigured: st.ClientConfigured,
+		Connected:        st.Connected,
+		Revoked:          st.Revoked,
+		Pending:          st.Pending,
+		AuthURL:          st.AuthURL,
+		RedirectURI:      st.RedirectURI,
+		Login:            st.Login,
+		Email:            st.Email,
+		ExpiresAt:        st.ExpiresAt,
+		LastError:        st.LastError,
+	}
 }
 
 func (s *Server) emitSetupProgress(launchID, step, label, detail, phase, errMsg string) {
@@ -1375,7 +1569,10 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		if aerr != nil {
 			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, aerr)
 		}
-		creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+		creds, cerr := s.sandboxes.ResolvedCreds(ctx, inst.ProviderID)
+		if cerr != nil {
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr)
+		}
 		var remoteTok string
 		if s.hostSecrets != nil {
 			if tok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil && strings.TrimSpace(tok) != "" {
@@ -1982,6 +2179,35 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		sbState := strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
 		if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || sbState == sandbox.StateDeleted {
 			continue
+		}
+
+		// Boat.dev ttlSeconds does NOT count exec commands or novad HTTP requests
+		// as activity (autopr ADR 0001). While a Boat sandbox has active runs,
+		// active terminals, or recent non-passive user activity, renew its TTL so
+		// Boat never auto-stops a VM mid-turn.
+		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+			keepAwake := h.ActiveRuns > 0 || h.ActiveTerminals > 0
+			if !keepAwake {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+				if health, herr := s.hosts.ProbeHostHealth(probeCtx, h.ID); herr == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0) {
+					keepAwake = true
+				}
+				probeCancel()
+			}
+			if !keepAwake {
+				lastActive := s.sandboxActivityTime(h.ID, h.LastSeenAt, h.UpdatedAt, h.CreatedAt)
+				if !lastActive.IsZero() && now.Sub(lastActive) < time.Duration(sandbox.DefaultBoatTTLSeconds/2)*time.Second {
+					keepAwake = true
+				}
+			}
+			if keepAwake {
+				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
+				_ = s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, sandbox.DefaultBoatTTLSeconds)
+				kaCancel()
+				if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
+					s.touchSandboxActivity(h.ID, now)
+				}
+			}
 		}
 
 		var threshold time.Duration

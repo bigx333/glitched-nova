@@ -38,24 +38,15 @@ type providerEnvMapping struct {
 
 var defaultProviderEnvMappings = map[protocol.SandboxProviderID]providerEnvMapping{
 	protocol.SandboxProviderBoat: {
-		APIKeyEnv:  "BOAT_API_KEY",
 		BaseURLEnv: "BOAT_API_URL",
-		ExtraEnvs:  map[string]string{CredOrg: "BOAT_ORG"},
+		ExtraEnvs: map[string]string{
+			CredOrg:               "BOAT_ORG",
+			CredOAuthClientID:     "BOAT_OAUTH_CLIENT_ID",
+			CredOAuthClientSecret: "BOAT_OAUTH_CLIENT_SECRET",
+		},
 	},
 	protocol.SandboxProviderDocker: {
 		ExtraEnvs: map[string]string{CredSocketPath: "DOCKER_HOST"},
-	},
-	protocol.SandboxProviderDaytona: {
-		APIKeyEnv:  "DAYTONA_API_KEY",
-		BaseURLEnv: "DAYTONA_API_URL",
-	},
-	protocol.SandboxProviderSprites: {
-		APIKeyEnv:  "SPRITES_TOKEN",
-		BaseURLEnv: "SPRITES_API_URL",
-	},
-	protocol.SandboxProviderE2B: {
-		APIKeyEnv:  "E2B_API_KEY",
-		BaseURLEnv: "E2B_API_URL",
 	},
 }
 
@@ -206,19 +197,99 @@ func (s *SecretStore) Status(providerID protocol.SandboxProviderID) protocol.San
 		}
 	}
 	apiKey := strings.TrimSpace(creds[CredAPIKey])
+	accessToken := strings.TrimSpace(creds[CredAccessToken])
+	refreshToken := strings.TrimSpace(creds[CredRefreshToken])
 	baseURL := strings.TrimSpace(creds[CredBaseURL])
-	configured := apiKey != "" || (providerID == protocol.SandboxProviderDocker && strings.TrimSpace(creds[CredSocketPath]) != "")
-	hint := ""
-	if apiKey != "" {
-		hint = MaskSecret(apiKey)
-	} else if sock := strings.TrimSpace(creds[CredSocketPath]); sock != "" {
-		hint = sock
+	revoked := strings.EqualFold(strings.TrimSpace(creds[CredOAuthRevoked]), "true")
+	login := strings.TrimSpace(creds[CredOAuthLogin])
+	email := strings.TrimSpace(creds[CredOAuthEmail])
+
+	if providerID == protocol.SandboxProviderBoat {
+		hasOAuth := !revoked && (accessToken != "" || refreshToken != "")
+		hint := ""
+		authMethod := ""
+		errMsg := ""
+		outSource := "none"
+		if hasOAuth {
+			switch {
+			case email != "" && login != "":
+				hint = fmt.Sprintf("%s (%s)", login, email)
+			case email != "":
+				hint = email
+			case login != "":
+				hint = login
+			default:
+				hint = "Boat OAuth"
+			}
+			authMethod = "oauth"
+			outSource = "oauth"
+		} else if revoked {
+			authMethod = "oauth"
+			outSource = "oauth"
+			errMsg = "Boat OAuth connection was revoked. Sign in again in Settings."
+		}
+		return protocol.SandboxCredentialStatus{
+			Configured:   hasOAuth,
+			Source:       outSource,
+			AuthMethod:   authMethod,
+			AccountLogin: login,
+			AccountEmail: email,
+			Revoked:      revoked,
+			MaskedHint:   hint,
+			BaseURL:      baseURL,
+			Error:        errMsg,
+		}
 	}
+
+	authMethod := strings.TrimSpace(creds[CredAuthMethod])
+	if authMethod == "" {
+		if accessToken != "" || refreshToken != "" {
+			authMethod = "oauth"
+		} else if apiKey != "" {
+			authMethod = "api_key"
+		}
+	}
+
+	hasOAuth := !revoked && (accessToken != "" || refreshToken != "")
+	configured := apiKey != "" || hasOAuth || (providerID == protocol.SandboxProviderDocker && strings.TrimSpace(creds[CredSocketPath]) != "")
+
+	hint := ""
+	switch {
+	case authMethod == "oauth" && hasOAuth:
+		switch {
+		case email != "" && login != "":
+			hint = fmt.Sprintf("%s (%s)", login, email)
+		case email != "":
+			hint = email
+		case login != "":
+			hint = login
+		default:
+			hint = "OAuth"
+		}
+		source = "oauth"
+	case apiKey != "":
+		hint = MaskSecret(apiKey)
+		authMethod = "api_key"
+		revoked = false
+	case strings.TrimSpace(creds[CredSocketPath]) != "":
+		hint = strings.TrimSpace(creds[CredSocketPath])
+	}
+
+	errMsg := ""
+	if revoked && apiKey == "" {
+		errMsg = "OAuth connection was revoked. Sign in again in Settings."
+	}
+
 	return protocol.SandboxCredentialStatus{
-		Configured: configured,
-		Source:     source,
-		MaskedHint: hint,
-		BaseURL:    baseURL,
+		Configured:   configured,
+		Source:       source,
+		AuthMethod:   authMethod,
+		AccountLogin: login,
+		AccountEmail: email,
+		Revoked:      revoked && apiKey == "",
+		MaskedHint:   hint,
+		BaseURL:      baseURL,
+		Error:        errMsg,
 	}
 }
 
@@ -260,7 +331,7 @@ func MaskSecret(secret string) string {
 	if len(s) <= 8 {
 		return "****"
 	}
-	// Preserve recognizable provider prefix (e.g. "boat_", "e2b_") when short.
+	// Preserve recognizable provider prefix (e.g. "boat_") when short.
 	if idx := strings.IndexByte(s, '_'); idx > 0 && idx <= 8 && len(s) > idx+6 {
 		return s[:idx+1] + "..." + s[len(s)-4:]
 	}

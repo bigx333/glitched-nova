@@ -1506,9 +1506,9 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 		t.Fatalf("expected mobile cloud sandbox & host upserted; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
 	}
 
-	// With 2 configured sandbox providers -> shows separate "Cloud · <Provider>" pills.
+	// With 2 configured remote sandbox providers -> shows separate "Cloud · <Provider>" pills.
 	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
-		ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+		ID: protocol.SandboxProviderID("custom"), Name: "Custom", Credentials: protocol.SandboxCredentialStatus{Configured: true},
 	})
 	sh.ActiveThreadID = ""
 	sh.ActiveTab = TabAgents
@@ -1519,8 +1519,8 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	if _, ok := tt.Find("Host Cloud · boat.dev"); !ok {
 		t.Fatalf("expected 'Host Cloud · boat.dev' pill; texts=%q", tt.Texts())
 	}
-	if _, ok := tt.Find("Host Cloud · Daytona"); !ok {
-		t.Fatalf("expected 'Host Cloud · Daytona' pill; texts=%q", tt.Texts())
+	if _, ok := tt.Find("Host Cloud · custom"); !ok {
+		t.Fatalf("expected 'Host Cloud · custom' pill; texts=%q", tt.Texts())
 	}
 }
 

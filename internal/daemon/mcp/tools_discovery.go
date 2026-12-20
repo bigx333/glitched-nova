@@ -156,7 +156,6 @@ var toolCategories = map[string][]string{
 	"sandbox_start":         {"sandbox", "hosts"},
 	"sandbox_stop":          {"sandbox", "hosts"},
 	"provider_capabilities": {"hosts", "skills", "subagent"},
-	"pstack_status":         {"skills"},
 
 	// Secrets & Visuals
 	"request_credentials": {"secrets"},
@@ -187,7 +186,6 @@ var toolCategoryAliases = map[string]string{
 	"prs":          "pulls",
 	"provider":     "hosts",
 	"providers":    "hosts",
-	"pstack":       "skills",
 	"pull":         "pulls",
 	"pull_request": "pulls",
 	"sandboxes":    "sandbox",

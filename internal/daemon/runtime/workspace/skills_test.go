@@ -20,27 +20,27 @@ func TestParseAndSaveSkillDisableModelInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parsed, err := ParseSkillFile(leafPath, "pstack", "")
+	parsed, err := ParseSkillFile(leafPath, "global", "")
 	if err != nil {
 		t.Fatalf("ParseSkillFile(leaf): %v", err)
 	}
 	if !parsed.DisableModelInvocation {
 		t.Fatalf("expected DisableModelInvocation=true, got %+v", parsed)
 	}
-	if parsed.Name != "principle-leaf" || parsed.Scope != "pstack" {
+	if parsed.Name != "principle-leaf" || parsed.Scope != "global" {
 		t.Fatalf("unexpected parsed skill metadata: %+v", parsed)
 	}
 
-	entryDir := filepath.Join(dir, "poteto-mode")
+	entryDir := filepath.Join(dir, "review-workflow")
 	if err := os.MkdirAll(entryDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	entryPath := filepath.Join(entryDir, "SKILL.md")
-	entryRaw := "---\nname: poteto-mode\ndescription: entry skill\n---\n\nEntry body.\n"
+	entryRaw := "---\nname: review-workflow\ndescription: entry skill\n---\n\nEntry body.\n"
 	if err := os.WriteFile(entryPath, []byte(entryRaw), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	entryParsed, err := ParseSkillFile(entryPath, "pstack", "")
+	entryParsed, err := ParseSkillFile(entryPath, "global", "")
 	if err != nil {
 		t.Fatalf("ParseSkillFile(entry): %v", err)
 	}

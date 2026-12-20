@@ -91,7 +91,7 @@ func galHosts() []protocol.Host {
 func galSandboxes() []protocol.SandboxInstance {
 	return []protocol.SandboxInstance{
 		{ID: "sb-gal-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-gal-boat", Name: "boat-worker", State: "running", Size: "default"},
-		{ID: "sb-gal-2", ProviderID: protocol.SandboxProviderDaytona, Name: "daytona-ci", State: "stopped", Size: "large"},
+		{ID: "sb-gal-2", ProviderID: protocol.SandboxProviderBoat, Name: "boat-ci", State: "stopped", Size: "large"},
 		{ID: "sb-gal-3", ProviderID: protocol.SandboxProviderDocker, Name: "docker-e2e", State: "starting", Size: "default"},
 	}
 }
@@ -99,7 +99,7 @@ func galSandboxes() []protocol.SandboxInstance {
 func galSandboxProviders() []protocol.SandboxProviderInfo {
 	return []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Available: true},
-		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Available: true},
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Available: true},
 	}
 }
 

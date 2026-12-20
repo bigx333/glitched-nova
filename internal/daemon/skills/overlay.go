@@ -25,7 +25,6 @@ const (
 	OverlaySourceDataDir OverlaySource = "datadir"
 	OverlaySourceHome    OverlaySource = "home"
 	OverlaySourceDrive   OverlaySource = "drive"
-	OverlaySourcePstack  OverlaySource = "pstack"
 )
 
 // OverlaySkill is one validated skill directory ready to stage into a run
@@ -74,19 +73,10 @@ func OverlaySkillFile(root, name string) string {
 // Code and Codex discover those natively. Precedence is project > dataDir >
 // home > drive; disabled keys are excluded.
 func FindOverlaySkills(dataDir, homeDir, cwd, projectRoot string, disabled map[string]bool) OverlaySet {
-	return FindOverlaySkillsWithPstack(dataDir, homeDir, cwd, projectRoot, "", disabled)
-}
-
-// FindOverlaySkillsWithPstack collects Nova-owned skills into a single overlay
-// with precedence project > dataDir > home > drive > pstack. When
-// pstackSkillsDir is non-empty, its skills are merged as the lowest-precedence
-// tier; disabled keys are excluded.
-func FindOverlaySkillsWithPstack(dataDir, homeDir, cwd, projectRoot, pstackSkillsDir string, disabled map[string]bool) OverlaySet {
 	dataDir = strings.TrimSpace(dataDir)
 	homeDir = strings.TrimSpace(homeDir)
 	cwd = strings.TrimSpace(cwd)
 	projectRoot = strings.TrimSpace(projectRoot)
-	pstackSkillsDir = strings.TrimSpace(pstackSkillsDir)
 
 	dataCanon := ""
 	worktreesCanon := ""
@@ -115,9 +105,6 @@ func FindOverlaySkillsWithPstack(dataDir, homeDir, cwd, projectRoot, pstackSkill
 	if dataDir != "" {
 		driveSkillsDir := filepath.Join(dataDir, "drive", "skills")
 		tiers = append(tiers, scanOverlayRoot(OverlaySourceDrive, driveSkillsDir, "", dataCanon, disabled))
-	}
-	if pstackSkillsDir != "" {
-		tiers = append(tiers, scanOverlayRoot(OverlaySourcePstack, pstackSkillsDir, "", dataCanon, disabled))
 	}
 
 	seen := make(map[string]bool)
@@ -164,7 +151,7 @@ func scanOverlayRoot(src OverlaySource, dir, projectBaseCanon, dataCanon string,
 	if src == OverlaySourceProject && !isWithinOverlayDir(rootCanon, projectBaseCanon) {
 		return nil
 	}
-	if src != OverlaySourceProject && dataCanon != "" && src != OverlaySourceDataDir && src != OverlaySourceDrive && src != OverlaySourcePstack && isWithinOverlayDir(rootCanon, dataCanon) {
+	if src != OverlaySourceProject && dataCanon != "" && src != OverlaySourceDataDir && src != OverlaySourceDrive && isWithinOverlayDir(rootCanon, dataCanon) {
 		return nil
 	}
 

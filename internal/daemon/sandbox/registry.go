@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -15,10 +16,11 @@ import (
 // Registry manages registered BYOA/K sandbox provider adapters and coordinates
 // credential resolution from SecretStore with provider lifecycle operations.
 type Registry struct {
-	mu       sync.RWMutex
-	adapters map[protocol.SandboxProviderID]Adapter
-	order    []protocol.SandboxProviderID
-	secrets  *SecretStore
+	mu        sync.RWMutex
+	adapters  map[protocol.SandboxProviderID]Adapter
+	order     []protocol.SandboxProviderID
+	secrets   *SecretStore
+	boatOAuth *BoatOAuthManager
 
 	// AllowBaseEnvInTests opts in to opportunistic base image / snapshot
 	// preparation in Registry.Create during `go test` runs.
@@ -26,22 +28,20 @@ type Registry struct {
 }
 
 // NewRegistry creates a Registry backed by secrets. When adapters are omitted,
-// all 5 built-in adapters (boat, docker, daytona, sprites, e2b) are registered.
+// the built-in adapters (boat, docker) are registered.
 func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 	if secrets == nil {
 		secrets = NewSecretStore("")
 	}
 	r := &Registry{
-		adapters: make(map[protocol.SandboxProviderID]Adapter),
-		secrets:  secrets,
+		adapters:  make(map[protocol.SandboxProviderID]Adapter),
+		secrets:   secrets,
+		boatOAuth: NewBoatOAuthManager(secrets),
 	}
 	if len(adapters) == 0 {
 		adapters = []Adapter{
 			NewBoatAdapter(),
 			NewDockerAdapter(),
-			NewDaytonaAdapter(),
-			NewSpritesAdapter(),
-			NewE2BAdapter(),
 		}
 	}
 	for _, a := range adapters {
@@ -53,7 +53,7 @@ func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 }
 
 // NewDefaultRegistry creates a Registry with a default SecretStore for dataDir
-// and all 5 built-in sandbox adapters registered.
+// and the built-in sandbox adapters (boat, docker) registered.
 func NewDefaultRegistry(dataDir string) *Registry {
 	return NewRegistry(NewSecretStore(dataDir))
 }
@@ -75,6 +75,18 @@ func (r *Registry) Register(adapter Adapter) {
 // Secrets returns the registry's BYOA/K SecretStore.
 func (r *Registry) Secrets() *SecretStore {
 	return r.secrets
+}
+
+// BoatOAuth returns the registry's Boat.dev OAuth2 + PKCE manager.
+func (r *Registry) BoatOAuth() *BoatOAuthManager {
+	return r.boatOAuth
+}
+
+// ResolvedCreds returns provider credentials with Boat OAuth tokens refreshed
+// automatically when near expiry.
+func (r *Registry) ResolvedCreds(ctx context.Context, providerID protocol.SandboxProviderID) (map[string]string, error) {
+	_, creds, err := r.adapterAndCreds(ctx, providerID)
+	return creds, err
 }
 
 // Adapter returns the registered Adapter for providerID.
@@ -107,7 +119,7 @@ func (r *Registry) ListProviders(ctx context.Context) []protocol.SandboxProvider
 
 		// For zero-account local providers (Docker/OrbStack/Colima), probe socket
 		// reachability quickly when no explicit credentials are set.
-		if !info.Capabilities.RequiresAPIKey && !status.Configured {
+		if !info.Capabilities.RequiresAPIKey && !info.Capabilities.SupportsOAuth && !status.Configured {
 			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			creds, _ := r.secrets.Get(a.ID())
 			if probed, err := a.ValidateCredentials(probeCtx, creds); err == nil {
@@ -125,13 +137,41 @@ func (r *Registry) ListProviders(ctx context.Context) []protocol.SandboxProvider
 	return out
 }
 
-// SetCredentials stores credentials for params.ProviderID and returns the updated
-// redacted credential status.
+// SetCredentials stores credentials or provider settings for params.ProviderID
+// and returns the updated redacted credential status.
 func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetCredentialsParams) (protocol.SandboxCredentialStatus, error) {
 	if _, err := r.Adapter(params.ProviderID); err != nil {
 		return protocol.SandboxCredentialStatus{}, err
 	}
 	creds := CredsFromSetParams(params)
+	if params.ProviderID == protocol.SandboxProviderBoat {
+		// Boat uses OAuth2 + PKCE exclusively; never persist static API keys.
+		// Preserve any existing OAuth session tokens while updating optional
+		// org / baseUrl / OAuth client settings.
+		delete(creds, CredAPIKey)
+		existing, _ := r.secrets.Get(protocol.SandboxProviderBoat)
+		merged := cloneStringMap(existing)
+		if merged == nil {
+			merged = make(map[string]string, len(creds))
+		}
+		delete(merged, CredAPIKey)
+		if strings.TrimSpace(params.BaseURL) != "" {
+			merged[CredBaseURL] = strings.TrimSpace(params.BaseURL)
+		} else {
+			delete(merged, CredBaseURL)
+		}
+		if org, ok := params.Extra[CredOrg]; ok && strings.TrimSpace(org) != "" {
+			merged[CredOrg] = strings.TrimSpace(org)
+		} else {
+			delete(merged, CredOrg)
+		}
+		for k, v := range creds {
+			if k == CredOAuthClientID || k == CredOAuthClientSecret {
+				merged[k] = v
+			}
+		}
+		creds = merged
+	}
 	if err := r.secrets.Set(params.ProviderID, creds); err != nil {
 		return protocol.SandboxCredentialStatus{}, err
 	}
@@ -155,7 +195,36 @@ func (r *Registry) TestCredentials(ctx context.Context, params protocol.SandboxT
 	}
 	creds := CredsFromTestParams(params)
 	source := "input"
-	if len(creds) == 0 {
+	if params.ProviderID == protocol.SandboxProviderBoat {
+		delete(creds, CredAPIKey)
+		stored, gerr := r.secrets.Get(params.ProviderID)
+		if gerr != nil {
+			return protocol.SandboxCredentialStatus{}, gerr
+		}
+		if r.boatOAuth != nil && usesBoatOAuth(stored) {
+			if fresh, ferr := r.boatOAuth.EnsureFreshCreds(ctx, stored); ferr == nil {
+				stored = fresh
+			} else {
+				return protocol.SandboxCredentialStatus{
+					Configured: false,
+					Source:     "oauth",
+					AuthMethod: "oauth",
+					Revoked:    errors.Is(ferr, ErrBoatOAuthRevoked),
+					Valid:      boolPtr(false),
+					Error:      ferr.Error(),
+				}, ferr
+			}
+		}
+		merged := cloneStringMap(stored)
+		if merged == nil {
+			merged = make(map[string]string, len(creds))
+		}
+		for k, v := range creds {
+			merged[k] = v
+		}
+		creds = merged
+		source = "oauth"
+	} else if len(creds) == 0 {
 		stored, gerr := r.secrets.Get(params.ProviderID)
 		if gerr != nil {
 			return protocol.SandboxCredentialStatus{}, gerr
@@ -173,7 +242,7 @@ func (r *Registry) TestCredentials(ctx context.Context, params protocol.SandboxT
 // List returns sandboxes for providerID, or across all configured providers when providerID is empty.
 func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProviderID) ([]protocol.SandboxInstance, error) {
 	if strings.TrimSpace(string(providerID)) != "" {
-		a, creds, err := r.adapterAndCreds(providerID)
+		a, creds, err := r.adapterAndCreds(ctx, providerID)
 		if err != nil {
 			return nil, err
 		}
@@ -191,12 +260,8 @@ func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProvider
 
 	var out []protocol.SandboxInstance
 	for _, a := range adapters {
-		info := a.Info()
-		creds, err := r.secrets.Get(a.ID())
+		_, creds, err := r.adapterAndCreds(ctx, a.ID())
 		if err != nil {
-			continue
-		}
-		if info.Capabilities.RequiresAPIKey && strings.TrimSpace(creds[CredAPIKey]) == "" {
 			continue
 		}
 		items, lerr := a.List(ctx, creds)
@@ -210,7 +275,7 @@ func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProvider
 
 // Get fetches a single sandbox instance by provider and ID.
 func (r *Registry) Get(ctx context.Context, providerID protocol.SandboxProviderID, id string) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -223,7 +288,7 @@ func (r *Registry) Get(ctx context.Context, providerID protocol.SandboxProviderI
 // image or Boat.dev saved snapshot; any preparation failure logs and falls back
 // cleanly to a standard create.
 func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(params.ProviderID)
+	a, creds, err := r.adapterAndCreds(ctx, params.ProviderID)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -288,16 +353,29 @@ func (r *Registry) prepareBaseEnv(
 
 // Start starts or resumes a sandbox.
 func (r *Registry) Start(ctx context.Context, providerID protocol.SandboxProviderID, id string) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
 	return a.Start(ctx, creds, id)
 }
 
+// KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.
+func (r *Registry) KeepAlive(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) error {
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	ka, ok := a.(KeepAliver)
+	if !ok {
+		return nil
+	}
+	return ka.KeepAlive(ctx, creds, id, ttlSeconds)
+}
+
 // Stop stops/archives/pauses a sandbox.
 func (r *Registry) Stop(ctx context.Context, providerID protocol.SandboxProviderID, id string) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -306,7 +384,7 @@ func (r *Registry) Stop(ctx context.Context, providerID protocol.SandboxProvider
 
 // Delete permanently removes a sandbox.
 func (r *Registry) Delete(ctx context.Context, providerID protocol.SandboxProviderID, id string) error {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return err
 	}
@@ -315,7 +393,7 @@ func (r *Registry) Delete(ctx context.Context, providerID protocol.SandboxProvid
 
 // Fork clones an existing sandbox when the provider implements Forker.
 func (r *Registry) Fork(ctx context.Context, providerID protocol.SandboxProviderID, id, name string) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -328,7 +406,7 @@ func (r *Registry) Fork(ctx context.Context, providerID protocol.SandboxProvider
 
 // CreateSnapshot saves a named snapshot when the provider implements Snapshotter.
 func (r *Registry) CreateSnapshot(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, name string) (protocol.SandboxSnapshot, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return protocol.SandboxSnapshot{}, err
 	}
@@ -339,10 +417,53 @@ func (r *Registry) CreateSnapshot(ctx context.Context, providerID protocol.Sandb
 	return snapper.CreateSnapshot(ctx, creds, sandboxID, name)
 }
 
+// DeleteSnapshot removes a saved snapshot by name when the provider implements SnapshotDeleter.
+func (r *Registry) DeleteSnapshot(ctx context.Context, providerID protocol.SandboxProviderID, name string) error {
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	del, ok := a.(SnapshotDeleter)
+	if !ok {
+		return fmt.Errorf("%w: %s does not support snapshot deletion", ErrNotSupported, providerID)
+	}
+	return del.DeleteSnapshot(ctx, creds, name)
+}
+
+// StreamURL returns a live desktop or browser streaming URL when supported.
+func (r *Registry) StreamURL(ctx context.Context, providerID protocol.SandboxProviderID, id, surface string) (string, error) {
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	if err != nil {
+		return "", err
+	}
+	if sp, ok := a.(StreamProvider); ok {
+		return sp.StreamURL(ctx, creds, id, surface)
+	}
+	if (surface == "" || surface == "desktop") {
+		if dp, ok := a.(DesktopProvider); ok {
+			return dp.DesktopURL(ctx, creds, id)
+		}
+	}
+	return "", fmt.Errorf("%w: %s does not support %s streams", ErrNotSupported, providerID, surface)
+}
+
+// ReadFile reads a file directly from a sandbox when the provider implements FileReader.
+func (r *Registry) ReadFile(ctx context.Context, providerID protocol.SandboxProviderID, id, remotePath string) ([]byte, error) {
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	fr, ok := a.(FileReader)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s does not support direct file reads", ErrNotSupported, providerID)
+	}
+	return fr.ReadFile(ctx, creds, id, remotePath)
+}
+
 // ListSnapshots lists saved snapshots for providerID (or across all snapshot-capable configured providers).
 func (r *Registry) ListSnapshots(ctx context.Context, providerID protocol.SandboxProviderID) ([]protocol.SandboxSnapshot, error) {
 	if strings.TrimSpace(string(providerID)) != "" {
-		a, creds, err := r.adapterAndCreds(providerID)
+		a, creds, err := r.adapterAndCreds(ctx, providerID)
 		if err != nil {
 			return nil, err
 		}
@@ -368,11 +489,8 @@ func (r *Registry) ListSnapshots(ctx context.Context, providerID protocol.Sandbo
 		if !ok {
 			continue
 		}
-		creds, err := r.secrets.Get(a.ID())
+		_, creds, err := r.adapterAndCreds(ctx, a.ID())
 		if err != nil {
-			continue
-		}
-		if a.Info().Capabilities.RequiresAPIKey && strings.TrimSpace(creds[CredAPIKey]) == "" {
 			continue
 		}
 		snaps, serr := snapper.ListSnapshots(ctx, creds)
@@ -386,7 +504,7 @@ func (r *Registry) ListSnapshots(ctx context.Context, providerID protocol.Sandbo
 
 // Exec executes a command inside a sandbox.
 func (r *Registry) Exec(ctx context.Context, providerID protocol.SandboxProviderID, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return protocol.SandboxExecResult{}, err
 	}
@@ -395,14 +513,14 @@ func (r *Registry) Exec(ctx context.Context, providerID protocol.SandboxProvider
 
 // EnsureEndpoint resolves the HTTP/WS or SSH connection endpoint for port on the sandbox.
 func (r *Registry) EnsureEndpoint(ctx context.Context, providerID protocol.SandboxProviderID, id string, port int) (EndpointInfo, error) {
-	a, creds, err := r.adapterAndCreds(providerID)
+	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
 		return EndpointInfo{}, err
 	}
 	return a.Endpoint(ctx, creds, id, port)
 }
 
-func (r *Registry) adapterAndCreds(providerID protocol.SandboxProviderID) (Adapter, map[string]string, error) {
+func (r *Registry) adapterAndCreds(ctx context.Context, providerID protocol.SandboxProviderID) (Adapter, map[string]string, error) {
 	a, err := r.Adapter(providerID)
 	if err != nil {
 		return nil, nil, err
@@ -411,8 +529,21 @@ func (r *Registry) adapterAndCreds(providerID protocol.SandboxProviderID) (Adapt
 	if err != nil {
 		return nil, nil, err
 	}
-	if a.Info().Capabilities.RequiresAPIKey && strings.TrimSpace(creds[CredAPIKey]) == "" {
-		return nil, nil, fmt.Errorf("%w for %s", ErrMissingCredentials, providerID)
+	if providerID == protocol.SandboxProviderBoat && r.boatOAuth != nil && usesBoatOAuth(creds) {
+		fresh, ferr := r.boatOAuth.EnsureFreshCreds(ctx, creds)
+		if ferr != nil {
+			return nil, nil, ferr
+		}
+		creds = fresh
+	}
+	if a.Info().Capabilities.RequiresAPIKey || a.Info().Capabilities.SupportsOAuth {
+		hasCred := strings.TrimSpace(creds[CredAPIKey]) != ""
+		if providerID == protocol.SandboxProviderBoat {
+			hasCred = BoatBearerToken(creds) != ""
+		}
+		if !hasCred {
+			return nil, nil, fmt.Errorf("%w for %s", ErrMissingCredentials, providerID)
+		}
 	}
 	return a, creds, nil
 }

@@ -1,0 +1,197 @@
+package pages
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+const (
+	boatLocalOAuthCallbackAddr = "127.0.0.1:27481"
+	boatLocalOAuthCallbackPath = "/api/boat/callback"
+	boatLocalOAuthFlowTimeout  = 10 * time.Minute
+)
+
+// boatLocalOAuthListener runs an ephemeral local loopback HTTP server on the
+// desktop machine so the browser OAuth callback always lands locally, even when
+// Nova is connected to a remote novad hub. On callback it forwards the one-time
+// code + state to the active hub via sandbox.oauthComplete so the hub exchanges
+// and stores the OAuth tokens in its own SecretStore.
+type boatLocalOAuthListener struct {
+	mu      sync.Mutex
+	srv     *http.Server
+	cancel  context.CancelFunc
+	handled bool
+}
+
+func (l *boatLocalOAuthListener) stop() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	srv := l.srv
+	cancel := l.cancel
+	l.srv = nil
+	l.cancel = nil
+	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if srv != nil {
+		ctx, c := context.WithTimeout(context.Background(), 2*time.Second)
+		defer c()
+		_ = srv.Shutdown(ctx)
+	}
+}
+
+func startBoatLocalOAuthListener(
+	st *state.AppState,
+	ss *settingsPageState,
+) (redirectURI string, listener *boatLocalOAuthListener, err error) {
+	ln, err := net.Listen("tcp", boatLocalOAuthCallbackAddr)
+	if err != nil {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return "", nil, fmt.Errorf("bind local boat oauth callback: %w", err)
+		}
+	}
+	redirectURI = fmt.Sprintf("http://%s%s", ln.Addr().String(), boatLocalOAuthCallbackPath)
+
+	flowCtx, cancel := context.WithTimeout(context.Background(), boatLocalOAuthFlowTimeout)
+	l := &boatLocalOAuthListener{cancel: cancel}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(boatLocalOAuthCallbackPath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+		l.mu.Lock()
+		if l.handled {
+			l.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, renderLocalBoatOAuthHTML("Already connected", "Boat sign-in has already been processed. You can close this tab and return to Glitched Nova.", true))
+			return
+		}
+		l.handled = true
+		l.mu.Unlock()
+
+		defer func() {
+			go func() {
+				time.Sleep(500 * time.Millisecond)
+				l.stop()
+			}()
+		}()
+
+		q := r.URL.Query()
+		params := protocol.SandboxOAuthCompleteParams{
+			ProviderID:       protocol.SandboxProviderBoat,
+			State:            q.Get("state"),
+			Code:             q.Get("code"),
+			Error:            q.Get("error"),
+			ErrorDescription: q.Get("error_description"),
+		}
+
+		rpcCtx, rpcCancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer rpcCancel()
+		var res protocol.SandboxOAuthStatusResult
+		callErr := st.Backend.Call(rpcCtx, protocol.MethodSandboxOAuthComplete, params, &res)
+		if callErr != nil {
+			title := "Sign-in failed"
+			statusCode := http.StatusBadGateway
+			if strings.TrimSpace(params.Error) != "" {
+				title = "Sign-in cancelled"
+				statusCode = http.StatusOK
+			} else if strings.TrimSpace(params.Code) == "" {
+				statusCode = http.StatusBadRequest
+			}
+			w.WriteHeader(statusCode)
+			_, _ = io.WriteString(w, renderLocalBoatOAuthHTML(title, callErr.Error(), false))
+			st.Dispatch(func() {
+				ss.BoatOAuthBusy.Set(false)
+				ss.BoatOAuthAuthURL.Set("")
+				st.PushToast(state.ToastError, "Boat sign-in failed", callErr.Error())
+			})
+			return
+		}
+
+		ident := nonEmpty(res.Email, nonEmpty(res.Login, "your Boat account"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, renderLocalBoatOAuthHTML(
+			"Connected to boat.dev",
+			fmt.Sprintf("Signed in as %s. Saved to your active hub — you can close this tab and return to Glitched Nova.", ident),
+			true,
+		))
+
+		st.Dispatch(func() {
+			ss.BoatOAuthBusy.Set(false)
+			ss.BoatOAuthAuthURL.Set("")
+			hint := ident
+			if res.Login != "" && res.Email != "" {
+				hint = fmt.Sprintf("%s (%s)", res.Login, res.Email)
+			}
+			updateSandboxProviderCredStatus(st, protocol.SandboxProviderBoat, protocol.SandboxCredentialStatus{
+				Configured:   res.Connected,
+				Source:       "oauth",
+				AuthMethod:   "oauth",
+				AccountLogin: res.Login,
+				AccountEmail: res.Email,
+				MaskedHint:   hint,
+			})
+			ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+			st.Touch(state.DomainData)
+			st.PushToast(state.ToastSuccess, "Connected to boat.dev", hint)
+			fetchMachinesAndSandboxes(st, ss, true)
+		})
+	})
+
+	l.srv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		_ = l.srv.Serve(ln)
+	}()
+	go func() {
+		<-flowCtx.Done()
+		l.stop()
+	}()
+
+	return redirectURI, l, nil
+}
+
+func renderLocalBoatOAuthHTML(title, message string, ok bool) string {
+	accent := "#16a34a"
+	if !ok {
+		accent = "#dc2626"
+	}
+	return fmt.Sprintf(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>%s — Glitched Nova</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: #0f1115; color: #f3f4f6; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  .card { max-width: 420px; padding: 28px 32px; border-radius: 14px; background: #171a21; border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 999px; background: %s; margin-right: 10px; vertical-align: middle; }
+  h1 { font-size: 18px; margin: 0 0 10px; font-weight: 600; }
+  p { font-size: 14px; line-height: 1.5; color: #9ca3af; margin: 0; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1><span class="dot"></span>%s</h1>
+    <p>%s</p>
+  </div>
+</body>
+</html>`, html.EscapeString(title), accent, html.EscapeString(title), html.EscapeString(message))
+}
