@@ -32,7 +32,7 @@ flowchart LR
   - `nova` (`nova mcp`): **52 orchestration tools** covering threads, subagents, captains, crews, issues, pull requests, drive volumes, memory, automations, todos, clarification cards, credentials, ports, skills, hosts, and sandboxes.
   - `nova-browser` (`nova browser-mcp`): **9 browser automation tools** (`browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for`) driving Glitched Nova's embedded browser pane with per-thread tab leasing.
 - **Zero-Exposure Credential Vault (`nova_request_credentials`):** Requests API keys, tokens, and passwords through a masked native takeover card. Secrets never enter chat history or model context: Claude Code receives them via `CLAUDE_ENV_FILE`, and other shells source `NOVA_SECRETS_ENV`. Hub and sandbox credentials are stored in the OS Keychain (`glitched-nova.hub`, `glitched-nova.sandbox`).
-- **Cloud & Local Sandboxes (`internal/daemon/sandbox`):** Provision and bootstrap remote `novad` instances on **boat.dev** (full-root Ubuntu cloud VMs with OAuth2/API key auth, snapshots, forks, desktop & browser streams, and warm stop/resume) and **Docker / OrbStack** local containers.
+- **Cloud & Local Sandboxes (`internal/daemon/sandbox`):** Provision and bootstrap remote `novad` instances on **boat.dev** (full-root Ubuntu cloud VMs with OAuth2 + PKCE sign-in via `BOAT_OAUTH_CLIENT_ID` or Settings → Machines & sandboxes, snapshots, forks, desktop & browser streams, and warm stop/resume) and **Docker / OrbStack** local containers.
 
 ## Quick Start
 

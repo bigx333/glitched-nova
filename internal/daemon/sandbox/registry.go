@@ -160,6 +160,22 @@ func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetC
 		} else {
 			delete(merged, CredBaseURL)
 		}
+		// Never carry OAuth tokens across Boat API origins; changing the origin
+		// invalidates the previous session and requires signing in again.
+		if boatOriginFromBaseURL(existing[CredBaseURL]) != boatOriginFromBaseURL(merged[CredBaseURL]) {
+			for _, k := range []string{
+				CredAccessToken,
+				CredRefreshToken,
+				CredTokenExpiresAt,
+				CredOAuthScope,
+				CredOAuthLogin,
+				CredOAuthEmail,
+				CredOAuthRevoked,
+				CredAuthMethod,
+			} {
+				delete(merged, k)
+			}
+		}
 		if org, ok := params.Extra[CredOrg]; ok && strings.TrimSpace(org) != "" {
 			merged[CredOrg] = strings.TrimSpace(org)
 		} else {
@@ -215,12 +231,24 @@ func (r *Registry) TestCredentials(ctx context.Context, params protocol.SandboxT
 				}, ferr
 			}
 		}
+		tokenOrigin := boatOriginFromBaseURL(stored[CredBaseURL])
 		merged := cloneStringMap(stored)
 		if merged == nil {
 			merged = make(map[string]string, len(creds))
 		}
 		for k, v := range creds {
 			merged[k] = v
+		}
+		destOrigin := boatOriginFromBaseURL(merged[CredBaseURL])
+		if destOrigin != tokenOrigin {
+			err := fmt.Errorf("boat API origin changed (%s -> %s); sign in again for the new origin", tokenOrigin, destOrigin)
+			return protocol.SandboxCredentialStatus{
+				Configured: false,
+				Source:     "none",
+				BaseURL:    strings.TrimSpace(merged[CredBaseURL]),
+				Valid:      boolPtr(false),
+				Error:      err.Error(),
+			}, err
 		}
 		creds = merged
 		source = "oauth"

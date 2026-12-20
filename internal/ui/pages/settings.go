@@ -135,6 +135,7 @@ type settingsPageState struct {
 	BoatOAuthClientID       *ui.Signal[string]
 	BoatOAuthAuthURL        *ui.Signal[string]
 	boatOAuthLocalListener  *boatLocalOAuthListener
+	boatOAuthFlowID         uint64
 	SandboxStreamBusy       *ui.Signal[string]
 	ShowNewSandbox          *ui.Signal[bool]
 	ShowStoppedSandboxes    *ui.Signal[bool]

@@ -242,6 +242,9 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks *orchestrator.KeyedLock
 
+	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
+	sandboxLifecycleLocks *orchestrator.KeyedLock
+
 	ephemeralTeardownMu sync.Mutex
 	ephemeralTeardowns  map[string]chan struct{}
 
@@ -250,6 +253,7 @@ type Server struct {
 
 	sandboxActivityMu   sync.Mutex
 	sandboxLastActivity map[string]time.Time
+	sandboxLastBusy     map[string]time.Time
 
 	pairingMu        sync.Mutex
 	pairingExpiresAt *time.Time
@@ -474,9 +478,11 @@ func New(cfg Config) (*Server, error) {
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		replyActionLocks:         orchestrator.NewKeyedLock(),
+		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
 		sandboxLastActivity:      make(map[string]time.Time),
+		sandboxLastBusy:          make(map[string]time.Time),
 		pairAttempts:             make(map[string][]time.Time),
 	}
 

@@ -144,9 +144,10 @@ func TestBoatAdapter(t *testing.T) {
 					"type":              "large",
 					"ip":                "203.0.113.10",
 					"sshEndpoint":       "203.0.113.10:22001",
-					"desktopAvailable":  true,
-					"desktopUrl":        "https://desktop.on.boat.dev/stream?_token=abc",
-					"snapshotAvailable": true,
+					"desktopAvailable":   true,
+					"desktopUrl":         "https://desktop.on.boat.dev/stream?_token=abc",
+					"snapshotAvailable":  true,
+					"snapshotVerifiedAt": time.Now().UTC().Add(5 * time.Second).Format(time.RFC3339Nano),
 				},
 			})
 
@@ -186,9 +187,10 @@ func TestBoatAdapter(t *testing.T) {
 				"id":     "bx_fork1234",
 				"status": "forking",
 				"sandbox": map[string]any{
-					"id":    "bx_fork1234",
-					"name":  "Sandbox fork",
-					"state": "provisioning",
+					"id":         "bx_fork1234",
+					"name":       "Sandbox fork",
+					"state":      "provisioning",
+					"visibility": "private",
 				},
 			})
 

@@ -51,6 +51,11 @@ func TestServer_BoatOAuthStreamSnapshotDeleteAndKeepAlive(t *testing.T) {
 				"ok":      true,
 				"sandbox": map[string]any{"id": "bx_rpc1", "name": "rpc-box", "state": "ready", "type": "default"},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sandboxes/bx_rpc1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      true,
+				"sandbox": map[string]any{"id": "bx_rpc1", "name": "rpc-box", "state": "ready", "type": "default"},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sandboxes/bx_rpc1/host":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": true, "success": true, "port": 27480,
@@ -208,5 +213,75 @@ func TestServer_BoatOAuthStreamSnapshotDeleteAndKeepAlive(t *testing.T) {
 	})
 	if err != nil || !completeRes.Connected || completeRes.Email != "oauth@boat.test" {
 		t.Fatalf("SandboxOAuthComplete: %+v err=%v", completeRes, err)
+	}
+}
+
+func TestServer_BoatForkBootstrapsAndStartReusesHealthyDaemon(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	peerSrc := startTestServer(t)
+
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peerSrc)
+
+	hubDir := t.TempDir()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	seedMockBoatOAuth(t, secrets, "boat_fork_boot_tok")
+
+	hub, err := server.New(server.Config{
+		DataDir:                 hubDir,
+		ListenAddr:              "127.0.0.1:0",
+		Registry:                provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:               sandbox.NewRegistry(secrets, adapter),
+		NovadBinaryPath:         stubNovadBinary(t),
+		SkipLock:                true,
+		SkipWriteFiles:          true,
+		DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	defer hub.Shutdown(context.Background())
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+
+	// 1. Create running source sandbox (bootstraps novad once).
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "src-box",
+	})
+	if err != nil {
+		t.Fatalf("SandboxCreate: %v", err)
+	}
+	srcID := created.Sandbox.ID
+
+	// 2. Starting an already-running, healthy sandbox must reuse the existing daemon
+	// instead of re-bootstrapping novad (S7).
+	execsBeforeStart := adapter.execCalls.Load()
+	if _, err := cli.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: srcID}); err != nil {
+		t.Fatalf("SandboxStart already-running: %v", err)
+	}
+	execsAfterStart := adapter.execCalls.Load()
+	if execsAfterStart != execsBeforeStart {
+		t.Fatalf("expected Start on already-running healthy sandbox to skip bootstrap (execs before=%d after=%d)", execsBeforeStart, execsAfterStart)
+	}
+
+	// 3. Fork must bootstrap novad on the copy (S1).
+	forked, err := cli.SandboxFork(ctx, protocol.SandboxForkParams{
+		SandboxID: srcID,
+		Name:      "fork-box",
+	})
+	if err != nil {
+		t.Fatalf("SandboxFork: %v", err)
+	}
+	if afterFork := adapter.execCalls.Load(); afterFork <= execsAfterStart {
+		t.Fatalf("expected SandboxFork to bootstrap novad on forked sandbox %s (execs before=%d after=%d)", forked.Sandbox.ID, execsAfterStart, afterFork)
 	}
 }

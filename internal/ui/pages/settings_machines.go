@@ -199,10 +199,16 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q func() 
 		ss.HostTestResults = make(map[string]protocol.HostTestResult)
 	}
 
-	// Honor quick-navigation shortcut from Home ("+ New boat.dev sandbox…") and initial fetches outside view body.
+	// Honor quick-navigation shortcut from Home ("+ New boat.dev sandbox…"), hub-switch cleanup, and initial fetches outside view body.
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainNav, state.DomainData, state.DomainConnection)
 	}, func(_, _ uint64) {
+		if ss.boatOAuthLocalListener != nil && ss.boatOAuthLocalListener.epoch != st.HubEpoch() {
+			ss.boatOAuthLocalListener.stop()
+			ss.boatOAuthLocalListener = nil
+			ss.BoatOAuthAuthURL.Set("")
+			ss.BoatOAuthBusy.Set(false)
+		}
 		if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteSettings && tab.Route.Section == "devices" && tab.Route.SubPath == "new-sandbox-boat" {
 			ss.ShowNewSandbox.Set(true)
 			ss.NewSandboxProviderIdx.Set(0)
@@ -551,6 +557,10 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 															if ss.BoatOAuthBusy.Peek() {
 																return
 															}
+															ss.boatOAuthFlowID++
+															flowID := ss.boatOAuthFlowID
+															startEpoch := st.HubEpoch()
+															pinnedCall := pinBackendCall(st.Backend)
 															ss.BoatOAuthBusy.Set(true)
 															if ss.boatOAuthLocalListener != nil {
 																ss.boatOAuthLocalListener.stop()
@@ -558,11 +568,11 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 															}
 
 															// In live desktop runs (local or remote hub), host the loopback callback
-															// locally on this Mac and forward the one-time code to the active hub via
-															// sandbox.oauthComplete so credentials always persist on the hub.
+															// locally on this Mac and forward the one-time code to the initiating hub
+															// via sandbox.oauthComplete so credentials always persist on that hub.
 															redirectURI := ""
 															if st.Window() != nil {
-																uri, ln, lerr := startBoatLocalOAuthListener(st, ss)
+																uri, ln, lerr := startBoatLocalOAuthListener(st, ss, startEpoch, flowID, pinnedCall)
 																if lerr != nil {
 																	ss.BoatOAuthBusy.Set(false)
 																	st.PushToast(state.ToastError, "Boat sign-in unavailable", lerr.Error())
@@ -574,7 +584,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 
 															var res protocol.SandboxOAuthStatusResult
 															runRPC(st, func(ctx context.Context) error {
-																return st.Backend.Call(ctx, protocol.MethodSandboxOAuthStart, protocol.SandboxOAuthStartParams{
+																return pinnedCall(ctx, protocol.MethodSandboxOAuthStart, protocol.SandboxOAuthStartParams{
 																	ProviderID:  protocol.SandboxProviderBoat,
 																	ClientID:    strings.TrimSpace(ss.BoatOAuthClientID.Peek()),
 																	BaseURL:     strings.TrimSpace(draft.BaseURL.Peek()),
@@ -582,9 +592,20 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 																	RedirectURI: redirectURI,
 																}, &res)
 															}, func(err error) {
+																if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
+																	if ss.boatOAuthLocalListener != nil && ss.boatOAuthLocalListener.flowID == flowID {
+																		ss.boatOAuthLocalListener.stop()
+																		ss.boatOAuthLocalListener = nil
+																	}
+																	if ss.boatOAuthFlowID == flowID {
+																		ss.BoatOAuthBusy.Set(false)
+																		ss.BoatOAuthAuthURL.Set("")
+																	}
+																	return
+																}
 																ss.BoatOAuthBusy.Set(false)
 																if err != nil {
-																	if ss.boatOAuthLocalListener != nil {
+																	if ss.boatOAuthLocalListener != nil && ss.boatOAuthLocalListener.flowID == flowID {
 																		ss.boatOAuthLocalListener.stop()
 																		ss.boatOAuthLocalListener = nil
 																	}

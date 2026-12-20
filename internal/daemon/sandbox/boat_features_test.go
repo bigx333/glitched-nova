@@ -43,6 +43,7 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 		hostBody        map[string]any
 		resumeBody      map[string]any
 		patchTTLs       []int
+		patchExtendOnly []bool
 		resumeCalls     int
 		snapshotPolls   int
 		archivingPolls  int
@@ -80,16 +81,37 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 
 		case r.Method == http.MethodGet && r.URL.Path == "/sandboxes/bx_feat1":
 			st := curState
+			sb := map[string]any{"id": "bx_feat1", "name": "feat-box", "state": st, "type": "default"}
 			if curState == "archiving" {
 				archivingPolls++
 				if archivingPolls >= 2 {
 					curState = "archived"
 					st = "archived"
+					sb["state"] = st
 				}
+			} else if curState == "ready" {
+				snapshotPolls++
+				ts := time.Now().UTC().Add(-2 * time.Minute)
+				if snapshotPolls >= 2 {
+					ts = time.Now().UTC().Add(2 * time.Second)
+				}
+				sb["snapshotVerifiedAt"] = ts.Format(time.RFC3339Nano)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":      true,
-				"sandbox": map[string]any{"id": "bx_feat1", "name": "feat-box", "state": st, "type": "default"},
+				"sandbox": sb,
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/sandboxes/bx_shared":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"sandbox": map[string]any{
+					"id":                 "bx_shared",
+					"state":              "ready",
+					"visibility":         "shared",
+					"team":               map[string]any{"id": "org_1", "name": "Acme"},
+					"snapshotVerifiedAt": time.Now().UTC().Add(5 * time.Second).Format(time.RFC3339Nano),
+				},
 			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_feat1/resume":
@@ -104,23 +126,14 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 		case r.Method == http.MethodPatch && r.URL.Path == "/sandboxes/bx_feat1":
 			var body struct {
 				TTLSeconds *int `json:"ttlSeconds"`
+				ExtendOnly bool `json:"extendOnly"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body.TTLSeconds != nil {
 				patchTTLs = append(patchTTLs, *body.TTLSeconds)
+				patchExtendOnly = append(patchExtendOnly, body.ExtendOnly)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-
-		case r.Method == http.MethodGet && r.URL.Path == "/sandboxes/bx_feat1/snapshots/latest":
-			snapshotPolls++
-			ts := time.Now().UTC().Add(-2 * time.Minute)
-			if snapshotPolls >= 2 {
-				ts = time.Now().UTC().Add(2 * time.Second)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":       true,
-				"snapshot": map[string]any{"id": "snap_live", "createdAt": ts.Format(time.RFC3339Nano)},
-			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_feat1/fork":
 			_ = json.NewDecoder(r.Body).Decode(&forkBody)
@@ -128,6 +141,12 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": true, "id": "bx_fork1", "status": "ready",
+				"sandbox": map[string]any{"id": "bx_fork1", "name": "bx_fork1", "state": "ready", "type": "default"},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/sandboxes/bx_fork1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      true,
 				"sandbox": map[string]any{"id": "bx_fork1", "name": "bx_fork1", "state": "ready", "type": "default"},
 			})
 
@@ -240,29 +259,34 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 4. KeepAlive sends PATCH /sandboxes/{id} with ttlSeconds.
+	// 4. KeepAlive sends PATCH /sandboxes/{id} with ttlSeconds + extendOnly: true.
 	if err := adapter.KeepAlive(ctx, creds, "bx_feat1", 600); err != nil {
 		t.Fatalf("KeepAlive: %v", err)
 	}
 	mu.Lock()
-	if len(patchTTLs) != 2 || patchTTLs[1] != 600 {
-		t.Fatalf("expected KeepAlive PATCH ttlSeconds=600, got %+v", patchTTLs)
+	if len(patchTTLs) != 2 || patchTTLs[1] != 600 || len(patchExtendOnly) != 2 || !patchExtendOnly[0] || !patchExtendOnly[1] {
+		t.Fatalf("expected KeepAlive PATCH ttlSeconds=600 + extendOnly=true, got ttls=%+v extendOnly=%+v", patchTTLs, patchExtendOnly)
 	}
+	snapshotPolls = 0
 	mu.Unlock()
 
-	// 5. Fork on running VM waits for a fresh snapshot (createdAt >= requestedAt) and sends isolation defaults.
+	// 5. Fork on running VM waits for post-request snapshotVerifiedAt, omits unsupported visibility, and rejects shared org sources.
 	forked, err := adapter.Fork(ctx, creds, "bx_feat1", "")
 	if err != nil || forked.ID != "bx_fork1" {
 		t.Fatalf("Fork: inst=%+v err=%v", forked, err)
 	}
 	mu.Lock()
 	if snapshotPolls < 2 {
-		t.Fatalf("expected Fork to wait for fresh snapshot (>=2 polls), got %d", snapshotPolls)
+		t.Fatalf("expected Fork to wait for post-request snapshotVerifiedAt (>=2 polls), got %d", snapshotPolls)
 	}
-	if forkBody["noEnv"] != true || forkBody["visibility"] != "private" || forkBody["monitoring"] != false || forkIdemp == "" {
+	if _, hasVis := forkBody["visibility"]; hasVis || forkBody["noEnv"] != true || forkBody["monitoring"] != false || forkIdemp == "" {
 		t.Fatalf("unexpected Fork body=%+v idemp=%q", forkBody, forkIdemp)
 	}
 	mu.Unlock()
+
+	if _, err := adapter.Fork(ctx, creds, "bx_shared", ""); err == nil || !strings.Contains(err.Error(), "shared") {
+		t.Fatalf("expected shared organization sandbox fork to be rejected, got err=%v", err)
+	}
 
 	// 6. Fork maps snapshot_data_expired to ErrSandboxNotFound.
 	if _, err := adapter.Fork(ctx, creds, "bx_expired", ""); !errors.Is(err, ErrSandboxNotFound) {
@@ -469,5 +493,32 @@ func TestBoatOAuthFlowRefreshRevokeAndSingleFlight(t *testing.T) {
 	}
 	if after := secrets.Status(protocol.SandboxProviderBoat); after.Configured || after.Revoked {
 		t.Fatalf("expected clean unconfigured status after Disconnect, got %+v", after)
+	}
+
+	// 6. Changing Boat API origin clears stored OAuth tokens so tokens are never sent across origins.
+	reg := NewRegistry(secrets, NewBoatAdapter())
+	if err := secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:   "oauth",
+		CredAccessToken:  "tok_origin_a",
+		CredRefreshToken: "ref_origin_a",
+		CredBaseURL:      "https://origin-a.example/api/v1",
+	}); err != nil {
+		t.Fatalf("seed origin-a oauth: %v", err)
+	}
+	if _, err := reg.TestCredentials(context.Background(), protocol.SandboxTestCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		BaseURL:    "https://origin-b.example/api/v1",
+	}); err == nil {
+		t.Fatalf("expected TestCredentials across different origin to fail")
+	}
+	stOrigin, err := reg.SetCredentials(context.Background(), protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		BaseURL:    "https://origin-b.example/api/v1",
+	})
+	if err != nil || stOrigin.Configured {
+		t.Fatalf("expected OAuth session cleared on origin change, got %+v err=%v", stOrigin, err)
+	}
+	if stored, _ := secrets.Get(protocol.SandboxProviderBoat); stored[CredAccessToken] != "" || stored[CredRefreshToken] != "" {
+		t.Fatalf("expected tokens wiped on origin change, got %+v", stored)
 	}
 }

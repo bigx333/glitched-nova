@@ -26,11 +26,29 @@ const (
 // Nova is connected to a remote novad hub. On callback it forwards the one-time
 // code + state to the active hub via sandbox.oauthComplete so the hub exchanges
 // and stores the OAuth tokens in its own SecretStore.
+type backendCallPinner interface {
+	PinCall() func(context.Context, string, any, any) error
+}
+
+func pinBackendCall(b state.Backend) func(context.Context, string, any, any) error {
+	if p, ok := b.(backendCallPinner); ok {
+		return p.PinCall()
+	}
+	return func(ctx context.Context, method string, params any, result any) error {
+		if b == nil {
+			return fmt.Errorf("backend unavailable")
+		}
+		return b.Call(ctx, method, params, result)
+	}
+}
+
 type boatLocalOAuthListener struct {
 	mu      sync.Mutex
 	srv     *http.Server
 	cancel  context.CancelFunc
 	handled bool
+	epoch   uint64
+	flowID  uint64
 }
 
 func (l *boatLocalOAuthListener) stop() {
@@ -56,6 +74,9 @@ func (l *boatLocalOAuthListener) stop() {
 func startBoatLocalOAuthListener(
 	st *state.AppState,
 	ss *settingsPageState,
+	startEpoch uint64,
+	flowID uint64,
+	pinnedCall func(context.Context, string, any, any) error,
 ) (redirectURI string, listener *boatLocalOAuthListener, err error) {
 	ln, err := net.Listen("tcp", boatLocalOAuthCallbackAddr)
 	if err != nil {
@@ -65,14 +86,28 @@ func startBoatLocalOAuthListener(
 		}
 	}
 	redirectURI = fmt.Sprintf("http://%s%s", ln.Addr().String(), boatLocalOAuthCallbackPath)
+	if pinnedCall == nil {
+		pinnedCall = pinBackendCall(st.Backend)
+	}
 
 	flowCtx, cancel := context.WithTimeout(context.Background(), boatLocalOAuthFlowTimeout)
-	l := &boatLocalOAuthListener{cancel: cancel}
+	l := &boatLocalOAuthListener{cancel: cancel, epoch: startEpoch, flowID: flowID}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(boatLocalOAuthCallbackPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+		if st.HubEpoch() != startEpoch {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, renderLocalBoatOAuthHTML(
+				"Hub changed during sign-in",
+				"You switched hubs while signing in to Boat. Switch back to the original hub and start connecting Boat again.",
+				false,
+			))
+			go l.stop()
+			return
+		}
 
 		l.mu.Lock()
 		if l.handled {
@@ -103,7 +138,7 @@ func startBoatLocalOAuthListener(
 		rpcCtx, rpcCancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer rpcCancel()
 		var res protocol.SandboxOAuthStatusResult
-		callErr := st.Backend.Call(rpcCtx, protocol.MethodSandboxOAuthComplete, params, &res)
+		callErr := pinnedCall(rpcCtx, protocol.MethodSandboxOAuthComplete, params, &res)
 		if callErr != nil {
 			title := "Sign-in failed"
 			statusCode := http.StatusBadGateway
@@ -116,6 +151,9 @@ func startBoatLocalOAuthListener(
 			w.WriteHeader(statusCode)
 			_, _ = io.WriteString(w, renderLocalBoatOAuthHTML(title, callErr.Error(), false))
 			st.Dispatch(func() {
+				if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
+					return
+				}
 				ss.BoatOAuthBusy.Set(false)
 				ss.BoatOAuthAuthURL.Set("")
 				st.PushToast(state.ToastError, "Boat sign-in failed", callErr.Error())
@@ -132,6 +170,9 @@ func startBoatLocalOAuthListener(
 		))
 
 		st.Dispatch(func() {
+			if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
+				return
+			}
 			ss.BoatOAuthBusy.Set(false)
 			ss.BoatOAuthAuthURL.Set("")
 			hint := ident
@@ -153,13 +194,14 @@ func startBoatLocalOAuthListener(
 		})
 	})
 
-	l.srv = &http.Server{
+	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	l.srv = srv
 
 	go func() {
-		_ = l.srv.Serve(ln)
+		_ = srv.Serve(ln)
 	}()
 	go func() {
 		<-flowCtx.Done()

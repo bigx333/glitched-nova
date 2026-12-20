@@ -62,6 +62,19 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.mu.Unlock()
 }
 
+// PinCall captures the currently active *client.Client so an in-flight flow
+// (such as Boat OAuth completion) never routes its RPC to a newly swapped hub
+// if SetClient runs concurrently.
+func (b *clientBackend) PinCall() func(context.Context, string, any, any) error {
+	cli := b.Client()
+	return func(ctx context.Context, method string, params any, result any) error {
+		if cli == nil {
+			return fmt.Errorf("not connected to novad")
+		}
+		return cli.Call(ctx, method, params, result)
+	}
+}
+
 // markPrefsLoaded records that prefs fetched through cli were applied to the
 // UI state. It is ignored if the active client changed since the fetch.
 func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
