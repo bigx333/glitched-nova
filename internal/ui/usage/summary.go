@@ -67,6 +67,22 @@ func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protoco
 	if w, rejected := rl.RejectedWindow(now, ""); rejected {
 		styledText(theme.Small, LimitHitText(w, now), p, live, func(pal theme.Palette) s.Color { return pal.Tone(theme.ToneDanger).Ink })
 	}
+	// Follow the painted rings from outside in, then retain every other
+	// window in provider order. Never sort the shared account snapshot.
+	ranked := make([]protocol.RateLimitWindow, 0, len(rl.Windows))
+	selected := make(map[string]bool)
+	for _, ring := range ProviderRings(rl, now) {
+		if w, ok := rl.Window(ring.WindowID); ok {
+			ranked = append(ranked, w)
+			selected[w.ID] = true
+		}
+	}
+	for _, w := range rl.Windows {
+		if !selected[w.ID] {
+			ranked = append(ranked, w)
+		}
+	}
+	rl.Windows = ranked
 	WindowRows(key, p, rl, now)
 	styledText(theme.Small, StatusLine(rl, true, now), p, live, func(pal theme.Palette) s.Color { return pal.TextMuted })
 }

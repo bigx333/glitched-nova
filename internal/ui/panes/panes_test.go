@@ -191,7 +191,7 @@ func TestPaneOverviewHierarchyTodosCrewAndPRs(t *testing.T) {
 	}
 
 	tt, _, _ := renderInBothModes(t, view)
-	for _, want := range []string{"Release Captain", "Wire Ghostty shell find bar", "Audit Diffs", "Verify HunkActions", "Docs Polish", "#42 Native workspace panes", "Design Notes"} {
+	for _, want := range []string{"Nova Native", "Wire Ghostty shell find bar", "Audit Diffs", "Verify HunkActions", "Docs Polish", "#42 Native workspace panes", "Design Notes"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected overview text %q; got %q", want, tt.Texts())
 		}

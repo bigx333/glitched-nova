@@ -23,6 +23,32 @@ type sidebarThreadGroup struct {
 	projectID string
 	folderID  string
 	threads   []protocol.Thread
+	// priority groups (Pinned, Needs you, Working) sit above Captains in
+	// the Hybrid status grouping; project groups (Scratch included) list
+	// under a Projects heading.
+	priority, project bool
+}
+
+// sidebarSections is the thread list outside Activity mode, in display
+// order: the groups shown above Captains, then those below them.
+type sidebarSections struct{ above, below []sidebarThreadGroup }
+
+// planSidebarSections groups threads once for both the sidebar and its
+// keyboard and swipe order, so the two cannot disagree.
+func planSidebarSections(st *state.AppState, threads []protocol.Thread, now time.Time) sidebarSections {
+	groups := sidebarGroupedThreads(st, threads, now)
+	if st.Sidebar.Mode != state.SidebarHybrid || st.Sidebar.ThreadGrouping != state.GroupStatusProjects {
+		return sidebarSections{below: groups}
+	}
+	var sec sidebarSections
+	for _, g := range groups {
+		if g.priority {
+			sec.above = append(sec.above, g)
+		} else {
+			sec.below = append(sec.below, g)
+		}
+	}
+	return sec
 }
 
 func sidebarFlatGroups(threads []protocol.Thread) []sidebarThreadGroup {
@@ -88,6 +114,7 @@ func sidebarProjectGroups(st *state.AppState, threads []protocol.Thread) []sideb
 			title:     proj.Name,
 			projectID: proj.ID,
 			threads:   list,
+			project:   true,
 		})
 		delete(byProj, proj.ID)
 	}
@@ -96,6 +123,7 @@ func sidebarProjectGroups(st *state.AppState, threads []protocol.Thread) []sideb
 			key:     "proj-none",
 			title:   "Scratch",
 			threads: scratch,
+			project: true,
 		})
 	}
 	return groups
@@ -133,8 +161,39 @@ func sidebarFolderGroups(st *state.AppState, threads []protocol.Thread) []sideba
 	return groups
 }
 
-func sidebarGroupedThreads(st *state.AppState, threads []protocol.Thread) []sidebarThreadGroup {
+func sidebarGroupedThreads(st *state.AppState, threads []protocol.Thread, now time.Time) []sidebarThreadGroup {
 	switch st.Sidebar.ThreadGrouping {
+	case state.GroupStatusProjects:
+		pinned := sidebarThreadGroup{key: "pinned", title: "Pinned", priority: true}
+		waiting := sidebarThreadGroup{key: "asks", title: "Needs you", priority: true}
+		working := sidebarThreadGroup{key: "working", title: "Working", priority: true}
+		sleeping := sidebarThreadGroup{key: "snoozed", title: "Snoozed"}
+		settled := sidebarThreadGroup{key: "settled", title: "Settled"}
+		var available []protocol.Thread
+		for _, th := range threads {
+			bucket := classifyActivityThread(st, th, now)
+			var group *sidebarThreadGroup
+			switch {
+			case bucket == actCatSettled:
+				group = &settled
+			case bucket == actCatSnoozed:
+				group = &sleeping
+			case st.NeedsYou(th):
+				group = &waiting
+			case bucket == actCatWorking:
+				group = &working
+			case th.Pinned:
+				group = &pinned
+			default:
+				available = append(available, th)
+				continue
+			}
+			group.threads = append(group.threads, th)
+		}
+		groups := []sidebarThreadGroup{pinned, waiting, working}
+		groups = append(groups, sidebarProjectGroups(st, available)...)
+		groups = append(groups, sleeping, settled)
+		return slices.DeleteFunc(groups, func(g sidebarThreadGroup) bool { return len(g.threads) == 0 })
 	case state.GroupProjects:
 		return sidebarProjectGroups(st, threads)
 	case state.GroupFolders:
@@ -186,12 +245,11 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 		}
 	}
 
-	appendGrouped := func() {
-		for _, g := range sidebarGroupedThreads(st, filteredSidebarThreads(st)) {
-			if st.Sidebar.CollapsedGroups[g.key] {
-				continue
+	appendGroups := func(groups []sidebarThreadGroup) {
+		for _, g := range groups {
+			if !st.Sidebar.CollapsedGroups[g.key] {
+				appendThreads(g.threads)
 			}
-			appendThreads(g.threads)
 		}
 	}
 
@@ -202,7 +260,7 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 			appendThreads(captains)
 			return out
 		}
-		appendGrouped()
+		appendGroups(planSidebarSections(st, filteredSidebarThreads(st), now).below)
 
 	case state.SidebarModeActivity:
 		if !st.Sidebar.CollapsedGroups[captainsGroupKey] {
@@ -221,11 +279,13 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 		}
 
 	default:
+		sec := planSidebarSections(st, filteredSidebarThreads(st), now)
+		appendGroups(sec.above)
 		if !st.Sidebar.CollapsedGroups[captainsGroupKey] {
 			captains, _ := sidebarCaptains(st)
 			appendThreads(captains)
 		}
-		appendGrouped()
+		appendGroups(sec.below)
 	}
 
 	return out

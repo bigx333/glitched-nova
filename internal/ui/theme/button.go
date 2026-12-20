@@ -117,7 +117,10 @@ func buttonFrame(key any, variant ButtonVariant, size Size, active bool) (ui.Ele
 		attrs = append(attrs, s.BorderWidth(HairlineWidth), s.BorderColor(s.Palette.Border))
 	}
 	if raised {
-		attrs = append(attrs, s.Shadow(s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, 0.18), Inset: true}))
+		attrs = append(attrs, s.Radius(RowRadius), s.Shadow(s.BoxShadow{Y: 1, Color: s.RGBA(255, 255, 255, .42), Inset: true}, s.BoxShadow{Y: -1, Blur: 3, Color: s.RGBA(20, 17, 53, .13), Inset: true}))
+		b.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.FillGradient(r, ui.LinearGradient{Angle: 155, From: s.RGBA(255, 255, 255, .20), To: s.RGBA(255, 255, 255, 0)}, RowRadius)
+		})
 	}
 
 	// State attributes cannot take closures; use palette tokens so mounted
@@ -184,6 +187,8 @@ func Button(key any, spec ButtonSpec) ui.Element {
 		switch {
 		case spec.Loading:
 			Spinner(sz.icon, fg)
+		case spec.Icon == "matrix-allow" || spec.Icon == "matrix-deny":
+			MatrixKey(spec.Icon[len("matrix-"):])
 		case spec.Icon != "":
 			Icon(spec.Icon, sz.icon, fg)
 		}

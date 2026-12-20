@@ -1376,7 +1376,8 @@ type AppPreferences struct {
 	SidebarOpen     bool             `json:"sidebarOpen"`
 	SidebarWidth    float32          `json:"sidebarWidth"`
 	SidebarLayout   string           `json:"sidebarLayout"` // "hybrid" | "split"
-	SidebarGroup    string           `json:"sidebarGroup"`  // "flat" | "projects" | "folders"
+	SidebarGroup    string           `json:"sidebarGroup"`  // "flat" | "projects" | "status-projects" | "folders"
+	PagesDocked     bool             `json:"pagesDocked"`
 	PagesAtTop      bool             `json:"pagesAtTop"`
 	SidebarNavItems []SidebarNavItem `json:"sidebarNavItems,omitempty"`
 	// SidebarThreadOrder ranks sidebar threads and Captains by ID, as the
@@ -1384,13 +1385,15 @@ type AppPreferences struct {
 	SidebarThreadOrder []string `json:"sidebarThreadOrder,omitempty"`
 
 	// Appearance
+	ReduceMotion           bool    `json:"reduceMotion"`
+	CompactTimeline        bool    `json:"compactTimeline"`
 	ThemeMode              string  `json:"themeMode"` // "system" | "light" | "dark"
 	ActiveThemeID          string  `json:"activeThemeId"`
 	CodeFontSize           float32 `json:"codeFontSize"`
 	DiffLayout             string  `json:"diffLayout"` // "split" | "unified"
 	Wallpaper              string  `json:"wallpaper,omitempty"`
 	WindBackground         bool    `json:"windBackground"`
-	BackgroundMode         string  `json:"backgroundMode,omitempty"` // "wind" (default) | "color" | "aurora" | "dots" | "stars" | "image"
+	BackgroundMode         string  `json:"backgroundMode,omitempty"` // "tide" (default) | "wind" | "color" | "aurora" | "dots" | "stars" | "image"
 	BackgroundImage        string  `json:"backgroundImage"`
 	BackgroundImageOpacity float32 `json:"backgroundImageOpacity,omitempty"`
 	AutoUpdateSkills       bool    `json:"autoUpdateSkills"`
@@ -1483,7 +1486,7 @@ User instructions (` + "`CREW.md`" + `, project rules, and direct requests) win 
 - **User Decisions (` + "`Needs you`" + ` cards):** For a decision only the user can make, call ` + "`clarify_questions`" + ` and finish your turn without repeating its options in prose. Take Captain-level blockers to ` + "`message_agent`" + ` with ` + "`state: \"needs_you\"`" + ` instead.`
 
 // EffectiveBackgroundMode returns the canonical canvas background mode for p,
-// defaulting to "wind" when unset (or "color" if explicitly "color"/"none").
+// defaulting to "tide" when unset (or "color" if explicitly "color"/"none").
 func (p AppPreferences) EffectiveBackgroundMode() string {
 	switch strings.ToLower(strings.TrimSpace(p.BackgroundMode)) {
 	case "color", "none":
@@ -1499,7 +1502,7 @@ func (p AppPreferences) EffectiveBackgroundMode() string {
 	case "image":
 		return "image"
 	default:
-		return "wind"
+		return "tide"
 	}
 }
 

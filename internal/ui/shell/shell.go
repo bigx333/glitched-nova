@@ -1,5 +1,5 @@
 // Package shell implements Nova's top-level native macOS application shell:
-// the 40px DesktopTabStrip, resizable LeftSidebar (AppSidebar / SettingsSidebar),
+// the DesktopTabStrip, resizable LeftSidebar (AppSidebar / SettingsSidebar),
 // inset MainPanel with sticky AppTopBar, Cmd+K CommandPalette, bottom-right
 // Toasts, global keyboard shortcuts, and native macOS desktop hooks.
 package shell
@@ -78,6 +78,17 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 		st = state.NewAppState(nil)
 	}
 
+	ui.Watch(func() bool {
+		st.Track(state.DomainData, state.DomainTheme)
+		return st.Preferences.ReduceMotion
+	}, func(reduced, _ bool) {
+		if reduced {
+			c.SetMotion(ui.MotionReduced)
+		} else {
+			c.SetMotion(ui.MotionSystem)
+		}
+	})
+	st.ThreadActions = func(threadID string, wide func() bool) { renderThreadActions(st, threadID, wide) }
 	pal := ui.NewSignal(ui.Untrack(theme.Current))
 	type themeConfig struct {
 		mode      string
@@ -123,10 +134,13 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 		})
 	})
 
-	c.Root().Style(s.Background(func() s.Color { return pal.Get().Chrome }))
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Background(func() s.Color {
+		return theme.WindowTint(pal.Get(), vibrant.Get(), c.Preferences())
+	}))
 
 	root := ui.Column().Key("nova-shell-root").
-		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Chrome }))
+		Style(s.Width(s.Fill), s.Height(s.Fill))
 	theme.NoteGPU(root)
 
 	sidebarOpen := ui.NewMemo(func() bool {
@@ -150,19 +164,17 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 	root.Children(func() {
 		HandleGlobalShortcuts(st)
 
-		// 1. 40px Top Window Chrome Tab Strip
-		DesktopTabStrip(st)
-
-		// 2. Main Body Row: Resizable bg-chrome LeftSidebar + Floating Inset bg-panel MainPanel
+		// The sidebar and the workspace share one outer inset. Keep the
+		// workspace mounted when the sidebar opens, closes, or resizes.
 		body := ui.Row().Key("nova-shell-body").
-			Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch))
+			Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch), s.Padding(theme.Space8, theme.Space8, theme.Space8, 0))
 
 		body.Children(func() {
 			ui.Show(sidebarOpen.Get, func() {
 				ui.Box().Key("nova-sidebar-slot").
 					Style(
 						s.Width(func() s.Length { return s.Px(sidebarWidth.Get()) }),
-						s.Height(s.Fill),
+						s.Height(s.Fill), s.Padding(0, theme.Space8),
 						s.NoShrink(true),
 						s.Overflow(s.Clip),
 					).
@@ -171,7 +183,15 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 					})
 			})
 
-			renderMainPanel(st, routes, sidebarOpen.Get)
+			theme.WorkspaceGlass(ui.Column().Key("nova-workspace")).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.MarginLeft(func() float32 {
+				if sidebarOpen.Get() {
+					return 0
+				}
+				return theme.Space8
+			})).Children(func() {
+				DesktopTabStrip(st)
+				renderMainPanel(st, routes)
+			})
 
 			ui.Show(sidebarOpen.Get, func() {
 				dragging := ui.NewSignal(false)
@@ -181,10 +201,10 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 				rail := ui.Box().Key("nova-sidebar-rail").
 					Style(
 						s.Position(s.Absolute),
-						s.Left(func() s.Length { return s.Px(sidebarWidth.Get() - 4) }),
-						s.Top(0),
-						s.Bottom(0),
-						s.Width(8),
+						s.Left(func() s.Length { return s.Px(sidebarWidth.Get() - theme.Space8) }),
+						s.Top(theme.Space8),
+						s.Bottom(theme.Space8),
+						s.Width(theme.Space8),
 						s.Cursor(s.CursorResizeEW),
 					)
 				ui.Effect(func() {
@@ -198,10 +218,10 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 						return
 					}
 					pt.Fill(ui.Rect{
-						X: r.X + r.W/2 - 1,
-						Y: r.Y + tabPanelOverlap,
+						X: r.X + r.W/2 - 1.5,
+						Y: r.Y,
 						W: 3,
-						H: max(r.H-tabPanelOverlap-theme.Space8, 0),
+						H: r.H,
 					}, pal.Peek().Accent, 1.5)
 				})
 				rail.
@@ -258,41 +278,29 @@ type routeMountKey struct {
 	subPath string
 }
 
-func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func() bool) ui.Element {
+func renderMainPanel(st *state.AppState, routes RouteRenderer) ui.Element {
 	c := ui.Current()
-
-	// The content panel sits one step above the chrome, inset 8 from the
-	// window edges and flush under the tab strip, whose active tab joins it.
-	panel := theme.PanelSurface(ui.Column().Key("nova-main-panel"), theme.Palette{}).
-		Style(
-			s.Grow(1),
-			s.Height(s.Fill),
-			s.Margin(0, theme.Space8, theme.Space8, 0),
-			s.MarginLeft(func() float32 {
-				if sidebarOpen() {
-					return 0
-				}
-				return theme.Space8
-			}),
-			s.Overflow(s.Clip),
-			// An active first tab stands on the top-left corner, so square it.
-			s.Dynamic(func() s.Attr {
-				st.Track(state.DomainNav)
-				if sidebarOpen() && len(st.Tabs) > 0 && st.Tabs[0].ID == st.ActiveTabID {
-					return s.Radius(0, theme.PanelRadius, theme.PanelRadius, theme.PanelRadius)
-				}
-				return s.Radius(theme.PanelRadius)
-			}),
-		)
 
 	bgKind := ui.NewMemo(func() string {
 		st.Track(state.DomainNav, state.DomainTheme, state.DomainData)
 		r := st.ActiveRoute()
 		if r.Kind != state.RouteNew && r.Kind != state.RouteThread {
-			return theme.BgEffectColor
+			return ""
 		}
 		return st.ActiveBackgroundMode()
 	})
+
+	// Tide keeps the same backdrop from the tab bar to the composer.
+	// Other canvas effects and images need a solid base for blending.
+	panel := ui.Column().Key("nova-main-panel").Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
+		s.Background(func() s.Color {
+			if mode := bgKind.Get(); mode != "" && mode != theme.BgEffectTide {
+				return theme.Current().Canvas
+			}
+			return s.Transparent
+		}),
+	)
 
 	ptrPos := ui.NewSignal(ui.Point{X: -1, Y: -1})
 	wl := &windLayerState{}
@@ -315,7 +323,8 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func(
 		// No divider: a page toolbar directly below reads as one block with it.
 		ui.Show(func() bool {
 			st.Track(state.DomainNav)
-			return st.ActiveRoute().Kind != state.RouteThread
+			kind := st.ActiveRoute().Kind
+			return kind != state.RouteThread && kind != state.RouteNew && kind != state.RouteSettings
 		}, func() {
 			ui.Dynamic(func() {
 				st.Track(state.DomainNav, state.DomainThreads, state.DomainTheme)

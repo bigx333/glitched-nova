@@ -763,11 +763,11 @@ func LoadShellPrefs(st *state.AppState) bool {
 	if saved.SidebarMode == state.SidebarHybrid || saved.SidebarMode == state.SidebarSplit || saved.SidebarMode == state.SidebarModeActivity {
 		st.Sidebar.Mode = saved.SidebarMode
 	}
-	if saved.NavPosition == state.NavBottom || saved.NavPosition == state.NavTop {
+	if saved.NavPosition == state.NavBottom || saved.NavPosition == state.NavTop || saved.NavPosition == state.NavDock {
 		st.Sidebar.NavPosition = saved.NavPosition
 	}
 	switch saved.ThreadGrouping {
-	case state.GroupFlat, state.GroupProjects, state.GroupFolders:
+	case state.GroupFlat, state.GroupProjects, state.GroupFolders, state.GroupStatusProjects:
 		st.Sidebar.ThreadGrouping = saved.ThreadGrouping
 	}
 	if saved.ThemeMode == "system" || saved.ThemeMode == "light" || saved.ThemeMode == "dark" {

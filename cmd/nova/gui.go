@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -645,8 +646,15 @@ func runGUI(args []string) error {
 			}, nil
 		})
 
+		// Request the native macOS material. On Windows opting into a
+		// system backdrop would also remove the standard window menu.
+		vibrancy := mygo.VibrancyNone
+		if runtime.GOOS == "darwin" {
+			vibrancy = mygo.VibrancyGlass
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Glitched Nova",
+			Vibrancy:             vibrancy,
 			Width:                1440,
 			Height:               900,
 			MinWidth:             900,
@@ -654,7 +662,7 @@ func runGUI(args []string) error {
 			StateKey:             "main",
 			Hidden:               true,
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
-			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
+			TrafficLightPosition: &mygo.Point{X: 20, Y: 23},
 			TitleBarHeight:       40,
 			Content: ui.View(func() {
 				renderGUIRoot(st, routes, paneMgr)

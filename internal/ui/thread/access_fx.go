@@ -23,28 +23,22 @@ var accessModeSpecs = []accessModeSpec{
 	{
 		mode: protocol.PermissionSupervised,
 		name: "Ask for approval",
-		desc: "Always ask before running commands or editing files",
+		desc: "Ask before edits and commands.",
 		icon: "hand",
 	},
 	{
 		mode: protocol.PermissionAutoEdit,
 		name: "Approve for me",
-		desc: "Auto-approve safe file edits and ask before risky commands",
+		desc: "Allow safe edits. Ask before risky commands.",
 		icon: "shield-check",
 	},
 	{
 		mode: protocol.PermissionFullAccess,
 		name: "Full access",
-		desc: "Allow all tool calls and file edits without prompting",
+		desc: "Allow edits and commands without asking.",
 		icon: "shield-warning",
 	},
 }
-
-var (
-	accessCalmBlue   = style.Hex("#60a5fa")
-	accessScanTeal   = style.Hex("#2dd4bf")
-	accessDangerDeep = style.Hex("#dc2626")
-)
 
 const (
 	accessGrantTime = 500 * time.Millisecond
@@ -112,9 +106,9 @@ func accessModeSVG(mode protocol.PermissionMode) *ui.SVG {
 
 // ApplyAccessEffects plays Glitched's tactile visual response on card whenever
 // the composer's access mode changes:
-//   - Ask for approval: calm blue rim breath (#60a5fa)
-//   - Approve for me: smooth teal scan sweep (#2dd4bf) across the card
-//   - Full access: crisp micro-shake + red rim flash (#dc2626)
+//   - Ask for approval: calm blue rim breath
+//   - Approve for me: smooth scan sweep across the card
+//   - Full access: crisp micro-shake + red rim flash
 //
 // When reduceMotion is true, all motion and shake effects are skipped.
 func ApplyAccessEffects(card ui.Element, mode protocol.PermissionMode, changedAt time.Time, reduceMotion bool) {
@@ -135,6 +129,7 @@ func applyAccessEffects(
 	reduceMotion func() bool,
 	baseShadow func() []style.BoxShadow,
 ) {
+	c := ui.Current()
 	shakeX := ui.NewAnimated(0, ui.Animation{})
 	shakeY := ui.NewAnimated(0, ui.Animation{})
 	pulse := ui.NewAnimated(0, ui.Animation{})
@@ -194,25 +189,26 @@ func applyAccessEffects(
 			if reduceMotion != nil && reduceMotion() {
 				return sh
 			}
+			pal := theme.PaletteFromContext(c)
 			switch activeMode.Get() {
 			case protocol.PermissionFullAccess:
 				if k := pulse.Get(); k > 0.01 {
 					sh = append(sh,
-						style.BoxShadow{Blur: 18, Color: accessDangerDeep.Alpha(0.55 * k), Inset: true},
-						style.BoxShadow{Blur: 24, Spread: 2, Color: accessDangerDeep.Alpha(0.45 * k)},
+						style.BoxShadow{Blur: 18, Color: pal.Danger.Alpha(0.55 * k), Inset: true},
+						style.BoxShadow{Blur: 24, Spread: 2, Color: pal.Danger.Alpha(0.45 * k)},
 					)
 				}
 			case protocol.PermissionSupervised:
 				if k := calm.Get(); k > 0.01 {
 					sh = append(sh,
-						style.BoxShadow{Blur: 16, Color: accessCalmBlue.Alpha(0.45 * k), Inset: true},
-						style.BoxShadow{Blur: 22, Spread: 2, Color: accessCalmBlue.Alpha(0.45 * k)},
-						style.BoxShadow{Spread: 1, Color: accessCalmBlue.Alpha(0.6 * k)},
+						style.BoxShadow{Blur: 16, Color: pal.Blue.Alpha(0.45 * k), Inset: true},
+						style.BoxShadow{Blur: 22, Spread: 2, Color: pal.Blue.Alpha(0.45 * k)},
+						style.BoxShadow{Spread: 1, Color: pal.Blue.Alpha(0.6 * k)},
 					)
 				}
 			case protocol.PermissionAutoEdit:
 				if k := scanEdge.Get(); k > 0.01 {
-					sh = append(sh, style.BoxShadow{Blur: 16, Spread: 1, Color: accessScanTeal.Alpha(0.22 * k)})
+					sh = append(sh, style.BoxShadow{Blur: 16, Spread: 1, Color: pal.Green.Alpha(0.22 * k)})
 				}
 			}
 			return sh
@@ -229,15 +225,18 @@ func applyAccessEffects(
 		}
 		x := r.X - 80 + (r.W+160)*theme.EaseInOut(k)
 		band := ui.Rect{X: x - 60, Y: r.Y, W: 120, H: r.H}
-		p.FillGradient(band, ui.LinearGradient{
-			Stops: []ui.GradientStop{
-				{Color: accessScanTeal.Alpha(0), At: 0},
-				{Color: accessScanTeal.Alpha(0.16), At: 0.8},
-				{Color: accessScanTeal.Alpha(0.5), At: 0.97},
-				{Color: accessScanTeal.Alpha(0), At: 1},
-			},
-			Angle: 90,
-		}, 0)
+		pal := ui.Untrack(func() theme.Palette { return theme.PaletteFromContext(c) })
+		p.Clip(r, composerCardRadius, func() {
+			p.FillGradient(band, ui.LinearGradient{
+				Stops: []ui.GradientStop{
+					{Color: pal.Green.Alpha(0), At: 0},
+					{Color: pal.Green.Alpha(0.16), At: 0.8},
+					{Color: pal.Green.Alpha(0.5), At: 0.97},
+					{Color: pal.Green.Alpha(0), At: 1},
+				},
+				Angle: 90,
+			}, 0)
+		})
 		p.AnimationFrame()
 	})
 }
@@ -310,7 +309,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 	btn := theme.ButtonFrame(keyPrefix+"-perm-picker", theme.ButtonGhost, theme.SizeDefault, false).
 		Style(
 			style.Padding(0, theme.Space8),
-			style.Gap(theme.Space6),
+			style.Gap(theme.Space6), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return modeColorFn().Alpha(.24) }),
 			style.Shrink(1),
 			style.MinWidth(0),
 			style.Dynamic(func() style.Attr {
@@ -323,8 +322,8 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 						style.Hover(style.Background(p.DangerSoft), style.TextColor(p.DangerInk)),
 					)
 				}
-				bg := style.Transparent
-				fg := p.TextSecondary
+				bg := modeColorFn().Alpha(.10)
+				fg := p.Tint(modeColorFn()).Ink
 				if cs.ShowAccessPop.Get() {
 					bg = p.Active
 					fg = p.Text
@@ -356,12 +355,14 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		if hovered.Get() || cs.ShowAccessPop.Get() {
 			return p.Text
 		}
-		return p.TextSecondary
+		return p.Tint(modeColorFn()).Ink
 	}
 
 	btn.Children(func() {
 		renderAccessIcon(curMode, modeColorFn, cs.AccessChangedAt.Get, cs.AccessChangedMode.Get)
-		theme.BodyStrong.Apply(ui.Text(labelFn)).Style(style.TextColor(fgFn), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		ui.Show(func() bool { return cs.toolbarSize == nil || cs.toolbarSize.Get().Width >= 566 }, func() {
+			theme.BodyStrong.Apply(ui.Text(labelFn)).Style(style.TextColor(fgFn), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		})
 		ui.Dynamic(func() {
 			theme.Icon("chevron.down", 10, pal().TextFaint)
 		})
@@ -373,6 +374,16 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 			cs.AccessChangedMode.Set(next)
 			if next == protocol.PermissionFullAccess {
 				hapticBump()
+			}
+		}
+		if st != nil {
+			switch next {
+			case protocol.PermissionSupervised:
+				st.PushToastSequence(state.ToastInfo, "Ask for approval", "", "I’ll ask first.", "Even for ls.")
+			case protocol.PermissionAutoEdit:
+				st.PushToastSequence(state.ToastSuccess, "Approve for me", "", "Safe edits pass.", "You get the edge cases.")
+			case protocol.PermissionFullAccess:
+				st.PushToastSequence(state.ToastWarning, "Full access", "", "No approval prompts.", "In Git we trust.")
 			}
 		}
 		cs.UserPickedPerm = true
@@ -401,7 +412,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 
 	ui.PopoverBase(btn, cs.ShowAccessPop, func(panel ui.Element) {
 		p := pal()
-		panel.Key(keyPrefix+"-access-pop").Style(style.Width(420), style.Margin(0, 0, 0, -theme.Space4))
+		panel.Key(keyPrefix+"-access-pop").Style(style.Width(374), style.Margin(0, 0, 0, -theme.Space4))
 
 		popoverPanel(panel, p).
 			Children(func() {
@@ -410,33 +421,18 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 					for _, spec := range accessModeSpecs {
 						item := spec
 						isSelected := func() bool { return curMode() == item.mode }
-						isFullItem := item.mode == protocol.PermissionFullAccess
+						hue := func() theme.ToneColors { return pal().Tint(accessModeColor(item.mode, pal())) }
 
 						row := theme.ListRow(keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight}).
 							Style(
 								style.Padding(0, theme.Space8),
 								style.Gap(theme.Space12),
 								style.Dynamic(func() style.Attr {
-									curP := pal()
-									sel := isSelected()
-									if isFullItem {
-										bg := style.Transparent
-										if sel {
-											bg = curP.DangerSoft
-										}
-										return style.Of(
-											style.Background(bg),
-											style.Hover(style.Background(curP.DangerSoft)),
-										)
+									tint := hue()
+									if isSelected() {
+										return style.Of(style.Radius(theme.CardRadius), style.Background(tint.Soft), style.BorderWidth(theme.HairlineWidth), style.BorderColor(tint.Solid.Alpha(.32)))
 									}
-									bg := style.Transparent
-									if sel {
-										bg = curP.Active
-									}
-									return style.Of(
-										style.Background(bg),
-										style.Hover(style.Background(curP.Hover)),
-									)
+									return style.Of(style.Radius(theme.CardRadius), style.Hover(style.Background(tint.Soft)))
 								}),
 							).
 							Label(item.name)
@@ -446,31 +442,15 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 						})
 
 						row.Children(func() {
-							ui.Icon(theme.GlitchedSVG(item.icon)).Style(
-								style.Width(theme.IconRow),
-								style.Height(theme.IconRow),
-								style.TextColor(func() style.Color { return accessModeColor(item.mode, pal()) }),
-							)
-							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
-								theme.BodyStrong.Apply(ui.Text(item.name)).Style(
-									style.TextColor(func() style.Color {
-										curP := pal()
-										if isFullItem {
-											return curP.DangerInk
-										}
-										return curP.Text
-									}),
-									style.SingleLine(true),
-								)
-								theme.Label(theme.Small, item.desc, p.TextMuted)
+							ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.CardRadius), style.Background(func() style.Color { return hue().Soft })).Children(func() {
+								ui.Icon(theme.GlitchedSVG(item.icon)).Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.TextColor(func() style.Color { return hue().Ink }))
+							})
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
+								theme.BodyStrong.Apply(ui.Text(item.name)).Style(style.TextColor(func() style.Color { return hue().Ink }), style.SingleLine(true))
+								theme.Label(theme.Small, item.desc, style.Color{}).Style(style.TextColor(func() style.Color { return pal().TextSecondary }))
 							})
 							ui.Show(isSelected, func() {
-								curP := pal()
-								checkCol := curP.Accent
-								if isFullItem {
-									checkCol = curP.DangerInk
-								}
-								theme.Icon("checkmark", theme.IconControl, checkCol)
+								ui.DynamicOn(func() style.Color { return hue().Ink }, func(ink style.Color) { theme.Icon("checkmark", theme.IconControl, ink) })
 							})
 						})
 					}

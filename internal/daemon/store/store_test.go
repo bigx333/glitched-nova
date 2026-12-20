@@ -1443,7 +1443,7 @@ func TestAutomationsDriveMemorySettingsMCPUsageNotificationsAndSearch(t *testing
 	if err != nil {
 		t.Fatalf("UpdatePreferences: %v", err)
 	}
-	if prefs.ThemeMode != "dark" || prefs.IssuePrefix != "PLT" || prefs.SidebarWidth != 240 || len(prefs.Shortcuts) != 1 {
+	if prefs.ThemeMode != "dark" || prefs.IssuePrefix != "PLT" || prefs.SidebarWidth != 268 || !prefs.PagesDocked || prefs.PagesAtTop || prefs.SidebarGroup != "status-projects" || len(prefs.Shortcuts) != 1 {
 		t.Fatalf("unexpected merged preferences: %+v", prefs)
 	}
 	theme, err := s.UpsertCustomTheme(ctx, protocol.CustomTheme{

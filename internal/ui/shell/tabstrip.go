@@ -22,111 +22,66 @@ type tabRowItem struct {
 	badgeCount int
 }
 
-// DesktopTabStrip renders Nova's 40px top window chrome bar with the 76px
-// macOS traffic-light inset, sidebar-aligned right-justified Sidebar/Back/Forward
-// controls, 28px 8px-radius tabs (active = Panel fill, inactive = Hover fill,
-// pinned = 36px icon-only), "+", and subtle daemon status.
+// The system reports the full title bar, including both outer margins.
+func shellHeaderHeight(bar ui.TitleBar) float32 {
+	return max(theme.TabStripHeight, bar.Height-2*theme.Space8)
+}
+
+// DesktopTabStrip keeps the window controls clear of the floating tabs.
 func DesktopTabStrip(st *state.AppState) ui.Element {
 	c := ui.Current()
 	pal := watchPalette(st)
 	bar := c.TitleBar()
-	heightFn := func() float32 { return max(bar.Get().Height, theme.TabStripHeight) }
-	leftInsetFn := func() float32 { return max(bar.Get().Left+10, theme.TrafficLightInset) }
-	rightPadFn := func() float32 { return max(bar.Get().Right+8, 8) }
-
-	controlsWidthFn := func() float32 {
-		_ = st.Track(state.DomainSidebar)
-		leftInset := leftInsetFn()
-		controlsWidth := float32(182)
-		controlsRightPad := float32(12)
-		if st.Sidebar.Open {
-			sbWidth := st.Sidebar.Width
-			if sbWidth <= 0 {
-				sbWidth = theme.SidebarDefaultWidth
-			}
-			if sbWidth < theme.SidebarMinWidth {
-				sbWidth = theme.SidebarMinWidth
-			} else if sbWidth > theme.SidebarMaxWidth {
-				sbWidth = theme.SidebarMaxWidth
-			}
-			controlsWidth = sbWidth
-			controlsRightPad = 8
-		}
-		if minNeeded := leftInset + 28*3 + controlsRightPad; controlsWidth < minNeeded {
-			controlsWidth = minNeeded
-		}
-		return controlsWidth
-	}
-	controlsPaddingFn := func() s.Edges {
-		_ = st.Track(state.DomainSidebar)
-		controlsRightPad := float32(12)
-		if st.Sidebar.Open {
-			controlsRightPad = 8
-		}
-		return s.Edges{Right: controlsRightPad, Left: leftInsetFn()}
-	}
-
 	strip := ui.Row().Key("desktop-tab-strip").
-		Style(
-			s.Width(s.Fill),
-			s.Height(heightFn),
-			s.Padding(func() s.Edges { return s.Edges{Right: rightPadFn()} }),
-			s.Align(s.Center),
-			s.Background(func() s.Color { return pal.Get().Chrome }),
-			s.ZIndex(1),
-			s.NoShrink(true),
-		).
+		Style(s.Width(s.Fill), s.Height(func() float32 { return shellHeaderHeight(bar.Get()) - 2*theme.HairlineWidth }),
+			s.Padding(func() s.Edges {
+				st.Track(state.DomainSidebar)
+				b := bar.Get()
+				left := float32(theme.Space6)
+				if !st.Sidebar.Open {
+					left = max(left, b.Left)
+				}
+				return s.Edges{Left: left, Right: b.Right}
+			}),
+			s.Align(s.Center), s.ZIndex(1), s.NoShrink(true)).
 		DragWindow()
 
 	strip.Children(func() {
-		// Left tab-controls slot aligned to sidebar width: traffic-light inset + right-aligned Sidebar / ← / →
-		ui.Row().Key("tabstrip-controls").
-			Style(
-				s.Width(controlsWidthFn),
-				s.Height(s.Fill),
-				s.Padding(controlsPaddingFn),
-				s.Align(s.Center),
-				s.Justify(s.End),
-				s.Gap(0),
-				s.NoShrink(true),
-			).
-			Children(func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainTheme)
-					theme.IconButton("sidebar.left", "Toggle Sidebar (⌘B)", false).
-						Key("btn-sidebar-toggle").
-						OnClick(func() {
-							st.ToggleSidebar()
-						})
+		ui.Row().Key("tabstrip-controls").Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainTheme)
+				theme.IconButton("sidebar.left", "Toggle Sidebar (⌘B)", false).
+					Key("btn-sidebar-toggle").
+					OnClick(func() {
+						st.ToggleSidebar()
+					})
 
-					canBack := func() bool { _ = st.Track(state.DomainNav); return st.CanBack() }
-					theme.IconButton("chevron.left", "Back (⌘[)", false).
-						Key("btn-hist-back").
-						Disabled(func() bool { return !canBack() }).
-						Style(s.Opacity(func() float32 {
-							if !canBack() {
-								return 0.35
-							}
-							return 1
-						})).
-						OnClick(func() { st.Back() })
+				canBack := func() bool { _ = st.Track(state.DomainNav); return st.CanBack() }
+				theme.IconButton("chevron.left", "Back (⌘[)", false).
+					Key("btn-hist-back").
+					Disabled(func() bool { return !canBack() }).
+					Style(s.Opacity(func() float32 {
+						if !canBack() {
+							return 0.35
+						}
+						return 1
+					})).
+					OnClick(func() { st.Back() })
 
-					canForward := func() bool { _ = st.Track(state.DomainNav); return st.CanForward() }
-					theme.IconButton("chevron.right", "Forward (⌘])", false).
-						Key("btn-hist-fwd").
-						Disabled(func() bool { return !canForward() }).
-						Style(s.Opacity(func() float32 {
-							if !canForward() {
-								return 0.35
-							}
-							return 1
-						})).
-						OnClick(func() { st.Forward() })
-				})
+				canForward := func() bool { _ = st.Track(state.DomainNav); return st.CanForward() }
+				theme.IconButton("chevron.right", "Forward (⌘])", false).
+					Key("btn-hist-fwd").
+					Disabled(func() bool { return !canForward() }).
+					Style(s.Opacity(func() float32 {
+						if !canForward() {
+							return 0.35
+						}
+						return 1
+					})).
+					OnClick(func() { st.Forward() })
 			})
+		})
 
-		// Tabs stand on the strip's bottom edge and reach into the panel below.
-		// The first tab starts flush with the panel's left edge.
 		tabsMemo := ui.NewMemoFunc(func() []tabRowItem {
 			_ = st.Track(state.DomainNav)
 			out := make([]tabRowItem, len(st.Tabs))
@@ -166,15 +121,15 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 				s.Direction(s.Horizontal),
 				s.Overflow(s.ScrollX),
 				s.Grow(1),
-				s.Height(func() s.Length { return s.Px(heightFn() + tabPanelOverlap) }),
+				s.Height(s.Fill), s.Padding(0, theme.Space8),
 				s.AlignSelf(s.Start),
-				s.Align(s.End),
+				s.Align(s.Center),
 				s.Gap(theme.Space4),
 			)
 
 		tabList.Children(func() {
 			ui.For(tabsMemo, func(it tabRowItem) string { return it.id }, func(it tabRowItem) {
-				renderWindowTab(st, it, heightFn, pal)
+				renderWindowTab(st, it, pal)
 			})
 
 			// "+" New Tab button directly after last tab
@@ -185,7 +140,7 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 					Key("btn-new-tab").
 					Disabled(hasNewTab).
 					Style(
-						s.Margin(func() s.Edges { return s.Edges{Bottom: tabInactiveLift(heightFn())} }),
+
 						s.Opacity(func() float32 {
 							if hasNewTab() {
 								return 0.35
@@ -199,34 +154,30 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 			})
 		})
 
+		ui.Show(func() bool {
+			st.Track(state.DomainNav)
+			return st.ActiveRoute().Kind == state.RouteNew || st.ActiveRoute().IsSettings()
+		}, func() {
+			theme.IconButton("magnifyingglass", "Search (⌘K)", false).Key("topbar-cmdk").OnClick(func() { st.ToggleCommandPalette(state.CmdModeSearch) })
+		})
 		// Right side: global Needs you queue pill + quiet CLI update icon + daemon connection indicator
 		ui.Row().Key("tabstrip-trailing").
-			Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).
+			Style(s.Align(s.Center), s.Gap(6), s.Padding(0, theme.Space8), s.NoShrink(true)).
 			Children(func() {
 				NeedsYouPill(st)
 				renderCLIUpdateIndicator(st)
-				renderConnectionBadge(st)
+				ui.Show(func() bool {
+					st.Track(state.DomainNav, state.DomainSidebar)
+					return !st.Sidebar.Open || st.Sidebar.NavPosition != state.NavDock || st.ActiveRoute().IsSettings()
+				}, func() { renderConnectionBadge(st) })
+				renderInspectorToggle(st)
 			})
 	})
 
 	return strip
 }
 
-// Window tabs sit on the bottom edge of the strip. The active tab takes the
-// panel fill and reaches tabPanelOverlap DIPs into the panel, over its top
-// edge and highlight, so the two read as one surface.
-const (
-	tabPanelOverlap float32 = 2
-	tabActiveTop    float32 = 8
-	tabHeight       float32 = 28
-)
-
-// tabInactiveLift centers an inactive tab on the visible part of the active one.
-func tabInactiveLift(stripHeight float32) float32 {
-	return tabPanelOverlap + (stripHeight-tabActiveTop-tabHeight)/2
-}
-
-func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32, pal *ui.Signal[theme.Palette]) {
+func renderWindowTab(st *state.AppState, it tabRowItem, pal *ui.Signal[theme.Palette]) {
 	active := ui.NewMemo(func() bool {
 		_ = st.Track(state.DomainNav)
 		return it.id == st.ActiveTabID
@@ -249,7 +200,7 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 			theme.HoverFade,
 			s.Dynamic(func() s.Attr {
 				p := pal.Get()
-				sh := heightFn()
+
 				isAct := active.Get()
 				isHov := hovered.Get()
 				isOver := dragOver.Get()
@@ -261,32 +212,15 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 					attrs = append(attrs, s.MinWidth(120), s.MaxWidth(224))
 				}
 
-				if isAct {
-					attrs = append(attrs,
-						s.Height(sh-tabActiveTop+tabPanelOverlap),
-						s.Padding(0, padR, tabPanelOverlap, padL),
-						s.Radius(theme.CardRadius, theme.CardRadius, 0, 0),
-						s.Background(p.Panel),
-						s.BorderWidth(theme.HairlineWidth, theme.HairlineWidth, 0, theme.HairlineWidth),
-						s.BorderColor(p.PanelBorder),
-					)
-					if p.PanelHighlight.A > 0 {
-						attrs = append(attrs, s.Shadow(s.BoxShadow{X: 0, Y: 1, Color: p.PanelHighlight, Inset: true}))
-					}
-				} else {
-					attrs = append(attrs,
-						s.Height(tabHeight),
-						s.Padding(0, padR, 0, padL),
-						s.Margin(0, 0, tabInactiveLift(sh), 0),
-						s.Radius(theme.ControlRadius),
-					)
-					if isHov {
-						attrs = append(attrs, s.Background(p.Hover))
-					} else {
-						attrs = append(attrs, s.Background(s.Transparent))
-					}
+				attrs = append(attrs, s.Height(theme.RowHeight), s.Padding(0, padR, 0, padL), s.Radius(theme.RowRadius))
+				switch {
+				case isAct:
+					attrs = append(attrs, s.Background(p.Text.Alpha(.115)))
+				case isHov:
+					attrs = append(attrs, s.Background(p.Hover))
+				default:
+					attrs = append(attrs, s.Background(s.Transparent))
 				}
-
 				if dragging.Get() {
 					attrs = append(attrs, s.Opacity(0.42))
 				}
@@ -357,7 +291,9 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 	el.Children(func() {
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainTheme)
-			theme.Icon(it.icon, theme.IconControl, fgFn())
+			if it.pinned || it.routeKind != state.RouteThread {
+				theme.Icon(it.icon, theme.IconControl, fgFn())
+			}
 		})
 
 		if it.pinned {
@@ -458,6 +394,9 @@ func renderConnectionBadge(st *state.AppState) {
 			tone = theme.ToneColors{Solid: p.Success, Ink: p.TextMuted}
 			quiet = true
 			text = "Local"
+			if st.Sidebar.NavPosition == state.NavDock && st.Sidebar.Open && !st.ActiveRoute().IsSettings() {
+				text = "Local hub"
+			}
 			tooltip = "Connected to local novad daemon — click to manage hubs"
 
 		case st.Connection == state.ConnReconnecting:
@@ -487,7 +426,7 @@ func renderConnectionBadge(st *state.AppState) {
 				s.Background(tone.Soft),
 				s.Hover(s.Background(hoverBg)),
 				s.Cursor(s.CursorPointer),
-				s.NoShrink(true),
+				s.Shrink(1), s.MinWidth(0),
 				theme.HoverFade,
 			).
 			Tooltip(tooltip).
@@ -504,5 +443,47 @@ func renderConnectionBadge(st *state.AppState) {
 			}
 			theme.Label(theme.SmallStrong, text, tone.Ink).Style(s.SingleLine(true))
 		})
+	})
+}
+
+// Restore the user's pane layout when leaving focus mode. In a custom
+// split, focus the existing Overview instead of replacing another pane.
+func renderInspectorToggle(st *state.AppState) {
+	ui.Dynamic(func() {
+		st.Track(state.DomainNav, state.DomainSidebar, state.DomainTiles)
+		route := st.ActiveRoute()
+		switch route.Kind {
+		case state.RouteNew:
+			if !st.Sidebar.HomeInspectorAvailable {
+				return
+			}
+			theme.IconButton("sidebar.right", "Issues, tasks and pull requests", !st.Sidebar.HomeInspectorHidden).Key("toggle-home-inspector").OnClick(func() {
+				st.Sidebar.HomeInspectorHidden = !st.Sidebar.HomeInspectorHidden
+				st.Touch(state.DomainSidebar)
+			})
+		case state.RouteThread:
+			layout := st.LayoutForThread(route.ID)
+			if layout.Root == nil {
+				return
+			}
+			var chat, overview string
+			if leaf := layout.Root.FindLeafByActiveKind(state.PaneChat); leaf != nil {
+				chat = leaf.ID
+			}
+			if leaf := layout.Root.FindLeafByActiveKind(state.PaneOverview); leaf != nil {
+				overview = leaf.ID
+			}
+			if chat == "" && overview != "" {
+				return
+			}
+			shown := overview != "" && (layout.ExpandedPaneID == "" || layout.ExpandedPaneID == overview)
+			theme.IconButton("sidebar.right", "Issues, tasks and pull requests", shown).Key("toggle-thread-inspector").OnClick(func() {
+				if shown && chat != "" {
+					st.ToggleExpandPane(route.ID, chat)
+				} else {
+					st.OpenPaneTab(route.ID, "", state.PaneTab{Kind: state.PaneOverview})
+				}
+			})
+		}
 	})
 }

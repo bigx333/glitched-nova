@@ -132,7 +132,6 @@ func AddProjectDialog(st *state.AppState) {
 			return
 		}
 		c := ui.Current()
-		pal := theme.Current()
 		palSig := watchPalette(st)
 		hostID := st.AddProjectModal.HostID
 		isCloud := st.IsCloudProviderHost(hostID)
@@ -165,7 +164,7 @@ func AddProjectDialog(st *state.AppState) {
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true)).
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					theme.Icon("folder.badge.plus", theme.IconRow, pal.AccentInk)
+					ui.Dynamic(func() { theme.Icon("folder.badge.plus", theme.IconRow, palSig.Get().AccentInk) })
 					theme.Label(theme.Heading, "Add Project", s.Color{}).Style(s.SingleLine(true))
 
 					hostIcon := "laptopcomputer"

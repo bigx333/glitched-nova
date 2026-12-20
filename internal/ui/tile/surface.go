@@ -27,13 +27,6 @@ type DragTab struct {
 // task, side_thread, setup) plug into tile.Surface via this callback.
 type PaneRenderer func(tab state.PaneTab, leafID string, active bool) ui.Element
 
-type topSlotKey struct {
-	expanded bool
-	nodeID   string
-	isSplit  bool
-	axis     state.SplitAxis
-}
-
 type nodeSlotKey struct {
 	nodeID  string
 	isSplit bool
@@ -65,40 +58,25 @@ func Surface(st *state.AppState, threadID string, render PaneRenderer) ui.Elemen
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Background(func() s.Color { return pal.Get().Panel }),
+
 			s.Overflow(s.Clip),
 		)
 
 	root.Children(func() {
-		ui.DynamicOn(func() topSlotKey {
-			_ = st.Track(state.DomainTiles)
-			layout := st.LayoutForThread(threadID)
-			if layout.ExpandedPaneID != "" {
-				if expanded := layout.Root.FindNode(layout.ExpandedPaneID); expanded != nil && !expanded.IsSplit {
-					return topSlotKey{expanded: true, nodeID: expanded.ID}
-				}
-			}
-			if layout.Root == nil {
-				return topSlotKey{}
-			}
-			return topSlotKey{
-				expanded: false,
-				nodeID:   layout.Root.ID,
-				isSplit:  layout.Root.IsSplit,
-				axis:     layout.Root.Axis,
-			}
-		}, func(k topSlotKey) {
+		ui.DynamicOn(func() nodeSlotKey {
+			st.Track(state.DomainTiles)
+			return keyForNode(st.LayoutForThread(threadID).Root)
+		}, func(k nodeSlotKey) {
 			if k.nodeID == "" {
 				return
 			}
-			if k.expanded || !k.isSplit {
-				renderLeaf(st, threadID, k.nodeID, k.expanded, pal, draggingTab, render)
-				return
+			if k.isSplit {
+				renderSplitNode(st, threadID, k.nodeID, k.axis, pal, draggingTab, render)
+			} else {
+				renderLeaf(st, threadID, k.nodeID, pal, draggingTab, render)
 			}
-			renderSplitNode(st, threadID, k.nodeID, k.axis, pal, draggingTab, render)
 		})
 	})
-
 	return root
 }
 
@@ -162,7 +140,7 @@ func renderChildSlot(
 		if k.isSplit {
 			renderSplitNode(st, threadID, k.nodeID, k.axis, pal, draggingTab, render)
 		} else {
-			renderLeaf(st, threadID, k.nodeID, false, pal, draggingTab, render)
+			renderLeaf(st, threadID, k.nodeID, pal, draggingTab, render)
 		}
 	})
 }
@@ -194,6 +172,30 @@ func renderSplitNode(
 		return effectiveRatioPct(n) / 100
 	})
 
+	// Expanding a leaf must keep the other panes mounted. In particular,
+	// toggling the inspector must not recreate the editor or lose its draft.
+	const (
+		both       = 0
+		onlyFirst  = 1
+		onlySecond = 2
+	)
+	visible := ui.NewMemo(func() int {
+		st.Track(state.DomainTiles)
+		l := st.LayoutForThread(threadID)
+		if l.ExpandedPaneID == "" {
+			return both
+		}
+		n := l.Root.FindNode(nodeID)
+		if n != nil && n.IsSplit {
+			if n.First.FindNode(l.ExpandedPaneID) != nil {
+				return onlyFirst
+			}
+			if n.Second.FindNode(l.ExpandedPaneID) != nil {
+				return onlySecond
+			}
+		}
+		return both
+	})
 	hovered := ui.NewSignal(false)
 	held := ui.NewSignal(false)
 
@@ -208,35 +210,32 @@ func renderSplitNode(
 	splitEl.Children(func() {
 		// First pane
 		ui.Box().Key("split-a-"+nodeID).
-			Style(paneAttrs(ratio.Get)...).
+			Hidden(func() bool { return visible.Get() == onlySecond }).Style(paneAttrs(func() float32 {
+			if visible.Get() == onlyFirst {
+				return 1
+			}
+			return ratio.Get()
+		})...).
 			Children(func() {
 				renderChildSlot(st, threadID, nodeID, true, pal, draggingTab, render)
 			})
 
-		// A hairline that the grip below thickens to accent on hover and drag.
-		div := ui.Box().Key("split-div-" + nodeID)
+			// Reserve a shared gutter. The handle occupies exactly this space.
+		div := ui.Box().Key("split-div-" + nodeID).Hidden(func() bool { return visible.Get() != both }).Style(s.NoShrink(true))
 		if vertical {
-			div.Style(s.NoShrink(true), s.Width(s.Fill), s.Height(1))
+			div.Style(s.Width(s.Fill), s.Height(theme.Space8))
 		} else {
-			div.Style(s.NoShrink(true), s.Width(1), s.Height(s.Fill))
+			div.Style(s.Height(s.Fill), s.Width(theme.Space8))
 		}
-		div.Draw(func(pt *ui.Painter, r ui.Rect) {
-			if hovered.Peek() || held.Peek() {
-				return
-			}
-			hairlineColor := pal.Peek().Hairline
-			if vertical {
-				cy := r.Y + r.H/2
-				pt.Line(r.X, cy, r.X+r.W, cy, theme.HairlineWidth, hairlineColor)
-			} else {
-				cx := r.X + r.W/2
-				pt.Line(cx, r.Y, cx, r.Y+r.H, theme.HairlineWidth, hairlineColor)
-			}
-		})
 
 		// Second pane
 		ui.Box().Key("split-b-"+nodeID).
-			Style(paneAttrs(func() float32 { return 1 - ratio.Get() })...).
+			Hidden(func() bool { return visible.Get() == onlyFirst }).Style(paneAttrs(func() float32 {
+			if visible.Get() == onlySecond {
+				return 1
+			}
+			return 1 - ratio.Get()
+		})...).
 			Children(func() {
 				renderChildSlot(st, threadID, nodeID, false, pal, draggingTab, render)
 			})
@@ -255,7 +254,7 @@ func renderSplitNode(
 					if h <= 1 {
 						return 0
 					}
-					return max((h-1)*ratio.Get()-3.5, 0)
+					return max((h-theme.Space8)*ratio.Get(), 0)
 				}),
 			}
 		} else {
@@ -270,7 +269,7 @@ func renderSplitNode(
 					if w <= 1 {
 						return 0
 					}
-					return max((w-1)*ratio.Get()-3.5, 0)
+					return max((w-theme.Space8)*ratio.Get(), 0)
 				}),
 			}
 		}
@@ -278,6 +277,9 @@ func renderSplitNode(
 		handle := ui.Box().Key("split-grip-" + nodeID).
 			Style(handleAttrs...).
 			Hidden(func() bool {
+				if visible.Get() != both {
+					return true
+				}
 				sz := splitSize.Get()
 				if vertical {
 					return sz.Height <= 1
@@ -321,9 +323,9 @@ func renderSplitNode(
 					return
 				}
 				bounds := splitEl.LayoutBounds()
-				total := bounds.W - 1
+				total := bounds.W - theme.Space8
 				if vertical {
-					total = bounds.H - 1
+					total = bounds.H - theme.Space8
 				}
 				if total > 1 {
 					delta := along - dragStartPos
@@ -364,7 +366,7 @@ func renderSplitNode(
 			_ = hovered.Get()
 			_ = held.Get()
 			_ = pal.Get()
-			div.Repaint()
+
 			handle.Repaint()
 		})
 
@@ -388,7 +390,6 @@ func renderLeaf(
 	st *state.AppState,
 	threadID string,
 	leafID string,
-	expanded bool,
 	pal *ui.Memo[theme.Palette],
 	draggingTab *ui.Signal[bool],
 	render PaneRenderer,
@@ -410,14 +411,28 @@ func renderLeaf(
 		return slices.Clone(n.Tabs)
 	}, slices.Equal)
 
-	leafBox := ui.Column().Key("leaf-"+leafID).
-		Style(
-			s.Grow(1),
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Background(func() s.Color { return pal.Get().Panel }),
-			s.Overflow(s.Clip),
-		)
+	overview := func() bool {
+		st.Track(state.DomainTiles)
+		n := st.LayoutForThread(threadID).Root.FindNode(leafID)
+		return n != nil && n.ActiveTab() != nil && n.ActiveTab().Kind == state.PaneOverview
+	}
+	leafBox := ui.Column().Key("leaf-"+leafID).Style(
+		s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
+		s.Dynamic(func() s.Attr {
+			st.Track(state.DomainTheme)
+			p := pal.Get()
+			if overview() {
+				return s.Of(s.Background(p.Chrome.Alpha(.32)), s.Radius(theme.CardRadius), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Border))
+			}
+			if st.IsTideBackground() {
+				return s.Attr{}
+			}
+			if st.HasCanvasBackground() {
+				return s.Background(p.Chrome.Alpha(.36))
+			}
+			return s.Background(p.Canvas)
+		}),
+	)
 
 	leafBox.Children(func() {
 		// 44px PaneTabStrip header (border-b-[0.5px] via theme.Divider below)
@@ -434,7 +449,7 @@ func renderLeaf(
 					if headerDragOver.Get() {
 						return p.AccentSoft
 					}
-					return p.Panel
+					return s.Transparent
 				}),
 				s.NoShrink(true),
 			)
@@ -455,19 +470,53 @@ func renderLeaf(
 			// Draggable tabs in the window tab strip's language: the selected
 			// tab of the active pane is raised and in Text, the rest are flat
 			// and muted, and close shows on hover and on the selected tab.
+			headerSize := header.Size()
+			// A lone Chat tab in a wide header leaves room for the project
+			// breadcrumb, and the tabs move to the end.
+			showBreadcrumb := ui.NewMemo(func() bool {
+				t := tabs.Get()
+				return len(t) == 1 && t[0].Kind == state.PaneChat && headerSize.Get().Width > 540
+			})
+			ui.Show(showBreadcrumb.Get, func() {
+				ui.Dynamic(func() {
+					st.Track(state.DomainThreads, state.DomainData, state.DomainTheme)
+					th, ok := st.FindThread(threadID)
+					if !ok {
+						return
+					}
+					for _, proj := range st.Projects {
+						if proj.ID != th.ProjectID {
+							continue
+						}
+						p := theme.Current()
+						ui.Row().Style(s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.MaxWidth(310), s.Shrink(1)).Children(func() {
+							theme.Icon("cube", theme.IconControl, p.AccentInk)
+							theme.Label(theme.Small, proj.Name, p.TextSecondary).Style(s.SingleLine(true), s.Shrink(1))
+							if th.Branch != "" {
+								theme.Icon("chevron.right", 10, p.TextFaint)
+								theme.Label(theme.Small, th.Branch, p.TextMuted).Style(s.SingleLine(true), s.Shrink(1)).Tooltip(th.Branch)
+							}
+						})
+						ui.Spacer()
+						break
+					}
+				})
+			})
 			tabRow := ui.ScrollView().Key("tabs-" + leafID).
 				Style(
 					s.Direction(s.Horizontal),
 					s.Overflow(s.ScrollX),
-					s.Grow(1),
+					s.Grow(1), s.MinWidth(0), s.When(showBreadcrumb.Get, s.Justify(s.End)),
 					s.Height(s.Fill),
 					s.Align(s.Center),
 					s.Gap(2),
 				)
 
+			tabWidth := tabRow.Size()
+			compact := func() bool { return tabWidth.Get().Width < float32(len(tabs.Get()))*100 }
 			tabRow.Children(func() {
 				ui.For(tabs, func(t state.PaneTab) string { return t.ID }, func(t state.PaneTab) {
-					renderPaneTab(st, threadID, leafID, t, pal, activePane, leafCount, draggingTab)
+					renderPaneTab(st, threadID, leafID, t, pal, activePane, leafCount, draggingTab, compact)
 				})
 			})
 
@@ -491,21 +540,26 @@ func renderLeaf(
 				Placement: ui.Placement{Side: ui.SideBottom, Align: s.End},
 			})
 
-			ui.Show(func() bool { return leafCount.Get() > 1 || expanded }, func() {
+			expanded := func() bool { st.Track(state.DomainTiles); return st.LayoutForThread(threadID).ExpandedPaneID == leafID }
+			ui.Dynamic(func() {
+				if leafCount.Get() <= 1 && !expanded() {
+					return
+				}
+				isExpanded := expanded()
 				expandIcon := "arrow.up.left.and.arrow.down.right"
 				expandTip := "Expand pane"
-				if expanded {
+				if isExpanded {
 					expandIcon = "arrow.down.right.and.arrow.up.left"
 					expandTip = "Restore tiles"
 				}
-				theme.IconButton(expandIcon, expandTip, expanded).
+				theme.IconButton(expandIcon, expandTip, isExpanded).
 					Key("exp-" + leafID).
 					OnClick(func() {
 						st.ToggleExpandPane(threadID, leafID)
 					})
 			})
 
-			ui.Show(func() bool { return leafCount.Get() > 1 && !expanded }, func() {
+			ui.Show(func() bool { return leafCount.Get() > 1 && !expanded() }, func() {
 				theme.IconButton("xmark", "Close pane", false).
 					Key("closepane-" + leafID).
 					OnClick(func() {
@@ -522,7 +576,7 @@ func renderLeaf(
 			Style(
 				s.Grow(1),
 				s.Width(s.Fill),
-				s.Background(func() s.Color { return pal.Get().Panel }),
+
 				s.Overflow(s.Clip),
 				s.Dynamic(func() s.Attr {
 					if bodyDragOver.Get() && !draggingTab.Get() {
@@ -605,7 +659,7 @@ func renderPaneTab(
 	pal *ui.Memo[theme.Palette],
 	activePane *ui.Memo[bool],
 	leafCount *ui.Memo[int],
-	draggingTab *ui.Signal[bool],
+	draggingTab *ui.Signal[bool], compact func() bool,
 ) {
 	isSelected := ui.NewMemo(func() bool {
 		_ = st.Track(state.DomainTiles)
@@ -629,7 +683,7 @@ func renderPaneTab(
 		return p.TextMuted
 	})
 
-	tabEl := ui.Row().Key("ptab-"+leafID+"-"+t.ID).
+	tabEl := ui.Row().Key("ptab-"+leafID+"-"+t.ID).Label(t.Title).Tooltip(t.Title).
 		Style(
 			s.Height(theme.SizeDefault.Height()),
 			s.Padding(0, theme.Space4, 0, theme.Space8),
@@ -649,7 +703,7 @@ func renderPaneTab(
 				switch {
 				case isSelected.Get() && activePane.Get():
 					return s.Of(
-						s.Background(p.SurfaceElevated),
+						s.Background(p.Text.Alpha(.105)),
 						s.BorderWidth(theme.HairlineWidth),
 						s.BorderColor(p.Hairline),
 					)
@@ -701,6 +755,13 @@ func renderPaneTab(
 		}
 	})
 
+	// Keep newly opened and reselected tabs (including their close affordance)
+	// reachable when the inspector only has room for icons.
+	ui.Watch(isSelected.Get, func(selected, _ bool) {
+		if selected {
+			tabEl.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
+	})
 	tabEl.Children(func() {
 		iconName := t.Icon
 		if iconName == "" {
@@ -709,8 +770,8 @@ func renderPaneTab(
 		ui.DynamicOn(fgMemo.Get, func(fg s.Color) {
 			theme.Icon(iconName, theme.IconControl, fg)
 		})
-		theme.Label(theme.SmallStrong, t.Title, s.Color{}).
-			Style(s.TextColor(fgMemo), s.SingleLine(true))
+		theme.Label(theme.SmallStrong, t.Title, s.Color{}).Hidden(func() bool { return compact() && !isSelected.Get() }).
+			Style(s.TextColor(fgMemo), s.SingleLine(true), s.MaxWidth(160), s.When(compact, s.MaxWidth(92)))
 		if t.Dirty {
 			theme.Dot(s.Color{}).
 				Style(s.Background(func() s.Color { return pal.Get().Accent }))
@@ -746,7 +807,9 @@ func renderPaneTab(
 					closeHovered.Set(in)
 				}).
 				OnClick(closeTab)
-			closeBtn.Style(ui.LiveOpacity(func() float32 {
+				// Compact tabs keep the close button in the keyboard order. On
+			// focus it occupies its normal width alongside the icon.
+			closeBtn.Style(s.When(func() bool { return compact() && !isSelected.Get() && !closeBtn.Focused() }, s.Position(s.Absolute), s.Width(0)), ui.LiveOpacity(func() float32 {
 				if isSelected.Get() || tabHovered.Get() || closeHovered.Get() || closeBtn.Focused() {
 					return 1
 				}
