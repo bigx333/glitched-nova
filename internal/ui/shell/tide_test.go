@@ -372,3 +372,44 @@ func TestSidebarMenuSelectsEveryPagesPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestTideContinuousWindowMaterial(t *testing.T) {
+	st := seedTestState()
+	st.Sidebar.Width = 268
+	st.OpenOrFocusThread("th-3")
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{RenderThread: func(st *state.AppState, id string) ui.Element {
+			return thread.ThreadWorkspaceView(st, id, nil)
+		}})
+	}, 1440, 900)
+	tt.SetVibrancy(true)
+	tt.Frame()
+	check := func(glass bool) {
+		t.Helper()
+		tt.Frame()
+		im := tt.Image()
+		// Empty space inside the sidebar, tab strip and chat pane, away from the controls.
+		side, tabs, chat := im.RGBAAt(6, 400), im.RGBAAt(850, 25), im.RGBAAt(280, 450)
+		if glass {
+			if side.A == 255 || tabs.A == 255 || tabs != chat {
+				t.Fatalf("lost continuous glass: sidebar=%v tabs=%v chat=%v", side, tabs, chat)
+			}
+		} else if side.A != 255 || tabs.A != 255 || chat.A != 255 {
+			t.Fatalf("expected opaque shell: sidebar=%v tabs=%v chat=%v", side, tabs, chat)
+		}
+	}
+	check(true)
+	tt.SetDark(true)
+	check(true)
+	tt.SetPreferences(ui.Preferences{ReduceTransparency: true})
+	check(false)
+	tt.SetPreferences(ui.Preferences{HighContrast: true})
+	check(false)
+	tt.SetPreferences(ui.Preferences{})
+	check(true)
+	tt.SetVibrancy(false)
+	check(false)
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}

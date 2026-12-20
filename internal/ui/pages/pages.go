@@ -228,7 +228,7 @@ func pagePalette(st *state.AppState) *ui.Memo[theme.Palette] {
 // pageShell creates a full-bleed column container for a page inside MainPanel.
 func pageShell(key string, pal *ui.Memo[theme.Palette]) ui.Element {
 	return ui.Column().Key(key).
-		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Panel }), s.Overflow(s.Clip))
+		Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip))
 }
 
 // pageToolbar builds the page's one bar under the shell's title row: view
@@ -238,7 +238,7 @@ func pageShell(key string, pal *ui.Memo[theme.Palette]) ui.Element {
 // line, the trailing group wraps under the first.
 func pageToolbar(key string, pal *ui.Memo[theme.Palette], build func()) {
 	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.MinHeight(theme.PageBarHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8), s.GapY(0), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
+		Style(s.Width(s.Fill), s.MinHeight(theme.PageBarHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8), s.GapY(0), s.NoShrink(true)).
 		Children(build)
 }
 
@@ -297,7 +297,7 @@ type pageTabSpec struct {
 // the page header with a hairline.
 func pageTabRow(key string, pal *ui.Memo[theme.Palette], build func()) {
 	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.Height(pageTabsH), s.Padding(0, theme.Space8), s.Align(s.Stretch), s.Gap(theme.Space4), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
+		Style(s.Width(s.Fill), s.Height(pageTabsH), s.Padding(0, theme.Space8), s.Align(s.Stretch), s.Gap(theme.Space4), s.NoShrink(true)).
 		Children(build)
 	hairlineH()
 }
@@ -444,7 +444,7 @@ func pageList(key string, scroll *ui.ScrollState) ui.Element {
 // the column titles over the fixed-width trailing columns.
 func listHeader(key, selectKey string, count func() string, selectAll func(), allSelected func() bool, columns func(), pal *ui.Memo[theme.Palette]) {
 	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.Height(theme.RowHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
+		Style(s.Width(s.Fill), s.Height(theme.RowHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).
 		Children(func() {
 			if selectAll != nil {
 				renderCheckToggle(selectKey, allSelected, selectAll, pal)

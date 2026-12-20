@@ -114,34 +114,68 @@ func (l *TideLight) paint(p *ui.Painter, r ui.Rect, pal Palette, face float32, a
 	}
 }
 
-// TideBackdrop is static. The glass picks up the color at its actual
-// position in the window, including while resizing a pane.
-func TideBackdrop() {
-	ui.Box().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
-		pal := ui.Untrack(Current)
-		alpha := float32(.46)
-		if !pal.Dark {
-			alpha = .27
-		}
-		span := max(r.W, r.H)
-		DrawGlowDot(p, r.X, r.Y+r.H*.22, span*.53, s.Hex("#35b9ee"), alpha)
-		DrawGlowDot(p, r.X+r.W*.42, r.Y, span*.49, s.Hex("#656bf8"), alpha)
-		DrawGlowDot(p, r.X+r.W, r.Y+r.H*.22, span*.50, s.Hex("#bf549c"), alpha*.68)
-		DrawGlowDot(p, r.X+r.W*.6, r.Y+r.H*1.07, span*.95, s.Hex("#526bdb"), alpha*.82)
-	})
+// WindowTint is the only coat between the desktop material and the UI.
+// The OS supplies the blur and edge refraction. Unsupported platforms and
+// accessibility modes get a completely opaque backing.
+func WindowTint(p Palette, vibrant bool, prefs ui.Preferences) s.Color {
+	if !vibrant || prefs.ReduceTransparency || prefs.HighContrast {
+		return p.Chrome
+	}
+	if p.Dark {
+		return p.Chrome.Alpha(.76)
+	}
+	return p.Chrome.Alpha(.84)
+}
+
+// glassInk accounts for the brightest possible desktop in dark mode and
+// the darkest in light mode. Only the glass window needs the extra contrast.
+func glassInk(p Palette, tint s.Color) Palette {
+	if tint.A == 255 {
+		return p
+	}
+	pole := s.RGB(0, 0, 0)
+	if p.Dark {
+		pole = s.RGB(255, 255, 255)
+	}
+	worst := Over(p.Active, Over(tint, pole))
+	p.Text = ensureContrast(p.Text, worst, ContrastText)
+	p.TextSecondary = ensureContrast(p.TextSecondary, worst, ContrastText)
+	p.TextMuted = ensureContrast(p.TextMuted, worst, ContrastText)
+	p.TextFaint = ensureContrast(p.TextFaint, worst, ContrastFaint)
+	p.IconMuted, p.TabInactiveText = p.TextMuted, p.TextMuted
+	return p
+}
+
+// WorkspaceGlass adds a single inset edge over the window material.
+// Use a light wash in both appearances to lift the surface above the chrome.
+func WorkspaceGlass(el ui.Element) ui.Element {
+	return el.Style(s.Radius(PanelRadius), s.Overflow(s.Clip),
+		s.BorderWidth(HairlineWidth),
+		s.BorderColor(func() s.Color { return Current().Border }),
+		s.Background(func() s.Color {
+			p := Current()
+			if !p.Dark {
+				return p.Panel.Alpha(.22)
+			}
+			return p.Text.Alpha(.027)
+		}))
 }
 
 type shellGlass struct{}
 
 func (shellGlass) PaintMaterial(p *ui.Painter, r ui.Rect, radii [4]float32) {
 	pal := ui.Untrack(Current)
+	if prefs := p.Preferences(); prefs.ReduceTransparency || prefs.HighContrast {
+		p.Fill(r, pal.Card, radii[0])
+		return
+	}
 	if p.Accelerated() {
 		glass.Glass{Clarity: .76, Tint: pal.Card.Alpha(.23)}.PaintMaterial(p, r, radii)
 	}
 	p.FillGradient(r, ui.LinearGradient{Angle: 154, From: pal.Card.Alpha(.3), To: pal.Panel.Alpha(.57)}, radii[0])
 }
 
-// TideGlass shares a tinted material and hairline across the window chrome.
+// TideGlass gives floating controls their own local material.
 func TideGlass(el ui.Element) ui.Element {
 	return el.Material(shellGlass{}).Style(
 		s.Radius(PanelRadius), s.BorderWidth(HairlineWidth),

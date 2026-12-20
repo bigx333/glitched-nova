@@ -926,11 +926,11 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1280, 800)
 
-	// The window edge picks up cyan at the left and a warm tint at the right.
+	// Without native vibrancy, both edges use the same solid backing.
 	lightImg := tt.Image()
 	left, right := lightImg.RGBAAt(2, 2), lightImg.RGBAAt(1277, 400)
-	if left.B <= left.R || right.R <= right.G || left.R < 150 {
-		t.Fatalf("light glass tints lost: left=%v right=%v", left, right)
+	if left != right || left.A != 255 || left.R < 150 {
+		t.Fatalf("unexpected light fallback: left=%v right=%v", left, right)
 	}
 	// Sidebar footer Settings button must fit completely within 240px width.
 	settingsRect, ok := tt.Find("Settings (⌘,)")
@@ -945,8 +945,8 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	tt.SetDark(true)
 	tt.Frame()
 	dark := tt.Image().RGBAAt(2, 2)
-	if dark.B <= dark.R || dark.R >= 100 {
-		t.Fatalf("expected cool tint on dark chrome, got %v", dark)
+	if dark.A != 255 || dark.R >= 100 {
+		t.Fatalf("expected opaque dark chrome, got %v", dark)
 	}
 	// Verify st.Accent updates active theme accent on every frame.
 	var seenAccent s.Color

@@ -416,22 +416,25 @@ func renderLeaf(
 		n := st.LayoutForThread(threadID).Root.FindNode(leafID)
 		return n != nil && n.ActiveTab() != nil && n.ActiveTab().Kind == state.PaneOverview
 	}
-	leafBox := theme.TideGlass(ui.Column().Key("leaf-"+leafID)).
-		Style(
-			s.Grow(1),
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-
-			s.Overflow(s.Clip),
-		)
+	leafBox := ui.Column().Key("leaf-"+leafID).Style(
+		s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
+		s.Dynamic(func() s.Attr {
+			st.Track(state.DomainTheme)
+			p := pal.Get()
+			if overview() {
+				return s.Of(s.Background(p.Chrome.Alpha(.32)), s.Radius(theme.CardRadius), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Border))
+			}
+			if st.IsTideBackground() {
+				return s.Attr{}
+			}
+			if st.HasCanvasBackground() {
+				return s.Background(p.Chrome.Alpha(.36))
+			}
+			return s.Background(p.Canvas)
+		}),
+	)
 
 	leafBox.Children(func() {
-		ui.Show(func() bool {
-			st.Track(state.DomainTheme)
-			return !overview() && !st.HasCanvasBackground()
-		}, func() {
-			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Canvas }))
-		})
 		// 44px PaneTabStrip header (border-b-[0.5px] via theme.Divider below)
 		headerDragOver := ui.NewSignal(false)
 		header := ui.Row().Key("hdr-"+leafID).

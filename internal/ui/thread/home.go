@@ -175,14 +175,7 @@ func HomeView(st *state.AppState) ui.Element {
 		defer renderThreadDropOverlay("home-link-drop", cs, pFn)
 
 		ui.ScrollView().Key("nova-home-scroll").
-			Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill),
-				s.Dynamic(func() s.Attr {
-					if !tide() {
-						return s.Attr{}
-					}
-					p := pFn()
-					return s.Of(s.Radius(theme.PanelRadius), s.Background(p.Canvas), s.BorderWidth(theme.HairlineWidth), s.BorderColor(p.Border))
-				})).
+			Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill)).
 			Children(func() {
 				centerCol := ui.Column().Key("nova-home-center").
 					Style(
@@ -192,7 +185,7 @@ func HomeView(st *state.AppState) ui.Element {
 						s.Padding(0, 0, theme.Space32, 0),
 						s.MinHeight(func() s.Length {
 							if heroMinH := size.Get().Height; heroMinH > 0 {
-								return s.Length(heroMinH - 2*theme.HairlineWidth)
+								return s.Length(heroMinH)
 							}
 							return s.Percent(100)
 						}),

@@ -134,10 +134,13 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 		})
 	})
 
-	c.Root().Style(s.Background(func() s.Color { return pal.Get().Chrome }))
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Background(func() s.Color {
+		return theme.WindowTint(pal.Get(), vibrant.Get(), c.Preferences())
+	}))
 
 	root := ui.Column().Key("nova-shell-root").
-		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Chrome }))
+		Style(s.Width(s.Fill), s.Height(s.Fill))
 	theme.NoteGPU(root)
 
 	sidebarOpen := ui.NewMemo(func() bool {
@@ -160,7 +163,6 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 
 	root.Children(func() {
 		HandleGlobalShortcuts(st)
-		theme.TideBackdrop()
 
 		// The sidebar and the workspace share one outer inset. Keep the
 		// workspace mounted when the sidebar opens, closes, or resizes.
@@ -181,7 +183,7 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 					})
 			})
 
-			ui.Column().Key("nova-workspace").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(theme.Space8), s.MarginLeft(func() float32 {
+			theme.WorkspaceGlass(ui.Column().Key("nova-workspace")).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.MarginLeft(func() float32 {
 				if sidebarOpen.Get() {
 					return 0
 				}
@@ -279,26 +281,26 @@ type routeMountKey struct {
 func renderMainPanel(st *state.AppState, routes RouteRenderer) ui.Element {
 	c := ui.Current()
 
-	// Keep the reading surface opaque above the tinted shell.
-	panel := theme.PanelSurface(ui.Column().Key("nova-main-panel"), theme.Palette{}).
-		Style(
-			s.Grow(1),
-			s.MinHeight(0), s.Width(s.Fill),
-			s.Overflow(s.Clip),
-			s.When(func() bool {
-				st.Track(state.DomainNav, state.DomainTheme, state.DomainData)
-				return (st.ActiveRoute().Kind == state.RouteNew || st.ActiveRoute().Kind == state.RouteThread) && st.IsTideBackground()
-			}, s.Background(s.Transparent), s.BorderWidth(0), s.Shadow([]s.BoxShadow{})),
-		)
-
 	bgKind := ui.NewMemo(func() string {
 		st.Track(state.DomainNav, state.DomainTheme, state.DomainData)
 		r := st.ActiveRoute()
 		if r.Kind != state.RouteNew && r.Kind != state.RouteThread {
-			return theme.BgEffectColor
+			return ""
 		}
 		return st.ActiveBackgroundMode()
 	})
+
+	// Tide keeps the same backdrop from the tab bar to the composer.
+	// Other canvas effects and images need a solid base for blending.
+	panel := ui.Column().Key("nova-main-panel").Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
+		s.Background(func() s.Color {
+			if mode := bgKind.Get(); mode != "" && mode != theme.BgEffectTide {
+				return theme.Current().Canvas
+			}
+			return s.Transparent
+		}),
+	)
 
 	ptrPos := ui.NewSignal(ui.Point{X: -1, Y: -1})
 	wl := &windLayerState{}

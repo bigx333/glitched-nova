@@ -596,7 +596,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 		}
 	})
 
-	sb := theme.TideGlass(ui.Column().Key("app-sidebar")).
+	sb := ui.Column().Key("app-sidebar").
 		Style(
 			style.Width(style.Fill),
 			style.Height(style.Fill),
@@ -3002,7 +3002,7 @@ func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func()
 func SettingsSidebar(st *state.AppState) ui.Element {
 	catalog := SettingsCatalog()
 
-	sb := theme.TideGlass(ui.Column().Key("settings-sidebar")).
+	sb := ui.Column().Key("settings-sidebar").
 		Style(
 			style.Width(style.Fill),
 			style.Height(style.Fill),

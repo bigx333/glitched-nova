@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -645,8 +646,15 @@ func runGUI(args []string) error {
 			}, nil
 		})
 
+		// Request the native macOS material. On Windows opting into a
+		// system backdrop would also remove the standard window menu.
+		vibrancy := mygo.VibrancyNone
+		if runtime.GOOS == "darwin" {
+			vibrancy = mygo.VibrancyGlass
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Glitched Nova",
+			Vibrancy:             vibrancy,
 			Width:                1440,
 			Height:               900,
 			MinWidth:             900,

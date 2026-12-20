@@ -30,8 +30,8 @@ func setGroupTitle(title string, trailing func()) ui.Element {
 // setCard builds a group card whose rows are separated by hairlines.
 func setCard(key string, children func()) ui.Element {
 	pal := pagePalette(nil)
-	el := theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
-		Style(s.Width(s.Fill), s.Overflow(s.Clip), s.Radius(theme.PanelRadius)).
+	el := theme.WorkspaceGlass(ui.Column().Key(key)).
+		Style(s.Width(s.Fill)).
 		Children(children)
 	ui.Effect(func() {
 		el.Dividers(s.Rule{Width: theme.HairlineWidth, Color: pal.Get().Hairline})
@@ -41,8 +41,8 @@ func setCard(key string, children func()) ui.Element {
 
 // setBox builds a padded card for free-form content: lists, charts, forms.
 func setBox(key string) ui.Element {
-	return theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
-		Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12), s.Radius(theme.PanelRadius))
+	return theme.WorkspaceGlass(ui.Column().Key(key)).
+		Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12))
 }
 
 // setInset builds a well inside a card: a sub-form or a nested list.

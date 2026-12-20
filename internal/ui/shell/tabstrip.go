@@ -32,8 +32,8 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 	c := ui.Current()
 	pal := watchPalette(st)
 	bar := c.TitleBar()
-	strip := theme.TideGlass(ui.Row().Key("desktop-tab-strip")).
-		Style(s.Width(s.Fill), s.Height(func() float32 { return shellHeaderHeight(bar.Get()) }),
+	strip := ui.Row().Key("desktop-tab-strip").
+		Style(s.Width(s.Fill), s.Height(func() float32 { return shellHeaderHeight(bar.Get()) - 2*theme.HairlineWidth }),
 			s.Padding(func() s.Edges {
 				st.Track(state.DomainSidebar)
 				b := bar.Get()

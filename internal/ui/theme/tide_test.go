@@ -81,3 +81,21 @@ func TestTideKeyMotion(t *testing.T) {
 		t.Fatal("a finished pulse kept asking for frames")
 	}
 }
+
+func TestWindowGlassContrast(t *testing.T) {
+	for _, p := range []Palette{DarkPalette(s.Color{}), LightPalette(s.Color{})} {
+		tint := WindowTint(p, true, ui.Preferences{})
+		ink := glassInk(p, tint)
+		for _, under := range []s.Color{s.RGB(0, 0, 0), s.RGB(255, 255, 255)} {
+			bg := Over(p.Active, Over(tint, under))
+			for _, text := range []s.Color{ink.Text, ink.TextSecondary, ink.TextMuted} {
+				if ContrastRatio(text, bg) < ContrastText {
+					t.Errorf("text %v on %v falls below AA", text, bg)
+				}
+			}
+			if ContrastRatio(ink.TextFaint, bg) < ContrastFaint {
+				t.Errorf("faint text on %v falls below minimum", bg)
+			}
+		}
+	}
+}

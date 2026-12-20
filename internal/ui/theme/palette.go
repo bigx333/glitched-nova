@@ -674,7 +674,11 @@ func PaletteFromContext(c *ui.Context) Palette {
 	} else if t.Surface != (style.Color{}) && t.Surface != base.Card {
 		ov.Surface = t.Surface
 	}
-	return ApplyPaletteOverrides(base, ov)
+	p := ApplyPaletteOverrides(base, ov)
+	if c.Vibrancy().Get() {
+		return glassInk(p, WindowTint(p, true, c.Preferences()))
+	}
+	return p
 }
 
 func buildMyGoTheme(dark bool, ov Overrides, existing *ui.Theme) (ui.Theme, Palette) {

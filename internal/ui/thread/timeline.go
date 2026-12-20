@@ -209,7 +209,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 	canvasBgFn := func() mygostyle.Color {
 		st.Track(state.DomainTheme)
-		if st.HasCanvasBackground() {
+		if st.HasCanvasBackground() || st.IsTideBackground() {
 			return mygostyle.Color{}
 		}
 		return pFn().Canvas
@@ -488,7 +488,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					// (omitted when a canvas background effect is active so it shines through).
 					ui.Show(func() bool {
 						st.Track(state.DomainTheme)
-						return !st.HasCanvasBackground()
+						return !st.HasCanvasBackground() && !st.IsTideBackground()
 					}, func() {
 						ui.DynamicOn(func() mygostyle.Color { return pFn().Canvas }, func(canvas mygostyle.Color) {
 							ui.Box().Key("chat-scroll-edge-"+threadID).
@@ -1892,7 +1892,13 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						mygostyle.MaxWidth(mygostyle.Percent(77)),
 						mygostyle.Padding(theme.Space8, theme.Space16),
 						mygostyle.Gap(theme.Space6),
-						mygostyle.Background(func() mygostyle.Color { return pFn().Card }),
+						mygostyle.Background(func() mygostyle.Color {
+							p := pFn()
+							if st.IsTideBackground() {
+								return p.Active
+							}
+							return p.Card
+						}),
 						mygostyle.BorderWidth(theme.HairlineWidth),
 						mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
 						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
