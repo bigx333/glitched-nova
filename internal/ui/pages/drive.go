@@ -723,7 +723,7 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 						if isDir {
 							icon = "folder"
 						}
-						r.Element().Key("drv-node-" + nodePath).Label(path.Base(nodePath))
+						r.Element().Label(path.Base(nodePath))
 						ui.Row().Style(style.Grow(1), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 							theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
 							theme.Small.Apply(ui.Text(path.Base(nodePath))).Style(
