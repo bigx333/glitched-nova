@@ -1,0 +1,232 @@
+package accountpool
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+const relayHost = "sandbox-1"
+
+func tcpPair(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	a, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, b
+}
+
+// connectRelay lends owner's pool to child and returns a func that drops the
+// connection and waits for both ends to finish.
+func connectRelay(t *testing.T, owner, child *fixture) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	near, far := tcpPair(t)
+	attached := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = owner.svc.ServeRelay(ctx, near, relayHost, func() { close(attached) }) })
+	wg.Go(func() { _ = child.svc.AttachRelay(ctx, far) })
+	select {
+	case <-attached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not attach")
+	}
+	drop := func() {
+		cancel()
+		wg.Wait()
+	}
+	t.Cleanup(drop)
+	return drop
+}
+
+func newRelayChild(t *testing.T) *fixture {
+	t.Helper()
+	return newFixture(t, func(http.ResponseWriter, *http.Request, string) {
+		t.Error("child must not call an upstream itself")
+	}, nil)
+}
+
+func TestRelayServesChildFromOwnersPool(t *testing.T) {
+	var mu sync.Mutex
+	var leaked []string
+	owner := newFixture(t, func(w http.ResponseWriter, r *http.Request, key string) {
+		mu.Lock()
+		if v := r.Header.Get(HubTokenHeader); v != "" {
+			leaked = append(leaked, v)
+		}
+		mu.Unlock()
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	child := newRelayChild(t)
+
+	if _, _, sig, routed := child.svc.SessionRouting(child.ctx, "claude", "t", testHost, child.hub.URL); routed || sig != "direct" {
+		t.Fatalf("before the relay: sig=%q routed=%v", sig, routed)
+	}
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	connectRelay(t, owner, child)
+
+	env, _, sig, routed := child.svc.SessionRouting(child.ctx, "claude", "t", testHost, child.hub.URL)
+	if !routed || !strings.HasPrefix(sig, "pooled:claude:") || env[envAnthropicBaseURL] != child.hub.URL+RoutePrefix || env[envAnthropicToken] != child.token {
+		t.Fatalf("with the relay: env=%v sig=%q routed=%v", env, sig, routed)
+	}
+	if child.svc.CanServe(child.ctx, protocol.PoolProviderCodex) {
+		t.Fatal("codex has no account on the owner")
+	}
+
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if got := child.sendOK(protocol.PoolProviderClaude, claudeBody("s"), nil); got != "sk-owner" {
+				t.Errorf("served by %q", got)
+			}
+		})
+	}
+	wg.Wait()
+	if len(leaked) != 0 {
+		t.Fatal("hub tokens must not reach the model provider")
+	}
+
+	accounts, err := owner.svc.ListAccounts(owner.ctx)
+	if err != nil || accounts[0].LastUsedHostID != relayHost {
+		t.Fatalf("usage must be attributed to the sandbox: %+v, %v", accounts, err)
+	}
+	st, err := child.svc.Status(child.ctx)
+	if err != nil || st.Parent == nil || !st.Parent.Availability.Claude {
+		t.Fatalf("child status parent = %+v, %v", st.Parent, err)
+	}
+}
+
+func TestRelayPicksUpAccountsAddedAfterAttach(t *testing.T) {
+	owner := newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	child := newRelayChild(t)
+	connectRelay(t, owner, child)
+	if child.svc.CanServe(child.ctx, protocol.PoolProviderClaude) {
+		t.Fatal("an empty pool cannot serve")
+	}
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-late")
+	child.now.Add(relayAvailTTLMS)
+	if got := child.sendOK(protocol.PoolProviderClaude, claudeBody("s"), nil); got != "sk-late" {
+		t.Fatalf("served by %q", got)
+	}
+}
+
+func TestRelayCarriesLargeRequests(t *testing.T) {
+	const size = 8 << 20
+	owner := newFixture(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		writeJSON(w, 200, nil, map[string]string{"account": strconv.FormatInt(n, 10)})
+	}, nil)
+	child := newRelayChild(t)
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	connectRelay(t, owner, child)
+	body := `{"model":"claude-fable-5","pad":"` + strings.Repeat("x", size) + `"}`
+	if got := child.sendOK(protocol.PoolProviderClaude, body, nil); got != strconv.Itoa(len(body)) {
+		t.Fatalf("upstream read %s bytes, want %d", got, len(body))
+	}
+}
+
+func TestRelayStreamsWithoutBuffering(t *testing.T) {
+	release := make(chan struct{})
+	owner := newFixture(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: one\n\n")
+		w.(http.Flusher).Flush()
+		<-release
+		_, _ = io.WriteString(w, "event: two\n\n")
+	}, nil)
+	child := newRelayChild(t)
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	connectRelay(t, owner, child)
+
+	resp := child.post(protocol.PoolProviderClaude, claudeBody("s"), nil)
+	defer resp.Body.Close()
+	first := make([]byte, len("event: one\n\n"))
+	_, err := io.ReadFull(resp.Body, first)
+	close(release)
+	if err != nil || string(first) != "event: one\n\n" {
+		t.Fatalf("first event = %q, %v", first, err)
+	}
+	if rest, err := io.ReadAll(resp.Body); err != nil || string(rest) != "event: two\n\n" {
+		t.Fatalf("rest = %q, %v", rest, err)
+	}
+}
+
+func TestRelayDropKeepsRoutingAndRecovers(t *testing.T) {
+	owner := newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	child := newRelayChild(t)
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	drop := connectRelay(t, owner, child)
+	child.svc.CanServe(child.ctx, protocol.PoolProviderClaude)
+	drop()
+
+	child.now.Add(10 * relayAvailTTLMS)
+	if _, _, sig, routed := child.svc.SessionRouting(child.ctx, "claude", "t", testHost, child.hub.URL); !routed {
+		t.Fatalf("a dropped relay must not fall back to a missing login: sig=%q", sig)
+	}
+
+	child.svc.relay.wait = 50 * time.Millisecond
+	resp := child.post(protocol.PoolProviderClaude, claudeBody("s"), nil)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), "lost its connection") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	child.svc.relay.wait = 10 * time.Second
+	served := make(chan string, 1)
+	go func() { served <- child.sendOK(protocol.PoolProviderClaude, claudeBody("s"), nil) }()
+	time.Sleep(50 * time.Millisecond)
+	connectRelay(t, owner, child)
+	select {
+	case got := <-served:
+		if got != "sk-owner" {
+			t.Fatalf("served by %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a waiting request must resume once the relay is back")
+	}
+}
+
+func TestRelayIsolateModeKeepsChildOnItsOwnAccounts(t *testing.T) {
+	owner := newFixture(t, func(http.ResponseWriter, *http.Request, string) {
+		t.Error("an isolated child must not use the owner's pool")
+	}, nil)
+	child := newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	connectRelay(t, owner, child)
+	mode := protocol.PoolParentIsolate
+	if _, err := child.svc.UpdateConfig(child.ctx, protocol.PoolConfigUpdate{ParentMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	if child.svc.CanServe(child.ctx, protocol.PoolProviderClaude) {
+		t.Fatal("isolated child has no accounts yet")
+	}
+	child.addAccounts(protocol.PoolProviderClaude, "sk-child")
+	if got := child.sendOK(protocol.PoolProviderClaude, claudeBody("s"), nil); got != "sk-child" {
+		t.Fatalf("served by %q", got)
+	}
+}

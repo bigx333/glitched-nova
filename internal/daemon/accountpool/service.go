@@ -75,6 +75,7 @@ type Service struct {
 
 	parent      *ParentPool
 	parentAvail *ParentAvailability
+	relay       *relayParent
 
 	hostNames      func(context.Context) map[string]string
 	onChange       func()
@@ -155,10 +156,11 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		s.hub.maxAffinity = opts.MaxAffinityBindings
 	}
 	s.hub.onChange = onChange
+	s.relay = newRelayParent(now)
 	if s.parent = ReadParentPool(getenv); s.parent != nil {
 		s.parentAvail = NewParentAvailability(*s.parent, client, now)
-		s.hub.parentRoute = s.proxyingParent
 	}
+	s.hub.parentRoute = s.parentFor
 	return s, nil
 }
 
@@ -203,6 +205,7 @@ func (s *Service) Stop(ctx context.Context) {
 		<-done
 	}
 	s.hub.stop(ctx)
+	s.relay.close()
 }
 
 // Handler serves every hub route under RoutePrefix.
@@ -249,6 +252,30 @@ func (s *Service) proxyingParent(ctx context.Context) *ParentPool {
 	return s.parent
 }
 
+// relayingParent returns the relayed parent pool when it can serve provider.
+func (s *Service) relayingParent(ctx context.Context, provider protocol.PoolProvider) *ParentPool {
+	if s.parent != nil || !s.relay.used() {
+		return nil
+	}
+	cfg, err := s.store.GetPoolConfig(ctx)
+	if err != nil || cfg.ParentMode != protocol.PoolParentProxy {
+		return nil
+	}
+	if !s.relay.availability(ctx).Serves(provider) {
+		return nil
+	}
+	return &s.relay.pool
+}
+
+// parentFor returns the parent pool provider's requests go through, or nil to
+// serve them from this daemon's own accounts.
+func (s *Service) parentFor(ctx context.Context, provider protocol.PoolProvider) *ParentPool {
+	if parent := s.proxyingParent(ctx); parent != nil {
+		return parent
+	}
+	return s.relayingParent(ctx, provider)
+}
+
 // CanServe reports whether provider traffic should route through the pool.
 func (s *Service) CanServe(ctx context.Context, provider protocol.PoolProvider) bool {
 	enabled, err := s.store.IsPoolProviderRoutingEnabled(ctx, provider)
@@ -256,8 +283,10 @@ func (s *Service) CanServe(ctx context.Context, provider protocol.PoolProvider) 
 		return false
 	}
 	if s.proxyingParent(ctx) != nil {
-		avail := s.parentAvail.Get(ctx)
-		return (provider == protocol.PoolProviderClaude && avail.Claude) || (provider == protocol.PoolProviderCodex && avail.Codex)
+		return s.parentAvail.Get(ctx).Serves(provider)
+	}
+	if s.relayingParent(ctx, provider) != nil {
+		return true
 	}
 	accounts, err := s.store.ListPoolAccounts(ctx)
 	if err != nil {
@@ -439,6 +468,8 @@ func (s *Service) Status(ctx context.Context) (protocol.PoolStatus, error) {
 	}
 	if s.parent != nil {
 		st.Parent = &protocol.PoolParentStatus{BaseURL: s.parent.BaseURL, Mode: cfg.ParentMode, Availability: s.parentAvail.Get(ctx)}
+	} else if s.relay.used() {
+		st.Parent = &protocol.PoolParentStatus{BaseURL: s.relay.pool.BaseURL, Mode: cfg.ParentMode, Availability: s.relay.availability(ctx)}
 	}
 	return st, nil
 }

@@ -123,7 +123,7 @@ type Hub struct {
 	now          func() int64
 	drainTimeout time.Duration
 	maxAffinity  int
-	parentRoute  func(context.Context) *ParentPool
+	parentRoute  func(context.Context, protocol.PoolProvider) *ParentPool
 	onChange     func()
 
 	quotaMu   sync.Mutex
@@ -155,7 +155,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 	return &Hub{
 		store: st, secrets: secrets, adapters: adapters, client: client, now: now,
 		drainTimeout: 60 * time.Second, maxAffinity: defaultMaxAffinity,
-		parentRoute: func(context.Context) *ParentPool { return nil },
+		parentRoute: func(context.Context, protocol.PoolProvider) *ParentPool { return nil },
 		onChange:    func() {},
 		stopCtx:     stopCtx, stopCancel: stopCancel,
 		inFlight: map[string]int{}, upstreams: map[*upstreamCall]struct{}{},
@@ -438,7 +438,7 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 			return
 		}
 	}
-	if parent := h.parentRoute(r.Context()); parent != nil {
+	if parent := h.parentRoute(r.Context(), provider); parent != nil {
 		h.forwardToParent(w, r, body, adapter, routePath, *parent)
 		return
 	}
@@ -459,7 +459,11 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 	req, err := http.NewRequestWithContext(upCtx, r.Method, target, reader)
 	if err == nil {
 		req.Header = ParentRequestHeaders(r.Header, parent.Token)
-		up.resp, err = h.client.Do(req)
+		client := h.client
+		if parent.client != nil {
+			client = parent.client
+		}
+		up.resp, err = client.Do(req)
 	}
 	if err != nil {
 		up.release()
@@ -467,7 +471,11 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 			writeAdapterError(w, adapter, failure{status: 499, message: "Account Pooler request was canceled."})
 			return
 		}
-		writeAdapterError(w, adapter, failure{status: http.StatusBadGateway, message: "Account Pooler could not reach the parent pool."})
+		message := "Account Pooler could not reach the parent pool."
+		if errors.Is(err, errRelayDetached) {
+			message = "Account Pooler lost its connection to the Nova app that owns the pool. Open Nova there, then retry."
+		}
+		writeAdapterError(w, adapter, failure{status: http.StatusBadGateway, message: message})
 		return
 	}
 	writeUpstream(w, up)
