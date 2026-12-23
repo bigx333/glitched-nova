@@ -51,6 +51,41 @@ type HubController interface {
 	JoinCurrentHubAsPeer(ctx context.Context, listenAddr string) (protocol.Host, error)
 }
 
+// DiscoveredHubView describes a live novad hub found via Tailscale or local mDNS.
+type DiscoveredHubView struct {
+	Name             string
+	Address          string
+	HostID           string
+	Hostname         string
+	Platform         string
+	Arch             string
+	Version          string
+	Source           string // "tailscale-api" | "tailscale-dns" | "tailscale-hub" | "mdns" | "saved"
+	TailscaleDNS     string
+	TailscaleIP      string
+	LatencyMs        int64
+	PairingMode      bool
+	PairingExpiresAt *time.Time
+	SavedHubID       string
+}
+
+// HubDiscoverResult reports hubs discovered on Tailscale and the local network.
+type HubDiscoverResult struct {
+	Hubs            []DiscoveredHubView
+	TailscaleActive bool
+	TailnetName     string
+	HasTailscaleKey bool
+	Warning         string
+}
+
+// HubDiscoverer is an optional interface implemented by HubControllers that
+// support automatic Tailscale and LAN discovery of novad hubs.
+type HubDiscoverer interface {
+	DiscoverHubs(ctx context.Context) (HubDiscoverResult, error)
+	HasTailscaleAPIKey() bool
+	SetTailscaleAPIKey(token string) error
+}
+
 // DefaultLocalHubProfile returns the default local-daemon hub profile.
 func DefaultLocalHubProfile() HubProfileView {
 	return HubProfileView{

@@ -1902,6 +1902,7 @@ type HostDiscoverTailscaleParams struct {
 type HostDiscoverTailscaleResult struct {
 	Peers             []TailscalePeer `json:"peers"`
 	SelfDNSName       string          `json:"selfDnsName,omitempty"`
+	SelfIPs           []string        `json:"selfIps,omitempty"`
 	Warning           string          `json:"warning,omitempty"`
 	TotalOnlinePeers  int             `json:"totalOnlinePeers,omitempty"`
 	NovaPeersCount    int             `json:"novaPeersCount,omitempty"`

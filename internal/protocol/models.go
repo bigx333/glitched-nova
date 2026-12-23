@@ -35,6 +35,7 @@ type HealthStatus struct {
 	ProtocolVersion  int        `json:"protocolVersion"`
 	PID              int        `json:"pid"`
 	HostID           string     `json:"hostId,omitempty"`
+	Hostname         string     `json:"hostname,omitempty"`
 	Platform         string     `json:"platform,omitempty"`
 	Arch             string     `json:"arch,omitempty"`
 	Capabilities     []string   `json:"capabilities,omitempty"`

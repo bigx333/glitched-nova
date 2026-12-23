@@ -133,6 +133,10 @@ type Config struct {
 	// StrictListenAddr disables automatic ephemeral loopback fallback even when
 	// ListenAddr matches a default Nova loopback port.
 	StrictListenAddr bool
+	// DisableTailscaleListener disables automatic binding of a companion
+	// Tailscale-only TCP listener (<tailscale-ip>:<port>) when listening on
+	// loopback on the default prod/dev port.
+	DisableTailscaleListener bool
 	// OnShutdown is invoked asynchronously when daemon.shutdown or POST /api/shutdown is called.
 	OnShutdown func()
 	// AccountPool overrides account pool dependencies (clock, upstream
@@ -200,9 +204,12 @@ type Server struct {
 	startedAt  time.Time
 	lock       *lifecycle.InstanceLock
 	tokens     lifecycle.TokenPair
-	listener   net.Listener
-	httpServer *http.Server
+	listener     net.Listener
+	tsListener   net.Listener
+	tsHTTPServer *http.Server
+	httpServer   *http.Server
 	addr       string
+	tsAddr     string
 	httpURL    string
 	wsURL      string
 
@@ -806,6 +813,22 @@ func (s *Server) Start(ctx context.Context) error {
 	s.serveWG.Add(1)
 	go s.sandboxIdleReaperLoop(bgCtx)
 
+	// Advertise non-loopback novad hubs via local mDNS (including Tailscale DNS/IP)
+	// so nearby mobile clients automatically discover and pair over Tailscale.
+	// When running in default loopback desktop mode on the standard prod/dev port,
+	// automatically attach a Tailscale-only companion listener (<ts-ip>:<port>) so
+	// simply opening Glitched Nova.app makes the Mac reachable and discoverable
+	// on your Tailscale network without exposing LAN/0.0.0.0.
+	if !s.cfg.SkipWriteFiles && !testing.Testing() {
+		if !lifecycle.IsLoopbackListenAddr(s.cfg.ListenAddr) {
+			s.serveWG.Add(1)
+			go s.runMDNSAdvertiser(bgCtx, port, true)
+		} else if s.shouldAutoBindTailscale(port) {
+			s.serveWG.Add(1)
+			go s.runTailscaleCompanion(bgCtx, port)
+		}
+	}
+
 	return nil
 }
 
@@ -916,12 +939,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	s.mu.RLock()
 	srv := s.httpServer
+	tsSrv := s.tsHTTPServer
+	tsLn := s.tsListener
 	lk := s.lock
 	bgCancel := s.bgCancel
 	s.mu.RUnlock()
 
 	if bgCancel != nil {
 		bgCancel()
+	}
+	if tsSrv != nil {
+		_ = tsSrv.Close()
+	} else if tsLn != nil {
+		_ = tsLn.Close()
 	}
 	s.pool.Stop(ctx)
 	s.stopLimitResumes()
@@ -967,6 +997,14 @@ func (s *Server) Addr() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.addr
+}
+
+// TailscaleAddr returns the bound Tailscale companion TCP address (<ts-ip>:<port>)
+// if active, or empty string otherwise.
+func (s *Server) TailscaleAddr() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tsAddr
 }
 
 // URL returns the daemon's HTTP base URL (e.g. "http://127.0.0.1:28480").
@@ -1225,9 +1263,11 @@ func (s *Server) healthStatus() protocol.HealthStatus {
 	}
 	activeRuns, activeTerms, caps := s.localHostStatus()
 	pairingMode, pairingExpiresAt := s.activePairingStatus(now)
+	hostname, _ := os.Hostname()
 	return protocol.HealthStatus{
 		Ready:            s.ready.Load(),
 		HostID:           s.hostID,
+		Hostname:         strings.TrimSpace(hostname),
 		Platform:         runtime.GOOS,
 		Arch:             runtime.GOARCH,
 		Capabilities:     caps,
@@ -1493,9 +1533,28 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(DefaultReadLimit)
 
 	wc := newWSConn(s, conn, scope)
-	s.connsMu.Lock()
-	s.conns[wc] = struct{}{}
-	s.connsMu.Unlock()
+	if srv, ok := r.Context().Value(tsCompanionCtxKey{}).(*http.Server); ok {
+		wc.companionSrv = srv
+	}
+	if wc.companionSrv != nil {
+		s.mu.RLock()
+		stale := s.shutting.Load() || s.tsHTTPServer != wc.companionSrv
+		if !stale {
+			s.connsMu.Lock()
+			s.conns[wc] = struct{}{}
+			s.connsMu.Unlock()
+		}
+		s.mu.RUnlock()
+		if stale {
+			wc.closeNow()
+			wc.cleanup()
+			return
+		}
+	} else {
+		s.connsMu.Lock()
+		s.conns[wc] = struct{}{}
+		s.connsMu.Unlock()
+	}
 
 	defer func() {
 		s.connsMu.Lock()
@@ -1781,9 +1840,10 @@ type activeStream struct {
 }
 
 type wsConn struct {
-	server *Server
-	conn   *websocket.Conn
-	scope  protocol.Scope
+	server       *Server
+	conn         *websocket.Conn
+	scope        protocol.Scope
+	companionSrv *http.Server
 
 	ctx    context.Context
 	cancel context.CancelFunc

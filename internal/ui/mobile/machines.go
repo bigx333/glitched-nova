@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	umobile "github.com/egoist/mygo/ui/mobile"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -633,13 +635,386 @@ func renderMobilePreferencesSection(st *state.AppState, s *Shell) {
 // --- Connect New Hub Sheet ---
 
 func renderHubPairSheet(st *state.AppState, s *Shell) {
+	ui.Watch(s.hubPairSheetSig.Get, func(open, prev bool) {
+		if open && !prev && !s.HubDiscoverBusy {
+			startMobileHubDiscovery(st, s)
+		}
+	})
 	Sheet(s.hubPairSheetSig, SheetSpec{
 		Detents: []float32{0.72, 0.92},
 		Title:   "Add machine",
 	}, func() {
 		ui.ScrollView().Key("mobile-hub-sheet-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin), style.Gap(GroupGap)).Children(func() {
+				renderDiscoveredHubsSection(st, s, "sheet", true)
 				renderHubConnectForm(st, s, "sheet", true)
+			})
+		})
+	})
+}
+
+func startMobileHubDiscovery(st *state.AppState, s *Shell) {
+	if st == nil || st.Hubs == nil || s == nil || s.HubDiscoverBusy {
+		return
+	}
+	disc, ok := st.Hubs.(state.HubDiscoverer)
+	if !ok {
+		return
+	}
+	s.HubDiscoverFetched = true
+	s.HubDiscoverBusy = true
+	s.HubDiscoverWarning = ""
+	s.HubDiscoverHasTSKey = disc.HasTailscaleAPIKey()
+	s.touch()
+
+	var res state.HubDiscoverResult
+	runHub(st, func(ctx context.Context) error {
+		var err error
+		res, err = disc.DiscoverHubs(ctx)
+		return err
+	}, func(err error) {
+		s.HubDiscoverBusy = false
+		if err != nil {
+			s.HubDiscoverWarning = err.Error()
+			s.touch()
+			return
+		}
+		s.DiscoveredHubs = res.Hubs
+		s.HubDiscoverTSActive = res.TailscaleActive
+		s.HubDiscoverTailnet = res.TailnetName
+		s.HubDiscoverHasTSKey = res.HasTailscaleKey
+		s.HubDiscoverWarning = res.Warning
+
+		// Auto-fill the Hub URL only from authenticated/trusted Tailscale
+		// sources; unauthenticated LAN mDNS announcements always require an
+		// explicit tap before targeting credentials at them.
+		if strings.TrimSpace(s.HubURL) == "" && len(res.Hubs) > 0 {
+			isTrustedAutoFill := func(src string) bool {
+				return src == "tailscale-api" || src == "tailscale-hub" || src == "saved"
+			}
+			var pick *state.DiscoveredHubView
+			var trustedCount int
+			for i := range res.Hubs {
+				if !isTrustedAutoFill(res.Hubs[i].Source) {
+					continue
+				}
+				trustedCount++
+				if res.Hubs[i].PairingMode && pick == nil {
+					pick = &res.Hubs[i]
+				}
+			}
+			if pick == nil && trustedCount == 1 {
+				for i := range res.Hubs {
+					if isTrustedAutoFill(res.Hubs[i].Source) {
+						pick = &res.Hubs[i]
+						break
+					}
+				}
+			}
+			if pick != nil {
+				s.HubURL = pick.Address
+				if s.hubURLSig != nil {
+					s.hubURLSig.Set(pick.Address)
+				}
+				if strings.TrimSpace(s.HubName) == "" {
+					s.HubName = nonEmpty(pick.Name, pick.Hostname)
+					if s.hubNameSig != nil {
+						s.hubNameSig.Set(s.HubName)
+					}
+				}
+			}
+		}
+		s.touch()
+	})
+}
+
+// sameHubEndpoint compares two hub URLs including scheme, host, effective port,
+// path, and query so http:// and https:// endpoints never alias.
+func sameHubEndpoint(a, b string) bool {
+	na, _, errA := client.NormalizeHubAddress(a)
+	nb, _, errB := client.NormalizeHubAddress(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	ua, errA := url.Parse(na)
+	ub, errB := url.Parse(nb)
+	if errA != nil || errB != nil {
+		return false
+	}
+	effectivePort := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		strings.EqualFold(strings.TrimSuffix(ua.Hostname(), "."), strings.TrimSuffix(ub.Hostname(), ".")) &&
+		effectivePort(ua) == effectivePort(ub) &&
+		ua.Path == ub.Path &&
+		ua.RawQuery == ub.RawQuery
+}
+
+func discoveredHubSourceLabel(src string) string {
+	switch src {
+	case "tailscale-api", "tailscale-dns", "tailscale-hub":
+		return "Tailscale"
+	case "mdns":
+		return "Local network"
+	case "saved":
+		return "Saved"
+	default:
+		return ""
+	}
+}
+
+func renderDiscoveredHubsSection(st *state.AppState, s *Shell, prefix string, inSheet bool) {
+	if st == nil || st.Hubs == nil {
+		return
+	}
+	disc, ok := st.Hubs.(state.HubDiscoverer)
+	if !ok {
+		return
+	}
+	ui.Dynamic(func() {
+		_ = s.track()
+		p := theme.Current()
+
+		sectionTitle := "Found on Tailscale"
+		if !s.HubDiscoverTSActive {
+			sectionTitle = "Nearby hubs"
+		}
+		scanLabel := "Rescan"
+		if s.HubDiscoverBusy {
+			scanLabel = "Scanning…"
+		}
+
+		ui.Column().Key(prefix + "-disc-wrap").Style(style.Width(style.Fill)).Children(func() {
+			SectionLabel(theme.SectionLabelSpec{
+				Title: sectionTitle,
+				Trailing: func() {
+					Button(prefix+"-disc-rescan", ButtonSpec{
+						Variant:     ButtonGhost,
+						Compact:     true,
+						Label:       scanLabel,
+						AccessLabel: "Rescan Tailscale for hubs",
+						Loading:     s.HubDiscoverBusy,
+						Disabled:    s.HubDiscoverBusy,
+					}).OnClick(func() {
+						mygo.Haptics.Selection()
+						startMobileHubDiscovery(st, s)
+					})
+				},
+			})
+
+			Group(func() {
+				if s.HubDiscoverBusy && len(s.DiscoveredHubs) == 0 {
+					sub := "Looking for novad on Tailscale and Wi-Fi"
+					if s.HubDiscoverTailnet != "" {
+						sub = "Tailnet: " + s.HubDiscoverTailnet
+					}
+					GroupRow(prefix+"-disc-loading", GroupRowSpec{
+						Leading:  func() { theme.Activity(16, true) },
+						Title:    "Scanning network…",
+						Subtitle: sub,
+						Static:   true,
+					})
+				} else if len(s.DiscoveredHubs) == 0 {
+					title := "No novad hubs found yet"
+					sub := "Turn on Tailscale or join the same Wi-Fi, then tap Rescan."
+					if s.HubDiscoverTSActive {
+						sub = "Open Glitched Nova on your Mac with Tailscale on, type its Tailscale name below, or scan all tailnet devices."
+						if s.HubDiscoverTailnet != "" {
+							sub = "Tailscale active (" + s.HubDiscoverTailnet + "). Open Glitched Nova on your Mac, type its name below, or scan all tailnet devices."
+						}
+					}
+					GroupRow(prefix+"-disc-empty", GroupRowSpec{
+						Leading:  func() { statusDot(p.TextFaint) },
+						Title:    title,
+						Subtitle: sub,
+						Static:   true,
+					})
+				}
+
+				for i, hub := range s.DiscoveredHubs {
+					h := hub
+					rowKey := fmt.Sprintf("%s-disc-hub-%d-%s", prefix, i, h.HostID)
+					var meta []string
+					if h.Address != "" {
+						meta = append(meta, h.Address)
+					}
+					if plat := strings.Trim(h.Platform+"/"+h.Arch, "/"); plat != "" {
+						meta = append(meta, plat)
+					}
+					if h.LatencyMs > 0 {
+						meta = append(meta, fmt.Sprintf("%dms", h.LatencyMs))
+					}
+					if src := discoveredHubSourceLabel(h.Source); src != "" {
+						meta = append(meta, src)
+					}
+
+					var savedMatch *state.HubProfileView
+					if h.SavedHubID != "" {
+						for j := range st.SavedHubs {
+							if st.SavedHubs[j].ID == h.SavedHubID {
+								savedMatch = &st.SavedHubs[j]
+								break
+							}
+						}
+					}
+					sameSavedAddr := savedMatch != nil && sameHubEndpoint(savedMatch.Address, h.Address)
+
+					dotCol := p.Success
+					badgeText := "Online"
+					badgeInk := p.Tone(theme.ToneSuccess).Ink
+					if h.PairingMode {
+						dotCol = p.Warning
+						badgeText = "Pairing ready"
+						badgeInk = p.Tone(theme.ToneWarning).Ink
+					} else if sameSavedAddr {
+						badgeText = "Saved"
+					} else if savedMatch != nil {
+						badgeText = "New address"
+						badgeInk = p.Tone(theme.ToneInfo).Ink
+					}
+
+					selectHub := func() {
+						mygo.Haptics.Selection()
+						if sameSavedAddr && !h.PairingMode {
+							if inSheet {
+								s.HubPairSheetOpen = false
+								s.hubPairSheetSig.Set(false)
+							}
+							switchHub(st, s, h.SavedHubID)
+							return
+						}
+						s.HubURL = h.Address
+						s.HubName = nonEmpty(h.Name, h.Hostname)
+						s.HubConnectMode = 0
+						if s.hubURLSig != nil {
+							s.hubURLSig.Set(s.HubURL)
+						}
+						if s.hubNameSig != nil {
+							s.hubNameSig.Set(s.HubName)
+						}
+						if savedMatch != nil && !sameSavedAddr {
+							s.HubStatusMsg = "Found " + nonEmpty(h.Name, h.Address) + " at a new address — enter a pairing code or token to connect."
+						} else {
+							s.HubStatusMsg = "Selected " + nonEmpty(h.Name, h.Address) + " — enter its pairing code below."
+						}
+						s.HubStatusIsErr = false
+						s.touch()
+					}
+
+					GroupRow(rowKey, GroupRowSpec{
+						Leading:  func() { statusDot(dotCol) },
+						Title:    nonEmpty(h.Name, nonEmpty(h.Hostname, h.Address)),
+						Subtitle: strings.Join(meta, " · "),
+						Trailing: func() {
+							Label(MetaStrong, badgeText, badgeInk).Style(style.SingleLine(true), style.NoShrink(true))
+						},
+					}).OnClick(selectHub)
+				}
+
+				// Optional Tailscale API key row for scanning every machine on the
+				// tailnet remotely (including cellular/5G without LAN mDNS).
+				tsKeySub := "Scan all online tailnet machines over 5G with a Tailscale API key"
+				if s.HubDiscoverHasTSKey {
+					tsKeySub = "Tailscale API key saved in secure storage"
+				}
+				GroupRow(prefix+"-disc-tskey-toggle", GroupRowSpec{
+					Leading:  func() { IconTile("globe", nil) },
+					Title:    "Scan all Tailscale devices",
+					Subtitle: tsKeySub,
+					Chevron:  true,
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					s.HubTailscaleKeyOpen = !s.HubTailscaleKeyOpen
+					s.touch()
+				})
+			})
+
+			if s.HubDiscoverWarning != "" {
+				ui.Box().Style(style.Margin(8, 0, 0, 0)).Children(func() {
+					Notice(theme.ToneWarning, s.HubDiscoverWarning)
+				})
+			}
+		})
+	})
+
+	// Keep the Tailscale API key input mounted outside ui.Dynamic so typing
+	// never remounts the field or drops keyboard focus.
+	ui.Show(func() bool {
+		_ = s.track()
+		return s.HubTailscaleKeyOpen
+	}, func() {
+		ui.Box().Style(style.Width(style.Fill), style.Margin(8, 0, 0, 0)).Children(func() {
+			Group(func() {
+				ui.Column().Key(prefix+"-disc-tskey-box").
+					Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 14, ScreenMargin), style.Gap(10)).
+					Children(func() {
+						Field(prefix+"-disc-tskey-in", s.hubTSKeySig, FieldSpec{Label: "Tailscale API key"}).
+							Placeholder("tskey-api-…").
+							Capitalize(ui.CapitalizeNone).
+							Autocorrect(false).
+							Password(true).
+							Label("Tailscale API key")
+						ui.Dynamic(func() {
+							_ = s.track()
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+								Button(prefix+"-disc-tskey-save", ButtonSpec{
+									Variant:  ButtonTonal,
+									Compact:  true,
+									Label:    "Save & Scan",
+									Disabled: s.HubDiscoverBusy,
+								}).Style(style.Grow(1)).OnClick(func() {
+									key := strings.TrimSpace(s.HubTailscaleAPIKey)
+									if key == "" {
+										s.HubDiscoverWarning = "Enter a Tailscale API key (tskey-api-…)."
+										s.touch()
+										return
+									}
+									if err := disc.SetTailscaleAPIKey(key); err != nil {
+										s.HubDiscoverWarning = err.Error()
+										s.touch()
+										return
+									}
+									s.HubTailscaleAPIKey = ""
+									if s.hubTSKeySig != nil {
+										s.hubTSKeySig.Set("")
+									}
+									s.HubDiscoverHasTSKey = true
+									s.HubTailscaleKeyOpen = false
+									s.HubDiscoverWarning = ""
+									mygo.Haptics.Success()
+									startMobileHubDiscovery(st, s)
+								})
+								if s.HubDiscoverHasTSKey {
+									Button(prefix+"-disc-tskey-clear", ButtonSpec{
+										Variant:  ButtonGhost,
+										Compact:  true,
+										Tone:     theme.ToneDanger,
+										Label:    "Remove key",
+										Disabled: s.HubDiscoverBusy,
+									}).OnClick(func() {
+										if err := disc.SetTailscaleAPIKey(""); err != nil {
+											s.HubDiscoverWarning = err.Error()
+											mygo.Haptics.Error()
+											s.touch()
+											return
+										}
+										s.HubDiscoverHasTSKey = false
+										s.HubTailscaleKeyOpen = false
+										s.HubDiscoverWarning = ""
+										mygo.Haptics.Selection()
+										startMobileHubDiscovery(st, s)
+									})
+								}
+							})
+						})
+					})
 			})
 		})
 	})

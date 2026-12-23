@@ -183,16 +183,25 @@ type Shell struct {
 	SandboxBusy     map[string]bool
 
 	// Hub onboarding & pairing sheet form state.
-	HubConnectMode   int // 0=Pair with code, 1=URL + Token
-	HubURL           string
-	HubPairingCode   string
-	HubToken         string
-	HubTokenHeader   string
-	HubName          string
-	HubTokenRevealed bool
-	HubConnectBusy   bool
-	HubStatusMsg     string
-	HubStatusIsErr   bool
+	HubConnectMode      int // 0=Pair with code, 1=URL + Token
+	HubURL              string
+	HubPairingCode      string
+	HubToken            string
+	HubTokenHeader      string
+	HubName             string
+	HubTokenRevealed    bool
+	HubConnectBusy      bool
+	HubStatusMsg        string
+	HubStatusIsErr      bool
+	HubDiscoverFetched  bool
+	HubDiscoverBusy     bool
+	HubDiscoverTSActive bool
+	HubDiscoverTailnet  string
+	HubDiscoverHasTSKey bool
+	HubDiscoverWarning  string
+	DiscoveredHubs      []state.DiscoveredHubView
+	HubTailscaleKeyOpen bool
+	HubTailscaleAPIKey  string
 
 	// New sandbox sheet form state.
 	NewSandboxProvider protocol.SandboxProviderID
@@ -225,6 +234,7 @@ type Shell struct {
 	hubCodeSig           *ui.Signal[string]
 	hubTokenSig          *ui.Signal[string]
 	hubNameSig           *ui.Signal[string]
+	hubTSKeySig          *ui.Signal[string]
 	remotePathSig        *ui.Signal[string]
 	remoteProjNameSig    *ui.Signal[string]
 	cloneURLSig          *ui.Signal[string]
@@ -429,6 +439,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.hubNameSig == nil {
 		s.hubNameSig = ui.NewSignal(s.HubName)
 	}
+	if s.hubTSKeySig == nil {
+		s.hubTSKeySig = ui.NewSignal(s.HubTailscaleAPIKey)
+	}
 	if s.remotePathSig == nil {
 		s.remotePathSig = ui.NewSignal(s.RemotePathInput)
 	}
@@ -557,6 +570,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.hubCodeSig, s.HubPairingCode)
 	syncSig(s.hubTokenSig, s.HubToken)
 	syncSig(s.hubNameSig, s.HubName)
+	syncSig(s.hubTSKeySig, s.HubTailscaleAPIKey)
 	syncSig(s.remotePathSig, s.RemotePathInput)
 	syncSig(s.remoteProjNameSig, s.RemoteProjectName)
 	syncSig(s.cloneURLSig, s.CloneURLInput)
@@ -662,6 +676,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.hubCodeSig, &s.HubPairingCode)
 	watchStr(s.hubTokenSig, &s.HubToken)
 	watchStr(s.hubNameSig, &s.HubName)
+	watchStr(s.hubTSKeySig, &s.HubTailscaleAPIKey)
 	watchStr(s.remotePathSig, &s.RemotePathInput)
 	watchStr(s.remoteProjNameSig, &s.RemoteProjectName)
 	watchStr(s.cloneURLSig, &s.CloneURLInput)
@@ -1440,10 +1455,20 @@ func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.
 }
 
 func renderOnboarding(st *state.AppState, s *Shell) {
-	if !s.HubsFetched && st.Hubs != nil {
-		s.HubsFetched = true
-		st.RefreshHubs()
-	}
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainConnection)
+	}, func(_, _ uint64) {
+		if st == nil || st.Hubs == nil {
+			return
+		}
+		if !s.HubsFetched {
+			s.HubsFetched = true
+			st.RefreshHubs()
+		}
+		if !s.HubDiscoverFetched && !s.HubDiscoverBusy {
+			startMobileHubDiscovery(st, s)
+		}
+	})
 
 	const logo = 56
 	ui.Box().Key("mobile-onboarding-wrap").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -1466,6 +1491,7 @@ func renderOnboarding(st *state.AppState, s *Shell) {
 									Style(style.LineHeight(1.4), style.Margin(8, 0, 0, 0))
 							})
 
+							renderDiscoveredHubsSection(st, s, "onboard", false)
 							renderHubConnectForm(st, s, "onboard", false)
 
 							ui.Dynamic(func() {
@@ -1508,7 +1534,7 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 		})
 
 		Field(prefix+"-url", s.hubURLSig, FieldSpec{Label: "Hub URL"}).
-			Placeholder("https://vps.tailnet:3773").
+			Placeholder("praetor or https://host.ts.net:3773").
 			Keyboard(ui.KeyboardURL).
 			Capitalize(ui.CapitalizeNone).
 			Autocorrect(false)
