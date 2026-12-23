@@ -3010,7 +3010,7 @@ func (e *Engine) ensureSession(
 		skillsRoot:        runSkills.Root,
 		poolSignature:     poolSignature,
 		resumedFrom:       resumeID,
-		handoffNeeded:     resumeID == "",
+		handoffNeeded:     !isolated && resumeID == "",
 		session:           sess,
 		ctrl:              ctrl,
 		openItems:         make(map[string]*protocol.TurnItem),
