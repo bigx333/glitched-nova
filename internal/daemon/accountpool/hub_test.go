@@ -1164,7 +1164,7 @@ func TestLoadBalanceFailsOverAndRebindsSession(t *testing.T) {
 	f.now.Add(61_000)
 	now := f.now.Load()
 	f.setQuota(accounts[0].ID, func(q *protocol.PoolQuota) {
-		q.FamilyWeekly.Set(protocol.PoolFamilyFable, &protocol.PoolFamilyQuota{Utilization: f64(0.99), ResetAt: i64(now + 7*86400_000)})
+		q.FamilyWeekly.Set(protocol.PoolFamilyFable, &protocol.PoolFamilyQuota{Utilization: f64(1), Status: "rejected", ResetAt: i64(now + 7*86400_000)})
 	})
 	expect(fable, "sk-second")
 	expect(sonnet, "sk-first")
@@ -1213,7 +1213,7 @@ func TestLoadBalanceProvisionalBindingRebindsOnFamilyReject(t *testing.T) {
 
 	now := f.now.Load()
 	f.setQuota(accounts[1].ID, func(q *protocol.PoolQuota) {
-		q.FamilyWeekly.Set(protocol.PoolFamilySonnet, &protocol.PoolFamilyQuota{Utilization: f64(0.99), ResetAt: i64(now + 7*86400_000)})
+		q.FamilyWeekly.Set(protocol.PoolFamilySonnet, &protocol.PoolFamilyQuota{Utilization: f64(1), Status: "rejected", ResetAt: i64(now + 7*86400_000)})
 	})
 	if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn(sonnet, "fresh", ""), nil); got != "sk-third" {
 		t.Fatalf("turn 4 detour served by %s, want sk-third", got)

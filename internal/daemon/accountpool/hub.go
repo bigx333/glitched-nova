@@ -9,7 +9,9 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +33,8 @@ const (
 	affinityIdleTTLMS        = int64(65 * 60 * 1000) // outlives the 1h prompt cache
 	defaultMaxAffinity       = 4096
 	maxRequestBodyBytes      = 256 << 20
+	outageInitialDelayMS     = int64(2 * 1000)
+	outageMaxDelayMS         = int64(8 * 1000)
 	parentInFlightKey        = "parent"
 )
 
@@ -82,6 +86,19 @@ type refreshBackoff struct {
 	retryAt     int64
 	delayMS     int64
 	err         error
+}
+
+// refreshRejection remembers a refresh token the provider rejected, so the hub
+// never sends it again.
+type refreshRejection struct {
+	refreshToken string
+	err          error
+}
+
+// providerOutage delays requests to a provider that cannot be reached.
+type providerOutage struct {
+	retryAt int64
+	delayMS int64
 }
 
 type routingAttempt struct {
@@ -139,6 +156,8 @@ type Hub struct {
 	drainWaiters     []chan struct{}
 	flights          map[string]*secretFlight
 	backoffs         map[string]*refreshBackoff
+	rejections       map[string]refreshRejection
+	outages          map[protocol.PoolProvider]providerOutage
 	pacing           map[string]*pacingFlight
 	affinity         map[string]*list.Element
 	affinityOrder    *list.List
@@ -160,6 +179,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 		stopCtx:     stopCtx, stopCancel: stopCancel,
 		inFlight: map[string]int{}, upstreams: map[*upstreamCall]struct{}{},
 		flights: map[string]*secretFlight{}, backoffs: map[string]*refreshBackoff{},
+		rejections: map[string]refreshRejection{}, outages: map[protocol.PoolProvider]providerOutage{},
 		pacing: map[string]*pacingFlight{}, affinity: map[string]*list.Element{}, affinityOrder: list.New(),
 		active: map[protocol.PoolProvider]*activeAccount{}, usageRefreshes: map[string]chan struct{}{},
 		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{},
@@ -301,6 +321,7 @@ func (h *Hub) removeAccount(ctx context.Context, id string) (bool, error) {
 		_ = h.secrets.DeleteAccount(id)
 		h.mu.Lock()
 		delete(h.backoffs, id)
+		delete(h.rejections, id)
 		delete(h.pacing, id)
 		delete(h.lastUsageRefresh, id)
 		delete(h.lastPicked, id)
@@ -588,6 +609,19 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 		parentKey = affinityKey(provider, hostID, parsed.ParentAffinityID)
 	}
 
+	unreachable := func(retryAfterMS int64) {
+		writeAdapterError(w, adapter, failure{
+			status: http.StatusBadGateway, message: "Account Pooler could not reach " + adapter.upstreamName() + ".",
+			header: retryAfterHeader(strconv.FormatInt((retryAfterMS+999)/1000, 10)),
+		})
+	}
+	if slices.ContainsFunc(accounts, func(a protocol.PoolAccount) bool { return a.Enabled }) {
+		if wait := h.outageWait(provider); wait > 0 {
+			unreachable(wait)
+			return
+		}
+	}
+
 	attempted := map[string]bool{}
 	waited := map[string]bool{}
 	routing := &routingAttempt{}
@@ -707,9 +741,15 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 					h.markError(ctx, id, hdrErr.Error())
 					break attempt
 				}
+				if hostUnreachable(err) {
+					// Every account shares the host, so trying the others cannot help.
+					unreachable(h.recordOutage(provider))
+					return
+				}
 				fail = &failure{status: http.StatusBadGateway, message: "Account Pooler could not reach " + adapter.upstreamName() + "."}
 				break attempt
 			}
+			h.clearOutage(provider)
 			if r.Context().Err() != nil {
 				discardUpstream(up, false)
 				abort()
@@ -832,6 +872,48 @@ type headerError struct{ err error }
 
 func (e *headerError) Error() string { return e.err.Error() }
 
+// hostUnreachable reports a failure to connect at all: DNS, refused, timed
+// out, or no route. Connections that drop later are not included.
+func hostUnreachable(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
+}
+
+// outageWait returns how long requests to provider should still hold off.
+func (h *Hub) outageWait(provider protocol.PoolProvider) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return max(0, h.outages[provider].retryAt-h.now())
+}
+
+// recordOutage starts or extends provider's outage and returns the wait.
+// Requests that fail together count once.
+func (h *Hub) recordOutage(provider protocol.PoolProvider) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	o := h.outages[provider]
+	if o.retryAt <= now {
+		o.delayMS = min(outageMaxDelayMS, max(outageInitialDelayMS, o.delayMS*2))
+		o.retryAt = now + o.delayMS
+		h.outages[provider] = o
+	}
+	return o.retryAt - now
+}
+
+func (h *Hub) clearOutage(provider protocol.PoolProvider) {
+	h.mu.Lock()
+	delete(h.outages, provider)
+	h.mu.Unlock()
+}
+
+// forgetRejection lets the hub try id's refresh token again.
+func (h *Hub) forgetRejection(id string) {
+	h.mu.Lock()
+	delete(h.rejections, id)
+	h.mu.Unlock()
+}
+
 func (h *Hub) fetchUpstream(r *http.Request, routePath string, body []byte, account protocol.PoolAccount, secret AccountSecret, adapter providerAdapter) (*upstreamCall, error) {
 	cfg, err := h.store.GetPoolConfig(r.Context())
 	if err != nil {
@@ -883,7 +965,6 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 		return failure{status: http.StatusServiceUnavailable, message: "Account Pooler has no enabled account"}
 	}
 	now := h.now()
-	cfg, _ := h.store.GetPoolConfig(ctx)
 	var next *int64
 	for _, a := range accounts {
 		if !a.Enabled {
@@ -893,8 +974,8 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 		if q.Error != "" {
 			continue
 		}
-		reset := BlockingResetAt(q, family, cfg.SwitchThreshold, now)
-		if reset == nil && IsQuotaExhausted(q, family, cfg.SwitchThreshold, now) {
+		reset := BlockingResetAt(q, family, now)
+		if reset == nil && IsQuotaExhausted(q, family, now) {
 			continue
 		}
 		at := int64(0)
@@ -994,7 +1075,9 @@ func (h *Hub) selectAccount(
 	}
 	now := h.now()
 	threshold := cfg.SwitchThreshold
-	var available, eligible []*candidate
+	// usable accounts are the ones the provider still accepts. Those past the
+	// switch threshold only take new work once no account below it can.
+	var available, usable, included []*candidate
 	for _, a := range accounts {
 		if a.Provider != provider || !a.Enabled {
 			continue
@@ -1003,22 +1086,31 @@ func (h *Hub) selectAccount(
 		if !ok {
 			q = protocol.PoolQuota{AccountID: a.ID, PoolQuotaState: protocol.PoolQuotaState{LimitWindows: []protocol.PoolLimitWindow{}}}
 		}
-		if q.Error != "" || IsSharedQuotaExhausted(q, threshold, now) {
+		if q.Error != "" || IsQuotaExhausted(q, sharedQuota, now) {
 			continue
 		}
 		c := &candidate{account: a, quota: q}
 		available = append(available, c)
-		if !IsQuotaExhausted(q, family, threshold, now) {
-			eligible = append(eligible, c)
+		if IsQuotaExhausted(q, family, now) {
+			continue
+		}
+		usable = append(usable, c)
+		if !IsPastThreshold(q, family, threshold, now) {
+			included = append(included, c)
 		}
 	}
 	unattemptedID := func(id string) bool { return candidateIDs[id] && !attempted[id] }
-	var unattempted, candidates []*candidate
+	eligible := usable
+	if slices.ContainsFunc(included, func(c *candidate) bool {
+		return unattemptedID(c.account.ID) && (c.quota.HeldUntil == nil || *c.quota.HeldUntil <= now)
+	}) {
+		eligible = included
+	}
+	var candidates []*candidate
 	for _, c := range eligible {
 		if !unattemptedID(c.account.ID) {
 			continue
 		}
-		unattempted = append(unattempted, c)
 		if c.quota.HeldUntil == nil || *c.quota.HeldUntil <= now {
 			candidates = append(candidates, c)
 		}
@@ -1038,7 +1130,7 @@ func (h *Hub) selectAccount(
 		}
 		return &selection{candidate: *candidates[0], accept: func() {}}, nil
 	case protocol.PoolRoutingLoadBalance:
-		return h.selectLoadBalanced(ctx, family, key, now, available, eligible, candidates, attempted, unattemptedID, routing), nil
+		return h.selectLoadBalanced(ctx, family, key, now, available, usable, candidates, attempted, unattemptedID, routing), nil
 	}
 
 	h.mu.Lock()
@@ -1047,11 +1139,13 @@ func (h *Hub) selectAccount(
 	if binding != nil && now-binding.lastUsedAt < affinityIdleTTLMS {
 		boundID = binding.accountID
 	}
-	bound := findCandidate(eligible, boundID)
+	bound := findCandidate(usable, boundID)
 	var inherited *candidate
 	if bound == nil && parentKey != "" {
 		if parent := h.affinityGetLocked(parentKey); parent != nil && now-parent.lastUsedAt < affinityIdleTTLMS {
-			inherited = findCandidate(unattempted, parent.accountID)
+			if inherited = findCandidate(usable, parent.accountID); inherited != nil && !unattemptedID(inherited.account.ID) {
+				inherited = nil
+			}
 		}
 	}
 	active := h.active[provider]
@@ -1118,10 +1212,15 @@ func (h *Hub) selectAccount(
 	h.mu.Unlock()
 	h.deleteAffinityKeys(ctx, evicted)
 
-	familyDetour := func(id string) bool { return findCandidate(available, id) != nil && findCandidate(eligible, id) == nil }
-	rebind := key != "" && !(bindingConfirmed && familyDetour(boundID)) &&
+	// A request that only family's weekly window sends elsewhere must not move
+	// the pin (family refused there) or the cursor (family past the threshold).
+	familyRefused := bindingConfirmed && bound == nil && findCandidate(available, boundID) != nil
+	rebind := key != "" && !familyRefused &&
 		(bound == nil || bound.account.ID == selectedID || (binding == routing.binding && attempted[bound.account.ID]))
-	advance := !familyDetour(active.accountID) &&
+	activeQuota := findCandidate(available, active.accountID)
+	familyDetour := activeQuota != nil && !IsPastThreshold(activeQuota.quota, sharedQuota, threshold, now) &&
+		IsPastThreshold(activeQuota.quota, family, threshold, now)
+	advance := !familyDetour &&
 		(activeCand == nil || active.accountID == selectedID || (active == routing.active && attempted[active.accountID]))
 	persistCtx := context.WithoutCancel(ctx)
 	return &selection{
@@ -1154,7 +1253,7 @@ func (h *Hub) selectLoadBalanced(
 	family protocol.PoolModelFamily,
 	key string,
 	now int64,
-	available, eligible, candidates []*candidate,
+	available, usable, candidates []*candidate,
 	attempted map[string]bool,
 	unattemptedID func(string) bool,
 	routing *routingAttempt,
@@ -1165,7 +1264,7 @@ func (h *Hub) selectLoadBalanced(
 	if binding != nil && now-binding.lastUsedAt < affinityIdleTTLMS {
 		boundID = binding.accountID
 	}
-	bound := findCandidate(eligible, boundID)
+	bound := findCandidate(usable, boundID)
 	selected := bound
 	if bound == nil || !unattemptedID(bound.account.ID) {
 		selected = h.leastLoadedLocked(candidates, family, now)
@@ -1333,7 +1432,19 @@ func (h *Hub) runRefresh(account protocol.PoolAccount, adapter providerAdapter, 
 		flight.err = backoff.err
 		return
 	}
+	h.mu.Lock()
+	rejection, wasRejected := h.rejections[account.ID]
+	h.mu.Unlock()
+	if wasRejected && rejection.refreshToken == secret.RefreshToken && oauthDue(secret, force, now) {
+		if !force && stillValid {
+			flight.secret = secret
+		} else {
+			flight.err = rejection.err
+		}
+		return
+	}
 	next, refreshed, err := adapter.refreshSecret(ctx, secret, force)
+	refreshFailed := err != nil
 	if err == nil {
 		if refreshed {
 			h.secretMu.Lock()
@@ -1363,6 +1474,14 @@ func (h *Hub) runRefresh(account protocol.PoolAccount, adapter providerAdapter, 
 	defer h.mu.Unlock()
 	if !errors.As(err, &transient) || !secret.oauth() {
 		delete(h.backoffs, account.ID)
+		if refreshFailed && secret.oauth() {
+			h.rejections[account.ID] = refreshRejection{refreshToken: secret.RefreshToken, err: err}
+			if !force && stillValid {
+				// The access token still works; use it until it expires.
+				flight.secret = secret
+				return
+			}
+		}
 		flight.err = err
 		return
 	}
@@ -1419,44 +1538,47 @@ func (h *Hub) markAuthError(ctx context.Context, account protocol.PoolAccount, r
 }
 
 func (h *Hub) refreshUsage(ctx context.Context, id string, force bool) {
-	accounts, err := h.listAccounts(ctx)
-	if err != nil {
-		return
-	}
 	minInterval := usageRefreshIntervalMS
 	if force {
 		minInterval = 0
 	}
-	var wg sync.WaitGroup
-	for _, a := range accounts {
-		if !a.Enabled || a.Kind != protocol.PoolAccountKindOAuth || (id != "" && a.ID != id) {
-			continue
-		}
-		wg.Go(func() { h.refreshAccountUsage(ctx, a, minInterval) })
-	}
-	wg.Wait()
+	h.refreshUsageOf(ctx, minInterval, func(a protocol.PoolAccount) bool { return id == "" || a.ID == id })
 }
 
 func (h *Hub) refreshExhaustedUsage(ctx context.Context, candidateIDs, attempted map[string]bool, family protocol.PoolModelFamily) {
+	now := h.now()
+	h.refreshUsageOf(ctx, exhaustedUsageIntervalMS, func(a protocol.PoolAccount) bool {
+		if !candidateIDs[a.ID] || attempted[a.ID] {
+			return false
+		}
+		q := h.quota(ctx, a.ID)
+		return q.Error == "" && IsQuotaExhausted(q, family, now)
+	})
+}
+
+// refreshUsageOf checks the matching accounts one at a time per provider:
+// a burst of usage checks gets rate limited.
+func (h *Hub) refreshUsageOf(ctx context.Context, minIntervalMS int64, match func(protocol.PoolAccount) bool) {
 	accounts, err := h.listAccounts(ctx)
 	if err != nil {
 		return
 	}
-	cfg, err := h.store.GetPoolConfig(ctx)
-	if err != nil {
-		return
-	}
-	now := h.now()
-	var wg sync.WaitGroup
+	byProvider := map[protocol.PoolProvider][]protocol.PoolAccount{}
 	for _, a := range accounts {
-		if !candidateIDs[a.ID] || attempted[a.ID] || !a.Enabled || a.Kind != protocol.PoolAccountKindOAuth {
-			continue
+		if a.Enabled && a.Kind == protocol.PoolAccountKindOAuth && match(a) {
+			byProvider[a.Provider] = append(byProvider[a.Provider], a)
 		}
-		q := h.quota(ctx, a.ID)
-		if q.Error != "" || !IsQuotaExhausted(q, family, cfg.SwitchThreshold, now) {
-			continue
-		}
-		wg.Go(func() { h.refreshAccountUsage(ctx, a, exhaustedUsageIntervalMS) })
+	}
+	var wg sync.WaitGroup
+	for _, group := range byProvider {
+		wg.Go(func() {
+			for _, a := range group {
+				if ctx.Err() != nil {
+					return
+				}
+				h.refreshAccountUsage(ctx, a, minIntervalMS)
+			}
+		})
 	}
 	wg.Wait()
 }

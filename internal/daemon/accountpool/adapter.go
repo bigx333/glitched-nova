@@ -87,10 +87,11 @@ func fetchOAuthRefresh(ctx context.Context, client *http.Client, target string, 
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg := fmt.Sprintf("OAuth refresh failed with HTTP %d.", resp.StatusCode)
-		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			return nil, &transientRefreshError{msg: msg, retryAfterMS: RetryAfterMS(resp.Header.Get("Retry-After"), nowMS)}
+		// Only these mean the refresh token itself was rejected.
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
+			return nil, errors.New(msg)
 		}
-		return nil, errors.New(msg)
+		return nil, &transientRefreshError{msg: msg, retryAfterMS: RetryAfterMS(resp.Header.Get("Retry-After"), nowMS)}
 	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

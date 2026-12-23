@@ -3,7 +3,6 @@ package accountpool
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -69,7 +68,7 @@ func (a *claudeAdapter) refreshSecret(ctx context.Context, secret AccountSecret,
 		ExpiresAt    *float64 `json:"expires_at"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.AccessToken == "" {
-		return secret, false, errors.New("OAuth refresh returned an invalid response.")
+		return secret, false, &transientRefreshError{msg: "OAuth refresh returned an invalid response."}
 	}
 	now = a.now()
 	expires := float64(now + 60*60*1000)

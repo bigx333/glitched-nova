@@ -75,7 +75,7 @@ func (a *codexAdapter) refreshSecret(ctx context.Context, secret AccountSecret, 
 		IDToken      string `json:"id_token"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.AccessToken == "" {
-		return secret, false, errors.New("OAuth refresh returned an invalid response.")
+		return secret, false, &transientRefreshError{msg: "OAuth refresh returned an invalid response."}
 	}
 	return AccountSecret{
 		Kind: protocol.PoolAccountKindOAuth, AccessToken: p.AccessToken,

@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -571,62 +572,63 @@ func QuotaFromCodexUsage(prev protocol.PoolQuota, payload []byte, nowMS int64) (
 	return q, plan, true
 }
 
-func activeWindow(util *float64, status string, resetAt *int64, threshold float64, nowMS int64) bool {
-	if resetAt != nil && *resetAt <= nowMS {
+// refusedWindow reports whether the provider refuses requests in this window.
+// Utilization only decides when the provider sent no status.
+func refusedWindow(q protocol.PoolFamilyQuota, nowMS int64) bool {
+	if q.ResetAt != nil && *q.ResetAt <= nowMS {
 		return false
 	}
-	return strings.EqualFold(status, "rejected") || (util != nil && *util >= threshold)
+	if q.Status != "" {
+		return strings.EqualFold(q.Status, "rejected")
+	}
+	return q.Utilization != nil && *q.Utilization >= 1
 }
 
-func activeFamily(q *protocol.PoolFamilyQuota, threshold float64, nowMS int64) bool {
-	return q != nil && activeWindow(q.Utilization, q.Status, q.ResetAt, threshold, nowMS)
-}
+// sharedQuota selects only the windows every model draws from.
+const sharedQuota protocol.PoolModelFamily = ""
 
-// IsSharedQuotaExhausted reports whether any window every model draws from
-// is at or over threshold.
-func IsSharedQuotaExhausted(q protocol.PoolQuota, threshold float64, nowMS int64) bool {
-	if activeWindow(q.FiveHourUtilization, q.FiveHourStatus, q.FiveHourResetAt, threshold, nowMS) ||
-		activeWindow(q.SevenDayUtilization, q.SevenDayStatus, q.SevenDayResetAt, threshold, nowMS) {
-		return true
+// quotaWindows lists the shared windows plus family's weekly window.
+func quotaWindows(q protocol.PoolQuota, family protocol.PoolModelFamily) []protocol.PoolFamilyQuota {
+	out := []protocol.PoolFamilyQuota{
+		{Utilization: q.FiveHourUtilization, Status: q.FiveHourStatus, ResetAt: q.FiveHourResetAt},
+		{Utilization: q.SevenDayUtilization, Status: q.SevenDayStatus, ResetAt: q.SevenDayResetAt},
 	}
 	for _, w := range q.LimitWindows {
-		if activeWindow(w.Utilization, w.Status, w.ResetAt, threshold, nowMS) {
-			return true
-		}
-	}
-	return false
-}
-
-// IsQuotaExhausted adds family's weekly window to the shared check.
-func IsQuotaExhausted(q protocol.PoolQuota, family protocol.PoolModelFamily, threshold float64, nowMS int64) bool {
-	return IsSharedQuotaExhausted(q, threshold, nowMS) || activeFamily(q.FamilyWeekly.Get(family), threshold, nowMS)
-}
-
-// BlockingResetAt returns when the last exhausted window resets, or nil when
-// none is exhausted or one has no known reset.
-func BlockingResetAt(q protocol.PoolQuota, family protocol.PoolModelFamily, threshold float64, nowMS int64) *int64 {
-	var latest *int64
-	unknown := false
-	include := func(util *float64, status string, reset *int64) {
-		if !activeWindow(util, status, reset, threshold, nowMS) {
-			return
-		}
-		if reset == nil {
-			unknown = true
-		} else if latest == nil || *reset > *latest {
-			latest = i64(*reset)
-		}
-	}
-	include(q.FiveHourUtilization, q.FiveHourStatus, q.FiveHourResetAt)
-	include(q.SevenDayUtilization, q.SevenDayStatus, q.SevenDayResetAt)
-	for _, w := range q.LimitWindows {
-		include(w.Utilization, w.Status, w.ResetAt)
+		out = append(out, w.PoolFamilyQuota)
 	}
 	if fq := q.FamilyWeekly.Get(family); fq != nil {
-		include(fq.Utilization, fq.Status, fq.ResetAt)
+		out = append(out, *fq)
 	}
-	if unknown {
-		return nil
+	return out
+}
+
+// IsQuotaExhausted reports whether the provider refuses family.
+func IsQuotaExhausted(q protocol.PoolQuota, family protocol.PoolModelFamily, nowMS int64) bool {
+	return slices.ContainsFunc(quotaWindows(q, family), func(w protocol.PoolFamilyQuota) bool { return refusedWindow(w, nowMS) })
+}
+
+// IsPastThreshold reports whether other accounts should be preferred over
+// this one for family. The provider may still accept it.
+func IsPastThreshold(q protocol.PoolQuota, family protocol.PoolModelFamily, threshold float64, nowMS int64) bool {
+	return slices.ContainsFunc(quotaWindows(q, family), func(w protocol.PoolFamilyQuota) bool {
+		return refusedWindow(w, nowMS) || (w.Utilization != nil && *w.Utilization >= threshold && (w.ResetAt == nil || *w.ResetAt > nowMS))
+	})
+}
+
+// BlockingResetAt returns when the last refused window resets, or nil when
+// none is refused or one has no known reset.
+func BlockingResetAt(q protocol.PoolQuota, family protocol.PoolModelFamily, nowMS int64) *int64 {
+	var latest *int64
+	for _, w := range quotaWindows(q, family) {
+		if !refusedWindow(w, nowMS) {
+			continue
+		}
+		if w.ResetAt == nil {
+			return nil
+		}
+		if latest == nil || *w.ResetAt > *latest {
+			latest = i64(*w.ResetAt)
+		}
 	}
 	return latest
 }
@@ -670,7 +672,7 @@ func EffectiveUtilization(q protocol.PoolQuota, family protocol.PoolModelFamily,
 }
 
 // AccountStatus derives the router's view of one account.
-func AccountStatus(a protocol.PoolAccount, q protocol.PoolQuota, threshold float64, nowMS int64) protocol.PoolAccountStatus {
+func AccountStatus(a protocol.PoolAccount, q protocol.PoolQuota, nowMS int64) protocol.PoolAccountStatus {
 	switch {
 	case !a.Enabled:
 		return protocol.PoolStatusDisabled
@@ -678,7 +680,7 @@ func AccountStatus(a protocol.PoolAccount, q protocol.PoolQuota, threshold float
 		return protocol.PoolStatusError
 	case q.HeldUntil != nil && *q.HeldUntil > nowMS:
 		return protocol.PoolStatusHeld
-	case IsSharedQuotaExhausted(q, threshold, nowMS):
+	case IsQuotaExhausted(q, sharedQuota, nowMS):
 		return protocol.PoolStatusExhausted
 	}
 	return protocol.PoolStatusReady
