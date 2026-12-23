@@ -678,6 +678,12 @@ func renderPaneTab(
 			st.FocusPaneTab(threadID, leafID, t.ID)
 		})
 
+	ui.Watch(isSelected.Get, func(sel, _ bool) {
+		if sel {
+			tabEl.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
+	})
+
 	closeTab := func() {
 		st.ClosePaneTab(threadID, leafID, t.ID)
 	}
