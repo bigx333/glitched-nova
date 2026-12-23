@@ -1,12 +1,43 @@
 package theme
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestWorkingGlowFollowsDraftEdits(t *testing.T) {
+	draft := ui.NewSignal("restored")
+	tt := ui.NewTester(func() {
+		card := ui.Box().Style(s.Width(200), s.Height(80))
+		WorkingGlow(card, false, 12, s.Color{}, draft.Get)
+	}, 200, 80)
+	rest := tt.Image().Pix
+	tt.Advance(64 * time.Millisecond)
+	if tt.FrameRequested() || !bytes.Equal(rest, tt.Image().Pix) {
+		t.Fatal("restoring a draft triggered a pulse")
+	}
+
+	draft.Set("restored!")
+	tt.Advance(64 * time.Millisecond)
+	if bytes.Equal(rest, tt.Image().Pix) {
+		t.Fatal("first edit did not light the composer")
+	}
+	tt.Advance(rippleDuration)
+	if tt.FrameRequested() || !bytes.Equal(rest, tt.Image().Pix) {
+		t.Fatal("composer glow did not settle after the last edit")
+	}
+
+	tt.SetReduceMotion(true)
+	draft.Set("restored")
+	tt.Advance(64 * time.Millisecond)
+	if tt.FrameRequested() || !bytes.Equal(rest, tt.Image().Pix) {
+		t.Fatal("draft edit animated with reduced motion")
+	}
+}
 
 // TestWorkingGlowTurnsWithoutRebuildingView guards #87: the running glow must
 // animate by repainting, not by rebuilding the whole window every frame.
