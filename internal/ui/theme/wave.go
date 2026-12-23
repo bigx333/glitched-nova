@@ -35,36 +35,86 @@ func spectralInk(cols [5]s.Color, x float32) s.Color {
 	return cols[i].Mix(cols[i+1], at-float32(i))
 }
 
-// Group a burst of keystrokes into one event. Let the front leave the
-// view before starting the next one, even during continuous typing.
-type editPulse struct{ start time.Time }
+// By halfway the centre is clear for another edit. Keep the outgoing
+// ripple alive so it can fade at the edges without snapping back.
+const rippleDuration = 680 * time.Millisecond
+
+type ripple struct {
+	start    time.Time
+	strength float32
+}
+
+type editPulse struct {
+	lastEdit time.Time
+	ripples  [2]ripple // newest first
+}
 
 func (p *editPulse) observe(el ui.Element, edits func() string, wake func(time.Time)) {
 	if edits == nil {
 		return
 	}
 	c := ui.Current()
-	ui.Watch(edits, func(next, prev string) {
-		if next == prev || c.Preferences().ReduceMotion {
+	initial := true
+	ui.Watch(edits, func(_, _ string) {
+		if initial { // A restored draft isn't a keystroke.
+			initial = false
+			return
+		}
+		if c.Preferences().ReduceMotion {
 			return
 		}
 		now := c.Now()
 		if wake != nil {
 			wake(now)
 		}
-		if p.start.IsZero() || now.Sub(p.start) >= time.Second {
-			p.start = now
+		if p.trigger(now) {
 			el.Repaint()
 		}
 	})
 }
 
-func (p editPulse) at(now time.Time) (age, amplitude float32) {
-	if p.start.IsZero() {
-		return 1, 0
+func (p *editPulse) trigger(now time.Time) bool {
+	gap := now.Sub(p.lastEdit)
+	p.lastEdit = now
+	if now.Sub(p.ripples[0].start) < rippleDuration/2 {
+		return false
 	}
-	age = min(1, max(0, float32(now.Sub(p.start).Seconds())))
-	return age, fxSmoothstep(0, 0.09, age) * (1 - fxSmoothstep(0.09, 1, age))
+	// Give a new phrase a clear accent. Steady typing gets softer echoes.
+	strength := 0.5 + 0.5*fxSmoothstep(0.12, 0.36, float32(gap.Seconds()))
+	p.ripples[1] = p.ripples[0]
+	p.ripples[0] = ripple{start: now, strength: strength}
+	return true
+}
+
+// Resolve the timing once per frame, shared by the ribbon and composer.
+type pulseFrame struct {
+	active    bool
+	radius    [2]float32
+	amplitude [2]float32
+}
+
+func (p *editPulse) at(now time.Time) (frame pulseFrame) {
+	for i, r := range p.ripples {
+		elapsed := now.Sub(r.start)
+		if r.start.IsZero() || elapsed >= rippleDuration {
+			break
+		}
+		t := max(0, float32(elapsed)/float32(rippleDuration))
+		frame.active = true
+		// A quick lift, then a gentle deceleration as the light disperses.
+		frame.radius[i] = t * (0.66 - 0.12*t)
+		frame.amplitude[i] = r.strength * fxSmoothstep(0, 0.09, t) * (1 - fxSmoothstep(0.09, 1, t))
+	}
+	return frame
+}
+
+func (f pulseFrame) light(distance, widthSquared float32) float32 {
+	var light float32
+	for i, amplitude := range f.amplitude {
+		d := distance - f.radius[i]
+		light += (1 - light) * amplitude * (1 - fxSmoothstep(0, widthSquared, d*d))
+	}
+	return light
 }
 
 // A single sheet of samples in perspective. Time, the last edit and the
@@ -118,10 +168,11 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 	dt := min(max(now.Sub(w.last).Seconds(), 0), 0.06)
 	w.last = now
 	elapsed := float32(now.Sub(w.wake).Seconds())
-	age, wake := w.edit.at(now)
+	var pulse pulseFrame
 	if pt.ReduceMotion() {
-		w.phase, w.pressure, wake = 0, 0, 0
+		w.phase, w.pressure = 0, 0
 	} else {
+		pulse = w.edit.at(now)
 		w.phase += dt * 0.58
 		want := float32(0)
 		if w.over {
@@ -131,7 +182,7 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 		w.pressure += (want - w.pressure) * ease
 		w.pointer.X += (w.target.X - w.pointer.X) * ease
 		w.pointer.Y += (w.target.Y - w.pointer.Y) * ease
-		if (w.pressure > 0.003 && w.pressure < 0.997) || age < 1 || (w.over && elapsed < 0.6) {
+		if (w.pressure > 0.003 && w.pressure < 0.997) || pulse.active || (w.over && elapsed < 0.6) {
 			pt.AnimationFrameRate(60)
 		} else {
 			pt.AnimationFrameRate(30)
@@ -140,7 +191,7 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 
 	pal := pt.Theme()
 	colors := spectrum(pal.Dark, pal.Accent)
-	w.sample(r, colors, age, wake, pal.Dark)
+	w.sample(r, colors, pulse, pal.Dark)
 	w.bloom(pt, r, colors, pal.Dark)
 	w.axis(pt, r, colors)
 	if pt.Accelerated() {
@@ -155,7 +206,7 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 // Sample in depth order. Parts of a fold seen edge-on gather light just
 // from the increase in density. Varying the phase across the depth of the
 // sheet lets the folds open and close without the points changing places.
-func (w *wave) sample(r ui.Rect, colors [5]s.Color, age, wake float32, dark bool) {
+func (w *wave) sample(r ui.Rect, colors [5]s.Color, pulse pulseFrame, dark bool) {
 	d := &w.dots
 	d.Rects, d.Data, d.Stride = d.Rects[:0], d.Data[:0], 4
 	t := w.phase
@@ -187,11 +238,10 @@ func (w *wave) sample(r ui.Rect, colors [5]s.Color, age, wake float32, dark bool
 				py += dy * light * (0.15 + 0.2*depth)
 				px += dx * light * 0.08
 			}
-			if wake > 0 {
-				dist := float32(math.Abs(x-0.5)) - age*0.6
-				pulse := wake * (1 - fxSmoothstep(0, 0.025, dist*dist))
-				py -= pulse * r.H * 0.07 * depth
-				light += pulse * 0.65
+			if pulse.active {
+				lift := pulse.light(float32(math.Abs(x-0.5)), 0.025)
+				py -= lift * r.H * 0.07 * depth
+				light += lift * 0.65
 			}
 			if j == nz/2 && i%spacing == 0 {
 				w.highlights = append(w.highlights, ui.Point{X: px, Y: py})

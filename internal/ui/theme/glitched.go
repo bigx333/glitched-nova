@@ -138,19 +138,20 @@ func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, acc
 		if len(draft) > 0 {
 			pt.FillGradient(r, ui.LinearGradient{Angle: 180, From: hue.Alpha(0.049), To: hue.Alpha(0), Start: 0.21, End: 0.78}, radius)
 		}
-		var wave, age float32
+		var frame pulseFrame
 		var phase float64
 		if !pt.ReduceMotion() {
-			age, wave = pulse.at(pt.Now())
+			frame = pulse.at(pt.Now())
 			phase = float64(pt.Now().UnixMilli()%4200) * (2 * math.Pi / 4200)
 			if active.Peek() {
-				if age < 1 {
+				if frame.active {
 					pt.AnimationFrameRate(60)
 				} else if amount > 0.001 {
 					pt.AnimationFrame()
 				}
 			}
 		}
+		wave := max(frame.amplitude[0], frame.amplitude[1])
 		if amount+wave < 0.001 {
 			return
 		}
@@ -159,8 +160,7 @@ func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, acc
 		for i := range stops {
 			x := float32(i) / float32(len(stops)-1)
 			ridge := float32(0.5 + 0.5*math.Sin(float64(x)*6.28-phase))
-			d := float32(math.Abs(float64(x-0.5))) - age*0.66
-			light := wave * (1 - fxSmoothstep(0, 0.05, d*d))
+			light := frame.light(float32(math.Abs(float64(x-0.5))), 0.05)
 			ink := spectralInk(colors, x*0.78+0.06+0.16*ridge)
 			if p.Dark {
 				ink = ink.Mix(s.RGB(255, 255, 255), 0.23*ridge*ridge+0.14*light)

@@ -13,12 +13,53 @@ func TestWaveProgramAndBounds(t *testing.T) {
 	if _, err := shader.Compile("package main\n" + waveSource); err != nil {
 		t.Fatal(err)
 	}
+	var pulse editPulse
+	start := time.Unix(1, 0)
+	pulse.trigger(start)
+	frame := pulse.at(start.Add(250 * time.Millisecond))
 	for _, size := range []ui.Rect{{W: 320, H: 80}, {W: 960, H: 200}, {W: 3840, H: 900}} {
 		w := wave{}
-		w.sample(size, spectrum(true, DefaultDarkAccent), 0.4, 0.5, true)
+		w.sample(size, spectrum(true, DefaultDarkAccent), frame, true)
 		if len(w.dots.Rects) == 0 || len(w.dots.Rects) > shader.MaxInstances || len(w.dots.Data) != 4*len(w.dots.Rects) {
 			t.Fatalf("invalid sample count at %v", size)
 		}
+	}
+}
+
+func TestEditPulseFollowsTyping(t *testing.T) {
+	var pulse editPulse
+	start := time.Unix(1, 0)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	centre := func(ms int) float32 { return pulse.at(at(ms)).light(0, 0.025) }
+
+	pulse.trigger(start)
+	if !pulse.at(start).active || centre(0) != 0 || centre(64) < 0.9 {
+		t.Fatal("first edit should request frames and brighten quickly from rest")
+	}
+	for _, ms := range []int{90, 180, 270} {
+		if pulse.trigger(at(ms)) {
+			t.Fatalf("edit at %dms restarted the ripple mid-sweep", ms)
+		}
+	}
+	if centre(270) != 0 {
+		t.Fatal("rapid edits pinned the ripple to the centre")
+	}
+
+	// The next edit can light the centre while the first ripple travels out.
+	outgoing := pulse.at(at(424)).light(0.36, 0.025)
+	pulse.trigger(at(360))
+	if got := pulse.at(at(424)).light(0.36, 0.025); outgoing == 0 || got != outgoing {
+		t.Fatalf("second edit changed the outgoing ripple from %v to %v", outgoing, got)
+	}
+	if echo := centre(424); echo < 0.3 || echo > 0.7 {
+		t.Fatalf("expected a softer echo during continuous typing, got %v", echo)
+	}
+	pulse.trigger(at(800))
+	if centre(864) < 0.9 {
+		t.Fatal("typing after a pause should restore the full pulse")
+	}
+	if pulse.at(at(800).Add(rippleDuration)).active {
+		t.Fatal("pulse kept requesting frames after typing stopped")
 	}
 }
 
