@@ -410,6 +410,9 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"automation_update",
 		"automation_trigger",
 		"memory_supersede",
+		"pr_autopilot_status",
+		"pr_autopilot_set",
+		"pr_autopilot_trigger",
 		"reply_actions",
 		"host_list",
 		"sandbox_providers",
@@ -429,8 +432,8 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"provider_capabilities",
 		"pool_status",
 	}
-	if len(expectedTools) != 67 {
-		t.Fatalf("expectedTools count = %d, want 67", len(expectedTools))
+	if len(expectedTools) != 70 {
+		t.Fatalf("expectedTools count = %d, want 70", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {

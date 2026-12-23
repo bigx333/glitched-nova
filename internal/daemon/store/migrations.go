@@ -920,6 +920,27 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 13,
+		Name:    "pr_autopilot",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS pr_autopilot (
+				thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+				project_id TEXT NOT NULL, enabled INTEGER NOT NULL,
+				repo_full_name TEXT NOT NULL, pr_number INTEGER NOT NULL, pr_url TEXT NOT NULL,
+				head_sha TEXT NOT NULL, head_branch TEXT NOT NULL,
+				readiness_status TEXT NOT NULL, readiness_reason TEXT NOT NULL,
+				needs_user INTEGER NOT NULL, pending_wake INTEGER NOT NULL, wake_generation INTEGER NOT NULL,
+				handled_wake_keys_json TEXT NOT NULL, feedback_cursor TEXT NOT NULL,
+				turns_on_head INTEGER NOT NULL, turns_head_sha TEXT NOT NULL, automatic_turns INTEGER NOT NULL,
+				automatic_run_id TEXT NOT NULL, stopped_run_id TEXT NOT NULL,
+				review_head_sha TEXT NOT NULL, review_status TEXT NOT NULL, review_attempts INTEGER NOT NULL,
+				review_findings_json TEXT NOT NULL, review_updated_at INTEGER NOT NULL, auto_review_enabled INTEGER NOT NULL,
+				mergeability_rechecks INTEGER NOT NULL, last_error TEXT NOT NULL, updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_pr_autopilot_enabled ON pr_autopilot(enabled, project_id)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

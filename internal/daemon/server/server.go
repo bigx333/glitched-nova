@@ -185,6 +185,7 @@ type Server struct {
 
 	engine    *orchestrator.Engine
 	scheduler *orchestrator.Scheduler
+	autopilot *orchestrator.PRAutopilot
 	pool      *accountpool.Service
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
@@ -427,6 +428,11 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	sched := orchestrator.NewScheduler(st, engine)
+	autopilot := orchestrator.NewPRAutopilot(engine, orchestrator.PRAutopilotConfig{
+		Observer:  pullsClient,
+		Publisher: orchestrator.PRGitPublisher{Runner: gitRunner},
+		Reviewer:  orchestrator.PRReviewAgent{Engine: engine, Runner: gitRunner, PullsClient: pullsClient},
+	})
 
 	sbReg := cfg.Sandboxes
 	if sbReg == nil {
@@ -468,6 +474,7 @@ func New(cfg Config) (*Server, error) {
 		hostSecrets:              hostSec,
 		engine:                   engine,
 		scheduler:                sched,
+		autopilot:                autopilot,
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]remoteThreadMeta),
 		remoteProjects:           make(map[string]string),
@@ -798,6 +805,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
 	_ = s.scheduler.Start(ctx)
+	s.autopilot.Start(bgCtx)
 
 	// Background skills auto-updater (initial check after 30s, then every 6h).
 	s.serveWG.Add(1)
@@ -925,6 +933,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		defer cancel()
 	}
 
+	s.autopilot.Stop()
 	_ = s.scheduler.Stop(ctx)
 	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
 		s.sandboxes.BoatOAuth().CancelFlow()

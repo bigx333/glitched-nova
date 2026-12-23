@@ -38,6 +38,7 @@ const (
 	TableIssueLabels      = "issue_labels"
 	TableIssueComments    = "issue_comments"
 	TableIssueRelations   = "issue_relations"
+	TablePRAutopilot      = "pr_autopilot"
 	TablePullRequests     = "pull_requests"
 	TablePullChecks       = "pull_checks"
 	TablePullComments     = "pull_comments"

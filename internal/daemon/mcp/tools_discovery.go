@@ -134,10 +134,13 @@ var toolCategories = map[string][]string{
 	"subagent_stop":   {"subagent"},
 
 	// Pull requests & Git
-	"artifact_list":      {"threads", "pulls", "visuals"},
-	"artifact_save":      {"threads", "visuals"},
-	"artifact_attach_pr": {"threads", "pulls"},
-	"pr_list":     {"pulls", "git"},
+	"artifact_list":        {"threads", "pulls", "visuals"},
+	"artifact_save":        {"threads", "visuals"},
+	"artifact_attach_pr":   {"threads", "pulls"},
+	"pr_autopilot_status":  {"pulls", "git"},
+	"pr_autopilot_set":     {"pulls", "git"},
+	"pr_autopilot_trigger": {"pulls", "git"},
+	"pr_list":              {"pulls", "git"},
 	"pr_overview": {"pulls", "git"},
 	"pr_checks":   {"pulls", "git"},
 	"pr_comments": {"pulls", "git"},

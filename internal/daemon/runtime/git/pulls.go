@@ -101,6 +101,10 @@ func (c *PullsClient) runGH(ctx context.Context, repoPath string, args ...string
 }
 
 func (c *PullsClient) runGHWithEnv(ctx context.Context, repoPath string, extraEnv map[string]string, args ...string) ([]byte, error) {
+	return c.runGHInput(ctx, repoPath, extraEnv, nil, args...)
+}
+
+func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv map[string]string, input []byte, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -109,6 +113,9 @@ func (c *PullsClient) runGHWithEnv(ctx context.Context, repoPath string, extraEn
 		return nil, ErrGHNotFound
 	}
 	cmd := exec.CommandContext(ctx, binPath, args...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	if repoPath != "" {
 		cmd.Dir = repoPath
 	}
