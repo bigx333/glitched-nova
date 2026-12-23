@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	mobileHubKeychainService = "glitched-nova.hub"
-	mobileDisableKeychainEnv = "NOVA_DISABLE_KEYCHAIN"
-	mobileLocalHubErrMsg     = "Mobile connects to a remote Mac or VPS hub."
+	mobileHubKeychainService      = "glitched-nova.hub"
+	mobileDisableKeychainEnv      = "NOVA_DISABLE_KEYCHAIN"
+	mobileLocalHubErrMsg          = "Mobile connects to a remote Mac or VPS hub."
+	mobileTailscaleAPIKeySecretID = "__tailscale_api_key__"
 )
 
 // mobileHubSecretStore stores remote hub tokens in Android Keystore / iOS
@@ -110,44 +111,119 @@ func (s *mobileHubSecretStore) Delete(hubID string) error {
 	return nil
 }
 
+// strictNativeSecretStore stores high-value keys (such as a Tailscale API key)
+// strictly in Android Keystore / iOS Keychain via mygo.Secrets without ever
+// falling back to a plaintext JSON file on disk.
+type strictNativeSecretStore struct {
+	svc mygo.SecretsModule
+}
+
+var _ client.HubSecretStore = (*strictNativeSecretStore)(nil)
+
+func (s *strictNativeSecretStore) Get(key string) (string, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", os.ErrNotExist
+	}
+	raw, err := s.svc.Get(key)
+	if err != nil {
+		if errors.Is(err, mygo.ErrSecretNotFound) {
+			return "", os.ErrNotExist
+		}
+		return "", fmt.Errorf("secure storage unavailable: %w", err)
+	}
+	tok := strings.TrimSpace(string(raw))
+	if tok == "" {
+		return "", os.ErrNotExist
+	}
+	return tok, nil
+}
+
+func (s *strictNativeSecretStore) Set(key, token string) error {
+	key = strings.TrimSpace(key)
+	token = strings.TrimSpace(token)
+	if key == "" {
+		return errors.New("secret key is required")
+	}
+	if token == "" {
+		return s.Delete(key)
+	}
+	if err := s.svc.Set(key, []byte(token)); err != nil {
+		return fmt.Errorf("secure storage unavailable: %w", err)
+	}
+	return nil
+}
+
+func (s *strictNativeSecretStore) Delete(key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	if err := s.svc.Delete(key); err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+		return fmt.Errorf("remove from secure storage: %w", err)
+	}
+	return nil
+}
+
 // MobileHubManagerOptions configures a MobileHubManager.
 type MobileHubManagerOptions struct {
-	DataDir       string
-	Store         *client.HubStore
-	Backend       *clientBackend
-	State         *state.AppState
-	HTTPClient    *http.Client
-	AllowKeychain bool
+	DataDir          string
+	Store            *client.HubStore
+	Secrets          client.HubSecretStore
+	TailscaleSecrets client.HubSecretStore
+	Backend          *clientBackend
+	State            *state.AppState
+	HTTPClient       *http.Client
+	AllowKeychain    bool
+	DiscoverHook     func(client.HubDiscoverOptions) client.HubDiscoverOptions
 }
 
-// MobileHubManager implements state.HubController for Android and iOS clients.
-// It connects exclusively to remote Mac or VPS novad hubs over HTTP/WS and
-// never imports, spawns, or manages a local daemon.
+// MobileHubManager implements state.HubController and state.HubDiscoverer for
+// Android and iOS clients. It connects exclusively to remote Mac or VPS novad
+// hubs over HTTP/WS and never imports, spawns, or manages a local daemon.
 type MobileHubManager struct {
-	dataDir    string
-	store      *client.HubStore
-	backend    *clientBackend
-	state      *state.AppState
-	httpClient *http.Client
+	dataDir      string
+	store        *client.HubStore
+	secrets      client.HubSecretStore
+	tsSecrets    client.HubSecretStore
+	backend      *clientBackend
+	state        *state.AppState
+	httpClient   *http.Client
+	discoverHook func(client.HubDiscoverOptions) client.HubDiscoverOptions
 
-	opMu       sync.Mutex
-	connMu     sync.Mutex
-	parentCtx  context.Context
-	connCancel context.CancelFunc
-	streamDone chan struct{}
-	activeCli  *client.Client
+	opMu        sync.Mutex
+	connMu      sync.Mutex
+	parentCtx   context.Context
+	connCancel  context.CancelFunc
+	streamDone  chan struct{}
+	activeCli   *client.Client
+	tailnetName string
 }
 
-var _ state.HubController = (*MobileHubManager)(nil)
+var (
+	_ state.HubController = (*MobileHubManager)(nil)
+	_ state.HubDiscoverer = (*MobileHubManager)(nil)
+)
 
 // NewMobileHubManager constructs a remote-only hub manager backed by HubStore
 // and native mobile secrets (Keystore/Keychain with file fallback).
 func NewMobileHubManager(opts MobileHubManagerOptions) *MobileHubManager {
 	dataDir := strings.TrimSpace(opts.DataDir)
+	secrets := opts.Secrets
+	if secrets == nil {
+		secrets = newMobileHubSecretStore(dataDir, opts.AllowKeychain)
+	}
+	tsSecrets := opts.TailscaleSecrets
+	if tsSecrets == nil {
+		if opts.AllowKeychain && !testing.Testing() && !mobileEnvFlagTruthy(os.Getenv(mobileDisableKeychainEnv)) {
+			tsSecrets = &strictNativeSecretStore{svc: mygo.Secrets.Service(mobileHubKeychainService)}
+		} else if testing.Testing() {
+			tsSecrets = secrets
+		}
+	}
 	store := opts.Store
 	if store == nil {
-		secretStore := newMobileHubSecretStore(dataDir, opts.AllowKeychain)
-		store = client.NewHubStore(dataDir, secretStore)
+		store = client.NewHubStore(dataDir, secrets)
 	}
 	httpCli := opts.HTTPClient
 	if httpCli == nil {
@@ -157,11 +233,14 @@ func NewMobileHubManager(opts MobileHubManagerOptions) *MobileHubManager {
 		opts.Backend.SetProviderCachePath(filepath.Join(dataDir, client.ClientModelsCacheFileName))
 	}
 	return &MobileHubManager{
-		dataDir:    dataDir,
-		store:      store,
-		backend:    opts.Backend,
-		state:      opts.State,
-		httpClient: httpCli,
+		dataDir:      dataDir,
+		store:        store,
+		secrets:      secrets,
+		tsSecrets:    tsSecrets,
+		backend:      opts.Backend,
+		state:        opts.State,
+		httpClient:   httpCli,
+		discoverHook: opts.DiscoverHook,
 	}
 }
 
@@ -326,7 +405,7 @@ func (m *MobileHubManager) AddAndConnectHub(ctx context.Context, params state.Hu
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	httpBase, _, err := client.NormalizeHubAddress(params.Address)
+	httpBase, err := m.resolveConnectAddress(ctx, params.Address)
 	if err != nil {
 		return state.HubProfileView{}, err
 	}
@@ -398,7 +477,7 @@ func (m *MobileHubManager) TestHub(ctx context.Context, params state.HubConnectP
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	httpBase, _, err := client.NormalizeHubAddress(params.Address)
+	httpBase, err := m.resolveConnectAddress(ctx, params.Address)
 	if err != nil {
 		return state.HubProfileView{}, err
 	}
@@ -496,6 +575,157 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 // local daemon peer.
 func (m *MobileHubManager) JoinCurrentHubAsPeer(_ context.Context, _ string) (protocol.Host, error) {
 	return protocol.Host{}, errors.New(mobileLocalHubErrMsg)
+}
+
+// HasTailscaleAPIKey reports whether a Tailscale API key is saved in native secure storage.
+func (m *MobileHubManager) HasTailscaleAPIKey() bool {
+	if m == nil || m.tsSecrets == nil {
+		return false
+	}
+	tok, err := m.tsSecrets.Get(mobileTailscaleAPIKeySecretID)
+	return err == nil && strings.TrimSpace(tok) != ""
+}
+
+// SetTailscaleAPIKey saves or clears the optional Tailscale API key used to
+// scan all Tailscale tailnet peers from mobile (including over cellular/5G).
+// Production mobile builds require native Keystore/Keychain storage and refuse
+// to fall back to plaintext JSON on disk.
+func (m *MobileHubManager) SetTailscaleAPIKey(token string) error {
+	if m == nil || m.tsSecrets == nil {
+		return errors.New("native secure storage is required to save a Tailscale API key")
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return m.tsSecrets.Delete(mobileTailscaleAPIKeySecretID)
+	}
+	return m.tsSecrets.Set(mobileTailscaleAPIKeySecretID, token)
+}
+
+// DiscoverHubs implements state.HubDiscoverer, scanning Tailscale (MagicDNS,
+// Quad100, optional Tailscale API key, and connected-hub peer discovery) plus
+// local mDNS (promoted to Tailscale URLs when available).
+func (m *MobileHubManager) DiscoverHubs(ctx context.Context) (state.HubDiscoverResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var saved []client.HubProfile
+	if m != nil && m.store != nil {
+		if profiles, _, err := m.store.List(); err == nil {
+			saved = profiles
+		}
+	}
+	var tsKey string
+	if m != nil && m.tsSecrets != nil {
+		if tok, err := m.tsSecrets.Get(mobileTailscaleAPIKeySecretID); err == nil {
+			tsKey = strings.TrimSpace(tok)
+		}
+	}
+
+	var extra []client.DiscoveredHub
+	if m != nil {
+		m.connMu.Lock()
+		cli := m.activeCli
+		m.connMu.Unlock()
+		if cli != nil {
+			rpcCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			var tsRes protocol.HostDiscoverTailscaleResult
+			if err := cli.Call(rpcCtx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
+				ProbeNova: true,
+				NovaOnly:  true,
+			}, &tsRes); err == nil {
+				for _, peer := range tsRes.Peers {
+					if !peer.NovaDetected || strings.TrimSpace(peer.HTTPURL) == "" || strings.TrimSpace(peer.NovaHostID) == "" {
+						continue
+					}
+					tsIP := ""
+					if len(peer.TailscaleIPs) > 0 {
+						tsIP = peer.TailscaleIPs[0]
+					}
+					extra = append(extra, client.DiscoveredHub{
+						Name:             mobileNonEmpty(peer.HostName, peer.DNSName, tsIP),
+						Address:          peer.HTTPURL,
+						HostID:           peer.NovaHostID,
+						Hostname:         peer.HostName,
+						Platform:         peer.OS,
+						Version:          peer.Version,
+						Source:           "tailscale-hub",
+						TailscaleDNS:     peer.DNSName,
+						TailscaleIP:      tsIP,
+						PairingMode:      peer.PairingMode,
+						PairingExpiresAt: peer.PairingExpiresAt,
+					})
+				}
+			}
+			cancel()
+		}
+	}
+
+	opts := client.HubDiscoverOptions{
+		HTTPClient:      m.httpClient,
+		TailscaleAPIKey: tsKey,
+		SavedHubs:       saved,
+		ExtraCandidates: extra,
+	}
+	if m != nil && m.discoverHook != nil {
+		opts = m.discoverHook(opts)
+	}
+
+	res := client.DiscoverHubs(ctx, opts)
+	if m != nil && res.Tailscale.TailnetName != "" {
+		m.connMu.Lock()
+		m.tailnetName = res.Tailscale.TailnetName
+		m.connMu.Unlock()
+	}
+
+	views := make([]state.DiscoveredHubView, 0, len(res.Hubs))
+	for _, h := range res.Hubs {
+		views = append(views, state.DiscoveredHubView{
+			Name:             h.Name,
+			Address:          h.Address,
+			HostID:           h.HostID,
+			Hostname:         h.Hostname,
+			Platform:         h.Platform,
+			Arch:             h.Arch,
+			Version:          h.Version,
+			Source:           h.Source,
+			TailscaleDNS:     h.TailscaleDNS,
+			TailscaleIP:      h.TailscaleIP,
+			LatencyMs:        h.LatencyMs,
+			PairingMode:      h.PairingMode,
+			PairingExpiresAt: h.PairingExpiresAt,
+			SavedHubID:       h.SavedHubID,
+		})
+	}
+	return state.HubDiscoverResult{
+		Hubs:            views,
+		TailscaleActive: res.Tailscale.Active,
+		TailnetName:     res.Tailscale.TailnetName,
+		HasTailscaleKey: res.HasTailscaleKey,
+		Warning:         res.Warning,
+	}, nil
+}
+
+func (m *MobileHubManager) resolveConnectAddress(ctx context.Context, raw string) (string, error) {
+	suffix := ""
+	if m != nil {
+		m.connMu.Lock()
+		suffix = m.tailnetName
+		m.connMu.Unlock()
+		if suffix == "" && m.store != nil {
+			if profiles, _, err := m.store.List(); err == nil {
+				for _, p := range profiles {
+					host := strings.ToLower(strings.TrimSuffix(mobileHostFromAddress(p.Address), "."))
+					if strings.HasSuffix(host, ".ts.net") {
+						if _, rest, ok := strings.Cut(host, "."); ok && strings.HasSuffix(rest, ".ts.net") {
+							suffix = rest
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return client.ResolveHubAddress(ctx, m.httpClient, raw, suffix)
 }
 
 // Reconnect probes or reconnects the active client after app foreground/resume,
@@ -809,7 +1039,7 @@ func (m *MobileHubManager) clearSwitchingOnUI() {
 }
 
 func buildMobileHubProfileFromRedeem(httpBase, displayName, tokenHeader string, redeemed protocol.HostPairRedeemResult, health protocol.HealthStatus) client.HubProfile {
-	hostname := mobileNonEmpty(strings.TrimSpace(redeemed.Name), mobileHostFromAddress(httpBase))
+	hostname := mobileNonEmpty(strings.TrimSpace(redeemed.Name), strings.TrimSpace(health.Hostname), mobileHostFromAddress(httpBase))
 	name := mobileNonEmpty(strings.TrimSpace(displayName), hostname)
 	return client.HubProfile{
 		Name:        name,
@@ -825,7 +1055,7 @@ func buildMobileHubProfileFromRedeem(httpBase, displayName, tokenHeader string, 
 }
 
 func buildMobileHubProfileFromAuth(httpBase, displayName, tokenHeader string, health protocol.HealthStatus, info protocol.DaemonInfo) client.HubProfile {
-	hostname := mobileHostFromAddress(httpBase)
+	hostname := mobileNonEmpty(strings.TrimSpace(health.Hostname), mobileHostFromAddress(httpBase))
 	name := mobileNonEmpty(strings.TrimSpace(displayName), hostname)
 	return client.HubProfile{
 		Name:        name,

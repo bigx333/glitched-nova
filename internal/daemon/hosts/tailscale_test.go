@@ -405,3 +405,74 @@ exit 2
 		t.Fatalf("expected non-nova peer to have NovaDetected=false, PairingMode=false: %+v", allRes.Peers[4])
 	}
 }
+
+func TestDiscoverTailscaleProbesPort3773AndHTTPS(t *testing.T) {
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "tailscale")
+	script := `#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
+  cat <<'JSON'
+{
+  "BackendState": "Running",
+  "Self": {"ID":"self","HostName":"phone","DNSName":"phone.tail1234.ts.net.","TailscaleIPs":["100.64.0.1"],"OS":"android","Online":true},
+  "Peer": {
+    "p-remote": {"ID":"p-remote","HostName":"praetor","DNSName":"praetor.tail1234.ts.net.","TailscaleIPs":["100.64.0.21"],"OS":"macos","Online":true},
+    "p-serve":  {"ID":"p-serve","HostName":"vps-serve","DNSName":"vps-serve.tail1234.ts.net.","TailscaleIPs":["100.64.0.22"],"OS":"linux","Online":true}
+  }
+}
+JSON
+  exit 0
+fi
+exit 2
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write mock tailscale binary: %v", err)
+	}
+
+	httpCli := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var status protocol.HealthStatus
+			switch {
+			case req.URL.Scheme == "http" && req.URL.Host == "100.64.0.21:3773":
+				status = protocol.HealthStatus{Ready: true, HostID: "host-praetor", Version: "0.1.0", PairingMode: true}
+			case req.URL.Scheme == "https" && req.URL.Host == "vps-serve.tail1234.ts.net":
+				status = protocol.HealthStatus{Ready: true, HostID: "host-vps-serve", Version: "0.1.0"}
+			case req.URL.Host == "100.64.0.22:28480" || req.URL.Host == "100.64.0.22:3773":
+				// Simulate filtered ports hanging until context cancel; concurrent probing must still find HTTPS.
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			default:
+				return nil, errors.New("connection refused")
+			}
+			body, _ := json.Marshal(status)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := DiscoverTailscaleDetailed(probeCtx, TailscaleDiscoverOptions{
+		Binary:     mockBin,
+		NovaOnly:   true,
+		HTTPClient: httpCli,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverTailscaleDetailed: %v", err)
+	}
+	if len(res.SelfIPs) != 1 || res.SelfIPs[0] != "100.64.0.1" {
+		t.Fatalf("expected SelfIPs=[100.64.0.1], got %+v", res.SelfIPs)
+	}
+	if len(res.Peers) != 2 {
+		t.Fatalf("expected 2 discovered peers (3773 + https despite hanging filtered ports), got %+v", res.Peers)
+	}
+	if res.Peers[0].HTTPURL != "http://100.64.0.21:3773" || !res.Peers[0].PairingMode {
+		t.Fatalf("peers[0] = %+v, want port 3773 pairing peer", res.Peers[0])
+	}
+	if res.Peers[1].HTTPURL != "https://vps-serve.tail1234.ts.net" || res.Peers[1].WSURL != "wss://vps-serve.tail1234.ts.net/ws" {
+		t.Fatalf("peers[1] = %+v, want https serve peer", res.Peers[1])
+	}
+}

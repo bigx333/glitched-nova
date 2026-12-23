@@ -9,12 +9,16 @@
     "minimumSystemVersion": "13.0"
   },
   "android": {
-    "permissions": ["INTERNET"],
+    "permissions": ["INTERNET", "ACCESS_NETWORK_STATE"],
     "splash": "#0c0c0e"
   },
   "ios": {
     "launchScreen": {
       "background": "#0c0c0e"
+    },
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Glitched Nova uses the local network to discover and connect to your Mac hub.",
+      "NSBonjourServices": ["_glitched-nova._tcp"]
     }
   }
 }

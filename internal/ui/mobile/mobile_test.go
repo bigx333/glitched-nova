@@ -3582,3 +3582,164 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 		t.Fatalf("expected Build box active after switch, got %+v", st.ActiveHub)
 	}
 }
+
+type mockDiscoverMobileHubs struct {
+	*mockMobileHubs
+	mu          sync.Mutex
+	discoverRes state.HubDiscoverResult
+	tsAPIKey    string
+	clearErr    error
+	scanCount   int
+}
+
+func (m *mockDiscoverMobileHubs) DiscoverHubs(_ context.Context) (state.HubDiscoverResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scanCount++
+	res := m.discoverRes
+	res.HasTailscaleKey = m.tsAPIKey != ""
+	return res, nil
+}
+
+func (m *mockDiscoverMobileHubs) HasTailscaleAPIKey() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tsAPIKey != ""
+}
+
+func (m *mockDiscoverMobileHubs) SetTailscaleAPIKey(token string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.TrimSpace(token) == "" && m.clearErr != nil {
+		return m.clearErr
+	}
+	m.tsAPIKey = strings.TrimSpace(token)
+	return nil
+}
+
+func TestMobileOnboardingAutoDiscoversTailscaleHubs(t *testing.T) {
+	hubs := &mockDiscoverMobileHubs{
+		mockMobileHubs: &mockMobileHubs{
+			saved: []state.HubProfileView{
+				{ID: "hub-vps-lan", Name: "Prod VPS", Kind: "remote", Address: "http://192.168.1.90:3773", HostID: "host-vps"},
+			},
+		},
+		discoverRes: state.HubDiscoverResult{
+			TailscaleActive: true,
+			TailnetName:     "tail1f7c6.ts.net",
+			Hubs: []state.DiscoveredHubView{
+				{
+					Name:        "Praetor",
+					Address:     "http://praetor.tail1f7c6.ts.net:28480",
+					HostID:      "host-praetor",
+					Hostname:    "Praetor",
+					Platform:    "darwin",
+					Arch:        "arm64",
+					Source:      "mdns",
+					LatencyMs:   8,
+					PairingMode: true,
+				},
+				{
+					Name:       "Prod VPS",
+					Address:    "https://vps.tail1f7c6.ts.net",
+					HostID:     "host-vps",
+					Hostname:   "vps",
+					Platform:   "linux",
+					Arch:       "amd64",
+					Source:     "tailscale-api",
+					LatencyMs:  24,
+					SavedHubID: "hub-vps-lan",
+				},
+			},
+		},
+	}
+
+	st := state.NewAppState(nil)
+	st.Hubs = hubs
+	st.SavedHubs = hubs.saved
+	st.ActiveHub = state.HubProfileView{}
+	st.Connection = state.ConnDisconnected
+	sh := NewShell()
+	sh.HubsFetched = true
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	if hubs.scanCount != 1 {
+		t.Fatalf("expected automatic discovery scan on onboarding mount, got scanCount=%d", hubs.scanCount)
+	}
+	for _, want := range []string{"Found on Tailscale", "Praetor", "Pairing ready", "Prod VPS", "New address", "Scan all Tailscale devices"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q on onboarding discovery list; texts=%q", want, tt.Texts())
+		}
+	}
+	// Untrusted mDNS hub ("Praetor") must NOT auto-fill credentials; only trusted tailscale-api ("Prod VPS") auto-fills.
+	if sh.HubURL != "https://vps.tail1f7c6.ts.net" || sh.HubName != "Prod VPS" {
+		t.Fatalf("expected trusted tailscale-api hub auto-filled (not untrusted mDNS), got url=%q name=%q", sh.HubURL, sh.HubName)
+	}
+
+	// Explicitly tapping the mDNS hub selects it.
+	tapByLabel(t, tt, "Praetor")
+	if sh.HubURL != "http://praetor.tail1f7c6.ts.net:28480" || sh.HubName != "Praetor" {
+		t.Fatalf("expected explicit tap on Praetor to select it, got url=%q name=%q", sh.HubURL, sh.HubName)
+	}
+
+	// Tapping a saved hub discovered at a DIFFERENT address (LAN -> Tailscale) must prefill the new address instead of switching to the old LAN URL.
+	tapByLabel(t, tt, "Prod VPS")
+	if len(hubs.switched) != 0 {
+		t.Fatalf("saved hub at changed address must not call SwitchHub with stale URL, got switched=%+v", hubs.switched)
+	}
+	if sh.HubURL != "https://vps.tail1f7c6.ts.net" {
+		t.Fatalf("expected tapping Prod VPS at new address to fill new URL, got %q", sh.HubURL)
+	}
+
+	// Expand Tailscale API key box, type key, and Save & Scan.
+	tapByLabel(t, tt, "Scan all Tailscale devices")
+	if !sh.HubTailscaleKeyOpen {
+		t.Fatal("expected Tailscale API key form open")
+	}
+	fieldNode, ok := tt.AccessByRole(ui.RoleTextField, "Tailscale API key")
+	if !ok {
+		t.Fatalf("expected Tailscale API key TextField; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: fieldNode.Bounds.X + fieldNode.Bounds.W/2, Y: fieldNode.Bounds.Y + fieldNode.Bounds.H/2})
+	tt.Type("tskey-api-demo-123")
+	tt.Frame()
+	if sh.HubTailscaleAPIKey != "tskey-api-demo-123" {
+		t.Fatalf("expected Tailscale API key typed without focus drop, got %q", sh.HubTailscaleAPIKey)
+	}
+	tapByLabel(t, tt, "Save & Scan")
+	if hubs.tsAPIKey != "tskey-api-demo-123" || !sh.HubDiscoverHasTSKey || hubs.scanCount < 2 {
+		t.Fatalf("expected saved Tailscale API key & rescan, key=%q has=%v scans=%d", hubs.tsAPIKey, sh.HubDiscoverHasTSKey, hubs.scanCount)
+	}
+
+	// Removal failure must surface the error and keep HubDiscoverHasTSKey == true.
+	hubs.clearErr = errors.New("keystore delete failed")
+	tapByLabel(t, tt, "Scan all Tailscale devices")
+	tapByLabel(t, tt, "Remove key")
+	if !sh.HubDiscoverHasTSKey || !strings.Contains(sh.HubDiscoverWarning, "keystore delete failed") {
+		t.Fatalf("expected failed key removal to keep state & show warning, has=%v warn=%q", sh.HubDiscoverHasTSKey, sh.HubDiscoverWarning)
+	}
+
+	// Scheme changes (http vs https on the same host) must never compare equal.
+	if sameHubEndpoint("http://vps.tail1f7c6.ts.net", "https://vps.tail1f7c6.ts.net") {
+		t.Fatal("expected http:// and https:// endpoints not to match")
+	}
+	if !sameHubEndpoint("https://VPS.tail1f7c6.ts.net:443/", "https://vps.tail1f7c6.ts.net") {
+		t.Fatal("expected canonical equivalent https endpoints to match")
+	}
+
+	// Light and Dark switches render cleanly without reactive warnings.
+	for _, dark := range []bool{false, true} {
+		tt.SetDark(dark)
+		tt.Frame()
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}

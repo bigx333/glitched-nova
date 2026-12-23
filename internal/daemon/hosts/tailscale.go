@@ -198,11 +198,12 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 		}
 		// Some versions still emit valid JSON with BackendState != Running on non-zero exit.
 		if bytes.HasPrefix(bytes.TrimSpace(stdout.Bytes()), []byte("{")) {
-			peers, selfDNS, warning, parseErr := ParseTailscaleStatusJSON(stdout.Bytes())
+			peers, selfDNS, selfIPs, warning, parseErr := parseTailscaleStatusJSON(stdout.Bytes())
 			if parseErr == nil {
 				return protocol.HostDiscoverTailscaleResult{
 					Peers:       peers,
 					SelfDNSName: selfDNS,
+					SelfIPs:     selfIPs,
 					Warning:     warning,
 				}, nil
 			}
@@ -213,7 +214,7 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 		}, nil
 	}
 
-	peers, selfDNS, warning, err := ParseTailscaleStatusJSON(stdout.Bytes())
+	peers, selfDNS, selfIPs, warning, err := parseTailscaleStatusJSON(stdout.Bytes())
 	if err != nil {
 		return protocol.HostDiscoverTailscaleResult{
 			Peers: []protocol.TailscalePeer{},
@@ -223,11 +224,7 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 	totalOnline := len(peers)
 	probeNova := opts.ProbeNova || opts.PairingOnly || opts.NovaOnly
 	if probeNova && len(peers) > 0 {
-		port := opts.Port
-		if port <= 0 {
-			port = DefaultRemoteNovadPort
-		}
-		probeTailscalePeers(ctx, peers, port, opts.HTTPClient)
+		probeTailscalePeers(ctx, peers, opts.Port, opts.HTTPClient)
 	}
 
 	novaCount := 0
@@ -264,6 +261,7 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 	return protocol.HostDiscoverTailscaleResult{
 		Peers:             peers,
 		SelfDNSName:       selfDNS,
+		SelfIPs:           selfIPs,
 		Warning:           warning,
 		TotalOnlinePeers:  totalOnline,
 		NovaPeersCount:    novaCount,
@@ -275,23 +273,36 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 // returning online peers sorted deterministically, the local machine's DNSName,
 // and an optional non-fatal warning when Tailscale is logged out or stopped.
 func ParseTailscaleStatusJSON(data []byte) ([]protocol.TailscalePeer, string, string, error) {
+	peers, selfDNS, _, warning, err := parseTailscaleStatusJSON(data)
+	return peers, selfDNS, warning, err
+}
+
+func parseTailscaleStatusJSON(data []byte) ([]protocol.TailscalePeer, string, []string, string, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return []protocol.TailscalePeer{}, "", "tailscale returned empty status", nil
+		return []protocol.TailscalePeer{}, "", nil, "tailscale returned empty status", nil
 	}
 	var payload tailscaleStatusPayload
 	if err := json.Unmarshal(trimmed, &payload); err != nil {
-		return nil, "", "", err
-	}
-
-	var selfDNS string
-	var selfID string
-	if payload.Self != nil {
-		selfDNS = strings.TrimSuffix(strings.TrimSpace(payload.Self.DNSName), ".")
-		selfID = strings.TrimSpace(payload.Self.ID)
+		return nil, "", nil, "", err
 	}
 
 	state := strings.TrimSpace(payload.BackendState)
+	var selfDNS string
+	var selfID string
+	var selfIPs []string
+	if payload.Self != nil {
+		selfDNS = strings.TrimSuffix(strings.TrimSpace(payload.Self.DNSName), ".")
+		selfID = strings.TrimSpace(payload.Self.ID)
+		if strings.EqualFold(state, "Running") {
+			for _, ip := range payload.Self.TailscaleIPs {
+				if s := strings.TrimSpace(ip); s != "" {
+					selfIPs = append(selfIPs, s)
+				}
+			}
+		}
+	}
+
 	if state != "" && !strings.EqualFold(state, "Running") {
 		warning := "tailscale state: " + state
 		switch strings.ToLower(state) {
@@ -302,7 +313,7 @@ func ParseTailscaleStatusJSON(data []byte) ([]protocol.TailscalePeer, string, st
 		case "nostate":
 			warning = "tailscale daemon is not initialized"
 		}
-		return []protocol.TailscalePeer{}, selfDNS, warning, nil
+		return []protocol.TailscalePeer{}, selfDNS, nil, warning, nil
 	}
 
 	peers := make([]protocol.TailscalePeer, 0, len(payload.Peer))
@@ -348,7 +359,7 @@ func ParseTailscaleStatusJSON(data []byte) ([]protocol.TailscalePeer, string, st
 		return peers[i].ID < peers[j].ID
 	})
 
-	return peers, selfDNS, "", nil
+	return peers, selfDNS, selfIPs, "", nil
 }
 
 func classifyTailscaleStderr(stderr string) (string, bool) {
@@ -371,38 +382,109 @@ func probeTailscalePeers(ctx context.Context, peers []protocol.TailscalePeer, po
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultTailscaleProbeTimeout}
 	}
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
-	for i := range peers {
+	// Bound the total probing pass so one filtered peer cannot exhaust the
+	// caller's RPC deadline and discard healthy discoveries.
+	scanBudget := 2200 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl) - 300*time.Millisecond; rem > 0 && rem < scanBudget {
+			scanBudget = rem
+		}
+	}
+	scanCtx, scanCancel := context.WithTimeout(ctx, scanBudget)
+	defer scanCancel()
+
+	type probeTarget struct {
+		httpURL  string
+		wsURL    string
+		priority int
+	}
+	targetsForPeer := func(p protocol.TailscalePeer) []probeTarget {
 		addr := ""
-		if len(peers[i].TailscaleIPs) > 0 {
-			addr = peers[i].TailscaleIPs[0]
-		} else if peers[i].DNSName != "" {
-			addr = peers[i].DNSName
+		if len(p.TailscaleIPs) > 0 {
+			addr = p.TailscaleIPs[0]
+		} else if p.DNSName != "" {
+			addr = p.DNSName
 		}
 		if addr == "" {
+			return nil
+		}
+		host := formatHostForURL(addr)
+		if port > 0 {
+			return []probeTarget{{
+				httpURL:  fmt.Sprintf("http://%s:%d", host, port),
+				wsURL:    fmt.Sprintf("ws://%s:%d/ws", host, port),
+				priority: 0,
+			}}
+		}
+		targets := []probeTarget{
+			{httpURL: fmt.Sprintf("http://%s:%d", host, DefaultRemoteNovadPort), wsURL: fmt.Sprintf("ws://%s:%d/ws", host, DefaultRemoteNovadPort), priority: 0},
+			{httpURL: fmt.Sprintf("http://%s:%d", host, 3773), wsURL: fmt.Sprintf("ws://%s:%d/ws", host, 3773), priority: 1},
+		}
+		if dns := strings.TrimSuffix(strings.TrimSpace(p.DNSName), "."); dns != "" {
+			targets = append(targets, probeTarget{
+				httpURL:  "https://" + dns,
+				wsURL:    "wss://" + dns + "/ws",
+				priority: 2,
+			})
+		}
+		return targets
+	}
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 16)
+	for i := range peers {
+		targets := targetsForPeer(peers[i])
+		if len(targets) == 0 {
 			continue
 		}
 		wg.Add(1)
-		sem <- struct{}{}
-		go func(idx int, host string) {
+		go func(idx int, cands []probeTarget) {
 			defer wg.Done()
-			defer func() { <-sem }()
-			probeCtx, cancel := context.WithTimeout(ctx, defaultTailscaleProbeTimeout)
-			defer cancel()
-			baseURL := fmt.Sprintf("http://%s:%d", formatHostForURL(host), port)
-			health, _, err := probeHealthz(probeCtx, httpClient, baseURL, false)
-			if err != nil || !health.Ready {
+			type hit struct {
+				target probeTarget
+				health protocol.HealthStatus
+			}
+			var (
+				hitMu sync.Mutex
+				best  *hit
+				inner sync.WaitGroup
+			)
+			for _, cand := range cands {
+				c := cand
+				inner.Add(1)
+				go func() {
+					defer inner.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-scanCtx.Done():
+						return
+					}
+					probeCtx, cancel := context.WithTimeout(scanCtx, defaultTailscaleProbeTimeout)
+					health, _, err := probeHealthz(probeCtx, httpClient, c.httpURL, false)
+					cancel()
+					if err != nil || !health.Ready {
+						return
+					}
+					hitMu.Lock()
+					if best == nil || c.priority < best.target.priority {
+						best = &hit{target: c, health: health}
+					}
+					hitMu.Unlock()
+				}()
+			}
+			inner.Wait()
+			if best == nil {
 				return
 			}
 			peers[idx].NovaDetected = true
-			peers[idx].NovaHostID = health.HostID
-			peers[idx].HTTPURL = baseURL
-			peers[idx].WSURL = fmt.Sprintf("ws://%s:%d/ws", formatHostForURL(host), port)
-			peers[idx].Version = health.Version
-			peers[idx].PairingMode = health.PairingMode
-			peers[idx].PairingExpiresAt = health.PairingExpiresAt
-		}(i, addr)
+			peers[idx].NovaHostID = best.health.HostID
+			peers[idx].HTTPURL = best.target.httpURL
+			peers[idx].WSURL = best.target.wsURL
+			peers[idx].Version = best.health.Version
+			peers[idx].PairingMode = best.health.PairingMode
+			peers[idx].PairingExpiresAt = best.health.PairingExpiresAt
+		}(i, targets)
 	}
 	wg.Wait()
 }
