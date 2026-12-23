@@ -762,7 +762,7 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
-		pr, err := s.pulls.Create(ctx, p)
+		pr, err := s.createPRWithArtifacts(ctx, p)
 		if err != nil {
 			return nil, err
 		}
@@ -1217,6 +1217,9 @@ func (s *Server) linkPullsToThreads(ctx context.Context, p protocol.PRListParams
 	}
 	if strings.TrimSpace(proj.HostID) != "" && s.isRemoteHost(proj.HostID) {
 		return
+	}
+	for i := range pulls {
+		pulls[i].ProjectID = proj.ID
 	}
 	res, err := s.store.ListThreads(ctx, protocol.ThreadListParams{
 		HostID:          string(protocol.HostKindLocal),

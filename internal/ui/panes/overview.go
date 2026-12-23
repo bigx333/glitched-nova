@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/artifacts"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -218,6 +219,8 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				})
 				theme.Divider()
 				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
+				theme.Divider()
+				artifacts.Section(st, "ov-artifacts-"+key, protocol.ArtifactListParams{ThreadID: threadID})
 				theme.Divider()
 				renderOverviewDriveSection(st, threadID, leafID, key)
 			})

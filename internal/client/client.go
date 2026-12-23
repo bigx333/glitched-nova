@@ -608,6 +608,19 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 	if strings.TrimSpace(attachmentID) == "" {
 		return nil, "", errors.New("attachmentID is required")
 	}
+	return c.downloadBlob(ctx, "/api/attachments/"+url.PathEscape(attachmentID), "download attachment "+attachmentID)
+}
+
+// DownloadArtifact streams the authenticated blob without exposing a daemon
+// token to a browser or external media player. The caller closes the body.
+func (c *Client) DownloadArtifact(ctx context.Context, threadID, sha256 string) (io.ReadCloser, string, error) {
+	if threadID == "" || len(sha256) != 64 {
+		return nil, "", errors.New("threadID and SHA-256 are required")
+	}
+	return c.downloadBlob(ctx, "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256), "download artifact")
+}
+
+func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadCloser, string, error) {
 	cfg, err := c.ensureHTTPBootstrap(ctx)
 	if err != nil {
 		return nil, "", err
@@ -616,7 +629,7 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 		return nil, "", errors.New("daemon httpUrl is empty")
 	}
 
-	endpoint, err := appendHubURLPath(cfg.HTTPURL, "/api/attachments/"+url.PathEscape(attachmentID))
+	endpoint, err := appendHubURLPath(cfg.HTTPURL, path)
 	if err != nil {
 		return nil, "", err
 	}
@@ -633,7 +646,7 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
-		return nil, "", &HubHTTPError{Op: "download attachment " + attachmentID, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
+		return nil, "", &HubHTTPError{Op: op, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
 }

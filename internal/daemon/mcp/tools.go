@@ -397,6 +397,7 @@ func (s *Server) registerDefaultTools() {
 	s.registerMultiHostTools()
 	s.registerSecretsTools()
 	s.registerItemAndVisualTools()
+	s.registerArtifactTools()
 	s.registerProviderCapabilityTools()
 	s.registerPoolTools()
 }

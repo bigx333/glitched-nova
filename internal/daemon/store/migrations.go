@@ -885,6 +885,41 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_visual_artifacts_thread ON visual_artifacts(thread_id, created_at ASC)`,
 		},
 	},
+	{
+		Version: 12,
+		Name:    "thread_artifacts",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS thread_artifacts (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				project_id TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL CHECK(kind IN ('screenshot','recording','file')),
+				file_name TEXT NOT NULL,
+				content_type TEXT NOT NULL,
+				size_bytes INTEGER NOT NULL,
+				duration_seconds REAL NOT NULL DEFAULT 0,
+				sha256 TEXT NOT NULL,
+				storage_path TEXT NOT NULL,
+				source_path TEXT NOT NULL DEFAULT '',
+				pr_number INTEGER NOT NULL DEFAULT 0,
+				pr_url TEXT NOT NULL DEFAULT '',
+				public_url TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL CHECK(status IN ('ready','uploading','uploaded','failed')),
+				error TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_artifacts_sha ON thread_artifacts(thread_id, sha256)`,
+			`CREATE INDEX IF NOT EXISTS idx_thread_artifacts_pr ON thread_artifacts(project_id, pr_number)`,
+			// Remember deleted captures so automatic scans do not resurrect them
+			// or have to delete user-owned workspace files.
+			`CREATE TABLE IF NOT EXISTS dismissed_artifacts (
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				sha256 TEXT NOT NULL,
+				PRIMARY KEY(thread_id, sha256)
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

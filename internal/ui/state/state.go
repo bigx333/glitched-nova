@@ -3539,6 +3539,9 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveHost(delID)
 		}
 	}
+	if h.Table == protocol.TableThreadArtifacts {
+		s.Touch(DomainArtifacts)
+	}
 	if h.Table == protocol.TableVisualArtifacts {
 		if h.Op == protocol.HintDelete {
 			if delID := strings.TrimSpace(h.EntityID); delID != "" {

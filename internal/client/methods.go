@@ -1929,3 +1929,53 @@ func (c *Client) SandboxExec(ctx context.Context, p protocol.SandboxExecParams) 
 	}
 	return &out, nil
 }
+
+// --- Thread verification artifacts ---
+
+func (c *Client) ArtifactList(ctx context.Context, p protocol.ArtifactListParams) (*protocol.ArtifactListResult, error) {
+	var out protocol.ArtifactListResult
+	if err := c.Call(ctx, protocol.MethodArtifactList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactGet(ctx context.Context, p protocol.ArtifactGetParams) (*protocol.ArtifactGetResult, error) {
+	var out protocol.ArtifactGetResult
+	if err := c.Call(ctx, protocol.MethodArtifactGet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactScan(ctx context.Context, p protocol.ArtifactScanParams) (*protocol.ArtifactListResult, error) {
+	var out protocol.ArtifactListResult
+	if err := c.Call(ctx, protocol.MethodArtifactScan, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactSave(ctx context.Context, p protocol.ArtifactSaveParams) (*protocol.ArtifactGetResult, error) {
+	var out protocol.ArtifactGetResult
+	if err := c.Call(ctx, protocol.MethodArtifactSave, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactDelete(ctx context.Context, p protocol.ArtifactDeleteParams) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodArtifactDelete, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactAttachPR(ctx context.Context, p protocol.ArtifactAttachPRParams) (*protocol.ArtifactListResult, error) {
+	var out protocol.ArtifactListResult
+	if err := c.Call(ctx, protocol.MethodArtifactAttachPR, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
