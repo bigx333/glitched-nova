@@ -31,11 +31,13 @@ type driveScope struct {
 }
 
 type driveMount struct {
-	engine *Engine
-	thread protocol.Thread
-	scopes []driveScope
-	state  map[string]driveBase
-	result protocol.DriveSyncMountResult
+	engine          *Engine
+	thread          protocol.Thread
+	scopes          []driveScope
+	state           map[string]driveBase
+	conflicted      map[string]bool
+	conflictedScope map[protocol.DriveVolumeScope]bool
+	result          protocol.DriveSyncMountResult
 }
 
 func (m *driveMount) warn(format string, args ...any) {
@@ -148,7 +150,15 @@ func (e *Engine) DriveSyncMount(ctx context.Context, thread protocol.Thread, act
 		return result, err
 	}
 	defer root.Close()
-	m := driveMount{engine: e, thread: thread, scopes: scopes, state: make(map[string]driveBase), result: result}
+	m := driveMount{
+		engine:          e,
+		thread:          thread,
+		scopes:          scopes,
+		state:           make(map[string]driveBase),
+		conflicted:      make(map[string]bool),
+		conflictedScope: make(map[protocol.DriveVolumeScope]bool),
+		result:          result,
+	}
 	raw, err := readDriveFile(root, driveStateFile)
 	if err == nil {
 		if err := json.Unmarshal(raw, &m.state); err != nil || m.state == nil {
@@ -164,10 +174,6 @@ func (e *Engine) DriveSyncMount(ctx context.Context, thread protocol.Thread, act
 
 	if m.result.Mounted && (action == "flush" || action == "sync") {
 		m.flush(ctx, root, runID)
-		// Keep the local copy intact if any write could not be committed.
-		if len(m.result.Warnings) > 0 {
-			pull = false
-		}
 	}
 	if pull {
 		if err := m.mount(ctx, root); err != nil {
@@ -200,7 +206,7 @@ func (m *driveMount) mount(ctx context.Context, root *os.Root) error {
 	}
 	for _, scope := range m.scopes {
 		name := string(scope.kind)
-		if !slices.Contains(m.result.Scopes, scope.kind) {
+		if !slices.Contains(m.result.Scopes, scope.kind) || m.conflictedScope[scope.kind] {
 			continue
 		}
 		dir, err := driveSubdir(root, name, true)
@@ -240,7 +246,7 @@ func (m *driveMount) pullScope(ctx context.Context, dir *os.Root, sc driveScope)
 	}
 	for key := range m.state {
 		rel, ok := strings.CutPrefix(key, prefix)
-		if !ok || !validDriveFile(rel) || remote[rel] {
+		if !ok || !validDriveFile(rel) || remote[rel] || m.conflicted[key] {
 			continue
 		}
 		if err := removeDriveFile(dir, rel); err != nil {
@@ -266,6 +272,9 @@ func (m *driveMount) pullScope(ctx context.Context, dir *os.Root, sc driveScope)
 	var total int64
 	for _, ent := range entries {
 		key := prefix + ent.Path
+		if m.conflicted[key] {
+			continue
+		}
 		if !validDriveFile(ent.Path) {
 			m.warn("skipping invalid or reserved path %q", key)
 			continue
@@ -315,6 +324,7 @@ func (m *driveMount) flush(ctx context.Context, root *os.Root, runID string) {
 		}
 		dir, err := driveSubdir(root, string(scope.kind), false)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			m.conflictedScope[scope.kind] = true
 			m.warn("%s: %v", scope.kind, err)
 			continue
 		}
@@ -340,12 +350,14 @@ func (m *driveMount) flushScope(ctx context.Context, dir *os.Root, sc *driveScop
 		}
 		ver, err := m.engine.drive.Delete(ctx, sc.volume.ID, rel, message, &store.DriveCondition{BaseSHA256: base.SHA256})
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			m.conflicted[key] = true
 			m.warn("%s: %v", key, err)
 			continue
 		}
 		delete(m.state, key)
 		if dir != nil {
-			_ = removeDriveFile(dir, rel)
+			// Prune empty parent directories only — never delete a newly recreated leaf.
+			pruneEmptyDriveDirs(dir, rel)
 		}
 		if err == nil {
 			m.changed(ctx, ver, rel, protocol.HintDelete)
@@ -374,16 +386,20 @@ func (m *driveMount) flushScope(ctx context.Context, dir *os.Root, sc *driveScop
 		key := prefix + rel
 		data, err := readDriveFile(dir, rel)
 		if err != nil {
+			m.conflicted[key] = true
 			m.warn("%s: %v", key, err)
 			return nil
 		}
 		total += int64(len(data))
 		if total > driveVolumeLimit {
+			m.conflicted[key] = true
+			m.conflictedScope[sc.kind] = true
 			m.warn("%s exceeds 50 MiB volume limit", key)
 			return fs.SkipAll
 		}
 		base := m.state[key]
 		if base.VolumeID != "" && base.VolumeID != sc.volume.ID {
+			m.conflicted[key] = true
 			m.warn("%s: volume changed since mount", key)
 			return nil
 		}
@@ -393,12 +409,15 @@ func (m *driveMount) flushScope(ctx context.Context, dir *os.Root, sc *driveScop
 		}
 		if sc.volume.ID == "" {
 			if err := m.ensureVolume(ctx, sc); err != nil {
+				m.conflicted[key] = true
+				m.conflictedScope[sc.kind] = true
 				return err
 			}
 		}
 		guard := &store.DriveCondition{BaseSHA256: base.SHA256, MaxBytes: driveVolumeLimit}
 		_, ver, err := m.engine.drive.Write(ctx, sc.volume.ID, rel, data, message, guard)
 		if err != nil {
+			m.conflicted[key] = true
 			m.warn("%s: %v", key, err)
 			return nil
 		}
@@ -407,6 +426,7 @@ func (m *driveMount) flushScope(ctx context.Context, dir *os.Root, sc *driveScop
 		return nil
 	})
 	if err != nil {
+		m.conflictedScope[sc.kind] = true
 		m.warn("%s: %v", sc.kind, err)
 	}
 }

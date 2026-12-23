@@ -48,8 +48,8 @@ func (s *Store) findArtifact(ctx context.Context, where string, args ...any) (pr
 }
 
 func (s *Store) ListThreadArtifacts(ctx context.Context, p protocol.ArtifactListParams) ([]protocol.ThreadArtifact, error) {
-	if p.PRNumber < 0 || (p.ThreadID == "" && (p.ProjectID == "" || p.PRNumber == 0)) {
-		return nil, fmt.Errorf("%w: threadId or projectId and prNumber required", ErrInvalidInput)
+	if p.PRNumber < 0 || (p.ThreadID == "" && p.PRURL == "" && (p.ProjectID == "" || p.PRNumber == 0)) {
+		return nil, fmt.Errorf("%w: threadId, prUrl, or projectId and prNumber required", ErrInvalidInput)
 	}
 	q := "SELECT " + artifactColumns + " FROM thread_artifacts WHERE 1"
 	var args []any

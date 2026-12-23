@@ -594,7 +594,10 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 	if params.Draft {
 		state = protocol.PullStateDraft
 	}
-	repo := c.resolveRepoFullName(ctx, params.RepoPath)
+	repo := repoFromPRURL(prURL)
+	if repo == "" {
+		repo = c.resolveRepoFullName(ctx, params.RepoPath)
+	}
 	return protocol.PullRequest{
 		ID:           fmt.Sprintf("%s#%d", repo, num),
 		Number:       num,

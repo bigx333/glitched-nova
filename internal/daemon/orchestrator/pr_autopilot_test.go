@@ -449,6 +449,34 @@ exec git "$@"
 		}
 		_ = os.Remove(full)
 	}
+	// Intermediate commit adding then deleting a Drive file must still be rejected in Git history.
+	histDir, err := g.Prepare(ctx, dir, a, "run-hist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Cleanup(ctx, dir, histDir)
+	secretPath := filepath.Join(histDir, ".nova", "drive", "t1", "secret.md")
+	if err := os.MkdirAll(filepath.Dir(secretPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretPath, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, histDir, git.PriorityInteractive, nil, "add", "-f", ".nova/drive/t1/secret.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, histDir, git.PriorityInteractive, nil, "commit", "-m", "add secret"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, histDir, git.PriorityInteractive, nil, "rm", ".nova/drive/t1/secret.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, histDir, git.PriorityInteractive, nil, "commit", "-m", "remove secret"); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := g.Publish(ctx, histDir, a); err == nil || pub {
+		t.Fatal("published intermediate commit containing forbidden Drive path")
+	}
 	if err := os.WriteFile(filepath.Join(fixDir, "change"), []byte("fix"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -117,7 +117,7 @@ var commitID = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
 
 func supportsIsolatedReview(driverID string) bool {
 	switch driverID {
-	case provider.ClaudeDriverID, provider.CodexDriverID, provider.MockDriverID:
+	case provider.ClaudeDriverID, provider.MockDriverID:
 		return true
 	default:
 		return false

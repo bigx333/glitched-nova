@@ -212,9 +212,24 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
 				return nil, err
 			}
+			s.remoteIndexMu.Lock()
+			delete(s.remoteArtifacts, p.ID)
+			s.remoteIndexMu.Unlock()
 			return remote, nil
 		}
 		a, err := s.store.DeleteThreadArtifact(ctx, p.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			for _, h := range s.onlineRemoteHosts(ctx) {
+				var found protocol.ArtifactGetResult
+				if gerr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodArtifactGet, protocol.ArtifactGetParams{ID: p.ID}, &found); gerr == nil && found.Artifact.ID != "" {
+					var remote protocol.OKResult
+					if perr := s.proxyTypedRPC(ctx, h.ID, req.Method, p, &remote); perr != nil {
+						return nil, perr
+					}
+					return remote, nil
+				}
+			}
+		}
 		if err == nil {
 			s.artifactHint(ctx, a, protocol.HintDelete)
 		}
@@ -254,10 +269,10 @@ func (s *Server) attachArtifacts(ctx context.Context, p protocol.ArtifactAttachP
 	if p.PRNumber <= 0 {
 		return res, store.ErrInvalidInput
 	}
-	// Resolve canonical PR URL whenever possible so attachments are bound to a
-	// specific repository rather than matching any repo with the same PR number.
+	// Require a canonical PR URL so attachments are bound to one repository and
+	// never create orphaned number-only rows hidden by the strict PR URL filter.
 	if p.UpdateBody {
-		if th.WorktreePath == "" {
+		if th.WorktreePath == "" || s.pulls == nil {
 			return res, store.ErrInvalidInput
 		}
 		pre, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber)
@@ -270,10 +285,18 @@ func (s *Server) attachArtifacts(ctx context.Context, p protocol.ArtifactAttachP
 		p.PRURL = pre.URL
 		unlock := s.lockPRBody(pre.URL)
 		defer unlock()
-	} else if p.PRURL == "" && th.WorktreePath != "" && s.pulls != nil {
-		if pre, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber); err == nil && pre.Number == p.PRNumber && pre.URL != "" {
-			p.PRURL = pre.URL
+	} else if p.PRURL == "" {
+		if th.WorktreePath == "" || s.pulls == nil {
+			return res, fmt.Errorf("%w: prUrl is required when PR cannot be resolved from workspace", store.ErrInvalidInput)
 		}
+		pre, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber)
+		if err != nil {
+			return res, fmt.Errorf("resolve canonical PR URL: %w", err)
+		}
+		if pre.Number != p.PRNumber || pre.URL == "" {
+			return res, fmt.Errorf("%w: PR does not match workspace", store.ErrInvalidInput)
+		}
+		p.PRURL = pre.URL
 	}
 	res.Artifacts, err = s.store.AttachThreadArtifacts(ctx, p)
 	if err != nil {
@@ -283,8 +306,8 @@ func (s *Server) attachArtifacts(ctx context.Context, p protocol.ArtifactAttachP
 		s.artifactHint(ctx, a, protocol.HintUpdate)
 	}
 	if p.UpdateBody {
-		// Fetch fresh PR body + combined artifacts under the per-PR body lock
-		// so concurrent threads attaching to the same PR never clobber each other.
+		// Fetch fresh PR body + combined artifacts across ALL threads/projects
+		// linked to this exact canonical PR URL under the per-PR body lock.
 		pr, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber)
 		if err != nil {
 			return res, fmt.Errorf("artifacts linked, PR detail fetch failed: %w", err)
@@ -292,12 +315,9 @@ func (s *Server) attachArtifacts(ctx context.Context, p protocol.ArtifactAttachP
 		if pr.Number != p.PRNumber || pr.URL != p.PRURL {
 			return res, fmt.Errorf("%w: PR changed during attach", store.ErrInvalidInput)
 		}
-		linked := res.Artifacts
-		if th.ProjectID != "" {
-			linked, err = s.store.ListThreadArtifacts(ctx, protocol.ArtifactListParams{ProjectID: th.ProjectID, PRNumber: p.PRNumber, PRURL: p.PRURL})
-			if err != nil {
-				return res, err
-			}
+		linked, err := s.store.ListThreadArtifacts(ctx, protocol.ArtifactListParams{PRNumber: p.PRNumber, PRURL: p.PRURL})
+		if err != nil {
+			return res, err
 		}
 		if err := s.pulls.UpdateArtifacts(ctx, th.WorktreePath, pr, linked); err != nil {
 			return res, fmt.Errorf("artifacts linked, PR description update failed: %w", err)

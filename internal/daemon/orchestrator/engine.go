@@ -239,10 +239,11 @@ type activeSession struct {
 	handoffNeeded   bool
 	handoffInjected bool
 
-	activeRunID     string
-	activeMessageID string
-	activeTurnID    string
-	settling        bool
+	activeRunID      string
+	activeMessageID  string
+	activeTurnID     string
+	isolatedWorktree bool
+	settling         bool
 	turnOrdinal     int
 	assistantText    strings.Builder
 	assistantReason  strings.Builder
@@ -2419,13 +2420,7 @@ func (e *Engine) dispatchTurnToSession(
 	unlockThread := e.threadLocks.Lock(thread.ID)
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		unlockThread()
-		if assistantMsgID != "" {
-			if msg, merr := e.store.GetMessage(ctx, assistantMsgID); merr == nil {
-				msg.Status = "aborted"
-				msg.UpdatedAt = e.nowFn()
-				_, _ = e.store.UpdateMessage(ctx, msg)
-			}
-		}
+		e.abortAssistantMessage(ctx, assistantMsgID)
 		return
 	}
 
@@ -2437,6 +2432,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeRunID = p.RunID
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
+	as.isolatedWorktree = p.CwdOverride != ""
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
 	as.assistantReason.Reset()
@@ -2506,6 +2502,11 @@ func (e *Engine) dispatchTurnToSession(
 		}
 	}
 
+	if as.ctrl != nil && as.ctrl.StopRequested() {
+		e.settleTurnTerminal(ctx, as, "interrupted", "", nil)
+		return
+	}
+
 	if err := sess.SendTurn(ctx, provider.TurnInput{
 		RunID:       p.RunID,
 		TurnID:      turnID,
@@ -2570,6 +2571,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 		cwd = e.resolveThreadCwd(ctx, thread)
 	}
 	if retry.payload.Notification && e.cancelStoppedPRStart(ctx, thread, retry.payload.RunID) {
+		e.abortAssistantMessage(ctx, retry.assistantMsgID)
 		return
 	}
 	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
@@ -2887,8 +2889,13 @@ func (e *Engine) ensureSession(
 			}
 		}
 	}
+	normalCwd := e.resolveThreadCwd(ctx, thread)
+	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
 	var systemPrompt string
-	if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
+	if isolated {
+		prefs, _ := e.store.GetPreferences(ctx)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
 	} else {
 		prefs, _ := e.store.GetPreferences(ctx)
@@ -3759,6 +3766,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	msgID := as.activeMessageID
 	turnID := as.activeTurnID
 	turnOrdinal := as.turnOrdinal
+	isolatedWorktree := as.isolatedWorktree
 	providerSessionID := as.providerSessionID
 	var trailingText, trailingReason string
 	if as.textRedactHeld != "" {
@@ -3794,6 +3802,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
+	as.isolatedWorktree = false
 	as.turnEnded = true
 	as.settling = true
 	as.resumeRetry = nil
@@ -3971,7 +3980,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	// Reopen a snoozed thread before UpdateRunStatus publishes it idle, so
 	// observers never see an idle thread that is still snoozed.
 	thread, _ := e.store.GetThread(context.WithoutCancel(ctx), as.threadID)
-	e.flushTurnDrive(ctx, thread, runID)
+	if !isolatedWorktree {
+		e.flushTurnDrive(ctx, thread, runID)
+	}
 	superseded := thread.ActiveRunID != "" && thread.ActiveRunID != runID
 	if !superseded && (thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil) {
 		open := protocol.DispositionOpen
@@ -4062,7 +4073,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	threadHintRaw, _ := json.Marshal(threadHint)
 
 	var effects []store.EffectInput
-	if e.snapshots != nil && as.cwd != "" {
+	if e.snapshots != nil && as.cwd != "" && !isolatedWorktree {
 		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
 			ThreadID:     as.threadID,
 			RunID:        runID,
@@ -5317,13 +5328,32 @@ func formatMemoryAppendix(topics []protocol.MemoryTopic) string {
 	return sb.String()
 }
 
+func (e *Engine) abortAssistantMessage(ctx context.Context, msgID string) {
+	if msgID == "" {
+		return
+	}
+	if msg, err := e.store.GetMessage(ctx, msgID); err == nil {
+		msg.Status = "aborted"
+		msg.UpdatedAt = e.nowFn()
+		if _, uerr := e.store.UpdateMessage(ctx, msg); uerr == nil && msg.ThreadID != "" {
+			e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, msg.ID, protocol.HintScopes{ThreadID: msg.ThreadID, RunID: msg.RunID})
+		}
+	}
+}
+
 func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, cwd string) string {
 	instrSections, _ := e.loadInstructionFiles(ctx, thread, cwd)
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
-	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories)
+	normalCwd := e.resolveThreadCwd(ctx, thread)
+	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
+	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories, isolated)
 }
 
 func formatNovaBasePrompt(thread protocol.Thread) string {
+	return formatNovaBasePromptOptions(thread, false)
+}
+
+func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	var b strings.Builder
 	b.WriteString("## Glitched Nova Workspace & Built-in MCP Tools\n")
 	b.WriteString("You are running inside Glitched Nova")
@@ -5341,7 +5371,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
 	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
 	b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
-	if thread.ID != "" {
+	if thread.ID != "" && !isolated {
 		fmt.Fprintf(&b, "- Save verification screenshots and recordings in `%s/` for automatic capture. Use `artifact_save` for other files, `artifact_list` to inspect captures, and `artifact_attach_pr` to link them.\n", filepath.ToSlash(store.ArtifactDirectory(thread.ID)))
 	}
 	b.WriteString("- **Generative Visuals:** Use `show_visual` for crisp native KPI dashboards, charts, tables, and interactive controls; use `html_preview` then `html_render` for rich custom interactive HTML/SVG/Canvas pages embedded directly inline in the thread (supports `id` for in-place refinement and `window.nova` actions); use `show_image` to display local workspace images inline. Do not restate in prose what a visual already displays.\n")
@@ -5400,11 +5430,14 @@ func (e *Engine) formatSystemPrompt(
 	prefs protocol.AppPreferences,
 	instrSections []string,
 	memories []protocol.MemoryTopic,
+	isolated bool,
 ) string {
 	var parts []string
-	parts = append(parts, formatNovaBasePrompt(thread))
-	if mount := e.drivePrompt(ctx, thread); mount != "" {
-		parts = append(parts, mount)
+	parts = append(parts, formatNovaBasePromptOptions(thread, isolated))
+	if !isolated {
+		if mount := e.drivePrompt(ctx, thread); mount != "" {
+			parts = append(parts, mount)
+		}
 	}
 
 	if thread.Kind == protocol.ThreadKindCaptain {
@@ -5452,7 +5485,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
 
 	res := protocol.ThreadContextPreviewResult{
-		SystemPrompt: e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories),
+		SystemPrompt: e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories, false),
 		Files:        previewFiles,
 		MemoryCount:  len(memories),
 	}

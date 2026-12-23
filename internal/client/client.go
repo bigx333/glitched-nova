@@ -637,7 +637,11 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	method := http.MethodGet
+	if r.Method == http.MethodHead {
+		method = http.MethodHead
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -647,7 +651,7 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 			req.Header.Set(hdr, v)
 		}
 	}
-	resp, err := c.opts.HTTPClient.Do(req)
+	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -658,7 +662,11 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		// Headers are already sent; abort the HTTP connection so the caller
+		// does not treat an incomplete recording transfer as successful.
+		panic(http.ErrAbortHandler)
+	}
 	return nil
 }
 
@@ -681,7 +689,7 @@ func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadClos
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 
-	resp, err := c.opts.HTTPClient.Do(req)
+	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -691,6 +699,18 @@ func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadClos
 		return nil, "", &HubHTTPError{Op: op, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+// streamHTTPClient clones the configured HTTP client without a total-request
+// timeout so large artifact/attachment bodies stream without truncation while
+// still honoring per-request ctx cancellation and transport timeouts.
+func (c *Client) streamHTTPClient() *http.Client {
+	if c.opts.HTTPClient == nil {
+		return &http.Client{}
+	}
+	cloned := *c.opts.HTTPClient
+	cloned.Timeout = 0
+	return &cloned
 }
 
 func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapConfig, error) {

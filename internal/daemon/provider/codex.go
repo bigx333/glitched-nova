@@ -868,6 +868,9 @@ func codexApprovalAndSandbox(mode protocol.PermissionMode) (approvalPolicy, sand
 // StartSession launches `codex app-server` over stdio JSON-RPC 2.0, completes
 // the `initialize` / `initialized` handshake, and starts or resumes a thread.
 func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
+	if req.DisableTools {
+		return nil, fmt.Errorf("%w: codex provider cannot enforce a tool-free read-only review boundary", ErrUnsupported)
+	}
 	bin, err := resolveBinary(a.cfg.BinaryPath, "codex")
 	if err != nil {
 		return nil, err
@@ -876,19 +879,9 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		ctrl = NewTurnControl(ctx)
 	}
 
-	args := make([]string, 0, len(a.cfg.ExtraArgs)+len(req.CodexMCPArgs)+9+len(req.ExtraArgs))
+	args := make([]string, 0, len(a.cfg.ExtraArgs)+len(req.CodexMCPArgs)+1+len(req.ExtraArgs))
 	args = append(args, a.cfg.ExtraArgs...)
-	if req.DisableTools {
-		args = append(args,
-			"-c", `sandbox_mode="read-only"`,
-			"-c", `approval_policy="untrusted"`,
-			"-c", `mcp_servers={}`,
-			"-c", `project_doc_max_bytes=0`,
-			"-c", `features.web_search=false`,
-		)
-	} else {
-		args = append(args, req.CodexMCPArgs...)
-	}
+	args = append(args, req.CodexMCPArgs...)
 	args = append(args, "app-server")
 	args = append(args, req.ExtraArgs...)
 
@@ -1213,9 +1206,6 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	}
 
 	approvalPolicy, sandbox := codexApprovalAndSandbox(s.req.PermissionMode)
-	if s.req.DisableTools {
-		approvalPolicy, sandbox = "untrusted", "read-only"
-	}
 	model := normalizeWireModel(s.req.Model)
 
 	sp := strings.TrimSpace(s.req.SystemPrompt)

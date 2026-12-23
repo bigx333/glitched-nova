@@ -414,7 +414,7 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 	if ctx.Err() != nil {
 		return
 	}
-	defer p.e.threadLocks.Lock(id)()
+	unlock := p.e.threadLocks.Lock(id)
 	if err != nil {
 		if !a.NeedsUser {
 			a, err = p.e.store.ObservePRAutopilot(ctx, a, p.cfg.Now(), func(v *protocol.PRAutopilot) {
@@ -425,13 +425,16 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 				p.hint(ctx, a)
 			}
 		}
+		unlock()
 		return
 	}
 	if o.HeadSHA == "" || (o.State != "OPEN" && o.State != "MERGED" && o.State != "CLOSED") {
+		unlock()
 		return
 	}
 	th, err = p.e.store.GetThread(ctx, id)
 	if err != nil || th.Archived || th.ArchivedAt != nil {
+		unlock()
 		return
 	}
 	var wake prWake
@@ -443,6 +446,7 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		wake = applyObservation(v, o)
 	})
 	if err != nil {
+		unlock()
 		return
 	}
 	p.hint(ctx, a)
@@ -450,12 +454,14 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		p.cancelReview(id)
 	}
 	if !a.Enabled || a.NeedsUser {
+		unlock()
 		return
 	}
 	// A new head can clear a previous Autopilot escalation.
 	if th.NeedsAttention {
 		th, err = p.e.store.GetThread(ctx, id)
 		if err != nil {
+			unlock()
 			return
 		}
 	}
@@ -464,18 +470,67 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		p.startReview(ctx, th, dir, a, o)
 	}
 	if !a.PendingWake || th.ActiveRunID != "" || th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || p.e.threadBusy(th) {
+		unlock()
 		return
 	}
 	queued, err := p.e.store.ListQueuedMessages(ctx, id)
 	if err != nil || len(queued) > 0 {
+		unlock()
 		return
 	}
-	targetPR, err := publicationTarget(a, o)
-	runID := uuid.NewString()
-	var fixDir string
-	if err == nil {
-		fixDir, err = p.cfg.Publisher.Prepare(ctx, dir, targetPR, runID)
+	targetPR, targetErr := publicationTarget(a, o)
+	if targetErr != nil {
+		if ctx.Err() == nil {
+			if updated, uerr := p.e.store.UpdatePRAutopilot(ctx, id, p.cfg.Now(), func(v *protocol.PRAutopilot) error {
+				requireUser(v, "Automatic fix could not start: "+targetErr.Error())
+				return nil
+			}); uerr == nil {
+				p.hint(ctx, updated)
+			}
+		}
+		unlock()
+		return
 	}
+	snapUpdatedAt := a.UpdatedAt
+	unlock()
+
+	// Prepare the isolated worktree (which may fetch from origin) outside the
+	// thread lock under a bounded timeout so Stop, disable, and messages stay responsive.
+	runID := uuid.NewString()
+	prepCtx, prepCancel := context.WithTimeout(ctx, 45*time.Second)
+	fixDir, prepErr := p.cfg.Publisher.Prepare(prepCtx, dir, targetPR, runID)
+	prepCancel()
+	if ctx.Err() != nil {
+		if prepErr == nil && fixDir != "" {
+			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
+		}
+		return
+	}
+
+	unlock = p.e.threadLocks.Lock(id)
+	defer unlock()
+	a, err = p.e.store.GetPRAutopilot(ctx, id)
+	if err != nil || !a.Enabled || a.NeedsUser || a.AutomaticRunID != "" || !a.PendingWake || !a.UpdatedAt.Equal(snapUpdatedAt) {
+		if prepErr == nil && fixDir != "" {
+			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
+		}
+		return
+	}
+	th, err = p.e.store.GetThread(ctx, id)
+	if err != nil || th.Archived || th.ArchivedAt != nil || th.ActiveRunID != "" || th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || p.e.threadBusy(th) {
+		if prepErr == nil && fixDir != "" {
+			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
+		}
+		return
+	}
+	queued, err = p.e.store.ListQueuedMessages(ctx, id)
+	if err != nil || len(queued) > 0 {
+		if prepErr == nil && fixDir != "" {
+			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
+		}
+		return
+	}
+	err = prepErr
 	if err == nil {
 		p.mu.Lock()
 		p.fixDirs[runID] = prFixWorktree{repoDir: dir, fixDir: fixDir}
@@ -517,19 +572,36 @@ func (p *PRAutopilot) onRunEnd(id, runID string, status protocol.RunStatus, _ st
 		defer p.wg.Done()
 		a, err := p.e.store.GetPRAutopilot(p.ctx, id)
 		if err != nil {
+			p.cleanupFixWorktree(runID)
 			return
 		}
 		if a.AutomaticRunID == runID {
 			p.finishRun(p.ctx, id, runID, status)
-		} else if a.Enabled && status == protocol.RunStatusCompleted {
-			p.Trigger(id)
+		} else {
+			// Disabling Autopilot mid-run clears AutomaticRunID before run end;
+			// still remove any isolated fix worktree associated with runID.
+			p.cleanupFixWorktree(runID)
+			if a.Enabled && status == protocol.RunStatusCompleted {
+				p.Trigger(id)
+			}
 		}
 	}()
+}
+
+func (p *PRAutopilot) cleanupFixWorktree(runID string) {
+	p.mu.Lock()
+	fw, ok := p.fixDirs[runID]
+	delete(p.fixDirs, runID)
+	p.mu.Unlock()
+	if ok && fw.fixDir != "" {
+		p.cfg.Publisher.Cleanup(context.Background(), fw.repoDir, fw.fixDir)
+	}
 }
 
 func (p *PRAutopilot) finishRun(ctx context.Context, id, runID string, status protocol.RunStatus) {
 	a, err := p.e.store.GetPRAutopilot(ctx, id)
 	if err != nil || a.AutomaticRunID != runID || runID == "" {
+		p.cleanupFixWorktree(runID)
 		return
 	}
 	var o git.PRObservation
@@ -543,6 +615,7 @@ func (p *PRAutopilot) finishRun(ctx context.Context, id, runID string, status pr
 	defer p.e.threadLocks.Lock(id)()
 	a, err = p.e.store.GetPRAutopilot(ctx, id)
 	if err != nil || a.AutomaticRunID != runID || runID == "" {
+		p.cleanupFixWorktree(runID)
 		return
 	}
 	stopped := a.StoppedRunID == runID || status == protocol.RunStatusAborted || status == protocol.RunStatusInterrupted || !a.Enabled
@@ -568,16 +641,14 @@ func (p *PRAutopilot) finishRun(ctx context.Context, id, runID string, status pr
 		if getErr != nil || listErr != nil || len(runs) == 0 || runs[len(runs)-1].ID != runID || runs[len(runs)-1].Status != protocol.RunStatusCompleted ||
 			th.Archived || th.ArchivedAt != nil || th.NeedsAttention || th.ActiveRunID != "" || p.e.threadBusy(th) {
 			failure = "Thread changed during the automatic fix. Check local changes before publishing."
+		} else if !hasFW || fw.fixDir == "" {
+			failure = "Isolated fix worktree unavailable. Refusing to publish from shared checkout."
 		} else {
 			publishCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-			publishDir := fw.fixDir
-			if publishDir == "" {
-				publishDir = p.e.resolveThreadCwd(ctx, th)
-			}
 			targetPR, targetErr := publicationTarget(a, o)
 			if observeErr != nil || targetErr != nil {
 				failure = "Could not confirm the original open PR head. Local changes retained."
-			} else if published, err := p.cfg.Publisher.Publish(publishCtx, publishDir, targetPR); err != nil {
+			} else if published, err := p.cfg.Publisher.Publish(publishCtx, fw.fixDir, targetPR); err != nil {
 				failure = "Automatic publish failed. Local changes retained: " + err.Error()
 			} else {
 				cleanupFW()
@@ -737,6 +808,20 @@ func (g PRGitPublisher) rejectForbiddenPaths(ctx context.Context, dir string, ba
 				if isForbiddenPublishPath(parts[i]) {
 					return errors.New("refusing to publish mounted Drive or artifact files")
 				}
+			}
+		}
+	}
+	// Inspect every outgoing commit (not just the net diff) so an intermediate
+	// commit adding a Drive/artifact file and a later commit deleting it cannot
+	// leak secrets into Git history.
+	if targetSHA != "" {
+		rawLog, _, err := g.Runner.Run(ctx, dir, git.PriorityBackground, nil, "log", "--format=", "--name-only", "-z", baseSHA+".."+targetSHA, "--")
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(string(rawLog), "\x00") {
+			if isForbiddenPublishPath(line) {
+				return errors.New("refusing to publish mounted Drive or artifact files")
 			}
 		}
 	}

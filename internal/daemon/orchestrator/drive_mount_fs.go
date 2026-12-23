@@ -166,6 +166,14 @@ func writeDriveFile(root *os.Root, name string, data []byte) error {
 	return root.Rename(tmp, name)
 }
 
+func pruneEmptyDriveDirs(root *os.Root, name string) {
+	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+		if root.Remove(dir) != nil {
+			break
+		}
+	}
+}
+
 func removeDriveFile(root *os.Root, name string) error {
 	if _, err := driveFileInfo(root, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -173,10 +181,6 @@ func removeDriveFile(root *os.Root, name string) error {
 	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-		if err := root.Remove(dir); err != nil {
-			break
-		}
-	}
+	pruneEmptyDriveDirs(root, name)
 	return nil
 }
