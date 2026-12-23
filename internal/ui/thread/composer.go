@@ -3751,17 +3751,6 @@ func truncateLabel(s string, maxRunes int) string {
 	return string(r[:maxRunes-1]) + "…"
 }
 
-func formatCompactTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
-}
-
 // applyChatQuotes drains the "Add to chat" quotes queued for threadID ("" for
 // Home) into the composer: text quotes into the draft, browser annotations
 // as attachments. It asks for the caret at the end and reports whether
