@@ -309,6 +309,7 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 		if token, err := s.secrets.ForHost(hostID); err == nil {
 			base := strings.TrimRight(hubBaseURL, "/") + RoutePrefix
 			env = map[string]string{ParentURLEnv: base, ParentTokenEnv: token}
+			signature = "pooled:" + providerID + ":" + base + "#" + shortHash(token)
 			switch provider {
 			case protocol.PoolProviderClaude:
 				env[envAnthropicBaseURL] = base
@@ -321,6 +322,9 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 				// cache; subscriptions get the hour a direct login would.
 				if s.proxyingParent(ctx) != nil || !s.servesOnlyAPIKeys(ctx, provider) {
 					env[envPromptCache1h] = "1"
+					signature += ":1h"
+				} else if s.parent != nil {
+					env[envPromptCache1h] = "" // inherited from the parent's session
 				}
 			case protocol.PoolProviderCodex:
 				env[envCodexPoolToken] = token
@@ -339,7 +343,7 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 					extraArgs = append(extraArgs, "-c", kv)
 				}
 			}
-			return env, extraArgs, "pooled:" + providerID + ":" + base + "#" + shortHash(token), true
+			return env, extraArgs, signature, true
 		}
 	}
 	signature = "direct"
@@ -349,7 +353,7 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 	if s.parent != nil {
 		switch provider {
 		case protocol.PoolProviderClaude:
-			env = map[string]string{envAnthropicBaseURL: "", envAnthropicToken: "", envManagedByHost: ""}
+			env = map[string]string{envAnthropicBaseURL: "", envAnthropicToken: "", envManagedByHost: "", envPromptCache1h: ""}
 		case protocol.PoolProviderCodex:
 			env = map[string]string{envCodexPoolToken: ""}
 		}

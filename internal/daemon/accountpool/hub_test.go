@@ -662,8 +662,9 @@ func TestSessionRoutingEnvArgsAndSignature(t *testing.T) {
 		t.Fatal("a pool of metered keys must keep the cheaper 5-minute cache")
 	}
 	f.addOAuth(protocol.PoolProviderClaude, "oauth")
-	if env, _, _, _ = f.svc.SessionRouting(f.ctx, "claude", "t1", testHost, hub); env[envPromptCache1h] != "1" {
-		t.Fatalf("a subscription must get the 1-hour cache: env=%v", env)
+	env, _, withOAuth, _ := f.svc.SessionRouting(f.ctx, "claude", "t1", testHost, hub)
+	if env[envPromptCache1h] != "1" || withOAuth == sig {
+		t.Fatalf("a subscription must get the 1-hour cache and restart live sessions: env=%v sig=%q", env, withOAuth)
 	}
 
 	env, args, sig, _ = f.svc.SessionRouting(f.ctx, "codex", "t1", testHost, hub)
@@ -719,9 +720,14 @@ func TestSessionRoutingNeutralizesInheritedParentEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _, sig, routed := f.svc.SessionRouting(f.ctx, "claude", "t", testHost, "http://127.0.0.1:2")
-	want := map[string]string{envAnthropicBaseURL: "", envAnthropicToken: "", envManagedByHost: ""}
+	want := map[string]string{envAnthropicBaseURL: "", envAnthropicToken: "", envManagedByHost: "", envPromptCache1h: ""}
 	if routed || sig != "direct" || !maps.Equal(got, want) {
 		t.Fatalf("claude isolated env=%v sig=%q", got, sig)
+	}
+	f.addAccounts(protocol.PoolProviderClaude, "sk-own")
+	got, _, _, _ = f.svc.SessionRouting(f.ctx, "claude", "t", testHost, "http://127.0.0.1:2")
+	if v, ok := got[envPromptCache1h]; !ok || v != "" {
+		t.Fatalf("metered keys must not inherit the parent's 1-hour cache: env=%v", got)
 	}
 	got, _, _, _ = f.svc.SessionRouting(f.ctx, "codex", "t", testHost, "http://127.0.0.1:2")
 	if v, ok := got[envCodexPoolToken]; !ok || v != "" {
