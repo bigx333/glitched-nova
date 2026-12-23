@@ -666,7 +666,6 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 			}
 			a := accts[idx]
 			now := time.Now()
-			threshold := st.PoolStatus.Config.SwitchThreshold
 
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space8)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
@@ -676,7 +675,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 							Style(style.SingleLine(true), style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 					}
 					theme.NeutralChip(poolTierLabel(a))
-					tone, label := poolStatusChip(a, now, threshold)
+					tone, label := poolStatusChip(a, now)
 					if tone == theme.ToneNeutral {
 						theme.NeutralChip(label)
 					} else {
@@ -775,7 +774,7 @@ func poolTierLabel(a protocol.PoolAccountSummary) string {
 	return "OAuth"
 }
 
-func poolStatusChip(a protocol.PoolAccountSummary, now time.Time, threshold float64) (theme.Tone, string) {
+func poolStatusChip(a protocol.PoolAccountSummary, now time.Time) (theme.Tone, string) {
 	if !a.Enabled || a.Status == protocol.PoolStatusDisabled {
 		return theme.ToneNeutral, "Disabled"
 	}
@@ -783,7 +782,7 @@ func poolStatusChip(a protocol.PoolAccountSummary, now time.Time, threshold floa
 	case protocol.PoolStatusHeld:
 		return theme.ToneWarning, "Held"
 	case protocol.PoolStatusExhausted:
-		if at := poolExhaustedUntil(a, threshold); at != nil && at.After(now) {
+		if at := poolExhaustedUntil(a); at != nil && at.After(now) {
 			return theme.ToneDanger, "Exhausted · resets in " + state.FormatDurationShort(at.Sub(now))
 		}
 		return theme.ToneDanger, "Exhausted"
@@ -793,10 +792,12 @@ func poolStatusChip(a protocol.PoolAccountSummary, now time.Time, threshold floa
 	return theme.ToneSuccess, "Ready"
 }
 
-func poolExhaustedUntil(a protocol.PoolAccountSummary, threshold float64) *time.Time {
+// poolExhaustedUntil returns when the last window the provider refuses resets.
+func poolExhaustedUntil(a protocol.PoolAccountSummary) *time.Time {
 	var latest *time.Time
 	for _, w := range poolQuotaWindows(a) {
-		if w.UsedPercent == nil || w.ResetsAt == nil || *w.UsedPercent < threshold*100 {
+		refused := strings.EqualFold(w.Status, "rejected") || (w.Status == "" && w.UsedPercent != nil && *w.UsedPercent >= 100)
+		if w.ResetsAt == nil || !refused {
 			continue
 		}
 		if latest == nil || w.ResetsAt.After(*latest) {
@@ -890,7 +891,7 @@ func (p *Pages) renderPoolAdvanced(st *state.AppState, ps *accountPoolState, q f
 
 	ui.Show(func() bool { return ps.AdvancedOpen.Get() }, func() {
 		setCard("pool-advanced-card", func() {
-			settingRowItem("pool-threshold", "Quota switch threshold", "Move to the next account when a usage window reaches this fraction, from above 0 up to 1.", "threshold quota switch failover", q, pal, func() {
+			settingRowItem("pool-threshold", "Quota switch threshold", "Prefer other accounts once a usage window reaches this fraction, from above 0 up to 1. Accounts past it still serve until the provider refuses them.", "threshold quota switch failover", q, pal, func() {
 				setMonoField(ps.Threshold).Key("pool-threshold-input").Label("Switch threshold value").Style(style.Width(80))
 				setButton("pool-threshold-save", "", "Save", false, func() {
 					v, err := strconv.ParseFloat(strings.TrimSpace(ps.Threshold.Peek()), 64)

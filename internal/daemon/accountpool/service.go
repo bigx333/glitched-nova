@@ -409,10 +409,6 @@ func (s *Service) summaries(ctx context.Context, names map[string]string) ([]pro
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := s.config(ctx)
-	if err != nil {
-		return nil, err
-	}
 	now := s.now()
 	out := make([]protocol.PoolAccountSummary, 0, len(accounts))
 	for _, a := range accounts {
@@ -422,7 +418,7 @@ func (s *Service) summaries(ctx context.Context, names map[string]string) ([]pro
 		}
 		out = append(out, protocol.PoolAccountSummary{
 			PoolAccount: a, LastUsedHostName: names[a.LastUsedHostID], PoolQuotaState: q.PoolQuotaState,
-			InFlight: s.hub.inFlightFor(a.ID), Status: AccountStatus(a, q, cfg.SwitchThreshold, now),
+			InFlight: s.hub.inFlightFor(a.ID), Status: AccountStatus(a, q, now),
 		})
 	}
 	return out, nil
@@ -592,6 +588,7 @@ func (s *Service) EnableAccount(ctx context.Context, id string) (protocol.PoolAc
 	if _, err := s.store.SetPoolAccountEnabled(ctx, id, true); err != nil {
 		return protocol.PoolAccountSummary{}, err
 	}
+	s.hub.forgetRejection(id)
 	s.hub.updateQuota(ctx, id, func(q protocol.PoolQuota) protocol.PoolQuota {
 		q.Error, q.HeldUntil = "", nil
 		return q

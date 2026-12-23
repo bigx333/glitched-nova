@@ -55,8 +55,11 @@ func TestQuotaFromClaudeHeadersFoldsWindowsAndScopedFamily(t *testing.T) {
 	if opus == nil || *opus.Utilization != 0.99 || *opus.ResetAt != 1_800_000_200_000 || opus.Source != protocol.PoolQuotaSourceHeader {
 		t.Fatalf("opus = %+v", opus)
 	}
-	if !IsQuotaExhausted(q, protocol.PoolFamilyOpus, 0.98, 0) || IsQuotaExhausted(q, protocol.PoolFamilySonnet, 0.98, 0) {
-		t.Fatal("opus family must be exhausted, sonnet not")
+	if !IsPastThreshold(q, protocol.PoolFamilyOpus, 0.98, 0) || IsPastThreshold(q, protocol.PoolFamilySonnet, 0.98, 0) {
+		t.Fatal("opus family must be past the threshold, sonnet not")
+	}
+	if IsQuotaExhausted(q, protocol.PoolFamilyOpus, 0) {
+		t.Fatal("opus is not refused yet")
 	}
 	again := QuotaFromClaudeHeaders(q, http.Header{}, protocol.PoolFamilyOpus, 99)
 	if *again.ObservedAt != 42 || *again.FiveHourUtilization != 0.5 {
@@ -170,30 +173,34 @@ func TestGoverningWeeklyResetAtPrecedence(t *testing.T) {
 func TestAccountStatusAndBlockingReset(t *testing.T) {
 	a := protocol.PoolAccount{Enabled: true}
 	q := emptyQuota()
-	if AccountStatus(a, q, 0.98, 10) != protocol.PoolStatusReady {
+	if AccountStatus(a, q, 10) != protocol.PoolStatusReady {
 		t.Fatal("ready")
 	}
 	q.FiveHourStatus, q.FiveHourResetAt = "rejected", i64(100)
-	if AccountStatus(a, q, 0.98, 10) != protocol.PoolStatusExhausted || AccountStatus(a, q, 0.98, 100) != protocol.PoolStatusReady {
+	if AccountStatus(a, q, 10) != protocol.PoolStatusExhausted || AccountStatus(a, q, 100) != protocol.PoolStatusReady {
 		t.Fatal("exhausted until reset")
 	}
-	if got := BlockingResetAt(q, protocol.PoolFamilyOther, 0.98, 10); got == nil || *got != 100 {
+	if got := BlockingResetAt(q, protocol.PoolFamilyOther, 10); got == nil || *got != 100 {
 		t.Fatalf("blocking reset = %v", got)
 	}
 	q.SevenDayUtilization = f64(0.99)
-	if BlockingResetAt(q, protocol.PoolFamilyOther, 0.98, 10) != nil {
+	if got := BlockingResetAt(q, protocol.PoolFamilyOther, 10); got == nil || *got != 100 {
+		t.Fatalf("a window past the threshold but not refused must not block: %v", got)
+	}
+	q.SevenDayUtilization = f64(1)
+	if BlockingResetAt(q, protocol.PoolFamilyOther, 10) != nil {
 		t.Fatal("an exhausted window without reset makes the blocking reset unknown")
 	}
 	q.HeldUntil = i64(50)
-	if AccountStatus(a, q, 0.98, 10) != protocol.PoolStatusHeld {
+	if AccountStatus(a, q, 10) != protocol.PoolStatusHeld {
 		t.Fatal("held wins over exhausted")
 	}
 	q.Error = "boom"
-	if AccountStatus(a, q, 0.98, 10) != protocol.PoolStatusError {
+	if AccountStatus(a, q, 10) != protocol.PoolStatusError {
 		t.Fatal("error")
 	}
 	a.Enabled = false
-	if AccountStatus(a, q, 0.98, 10) != protocol.PoolStatusDisabled {
+	if AccountStatus(a, q, 10) != protocol.PoolStatusDisabled {
 		t.Fatal("disabled")
 	}
 }
