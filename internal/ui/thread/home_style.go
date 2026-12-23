@@ -13,12 +13,15 @@ const composerCardRadius = theme.ModalRadius
 // composerCardShadows returns the composer card's focus ring + drop shadow + drag-over ring.
 func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver func() bool) []s.BoxShadow {
 	p := pal()
-	var sh []s.BoxShadow
+	sh := []s.BoxShadow{
+		{Y: 5, Blur: 15, Color: p.CardShadow},
+		{Y: 1, Inset: true, Color: p.Text.Alpha(0.035)},
+	}
 	kv := k()
 	if kv > 0.01 {
 		sh = append(sh,
-			s.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.6 * kv)},
-			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.14 * kv)},
+			s.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.64 * kv)},
+			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.11 * kv)},
 		)
 	} else if p.PanelShadow.A > 0 {
 		sh = append(sh, s.BoxShadow{Y: 1, Blur: 2, Color: p.PanelShadow})
@@ -37,7 +40,7 @@ func styleComposerCard(el ui.Element, pal func() theme.Palette, k func() float32
 		s.Radius(composerCardRadius),
 		s.BorderWidth(theme.HairlineWidth),
 		s.Background(func() s.Color { return pal().Card }),
-		s.BorderColor(func() s.Color { return pal().Border }),
+		s.BorderColor(func() s.Color { p := pal(); return p.Border.Mix(p.TextMuted.Alpha(0.48), 0.3) }),
 		s.Shadow(func() []s.BoxShadow { return composerCardShadows(pal, k, dragOver) }),
 	)
 }

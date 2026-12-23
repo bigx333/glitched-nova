@@ -258,7 +258,7 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 				if it.pinned {
 					attrs = append(attrs, s.Width(36), s.Justify(s.Center))
 				} else {
-					attrs = append(attrs, s.MinWidth(120), s.MaxWidth(224))
+					attrs = append(attrs, s.MinWidth(132), s.MaxWidth(240))
 				}
 
 				if isAct {
@@ -357,7 +357,11 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 	el.Children(func() {
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainTheme)
-			theme.Icon(it.icon, theme.IconControl, fgFn())
+			ink := fgFn()
+			if active.Get() {
+				ink = pal.Get().AccentInk
+			}
+			theme.Icon(it.icon, theme.IconControl, ink)
 		})
 
 		if it.pinned {
@@ -500,9 +504,9 @@ func renderConnectionBadge(st *state.AppState) {
 			if spinning {
 				theme.Spinner(11, tone.Solid)
 			} else {
-				theme.Dot(tone.Solid)
+				theme.Lamp(tone.Solid)
 			}
-			theme.Label(theme.SmallStrong, text, tone.Ink).Style(s.SingleLine(true))
+			theme.Label(theme.Readout, text, tone.Ink).Style(s.SingleLine(true))
 		})
 	})
 }

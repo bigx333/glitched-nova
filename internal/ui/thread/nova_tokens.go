@@ -19,7 +19,7 @@ type novaTokens struct {
 }
 
 const (
-	heroComposerMinH float32 = 156
+	heroComposerMinH float32 = 144
 )
 
 // threadPaletteCtx resolves the active Glitched Light/Dark Palette from c and

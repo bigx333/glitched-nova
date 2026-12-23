@@ -112,7 +112,7 @@ var typeScale = [...]theme.TypeSpec{
 	Caption:    {Size: 12, Weight: 500, Tracking: 0.3},
 	NavTitle:   {Size: 17, Weight: 600, Tracking: -0.2},
 	SheetTitle: {Size: 20, Weight: 600, Tracking: -0.3},
-	LargeTitle: {Size: 28, Weight: 600, Tracking: -0.5},
+	LargeTitle: {Size: 28, Weight: 600, Tracking: -0.9},
 	Mono:       {Size: 13.5, Weight: 400, Mono: true},
 	Prose:      {Size: 16, Weight: 400, LineHeight: 1.5},
 }
@@ -127,6 +127,9 @@ func (s TextStyle) StyleAttr() mygostyle.Attr {
 	}
 	if t.LineHeight > 0 {
 		attrs = append(attrs, mygostyle.LineHeight(t.LineHeight))
+	}
+	if s == NavTitle || s == SheetTitle || s == LargeTitle {
+		attrs = append(attrs, theme.DisplayFace())
 	}
 	if t.Mono {
 		attrs = append(attrs, mygostyle.Font("monospace"))
@@ -828,7 +831,7 @@ func Field(key any, value *ui.Signal[string], spec FieldSpec) *ui.TextInputEleme
 				mygostyle.Height(mygostyle.Fill),
 				textAttr,
 				mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
-				mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextFaint }),
+				mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 			)
 			if spec.Label != "" {
 				in.Label(spec.Label)
@@ -849,7 +852,7 @@ type Status uint8
 const (
 	StatusIdle     Status = iota // read and at rest: a faint dot
 	StatusUnread                 // at rest with something new: a hollow dot
-	StatusRunning                // an agent is working: the accent spinner
+	StatusRunning                // an agent is working: activity display
 	StatusNeedsYou               // waiting for the user: an amber dot
 	StatusSettled                // done: a check
 	StatusFailed                 // a danger dot
@@ -858,19 +861,16 @@ const (
 // StatusGlyph builds the leading status of a thread or agent row in a fixed
 // 20-point column, so titles line up down the list.
 func StatusGlyph(s Status) ui.Element {
-	dot := func(col mygostyle.Color, size float32) {
-		ui.Box().Style(mygostyle.Width(size), mygostyle.Height(size), mygostyle.Radius(size/2), mygostyle.Background(col))
-	}
 	return ui.Row().Style(mygostyle.Width(IconRow), mygostyle.Height(IconRow), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
 		switch s {
 		case StatusRunning:
-			theme.Spinner(14, mygostyle.Palette.Accent)
+			theme.Activity(16, true)
 		case StatusNeedsYou:
-			dot(mygostyle.Palette.Warning, 8)
+			theme.Lamp(mygostyle.Palette.Warning)
 		case StatusSettled:
 			theme.Icon("checkmark", 14, mygostyle.Palette.Success)
 		case StatusFailed:
-			dot(mygostyle.Palette.Danger, 8)
+			theme.Lamp(mygostyle.Palette.Danger)
 		case StatusUnread:
 			ui.Box().Style(
 				mygostyle.Width(8),
@@ -908,32 +908,11 @@ func Notice(tone theme.Tone, text string) ui.Element {
 // spec: the icon in a circle over a soft accent glow, a title, one line, and
 // one action. Hints are for keyboards and are not drawn.
 func EmptyState(spec theme.EmptyStateSpec) ui.Element {
-	const badge = 64
 	return ui.Column().
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(48, 32)).
 		Children(func() {
 			if spec.Icon != "" {
-				ui.Row().
-					Style(
-						mygostyle.Width(badge),
-						mygostyle.Height(badge),
-						mygostyle.Align(mygostyle.Center),
-						mygostyle.Justify(mygostyle.Center),
-						mygostyle.Margin(0, 0, 20, 0),
-					).
-					Draw(func(pt *ui.Painter, r ui.Rect) {
-						cur := theme.Current()
-						glow := float32(0.22)
-						if !cur.Dark {
-							glow = 0.14
-						}
-						theme.DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, badge*1.15, cur.Accent, glow)
-						pt.Fill(r, cur.Card, badge/2)
-						pt.Border(r, cur.Border, theme.HairlineWidth, badge/2)
-					}).
-					Children(func() {
-						theme.Icon(spec.Icon, IconTab, mygostyle.Palette.TextMuted)
-					})
+				theme.OrbitIcon(spec.Icon, 108, IconTab).Style(mygostyle.Margin(0, 0, 20, 0))
 			}
 			Label(NavTitle, spec.Title, mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center))
 			if spec.Body != "" {

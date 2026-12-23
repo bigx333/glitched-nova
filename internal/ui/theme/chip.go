@@ -108,11 +108,11 @@ func liveChip(icon, label string, iconCol style.Color, ink, fill, dot func() sty
 		style.Gap(5),
 		style.Height(chipHeight),
 		style.MinWidth(chipHeight),
-		style.Radius(PillRadius),
+		style.Radius(KbdRadius + 1),
 		style.NoShrink(true),
 	}
 	if fill != nil {
-		attrs = append(attrs, style.Background(fill), style.Padding(0, Space8))
+		attrs = append(attrs, style.Background(fill), style.Padding(0, Space6))
 	}
 	return ui.Row().
 		Style(attrs...).

@@ -46,14 +46,6 @@ var (
 	activityTintSnooze  = s.Hex("#fbbf24")
 	activityTintSettle  = s.Hex("#4ade80")
 	activityTintBack    = s.Hex("#60a5fa")
-
-	gagConfettiColors = []s.Color{
-		s.Hex("#4ade80"),
-		s.Hex("#facc15"),
-		s.Hex("#f472b6"),
-		s.Hex("#60a5fa"),
-		s.Hex("#ffffff"),
-	}
 )
 
 // rowGagFx tracks an active row animation without storing any transient UI values.
@@ -179,185 +171,70 @@ func pruneAndScheduleGags(c *ui.Context, act *sidebarActivityState, now time.Tim
 	}
 }
 
-func gagRunOpts(fx rowGagFx) ui.KeyframeOptions {
-	return ui.KeyframeOptions{
-		Delay: fx.delay,
-	}
-}
-
-// applyRowGag animates the whole row container: Undo / Back to inbox boings vertically.
-func applyRowGag(r ui.Element, fx rowGagFx) {
-	if fx.kind != gagUndo {
-		return
-	}
-	y := ui.Keyframes([]ui.Keyframe{
-		{Value: -14},
-		{At: 340 * time.Millisecond, Value: 5, Ease: theme.EaseOut},
-		{At: 560 * time.Millisecond, Value: -2.5, Ease: theme.EaseInOut},
-		{At: 800 * time.Millisecond, Value: 0, Ease: theme.EaseInOut},
-	}, gagRunOpts(fx))
-	r.Style(s.Y(y.Get))
-}
-
-// applyTileGag animates the row's tile: nodding off for Snooze, squashing with relief
-// for Settle, or spinning -360° backwards for Undo / Back to inbox.
-func applyTileGag(tile ui.Element, fx rowGagFx) {
+// A confirmation takes the place of the subtitle while the thread changes
+// groups. The provider mark and title stay put, even under the pointer.
+func (fx rowGagFx) confirmation(p theme.Palette) (string, s.Color) {
 	switch fx.kind {
 	case gagSnooze:
-		deg := ui.Keyframes([]ui.Keyframe{
-			{Value: 0},
-			{At: 250 * time.Millisecond, Value: -18, Ease: theme.EaseInOut},
-			{At: 420 * time.Millisecond, Value: -9, Ease: theme.EaseInOut},
-			{At: 600 * time.Millisecond, Value: -22, Ease: theme.EaseInOut},
-		}, gagRunOpts(fx))
-		dim := ui.Keyframes([]ui.Keyframe{
-			{Value: 1},
-			{At: 300 * time.Millisecond, Value: 0.55, Ease: theme.EaseOut},
-		}, gagRunOpts(fx))
-		tile.Style(s.Origin(0.5, 1), s.Rotate(deg.Get), ui.LiveOpacity(dim))
-
+		return "Snooze set", p.WarningInk
 	case gagSettle:
-		sx := ui.Keyframes([]ui.Keyframe{
-			{Value: 1},
-			{At: 120 * time.Millisecond, Value: 1.3, Ease: theme.EaseOut},
-			{At: 290 * time.Millisecond, Value: 0.88, Ease: theme.EaseInOut},
-			{At: 520 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
-		}, gagRunOpts(fx))
-		sy := ui.Keyframes([]ui.Keyframe{
-			{Value: 1},
-			{At: 120 * time.Millisecond, Value: 0.75, Ease: theme.EaseOut},
-			{At: 290 * time.Millisecond, Value: 1.12, Ease: theme.EaseInOut},
-			{At: 520 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
-		}, gagRunOpts(fx))
-		tile.Style(s.Origin(0.5, 1), s.ScaleX(sx.Get), s.ScaleY(sy.Get))
-
-	case gagUndo:
-		deg := ui.Keyframes([]ui.Keyframe{
-			{Value: 0},
-			{At: 800 * time.Millisecond, Value: -360, Ease: theme.EaseOut},
-		}, gagRunOpts(fx))
-		tile.Style(s.Rotate(deg.Get))
+		return "Marked settled", p.SuccessInk
+	default:
+		return "Back in inbox", p.AccentInk
 	}
 }
 
-// renderFloatGag renders Glitched's floating gag glyphs (staggered italic z's,
-// italic "phew.", or "jk!") positioned above the row's tile.
-func renderFloatGag(fx rowGagFx) {
-	switch fx.kind {
-	case gagSnooze:
-		for i, size := range []float32{10, 13, 16} {
-			delay := time.Duration(i) * 150 * time.Millisecond
-			opts := gagRunOpts(fx)
-			opts.Delay += delay
-			k := ui.Keyframes([]ui.Keyframe{
-				{Value: 0},
-				{At: 600 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
-			}, opts)
-			idx := float32(i)
-			ui.Text("z").Key(fmt.Sprintf("gag-z-%d", i)).
-				Style(
-					s.FontSize(size), s.FontWeight(800), s.Italic(true), s.TextColor(activityTintSnooze),
-					s.NoWrap(true), s.Position(s.Absolute), s.Left(18), s.Top(-4),
-					s.X(func() float32 { return 26*k.Get() + 7*idx }),
-					s.Y(func() float32 {
-						kv := k.Get()
-						sway := 2.5 * float32(math.Sin(float64(kv)*math.Pi*2))
-						return -12*kv - 3*idx + sway
-					}),
-					s.Opacity(func() float32 { return gagRiseFade(k.Get()) }),
-				).
-				PassThrough(true)
-		}
-	case gagSettle:
-		renderFloatGagWord(fx, "phew.", activityTintSettle, true, gagSettleLife)
-	case gagUndo:
-		renderFloatGagWord(fx, "jk!", activityTintBack, false, gagUndoLife)
-	}
-}
-
-func renderFloatGagWord(fx rowGagFx, word string, col s.Color, italic bool, life time.Duration) {
-	k := ui.Keyframes([]ui.Keyframe{
-		{Value: 0},
-		{At: life, Value: 1, Ease: theme.EaseOut},
-	}, gagRunOpts(fx))
-	pop := ui.Keyframes([]ui.Keyframe{
-		{Value: 0.6},
-		{At: 200 * time.Millisecond, Value: 1.15, Ease: theme.EaseOut},
-		{At: 380 * time.Millisecond, Value: 1, Ease: theme.EaseInOut},
-	}, gagRunOpts(fx))
-	ui.Text(word).Key("gag-word-"+word).
-		Style(
-			s.FontSize(11), s.FontWeight(700), s.Italic(italic), s.TextColor(col),
-			s.NoWrap(true), s.Position(s.Absolute), s.Left(22), s.Top(-8),
-			s.Origin(0, 1),
-			ui.Transforms(func() []s.Transform {
-				return []s.Transform{
-					{Scale: pop.Get()},
-					{Y: -14 * k.Get()},
-				}
-			}),
-			s.Opacity(func() float32 { return gagRiseFade(k.Get()) }),
-		).
-		PassThrough(true)
-}
-
-// applyBurstGag sprays Glitched's confetti particles out of the tile on Settle.
-func applyBurstGag(wrap ui.Element, fx rowGagFx) {
-	if fx.kind != gagSettle {
-		return
-	}
-	at := fx.at
-	wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		k := float32(p.Now().Sub(at)) / float32(gagSettleLife)
-		if k <= 0 || k >= 1 {
+func applyRowGag(row ui.Element, fx rowGagFx, ink s.Color) {
+	row.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+		if pt.ReduceMotion() {
 			return
 		}
-		theme.DrawConfettiBurst(p, r.X+r.W/2, r.Y+r.H/2, 8, 26, k, gagConfettiColors)
-		p.RepaintNext()
+		t := max(0, float32(pt.Now().Sub(fx.at)-fx.delay)/float32(fx.life))
+		if t >= 1 {
+			return
+		}
+		pt.AnimationFrameRate(30)
+		// A fine line moves from the leading edge to the trailing edge,
+		// retracing its path on undo.
+		a, b := t*t, t*(2-t)
+		if fx.kind == gagUndo {
+			a, b = 1-b, 1-a
+		}
+		y := r.Y + r.H - 1
+		pt.Line(r.X+8+a*(r.W-16), y, r.X+8+b*(r.W-16), y, 1, ink.Alpha(0.75))
 	})
 }
 
-func gagSmoothstep(lo, hi, x float32) float32 {
-	if hi == lo {
-		return 0
-	}
-	k := min(max((x-lo)/(hi-lo), 0), 1)
-	return k * k * (3 - 2*k)
-}
-
-func gagRiseFade(k float32) float32 {
-	return gagSmoothstep(0, 0.12, k) * (1 - gagSmoothstep(0.6, 1, k))
-}
-
-// snoozeOption defines one of Glitched's snooze presets with exact emoji, label, and joke.
+// Show the actual local wake time alongside each preset. The date makes
+// "Later today" unambiguous when a three-hour snooze crosses midnight.
 type snoozeOption struct {
-	emoji string
+	icon  string
 	label string
-	joke  string
 	until func(now time.Time) time.Time
+}
+
+func (o snoozeOption) detail(now time.Time) string {
+	return o.until(now).Format("Mon 2 Jan  ·  15:04")
 }
 
 var snoozeOptions = []snoozeOption{
 	{
-		emoji: "☕",
+		icon:  "clock",
 		label: "Later today",
-		joke:  "a power nap",
 		until: func(now time.Time) time.Time {
 			return now.Add(3 * time.Hour).Truncate(time.Minute)
 		},
 	},
 	{
-		emoji: "🌙",
+		icon:  "sun.max",
 		label: "Tomorrow",
-		joke:  "sleep on it",
 		until: func(now time.Time) time.Time {
 			return nextMorningLocal(now, 1)
 		},
 	},
 	{
-		emoji: "🏝",
+		icon:  "calendar",
 		label: "Next week",
-		joke:  "a long vacation",
 		until: func(now time.Time) time.Time {
 			daysToMonday := 7 - (int(now.Weekday())+6)%7
 			return nextMorningLocal(now, daysToMonday)
@@ -373,13 +250,6 @@ func nextMorningLocal(now time.Time, days int) time.Time {
 	localNow := now.In(loc)
 	y, m, d := localNow.Date()
 	return time.Date(y, m, d+days, 9, 0, 0, 0, loc)
-}
-
-func lowerSnoozeWhen(label string) string {
-	if label == "" {
-		return ""
-	}
-	return strings.ToLower(label[:1]) + label[1:]
 }
 
 func formatShortHour(t time.Time) string {

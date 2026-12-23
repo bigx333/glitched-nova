@@ -736,10 +736,10 @@ func paneErrorBanner[V ui.StringValue](msg V) ui.Element {
 func diffStat(additions, deletions int) ui.Element {
 	return ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 		if additions > 0 {
-			theme.Tabular(dynLabel(theme.Small, fmt.Sprintf("+%d", additions), func(p theme.Palette) style.Color { return p.DiffAdd })).Style(style.SingleLine(true))
+			theme.Tabular(dynLabel(theme.Readout, fmt.Sprintf("+%d", additions), func(p theme.Palette) style.Color { return p.DiffAdd })).Style(style.SingleLine(true))
 		}
 		if deletions > 0 {
-			theme.Tabular(dynLabel(theme.Small, fmt.Sprintf("−%d", deletions), func(p theme.Palette) style.Color { return p.DiffDel })).Style(style.SingleLine(true))
+			theme.Tabular(dynLabel(theme.Readout, fmt.Sprintf("−%d", deletions), func(p theme.Palette) style.Color { return p.DiffDel })).Style(style.SingleLine(true))
 		}
 	})
 }

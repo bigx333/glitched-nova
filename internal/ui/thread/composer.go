@@ -1368,7 +1368,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}, cs.AccessChangedAt.Get, reduceMotion, baseShadow)
 
 		card.Children(func() {
-			theme.WorkingGlow(card, opts.isRunning, composerCardRadius, ui.Untrack(pFn).Accent)
+			accent := ui.Untrack(pFn).Accent
+			if opts.IsRunningFn != nil {
+				theme.WorkingGlow(card, opts.IsRunningFn, composerCardRadius, accent, cs.Draft.Get)
+			} else {
+				theme.WorkingGlow(card, opts.IsRunning, composerCardRadius, accent, cs.Draft.Get)
+			}
 
 			renderComposerAnnotations(cs, opts.KeyPrefix, pFn)
 			renderAttachmentThumbs(cs, opts.KeyPrefix, tkFn)
@@ -1511,9 +1516,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			placeholderColorFn := func() style.Color {
 				p := pFn()
 				if offeredSuggestionFn() != "" {
-					return p.TextMuted
+					return p.TextSecondary
 				}
-				return p.TextFaint
+				return p.TextMuted
 			}
 
 			// The draft's editor: prose and code blocks, the blocks drawn as
@@ -1648,7 +1653,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								st.WakeWind()
 							}
 						},
-					}).Key(opts.KeyPrefix + "-editor").Ref(&cs.Editor).FocusBind(editorFocus, true)
+					}).Key(opts.KeyPrefix+"-editor").Ref(&cs.Editor).FocusBind(editorFocus, true)
 					ed.Label(placeholderFn)
 					// The editor, a scroll container, clips the lines it
 					// scrolls out of view, and the cards it draws behind them.
@@ -1688,241 +1693,259 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				renderPromptSuggestionBar(st, cs, opts.KeyPrefix, opts.ThreadID, offeredSuggestionFn, pFn, tkFn)
 			})
 
-			// Bottom controls row INSIDE the floating card.
-			ui.Row().Key(opts.KeyPrefix+"-toolbar").
-				Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
-				Children(func() {
-					// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
-					// The clip keeps a Space8 inset on both sides so the model
-					// picker's effort glow is not cut beside its chevron when it
-					// is the last control.
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space8, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
-						renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
-						ui.Show(func() bool { return !isCaptainFn() }, func() {
-							renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID)
-						})
+			// In a narrow split, put the actions below the pickers. Resize
+			// in place so a focused picker or an open menu keeps its anchor.
+			toolbar := ui.Row().Key(opts.KeyPrefix + "-toolbar")
+			extent := toolbar.Size()
+			stacked := ui.NewMemo(func() bool {
+				w := extent.Get().Width
+				if isCaptainFn() {
+					return w > 0 && w < 365
+				}
+				return w > 0 && w < 504
+			})
+			toolbar.Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Dynamic(func() style.Attr {
+				if stacked.Get() {
+					return style.Of(style.Direction(style.Vertical), style.Align(style.End), style.Gap(theme.Space4))
+				}
+				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
+			})).Children(func() {
+				// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
+				// The clip keeps a Space8 inset on both sides so the model
+				// picker's effort glow is not cut beside its chevron when it
+				// is the last control.
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space8, 0, theme.Space8), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX), style.Dynamic(func() style.Attr {
+					if stacked.Get() {
+						return style.Of(style.Width(style.Fill), style.Justify(style.SpaceBetween))
+					}
+					return style.Attr{}
+				})).Children(func() {
+					renderModelPickerButton(st, cs, opts.KeyPrefix, opts.ThreadID)
+					ui.Show(func() bool { return !isCaptainFn() }, func() {
+						renderPermissionModeButton(st, cs, opts.KeyPrefix, opts.ThreadID, func() bool { w := extent.Get().Width; return w > 0 && w < 355 })
+					})
+				})
+
+				// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+					if !opts.IsHome && opts.ThreadID != "" {
+						renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
+					}
+
+					attachTipFn := func() string {
+						if st != nil {
+							st.Track(state.DomainData, state.DomainThreads)
+						}
+						if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+							return "Attach files (images disabled: " + reason + ")"
+						}
+						return "Attach files"
+					}
+					attachHover := ui.NewSignal(false)
+					attachBtn := theme.ButtonFrame(opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, false).
+						Style(
+							style.Width(theme.SizeDefault.Height()),
+							style.Padding(0),
+							style.Dynamic(func() style.Attr {
+								if cs.ShowAttachBar.Get() {
+									p := pFn()
+									return style.Of(style.Background(p.Active), style.TextColor(p.Text))
+								}
+								return style.Attr{}
+							}),
+						).
+						Tooltip(attachTipFn).
+						Label("Attach files").
+						OnHover(attachHover.Set)
+					attachColorFn := func() style.Color {
+						p := pFn()
+						if cs.ShowAttachBar.Get() || attachHover.Get() {
+							return p.Text
+						}
+						return p.TextMuted
+					}
+					attachBtn.OnClick(func() {
+						cs.ShowEnvPanel.Set(false)
+						if OnPickAttachmentFiles != nil {
+							pickComposerAttachments(st, cs, opts.ThreadID)
+							return
+						}
+						cs.ShowAttachBar.Set(!cs.ShowAttachBar.Peek())
+					})
+					attachBtn.Children(func() {
+						paperclipIcon(14, attachColorFn)
 					})
 
-					// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-						if !opts.IsHome && opts.ThreadID != "" {
-							renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
-						}
-
-						attachTipFn := func() string {
-							if st != nil {
-								st.Track(state.DomainData, state.DomainThreads)
-							}
-							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
-								return "Attach files (images disabled: " + reason + ")"
-							}
-							return "Attach files"
-						}
-						attachHover := ui.NewSignal(false)
-						attachBtn := theme.ButtonFrame(opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, false).
-							Style(
-								style.Width(theme.SizeDefault.Height()),
-								style.Padding(0),
-								style.Dynamic(func() style.Attr {
-									if cs.ShowAttachBar.Get() {
-										p := pFn()
-										return style.Of(style.Background(p.Active), style.TextColor(p.Text))
+					hasContentFn := func() bool {
+						return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
+					}
+					ui.Show(func() bool { return opts.isRunning() && !opts.disabled() }, func() {
+						ui.Show(hasContentFn, func() {
+							ui.DynamicOn(func() string {
+								if st != nil {
+									st.Track(state.DomainData, state.DomainThreads)
+								}
+								return busyDeliveryFor(st, cs, opts.ThreadID)
+							}, func(delivery string) {
+								// One send pill whose action follows Settings -> "Messages sent
+								// while the agent is working" (steer by default).
+								steer := delivery == "steer"
+								label, tip := "Queue", "Send after this turn"
+								if steer {
+									label, tip = "Steer", "Send into the running turn"
+								}
+								busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
+									Style(style.Height(composerSendSize), style.Radius(theme.PillRadius)).
+									Tooltip(tip).
+									Label(label)
+								busyBtn.OnClick(func() {
+									submitNow(cs.Draft.Peek())
+								})
+								busyBtn.Children(func() {
+									if steer {
+										theme.Icon("bolt", 12, ui.Untrack(pFn).TextMuted)
+									} else {
+										clockIcon(12, func() style.Color { return pFn().TextMuted })
 									}
-									return style.Attr{}
+									ui.Text(label).Style(style.SingleLine(true))
+								})
+							})
+						})
+
+						stopHover := ui.NewSignal(false)
+						stopPress := ui.NewSignal(false)
+						stopBg := ui.AnimateColorTo(func() style.Color {
+							p := pFn()
+							if stopPress.Get() {
+								return p.AccentPressed
+							}
+							if stopHover.Get() {
+								return p.AccentHover
+							}
+							return p.Accent
+						}, composerSendAnim)
+						stopScale := ui.AnimateTo(func() float32 {
+							if !reduceMotion() && stopPress.Get() {
+								return 0.97
+							}
+							return 1
+						}, composerSendAnim)
+						stopBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-stop-btn").
+							Style(
+								style.Width(composerSendSize),
+								style.Height(composerSendSize),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Radius(theme.PillRadius),
+								style.NoShrink(true),
+								style.Cursor(style.CursorPointer),
+								style.Background(stopBg.Get),
+								style.Shadow(style.BoxShadow{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}),
+							).
+							Style(ui.LivePose(ui.AnimatedPose{Scale: stopScale})).
+							Tooltip("Stop run (⌘.)").
+							Label("Stop").
+							OnHover(stopHover.Set).
+							OnPointer(func(ev ui.PointerEvent) {
+								switch ev.Kind {
+								case ui.PointerPress:
+									if ev.Button == 0 {
+										stopPress.Set(true)
+									}
+								case ui.PointerRelease, ui.PointerCancel:
+									stopPress.Set(false)
+								}
+							})
+						stopBtn.OnClick(func() {
+							if opts.OnStop != nil {
+								opts.OnStop()
+							}
+						})
+						stopBtn.Children(func() {
+							ui.Box().Style(
+								style.Width(10),
+								style.Height(10),
+								style.Radius(theme.InnerRadius),
+								style.Background(func() style.Color { return pFn().AccentText }),
+							)
+						})
+					}, func() {
+						submitLabel := opts.SubmitLabel
+						if submitLabel == "" {
+							submitLabel = "Send"
+						}
+						sendHover := ui.NewSignal(false)
+						sendPress := ui.NewSignal(false)
+						sendBg := ui.AnimateColorTo(func() style.Color {
+							p := pFn()
+							switch {
+							case !hasContentFn():
+								return p.TextMuted.Alpha(0.30)
+							case sendPress.Get():
+								return p.AccentPressed
+							case sendHover.Get():
+								return p.AccentHover
+							default:
+								return p.Accent
+							}
+						}, composerSendAnim)
+						sendScale := ui.AnimateTo(func() float32 {
+							if !reduceMotion() && sendPress.Get() && hasContentFn() {
+								return 0.97
+							}
+							return 1
+						}, composerSendAnim)
+						sendBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-send-btn").
+							Style(
+								style.Width(composerSendSize),
+								style.Height(composerSendSize),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Radius(theme.PillRadius),
+								style.NoShrink(true),
+								style.Cursor(style.CursorPointer),
+								style.Background(sendBg.Get),
+								style.Shadow(func() []style.BoxShadow {
+									if !hasContentFn() {
+										return nil
+									}
+									sh := []style.BoxShadow{{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}}
+									if sendHover.Get() {
+										sh = append(sh, style.BoxShadow{Y: 4, Blur: 14, Color: pFn().AccentGlow})
+									}
+									return sh
 								}),
 							).
-							Tooltip(attachTipFn).
-							Label("Attach files").
-							OnHover(attachHover.Set)
-						attachColorFn := func() style.Color {
-							p := pFn()
-							if cs.ShowAttachBar.Get() || attachHover.Get() {
-								return p.Text
-							}
-							return p.TextMuted
-						}
-						attachBtn.OnClick(func() {
-							cs.ShowEnvPanel.Set(false)
-							if OnPickAttachmentFiles != nil {
-								pickComposerAttachments(st, cs, opts.ThreadID)
-								return
-							}
-							cs.ShowAttachBar.Set(!cs.ShowAttachBar.Peek())
+							Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
+							Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
+							Label(submitLabel).
+							Disabled(func() bool { return !hasContentFn() }).
+							OnHover(sendHover.Set).
+							OnPointer(func(ev ui.PointerEvent) {
+								switch ev.Kind {
+								case ui.PointerPress:
+									if ev.Button == 0 {
+										sendPress.Set(true)
+									}
+								case ui.PointerRelease, ui.PointerCancel:
+									sendPress.Set(false)
+								}
+							})
+						sendBtn.OnClick(func() {
+							submitNow(cs.Draft.Peek())
 						})
-						attachBtn.Children(func() {
-							paperclipIcon(14, attachColorFn)
-						})
-
-						hasContentFn := func() bool {
-							return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
-						}
-						ui.Show(func() bool { return opts.isRunning() && !opts.disabled() }, func() {
-							ui.Show(hasContentFn, func() {
-								ui.DynamicOn(func() string {
-									if st != nil {
-										st.Track(state.DomainData, state.DomainThreads)
-									}
-									return busyDeliveryFor(st, cs, opts.ThreadID)
-								}, func(delivery string) {
-									// One send pill whose action follows Settings -> "Messages sent
-									// while the agent is working" (steer by default).
-									steer := delivery == "steer"
-									label, tip := "Queue", "Send after this turn"
-									if steer {
-										label, tip = "Steer", "Send into the running turn"
-									}
-									busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
-										Style(style.Height(composerSendSize), style.Radius(theme.PillRadius)).
-										Tooltip(tip).
-										Label(label)
-									busyBtn.OnClick(func() {
-										submitNow(cs.Draft.Peek())
-									})
-									busyBtn.Children(func() {
-										if steer {
-											theme.Icon("bolt", 12, ui.Untrack(pFn).TextMuted)
-										} else {
-											clockIcon(12, func() style.Color { return pFn().TextMuted })
-										}
-										ui.Text(label).Style(style.SingleLine(true))
-									})
-								})
-							})
-
-							stopHover := ui.NewSignal(false)
-							stopPress := ui.NewSignal(false)
-							stopBg := ui.AnimateColorTo(func() style.Color {
+						sendBtn.Children(func() {
+							sendArrowIcon(func() style.Color {
 								p := pFn()
-								if stopPress.Get() {
-									return p.AccentPressed
+								if !hasContentFn() {
+									return p.Text
 								}
-								if stopHover.Get() {
-									return p.AccentHover
-								}
-								return p.Accent
-							}, composerSendAnim)
-							stopScale := ui.AnimateTo(func() float32 {
-								if !reduceMotion() && stopPress.Get() {
-									return 0.97
-								}
-								return 1
-							}, composerSendAnim)
-							stopBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-stop-btn").
-								Style(
-									style.Width(composerSendSize),
-									style.Height(composerSendSize),
-									style.Align(style.Center),
-									style.Justify(style.Center),
-									style.Radius(theme.PillRadius),
-									style.NoShrink(true),
-									style.Cursor(style.CursorPointer),
-									style.Background(stopBg.Get),
-									style.Shadow(style.BoxShadow{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}),
-								).
-								Style(ui.LivePose(ui.AnimatedPose{Scale: stopScale})).
-								Tooltip("Stop run (⌘.)").
-								Label("Stop").
-								OnHover(stopHover.Set).
-								OnPointer(func(ev ui.PointerEvent) {
-									switch ev.Kind {
-									case ui.PointerPress:
-										if ev.Button == 0 {
-											stopPress.Set(true)
-										}
-									case ui.PointerRelease, ui.PointerCancel:
-										stopPress.Set(false)
-									}
-								})
-							stopBtn.OnClick(func() {
-								if opts.OnStop != nil {
-									opts.OnStop()
-								}
-							})
-							stopBtn.Children(func() {
-								ui.Box().Style(
-									style.Width(10),
-									style.Height(10),
-									style.Radius(theme.InnerRadius),
-									style.Background(func() style.Color { return pFn().AccentText }),
-								)
-							})
-						}, func() {
-							submitLabel := opts.SubmitLabel
-							if submitLabel == "" {
-								submitLabel = "Send"
-							}
-							sendHover := ui.NewSignal(false)
-							sendPress := ui.NewSignal(false)
-							sendBg := ui.AnimateColorTo(func() style.Color {
-								p := pFn()
-								switch {
-								case !hasContentFn():
-									return p.Active
-								case sendPress.Get():
-									return p.AccentPressed
-								case sendHover.Get():
-									return p.AccentHover
-								default:
-									return p.Accent
-								}
-							}, composerSendAnim)
-							sendScale := ui.AnimateTo(func() float32 {
-								if !reduceMotion() && sendPress.Get() && hasContentFn() {
-									return 0.97
-								}
-								return 1
-							}, composerSendAnim)
-							sendBtn := ui.ButtonBase().Key(opts.KeyPrefix+"-send-btn").
-								Style(
-									style.Width(composerSendSize),
-									style.Height(composerSendSize),
-									style.Align(style.Center),
-									style.Justify(style.Center),
-									style.Radius(theme.PillRadius),
-									style.NoShrink(true),
-									style.Cursor(style.CursorPointer),
-									style.Background(sendBg.Get),
-									style.Shadow(func() []style.BoxShadow {
-										if !hasContentFn() {
-											return nil
-										}
-										sh := []style.BoxShadow{{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}}
-										if sendHover.Get() {
-											sh = append(sh, style.BoxShadow{Y: 4, Blur: 14, Color: pFn().AccentGlow})
-										}
-										return sh
-									}),
-								).
-								Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
-								Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
-								Label(submitLabel).
-								Disabled(func() bool { return !hasContentFn() }).
-								OnHover(sendHover.Set).
-								OnPointer(func(ev ui.PointerEvent) {
-									switch ev.Kind {
-									case ui.PointerPress:
-										if ev.Button == 0 {
-											sendPress.Set(true)
-										}
-									case ui.PointerRelease, ui.PointerCancel:
-										sendPress.Set(false)
-									}
-								})
-							sendBtn.OnClick(func() {
-								submitNow(cs.Draft.Peek())
-							})
-							sendBtn.Children(func() {
-								sendArrowIcon(func() style.Color {
-									p := pFn()
-									if !hasContentFn() {
-										return p.TextFaint
-									}
-									return p.AccentText
-								})
+								return p.AccentText
 							})
 						})
 					})
 				})
+			})
 		})
 	})
 

@@ -1104,12 +1104,12 @@ func TestMobileActivityBucketsSnoozeSettleAndCaptainsUntouched(t *testing.T) {
 	tapByLabel(t, tt, "Filter Inbox")
 	tapByLabel(t, tt, "Snooze Review PR")
 	advanceFrames(tt, 600*time.Millisecond)
-	for _, want := range []string{"☕ Later today", "🌙 Tomorrow", "🏝 Next week"} {
+	for _, want := range []string{"Later today", "Tomorrow", "Next week"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected snooze preset %q; texts=%q", want, tt.Texts())
 		}
 	}
-	tapByLabel(t, tt, "☕ Later today, "+computeMobileSnoozeUntil(time.Unix(1_000_000, 0), "later").Format("3:04 PM"))
+	tapByLabel(t, tt, "Later today, "+computeMobileSnoozeUntil(time.Unix(1_000_000, 0), "later").Format("3:04 PM"))
 	advanceFrames(tt, 1*time.Second)
 
 	// Inbox is now empty -> exact copy "Inbox zero. Nothing needs you."
@@ -1125,15 +1125,15 @@ func TestMobileActivityBucketsSnoozeSettleAndCaptainsUntouched(t *testing.T) {
 	tapByLabel(t, tt, "Back to inbox Review PR")
 	tt.Frame()
 
-	// Return to Inbox -> Review PR is back -> tap Settle -> toast "Settled. Phew." and moves to Settled.
+	// Return to Inbox -> Review PR is back -> tap Settle -> toast "Settled. Provisionally." and moves to Settled.
 	tapByLabel(t, tt, "Filter Inbox")
 	if !tt.HasText("Review PR") {
 		t.Fatalf("expected Review PR back in Inbox; texts=%q", tt.Texts())
 	}
 	tapByLabel(t, tt, "Settle Review PR")
 	tt.Frame()
-	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Settled. Phew." {
-		t.Fatalf("expected 'Settled. Phew.' toast, got %+v", st.Toasts)
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Settled. Provisionally." {
+		t.Fatalf("expected 'Settled. Provisionally.' toast, got %+v", st.Toasts)
 	}
 	tapByLabel(t, tt, "Filter Settled")
 	if !tt.HasText("Review PR") {

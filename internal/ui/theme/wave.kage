@@ -1,0 +1,12 @@
+// One luminous sample on the wave. Keep the subpixel core distinct from
+// its much softer halo, especially when the sheet turns edge-on.
+func Fragment(dst vec4, pos vec2) vec4 {
+	d := (pos / rectSize() - 0.5) * 2.0
+	r2 := dot(d, d)
+	core := 1.0 - smoothstep(0.012, 0.12, r2)
+	halo := max(0.0, 1.0-r2)
+	light := 0.16 * halo * halo * halo
+	ink := vec3(instanceData(0), instanceData(1), instanceData(2))
+	alpha := instanceData(3) * min(1.0, core + light)
+	return vec4(ink*alpha, alpha)
+}

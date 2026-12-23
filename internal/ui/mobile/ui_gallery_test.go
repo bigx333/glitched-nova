@@ -194,7 +194,7 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.SnoozeSheetOpen = true
 		}},
 		{name: "toast", setup: func(g *mobileGallery) {
-			g.st.PushToast(state.ToastSuccess, "Settled. Phew.", "Per-token rate limiting moved to Settled.")
+			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
 		}},
 
 		// Chat.

@@ -76,8 +76,8 @@ func newHomeComposerState(st *state.AppState) *composerState {
 }
 
 // HomeView renders the New Thread (/new) screen:
-//   - a Display greeting and one line that states where the thread will run
-//   - the hero composer (MinHeight 156)
+//   - a responsive wave, a Display greeting and one line that states where the thread will run
+//   - the hero composer (MinHeight 144)
 //   - the Host / Project / Worktree / Branch row under the card
 //   - with a project: up to four starters and "Jump back in"; without one:
 //     the setup checklist
@@ -174,7 +174,7 @@ func HomeView(st *state.AppState) ui.Element {
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Padding(theme.Space32, theme.Space24, 96, theme.Space24),
+						s.Padding(theme.Space12, theme.Space24, theme.Space32, theme.Space24),
 						s.MinHeight(func() s.Length {
 							if heroMinH := max(winSize.Get().Height-86, 0); heroMinH > 0 {
 								return s.Length(heroMinH)
@@ -183,11 +183,22 @@ func HomeView(st *state.AppState) ui.Element {
 						}),
 					)
 				centerCol.Children(func() {
+					theme.Wave("home-wave", cs.Draft.Get, func() bool {
+						st.Track(state.DomainThreads)
+						for _, th := range st.Threads {
+							if !th.Archived && th.Status == protocol.ThreadStatusWorking {
+								return true
+							}
+						}
+						return false
+					}).Style(s.Width(s.Fill), s.MaxWidth(1080), s.Height(func() s.Length {
+						return s.Px(min(max(72, (winSize.Get().Height-510)*0.50), 240))
+					}), s.NoShrink(true))
 					ui.Column().Key("nova-home-hero").
-						Style(s.Width(s.Fill), s.MaxWidth(712)).
+						Style(s.Width(s.Fill), s.MaxWidth(theme.ReadingWidth)).
 						Children(func() {
 							ui.Column().Key("nova-home-greeting").
-								Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(0, 0, theme.Space24, 0)).
+								Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(theme.Space8, 0, theme.Space24, 0)).
 								Children(func() {
 									theme.Display.Apply(ui.Text("What should we build?")).
 										Style(s.TextColor(func() s.Color { return pFn().Text }), s.SingleLine(true))
@@ -213,7 +224,7 @@ func HomeView(st *state.AppState) ui.Element {
 							renderHomeControlBar(st, cs, "home")
 
 							ui.Column().Key("nova-home-below").
-								Style(s.Width(s.Fill), s.Gap(theme.Space24), s.Padding(theme.Space24, 0, 0, 0)).
+								Style(s.Width(s.Fill), s.Gap(theme.Space20), s.Padding(theme.Space20, 0, 0, 0)).
 								Children(func() {
 									ui.Dynamic(func() {
 										st.Track(state.DomainData, state.DomainThreads)

@@ -2,6 +2,7 @@ package theme
 
 import (
 	_ "embed"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,106 +82,96 @@ func Frosted(el ui.Element, p Palette) ui.Element {
 	return el.Style(attrs...)
 }
 
-// glowLayers defines Glitched's 3-layer Apple Intelligence-inspired border glow.
-type glowLayerSpec struct{ width, blur, alpha float32 }
-
-var glowLayers = []glowLayerSpec{
-	{1.5, 0, 0.9},
-	{3, 4, 0.6},
-	{7, 12, 0.5},
-}
-
-var defaultGlowStops = []ui.GradientStop{
-	{Color: s.Hex("#8b5cf6"), At: 0},
-	{Color: s.Hex("#3b82f6"), At: 0.3},
-	{Color: s.Hex("#ec4899"), At: 0.62},
-	{Color: s.Hex("#a78bfa"), At: 0.85},
-	{Color: s.Hex("#8b5cf6"), At: 1},
-}
-
 const glowTurn = 5 * time.Second
 
-func glowStopsForAccent(accent s.Color) []ui.GradientStop {
-	if accent == (s.Color{}) || accent == DefaultDarkAccent {
-		return defaultGlowStops
+// WorkingGlow draws a fine spectral edge behind the composer controls.
+// A draft edit sends a single ripple from the centre to both edges. A
+// running turn keeps the light moving even when the draft is untouched.
+// Leave DrawOver free for the permission and drag feedback.
+func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, accent s.Color, draft ...func() string) {
+	c := ui.Current()
+	active := c.WindowActive()
+	var pulse editPulse
+	if len(draft) > 0 {
+		pulse.observe(card, draft[0], nil)
 	}
-	return []ui.GradientStop{
-		{Color: accent, At: 0},
-		{Color: accent.Mix(s.Hex("#3b82f6"), 0.55), At: 0.3},
-		{Color: accent.Mix(s.Hex("#ec4899"), 0.55), At: 0.62},
-		{Color: accent.Mix(s.Hex("#ffffff"), 0.28), At: 0.85},
-		{Color: accent, At: 1},
-	}
-}
-
-// WorkingGlow renders Glitched's animated rotating conic-gradient border glow
-// around a card while an agent is working. On non-GPU renders it is a no-op;
-// when ReduceMotion is enabled it holds still.
-func WorkingGlow[V ui.BoolValue](_ ui.Element, working V, radius float32, accent s.Color) {
-	if !gpuAccelerated.Load() {
-		return
-	}
-	stops := glowStopsForAccent(accent)
-	var isWorking func() bool
+	amount := float32(0)
+	var follow func() bool
 	switch v := any(working).(type) {
 	case bool:
-		// A constant needs no fade: show the glow at rest, or nothing.
 		if v {
-			for _, l := range glowLayers {
-				glowLayer(l, stops, radius, l.alpha)
-			}
+			amount = 1
 		}
-		return
 	case func() bool:
-		isWorking = v
-	case *ui.Signal[bool]:
-		isWorking = v.Get
-	case *ui.Memo[bool]:
-		isWorking = v.Get
-	case *ui.Async[bool]:
-		isWorking = v.Get
+		follow = v
+	case interface{ Get() bool }:
+		follow = v.Get
 	}
-	k := ui.AnimateTo(func() float32 {
-		if isWorking != nil && isWorking() {
-			return 1
+	var fade *ui.Animated
+	if follow != nil {
+		fade = ui.AnimateTo(func() float32 {
+			if follow() {
+				return 1
+			}
+			return 0
+		}, ui.Animation{Duration: 280 * time.Millisecond, Ease: Ease})
+	}
+	ui.Effect(func() {
+		_ = c.Theme()
+		_ = c.Preferences().ReduceMotion
+		_ = active.Get()
+		if fade != nil {
+			amount = fade.Get()
 		}
-		return 0
-	}, ui.Animation{Duration: 400 * time.Millisecond, Ease: Ease})
-	ui.Show(func() bool { return k.Get() >= 0.01 }, func() {
-		for _, l := range glowLayers {
-			layer := l
-			glowLayer(layer, stops, radius, func() float32 { return k.Get() * layer.alpha })
-		}
+		card.Repaint()
 	})
-}
-
-// glowLayer draws one blurred band of the working glow at opacity.
-func glowLayer[O float32 | func() float32](layer glowLayerSpec, stops []ui.GradientStop, radius float32, opacity O) {
-	ui.Box().
-		Style(
-			s.Position(s.Absolute),
-			s.Top(-1),
-			s.Left(-1),
-			s.Right(-1),
-			s.Bottom(-1),
-			s.Blur(layer.blur),
-			s.Opacity(opacity),
-		).
-		PassThrough(true).
-		// The glow turns at paint time: Painter.AnimationFrame repaints
-		// without rebuilding the view or re-running bindings.
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			if r.W <= layer.width || r.H <= layer.width {
-				return
+	card.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if min(r.W, r.H) < 4 {
+			return
+		}
+		p := pt.Theme()
+		hue := p.Accent
+		if hue == (s.Color{}) {
+			hue = accent
+		}
+		// A quiet lip along the top edge keeps the input distinct at rest.
+		if len(draft) > 0 {
+			pt.FillGradient(r, ui.LinearGradient{Angle: 180, From: hue.Alpha(0.049), To: hue.Alpha(0), Start: 0.21, End: 0.78}, radius)
+		}
+		var wave, age float32
+		var phase float64
+		if !pt.ReduceMotion() {
+			age, wave = pulse.at(pt.Now())
+			phase = float64(pt.Now().UnixMilli()%4200) * (2 * math.Pi / 4200)
+			if active.Peek() {
+				if age < 1 {
+					pt.AnimationFrameRate(60)
+				} else if amount > 0.001 {
+					pt.AnimationFrame()
+				}
 			}
-			angle := float32(0)
-			if !p.Preferences().ReduceMotion {
-				angle = glowAngle(p.Now())
-				p.AnimationFrame()
+		}
+		if amount+wave < 0.001 {
+			return
+		}
+		colors := spectrum(p.Dark, hue)
+		var stops [17]ui.GradientStop
+		for i := range stops {
+			x := float32(i) / float32(len(stops)-1)
+			ridge := float32(0.5 + 0.5*math.Sin(float64(x)*6.28-phase))
+			d := float32(math.Abs(float64(x-0.5))) - age*0.66
+			light := wave * (1 - fxSmoothstep(0, 0.05, d*d))
+			ink := spectralInk(colors, x*0.78+0.06+0.16*ridge)
+			if p.Dark {
+				ink = ink.Mix(s.RGB(255, 255, 255), 0.23*ridge*ridge+0.14*light)
 			}
-			g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
-			p.StrokePathConicGradient(roundedRectPath(r, radius+1, layer.width/2), layer.width, g)
-		})
+			stops[i] = ui.GradientStop{At: x, Color: ink.Alpha(min(1, amount*(0.38+0.58*ridge)+0.65*light))}
+		}
+		path := roundedRectPath(r, radius, 0.65)
+		pt.StrokePathGradient(path, 1.3, ui.LinearGradient{Angle: 90, Stops: stops[:]})
+		// A reflection along the base fades before reaching the controls.
+		pt.FillGradient(r, ui.LinearGradient{Angle: 0, From: hue.Alpha(0.085*amount + 0.035*wave), To: hue.Alpha(0), End: 0.4}, radius)
+	})
 }
 
 func glowAngle(now time.Time) float32 {

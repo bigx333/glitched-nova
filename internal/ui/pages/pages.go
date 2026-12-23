@@ -442,21 +442,50 @@ func pageList(key string, scroll *ui.ScrollState) ui.Element {
 
 // listHeader builds the quiet row above a list: select-all, the count, and
 // the column titles over the fixed-width trailing columns.
-func listHeader(key, selectKey string, count func() string, selectAll func(), allSelected func() bool, columns func(), pal *ui.Memo[theme.Palette]) {
-	ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.Height(theme.RowHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).
-		Children(func() {
-			if selectAll != nil {
-				renderCheckToggle(selectKey, allSelected, selectAll, pal)
-			}
-			theme.Tabular(theme.Caption.Apply(ui.Text(count))).
-				Style(s.TextColor(func() s.Color { return pal.Get().TextMuted }), s.SingleLine(true))
-			ui.Box().Style(s.Grow(1))
-			if columns != nil {
-				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(columns)
-			}
-		})
+func listHeader(key, selectKey string, count func() string, selectAll func(), allSelected func() bool, columns func(), pal *ui.Memo[theme.Palette], breakpoint float32) *ui.Memo[bool] {
+	header := ui.Row().Key(key).
+		Style(s.Width(s.Fill), s.Height(theme.RowHeight), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space8), s.Background(func() s.Color { p := pal.Get(); return p.Panel.Mix(p.Text, 0.02) }), s.NoShrink(true))
+	size := header.Size()
+	compact := ui.NewMemo(func() bool { w := size.Get().Width; return w > 0 && w < breakpoint })
+	header.Children(func() {
+		if selectAll != nil {
+			renderCheckToggle(selectKey, allSelected, selectAll, pal)
+		}
+		theme.Tabular(theme.Readout.Apply(ui.Text(count))).
+			Style(s.TextColor(func() s.Color { return pal.Get().TextMuted }), s.SingleLine(true))
+		ui.Box().Style(s.Grow(1))
+		if columns != nil {
+			ui.Show(func() bool { return !compact.Get() }, func() { ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(columns) })
+		}
+	})
 	hairlineH()
+	return compact
+}
+
+// A directory has one breakpoint, measured on its own header so it works
+// inside a split too. Keep each record a single click and keyboard target.
+func recordHeight(compact bool) float32 {
+	if compact {
+		return 56
+	}
+	return theme.RowHeightPage
+}
+
+func recordLines(compact bool, title, details func()) {
+	if !compact {
+		title()
+		details()
+		return
+	}
+	ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
+		for _, line := range []func(){title, details} {
+			ui.Row().Style(s.Width(s.Fill), s.Height(21), s.Gap(theme.Space8), s.Align(s.Center), s.Overflow(s.ClipX)).Children(line)
+		}
+	})
+}
+
+func recordMeta(text string) ui.Element {
+	return theme.Small.Apply(ui.Text(text)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).Tooltip(text)
 }
 
 // columnTitle builds a column header over a trailing column of width w.
@@ -471,25 +500,25 @@ func cell(ts theme.TextStyle, text string, col s.Color, w float32) ui.Element {
 
 // dateCell builds the date column: faint, tabular, right-aligned.
 func dateCell(t time.Time) ui.Element {
-	return theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(t)))).
+	return theme.Tabular(theme.Readout.Apply(ui.Text(formatRelTime(t)))).
 		Style(s.TextColor(func() s.Color { return theme.Current().TextFaint }), s.Width(colDate), s.TextAlign(s.End), s.SingleLine(true), s.NoShrink(true))
 }
 
 // codeCell builds the fixed-width code column before a row title.
 func codeCell(code string) ui.Element {
-	return theme.Tabular(theme.Mono.Apply(ui.Text(code))).Style(s.TextColor(s.Palette.TextMuted), s.Width(colCode), s.SingleLine(true), s.NoShrink(true))
+	return theme.Tabular(theme.Readout.Apply(ui.Text(code))).Style(s.TextColor(s.Palette.TextMuted), s.Width(colCode), s.SingleLine(true), s.NoShrink(true)).Tooltip(code)
 }
 
 // rowTitle builds the one Text-ranked string of a row.
 func rowTitle(title string) ui.Element {
-	return theme.BodyStrong.Apply(ui.Text(title)).Style(s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1))
+	return theme.BodyStrong.Apply(ui.Text(title)).Style(s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(title)
 }
 
 // diffStat builds a tabular +a −d pair.
 func diffStat(add, del int) ui.Element {
 	return ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
-		theme.Tabular(theme.Small.Apply(ui.Textf("+%d", add))).Style(s.TextColor(func() s.Color { return theme.Current().DiffAdd }), s.SingleLine(true))
-		theme.Tabular(theme.Small.Apply(ui.Textf("−%d", del))).Style(s.TextColor(func() s.Color { return theme.Current().DiffDel }), s.SingleLine(true))
+		theme.Tabular(theme.Readout.Apply(ui.Textf("+%d", add))).Style(s.TextColor(func() s.Color { return theme.Current().DiffAdd }), s.SingleLine(true))
+		theme.Tabular(theme.Readout.Apply(ui.Textf("−%d", del))).Style(s.TextColor(func() s.Color { return theme.Current().DiffDel }), s.SingleLine(true))
 	})
 }
 

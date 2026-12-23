@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -150,8 +151,8 @@ func CommandPalette(st *state.AppState) {
 		theme.ModalSurface(panel, theme.Palette{}).
 			Key("cmdk-dialog").
 			Style(
-				s.Width(620),
-				s.MaxHeight(460),
+				s.Width(654),
+				s.MaxHeight(474),
 				s.Overflow(s.Clip),
 				theme.Enter(theme.EnterPop),
 			).
@@ -159,7 +160,9 @@ func CommandPalette(st *state.AppState) {
 			OverlayShortcut(0, ui.KeyUp, func() { moveSelection(-1) }).
 			OverlayShortcut(0, ui.KeyEnter, runSelected)
 
-		// Search field: the palette's own edge is its border.
+		var input *ui.TextInputElement
+		// The search edge picks up the same accent as the composer.
+		theme.WorkingGlow(panel, false, theme.ModalRadius, s.Color{}, querySig.Get)
 		ui.Row().Key("cmdk-header").
 			Style(s.Width(s.Fill), s.Height(48), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).
 			Children(func() {
@@ -172,7 +175,7 @@ func CommandPalette(st *state.AppState) {
 					}
 					return "magnifyingglass"
 				}, func(icon string) {
-					theme.Icon(icon, theme.IconRow, s.Palette.TextMuted)
+					theme.Icon(icon, 18, s.Palette.Accent)
 				})
 
 				inp := theme.Field(querySig, theme.FieldSpec{Bare: true, Size: theme.SizeLarge}).
@@ -189,9 +192,16 @@ func CommandPalette(st *state.AppState) {
 						}
 						return false
 					})
-				inp.Style(s.Grow(1)).Key("cmdk-input").AutoFocus()
+				input = inp
+				inp.Style(s.Grow(1), s.FontSize(14)).Key("cmdk-input").AutoFocus()
 				st.CommandPalette.InputHandle = inp.Element
 
+				ui.Show(func() bool { return querySig.Get() != "" }, func() {
+					theme.Button("cmdk-clear", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "xmark.circle", Tooltip: "Clear search"}).OnClick(func() {
+						input.ReplaceText(0, utf8.RuneCountInString(querySig.Peek()), "")
+						input.Focus()
+					})
+				})
 				theme.Keycap("ESC")
 			})
 
@@ -200,7 +210,8 @@ func CommandPalette(st *state.AppState) {
 		// Results list
 		hasItems := ui.NewMemo(func() bool { return len(itemsMemo.Get()) > 0 })
 		ui.Show(hasItems, func() {
-			ui.ScrollView().Key("cmdk-results").
+			results := ui.ScrollView().Key("cmdk-results").Role(ui.RoleListBox).Label("Search results")
+			results.
 				Style(s.Grow(1), s.Width(s.Fill), s.Padding(theme.Space6), s.Gap(1)).
 				Children(func() {
 					ui.Dynamic(func() {
@@ -216,7 +227,7 @@ func CommandPalette(st *state.AppState) {
 									ui.Box().Style(s.Height(theme.Space4), s.NoShrink(true))
 								}
 								lastCat = it.Category
-								theme.Label(theme.Caption, it.Category, p.TextMuted).
+								theme.Label(theme.Readout, it.Category, resultColor(it.Category, p)).
 									Style(s.Padding(theme.Space6, 10, theme.Space4, 10))
 							}
 							isSel := func() bool { return clampedIdx.Get() == i }
@@ -240,7 +251,7 @@ func CommandPalette(st *state.AppState) {
 									s.Background(func() s.Color {
 										cur := theme.Current()
 										if isSel() {
-											return cur.SurfaceElevated
+											return cur.Active
 										}
 										if hovered.Get() {
 											return cur.Hover
@@ -248,9 +259,21 @@ func CommandPalette(st *state.AppState) {
 										return s.Transparent
 									}),
 								).
-								Label(it.Title).
+								Label(it.Title).Role(ui.RoleOption).Checked(isSel).
 								OnHover(func(in bool) { hovered.Set(in) })
 
+							// Keep the keyboard selection visible, including wraparound.
+							ui.Watch(isSel, func(sel, _ bool) {
+								if !sel {
+									return
+								}
+								input.ActiveDescendant(row)
+								if i == 0 {
+									results.ScrollTo(0, 0)
+								} else {
+									row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+								}
+							})
 							row.OnClick(func() {
 								st.CloseCommandPalette()
 								if it.Run != nil {
@@ -262,17 +285,19 @@ func CommandPalette(st *state.AppState) {
 								ui.DynamicOn(isSel, func(sel bool) {
 									fg := p.TextSecondary
 									if sel {
-										fg = p.Text
+										fg = resultColor(it.Category, p)
 									}
 									theme.Icon(it.Icon, theme.IconRow, fg)
 								})
-								theme.Body.Apply(ui.Text(it.Title)).Style(s.TextColor(fgFn), s.SingleLine(true), s.Shrink(1))
+								theme.BodyStrong.Apply(ui.Text(it.Title)).Style(s.TextColor(fgFn), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 								if it.Subtitle != "" {
-									theme.Label(theme.Small, it.Subtitle, p.TextMuted).Style(s.SingleLine(true), s.Shrink(1))
+									theme.Label(theme.Small, it.Subtitle, p.TextMuted).Style(s.SingleLine(true), s.Shrink(1), s.MaxWidth(258)).Tooltip(it.Subtitle)
 								}
 								ui.Box().Style(s.Grow(1))
 								if it.Shortcut != "" {
 									theme.Keycap(it.Shortcut)
+								} else {
+									ui.Show(isSel, func() { theme.Icon("return", 12, p.AccentInk) })
 								}
 							})
 						}
@@ -286,7 +311,7 @@ func CommandPalette(st *state.AppState) {
 
 		// Footer hint bar
 		ui.Row().Key("cmdk-footer").
-			Style(s.Width(s.Fill), s.Height(36), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(theme.Space12), s.NoShrink(true)).
+			Style(s.Width(s.Fill), s.Height(38), s.Padding(0, theme.Space12), s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true), s.Background(func() s.Color { return pal.Get().Card })).
 			Children(func() {
 				hint := func(key, label string) {
 					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
@@ -296,14 +321,83 @@ func CommandPalette(st *state.AppState) {
 				}
 				hint("↑↓", "Navigate")
 				hint("↵", "Open")
-				hint(">", "Actions")
-				theme.Label(theme.Small, "kind: status: project:", s.Palette.TextMuted).Style(s.SingleLine(true))
+				for _, token := range []string{">", "kind:", "status:", "project:"} {
+					key := token
+					name := "Filter by " + strings.TrimSuffix(key, ":")
+					if key == ">" {
+						name = "Toggle actions"
+					}
+					theme.ButtonFrame("cmdk-filter-"+key, theme.ButtonGhost, theme.SizeCompact, false).
+						Style(s.Padding(0, theme.Space4)).
+						Label(name).Tooltip(name).
+						OnClick(func() {
+							q := querySig.Peek()
+							next, lo, hi := paletteFilterEdit(q, key)
+							input.ReplaceText(0, utf8.RuneCountInString(q), next)
+							input.Focus()
+							input.SetTextSelection(lo, hi)
+						}).Children(func() {
+						if key == ">" {
+							hint(">", "Actions")
+							return
+						}
+						theme.Readout.Apply(ui.Text(key)).Style(s.SingleLine(true))
+					})
+				}
 				ui.Box().Style(s.Grow(1))
-				theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+				theme.Tabular(theme.Readout.Apply(ui.Text(func() string {
+					if len(itemsMemo.Get()) == 1 {
+						return "1 result"
+					}
 					return fmt.Sprintf("%d results", len(itemsMemo.Get()))
 				}))).Style(s.TextColor(func() s.Color { return pal.Get().TextFaint }), s.SingleLine(true))
 			})
 	})
+}
+
+// Click a filter to enter a value, or select its current value for
+// replacement. MyGo selection offsets are runes, including in project names.
+func paletteFilterEdit(query, key string) (text string, start, end int) {
+	if key == ">" {
+		text = strings.TrimSpace(query)
+		if strings.HasPrefix(text, ">") {
+			text = strings.TrimLeft(strings.TrimPrefix(text, ">"), " ")
+		} else {
+			text = "> " + text
+		}
+		n := utf8.RuneCountInString(text)
+		return text, n, n
+	}
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), ">"))
+	offset := 0
+	for _, token := range strings.Fields(text) {
+		i := offset + strings.Index(text[offset:], token)
+		offset = i + len(token)
+		if strings.HasPrefix(strings.ToLower(token), key) {
+			return text, utf8.RuneCountInString(text[:i]) + len(key), utf8.RuneCountInString(text[:offset])
+		}
+	}
+	if text != "" {
+		text += " "
+	}
+	text += key
+	n := utf8.RuneCountInString(text)
+	return text, n, n
+}
+
+func resultColor(category string, p theme.Palette) s.Color {
+	switch category {
+	case "Needs you":
+		return p.WarningInk
+	case "Issues":
+		return p.Progress
+	case "Pull requests":
+		return p.SuccessInk
+	case "Threads", "Navigation":
+		return p.InfoInk
+	default:
+		return p.AccentInk
+	}
 }
 
 type parsedQuery struct {
@@ -384,7 +478,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			Title:    "New thread: " + pq.rawText,
 			Subtitle: "Start a local agent thread",
 			Icon:     "square.and.pencil",
-			Shortcut: "⌘N",
+			Shortcut: shortcutLabel(st, "thread.new"),
 			Run: func() {
 				st.CommandPalette.ComposeDraft = prompt
 				st.Navigate(state.Route{Kind: state.RouteNew, Query: prompt})
@@ -432,11 +526,11 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 	if kindFilter == "" || kindFilter == "action" || kindFilter == "actions" {
 		actions := []paletteItem{
 			{
-				ID: "act-next-needs-you", Category: "Actions", Title: "Jump to Next Needs You", Subtitle: needsYouCountSubtitle(len(attention)), Icon: "bell.badge", Shortcut: "⇧⌘U",
+				ID: "act-next-needs-you", Category: "Actions", Title: "Jump to Next Needs You", Subtitle: needsYouCountSubtitle(len(attention)), Icon: "bell.badge", Shortcut: shortcutLabel(st, "thread.nextNeedsYou"),
 				Run: func() { jumpToNextNeedsYouWithFeedback(st) },
 			},
 			{
-				ID: "act-new-thread", Category: "Actions", Title: "New Thread", Icon: "square.and.pencil", Shortcut: "⌘N",
+				ID: "act-new-thread", Category: "Actions", Title: "New Thread", Icon: "square.and.pencil", Shortcut: shortcutLabel(st, "thread.new"),
 				Run: func() { st.Navigate(state.Route{Kind: state.RouteNew}) },
 			},
 			{
@@ -448,11 +542,11 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				Run: func() { st.OpenAddProjectModal("", "", nil) },
 			},
 			{
-				ID: "act-new-tab", Category: "Actions", Title: "New Window Tab", Icon: "plus", Shortcut: "⌘T",
+				ID: "act-new-tab", Category: "Actions", Title: "New Window Tab", Icon: "plus", Shortcut: shortcutLabel(st, "tab.new"),
 				Run: func() { st.NewTab(state.Route{Kind: state.RouteNew}) },
 			},
 			{
-				ID: "act-toggle-sidebar", Category: "Actions", Title: "Toggle Left Sidebar", Icon: "sidebar.left", Shortcut: "⌘B",
+				ID: "act-toggle-sidebar", Category: "Actions", Title: "Toggle Left Sidebar", Icon: "sidebar.left", Shortcut: shortcutLabel(st, "sidebar.toggle"),
 				Run: func() { st.ToggleSidebar() },
 			},
 			{
@@ -467,7 +561,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				},
 			},
 			{
-				ID: "act-reopen-tab", Category: "Actions", Title: "Reopen Closed Tab", Icon: "arrow.uturn.backward", Shortcut: "⇧⌘T",
+				ID: "act-reopen-tab", Category: "Actions", Title: "Reopen Closed Tab", Icon: "arrow.uturn.backward", Shortcut: shortcutLabel(st, "tab.reopen"),
 				Run: func() { st.ReopenClosedTab() },
 			},
 			{
@@ -495,7 +589,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				},
 			},
 			{
-				ID: "act-settings", Category: "Actions", Title: "Open Settings", Icon: "gearshape", Shortcut: "⌘,",
+				ID: "act-settings", Category: "Actions", Title: "Open Settings", Icon: "gearshape", Shortcut: shortcutLabel(st, "settings.open"),
 				Run: func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"}) },
 			},
 		}
@@ -503,17 +597,17 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			tid := r.ID
 			actions = append(actions,
 				paletteItem{
-					ID: "act-toggle-pane", Category: "Actions", Title: "Toggle Right Inspector Pane", Icon: "rectangle.split.2x1", Shortcut: "⌘\\",
+					ID: "act-toggle-pane", Category: "Actions", Title: "Toggle Right Inspector Pane", Icon: "rectangle.split.2x1", Shortcut: shortcutLabel(st, "pane.toggle"),
 					Run: func() { st.ToggleRightPane(tid) },
 				},
 				paletteItem{
-					ID: "act-open-shell", Category: "Actions", Title: "Open Shell Terminal Pane", Icon: "terminal", Shortcut: "⌘J",
+					ID: "act-open-shell", Category: "Actions", Title: "Open Shell Terminal Pane", Icon: "terminal", Shortcut: shortcutLabel(st, "shell.focus"),
 					Run: func() {
 						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Icon: "terminal", Closable: true})
 					},
 				},
 				paletteItem{
-					ID: "act-open-diffs", Category: "Actions", Title: "Open Diffs Pane", Icon: "doc.on.doc", Shortcut: "⌘D",
+					ID: "act-open-diffs", Category: "Actions", Title: "Open Diffs Pane", Icon: "doc.on.doc", Shortcut: shortcutLabel(st, "diffs.open"),
 					Run: func() {
 						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Icon: "doc.on.doc", Closable: true})
 					},

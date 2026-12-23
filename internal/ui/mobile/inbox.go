@@ -387,7 +387,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 			StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
 			Label(RowTitle, title, titleCol).Style(style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			if ago := shortAgo(c.Now(), threadActivityTime(th)); ago != "" {
-				theme.Tabular(Label(Meta, ago, p.TextFaint)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
+				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 			}
 		})
 		metaAttrs := []style.Attr{
@@ -437,13 +437,13 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 				}
 				now := c.Now()
 				presets := []struct {
-					key, title, toast string
-					at                time.Time
-					format            string
+					key, title, icon string
+					at               time.Time
+					format           string
 				}{
-					{"snooze-later", "☕ Later today", "Later today", computeMobileSnoozeUntil(now, "later"), "3:04 PM"},
-					{"snooze-tomorrow", "🌙 Tomorrow", "Tomorrow", computeMobileSnoozeUntil(now, "tomorrow"), "Mon, 3:04 PM"},
-					{"snooze-nextweek", "🏝 Next week", "Next week", computeMobileSnoozeUntil(now, "next_week"), "Mon Jan 2, 3:04 PM"},
+					{"snooze-later", "Later today", "clock", computeMobileSnoozeUntil(now, "later"), "3:04 PM"},
+					{"snooze-tomorrow", "Tomorrow", "sun.max", computeMobileSnoozeUntil(now, "tomorrow"), "Mon, 3:04 PM"},
+					{"snooze-nextweek", "Next week", "calendar", computeMobileSnoozeUntil(now, "next_week"), "Mon Jan 2, 3:04 PM"},
 				}
 				ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin), style.Gap(GroupGap)).Children(func() {
 					if th != nil {
@@ -455,10 +455,10 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 						for _, pr := range presets {
 							preset := pr
 							when := preset.at.Format(preset.format)
-							GroupRow(preset.key, GroupRowSpec{Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
+							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, p.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
 								OnClick(func() {
 									mygo.Haptics.Selection()
-									snoozeMobileThread(st, tid, preset.at, preset.toast)
+									snoozeMobileThread(st, tid, preset.at, preset.title+" · "+when)
 									s.SnoozeSheetOpen = false
 									s.snoozeSheetSig.Set(false)
 									s.touch()
@@ -563,7 +563,7 @@ func settleMobileThread(st *state.AppState, threadID string) {
 			st.PushToast(state.ToastError, "Settle failed", err.Error())
 		}
 	})
-	st.PushToast(state.ToastSuccess, "Settled. Phew.", "")
+	st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "")
 }
 
 func reopenMobileThread(st *state.AppState, threadID string) {
