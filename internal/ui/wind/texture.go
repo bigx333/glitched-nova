@@ -19,15 +19,13 @@ const (
 )
 
 // The clock: a frame every frameTime, or rippleTime while a click's blow
-// runs out; the wind blows for budget seconds after the last thing the
-// user did and settles over settleTime, gathers speed again over
-// resumeTime, and the texture comes in over revealTime seconds of wind
-// and fades in over fadeTime.
+// runs out; the wind blows continuously unless reduced motion is enabled,
+// and the texture comes in over revealTime seconds of wind and fades in
+// over fadeTime.
 const (
-	frameTime, rippleTime          = 40 * time.Millisecond, 10 * time.Millisecond
-	budget, settleTime, resumeTime = 180, 8, 3
-	revealTime                     = 4
-	fadeTime                       = 3 * time.Second
+	frameTime, rippleTime = 40 * time.Millisecond, 10 * time.Millisecond
+	revealTime            = 4
+	fadeTime              = 3 * time.Second
 	// strength is how strong the canvas shows: its light is drawn
 	// headroom times weaker, leaving room for the ripples' color above it.
 	strength, headroom = 0.26, 3
@@ -99,13 +97,8 @@ type texture struct {
 	// The clock: when the texture started, which the hand's times count
 	// from, its last frame, and when it first showed.
 	start, last, shown time.Time
-	// windTime is the wind's time; active the seconds the texture moved;
-	// revealFrom when it last began to come in, resumedAt when the wind
-	// last resumed, and until when it blows; calm that it has settled.
-	windTime, active             float64
-	revealFrom, resumedAt, until float64
-	energy                       float64
-	calm                         bool
+	// windTime is the wind's time; active the seconds the texture moved.
+	windTime, active float64
 	// still draws a frame that does not move, while the desktop asks for
 	// less motion.
 	still bool
@@ -142,8 +135,7 @@ func (t *texture) reseed(seed uint32) {
 	}
 	t.w = newWind(seed, look)
 	t.windTime = float64(seed) / 4294967296 * 64
-	t.active, t.revealFrom, t.resumedAt, t.until = 0, 0, -resumeTime, budget
-	t.energy, t.calm = 1, false
+	t.active = 0
 	t.last, t.shown = time.Time{}, time.Time{}
 	t.hand = hand{}
 }
@@ -188,17 +180,9 @@ func (t *texture) clock(now time.Time) float32 {
 	return float32(now.Sub(t.start).Seconds())
 }
 
-// wake has the wind blow again for its whole budget, after the user did
-// something: settled, it comes in anew.
-func (t *texture) wake() {
-	if t.calm {
-		t.calm = false
-		t.revealFrom, t.resumedAt, t.until = t.active, t.active, t.active+budget
-		t.last = time.Time{}
-	} else if t.active < t.until {
-		t.until = t.active + budget
-	}
-}
+// wake is retained for callers that signal user activity; the wind now blows
+// continuously without settling to calm.
+func (t *texture) wake() {}
 
 // move and tap note the pointer's moves and clicks at (x, y) in the pane,
 // in DIPs.
@@ -207,7 +191,6 @@ func (t *texture) move(x, y float32, now time.Time) {
 		return
 	}
 	t.hand.move(x, y, t.clock(now))
-	t.wake()
 }
 
 func (t *texture) tap(x, y float32, now time.Time) {
@@ -215,11 +198,9 @@ func (t *texture) tap(x, y float32, now time.Time) {
 		return
 	}
 	t.hand.tap(x, y, t.clock(now))
-	t.wake()
 }
 
-// step moves the clock to now: the wind blows as long as its budget
-// lasts, then settles, the texture fading with it.
+// step moves the clock to now, advancing the wind continuously.
 func (t *texture) step(now time.Time) {
 	dt := 0.0
 	if !t.last.IsZero() {
@@ -227,9 +208,7 @@ func (t *texture) step(now time.Time) {
 	}
 	t.last = now
 	t.active += dt
-	t.energy = 1 - smooth((t.active-t.until)/settleTime)
-	speed := smooth((t.active - t.resumedAt) / resumeTime)
-	t.windTime += dt * t.energy * speed
+	t.windTime += dt
 }
 
 func smooth(v float64) float64 { return float64(smoothstep(0, 1, float32(v))) }
@@ -273,7 +252,7 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 		return
 	}
 	now := p.Now()
-	moving := !t.still && !t.calm
+	moving := !t.still
 	// A frame may paint this more than once, and other repaints do too, as
 	// the caret blinks: the texture moves on at its own pace.
 	due := t.windValues == nil || g != t.drawn || dark != t.dark || t.still != t.stillDrawn || t.shown.IsZero() ||
@@ -288,9 +267,6 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 		}
 		t.uniforms(g, a, r, dark, now)
 		t.rendered, t.dark, t.stillDrawn, t.drawn, t.fieldDone = now, dark, t.still, g, false
-		if moving && t.energy == 0 && !t.hand.busy(t.clock(now)) {
-			t.calm = true
-		}
 	}
 
 	if w, h := g.cols, 2*g.rows; t.field == nil || !sameSize(t.field, w, h) {
@@ -310,7 +286,7 @@ func (t *texture) draw(p *ui.Painter, r ui.Rect, dark bool) {
 	})
 
 	switch {
-	case !t.still && !t.calm:
+	case !t.still:
 		p.RepaintAfter(t.interval(now))
 	case now.Sub(t.shown) < fadeTime:
 		p.RepaintAfter(frameTime)
@@ -334,7 +310,7 @@ func (t *texture) interval(now time.Time) time.Duration {
 // r, at now: the wind's time and its reveal, the hand's blows, and the
 // light, as the app's vertex shaders and its code around them do.
 func (t *texture) uniforms(g grid, a *atlas, r ui.Rect, dark bool, now time.Time) {
-	reveal := smooth((t.active-t.revealFrom)/revealTime) * t.energy
+	reveal := smooth(t.active / revealTime)
 	if t.still {
 		reveal = 1
 		t.hand = hand{}

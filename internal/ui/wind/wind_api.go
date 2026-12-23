@@ -35,9 +35,8 @@ func (x *Texture) SetStill(still bool) { x.t.still = still }
 // DIPs; it reports whether the texture was resting, and needs a frame to
 // wake.
 func (x *Texture) Move(px, py float32) bool {
-	calm := x.t.calm
 	x.t.move(px, py, time.Now())
-	return calm
+	return false
 }
 
 // Tap blows a ripple out from (x, y); every third is a heart.
