@@ -359,14 +359,6 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 		ui.Row().Key("pool-add-row-"+pid).Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
 			ui.Dynamic(func() {
 				busy := ps.Busy.Get()
-				theme.Button("pool-add-import-"+pid, theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "square.and.arrow.down", Label: "Import local", Loading: busy == "import-"+pid,
-					Tooltip: "Copy the " + name + " CLI login from this machine"}).
-					Label("Import local " + name + " login").
-					OnClick(func() {
-						poolAction(st, ps, "import-"+pid, "Could not import the "+name+" login", func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodPoolAccountAdd, protocol.PoolAccountAddParams{Provider: prov, SourceKind: protocol.PoolAccountSourceImport}, nil)
-						}, func() { st.PushToast(state.ToastSuccess, "Account imported", name+" login added to the pool.") })
-					})
 				theme.Button("pool-add-login-"+pid, theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "person.crop.circle.badge.plus", Label: "Sign in", Loading: busy == "login-"+pid}).
 					Label("Sign in to " + name).
 					OnClick(func() { poolStartLogin(st, ps, prov) })
@@ -389,9 +381,9 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 			st.Track(state.DomainData)
 			return len(poolAccountsFor(st, prov)) == 0
 		}, func() {
-			emptyMsg := "No " + name + " accounts yet. Import the local login or sign in."
+			emptyMsg := "No " + name + " accounts yet. Sign in to add one."
 			if prov == protocol.PoolProviderClaude {
-				emptyMsg = "No " + name + " accounts yet. Import the local login, sign in, or add an API key."
+				emptyMsg = "No " + name + " accounts yet. Sign in or add an API key."
 			}
 			theme.Label(theme.Small, emptyMsg, style.Color{}).
 				Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))

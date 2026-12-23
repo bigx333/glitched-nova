@@ -38,7 +38,7 @@ func TestPoolEnumsRejectUnknownValues(t *testing.T) {
 		{"family", func(v string) bool { return PoolModelFamily(v).Valid() }, []string{"fable", "sonnet", "opus", "haiku", "other"}},
 		{"slot", func(v string) bool { return PoolLimitWindowSlot(v).Valid() }, []string{"primary", "secondary"}},
 		{"source", func(v string) bool { return PoolQuotaSource(v).Valid() }, []string{"header", "usage"}},
-		{"sourceKind", func(v string) bool { return PoolAccountSourceKind(v).Valid() }, []string{"import", "api-key"}},
+		{"sourceKind", func(v string) bool { return PoolAccountSourceKind(v).Valid() }, []string{"api-key"}},
 		{"poll", func(v string) bool { return PoolLoginPollStatus(v).Valid() }, []string{"pending", "complete", "error"}},
 	}
 	for _, c := range cases {

@@ -23,29 +23,14 @@ var (
 const codexUsageTimeout = 15 * time.Second
 
 type codexAdapter struct {
-	client            *http.Client
-	now               func() int64
-	refreshURL        string
-	usageURL          string
-	importCredentials func(context.Context) (ImportedCodexCredentials, error)
+	client     *http.Client
+	now        func() int64
+	refreshURL string
+	usageURL   string
 }
 
 func (a *codexAdapter) provider() protocol.PoolProvider { return protocol.PoolProviderCodex }
 func (a *codexAdapter) upstreamName() string            { return "ChatGPT" }
-
-func (a *codexAdapter) importAccount(ctx context.Context) (importedAccount, error) {
-	c, err := a.importCredentials(ctx)
-	if err != nil {
-		return importedAccount{}, err
-	}
-	return importedAccount{
-		label: orStr(c.Email, "Codex account"), email: c.Email, codexAccountID: c.AccountID,
-		secret: AccountSecret{
-			Kind: protocol.PoolAccountKindOAuth, AccessToken: c.AccessToken, RefreshToken: c.RefreshToken,
-			ExpiresAt: c.ExpiresAt, IDToken: c.IDToken,
-		},
-	}, nil
-}
 
 func (a *codexAdapter) parseRequest(body []byte, h http.Header) ParsedRequest {
 	return ParseCodexRequestBody(body, h)

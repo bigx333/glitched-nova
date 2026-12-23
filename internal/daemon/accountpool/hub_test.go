@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -59,21 +60,12 @@ func newFixture(t *testing.T, handler upstreamFunc, tweak func(*ServiceOptions))
 	f.now.Store(startMS)
 	f.upstream = httptest.NewServer(http.HandlerFunc(f.serveUpstream))
 	t.Cleanup(f.upstream.Close)
-	imported := 0
 	opts := ServiceOptions{
 		Store: f.st, DataDir: t.TempDir(), Now: f.now.Load, Client: f.upstream.Client(),
 		ClaudeTokenURL: f.upstream.URL + "/oauth/token", ClaudeUsageURL: f.upstream.URL + "/usage",
 		ClaudeProfileURL: f.upstream.URL + "/profile", CodexUsageURL: f.upstream.URL + "/usage",
 		CodexAuthBaseURL: f.upstream.URL + "/auth", DisableUsagePolling: true, DrainTimeout: 2 * time.Second,
 		Getenv: func(string) string { return "" },
-		ImportCodex: func(context.Context) (ImportedCodexCredentials, error) {
-			keys := []string{"sk-first", "sk-second", "sk-third"}
-			imported++
-			return ImportedCodexCredentials{
-				AccessToken: keys[imported-1], RefreshToken: "refresh", AccountID: fmt.Sprintf("codex-account-%d", imported),
-				ExpiresAt: i64(f.now.Load() + 24*60*60*1000),
-			}, nil
-		},
 	}
 	if tweak != nil {
 		tweak(&opts)
@@ -130,15 +122,31 @@ func (f *fixture) addAccounts(provider protocol.PoolProvider, keys ...string) []
 	f.t.Helper()
 	var out []protocol.PoolAccountSummary
 	for _, key := range keys {
-		p := protocol.PoolAccountAddParams{Provider: provider, SourceKind: protocol.PoolAccountSourceImport}
-		if provider == protocol.PoolProviderClaude {
-			p = protocol.PoolAccountAddParams{Provider: provider, SourceKind: protocol.PoolAccountSourceAPIKey, APIKey: key, Label: key}
+		if provider == protocol.PoolProviderCodex {
+			out = append(out, f.addOAuth(provider, key))
+			continue
 		}
-		a, err := f.svc.AddAccount(f.ctx, p)
+		a, err := f.svc.AddAccount(f.ctx, protocol.PoolAccountAddParams{Provider: provider, SourceKind: protocol.PoolAccountSourceAPIKey, APIKey: key, Label: key})
 		if err != nil {
 			f.t.Fatal(err)
 		}
 		out = append(out, a)
+	}
+	return out
+}
+
+// addOAuth pools a signed-in account whose access token is accessToken.
+func (f *fixture) addOAuth(provider protocol.PoolProvider, accessToken string) protocol.PoolAccountSummary {
+	f.t.Helper()
+	a := protocol.PoolAccount{Provider: provider, Kind: protocol.PoolAccountKindOAuth, Label: accessToken}
+	if provider == protocol.PoolProviderCodex {
+		a.CodexAccountID = "codex-" + accessToken
+	}
+	out, err := f.svc.insertAccount(f.ctx, a, AccountSecret{
+		Kind: protocol.PoolAccountKindOAuth, AccessToken: accessToken, RefreshToken: "refresh-1", ExpiresAt: i64(f.now.Load() + 24*60*60*1000),
+	}, nil)
+	if err != nil {
+		f.t.Fatal(err)
 	}
 	return out
 }
@@ -569,18 +577,8 @@ func TestHubRefreshesRejectedOAuthTokenOnce(t *testing.T) {
 			return
 		}
 		writeJSON(w, 200, nil, map[string]string{"account": key})
-	}, func(o *ServiceOptions) {
-		o.ImportClaude = func(context.Context) (ImportedClaudeCredentials, error) {
-			return ImportedClaudeCredentials{AccessToken: "stale-token", RefreshToken: "refresh-1", ExpiresAt: i64(startMS + 86400_000), Email: "a@example.com"}, nil
-		}
-	})
-	a, err := f.svc.AddAccount(f.ctx, protocol.PoolAccountAddParams{Provider: protocol.PoolProviderClaude, SourceKind: protocol.PoolAccountSourceImport})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Label != "a@example.com" {
-		t.Fatalf("label = %q", a.Label)
-	}
+	}, nil)
+	a := f.addOAuth(protocol.PoolProviderClaude, "stale-token")
 	if got := f.sendOK(protocol.PoolProviderClaude, claudeBody("s"), nil); got != "fresh-token" {
 		t.Fatalf("served by %s", got)
 	}
@@ -656,8 +654,17 @@ func TestSessionRoutingEnvArgsAndSignature(t *testing.T) {
 	env, args, sig, routed = f.svc.SessionRouting(f.ctx, "claude", "t1", testHost, hub)
 	base := hub + RoutePrefix
 	if !routed || env[envAnthropicBaseURL] != base || env[envAnthropicToken] != f.token || env[envToolSearch] != "true" ||
+		env[envManagedByHost] != "1" ||
 		env[ParentURLEnv] != base || env[ParentTokenEnv] != f.token || args != nil || !strings.HasPrefix(sig, "pooled:claude:"+base+"#") {
 		t.Fatalf("claude routing env=%v args=%v sig=%q", env, args, sig)
+	}
+	if _, ok := env[envPromptCache1h]; ok {
+		t.Fatal("a pool of metered keys must keep the cheaper 5-minute cache")
+	}
+	f.addOAuth(protocol.PoolProviderClaude, "oauth")
+	env, _, withOAuth, _ := f.svc.SessionRouting(f.ctx, "claude", "t1", testHost, hub)
+	if env[envPromptCache1h] != "1" || withOAuth == sig {
+		t.Fatalf("a subscription must get the 1-hour cache and restart live sessions: env=%v sig=%q", env, withOAuth)
 	}
 
 	env, args, sig, _ = f.svc.SessionRouting(f.ctx, "codex", "t1", testHost, hub)
@@ -713,11 +720,14 @@ func TestSessionRoutingNeutralizesInheritedParentEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _, sig, routed := f.svc.SessionRouting(f.ctx, "claude", "t", testHost, "http://127.0.0.1:2")
-	if routed || sig != "direct" || got[envAnthropicBaseURL] != "" || len(got) != 2 {
+	want := map[string]string{envAnthropicBaseURL: "", envAnthropicToken: "", envManagedByHost: "", envPromptCache1h: ""}
+	if routed || sig != "direct" || !maps.Equal(got, want) {
 		t.Fatalf("claude isolated env=%v sig=%q", got, sig)
 	}
-	if _, ok := got[envAnthropicToken]; !ok {
-		t.Fatal("ANTHROPIC_AUTH_TOKEN must be blanked")
+	f.addAccounts(protocol.PoolProviderClaude, "sk-own")
+	got, _, _, _ = f.svc.SessionRouting(f.ctx, "claude", "t", testHost, "http://127.0.0.1:2")
+	if v, ok := got[envPromptCache1h]; !ok || v != "" {
+		t.Fatalf("metered keys must not inherit the parent's 1-hour cache: env=%v", got)
 	}
 	got, _, _, _ = f.svc.SessionRouting(f.ctx, "codex", "t", testHost, "http://127.0.0.1:2")
 	if v, ok := got[envCodexPoolToken]; !ok || v != "" {
@@ -1070,24 +1080,11 @@ func TestLoadBalancePrefersLowerUtilization(t *testing.T) {
 }
 
 func TestLoadBalancePrefersSubscriptionsOverMeteredKeys(t *testing.T) {
-	imported := 0
-	f := newFixture(t, echoAccount, func(o *ServiceOptions) {
-		o.ImportClaude = func(context.Context) (ImportedClaudeCredentials, error) {
-			imported++
-			return ImportedClaudeCredentials{
-				AccessToken: fmt.Sprintf("oauth-%d", imported), RefreshToken: "refresh",
-				ExpiresAt: i64(startMS + 86400_000), Email: fmt.Sprintf("user-%d@example.com", imported),
-			}, nil
-		}
-	})
+	f := newFixture(t, echoAccount, nil)
 	f.addAccounts(protocol.PoolProviderClaude, "sk-metered")
 	var oauth []protocol.PoolAccountSummary
-	for range 2 {
-		a, err := f.svc.AddAccount(f.ctx, protocol.PoolAccountAddParams{Provider: protocol.PoolProviderClaude, SourceKind: protocol.PoolAccountSourceImport})
-		if err != nil {
-			t.Fatal(err)
-		}
-		oauth = append(oauth, a)
+	for _, token := range []string{"oauth-1", "oauth-2"} {
+		oauth = append(oauth, f.addOAuth(protocol.PoolProviderClaude, token))
 	}
 	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
 	var got []string

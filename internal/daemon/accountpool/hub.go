@@ -28,7 +28,7 @@ const (
 	maxRefreshBackoffs       = 1024
 	maxFailureDetailBytes    = 1024
 	failureDisposalTimeout   = 250 * time.Millisecond
-	affinityIdleTTLMS        = int64(30 * 60 * 1000)
+	affinityIdleTTLMS        = int64(65 * 60 * 1000) // outlives the 1h prompt cache
 	defaultMaxAffinity       = 4096
 	maxRequestBodyBytes      = 256 << 20
 	parentInFlightKey        = "parent"

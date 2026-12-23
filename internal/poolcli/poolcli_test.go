@@ -300,13 +300,13 @@ func TestStatusTextAndJSON(t *testing.T) {
 }
 
 func TestAccountAdd(t *testing.T) {
-	t.Run("import with label and priority", func(t *testing.T) {
+	t.Run("api key with label and priority", func(t *testing.T) {
 		h := newHarness()
-		if err := h.run(t, "account", "add", "--provider", "codex", "--import", "--label", "Laptop", "--priority=-2"); err != nil {
+		if err := h.run(t, "account", "add", "--provider", "claude", "--api-key", "sk-ant-1", "--label", "Laptop", "--priority=-2"); err != nil {
 			t.Fatal(err)
 		}
 		p := h.fake.last().params.(protocol.PoolAccountAddParams)
-		if p.Provider != protocol.PoolProviderCodex || p.SourceKind != protocol.PoolAccountSourceImport || p.Label != "Laptop" || p.Priority == nil || *p.Priority != -2 {
+		if p.Provider != protocol.PoolProviderClaude || p.SourceKind != protocol.PoolAccountSourceAPIKey || p.APIKey != "sk-ant-1" || p.Label != "Laptop" || p.Priority == nil || *p.Priority != -2 {
 			t.Fatalf("params = %+v", p)
 		}
 		if !strings.Contains(h.stdout.String(), "Added Added (new).") {
@@ -355,13 +355,14 @@ func TestAccountAdd(t *testing.T) {
 		}
 	})
 	rejects := [][]string{
-		{"account", "add", "--import"},
-		{"account", "add", "--provider", "gemini", "--import"},
+		{"account", "add", "--login"},
+		{"account", "add", "--provider", "gemini", "--login"},
+		{"account", "add", "--provider", "claude", "--import"},
 		{"account", "add", "--provider", "claude"},
-		{"account", "add", "--provider", "claude", "--import", "--login"},
+		{"account", "add", "--provider", "claude", "--api-key", "k", "--login"},
 		{"account", "add", "--provider", "codex", "--api-key", "k"},
 		{"account", "add", "--provider", "claude", "--login", "--label", "x"},
-		{"account", "add", "--provider", "claude", "--import", "--priority", "high"},
+		{"account", "add", "--provider", "claude", "--api-key", "k", "--priority", "high"},
 	}
 	for _, args := range rejects {
 		h := newHarness()

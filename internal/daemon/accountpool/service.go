@@ -26,12 +26,14 @@ const (
 	envAnthropicBaseURL = "ANTHROPIC_BASE_URL"
 	envAnthropicToken   = "ANTHROPIC_AUTH_TOKEN"
 	envToolSearch       = "ENABLE_TOOL_SEARCH"
+	envPromptCache1h    = "ENABLE_PROMPT_CACHING_1H"
+	envManagedByHost    = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
 	envCodexPoolToken   = "NOVA_CODEX_POOL_AUTH_TOKEN"
 	codexPoolProviderID = "nova-account-pool"
 )
 
 // ServiceOptions configures a Service. Every external dependency (clock,
-// HTTP client, endpoints, credential importers) is injectable for tests.
+// HTTP client, endpoints) is injectable for tests.
 type ServiceOptions struct {
 	Store   *store.Store
 	DataDir string
@@ -46,9 +48,6 @@ type ServiceOptions struct {
 	ClaudeProfileURL   string
 	CodexAuthBaseURL   string
 	CodexUsageURL      string
-
-	ImportClaude func(context.Context) (ImportedClaudeCredentials, error)
-	ImportCodex  func(context.Context) (ImportedCodexCredentials, error)
 
 	// HostNames maps enrolled host ids to display names. Tokens of hosts
 	// missing from it are pruned on Status.
@@ -108,14 +107,6 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	codexAuth := strings.TrimRight(orStr(opts.CodexAuthBaseURL, codexAuthBaseURL), "/")
 	claudeToken := orStr(opts.ClaudeTokenURL, claudeOAuthTokenURL)
 	claudeProfile := orStr(opts.ClaudeProfileURL, claudeOAuthProfileURL)
-	importClaude := opts.ImportClaude
-	if importClaude == nil {
-		importClaude = ImportClaudeCredentials
-	}
-	importCodex := opts.ImportCodex
-	if importCodex == nil {
-		importCodex = ImportCodexCredentials
-	}
 	onChange := opts.OnChange
 	if onChange == nil {
 		onChange = func() {}
@@ -130,11 +121,10 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		protocol.PoolProviderClaude: &claudeAdapter{
 			client: client, now: now, refreshURL: claudeToken,
 			usageURL: orStr(opts.ClaudeUsageURL, claudeOAuthUsageURL), profileURL: claudeProfile,
-			importCredentials: importClaude,
 		},
 		protocol.PoolProviderCodex: &codexAdapter{
 			client: client, now: now, refreshURL: codexAuth + "/oauth/token",
-			usageURL: orStr(opts.CodexUsageURL, codexUsageURL), importCredentials: importCodex,
+			usageURL: orStr(opts.CodexUsageURL, codexUsageURL),
 		},
 	}
 	s := &Service{
@@ -302,6 +292,29 @@ func (s *Service) CanServe(ctx context.Context, provider protocol.PoolProvider) 
 	return false
 }
 
+// servesOnlyAPIKeys reports whether every usable account for provider is a
+// metered API key, for which a one-hour cache write costs more.
+func (s *Service) servesOnlyAPIKeys(ctx context.Context, provider protocol.PoolProvider) bool {
+	accounts, err := s.store.ListPoolAccounts(ctx)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, a := range accounts {
+		if !a.Enabled || a.Provider != provider {
+			continue
+		}
+		if _, err := s.secrets.ReadAccount(a.ID); err != nil {
+			continue
+		}
+		if a.Kind != protocol.PoolAccountKindAPIKey {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func shortHash(v string) string {
 	sum := sha256.Sum256([]byte(v))
 	return hex.EncodeToString(sum[:4])
@@ -325,11 +338,23 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 		if token, err := s.secrets.ForHost(hostID); err == nil {
 			base := strings.TrimRight(hubBaseURL, "/") + RoutePrefix
 			env = map[string]string{ParentURLEnv: base, ParentTokenEnv: token}
+			signature = "pooled:" + providerID + ":" + base + "#" + shortHash(token)
 			switch provider {
 			case protocol.PoolProviderClaude:
 				env[envAnthropicBaseURL] = base
 				env[envAnthropicToken] = token
 				env[envToolSearch] = "true"
+				// Claude Code otherwise refreshes this machine's own login while
+				// routed, which spends its single-use refresh token.
+				env[envManagedByHost] = "1"
+				// Behind a custom base URL Claude Code drops to a 5-minute prompt
+				// cache; subscriptions get the hour a direct login would.
+				if s.proxyingParent(ctx) != nil || !s.servesOnlyAPIKeys(ctx, provider) {
+					env[envPromptCache1h] = "1"
+					signature += ":1h"
+				} else if s.parent != nil {
+					env[envPromptCache1h] = "" // inherited from the parent's session
+				}
 			case protocol.PoolProviderCodex:
 				env[envCodexPoolToken] = token
 				v1 := base + "/v1"
@@ -347,7 +372,7 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 					extraArgs = append(extraArgs, "-c", kv)
 				}
 			}
-			return env, extraArgs, "pooled:" + providerID + ":" + base + "#" + shortHash(token), true
+			return env, extraArgs, signature, true
 		}
 	}
 	signature = "direct"
@@ -357,7 +382,7 @@ func (s *Service) SessionRouting(ctx context.Context, providerID, threadID, host
 	if s.parent != nil {
 		switch provider {
 		case protocol.PoolProviderClaude:
-			env = map[string]string{envAnthropicBaseURL: "", envAnthropicToken: ""}
+			env = map[string]string{envAnthropicBaseURL: "", envAnthropicToken: "", envManagedByHost: "", envPromptCache1h: ""}
 		case protocol.PoolProviderCodex:
 			env = map[string]string{envCodexPoolToken: ""}
 		}
@@ -527,7 +552,9 @@ func (s *Service) insertAccount(ctx context.Context, a protocol.PoolAccount, sec
 	return s.summary(ctx, a.ID)
 }
 
-// AddAccount imports the local CLI login or stores a Claude API key.
+// AddAccount stores a Claude API key. OAuth accounts are added by signing in:
+// refresh tokens are single use, so a login shared with the local CLI would
+// sign one of the two out at its next refresh.
 func (s *Service) AddAccount(ctx context.Context, p protocol.PoolAccountAddParams) (protocol.PoolAccountSummary, error) {
 	if !p.Provider.Valid() {
 		return protocol.PoolAccountSummary{}, invalid("unknown provider %q", p.Provider)
@@ -535,7 +562,7 @@ func (s *Service) AddAccount(ctx context.Context, p protocol.PoolAccountAddParam
 	switch p.SourceKind {
 	case protocol.PoolAccountSourceAPIKey:
 		if p.Provider != protocol.PoolProviderClaude {
-			return protocol.PoolAccountSummary{}, invalid("Codex accounts can only be added by import or device login")
+			return protocol.PoolAccountSummary{}, invalid("Codex accounts can only be added by device login")
 		}
 		key := strings.TrimSpace(p.APIKey)
 		if key == "" {
@@ -544,16 +571,6 @@ func (s *Service) AddAccount(ctx context.Context, p protocol.PoolAccountAddParam
 		return s.insertAccount(ctx, protocol.PoolAccount{
 			Provider: p.Provider, Kind: protocol.PoolAccountKindAPIKey, Label: orStr(strings.TrimSpace(p.Label), "Claude API key"),
 		}, AccountSecret{Kind: protocol.PoolAccountKindAPIKey, APIKey: key}, p.Priority)
-	case protocol.PoolAccountSourceImport:
-		imported, err := s.hub.adapters[p.Provider].importAccount(ctx)
-		if err != nil {
-			return protocol.PoolAccountSummary{}, invalid("%v", err)
-		}
-		return s.insertAccount(ctx, protocol.PoolAccount{
-			Provider: p.Provider, Kind: protocol.PoolAccountKindOAuth, Label: orStr(strings.TrimSpace(p.Label), imported.label),
-			Email: imported.email, AccountUUID: imported.accountUUID, CodexAccountID: imported.codexAccountID,
-			SubscriptionType: imported.subscriptionType, RateLimitTier: imported.rateLimitTier,
-		}, imported.secret, p.Priority)
 	}
 	return protocol.PoolAccountSummary{}, invalid("unknown sourceKind %q", p.SourceKind)
 }
