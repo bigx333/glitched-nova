@@ -1032,6 +1032,38 @@ func (c *Client) PortsProbe(ctx context.Context, p protocol.PortsProbeParams) (*
 
 // --- 17. pr.* ---
 
+func (c *Client) PRAutopilotGet(ctx context.Context, p protocol.PRAutopilotParams) (*protocol.PRAutopilot, error) {
+	var out protocol.PRAutopilot
+	if err := c.Call(ctx, protocol.MethodPRAutopilotGet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PRAutopilotSet(ctx context.Context, p protocol.PRAutopilotSetParams) (*protocol.PRAutopilot, error) {
+	var out protocol.PRAutopilot
+	if err := c.Call(ctx, protocol.MethodPRAutopilotSet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PRAutopilotList(ctx context.Context, p protocol.PRAutopilotListParams) (*protocol.PRAutopilotListResult, error) {
+	var out protocol.PRAutopilotListResult
+	if err := c.Call(ctx, protocol.MethodPRAutopilotList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PRAutopilotTrigger(ctx context.Context, p protocol.PRAutopilotParams) (*protocol.PRAutopilot, error) {
+	var out protocol.PRAutopilot
+	if err := c.Call(ctx, protocol.MethodPRAutopilotTrigger, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) PRList(ctx context.Context, p protocol.PRListParams) (*protocol.PRListResult, error) {
 	var out protocol.PRListResult
 	if err := c.Call(ctx, protocol.MethodPRList, p, &out); err != nil {

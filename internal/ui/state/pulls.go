@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -132,4 +133,76 @@ func (s *AppState) ReplaceRepoPulls(projectID string, in []protocol.PullRequest)
 	}
 	s.Pulls = out
 	s.Touch(DomainData)
+}
+
+// AutopilotState is shared by the PR detail and all overview panes. Responses
+// carry a monotonic per-thread revision, so a late get cannot undo a toggle.
+type AutopilotState struct {
+	Value   protocol.PRAutopilot
+	Busy    bool
+	Loaded  bool
+	loading bool
+}
+
+func (s *AppState) PRAutopilot(id string) *AutopilotState {
+	if s.prAutopilots == nil {
+		s.prAutopilots = make(map[string]*AutopilotState)
+	}
+	if ap := s.prAutopilots[id]; ap != nil {
+		return ap
+	}
+	ap := &AutopilotState{}
+	s.prAutopilots[id] = ap
+	return ap
+}
+
+// LoadPRAutopilot runs after mounting, outside the rendering binding.
+func (s *AppState) LoadPRAutopilot(id string, ap *AutopilotState) {
+	if s.prAutopilots[id] == ap && !ap.Loaded && !ap.loading {
+		ap.loading = true
+		s.refreshPRAutopilot(id, ap)
+	}
+}
+
+func (s *AppState) refreshPRAutopilot(id string, ap *AutopilotState) {
+	s.callPRAutopilot(id, ap, protocol.MethodPRAutopilotGet, protocol.PRAutopilotParams{ThreadID: id})
+}
+
+func (s *AppState) ConfigurePRAutopilot(params protocol.PRAutopilotSetParams) {
+	s.callPRAutopilot(params.ThreadID, s.PRAutopilot(params.ThreadID), protocol.MethodPRAutopilotSet, params)
+}
+
+func (s *AppState) RecheckPRAutopilot(id string) {
+	s.callPRAutopilot(id, s.PRAutopilot(id), protocol.MethodPRAutopilotTrigger, protocol.PRAutopilotParams{ThreadID: id})
+}
+
+func (s *AppState) callPRAutopilot(id string, ap *AutopilotState, method string, params any) {
+	read := method == protocol.MethodPRAutopilotGet
+	if !read {
+		if ap.Busy {
+			return
+		}
+		ap.Busy = true
+		s.Touch(DomainData)
+	}
+	backend := s.Backend
+	var out protocol.PRAutopilot
+	s.runAsync(15*time.Second, func(ctx context.Context) error {
+		return backend.Call(ctx, method, params, &out)
+	}, func(err error) {
+		if s.prAutopilots[id] != ap {
+			return
+		}
+		if !read {
+			ap.Busy = false
+		}
+		if err == nil && !out.UpdatedAt.Before(ap.Value.UpdatedAt) {
+			ap.Value = out
+		}
+		if err != nil && !read {
+			s.PushToast(ToastError, "PR Autopilot", err.Error())
+		}
+		ap.Loaded, ap.loading = true, false
+		s.Touch(DomainData)
+	})
 }

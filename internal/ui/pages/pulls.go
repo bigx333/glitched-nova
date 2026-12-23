@@ -13,6 +13,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -824,6 +825,13 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 					}
 					return ""
 				})).Style(s.TextColor(s.Palette.Text), s.LineHeight(1.3), s.Width(s.Fill))
+
+				ui.Dynamic(func() {
+					st.Track(state.DomainData)
+					if pr := findPR(); pr != nil && (pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft) {
+						prcontrols.Render(st, "pr-auto-"+prID, pr.LinkedThreadID, *pr)
+					}
+				})
 
 				// Properties
 				ui.Dynamic(func() {

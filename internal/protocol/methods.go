@@ -206,6 +206,11 @@ const (
 	MethodPortsProbe = "ports.probe"
 
 	// pr.*
+	MethodPRAutopilotGet     = "pr.autopilot.get"
+	MethodPRAutopilotSet     = "pr.autopilot.set"
+	MethodPRAutopilotList    = "pr.autopilot.list"
+	MethodPRAutopilotTrigger = "pr.autopilot.trigger"
+
 	MethodPRList       = "pr.list"
 	MethodPRGet        = "pr.get"
 	MethodPRDiff       = "pr.diff"
@@ -367,6 +372,10 @@ var agentAllowedMethods = map[string]bool{
 	MethodIssueCreate:       true,
 	MethodIssueUpdate:       true,
 	MethodIssueAddComment:   true,
+	MethodPRAutopilotGet:     true,
+	MethodPRAutopilotSet:     true,
+	MethodPRAutopilotTrigger: true,
+
 	MethodPRList:            true,
 	MethodPRGet:             true,
 	MethodPRChecks:          true,

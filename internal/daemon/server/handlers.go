@@ -305,6 +305,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		return s.handlePortsRPC(ctx, req)
 
 	// --- 17. pr.* ---
+	case protocol.MethodPRAutopilotGet, protocol.MethodPRAutopilotList,
+		protocol.MethodPRAutopilotSet, protocol.MethodPRAutopilotTrigger:
+		return s.handlePRAutopilotRPC(ctx, req)
+
 	case protocol.MethodPRList,
 		protocol.MethodPRGet,
 		protocol.MethodPRDiff,

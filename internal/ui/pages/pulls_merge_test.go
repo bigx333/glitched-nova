@@ -68,3 +68,29 @@ func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 		t.Errorf("new PR not added with hub link and project tag: %+v ok=%v", got, ok)
 	}
 }
+
+func TestPullDetailAutopilotUsesLinkedThread(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	for i := range st.Pulls {
+		if st.Pulls[i].ID == "org/nova#7" {
+			st.Pulls[i].LinkedThreadID = "linked"
+		}
+	}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
+	tt.Frame()
+	if err := tt.Click("Autopilot"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	calls := bk.callsFor(protocol.MethodPRAutopilotSet)
+	if len(calls) != 1 {
+		t.Fatal(calls)
+	}
+	p := calls[0].Params.(protocol.PRAutopilotSetParams)
+	if p.ThreadID != "linked" || p.PRNumber != 7 || p.RepoFullName != "org/nova" || p.Enabled == nil || !*p.Enabled {
+		t.Fatal(p)
+	}
+}

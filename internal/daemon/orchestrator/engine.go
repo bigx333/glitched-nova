@@ -1388,9 +1388,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	})
 
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
-		CommandID:   commandID,
-		CommandType: "thread.stop",
-		ThreadID:    p.ThreadID,
+		CommandID:            commandID,
+		CommandType:          "thread.stop",
+		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, now)},
+		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
 				ThreadID:    p.ThreadID,
@@ -2332,6 +2333,9 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if err != nil {
 		return err
 	}
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+		return nil
+	}
 	adapter, err := e.registry.Get(p.ProviderID)
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
@@ -2343,6 +2347,11 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, err.Error())
+		return nil
+	}
+
+	// A stop can also arrive while a cold provider starts up.
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		return nil
 	}
 

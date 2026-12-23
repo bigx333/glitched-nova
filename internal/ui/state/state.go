@@ -434,6 +434,7 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	prAutopilots    map[string]*AutopilotState
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
@@ -3510,6 +3511,11 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		s.DirtyTables = make(map[string]int64)
 	}
 	s.DirtyTables[h.Table] = h.Seq
+	if h.Table == protocol.TablePRAutopilot {
+		if ap := s.prAutopilots[h.EntityID]; ap != nil {
+			s.refreshPRAutopilot(h.EntityID, ap)
+		}
+	}
 	if h.Table == protocol.TableThreads && h.Op == protocol.HintDelete {
 		delID := strings.TrimSpace(h.EntityID)
 		if delID == "" {
