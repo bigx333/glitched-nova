@@ -89,7 +89,7 @@ type Runtime struct {
 
 // NewRuntime constructs a Runtime with its protocol handler, WebView pool,
 // offscreen preview host, widget state controller, image cache, and lightbox.
-// Register Protocol with mygo.Protocol.Handle(Scheme, rt.Protocol) before
+// Register Protocol with protocol.Handle(Scheme, rt.Protocol) (github.com/egoist/mygo/protocol) before
 // creating windows, then call AttachWindow(win) once the window exists.
 func NewRuntime(cfg RuntimeConfig) *Runtime {
 	initialPal := cfg.InitialPalette

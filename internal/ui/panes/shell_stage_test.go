@@ -161,18 +161,14 @@ func (r *fakePTYRecorder) get(idx int) ptyOpenRecord {
 }
 
 func playButtonCenters(tt *ui.Tester) []ui.Point {
-	tree := tt.Access()
-	if tree == nil {
-		return nil
-	}
 	var out []ui.Point
-	for _, n := range tree.Nodes {
-		if n.Label != sendToTerminalLabel {
+	for _, n := range tt.AccessAll() {
+		if n.Name != sendToTerminalLabel {
 			continue
 		}
 		out = append(out, ui.Point{
-			X: float32(n.Bounds.X + n.Bounds.W/2),
-			Y: float32(n.Bounds.Y + n.Bounds.H/2),
+			X: n.Bounds.X + n.Bounds.W/2,
+			Y: n.Bounds.Y + n.Bounds.H/2,
 		})
 	}
 	return out
