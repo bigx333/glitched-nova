@@ -46,9 +46,11 @@ const (
 	CredOAuthScope        = "oauth_scope"
 	CredOAuthLogin        = "oauth_login"
 	CredOAuthEmail        = "oauth_email"
-	CredOAuthClientID     = "oauth_client_id"
-	CredOAuthClientSecret = "oauth_client_secret"
-	CredOAuthRevoked      = "oauth_revoked"
+	CredOAuthClientID      = "oauth_client_id"
+	CredOAuthClientSecret  = "oauth_client_secret"
+	CredOAuthRevoked       = "oauth_revoked"
+	CredIdentityAssertion  = "oauth_identity_assertion"
+	CredAssertionExpiresAt = "oauth_assertion_expires_at" // RFC3339 timestamp
 )
 
 var (

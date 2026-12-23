@@ -216,6 +216,119 @@ func TestServer_BoatOAuthStreamSnapshotDeleteAndKeepAlive(t *testing.T) {
 	}
 }
 
+func TestServer_BoatClientlessClaimOAuthLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var (
+		polls   atomic.Int32
+		revoked atomic.Int32
+		boatSrv *httptest.Server
+	)
+	boatSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/agent/identity":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"claim_token": "clm_rpc_99",
+				"claim": map[string]any{
+					"user_code":        "654321",
+					"verification_uri": boatSrv.URL + "/api/boat/agent/identity/claim?claim_attempt_token=rpc_att",
+					"expires_in":       300,
+					"interval":         1,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/oauth2/token":
+			if polls.Add(1) < 2 {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":       "boat_rpc_claim_tok",
+				"token_type":         "Bearer",
+				"expires_in":         3600,
+				"identity_assertion": "eyJ_rpc_assert",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"user": map[string]any{"login": "rpc-boat", "email": "rpc@boat.test"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/oauth2/revoke":
+			revoked.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer boatSrv.Close()
+
+	dataDir := filepath.Join(t.TempDir(), "data")
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         dataDir,
+		DisableKeychain: true,
+		EnvLookup:       func(string) string { return "" },
+	})
+	sbReg := sandbox.NewRegistry(
+		secrets,
+		&sandbox.BoatAdapter{BaseURL: boatSrv.URL + "/api/v1", HTTPClient: boatSrv.Client()},
+		&sandbox.DockerAdapter{SocketPath: filepath.Join(t.TempDir(), "missing.sock")},
+	)
+	sbReg.BoatOAuth().SetHTTPClient(boatSrv.Client())
+	sbReg.BoatOAuth().SetClaimPollInterval(15 * time.Millisecond)
+
+	srv, err := server.New(server.Config{
+		DataDir:                 dataDir,
+		ListenAddr:              "127.0.0.1:0",
+		Registry:                provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:               sbReg,
+		SkipLock:                true,
+		SkipWriteFiles:          true,
+		SkipSandboxBootstrap:    true,
+		DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	defer srv.Shutdown(context.Background())
+
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// Start clientless claim with ONLY email (no ClientID and no RedirectURI).
+	startRes, err := cli.SandboxOAuthStart(ctx, protocol.SandboxOAuthStartParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Email:      "rpc@boat.test",
+		BaseURL:    boatSrv.URL + "/api/v1",
+	})
+	if err != nil || !startRes.Pending || startRes.Mode != sandbox.BoatOAuthModeClaim || startRes.UserCode != "654321" || startRes.VerificationURI == "" {
+		t.Fatalf("SandboxOAuthStart(claim): %+v err=%v", startRes, err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var stRes *protocol.SandboxOAuthStatusResult
+	for time.Now().Before(deadline) {
+		stRes, err = cli.SandboxOAuthStatus(ctx, protocol.SandboxOAuthStatusParams{ProviderID: protocol.SandboxProviderBoat})
+		if err == nil && stRes.Connected {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil || stRes == nil || !stRes.Connected || stRes.Email != "rpc@boat.test" || stRes.Login != "rpc-boat" {
+		t.Fatalf("expected connected claim status, got %+v err=%v", stRes, err)
+	}
+
+	if err := cli.SandboxOAuthDisconnect(ctx, protocol.SandboxOAuthDisconnectParams{ProviderID: protocol.SandboxProviderBoat}); err != nil {
+		t.Fatalf("SandboxOAuthDisconnect: %v", err)
+	}
+	if revoked.Load() != 1 {
+		t.Fatalf("expected 1 revoke call on disconnect, got %d", revoked.Load())
+	}
+}
+
 func TestServer_BoatForkBootstrapsAndStartReusesHealthyDaemon(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

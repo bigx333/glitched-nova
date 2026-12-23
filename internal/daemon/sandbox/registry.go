@@ -131,6 +131,15 @@ func (r *Registry) ListProviders(ctx context.Context) []protocol.SandboxProvider
 			cancel()
 		}
 
+		if a.ID() == protocol.SandboxProviderBoat && r.boatOAuth != nil {
+			bst := r.boatOAuth.Status()
+			status.OAuthPending = bst.Pending
+			status.OAuthFlowID = bst.FlowID
+			if !bst.Pending && !status.Configured {
+				status.OAuthError = bst.LastError
+			}
+		}
+
 		info.Credentials = status
 		out = append(out, info)
 	}
@@ -145,48 +154,63 @@ func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetC
 	}
 	creds := CredsFromSetParams(params)
 	if params.ProviderID == protocol.SandboxProviderBoat {
-		// Boat uses OAuth2 + PKCE exclusively; never persist static API keys.
-		// Preserve any existing OAuth session tokens while updating optional
-		// org / baseUrl / OAuth client settings.
+		// Boat uses OAuth/claim auth exclusively; never persist static API keys.
+		// Serialize against token rotation and flow registration so origin
+		// changes atomically invalidate pending/in-flight flows and sessions.
 		delete(creds, CredAPIKey)
-		existing, _ := r.secrets.Get(protocol.SandboxProviderBoat)
-		merged := cloneStringMap(existing)
-		if merged == nil {
-			merged = make(map[string]string, len(creds))
-		}
-		delete(merged, CredAPIKey)
-		if strings.TrimSpace(params.BaseURL) != "" {
-			merged[CredBaseURL] = strings.TrimSpace(params.BaseURL)
-		} else {
-			delete(merged, CredBaseURL)
-		}
-		// Never carry OAuth tokens across Boat API origins; changing the origin
-		// invalidates the previous session and requires signing in again.
-		if boatOriginFromBaseURL(existing[CredBaseURL]) != boatOriginFromBaseURL(merged[CredBaseURL]) {
-			for _, k := range []string{
-				CredAccessToken,
-				CredRefreshToken,
-				CredTokenExpiresAt,
-				CredOAuthScope,
-				CredOAuthLogin,
-				CredOAuthEmail,
-				CredOAuthRevoked,
-				CredAuthMethod,
-			} {
-				delete(merged, k)
+		applyBoat := func(cancelFlows func()) error {
+			existing, _ := r.secrets.Get(protocol.SandboxProviderBoat)
+			merged := cloneStringMap(existing)
+			if merged == nil {
+				merged = make(map[string]string, len(creds))
 			}
-		}
-		if org, ok := params.Extra[CredOrg]; ok && strings.TrimSpace(org) != "" {
-			merged[CredOrg] = strings.TrimSpace(org)
-		} else {
-			delete(merged, CredOrg)
-		}
-		for k, v := range creds {
-			if k == CredOAuthClientID || k == CredOAuthClientSecret {
-				merged[k] = v
+			delete(merged, CredAPIKey)
+			if strings.TrimSpace(params.BaseURL) != "" {
+				merged[CredBaseURL] = strings.TrimSpace(params.BaseURL)
+			} else {
+				delete(merged, CredBaseURL)
 			}
+			if boatOriginFromBaseURL(existing[CredBaseURL]) != boatOriginFromBaseURL(merged[CredBaseURL]) {
+				if cancelFlows != nil {
+					cancelFlows()
+				}
+				for _, k := range []string{
+					CredAccessToken,
+					CredRefreshToken,
+					CredTokenExpiresAt,
+					CredIdentityAssertion,
+					CredAssertionExpiresAt,
+					CredOAuthScope,
+					CredOAuthLogin,
+					CredOAuthEmail,
+					CredOAuthRevoked,
+					CredAuthMethod,
+				} {
+					delete(merged, k)
+				}
+			}
+			if org, ok := params.Extra[CredOrg]; ok && strings.TrimSpace(org) != "" {
+				merged[CredOrg] = strings.TrimSpace(org)
+			} else {
+				delete(merged, CredOrg)
+			}
+			for k, v := range creds {
+				if k == CredOAuthClientID || k == CredOAuthClientSecret {
+					merged[k] = v
+				}
+			}
+			return r.secrets.Set(params.ProviderID, merged)
 		}
-		creds = merged
+		var serr error
+		if r.boatOAuth != nil {
+			serr = r.boatOAuth.WithCredsLock(applyBoat)
+		} else {
+			serr = applyBoat(nil)
+		}
+		if serr != nil {
+			return protocol.SandboxCredentialStatus{}, serr
+		}
+		return r.secrets.Status(params.ProviderID), nil
 	}
 	if err := r.secrets.Set(params.ProviderID, creds); err != nil {
 		return protocol.SandboxCredentialStatus{}, err

@@ -1125,6 +1125,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "boat oauth manager unavailable", false)
 		}
 		st, err := oauth.StartFlow(ctx, sandbox.BoatOAuthStartOptions{
+			Mode:         p.Mode,
+			Email:        p.Email,
 			ClientID:     p.ClientID,
 			ClientSecret: p.ClientSecret,
 			BaseURL:      p.BaseURL,
@@ -1244,7 +1246,13 @@ func boatOAuthStatusResult(providerID protocol.SandboxProviderID, st sandbox.Boa
 		Connected:        st.Connected,
 		Revoked:          st.Revoked,
 		Pending:          st.Pending,
+		FlowID:           st.FlowID,
+		Mode:             st.Mode,
 		AuthURL:          st.AuthURL,
+		VerificationURI:  st.VerificationURI,
+		UserCode:         st.UserCode,
+		CodeExpiresAt:    st.CodeExpiresAt,
+		IntervalSeconds:  st.IntervalSeconds,
 		RedirectURI:      st.RedirectURI,
 		Login:            st.Login,
 		Email:            st.Email,

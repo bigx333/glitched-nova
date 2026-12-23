@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -37,9 +38,20 @@ const (
 	// (matching autopr's BOAT_REFRESH_MARGIN_MS so rotation happens safely ahead of use).
 	BoatOAuthRefreshMargin = 10 * time.Minute
 
-	boatOAuthCallbackPath  = BoatOAuthCallbackPath
-	boatOAuthFlowTimeout   = 10 * time.Minute
-	boatOAuthRequestWindow = 15 * time.Second
+	// BoatOAuthModeClaim is the clientless boat.dev/auth.md claim-ceremony flow.
+	BoatOAuthModeClaim = "claim"
+	// BoatOAuthModePKCE is the classic pre-registered client_id OAuth2 + PKCE flow.
+	BoatOAuthModePKCE = "pkce"
+
+	boatOAuthCallbackPath    = BoatOAuthCallbackPath
+	boatOAuthFlowTimeout     = 10 * time.Minute
+	boatOAuthRequestWindow   = 15 * time.Second
+	boatAgentIdentityPath    = "/api/boat/agent/identity"
+	boatAgentClaimPath       = "/api/boat/agent/identity/claim"
+	boatGrantTypeClaim       = "urn:workos:agent-auth:grant-type:claim"
+	boatGrantTypeJWTBearer   = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	defaultClaimPollInterval = 5 * time.Second
+	defaultAssertionLifetime = 30 * 24 * time.Hour
 )
 
 // BoatOAuthScopes lists every OAuth2 scope Nova needs for Boat.dev sandboxes.
@@ -62,18 +74,22 @@ var BoatOAuthScopes = []string{
 	"snapshot.write",
 }
 
-// ErrBoatOAuthNotConfigured indicates BOAT_OAUTH_CLIENT_ID is not set.
+// ErrBoatOAuthNotConfigured indicates BOAT_OAUTH_CLIENT_ID is not set for PKCE sign-in.
 var ErrBoatOAuthNotConfigured = errors.New("boat oauth client ID is not configured (set BOAT_OAUTH_CLIENT_ID or provide clientId)")
 
-// ErrBoatOAuthRevoked indicates Boat rejected the refresh token (invalid_grant).
+// ErrBoatEmailRequired indicates an email address is needed to start the clientless Boat claim ceremony.
+var ErrBoatEmailRequired = errors.New("enter your boat.dev email address to sign in")
+
+// ErrBoatOAuthRevoked indicates Boat rejected the refresh token or identity assertion (invalid_grant).
 var ErrBoatOAuthRevoked = errors.New("boat oauth connection was revoked; sign in again in Settings")
 
 // BoatOAuthError captures an OAuth2 token/authorization failure from Boat.dev.
 type BoatOAuthError struct {
-	Code    string
-	Message string
-	Revoked bool
-	Cause   error
+	StatusCode int
+	Code       string
+	Message    string
+	Revoked    bool
+	Cause      error
 }
 
 func (e *BoatOAuthError) Error() string {
@@ -95,10 +111,12 @@ func (e *BoatOAuthError) Unwrap() error {
 
 // BoatOAuthTokens holds the OAuth2 token bundle returned by Boat.dev.
 type BoatOAuthTokens struct {
-	AccessToken  string
-	RefreshToken string
-	ExpiresAt    time.Time
-	Scope        string
+	AccessToken        string
+	RefreshToken       string
+	ExpiresAt          time.Time
+	Scope              string
+	IdentityAssertion  string
+	AssertionExpiresAt time.Time
 }
 
 // BoatOAuthStatus is the non-secret snapshot of Boat OAuth connection/flow state.
@@ -107,7 +125,13 @@ type BoatOAuthStatus struct {
 	Connected        bool       `json:"connected"`
 	Revoked          bool       `json:"revoked,omitempty"`
 	Pending          bool       `json:"pending,omitempty"`
+	FlowID           uint64     `json:"flowId,omitempty"`
+	Mode             string     `json:"mode,omitempty"` // "claim" | "pkce"
 	AuthURL          string     `json:"authUrl,omitempty"`
+	VerificationURI  string     `json:"verificationUri,omitempty"`
+	UserCode         string     `json:"userCode,omitempty"`
+	CodeExpiresAt    *time.Time `json:"codeExpiresAt,omitempty"`
+	IntervalSeconds  int        `json:"intervalSeconds,omitempty"`
 	RedirectURI      string     `json:"redirectUri,omitempty"`
 	Login            string     `json:"login,omitempty"`
 	Email            string     `json:"email,omitempty"`
@@ -115,14 +139,21 @@ type BoatOAuthStatus struct {
 	LastError        string     `json:"lastError,omitempty"`
 }
 
-// BoatOAuthStartOptions configures a loopback OAuth2 + PKCE sign-in flow.
+// BoatOAuthStartOptions configures a Boat.dev sign-in flow.
+// When Email is provided (or no OAuth ClientID is configured), StartFlow runs
+// Boat's clientless claim ceremony (boat.dev/auth.md) with no client_id or
+// loopback listener required. When ClientID is explicitly supplied (or
+// BOAT_OAUTH_CLIENT_ID is set and Email is empty), StartFlow runs classic
+// OAuth2 + PKCE.
 type BoatOAuthStartOptions struct {
+	Mode         string // "" (auto) | BoatOAuthModeClaim | BoatOAuthModePKCE
+	Email        string
 	ClientID     string
 	ClientSecret string
 	BaseURL      string
 	Org          string
-	CallbackAddr string // optional bind address override (defaults to DefaultBoatOAuthCallbackAddr with :0 fallback)
-	RedirectURI  string // optional external loopback redirect URI owned by the desktop client; hub skips binding a socket and waits for CompleteFlow
+	CallbackAddr string // optional bind address override (PKCE mode only)
+	RedirectURI  string // optional external loopback redirect URI owned by the desktop client (PKCE mode only)
 }
 
 // BoatOAuthCompleteRequest carries the OAuth2 redirect query parameters received
@@ -160,34 +191,66 @@ func ListenBoatOAuthLoopback(addr string) (net.Listener, string, error) {
 }
 
 type pendingBoatOAuthFlow struct {
-	state        string
-	codeVerifier string
-	redirectURI  string
-	authURL      string
-	clientID     string
-	clientSecret string
-	baseURL      string
-	org          string
-	expiresAt    time.Time
-	claimed      bool
-	srv          *http.Server
-	cancel       context.CancelFunc
+	gen             uint64
+	mode            string // BoatOAuthModeClaim | BoatOAuthModePKCE
+	state           string
+	codeVerifier    string
+	redirectURI     string
+	authURL         string
+	verificationURI string
+	userCode        string
+	claimToken      string
+	pollInterval    time.Duration
+	email           string
+	clientID        string
+	clientSecret    string
+	baseURL         string
+	org             string
+	expiresAt       time.Time
+	claimed         bool
+	srv             *http.Server
+	ctx             context.Context
+	cancel          context.CancelFunc
 }
 
-// BoatOAuthManager coordinates Boat.dev OAuth2 + PKCE loopback sign-in,
-// single-flight serialized token refresh, and token revocation.
+// BoatOAuthManager coordinates Boat.dev clientless claim-ceremony auth
+// (boat.dev/auth.md), optional OAuth2 + PKCE loopback sign-in, single-flight
+// serialized token rotation, and token revocation.
 type BoatOAuthManager struct {
-	secrets    *SecretStore
-	httpClient *http.Client
-	nowFn      func() time.Time
-	envLookup  func(string) string
-	onChange   func()
+	secrets           *SecretStore
+	httpClient        *http.Client
+	nowFn             func() time.Time
+	envLookup         func(string) string
+	onChange          func()
+	claimPollInterval time.Duration // optional test override
 
 	refreshMu sync.Mutex
 
-	flowMu    sync.Mutex
-	pending   *pendingBoatOAuthFlow
-	lastError string
+	flowMu       sync.Mutex
+	flowGen      uint64
+	pending      *pendingBoatOAuthFlow
+	lastError    string
+	lastErrorGen uint64
+}
+
+// WithCredsLock serializes Boat credential mutations against token rotation
+// and flow completion. Calling cancelFlows invalidates any in-flight or pending
+// sign-in flow atomically before new settings are persisted.
+func (m *BoatOAuthManager) WithCredsLock(fn func(cancelFlows func()) error) error {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	return fn(func() {
+		m.flowMu.Lock()
+		m.flowGen++
+		old := m.pending
+		m.pending = nil
+		m.lastError = ""
+		m.lastErrorGen = 0
+		m.flowMu.Unlock()
+		if old != nil {
+			m.stopFlow(old)
+		}
+	})
 }
 
 // NewBoatOAuthManager creates a BoatOAuthManager backed by secrets.
@@ -213,6 +276,13 @@ func (m *BoatOAuthManager) SetHTTPClient(c *http.Client) {
 	if c != nil {
 		m.httpClient = c
 	}
+}
+
+// SetClaimPollInterval overrides the polling cadence for clientless claim ceremonies (for tests).
+func (m *BoatOAuthManager) SetClaimPollInterval(d time.Duration) {
+	m.flowMu.Lock()
+	m.claimPollInterval = d
+	m.flowMu.Unlock()
 }
 
 func (m *BoatOAuthManager) now() time.Time {
@@ -271,21 +341,61 @@ func (m *BoatOAuthManager) AuthorizationURL(baseURL, clientID, redirectURI, stat
 	return u.String(), nil
 }
 
-// StartFlow starts a Boat.dev OAuth2 + PKCE sign-in flow and returns the
-// authorization URL for the browser to open.
+// StartFlow starts a Boat.dev sign-in flow and returns the pending status.
 //
-// When opts.RedirectURI is provided (e.g. by the desktop client running its own
-// local loopback listener, including when talking to a remote novad hub), the
-// hub does not bind a socket and waits for CompleteFlow with the callback params.
-// Otherwise, the hub binds its own local loopback listener directly.
+// By default (when Email is provided or no OAuth client_id is configured),
+// StartFlow runs Boat's clientless claim ceremony (POST /api/boat/agent/identity)
+// with background token polling on the hub — requiring zero OAuth client setup
+// and working identically across macOS, Android/iOS, and remote VPS hubs.
+//
+// When a client_id is explicitly provided (or BOAT_OAUTH_CLIENT_ID is set and
+// Email is omitted), StartFlow uses classic OAuth2 + PKCE loopback sign-in.
 func (m *BoatOAuthManager) StartFlow(ctx context.Context, opts BoatOAuthStartOptions) (BoatOAuthStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Read saved settings and reserve the flow generation together under refreshMu
+	// so an origin change in SetCredentials cannot interleave between reading the
+	// old origin and reserving a generation that outlives the origin reset.
+	m.refreshMu.Lock()
 	var stored map[string]string
 	if m.secrets != nil {
 		stored, _ = m.secrets.Get(protocol.SandboxProviderBoat)
 	}
 	clientID, clientSecret, baseURL := m.resolveClientConfig(stored, opts)
-	if clientID == "" {
+	explicitClientID := strings.TrimSpace(opts.ClientID)
+	email := strings.TrimSpace(opts.Email)
+	org := firstNonEmpty(opts.Org, stored[CredOrg])
+
+	usePKCE := explicitClientID != "" || (email == "" && clientID != "")
+	switch strings.ToLower(strings.TrimSpace(opts.Mode)) {
+	case BoatOAuthModeClaim:
+		usePKCE = false
+	case BoatOAuthModePKCE:
+		usePKCE = true
+	}
+	if !usePKCE {
+		if email == "" {
+			email = strings.TrimSpace(stored[CredOAuthEmail])
+		}
+		if !isValidBoatEmail(email) {
+			m.refreshMu.Unlock()
+			return BoatOAuthStatus{}, ErrBoatEmailRequired
+		}
+	} else if clientID == "" {
+		m.refreshMu.Unlock()
 		return BoatOAuthStatus{}, ErrBoatOAuthNotConfigured
+	}
+
+	gen, old := m.reserveFlowAttemptLocked()
+	m.refreshMu.Unlock()
+	if old != nil {
+		m.stopFlow(old)
+	}
+
+	if !usePKCE {
+		return m.startClaimFlow(ctx, gen, stored, baseURL, org, email)
 	}
 
 	state, err := randomBase64URL(32)
@@ -319,6 +429,8 @@ func (m *BoatOAuthManager) StartFlow(ctx context.Context, opts BoatOAuthStartOpt
 
 	flowCtx, cancel := context.WithTimeout(context.Background(), boatOAuthFlowTimeout)
 	flow := &pendingBoatOAuthFlow{
+		gen:          gen,
+		mode:         BoatOAuthModePKCE,
 		state:        state,
 		codeVerifier: verifier,
 		redirectURI:  redirectURI,
@@ -326,8 +438,9 @@ func (m *BoatOAuthManager) StartFlow(ctx context.Context, opts BoatOAuthStartOpt
 		clientID:     clientID,
 		clientSecret: clientSecret,
 		baseURL:      baseURL,
-		org:          firstNonEmpty(opts.Org, stored[CredOrg]),
+		org:          org,
 		expiresAt:    m.now().Add(boatOAuthFlowTimeout),
+		ctx:          flowCtx,
 		cancel:       cancel,
 	}
 
@@ -343,13 +456,19 @@ func (m *BoatOAuthManager) StartFlow(ctx context.Context, opts BoatOAuthStartOpt
 	}
 
 	m.flowMu.Lock()
-	old := m.pending
+	if m.flowGen != gen {
+		m.flowMu.Unlock()
+		cancel()
+		if ln != nil {
+			_ = ln.Close()
+		}
+		return BoatOAuthStatus{}, errors.New("Boat sign-in was cancelled or superseded")
+	}
 	m.pending = flow
 	m.lastError = ""
+	m.lastErrorGen = 0
+	res := m.buildStatus(stored, flow, "", 0)
 	m.flowMu.Unlock()
-	if old != nil {
-		m.stopFlow(old)
-	}
 
 	if ln != nil {
 		go func() {
@@ -362,7 +481,490 @@ func (m *BoatOAuthManager) StartFlow(ctx context.Context, opts BoatOAuthStartOpt
 		m.stopFlow(flow)
 	}()
 
-	return m.Status(), nil
+	return res, nil
+}
+
+type boatClaimMaterials struct {
+	ClaimToken      string
+	UserCode        string
+	VerificationURI string
+	ExpiresIn       int
+	IntervalSeconds int
+}
+
+func isValidBoatEmail(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	at := strings.IndexByte(s, '@')
+	if at <= 0 || at >= len(s)-1 || strings.IndexByte(s[at+1:], '@') >= 0 {
+		return false
+	}
+	domain := s[at+1:]
+	return strings.Contains(domain, ".") && !strings.HasPrefix(domain, ".") && !strings.HasSuffix(domain, ".")
+}
+
+func validateBoatVerificationURI(baseURL, rawURI string) (string, error) {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return "", errors.New("Boat did not return a verification URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return "", errors.New("Boat returned an invalid verification URL")
+	}
+	origin := boatOriginFromBaseURL(baseURL)
+	ou, err := url.Parse(origin)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != strings.ToLower(ou.Scheme) || !strings.EqualFold(u.Host, ou.Host) {
+		return "", fmt.Errorf("Boat verification URL host %q did not match expected origin %q", u.Host, ou.Host)
+	}
+	if scheme != "https" && !isLoopbackOriginHost(ou.Hostname()) {
+		return "", errors.New("Boat verification URL must use HTTPS")
+	}
+	return u.String(), nil
+}
+
+func isLoopbackOriginHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (m *BoatOAuthManager) reserveFlowAttemptLocked() (uint64, *pendingBoatOAuthFlow) {
+	m.flowMu.Lock()
+	m.flowGen++
+	gen := m.flowGen
+	old := m.pending
+	m.pending = nil
+	m.lastError = ""
+	m.lastErrorGen = 0
+	m.flowMu.Unlock()
+	return gen, old
+}
+
+func (m *BoatOAuthManager) setLastErrorIfGen(gen uint64, msg string) {
+	m.flowMu.Lock()
+	if m.flowGen == gen {
+		m.lastError = strings.TrimSpace(msg)
+		m.lastErrorGen = gen
+	}
+	m.flowMu.Unlock()
+}
+
+func (m *BoatOAuthManager) startClaimFlow(ctx context.Context, gen uint64, stored map[string]string, baseURL, org, email string) (BoatOAuthStatus, error) {
+	reqCtx, cancelReq := context.WithTimeout(ctx, boatOAuthRequestWindow)
+	defer cancelReq()
+
+	materials, err := m.registerBoatClaim(reqCtx, baseURL, email)
+	if err != nil {
+		m.setLastErrorIfGen(gen, err.Error())
+		return BoatOAuthStatus{}, err
+	}
+	verURI, err := validateBoatVerificationURI(baseURL, materials.VerificationURI)
+	if err != nil {
+		m.setLastErrorIfGen(gen, err.Error())
+		return BoatOAuthStatus{}, err
+	}
+	if strings.TrimSpace(materials.ClaimToken) == "" || strings.TrimSpace(materials.UserCode) == "" {
+		err := errors.New("Boat returned an incomplete sign-in challenge")
+		m.setLastErrorIfGen(gen, err.Error())
+		return BoatOAuthStatus{}, err
+	}
+
+	ttl := boatOAuthFlowTimeout
+	if materials.ExpiresIn > 0 {
+		ttl = min(time.Duration(materials.ExpiresIn)*time.Second, 30*time.Minute)
+	}
+	interval := defaultClaimPollInterval
+	if materials.IntervalSeconds > 0 {
+		interval = time.Duration(materials.IntervalSeconds) * time.Second
+		if interval < time.Second {
+			interval = time.Second
+		} else if interval > 30*time.Second {
+			interval = 30 * time.Second
+		}
+	}
+	m.flowMu.Lock()
+	pollOverride := m.claimPollInterval
+	m.flowMu.Unlock()
+	if pollOverride > 0 {
+		interval = pollOverride
+	}
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	flow := &pendingBoatOAuthFlow{
+		gen:             gen,
+		mode:            BoatOAuthModeClaim,
+		authURL:         verURI,
+		verificationURI: verURI,
+		userCode:        strings.TrimSpace(materials.UserCode),
+		claimToken:      strings.TrimSpace(materials.ClaimToken),
+		pollInterval:    interval,
+		email:           email,
+		baseURL:         baseURL,
+		org:             org,
+		expiresAt:       m.now().Add(ttl),
+		ctx:             cancelCtx,
+		cancel:          cancel,
+	}
+
+	m.flowMu.Lock()
+	if m.flowGen != gen {
+		m.flowMu.Unlock()
+		cancel()
+		return BoatOAuthStatus{}, errors.New("Boat sign-in was cancelled or superseded")
+	}
+	m.pending = flow
+	m.lastError = ""
+	m.lastErrorGen = 0
+	res := m.buildStatus(stored, flow, "", 0)
+	m.flowMu.Unlock()
+
+	go m.pollClaimFlow(cancelCtx, ttl, flow)
+
+	return res, nil
+}
+
+func (m *BoatOAuthManager) registerBoatClaim(ctx context.Context, baseURL, email string) (boatClaimMaterials, error) {
+	origin := boatOriginFromBaseURL(baseURL)
+	mat, code, err := m.postAgentIdentity(ctx, origin, map[string]string{
+		"type":       "service_auth",
+		"login_hint": email,
+	})
+	if err == nil {
+		return mat, nil
+	}
+	if code != "service_auth_not_enabled" {
+		return boatClaimMaterials{}, err
+	}
+
+	// Fallback when service_auth is disabled on the target host: register
+	// anonymous and immediately initiate a claim ceremony with the email.
+	anon, _, err := m.postAgentIdentity(ctx, origin, map[string]string{"type": "anonymous"})
+	if err != nil {
+		return boatClaimMaterials{}, err
+	}
+	if strings.TrimSpace(anon.ClaimToken) == "" {
+		return boatClaimMaterials{}, errors.New("Boat did not return a claim token")
+	}
+	claimMat, err := m.postAgentClaim(ctx, origin, anon.ClaimToken, email)
+	if err != nil {
+		return boatClaimMaterials{}, err
+	}
+	claimMat.ClaimToken = anon.ClaimToken
+	return claimMat, nil
+}
+
+func (m *BoatOAuthManager) postAgentIdentity(ctx context.Context, origin string, body map[string]string) (boatClaimMaterials, string, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return boatClaimMaterials{}, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+boatAgentIdentityPath, bytes.NewReader(payload))
+	if err != nil {
+		return boatClaimMaterials{}, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := pickHTTPClient(m.httpClient).Do(req)
+	if err != nil {
+		return boatClaimMaterials{}, "", fmt.Errorf("could not reach Boat: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return boatClaimMaterials{}, "", fmt.Errorf("read boat identity response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errCode, msg := parseBoatOAuthErrorBody(raw, resp.StatusCode)
+		return boatClaimMaterials{}, errCode, &BoatOAuthError{Code: errCode, Message: msg}
+	}
+
+	var parsed struct {
+		ClaimToken      string `json:"claim_token"`
+		UserCode        string `json:"user_code"`
+		VerificationURI string `json:"verification_uri"`
+		ExpiresIn       int    `json:"expires_in"`
+		Interval        int    `json:"interval"`
+		Claim           *struct {
+			UserCode        string `json:"user_code"`
+			VerificationURI string `json:"verification_uri"`
+			ExpiresIn       int    `json:"expires_in"`
+			Interval        int    `json:"interval"`
+		} `json:"claim"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return boatClaimMaterials{}, "", errors.New("Boat returned an unexpected sign-in response")
+	}
+	out := boatClaimMaterials{
+		ClaimToken:      strings.TrimSpace(parsed.ClaimToken),
+		UserCode:        strings.TrimSpace(parsed.UserCode),
+		VerificationURI: strings.TrimSpace(parsed.VerificationURI),
+		ExpiresIn:       parsed.ExpiresIn,
+		IntervalSeconds: parsed.Interval,
+	}
+	if parsed.Claim != nil {
+		if out.UserCode == "" {
+			out.UserCode = strings.TrimSpace(parsed.Claim.UserCode)
+		}
+		if out.VerificationURI == "" {
+			out.VerificationURI = strings.TrimSpace(parsed.Claim.VerificationURI)
+		}
+		if out.ExpiresIn == 0 {
+			out.ExpiresIn = parsed.Claim.ExpiresIn
+		}
+		if out.IntervalSeconds == 0 {
+			out.IntervalSeconds = parsed.Claim.Interval
+		}
+	}
+	return out, "", nil
+}
+
+func (m *BoatOAuthManager) postAgentClaim(ctx context.Context, origin, claimToken, email string) (boatClaimMaterials, error) {
+	payload, err := json.Marshal(map[string]string{
+		"claim_token": claimToken,
+		"email":       email,
+	})
+	if err != nil {
+		return boatClaimMaterials{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+boatAgentClaimPath, bytes.NewReader(payload))
+	if err != nil {
+		return boatClaimMaterials{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := pickHTTPClient(m.httpClient).Do(req)
+	if err != nil {
+		return boatClaimMaterials{}, fmt.Errorf("could not reach Boat: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return boatClaimMaterials{}, fmt.Errorf("read boat claim response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errCode, msg := parseBoatOAuthErrorBody(raw, resp.StatusCode)
+		return boatClaimMaterials{}, &BoatOAuthError{Code: errCode, Message: msg}
+	}
+
+	var parsed struct {
+		UserCode        string `json:"user_code"`
+		VerificationURI string `json:"verification_uri"`
+		ExpiresIn       int    `json:"expires_in"`
+		Interval        int    `json:"interval"`
+		Claim           *struct {
+			UserCode        string `json:"user_code"`
+			VerificationURI string `json:"verification_uri"`
+			ExpiresIn       int    `json:"expires_in"`
+			Interval        int    `json:"interval"`
+		} `json:"claim"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return boatClaimMaterials{}, errors.New("Boat returned an unexpected claim response")
+	}
+	out := boatClaimMaterials{
+		ClaimToken:      claimToken,
+		UserCode:        strings.TrimSpace(parsed.UserCode),
+		VerificationURI: strings.TrimSpace(parsed.VerificationURI),
+		ExpiresIn:       parsed.ExpiresIn,
+		IntervalSeconds: parsed.Interval,
+	}
+	if parsed.Claim != nil {
+		if out.UserCode == "" {
+			out.UserCode = strings.TrimSpace(parsed.Claim.UserCode)
+		}
+		if out.VerificationURI == "" {
+			out.VerificationURI = strings.TrimSpace(parsed.Claim.VerificationURI)
+		}
+		if out.ExpiresIn == 0 {
+			out.ExpiresIn = parsed.Claim.ExpiresIn
+		}
+		if out.IntervalSeconds == 0 {
+			out.IntervalSeconds = parsed.Claim.Interval
+		}
+	}
+	return out, nil
+}
+
+func (m *BoatOAuthManager) pollClaimFlow(cancelCtx context.Context, ttl time.Duration, flow *pendingBoatOAuthFlow) {
+	pollCtx, cancelPoll := context.WithTimeout(cancelCtx, ttl)
+	defer func() {
+		cancelPoll()
+		m.clearPendingIfMatch(flow)
+		if flow.cancel != nil {
+			flow.cancel()
+		}
+	}()
+
+	const expireMsg = "Boat sign-in code expired. Click Sign in with Boat to get a fresh code."
+	interval := flow.pollInterval
+	if interval <= 0 {
+		interval = defaultClaimPollInterval
+	}
+	consecutiveTransientErrs := 0
+
+	failFlow := func(msg string) {
+		if m.clearPendingWithError(flow, msg) {
+			m.notifyChange()
+		}
+	}
+	backoffInterval := func() {
+		m.flowMu.Lock()
+		hasOverride := m.claimPollInterval > 0
+		m.flowMu.Unlock()
+		if !hasOverride {
+			interval = min(interval+5*time.Second, 30*time.Second)
+		}
+	}
+	handlePollDone := func() {
+		if cancelCtx.Err() == nil && errors.Is(pollCtx.Err(), context.DeadlineExceeded) {
+			failFlow(expireMsg)
+		}
+	}
+
+	for {
+		timer := time.NewTimer(interval)
+		select {
+		case <-pollCtx.Done():
+			timer.Stop()
+			handlePollDone()
+			return
+		case <-timer.C:
+		}
+
+		if !m.isPendingFlow(flow) {
+			return
+		}
+
+		reqCtx, cancelReq := context.WithTimeout(pollCtx, boatOAuthRequestWindow)
+		tokens, err := m.PollClaimToken(reqCtx, flow.baseURL, flow.claimToken)
+		cancelReq()
+		if err != nil {
+			if pollCtx.Err() != nil {
+				handlePollDone()
+				return
+			}
+			var oauthErr *BoatOAuthError
+			if errors.As(err, &oauthErr) {
+				switch {
+				case oauthErr.Code == "authorization_pending":
+					consecutiveTransientErrs = 0
+					continue
+				case oauthErr.Code == "slow_down" || oauthErr.StatusCode == http.StatusTooManyRequests:
+					consecutiveTransientErrs = 0
+					backoffInterval()
+					continue
+				case oauthErr.Code == "expired_token":
+					failFlow(expireMsg)
+					return
+				case oauthErr.StatusCode >= 500:
+					consecutiveTransientErrs++
+					if consecutiveTransientErrs < 4 {
+						backoffInterval()
+						continue
+					}
+					failFlow(oauthErr.Error())
+					return
+				default:
+					failFlow(oauthErr.Error())
+					return
+				}
+			}
+			consecutiveTransientErrs++
+			if consecutiveTransientErrs < 4 {
+				backoffInterval()
+				continue
+			}
+			failFlow(err.Error())
+			return
+		}
+
+		// Claim succeeded! Mark flow claimed before profile lookup; use cancelCtx
+		// (not pollCtx) so code TTL expiry during profile lookup cannot discard
+		// already-redeemed tokens unless explicitly cancelled/disconnected/replaced.
+		if !m.claimPendingFlow(flow) {
+			return
+		}
+
+		profCtx, cancelProf := context.WithTimeout(cancelCtx, boatOAuthRequestWindow)
+		login, email, _ := m.FetchProfile(profCtx, flow.baseURL, tokens.AccessToken)
+		cancelProf()
+		if strings.TrimSpace(email) == "" {
+			email = flow.email
+		}
+		_, _ = m.commitFlowCredentials(flow, tokens, "", "", flow.baseURL, flow.org, login, email)
+		return
+	}
+}
+
+func (m *BoatOAuthManager) isPendingFlow(flow *pendingBoatOAuthFlow) bool {
+	m.flowMu.Lock()
+	ok := m.pending == flow && !flow.claimed
+	m.flowMu.Unlock()
+	return ok
+}
+
+func (m *BoatOAuthManager) claimPendingFlow(flow *pendingBoatOAuthFlow) bool {
+	m.flowMu.Lock()
+	defer m.flowMu.Unlock()
+	if m.pending != flow || flow.claimed {
+		return false
+	}
+	flow.claimed = true
+	return true
+}
+
+func (m *BoatOAuthManager) clearPendingWithError(flow *pendingBoatOAuthFlow, msg string) bool {
+	m.flowMu.Lock()
+	defer m.flowMu.Unlock()
+	if m.pending != flow {
+		return false
+	}
+	m.pending = nil
+	m.lastError = strings.TrimSpace(msg)
+	m.lastErrorGen = flow.gen
+	return true
+}
+
+func (m *BoatOAuthManager) commitFlowCredentials(
+	flow *pendingBoatOAuthFlow,
+	tokens BoatOAuthTokens,
+	clientID, clientSecret, baseURL, org, login, email string,
+) (bool, error) {
+	m.refreshMu.Lock()
+	m.flowMu.Lock()
+	if m.pending != flow || (flow.ctx != nil && flow.ctx.Err() != nil) {
+		m.flowMu.Unlock()
+		m.refreshMu.Unlock()
+		return false, nil
+	}
+	serr := m.saveOAuthCredentialsLocked(tokens, clientID, clientSecret, baseURL, org, login, email)
+	m.pending = nil
+	if serr != nil {
+		m.lastError = strings.TrimSpace(serr.Error())
+		m.lastErrorGen = flow.gen
+		m.flowMu.Unlock()
+		m.refreshMu.Unlock()
+		m.notifyChange()
+		return false, serr
+	}
+	m.lastError = ""
+	m.lastErrorGen = 0
+	m.flowMu.Unlock()
+	m.refreshMu.Unlock()
+	m.notifyChange()
+	return true, nil
 }
 
 // CompleteFlow verifies state, claims the pending OAuth flow single-use,
@@ -402,16 +1004,18 @@ func (m *BoatOAuthManager) completeClaimedFlow(ctx context.Context, flow *pendin
 		if msg == "" {
 			msg = fmt.Sprintf("Boat sign-in was declined (%s).", errParam)
 		}
-		m.setLastError(msg)
-		m.notifyChange()
+		if m.clearPendingWithError(flow, msg) {
+			m.notifyChange()
+		}
 		return m.Status(), errors.New(msg)
 	}
 
 	code := strings.TrimSpace(req.Code)
 	if code == "" {
 		msg := "Boat did not return an authorization code."
-		m.setLastError(msg)
-		m.notifyChange()
+		if m.clearPendingWithError(flow, msg) {
+			m.notifyChange()
+		}
 		return m.Status(), errors.New(msg)
 	}
 
@@ -420,26 +1024,27 @@ func (m *BoatOAuthManager) completeClaimedFlow(ctx context.Context, flow *pendin
 
 	tokens, err := m.ExchangeCode(reqCtx, flow.baseURL, flow.clientID, flow.clientSecret, code, flow.codeVerifier, flow.redirectURI)
 	if err != nil {
-		m.setLastError(err.Error())
-		m.notifyChange()
+		if m.clearPendingWithError(flow, err.Error()) {
+			m.notifyChange()
+		}
 		return m.Status(), err
 	}
 
 	login, email, _ := m.FetchProfile(reqCtx, flow.baseURL, tokens.AccessToken)
-	if err := m.saveOAuthCredentials(tokens, flow.clientID, flow.clientSecret, flow.baseURL, flow.org, login, email); err != nil {
-		m.setLastError(err.Error())
-		m.notifyChange()
+	committed, err := m.commitFlowCredentials(flow, tokens, flow.clientID, flow.clientSecret, flow.baseURL, flow.org, login, email)
+	if err != nil {
 		return m.Status(), err
 	}
-
-	m.setLastError("")
-	m.notifyChange()
+	if !committed {
+		return m.Status(), errors.New("this Boat sign-in was cancelled or superseded; start connecting Boat again from Glitched Nova Settings")
+	}
 	return m.Status(), nil
 }
 
-// CancelFlow shuts down any active loopback OAuth listener.
+// CancelFlow shuts down any active loopback OAuth listener or claim flow.
 func (m *BoatOAuthManager) CancelFlow() {
 	m.flowMu.Lock()
+	m.flowGen++
 	flow := m.pending
 	m.pending = nil
 	m.flowMu.Unlock()
@@ -523,6 +1128,11 @@ func (m *BoatOAuthManager) handleCallback(flow *pendingBoatOAuthFlow, w http.Res
 func (m *BoatOAuthManager) setLastError(msg string) {
 	m.flowMu.Lock()
 	m.lastError = strings.TrimSpace(msg)
+	if m.lastError == "" {
+		m.lastErrorGen = 0
+	} else {
+		m.lastErrorGen = m.flowGen
+	}
 	m.flowMu.Unlock()
 }
 
@@ -535,7 +1145,7 @@ func (m *BoatOAuthManager) notifyChange() {
 	}
 }
 
-func (m *BoatOAuthManager) saveOAuthCredentials(
+func (m *BoatOAuthManager) saveOAuthCredentialsLocked(
 	tokens BoatOAuthTokens,
 	clientID, clientSecret, baseURL, org, login, email string,
 ) error {
@@ -550,7 +1160,21 @@ func (m *BoatOAuthManager) saveOAuthCredentials(
 	delete(next, CredAPIKey)
 	next[CredAuthMethod] = "oauth"
 	next[CredAccessToken] = tokens.AccessToken
-	next[CredRefreshToken] = tokens.RefreshToken
+	if strings.TrimSpace(tokens.RefreshToken) != "" {
+		next[CredRefreshToken] = strings.TrimSpace(tokens.RefreshToken)
+		delete(next, CredIdentityAssertion)
+		delete(next, CredAssertionExpiresAt)
+	} else {
+		delete(next, CredRefreshToken)
+	}
+	if strings.TrimSpace(tokens.IdentityAssertion) != "" {
+		next[CredIdentityAssertion] = strings.TrimSpace(tokens.IdentityAssertion)
+		if !tokens.AssertionExpiresAt.IsZero() {
+			next[CredAssertionExpiresAt] = tokens.AssertionExpiresAt.UTC().Format(time.RFC3339Nano)
+		} else {
+			next[CredAssertionExpiresAt] = m.now().Add(defaultAssertionLifetime).UTC().Format(time.RFC3339Nano)
+		}
+	}
 	next[CredTokenExpiresAt] = tokens.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	next[CredOAuthScope] = tokens.Scope
 	delete(next, CredOAuthRevoked)
@@ -566,9 +1190,9 @@ func (m *BoatOAuthManager) saveOAuthCredentials(
 	if strings.TrimSpace(clientSecret) != "" {
 		next[CredOAuthClientSecret] = strings.TrimSpace(clientSecret)
 	}
-	if strings.TrimSpace(baseURL) != "" && strings.TrimRight(baseURL, "/") != DefaultBoatBaseURL {
-		next[CredBaseURL] = strings.TrimRight(baseURL, "/")
-	}
+	// Always bind every saved token bundle to its exact issuing API URL so a
+	// concurrent or prior custom base URL can never hijack default-origin tokens.
+	next[CredBaseURL] = strings.TrimRight(resolveBaseURL(nil, baseURL, DefaultBoatBaseURL), "/")
 	if strings.TrimSpace(org) != "" {
 		next[CredOrg] = strings.TrimSpace(org)
 	}
@@ -582,23 +1206,88 @@ func (m *BoatOAuthManager) ExchangeCode(ctx context.Context, baseURL, clientID, 
 	form.Set("code", code)
 	form.Set("code_verifier", codeVerifier)
 	form.Set("redirect_uri", redirectURI)
-	return m.tokenRequest(ctx, baseURL, clientID, clientSecret, form)
+	return m.tokenRequest(ctx, baseURL, clientID, clientSecret, form, true)
 }
 
-// Refresh exchanges a refresh token for rotated Boat OAuth tokens.
+// Refresh exchanges a refresh token for rotated Boat OAuth tokens (PKCE flow).
 func (m *BoatOAuthManager) Refresh(ctx context.Context, baseURL, clientID, clientSecret, refreshToken string) (BoatOAuthTokens, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
-	return m.tokenRequest(ctx, baseURL, clientID, clientSecret, form)
+	return m.tokenRequest(ctx, baseURL, clientID, clientSecret, form, true)
 }
 
-func (m *BoatOAuthManager) tokenRequest(ctx context.Context, baseURL, clientID, clientSecret string, form url.Values) (BoatOAuthTokens, error) {
+// PollClaimToken polls Boat's token endpoint for a completed clientless claim ceremony.
+func (m *BoatOAuthManager) PollClaimToken(ctx context.Context, baseURL, claimToken string) (BoatOAuthTokens, error) {
+	form := url.Values{}
+	form.Set("grant_type", boatGrantTypeClaim)
+	form.Set("claim_token", strings.TrimSpace(claimToken))
+	return m.tokenRequest(ctx, baseURL, "", "", form, false)
+}
+
+// RefreshWithAssertion exchanges a valid Boat identity_assertion for a fresh
+// access token and renewed 30-day identity_assertion (boat.dev/auth.md Step 5).
+func (m *BoatOAuthManager) RefreshWithAssertion(ctx context.Context, baseURL, assertion string) (BoatOAuthTokens, error) {
+	resolvedBase := resolveBaseURL(nil, baseURL, DefaultBoatBaseURL)
+	resource := strings.TrimRight(resolvedBase, "/") + "/"
+	form := url.Values{}
+	form.Set("grant_type", boatGrantTypeJWTBearer)
+	form.Set("assertion", strings.TrimSpace(assertion))
+	form.Set("resource", resource)
+	return m.tokenRequest(ctx, baseURL, "", "", form, false)
+}
+
+func parseBoatOAuthErrorBody(raw []byte, statusCode int) (code, msg string) {
+	var errResp struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+		Message          string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &errResp)
+	code = strings.TrimSpace(errResp.Error)
+	msg = strings.TrimSpace(errResp.ErrorDescription)
+	if msg == "" {
+		msg = strings.TrimSpace(errResp.Message)
+	}
+	if msg == "" {
+		if code != "" {
+			msg = fmt.Sprintf("Boat rejected the request (%s).", code)
+		} else {
+			msg = fmt.Sprintf("Boat rejected the request (%d).", statusCode)
+		}
+	}
+	return code, msg
+}
+
+func parseBoatAssertionExpires(raw json.RawMessage, now time.Time) time.Time {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return time.Time{}
+	}
+	var asStr string
+	if err := json.Unmarshal(raw, &asStr); err == nil {
+		if t := parseTimeRFC3339(asStr); !t.IsZero() {
+			return t
+		}
+	}
+	var asNum int64
+	if err := json.Unmarshal(raw, &asNum); err == nil && asNum > 0 {
+		if asNum > 1_000_000_000 {
+			return time.Unix(asNum, 0).UTC()
+		}
+		return now.Add(time.Duration(asNum) * time.Second)
+	}
+	return time.Time{}
+}
+
+func (m *BoatOAuthManager) tokenRequest(ctx context.Context, baseURL, clientID, clientSecret string, form url.Values, requireRefresh bool) (BoatOAuthTokens, error) {
 	clientID = strings.TrimSpace(clientID)
-	if clientID == "" {
+	if requireRefresh && clientID == "" {
 		return BoatOAuthTokens{}, ErrBoatOAuthNotConfigured
 	}
-	form.Set("client_id", clientID)
+	if clientID != "" {
+		form.Set("client_id", clientID)
+	}
 	if strings.TrimSpace(clientSecret) != "" {
 		form.Set("client_secret", strings.TrimSpace(clientSecret))
 	}
@@ -616,42 +1305,36 @@ func (m *BoatOAuthManager) tokenRequest(ctx context.Context, baseURL, clientID, 
 
 	resp, err := pickHTTPClient(m.httpClient).Do(req)
 	if err != nil {
-		return BoatOAuthTokens{}, &BoatOAuthError{Message: fmt.Sprintf("could not reach Boat: %v", err), Cause: err}
+		return BoatOAuthTokens{}, fmt.Errorf("could not reach Boat: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return BoatOAuthTokens{}, &BoatOAuthError{Message: fmt.Sprintf("read boat token response: %v", err), Cause: err}
+		return BoatOAuthTokens{}, fmt.Errorf("read boat token response: %w", err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var errResp struct {
-			Error            string `json:"error"`
-			ErrorDescription string `json:"error_description"`
-		}
-		_ = json.Unmarshal(raw, &errResp)
-		msg := strings.TrimSpace(errResp.ErrorDescription)
-		if msg == "" {
-			if errResp.Error != "" {
-				msg = fmt.Sprintf("Boat rejected the token request (%s).", errResp.Error)
-			} else {
-				msg = fmt.Sprintf("Boat rejected the token request (%d).", resp.StatusCode)
-			}
-		}
+		errCode, msg := parseBoatOAuthErrorBody(raw, resp.StatusCode)
 		return BoatOAuthTokens{}, &BoatOAuthError{
-			Code:    strings.TrimSpace(errResp.Error),
-			Message: msg,
-			Revoked: strings.TrimSpace(errResp.Error) == "invalid_grant",
+			StatusCode: resp.StatusCode,
+			Code:       errCode,
+			Message:    msg,
+			Revoked:    errCode == "invalid_grant",
 		}
 	}
 
 	var parsed struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int64  `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken       string          `json:"access_token"`
+		RefreshToken      string          `json:"refresh_token"`
+		ExpiresIn         int64           `json:"expires_in"`
+		Scope             string          `json:"scope"`
+		IdentityAssertion string          `json:"identity_assertion"`
+		AssertionExpires  json.RawMessage `json:"assertion_expires"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.AccessToken) == "" || strings.TrimSpace(parsed.RefreshToken) == "" {
+	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.AccessToken) == "" {
+		return BoatOAuthTokens{}, &BoatOAuthError{Message: "Boat returned an unexpected token response."}
+	}
+	if requireRefresh && strings.TrimSpace(parsed.RefreshToken) == "" {
 		return BoatOAuthTokens{}, &BoatOAuthError{Message: "Boat returned an unexpected token response."}
 	}
 	expiresIn := parsed.ExpiresIn
@@ -663,22 +1346,32 @@ func (m *BoatOAuthManager) tokenRequest(ctx context.Context, baseURL, clientID, 
 		scope = strings.Join(BoatOAuthScopes, " ")
 	}
 	return BoatOAuthTokens{
-		AccessToken:  parsed.AccessToken,
-		RefreshToken: parsed.RefreshToken,
-		ExpiresAt:    requestedAt.Add(time.Duration(expiresIn) * time.Second),
-		Scope:        scope,
+		AccessToken:        strings.TrimSpace(parsed.AccessToken),
+		RefreshToken:       strings.TrimSpace(parsed.RefreshToken),
+		ExpiresAt:          requestedAt.Add(time.Duration(expiresIn) * time.Second),
+		Scope:              scope,
+		IdentityAssertion:  strings.TrimSpace(parsed.IdentityAssertion),
+		AssertionExpiresAt: parseBoatAssertionExpires(parsed.AssertionExpires, requestedAt),
 	}, nil
 }
 
 // Revoke revokes a Boat OAuth refresh token at /api/boat/oauth2/revoke.
-func (m *BoatOAuthManager) Revoke(ctx context.Context, baseURL, refreshToken string) error {
-	refreshToken = strings.TrimSpace(refreshToken)
-	if refreshToken == "" {
+func (m *BoatOAuthManager) Revoke(ctx context.Context, baseURL, token string) error {
+	return m.RevokeWithHint(ctx, baseURL, token, "")
+}
+
+// RevokeWithHint revokes a Boat token (refresh_token or access_token) at /api/boat/oauth2/revoke.
+func (m *BoatOAuthManager) RevokeWithHint(ctx context.Context, baseURL, token, tokenTypeHint string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
 		return nil
 	}
 	origin := boatOriginFromBaseURL(baseURL)
 	form := url.Values{}
-	form.Set("token", refreshToken)
+	form.Set("token", token)
+	if hint := strings.TrimSpace(tokenTypeHint); hint != "" {
+		form.Set("token_type_hint", hint)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/boat/oauth2/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -727,15 +1420,17 @@ func (m *BoatOAuthManager) EnsureFreshCreds(ctx context.Context, creds map[strin
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
 
-	// Re-read from SecretStore in case another goroutine already rotated the token.
+	// Re-read from SecretStore authoritatively so concurrent rotation or Disconnect is honored.
 	current := creds
 	if m.secrets != nil {
-		if latest, err := m.secrets.Get(protocol.SandboxProviderBoat); err == nil && len(latest) > 0 {
-			current = latest
+		latest, err := m.secrets.Get(protocol.SandboxProviderBoat)
+		if err != nil {
+			return nil, fmt.Errorf("read boat oauth credentials: %w", err)
 		}
+		current = latest
 	}
-	if !usesBoatOAuth(current) {
-		return current, nil
+	if len(current) == 0 || !usesBoatOAuth(current) {
+		return nil, ErrMissingCredentials
 	}
 	if strings.EqualFold(strings.TrimSpace(current[CredOAuthRevoked]), "true") {
 		return nil, ErrBoatOAuthRevoked
@@ -745,7 +1440,8 @@ func (m *BoatOAuthManager) EnsureFreshCreds(ctx context.Context, creds map[strin
 	}
 
 	refreshToken := strings.TrimSpace(current[CredRefreshToken])
-	if refreshToken == "" {
+	assertion := strings.TrimSpace(current[CredIdentityAssertion])
+	if refreshToken == "" && assertion == "" {
 		if strings.TrimSpace(current[CredAccessToken]) != "" {
 			return current, nil
 		}
@@ -753,8 +1449,16 @@ func (m *BoatOAuthManager) EnsureFreshCreds(ctx context.Context, creds map[strin
 	}
 
 	clientID, clientSecret, baseURL := m.resolveClientConfig(current, BoatOAuthStartOptions{})
-	if clientID == "" {
+	useAssertion := refreshToken == "" && assertion != ""
+	if !useAssertion && clientID == "" {
 		return nil, ErrBoatOAuthNotConfigured
+	}
+	if useAssertion {
+		if aExp := parseTimeRFC3339(current[CredAssertionExpiresAt]); !aExp.IsZero() && !m.now().Before(aExp) {
+			m.markRevokedLocked(current)
+			m.notifyChange()
+			return nil, ErrBoatOAuthRevoked
+		}
 	}
 
 	// Retry once on transient non-revoked failure (matches autopr ADR 0001).
@@ -764,7 +1468,11 @@ func (m *BoatOAuthManager) EnsureFreshCreds(ctx context.Context, creds map[strin
 	)
 	for attempt := 0; attempt < 2; attempt++ {
 		refreshCtx, cancel := context.WithTimeout(ctx, boatOAuthRequestWindow)
-		tokens, err = m.Refresh(refreshCtx, baseURL, clientID, clientSecret, refreshToken)
+		if useAssertion {
+			tokens, err = m.RefreshWithAssertion(refreshCtx, baseURL, assertion)
+		} else {
+			tokens, err = m.Refresh(refreshCtx, baseURL, clientID, clientSecret, refreshToken)
+		}
 		cancel()
 		if err == nil {
 			break
@@ -789,7 +1497,17 @@ func (m *BoatOAuthManager) EnsureFreshCreds(ctx context.Context, creds map[strin
 	}
 	updated[CredAuthMethod] = "oauth"
 	updated[CredAccessToken] = tokens.AccessToken
-	updated[CredRefreshToken] = tokens.RefreshToken
+	if tokens.RefreshToken != "" {
+		updated[CredRefreshToken] = tokens.RefreshToken
+	}
+	if tokens.IdentityAssertion != "" {
+		updated[CredIdentityAssertion] = tokens.IdentityAssertion
+		if !tokens.AssertionExpiresAt.IsZero() {
+			updated[CredAssertionExpiresAt] = tokens.AssertionExpiresAt.UTC().Format(time.RFC3339Nano)
+		} else {
+			updated[CredAssertionExpiresAt] = m.now().Add(defaultAssertionLifetime).UTC().Format(time.RFC3339Nano)
+		}
+	}
 	updated[CredTokenExpiresAt] = tokens.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	updated[CredOAuthScope] = tokens.Scope
 	delete(updated, CredOAuthRevoked)
@@ -814,13 +1532,16 @@ func (m *BoatOAuthManager) markRevokedLocked(current map[string]string) {
 	delete(next, CredAccessToken)
 	delete(next, CredRefreshToken)
 	delete(next, CredTokenExpiresAt)
+	delete(next, CredIdentityAssertion)
+	delete(next, CredAssertionExpiresAt)
 	next[CredAuthMethod] = "oauth"
 	next[CredOAuthRevoked] = "true"
 	_ = m.secrets.Set(protocol.SandboxProviderBoat, next)
 }
 
-// Disconnect revokes the Boat OAuth refresh token (best-effort) and removes
-// stored OAuth tokens from SecretStore.
+// Disconnect revokes the active Boat token and removes stored OAuth/claim
+// tokens from SecretStore. If Boat rejects or times out on revocation, local
+// credentials are retained and the error is returned so the caller can retry.
 func (m *BoatOAuthManager) Disconnect(ctx context.Context) error {
 	m.CancelFlow()
 	m.refreshMu.Lock()
@@ -830,16 +1551,29 @@ func (m *BoatOAuthManager) Disconnect(ctx context.Context) error {
 		return nil
 	}
 	current, err := m.secrets.Get(protocol.SandboxProviderBoat)
-	if err != nil || len(current) == 0 {
+	if err != nil {
+		return fmt.Errorf("read boat oauth credentials: %w", err)
+	}
+	if len(current) == 0 {
 		m.setLastError("")
 		m.notifyChange()
 		return nil
 	}
 
+	var revokeErr error
 	if rt := strings.TrimSpace(current[CredRefreshToken]); rt != "" {
 		revokeCtx, cancel := context.WithTimeout(ctx, boatOAuthRequestWindow)
-		_ = m.Revoke(revokeCtx, current[CredBaseURL], rt)
+		revokeErr = m.Revoke(revokeCtx, current[CredBaseURL], rt)
 		cancel()
+	} else if at := strings.TrimSpace(current[CredAccessToken]); at != "" {
+		revokeCtx, cancel := context.WithTimeout(ctx, boatOAuthRequestWindow)
+		revokeErr = m.RevokeWithHint(revokeCtx, current[CredBaseURL], at, "access_token")
+		cancel()
+	}
+	if revokeErr != nil {
+		m.setLastError(revokeErr.Error())
+		m.notifyChange()
+		return fmt.Errorf("revoke boat session: %w", revokeErr)
 	}
 
 	next := cloneStringMap(current)
@@ -848,6 +1582,8 @@ func (m *BoatOAuthManager) Disconnect(ctx context.Context) error {
 		CredAccessToken,
 		CredRefreshToken,
 		CredTokenExpiresAt,
+		CredIdentityAssertion,
+		CredAssertionExpiresAt,
 		CredOAuthScope,
 		CredOAuthLogin,
 		CredOAuthEmail,
@@ -876,20 +1612,27 @@ func (m *BoatOAuthManager) Status() BoatOAuthStatus {
 	if m.secrets != nil {
 		creds, _ = m.secrets.Get(protocol.SandboxProviderBoat)
 	}
-	clientID, _, _ := m.resolveClientConfig(creds, BoatOAuthStartOptions{})
 
 	m.flowMu.Lock()
 	flow := m.pending
 	lastErr := m.lastError
+	lastErrGen := m.lastErrorGen
 	m.flowMu.Unlock()
 
+	return m.buildStatus(creds, flow, lastErr, lastErrGen)
+}
+
+func (m *BoatOAuthManager) buildStatus(creds map[string]string, flow *pendingBoatOAuthFlow, lastErr string, lastErrGen uint64) BoatOAuthStatus {
 	revoked := strings.EqualFold(strings.TrimSpace(creds[CredOAuthRevoked]), "true")
-	connected := !revoked && (strings.TrimSpace(creds[CredAccessToken]) != "" || strings.TrimSpace(creds[CredRefreshToken]) != "")
+	connected := !revoked && (strings.TrimSpace(creds[CredAccessToken]) != "" ||
+		strings.TrimSpace(creds[CredRefreshToken]) != "" ||
+		strings.TrimSpace(creds[CredIdentityAssertion]) != "")
 	var exp *time.Time
 	if t := parseTimeRFC3339(creds[CredTokenExpiresAt]); !t.IsZero() {
 		exp = &t
 	}
 
+	clientID, _, _ := m.resolveClientConfig(creds, BoatOAuthStartOptions{})
 	st := BoatOAuthStatus{
 		ClientConfigured: clientID != "",
 		Connected:        connected,
@@ -901,8 +1644,21 @@ func (m *BoatOAuthManager) Status() BoatOAuthStatus {
 	}
 	if flow != nil && m.now().Before(flow.expiresAt) {
 		st.Pending = true
+		st.FlowID = flow.gen
+		st.Mode = flow.mode
 		st.AuthURL = flow.authURL
+		st.VerificationURI = flow.verificationURI
+		st.UserCode = flow.userCode
+		if flow.mode == BoatOAuthModeClaim {
+			codeExp := flow.expiresAt
+			st.CodeExpiresAt = &codeExp
+			if flow.pollInterval > 0 {
+				st.IntervalSeconds = max(1, int(flow.pollInterval.Seconds()))
+			}
+		}
 		st.RedirectURI = flow.redirectURI
+	} else if lastErr != "" {
+		st.FlowID = lastErrGen
 	}
 	return st
 }
@@ -925,11 +1681,12 @@ func usesBoatOAuth(creds map[string]string) bool {
 	return strings.TrimSpace(creds[CredAuthMethod]) == "oauth" ||
 		strings.TrimSpace(creds[CredAccessToken]) != "" ||
 		strings.TrimSpace(creds[CredRefreshToken]) != "" ||
+		strings.TrimSpace(creds[CredIdentityAssertion]) != "" ||
 		strings.EqualFold(strings.TrimSpace(creds[CredOAuthRevoked]), "true")
 }
 
 func boatTokenNeedsRefresh(creds map[string]string, now time.Time) bool {
-	if strings.TrimSpace(creds[CredRefreshToken]) == "" {
+	if strings.TrimSpace(creds[CredRefreshToken]) == "" && strings.TrimSpace(creds[CredIdentityAssertion]) == "" {
 		return false
 	}
 	if strings.TrimSpace(creds[CredAccessToken]) == "" {
