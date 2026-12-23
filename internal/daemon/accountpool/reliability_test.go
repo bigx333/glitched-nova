@@ -36,6 +36,17 @@ func TestPastThresholdAccountsServeUntilRefused(t *testing.T) {
 			send("pinned", "sk-first")
 			send("new", "sk-second")
 
+			// Only fable is refused, so the pin must survive the detour.
+			fable := func(q *protocol.PoolFamilyQuota) {
+				f.setQuota(accounts[0].ID, func(pq *protocol.PoolQuota) { pq.FamilyWeekly.Set(protocol.PoolFamilyFable, q) })
+			}
+			fable(&protocol.PoolFamilyQuota{Utilization: f64(1), Status: "rejected"})
+			send("pinned", "sk-second")
+			if got := f.sendOK(protocol.PoolProviderClaude, claudeTurn("claude-sonnet-5", "pinned", ""), nil); got != "sk-first" {
+				t.Fatalf("other families served by %s, want the pinned sk-first", got)
+			}
+			fable(nil)
+
 			fill(1, 1, "allowed")
 			send("another", map[protocol.PoolRoutingMode]string{
 				protocol.PoolRoutingSequential: "sk-second", protocol.PoolRoutingLoadBalance: "sk-first",

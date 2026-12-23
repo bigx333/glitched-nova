@@ -1106,12 +1106,6 @@ func (h *Hub) selectAccount(
 	}) {
 		eligible = included
 	}
-	// familyDetour reports an account that only family's weekly window sends
-	// elsewhere. Such a request must not move the pin or the cursor.
-	familyDetour := func(id string) bool {
-		c := findCandidate(available, id)
-		return c != nil && !IsPastThreshold(c.quota, sharedQuota, threshold, now) && IsPastThreshold(c.quota, family, threshold, now)
-	}
 	var candidates []*candidate
 	for _, c := range eligible {
 		if !unattemptedID(c.account.ID) {
@@ -1136,7 +1130,7 @@ func (h *Hub) selectAccount(
 		}
 		return &selection{candidate: *candidates[0], accept: func() {}}, nil
 	case protocol.PoolRoutingLoadBalance:
-		return h.selectLoadBalanced(ctx, family, key, now, usable, candidates, attempted, unattemptedID, familyDetour, routing), nil
+		return h.selectLoadBalanced(ctx, family, key, now, available, usable, candidates, attempted, unattemptedID, routing), nil
 	}
 
 	h.mu.Lock()
@@ -1218,9 +1212,15 @@ func (h *Hub) selectAccount(
 	h.mu.Unlock()
 	h.deleteAffinityKeys(ctx, evicted)
 
-	rebind := key != "" && (boundID == selectedID || (!(bindingConfirmed && familyDetour(boundID)) &&
-		(bound == nil || (binding == routing.binding && attempted[bound.account.ID]))))
-	advance := !familyDetour(active.accountID) &&
+	// A request that only family's weekly window sends elsewhere must not move
+	// the pin (family refused there) or the cursor (family past the threshold).
+	familyRefused := bindingConfirmed && bound == nil && findCandidate(available, boundID) != nil
+	rebind := key != "" && !familyRefused &&
+		(bound == nil || bound.account.ID == selectedID || (binding == routing.binding && attempted[bound.account.ID]))
+	activeQuota := findCandidate(available, active.accountID)
+	familyDetour := activeQuota != nil && !IsPastThreshold(activeQuota.quota, sharedQuota, threshold, now) &&
+		IsPastThreshold(activeQuota.quota, family, threshold, now)
+	advance := !familyDetour &&
 		(activeCand == nil || active.accountID == selectedID || (active == routing.active && attempted[active.accountID]))
 	persistCtx := context.WithoutCancel(ctx)
 	return &selection{
@@ -1253,9 +1253,9 @@ func (h *Hub) selectLoadBalanced(
 	family protocol.PoolModelFamily,
 	key string,
 	now int64,
-	usable, candidates []*candidate,
+	available, usable, candidates []*candidate,
 	attempted map[string]bool,
-	unattemptedID, familyDetour func(string) bool,
+	unattemptedID func(string) bool,
 	routing *routingAttempt,
 ) *selection {
 	h.mu.Lock()
@@ -1284,8 +1284,9 @@ func (h *Hub) selectLoadBalanced(
 	h.mu.Unlock()
 	h.deleteAffinityKeys(ctx, evicted)
 
-	rebind := key != "" && (boundID == selectedID || (!(bindingConfirmed && familyDetour(boundID)) &&
-		(bound == nil || (binding == routing.binding && attempted[bound.account.ID]))))
+	familyDetour := bindingConfirmed && findCandidate(available, boundID) != nil && bound == nil
+	rebind := key != "" && !familyDetour &&
+		(bound == nil || bound.account.ID == selectedID || (binding == routing.binding && attempted[bound.account.ID]))
 	persistCtx := context.WithoutCancel(ctx)
 	return &selection{
 		candidate: *selected,
