@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	mygoprotocol "github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/mobile"
@@ -90,7 +91,7 @@ func main() {
 		hubMgr.LoadInitialProfiles()
 
 		visualRT := newVisualRuntime(st, backend, false, "", nil)
-		if err := mygo.Protocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
+		if err := mygoprotocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
 			log.Printf("nova mobile: register %s protocol: %v", visuals.Scheme, err)
 		}
 		st.VisualRuntime = visualRT
@@ -110,7 +111,7 @@ func main() {
 			closeOnce.Do(func() {
 				bgCancel()
 				visualRT.Close()
-				mygo.Protocol.Unhandle(visuals.Scheme)
+				mygoprotocol.Unhandle(visuals.Scheme)
 				hubMgr.Close()
 			})
 		}

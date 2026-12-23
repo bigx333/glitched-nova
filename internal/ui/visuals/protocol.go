@@ -21,7 +21,7 @@ import (
 	"glitched-nova/internal/visual"
 )
 
-// Scheme is the custom URL scheme registered with mygo.Protocol for sandboxed
+// Scheme is the custom URL scheme registered with github.com/egoist/mygo/protocol for sandboxed
 // HTML visuals and offscreen previews.
 const Scheme = "novavisual"
 

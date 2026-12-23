@@ -20,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/permissionflow"
+	mygoprotocol "github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/browse/sysweb"
@@ -624,7 +625,7 @@ func runGUI(args []string) error {
 		visualRT := newVisualRuntime(st, backend, visualDataDir != "", visualDataDir, func(threadID, visualID, title, rawURL string) {
 			st.OpenVisualSidePane(threadID, visualID, rawURL, title)
 		})
-		if err := mygo.Protocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
+		if err := mygoprotocol.Handle(visuals.Scheme, visualRT.Protocol); err != nil {
 			log.Printf("nova: register %s protocol: %v", visuals.Scheme, err)
 		}
 		st.VisualRuntime = visualRT
@@ -843,7 +844,7 @@ func runGUI(args []string) error {
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
 			visualRT.Close()
-			mygo.Protocol.Unhandle(visuals.Scheme)
+			mygoprotocol.Unhandle(visuals.Scheme)
 			if hubMgr != nil {
 				stopLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_STOP_DAEMON_ON_QUIT")), "1")
 				hubMgr.Close(stopLocal)
