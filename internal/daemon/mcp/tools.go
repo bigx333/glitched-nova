@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -392,10 +393,12 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerOrchestrationTools()
+	s.registerPRAutopilotTools()
 	s.registerReplyActionTools()
 	s.registerMultiHostTools()
 	s.registerSecretsTools()
 	s.registerItemAndVisualTools()
+	s.registerArtifactTools()
 	s.registerProviderCapabilityTools()
 	s.registerPoolTools()
 }
@@ -988,6 +991,27 @@ func (s *Server) handleDriveWrite(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	// A crew member cannot bypass its read-only captain/ checkout by
+	// passing the parent volume ID directly to drive_write.
+	if s.threadID != "" && !wasPlaceholder {
+		current, err := s.client.ThreadGet(ctx, s.threadID)
+		if err != nil {
+			return nil, err
+		}
+		if current.CaptainID != "" && current.CaptainID != current.ID {
+			vols, err := s.client.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+				Scope: protocol.DriveScopeCaptain, ScopeID: current.CaptainID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, vol := range vols.Volumes {
+				if vol.ID == volumeID {
+					return nil, errors.New("Captain Drive is read-only for crew")
+				}
+			}
+		}
+	}
 	msg := strings.TrimSpace(args.Message)
 	res, err := s.client.DriveWrite(ctx, protocol.DriveWriteParams{
 		VolumeID: volumeID,
@@ -1302,6 +1326,16 @@ func (s *Server) handleCrewList(ctx context.Context, _ json.RawMessage) (any, er
 	}, nil
 }
 
+// Flush synchronously before dispatch. A missing workspace or an older daemon
+// must not prevent delegation.
+func (s *Server) flushCaptainDrive(ctx context.Context, current *protocol.Thread) {
+	if current.Kind == protocol.ThreadKindCaptain {
+		if _, err := s.client.DriveSyncMount(ctx, protocol.DriveSyncMountParams{ThreadID: current.ID, Action: "flush"}); err != nil {
+			log.Printf("mcp: flush Captain Drive for %s: %v", current.ID, err)
+		}
+	}
+}
+
 type crewSpawnResponse struct {
 	Thread  crewThreadSummary `json:"thread"`
 	Started bool              `json:"started"`
@@ -1422,6 +1456,7 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		createParams.WorktreeMode = current.WorktreeMode
 	}
 
+	s.flushCaptainDrive(ctx, current)
 	created, err := s.client.ThreadCreate(ctx, createParams)
 	if err != nil {
 		return nil, err
@@ -1514,6 +1549,7 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 
+	s.flushCaptainDrive(ctx, current)
 	return s.client.MessageSend(ctx, protocol.MessageSendParams{
 		ThreadID:       targetID,
 		Text:           args.Text,

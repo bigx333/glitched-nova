@@ -1032,6 +1032,38 @@ func (c *Client) PortsProbe(ctx context.Context, p protocol.PortsProbeParams) (*
 
 // --- 17. pr.* ---
 
+func (c *Client) PRAutopilotGet(ctx context.Context, p protocol.PRAutopilotParams) (*protocol.PRAutopilot, error) {
+	var out protocol.PRAutopilot
+	if err := c.Call(ctx, protocol.MethodPRAutopilotGet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PRAutopilotSet(ctx context.Context, p protocol.PRAutopilotSetParams) (*protocol.PRAutopilot, error) {
+	var out protocol.PRAutopilot
+	if err := c.Call(ctx, protocol.MethodPRAutopilotSet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PRAutopilotList(ctx context.Context, p protocol.PRAutopilotListParams) (*protocol.PRAutopilotListResult, error) {
+	var out protocol.PRAutopilotListResult
+	if err := c.Call(ctx, protocol.MethodPRAutopilotList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) PRAutopilotTrigger(ctx context.Context, p protocol.PRAutopilotParams) (*protocol.PRAutopilot, error) {
+	var out protocol.PRAutopilot
+	if err := c.Call(ctx, protocol.MethodPRAutopilotTrigger, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) PRList(ctx context.Context, p protocol.PRListParams) (*protocol.PRListResult, error) {
 	var out protocol.PRListResult
 	if err := c.Call(ctx, protocol.MethodPRList, p, &out); err != nil {
@@ -1333,6 +1365,14 @@ func (c *Client) AutomationCancelRun(ctx context.Context, runID string) (*protoc
 }
 
 // --- 20. drive.* ---
+
+func (c *Client) DriveSyncMount(ctx context.Context, p protocol.DriveSyncMountParams) (*protocol.DriveSyncMountResult, error) {
+	var out protocol.DriveSyncMountResult
+	if err := c.Call(ctx, protocol.MethodDriveSyncMount, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
 
 func (c *Client) DriveVolumeList(ctx context.Context, p protocol.DriveVolumeListParams) (*protocol.DriveVolumeListResult, error) {
 	var out protocol.DriveVolumeListResult
@@ -1917,6 +1957,56 @@ func (c *Client) SandboxOAuthDisconnect(ctx context.Context, p protocol.SandboxO
 func (c *Client) SandboxExec(ctx context.Context, p protocol.SandboxExecParams) (*protocol.SandboxExecResult, error) {
 	var out protocol.SandboxExecResult
 	if err := c.Call(ctx, protocol.MethodSandboxExec, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// --- Thread verification artifacts ---
+
+func (c *Client) ArtifactList(ctx context.Context, p protocol.ArtifactListParams) (*protocol.ArtifactListResult, error) {
+	var out protocol.ArtifactListResult
+	if err := c.Call(ctx, protocol.MethodArtifactList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactGet(ctx context.Context, p protocol.ArtifactGetParams) (*protocol.ArtifactGetResult, error) {
+	var out protocol.ArtifactGetResult
+	if err := c.Call(ctx, protocol.MethodArtifactGet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactScan(ctx context.Context, p protocol.ArtifactScanParams) (*protocol.ArtifactListResult, error) {
+	var out protocol.ArtifactListResult
+	if err := c.Call(ctx, protocol.MethodArtifactScan, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactSave(ctx context.Context, p protocol.ArtifactSaveParams) (*protocol.ArtifactGetResult, error) {
+	var out protocol.ArtifactGetResult
+	if err := c.Call(ctx, protocol.MethodArtifactSave, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactDelete(ctx context.Context, p protocol.ArtifactDeleteParams) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodArtifactDelete, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ArtifactAttachPR(ctx context.Context, p protocol.ArtifactAttachPRParams) (*protocol.ArtifactListResult, error) {
+	var out protocol.ArtifactListResult
+	if err := c.Call(ctx, protocol.MethodArtifactAttachPR, p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

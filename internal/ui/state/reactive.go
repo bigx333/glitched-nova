@@ -19,6 +19,7 @@ const (
 	DomainConnection
 	DomainData
 	DomainTiles
+	DomainArtifacts
 	domainCount
 )
 

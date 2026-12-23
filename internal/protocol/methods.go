@@ -206,6 +206,11 @@ const (
 	MethodPortsProbe = "ports.probe"
 
 	// pr.*
+	MethodPRAutopilotGet     = "pr.autopilot.get"
+	MethodPRAutopilotSet     = "pr.autopilot.set"
+	MethodPRAutopilotList    = "pr.autopilot.list"
+	MethodPRAutopilotTrigger = "pr.autopilot.trigger"
+
 	MethodPRList       = "pr.list"
 	MethodPRGet        = "pr.get"
 	MethodPRDiff       = "pr.diff"
@@ -249,6 +254,7 @@ const (
 	MethodAutomationCancelRun = "automation.cancelRun"
 
 	// drive.*
+	MethodDriveSyncMount     = "drive.syncMount"
 	MethodDriveVolumeList    = "drive.volumeList"
 	MethodDriveVolumeCreate  = "drive.volumeCreate"
 	MethodDriveTree          = "drive.tree"
@@ -357,6 +363,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodMemoryGet:         true,
 	MethodMemorySave:        true,
 	MethodMemoryForget:      true,
+	MethodDriveSyncMount:    true,
 	MethodDriveVolumeList:   true,
 	MethodDriveVolumeCreate: true,
 	MethodDriveTree:         true,
@@ -367,6 +374,9 @@ var agentAllowedMethods = map[string]bool{
 	MethodIssueCreate:       true,
 	MethodIssueUpdate:       true,
 	MethodIssueAddComment:   true,
+	MethodPRAutopilotGet:     true,
+	MethodPRAutopilotTrigger: true,
+
 	MethodPRList:            true,
 	MethodPRGet:             true,
 	MethodPRChecks:          true,
@@ -393,6 +403,9 @@ var agentAllowedMethods = map[string]bool{
 	MethodSandboxStop:       true,
 	MethodPoolStatus:        true,
 	MethodVisualPublish:     true,
+	MethodArtifactList:      true,
+	MethodArtifactSave:      true,
+	MethodArtifactAttachPR:  true,
 }
 
 // RequiredScope returns the minimum Scope required to invoke method.
@@ -1535,6 +1548,19 @@ type AutomationRunsResult struct {
 }
 
 // --- drive.* ---
+
+type DriveSyncMountParams struct {
+	ThreadID string `json:"threadId"`
+	// inspect (default), mount (pull), flush (push), or sync (push then pull).
+	Action string `json:"action,omitempty"`
+}
+
+type DriveSyncMountResult struct {
+	Path     string             `json:"path,omitempty"`
+	Mounted  bool               `json:"mounted"`
+	Scopes   []DriveVolumeScope `json:"scopes,omitempty"`
+	Warnings []string           `json:"warnings,omitempty"`
+}
 
 type DriveVolumeListParams struct {
 	Scope   DriveVolumeScope `json:"scope,omitempty"`

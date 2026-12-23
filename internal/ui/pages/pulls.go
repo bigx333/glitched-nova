@@ -12,7 +12,9 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/artifacts"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -825,6 +827,13 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 					return ""
 				})).Style(s.TextColor(s.Palette.Text), s.LineHeight(1.3), s.Width(s.Fill))
 
+				ui.Dynamic(func() {
+					st.Track(state.DomainData)
+					if pr := findPR(); pr != nil && (pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft) {
+						prcontrols.Render(st, "pr-auto-"+prID, pr.LinkedThreadID, *pr)
+					}
+				})
+
 				// Properties
 				ui.Dynamic(func() {
 					st.Track(state.DomainData)
@@ -882,6 +891,21 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 							markdown.View(pr.Body, &p.MarkdownOpts).Key("pr-body-md-" + pr.ID).Style(s.Width(s.Fill))
 						}
 					})
+				})
+
+				ui.DynamicOn(func() protocol.ArtifactListParams {
+					st.Track(state.DomainData)
+					if pr := findPR(); pr != nil {
+						if pr.ProjectID != "" {
+							return protocol.ArtifactListParams{ProjectID: pr.ProjectID, PRNumber: pr.Number, PRURL: pr.URL}
+						}
+						return protocol.ArtifactListParams{ThreadID: pr.LinkedThreadID, PRNumber: pr.Number, PRURL: pr.URL}
+					}
+					return protocol.ArtifactListParams{}
+				}, func(q protocol.ArtifactListParams) {
+					if q.PRNumber > 0 && (q.ThreadID != "" || q.ProjectID != "") {
+						artifacts.Section(st, "pr-artifacts-"+prID, q)
+					}
 				})
 
 				// CI checks

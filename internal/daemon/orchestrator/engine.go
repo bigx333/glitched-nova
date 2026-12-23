@@ -117,15 +117,16 @@ func (kl *KeyedLock) Lock(key string) func() {
 // durable EffectWorker lanes, provider session lifecycles, crash recovery, and
 // realtime publication to EventPubSub and CommandOutputHub.
 type Engine struct {
-	store     *store.Store
-	registry  *provider.Registry
-	git       *git.Runner
-	snapshots *git.SnapshotManager
-	worktrees *git.WorktreeManager
-	fs        *workspace.FS
-	drive     *workspace.DriveStore
-	memory    *workspace.MemoryStore
-	skills    *workspace.SkillStore
+	store      *store.Store
+	registry   *provider.Registry
+	git        *git.Runner
+	snapshots  *git.SnapshotManager
+	worktrees  *git.WorktreeManager
+	fs         *workspace.FS
+	drive      *workspace.VersionedDrive
+	driveLocks *KeyedLock
+	memory     *workspace.MemoryStore
+	skills     *workspace.SkillStore
 
 	poolRouterMu sync.RWMutex
 	poolRouter   AccountPoolRouter
@@ -176,10 +177,11 @@ type Engine struct {
 
 	pollInterval time.Duration
 
-	// Optional hooks invoked when a thread run reaches a terminal state.
+	// Optional hooks invoked when a thread run reaches a terminal state or stops.
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
+	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
 	idleCompactEnabled atomic.Bool
@@ -238,10 +240,11 @@ type activeSession struct {
 	handoffNeeded   bool
 	handoffInjected bool
 
-	activeRunID     string
-	activeMessageID string
-	activeTurnID    string
-	settling        bool
+	activeRunID      string
+	activeMessageID  string
+	activeTurnID     string
+	isolatedWorktree bool
+	settling         bool
 	turnOrdinal     int
 	assistantText    strings.Builder
 	assistantReason  strings.Builder
@@ -346,7 +349,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		snapshots:          cfg.Snapshots,
 		worktrees:          cfg.Worktrees,
 		fs:                 cfg.FS,
-		drive:              cfg.Drive,
+		drive:              workspace.NewVersionedDrive(cfg.Store, cfg.Drive),
 		memory:             cfg.Memory,
 		skills:             cfg.Skills,
 		hub:                cfg.Hub,
@@ -357,6 +360,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		followUpWindow:     defaultFollowUpWindow,
 		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
+		driveLocks:         NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
 		lanes:              make(map[string]chan struct{}),
@@ -469,6 +473,36 @@ func (e *Engine) AddOnThreadRunEnd(fn func(threadID, runID string, status protoc
 	e.onThreadRunEndMu.Lock()
 	e.onThreadRunEndHooks = append(e.onThreadRunEndHooks, fn)
 	e.onThreadRunEndMu.Unlock()
+}
+
+// AddOnThreadStop registers a callback invoked under threadLocks inside
+// StopThread. A non-empty returned run ID identifies a preparing automatic run
+// that StopThread must atomically invalidate.
+func (e *Engine) AddOnThreadStop(fn func(threadID string) string) {
+	if fn == nil {
+		return
+	}
+	e.onThreadRunEndMu.Lock()
+	e.onThreadStopHooks = append(e.onThreadStopHooks, fn)
+	e.onThreadRunEndMu.Unlock()
+}
+
+func (e *Engine) notifyThreadStop(threadID string) string {
+	e.onThreadRunEndMu.RLock()
+	var hooks []func(threadID string) string
+	if len(e.onThreadStopHooks) > 0 {
+		hooks = make([]func(threadID string) string, len(e.onThreadStopHooks))
+		copy(hooks, e.onThreadStopHooks)
+	}
+	e.onThreadRunEndMu.RUnlock()
+
+	var prepRunID string
+	for _, fn := range hooks {
+		if id := fn(threadID); id != "" && prepRunID == "" {
+			prepRunID = id
+		}
+	}
+	return prepRunID
 }
 
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
@@ -821,6 +855,7 @@ type turnStartEffectPayload struct {
 	Permission    string   `json:"permissionMode,omitempty"`
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
+	CwdOverride   string   `json:"cwdOverride,omitempty"`
 }
 
 type turnSteerEffectPayload struct {
@@ -1381,6 +1416,8 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	e.finishThreadFollowUp(p.ThreadID)
 
+	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
+
 	now := e.nowFn()
 	payload, _ := json.Marshal(turnInterruptEffectPayload{
 		ThreadID: p.ThreadID,
@@ -1388,9 +1425,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	})
 
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
-		CommandID:   commandID,
-		CommandType: "thread.stop",
-		ThreadID:    p.ThreadID,
+		CommandID:            commandID,
+		CommandType:          "thread.stop",
+		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now)},
+		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
 				ThreadID:    p.ThreadID,
@@ -1404,6 +1442,9 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}, nil)
 	if err != nil {
 		return err
+	}
+	if stoppedPrepRunID != "" {
+		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
 
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
@@ -2332,17 +2373,28 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if err != nil {
 		return err
 	}
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+		return nil
+	}
 	adapter, err := e.registry.Get(p.ProviderID)
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
 		return nil
 	}
 
-	cwd := e.resolveThreadCwd(ctx, thread)
+	cwd := p.CwdOverride
+	if cwd == "" {
+		cwd = e.resolveThreadCwd(ctx, thread)
+	}
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, err.Error())
+		return nil
+	}
+
+	// A stop can also arrive while a cold provider starts up.
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		return nil
 	}
 
@@ -2392,6 +2444,22 @@ func (e *Engine) dispatchTurnToSession(
 		e.finishFollowUp(as, false)
 	}
 
+	if !alreadyRetried && p.CwdOverride == "" {
+		if _, err := e.MountForThread(ctx, thread); err != nil {
+			log.Printf("orchestrator: mount Drive for thread %s: %v", thread.ID, err)
+		}
+	}
+
+	// Serialize final Stop check with activeRunID/BeginTurn registration under
+	// threadLocks so StopThread either cancels before dispatch (including
+	// Drive mount and fresh-session retries) or observes an interruptible turn.
+	unlockThread := e.threadLocks.Lock(thread.ID)
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+		unlockThread()
+		e.abortAssistantMessage(ctx, assistantMsgID)
+		return
+	}
+
 	now := e.nowFn()
 	as.mu.Lock()
 	// A provider turn start handled since the take above belongs to this turn.
@@ -2400,6 +2468,12 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeRunID = p.RunID
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
+	if p.CwdOverride != "" {
+		as.isolatedWorktree = true
+	}
+	if as.isolatedWorktree {
+		provSessionID = ""
+	}
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
 	as.assistantReason.Reset()
@@ -2443,6 +2517,7 @@ func (e *Engine) dispatchTurnToSession(
 		as.handoffNeeded = false
 	}
 	as.mu.Unlock()
+	unlockThread()
 	if lateFU != nil && lateFU.finish != nil {
 		lateFU.finish(false)
 	}
@@ -2466,6 +2541,11 @@ func (e *Engine) dispatchTurnToSession(
 				turnText = preamble
 			}
 		}
+	}
+
+	if as.ctrl != nil && as.ctrl.StopRequested() {
+		e.settleTurnTerminal(ctx, as, "interrupted", "", nil)
+		return
 	}
 
 	if err := sess.SendTurn(ctx, provider.TurnInput{
@@ -2527,7 +2607,14 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 		e.failRunImmediately(ctx, thread, retry.payload.RunID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
 		return
 	}
-	cwd := e.resolveThreadCwd(ctx, thread)
+	cwd := retry.payload.CwdOverride
+	if cwd == "" {
+		cwd = e.resolveThreadCwd(ctx, thread)
+	}
+	if retry.payload.Notification && e.cancelStoppedPRStart(ctx, thread, retry.payload.RunID) {
+		e.abortAssistantMessage(ctx, retry.assistantMsgID)
+		return
+	}
 	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
 	if err != nil {
 		e.failRunImmediately(ctx, thread, retry.payload.RunID, err.Error())
@@ -2776,6 +2863,11 @@ func (e *Engine) ensureSession(
 	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
+	normalCwd := e.resolveThreadCwd(ctx, thread)
+	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
+	if !isolated {
+		_, _ = e.ScanThreadArtifacts(ctx, thread)
+	}
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
@@ -2789,6 +2881,7 @@ func (e *Engine) ensureSession(
 		reusable := !existing.closed &&
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
+			existing.isolatedWorktree == isolated &&
 			existing.modelID == modelID &&
 			existing.permissionMode == perm &&
 			existing.mcpConfigHash == mcpHash &&
@@ -2812,7 +2905,7 @@ func (e *Engine) ensureSession(
 	var priorSessionID string
 	if existing != nil {
 		existing.mu.Lock()
-		if existing.providerID == adapter.DriverID() && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
+		if existing.providerID == adapter.DriverID() && !existing.isolatedWorktree && !isolated && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
 			priorSessionID = strings.TrimSpace(existing.providerSessionID)
 		}
 		existing.mu.Unlock()
@@ -2843,7 +2936,10 @@ func (e *Engine) ensureSession(
 		}
 	}
 	var systemPrompt string
-	if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
+	if isolated {
+		prefs, _ := e.store.GetPreferences(ctx)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
 	} else {
 		prefs, _ := e.store.GetPreferences(ctx)
@@ -2851,7 +2947,7 @@ func (e *Engine) ensureSession(
 	}
 
 	var resumeID string
-	if adapter.Capabilities().ResumeSession {
+	if !isolated && adapter.Capabilities().ResumeSession {
 		resumeID = e.latestProviderSessionID(ctx, thread.ID, adapter.DriverID())
 		if resumeID == "" && priorSessionID != "" {
 			resumeID = priorSessionID
@@ -2908,12 +3004,13 @@ func (e *Engine) ensureSession(
 		speed:             speed,
 		permissionMode:    perm,
 		cwd:               cwd,
+		isolatedWorktree:  isolated,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
 		poolSignature:     poolSignature,
 		resumedFrom:       resumeID,
-		handoffNeeded:     resumeID == "",
+		handoffNeeded:     !isolated && resumeID == "",
 		session:           sess,
 		ctrl:              ctrl,
 		openItems:         make(map[string]*protocol.TurnItem),
@@ -3154,6 +3251,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.providerSessionID = ev.SessionStarted.ProviderSessionID
 		runID := as.activeRunID
+		isolated := as.isolatedWorktree
 		// Only a session that has ended a turn can start one of its own:
 		// a start before that is the provider's handshake (Codex, ACP) or
 		// the turn about to be dispatched.
@@ -3161,7 +3259,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.armProviderTurnLocked(as, now)
 		}
 		as.mu.Unlock()
-		if runID != "" {
+		if runID != "" && !isolated {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
 		}
 
@@ -3714,7 +3812,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	msgID := as.activeMessageID
 	turnID := as.activeTurnID
 	turnOrdinal := as.turnOrdinal
+	isolatedWorktree := as.isolatedWorktree
 	providerSessionID := as.providerSessionID
+	if isolatedWorktree {
+		providerSessionID = ""
+	}
 	var trailingText, trailingReason string
 	if as.textRedactHeld != "" {
 		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
@@ -3925,7 +4027,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 	// Reopen a snoozed thread before UpdateRunStatus publishes it idle, so
 	// observers never see an idle thread that is still snoozed.
-	thread, _ := e.store.GetThread(ctx, as.threadID)
+	thread, _ := e.store.GetThread(context.WithoutCancel(ctx), as.threadID)
+	if !isolatedWorktree {
+		e.flushTurnDrive(ctx, thread, runID)
+	}
 	superseded := thread.ActiveRunID != "" && thread.ActiveRunID != runID
 	if !superseded && (thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil) {
 		open := protocol.DispositionOpen
@@ -4016,7 +4121,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	threadHintRaw, _ := json.Marshal(threadHint)
 
 	var effects []store.EffectInput
-	if e.snapshots != nil && as.cwd != "" {
+	if e.snapshots != nil && as.cwd != "" && !isolatedWorktree {
 		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
 			ThreadID:     as.threadID,
 			RunID:        runID,
@@ -5138,7 +5243,7 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 		seenVol[volumeID] = true
 		volumeIDs = append(volumeIDs, volumeID)
 	}
-	if vols, err := e.drive.ListVolumes(protocol.DriveScopeCaptain, captainID); err == nil {
+	if vols, err := e.drive.ListVolumes(ctx, protocol.DriveScopeCaptain, captainID); err == nil {
 		for _, v := range vols {
 			if v.ID != "" && !seenVol[v.ID] {
 				seenVol[v.ID] = true
@@ -5156,7 +5261,7 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 			if loaded[doc.path] || (isCrew && !doc.forCrew) {
 				continue
 			}
-			fc, err := e.drive.Read(vid, doc.path, 0)
+			fc, err := e.drive.Read(ctx, vid, doc.path, 0)
 			if err != nil {
 				continue
 			}
@@ -5271,13 +5376,32 @@ func formatMemoryAppendix(topics []protocol.MemoryTopic) string {
 	return sb.String()
 }
 
+func (e *Engine) abortAssistantMessage(ctx context.Context, msgID string) {
+	if msgID == "" {
+		return
+	}
+	if msg, err := e.store.GetMessage(ctx, msgID); err == nil {
+		msg.Status = "aborted"
+		msg.UpdatedAt = e.nowFn()
+		if _, uerr := e.store.UpdateMessage(ctx, msg); uerr == nil && msg.ThreadID != "" {
+			e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, msg.ID, protocol.HintScopes{ThreadID: msg.ThreadID, RunID: msg.RunID})
+		}
+	}
+}
+
 func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, cwd string) string {
 	instrSections, _ := e.loadInstructionFiles(ctx, thread, cwd)
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
-	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories)
+	normalCwd := e.resolveThreadCwd(ctx, thread)
+	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
+	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories, isolated)
 }
 
 func formatNovaBasePrompt(thread protocol.Thread) string {
+	return formatNovaBasePromptOptions(thread, false)
+}
+
+func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	var b strings.Builder
 	b.WriteString("## Glitched Nova Workspace & Built-in MCP Tools\n")
 	b.WriteString("You are running inside Glitched Nova")
@@ -5295,6 +5419,9 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
 	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
 	b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
+	if thread.ID != "" && !isolated {
+		fmt.Fprintf(&b, "- Save verification screenshots and recordings in `%s/` for automatic capture. Use `artifact_save` for other files, `artifact_list` to inspect captures, and `artifact_attach_pr` to link them.\n", filepath.ToSlash(store.ArtifactDirectory(thread.ID)))
+	}
 	b.WriteString("- **Generative Visuals:** Use `show_visual` for crisp native KPI dashboards, charts, tables, and interactive controls; use `html_preview` then `html_render` for rich custom interactive HTML/SVG/Canvas pages embedded directly inline in the thread (supports `id` for in-place refinement and `window.nova` actions); use `show_image` to display local workspace images inline. Do not restate in prose what a visual already displays.\n")
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
@@ -5351,9 +5478,15 @@ func (e *Engine) formatSystemPrompt(
 	prefs protocol.AppPreferences,
 	instrSections []string,
 	memories []protocol.MemoryTopic,
+	isolated bool,
 ) string {
 	var parts []string
-	parts = append(parts, formatNovaBasePrompt(thread))
+	parts = append(parts, formatNovaBasePromptOptions(thread, isolated))
+	if !isolated {
+		if mount := e.drivePrompt(ctx, thread); mount != "" {
+			parts = append(parts, mount)
+		}
+	}
 
 	if thread.Kind == protocol.ThreadKindCaptain {
 		parts = append(parts, formatCaptainRolePrompt(thread, prefs))
@@ -5400,7 +5533,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
 
 	res := protocol.ThreadContextPreviewResult{
-		SystemPrompt: e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories),
+		SystemPrompt: e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories, false),
 		Files:        previewFiles,
 		MemoryCount:  len(memories),
 	}

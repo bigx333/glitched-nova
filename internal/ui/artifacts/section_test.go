@@ -1,0 +1,193 @@
+package artifacts_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"image"
+	"image/png"
+	"runtime"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/artifacts"
+	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+type captureBackend struct {
+	state.BaseBackend
+	mu        sync.Mutex
+	data      []byte
+	items     []protocol.ThreadArtifact
+	lastQuery protocol.ArtifactListParams
+	listCalls int
+}
+
+func (b *captureBackend) DownloadArtifact(_ context.Context, _, _ string) ([]byte, error) {
+	return b.data, nil
+}
+
+func (b *captureBackend) Call(_ context.Context, method string, p, out any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch method {
+	case protocol.MethodArtifactList:
+		b.listCalls++
+		b.lastQuery = p.(protocol.ArtifactListParams)
+		out.(*protocol.ArtifactListResult).Artifacts = slices.Clone(b.items)
+	case protocol.MethodArtifactScan:
+		b.items = append(b.items, protocol.ThreadArtifact{ID: "new", Kind: protocol.ArtifactFile, FileName: "output.txt", SizeBytes: 123})
+	case protocol.MethodArtifactDelete:
+		b.items = slices.DeleteFunc(b.items, func(a protocol.ThreadArtifact) bool { return a.ID == p.(protocol.IDParams).ID })
+	default:
+		return state.ErrBackendUnavailable
+	}
+	return nil
+}
+
+func awaitView(t *testing.T, tt *ui.Tester, label string, visible bool) {
+	t.Helper()
+	end := time.Now().Add(3 * time.Second)
+	for time.Now().Before(end) {
+		runtime.Gosched()
+		tt.Frame()
+		if _, ok := tt.Find(label); ok == visible {
+			return
+		}
+	}
+	t.Fatalf("%s visibility != %v. Texts %v", label, visible, tt.Texts())
+}
+
+func TestArtifactSectionLayoutAndActions(t *testing.T) {
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 5, 5))); err != nil {
+		t.Fatal(err)
+	}
+	const name = "very-long-screenshot-name-that-will-never-fit-in-a-narrow-pane.png"
+	backend := &captureBackend{data: b.Bytes(), items: []protocol.ThreadArtifact{
+		{ID: "first", ThreadID: "thread", Kind: protocol.ArtifactScreenshot, FileName: name, SizeBytes: int64(b.Len()), SHA256: fmt.Sprintf("%x", sha256.Sum256(b.Bytes()))},
+		{ID: "second", ThreadID: "thread", Kind: protocol.ArtifactRecording, FileName: "login.webm", SizeBytes: 5 << 20, DurationSeconds: 65},
+	}}
+	st := state.NewAppState(backend)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return theme.Current().Card })).Children(func() {
+			artifacts.Section(st, "artifacts", protocol.ArtifactListParams{ThreadID: "thread"})
+		})
+	}, 240, 480)
+	awaitView(t, tt, "Open "+name, true)
+	for _, width := range []float32{240, 420} {
+		tt.Resize(width, 480)
+		tt.SetReduceMotion(width == 240)
+		for _, dark := range []bool{false, true} {
+			tt.SetDark(dark)
+			tt.Advance(time.Second)
+			box := func(label string) ui.Rect {
+				r, ok := tt.Find(label)
+				if !ok || r.W <= 0 || r.H <= 0 || r.X < 0 || r.X+r.W > width+0.5 {
+					t.Fatalf("%s out of bounds %+v width %f", label, r, width)
+				}
+				return r
+			}
+			if row, del := box("Open "+name), box("Delete "+name); row.X+row.W > del.X || row.Y+row.H > box("Open login.webm").Y {
+				t.Fatalf("overlap %+v %+v", row, del)
+			}
+			if badge, meta := box("Recording"), box("5.0 MiB · 1:05"); badge.X+badge.W > meta.X || meta.X+meta.W > box("Delete login.webm").X {
+				t.Fatalf("metadata overlap %+v %+v", badge, meta)
+			}
+			if title, scan := box("Artifacts"), box("Scan"); title.X+title.W > scan.X {
+				t.Fatalf("header overlap %+v %+v", title, scan)
+			}
+		}
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("Open " + name)
+	awaitView(t, tt, "Preview "+name, true)
+	click("Open " + name)
+	awaitView(t, tt, "Preview "+name, false)
+	click("Scan")
+	awaitView(t, tt, "output.txt", true)
+	click("Delete output.txt")
+	awaitView(t, tt, "output.txt", false)
+	backend.mu.Lock()
+	backend.items = nil
+	backend.mu.Unlock()
+	st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "thread"}})
+	awaitView(t, tt, "Open "+name, false)
+	// Unrelated Notify() dispatches (e.g. streaming text deltas) must not refetch artifacts.
+	backend.mu.Lock()
+	callsBefore := backend.listCalls
+	backend.mu.Unlock()
+	for range 5 {
+		st.Notify()
+		tt.Frame()
+	}
+	backend.mu.Lock()
+	callsAfter := backend.listCalls
+	backend.mu.Unlock()
+	if callsAfter != callsBefore {
+		t.Fatalf("unrelated Notify() triggered %d extra artifact.list calls", callsAfter-callsBefore)
+	}
+	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
+		t.Fatalf("untracked %v static %v", tt.Untracked(), tt.StaticEffects())
+	}
+}
+
+func TestPRArtifactsAreReadOnly(t *testing.T) {
+	q := protocol.ArtifactListParams{ProjectID: "project", PRNumber: 42}
+	backend := &captureBackend{items: []protocol.ThreadArtifact{{ID: "1", Kind: protocol.ArtifactFile, FileName: "test.log"}}}
+	st := state.NewAppState(backend)
+	pg := pages.NewPages()
+	st.Pulls = []protocol.PullRequest{{ID: "repo#42", ProjectID: q.ProjectID, Number: q.PRNumber, Title: "Review"}}
+	route := state.Route{Kind: state.RoutePullDetail, ID: "repo#42"}
+	st.Navigate(route)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		pg.RenderPulls(st, route)
+	}, 1200, 1100)
+	awaitView(t, tt, "Open test.log", true)
+	if _, ok := tt.Find("Delete test.log"); ok || tt.HasText("Scan") {
+		t.Fatal("unexpected mutation controls on PR")
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.lastQuery != q {
+		t.Fatalf("query=%+v", backend.lastQuery)
+	}
+}
+
+func TestThreadOverviewLoadsVerificationArtifacts(t *testing.T) {
+	backend := &captureBackend{items: []protocol.ThreadArtifact{{ID: "1", Kind: protocol.ArtifactRecording, FileName: "demo.mov", SizeBytes: 1024}}}
+	st := state.NewAppState(backend)
+	st.Threads = []protocol.Thread{{ID: "thread", Title: "Check the dashboard"}}
+	mgr := panes.NewManager()
+	t.Cleanup(mgr.Close)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "thread", state.PaneTab{ID: "overview", Kind: state.PaneOverview}, "side", true)
+	}, 600, 1200)
+	awaitView(t, tt, "Open demo.mov", true)
+	if !tt.HasText("Artifacts") || !tt.HasText("Scan") {
+		t.Fatalf("overview %v", tt.Texts())
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.lastQuery.ThreadID != "thread" || backend.lastQuery.PRNumber != 0 {
+		t.Fatalf("query %+v", backend.lastQuery)
+	}
+}

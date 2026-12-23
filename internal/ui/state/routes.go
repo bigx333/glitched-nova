@@ -190,7 +190,7 @@ func (s *AppState) focusNewThreadTab(query string) *Tab {
 				}
 			}
 			s.ActiveTabID = s.Tabs[i].ID
-			s.syncSidebarSettingsSection(s.Tabs[i].Route)
+			s.syncRouteContext(s.Tabs[i].Route)
 			return s.ActiveTab()
 		}
 	}
@@ -223,7 +223,7 @@ func (s *AppState) NewTab(route Route) *Tab {
 	}
 	s.Tabs = append(s.Tabs, tab)
 	s.ActiveTabID = tab.ID
-	s.syncSidebarSettingsSection(route)
+	s.syncRouteContext(route)
 	s.Touch(DomainNav)
 	return s.ActiveTab()
 }
@@ -252,7 +252,7 @@ func (s *AppState) CloseTab(id string) bool {
 			nextIdx = len(s.Tabs) - 1
 		}
 		s.ActiveTabID = s.Tabs[nextIdx].ID
-		s.syncSidebarSettingsSection(s.Tabs[nextIdx].Route)
+		s.syncRouteContext(s.Tabs[nextIdx].Route)
 	}
 	s.Touch(DomainNav)
 	return true
@@ -277,7 +277,7 @@ func (s *AppState) CloseOtherTabs(id string) {
 	s.Tabs = kept
 	s.ActiveTabID = id
 	if tab := s.ActiveTab(); tab != nil {
-		s.syncSidebarSettingsSection(tab.Route)
+		s.syncRouteContext(tab.Route)
 	}
 	s.Touch(DomainNav)
 }
@@ -305,7 +305,7 @@ func (s *AppState) ReopenClosedTab() bool {
 		s.Tabs = append(s.Tabs, last)
 	}
 	s.ActiveTabID = last.ID
-	s.syncSidebarSettingsSection(last.Route)
+	s.syncRouteContext(last.Route)
 	s.Touch(DomainNav)
 	return true
 }
@@ -332,7 +332,7 @@ func (s *AppState) SelectTab(id string) bool {
 		return false
 	}
 	s.ActiveTabID = id
-	s.syncSidebarSettingsSection(s.Tabs[idx].Route)
+	s.syncRouteContext(s.Tabs[idx].Route)
 	s.Touch(DomainNav)
 	return true
 }
@@ -346,7 +346,7 @@ func (s *AppState) SelectTabIndex(idx int) bool {
 		idx = len(s.Tabs) - 1
 	}
 	s.ActiveTabID = s.Tabs[idx].ID
-	s.syncSidebarSettingsSection(s.Tabs[idx].Route)
+	s.syncRouteContext(s.Tabs[idx].Route)
 	s.Touch(DomainNav)
 	return true
 }
@@ -421,7 +421,7 @@ func (s *AppState) Navigate(route Route) {
 	if tab.Route.Key() == route.Key() {
 		tab.Title = s.resolveRouteTitle(route)
 		tab.Icon = route.IconName()
-		s.syncSidebarSettingsSection(route)
+		s.syncRouteContext(route)
 		s.Touch(DomainNav)
 		return
 	}
@@ -434,7 +434,7 @@ func (s *AppState) Navigate(route Route) {
 	tab.Route = route
 	tab.Title = s.resolveRouteTitle(route)
 	tab.Icon = route.IconName()
-	s.syncSidebarSettingsSection(route)
+	s.syncRouteContext(route)
 	s.Touch(DomainNav)
 }
 
@@ -497,7 +497,7 @@ func (s *AppState) Back() bool {
 	tab.Route = tab.History[tab.HistoryIdx]
 	tab.Title = s.resolveRouteTitle(tab.Route)
 	tab.Icon = tab.Route.IconName()
-	s.syncSidebarSettingsSection(tab.Route)
+	s.syncRouteContext(tab.Route)
 	s.Touch(DomainNav)
 	return true
 }
@@ -512,7 +512,7 @@ func (s *AppState) Forward() bool {
 	tab.Route = tab.History[tab.HistoryIdx]
 	tab.Title = s.resolveRouteTitle(tab.Route)
 	tab.Icon = tab.Route.IconName()
-	s.syncSidebarSettingsSection(tab.Route)
+	s.syncRouteContext(tab.Route)
 	s.Touch(DomainNav)
 	return true
 }
@@ -536,7 +536,10 @@ func (s *AppState) pinnedCount() int {
 	return n
 }
 
-func (s *AppState) syncSidebarSettingsSection(route Route) {
+func (s *AppState) syncRouteContext(route Route) {
+	if route.Kind == RouteThread {
+		s.LastThreadID = route.ID
+	}
 	if route.Kind == RouteSettings && route.Section != "" {
 		s.Sidebar.ActiveSettingsSection = route.Section
 	}

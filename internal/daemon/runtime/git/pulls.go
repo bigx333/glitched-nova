@@ -101,6 +101,10 @@ func (c *PullsClient) runGH(ctx context.Context, repoPath string, args ...string
 }
 
 func (c *PullsClient) runGHWithEnv(ctx context.Context, repoPath string, extraEnv map[string]string, args ...string) ([]byte, error) {
+	return c.runGHInput(ctx, repoPath, extraEnv, nil, args...)
+}
+
+func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv map[string]string, input []byte, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -109,6 +113,9 @@ func (c *PullsClient) runGHWithEnv(ctx context.Context, repoPath string, extraEn
 		return nil, ErrGHNotFound
 	}
 	cmd := exec.CommandContext(ctx, binPath, args...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	if repoPath != "" {
 		cmd.Dir = repoPath
 	}
@@ -246,7 +253,28 @@ func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) 
 	return ""
 }
 
+func repoFromPRURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	for _, prefix := range []string{"https://github.com/", "http://github.com/"} {
+		rest, ok := strings.CutPrefix(trimmed, prefix)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 4 && parts[2] == "pull" {
+			repo := parts[0] + "/" + parts[1]
+			if ValidPRRepo(repo) {
+				return repo
+			}
+		}
+	}
+	return ""
+}
+
 func convertGHPR(repoFull string, projectID string, raw ghPR) protocol.PullRequest {
+	if fromURL := repoFromPRURL(raw.URL); fromURL != "" {
+		repoFull = fromURL
+	}
 	state := mapPullState(raw.State, raw.IsDraft)
 	id := fmt.Sprintf("#%d", raw.Number)
 	if repoFull != "" {
@@ -549,9 +577,16 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 		return protocol.PullRequest{}, err
 	}
 	prURL := strings.TrimSpace(string(out))
+	if i := strings.LastIndexByte(prURL, '\n'); i >= 0 {
+		prURL = strings.TrimSpace(prURL[i+1:])
+	}
 	// Try to extract PR number from returned URL (e.g. https://github.com/owner/repo/pull/42).
-	if num := parsePRNumberFromURL(prURL); num > 0 {
-		if detail, dErr := c.Detail(ctx, params.RepoPath, num); dErr == nil {
+	num := parsePRNumberFromURL(prURL)
+	if num > 0 {
+		if detail, dErr := c.Detail(ctx, params.RepoPath, num); dErr == nil && detail.Number == num {
+			if detail.URL == "" {
+				detail.URL = prURL
+			}
 			return detail, nil
 		}
 	}
@@ -559,8 +594,14 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 	if params.Draft {
 		state = protocol.PullStateDraft
 	}
+	repo := repoFromPRURL(prURL)
+	if repo == "" {
+		repo = c.resolveRepoFullName(ctx, params.RepoPath)
+	}
 	return protocol.PullRequest{
-		RepoFullName: c.resolveRepoFullName(ctx, params.RepoPath),
+		ID:           fmt.Sprintf("%s#%d", repo, num),
+		Number:       num,
+		RepoFullName: repo,
 		Title:        params.Title,
 		Body:         params.Body,
 		State:        state,

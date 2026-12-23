@@ -868,6 +868,9 @@ func codexApprovalAndSandbox(mode protocol.PermissionMode) (approvalPolicy, sand
 // StartSession launches `codex app-server` over stdio JSON-RPC 2.0, completes
 // the `initialize` / `initialized` handshake, and starts or resumes a thread.
 func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
+	if req.DisableTools {
+		return nil, fmt.Errorf("%w: codex provider cannot enforce a tool-free read-only review boundary", ErrUnsupported)
+	}
 	bin, err := resolveBinary(a.cfg.BinaryPath, "codex")
 	if err != nil {
 		return nil, err

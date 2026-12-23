@@ -38,6 +38,7 @@ const (
 	TableIssueLabels      = "issue_labels"
 	TableIssueComments    = "issue_comments"
 	TableIssueRelations   = "issue_relations"
+	TablePRAutopilot      = "pr_autopilot"
 	TablePullRequests     = "pull_requests"
 	TablePullChecks       = "pull_checks"
 	TablePullComments     = "pull_comments"
@@ -60,6 +61,7 @@ const (
 	TableAccountPool      = "account_pool"
 	TableReplyActions     = "reply_actions"
 	TableVisualArtifacts  = "visual_artifacts"
+	TableThreadArtifacts  = "thread_artifacts"
 )
 
 // HintScopes identifies the entity scopes touched by a HintEvent so UI stores

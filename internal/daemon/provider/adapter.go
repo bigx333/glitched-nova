@@ -154,6 +154,7 @@ type SessionRequest struct {
 	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
+	DisableTools      bool                     `json:"disableTools,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }
@@ -510,10 +511,15 @@ func (tc *TurnControl) SetStopHook(fn func(ctx context.Context) error) {
 	tc.onStopTurn = fn
 }
 
-// BeginTurn prepares turn-scoped stop signaling for a new turn.
+// BeginTurn prepares turn-scoped stop signaling for a new turn. It is
+// idempotent for the same non-empty turnID so a stop requested between
+// engine registration and adapter SendTurn is never cleared.
 func (tc *TurnControl) BeginTurn(turnID string) {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
+	if turnID != "" && tc.activeTurnID == turnID {
+		return
+	}
 	tc.activeTurnID = turnID
 	tc.turnStarted = false
 	if tc.stopRequested {

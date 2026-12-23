@@ -114,6 +114,9 @@ func (s *Store) DeleteDriveVolume(ctx context.Context, id string) error {
 func normalizeDrivePath(raw string) (string, error) {
 	cleaned := strings.TrimSpace(raw)
 	cleaned = strings.TrimPrefix(cleaned, "/")
+	if strings.ContainsRune(cleaned, 0) || strings.Contains("/"+cleaned+"/", "/../") {
+		return "", fmt.Errorf("%w: invalid drive path %q", ErrInvalidInput, raw)
+	}
 	cleaned = path.Clean(cleaned)
 	if cleaned == "." || cleaned == "" || strings.HasPrefix(cleaned, "..") {
 		return "", fmt.Errorf("%w: invalid drive path %q", ErrInvalidInput, raw)
@@ -160,6 +163,10 @@ func (s *Store) ListDriveEntries(ctx context.Context, p protocol.DriveTreeParams
 // PutDriveEntry writes a file or directory into a DriveVolume and commits a new
 // immutable DriveVersion snapshot atomically.
 func (s *Store) PutDriveEntry(ctx context.Context, volumeID, rawPath string, content []byte, mimeType, message string, isDir bool) (protocol.DriveVersion, error) {
+	return s.PutDriveEntryIf(ctx, volumeID, rawPath, content, mimeType, message, isDir, nil)
+}
+
+func (s *Store) PutDriveEntryIf(ctx context.Context, volumeID, rawPath string, content []byte, mimeType, message string, isDir bool, condition *DriveCondition) (protocol.DriveVersion, error) {
 	normPath, err := normalizeDrivePath(rawPath)
 	if err != nil {
 		return protocol.DriveVersion{}, err
@@ -183,6 +190,9 @@ func (s *Store) PutDriveEntry(ctx context.Context, volumeID, rawPath string, con
 		}
 		if len(volRows.Values) == 0 {
 			return ErrNotFound
+		}
+		if err := condition.checkEntry(ctx, writer, volumeID, normPath, size); err != nil {
+			return err
 		}
 		nextVer := asInt(volRows.Values[0][0]) + 1
 
@@ -319,6 +329,10 @@ func (s *Store) ReadDriveContent(ctx context.Context, volumeID, rawPath string, 
 
 // DeleteDriveEntry deletes a path from a volume and records a new version snapshot.
 func (s *Store) DeleteDriveEntry(ctx context.Context, volumeID, rawPath, message string) (protocol.DriveVersion, error) {
+	return s.DeleteDriveEntryIf(ctx, volumeID, rawPath, message, nil)
+}
+
+func (s *Store) DeleteDriveEntryIf(ctx context.Context, volumeID, rawPath, message string, condition *DriveCondition) (protocol.DriveVersion, error) {
 	normPath, err := normalizeDrivePath(rawPath)
 	if err != nil {
 		return protocol.DriveVersion{}, err
@@ -352,6 +366,9 @@ func (s *Store) DeleteDriveEntry(ctx context.Context, volumeID, rawPath, message
 		}
 		if !found {
 			return ErrNotFound
+		}
+		if err := condition.checkEntry(ctx, writer, volumeID, normPath, 0); err != nil {
+			return err
 		}
 
 		fileCount, totalBytes := countDriveSnapshot(remaining)
@@ -420,14 +437,18 @@ func (s *Store) RestoreDriveVersion(ctx context.Context, volumeID string, versio
 		}
 		nextVer := asInt(volRows.Values[0][0]) + 1
 
-		verRows, err := writer.Query(ctx, `SELECT snapshot_json FROM drive_versions WHERE volume_id = ? AND version = ?`, volumeID, version)
-		if err != nil {
-			return err
+		// As with manifest-backed volumes, version zero is the empty tree.
+		snapJSON := "[]"
+		if version != 0 {
+			verRows, err := writer.Query(ctx, `SELECT snapshot_json FROM drive_versions WHERE volume_id = ? AND version = ?`, volumeID, version)
+			if err != nil {
+				return err
+			}
+			if len(verRows.Values) == 0 {
+				return ErrNotFound
+			}
+			snapJSON = asString(verRows.Values[0][0])
 		}
-		if len(verRows.Values) == 0 {
-			return ErrNotFound
-		}
-		snapJSON := asString(verRows.Values[0][0])
 		var snap []driveSnapshotEntry
 		if err := json.Unmarshal([]byte(snapJSON), &snap); err != nil {
 			return err

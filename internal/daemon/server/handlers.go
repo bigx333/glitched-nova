@@ -305,6 +305,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		return s.handlePortsRPC(ctx, req)
 
 	// --- 17. pr.* ---
+	case protocol.MethodPRAutopilotGet, protocol.MethodPRAutopilotList,
+		protocol.MethodPRAutopilotSet, protocol.MethodPRAutopilotTrigger:
+		return s.handlePRAutopilotRPC(ctx, req)
+
 	case protocol.MethodPRList,
 		protocol.MethodPRGet,
 		protocol.MethodPRDiff,
@@ -351,6 +355,9 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		return s.handleAutomationRPC(ctx, req)
 
 	// --- 20. drive.* ---
+	case protocol.MethodDriveSyncMount:
+		return s.handleDriveSyncMount(ctx, req)
+
 	case protocol.MethodDriveVolumeList,
 		protocol.MethodDriveVolumeCreate,
 		protocol.MethodDriveTree,
@@ -467,6 +474,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		return s.handleSandboxRPC(ctx, req)
 
 	// --- 29. visual.* ---
+	case protocol.MethodArtifactList, protocol.MethodArtifactGet, protocol.MethodArtifactScan,
+		protocol.MethodArtifactSave, protocol.MethodArtifactDelete, protocol.MethodArtifactAttachPR:
+		return s.handleArtifactRPC(ctx, req)
+
 	case protocol.MethodVisualPublish,
 		protocol.MethodVisualGet,
 		protocol.MethodVisualList,

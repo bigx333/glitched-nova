@@ -1377,6 +1377,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				ThreadID:  th.ID,
 			})
 		}
+		if th.WorktreePath != "" {
+			_, _ = s.engine.ScanThreadArtifacts(ctx, th)
+		}
 		if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
 			_ = s.store.AddCaptainCrew(ctx, p.CaptainID, th.ID)
 		}
@@ -1618,6 +1621,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			})
 		}
 		if workspaceChangeRequested && existing.WorktreePath != th.WorktreePath {
+			if th.WorktreePath != "" {
+				_, _ = s.engine.ScanThreadArtifacts(ctx, th)
+			}
 			if existing.ActiveRunID == "" && existing.Status != protocol.ThreadStatusWorking && existing.Status != protocol.ThreadStatusWaiting {
 				_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
 			}
@@ -1731,6 +1737,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		s.cleanupThreadVisualFiles(p.ID)
+		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
 		s.engine.NotifyThreadChanged(p.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,
@@ -3306,7 +3313,7 @@ func (s *Server) ensureCaptainDriveVolume(ctx context.Context, captain protocol.
 	if s.drive == nil || strings.TrimSpace(captain.ID) == "" {
 		return protocol.DriveVolume{}, nil
 	}
-	vols, err := s.drive.ListVolumes(protocol.DriveScopeCaptain, captain.ID)
+	vols, err := s.drive.ListVolumes(ctx, protocol.DriveScopeCaptain, captain.ID)
 	if err != nil {
 		return protocol.DriveVolume{}, err
 	}
@@ -3314,7 +3321,7 @@ func (s *Server) ensureCaptainDriveVolume(ctx context.Context, captain protocol.
 		return vols[0], nil
 	}
 	name := firstString(strings.TrimSpace(captain.Title), "Captain") + " Drive"
-	vol, err := s.drive.CreateVolume(protocol.DriveScopeCaptain, captain.ID, name)
+	vol, err := s.drive.CreateVolume(ctx, protocol.DriveScopeCaptain, captain.ID, name)
 	if err != nil {
 		return protocol.DriveVolume{}, err
 	}

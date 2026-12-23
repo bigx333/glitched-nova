@@ -44,8 +44,8 @@ import (
 )
 
 const (
-	// DefaultReadLimit bounds inbound WebSocket messages (64 MiB).
-	DefaultReadLimit int64 = 64 << 20
+	// Allow a base64-encoded 50 MiB recording plus the RPC envelope.
+	DefaultReadLimit int64 = 68 << 20
 	// WSFragmentBytes splits outbound WebSocket messages > 1 MiB across frames.
 	WSFragmentBytes = 1 << 20
 	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
@@ -173,7 +173,7 @@ type Server struct {
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
-	drive         *workspace.DriveStore
+	drive         *workspace.VersionedDrive
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost
 	importer      *provider.Importer
@@ -185,6 +185,7 @@ type Server struct {
 
 	engine    *orchestrator.Engine
 	scheduler *orchestrator.Scheduler
+	autopilot *orchestrator.PRAutopilot
 	pool      *accountpool.Service
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
@@ -196,6 +197,10 @@ type Server struct {
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
 	remoteDriveVolumes map[string]string
+	remoteArtifacts    map[string]string
+
+	prBodyMu    sync.Mutex
+	prBodyLocks map[string]*sync.Mutex
 
 	mu         sync.RWMutex
 	started    bool
@@ -427,6 +432,11 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	sched := orchestrator.NewScheduler(st, engine)
+	autopilot := orchestrator.NewPRAutopilot(engine, orchestrator.PRAutopilotConfig{
+		Observer:  pullsClient,
+		Publisher: orchestrator.PRGitPublisher{Runner: gitRunner},
+		Reviewer:  orchestrator.PRReviewAgent{Engine: engine, Runner: gitRunner, PullsClient: pullsClient},
+	})
 
 	sbReg := cfg.Sandboxes
 	if sbReg == nil {
@@ -459,7 +469,7 @@ func New(cfg Config) (*Server, error) {
 		ports:                    portScanner,
 		skills:                   skillStore,
 		skillRegistry:            skillReg,
-		drive:                    driveStore,
+		drive:                    workspace.NewVersionedDrive(st, driveStore),
 		memory:                   memStore,
 		mcp:                      mcpHost,
 		importer:                 importer,
@@ -468,12 +478,15 @@ func New(cfg Config) (*Server, error) {
 		hostSecrets:              hostSec,
 		engine:                   engine,
 		scheduler:                sched,
+		autopilot:                autopilot,
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]remoteThreadMeta),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),
 		remoteDriveVolumes:       make(map[string]string),
+		remoteArtifacts:          make(map[string]string),
+		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
 		termLanes:                make(map[string]*terminalLane),
@@ -495,6 +508,7 @@ func New(cfg Config) (*Server, error) {
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
+	engine.AddOnThreadRunEnd(s.collectRunArtifacts)
 	s.wireRateLimits(cfg.DataDir)
 
 	hostMgr := cfg.Hosts
@@ -712,6 +726,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
 	mux.HandleFunc("GET /api/visuals/{id}", s.handleVisualDownload)
+	mux.HandleFunc("GET /api/artifacts/{threadId}/{sha256}", s.handleArtifactDownload)
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 	mux.HandleFunc("GET "+accountpool.RelayPath, s.handlePoolRelay)
@@ -796,6 +811,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
 	_ = s.scheduler.Start(ctx)
+	s.autopilot.Start(bgCtx)
 
 	// Background skills auto-updater (initial check after 30s, then every 6h).
 	s.serveWG.Add(1)
@@ -923,6 +939,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		defer cancel()
 	}
 
+	s.autopilot.Stop()
 	_ = s.scheduler.Stop(ctx)
 	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
 		s.sandboxes.BoatOAuth().CancelFlow()

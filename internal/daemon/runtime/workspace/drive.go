@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -51,10 +52,14 @@ func (d *DriveStore) BlobPath(digest string) string {
 	return filepath.Join(d.dataDir, "blobs", strings.ToLower(strings.TrimSpace(digest)))
 }
 
+func driveDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 // PutBlob stores data immutably at `{dataDir}/blobs/<sha256>` and returns its digest and byte size.
 func (d *DriveStore) PutBlob(data []byte) (digest string, size int64, err error) {
-	sum := sha256.Sum256(data)
-	digest = hex.EncodeToString(sum[:])
+	digest = driveDigest(data)
 	target := d.BlobPath(digest)
 	if info, statErr := os.Stat(target); statErr == nil && info.Mode().IsRegular() {
 		return digest, int64(len(data)), nil
@@ -231,6 +236,10 @@ func (d *DriveStore) Read(volumeID, relPath string, version int) (protocol.FileC
 	if err != nil {
 		return protocol.FileContent{}, err
 	}
+	return driveFileContent(cleanPath, ent, data), nil
+}
+
+func driveFileContent(cleanPath string, ent protocol.DriveEntry, data []byte) protocol.FileContent {
 	mimeType := ent.MimeType
 	if mimeType == "" {
 		mimeType = detectMimeType(cleanPath, data)
@@ -254,11 +263,15 @@ func (d *DriveStore) Read(volumeID, relPath string, version int) (protocol.FileC
 		res.Kind = "binary"
 		res.Base64 = base64.StdEncoding.EncodeToString(data)
 	}
-	return res, nil
+	return res
 }
 
 // Write stores data as a content-addressed blob and commits a new immutable version of volumeID.
 func (d *DriveStore) Write(volumeID, relPath string, data []byte, message string) (protocol.DriveEntry, protocol.DriveVersion, error) {
+	return d.write(volumeID, relPath, data, message, nil)
+}
+
+func (d *DriveStore) write(volumeID, relPath string, data []byte, message string, condition *store.DriveCondition) (protocol.DriveEntry, protocol.DriveVersion, error) {
 	cleanPath, err := cleanDriveRelPath(relPath)
 	if err != nil {
 		return protocol.DriveEntry{}, protocol.DriveVersion{}, err
@@ -277,6 +290,11 @@ func (d *DriveStore) Write(volumeID, relPath string, data []byte, message string
 	}
 	manifest, err := d.loadManifestLocked(volumeID, vol.CurrentVersion)
 	if err != nil {
+		return protocol.DriveEntry{}, protocol.DriveVersion{}, err
+	}
+
+	old, exists := manifest.Files[cleanPath]
+	if err := condition.Check(exists, old.SHA256, vol.TotalBytes - old.Size + int64(len(data))); err != nil {
 		return protocol.DriveEntry{}, protocol.DriveVersion{}, err
 	}
 
@@ -329,6 +347,10 @@ func (d *DriveStore) Write(volumeID, relPath string, data []byte, message string
 
 // Delete removes relPath from volumeID and commits a new immutable version.
 func (d *DriveStore) Delete(volumeID, relPath, message string) (protocol.DriveVersion, error) {
+	return d.delete(volumeID, relPath, message, nil)
+}
+
+func (d *DriveStore) delete(volumeID, relPath, message string, condition *store.DriveCondition) (protocol.DriveVersion, error) {
 	cleanPath, err := cleanDriveRelPath(relPath)
 	if err != nil {
 		return protocol.DriveVersion{}, err
@@ -347,6 +369,11 @@ func (d *DriveStore) Delete(volumeID, relPath, message string) (protocol.DriveVe
 	}
 	if _, ok := manifest.Files[cleanPath]; !ok {
 		return protocol.DriveVersion{}, ErrEntryNotFound
+	}
+
+	old, exists := manifest.Files[cleanPath]
+	if err := condition.Check(exists, old.SHA256, 0); err != nil {
+		return protocol.DriveVersion{}, err
 	}
 
 	now := time.Now().UTC()
@@ -474,6 +501,9 @@ func (d *DriveStore) saveVolumeMetaLocked(vol protocol.DriveVolume) error {
 }
 
 func (d *DriveStore) loadVolumeMetaLocked(volumeID string) (protocol.DriveVolume, error) {
+	if volumeID == "" || sanitizeSlug(volumeID) != volumeID {
+		return protocol.DriveVolume{}, ErrVolumeNotFound
+	}
 	raw, err := os.ReadFile(filepath.Join(d.volumeDir(volumeID), "meta.json"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -484,6 +514,9 @@ func (d *DriveStore) loadVolumeMetaLocked(volumeID string) (protocol.DriveVolume
 	var vol protocol.DriveVolume
 	if err := json.Unmarshal(raw, &vol); err != nil {
 		return protocol.DriveVolume{}, err
+	}
+	if vol.ID != volumeID {
+		return protocol.DriveVolume{}, ErrVolumeNotFound
 	}
 	return vol, nil
 }

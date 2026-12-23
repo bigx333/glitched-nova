@@ -410,6 +410,9 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"automation_update",
 		"automation_trigger",
 		"memory_supersede",
+		"pr_autopilot_status",
+		"pr_autopilot_set",
+		"pr_autopilot_trigger",
 		"reply_actions",
 		"host_list",
 		"sandbox_providers",
@@ -423,11 +426,14 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"html_preview",
 		"html_render",
 		"show_image",
+		"artifact_list",
+		"artifact_save",
+		"artifact_attach_pr",
 		"provider_capabilities",
 		"pool_status",
 	}
-	if len(expectedTools) != 64 {
-		t.Fatalf("expectedTools count = %d, want 64", len(expectedTools))
+	if len(expectedTools) != 70 {
+		t.Fatalf("expectedTools count = %d, want 70", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -3065,7 +3071,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
 
-	removeCaptainVolumesOnDisk := func(captainID string) {
+	removeCaptainVolumes := func(captainID string) {
 		t.Helper()
 		vols, err := fullClient.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
 			Scope:   protocol.DriveScopeCaptain,
@@ -3075,8 +3081,8 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 			t.Fatalf("DriveVolumeList: %v", err)
 		}
 		for _, v := range vols.Volumes {
-			if err := os.RemoveAll(filepath.Join(dataDir, "drive", v.ID)); err != nil {
-				t.Fatalf("remove volume dir %s: %v", v.ID, err)
+			if err := srv.Store().DeleteDriveVolume(ctx, v.ID); err != nil {
+				t.Fatalf("remove volume %s: %v", v.ID, err)
 			}
 		}
 	}
@@ -3089,7 +3095,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate cap1: %v", err)
 	}
-	removeCaptainVolumesOnDisk(cap1.ID)
+	removeCaptainVolumes(cap1.ID)
 
 	h1 := newServerHarness(t, mcp.Config{
 		DataDir:   dataDir,
@@ -3141,7 +3147,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate cap2: %v", err)
 	}
-	removeCaptainVolumesOnDisk(cap2.ID)
+	removeCaptainVolumes(cap2.ID)
 
 	h2 := newServerHarness(t, mcp.Config{
 		DataDir:   dataDir,
@@ -3201,7 +3207,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate cap3: %v", err)
 	}
-	removeCaptainVolumesOnDisk(cap3.ID)
+	removeCaptainVolumes(cap3.ID)
 
 	h3 := newServerHarness(t, mcp.Config{
 		DataDir:   dataDir,

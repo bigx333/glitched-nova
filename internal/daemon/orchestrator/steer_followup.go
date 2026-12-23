@@ -508,6 +508,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		as.ctrl.MarkTurnStarted(turnID)
 	}
 	providerSessionID := as.providerSessionID
+	if as.isolatedWorktree {
+		providerSessionID = ""
+	}
 	ordinal := as.turnOrdinal
 	as.mu.Unlock()
 

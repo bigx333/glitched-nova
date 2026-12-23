@@ -501,6 +501,23 @@ func (e *Engine) startNotificationTurnLocked(
 	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
 	notification bool,
+	projections ...sqlite.Statement,
+) (protocol.MessageSendResult, error) {
+	return e.startNotificationTurnWithCwdLocked(ctx, thread, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, notification, "", projections...)
+}
+
+func (e *Engine) startNotificationTurnWithCwdLocked(
+	ctx context.Context,
+	thread protocol.Thread,
+	runID, wakePrompt string,
+	attachmentIDs []string,
+	providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	permMode protocol.PermissionMode,
+	notification bool,
+	cwdOverride string,
+	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
@@ -528,6 +545,7 @@ func (e *Engine) startNotificationTurnLocked(
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
 		Notification:  notification,
+		CwdOverride:   cwdOverride,
 	})
 
 	threadHint := protocol.HintEvent{
@@ -556,7 +574,7 @@ func (e *Engine) startNotificationTurnLocked(
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandType: "notification.wake",
 		ThreadID:    thread.ID,
-		ProjectionStatements: []sqlite.Statement{
+		ProjectionStatements: append([]sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
@@ -580,7 +598,7 @@ func (e *Engine) startNotificationTurnLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		},
+		}, projections...),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeDelta), Payload: runDeltaRaw, OccurredAt: now},

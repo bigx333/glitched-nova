@@ -2762,6 +2762,11 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteDriveVolumes, id)
 		}
 	}
+	for id, hid := range s.remoteArtifacts {
+		if hid == hostID {
+			delete(s.remoteArtifacts, id)
+		}
+	}
 	s.remoteIndexMu.Unlock()
 	s.forgetSandboxActivity(hostID)
 }
@@ -2837,7 +2842,7 @@ func (s *Server) resolveDriveVolumeHost(ctx context.Context, volumeID string) st
 		return ""
 	}
 	if s.drive != nil {
-		if _, err := s.drive.GetVolume(volumeID); err == nil {
+		if _, err := s.drive.GetVolume(ctx, volumeID); err == nil {
 			return ""
 		}
 	}

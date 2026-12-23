@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/artifacts"
+	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -218,6 +220,8 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				})
 				theme.Divider()
 				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
+				theme.Divider()
+				artifacts.Section(st, "ov-artifacts-"+key, protocol.ArtifactListParams{ThreadID: threadID})
 				theme.Divider()
 				renderOverviewDriveSection(st, threadID, leafID, key)
 			})
@@ -889,6 +893,13 @@ func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *ov
 				diffStat(item.Additions, item.Deletions)
 				pullStateChip(item.State)
 			})
+			if isPullOpen(item.State) {
+				ownerID := threadID
+				if source != nil {
+					ownerID = source.ID
+				}
+				prcontrols.Render(st, "ov-pr-auto-"+key+"-"+item.ID, ownerID, item)
+			}
 		}
 
 		var rows func()

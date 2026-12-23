@@ -308,3 +308,14 @@ func TestOverviewLinkedPRsRespectsExplicitLinkOverBranchName(t *testing.T) {
 		t.Fatalf("Captain overview must not show PR explicitly linked to another thread even if HeadBranch matches; texts=%q", tt.Texts())
 	}
 }
+
+func TestOverviewPRAutopilotUsesCrewOwner(t *testing.T) {
+	st := overviewFixture()
+	st.Pulls[0].RepoFullName = "org/repo"
+	ap := st.PRAutopilot("crew-steer")
+	ap.Value = protocol.PRAutopilot{ThreadID: "crew-steer", RepoFullName: "org/repo", PRNumber: 51, Enabled: true, ReadinessStatus: protocol.PRNeedsFix, ReadinessReason: protocol.PRConflict}
+	tt, _ := renderOverviewFor(t, st, "cap")
+	if !tt.HasText("Conflicts") || !tt.HasText("Autopilot") || !tt.HasText("Auto-Review") {
+		t.Fatal(tt.Texts())
+	}
+}

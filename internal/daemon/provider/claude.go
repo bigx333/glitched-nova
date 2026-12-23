@@ -948,20 +948,30 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	}
 	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
 	args = append(args, "--settings", fmt.Sprintf(`{"fastMode":%t}`, fastMode))
-	if pm := claudePermissionMode(req.PermissionMode); pm != "" {
-		args = append(args, "--permission-mode", pm)
-	}
-	if req.PermissionMode == protocol.PermissionFullAccess {
-		args = append(args, "--allow-dangerously-skip-permissions")
+	if req.DisableTools {
+		args = append(args,
+			"--permission-mode", "plan",
+			"--tools", "",
+			"--strict-mcp-config",
+			"--setting-sources", "user",
+			"--disable-slash-commands",
+		)
+	} else {
+		if pm := claudePermissionMode(req.PermissionMode); pm != "" {
+			args = append(args, "--permission-mode", pm)
+		}
+		if req.PermissionMode == protocol.PermissionFullAccess {
+			args = append(args, "--allow-dangerously-skip-permissions")
+		}
+		if mcp := strings.TrimSpace(req.MCPConfigPath); mcp != "" {
+			args = append(args, "--mcp-config", mcp)
+		}
+		if root := strings.TrimSpace(req.Skills.Root); root != "" {
+			args = append(args, "--plugin-dir", root)
+		}
 	}
 	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
 		args = append(args, "--append-system-prompt", sp)
-	}
-	if mcp := strings.TrimSpace(req.MCPConfigPath); mcp != "" {
-		args = append(args, "--mcp-config", mcp)
-	}
-	if root := strings.TrimSpace(req.Skills.Root); root != "" {
-		args = append(args, "--plugin-dir", root)
 	}
 	args = append(args, req.ExtraArgs...)
 

@@ -277,9 +277,10 @@ type AppState struct {
 	WindWakeSeq     uint64
 
 	// Window Tabs & History
-	Tabs        []Tab
-	ActiveTabID string
-	ClosedTabs  []Tab
+	Tabs         []Tab
+	ActiveTabID  string
+	LastThreadID string // thread context for pages such as Drive
+	ClosedTabs   []Tab
 
 	// Left Sidebar
 	Sidebar SidebarState
@@ -326,6 +327,9 @@ type AppState struct {
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
 	ThreadsSeq uint64
+	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
+	// artifact views do not refetch on unrelated state.Notify() dispatches.
+	ArtifactsSeq uint64
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
@@ -434,6 +438,7 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	prAutopilots    map[string]*AutopilotState
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
@@ -2204,6 +2209,9 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 	for i := range s.ClosedTabs {
 		rewriteTab(&s.ClosedTabs[i])
 	}
+	if s.LastThreadID == pendingID {
+		s.LastThreadID = real.ID
+	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav, DomainTiles)
 }
 
@@ -3510,6 +3518,11 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		s.DirtyTables = make(map[string]int64)
 	}
 	s.DirtyTables[h.Table] = h.Seq
+	if h.Table == protocol.TablePRAutopilot {
+		if ap := s.prAutopilots[h.EntityID]; ap != nil {
+			s.refreshPRAutopilot(h.EntityID, ap)
+		}
+	}
 	if h.Table == protocol.TableThreads && h.Op == protocol.HintDelete {
 		delID := strings.TrimSpace(h.EntityID)
 		if delID == "" {
@@ -3537,6 +3550,10 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		if delID != "" {
 			s.RemoveHost(delID)
 		}
+	}
+	if h.Table == protocol.TableThreadArtifacts {
+		s.ArtifactsSeq++
+		s.Touch(DomainArtifacts)
 	}
 	if h.Table == protocol.TableVisualArtifacts {
 		if h.Op == protocol.HintDelete {

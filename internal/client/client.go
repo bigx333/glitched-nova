@@ -608,6 +608,69 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 	if strings.TrimSpace(attachmentID) == "" {
 		return nil, "", errors.New("attachmentID is required")
 	}
+	return c.downloadBlob(ctx, "/api/attachments/"+url.PathEscape(attachmentID), "download attachment "+attachmentID)
+}
+
+// DownloadArtifact streams the authenticated blob without exposing a daemon
+// token to a browser or external media player. The caller closes the body.
+func (c *Client) DownloadArtifact(ctx context.Context, threadID, sha256 string) (io.ReadCloser, string, error) {
+	if threadID == "" || len(sha256) != 64 {
+		return nil, "", errors.New("threadID and SHA-256 are required")
+	}
+	return c.downloadBlob(ctx, "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256), "download artifact")
+}
+
+// ProxyArtifactHTTP forwards an authenticated artifact GET request (including
+// Range and conditional headers) to this peer daemon and streams the response.
+func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r *http.Request, threadID, sha256 string) error {
+	if threadID == "" || len(sha256) != 64 {
+		return errors.New("threadID and SHA-256 are required")
+	}
+	cfg, err := c.ensureHTTPBootstrap(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.HTTPURL == "" {
+		return errors.New("daemon httpUrl is empty")
+	}
+	endpoint, err := appendHubURLPath(cfg.HTTPURL, "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256))
+	if err != nil {
+		return err
+	}
+	method := http.MethodGet
+	if r.Method == http.MethodHead {
+		method = http.MethodHead
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	c.applyAuthHeaders(req.Header, cfg)
+	for _, hdr := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+		if v := r.Header.Get(hdr); v != "" {
+			req.Header.Set(hdr, v)
+		}
+	}
+	resp, err := c.streamHTTPClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Content-Security-Policy"} {
+		if v := resp.Header.Get(hdr); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		// Headers are already sent; abort the HTTP connection so the caller
+		// does not treat an incomplete recording transfer as successful.
+		panic(http.ErrAbortHandler)
+	}
+	return nil
+}
+
+func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadCloser, string, error) {
 	cfg, err := c.ensureHTTPBootstrap(ctx)
 	if err != nil {
 		return nil, "", err
@@ -616,7 +679,7 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 		return nil, "", errors.New("daemon httpUrl is empty")
 	}
 
-	endpoint, err := appendHubURLPath(cfg.HTTPURL, "/api/attachments/"+url.PathEscape(attachmentID))
+	endpoint, err := appendHubURLPath(cfg.HTTPURL, path)
 	if err != nil {
 		return nil, "", err
 	}
@@ -626,16 +689,28 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 
-	resp, err := c.opts.HTTPClient.Do(req)
+	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
 		return nil, "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
-		return nil, "", &HubHTTPError{Op: "download attachment " + attachmentID, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
+		return nil, "", &HubHTTPError{Op: op, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+// streamHTTPClient clones the configured HTTP client without a total-request
+// timeout so large artifact/attachment bodies stream without truncation while
+// still honoring per-request ctx cancellation and transport timeouts.
+func (c *Client) streamHTTPClient() *http.Client {
+	if c.opts.HTTPClient == nil {
+		return &http.Client{}
+	}
+	cloned := *c.opts.HTTPClient
+	cloned.Timeout = 0
+	return &cloned
 }
 
 func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapConfig, error) {
