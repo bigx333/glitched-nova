@@ -349,9 +349,6 @@ func (s *Store) DeleteDriveEntryIf(ctx context.Context, volumeID, rawPath, messa
 		if len(volRows.Values) == 0 {
 			return ErrNotFound
 		}
-		if err := condition.checkEntry(ctx, writer, volumeID, normPath, 0); err != nil {
-			return err
-		}
 		nextVer := asInt(volRows.Values[0][0]) + 1
 
 		existing, err := loadDriveSnapshotConn(ctx, writer, volumeID)
@@ -369,6 +366,9 @@ func (s *Store) DeleteDriveEntryIf(ctx context.Context, volumeID, rawPath, messa
 		}
 		if !found {
 			return ErrNotFound
+		}
+		if err := condition.checkEntry(ctx, writer, volumeID, normPath, 0); err != nil {
+			return err
 		}
 
 		fileCount, totalBytes := countDriveSnapshot(remaining)

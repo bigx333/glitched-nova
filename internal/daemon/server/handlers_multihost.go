@@ -2762,6 +2762,11 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteDriveVolumes, id)
 		}
 	}
+	for id, hid := range s.remoteArtifacts {
+		if hid == hostID {
+			delete(s.remoteArtifacts, id)
+		}
+	}
 	s.remoteIndexMu.Unlock()
 	s.forgetSandboxActivity(hostID)
 }

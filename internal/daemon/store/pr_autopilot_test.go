@@ -82,7 +82,7 @@ func TestPRAutopilotPersistenceAndAtomicClaims(t *testing.T) {
 	if claim.ReviewStatus != protocol.ReviewRunning || claim.ReviewAttempts != 1 || claim.ReviewHeadSHA != "abc" {
 		t.Fatal(claim)
 	}
-	if err = s.DeletePRAutopilot(ctx, th.ID); err != nil {
+	if err = s.DeleteThread(ctx, th.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.GetPRAutopilot(ctx, th.ID); !errors.Is(err, ErrNotFound) {

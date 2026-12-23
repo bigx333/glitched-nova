@@ -30,6 +30,7 @@ type captureBackend struct {
 	data      []byte
 	items     []protocol.ThreadArtifact
 	lastQuery protocol.ArtifactListParams
+	listCalls int
 }
 
 func (b *captureBackend) DownloadArtifact(_ context.Context, _, _ string) ([]byte, error) {
@@ -41,6 +42,7 @@ func (b *captureBackend) Call(_ context.Context, method string, p, out any) erro
 	defer b.mu.Unlock()
 	switch method {
 	case protocol.MethodArtifactList:
+		b.listCalls++
 		b.lastQuery = p.(protocol.ArtifactListParams)
 		out.(*protocol.ArtifactListResult).Artifacts = slices.Clone(b.items)
 	case protocol.MethodArtifactScan:
@@ -127,6 +129,20 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 	backend.mu.Unlock()
 	st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "thread"}})
 	awaitView(t, tt, "Open "+name, false)
+	// Unrelated Notify() dispatches (e.g. streaming text deltas) must not refetch artifacts.
+	backend.mu.Lock()
+	callsBefore := backend.listCalls
+	backend.mu.Unlock()
+	for range 5 {
+		st.Notify()
+		tt.Frame()
+	}
+	backend.mu.Lock()
+	callsAfter := backend.listCalls
+	backend.mu.Unlock()
+	if callsAfter != callsBefore {
+		t.Fatalf("unrelated Notify() triggered %d extra artifact.list calls", callsAfter-callsBefore)
+	}
 	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
 		t.Fatalf("untracked %v static %v", tt.Untracked(), tt.StaticEffects())
 	}

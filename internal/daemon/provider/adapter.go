@@ -154,6 +154,7 @@ type SessionRequest struct {
 	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
+	DisableTools      bool                     `json:"disableTools,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }

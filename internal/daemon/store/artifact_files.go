@@ -217,7 +217,23 @@ func readArtifactFile(root *os.Root, path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func explicitArtifact(worktree string, p protocol.ArtifactSaveParams) (protocol.ThreadArtifact, []byte, error) {
+func isProtectedArtifactSegment(seg string) bool {
+	upper := strings.ToUpper(strings.TrimRight(seg, ". "))
+	return upper == ".GIT" || upper == "GIT~1"
+}
+
+func pathWithinDir(base, target string) bool {
+	if base == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+}
+
+func explicitArtifact(worktree, dataDir string, p protocol.ArtifactSaveParams) (protocol.ThreadArtifact, []byte, error) {
 	a := protocol.ThreadArtifact{FileName: p.FileName, Kind: p.Kind, DurationSeconds: p.DurationSeconds, PublicURL: p.PublicURL}
 	if (p.Path == "") == (p.ContentBase64 == "") {
 		return a, nil, fmt.Errorf("%w: supply exactly one of path or contentBase64", ErrInvalidInput)
@@ -238,6 +254,9 @@ func explicitArtifact(worktree string, p protocol.ArtifactSaveParams) (protocol.
 		if component == ".." {
 			return a, nil, fmt.Errorf("%w: path traversal", ErrInvalidInput)
 		}
+		if isProtectedArtifactSegment(component) {
+			return a, nil, fmt.Errorf("%w: protected workspace path", ErrInvalidInput)
+		}
 	}
 	if filepath.IsAbs(path) {
 		rel, err := filepath.Rel(worktree, path)
@@ -250,6 +269,35 @@ func explicitArtifact(worktree string, p protocol.ArtifactSaveParams) (protocol.
 		return a, nil, fmt.Errorf("%w: artifact must be in workspace", ErrInvalidInput)
 	}
 	path = filepath.Clean(path)
+	canonRoot, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		return a, nil, err
+	}
+	canonTarget, err := filepath.EvalSymlinks(filepath.Join(canonRoot, path))
+	if err != nil {
+		return a, nil, err
+	}
+	if !pathWithinDir(canonRoot, canonTarget) {
+		return a, nil, fmt.Errorf("%w: artifact escapes workspace", ErrInvalidInput)
+	}
+	relResolved, err := filepath.Rel(canonRoot, canonTarget)
+	if err != nil || !filepath.IsLocal(relResolved) {
+		return a, nil, fmt.Errorf("%w: artifact escapes workspace", ErrInvalidInput)
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(relResolved), "/") {
+		if isProtectedArtifactSegment(seg) {
+			return a, nil, fmt.Errorf("%w: protected workspace path", ErrInvalidInput)
+		}
+	}
+	if dataDir != "" {
+		if canonData, err := filepath.EvalSymlinks(dataDir); err == nil && pathWithinDir(canonData, canonTarget) {
+			// Allow daemon-managed scratch/worktree workspaces when the worktree itself
+			// lives inside dataDir, while blocking sibling/internal daemon state.
+			if !pathWithinDir(canonData, canonRoot) {
+				return a, nil, fmt.Errorf("%w: protected daemon data path", ErrInvalidInput)
+			}
+		}
+	}
 	if a.FileName == "" {
 		a.FileName = filepath.Base(path)
 	}
@@ -258,11 +306,11 @@ func explicitArtifact(worktree string, p protocol.ArtifactSaveParams) (protocol.
 	if namedKind, _ := artifactType(a.FileName); namedKind != kind {
 		return a, nil, fmt.Errorf("%w: artifact filename changes file type", ErrInvalidInput)
 	}
-	root, err := os.OpenRoot(worktree)
+	root, err := os.OpenRoot(canonRoot)
 	if err != nil {
 		return a, nil, err
 	}
 	defer root.Close()
-	data, err := readArtifactFile(root, path, limit)
+	data, err := readArtifactFile(root, relResolved, limit)
 	return a, data, err
 }

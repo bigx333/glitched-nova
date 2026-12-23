@@ -375,7 +375,6 @@ var agentAllowedMethods = map[string]bool{
 	MethodIssueUpdate:       true,
 	MethodIssueAddComment:   true,
 	MethodPRAutopilotGet:     true,
-	MethodPRAutopilotSet:     true,
 	MethodPRAutopilotTrigger: true,
 
 	MethodPRList:            true,

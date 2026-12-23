@@ -28,15 +28,25 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 	message := ui.NewSignal("")
 	thread := q.PRNumber == 0
 	var generation uint64
+	var cancelLoad context.CancelFunc
+	ui.OnCleanup(func() {
+		if cancelLoad != nil {
+			cancelLoad()
+		}
+	})
 	load := func() {
+		if cancelLoad != nil {
+			cancelLoad()
+		}
 		generation++
 		gen := generation
+		reqCtx, cancel := context.WithTimeout(lifetime, 15*time.Second)
+		cancelLoad = cancel
 		go func() {
-			ctx, cancel := context.WithTimeout(lifetime, 15*time.Second)
 			defer cancel()
 			var res protocol.ArtifactListResult
-			err := backend.Call(ctx, protocol.MethodArtifactList, q, &res)
-			if errors.Is(err, state.ErrBackendUnavailable) || lifetime.Err() != nil {
+			err := backend.Call(reqCtx, protocol.MethodArtifactList, q, &res)
+			if errors.Is(err, state.ErrBackendUnavailable) || lifetime.Err() != nil || reqCtx.Err() != nil {
 				return
 			}
 			c.Post(func() {
@@ -52,7 +62,15 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 			})
 		}()
 	}
-	ui.Watch(func() uint64 { return st.Track(state.DomainArtifacts, state.DomainConnection) }, func(_, _ uint64) { load() })
+	type watchKey struct {
+		seq      uint64
+		conn     state.ConnectionStatus
+		hubEpoch uint64
+	}
+	ui.Watch(func() watchKey {
+		st.Track(state.DomainArtifacts, state.DomainConnection)
+		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch()}
+	}, func(_, _ watchKey) { load() })
 	mutate := func(id string) {
 		if busy.Peek() {
 			return

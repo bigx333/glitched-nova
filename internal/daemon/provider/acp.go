@@ -992,6 +992,9 @@ func sortedACPNameValues(m map[string]string) []acpNameValue {
 // resumes a session (`session/load` with fallback to `session/new`), injects
 // MCP servers, and applies requested model, permission mode, and effort.
 func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
+	if req.DisableTools {
+		return nil, fmt.Errorf("%w: acp provider cannot enforce a tool-free read-only review boundary", ErrUnsupported)
+	}
 	bin, err := resolveBinary(a.cfg.BinaryPath, a.cfg.DefaultBinary)
 	if err != nil {
 		return nil, err

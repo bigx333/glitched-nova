@@ -7,13 +7,57 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
+
+func (s *Server) lockPRBody(key string) func() {
+	s.prBodyMu.Lock()
+	if s.prBodyLocks == nil {
+		s.prBodyLocks = make(map[string]*sync.Mutex)
+	}
+	mu := s.prBodyLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.prBodyLocks[key] = mu
+	}
+	s.prBodyMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (s *Server) rememberRemoteArtifact(artifactID, hostID string) {
+	if artifactID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	if s.remoteArtifacts == nil {
+		s.remoteArtifacts = make(map[string]string)
+	}
+	s.remoteArtifacts[artifactID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) resolveArtifactHost(artifactID string) string {
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
+		return ""
+	}
+	s.remoteIndexMu.RLock()
+	hostID := s.remoteArtifacts[artifactID]
+	s.remoteIndexMu.RUnlock()
+	if s.isRemoteHost(hostID) {
+		return hostID
+	}
+	return ""
+}
 
 func (s *Server) artifactThread(ctx context.Context, id string) (protocol.Thread, error) {
 	th, err := s.store.GetThread(ctx, id)
@@ -60,6 +104,22 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
+		targetHost := ""
+		if p.ThreadID != "" {
+			targetHost = s.resolveThreadHost(ctx, p.ThreadID)
+		} else if p.ProjectID != "" {
+			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
+		}
+		if targetHost != "" {
+			var remote protocol.ArtifactListResult
+			if err := s.proxyTypedRPC(ctx, targetHost, req.Method, p, &remote); err != nil {
+				return nil, err
+			}
+			for _, a := range remote.Artifacts {
+				s.rememberRemoteArtifact(a.ID, targetHost)
+			}
+			return remote, nil
+		}
 		list, err := s.store.ListThreadArtifacts(ctx, p)
 		return protocol.ArtifactListResult{Artifacts: list}, err
 	case protocol.MethodArtifactGet:
@@ -67,12 +127,38 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveArtifactHost(p.ID); hostID != "" {
+			var remote protocol.ArtifactGetResult
+			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
+				return nil, err
+			}
+			return remote, nil
+		}
 		a, err := s.store.GetThreadArtifact(ctx, p.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			for _, h := range s.onlineRemoteHosts(ctx) {
+				var remote protocol.ArtifactGetResult
+				if perr := s.proxyTypedRPC(ctx, h.ID, req.Method, p, &remote); perr == nil {
+					s.rememberRemoteArtifact(remote.Artifact.ID, h.ID)
+					return remote, nil
+				}
+			}
+		}
 		return protocol.ArtifactGetResult{Artifact: a}, err
 	case protocol.MethodArtifactScan:
 		p, err := decodeParams[protocol.ArtifactScanParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			var remote protocol.ArtifactListResult
+			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
+				return nil, err
+			}
+			for _, a := range remote.Artifacts {
+				s.rememberRemoteArtifact(a.ID, hostID)
+			}
+			return remote, nil
 		}
 		res, err := s.ScanThreadArtifacts(ctx, p.ThreadID)
 		if err != nil {
@@ -88,9 +174,28 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		if p.PublicURL != "" && !git.PublicArtifactURL(p.PublicURL) {
 			return nil, fmt.Errorf("%w: expected a public asset URL", store.ErrInvalidInput)
 		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			var remote protocol.ArtifactGetResult
+			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
+				return nil, err
+			}
+			s.rememberRemoteArtifact(remote.Artifact.ID, hostID)
+			return remote, nil
+		}
 		th, err := s.artifactThread(ctx, p.ThreadID)
 		if err != nil {
 			return nil, err
+		}
+		if p.Path != "" && s.fs != nil {
+			relPath := p.Path
+			if filepath.IsAbs(relPath) && th.WorktreePath != "" {
+				if r, rerr := filepath.Rel(th.WorktreePath, relPath); rerr == nil {
+					relPath = r
+				}
+			}
+			if _, rerr := s.fs.ResolvePath(th.WorktreePath, relPath, false); rerr != nil {
+				return nil, fmt.Errorf("%w: %v", store.ErrInvalidInput, rerr)
+			}
 		}
 		a, op, err := s.store.SaveThreadArtifact(ctx, th, p)
 		if err == nil && op != "" {
@@ -102,6 +207,13 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveArtifactHost(p.ID); hostID != "" {
+			var remote protocol.OKResult
+			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
+				return nil, err
+			}
+			return remote, nil
+		}
 		a, err := s.store.DeleteThreadArtifact(ctx, p.ID)
 		if err == nil {
 			s.artifactHint(ctx, a, protocol.HintDelete)
@@ -111,6 +223,16 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		p, err := decodeParams[protocol.ArtifactAttachPRParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			var remote protocol.ArtifactListResult
+			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
+				return nil, err
+			}
+			for _, a := range remote.Artifacts {
+				s.rememberRemoteArtifact(a.ID, hostID)
+			}
+			return remote, nil
 		}
 		if len(p.ArtifactIDs) == 0 && p.PRNumber > 0 {
 			// An agent can finish recording and attach during the same turn.
@@ -132,19 +254,26 @@ func (s *Server) attachArtifacts(ctx context.Context, p protocol.ArtifactAttachP
 	if p.PRNumber <= 0 {
 		return res, store.ErrInvalidInput
 	}
-	var pr protocol.PullRequest
+	// Resolve canonical PR URL whenever possible so attachments are bound to a
+	// specific repository rather than matching any repo with the same PR number.
 	if p.UpdateBody {
 		if th.WorktreePath == "" {
 			return res, store.ErrInvalidInput
 		}
-		pr, err = s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber)
+		pre, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber)
 		if err != nil {
 			return res, err
 		}
-		if pr.Number != p.PRNumber || p.PRURL != "" && p.PRURL != pr.URL {
+		if pre.Number != p.PRNumber || pre.URL == "" || (p.PRURL != "" && p.PRURL != pre.URL) {
 			return res, fmt.Errorf("%w: PR does not match workspace", store.ErrInvalidInput)
 		}
-		p.PRURL = pr.URL
+		p.PRURL = pre.URL
+		unlock := s.lockPRBody(pre.URL)
+		defer unlock()
+	} else if p.PRURL == "" && th.WorktreePath != "" && s.pulls != nil {
+		if pre, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber); err == nil && pre.Number == p.PRNumber && pre.URL != "" {
+			p.PRURL = pre.URL
+		}
 	}
 	res.Artifacts, err = s.store.AttachThreadArtifacts(ctx, p)
 	if err != nil {
@@ -154,7 +283,15 @@ func (s *Server) attachArtifacts(ctx context.Context, p protocol.ArtifactAttachP
 		s.artifactHint(ctx, a, protocol.HintUpdate)
 	}
 	if p.UpdateBody {
-		// Preserve public links contributed by other threads on this PR.
+		// Fetch fresh PR body + combined artifacts under the per-PR body lock
+		// so concurrent threads attaching to the same PR never clobber each other.
+		pr, err := s.pulls.Detail(ctx, th.WorktreePath, p.PRNumber)
+		if err != nil {
+			return res, fmt.Errorf("artifacts linked, PR detail fetch failed: %w", err)
+		}
+		if pr.Number != p.PRNumber || pr.URL != p.PRURL {
+			return res, fmt.Errorf("%w: PR changed during attach", store.ErrInvalidInput)
+		}
 		linked := res.Artifacts
 		if th.ProjectID != "" {
 			linked, err = s.store.ListThreadArtifacts(ctx, protocol.ArtifactListParams{ProjectID: th.ProjectID, PRNumber: p.PRNumber, PRURL: p.PRURL})
@@ -234,7 +371,24 @@ func (s *Server) handleArtifactDownload(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	a, f, err := s.store.OpenThreadArtifact(r.Context(), r.PathValue("threadId"), r.PathValue("sha256"))
+	threadID := r.PathValue("threadId")
+	digest := r.PathValue("sha256")
+	if hostID := s.resolveThreadHost(r.Context(), threadID); hostID != "" {
+		if s.hosts == nil {
+			http.Error(w, "remote host unavailable", http.StatusBadGateway)
+			return
+		}
+		peer, err := s.hosts.PeerClient(r.Context(), hostID)
+		if err != nil || peer == nil {
+			http.Error(w, "remote host unavailable", http.StatusBadGateway)
+			return
+		}
+		if err := peer.ProxyArtifactHTTP(r.Context(), w, r, threadID, digest); err != nil {
+			http.Error(w, "remote artifact unavailable", http.StatusBadGateway)
+		}
+		return
+	}
+	a, f, err := s.store.OpenThreadArtifact(r.Context(), threadID, digest)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			http.NotFound(w, r)

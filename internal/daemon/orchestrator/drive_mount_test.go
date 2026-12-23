@@ -207,13 +207,34 @@ func TestDriveMountConflictAndRemotePruning(t *testing.T) {
 			t.Fatalf("expected conflict: %+v %v", res, err)
 		}
 		checkDriveFile(t, e, id, "rules/AGENTS.md", want)
-		mountTestThread(t, e, th)
+		// Pre-turn remount must preserve retained local edits/deletes and keep surfacing the conflict.
+		res, err = e.MountForThread(ctx, th)
+		if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "conflict") {
+			t.Fatalf("expected preserved conflict on remount: %+v %v", res, err)
+		}
+		if deleteLocal {
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Fatalf("remount restored conflicted local delete: %v", err)
+			}
+		} else {
+			checkMountFile(t, file, "local")
+		}
+		// Explicit mount resets to remote once the operator opts to discard local conflict.
+		if res, err := e.DriveSyncMount(ctx, th, "mount", ""); err != nil || len(res.Warnings) > 0 {
+			t.Fatalf("explicit mount reset: %+v %v", res, err)
+		}
 		checkMountFile(t, file, want)
+	}
+	// Concurrent local + remote deletion retires mount state cleanly without a permanent conflict.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := e.store.DeleteDriveEntry(ctx, id, "rules/AGENTS.md", "UI"); err != nil {
 		t.Fatal(err)
 	}
-	mountTestThread(t, e, th)
+	if res, err := e.MountForThread(ctx, th); err != nil || len(res.Warnings) > 0 {
+		t.Fatalf("concurrent delete should retire cleanly: %+v %v", res, err)
+	}
 	if _, err := os.Stat(filepath.Dir(file)); !os.IsNotExist(err) {
 		t.Fatalf("stale remote directory: %v", err)
 	}

@@ -501,6 +501,9 @@ func (d *DriveStore) saveVolumeMetaLocked(vol protocol.DriveVolume) error {
 }
 
 func (d *DriveStore) loadVolumeMetaLocked(volumeID string) (protocol.DriveVolume, error) {
+	if volumeID == "" || sanitizeSlug(volumeID) != volumeID {
+		return protocol.DriveVolume{}, ErrVolumeNotFound
+	}
 	raw, err := os.ReadFile(filepath.Join(d.volumeDir(volumeID), "meta.json"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -511,6 +514,9 @@ func (d *DriveStore) loadVolumeMetaLocked(volumeID string) (protocol.DriveVolume
 	var vol protocol.DriveVolume
 	if err := json.Unmarshal(raw, &vol); err != nil {
 		return protocol.DriveVolume{}, err
+	}
+	if vol.ID != volumeID {
+		return protocol.DriveVolume{}, ErrVolumeNotFound
 	}
 	return vol, nil
 }

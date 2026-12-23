@@ -66,13 +66,6 @@ func (s *Store) ListPRAutopilots(ctx context.Context, p protocol.PRAutopilotList
 	return out, nil
 }
 
-func (s *Store) DeletePRAutopilot(ctx context.Context, id string) error {
-	return s.WithWriteLock(ctx, func(db *sqlite.DB) error {
-		_, err := db.Execute(ctx, "DELETE FROM pr_autopilot WHERE thread_id=?", id)
-		return err
-	})
-}
-
 // UpdatePRAutopilot serializes configuration and observation with claims. The
 // callback must only edit the supplied value, never perform I/O under writeMu.
 func (s *Store) UpdatePRAutopilot(ctx context.Context, id string, now time.Time, edit func(*protocol.PRAutopilot) error) (a protocol.PRAutopilot, err error) {

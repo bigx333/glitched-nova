@@ -197,6 +197,10 @@ type Server struct {
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
 	remoteDriveVolumes map[string]string
+	remoteArtifacts    map[string]string
+
+	prBodyMu    sync.Mutex
+	prBodyLocks map[string]*sync.Mutex
 
 	mu         sync.RWMutex
 	started    bool
@@ -481,6 +485,8 @@ func New(cfg Config) (*Server, error) {
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),
 		remoteDriveVolumes:       make(map[string]string),
+		remoteArtifacts:          make(map[string]string),
+		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
 		termLanes:                make(map[string]*terminalLane),

@@ -503,6 +503,22 @@ func (e *Engine) startNotificationTurnLocked(
 	notification bool,
 	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
+	return e.startNotificationTurnWithCwdLocked(ctx, thread, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, notification, "", projections...)
+}
+
+func (e *Engine) startNotificationTurnWithCwdLocked(
+	ctx context.Context,
+	thread protocol.Thread,
+	runID, wakePrompt string,
+	attachmentIDs []string,
+	providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	permMode protocol.PermissionMode,
+	notification bool,
+	cwdOverride string,
+	projections ...sqlite.Statement,
+) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
 	ordinal := len(existingRuns) + 1
@@ -529,6 +545,7 @@ func (e *Engine) startNotificationTurnLocked(
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
 		Notification:  notification,
+		CwdOverride:   cwdOverride,
 	})
 
 	threadHint := protocol.HintEvent{

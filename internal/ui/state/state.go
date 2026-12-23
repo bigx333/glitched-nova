@@ -327,6 +327,9 @@ type AppState struct {
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
 	ThreadsSeq uint64
+	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
+	// artifact views do not refetch on unrelated state.Notify() dispatches.
+	ArtifactsSeq uint64
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
@@ -2206,6 +2209,9 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 	for i := range s.ClosedTabs {
 		rewriteTab(&s.ClosedTabs[i])
 	}
+	if s.LastThreadID == pendingID {
+		s.LastThreadID = real.ID
+	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav, DomainTiles)
 }
 
@@ -3546,6 +3552,7 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		}
 	}
 	if h.Table == protocol.TableThreadArtifacts {
+		s.ArtifactsSeq++
 		s.Touch(DomainArtifacts)
 	}
 	if h.Table == protocol.TableVisualArtifacts {

@@ -620,6 +620,48 @@ func (c *Client) DownloadArtifact(ctx context.Context, threadID, sha256 string) 
 	return c.downloadBlob(ctx, "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256), "download artifact")
 }
 
+// ProxyArtifactHTTP forwards an authenticated artifact GET request (including
+// Range and conditional headers) to this peer daemon and streams the response.
+func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r *http.Request, threadID, sha256 string) error {
+	if threadID == "" || len(sha256) != 64 {
+		return errors.New("threadID and SHA-256 are required")
+	}
+	cfg, err := c.ensureHTTPBootstrap(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.HTTPURL == "" {
+		return errors.New("daemon httpUrl is empty")
+	}
+	endpoint, err := appendHubURLPath(cfg.HTTPURL, "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256))
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	c.applyAuthHeaders(req.Header, cfg)
+	for _, hdr := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+		if v := r.Header.Get(hdr); v != "" {
+			req.Header.Set(hdr, v)
+		}
+	}
+	resp, err := c.opts.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Content-Security-Policy"} {
+		if v := resp.Header.Get(hdr); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+	return nil
+}
+
 func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadCloser, string, error) {
 	cfg, err := c.ensureHTTPBootstrap(ctx)
 	if err != nil {

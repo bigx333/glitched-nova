@@ -98,9 +98,11 @@ func (e *Engine) driveWorkspace(ctx context.Context, th protocol.Thread) string 
 	return cwd
 }
 
-// MountForThread refreshes a thread's private checkout from Drive.
+// MountForThread refreshes a thread's private checkout from Drive. Previously
+// mounted writable scopes flush conditionally first so retained or between-turn
+// local edits are never silently overwritten.
 func (e *Engine) MountForThread(ctx context.Context, thread protocol.Thread) (protocol.DriveSyncMountResult, error) {
-	return e.DriveSyncMount(ctx, thread, "mount", "")
+	return e.DriveSyncMount(ctx, thread, "sync", "")
 }
 
 // SyncFromThread commits local changes against the last checkout's hashes.
@@ -342,6 +344,9 @@ func (m *driveMount) flushScope(ctx context.Context, dir *os.Root, sc *driveScop
 			continue
 		}
 		delete(m.state, key)
+		if dir != nil {
+			_ = removeDriveFile(dir, rel)
+		}
 		if err == nil {
 			m.changed(ctx, ver, rel, protocol.HintDelete)
 		}

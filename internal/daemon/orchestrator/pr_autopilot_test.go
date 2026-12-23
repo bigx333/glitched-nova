@@ -98,6 +98,7 @@ type prFixture struct {
 	mu                                 sync.Mutex
 	o                                  git.PRObservation
 	checkErr, pushErr, reviewErr       error
+	noOpPublish                        bool
 	review                             protocol.PRReviewReport
 	observed, posted, pushed, reviewed atomic.Int32
 }
@@ -108,16 +109,27 @@ func (f *prFixture) Observe(context.Context, string, int) (git.PRObservation, er
 	f.observed.Add(1)
 	return f.o, nil
 }
-func (f *prFixture) Check(context.Context, string, protocol.PRAutopilot) error { return f.checkErr }
-func (f *prFixture) Publish(context.Context, string, protocol.PRAutopilot) error {
+func (f *prFixture) Prepare(_ context.Context, dir string, _ protocol.PRAutopilot, _ string) (string, error) {
+	if f.checkErr != nil {
+		return "", f.checkErr
+	}
+	return dir, nil
+}
+func (f *prFixture) Cleanup(context.Context, string, string) {}
+func (f *prFixture) Publish(context.Context, string, protocol.PRAutopilot) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pushed.Add(1)
-	if f.pushErr == nil {
-		f.o.Failed = 0
-		f.o.HeadSHA = "next"
+	if f.pushErr != nil {
+		f.pushed.Add(1)
+		return false, f.pushErr
 	}
-	return f.pushErr
+	if f.noOpPublish {
+		return false, nil
+	}
+	f.pushed.Add(1)
+	f.o.Failed = 0
+	f.o.HeadSHA = "next"
+	return true, nil
 }
 func (f *prFixture) Review(context.Context, protocol.Thread, string, git.PRObservation) (protocol.PRReviewReport, error) {
 	f.reviewed.Add(1)
@@ -168,11 +180,13 @@ func waitPR(t *testing.T, p *PRAutopilot, id string, done func(protocol.PRAutopi
 }
 
 func TestPRAutomaticFixLifecycle(t *testing.T) {
-	for _, mode := range []string{"publish", "push failure", "stop", "aborted", "failed"} {
+	for _, mode := range []string{"publish", "noop", "push failure", "stop", "aborted", "failed"} {
 		t.Run(mode, func(t *testing.T) {
 			f := &prFixture{o: git.PRObservation{Failed: 1}}
 			script := provider.MockTurnScript{TextChunks: []string{"fixed"}}
 			switch mode {
+			case "noop":
+				f.noOpPublish = true
 			case "push failure":
 				f.pushErr = errors.New("rejected")
 			case "stop":
@@ -217,9 +231,9 @@ func TestPRAutomaticFixLifecycle(t *testing.T) {
 				if f.pushed.Load() != 1 || a.HeadSHA != "next" || a.TurnsOnHead != 0 || a.ReadinessStatus != protocol.PRDone {
 					t.Fatal(a)
 				}
-			case "push failure", "failed":
+			case "noop", "push failure", "failed":
 				thread, _ := p.e.store.GetThread(ctx, th.ID)
-				if !a.NeedsUser || !thread.NeedsAttention || a.LastError == "" || (mode == "failed" && f.pushed.Load() != 0) {
+				if !a.NeedsUser || !thread.NeedsAttention || a.LastError == "" || ((mode == "failed" || mode == "noop") && f.pushed.Load() != 0) {
 					t.Fatal(a, thread)
 				}
 			}
@@ -343,7 +357,7 @@ func TestPRReviewDetachedPlanSession(t *testing.T) {
 	}
 	session := mock.Sessions()[0]
 	req := session.Request()
-	if req.PermissionMode != protocol.PermissionPlan || req.Cwd == th.WorktreePath || req.ProviderSessionID != "" || req.ThreadID == th.ID || req.MCPConfigPath != "" {
+	if !req.DisableTools || req.PermissionMode != protocol.PermissionPlan || req.Cwd == th.WorktreePath || req.ProviderSessionID != "" || req.ThreadID == th.ID || req.MCPConfigPath != "" {
 		t.Fatal(req)
 	}
 	if _, err = os.Stat(req.Cwd); !os.IsNotExist(err) || strings.Count(run("worktree", "list", "--porcelain"), "worktree ") != 1 {
@@ -402,28 +416,57 @@ exec git "$@"
 		t.Fatal(err)
 	}
 	g := PRGitPublisher{Runner: git.NewRunner(git.WithGitBinary(bin))}
-	if err := g.Check(ctx, dir, a); err != nil {
+	// Prepare isolates the fix in a dedicated detached worktree even if the main checkout is dirty.
+	if err := os.WriteFile(filepath.Join(dir, "unrelated"), []byte("user"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Publish(ctx, dir, a); err != nil {
+	fixDir, err := g.Prepare(ctx, dir, a, "run1")
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer g.Cleanup(ctx, dir, fixDir)
+	if _, err := os.Stat(filepath.Join(fixDir, "unrelated")); !os.IsNotExist(err) {
+		t.Fatal("isolated worktree inherited unrelated checkout changes")
+	}
+	published, err := g.Publish(ctx, fixDir, a)
+	if err != nil || published {
+		t.Fatalf("unchanged publish = (%v, %v), want (false, nil)", published, err)
 	}
 	if _, err := os.Stat(record); !os.IsNotExist(err) {
 		t.Fatal("pushed unchanged head")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "change"), []byte("fix"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.Check(ctx, dir, a); err == nil {
-		t.Fatal("accepted dirty worktree")
-	}
-	for _, mode := range []string{"dirty", "ahead"} {
-		before := run("rev-parse", "HEAD")
-		if err := g.Publish(ctx, dir, a); err != nil {
+	// Mounted Drive and artifact paths must never be published.
+	for _, forbidden := range []string{".nova/drive/t1/user/secret.md", ".nova/artifacts/t1/shot.png"} {
+		full := filepath.Join(fixDir, filepath.FromSlash(forbidden))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
 			t.Fatal(err)
 		}
-		sha := run("rev-parse", "HEAD")
-		if sha == a.HeadSHA || (mode == "ahead" && sha != before) || run("status", "--porcelain") != "" {
+		if err := os.WriteFile(full, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if pub, err := g.Publish(ctx, fixDir, a); err == nil || pub {
+			t.Fatalf("published forbidden path %s", forbidden)
+		}
+		_ = os.Remove(full)
+	}
+	if err := os.WriteFile(filepath.Join(fixDir, "change"), []byte("fix"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"dirty", "ahead"} {
+		before, err := r.RunText(ctx, fixDir, git.PriorityInteractive, nil, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := g.Publish(ctx, fixDir, a)
+		if err != nil || !pub {
+			t.Fatalf("%s publish = (%v, %v)", mode, pub, err)
+		}
+		sha, err := r.RunText(ctx, fixDir, git.PriorityInteractive, nil, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stOut, _ := r.RunText(ctx, fixDir, git.PriorityInteractive, nil, "status", "--porcelain")
+		if sha == a.HeadSHA || (mode == "ahead" && sha != before) || stOut != "" {
 			t.Fatal(mode, sha)
 		}
 		got, err := os.ReadFile(record)
@@ -435,11 +478,11 @@ exec git "$@"
 		}
 	}
 	run("remote", "set-url", "--push", "origin", "git@github.com:org/other.git")
-	if err := g.Publish(ctx, dir, a); err == nil {
+	if pub, err := g.Publish(ctx, fixDir, a); err == nil || pub {
 		t.Error("published to wrong repo")
 	}
 	run("checkout", "-b", "other")
-	if err := g.Publish(ctx, dir, a); err == nil {
+	if pub, err := g.Publish(ctx, dir, a); err == nil || pub {
 		t.Error("published another branch")
 	}
 }

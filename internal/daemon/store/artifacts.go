@@ -66,8 +66,10 @@ func (s *Store) ListThreadArtifacts(ctx context.Context, p protocol.ArtifactList
 		args = append(args, p.PRNumber)
 	}
 	// A project may have several repositories with the same PR number.
+	// Require an exact canonical PR URL match when supplied so number-only
+	// attachments cannot bleed into another repository's PR description.
 	if p.PRURL != "" {
-		q += " AND (pr_url='' OR pr_url=?)"
+		q += " AND pr_url=?"
 		args = append(args, p.PRURL)
 	}
 	if p.Kind != "" {
@@ -121,7 +123,7 @@ func (s *Store) OpenThreadArtifact(ctx context.Context, threadID, digest string)
 // SaveThreadArtifact snapshots an explicit workspace path or base64 payload.
 // A subsequent explicit save may associate an uploaded URL with a scan.
 func (s *Store) SaveThreadArtifact(ctx context.Context, th protocol.Thread, p protocol.ArtifactSaveParams) (protocol.ThreadArtifact, protocol.HintOp, error) {
-	a, data, err := explicitArtifact(th.WorktreePath, p)
+	a, data, err := explicitArtifact(th.WorktreePath, s.dataDir, p)
 	if err != nil {
 		return a, "", err
 	}

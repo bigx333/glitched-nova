@@ -120,7 +120,11 @@ func (d *VersionedDrive) Delete(ctx context.Context, id, path, message string, c
 		return protocol.DriveVersion{}, err
 	}
 	if d.legacy(ctx, id) {
-		return d.DriveStore.delete(id, path, message, condition)
+		ver, err := d.DriveStore.delete(id, path, message, condition)
+		if errors.Is(err, ErrEntryNotFound) {
+			return protocol.DriveVersion{}, store.ErrNotFound
+		}
+		return ver, err
 	}
 	if strings.TrimSpace(message) == "" {
 		message = "delete " + path

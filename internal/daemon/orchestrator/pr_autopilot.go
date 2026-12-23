@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -26,8 +28,9 @@ type PRObserver interface {
 	Observe(context.Context, string, int) (git.PRObservation, error)
 }
 type PRPublisher interface {
-	Check(context.Context, string, protocol.PRAutopilot) error
-	Publish(context.Context, string, protocol.PRAutopilot) error
+	Prepare(ctx context.Context, repoDir string, a protocol.PRAutopilot, runID string) (string, error)
+	Publish(ctx context.Context, dir string, a protocol.PRAutopilot) (bool, error)
+	Cleanup(ctx context.Context, repoDir, fixDir string)
 }
 type PRAutopilotConfig struct {
 	Now           func() time.Time
@@ -36,6 +39,11 @@ type PRAutopilotConfig struct {
 	Observer      PRObserver
 	Publisher     PRPublisher
 	Reviewer      PRReviewRunner
+}
+
+type prFixWorktree struct {
+	repoDir string
+	fixDir  string
 }
 
 // PRAutopilot coalesces ticks per thread. Slow network and provider calls
@@ -49,6 +57,7 @@ type PRAutopilot struct {
 	wg      sync.WaitGroup
 	workers map[string]bool // value indicates another tick was requested
 	reviews map[string]context.CancelFunc
+	fixDirs map[string]prFixWorktree
 }
 
 func NewPRAutopilot(e *Engine, cfg PRAutopilotConfig) *PRAutopilot {
@@ -61,7 +70,13 @@ func NewPRAutopilot(e *Engine, cfg PRAutopilotConfig) *PRAutopilot {
 	if cfg.Interval <= 0 {
 		cfg.Interval = 30 * time.Second
 	}
-	p := &PRAutopilot{e: e, cfg: cfg, workers: make(map[string]bool), reviews: make(map[string]context.CancelFunc)}
+	p := &PRAutopilot{
+		e:       e,
+		cfg:     cfg,
+		workers: make(map[string]bool),
+		reviews: make(map[string]context.CancelFunc),
+		fixDirs: make(map[string]prFixWorktree),
+	}
 	e.AddOnThreadRunEnd(p.onRunEnd)
 	return p
 }
@@ -456,16 +471,26 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		return
 	}
 	targetPR, err := publicationTarget(a, o)
+	runID := uuid.NewString()
+	var fixDir string
 	if err == nil {
-		err = p.cfg.Publisher.Check(ctx, dir, targetPR)
+		fixDir, err = p.cfg.Publisher.Prepare(ctx, dir, targetPR, runID)
 	}
 	if err == nil {
+		p.mu.Lock()
+		p.fixDirs[runID] = prFixWorktree{repoDir: dir, fixDir: fixDir}
+		p.mu.Unlock()
 		p.e.preemptIdleCompaction(id)
 		p.e.NotifyThreadChanged(id)
 		pid, model, effort, speed, perm, target := p.e.resolveThreadExecutionConfigLocked(ctx, th)
-		runID := uuid.NewString()
-		_, err = p.e.startNotificationTurnLocked(ctx, target, runID, wake.prompt, nil, pid, model, effort, speed, perm, true,
+		_, err = p.e.startNotificationTurnWithCwdLocked(ctx, target, runID, wake.prompt, nil, pid, model, effort, speed, perm, true, fixDir,
 			store.PRWakeProjection(a, runID, wake.keys, wake.cursor, p.cfg.Now()))
+		if err != nil {
+			p.mu.Lock()
+			delete(p.fixDirs, runID)
+			p.mu.Unlock()
+			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
+		}
 	}
 	if err != nil && ctx.Err() == nil {
 		a, err = p.e.store.UpdatePRAutopilot(ctx, id, p.cfg.Now(), func(v *protocol.PRAutopilot) error {
@@ -521,10 +546,20 @@ func (p *PRAutopilot) finishRun(ctx context.Context, id, runID string, status pr
 		return
 	}
 	stopped := a.StoppedRunID == runID || status == protocol.RunStatusAborted || status == protocol.RunStatusInterrupted || !a.Enabled
+	p.mu.Lock()
+	fw, hasFW := p.fixDirs[runID]
+	delete(p.fixDirs, runID)
+	p.mu.Unlock()
+	cleanupFW := func() {
+		if hasFW && fw.fixDir != "" {
+			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), fw.repoDir, fw.fixDir)
+		}
+	}
 	var failure string
 	switch {
 	case stopped:
 		p.cancelReview(id)
+		cleanupFW()
 	case status != protocol.RunStatusCompleted:
 		failure = "Automatic fix did not complete"
 	default:
@@ -535,11 +570,22 @@ func (p *PRAutopilot) finishRun(ctx context.Context, id, runID string, status pr
 			failure = "Thread changed during the automatic fix. Check local changes before publishing."
 		} else {
 			publishCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			publishDir := fw.fixDir
+			if publishDir == "" {
+				publishDir = p.e.resolveThreadCwd(ctx, th)
+			}
 			targetPR, targetErr := publicationTarget(a, o)
 			if observeErr != nil || targetErr != nil {
 				failure = "Could not confirm the original open PR head. Local changes retained."
-			} else if err := p.cfg.Publisher.Publish(publishCtx, p.e.resolveThreadCwd(ctx, th), targetPR); err != nil {
+			} else if published, err := p.cfg.Publisher.Publish(publishCtx, publishDir, targetPR); err != nil {
 				failure = "Automatic publish failed. Local changes retained: " + err.Error()
+			} else {
+				cleanupFW()
+				if !published {
+					if status, _ := prReadiness(o, actionableFeedback(o), a); status == protocol.PRNeedsFix {
+						failure = "Automatic fix completed without changes to push."
+					}
+				}
 			}
 			cancel()
 		}
@@ -584,61 +630,158 @@ func publicationTarget(a protocol.PRAutopilot, o git.PRObservation) (protocol.PR
 	return a, nil
 }
 
-// PRGitPublisher verifies the actual push destination and the observed base
-// of the local changes. Never include edits that predate the automatic turn.
+// PRGitPublisher isolates automatic fixes in a dedicated worktree at the
+// observed PR head, verifies the actual push destination, and refuses to
+// publish mounted Drive or artifact files.
 type PRGitPublisher struct{ Runner *git.Runner }
+
+func isForbiddenPublishPath(raw string) bool {
+	p := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./"))
+	return p == ".nova/drive" || strings.HasPrefix(p, ".nova/drive/") ||
+		p == ".nova/artifacts" || strings.HasPrefix(p, ".nova/artifacts/")
+}
+
+func (g PRGitPublisher) verifyOrigin(ctx context.Context, dir string, a protocol.PRAutopilot) error {
+	remote, err := g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return err
+	}
+	remote = strings.ToLower(strings.TrimSuffix(remote, ".git"))
+	repo := strings.ToLower(a.RepoFullName)
+	if remote != "https://github.com/"+repo && remote != "git@github.com:"+repo && remote != "ssh://git@github.com/"+repo {
+		return errors.New("origin does not push to this GitHub repository")
+	}
+	return nil
+}
 
 func (g PRGitPublisher) status(ctx context.Context, dir string, a protocol.PRAutopilot) (protocol.GitStatus, error) {
 	st, err := g.Runner.Status(ctx, dir)
 	if err != nil {
 		return st, err
 	}
-	if st.Branch == "" || st.Branch != a.HeadBranch || len(st.Conflicted) > 0 {
+	if (st.Branch != "" && st.Branch != a.HeadBranch) || len(st.Conflicted) > 0 {
 		return st, errors.New("check the PR branch and unresolved conflicts")
 	}
-	remote, err := g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "remote", "get-url", "--push", "--all", "origin")
-	if err != nil {
+	if err := g.verifyOrigin(ctx, dir, a); err != nil {
 		return st, err
-	}
-	remote = strings.ToLower(strings.TrimSuffix(remote, ".git"))
-	repo := strings.ToLower(a.RepoFullName)
-	if remote != "https://github.com/"+repo && remote != "git@github.com:"+repo && remote != "ssh://git@github.com/"+repo {
-		return st, errors.New("origin does not push to this GitHub repository")
 	}
 	return st, nil
 }
 
-func (g PRGitPublisher) Check(ctx context.Context, dir string, a protocol.PRAutopilot) error {
-	st, err := g.status(ctx, dir, a)
+func (g PRGitPublisher) Prepare(ctx context.Context, repoDir string, a protocol.PRAutopilot, _ string) (string, error) {
+	if !commitID.MatchString(a.HeadSHA) {
+		return "", errors.New("invalid PR head commit")
+	}
+	if err := g.verifyOrigin(ctx, repoDir, a); err != nil {
+		return "", err
+	}
+	run := func(ctx context.Context, args ...string) (string, error) {
+		return g.Runner.RunText(ctx, repoDir, git.PriorityBackground, nil, args...)
+	}
+	if _, err := run(ctx, "cat-file", "-e", a.HeadSHA+"^{commit}"); err != nil {
+		if _, err = run(ctx, "fetch", "--no-tags", "--no-write-fetch-head", "origin", a.HeadSHA); err != nil {
+			return "", err
+		}
+	}
+	tmp, err := os.MkdirTemp("", "nova-pr-fix-*")
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(tmp, "checkout")
+	if _, err = run(ctx, "-c", "core.hooksPath="+os.DevNull, "worktree", "add", "--detach", dir, a.HeadSHA); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, _ = run(cleanupCtx, "worktree", "remove", "--force", dir)
+		cancel()
+		_ = os.RemoveAll(tmp)
+		return "", err
+	}
+	return dir, nil
+}
+
+func (g PRGitPublisher) Cleanup(ctx context.Context, repoDir, fixDir string) {
+	if fixDir == "" || fixDir == repoDir {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if repoDir != "" {
+		_, _ = g.Runner.RunText(cleanupCtx, repoDir, git.PriorityBackground, nil, "worktree", "remove", "--force", fixDir)
+	}
+	parent := filepath.Dir(fixDir)
+	if strings.HasPrefix(filepath.Base(parent), "nova-pr-fix-") {
+		_ = os.RemoveAll(parent)
+	} else {
+		_ = os.RemoveAll(fixDir)
+	}
+}
+
+func (g PRGitPublisher) rejectForbiddenPaths(ctx context.Context, dir string, baseSHA, targetSHA string) error {
+	if targetSHA == "" {
+		// Use Run (untrimmed) with -uall -z so leading spaces in status codes
+		// and nested untracked paths like .nova/drive/... are preserved intact.
+		raw, _, err := g.Runner.Run(ctx, dir, git.PriorityBackground, nil, "status", "--porcelain=v1", "-uall", "-z")
+		if err != nil {
+			return err
+		}
+		parts := strings.Split(string(raw), "\x00")
+		for i := 0; i < len(parts); i++ {
+			rec := parts[i]
+			if len(rec) < 4 {
+				continue
+			}
+			if isForbiddenPublishPath(rec[3:]) {
+				return errors.New("refusing to publish mounted Drive or artifact files")
+			}
+			if (rec[0] == 'R' || rec[0] == 'C' || rec[1] == 'R' || rec[1] == 'C') && i+1 < len(parts) {
+				i++
+				if isForbiddenPublishPath(parts[i]) {
+					return errors.New("refusing to publish mounted Drive or artifact files")
+				}
+			}
+		}
+	}
+	diffRange := baseSHA
+	if targetSHA != "" {
+		diffRange = baseSHA + ".." + targetSHA
+	}
+	rawNames, _, err := g.Runner.Run(ctx, dir, git.PriorityBackground, nil, "diff", "--name-only", "-z", diffRange, "--")
 	if err != nil {
 		return err
 	}
-	if !st.Clean || st.HeadSHA != a.HeadSHA {
-		return errors.New("start from a clean checkout at the PR head")
+	for _, line := range strings.Split(string(rawNames), "\x00") {
+		if isForbiddenPublishPath(line) {
+			return errors.New("refusing to publish mounted Drive or artifact files")
+		}
 	}
 	return nil
 }
 
-func (g PRGitPublisher) Publish(ctx context.Context, dir string, a protocol.PRAutopilot) error {
+func (g PRGitPublisher) Publish(ctx context.Context, dir string, a protocol.PRAutopilot) (bool, error) {
 	st, err := g.status(ctx, dir, a)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err = g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "merge-base", "--is-ancestor", a.HeadSHA, "HEAD"); err != nil {
-		return errors.New("local history diverged from the PR")
+		return false, errors.New("local history diverged from the PR")
+	}
+	if err := g.rejectForbiddenPaths(ctx, dir, a.HeadSHA, ""); err != nil {
+		return false, err
 	}
 	sha := st.HeadSHA
 	if !st.Clean {
 		sha, err = g.Runner.Commit(ctx, dir, fmt.Sprintf("Fix feedback on PR #%d", a.PRNumber), nil)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	if sha == a.HeadSHA {
-		return nil
+		return false, nil
+	}
+	if err := g.rejectForbiddenPaths(ctx, dir, a.HeadSHA, sha); err != nil {
+		return false, err
 	}
 	_, err = g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "push", "--", "origin", sha+":refs/heads/"+a.HeadBranch)
-	return err
+	return err == nil, err
 }
 
 // StopTurn has nothing to interrupt before provider dispatch. Settle a stopped
@@ -650,6 +793,7 @@ func (e *Engine) cancelStoppedPRStart(ctx context.Context, th protocol.Thread, r
 	}
 	now := e.nowFn()
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusAborted, "", "", nil, &now)
+	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, th.ID, runID, protocol.ThreadStatusIdle, "", false)
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind: protocol.DeltaRunEnd, ThreadID: th.ID, RunID: runID, Timestamp: now,
 		RunEnd: &protocol.RunEndDelta{RunID: runID, Status: protocol.RunStatusAborted},

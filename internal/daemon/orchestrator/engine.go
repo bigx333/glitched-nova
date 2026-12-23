@@ -823,6 +823,7 @@ type turnStartEffectPayload struct {
 	Permission    string   `json:"permissionMode,omitempty"`
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
+	CwdOverride   string   `json:"cwdOverride,omitempty"`
 }
 
 type turnSteerEffectPayload struct {
@@ -2344,7 +2345,10 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
-	cwd := e.resolveThreadCwd(ctx, thread)
+	cwd := p.CwdOverride
+	if cwd == "" {
+		cwd = e.resolveThreadCwd(ctx, thread)
+	}
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
@@ -2403,10 +2407,26 @@ func (e *Engine) dispatchTurnToSession(
 		e.finishFollowUp(as, false)
 	}
 
-	if !alreadyRetried {
+	if !alreadyRetried && p.CwdOverride == "" {
 		if _, err := e.MountForThread(ctx, thread); err != nil {
 			log.Printf("orchestrator: mount Drive for thread %s: %v", thread.ID, err)
 		}
+	}
+
+	// Serialize final Stop check with activeRunID/BeginTurn registration under
+	// threadLocks so StopThread either cancels before dispatch (including
+	// Drive mount and fresh-session retries) or observes an interruptible turn.
+	unlockThread := e.threadLocks.Lock(thread.ID)
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+		unlockThread()
+		if assistantMsgID != "" {
+			if msg, merr := e.store.GetMessage(ctx, assistantMsgID); merr == nil {
+				msg.Status = "aborted"
+				msg.UpdatedAt = e.nowFn()
+				_, _ = e.store.UpdateMessage(ctx, msg)
+			}
+		}
+		return
 	}
 
 	now := e.nowFn()
@@ -2460,6 +2480,7 @@ func (e *Engine) dispatchTurnToSession(
 		as.handoffNeeded = false
 	}
 	as.mu.Unlock()
+	unlockThread()
 	if lateFU != nil && lateFU.finish != nil {
 		lateFU.finish(false)
 	}
@@ -2544,7 +2565,13 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 		e.failRunImmediately(ctx, thread, retry.payload.RunID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
 		return
 	}
-	cwd := e.resolveThreadCwd(ctx, thread)
+	cwd := retry.payload.CwdOverride
+	if cwd == "" {
+		cwd = e.resolveThreadCwd(ctx, thread)
+	}
+	if retry.payload.Notification && e.cancelStoppedPRStart(ctx, thread, retry.payload.RunID) {
+		return
+	}
 	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
 	if err != nil {
 		e.failRunImmediately(ctx, thread, retry.payload.RunID, err.Error())

@@ -253,7 +253,28 @@ func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) 
 	return ""
 }
 
+func repoFromPRURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	for _, prefix := range []string{"https://github.com/", "http://github.com/"} {
+		rest, ok := strings.CutPrefix(trimmed, prefix)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 4 && parts[2] == "pull" {
+			repo := parts[0] + "/" + parts[1]
+			if ValidPRRepo(repo) {
+				return repo
+			}
+		}
+	}
+	return ""
+}
+
 func convertGHPR(repoFull string, projectID string, raw ghPR) protocol.PullRequest {
+	if fromURL := repoFromPRURL(raw.URL); fromURL != "" {
+		repoFull = fromURL
+	}
 	state := mapPullState(raw.State, raw.IsDraft)
 	id := fmt.Sprintf("#%d", raw.Number)
 	if repoFull != "" {
