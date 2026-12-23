@@ -29,6 +29,11 @@ const EnvScript = "env"
 // so it is written once and never rewritten.
 const ClaudeEnv = "claude.env"
 
+// restorePoolToken lets a `claude` run from an account-pool thread's shell use
+// the pool too: in host-managed mode Claude Code strips the token from the
+// environment of its tools.
+const restorePoolToken = `if [ -n "${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" ]; then export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-${NOVA_ACCOUNT_POOL_PARENT_TOKEN:-}}"; fi` + "\n"
+
 // MaxSecret is the maximum recommended size in bytes for a single secret value.
 const MaxSecret = 16 << 10
 
@@ -173,7 +178,7 @@ func (v *Vault) prepareLocked(threadID string) (string, error) {
 	}
 	for name, content := range map[string]string{
 		EnvScript: "",
-		ClaudeEnv: ". " + quote(filepath.Join(dir, EnvScript)) + "\n",
+		ClaudeEnv: ". " + quote(filepath.Join(dir, EnvScript)) + "\n" + restorePoolToken,
 	} {
 		err := create(filepath.Join(dir, name), content)
 		if errors.Is(err, fs.ErrExist) {

@@ -388,18 +388,6 @@ func TestAccountPoolAddsAPIKey(t *testing.T) {
 	h.wantText(t, "Team key")
 }
 
-func TestAccountPoolImportsLocalLogin(t *testing.T) {
-	h := newPoolHarness(t)
-	h.click(t, "Import local Codex login")
-	c := h.bk.callsFor(protocol.MethodPoolAccountAdd)
-	if len(c) != 1 {
-		t.Fatalf("add calls = %d", len(c))
-	}
-	if p := c[0].params.(protocol.PoolAccountAddParams); p.Provider != protocol.PoolProviderCodex || p.SourceKind != protocol.PoolAccountSourceImport {
-		t.Fatalf("params = %+v", p)
-	}
-}
-
 func TestAccountPoolClaudeOAuthFlow(t *testing.T) {
 	h := newPoolHarness(t)
 	h.click(t, "Sign in to Claude")

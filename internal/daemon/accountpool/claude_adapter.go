@@ -22,23 +22,10 @@ type claudeAdapter struct {
 	now                  func() int64
 	refreshURL           string
 	usageURL, profileURL string
-	importCredentials    func(context.Context) (ImportedClaudeCredentials, error)
 }
 
 func (a *claudeAdapter) provider() protocol.PoolProvider { return protocol.PoolProviderClaude }
 func (a *claudeAdapter) upstreamName() string            { return "Anthropic" }
-
-func (a *claudeAdapter) importAccount(ctx context.Context) (importedAccount, error) {
-	c, err := a.importCredentials(ctx)
-	if err != nil {
-		return importedAccount{}, err
-	}
-	return importedAccount{
-		label: orStr(c.Email, "Claude Code account"), email: c.Email, accountUUID: c.AccountUUID,
-		subscriptionType: c.SubscriptionType, rateLimitTier: c.RateLimitTier,
-		secret: AccountSecret{Kind: protocol.PoolAccountKindOAuth, AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, ExpiresAt: c.ExpiresAt},
-	}, nil
-}
 
 func (a *claudeAdapter) parseRequest(body []byte, _ http.Header) ParsedRequest {
 	return ParseClaudeRequestBody(body)

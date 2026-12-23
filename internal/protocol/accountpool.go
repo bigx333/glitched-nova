@@ -355,13 +355,11 @@ type PoolAccountListResult struct {
 type PoolAccountSourceKind string
 
 const (
-	// PoolAccountSourceImport copies the provider CLI's local login.
-	PoolAccountSourceImport PoolAccountSourceKind = "import"
 	PoolAccountSourceAPIKey PoolAccountSourceKind = "api-key"
 )
 
 func (k PoolAccountSourceKind) Valid() bool {
-	return k == PoolAccountSourceImport || k == PoolAccountSourceAPIKey
+	return k == PoolAccountSourceAPIKey
 }
 
 type PoolAccountAddParams struct {

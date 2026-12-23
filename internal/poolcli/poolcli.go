@@ -102,7 +102,7 @@ func DialDaemon(ctx context.Context, dataDir string, dev bool) (Client, func(), 
 
 const usageLines = `pool status                                 Show pool routing, tokens, and accounts
 pool account list                           List pooled accounts and observed quota
-pool account add --provider P (--import | --login | --api-key K | --api-key-stdin) [--label L] [--priority N]
+pool account add --provider P (--login | --api-key K | --api-key-stdin) [--label L] [--priority N]
 pool account login-complete --session S (--code C | --code-stdin)
 pool account login-poll --session S         Wait for a Codex device login
 pool account remove|enable|disable|refresh <id>
@@ -122,7 +122,7 @@ const (
 
 var allFlags = map[string]flagKind{
 	"data-dir": valueFlag, "dev": boolFlag, "json": boolFlag, "help": boolFlag, "h": boolFlag,
-	"provider": valueFlag, "import": boolFlag, "login": boolFlag, "api-key": valueFlag, "api-key-stdin": boolFlag,
+	"provider": valueFlag, "login": boolFlag, "api-key": valueFlag, "api-key-stdin": boolFlag,
 	"label": valueFlag, "priority": valueFlag, "session": valueFlag, "code": valueFlag, "code-stdin": boolFlag,
 	"on": boolFlag, "off": boolFlag,
 }
@@ -199,8 +199,8 @@ var commands = []command{
 	{path: []string{"status"}, usage: "pool status [--json]", minArgs: 0, maxArgs: 0, run: runStatus},
 	{path: []string{"account", "list"}, usage: "pool account list [--json]", minArgs: 0, maxArgs: 0, run: runAccountList},
 	{path: []string{"account", "ls"}, usage: "pool account list [--json]", minArgs: 0, maxArgs: 0, run: runAccountList},
-	{path: []string{"account", "add"}, usage: "pool account add --provider <claude|codex> (--import | --login | --api-key <key> | --api-key-stdin) [--label <text>] [--priority <n>] [--json]",
-		flags: []string{"provider", "import", "login", "api-key", "api-key-stdin", "label", "priority"}, minArgs: 0, maxArgs: 0, run: runAccountAdd},
+	{path: []string{"account", "add"}, usage: "pool account add --provider <claude|codex> (--login | --api-key <key> | --api-key-stdin) [--label <text>] [--priority <n>] [--json]",
+		flags: []string{"provider", "login", "api-key", "api-key-stdin", "label", "priority"}, minArgs: 0, maxArgs: 0, run: runAccountAdd},
 	{path: []string{"account", "login-complete"}, usage: "pool account login-complete --session <id> (--code <val> | --code-stdin) [--json]",
 		flags: []string{"session", "code", "code-stdin"}, minArgs: 0, maxArgs: 0, run: runLoginComplete},
 	{path: []string{"account", "login-poll"}, usage: "pool account login-poll --session <id> [--json]", flags: []string{"session"}, minArgs: 0, maxArgs: 0, run: runLoginPoll},
@@ -382,13 +382,13 @@ func runAccountAdd(ctx context.Context, inv *invocation) error {
 		return err
 	}
 	sources := 0
-	for _, f := range []string{"import", "login", "api-key", "api-key-stdin"} {
+	for _, f := range []string{"login", "api-key", "api-key-stdin"} {
 		if p.has(f) {
 			sources++
 		}
 	}
 	if sources != 1 {
-		return errors.New("pool account add: pass exactly one of --import, --login, --api-key, --api-key-stdin")
+		return errors.New("pool account add: pass exactly one of --login, --api-key, --api-key-stdin")
 	}
 	if p.bools["login"] {
 		if p.has("label") || p.has("priority") {
@@ -396,7 +396,7 @@ func runAccountAdd(ctx context.Context, inv *invocation) error {
 		}
 		return startLogin(ctx, inv, provider)
 	}
-	params := protocol.PoolAccountAddParams{Provider: provider, SourceKind: protocol.PoolAccountSourceImport, Label: strings.TrimSpace(p.vals["label"])}
+	params := protocol.PoolAccountAddParams{Provider: provider, SourceKind: protocol.PoolAccountSourceAPIKey, Label: strings.TrimSpace(p.vals["label"])}
 	if raw, ok := p.vals["priority"]; ok {
 		n, err := strconv.Atoi(strings.TrimSpace(raw))
 		if err != nil {
@@ -404,20 +404,17 @@ func runAccountAdd(ctx context.Context, inv *invocation) error {
 		}
 		params.Priority = &n
 	}
-	if !p.bools["import"] {
-		if provider != protocol.PoolProviderClaude {
-			return errors.New("pool account add: API keys require --provider claude")
+	if provider != protocol.PoolProviderClaude {
+		return errors.New("pool account add: API keys require --provider claude")
+	}
+	params.APIKey = strings.TrimSpace(p.vals["api-key"])
+	if p.bools["api-key-stdin"] {
+		if params.APIKey, err = readSecret(ctx, inv.env.Stdin, "API key"); err != nil {
+			return err
 		}
-		params.SourceKind = protocol.PoolAccountSourceAPIKey
-		params.APIKey = strings.TrimSpace(p.vals["api-key"])
-		if p.bools["api-key-stdin"] {
-			if params.APIKey, err = readSecret(ctx, inv.env.Stdin, "API key"); err != nil {
-				return err
-			}
-		}
-		if params.APIKey == "" {
-			return errors.New("pool account add: API key is empty")
-		}
+	}
+	if params.APIKey == "" {
+		return errors.New("pool account add: API key is empty")
 	}
 	res, err := inv.client.PoolAccountAdd(ctx, params)
 	if err != nil {

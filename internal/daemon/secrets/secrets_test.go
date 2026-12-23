@@ -140,6 +140,33 @@ func TestClaudeEnvSourcingExportsSecretsInPOSIXShell(t *testing.T) {
 	}
 }
 
+func TestClaudeEnvRestoresPoolTokenForNestedClaude(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	v := New(t.TempDir())
+	th := "thr_pooled"
+	if _, err := v.Prepare(th); err != nil {
+		t.Fatal(err)
+	}
+	const managed, pool = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "NOVA_ACCOUNT_POOL_PARENT_TOKEN=pool"
+	for _, c := range []struct {
+		env  []string
+		want string
+	}{
+		{[]string{managed, pool}, "pool"},
+		{[]string{managed, pool, "ANTHROPIC_AUTH_TOKEN=own"}, "own"},
+		{[]string{pool}, "unset"},
+	} {
+		cmd := exec.Command(sh, "-euc", `. "$1" && printf '%s' "${ANTHROPIC_AUTH_TOKEN-unset}"`, "_", v.ClaudeEnvPath(th))
+		cmd.Env = c.env
+		if out, err := cmd.Output(); err != nil || string(out) != c.want {
+			t.Errorf("env %v: token = %q, %v; want %q", c.env, out, err, c.want)
+		}
+	}
+}
+
 func TestPutReplacesAndForgetDeletes(t *testing.T) {
 	v := New(t.TempDir())
 	th := "thr_lifecycle"

@@ -32,23 +32,12 @@ type providerAdapter interface {
 	refreshSecret(ctx context.Context, secret AccountSecret, force bool) (next AccountSecret, refreshed bool, err error)
 	fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error)
 	errorBody(status int, message string) []byte
-	importAccount(ctx context.Context) (importedAccount, error)
 }
 
 type usageUpdate struct {
 	apply            func(prev protocol.PoolQuota, nowMS int64) (protocol.PoolQuota, bool)
 	subscriptionType string
 	accountUUID      string
-}
-
-type importedAccount struct {
-	label            string
-	email            string
-	accountUUID      string
-	codexAccountID   string
-	subscriptionType string
-	rateLimitTier    string
-	secret           AccountSecret
 }
 
 type transientRefreshError struct {

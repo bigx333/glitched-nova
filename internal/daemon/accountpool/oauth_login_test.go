@@ -200,3 +200,8 @@ func TestCodexDeviceLoginCancelDuringExchange(t *testing.T) {
 		t.Fatalf("canceled login must not succeed or commit: res=%+v committed=%v", res, committed.Load())
 	}
 }
+
+func fakeJWT(claims map[string]any) string {
+	raw, _ := json.Marshal(claims)
+	return "e30." + base64.RawURLEncoding.EncodeToString(raw) + ".sig"
+}
