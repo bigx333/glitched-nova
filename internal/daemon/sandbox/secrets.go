@@ -199,13 +199,14 @@ func (s *SecretStore) Status(providerID protocol.SandboxProviderID) protocol.San
 	apiKey := strings.TrimSpace(creds[CredAPIKey])
 	accessToken := strings.TrimSpace(creds[CredAccessToken])
 	refreshToken := strings.TrimSpace(creds[CredRefreshToken])
+	identityAssertion := strings.TrimSpace(creds[CredIdentityAssertion])
 	baseURL := strings.TrimSpace(creds[CredBaseURL])
 	revoked := strings.EqualFold(strings.TrimSpace(creds[CredOAuthRevoked]), "true")
 	login := strings.TrimSpace(creds[CredOAuthLogin])
 	email := strings.TrimSpace(creds[CredOAuthEmail])
 
 	if providerID == protocol.SandboxProviderBoat {
-		hasOAuth := !revoked && (accessToken != "" || refreshToken != "")
+		hasOAuth := !revoked && (accessToken != "" || refreshToken != "" || identityAssertion != "")
 		hint := ""
 		authMethod := ""
 		errMsg := ""

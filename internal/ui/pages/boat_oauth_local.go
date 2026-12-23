@@ -42,6 +42,53 @@ func pinBackendCall(b state.Backend) func(context.Context, string, any, any) err
 	}
 }
 
+// prepareBoatDesktopOAuthStart resolves whether the active hub will run PKCE
+// or clientless claim auth before sandbox.oauthStart is invoked. For every
+// PKCE start (explicit client ID OR hub-configured BOAT_OAUTH_CLIENT_ID with
+// empty email), it binds a desktop loopback callback when bindLocal is true so
+// the desktop browser can complete sign-in even against a remote hub.
+func prepareBoatDesktopOAuthStart(
+	ctx context.Context,
+	st *state.AppState,
+	ss *settingsPageState,
+	startEpoch uint64,
+	flowID uint64,
+	pinnedCall func(context.Context, string, any, any) error,
+	explicitClientID, email, accountEmail string,
+	bindLocal bool,
+) (mode, resolvedEmail, redirectURI string, listener *boatLocalOAuthListener, err error) {
+	explicitClientID = strings.TrimSpace(explicitClientID)
+	email = strings.TrimSpace(email)
+	accountEmail = strings.TrimSpace(accountEmail)
+
+	usePKCE := explicitClientID != ""
+	if !usePKCE && email == "" {
+		var statusRes protocol.SandboxOAuthStatusResult
+		if serr := pinnedCall(ctx, protocol.MethodSandboxOAuthStatus, protocol.SandboxOAuthStatusParams{
+			ProviderID: protocol.SandboxProviderBoat,
+		}, &statusRes); serr != nil {
+			return "", "", "", nil, serr
+		}
+		if statusRes.ClientConfigured {
+			usePKCE = true
+		} else if accountEmail != "" {
+			email = accountEmail
+		}
+	}
+
+	mode = "claim"
+	if usePKCE {
+		mode = "pkce"
+		if bindLocal {
+			redirectURI, listener, err = startBoatLocalOAuthListener(st, ss, startEpoch, flowID, pinnedCall)
+			if err != nil {
+				return "", "", "", nil, err
+			}
+		}
+	}
+	return mode, email, redirectURI, listener, nil
+}
+
 type boatLocalOAuthListener struct {
 	mu      sync.Mutex
 	srv     *http.Server
@@ -155,6 +202,8 @@ func startBoatLocalOAuthListener(
 					return
 				}
 				ss.BoatOAuthBusy.Set(false)
+				ss.boatOAuthEpochValid = false
+				ss.boatOAuthPinnedCall = nil
 				ss.BoatOAuthAuthURL.Set("")
 				st.PushToast(state.ToastError, "Boat sign-in failed", callErr.Error())
 			})
@@ -174,6 +223,8 @@ func startBoatLocalOAuthListener(
 				return
 			}
 			ss.BoatOAuthBusy.Set(false)
+			ss.boatOAuthEpochValid = false
+			ss.boatOAuthPinnedCall = nil
 			ss.BoatOAuthAuthURL.Set("")
 			hint := ident
 			if res.Login != "" && res.Email != "" {

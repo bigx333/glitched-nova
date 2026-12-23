@@ -76,6 +76,56 @@ func TestBoatLocalOAuthListenerPinsClientAndRejectsHubSwitch(t *testing.T) {
 	}
 }
 
+func TestPrepareBoatDesktopOAuthStartBindsCallbackForRemoteHubPKCE(t *testing.T) {
+	st := state.NewAppState(nil)
+	ss := newSettingsPageState()
+	ss.boatOAuthFlowID = 1
+
+	statusCalls := 0
+	pinnedPKCE := func(_ context.Context, method string, _ any, result any) error {
+		if method == protocol.MethodSandboxOAuthStatus {
+			statusCalls++
+			if dst, ok := result.(*protocol.SandboxOAuthStatusResult); ok {
+				*dst = protocol.SandboxOAuthStatusResult{
+					ProviderID:       protocol.SandboxProviderBoat,
+					ClientConfigured: true,
+				}
+			}
+		}
+		return nil
+	}
+
+	// Remote hub has BOAT_OAUTH_CLIENT_ID configured (ClientConfigured=true) and
+	// user leaves both ClientID and Email blank -> desktop must bind local loopback callback.
+	mode, email, redirectURI, ln, err := prepareBoatDesktopOAuthStart(
+		context.Background(), st, &ss, st.HubEpoch(), ss.boatOAuthFlowID, pinnedPKCE,
+		"", "", "old@boat.test", true,
+	)
+	if err != nil {
+		t.Fatalf("prepareBoatDesktopOAuthStart(PKCE): %v", err)
+	}
+	if ln != nil {
+		defer ln.stop()
+	}
+	if statusCalls != 1 || mode != "pkce" || email != "" || redirectURI == "" || ln == nil {
+		t.Fatalf("expected PKCE local callback for remote-hub client_id: statusCalls=%d mode=%q email=%q redirectURI=%q ln=%v", statusCalls, mode, email, redirectURI, ln != nil)
+	}
+
+	// When user provides an email (with no explicit client_id), clientless claim
+	// mode skips status lookup and binds no local loopback callback.
+	statusCalls = 0
+	mode2, email2, redirectURI2, ln2, err := prepareBoatDesktopOAuthStart(
+		context.Background(), st, &ss, st.HubEpoch(), ss.boatOAuthFlowID, pinnedPKCE,
+		"", "user@boat.test", "", true,
+	)
+	if err != nil {
+		t.Fatalf("prepareBoatDesktopOAuthStart(claim): %v", err)
+	}
+	if statusCalls != 0 || mode2 != "claim" || email2 != "user@boat.test" || redirectURI2 != "" || ln2 != nil {
+		t.Fatalf("expected clientless mode with no local callback: statusCalls=%d mode=%q email=%q redirectURI=%q ln=%v", statusCalls, mode2, email2, redirectURI2, ln2 != nil)
+	}
+}
+
 type innerRPCCounter struct {
 	mu    sync.Mutex
 	calls int

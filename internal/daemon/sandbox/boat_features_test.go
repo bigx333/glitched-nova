@@ -522,3 +522,568 @@ func TestBoatOAuthFlowRefreshRevokeAndSingleFlight(t *testing.T) {
 		t.Fatalf("expected tokens wiped on origin change, got %+v", stored)
 	}
 }
+
+func TestBoatClientlessClaimFlowRotationFallbackAndRevoke(t *testing.T) {
+	var (
+		claimPollCalls   atomic.Int32
+		jwtRefreshCalls  atomic.Int32
+		revokeHintSeen   atomic.Value
+		revokeTokenSeen  atomic.Value
+		disableSvcAuth   atomic.Bool
+		badVerifyOrigin  atomic.Bool
+		revokedAssertion atomic.Bool
+	)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/agent/identity":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch body["type"] {
+			case "service_auth":
+				if disableSvcAuth.Load() {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "service_auth_not_enabled"})
+					return
+				}
+				verURI := srv.URL + "/api/boat/agent/identity/claim?claim_attempt_token=att_1"
+				if badVerifyOrigin.Load() {
+					verURI = "https://evil.example/claim"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"claim_token": "clm_svc_1",
+					"claim": map[string]any{
+						"user_code":        "482910",
+						"verification_uri": verURI,
+						"expires_in":       300,
+						"interval":         1,
+					},
+				})
+			case "anonymous":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"claim_token": "clm_anon_2",
+				})
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/agent/identity/claim":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["claim_token"] != "clm_anon_2" || body["email"] == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user_code":        "777888",
+				"verification_uri": srv.URL + "/api/boat/agent/identity/claim?claim_attempt_token=att_anon",
+				"expires_in":       300,
+				"interval":         1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/oauth2/token":
+			_ = r.ParseForm()
+			switch r.Form.Get("grant_type") {
+			case boatGrantTypeClaim:
+				n := claimPollCalls.Add(1)
+				if n == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
+					return
+				}
+				if n == 2 {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "slow_down"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":       "boat_claim_tok_v1",
+					"token_type":         "Bearer",
+					"expires_in":         3600,
+					"scope":              "box.me box.limits box.write box.billing",
+					"identity_assertion": "eyJ_assertion_v1",
+					"assertion_expires":  time.Now().UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339),
+				})
+			case boatGrantTypeJWTBearer:
+				jwtRefreshCalls.Add(1)
+				if revokedAssertion.Load() {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+					return
+				}
+				if r.Form.Get("assertion") != "eyJ_assertion_v1" || !strings.HasSuffix(r.Form.Get("resource"), "/api/v1/") {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":       "boat_claim_tok_v2",
+					"token_type":         "Bearer",
+					"expires_in":         3600,
+					"scope":              "box.me box.limits box.write box.billing",
+					"identity_assertion": "eyJ_assertion_v2",
+					"assertion_expires":  time.Now().UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339),
+				})
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"user": map[string]any{"login": "boat-claim-user", "email": "claim@boat.test"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/oauth2/revoke":
+			_ = r.ParseForm()
+			revokeTokenSeen.Store(r.Form.Get("token"))
+			revokeHintSeen.Store(r.Form.Get("token_type_hint"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	secrets := NewSecretStoreWithOptions(SecretStoreOptions{
+		DataDir:         t.TempDir(),
+		DisableKeychain: true,
+		EnvLookup:       func(string) string { return "" },
+	})
+	mgr := NewBoatOAuthManager(secrets)
+	mgr.SetHTTPClient(srv.Client())
+	mgr.SetClaimPollInterval(15 * time.Millisecond)
+
+	// 1. Without email or client_id, StartFlow returns ErrBoatEmailRequired.
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{BaseURL: srv.URL + "/api/v1"}); !errors.Is(err, ErrBoatEmailRequired) {
+		t.Fatalf("expected ErrBoatEmailRequired, got %v", err)
+	}
+
+	// 2. Cross-origin verification_uri from untrusted response must be rejected.
+	badVerifyOrigin.Store(true)
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "claim@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	}); err == nil {
+		t.Fatal("expected cross-origin verification_uri to be rejected")
+	}
+	badVerifyOrigin.Store(false)
+
+	// 3. Full clientless service_auth flow: returns 6-digit code, polls pending -> slow_down -> connected.
+	changed := make(chan struct{}, 4)
+	mgr.SetOnChange(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	st, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "claim@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	})
+	if err != nil || !st.Pending || st.Mode != BoatOAuthModeClaim || st.UserCode != "482910" || st.VerificationURI == "" {
+		t.Fatalf("StartFlow(claim) mismatch: %+v err=%v", st, err)
+	}
+
+	select {
+	case <-changed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for claim poller to complete")
+	}
+	doneSt := mgr.Status()
+	if !doneSt.Connected || doneSt.Pending || doneSt.Login != "boat-claim-user" || doneSt.Email != "claim@boat.test" {
+		t.Fatalf("status after claim completion = %+v", doneSt)
+	}
+
+	// 4. Single-flight jwt-bearer rotation refreshes access_token and rotates identity_assertion.
+	stored, _ := secrets.Get(protocol.SandboxProviderBoat)
+	stored[CredTokenExpiresAt] = time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339Nano)
+	_ = secrets.Set(protocol.SandboxProviderBoat, stored)
+
+	var wg sync.WaitGroup
+	gotToks := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if fresh, ferr := mgr.EnsureFreshCreds(context.Background(), stored); ferr == nil {
+				gotToks[idx] = BoatBearerToken(fresh)
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, tok := range gotToks {
+		if tok != "boat_claim_tok_v2" {
+			t.Fatalf("caller %d got token %q, want boat_claim_tok_v2", i, tok)
+		}
+	}
+	if jwtRefreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 single-flight jwt-bearer refresh, got %d", jwtRefreshCalls.Load())
+	}
+	afterRot, _ := secrets.Get(protocol.SandboxProviderBoat)
+	if afterRot[CredIdentityAssertion] != "eyJ_assertion_v2" {
+		t.Fatalf("expected rotated identity_assertion eyJ_assertion_v2, got %q", afterRot[CredIdentityAssertion])
+	}
+
+	// 5. Disconnect revokes access_token with token_type_hint=access_token and wipes assertion.
+	if err := mgr.Disconnect(context.Background()); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if tok, _ := revokeTokenSeen.Load().(string); tok != "boat_claim_tok_v2" {
+		t.Fatalf("revoked token = %q, want boat_claim_tok_v2", tok)
+	}
+	if hint, _ := revokeHintSeen.Load().(string); hint != "access_token" {
+		t.Fatalf("revoke token_type_hint = %q, want access_token", hint)
+	}
+	if afterDisc, _ := secrets.Get(protocol.SandboxProviderBoat); afterDisc[CredIdentityAssertion] != "" || afterDisc[CredAccessToken] != "" {
+		t.Fatalf("expected credentials wiped on Disconnect, got %+v", afterDisc)
+	}
+
+	// 6. Revoked assertion (invalid_grant) marks connection revoked cleanly.
+	revokedAssertion.Store(true)
+	_ = secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:        "oauth",
+		CredAccessToken:       "boat_expired",
+		CredTokenExpiresAt:    time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
+		CredIdentityAssertion: "eyJ_assertion_v1",
+		CredBaseURL:           srv.URL + "/api/v1",
+	})
+	expCreds, _ := secrets.Get(protocol.SandboxProviderBoat)
+	if _, err := mgr.EnsureFreshCreds(context.Background(), expCreds); !errors.Is(err, ErrBoatOAuthRevoked) {
+		t.Fatalf("expected ErrBoatOAuthRevoked, got %v", err)
+	}
+	if stRev := secrets.Status(protocol.SandboxProviderBoat); stRev.Configured || !stRev.Revoked {
+		t.Fatalf("expected revoked status, got %+v", stRev)
+	}
+
+	// 7. service_auth_not_enabled falls back transparently to anonymous + /agent/identity/claim.
+	disableSvcAuth.Store(true)
+	claimPollCalls.Store(0)
+	anonSt, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "fallback@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	})
+	if err != nil || !anonSt.Pending || anonSt.UserCode != "777888" {
+		t.Fatalf("anonymous claim fallback mismatch: %+v err=%v", anonSt, err)
+	}
+	mgr.CancelFlow()
+}
+
+func TestBoatClaimReviewRegressions(t *testing.T) {
+	// S1 + S3 + S5 + S6 + S7 + S8 regression coverage.
+	var (
+		pollStep        atomic.Int32
+		blockProfile    atomic.Bool
+		profileStarted  = make(chan struct{}, 2)
+		releaseProfile  = make(chan struct{}, 2)
+		blockPoll       atomic.Bool
+		pollBlocked     = make(chan struct{}, 1)
+		failRevoke      atomic.Bool
+		revokeAttempts  atomic.Int32
+		refreshAttempts atomic.Int32
+	)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/agent/identity":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"claim_token":      "claim_reg_1",
+				"user_code":        "112233",
+				"verification_uri": srv.URL + "/api/boat/agent/identity/claim?claim_attempt_token=reg1",
+				"expires_in":       120,
+				"interval":         1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/oauth2/token":
+			_ = r.ParseForm()
+			switch r.Form.Get("grant_type") {
+			case boatGrantTypeClaim:
+				if blockPoll.Load() {
+					select {
+					case pollBlocked <- struct{}{}:
+					default:
+					}
+					<-r.Context().Done()
+					return
+				}
+				switch pollStep.Add(1) {
+				case 1:
+					w.WriteHeader(http.StatusTooManyRequests)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "rate_limited"})
+				case 2:
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable"})
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"access_token":       "boat_tok_reg",
+						"expires_in":         3600,
+						"identity_assertion": "eyJ_reg_1",
+						"assertion_expires":  time.Now().UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339),
+					})
+				}
+			case boatGrantTypeJWTBearer:
+				refreshAttempts.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/me":
+			if blockProfile.Load() {
+				select {
+				case profileStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseProfile:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": map[string]any{"login": "reg-user", "email": "reg@boat.test"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/boat/oauth2/revoke":
+			revokeAttempts.Add(1)
+			if failRevoke.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	secrets := NewSecretStore(t.TempDir())
+	reg := NewRegistry(secrets, NewBoatAdapter())
+	mgr := reg.BoatOAuth()
+	mgr.SetHTTPClient(srv.Client())
+	mgr.SetClaimPollInterval(10 * time.Millisecond)
+
+	// S7: HTTP 429 and 503 during claim polling back off & retry, then succeed.
+	changed := make(chan struct{}, 8)
+	mgr.SetOnChange(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "reg@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	}); err != nil {
+		t.Fatalf("StartFlow (429/503 retry): %v", err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for claim flow to recover after 429 and 503")
+	}
+	if !mgr.Status().Connected {
+		t.Fatalf("expected Connected after 429/503 retries, got %+v", mgr.Status())
+	}
+
+	// S5: Disconnect returns error and retains credentials when Boat revoke fails; retry succeeds.
+	failRevoke.Store(true)
+	if err := mgr.Disconnect(context.Background()); err == nil {
+		t.Fatal("expected Disconnect to fail when Boat revoke returns 502")
+	}
+	if st := secrets.Status(protocol.SandboxProviderBoat); !st.Configured {
+		t.Fatalf("expected credentials retained for retry after failed revoke, got %+v", st)
+	}
+	failRevoke.Store(false)
+	if err := mgr.Disconnect(context.Background()); err != nil {
+		t.Fatalf("expected Disconnect retry to succeed: %v", err)
+	}
+	if st := secrets.Status(protocol.SandboxProviderBoat); st.Configured {
+		t.Fatalf("expected credentials cleared after successful revoke, got %+v", st)
+	}
+
+	// S6: EnsureFreshCreds with stale expired snapshot after Disconnect returns ErrMissingCredentials
+	// and does NOT call Boat refresh or recreate a revoked record.
+	staleCreds := map[string]string{
+		CredAuthMethod:        "oauth",
+		CredAccessToken:       "boat_stale",
+		CredTokenExpiresAt:    time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
+		CredIdentityAssertion: "eyJ_stale",
+		CredBaseURL:           srv.URL + "/api/v1",
+	}
+	if _, err := mgr.EnsureFreshCreds(context.Background(), staleCreds); !errors.Is(err, ErrMissingCredentials) {
+		t.Fatalf("expected ErrMissingCredentials after Disconnect, got %v", err)
+	}
+	if refreshAttempts.Load() != 0 {
+		t.Fatalf("expected 0 refresh attempts after Disconnect, got %d", refreshAttempts.Load())
+	}
+	if st := secrets.Status(protocol.SandboxProviderBoat); st.Revoked || st.Configured {
+		t.Fatalf("expected clean store (not recreated revoked record), got %+v", st)
+	}
+
+	// S1: Changing Boat origin via SetCredentials cancels any pending claim flow.
+	pollStep.Store(0)
+	blockPoll.Store(true)
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "reg@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	}); err != nil {
+		t.Fatalf("StartFlow (origin cancel): %v", err)
+	}
+	if _, err := reg.SetCredentials(context.Background(), protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		BaseURL:    "https://other-origin.example/api/v1",
+	}); err != nil {
+		t.Fatalf("SetCredentials(origin change): %v", err)
+	}
+	if mgr.Status().Pending {
+		t.Fatal("expected pending claim cancelled when Boat origin changed")
+	}
+
+	// S1: Saving default-origin tokens must persist explicit DefaultBoatBaseURL, never inheriting a custom URL.
+	if err := mgr.saveOAuthCredentialsLocked(BoatOAuthTokens{
+		AccessToken: "tok_default_origin",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}, "", "", DefaultBoatBaseURL, "", "u", "u@boat.test"); err != nil {
+		t.Fatalf("saveOAuthCredentialsLocked: %v", err)
+	}
+	if saved, _ := secrets.Get(protocol.SandboxProviderBoat); saved[CredBaseURL] != DefaultBoatBaseURL {
+		t.Fatalf("expected explicit DefaultBoatBaseURL persisted, got %q", saved[CredBaseURL])
+	}
+	_ = secrets.Delete(protocol.SandboxProviderBoat)
+
+	// S3: CancelFlow during in-flight FetchProfile must prevent credentials from being saved.
+	blockPoll.Store(false)
+	blockProfile.Store(true)
+	pollStep.Store(2) // succeed immediately on first poll
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "reg@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	}); err != nil {
+		t.Fatalf("StartFlow (cancel during profile): %v", err)
+	}
+	select {
+	case <-profileStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for FetchProfile to start")
+	}
+	mgr.CancelFlow()
+	releaseProfile <- struct{}{}
+	time.Sleep(40 * time.Millisecond)
+	if st := secrets.Status(protocol.SandboxProviderBoat); st.Configured {
+		t.Fatalf("cancelled claim must not save credentials after CancelFlow, got %+v", st)
+	}
+
+	// S8: Signing in after revocation exposes OAuthPending=true & OAuthError="" separately from revoked Error,
+	// and publishes terminal OAuthError without being masked by the revoked Error.
+	_ = secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAuthMethod:   "oauth",
+		CredOAuthRevoked: "true",
+		CredBaseURL:      srv.URL + "/api/v1",
+	})
+	blockProfile.Store(false)
+	blockPoll.Store(true)
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Email:   "reg@boat.test",
+		BaseURL: srv.URL + "/api/v1",
+	}); err != nil {
+		t.Fatalf("StartFlow (after revoke): %v", err)
+	}
+	provs := reg.ListProviders(context.Background())
+	if len(provs) == 0 || !provs[0].Credentials.Revoked || !provs[0].Credentials.OAuthPending || provs[0].Credentials.OAuthError != "" {
+		t.Fatalf("expected Revoked=true, OAuthPending=true, OAuthError='' during sign-in; got %+v", provs)
+	}
+	mgr.CancelFlow()
+
+	// S7: Deadline expiry during an in-flight HTTP poll publishes expiry error and notifies change.
+	blockPoll.Store(true)
+	shortCancelCtx, shortCancel := context.WithCancel(context.Background())
+	shortFlow := &pendingBoatOAuthFlow{
+		gen:          99,
+		mode:         BoatOAuthModeClaim,
+		claimToken:   "claim_exp_inflight",
+		userCode:     "999000",
+		baseURL:      srv.URL + "/api/v1",
+		pollInterval: 10 * time.Millisecond,
+		expiresAt:    time.Now().UTC().Add(60 * time.Millisecond),
+		ctx:          shortCancelCtx,
+		cancel:       shortCancel,
+	}
+	mgr.flowMu.Lock()
+	mgr.flowGen = 99
+	mgr.pending = shortFlow
+	mgr.lastError = ""
+	mgr.lastErrorGen = 0
+	mgr.flowMu.Unlock()
+	for len(changed) > 0 {
+		<-changed
+	}
+	go mgr.pollClaimFlow(shortCancelCtx, 60*time.Millisecond, shortFlow)
+	select {
+	case <-pollBlocked:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for in-flight poll to enter HTTP handler")
+	}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected notifyChange when deadline expires during in-flight HTTP poll")
+	}
+	provsAfter := reg.ListProviders(context.Background())
+	if provsAfter[0].Credentials.OAuthPending || provsAfter[0].Credentials.OAuthFlowID != 99 || !strings.Contains(provsAfter[0].Credentials.OAuthError, "expired") {
+		t.Fatalf("expected terminal OAuthError with OAuthFlowID=99 (unmasked by revoked Error), got %+v", provsAfter[0].Credentials)
+	}
+
+	// S7: If PollClaimToken succeeds right before TTL expires during FetchProfile,
+	// already-redeemed tokens are still committed instead of silently dropped.
+	_ = secrets.Delete(protocol.SandboxProviderBoat)
+	blockPoll.Store(false)
+	pollStep.Store(2)
+	blockProfile.Store(true)
+	profCancelCtx, profCancel := context.WithCancel(context.Background())
+	profFlow := &pendingBoatOAuthFlow{
+		mode:         BoatOAuthModeClaim,
+		claimToken:   "claim_redeemed_before_ttl",
+		userCode:     "555444",
+		email:        "reg@boat.test",
+		baseURL:      srv.URL + "/api/v1",
+		pollInterval: 5 * time.Millisecond,
+		expiresAt:    time.Now().UTC().Add(35 * time.Millisecond),
+		ctx:          profCancelCtx,
+		cancel:       profCancel,
+	}
+	mgr.flowMu.Lock()
+	mgr.pending = profFlow
+	mgr.lastError = ""
+	mgr.flowMu.Unlock()
+	for len(changed) > 0 {
+		<-changed
+	}
+	go mgr.pollClaimFlow(profCancelCtx, 35*time.Millisecond, profFlow)
+	select {
+	case <-profileStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FetchProfile during TTL boundary test")
+	}
+	// Let the 35ms poll TTL expire while FetchProfile is still blocked.
+	time.Sleep(55 * time.Millisecond)
+	releaseProfile <- struct{}{}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected notifyChange when already-redeemed tokens commit after poll TTL")
+	}
+	if !mgr.Status().Connected {
+		t.Fatalf("expected redeemed tokens committed after poll TTL elapsed during FetchProfile, got %+v", mgr.Status())
+	}
+
+	// S2: Mode="claim" with blank email must NEVER silently switch to PKCE even when a client_id is stored.
+	_ = secrets.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredOAuthClientID: "boat_stored_client",
+		CredBaseURL:       srv.URL + "/api/v1",
+	})
+	if _, err := mgr.StartFlow(context.Background(), BoatOAuthStartOptions{
+		Mode:    BoatOAuthModeClaim,
+		BaseURL: srv.URL + "/api/v1",
+	}); !errors.Is(err, ErrBoatEmailRequired) {
+		t.Fatalf("expected Mode=claim with blank email to stay in claim mode (ErrBoatEmailRequired), got %v", err)
+	}
+}

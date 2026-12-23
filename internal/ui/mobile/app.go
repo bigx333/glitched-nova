@@ -203,6 +203,19 @@ type Shell struct {
 	HubTailscaleKeyOpen bool
 	HubTailscaleAPIKey  string
 
+	// Boat.dev clientless claim sign-in state (Machines tab).
+	BoatAuthOpen           bool
+	BoatAuthEmail          string
+	BoatAuthBusy           bool
+	BoatAuthUserCode       string
+	BoatAuthURL            string
+	BoatAuthError      string
+	boatAuthFlowID       uint64
+	boatAuthServerFlowID uint64
+	boatAuthEpoch        uint64
+	boatAuthEpochValid bool
+	boatAuthPinnedCall func(context.Context, string, any, any) error
+
 	// New sandbox sheet form state.
 	NewSandboxProvider protocol.SandboxProviderID
 	NewSandboxName     string
@@ -235,6 +248,7 @@ type Shell struct {
 	hubTokenSig          *ui.Signal[string]
 	hubNameSig           *ui.Signal[string]
 	hubTSKeySig          *ui.Signal[string]
+	boatAuthEmailSig     *ui.Signal[string]
 	remotePathSig        *ui.Signal[string]
 	remoteProjNameSig    *ui.Signal[string]
 	cloneURLSig          *ui.Signal[string]
@@ -442,6 +456,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.hubTSKeySig == nil {
 		s.hubTSKeySig = ui.NewSignal(s.HubTailscaleAPIKey)
 	}
+	if s.boatAuthEmailSig == nil {
+		s.boatAuthEmailSig = ui.NewSignal(s.BoatAuthEmail)
+	}
 	if s.remotePathSig == nil {
 		s.remotePathSig = ui.NewSignal(s.RemotePathInput)
 	}
@@ -571,6 +588,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.hubTokenSig, s.HubToken)
 	syncSig(s.hubNameSig, s.HubName)
 	syncSig(s.hubTSKeySig, s.HubTailscaleAPIKey)
+	syncSig(s.boatAuthEmailSig, s.BoatAuthEmail)
 	syncSig(s.remotePathSig, s.RemotePathInput)
 	syncSig(s.remoteProjNameSig, s.RemoteProjectName)
 	syncSig(s.cloneURLSig, s.CloneURLInput)
@@ -677,6 +695,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.hubTokenSig, &s.HubToken)
 	watchStr(s.hubNameSig, &s.HubName)
 	watchStr(s.hubTSKeySig, &s.HubTailscaleAPIKey)
+	watchStr(s.boatAuthEmailSig, &s.BoatAuthEmail)
 	watchStr(s.remotePathSig, &s.RemotePathInput)
 	watchStr(s.remoteProjNameSig, &s.RemoteProjectName)
 	watchStr(s.cloneURLSig, &s.CloneURLInput)
@@ -1873,18 +1892,25 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			return style.Of(attrs...)
 		})).
 		PassThrough(true)
+	type toastRenderKey struct {
+		id  string
+		pal theme.Palette
+	}
 	slot.Children(func() {
-		ui.DynamicOn(func() string {
+		ui.DynamicOn(func() toastRenderKey {
 			_ = st.Track(state.DomainToasts)
 			if len(st.Toasts) == 0 {
-				return ""
+				return toastRenderKey{}
 			}
-			return st.Toasts[len(st.Toasts)-1].ID
-		}, func(id string) {
-			if id == "" || len(st.Toasts) == 0 {
+			return toastRenderKey{
+				id:  st.Toasts[len(st.Toasts)-1].ID,
+				pal: theme.Current(),
+			}
+		}, func(k toastRenderKey) {
+			if k.id == "" || len(st.Toasts) == 0 {
 				return
 			}
-			p := theme.Current()
+			p := k.pal
 			latest := st.Toasts[len(st.Toasts)-1]
 			tone := theme.ToneAccent
 			switch latest.Kind {

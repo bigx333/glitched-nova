@@ -42,6 +42,7 @@ type mockMobileBackend struct {
 	providers         []protocol.ProviderInfo
 	hosts             []protocol.Host
 	sandboxes         []protocol.SandboxInstance
+	boatOAuthStartRes *protocol.SandboxOAuthStatusResult
 	captainCreateErr  error
 	createThreadErr   error
 	searchGHFunc      func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error)
@@ -76,6 +77,16 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		return copyJSON(protocol.SandboxListResult{Sandboxes: m.sandboxes}, result)
 	case protocol.MethodSandboxProviders:
 		return copyJSON(protocol.SandboxProvidersResult{}, result)
+	case protocol.MethodSandboxOAuthStart:
+		if m.boatOAuthStartRes != nil {
+			return copyJSON(m.boatOAuthStartRes, result)
+		}
+		return copyJSON(protocol.SandboxOAuthStatusResult{
+			ProviderID: protocol.SandboxProviderBoat,
+			Pending:    true,
+		}, result)
+	case protocol.MethodSandboxOAuthDisconnect:
+		return copyJSON(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxStop:
 		p, _ := params.(protocol.SandboxActionParams)
 		return copyJSON(protocol.SandboxInstance{
@@ -3729,6 +3740,175 @@ func TestMobileOnboardingAutoDiscoversTailscaleHubs(t *testing.T) {
 	}
 
 	// Light and Dark switches render cleanly without reactive warnings.
+	for _, dark := range []bool{false, true} {
+		tt.SetDark(dark)
+		tt.Frame()
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
+	be := &mockMobileBackend{
+		boatOAuthStartRes: &protocol.SandboxOAuthStatusResult{
+			ProviderID:      protocol.SandboxProviderBoat,
+			Pending:         true,
+			FlowID:          2,
+			Mode:            "claim",
+			VerificationURI: "https://boat.dev/api/boat/agent/identity/claim?claim_attempt_token=mob-1",
+			UserCode:        "482910",
+			IntervalSeconds: 2,
+		},
+	}
+
+	hub := state.HubProfileView{ID: "hub-1", Name: "Praetor", Kind: "remote", Address: "http://praetor.ts.net:28480"}
+	hubs := &mockMobileHubs{saved: []state.HubProfileView{hub}, activeID: hub.ID}
+	st := seededAppState(be, hubs)
+	st.ApplyHubProfiles(hubs.saved, hubs.activeID)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{
+			ID:        protocol.SandboxProviderBoat,
+			Name:      "boat.dev",
+			Available: true,
+		},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabMachines
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	if !tt.HasText("Connect boat.dev") {
+		t.Fatalf("expected Connect boat.dev row on Machines tab; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Connect boat.dev")
+	if !sh.BoatAuthOpen {
+		t.Fatal("expected Boat auth form expanded")
+	}
+
+	emailNode, ok := tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
+	if !ok {
+		t.Fatalf("expected Boat.dev email TextField; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: emailNode.Bounds.X + emailNode.Bounds.W/2, Y: emailNode.Bounds.Y + emailNode.Bounds.H/2})
+	tt.Type("user@boat.test")
+	tt.Frame()
+	if sh.BoatAuthEmail != "user@boat.test" {
+		t.Fatalf("expected BoatAuthEmail typed without focus drop, got %q", sh.BoatAuthEmail)
+	}
+
+	tapByLabel(t, tt, "Sign in with Boat")
+	be.mu.Lock()
+	var startParams *protocol.SandboxOAuthStartParams
+	for _, rc := range be.rpcCalls {
+		if rc.Method == protocol.MethodSandboxOAuthStart {
+			p := rc.Params.(protocol.SandboxOAuthStartParams)
+			startParams = &p
+		}
+	}
+	be.mu.Unlock()
+	if startParams == nil || startParams.Email != "user@boat.test" || startParams.ClientID != "" {
+		t.Fatalf("expected clientless sandbox.oauthStart with email, got %+v", startParams)
+	}
+	for _, want := range []string{"482 910", "Open link", "Copy code", "Waiting for approval…"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected pending mobile Boat UI text %q; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// S8: A stale OAuthError from an earlier attempt (OAuthFlowID=1 != FlowID=2)
+	// or a stored revoked error must not discard the active code card.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
+		Configured:   false,
+		Revoked:      true,
+		OAuthPending: false,
+		OAuthFlowID:  1,
+		OAuthError:   "previous attempt expired",
+		Error:        "Boat OAuth connection was revoked. Sign in again in Settings.",
+	}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if sh.BoatAuthUserCode != "482910" || !tt.HasText("Waiting for approval…") {
+		t.Fatalf("stale OAuthError from earlier flow must not discard mobile code; code=%q", sh.BoatAuthUserCode)
+	}
+
+	// R4-1: A newer flow ID (OAuthFlowID=3 > FlowID=2) supersedes this code and notifies the user.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
+		Configured:   false,
+		OAuthPending: false,
+		OAuthFlowID:  3,
+		OAuthError:   "expired",
+	}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if sh.BoatAuthUserCode != "" || !strings.Contains(sh.BoatAuthError, "newer Boat sign-in") {
+		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", sh.BoatAuthUserCode, sh.BoatAuthError)
+	}
+
+	// Restart on epoch 0, then verify hub switch from initial epoch 0 clears pending claim state.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tapByLabel(t, tt, "Sign in with Boat")
+	if sh.BoatAuthUserCode != "482910" {
+		t.Fatalf("expected pending mobile Boat code before hub switch, got %q", sh.BoatAuthUserCode)
+	}
+
+	// S4: Switching hubs from initial epoch 0 must clear pending claim state.
+	st.ResetForHubSwitch()
+	tt.Frame()
+	if sh.BoatAuthUserCode != "" {
+		t.Fatalf("expected hub switch from epoch 0 to clear pending mobile Boat code, got %q", sh.BoatAuthUserCode)
+	}
+
+	// Start again on new hub epoch and complete connection.
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Available: true}}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tapByLabel(t, tt, "Sign in with Boat")
+	if sh.BoatAuthUserCode != "482910" {
+		t.Fatalf("expected pending mobile Boat code after restart, got %q", sh.BoatAuthUserCode)
+	}
+
+	// Hub pushes TableSandboxes hint with connected Boat credentials.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
+		Configured:   true,
+		Source:       "oauth",
+		AuthMethod:   "oauth",
+		AccountEmail: "user@boat.test",
+		MaskedHint:   "user@boat.test",
+	}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if sh.BoatAuthUserCode != "" || sh.BoatAuthOpen {
+		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", sh.BoatAuthUserCode, sh.BoatAuthOpen)
+	}
+	if !tt.HasText("Connected as user@boat.test") {
+		t.Fatalf("expected connected boat.dev row; texts=%q", tt.Texts())
+	}
+
+	tapByLabel(t, tt, "Disconnect boat.dev")
+	be.mu.Lock()
+	disconnected := false
+	for _, rc := range be.rpcCalls {
+		if rc.Method == protocol.MethodSandboxOAuthDisconnect {
+			disconnected = true
+		}
+	}
+	be.mu.Unlock()
+	if !disconnected {
+		t.Fatal("expected sandbox.oauthDisconnect RPC call")
+	}
+
 	for _, dark := range []bool{false, true} {
 		tt.SetDark(dark)
 		tt.Frame()

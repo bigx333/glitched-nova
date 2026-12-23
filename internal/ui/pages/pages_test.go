@@ -66,6 +66,7 @@ type recordingBackend struct {
 	skillUpdateInfos  []protocol.SkillUpdateInfo
 	cliUpdates        []protocol.CLIUpdateStatus
 	tailscaleNoPair   bool
+	boatOAuthStartRes *protocol.SandboxOAuthStatusResult
 	daemonInfo        protocol.DaemonInfo
 	riftInstall       protocol.WorktreeInstallRiftResult
 	riftInstallErr    error
@@ -701,6 +702,16 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 				Branch: "main",
 			},
 		}, result)
+	case protocol.MethodSandboxOAuthStart:
+		if b.boatOAuthStartRes != nil {
+			return decodeInto(b.boatOAuthStartRes, result)
+		}
+		return decodeInto(protocol.SandboxOAuthStatusResult{
+			ProviderID: protocol.SandboxProviderBoat,
+			Pending:    true,
+		}, result)
+	case protocol.MethodSandboxOAuthDisconnect:
+		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxSnapshotCreate:
 		p, _ := params.(protocol.SandboxSnapshotCreateParams)
 		return decodeInto(protocol.SandboxSnapshot{
@@ -4618,6 +4629,15 @@ func TestSettingsAutoShowFloatingBrowserToggle(t *testing.T) {
 
 func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	bk := newRecordingBackend()
+	bk.boatOAuthStartRes = &protocol.SandboxOAuthStatusResult{
+		ProviderID:      protocol.SandboxProviderBoat,
+		Pending:         true,
+		FlowID:          2,
+		Mode:            "claim",
+		VerificationURI: "https://boat.dev/api/boat/agent/identity/claim?claim_attempt_token=tok-desktop",
+		UserCode:        "123456",
+		IntervalSeconds: 2,
+	}
 	st := seedPagesTestStateWithBackend(bk)
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{
@@ -4655,23 +4675,58 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	}, 1400, 2200)
 	tt.Frame()
 
-	// Expand boat.dev provider card -> OAuth sign-in section is visible and invokes sandbox.oauthStart.
+	// Expand boat.dev provider card -> clientless sign-in section is visible and invokes sandbox.oauthStart with email.
 	if err := tt.Click("Configure boat.dev"); err != nil {
 		t.Fatalf("click Configure boat.dev: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Sign in with Boat (OAuth2 + PKCE)") {
-		t.Fatalf("expected Boat OAuth section in expanded card; texts=%q", tt.Texts())
+	if !tt.HasText("Boat.dev account") || !tt.HasText("Sign in with Boat") {
+		t.Fatalf("expected Boat sign-in section in expanded card; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Save Key") || tt.HasText("Remove Key") {
-		t.Fatalf("Boat card should be OAuth-only without Save Key / Remove Key; texts=%q", tt.Texts())
+		t.Fatalf("Boat card should not show legacy Save Key / Remove Key; texts=%q", tt.Texts())
 	}
+	if err := tt.Click("Boat.dev email"); err != nil {
+		t.Fatalf("focus Boat.dev email: %v", err)
+	}
+	tt.Type("nova@boat.test")
+	tt.Frame()
 	if err := tt.Click("Sign in with Boat"); err != nil {
 		t.Fatalf("click Sign in with Boat: %v", err)
 	}
 	tt.Frame()
-	if !bk.hasCall(protocol.MethodSandboxOAuthStart) {
-		t.Fatalf("expected %s RPC call", protocol.MethodSandboxOAuthStart)
+	startCalls := bk.callsFor(protocol.MethodSandboxOAuthStart)
+	if len(startCalls) != 1 {
+		t.Fatalf("expected 1 %s RPC call, got %d", protocol.MethodSandboxOAuthStart, len(startCalls))
+	}
+	startParams := startCalls[0].Params.(protocol.SandboxOAuthStartParams)
+	if startParams.Email != "nova@boat.test" || startParams.ClientID != "" {
+		t.Fatalf("unexpected clientless start params: %+v", startParams)
+	}
+	for _, want := range []string{"123 456", "Open sign-in page", "Copy code", "Waiting for approval on boat.dev…"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected pending claim text %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Copy Boat code"); err != nil {
+		t.Fatalf("click Copy Boat code: %v", err)
+	}
+	tt.Frame()
+
+	// S8: A stale OAuthError from an earlier attempt (OAuthFlowID=1 != FlowID=2)
+	// or a stored revoked error during OAuthPending=true must NOT wipe the active code.
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
+		Configured:   false,
+		Revoked:      true,
+		OAuthPending: false,
+		OAuthFlowID:  1,
+		OAuthError:   "previous attempt expired",
+		Error:        "Boat OAuth connection was revoked. Sign in again in Settings.",
+	}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if pg.Settings.BoatOAuthUserCode.Peek() != "123456" || !tt.HasText("Waiting for approval on boat.dev…") {
+		t.Fatalf("stale OAuthError from earlier flow must not discard code; code=%q", pg.Settings.BoatOAuthUserCode.Peek())
 	}
 
 	// Desktop & Browser preview buttons on Boat sandbox rows invoke sandbox.streamUrl.
@@ -4693,7 +4748,7 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 		t.Fatalf("second stream call = %+v, want browser", streamCalls[1].Params)
 	}
 
-	// When connected via OAuth, shows Disconnect Boat button and invokes sandbox.oauthDisconnect.
+	// When connected via Boat, pending claim card clears and shows Disconnect Boat button.
 	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{
 		Configured:   true,
 		Source:       "oauth",
@@ -4704,6 +4759,9 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
+	if tt.HasText("Waiting for approval on boat.dev…") || pg.Settings.BoatOAuthUserCode.Peek() != "" {
+		t.Fatalf("expected pending claim card to clear once connected; code=%q texts=%q", pg.Settings.BoatOAuthUserCode.Peek(), tt.Texts())
+	}
 	if !tt.HasText("Disconnect Boat") {
 		t.Fatalf("expected Disconnect Boat button when OAuth connected; texts=%q", tt.Texts())
 	}
@@ -4713,5 +4771,10 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodSandboxOAuthDisconnect) {
 		t.Fatalf("expected %s RPC call", protocol.MethodSandboxOAuthDisconnect)
+	}
+
+	for _, dark := range []bool{true, false} {
+		tt.SetDark(dark)
+		tt.Frame()
 	}
 }

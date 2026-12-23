@@ -132,10 +132,17 @@ type settingsPageState struct {
 	SandboxDrafts           map[protocol.SandboxProviderID]*sandboxCredDraft
 	SandboxCredBusy         protocol.SandboxProviderID
 	BoatOAuthBusy           *ui.Signal[bool]
+	BoatOAuthEmail          *ui.Signal[string]
 	BoatOAuthClientID       *ui.Signal[string]
 	BoatOAuthAuthURL        *ui.Signal[string]
-	boatOAuthLocalListener  *boatLocalOAuthListener
-	boatOAuthFlowID         uint64
+	BoatOAuthUserCode      *ui.Signal[string]
+	BoatOAuthStatusErr     *ui.Signal[string]
+	boatOAuthLocalListener *boatLocalOAuthListener
+	boatOAuthFlowID        uint64
+	boatOAuthServerFlowID  uint64
+	boatOAuthEpoch         uint64
+	boatOAuthEpochValid    bool
+	boatOAuthPinnedCall    func(context.Context, string, any, any) error
 	SandboxStreamBusy       *ui.Signal[string]
 	ShowNewSandbox          *ui.Signal[bool]
 	ShowStoppedSandboxes    *ui.Signal[bool]
@@ -221,8 +228,11 @@ func newSettingsPageState() settingsPageState {
 		ExpandedSandboxProvider: ui.NewSignal(protocol.SandboxProviderID("")),
 		SandboxDrafts:           make(map[protocol.SandboxProviderID]*sandboxCredDraft),
 		BoatOAuthBusy:           ui.NewSignal(false),
+		BoatOAuthEmail:          ui.NewSignal(""),
 		BoatOAuthClientID:       ui.NewSignal(""),
 		BoatOAuthAuthURL:        ui.NewSignal(""),
+		BoatOAuthUserCode:       ui.NewSignal(""),
+		BoatOAuthStatusErr:      ui.NewSignal(""),
 		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),
 		ShowStoppedSandboxes:    ui.NewSignal(false),

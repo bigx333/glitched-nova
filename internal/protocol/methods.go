@@ -2011,6 +2011,8 @@ type SandboxStreamURLResult struct {
 
 type SandboxOAuthStartParams struct {
 	ProviderID   SandboxProviderID `json:"providerId,omitempty"`
+	Mode         string            `json:"mode,omitempty"` // "" (auto) | "claim" | "pkce"
+	Email        string            `json:"email,omitempty"`
 	ClientID     string            `json:"clientId,omitempty"`
 	ClientSecret string            `json:"clientSecret,omitempty"`
 	BaseURL      string            `json:"baseUrl,omitempty"`
@@ -2040,7 +2042,13 @@ type SandboxOAuthStatusResult struct {
 	Connected        bool              `json:"connected"`
 	Revoked          bool              `json:"revoked,omitempty"`
 	Pending          bool              `json:"pending,omitempty"`
+	FlowID           uint64            `json:"flowId,omitempty"`
+	Mode             string            `json:"mode,omitempty"` // "claim" | "pkce"
 	AuthURL          string            `json:"authUrl,omitempty"`
+	VerificationURI  string            `json:"verificationUri,omitempty"`
+	UserCode         string            `json:"userCode,omitempty"`
+	CodeExpiresAt    *time.Time        `json:"codeExpiresAt,omitempty"`
+	IntervalSeconds  int               `json:"intervalSeconds,omitempty"`
 	RedirectURI      string            `json:"redirectUri,omitempty"`
 	Login            string            `json:"login,omitempty"`
 	Email            string            `json:"email,omitempty"`

@@ -1816,6 +1816,9 @@ type SandboxCredentialStatus struct {
 	AccountLogin string     `json:"accountLogin,omitempty"`
 	AccountEmail string     `json:"accountEmail,omitempty"`
 	Revoked      bool       `json:"revoked,omitempty"`
+	OAuthPending bool       `json:"oauthPending,omitempty"`
+	OAuthError   string     `json:"oauthError,omitempty"`
+	OAuthFlowID  uint64     `json:"oauthFlowId,omitempty"`
 	MaskedHint   string     `json:"maskedHint,omitempty"`
 	BaseURL      string     `json:"baseUrl,omitempty"`
 	Valid        *bool      `json:"valid,omitempty"`
