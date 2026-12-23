@@ -232,7 +232,7 @@ func CommandPalette(st *state.AppState) {
 							}
 							isSel := func() bool { return clampedIdx.Get() == i }
 							fgFn := func() s.Color {
-								cur := theme.Current()
+								cur := pal.Get()
 								if isSel() {
 									return cur.Text
 								}
@@ -249,7 +249,7 @@ func CommandPalette(st *state.AppState) {
 									s.Gap(10),
 									s.NoShrink(true),
 									s.Background(func() s.Color {
-										cur := theme.Current()
+										cur := pal.Get()
 										if isSel() {
 											return cur.Active
 										}
@@ -390,7 +390,7 @@ func resultColor(category string, p theme.Palette) s.Color {
 	case "Needs you":
 		return p.WarningInk
 	case "Issues":
-		return p.Progress
+		return p.Tint(p.Progress).Ink
 	case "Pull requests":
 		return p.SuccessInk
 	case "Threads", "Navigation":

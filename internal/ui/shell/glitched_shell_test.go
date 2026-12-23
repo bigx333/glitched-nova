@@ -694,3 +694,74 @@ func TestSidebarSettingsAndDisplayOptions(t *testing.T) {
 		t.Fatalf("expected Light / Dark / System mode searchable under Appearance; texts=%q", tt.Texts())
 	}
 }
+
+func TestAppTopBarLiveThemeSwitch(t *testing.T) {
+	st := seedTestState()
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	// Measure max text luminance inside the top-bar "Issues" heading rect.
+	titlePeakLum := func() float64 {
+		t.Helper()
+		im := tt.Image()
+		var rect ui.Rect
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleText && a.Name == "Issues" && a.Bounds.X > 260 && a.Bounds.Y >= 40 && a.Bounds.Y < 90 {
+				rect = a.Bounds
+				break
+			}
+		}
+		if rect.W == 0 {
+			t.Fatal("could not find AppTopBar Issues heading")
+		}
+		b := im.Bounds()
+		var minL, maxL float64 = 255, 0
+		for y := max(int(rect.Y), b.Min.Y); y < min(int(rect.Y+rect.H), b.Max.Y); y++ {
+			for x := max(int(rect.X), b.Min.X); x < min(int(rect.X+rect.W), b.Max.X); x++ {
+				off := im.PixOffset(x, y)
+				l := 0.2126*float64(im.Pix[off]) + 0.7152*float64(im.Pix[off+1]) + 0.0722*float64(im.Pix[off+2])
+				if l < minL {
+					minL = l
+				}
+				if l > maxL {
+					maxL = l
+				}
+			}
+		}
+		return maxL - minL
+	}
+
+	// Start in Light mode (dark text on light panel) -> strong luminance contrast.
+	st.SetThemeMode("light")
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("light mode AppTopBar heading contrast too low (lum span %.1f)", got)
+	}
+
+	// Explicit switch to Dark mode (deferred c.Post applyTheme) must repaint AppTopBar with light text.
+	st.SetThemeMode("dark")
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("dark mode AppTopBar heading stayed stuck in light-mode ink (lum span %.1f)", got)
+	}
+
+	// System Light/Dark switch under "system" mode must also repaint AppTopBar live.
+	st.SetThemeMode("system")
+	tt.SetDark(false)
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("system light switch left AppTopBar heading unreadable (lum span %.1f)", got)
+	}
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("system dark switch left AppTopBar heading unreadable (lum span %.1f)", got)
+	}
+	assertReactiveClean(t, tt)
+}

@@ -23,7 +23,7 @@ func RatioMeter(first, second, segments int, a, b Tone) ui.Element {
 		el.Repaint()
 	})
 	return el.Draw(func(pt *ui.Painter, r ui.Rect) {
-		p := Current()
+		p := PaletteFromContext(c)
 		left, right := p.Tone(a).Solid, p.Tone(b).Solid
 		if b == ToneNeutral {
 			right = p.TextMuted.Alpha(0.24)

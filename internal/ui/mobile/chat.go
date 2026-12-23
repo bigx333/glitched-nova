@@ -258,17 +258,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 								renderThinkingRow()
 							})
 						}, func() {
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								_ = s.track()
-								var th *protocol.Thread
-								if threadID != "" {
-									if found, ok := st.FindThread(threadID); ok {
-										th = found
-									}
-								}
-								renderChatEmpty(st, s, theme.Current(), th)
-							})
+							renderChatEmpty(st, s, threadID)
 						})
 					})
 			})
@@ -634,29 +624,35 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 	}).Key("mobile-setup-card-" + pl.ID)
 }
 
-func renderChatEmpty(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread) {
-	hostID := s.DraftHostID
-	projID := s.DraftProjectID
-	if th != nil {
-		if th.HostID != "" {
-			hostID = th.HostID
+func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
+	subtitleFn := func() string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		hostID := s.DraftHostID
+		projID := s.DraftProjectID
+		if threadID != "" {
+			if th, ok := st.FindThread(threadID); ok {
+				if th.HostID != "" {
+					hostID = th.HostID
+				}
+				if th.ProjectID != "" {
+					projID = th.ProjectID
+				}
+			}
 		}
-		if th.ProjectID != "" {
-			projID = th.ProjectID
+		hostLabel := st.HostDisplayName(hostID)
+		projLabel := projectNameByID(st, projID)
+		if projLabel != "" {
+			return projLabel + " · " + hostLabel
 		}
-	}
-	hostLabel := st.HostDisplayName(hostID)
-	projLabel := projectNameByID(st, projID)
-	subtitle := "Running on " + hostLabel
-	if projLabel != "" {
-		subtitle = projLabel + " · " + hostLabel
+		return "Running on " + hostLabel
 	}
 	ui.Column().Key("mobile-chat-empty").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(38, 0, 24, 0), mygostyle.Gap(8)).
 		Children(func() {
 			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(136), mygostyle.NoShrink(true))
-			Label(LargeTitle, "What should we build?", p.Text).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
-			Label(Body, subtitle, p.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
+			Label(LargeTitle, "What should we build?", mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
+			LabelBind(Body, subtitleFn, mygostyle.Palette.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
 		})
 }
 

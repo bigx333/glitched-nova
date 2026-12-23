@@ -845,7 +845,7 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 			Style(style.Grow(1), style.MinWidth(0), style.Basis(0), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Overflow(style.Clip)).
 			Children(func() {
 				// File header bar
-				ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.PageBarHeight), style.Wrap(true), style.NoShrink(true), style.Padding(0, theme.Space12), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Background(func() style.Color { return pal.Get().Panel }), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.PageBarHeight), style.Wrap(true), style.Padding(0, theme.Space12), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Background(func() style.Color { return pal.Get().Panel }), style.NoShrink(true)).Children(func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Height(theme.RowHeight), style.MinWidth(0), style.Shrink(1)).Children(func() {
 						theme.Icon("doc.text", theme.IconControl, style.Palette.TextMuted)
 						theme.Mono.Apply(ui.Text(ds.SelectedPath.Get)).Tooltip(ds.SelectedPath.Get).

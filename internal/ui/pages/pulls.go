@@ -634,15 +634,17 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 			if narrow {
 				theme.Label(theme.Readout, code, s.Palette.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
 			}
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
-				ui.DynamicOn(func() s.Color { return pal.Get().Info }, func(c s.Color) {
-					hues := make([]s.Color, len(item.Labels))
-					for i := range hues {
-						hues[i] = c
-					}
-					dotChips(item.Labels, hues)
+			if !narrow || len(item.Labels) > 0 {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
+					ui.DynamicOn(func() s.Color { return pal.Get().Info }, func(c s.Color) {
+						hues := make([]s.Color, len(item.Labels))
+						for i := range hues {
+							hues[i] = c
+						}
+						dotChips(item.Labels, hues)
+					})
 				})
-			})
+			}
 			if narrow {
 				recordMeta(item.RepoFullName + " · " + item.HeadBranch + " → " + item.BaseBranch)
 				ui.Spacer()
@@ -654,31 +656,45 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 					theme.Small.Apply(ui.Text("→ "+item.BaseBranch)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true), s.MaxWidth(colWhere/2)).Tooltip(item.BaseBranch)
 				})
 			}
-			ui.Row().Style(s.Width(colPriority), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
-				if len(item.Checks) == 0 {
-					return
+			if !narrow || len(item.Checks) > 0 {
+				attrs := []s.Attr{s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6), s.NoShrink(true)}
+				if !narrow {
+					attrs = append(attrs, s.Width(colPriority))
 				}
-				passed, failed := summarizeChecks(item.Checks)
-				if failed > 0 {
-					theme.TonalChip(theme.ToneDanger, fmt.Sprintf("%d failed", failed))
-					return
-				}
-				ui.DynamicOn(func() s.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c s.Color) {
-					theme.Icon("checkmark", 12, c)
+				ui.Row().Style(attrs...).Children(func() {
+					if len(item.Checks) == 0 {
+						return
+					}
+					passed, failed := summarizeChecks(item.Checks)
+					if failed > 0 {
+						theme.TonalChip(theme.ToneDanger, fmt.Sprintf("%d failed", failed))
+						return
+					}
+					ui.DynamicOn(func() s.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c s.Color) {
+						theme.Icon("checkmark", 12, c)
+					})
+					theme.Tabular(theme.Readout.Apply(ui.Textf("%d/%d", passed, len(item.Checks)))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
 				})
-				theme.Tabular(theme.Readout.Apply(ui.Textf("%d/%d", passed, len(item.Checks)))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
-			})
-			ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-				if item.Additions > 0 || item.Deletions > 0 {
-					diffStat(item.Additions, item.Deletions)
+			}
+			if !narrow || item.Additions > 0 || item.Deletions > 0 {
+				attrs := []s.Attr{s.Justify(s.End), s.NoShrink(true)}
+				if !narrow {
+					attrs = append(attrs, s.Width(colDiff))
 				}
-			})
+				ui.Row().Style(attrs...).Children(func() {
+					if item.Additions > 0 || item.Deletions > 0 {
+						diffStat(item.Additions, item.Deletions)
+					}
+				})
+			}
 			author := ""
 			if item.Author != "" {
 				author = "@" + item.Author
 			}
 			if narrow {
-				recordMeta(author).Style(s.MaxWidth(colAssignee), s.NoShrink(true))
+				if author != "" {
+					recordMeta(author).Style(s.MaxWidth(colAssignee))
+				}
 			} else {
 				cell(theme.Small, author, s.Palette.TextMuted, colAssignee)
 				dateCell(item.UpdatedAt)

@@ -311,6 +311,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		Style(
 			style.Padding(0, theme.Space8),
 			style.Gap(theme.Space6),
+			style.NoShrink(false),
 			style.Shrink(1),
 			style.MinWidth(46),
 			style.Dynamic(func() style.Attr {

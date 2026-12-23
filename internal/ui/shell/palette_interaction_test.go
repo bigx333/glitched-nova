@@ -53,6 +53,7 @@ func TestPaletteSelectionFollowsKeyboard(t *testing.T) {
 	}
 	tt.Type("kind:issue")
 	assertVisible()
+	assertReactiveClean(t, tt)
 }
 
 func TestPaletteFiltersFocusAndReplace(t *testing.T) {
@@ -86,4 +87,5 @@ func TestPaletteFiltersFocusAndReplace(t *testing.T) {
 	check("> New")
 	click("Toggle actions")
 	check("New")
+	assertReactiveClean(t, tt)
 }

@@ -99,7 +99,7 @@ const (
 	Caption                     // 12 / 500 / +0.3: section labels, tab bar labels, tags
 	NavTitle                    // 17 / 600 / -0.2: nav bar title, empty-state title
 	SheetTitle                  // 20 / 600 / -0.3: sheet and takeover titles
-	LargeTitle                  // 28 / 600 / -0.5: onboarding hero, "What should we build?"
+	LargeTitle                  // 28 / 600 / -0.9: onboarding hero, "What should we build?"
 	Mono                        // 13.5 monospace: code, paths, commands
 	Prose                       // 16 / 400 / line height 1.5: chat messages
 )

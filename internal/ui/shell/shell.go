@@ -321,15 +321,20 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func(
 			return st.ActiveRoute().Kind != state.RouteThread
 		}, func() {
 			// Keep the command button mounted across unrelated backend updates.
+			c := ui.Current()
 			type header struct {
 				route            state.Route
 				title, shortcut  string
-				theme            uint64
+				pal              theme.Palette
 				active, projects int
 			}
 			ui.DynamicOn(func() header {
 				st.Track(state.DomainNav, state.DomainData)
-				h := header{route: st.ActiveRoute(), theme: st.Track(state.DomainTheme), shortcut: shortcutLabel(st, "commandMenu.toggle")}
+				h := header{
+					route:    st.ActiveRoute(),
+					pal:      theme.PaletteFromContext(c),
+					shortcut: shortcutLabel(st, "commandMenu.toggle"),
+				}
 				if tab := st.ActiveTab(); tab != nil {
 					h.title = tab.Title
 				}

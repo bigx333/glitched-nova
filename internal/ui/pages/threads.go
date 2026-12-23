@@ -113,7 +113,7 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 					Key("th-grouping").
 					Label("Group threads")
 				pageSearch("th-search", ts.Search, &ts.SearchEl, "Search threads by title, code, branch...", 288).Style(s.MaxWidth(func() float32 {
-					if root.Size().Get().Width < 760 {
+					if w := root.Size().Get().Width; w > 0 && w < 760 {
 						return 220
 					}
 					return 288

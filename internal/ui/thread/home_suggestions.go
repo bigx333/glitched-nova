@@ -228,14 +228,14 @@ func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
 					theme.Icon(icon, 12, style.Palette.TextMuted)
 					theme.Label(theme.Small, meta, style.Palette.TextMuted).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 				})
-				ui.Row().Style(style.Width(82), style.Justify(style.End), style.Gap(theme.Space6)).Children(func() {
+				ui.Row().Style(style.Width(82), style.Justify(style.End), style.Gap(theme.Space6), style.NoShrink(true), style.Overflow(style.Clip)).Children(func() {
 					if ds := th.DiffStat; ds != nil && (ds.Additions != 0 || ds.Deletions != 0) {
 						theme.Readout.Apply(ui.Text(fmt.Sprintf("+%d", ds.Additions))).Style(style.TextColor(func() style.Color { return theme.Current().DiffAdd }), style.SingleLine(true))
 						theme.Readout.Apply(ui.Text(fmt.Sprintf("−%d", ds.Deletions))).Style(style.TextColor(func() style.Color { return theme.Current().DiffDel }), style.SingleLine(true))
 					}
 				})
 				theme.Label(theme.Readout, state.FormatRelativeAgo(now, homeThreadActivity(th)), style.Palette.TextMuted).
-					Style(style.Width(70), style.TextAlign(style.End), style.SingleLine(true))
+					Style(style.Width(70), style.TextAlign(style.End), style.SingleLine(true), style.NoShrink(true))
 			})
 		}
 	})
@@ -373,10 +373,10 @@ func renderHomeSetup(steps []homeSetupStep) {
 						style.NoShrink(true), style.Background(tint.Soft),
 					).Children(func() { theme.Icon(icon, theme.IconRow, tint.Ink) })
 				})
-				theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.Width(148), style.SingleLine(true))
+				theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.Width(148), style.SingleLine(true), style.NoShrink(true))
 				theme.Label(theme.Small, step.Hint, style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Shrink(1))
 				if step.Done {
-					theme.Label(theme.Readout, "Done", style.Palette.TextMuted)
+					theme.Label(theme.Readout, "Done", style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
 				} else {
 					theme.Icon("chevron.right", 12, style.Palette.TextMuted)
 				}

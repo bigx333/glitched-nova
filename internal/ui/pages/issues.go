@@ -901,8 +901,7 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 						moveIssueToState(st, dropped.IssueID, stDef.ID, stDef.Name)
 					})
 
-				// A light wash marks the destination while dragging. It follows
-				// the state chosen by the user, including custom workflow colours.
+				// A light top wash tints each lane using the workflow state's color.
 				col.Draw(func(pt *ui.Painter, r ui.Rect) {
 					hue := stateColor(pal.Peek(), stDef)
 					pt.FillGradient(r, ui.LinearGradient{Angle: 180, From: hue.Alpha(0.095), To: hue.Alpha(0), End: min(1, 148/max(1, r.H))}, theme.CardRadius)

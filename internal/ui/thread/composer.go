@@ -1704,11 +1704,11 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				}
 				return w > 0 && w < 504
 			})
-			toolbar.Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Dynamic(func() style.Attr {
+			toolbar.Style(style.Width(style.Fill), style.Dynamic(func() style.Attr {
 				if stacked.Get() {
-					return style.Of(style.Direction(style.Vertical), style.Align(style.End), style.Gap(theme.Space4))
+					return style.Of(style.Padding(theme.Space6, 0, theme.Space8, 0), style.Direction(style.Vertical), style.Align(style.End), style.Gap(theme.Space4))
 				}
-				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
+				return style.Of(style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
 			})).Children(func() {
 				// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
 				// The clip keeps a Space8 inset on both sides so the model
@@ -1727,7 +1727,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				})
 
 				// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true), style.Dynamic(func() style.Attr {
+					if stacked.Get() {
+						return style.Padding(0, theme.Space8, 0, theme.Space8)
+					}
+					return style.Attr{}
+				})).Children(func() {
 					if !opts.IsHome && opts.ThreadID != "" {
 						renderContextMeter(st, cs, opts.ThreadID, opts.OnCompact)
 					}

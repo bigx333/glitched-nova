@@ -650,11 +650,15 @@ func renderThreadActionHeader(
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
 				if st != nil {
 					ui.DynamicOn(func() protocol.ThreadStatus {
-						st.Track(state.DomainThreads)
-						if th, ok := st.FindThread(threadID); ok {
-							return th.Status
+						st.Track(state.DomainThreads, state.DomainMessages)
+						th, ok := st.FindThread(threadID)
+						if !ok {
+							return ""
 						}
-						return ""
+						if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(threadID)) > 0 {
+							return protocol.ThreadStatusWaiting
+						}
+						return th.Status
 					}, func(status protocol.ThreadStatus) {
 						switch status {
 						case protocol.ThreadStatusWaiting:
@@ -2695,14 +2699,14 @@ func renderActivityCluster(
 					hovered := ui.NewSignal(false)
 					fgFn := func() mygostyle.Color {
 						p := pFn()
-						if hovered.Get() {
-							return p.TextSecondary
-						}
 						if runningCount > 0 {
 							return p.AccentInk
 						}
 						if failedCount > 0 {
 							return p.DangerInk
+						}
+						if hovered.Get() {
+							return p.TextSecondary
 						}
 						return p.TextMuted
 					}
@@ -2715,11 +2719,15 @@ func renderActivityCluster(
 							mygostyle.Gap(theme.Space6),
 							mygostyle.Cursor(mygostyle.CursorPointer),
 							mygostyle.Background(func() mygostyle.Color {
-								if hovered.Get() {
-									return pFn().Hover
-								}
+								p := pFn()
 								if runningCount > 0 {
-									return pFn().AccentSoft
+									if hovered.Get() {
+										return p.Active
+									}
+									return p.AccentSoft
+								}
+								if hovered.Get() {
+									return p.Hover
 								}
 								return mygostyle.Transparent
 							}),

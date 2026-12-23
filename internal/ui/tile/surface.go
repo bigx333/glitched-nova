@@ -680,7 +680,7 @@ func renderPaneTab(
 
 	ui.Watch(isSelected.Get, func(sel, _ bool) {
 		if sel {
-			tabEl.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			tabEl.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
 		}
 	})
 
