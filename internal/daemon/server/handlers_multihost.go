@@ -2837,7 +2837,7 @@ func (s *Server) resolveDriveVolumeHost(ctx context.Context, volumeID string) st
 		return ""
 	}
 	if s.drive != nil {
-		if _, err := s.drive.GetVolume(volumeID); err == nil {
+		if _, err := s.drive.GetVolume(ctx, volumeID); err == nil {
 			return ""
 		}
 	}

@@ -249,6 +249,7 @@ const (
 	MethodAutomationCancelRun = "automation.cancelRun"
 
 	// drive.*
+	MethodDriveSyncMount     = "drive.syncMount"
 	MethodDriveVolumeList    = "drive.volumeList"
 	MethodDriveVolumeCreate  = "drive.volumeCreate"
 	MethodDriveTree          = "drive.tree"
@@ -357,6 +358,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodMemoryGet:         true,
 	MethodMemorySave:        true,
 	MethodMemoryForget:      true,
+	MethodDriveSyncMount:    true,
 	MethodDriveVolumeList:   true,
 	MethodDriveVolumeCreate: true,
 	MethodDriveTree:         true,
@@ -1535,6 +1537,19 @@ type AutomationRunsResult struct {
 }
 
 // --- drive.* ---
+
+type DriveSyncMountParams struct {
+	ThreadID string `json:"threadId"`
+	// inspect (default), mount (pull), flush (push), or sync (push then pull).
+	Action string `json:"action,omitempty"`
+}
+
+type DriveSyncMountResult struct {
+	Path     string             `json:"path,omitempty"`
+	Mounted  bool               `json:"mounted"`
+	Scopes   []DriveVolumeScope `json:"scopes,omitempty"`
+	Warnings []string           `json:"warnings,omitempty"`
+}
 
 type DriveVolumeListParams struct {
 	Scope   DriveVolumeScope `json:"scope,omitempty"`

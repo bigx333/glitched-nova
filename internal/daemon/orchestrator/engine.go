@@ -117,15 +117,16 @@ func (kl *KeyedLock) Lock(key string) func() {
 // durable EffectWorker lanes, provider session lifecycles, crash recovery, and
 // realtime publication to EventPubSub and CommandOutputHub.
 type Engine struct {
-	store     *store.Store
-	registry  *provider.Registry
-	git       *git.Runner
-	snapshots *git.SnapshotManager
-	worktrees *git.WorktreeManager
-	fs        *workspace.FS
-	drive     *workspace.DriveStore
-	memory    *workspace.MemoryStore
-	skills    *workspace.SkillStore
+	store      *store.Store
+	registry   *provider.Registry
+	git        *git.Runner
+	snapshots  *git.SnapshotManager
+	worktrees  *git.WorktreeManager
+	fs         *workspace.FS
+	drive      *workspace.VersionedDrive
+	driveLocks *KeyedLock
+	memory     *workspace.MemoryStore
+	skills     *workspace.SkillStore
 
 	poolRouterMu sync.RWMutex
 	poolRouter   AccountPoolRouter
@@ -346,7 +347,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		snapshots:          cfg.Snapshots,
 		worktrees:          cfg.Worktrees,
 		fs:                 cfg.FS,
-		drive:              cfg.Drive,
+		drive:              workspace.NewVersionedDrive(cfg.Store, cfg.Drive),
 		memory:             cfg.Memory,
 		skills:             cfg.Skills,
 		hub:                cfg.Hub,
@@ -357,6 +358,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		followUpWindow:     defaultFollowUpWindow,
 		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
+		driveLocks:         NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
 		lanes:              make(map[string]chan struct{}),
@@ -2392,6 +2394,12 @@ func (e *Engine) dispatchTurnToSession(
 		e.finishFollowUp(as, false)
 	}
 
+	if !alreadyRetried {
+		if _, err := e.MountForThread(ctx, thread); err != nil {
+			log.Printf("orchestrator: mount Drive for thread %s: %v", thread.ID, err)
+		}
+	}
+
 	now := e.nowFn()
 	as.mu.Lock()
 	// A provider turn start handled since the take above belongs to this turn.
@@ -3925,7 +3933,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 	// Reopen a snoozed thread before UpdateRunStatus publishes it idle, so
 	// observers never see an idle thread that is still snoozed.
-	thread, _ := e.store.GetThread(ctx, as.threadID)
+	thread, _ := e.store.GetThread(context.WithoutCancel(ctx), as.threadID)
+	e.flushTurnDrive(ctx, thread, runID)
 	superseded := thread.ActiveRunID != "" && thread.ActiveRunID != runID
 	if !superseded && (thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil) {
 		open := protocol.DispositionOpen
@@ -5138,7 +5147,7 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 		seenVol[volumeID] = true
 		volumeIDs = append(volumeIDs, volumeID)
 	}
-	if vols, err := e.drive.ListVolumes(protocol.DriveScopeCaptain, captainID); err == nil {
+	if vols, err := e.drive.ListVolumes(ctx, protocol.DriveScopeCaptain, captainID); err == nil {
 		for _, v := range vols {
 			if v.ID != "" && !seenVol[v.ID] {
 				seenVol[v.ID] = true
@@ -5156,7 +5165,7 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 			if loaded[doc.path] || (isCrew && !doc.forCrew) {
 				continue
 			}
-			fc, err := e.drive.Read(vid, doc.path, 0)
+			fc, err := e.drive.Read(ctx, vid, doc.path, 0)
 			if err != nil {
 				continue
 			}
@@ -5354,6 +5363,9 @@ func (e *Engine) formatSystemPrompt(
 ) string {
 	var parts []string
 	parts = append(parts, formatNovaBasePrompt(thread))
+	if mount := e.drivePrompt(ctx, thread); mount != "" {
+		parts = append(parts, mount)
+	}
 
 	if thread.Kind == protocol.ThreadKindCaptain {
 		parts = append(parts, formatCaptainRolePrompt(thread, prefs))

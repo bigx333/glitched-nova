@@ -173,7 +173,7 @@ type Server struct {
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
-	drive         *workspace.DriveStore
+	drive         *workspace.VersionedDrive
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost
 	importer      *provider.Importer
@@ -459,7 +459,7 @@ func New(cfg Config) (*Server, error) {
 		ports:                    portScanner,
 		skills:                   skillStore,
 		skillRegistry:            skillReg,
-		drive:                    driveStore,
+		drive:                    workspace.NewVersionedDrive(st, driveStore),
 		memory:                   memStore,
 		mcp:                      mcpHost,
 		importer:                 importer,

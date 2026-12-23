@@ -202,6 +202,10 @@ func fetchDriveFile(st *state.AppState, ds *drivePageState, volID, relPath strin
 		}
 		ds.Contents[volID][relPath] = fc.Content
 		if ds.SelectedVolID.Peek() == volID && ds.SelectedPath.Peek() == relPath {
+			// A realtime refresh can finish after the user has started typing.
+			if ds.LoadedVolID == volID && ds.LoadedPath == relPath && ds.EditorState != nil && ds.EditorState.Buffer != nil && ds.EditorState.Buffer.Modified() {
+				return
+			}
 			ds.LoadedPath = ""
 		}
 		ds.readRev.Set(ds.readRev.Peek() + 1)
@@ -407,6 +411,69 @@ func driveVolumeByID(st *state.AppState, volID string) (protocol.DriveVolume, bo
 	return protocol.DriveVolume{}, false
 }
 
+func renderDriveMount(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette]) {
+	type target struct{ id, worktree, project string }
+	mountPath := ui.NewSignal("")
+	busy := ui.NewSignal(false)
+	var generation int
+	ui.OnCleanup(func() { generation++ })
+	request := func(threadID, action string) {
+		generation++
+		token := generation
+		busy.Set(true)
+		var res protocol.DriveSyncMountResult
+		runRPC(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, protocol.MethodDriveSyncMount, protocol.DriveSyncMountParams{ThreadID: threadID, Action: action}, &res)
+		}, func(err error) {
+			if token != generation {
+				return
+			}
+			busy.Set(false)
+			if err == nil {
+				mountPath.Set(res.Path)
+			}
+			if action == "inspect" {
+				return
+			}
+			if err != nil {
+				st.PushToast(state.ToastError, "Drive sync failed", err.Error())
+				return
+			}
+			if len(res.Warnings) > 0 {
+				st.PushToast(state.ToastWarning, "Drive sync incomplete", res.Warnings[0])
+			} else if res.Mounted {
+				st.PushToast(state.ToastSuccess, "Drive synced", res.Path)
+			}
+			fetchDriveVolume(st, ds, activeVolID.Peek(), true)
+		})
+	}
+	ui.Watch(func() target {
+		st.Track(state.DomainNav, state.DomainThreads, state.DomainConnection)
+		if th, ok := st.FindThread(st.LastThreadID); ok && th != nil {
+			return target{th.ID, th.WorktreePath, th.ProjectID}
+		}
+		return target{}
+	}, func(t, _ target) {
+		generation++
+		mountPath.Set("")
+		if t.id != "" {
+			request(t.id, "inspect")
+		}
+	})
+	ui.Show(func() bool { return mountPath.Get() != "" }, func() {
+		ui.Row().Key("drv-mount").Style(style.Width(style.Fill), style.Align(style.Center), style.NoShrink(true),
+			style.Padding(theme.Space4, theme.Space12), style.Gap(theme.Space8),
+			style.Background(func() style.Color { return pal.Get().Panel })).Children(func() {
+			theme.Small.Apply(ui.Text("Mount path")).Style(style.NoShrink(true), style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+			theme.Mono.Apply(ui.Text(mountPath.Get)).Key("drv-mount-path").Tooltip(mountPath.Get).Style(
+				style.TextColor(func() style.Color { return pal.Get().Text }), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+			theme.Button("drv-sync-now", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "arrow.triangle.2.circlepath", Label: "Sync now"}).
+				Disabled(busy.Get).OnClick(func() { request(st.LastThreadID, "sync") })
+		})
+		hairlineH()
+	})
+}
+
 func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal *ui.Memo[theme.Palette]) {
 	activeVolID := ui.NewMemo(func() string {
 		st.Track(state.DomainData)
@@ -427,6 +494,42 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 		st.Track(state.DomainData)
 		return volumesForScope(st.DriveVolumes, ds.ScopeFilter.Get())
 	}, slices.Equal)
+
+	// Realtime hints refresh the volume list. Invalidate cached files on a
+	// version change, preserving an editor buffer with unsaved local changes.
+	type revision struct {
+		id      string
+		version int
+	}
+	ui.Watch(func() revision {
+		st.Track(state.DomainData)
+		vol, _ := driveVolumeByID(st, activeVolID.Get())
+		return revision{vol.ID, vol.CurrentVersion}
+	}, func(now, prev revision) {
+		if now.id == "" || !ds.TreeFetched[now.id] || now.version == 0 {
+			return
+		}
+		// Hints may have arrived while another page or volume was visible.
+		if now.id != prev.id {
+			if versions, ok := ds.Versions[now.id]; !ok || slices.ContainsFunc(versions, func(v protocol.DriveVersion) bool {
+				return v.Version >= now.version
+			}) {
+				return
+			}
+		} else if now.version <= prev.version {
+			return
+		}
+		fetchDriveVolume(st, ds, now.id, true)
+		for k := range ds.ReadFetched {
+			if strings.HasPrefix(k, now.id+"\x00") {
+				delete(ds.ReadFetched, k)
+			}
+		}
+		if ds.EditorState != nil && ds.EditorState.Buffer != nil && ds.EditorState.Buffer.Modified() {
+			return
+		}
+		fetchDriveFile(st, ds, now.id, ds.SelectedPath.Peek(), true)
+	})
 
 	// Scope switcher toolbar
 	pageToolbar("drive-toolbar", pal, func() {
@@ -527,6 +630,8 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 		})
 	})
 	hairlineH()
+
+	renderDriveMount(st, ds, activeVolID, pal)
 
 	ui.Show(func() bool { return activeVolID.Get() != "" }, func() {
 		// Volume selector strip if multiple volumes exist in scope

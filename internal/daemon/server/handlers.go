@@ -351,6 +351,9 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		return s.handleAutomationRPC(ctx, req)
 
 	// --- 20. drive.* ---
+	case protocol.MethodDriveSyncMount:
+		return s.handleDriveSyncMount(ctx, req)
+
 	case protocol.MethodDriveVolumeList,
 		protocol.MethodDriveVolumeCreate,
 		protocol.MethodDriveTree,

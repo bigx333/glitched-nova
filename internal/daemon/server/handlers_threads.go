@@ -3306,7 +3306,7 @@ func (s *Server) ensureCaptainDriveVolume(ctx context.Context, captain protocol.
 	if s.drive == nil || strings.TrimSpace(captain.ID) == "" {
 		return protocol.DriveVolume{}, nil
 	}
-	vols, err := s.drive.ListVolumes(protocol.DriveScopeCaptain, captain.ID)
+	vols, err := s.drive.ListVolumes(ctx, protocol.DriveScopeCaptain, captain.ID)
 	if err != nil {
 		return protocol.DriveVolume{}, err
 	}
@@ -3314,7 +3314,7 @@ func (s *Server) ensureCaptainDriveVolume(ctx context.Context, captain protocol.
 		return vols[0], nil
 	}
 	name := firstString(strings.TrimSpace(captain.Title), "Captain") + " Drive"
-	vol, err := s.drive.CreateVolume(protocol.DriveScopeCaptain, captain.ID, name)
+	vol, err := s.drive.CreateVolume(ctx, protocol.DriveScopeCaptain, captain.ID, name)
 	if err != nil {
 		return protocol.DriveVolume{}, err
 	}

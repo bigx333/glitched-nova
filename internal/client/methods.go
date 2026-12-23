@@ -1334,6 +1334,14 @@ func (c *Client) AutomationCancelRun(ctx context.Context, runID string) (*protoc
 
 // --- 20. drive.* ---
 
+func (c *Client) DriveSyncMount(ctx context.Context, p protocol.DriveSyncMountParams) (*protocol.DriveSyncMountResult, error) {
+	var out protocol.DriveSyncMountResult
+	if err := c.Call(ctx, protocol.MethodDriveSyncMount, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) DriveVolumeList(ctx context.Context, p protocol.DriveVolumeListParams) (*protocol.DriveVolumeListResult, error) {
 	var out protocol.DriveVolumeListResult
 	if err := c.Call(ctx, protocol.MethodDriveVolumeList, p, &out); err != nil {

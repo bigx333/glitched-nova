@@ -277,9 +277,10 @@ type AppState struct {
 	WindWakeSeq     uint64
 
 	// Window Tabs & History
-	Tabs        []Tab
-	ActiveTabID string
-	ClosedTabs  []Tab
+	Tabs         []Tab
+	ActiveTabID  string
+	LastThreadID string // thread context for pages such as Drive
+	ClosedTabs   []Tab
 
 	// Left Sidebar
 	Sidebar SidebarState
