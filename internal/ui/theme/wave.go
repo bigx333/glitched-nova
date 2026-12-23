@@ -82,15 +82,11 @@ type wave struct {
 
 // Wave draws the New thread surface. The sample mesh is shared by the
 // accelerated and software renderers. Input is observed, never intercepted.
-func Wave(key string, edits func() string, working func() bool) ui.Element {
+func Wave(key string, edits func() string, _ func() bool) ui.Element {
 	c := ui.Current()
 	el := ui.Box().Key(key)
 	w := &wave{wake: c.Now()}
-	active := c.WindowActive()
-	running := ui.NewMemo(func() bool { return working != nil && working() })
 	ui.Effect(func() {
-		_ = active.Get()
-		_ = running.Get()
 		_ = c.Theme()
 		_ = c.Preferences().ReduceMotion
 		el.Repaint()
@@ -113,24 +109,20 @@ func Wave(key string, edits func() string, working func() bool) ui.Element {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		w.paint(pt, r, active.Peek(), running.Peek())
+		w.paint(pt, r)
 	})
 }
 
-func (w *wave) paint(pt *ui.Painter, r ui.Rect, active, working bool) {
+func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 	now := pt.Now()
 	dt := min(max(now.Sub(w.last).Seconds(), 0), 0.06)
 	w.last = now
 	elapsed := float32(now.Sub(w.wake).Seconds())
-	energy := 1 - fxSmoothstep(8, 14, elapsed)
 	age, wake := w.edit.at(now)
-	if working {
-		energy = 1
-	}
 	if pt.ReduceMotion() {
 		w.phase, w.pressure, wake = 0, 0, 0
-	} else if active {
-		w.phase += dt * float64(energy) * 0.58
+	} else {
+		w.phase += dt * 0.58
 		want := float32(0)
 		if w.over {
 			want = 1
@@ -141,7 +133,7 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect, active, working bool) {
 		w.pointer.Y += (w.target.Y - w.pointer.Y) * ease
 		if (w.pressure > 0.003 && w.pressure < 0.997) || age < 1 || (w.over && elapsed < 0.6) {
 			pt.AnimationFrameRate(60)
-		} else if energy > 0 {
+		} else {
 			pt.AnimationFrameRate(30)
 		}
 	}

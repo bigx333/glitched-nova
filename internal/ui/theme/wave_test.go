@@ -37,3 +37,19 @@ func TestWaveReducedMotion(t *testing.T) {
 		t.Fatal("wave moved in response to pointer or editing with reduced motion")
 	}
 }
+
+func TestWaveContinuesPastIdle(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ApplyTheme(true, s.Color{})
+		Wave("wave", nil, nil).Style(s.Width(s.Fill), s.Height(s.Fill))
+	}, 320, 110)
+
+	// Advance well past the previous 14s idle cutoff without any interaction.
+	tt.Advance(20 * time.Second)
+	afterIdle := append([]byte(nil), tt.Image().Pix...)
+	tt.Advance(500 * time.Millisecond)
+	later := tt.Image().Pix
+	if string(afterIdle) == string(later) {
+		t.Fatal("wave stopped animating while idle instead of continuing")
+	}
+}
