@@ -78,17 +78,17 @@ type chatViewState struct {
 	UserMarkdown      state.UserMarkdownCache
 	// MarkdownDark and MarkdownColors record the appearance and custom colors
 	// MarkdownOpts were made with; MarkdownRev counts changes that remake views.
-	MarkdownDark      bool
-	MarkdownColors    theme.Overrides
-	MarkdownRev       *ui.Signal[int]
-	NotifPreviews     state.PlainPreviewCache
-	HistoryLoaded     bool
-	HistoryLoading    bool
-	HistoryHasMore    *ui.Signal[bool]
-	HistoryError      string
-	HistoryRetryAfter time.Time
-	HistoryFailures   int
-	OlderLoading      *ui.Signal[bool]
+	MarkdownDark       bool
+	MarkdownColors     theme.Overrides
+	MarkdownRev        *ui.Signal[int]
+	NotifPreviews      state.PlainPreviewCache
+	HistoryLoaded      bool
+	HistoryLoading     bool
+	HistoryHasMore     *ui.Signal[bool]
+	HistoryError       string
+	HistoryRetryAfter  time.Time
+	HistoryFailures    int
+	OlderLoading       *ui.Signal[bool]
 	TocOpen            *ui.Signal[bool]
 	TocTab             *ui.Signal[string]
 	TocScrolledTo      string
@@ -448,7 +448,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					}).
 						FollowEnd().
 						FollowAnimation(ui.Smooth)
-					list.Key("chat-list-" + threadID).
+					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
@@ -503,7 +503,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(14), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).
 							PassThrough(true)
 						pillWrap.Children(func() {
-							pill := ui.ButtonBase().Key("scroll-end-pill-"+threadID).
+							pill := ui.ButtonBase().Key("scroll-end-pill-" + threadID).
 								Label("Scroll to latest")
 							theme.PopoverSurface(pill, ui.Untrack(pFn))
 							pill.Style(
@@ -648,6 +648,28 @@ func renderThreadActionHeader(
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(theme.HeaderHeight), mygostyle.Padding(0, theme.Space8, 0, theme.Space16), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8), mygostyle.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
+				if st != nil {
+					ui.DynamicOn(func() protocol.ThreadStatus {
+						st.Track(state.DomainThreads, state.DomainMessages)
+						th, ok := st.FindThread(threadID)
+						if !ok {
+							return ""
+						}
+						if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(threadID)) > 0 {
+							return protocol.ThreadStatusWaiting
+						}
+						return th.Status
+					}, func(status protocol.ThreadStatus) {
+						switch status {
+						case protocol.ThreadStatusWaiting:
+							theme.Lamp(mygostyle.Palette.Warning).Tooltip("Waiting for you")
+						case protocol.ThreadStatusError:
+							theme.Lamp(mygostyle.Palette.Danger).Tooltip("Run failed")
+						case protocol.ThreadStatusWorking:
+							theme.Activity(16, true)
+						}
+					})
+				}
 				renderThreadHeaderTitle(st, threadID, titleFn)
 				ui.Show(inPlanModeFn, func() {
 					theme.TonalChip(theme.ToneInfo, "Plan mode")
@@ -790,8 +812,8 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 		}
 	}
 	if !isCaptain {
-		theme.Title.Apply(ui.Text(titleFn)).
-			Style(mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
+		theme.Title.Apply(ui.Text(titleFn)).Tooltip(titleFn).
+			Style(mygostyle.MinWidth(0), mygostyle.Shrink(1), mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
 		return
 	}
 	isEditingFn := func() bool {
@@ -813,7 +835,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 			},
 			OnCancel: func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceHeader) },
 		}).
-			Key("chat-hdr-rename-"+threadID).
+			Key("chat-hdr-rename-" + threadID).
 			Style(mygostyle.MaxWidth(420)).
 			OnChange(func() {
 				st.Rename.Draft = draftSig.Peek()
@@ -1479,7 +1501,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 		return threadPaletteCtx(c, st)
 	}
 
-	card := ui.Column().Key("setup-progress-card-" + threadID).
+	card := ui.Column().Key("setup-progress-card-"+threadID).
 		Style(
 			mygostyle.Width(mygostyle.Fill),
 			mygostyle.Padding(theme.Space12, theme.Space16),
@@ -1544,7 +1566,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 						theme.Icon("exclamationmark.triangle", theme.IconRow, p.DangerInk).Style(mygostyle.NoShrink(true))
 						theme.Label(theme.Title, title, p.DangerInk).Style(mygostyle.SingleLine(true))
 					} else {
-						theme.Spinner(theme.IconControl, p.AccentInk)
+						theme.Activity(16, true)
 						theme.Label(theme.Title, title, p.Text).Style(mygostyle.SingleLine(true))
 					}
 				})
@@ -1581,10 +1603,10 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 
 			// Ordered setup steps.
 			if len(pl.Steps) > 0 {
-				ui.Column().Key("setup-steps-" + threadID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
+				ui.Column().Key("setup-steps-"+threadID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
 					for _, step := range pl.Steps {
 						s := step
-						ui.Row().Key("setup-step-" + threadID + "-" + s.Key).
+						ui.Row().Key("setup-step-"+threadID+"-"+s.Key).
 							Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Start), mygostyle.Gap(theme.Space8)).
 							Children(func() {
 								ui.Row().Style(mygostyle.Width(theme.IconRow+2), mygostyle.Height(theme.IconRow+2), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
@@ -1694,12 +1716,12 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 		return "✦ Captain initialized · Show instructions ▸"
 	}
 
-	ui.Column().Key("cap-boot-" + key).
+	ui.Column().Key("cap-boot-"+key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).Children(func() {
 				hovered := ui.NewSignal(false)
-				pill := ui.ButtonBase().Key("cap-boot-toggle-" + key).
+				pill := ui.ButtonBase().Key("cap-boot-toggle-"+key).
 					Style(
 						mygostyle.Height(theme.SizeCompact.Height()),
 						mygostyle.Padding(0, theme.Space8),
@@ -1861,14 +1883,20 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 			}, func() {
 				// Card bubble capped at 77% width, its bottom-right corner tucked
 				// toward the speaker's side.
-				ui.Column().Key("umsg-bubble-" + msgID).
+				ui.Column().Key("umsg-bubble-"+msgID).
 					Style(
 						mygostyle.MaxWidth(mygostyle.Percent(77)),
 						mygostyle.Padding(theme.Space8, theme.Space16),
 						mygostyle.Gap(theme.Space6),
-						mygostyle.Background(func() mygostyle.Color { return pFn().Card }),
+						mygostyle.Background(func() mygostyle.Color {
+							p := pFn()
+							return p.Card.Mix(p.Accent, 0.094)
+						}),
 						mygostyle.BorderWidth(theme.HairlineWidth),
-						mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
+						mygostyle.BorderColor(func() mygostyle.Color {
+							p := pFn()
+							return p.Border.Mix(p.Accent.Alpha(0.38), 0.55)
+						}),
 						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
 					).
 					Children(func() {
@@ -2006,7 +2034,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 				})
 
 				// Right-aligned strip below the bubble: actions, versions, time.
-				ui.Row().Key("umsg-actions-" + msgID).
+				ui.Row().Key("umsg-actions-"+msgID).
 					Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).
 					Children(func() {
 						ui.Show(func() bool {
@@ -2081,7 +2109,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						})
 
 						if !initMsg.CreatedAt.IsZero() {
-							theme.Tabular(theme.Small.Apply(ui.Text(initMsg.CreatedAt.Format("15:04")))).
+							theme.Tabular(theme.Readout.Apply(ui.Text(initMsg.CreatedAt.Format("15:04")))).
 								Style(
 									mygostyle.TextColor(func() mygostyle.Color { return pFn().TextFaint }),
 									mygostyle.Padding(0, theme.Space6),
@@ -2515,16 +2543,16 @@ func renderAgentMessage(
 					p := pFn()
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
 						if m.Status == "streaming" {
-							theme.ThinkingDots(8, p.AccentInk)
+							theme.Activity(14, true)
 						}
 						if m.Status == "aborted" {
 							theme.TonalChip(theme.ToneWarning, "Stopped")
 						}
 						if m.ModelID != "" {
-							theme.Label(theme.Small, modelDisplayName(st, "", m.ModelID), p.TextFaint).Style(mygostyle.SingleLine(true))
+							theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))
 						}
 						if m.Usage != nil && m.Usage.TotalTokens > 0 {
-							theme.Tabular(theme.Label(theme.Small, formatCompactTokens(m.Usage.TotalTokens)+" tok", p.TextFaint)).Style(mygostyle.SingleLine(true))
+							theme.Tabular(theme.Label(theme.Readout, formatCompactTokens(m.Usage.TotalTokens)+" tok", p.TextMuted)).Style(mygostyle.SingleLine(true))
 						}
 					})
 				})
@@ -2569,12 +2597,12 @@ func renderThinking(key string, textFn func() string, open *ui.Signal[bool], pFn
 		hovered := ui.NewSignal(false)
 		fgFn := func() mygostyle.Color {
 			p := pFn()
-			if hovered.Get() {
-				return p.TextSecondary
+			if isOpen() || hovered.Get() {
+				return p.AccentInk
 			}
 			return p.TextMuted
 		}
-		hdr := ui.ButtonBase().Key(key + "-toggle").
+		hdr := ui.ButtonBase().Key(key+"-toggle").
 			Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Height(theme.SizeCompact.Height()), mygostyle.Padding(0, theme.Space6, 0, 0), mygostyle.Gap(theme.Space4), mygostyle.Align(mygostyle.Center), mygostyle.Radius(theme.ControlRadius), mygostyle.Cursor(mygostyle.CursorPointer)).
 			Label("Thinking").
 			Expanded(isOpen).
@@ -2592,14 +2620,14 @@ func renderThinking(key string, textFn func() string, open *ui.Signal[bool], pFn
 				}
 				theme.Icon(chev, 10, fgFn())
 			})
-			theme.Small.Apply(ui.Text("Thinking")).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
+			theme.SmallStrong.Apply(ui.Text("Thinking")).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
 		})
 		ui.Show(isOpen, func() {
 			ui.Column().
 				Style(
 					mygostyle.Width(mygostyle.Fill),
 					mygostyle.Padding(theme.Space2, 0, theme.Space2, theme.Space12),
-					mygostyle.BorderColor(func() mygostyle.Color { return pFn().Border }),
+					mygostyle.BorderColor(func() mygostyle.Color { return pFn().Accent.Alpha(0.42) }),
 					mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 				).
 				Children(func() {
@@ -2662,11 +2690,21 @@ func renderActivityCluster(
 		Children(func() {
 			// A quiet centered summary that discloses the actions.
 			ui.Row().Key(clusterKey+"-line").
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center)).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
 				Children(func() {
+					rule := func() {
+						ui.Box().Style(mygostyle.Height(theme.HairlineWidth), mygostyle.Grow(1), mygostyle.Background(func() mygostyle.Color { return pFn().BorderSubtle }))
+					}
+					rule()
 					hovered := ui.NewSignal(false)
 					fgFn := func() mygostyle.Color {
 						p := pFn()
+						if runningCount > 0 {
+							return p.AccentInk
+						}
+						if failedCount > 0 {
+							return p.DangerInk
+						}
 						if hovered.Get() {
 							return p.TextSecondary
 						}
@@ -2681,8 +2719,15 @@ func renderActivityCluster(
 							mygostyle.Gap(theme.Space6),
 							mygostyle.Cursor(mygostyle.CursorPointer),
 							mygostyle.Background(func() mygostyle.Color {
+								p := pFn()
+								if runningCount > 0 {
+									if hovered.Get() {
+										return p.Active
+									}
+									return p.AccentSoft
+								}
 								if hovered.Get() {
-									return pFn().Hover
+									return p.Hover
 								}
 								return mygostyle.Transparent
 							}),
@@ -2701,14 +2746,14 @@ func renderActivityCluster(
 							p := pFn()
 							switch {
 							case runningCount > 0:
-								theme.Spinner(12, p.AccentInk)
+								theme.Icon("terminal", 12, p.AccentInk)
 							case failedCount > 0:
 								theme.Icon("exclamationmark.triangle", 12, p.DangerInk)
 							default:
-								theme.Icon("checkmark", 12, fgFn())
+								theme.Icon("checkmark", 12, p.SuccessInk)
 							}
 						})
-						theme.Tabular(theme.Small.Apply(ui.Text(summary))).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
+						theme.Tabular(theme.Readout.Apply(ui.Text(summary))).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
 						ui.Dynamic(func() {
 							chev := "chevron.right"
 							if isOpen() {
@@ -2717,6 +2762,7 @@ func renderActivityCluster(
 							theme.Icon(chev, 10, pFn().TextFaint)
 						})
 					})
+					rule()
 				})
 
 			ui.Show(isOpen, func() {

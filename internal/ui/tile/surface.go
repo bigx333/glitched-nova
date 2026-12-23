@@ -207,7 +207,7 @@ func renderSplitNode(
 
 	splitEl.Children(func() {
 		// First pane
-		ui.Box().Key("split-a-"+nodeID).
+		ui.Box().Key("split-a-" + nodeID).
 			Style(paneAttrs(ratio.Get)...).
 			Children(func() {
 				renderChildSlot(st, threadID, nodeID, true, pal, draggingTab, render)
@@ -235,7 +235,7 @@ func renderSplitNode(
 		})
 
 		// Second pane
-		ui.Box().Key("split-b-"+nodeID).
+		ui.Box().Key("split-b-" + nodeID).
 			Style(paneAttrs(func() float32 { return 1 - ratio.Get() })...).
 			Children(func() {
 				renderChildSlot(st, threadID, nodeID, false, pal, draggingTab, render)
@@ -455,7 +455,7 @@ func renderLeaf(
 			// Draggable tabs in the window tab strip's language: the selected
 			// tab of the active pane is raised and in Text, the rest are flat
 			// and muted, and close shows on hover and on the selected tab.
-			tabRow := ui.ScrollView().Key("tabs-" + leafID).
+			tabRow := ui.ScrollView().Key("tabs-"+leafID).
 				Style(
 					s.Direction(s.Horizontal),
 					s.Overflow(s.ScrollX),
@@ -636,6 +636,7 @@ func renderPaneTab(
 			s.Align(s.Center),
 			s.Gap(theme.Space6),
 			s.Radius(theme.ControlRadius),
+			s.BorderWidth(theme.HairlineWidth),
 			s.NoShrink(true),
 			theme.HoverFade,
 			ui.LiveOpacity(func() float32 {
@@ -649,19 +650,18 @@ func renderPaneTab(
 				switch {
 				case isSelected.Get() && activePane.Get():
 					return s.Of(
-						s.Background(p.SurfaceElevated),
-						s.BorderWidth(theme.HairlineWidth),
-						s.BorderColor(p.Hairline),
+						s.Background(p.Active),
+						s.BorderColor(p.Accent.Alpha(0.28)),
 					)
 				case isSelected.Get(), tabHovered.Get():
 					return s.Of(
 						s.Background(p.Hover),
-						s.BorderWidth(0),
+						s.BorderColor(s.Transparent),
 					)
 				default:
 					return s.Of(
 						s.Background(s.Transparent),
-						s.BorderWidth(0),
+						s.BorderColor(s.Transparent),
 					)
 				}
 			}),
@@ -677,6 +677,12 @@ func renderPaneTab(
 		OnClick(func() {
 			st.FocusPaneTab(threadID, leafID, t.ID)
 		})
+
+	ui.Watch(isSelected.Get, func(sel, _ bool) {
+		if sel {
+			tabEl.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
+	})
 
 	closeTab := func() {
 		st.ClosePaneTab(threadID, leafID, t.ID)
@@ -706,7 +712,12 @@ func renderPaneTab(
 		if iconName == "" {
 			_, iconName = state.PaneKindMeta(t.Kind)
 		}
-		ui.DynamicOn(fgMemo.Get, func(fg s.Color) {
+		ui.DynamicOn(func() s.Color {
+			if isSelected.Get() {
+				return pal.Get().AccentInk
+			}
+			return fgMemo.Get()
+		}, func(fg s.Color) {
 			theme.Icon(iconName, theme.IconControl, fg)
 		})
 		theme.Label(theme.SmallStrong, t.Title, s.Color{}).
@@ -741,7 +752,7 @@ func renderPaneTab(
 					}),
 					theme.HoverFade,
 				).
-				Label("Close "+t.Title).
+				Label("Close " + t.Title).
 				OnHover(func(in bool) {
 					closeHovered.Set(in)
 				}).

@@ -88,9 +88,9 @@ func SectionLabel(spec SectionLabelSpec) ui.Element {
 			if spec.Dot.A > 0 {
 				Dot(spec.Dot)
 			}
-			Caption.Apply(ui.Text(spec.Title)).Style(s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true))
+			SmallStrong.Apply(ui.Text(spec.Title)).Style(s.TextColor(func() s.Color { return Current().TextSecondary }), s.SingleLine(true))
 			if spec.Count != "" {
-				Tabular(Caption.Apply(ui.Text(spec.Count))).Style(s.TextColor(func() s.Color { return Current().TextFaint }), s.SingleLine(true))
+				Tabular(Readout.Apply(ui.Text(spec.Count))).Style(s.TextColor(func() s.Color { return Current().TextFaint }), s.SingleLine(true))
 			}
 			if spec.Trailing != nil {
 				ui.Box().Style(s.Grow(1))

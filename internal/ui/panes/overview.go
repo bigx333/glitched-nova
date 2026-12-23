@@ -184,7 +184,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 	}
 	root.Children(func() {
 		paneToolbar("ov-bar-"+key, func() {
-			theme.Label(theme.SmallStrong, "Workspace Overview", style.Color{}).Style(style.Padding(0, theme.Space4), style.SingleLine(true))
+			theme.Label(theme.BodyStrong, "Workspace Overview", style.Palette.Text).Style(style.Padding(0, theme.Space4), style.SingleLine(true))
 			ui.Spacer()
 			paneIconButton("ov-act-files-"+key, "folder", "Files", false).OnClick(open(state.PaneFiles, "Files"))
 			paneIconButton("ov-act-diffs-"+key, "doc.on.doc", "Diffs", false).OnClick(open(state.PaneDiffs, "Diffs"))
@@ -202,8 +202,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					th, _ := st.FindThread(threadID)
 					if th != nil {
-						renderOverviewSummaryCard(st, th, key)
-						theme.Divider()
+						renderOverviewSummaryCard(st, th, key, open(state.PaneDiffs, "Diffs"))
 					}
 				})
 				m.renderOverviewTodos(st, threadID, os, key)
@@ -246,59 +245,79 @@ func overviewRow(key string, indent float32) ui.Element {
 	return theme.ListRow(key, theme.ListRowSpec{}).Style(style.Padding(0, theme.Space8, 0, theme.Space8+indent))
 }
 
-func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key string) {
-	ui.Column().Key("ov-summary-"+key).
-		Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Gap(theme.Space8)).
-		Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-				title := th.Title
-				if title == "" {
-					title = "Untitled Thread"
-				}
-				theme.Label(theme.Title, title, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
-				theme.TonalChip(threadStatusTone(th.Status), string(th.Status))
-			})
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
-				prop := func(icon, label string) {
-					theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: icon, Label: label})
-				}
-				hostID := resolveThreadHostID(st, th.ID)
-				if st.IsRemoteHost(hostID) {
-					hostIcon := "laptopcomputer"
-					if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
-						if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderDocker {
-							hostIcon = "shippingbox"
-						} else {
-							hostIcon = "cloud"
-						}
-					}
-					prop(hostIcon, st.HostDisplayName(hostID))
-				}
-				if th.Branch != "" {
-					prop("arrow.triangle.branch", th.Branch)
-				}
-				if th.ModelID != "" {
-					prop("sparkles", th.ModelID)
-				}
-				if pr := projectForThread(st, th.ID); pr != nil {
-					prop("folder", pr.Name)
-				}
-				if ds := th.DiffStat; ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
-					ui.Row().Style(
-						style.Align(style.Center),
-						style.Gap(theme.Space6),
-						style.Height(20),
-						style.Padding(0, theme.Space8),
-						style.Radius(theme.PillRadius),
-						style.Background(func() style.Color { return theme.Current().Hover }),
-						style.NoShrink(true),
-					).Children(func() {
-						theme.Tabular(dynLabel(theme.SmallStrong, fmt.Sprintf("%d files", ds.FilesChanged), func(p theme.Palette) style.Color { return p.TextSecondary })).Style(style.SingleLine(true))
-						diffStat(ds.Additions, ds.Deletions)
-					})
-				}
-			})
+func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key string, openDiff func()) {
+	tone := threadStatusTone(th.Status)
+	summary := ui.Column().Key("ov-summary-"+key).Style(
+		style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space8),
+		style.Radius(theme.CardRadius), style.BorderWidth(theme.HairlineWidth),
+		style.Background(func() style.Color { return theme.Current().Card }),
+		style.BorderColor(func() style.Color { return theme.Current().Border }),
+	)
+	summary.Draw(func(pt *ui.Painter, r ui.Rect) {
+		hue := theme.Current().Tone(tone).Solid
+		pt.FillGradient(r, ui.LinearGradient{Angle: 260, From: hue.Alpha(0.092), To: hue.Alpha(0)}, theme.CardRadius)
+	})
+	summary.Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+			title := th.Title
+			if title == "" {
+				title = "Untitled Thread"
+			}
+			theme.Label(theme.Title, title, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(title)
+			theme.TonalChip(tone, string(th.Status))
 		})
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
+			prop := func(icon, label string) {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.Shrink(1), style.MinWidth(0)).Tooltip(label).Children(func() {
+					theme.Icon(icon, 12, style.Palette.TextMuted)
+					theme.Label(theme.Small, label, style.Color{}).Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
+				})
+			}
+			hostID := resolveThreadHostID(st, th.ID)
+			if st.IsRemoteHost(hostID) {
+				hostIcon := "laptopcomputer"
+				if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
+					if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderDocker {
+						hostIcon = "shippingbox"
+					} else {
+						hostIcon = "cloud"
+					}
+				}
+				prop(hostIcon, st.HostDisplayName(hostID))
+			}
+			if pr := projectForThread(st, th.ID); pr != nil {
+				prop("folder", pr.Name)
+			}
+			if th.Branch != "" {
+				prop("arrow.triangle.branch", th.Branch)
+			}
+			if th.ModelID != "" {
+				prop("sparkles", th.ModelID)
+			}
+		})
+		if ds := th.DiffStat; ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
+			label := fmt.Sprintf("%d files", ds.FilesChanged)
+			if ds.FilesChanged == 1 {
+				label = "1 file"
+			}
+			theme.Divider()
+			ui.ButtonBase().Key("ov-diff-"+key).
+				Label("View diff for "+label).Tooltip("Open Diffs").Style(
+				style.Width(style.Fill), style.Height(theme.SizeCompact.Height()), style.Align(style.Center), style.Gap(theme.Space8),
+				style.Cursor(style.CursorPointer), style.Radius(theme.ControlRadius),
+				style.Hover(style.Background(style.Palette.SurfaceHover)), theme.HoverFade,
+			).OnClick(openDiff).Children(func() {
+				theme.Icon("doc.on.doc", 13, style.Palette.TextMuted)
+				dynLabel(theme.SmallStrong, label, func(p theme.Palette) style.Color { return p.TextSecondary }).Style(style.SingleLine(true))
+				ui.Spacer()
+				diffStat(ds.Additions, ds.Deletions)
+				if ds.Additions > 0 || ds.Deletions > 0 {
+					theme.RatioMeter(ds.Additions, ds.Deletions, 16, theme.ToneSuccess, theme.ToneDanger)
+				}
+				theme.Icon("chevron.right", 10, style.Palette.TextMuted)
+			})
+		}
+	})
 }
 
 func (m *Manager) persistThreadTodos(c *ui.Context, st *state.AppState, threadID string, todos []protocol.TodoItem) {
@@ -355,12 +374,13 @@ func (m *Manager) persistThreadTodos(c *ui.Context, st *state.AppState, threadID
 func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneState, key string) {
 	c := ui.Current()
 	todoRev := ui.NewSignal(uint64(0))
-	countText := ui.NewMemo(func() string {
+	type progress struct{ done, total int }
+	completion := ui.NewMemo(func() progress {
 		_ = st.Track(state.DomainThreads)
 		_ = todoRev.Get()
 		th, _ := st.FindThread(threadID)
 		if th == nil || len(th.Todos) == 0 {
-			return ""
+			return progress{}
 		}
 		doneCount := 0
 		for _, td := range th.Todos {
@@ -368,15 +388,23 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 				doneCount++
 			}
 		}
-		return fmt.Sprintf("%d/%d", doneCount, len(th.Todos))
+		return progress{doneCount, len(th.Todos)}
 	})
 
 	ui.Column().Key("ov-todos-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 		ui.Dynamic(func() {
+			pr := completion.Get()
+			count := ""
+			if pr.total > 0 {
+				count = fmt.Sprintf("%d/%d", pr.done, pr.total)
+			}
 			theme.SectionLabel(theme.SectionLabelSpec{
 				Title: "Todos",
-				Count: countText.Get(),
+				Count: count,
 				Trailing: func() {
+					if pr.total > 0 {
+						theme.RatioMeter(pr.done, pr.total-pr.done, 12, theme.ToneAccent, theme.ToneNeutral)
+					}
 					paneIconButton("ov-add-todo-"+key, "plus", "Add", os.showNewTodo.Get()).OnClick(func() {
 						next := !os.showNewTodo.Peek()
 						os.showNewTodo.Set(next)
@@ -412,7 +440,7 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
 						Placeholder("Add thread todo...").
 						OnSubmit(addFn)
-					inp.Key("ov-todo-input-"+key).
+					inp.Key("ov-todo-input-" + key).
 						Ref(&os.todoInput).
 						Label("Add thread todo...").
 						Style(style.Grow(1))
@@ -941,7 +969,7 @@ func renderOverviewDriveSection(st *state.AppState, threadID, leafID, key string
 					row.Children(func() {
 						theme.Icon("externaldrive", theme.IconControl, style.Palette.TextMuted)
 						dynLabel(theme.Body, v.Name, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
-						theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), style.Color{})).Style(style.SingleLine(true))
+						theme.Tabular(theme.Label(theme.Readout, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), style.Color{})).Style(style.SingleLine(true))
 					})
 				}
 			}

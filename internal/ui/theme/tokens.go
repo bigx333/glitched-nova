@@ -1,17 +1,35 @@
 package theme
 
 import (
+	_ "embed"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	// Shell and layout geometry (DIPs).
 )
+
+//go:embed fonts/SpaceGrotesk-Medium.ttf
+var spaceGrotesk []byte
+
+// A failed registration leaves text on the system face, including on
+// platforms where the system shaper cannot load application fonts.
+var displayAvailable = ui.RegisterFont(spaceGrotesk, "Space Grotesk") == nil
+
+// DisplayFace is shared by the desktop and phone title scales.
+func DisplayFace() style.Attr {
+	if displayAvailable {
+		return style.Font("Space Grotesk")
+	}
+	return style.Attr{}
+}
+
+// Shell and layout geometry (DIPs).
 
 const (
 	TabStripHeight        float32 = 40
 	TrafficLightInset     float32 = 76
 	HeaderHeight          float32 = 44
 	PageBarHeight         float32 = 48
-	SidebarDefaultWidth   float32 = 240
+	SidebarDefaultWidth   float32 = 264
 	SidebarMinWidth       float32 = 224
 	SidebarMaxWidth       float32 = 330
 	SidebarSnapCloseWidth float32 = 112
@@ -101,10 +119,11 @@ const (
 	SmallStrong                  // 12 / 500: chips, tab labels, compact buttons
 	Caption                      // 11 / 500 / +0.3: section labels, column headers, keycaps
 	Title                        // 15 / 600 / -0.1: card, empty-state and thread titles
-	Heading                      // 18 / 600 / -0.25: page, settings and modal titles
-	Display                      // 28 / 600 / -0.6: Home hero only
+	Heading                      // 20 / 600 / -0.5: page, settings and modal titles
+	Display                      // 36 / 600 / -1.5: Home hero only
 	Mono                         // 12.5 / 400 monospace: code, paths, branches, commands
 	Prose                        // 14 / 400 / line height 1.55: chat message prose
+	Readout                      // 11 / 500 mono: short IDs, state, times, counts
 )
 
 // TypeSpec is one row of the type scale.
@@ -123,10 +142,11 @@ var typeScale = [...]TypeSpec{
 	SmallStrong: {Size: 12, Weight: 500},
 	Caption:     {Size: 11, Weight: 500, Tracking: 0.3},
 	Title:       {Size: 15, Weight: 600, Tracking: -0.1},
-	Heading:     {Size: 18, Weight: 600, Tracking: -0.25},
-	Display:     {Size: 28, Weight: 600, Tracking: -0.6},
+	Heading:     {Size: 20, Weight: 600, Tracking: -0.5},
+	Display:     {Size: 36, Weight: 600, Tracking: -1.5},
 	Mono:        {Size: 12.5, Weight: 400, Mono: true},
 	Prose:       {Size: 14, Weight: 400, LineHeight: 1.55},
+	Readout:     {Size: 11, Weight: 500, Mono: true, Tracking: -0.15},
 }
 
 // Spec returns the size, weight and tracking of s.
@@ -143,6 +163,9 @@ func (s TextStyle) StyleAttr() style.Attr {
 	)
 	if t.LineHeight > 0 {
 		attrs = append(attrs, style.LineHeight(t.LineHeight))
+	}
+	if s == Display || s == Heading || s == Title {
+		attrs = append(attrs, DisplayFace())
 	}
 	if t.Mono {
 		attrs = append(attrs, style.Font("monospace"))
@@ -171,7 +194,7 @@ func (s TextStyle) defaultColor(p Palette) style.Color {
 	switch s {
 	case Body, Prose:
 		return p.TextSecondary
-	case Small, SmallStrong, Caption, Mono:
+	case Small, SmallStrong, Caption, Mono, Readout:
 		return p.TextMuted
 	}
 	return p.Text

@@ -112,7 +112,12 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 				theme.Segmented(ts.Grouping, "Flat", "Projects", "Folders").
 					Key("th-grouping").
 					Label("Group threads")
-				pageSearch("th-search", ts.Search, &ts.SearchEl, "Search threads by title, code, branch...", 300)
+				pageSearch("th-search", ts.Search, &ts.SearchEl, "Search threads by title, code, branch...", 288).Style(s.MaxWidth(func() float32 {
+					if w := root.Size().Get().Width; w > 0 && w < 760 {
+						return 220
+					}
+					return 288
+				}))
 
 				toolbarFilters(func() {
 					renderThreadFilterMenu("th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
@@ -252,7 +257,7 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 				vis := filtered.Get()
 				return len(vis) > 0 && len(selectedIDs.Get()) == len(vis)
 			}
-			listHeader("th-list-hdr", "th-select-all", func() string {
+			compact := listHeader("th-list-hdr", "th-select-all", func() string {
 				return fmt.Sprintf("%d threads", len(filtered.Get()))
 			}, func() {
 				vis := filtered.Peek()
@@ -268,18 +273,19 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 				columnTitle("Changes", colDiff)
 				columnTitle("Model", colModel)
 				columnTitle("Updated", colDate)
-			}, pal)
+			}, pal, 1040)
 
 			pageList("th-list-scroll", ts.Scroll).Children(func() {
 				ui.Dynamic(func() {
 					list := filtered.Get()
+					narrow := compact.Get()
 					switch ts.Grouping.Get() {
 					case 1:
-						renderThreadsDirByProject(st, ts, list, anySelected.Get, pal)
+						renderThreadsDirByProject(st, ts, list, anySelected.Get, pal, narrow)
 					case 2:
-						renderThreadsDirByFolder(st, ts, list, anySelected.Get, pal)
+						renderThreadsDirByFolder(st, ts, list, anySelected.Get, pal, narrow)
 					default:
-						renderThreadGroup(st, ts, "flat", "", "Threads", list, anySelected.Get, pal)
+						renderThreadGroup(st, ts, "flat", "", "Threads", list, anySelected.Get, pal, narrow)
 					}
 				})
 			})
@@ -664,14 +670,14 @@ func renderThreadsBulkBar(st *state.AppState, ts *threadsPageState, selectedIDs 
 	}, pal)
 }
 
-func renderThreadsDirByProject(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette]) {
+func renderThreadsDirByProject(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {
 	byProj := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
 	}
 	for _, pr := range st.Projects {
 		if list := byProj[pr.ID]; len(list) > 0 {
-			renderThreadGroup(st, ts, "proj", "-"+pr.ID, pr.Name, list, anySelected, pal)
+			renderThreadGroup(st, ts, "proj", "-"+pr.ID, pr.Name, list, anySelected, pal, narrow)
 		}
 	}
 	// Threads of removed projects fall back to Scratch, in incoming order.
@@ -682,35 +688,35 @@ func renderThreadsDirByProject(st *state.AppState, ts *threadsPageState, threads
 		}
 	}
 	if len(scratch) > 0 {
-		renderThreadGroup(st, ts, "proj", "-scratch", "Scratch", scratch, anySelected, pal)
+		renderThreadGroup(st, ts, "proj", "-scratch", "Scratch", scratch, anySelected, pal, narrow)
 	}
 }
 
-func renderThreadsDirByFolder(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette]) {
+func renderThreadsDirByFolder(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {
 	byFld := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byFld[th.FolderID] = append(byFld[th.FolderID], th)
 	}
 	for _, fld := range st.Folders {
 		if list := byFld[fld.ID]; len(list) > 0 {
-			renderThreadGroup(st, ts, "fld", "-"+fld.ID, fld.Name, list, anySelected, pal)
+			renderThreadGroup(st, ts, "fld", "-"+fld.ID, fld.Name, list, anySelected, pal, narrow)
 		}
 	}
 	if unfiled := byFld[""]; len(unfiled) > 0 {
-		renderThreadGroup(st, ts, "fld", "-unfiled", "Unfiled", unfiled, anySelected, pal)
+		renderThreadGroup(st, ts, "fld", "-unfiled", "Unfiled", unfiled, anySelected, pal, narrow)
 	}
 }
 
 // renderThreadGroup builds one group: a section label and its rows, keyed
 // th-<kind>-grp<suffix>, th-<kind>-hdr<suffix> and th-<kind>-rows<suffix>.
-func renderThreadGroup(st *state.AppState, ts *threadsPageState, kind, suffix, title string, list []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette]) {
+func renderThreadGroup(st *state.AppState, ts *threadsPageState, kind, suffix, title string, list []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {
 	ui.Column().Key("th-" + kind + "-grp" + suffix).Style(s.Width(s.Fill)).Children(func() {
 		if kind != "flat" {
 			groupLabel("th-"+kind+"-hdr"+suffix, title, len(list), s.Color{})
 		}
 		ui.Column().Key("th-" + kind + "-rows" + suffix).Style(s.Width(s.Fill)).Children(func() {
 			for _, th := range list {
-				renderThreadDirectoryRow(st, ts, th, anySelected, pal)
+				renderThreadDirectoryRow(st, ts, th, anySelected, pal, narrow)
 			}
 		})
 	})
@@ -721,11 +727,11 @@ func threadStatusGlyph(th protocol.Thread) {
 	ui.Row().Style(s.Width(theme.IconRow), s.Height(theme.IconRow), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 		switch {
 		case th.Status == protocol.ThreadStatusWorking:
-			theme.Spinner(12, s.Palette.Accent)
+			theme.Activity(14, true)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-			theme.Dot(s.Palette.Warning)
+			theme.Lamp(s.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:
-			theme.Dot(s.Palette.Danger)
+			theme.Lamp(s.Palette.Danger)
 		case th.Settled:
 			theme.Icon("checkmark", 12, s.Palette.Success)
 		case th.UnreadCount > 0:
@@ -736,7 +742,7 @@ func threadStatusGlyph(th protocol.Thread) {
 	})
 }
 
-func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette]) {
+func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {
 	tid := th.ID
 	checked := func() bool { return ts.Selected.Has(tid) }
 	hovered := ui.NewSignal(false)
@@ -744,7 +750,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 	row := ui.Row().Key("th-dir-row-"+tid).
 		Style(
 			s.Width(s.Fill), s.Padding(0, theme.Space8), s.Gap(theme.Space8), s.Align(s.Center), s.NoShrink(true),
-			s.Height(theme.RowHeightPage), s.Radius(theme.RowRadius), theme.HoverFade,
+			s.Height(recordHeight(narrow)), s.Radius(theme.RowRadius), theme.HoverFade,
 			s.Dynamic(func() s.Attr {
 				cp := pal.Get()
 				if checked() {
@@ -769,53 +775,80 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 			title = "Untitled thread"
 		}
 		openBtn := ui.ButtonBase().Key("th-open-"+tid).
-			Style(s.Grow(1), s.Height(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Cursor(s.CursorPointer)).
+			Style(s.Grow(1), s.MinWidth(0), s.Shrink(1), s.Height(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Cursor(s.CursorPointer)).
 			Label(th.Title)
 		openBtn.OnClick(func() {
 			st.OpenOrFocusThread(tid)
 		})
 		openBtn.Children(func() {
 			threadStatusGlyph(th)
-			codeCell(th.Code)
-			t := rowTitle(title)
-			if th.UnreadCount == 0 && th.Settled {
-				t.Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
+			if !narrow {
+				codeCell(th.Code)
 			}
-			switch {
-			case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-				theme.TonalChip(theme.ToneWarning, "Needs You")
-			case th.Status == protocol.ThreadStatusError:
-				theme.TonalChip(theme.ToneDanger, "Error")
-			}
-			if th.Pinned {
-				theme.Icon("pin", 12, s.Palette.TextMuted)
-			}
-			for _, tg := range th.Tags {
-				tagName := tg
-				ui.DynamicOn(func() s.Color { return threadTagColor(st, tagName, pal.Get()) }, func(c s.Color) {
-					theme.DotChip(c, tagName)
+			recordLines(narrow, func() {
+				t := rowTitle(title)
+				if th.UnreadCount == 0 && th.Settled {
+					t.Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
+				}
+				switch {
+				case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
+					theme.TonalChip(theme.ToneWarning, "Needs You")
+				case th.Status == protocol.ThreadStatusError:
+					theme.TonalChip(theme.ToneDanger, "Error")
+				}
+				if th.Pinned {
+					theme.Icon("pin", 12, s.Palette.TextMuted)
+				}
+				if narrow {
+					ui.Spacer()
+					dateCell(th.UpdatedAt)
+				}
+			}, func() {
+				if narrow {
+					theme.Label(theme.Readout, th.Code, s.Palette.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
+				}
+				for i, tg := range th.Tags {
+					if i == 2 {
+						theme.NeutralChip(fmt.Sprintf("+%d", len(th.Tags)-2)).Tooltip(strings.Join(th.Tags, ", "))
+						break
+					}
+					tagName := tg
+					ui.DynamicOn(func() s.Color { return threadTagColor(st, tagName, pal.Get()) }, func(c s.Color) {
+						theme.DotChip(c, tagName)
+					})
+				}
+				where := threadProjectLabel(st, th.ProjectID)
+				if th.Branch != "" {
+					where += " · " + th.Branch
+				}
+				if narrow {
+					if th.FolderID != "" {
+						where += " · " + folderName(st, th.FolderID)
+					}
+					recordMeta(where)
+					ui.Spacer()
+					if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
+						diffStat(th.DiffStat.Additions, th.DiffStat.Deletions)
+					}
+					recordMeta(th.ModelID)
+					return
+				}
+				ui.Spacer()
+				// The branch gives way first, so the folder always shows.
+				ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
+					recordMeta(where)
+					if th.FolderID != "" {
+						theme.Small.Apply(ui.Text("· "+folderName(st, th.FolderID))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
+					}
 				})
-			}
-			ui.Box().Style(s.Grow(1))
-
-			where := threadProjectLabel(st, th.ProjectID)
-			if th.Branch != "" {
-				where += " · " + th.Branch
-			}
-			// The branch gives way first, so the folder always shows.
-			ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
-				theme.Small.Apply(ui.Text(where)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
-				if th.FolderID != "" {
-					theme.Small.Apply(ui.Text("· " + folderName(st, th.FolderID))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
-				}
+				ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+					if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
+						diffStat(th.DiffStat.Additions, th.DiffStat.Deletions)
+					}
+				})
+				cell(theme.Readout, th.ModelID, s.Palette.TextMuted, colModel).Tooltip(th.ModelID)
+				dateCell(th.UpdatedAt)
 			})
-			ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-				if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-					diffStat(th.DiffStat.Additions, th.DiffStat.Deletions)
-				}
-			})
-			cell(theme.Small, th.ModelID, s.Palette.TextMuted, colModel)
-			dateCell(th.UpdatedAt)
 		})
 	})
 }

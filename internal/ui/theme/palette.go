@@ -458,10 +458,10 @@ func newPalette(dark bool, l ladder, accent style.Color) Palette {
 		p.Scrim = style.RGBA(0, 0, 0, 0.55)
 
 		p.Hairline = ink.Alpha(0.06)
-		p.Border = ink.Alpha(0.09)
-		p.BorderStrong = ink.Alpha(0.15)
-		p.PanelBorder = ink.Alpha(0.07)
-		p.PanelHighlight = ink.Alpha(0.09)
+		p.Border = ink.Alpha(0.11)
+		p.BorderStrong = ink.Alpha(0.21)
+		p.PanelBorder = ink.Alpha(0.095)
+		p.PanelHighlight = ink.Alpha(0.06)
 		p.PopoverBorder = ink.Alpha(0.10)
 
 		p.CardShadow = style.RGBA(0, 0, 0, 0.30)
@@ -491,7 +491,7 @@ func newPalette(dark bool, l ladder, accent style.Color) Palette {
 		p.Scrim = style.RGBA(0, 0, 0, 0.28)
 
 		p.Hairline = ink.Alpha(0.06)
-		p.Border = ink.Alpha(0.09)
+		p.Border = ink.Alpha(0.11)
 		p.BorderStrong = ink.Alpha(0.16)
 		p.PanelBorder = ink.Alpha(0.08)
 		p.PanelHighlight = style.Color{}
@@ -563,11 +563,19 @@ func applyPaletteAccent(p Palette, accent style.Color) Palette {
 	}
 	white, black := style.Hex("#ffffff"), style.Hex("#000000")
 	p.Accent = accent
-	p.AccentHover = accent.Mix(white, 0.10)
-	p.AccentPressed = accent.Mix(black, 0.12)
+	// The primary controls keep their ink legible through the whole press.
+	// In particular the signature violet is too bright for white lettering.
 	p.AccentText = white
-	if ContrastRatio(white, accent) < 2 {
-		p.AccentText = style.Hex("#111114")
+	if ContrastRatio(white, accent) < ContrastText {
+		p.AccentText = ensureContrast(darkLadder.chrome, accent, ContrastText)
+	}
+	p.AccentHover = ensureContrast(accent.Mix(white, 0.09), p.AccentText, ContrastText)
+	p.AccentPressed = ensureContrast(accent.Mix(black, 0.09), p.AccentText, ContrastText)
+	p.Active = accent.Alpha(0.13)
+	p.SurfaceActive = p.Active
+	p.Thumb = Over(accent.Alpha(0.08), p.SurfaceElevated)
+	if p.Dark {
+		p.Thumb = Over(accent.Alpha(0.14), p.SurfaceElevated)
 	}
 	p.AccentGlow = accent.Alpha(0.30)
 	p.Selection = accent.Alpha(0.35)

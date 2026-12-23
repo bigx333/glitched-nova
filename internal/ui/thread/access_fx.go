@@ -290,7 +290,7 @@ func renderAccessIcon(mode func() protocol.PermissionMode, col func() style.Colo
 
 // renderPermissionModeButton renders the composer's ghost access picker and
 // its three-mode popover.
-func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix, threadID string, compact func() bool) {
 	c := ui.Current()
 	cs.initSignals()
 	pal := func() theme.Palette {
@@ -311,8 +311,9 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		Style(
 			style.Padding(0, theme.Space8),
 			style.Gap(theme.Space6),
+			style.NoShrink(false),
 			style.Shrink(1),
-			style.MinWidth(0),
+			style.MinWidth(46),
 			style.Dynamic(func() style.Attr {
 				p := pal()
 				if isFullFn() {
@@ -361,7 +362,14 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 
 	btn.Children(func() {
 		renderAccessIcon(curMode, modeColorFn, cs.AccessChangedAt.Get, cs.AccessChangedMode.Get)
-		theme.BodyStrong.Apply(ui.Text(labelFn)).Style(style.TextColor(fgFn), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		label := func() {
+			theme.BodyStrong.Apply(ui.Text(labelFn)).Style(style.TextColor(fgFn), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		}
+		if compact == nil {
+			label()
+		} else {
+			ui.Show(func() bool { return !compact() || isFullFn() }, label)
+		}
 		ui.Dynamic(func() {
 			theme.Icon("chevron.down", 10, pal().TextFaint)
 		})

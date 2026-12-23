@@ -5,6 +5,9 @@
 package shell
 
 import (
+	"fmt"
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -317,10 +320,31 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func(
 			st.Track(state.DomainNav)
 			return st.ActiveRoute().Kind != state.RouteThread
 		}, func() {
-			ui.Dynamic(func() {
-				st.Track(state.DomainNav, state.DomainThreads, state.DomainTheme)
-				AppTopBar(st, st.ActiveRoute())
-			})
+			// Keep the command button mounted across unrelated backend updates.
+			c := ui.Current()
+			type header struct {
+				route            state.Route
+				title, shortcut  string
+				pal              theme.Palette
+				active, projects int
+			}
+			ui.DynamicOn(func() header {
+				st.Track(state.DomainNav, state.DomainData)
+				h := header{
+					route:    st.ActiveRoute(),
+					pal:      theme.PaletteFromContext(c),
+					shortcut: shortcutLabel(st, "commandMenu.toggle"),
+				}
+				if tab := st.ActiveTab(); tab != nil {
+					h.title = tab.Title
+				}
+				if h.route.Kind == state.RouteNew {
+					st.Track(state.DomainThreads)
+					h.active = ActiveRunCount(st)
+					h.projects = len(st.Projects)
+				}
+				return h
+			}, func(h header) { AppTopBar(st, h.route) })
 		})
 
 		// Active route outlet
@@ -538,17 +562,22 @@ func AppTopBar(st *state.AppState, route state.Route) ui.Element {
 	return ui.Row().Key("nova-app-topbar").
 		Style(s.Width(s.Fill), s.Height(appTopBarHeight), s.Padding(0, theme.Space12, 0, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), s.NoShrink(true)).
 		Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-				theme.Icon(route.IconName(), theme.IconControl, p.TextMuted)
-				theme.Label(theme.BodyStrong, title, p.Text).Style(s.SingleLine(true))
+			ui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1), s.Gap(theme.Space8)).Children(func() {
+				if route.Kind == state.RouteNew {
+					homeStatus(st, p)
+					return
+				}
+				theme.Icon(route.IconName(), theme.IconRow, p.AccentInk)
+				theme.Label(theme.Heading, title, p.Text).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(title)
 				if route.Kind == state.RouteSettings && route.SubPath != "" {
 					theme.TonalChip(theme.ToneAccent, "#"+route.SubPath)
 				}
 			})
 
-			searchBtn := theme.FieldFrame(ui.ButtonBase().Key("topbar-cmdk"), p, theme.SizeCompact).
+			searchBtn := theme.FieldFrame(ui.ButtonBase().Key("topbar-cmdk"), p, theme.SizeDefault).
 				Style(
 					s.Padding(0, theme.Space4, 0, theme.Space8),
+					s.MinWidth(168), s.NoShrink(true),
 					s.Align(s.Center),
 					s.Gap(theme.Space6),
 					s.Cursor(s.CursorPointer),
@@ -559,10 +588,73 @@ func AppTopBar(st *state.AppState, route state.Route) ui.Element {
 			})
 			searchBtn.Children(func() {
 				theme.Icon("magnifyingglass", 12, p.TextMuted)
-				theme.Label(theme.Small, "Jump to...", p.TextMuted).Style(s.SingleLine(true), s.Margin(0, theme.Space12, 0, 0))
-				theme.Keycap("⌘K")
+				theme.Label(theme.Small, "Jump to...", p.TextSecondary).Style(s.SingleLine(true), s.Grow(1))
+				shortcutKeycap(st, "commandMenu.toggle")
 			})
 		})
+}
+
+// Keep the shortcut printed on a control in sync with Settings.
+func shortcutLabel(st *state.AppState, action string) string {
+	mods, key, ok := ResolveShortcut(st, action)
+	if !ok {
+		return ""
+	}
+	if ui.Cmd != ui.Super {
+		return state.FormatShortcut(mods, key)
+	}
+	var b strings.Builder
+	for _, m := range []struct {
+		mask  ui.Modifiers
+		glyph string
+	}{
+		{ui.Ctrl, "⌃"}, {ui.Alt, "⌥"}, {ui.Shift, "⇧"}, {ui.Super, "⌘"},
+	} {
+		if mods&m.mask != 0 {
+			b.WriteString(m.glyph)
+		}
+	}
+	b.WriteString(state.FormatShortcut(0, key))
+	return b.String()
+}
+
+func shortcutKeycap(st *state.AppState, action string) {
+	if label := shortcutLabel(st, action); label != "" {
+		theme.Keycap(label)
+	}
+}
+
+// The tab and sidebar already identify New thread. Its page header shows
+// what is running across the workspace, even when the sidebar is closed.
+func homeStatus(st *state.AppState, p theme.Palette) {
+	n := ActiveRunCount(st)
+	status, tip := "Idle", "No active runs. This is within spec."
+	if n > 0 {
+		status, tip = fmt.Sprintf("%d active", n), "View threads"
+	}
+	theme.ButtonFrame("topbar-runs", theme.ButtonGhost, theme.SizeCompact, false).
+		Label("View threads").Tooltip(tip).
+		Style(s.Padding(0, theme.Space4), s.Gap(theme.Space8)).
+		OnClick(func() { st.Navigate(state.Route{Kind: state.RouteThreads}) }).
+		Children(func() {
+			theme.Activity(16, n > 0)
+			theme.Label(theme.Readout, status, p.TextSecondary)
+		})
+	if n := len(st.Projects); n > 0 {
+		label := fmt.Sprintf("%d projects", n)
+		if n == 1 {
+			label = "1 project"
+		}
+		theme.VerticalDivider().Style(s.Height(14))
+		theme.ButtonFrame("topbar-projects", theme.ButtonGhost, theme.SizeCompact, false).
+			Label("Manage projects").Tooltip("Projects & setup").
+			Style(s.Padding(0, theme.Space4), s.Gap(theme.Space6)).
+			OnClick(func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"}) }).
+			Children(func() {
+				theme.Icon("folder", theme.IconControl, p.TextMuted)
+				theme.Label(theme.Readout, label, p.TextSecondary)
+			})
+	}
 }
 
 // appTopBarHeight is the slim page header: title and "Jump to" on one quiet

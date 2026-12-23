@@ -542,7 +542,7 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 			theme.EmptyStateWith(spec)
 		})
 	}, func() {
-		listHeader("pr-list-hdr", "", func() string {
+		compact := listHeader("pr-list-hdr", "", func() string {
 			return fmt.Sprintf("%d pull requests", len(filtered.Get()))
 		}, nil, nil, func() {
 			columnTitle("Repository / Branch", colWhere)
@@ -550,12 +550,13 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 			columnTitle("Changes", colDiff)
 			columnTitle("Author", colAssignee)
 			columnTitle("Updated", colDate)
-		}, pal)
+		}, pal, 1070)
 
 		pageList("pr-list-scroll", ps.ListScroll).Children(func() {
 			ui.Dynamic(func() {
 				p := pal.Get()
 				list := filtered.Get()
+				narrow := compact.Get()
 				type prGroup struct {
 					key   string
 					title string
@@ -597,7 +598,7 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 						groupLabel("pr-grp-hdr-"+g.key, g.title, len(g.items), g.dot)
 						ui.Column().Key("pr-grp-rows-" + g.key).Style(s.Width(s.Fill)).Children(func() {
 							for _, pr := range g.items {
-								renderPullRow(st, ps, pr, pal)
+								renderPullRow(st, ps, pr, pal, narrow)
 							}
 						})
 					})
@@ -607,8 +608,8 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 	})
 }
 
-func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullRequest, pal *ui.Memo[theme.Palette]) {
-	row := theme.ListRow("pr-row-"+item.ID, theme.ListRowSpec{Height: theme.RowHeightPage}).Label(item.Title)
+func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullRequest, pal *ui.Memo[theme.Palette], narrow bool) {
+	row := theme.ListRow("pr-row-"+item.ID, theme.ListRowSpec{Height: recordHeight(narrow)}).Label(item.Title)
 	row.OnClick(func() {
 		ps.SelectedPullID.Set(item.ID)
 		ps.DetailTab.Set(pullTabOverview)
@@ -619,48 +620,86 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 		ui.DynamicOn(func() s.Color { return pullStateTone(pal.Get(), item).Solid }, func(c s.Color) {
 			theme.Icon("arrow.triangle.pull", theme.IconRow, c)
 		})
-		codeCell(fmt.Sprintf("#%d", item.Number))
-		rowTitle(item.Title)
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
-			ui.DynamicOn(func() s.Color { return pal.Get().Info }, func(c s.Color) {
-				hues := make([]s.Color, len(item.Labels))
-				for i := range hues {
-					hues[i] = c
-				}
-				dotChips(item.Labels, hues)
-			})
-		})
-		ui.Box().Style(s.Grow(1))
-		// The head branch gives way first, so the target always shows.
-		ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
-			theme.Small.Apply(ui.Text(item.RepoFullName + " · " + item.HeadBranch)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
-			theme.Small.Apply(ui.Text("→ " + item.BaseBranch)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-		})
-		ui.Row().Style(s.Width(colPriority), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
-			if len(item.Checks) == 0 {
-				return
-			}
-			passed, failed := summarizeChecks(item.Checks)
-			if failed > 0 {
-				theme.TonalChip(theme.ToneDanger, fmt.Sprintf("%d failed", failed))
-				return
-			}
-			ui.DynamicOn(func() s.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c s.Color) {
-				theme.Icon("checkmark", 12, c)
-			})
-			theme.Tabular(theme.Small.Apply(ui.Textf("%d/%d", passed, len(item.Checks)))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
-		})
-		ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-			if item.Additions > 0 || item.Deletions > 0 {
-				diffStat(item.Additions, item.Deletions)
-			}
-		})
-		author := ""
-		if item.Author != "" {
-			author = "@" + item.Author
+		code := fmt.Sprintf("#%d", item.Number)
+		if !narrow {
+			codeCell(code)
 		}
-		cell(theme.Small, author, s.Palette.TextMuted, colAssignee)
-		dateCell(item.UpdatedAt)
+		recordLines(narrow, func() {
+			rowTitle(item.Title)
+			if narrow {
+				ui.Spacer()
+				dateCell(item.UpdatedAt)
+			}
+		}, func() {
+			if narrow {
+				theme.Label(theme.Readout, code, s.Palette.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
+			}
+			if !narrow || len(item.Labels) > 0 {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
+					ui.DynamicOn(func() s.Color { return pal.Get().Info }, func(c s.Color) {
+						hues := make([]s.Color, len(item.Labels))
+						for i := range hues {
+							hues[i] = c
+						}
+						dotChips(item.Labels, hues)
+					})
+				})
+			}
+			if narrow {
+				recordMeta(item.RepoFullName + " · " + item.HeadBranch + " → " + item.BaseBranch)
+				ui.Spacer()
+			} else {
+				ui.Spacer()
+				// The head branch gives way first, so the target always shows.
+				ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
+					recordMeta(item.RepoFullName + " · " + item.HeadBranch)
+					theme.Small.Apply(ui.Text("→ "+item.BaseBranch)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true), s.MaxWidth(colWhere/2)).Tooltip(item.BaseBranch)
+				})
+			}
+			if !narrow || len(item.Checks) > 0 {
+				attrs := []s.Attr{s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space6), s.NoShrink(true)}
+				if !narrow {
+					attrs = append(attrs, s.Width(colPriority))
+				}
+				ui.Row().Style(attrs...).Children(func() {
+					if len(item.Checks) == 0 {
+						return
+					}
+					passed, failed := summarizeChecks(item.Checks)
+					if failed > 0 {
+						theme.TonalChip(theme.ToneDanger, fmt.Sprintf("%d failed", failed))
+						return
+					}
+					ui.DynamicOn(func() s.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c s.Color) {
+						theme.Icon("checkmark", 12, c)
+					})
+					theme.Tabular(theme.Readout.Apply(ui.Textf("%d/%d", passed, len(item.Checks)))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
+				})
+			}
+			if !narrow || item.Additions > 0 || item.Deletions > 0 {
+				attrs := []s.Attr{s.Justify(s.End), s.NoShrink(true)}
+				if !narrow {
+					attrs = append(attrs, s.Width(colDiff))
+				}
+				ui.Row().Style(attrs...).Children(func() {
+					if item.Additions > 0 || item.Deletions > 0 {
+						diffStat(item.Additions, item.Deletions)
+					}
+				})
+			}
+			author := ""
+			if item.Author != "" {
+				author = "@" + item.Author
+			}
+			if narrow {
+				if author != "" {
+					recordMeta(author).Style(s.MaxWidth(colAssignee))
+				}
+			} else {
+				cell(theme.Small, author, s.Palette.TextMuted, colAssignee)
+				dateCell(item.UpdatedAt)
+			}
+		})
 	})
 }
 
@@ -697,7 +736,7 @@ func (p *Pages) renderPullDetailView(st *state.AppState, prID string, pal *ui.Me
 				}
 				theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: pullStateTone(cp, *cur).Solid, Icon: "arrow.triangle.pull", Label: pullStateLabel(*cur)})
 				theme.Tabular(theme.Mono.Apply(ui.Textf("#%d", cur.Number))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				theme.Mono.Apply(ui.Text(cur.HeadBranch + " → " + cur.BaseBranch)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
+				theme.Mono.Apply(ui.Text(cur.HeadBranch+" → "+cur.BaseBranch)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
 			})
 		})
 		ui.DynamicOn(ps.ChatPanelOpen.Get, func(open bool) {
@@ -840,7 +879,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						if pr == nil || strings.TrimSpace(pr.Body) == "" {
 							theme.Body.Apply(ui.Text("No pull request description provided.")).Style(s.TextColor(func() s.Color { return pal.Get().TextFaint }))
 						} else {
-							markdown.View(pr.Body, &p.MarkdownOpts).Key("pr-body-md-"+pr.ID).Style(s.Width(s.Fill))
+							markdown.View(pr.Body, &p.MarkdownOpts).Key("pr-body-md-" + pr.ID).Style(s.Width(s.Fill))
 						}
 					})
 				})
@@ -1030,7 +1069,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						} else {
 							for _, cm := range comments {
 								commentCard("pr-cm-"+cm.ID, nonEmpty(cm.Author, "reviewer"), cm.CreatedAt, func() {
-									markdown.View(cm.Body, &p.MarkdownOpts).Key("pr-cm-md-"+cm.ID).Style(s.Width(s.Fill))
+									markdown.View(cm.Body, &p.MarkdownOpts).Key("pr-cm-md-" + cm.ID).Style(s.Width(s.Fill))
 								})
 							}
 						}
@@ -1127,7 +1166,7 @@ func (p *Pages) renderPullGuideTab(st *state.AppState, prID string, pal *ui.Memo
 					theme.Icon("sparkles", theme.IconRow, s.Palette.TextMuted)
 					theme.Title.Apply(ui.Text("Structured PR Walkthrough")).Style(s.TextColor(func() s.Color { return pal.Get().Text }))
 				})
-				markdown.View(guide, &p.MarkdownOpts).Key("pr-guide-md-"+pr.ID).Style(s.Width(s.Fill))
+				markdown.View(guide, &p.MarkdownOpts).Key("pr-guide-md-" + pr.ID).Style(s.Width(s.Fill))
 			})
 		})
 }
@@ -1389,7 +1428,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 						} else {
 							d.Layout = editor.DiffSplit
 						}
-						editor.DiffView(d).Key("pr-diff-view-" + prID).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
+						editor.DiffView(d).Key("pr-diff-view-"+prID).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
 					})
 				})
 

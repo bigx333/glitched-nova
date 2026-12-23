@@ -526,3 +526,34 @@ func TestTileRemountsOnPathChangeExceptBrowser(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestTileActiveOverflowTabScrollsIntoView(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-overflow-tab"
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, nil)
+	}, 960, 640)
+	tt.Frame()
+
+	// Open a browser tab in the side pane that overflows its horizontal tab bar.
+	tabID := st.OpenPaneTab(tid, "side", state.PaneTab{
+		Kind:     state.PaneBrowser,
+		Title:    "localhost:3000",
+		Closable: true,
+	})
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click("Close localhost:3000"); err != nil {
+		t.Fatalf("newly selected overflowing tab close button not clickable: %v", err)
+	}
+	tt.Frame()
+	side := st.LayoutForThread(tid).Root.FindNode("side")
+	for _, tab := range side.Tabs {
+		if tab.ID == tabID {
+			t.Fatalf("expected tab %q to be closed after clicking its close button", tabID)
+		}
+	}
+	assertReactiveClean(t, tt)
+}

@@ -249,11 +249,13 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 		{ID: "th-1", ProviderID: "claude", Title: "Triage alert", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()},
 	}
 
+	var clock *ui.Context
 	tt := ui.NewTester(func() {
+		clock = ui.Current()
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
 
-	// 1. Hover over the Inbox row -> quick actions appear; open Snooze popover and verify exact Glitched copy.
+	// 1. Hover over the Inbox row -> quick actions appear; open Snooze popover and verify the three local wake times.
 	rowRect, ok := tt.Find("Triage alert")
 	if !ok {
 		t.Fatalf("could not find 'Triage alert' row; texts=%q", tt.Texts())
@@ -262,15 +264,18 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if err := tt.Click("Snooze"); err != nil {
 		t.Fatalf("click hover Snooze quick action failed: %v", err)
 	}
-	for _, want := range []string{"Later today", "a power nap", "Tomorrow", "sleep on it", "Next week", "a long vacation"} {
+	now := clock.Now()
+	tomorrow := now.AddDate(0, 0, 1)
+	monday := now.AddDate(0, 0, 7-(int(now.Weekday())+6)%7)
+	for _, want := range []string{"Later today", now.Add(3 * time.Hour).Format("Mon 2 Jan  ·  15:04"), "Tomorrow", tomorrow.Format("Mon 2 Jan") + "  ·  09:00", "Next week", monday.Format("Mon 2 Jan") + "  ·  09:00"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Snooze popover text %q; texts=%q", want, tt.Texts())
 		}
 	}
 
-	// Choose "☕ Later today" -> persists snooze, plays 900ms snooze gag holding row in Inbox with floating "z".
-	if err := tt.Click("☕ Later today"); err != nil {
-		t.Fatalf("click '☕ Later today' failed: %v", err)
+	// Choose "Later today" -> persists snooze, plays 900ms snooze gag holding row in Inbox with a confirmation..
+	if err := tt.Click("Later today"); err != nil {
+		t.Fatalf("click 'Later today' failed: %v", err)
 	}
 	if th, ok := st.FindThread("th-1"); !ok || th.Disposition != protocol.DispositionSnoozed || th.SnoozedUntil == nil {
 		t.Fatalf("expected th-1 snoozed optimistically, got %+v", th)
@@ -278,9 +283,9 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if len(mb.threadUpdates) != 1 || mb.threadUpdates[0].Disposition == nil || *mb.threadUpdates[0].Disposition != protocol.DispositionSnoozed {
 		t.Fatalf("expected UpdateThread with DispositionSnoozed, got %+v", mb.threadUpdates)
 	}
-	// While gag holds (900ms), thread remains visible in Inbox with floating "z" glyphs!
-	if !tt.HasText("Triage alert") || !tt.HasText("z") {
-		t.Fatalf("expected snooze gag hold with floating 'z' glyphs; texts=%q", tt.Texts())
+	// While gag holds (900ms), thread remains visible in Inbox with a confirmation.
+	if !tt.HasText("Triage alert") || !tt.HasText("Snooze set") {
+		t.Fatalf("expected snooze gag hold with confirmation; texts=%q", tt.Texts())
 	}
 
 	// Advance past 900ms hold -> thread moves into collapsed Snoozed bucket and Inbox shows Inbox zero.
@@ -292,7 +297,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 		t.Fatal("expected snoozed thread row hidden inside collapsed Snoozed section after hold")
 	}
 
-	// 2. Expand Snoozed and right-click -> "Back to inbox" -> triggers Undo gag ("jk!").
+	// 2. Expand Snoozed and right-click -> "Back to inbox" -> triggers Undo gag ("Back in inbox").
 	if err := tt.Click("Snoozed"); err != nil {
 		t.Fatalf("click Snoozed header failed: %v", err)
 	}
@@ -309,12 +314,12 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 		t.Fatalf("expected UpdateThread with DispositionOpen + ClearSnooze, got %+v", mb.threadUpdates[1])
 	}
 	tt.Advance(250 * time.Millisecond) // past 200ms foldIn delay
-	if !tt.HasText("Triage alert") || !tt.HasText("jk!") {
-		t.Fatalf("expected Undo gag 'jk!' in Inbox; texts=%q", tt.Texts())
+	if !tt.HasText("Triage alert") || !tt.HasText("Back in inbox") {
+		t.Fatalf("expected Undo gag 'Back in inbox' in Inbox; texts=%q", tt.Texts())
 	}
 	tt.Advance(1200 * time.Millisecond) // finish undo gag
 
-	// 3. Right-click -> "Mark settled" -> pushes "Settled. Phew." toast + plays 650ms settle gag ("phew.").
+	// 3. Right-click -> "Mark settled" -> pushes "Settled. Provisionally." toast + plays 650ms settle gag ("Marked settled").
 	if err := tt.RightClick("Triage alert"); err != nil {
 		t.Fatalf("right-click inbox thread for settle failed: %v", err)
 	}
@@ -324,18 +329,18 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if th, ok := st.FindThread("th-1"); !ok || th.Disposition != protocol.DispositionSettled || !th.Settled {
 		t.Fatalf("expected th-1 settled optimistically, got %+v", th)
 	}
-	foundPhewToast := false
+	foundSettledToast := false
 	for _, toast := range st.Toasts {
-		if toast.Title == "Settled. Phew." {
-			foundPhewToast = true
+		if toast.Title == "Settled. Provisionally." {
+			foundSettledToast = true
 			break
 		}
 	}
-	if !foundPhewToast {
-		t.Fatalf("expected 'Settled. Phew.' toast, got %+v", st.Toasts)
+	if !foundSettledToast {
+		t.Fatalf("expected 'Settled. Provisionally.' toast, got %+v", st.Toasts)
 	}
-	if !tt.HasText("phew.") {
-		t.Fatalf("expected floating 'phew.' settle gag during hold; texts=%q", tt.Texts())
+	if !tt.HasText("Marked settled") {
+		t.Fatalf("expected inline 'Marked settled' settle gag during hold; texts=%q", tt.Texts())
 	}
 	tt.Advance(700 * time.Millisecond)
 	if !tt.HasText("Inbox zero. Nothing needs you.") || !tt.HasText("Settled") {
@@ -355,9 +360,9 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	if err := choosePopoverMenuItem(tt, "Mark settled"); err != nil {
 		t.Fatalf("settle th-rm failed: %v", err)
 	}
-	// With ReduceMotion, no hold or "phew." gag should render; row immediately leaves Inbox.
-	if tt.HasText("phew.") {
-		t.Fatalf("expected zero 'phew.' gag under ReduceMotion; texts=%q", tt.Texts())
+	// With ReduceMotion, no hold or "Marked settled" gag should render; row immediately leaves Inbox.
+	if tt.HasText("Marked settled") {
+		t.Fatalf("expected zero 'Marked settled' gag under ReduceMotion; texts=%q", tt.Texts())
 	}
 	if _, foundBtn := tt.AccessByRole(ui.RoleButton, "No motion thread"); foundBtn {
 		t.Fatalf("expected immediate settle with zero gag hold under ReduceMotion; texts=%q", tt.Texts())
@@ -688,4 +693,75 @@ func TestSidebarSettingsAndDisplayOptions(t *testing.T) {
 	if !tt.HasText("Light / Dark / System mode") || !tt.HasText("Appearance") {
 		t.Fatalf("expected Light / Dark / System mode searchable under Appearance; texts=%q", tt.Texts())
 	}
+}
+
+func TestAppTopBarLiveThemeSwitch(t *testing.T) {
+	st := seedTestState()
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	tt := ui.NewTester(func() {
+		shell.RootView(st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	// Measure max text luminance inside the top-bar "Issues" heading rect.
+	titlePeakLum := func() float64 {
+		t.Helper()
+		im := tt.Image()
+		var rect ui.Rect
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleText && a.Name == "Issues" && a.Bounds.X > 260 && a.Bounds.Y >= 40 && a.Bounds.Y < 90 {
+				rect = a.Bounds
+				break
+			}
+		}
+		if rect.W == 0 {
+			t.Fatal("could not find AppTopBar Issues heading")
+		}
+		b := im.Bounds()
+		var minL, maxL float64 = 255, 0
+		for y := max(int(rect.Y), b.Min.Y); y < min(int(rect.Y+rect.H), b.Max.Y); y++ {
+			for x := max(int(rect.X), b.Min.X); x < min(int(rect.X+rect.W), b.Max.X); x++ {
+				off := im.PixOffset(x, y)
+				l := 0.2126*float64(im.Pix[off]) + 0.7152*float64(im.Pix[off+1]) + 0.0722*float64(im.Pix[off+2])
+				if l < minL {
+					minL = l
+				}
+				if l > maxL {
+					maxL = l
+				}
+			}
+		}
+		return maxL - minL
+	}
+
+	// Start in Light mode (dark text on light panel) -> strong luminance contrast.
+	st.SetThemeMode("light")
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("light mode AppTopBar heading contrast too low (lum span %.1f)", got)
+	}
+
+	// Explicit switch to Dark mode (deferred c.Post applyTheme) must repaint AppTopBar with light text.
+	st.SetThemeMode("dark")
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("dark mode AppTopBar heading stayed stuck in light-mode ink (lum span %.1f)", got)
+	}
+
+	// System Light/Dark switch under "system" mode must also repaint AppTopBar live.
+	st.SetThemeMode("system")
+	tt.SetDark(false)
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("system light switch left AppTopBar heading unreadable (lum span %.1f)", got)
+	}
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Frame()
+	if got := titlePeakLum(); got < 120 {
+		t.Fatalf("system dark switch left AppTopBar heading unreadable (lum span %.1f)", got)
+	}
+	assertReactiveClean(t, tt)
 }

@@ -250,12 +250,12 @@ func TestFloatingBrowserEndToEnd(t *testing.T) {
 		t.Fatalf("dropped on the composer %+v, the float covers it: %+v (found %v)", input, f, ok)
 	}
 	tt.Resize(900, 600)
-	tt.Frame()
+	settle(tt)
 	if f, ok := tt.Find("Floating browser"); !ok || f.X < 0 || f.Y < 0 || f.X+f.W > 900.5 || f.Y+f.H > 600.5 {
 		t.Fatalf("the window shrank to 900x600 and the float left it: %+v (found %v)", f, ok)
 	}
 	tt.Resize(1440, 900)
-	tt.Frame()
+	settle(tt)
 
 	// Close hides it until the agent navigates again, or the header's
 	// browser toggle shows it, where it was; Dock brings the pane back.

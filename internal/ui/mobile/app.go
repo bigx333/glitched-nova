@@ -1455,19 +1455,10 @@ func renderOnboarding(st *state.AppState, s *Shell) {
 						Style(style.Width(style.Fill), style.MaxWidth(440), style.Gap(GroupGap)).
 						Children(func() {
 							ui.Column().Style(style.Width(style.Fill), style.Padding(0, 4)).Children(func() {
-								ui.Box().
-									Style(style.Width(logo), style.Height(logo), style.Margin(0, 0, 20, 0)).
-									Draw(func(pt *ui.Painter, r ui.Rect) {
-										p := theme.Current()
-										glow := float32(0.3)
-										if !p.Dark {
-											glow = 0.2
-										}
-										theme.DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, logo*1.5, p.Accent, glow)
-									}).
-									Children(func() {
-										theme.AppLogo(logo)
-									})
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Margin(0, 0, 12, 0), style.Gap(8)).Children(func() {
+									theme.AppLogo(logo).Style(style.NoShrink(true))
+									theme.Wave("mobile-connect-wave", nil, nil).Style(style.Height(72), style.Grow(1), style.MinWidth(0))
+								})
 								Label(LargeTitle, "Connect to Glitched Nova", style.Color{}).
 									Role(ui.RoleHeading).
 									Level(1)

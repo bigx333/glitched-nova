@@ -176,7 +176,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		bar.Children(func() {
 			renderModelPickerButton(st, cs, keyPrefix, "")
 			if !hidePerm {
-				renderPermissionModeButton(st, cs, keyPrefix, "")
+				renderPermissionModeButton(st, cs, keyPrefix, "", nil)
 			}
 		})
 

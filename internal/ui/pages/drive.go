@@ -3,6 +3,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -443,10 +444,13 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 			for _, sc := range scopes {
 				scScope := sc.scope
 				pageTab(pageTabSpec{
-					Key:    "drv-scope-" + string(scScope),
-					Group:  "drive-scope",
-					Label:  sc.label,
-					Count:  func() string { st.Track(state.DomainData); return fmt.Sprintf("%d", len(volumesForScope(st.DriveVolumes, scScope))) },
+					Key:   "drv-scope-" + string(scScope),
+					Group: "drive-scope",
+					Label: sc.label,
+					Count: func() string {
+						st.Track(state.DomainData)
+						return fmt.Sprintf("%d", len(volumesForScope(st.DriveVolumes, scScope)))
+					},
 					Active: func() bool { return ds.ScopeFilter.Get() == scScope },
 					OnClick: func() {
 						ds.ScopeFilter.Set(scScope)
@@ -548,14 +552,26 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 			hairlineH()
 		})
 
-		// 3-column layout: Outline Directory Tree | Inline Editor/Viewer | VolumeHistory
-		ui.Row().Key("drv-body").Style(style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
-			renderDriveTreeSidebar(st, ds, activeVolID, pal)
+		// Below three comfortable columns, keep history underneath the
+		// outline. The editor stays mounted, including any unsaved draft.
+		body := ui.Row().Key("drv-body").Style(style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip))
+		size := body.Size()
+		stacked := ui.NewMemo(func() bool { w := size.Get().Width; return ds.HistoryOpen.Get() && w > 0 && w < 980 })
+		body.Children(func() {
+			ui.Column().Style(style.Height(style.Fill), style.NoShrink(true), style.Width(func() float32 {
+				return max(180, min(248, size.Get().Width*0.255))
+			})).Children(func() {
+				renderDriveTreeSidebar(st, ds, activeVolID, pal)
+				ui.Show(stacked.Get, func() {
+					hairlineH()
+					renderDriveHistoryPanel(st, ds, activeVolID, pal, true)
+				})
+			})
 			hairlineV()
 			p.renderDriveEditorPane(st, ds, activeVolID, pal)
-			ui.Show(ds.HistoryOpen.Get, func() {
+			ui.Show(func() bool { return ds.HistoryOpen.Get() && !stacked.Get() }, func() {
 				hairlineV()
-				renderDriveHistoryPanel(st, ds, activeVolID, pal)
+				renderDriveHistoryPanel(st, ds, activeVolID, pal, false)
 			})
 		})
 	}, func() {
@@ -636,7 +652,7 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 		vid := activeVolID.Get()
 		return buildDriveTreeModel(ds.Entries[vid])
 	}, func(a, b driveTreeModel) bool {
-		return slices.Equal(a.roots, b.roots) && a.firstFile == b.firstFile && len(a.isDirMap) == len(b.isDirMap) && len(a.childrenMap) == len(b.childrenMap)
+		return slices.Equal(a.roots, b.roots) && a.firstFile == b.firstFile && maps.Equal(a.isDirMap, b.isDirMap) && maps.EqualFunc(a.childrenMap, b.childrenMap, slices.Equal[[]string])
 	})
 
 	// Auto-select first file when SelectedPath is empty.
@@ -652,9 +668,19 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 		}
 	})
 
+	// Reveal a deep link or newly written file, including its ancestors.
+	ui.Watch(ds.SelectedPath.Get, func(file, _ string) {
+		for dir := path.Dir(file); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			ds.Outline.Add(dir)
+		}
+		if ds.TreeSelected.Peek() != file {
+			ds.TreeSelected.Set(file)
+		}
+	})
+
 	// Clicking a file in ui.Tree selects it and fetches content.
 	ui.Watch(ds.TreeSelected.Get, func(nodePath, _ string) {
-		if nodePath == "" {
+		if nodePath == "" || nodePath == ds.SelectedPath.Peek() {
 			return
 		}
 		if treeModel.Peek().isDirMap[nodePath] {
@@ -677,11 +703,11 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 	}
 
 	ui.Column().Key("drv-tree-col").
-		Style(style.Width(248), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Padding(theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
+		Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0), style.Background(func() style.Color { p := pal.Get(); return p.Panel.Mix(p.Chrome, 0.32) }), style.Padding(theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space4, 0, theme.Space8), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Shrink(1)).Children(func() {
-					theme.Icon("externaldrive", theme.IconControl, style.Palette.TextMuted)
+					theme.Icon("externaldrive", theme.IconControl, style.Palette.Accent)
 					theme.BodyStrong.Apply(ui.Text(func() string { return volInfo().Name })).
 						Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
 				})
@@ -719,23 +745,25 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 					},
 					func(nodePath string, r ui.TreeRow) {
 						isDir := treeModel.Peek().isDirMap[nodePath]
-						icon := "doc.text"
+						icon, ink := "doc.text", style.Palette.TextMuted
 						if isDir {
-							icon = "folder"
+							icon, ink = "folder", style.Palette.Accent
 						}
-						r.Element().Key("drv-node-" + nodePath).Label(path.Base(nodePath))
-						ui.Row().Style(style.Grow(1), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-							theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
-							theme.Small.Apply(ui.Text(path.Base(nodePath))).Style(
-								style.TextColor(func() style.Color {
-									if r.Selected() || ds.SelectedPath.Get() == nodePath {
-										return pal.Get().Text
-									}
-									return pal.Get().TextSecondary
-								}),
-								style.SingleLine(true),
-							)
-						})
+						// The virtual tree owns the outer row key.
+						ui.Row().Key("drv-node-"+nodePath).Tooltip(nodePath).
+							Style(style.Height(theme.RowHeightTree), style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(theme.Space6)).
+							Children(func() {
+								theme.Icon(icon, theme.IconControl, ink)
+								theme.Small.Apply(ui.Text(path.Base(nodePath))).Style(
+									style.TextColor(func() style.Color {
+										if r.Selected() || ds.SelectedPath.Get() == nodePath {
+											return pal.Get().Text
+										}
+										return pal.Get().TextSecondary
+									}),
+									style.SingleLine(true),
+								)
+							})
 					},
 				).Expanded(ds.Outline).
 					Select(ds.TreeSelected).
@@ -757,12 +785,16 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 
 			hairlineH()
 			ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space8), style.Justify(style.SpaceBetween)).Children(func() {
-				theme.Tabular(theme.Caption.Apply(ui.Text(func() string {
+				theme.Tabular(theme.Readout.Apply(ui.Text(func() string {
 					st.Track(state.DomainData)
 					_ = ds.treeRev.Get()
-					return fmt.Sprintf("%d files", len(ds.Entries[activeVolID.Get()]))
+					n := volInfo().FileCount
+					if n == 1 {
+						return "1 file"
+					}
+					return fmt.Sprintf("%d files", n)
 				}))).Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
-				theme.Tabular(theme.Caption.Apply(ui.Text(func() string {
+				theme.Tabular(theme.Readout.Apply(ui.Text(func() string {
 					return formatBytes(volInfo().TotalBytes)
 				}))).Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
 			})
@@ -810,14 +842,14 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 
 	ui.Show(func() bool { return ds.SelectedPath.Get() != "" }, func() {
 		ui.Column().Key("drv-editor-col").
-			Style(style.Grow(1), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Overflow(style.Clip)).
+			Style(style.Grow(1), style.MinWidth(0), style.Basis(0), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Overflow(style.Clip)).
 			Children(func() {
 				// File header bar
-				ui.Row().Style(style.Width(style.Fill), style.Height(theme.PageBarHeight), style.Padding(0, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Background(func() style.Color { return pal.Get().Panel }), style.NoShrink(true)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Shrink(1)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.PageBarHeight), style.Wrap(true), style.Padding(0, theme.Space12), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Background(func() style.Color { return pal.Get().Panel }), style.NoShrink(true)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Height(theme.RowHeight), style.MinWidth(0), style.Shrink(1)).Children(func() {
 						theme.Icon("doc.text", theme.IconControl, style.Palette.TextMuted)
-						theme.Mono.Apply(ui.Text(ds.SelectedPath.Get)).
-							Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
+						theme.Mono.Apply(ui.Text(ds.SelectedPath.Get)).Tooltip(ds.SelectedPath.Get).
+							Style(style.TextColor(style.Palette.Text), style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
 						ui.Show(isModified, func() {
 							theme.TonalChip(theme.ToneWarning, "Modified")
 						})
@@ -958,7 +990,7 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 	})
 }
 
-func renderDriveHistoryPanel(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette]) {
+func renderDriveHistoryPanel(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette], stacked bool) {
 	versionsMemo := ui.NewMemoFunc(func() []protocol.DriveVersion {
 		st.Track(state.DomainData)
 		_ = ds.treeRev.Get()
@@ -966,56 +998,63 @@ func renderDriveHistoryPanel(st *state.AppState, ds *drivePageState, activeVolID
 		return slices.Clone(ds.Versions[vid])
 	}, slices.Equal)
 
-	ui.Column().Key("drv-history-panel").
-		Style(style.Width(280), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Padding(theme.Space8, theme.Space12), style.Gap(theme.Space6), style.NoShrink(true)).
-		Children(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{
-				Title: "Volume History",
-				Count: fmt.Sprintf("%d", len(versionsMemo.Peek())),
-			}).Style(style.Padding(0))
-
-			ui.Show(func() bool { return len(versionsMemo.Get()) == 0 }, func() {
-				theme.Small.Apply(ui.Text("No version snapshots recorded yet.")).
-					Style(style.TextColor(style.Palette.TextMuted))
-			}, func() {
-				ui.ScrollView().Key("drv-hist-scroll").TrackScroll(ds.HistoryScroll).Style(style.Grow(1), style.Width(style.Fill), style.Gap(theme.Space8)).Children(func() {
-					ui.For(versionsMemo.Get, func(v protocol.DriveVersion) int { return v.Version }, func(ver protocol.DriveVersion) {
-						isCur := func() bool {
-							st.Track(state.DomainData)
-							_ = ds.treeRev.Get()
-							if v, ok := driveVolumeByID(st, activeVolID.Get()); ok {
-								return ver.Version == v.CurrentVersion
-							}
-							return false
+	panel := ui.Column().Key("drv-history-panel").Style(style.Background(func() style.Color { return pal.Get().Panel }), style.Padding(theme.Space8, theme.Space12), style.Gap(theme.Space6), style.NoShrink(true))
+	if stacked {
+		panel.Style(style.Width(style.Fill), style.Height(style.Percent(46)))
+	} else {
+		panel.Style(style.Width(266), style.Height(style.Fill))
+	}
+	panel.Children(func() {
+		ui.DynamicOn(func() int { return len(versionsMemo.Get()) }, func(n int) {
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Volume History", Count: fmt.Sprint(n)}).Style(style.Padding(0))
+		})
+		ui.Show(func() bool { return len(versionsMemo.Get()) == 0 }, func() {
+			theme.Small.Apply(ui.Text("No version snapshots recorded yet.")).
+				Style(style.TextColor(style.Palette.TextMuted))
+		}, func() {
+			ui.ScrollView().Key("drv-hist-scroll").TrackScroll(ds.HistoryScroll).Style(style.Grow(1), style.Width(style.Fill), style.Gap(theme.Space8)).Children(func() {
+				ui.For(versionsMemo.Get, func(v protocol.DriveVersion) int { return v.Version }, func(ver protocol.DriveVersion) {
+					isCur := func() bool {
+						st.Track(state.DomainData)
+						_ = ds.treeRev.Get()
+						if v, ok := driveVolumeByID(st, activeVolID.Get()); ok {
+							return ver.Version == v.CurrentVersion
 						}
-						verKey := fmt.Sprintf("drv-ver-%d", ver.Version)
-						theme.CardSurface(ui.Column().Key(verKey), theme.Palette{}).
-							Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space12), style.Gap(theme.Space4)).
-							Children(func() {
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-									theme.Tabular(theme.Mono.Apply(ui.Textf("v%d", ver.Version))).Style(style.TextColor(style.Palette.TextMuted))
-									theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(ver.CreatedAt)))).
-										Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.Grow(1))
-									ui.Show(isCur, func() {
-										theme.NeutralChip("Current")
-									})
+						return false
+					}
+					verKey := fmt.Sprintf("drv-ver-%d", ver.Version)
+					theme.CardSurface(ui.Column().Key(verKey), theme.Palette{}).
+						Style(style.Width(style.Fill), style.Padding(theme.Space8), style.Gap(theme.Space4), style.Dynamic(func() style.Attr {
+							if isCur() {
+								return style.BorderColor(pal.Get().Accent.Alpha(0.45))
+							}
+							return style.Attr{}
+						})).
+						Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+								theme.Tabular(theme.Readout.Apply(ui.Textf("v%d", ver.Version))).Style(style.TextColor(style.Palette.Text))
+								theme.Tabular(theme.Small.Apply(ui.Text(formatRelTime(ver.CreatedAt)))).
+									Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.Grow(1))
+								ui.Show(isCur, func() {
+									theme.TonalChip(theme.ToneAccent, "Current")
 								})
-								theme.Body.Apply(ui.Text(nonEmpty(ver.Message, "Snapshot"))).Style(style.TextColor(style.Palette.Text))
-								ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.SizeCompact.Height()), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-									theme.Tabular(theme.Small.Apply(ui.Textf("%d files", ver.FileCount))).Style(style.TextColor(style.Palette.TextMuted))
-									ui.Show(func() bool { return !isCur() }, func() {
-										theme.Button(fmt.Sprintf("drv-restore-%d", ver.Version), theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Restore"}).OnClick(func() {
-											if v, ok := driveVolumeByID(st, activeVolID.Peek()); ok {
-												restoreVolumeVersion(st, ds, &v, ver.Version)
-											}
-										})
+							})
+							theme.Body.Apply(ui.Text(nonEmpty(ver.Message, "Snapshot"))).Style(style.TextColor(style.Palette.Text))
+							ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.SizeCompact.Height()), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+								theme.Tabular(theme.Small.Apply(ui.Textf("%d files", ver.FileCount))).Style(style.TextColor(style.Palette.TextMuted))
+								ui.Show(func() bool { return !isCur() }, func() {
+									theme.Button(fmt.Sprintf("drv-restore-%d", ver.Version), theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Restore"}).OnClick(func() {
+										if v, ok := driveVolumeByID(st, activeVolID.Peek()); ok {
+											restoreVolumeVersion(st, ds, &v, ver.Version)
+										}
 									})
 								})
 							})
-					})
+						})
 				})
 			})
 		})
+	})
 }
 
 func renderNewDriveFileModal(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette]) {

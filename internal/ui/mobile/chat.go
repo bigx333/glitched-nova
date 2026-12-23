@@ -258,17 +258,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 								renderThinkingRow()
 							})
 						}, func() {
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								_ = s.track()
-								var th *protocol.Thread
-								if threadID != "" {
-									if found, ok := st.FindThread(threadID); ok {
-										th = found
-									}
-								}
-								renderChatEmpty(st, s, theme.Current(), th)
-							})
+							renderChatEmpty(st, s, threadID)
 						})
 					})
 			})
@@ -634,28 +624,35 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 	}).Key("mobile-setup-card-" + pl.ID)
 }
 
-func renderChatEmpty(st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread) {
-	hostID := s.DraftHostID
-	projID := s.DraftProjectID
-	if th != nil {
-		if th.HostID != "" {
-			hostID = th.HostID
+func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
+	subtitleFn := func() string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		hostID := s.DraftHostID
+		projID := s.DraftProjectID
+		if threadID != "" {
+			if th, ok := st.FindThread(threadID); ok {
+				if th.HostID != "" {
+					hostID = th.HostID
+				}
+				if th.ProjectID != "" {
+					projID = th.ProjectID
+				}
+			}
 		}
-		if th.ProjectID != "" {
-			projID = th.ProjectID
+		hostLabel := st.HostDisplayName(hostID)
+		projLabel := projectNameByID(st, projID)
+		if projLabel != "" {
+			return projLabel + " · " + hostLabel
 		}
-	}
-	hostLabel := st.HostDisplayName(hostID)
-	projLabel := projectNameByID(st, projID)
-	subtitle := "Running on " + hostLabel
-	if projLabel != "" {
-		subtitle = projLabel + " · " + hostLabel
+		return "Running on " + hostLabel
 	}
 	ui.Column().Key("mobile-chat-empty").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(72, 16, 24, 16), mygostyle.Gap(8)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(38, 0, 24, 0), mygostyle.Gap(8)).
 		Children(func() {
-			Label(LargeTitle, "What should we build?", p.Text).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
-			Label(Body, subtitle, p.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
+			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(136), mygostyle.NoShrink(true))
+			Label(LargeTitle, "What should we build?", mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
+			LabelBind(Body, subtitleFn, mygostyle.Palette.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
 		})
 }
 
@@ -676,7 +673,11 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			Children(func() {
 				bubble := ui.Column().
 					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
-				CardFill(bubble, p).Children(func() {
+				CardFill(bubble, p).Style(
+					mygostyle.Background(func() mygostyle.Color { p := theme.Current(); return p.Card.Mix(p.Accent, 0.094) }),
+					mygostyle.BorderWidth(theme.HairlineWidth),
+					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
+				).Children(func() {
 					s.markdownView(func(o *markdown.Options) {
 						markdown.View(func() string {
 							_ = st.Track(state.DomainMessages)
@@ -1351,13 +1352,7 @@ func renderThinkingRow() {
 	ui.Row().Key("mobile-thinking").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(2, 0)).
 		Children(func() {
-			ui.Box().Style(
-				mygostyle.Width(7),
-				mygostyle.Height(7),
-				mygostyle.Radius(3.5),
-				mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent }),
-				mygostyle.NoShrink(true),
-			)
+			theme.Activity(16, true)
 			ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() {
 				Label(Meta, "Thinking…", mygostyle.Color{})
 			}, func() {
@@ -2133,14 +2128,14 @@ func renderTouchComposer(
 					}),
 					ui.Animate(&ui.Transition{Shadow: true, Animation: ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}}),
 				)
-			CardFill(card, theme.Palette{})
+			CardFill(card, theme.Palette{}).Style(mygostyle.BorderWidth(theme.HairlineWidth))
 
 			card.Children(func() {
 				theme.WorkingGlow(card, func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
 					return isWorking && !isPending
-				}, RadiusComposer, ui.Untrack(theme.Current).Accent)
+				}, RadiusComposer, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
 
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2166,7 +2161,7 @@ func renderTouchComposer(
 					mygostyle.BorderColor(mygostyle.Transparent),
 					mygostyle.FontWeight(mygostyle.Weight(typeScale[Body].Weight)),
 					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
-					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextFaint }),
+					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
 
 				// Control row: model, speed and access chips in one row that
@@ -2311,7 +2306,7 @@ func renderComposerChips(
 			theme.ElectricBorder(string(speed), s.SpeedChangedAt, RadiusChip)
 		}
 		theme.ProviderTile(provID, 20)
-		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true))
+		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
 		if effort != "" {
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: effortShortLabel(effort)}).Style(mygostyle.Height(22))
 		}

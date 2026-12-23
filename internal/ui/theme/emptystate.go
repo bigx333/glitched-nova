@@ -3,9 +3,9 @@ package theme
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	// EmptyHint is one row under an empty state that teaches the fastest path:
-	// the keys to press and what they do.
 )
+
+// EmptyHint pairs a shortcut with the action it performs.
 
 type EmptyHint struct {
 	Keys []string
@@ -23,7 +23,6 @@ type EmptyStateSpec struct {
 }
 
 const (
-	emptyBadge     float32 = 56
 	emptyBodyWidth float32 = 360
 	maxEmptyHints          = 3
 )
@@ -40,14 +39,18 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 	if len(hints) > maxEmptyHints {
 		hints = hints[:maxEmptyHints]
 	}
+	size, title := float32(72), Title
+	if len(hints) > 0 {
+		size, title = 128, Heading
+	}
 	return ui.Column().
 		Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space32, Space24)).
 		Children(func() {
 			if spec.Icon != "" {
-				emptyBadgeIcon(spec.Icon).Style(s.Margin(0, 0, Space16, 0))
+				OrbitIcon(spec.Icon, size, IconEmpty).Style(s.Margin(0, 0, Space16, 0))
 			}
 			if spec.Title != "" {
-				Title.Apply(ui.Text(spec.Title)).
+				title.Apply(ui.Text(spec.Title)).
 					Style(s.TextColor(func() s.Color { return Current().Text }), s.TextAlign(s.Center), s.MaxWidth(emptyBodyWidth))
 			}
 			if spec.Body != "" {
@@ -67,35 +70,5 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 					}
 				})
 			}
-		})
-}
-
-// emptyBadgeIcon is the 20px icon in a 56px circle over a soft accent glow.
-func emptyBadgeIcon(icon string) ui.Element {
-	return ui.Box().
-		Style(s.Width(emptyBadge), s.Height(emptyBadge), s.NoShrink(true)).
-		Draw(func(pt *ui.Painter, r ui.Rect) {
-			p := Current()
-			glow := float32(0.20)
-			if !p.Dark {
-				glow = 0.14
-			}
-			DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, emptyBadge*1.15, p.Accent, glow)
-		}).
-		Children(func() {
-			ui.Row().
-				Style(
-					s.Width(emptyBadge),
-					s.Height(emptyBadge),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(emptyBadge/2),
-					s.Background(func() s.Color { return Current().Card }),
-					s.BorderWidth(HairlineWidth),
-					s.BorderColor(func() s.Color { return Current().Border }),
-				).
-				Children(func() {
-					Icon(icon, IconEmpty, s.Palette.TextMuted)
-				})
 		})
 }

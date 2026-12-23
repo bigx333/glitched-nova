@@ -603,7 +603,7 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 				vis := filtered.Get()
 				return len(vis) > 0 && len(selectedIDs.Get()) == len(vis)
 			}
-			listHeader("iss-list-hdr", "iss-select-all", func() string {
+			compact := listHeader("iss-list-hdr", "iss-select-all", func() string {
 				return fmt.Sprintf("%d issues", len(filtered.Get()))
 			}, func() {
 				vis := filtered.Peek()
@@ -618,12 +618,16 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 				columnTitle("Priority", colPriority)
 				columnTitle("Assignee", colAssignee)
 				columnTitle("Updated", colDate)
-			}, pal)
+			}, pal, 820)
 
-			pageList("issues-list-scroll", is.ListScroll).Children(func() {
+			listView := pageList("issues-list-scroll", is.ListScroll)
+			listSize := listView.Size()
+			rail := ui.NewMemo(func() bool { w := listSize.Get().Width; return w > 0 && w < 462 })
+			listView.Children(func() {
 				ui.Dynamic(func() {
 					p := pal.Get()
 					issues := filtered.Get()
+					narrow, beside := compact.Get(), rail.Get()
 					curStates := states.Get()
 					byState := make(map[string][]protocol.Issue)
 					for _, iss := range issues {
@@ -638,7 +642,7 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 							groupLabel("iss-list-hdr-"+s.ID, s.Name, len(group), stateColor(p, s))
 							ui.Column().Key("iss-list-rows-" + s.ID).Style(style.Width(style.Fill)).Children(func() {
 								for _, iss := range group {
-									renderIssueListRow(st, is, iss, anySelected.Get, pal)
+									renderIssueListRow(st, is, iss, anySelected.Get, pal, narrow, beside)
 								}
 							})
 						})
@@ -663,8 +667,8 @@ func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
 		}
 		spec := theme.EmptyStateSpec{
 			Icon:   "circle.inset.filled",
-			Title:  "No issues yet",
-			Body:   "Track work as local issues, then start a thread from any issue to hand it to an agent.",
+			Title:  "No known issues",
+			Body:   "The sample size is zero. Create a local issue to track work or hand it to an agent in a thread.",
 			Action: newIssue,
 			Hints: []theme.EmptyHint{
 				{Keys: []string{"⌘", "K"}, Text: "Jump to any issue by code or title"},
@@ -694,7 +698,7 @@ func hasLiveIssues(issues []protocol.Issue) bool {
 	return slices.ContainsFunc(issues, func(iss protocol.Issue) bool { return iss.ArchivedAt == nil })
 }
 
-func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Issue, anySelected func() bool, pal *ui.Memo[theme.Palette]) {
+func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Issue, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow, beside bool) {
 	id := iss.ID
 	selected := func() bool { return is.SelectedIssueID.Get() == id }
 	checked := func() bool { return is.Selected.Has(id) }
@@ -703,7 +707,7 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 	outer := ui.Row().Key("iss-row-wrap-"+id).
 		Style(
 			style.Width(style.Fill), style.Padding(0, theme.Space8), style.Gap(theme.Space8), style.Align(style.Center), style.NoShrink(true),
-			style.Height(theme.RowHeightPage), style.Radius(theme.RowRadius), theme.HoverFade,
+			style.Height(recordHeight(narrow)), style.Radius(theme.RowRadius), theme.HoverFade,
 			style.Dynamic(func() style.Attr {
 				cp := pal.Get()
 				if selected() || checked() {
@@ -730,7 +734,7 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 		}, pal)
 
 		row := ui.ButtonBase().Key("iss-row-"+id).
-			Style(style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Cursor(style.CursorPointer)).
+			Style(style.Grow(1), style.MinWidth(0), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Cursor(style.CursorPointer)).
 			Label(iss.Code + " " + iss.Title)
 		row.OnClick(func() {
 			is.SelectedIssueID.Set(id)
@@ -739,18 +743,47 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 		})
 
 		row.Children(func() {
-			codeCell(iss.Code)
-			rowTitle(iss.Title)
-			if n := len(iss.LinkedThreadIDs); n > 0 {
-				linkedThreadsMark(n)
+			if !narrow {
+				codeCell(iss.Code)
 			}
-			ui.Box().Style(style.Grow(1))
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(func() {
-				issueLabelChips(st, iss.LabelIDs)
+			recordLines(narrow, func() {
+				rowTitle(iss.Title)
+				if beside {
+					return
+				}
+				if n := len(iss.LinkedThreadIDs); n > 0 {
+					linkedThreadsMark(n)
+				}
+				if narrow {
+					ui.Spacer()
+					dateCell(iss.UpdatedAt)
+				}
+			}, func() {
+				if narrow {
+					theme.Label(theme.Readout, iss.Code, style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
+					if beside {
+						ui.Spacer()
+						icon, col := priorityGlyph(ui.Untrack(pal.Get), iss.Priority)
+						theme.Icon(icon, 12, col).Tooltip(issuePriorityLabel(iss.Priority))
+						return
+					}
+				} else {
+					ui.Spacer()
+				}
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(func() {
+					issueLabelChips(st, iss.LabelIDs)
+				})
+				if narrow {
+					ui.Spacer()
+				}
+				priorityCell(iss.Priority)
+				if narrow {
+					recordMeta(iss.Assignee)
+				} else {
+					cell(theme.Small, iss.Assignee, style.Palette.TextMuted, colAssignee)
+					dateCell(iss.UpdatedAt)
+				}
 			})
-			priorityCell(iss.Priority)
-			cell(theme.Small, iss.Assignee, style.Palette.TextMuted, colAssignee)
-			dateCell(iss.UpdatedAt)
 		})
 	})
 }
@@ -815,101 +848,114 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 	ui.Show(func() bool { return len(states.Get()) == 0 }, func() {
 		renderIssueStatesLoading()
 	}, func() {
-		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(theme.Space12), style.Align(style.Stretch)).Key("issues-board-scroll").
-			TrackScroll(is.BoardScroll).
-			Children(func() {
-				ui.For(states, func(s protocol.IssueState) string { return s.ID }, func(stDef protocol.IssueState) {
-					colIssues := ui.NewMemoFunc(func() []protocol.Issue {
-						var out []protocol.Issue
-						for _, iss := range filtered.Get() {
-							if iss.StateID == stDef.ID {
-								out = append(out, iss)
-							}
+		board := ui.ScrollView().Key("issues-board-scroll").
+			Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Padding(theme.Space12, theme.Space12), style.Gap(theme.Space8), style.Align(style.Stretch)).
+			TrackScroll(is.BoardScroll)
+		size := board.Size()
+		// Stable under filtering and drag. Let all six default states fit
+		// on a laptop and retain horizontal scrolling on smaller screens.
+		colWidth := ui.NewMemo(func() float32 {
+			n := float32(max(1, len(states.Get())))
+			return min(320, max(180, (size.Get().Width-2*theme.Space12-(n-1)*theme.Space8)/n))
+		})
+		board.Children(func() {
+			ui.For(states, func(s protocol.IssueState) string { return s.ID }, func(stDef protocol.IssueState) {
+				colIssues := ui.NewMemoFunc(func() []protocol.Issue {
+					var out []protocol.Issue
+					for _, iss := range filtered.Get() {
+						if iss.StateID == stDef.ID {
+							out = append(out, iss)
 						}
-						return out
-					}, nil)
+					}
+					return out
+				}, nil)
 
-					dragOver := ui.NewSignal(false)
-					col := ui.Column().Key("kanban-col-"+stDef.ID).
-						Style(
-							style.Width(272), style.Height(style.Fill),
-							style.Padding(theme.Space4, theme.Space6, theme.Space6, theme.Space6),
-							style.Radius(theme.CardRadius),
-							style.BorderWidth(theme.HairlineWidth),
-							style.Gap(theme.Space6), style.NoShrink(true),
-							theme.HoverFade,
-							style.Background(func() style.Color {
-								p := pal.Get()
-								if dragOver.Get() {
-									return p.AccentSoft
-								}
-								return p.Hover
-							}),
-							style.BorderColor(func() style.Color {
-								if dragOver.Get() {
-									return pal.Get().FocusRing
-								}
-								return style.Transparent
-							}),
-						).
-						OnDragOver(func(_ dragIssueCard, over bool) {
-							dragOver.Set(over)
-						}).
-						OnDrop(func(dropped dragIssueCard, _ ui.Point) {
-							dragOver.Set(false)
-							moveIssueToState(st, dropped.IssueID, stDef.ID, stDef.Name)
+				dragOver := ui.NewSignal(false)
+				col := ui.Column().Key("kanban-col-"+stDef.ID).
+					Style(
+						style.Width(colWidth.Get), style.Height(style.Fill),
+						style.Padding(theme.Space4, theme.Space6, theme.Space6, theme.Space6),
+						style.Radius(theme.CardRadius),
+						style.BorderWidth(theme.HairlineWidth),
+						style.Gap(theme.Space6), style.NoShrink(true),
+						theme.HoverFade,
+						style.Background(func() style.Color {
+							p := pal.Get()
+							if dragOver.Get() {
+								return stateColor(p, stDef).Alpha(0.13)
+							}
+							return p.Panel.Mix(p.Text, 0.025)
+						}),
+						style.BorderColor(func() style.Color {
+							if dragOver.Get() {
+								return stateColor(pal.Get(), stDef)
+							}
+							return pal.Get().BorderSubtle
+						}),
+					).
+					OnDragOver(func(_ dragIssueCard, over bool) {
+						dragOver.Set(over)
+					}).
+					OnDrop(func(dropped dragIssueCard, _ ui.Point) {
+						dragOver.Set(false)
+						moveIssueToState(st, dropped.IssueID, stDef.ID, stDef.Name)
+					})
+
+				// A light top wash tints each lane using the workflow state's color.
+				col.Draw(func(pt *ui.Painter, r ui.Rect) {
+					hue := stateColor(pal.Peek(), stDef)
+					pt.FillGradient(r, ui.LinearGradient{Angle: 180, From: hue.Alpha(0.095), To: hue.Alpha(0), End: min(1, 148/max(1, r.H))}, theme.CardRadius)
+				})
+				col.Children(func() {
+					ui.Row().
+						Style(style.Width(style.Fill), style.Height(32), style.Align(style.Center), style.Padding(0, theme.Space2, 0, theme.Space6), style.Gap(theme.Space6), style.NoShrink(true)).
+						Children(func() {
+							ui.DynamicOn(func() style.Color { return stateColor(pal.Get(), stDef) }, func(c style.Color) {
+								theme.Lamp(c)
+							})
+							theme.BodyStrong.Apply(ui.Text(stDef.Name)).Style(style.TextColor(style.Palette.Text), style.SingleLine(true), style.MinWidth(0), style.Shrink(1)).Tooltip(stDef.Name)
+							theme.Tabular(theme.Readout.Apply(ui.Text(func() string {
+								return fmt.Sprintf("%d", len(colIssues.Get()))
+							}))).Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(true))
+							ui.Box().Style(style.Grow(1))
+							theme.Button("kanban-add-"+stDef.ID, theme.ButtonSpec{
+								Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "plus", Tooltip: "Add issue to " + stDef.Name,
+							}).OnClick(func() {
+								is.NewStateID.Set(stDef.ID)
+								is.NewModalOpen.Set(true)
+							})
 						})
 
-					col.Children(func() {
-						ui.Row().
-							Style(style.Width(style.Fill), style.Height(28), style.Align(style.Center), style.Padding(0, theme.Space2, 0, theme.Space6), style.Gap(theme.Space6), style.NoShrink(true)).
-							Children(func() {
-								ui.DynamicOn(func() style.Color { return stateColor(pal.Get(), stDef) }, func(c style.Color) {
-									theme.Dot(c)
+					ui.ScrollView().Key("kanban-col-scroll-"+stDef.ID).
+						Style(style.Grow(1), style.Width(style.Fill), style.Gap(theme.Space6)).
+						Children(func() {
+							ui.Show(func() bool { return len(colIssues.Get()) == 0 }, func() {
+								ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space16, theme.Space8), style.Radius(theme.RowRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return stateColor(pal.Get(), stDef).Alpha(0.18) }), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+									theme.Small.Apply(ui.Text("Drop issues here")).Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 								})
-								theme.Caption.Apply(ui.Text(stDef.Name)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-								theme.Tabular(theme.Caption.Apply(ui.Text(func() string {
-									return fmt.Sprintf("%d", len(colIssues.Get()))
-								}))).Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.SingleLine(true))
-								ui.Box().Style(style.Grow(1))
-								theme.Button("kanban-add-"+stDef.ID, theme.ButtonSpec{
-									Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "plus", Tooltip: "Add issue to " + stDef.Name,
-								}).OnClick(func() {
-									is.NewStateID.Set(stDef.ID)
-									is.NewModalOpen.Set(true)
+							}, func() {
+								ui.Dynamic(func() {
+									for _, iss := range colIssues.Get() {
+										renderKanbanCard(st, is, iss, pal)
+									}
 								})
 							})
-
-						ui.ScrollView().Key("kanban-col-scroll-"+stDef.ID).
-							Style(style.Grow(1), style.Width(style.Fill), style.Gap(theme.Space6)).
-							Children(func() {
-								ui.Show(func() bool { return len(colIssues.Get()) == 0 }, func() {
-									ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space16, theme.Space8), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-										theme.Small.Apply(ui.Text("Drop issues here")).Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
-									})
-								}, func() {
-									ui.Dynamic(func() {
-										for _, iss := range colIssues.Get() {
-											renderKanbanCard(st, is, iss, pal)
-										}
-									})
-								})
-							})
-
-						addRow := theme.ButtonFrame("kanban-foot-add-"+stDef.ID, theme.ButtonGhost, theme.SizeDefault, false).
-							Style(style.Width(style.Fill), style.Justify(style.Start)).
-							Label("New issue in " + stDef.Name)
-						addRow.OnClick(func() {
-							is.NewStateID.Set(stDef.ID)
-							is.NewModalOpen.Set(true)
 						})
-						addRow.Children(func() {
-							theme.Icon("plus", 12, style.Palette.TextMuted)
-							theme.Small.Apply(ui.Text("New issue")).Style(style.SingleLine(true))
-						})
+
+					addRow := theme.ButtonFrame("kanban-foot-add-"+stDef.ID, theme.ButtonGhost, theme.SizeDefault, false).
+						Style(style.Width(style.Fill), style.Justify(style.Start)).
+						Label("New issue in " + stDef.Name)
+					addRow.OnClick(func() {
+						is.NewStateID.Set(stDef.ID)
+						is.NewModalOpen.Set(true)
+					})
+					addRow.Children(func() {
+						theme.Icon("plus", 12, style.Palette.TextMuted)
+						theme.Small.Apply(ui.Text("New issue")).Style(style.SingleLine(true))
 					})
 				})
 			})
+		})
 	})
 }
 
@@ -918,10 +964,19 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 	id := iss.ID
 	selected := func() bool { return is.SelectedIssueID.Get() == id }
 
+	dragging := ui.NewSignal(false)
 	card := theme.CardButton("kanban-card-"+id).
 		Style(
 			style.Width(style.Fill),
 			style.Padding(theme.Space8, theme.Space12, theme.Space12, theme.Space12),
+			style.Shadow(style.BoxShadow{Y: 2, Blur: 4, Color: p.CardShadow}),
+			style.Hover(style.BorderColor(p.Accent.Alpha(0.47))),
+			ui.LiveOpacity(func() float32 {
+				if dragging.Get() {
+					return 0.48
+				}
+				return 1
+			}),
 			style.Dynamic(func() style.Attr {
 				if selected() {
 					return style.BorderColor(pal.Get().FocusRing)
@@ -930,7 +985,7 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 			}),
 		).
 		Label(iss.Code + " " + iss.Title).
-		Drag(dragIssueCard{IssueID: id})
+		Drag(dragIssueCard{IssueID: id}).OnDragging(dragging.Set)
 	card.OnClick(func() {
 		is.SelectedIssueID.Set(id)
 		is.EditingDesc.Set(false)
@@ -940,21 +995,21 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 	card.Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Height(theme.SizeCompact.Height()), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				theme.Tabular(theme.Mono.Apply(ui.Text(iss.Code))).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				theme.Tabular(theme.Readout.Apply(ui.Text(iss.Code))).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				ui.Box().Style(style.Grow(1))
 				icon, col := priorityGlyph(p, iss.Priority)
 				theme.Icon(icon, 12, col).Tooltip(issuePriorityLabel(iss.Priority))
 			})
 			theme.BodyStrong.Apply(ui.Text(iss.Title)).Style(style.TextColor(style.Palette.Text), style.LineHeight(1.35), style.Width(style.Fill))
 			if len(iss.LabelIDs) > 0 || iss.Assignee != "" || len(iss.LinkedThreadIDs) > 0 {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Margin(theme.Space2, 0, 0, 0)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6), style.Margin(theme.Space2, 0, 0, 0)).Children(func() {
 					issueLabelChips(st, iss.LabelIDs)
 					ui.Box().Style(style.Grow(1))
 					if n := len(iss.LinkedThreadIDs); n > 0 {
 						linkedThreadsMark(n)
 					}
 					if iss.Assignee != "" {
-						theme.Small.Apply(ui.Text(iss.Assignee)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						recordMeta(iss.Assignee)
 					}
 				})
 			}
@@ -1006,13 +1061,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 	}
 
 	ui.Column().Key("issue-detail-"+id).
-		Style(style.Width(460), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.NoShrink(true), style.Overflow(style.Clip)).
+		Style(style.Width(style.Percent(60)), style.MinWidth(372), style.MaxWidth(460), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.NoShrink(true), style.Overflow(style.Clip)).
 		Children(func() {
 			// Header
 			ui.Row().Style(style.Width(style.Fill), style.Height(theme.PageBarHeight), style.Padding(0, theme.Space8, 0, theme.Space20), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
 					theme.Caption.Apply(ui.Text("Issue Detail")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-					theme.Tabular(theme.Mono.Apply(ui.Text(iss.Code))).Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.SingleLine(true))
+					theme.Tabular(theme.Readout.Apply(ui.Text(iss.Code))).Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(true))
 				})
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
 					subtleActionButton("iss-det-thread", "square.and.pencil", "Start Thread", false, func() {
@@ -1208,7 +1263,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									theme.Body.Apply(ui.Text("No description yet.")).Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
 								} else {
 									markdown.View(cur.Description, &p.MarkdownOpts).
-										Key("iss-desc-md-"+id).
+										Key("iss-desc-md-" + id).
 										Style(style.Width(style.Fill))
 								}
 							})
@@ -1382,7 +1437,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 							for _, cm := range is.Comments[id] {
 								commentCard("iss-cm-"+cm.ID, cm.Author, cm.CreatedAt, func() {
 									markdown.View(cm.Body, &p.MarkdownOpts).
-										Key("iss-cm-md-"+cm.ID).
+										Key("iss-cm-md-" + cm.ID).
 										Style(style.Width(style.Fill))
 								})
 							}
