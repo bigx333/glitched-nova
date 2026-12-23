@@ -29,6 +29,8 @@ const (
 	LocalHostIDAlias = "local"
 	// defaultProbeTimeout bounds unauthenticated /healthz and TestHost probes.
 	defaultProbeTimeout = 8 * time.Second
+	// peerSessionReadyTimeout bounds how long Connect waits for PeerSession.
+	peerSessionReadyTimeout = 5 * time.Second
 )
 
 var (
@@ -68,6 +70,10 @@ type Config struct {
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
 	LocalStatus    func() (activeRuns int, activeTerminals int, capabilities []string)
+	// PeerSession runs alongside each peer connection until ctx ends. Connect
+	// waits, up to peerSessionReadyTimeout, for it to call ready or return, so
+	// that work started on the peer right after Connect can rely on it.
+	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func())
 }
 
 type storedSecret struct {
@@ -969,6 +975,12 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 		saved = host
 	}
 
+	// Start realtime event fan-in and the peer session before publishing the
+	// peer, so concurrent PeerClient callers wait on the host lock until ready.
+	pc.wg.Add(1)
+	go m.fanInLoop(peerCtx, pc, initialStream)
+	m.startPeerSession(ctx, peerCtx, pc, saved)
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -982,10 +994,6 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 	}
 	m.peers[host.ID] = pc
 	m.mu.Unlock()
-
-	// Start realtime event fan-in goroutine.
-	pc.wg.Add(1)
-	go m.fanInLoop(peerCtx, pc, initialStream)
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
 	return m.enrichHost(saved), nil
@@ -1379,6 +1387,28 @@ func (m *Manager) DiscoverTailscale(ctx context.Context, params protocol.HostDis
 }
 
 // --- Internal helpers ---
+
+// startPeerSession launches PeerSession for pc and waits until it is ready.
+func (m *Manager) startPeerSession(ctx, peerCtx context.Context, pc *peerConn, host protocol.Host) {
+	if m.cfg.PeerSession == nil {
+		return
+	}
+	readyCh := make(chan struct{})
+	var once sync.Once
+	ready := func() { once.Do(func() { close(readyCh) }) }
+	pc.wg.Go(func() {
+		defer ready()
+		m.cfg.PeerSession(peerCtx, host, pc.client, ready)
+	})
+	timer := time.NewTimer(peerSessionReadyTimeout)
+	defer timer.Stop()
+	select {
+	case <-readyCh:
+	case <-timer.C:
+	case <-ctx.Done():
+	case <-peerCtx.Done():
+	}
+}
 
 func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.Stream) {
 	defer pc.wg.Done()

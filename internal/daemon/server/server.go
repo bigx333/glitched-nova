@@ -513,6 +513,7 @@ func New(cfg Config) (*Server, error) {
 			SandboxWaker:    s.wakeSandboxHost,
 			OnProxyActivity: s.onRemoteProxyActivity,
 			LocalStatus:     s.localHostStatus,
+			PeerSession:     s.servePoolRelay,
 		})
 		if err != nil {
 			if ownsStore {
@@ -713,6 +714,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/visuals/{id}", s.handleVisualDownload)
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
+	mux.HandleFunc("GET "+accountpool.RelayPath, s.handlePoolRelay)
 
 	s.httpServer = &http.Server{
 		Handler:           mux,

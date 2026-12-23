@@ -269,6 +269,17 @@ type PoolAvailability struct {
 	Codex  bool `json:"codex"`
 }
 
+// Serves reports whether provider is available.
+func (a PoolAvailability) Serves(provider PoolProvider) bool {
+	switch provider {
+	case PoolProviderClaude:
+		return a.Claude
+	case PoolProviderCodex:
+		return a.Codex
+	}
+	return false
+}
+
 // PoolParentStatus describes the parent pool a child daemon proxies to.
 type PoolParentStatus struct {
 	BaseURL      string           `json:"baseUrl"`

@@ -27,6 +27,9 @@ const (
 type ParentPool struct {
 	BaseURL string
 	Token   string
+
+	// client overrides the hub's upstream client; relayed parents set it.
+	client *http.Client
 }
 
 // ReadParentPool parses the parent markers, or returns nil when they are
@@ -58,11 +61,15 @@ func ParentRequestHeaders(inbound http.Header, token string) http.Header {
 	return out
 }
 
-// ParentAvailability caches the parent's /availability answer for 30s.
+// ParentAvailability caches the parent's /availability answer for ttlMS
+// (30s by default).
 type ParentAvailability struct {
 	parent ParentPool
 	client *http.Client
 	now    func() int64
+	ttlMS  int64
+	// keepOnError keeps the last answer when the parent cannot be reached.
+	keepOnError bool
 
 	mu        sync.Mutex
 	value     protocol.PoolAvailability
@@ -72,28 +79,44 @@ type ParentAvailability struct {
 
 // NewParentAvailability returns a cache for parent.
 func NewParentAvailability(parent ParentPool, client *http.Client, now func() int64) *ParentAvailability {
-	return &ParentAvailability{parent: parent, client: client, now: now}
+	return &ParentAvailability{parent: parent, client: client, now: now, ttlMS: parentAvailTTLMS}
+}
+
+// Last returns the cached availability without contacting the parent.
+func (p *ParentAvailability) Last() protocol.PoolAvailability {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.value
+}
+
+// Expire makes the next Get ask the parent again.
+func (p *ParentAvailability) Expire() {
+	p.mu.Lock()
+	p.loaded = false
+	p.mu.Unlock()
 }
 
 // Get returns the cached availability, refreshing it once the TTL passes.
-// An unreachable parent reads as unavailable.
+// An unreachable parent reads as unavailable unless keepOnError is set.
 func (p *ParentAvailability) Get(ctx context.Context) protocol.PoolAvailability {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.loaded && p.expiresAt > p.now() {
 		return p.value
 	}
-	p.value = p.load(ctx)
-	p.expiresAt = p.now() + parentAvailTTLMS
+	if next, ok := p.load(ctx); ok || !p.keepOnError {
+		p.value = next
+	}
+	p.expiresAt = p.now() + p.ttlMS
 	p.loaded = true
 	return p.value
 }
 
-func (p *ParentAvailability) load(ctx context.Context) protocol.PoolAvailability {
+func (p *ParentAvailability) load(ctx context.Context) (protocol.PoolAvailability, bool) {
 	raw, _, err := getJSON(ctx, p.client, p.parent.BaseURL+availabilityPath, http.Header{http.CanonicalHeaderKey(HubTokenHeader): {p.parent.Token}}, parentAvailTimout)
 	var out protocol.PoolAvailability
 	if err != nil || raw == nil || json.Unmarshal(raw, &out) != nil {
-		return protocol.PoolAvailability{}
+		return protocol.PoolAvailability{}, false
 	}
-	return out
+	return out, true
 }

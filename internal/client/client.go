@@ -658,6 +658,19 @@ func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapCon
 }
 
 func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.BootstrapConfig, error) {
+	return c.dialWS(ctx, "")
+}
+
+// DialPath opens a separate authenticated WebSocket to another route on the
+// same daemon. The caller owns the returned connection.
+func (c *Client) DialPath(ctx context.Context, path string) (*websocket.Conn, error) {
+	conn, _, err := c.dialWS(ctx, path)
+	return conn, err
+}
+
+// dialWS dials the daemon's WebSocket endpoint, or path on the same daemon
+// when path is not empty.
+func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, protocol.BootstrapConfig, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, c.opts.DialTimeout)
 	defer cancel()
 
@@ -670,6 +683,15 @@ func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.Bootst
 	}
 
 	wsURL := cfg.WSURL
+	if path != "" {
+		u, err := url.Parse(wsURL)
+		if err != nil {
+			return nil, protocol.BootstrapConfig{}, fmt.Errorf("parse wsUrl: %w", err)
+		}
+		u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/ws") + path
+		u.RawPath = ""
+		wsURL = u.String()
+	}
 	headers := http.Header{}
 	c.applyAuthHeaders(headers, cfg)
 	if cfg.Token == "" && cfg.Ticket != "" {
