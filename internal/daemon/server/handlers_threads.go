@@ -1377,6 +1377,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				ThreadID:  th.ID,
 			})
 		}
+		if th.WorktreePath != "" {
+			_, _ = s.engine.ScanThreadArtifacts(ctx, th)
+		}
 		if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
 			_ = s.store.AddCaptainCrew(ctx, p.CaptainID, th.ID)
 		}
@@ -1618,6 +1621,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			})
 		}
 		if workspaceChangeRequested && existing.WorktreePath != th.WorktreePath {
+			if th.WorktreePath != "" {
+				_, _ = s.engine.ScanThreadArtifacts(ctx, th)
+			}
 			if existing.ActiveRunID == "" && existing.Status != protocol.ThreadStatusWorking && existing.Status != protocol.ThreadStatusWaiting {
 				_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
 			}
@@ -1731,6 +1737,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		s.cleanupThreadVisualFiles(p.ID)
+		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
 		s.engine.NotifyThreadChanged(p.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,

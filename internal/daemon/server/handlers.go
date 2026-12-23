@@ -467,6 +467,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		return s.handleSandboxRPC(ctx, req)
 
 	// --- 29. visual.* ---
+	case protocol.MethodArtifactList, protocol.MethodArtifactGet, protocol.MethodArtifactScan,
+		protocol.MethodArtifactSave, protocol.MethodArtifactDelete, protocol.MethodArtifactAttachPR:
+		return s.handleArtifactRPC(ctx, req)
+
 	case protocol.MethodVisualPublish,
 		protocol.MethodVisualGet,
 		protocol.MethodVisualList,

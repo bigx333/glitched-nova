@@ -44,8 +44,8 @@ import (
 )
 
 const (
-	// DefaultReadLimit bounds inbound WebSocket messages (64 MiB).
-	DefaultReadLimit int64 = 64 << 20
+	// Allow a base64-encoded 50 MiB recording plus the RPC envelope.
+	DefaultReadLimit int64 = 68 << 20
 	// WSFragmentBytes splits outbound WebSocket messages > 1 MiB across frames.
 	WSFragmentBytes = 1 << 20
 	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
@@ -495,6 +495,7 @@ func New(cfg Config) (*Server, error) {
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
+	engine.AddOnThreadRunEnd(s.collectRunArtifacts)
 	s.wireRateLimits(cfg.DataDir)
 
 	hostMgr := cfg.Hosts
@@ -712,6 +713,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
 	mux.HandleFunc("GET /api/visuals/{id}", s.handleVisualDownload)
+	mux.HandleFunc("GET /api/artifacts/{threadId}/{sha256}", s.handleArtifactDownload)
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 	mux.HandleFunc("GET "+accountpool.RelayPath, s.handlePoolRelay)

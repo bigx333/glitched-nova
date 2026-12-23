@@ -60,6 +60,7 @@ const (
 	TableAccountPool      = "account_pool"
 	TableReplyActions     = "reply_actions"
 	TableVisualArtifacts  = "visual_artifacts"
+	TableThreadArtifacts  = "thread_artifacts"
 )
 
 // HintScopes identifies the entity scopes touched by a HintEvent so UI stores

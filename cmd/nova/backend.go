@@ -747,6 +747,19 @@ func (b *clientBackend) UploadAttachment(ctx context.Context, threadID, filename
 	return *res, nil
 }
 
+func (b *clientBackend) DownloadArtifact(ctx context.Context, threadID, digest string) ([]byte, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	body, _, err := cli.DownloadArtifact(ctx, threadID, digest)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return readAttachmentBody(body, protocol.MaxRecordingBytes)
+}
+
 // DownloadAttachment fetches attachment bytes from novad's GET /api/attachments/{id}.
 func (b *clientBackend) DownloadAttachment(ctx context.Context, attachmentID string) ([]byte, error) {
 	cli, err := b.ready()

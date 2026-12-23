@@ -549,9 +549,16 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 		return protocol.PullRequest{}, err
 	}
 	prURL := strings.TrimSpace(string(out))
+	if i := strings.LastIndexByte(prURL, '\n'); i >= 0 {
+		prURL = strings.TrimSpace(prURL[i+1:])
+	}
 	// Try to extract PR number from returned URL (e.g. https://github.com/owner/repo/pull/42).
-	if num := parsePRNumberFromURL(prURL); num > 0 {
-		if detail, dErr := c.Detail(ctx, params.RepoPath, num); dErr == nil {
+	num := parsePRNumberFromURL(prURL)
+	if num > 0 {
+		if detail, dErr := c.Detail(ctx, params.RepoPath, num); dErr == nil && detail.Number == num {
+			if detail.URL == "" {
+				detail.URL = prURL
+			}
 			return detail, nil
 		}
 	}
@@ -559,8 +566,11 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 	if params.Draft {
 		state = protocol.PullStateDraft
 	}
+	repo := c.resolveRepoFullName(ctx, params.RepoPath)
 	return protocol.PullRequest{
-		RepoFullName: c.resolveRepoFullName(ctx, params.RepoPath),
+		ID:           fmt.Sprintf("%s#%d", repo, num),
+		Number:       num,
+		RepoFullName: repo,
 		Title:        params.Title,
 		Body:         params.Body,
 		State:        state,
