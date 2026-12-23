@@ -177,10 +177,11 @@ type Engine struct {
 
 	pollInterval time.Duration
 
-	// Optional hooks invoked when a thread run reaches a terminal state.
+	// Optional hooks invoked when a thread run reaches a terminal state or stops.
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
+	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
 	idleCompactEnabled atomic.Bool
@@ -472,6 +473,36 @@ func (e *Engine) AddOnThreadRunEnd(fn func(threadID, runID string, status protoc
 	e.onThreadRunEndMu.Lock()
 	e.onThreadRunEndHooks = append(e.onThreadRunEndHooks, fn)
 	e.onThreadRunEndMu.Unlock()
+}
+
+// AddOnThreadStop registers a callback invoked under threadLocks inside
+// StopThread. A non-empty returned run ID identifies a preparing automatic run
+// that StopThread must atomically invalidate.
+func (e *Engine) AddOnThreadStop(fn func(threadID string) string) {
+	if fn == nil {
+		return
+	}
+	e.onThreadRunEndMu.Lock()
+	e.onThreadStopHooks = append(e.onThreadStopHooks, fn)
+	e.onThreadRunEndMu.Unlock()
+}
+
+func (e *Engine) notifyThreadStop(threadID string) string {
+	e.onThreadRunEndMu.RLock()
+	var hooks []func(threadID string) string
+	if len(e.onThreadStopHooks) > 0 {
+		hooks = make([]func(threadID string) string, len(e.onThreadStopHooks))
+		copy(hooks, e.onThreadStopHooks)
+	}
+	e.onThreadRunEndMu.RUnlock()
+
+	var prepRunID string
+	for _, fn := range hooks {
+		if id := fn(threadID); id != "" && prepRunID == "" {
+			prepRunID = id
+		}
+	}
+	return prepRunID
 }
 
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
@@ -1385,6 +1416,8 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	e.finishThreadFollowUp(p.ThreadID)
 
+	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
+
 	now := e.nowFn()
 	payload, _ := json.Marshal(turnInterruptEffectPayload{
 		ThreadID: p.ThreadID,
@@ -1394,7 +1427,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, now)},
+		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now)},
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -1409,6 +1442,9 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}, nil)
 	if err != nil {
 		return err
+	}
+	if stoppedPrepRunID != "" {
+		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
 
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
@@ -2432,7 +2468,12 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeRunID = p.RunID
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
-	as.isolatedWorktree = p.CwdOverride != ""
+	if p.CwdOverride != "" {
+		as.isolatedWorktree = true
+	}
+	if as.isolatedWorktree {
+		provSessionID = ""
+	}
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
 	as.assistantReason.Reset()
@@ -2822,7 +2863,11 @@ func (e *Engine) ensureSession(
 	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
-	_, _ = e.ScanThreadArtifacts(ctx, thread)
+	normalCwd := e.resolveThreadCwd(ctx, thread)
+	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
+	if !isolated {
+		_, _ = e.ScanThreadArtifacts(ctx, thread)
+	}
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
@@ -2836,6 +2881,7 @@ func (e *Engine) ensureSession(
 		reusable := !existing.closed &&
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
+			existing.isolatedWorktree == isolated &&
 			existing.modelID == modelID &&
 			existing.permissionMode == perm &&
 			existing.mcpConfigHash == mcpHash &&
@@ -2859,7 +2905,7 @@ func (e *Engine) ensureSession(
 	var priorSessionID string
 	if existing != nil {
 		existing.mu.Lock()
-		if existing.providerID == adapter.DriverID() && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
+		if existing.providerID == adapter.DriverID() && !existing.isolatedWorktree && !isolated && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
 			priorSessionID = strings.TrimSpace(existing.providerSessionID)
 		}
 		existing.mu.Unlock()
@@ -2889,8 +2935,6 @@ func (e *Engine) ensureSession(
 			}
 		}
 	}
-	normalCwd := e.resolveThreadCwd(ctx, thread)
-	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
 	var systemPrompt string
 	if isolated {
 		prefs, _ := e.store.GetPreferences(ctx)
@@ -2903,7 +2947,7 @@ func (e *Engine) ensureSession(
 	}
 
 	var resumeID string
-	if adapter.Capabilities().ResumeSession {
+	if !isolated && adapter.Capabilities().ResumeSession {
 		resumeID = e.latestProviderSessionID(ctx, thread.ID, adapter.DriverID())
 		if resumeID == "" && priorSessionID != "" {
 			resumeID = priorSessionID
@@ -2960,6 +3004,7 @@ func (e *Engine) ensureSession(
 		speed:             speed,
 		permissionMode:    perm,
 		cwd:               cwd,
+		isolatedWorktree:  isolated,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
@@ -3206,6 +3251,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.providerSessionID = ev.SessionStarted.ProviderSessionID
 		runID := as.activeRunID
+		isolated := as.isolatedWorktree
 		// Only a session that has ended a turn can start one of its own:
 		// a start before that is the provider's handshake (Codex, ACP) or
 		// the turn about to be dispatched.
@@ -3213,7 +3259,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.armProviderTurnLocked(as, now)
 		}
 		as.mu.Unlock()
-		if runID != "" {
+		if runID != "" && !isolated {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
 		}
 
@@ -3768,6 +3814,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	turnOrdinal := as.turnOrdinal
 	isolatedWorktree := as.isolatedWorktree
 	providerSessionID := as.providerSessionID
+	if isolatedWorktree {
+		providerSessionID = ""
+	}
 	var trailingText, trailingReason string
 	if as.textRedactHeld != "" {
 		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
@@ -3802,7 +3851,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
-	as.isolatedWorktree = false
 	as.turnEnded = true
 	as.settling = true
 	as.resumeRetry = nil

@@ -46,18 +46,25 @@ type prFixWorktree struct {
 	fixDir  string
 }
 
+type prPrep struct {
+	runID   string
+	cancel  context.CancelFunc
+	stopped bool
+}
+
 // PRAutopilot coalesces ticks per thread. Slow network and provider calls
 // never hold the engine's thread lock while an observation is in flight.
 type PRAutopilot struct {
-	e       *Engine
-	cfg     PRAutopilotConfig
-	mu      sync.Mutex
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	workers map[string]bool // value indicates another tick was requested
-	reviews map[string]context.CancelFunc
-	fixDirs map[string]prFixWorktree
+	e         *Engine
+	cfg       PRAutopilotConfig
+	mu        sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	workers   map[string]bool // value indicates another tick was requested
+	reviews   map[string]context.CancelFunc
+	preparing map[string]*prPrep
+	fixDirs   map[string]prFixWorktree
 }
 
 func NewPRAutopilot(e *Engine, cfg PRAutopilotConfig) *PRAutopilot {
@@ -71,13 +78,15 @@ func NewPRAutopilot(e *Engine, cfg PRAutopilotConfig) *PRAutopilot {
 		cfg.Interval = 30 * time.Second
 	}
 	p := &PRAutopilot{
-		e:       e,
-		cfg:     cfg,
-		workers: make(map[string]bool),
-		reviews: make(map[string]context.CancelFunc),
-		fixDirs: make(map[string]prFixWorktree),
+		e:         e,
+		cfg:       cfg,
+		workers:   make(map[string]bool),
+		reviews:   make(map[string]context.CancelFunc),
+		preparing: make(map[string]*prPrep),
+		fixDirs:   make(map[string]prFixWorktree),
 	}
 	e.AddOnThreadRunEnd(p.onRunEnd)
+	e.AddOnThreadStop(p.onThreadStop)
 	return p
 }
 
@@ -241,6 +250,9 @@ func (p *PRAutopilot) Set(ctx context.Context, params protocol.PRAutopilotSetPar
 	})
 	if err != nil {
 		return a, err
+	}
+	if !a.Enabled {
+		p.cancelPreparing(id)
 	}
 	if !a.Enabled || !a.AutoReviewEnabled {
 		p.cancelReview(id)
@@ -467,7 +479,7 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 	}
 	dir := p.e.resolveThreadCwd(ctx, th)
 	if a.AutoReviewEnabled && a.ReviewStatus == "" {
-		p.startReview(ctx, th, dir, a, o)
+		a = p.startReview(ctx, th, dir, a, o)
 	}
 	if !a.PendingWake || th.ActiveRunID != "" || th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || p.e.threadBusy(th) {
 		unlock()
@@ -492,15 +504,24 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		return
 	}
 	snapUpdatedAt := a.UpdatedAt
+	runID := uuid.NewString()
+	prepCtx, prepCancel := context.WithTimeout(ctx, 45*time.Second)
+	prep := &prPrep{runID: runID, cancel: prepCancel}
+	p.mu.Lock()
+	p.preparing[id] = prep
+	p.mu.Unlock()
 	unlock()
 
 	// Prepare the isolated worktree (which may fetch from origin) outside the
 	// thread lock under a bounded timeout so Stop, disable, and messages stay responsive.
-	runID := uuid.NewString()
-	prepCtx, prepCancel := context.WithTimeout(ctx, 45*time.Second)
 	fixDir, prepErr := p.cfg.Publisher.Prepare(prepCtx, dir, targetPR, runID)
 	prepCancel()
 	if ctx.Err() != nil {
+		p.mu.Lock()
+		if p.preparing[id] == prep {
+			delete(p.preparing, id)
+		}
+		p.mu.Unlock()
 		if prepErr == nil && fixDir != "" {
 			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
 		}
@@ -509,8 +530,14 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 
 	unlock = p.e.threadLocks.Lock(id)
 	defer unlock()
+	p.mu.Lock()
+	prepStopped := prep.stopped
+	if p.preparing[id] == prep {
+		delete(p.preparing, id)
+	}
+	p.mu.Unlock()
 	a, err = p.e.store.GetPRAutopilot(ctx, id)
-	if err != nil || !a.Enabled || a.NeedsUser || a.AutomaticRunID != "" || !a.PendingWake || !a.UpdatedAt.Equal(snapUpdatedAt) {
+	if prepStopped || err != nil || !a.Enabled || a.NeedsUser || a.AutomaticRunID != "" || !a.PendingWake || !a.UpdatedAt.Equal(snapUpdatedAt) {
 		if prepErr == nil && fixDir != "" {
 			p.cfg.Publisher.Cleanup(context.WithoutCancel(ctx), dir, fixDir)
 		}
@@ -557,6 +584,31 @@ func (p *PRAutopilot) tick(ctx context.Context, id string) {
 		}
 	}
 	p.hint(ctx, a)
+}
+
+func (p *PRAutopilot) cancelPreparing(id string) string {
+	p.mu.Lock()
+	prep := p.preparing[id]
+	var runID string
+	var cancel context.CancelFunc
+	if prep != nil {
+		prep.stopped = true
+		runID = prep.runID
+		cancel = prep.cancel
+	}
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return runID
+}
+
+func (p *PRAutopilot) onThreadStop(id string) string {
+	runID := p.cancelPreparing(id)
+	if runID != "" {
+		p.cancelReview(id)
+	}
+	return runID
 }
 
 // Hooks may fire while the engine is settling an interrupt with the thread
@@ -811,11 +863,11 @@ func (g PRGitPublisher) rejectForbiddenPaths(ctx context.Context, dir string, ba
 			}
 		}
 	}
-	// Inspect every outgoing commit (not just the net diff) so an intermediate
-	// commit adding a Drive/artifact file and a later commit deleting it cannot
-	// leak secrets into Git history.
+	// Inspect every outgoing commit including merges (not just the net diff)
+	// so an intermediate or merge commit adding then deleting a Drive/artifact
+	// file cannot leak secrets into Git history.
 	if targetSHA != "" {
-		rawLog, _, err := g.Runner.Run(ctx, dir, git.PriorityBackground, nil, "log", "--format=", "--name-only", "-z", baseSHA+".."+targetSHA, "--")
+		rawLog, _, err := g.Runner.Run(ctx, dir, git.PriorityBackground, nil, "log", "--format=", "--name-only", "-z", "--diff-merges=first-parent", "--no-renames", baseSHA+".."+targetSHA, "--")
 		if err != nil {
 			return err
 		}

@@ -95,12 +95,13 @@ func TestPRFeedbackAndWakeDeduplication(t *testing.T) {
 }
 
 type prFixture struct {
-	mu                                 sync.Mutex
-	o                                  git.PRObservation
-	checkErr, pushErr, reviewErr       error
-	noOpPublish                        bool
-	review                             protocol.PRReviewReport
-	observed, posted, pushed, reviewed atomic.Int32
+	mu                                          sync.Mutex
+	o                                           git.PRObservation
+	checkErr, pushErr, reviewErr                error
+	noOpPublish                                 bool
+	review                                      protocol.PRReviewReport
+	onPrepare                                   func(context.Context) (string, error)
+	observed, posted, pushed, reviewed, cleaned atomic.Int32
 }
 
 func (f *prFixture) Observe(context.Context, string, int) (git.PRObservation, error) {
@@ -109,13 +110,16 @@ func (f *prFixture) Observe(context.Context, string, int) (git.PRObservation, er
 	f.observed.Add(1)
 	return f.o, nil
 }
-func (f *prFixture) Prepare(_ context.Context, dir string, _ protocol.PRAutopilot, _ string) (string, error) {
+func (f *prFixture) Prepare(ctx context.Context, dir string, _ protocol.PRAutopilot, _ string) (string, error) {
+	if f.onPrepare != nil {
+		return f.onPrepare(ctx)
+	}
 	if f.checkErr != nil {
 		return "", f.checkErr
 	}
 	return dir, nil
 }
-func (f *prFixture) Cleanup(context.Context, string, string) {}
+func (f *prFixture) Cleanup(context.Context, string, string) { f.cleaned.Add(1) }
 func (f *prFixture) Publish(context.Context, string, protocol.PRAutopilot) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -241,6 +245,42 @@ func TestPRAutomaticFixLifecycle(t *testing.T) {
 				t.Fatal(runs)
 			}
 		})
+	}
+}
+
+func TestPRAutopilotStopDuringPrepare(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var prepCanceled atomic.Bool
+	f := &prFixture{
+		o: git.PRObservation{Failed: 1},
+		onPrepare: func(ctx context.Context) (string, error) {
+			close(entered)
+			<-release
+			prepCanceled.Store(ctx.Err() != nil)
+			return t.TempDir(), nil
+		},
+	}
+	p, th, mock := prHarness(t, f, provider.MockTurnScript{TextChunks: []string{"fixed"}})
+	ctx := t.Context()
+	p.e.StartEffectWorkers(ctx)
+	p.Start(ctx)
+	enablePR(t, p, th, false)
+	<-entered
+	if err := p.e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitUntil(t, 5*time.Second, func() bool { return f.cleaned.Load() == 1 }, "prepared worktree cleaned up")
+	a, err := p.e.store.GetPRAutopilot(ctx, th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prepCanceled.Load() || a.Enabled || a.PendingWake || a.AutomaticRunID != "" || a.StoppedRunID == "" {
+		t.Fatalf("stop during prepare did not invalidate run: canceled=%v %+v", prepCanceled.Load(), a)
+	}
+	if len(mock.Sessions()) != 0 || f.pushed.Load() != 0 {
+		t.Fatalf("dispatched or published after stop: sessions=%d pushed=%d", len(mock.Sessions()), f.pushed.Load())
 	}
 }
 
@@ -476,6 +516,63 @@ exec git "$@"
 	}
 	if pub, err := g.Publish(ctx, histDir, a); err == nil || pub {
 		t.Fatal("published intermediate commit containing forbidden Drive path")
+	}
+	// Evil merge introducing then a second merge removing a Drive file must also be rejected.
+	mergeDir, err := g.Prepare(ctx, dir, a, "run-merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Cleanup(ctx, dir, mergeDir)
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "commit", "--allow-empty", "-m", "side1"); err != nil {
+		t.Fatal(err)
+	}
+	side1SHA, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "checkout", "--detach", a.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "commit", "--allow-empty", "-m", "side2"); err != nil {
+		t.Fatal(err)
+	}
+	side2SHA, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "checkout", "--detach", a.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "commit", "--allow-empty", "-m", "main-step"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "merge", "--no-commit", "--no-ff", side1SHA); err != nil {
+		t.Fatal(err)
+	}
+	mergeSecret := filepath.Join(mergeDir, ".nova", "drive", "t1", "secret.md")
+	if err := os.MkdirAll(filepath.Dir(mergeSecret), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mergeSecret, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "add", "-f", ".nova/drive/t1/secret.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "commit", "-m", "evil merge add"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "merge", "--no-commit", "--no-ff", side2SHA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "rm", ".nova/drive/t1/secret.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunText(ctx, mergeDir, git.PriorityInteractive, nil, "commit", "-m", "evil merge remove"); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := g.Publish(ctx, mergeDir, a); err == nil || pub {
+		t.Fatal("published merge commit containing forbidden Drive path")
 	}
 	if err := os.WriteFile(filepath.Join(fixDir, "change"), []byte("fix"), 0600); err != nil {
 		t.Fatal(err)

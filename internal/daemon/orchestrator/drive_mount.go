@@ -196,9 +196,25 @@ func (e *Engine) DriveSyncMount(ctx context.Context, thread protocol.Thread, act
 	return m.result, nil
 }
 
+func (m *driveMount) hasScopeConflict(kind protocol.DriveVolumeScope) bool {
+	if m.conflictedScope[kind] {
+		return true
+	}
+	prefix := string(kind) + "/"
+	for key := range m.conflicted {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *driveMount) mount(ctx context.Context, root *os.Root) error {
 	for _, kind := range []protocol.DriveVolumeScope{protocol.DriveScopeProject, protocol.DriveScopeCaptain, protocol.DriveScopeThread} {
 		if !slices.Contains(m.result.Scopes, kind) {
+			if kind == protocol.DriveScopeThread && m.hasScopeConflict(kind) {
+				continue
+			}
 			if err := root.RemoveAll(string(kind)); err != nil {
 				return err
 			}
@@ -221,7 +237,11 @@ func (m *driveMount) mount(ctx context.Context, root *os.Root) error {
 	}
 	for key := range m.state {
 		name, rel, _ := strings.Cut(key, "/")
-		if !slices.Contains(m.result.Scopes, protocol.DriveVolumeScope(name)) || !validDriveFile(rel) {
+		kind := protocol.DriveVolumeScope(name)
+		if kind == protocol.DriveScopeThread && m.hasScopeConflict(kind) {
+			continue
+		}
+		if !slices.Contains(m.result.Scopes, kind) || !validDriveFile(rel) {
 			delete(m.state, key)
 		}
 	}

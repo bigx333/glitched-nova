@@ -37,15 +37,15 @@ func (p *PRAutopilot) cancelReview(id string) {
 
 // startReview is called under the thread lock. The claim outlives the tick,
 // allowing observations and normal work to continue during the review.
-func (p *PRAutopilot) startReview(ctx context.Context, th protocol.Thread, dir string, a protocol.PRAutopilot, o git.PRObservation) {
+func (p *PRAutopilot) startReview(ctx context.Context, th protocol.Thread, dir string, a protocol.PRAutopilot, o git.PRObservation) protocol.PRAutopilot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ctx == nil || p.ctx.Err() != nil || p.reviews[th.ID] != nil {
-		return
+		return a
 	}
 	claim, err := p.e.store.ClaimPRReview(ctx, a, p.cfg.Now())
 	if err != nil {
-		return
+		return a
 	}
 	p.hint(ctx, claim)
 	reviewCtx, cancel := context.WithTimeout(p.ctx, p.cfg.ReviewTimeout)
@@ -105,6 +105,7 @@ func (p *PRAutopilot) startReview(ctx context.Context, th protocol.Thread, dir s
 		}
 		p.Trigger(th.ID)
 	}()
+	return claim
 }
 
 type PRReviewAgent struct {

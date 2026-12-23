@@ -149,10 +149,16 @@ func (s *Store) ClaimPRReview(ctx context.Context, observed protocol.PRAutopilot
 }
 
 // StopPRAutopilot is committed alongside the engine's stop effect. A late
-// "completed" event from the provider must never resurrect publish authority.
-func StopPRAutopilot(id string, now time.Time) sqlite.Statement {
-	return sqlite.Statement{SQL: `UPDATE pr_autopilot SET stopped_run_id=automatic_run_id, pending_wake=0,
-		enabled=0, updated_at=MAX(updated_at+1,?) WHERE thread_id=? AND automatic_run_id<>''`, Args: []any{timeToInt64(now), id}}
+// "completed" event from the provider or an in-flight worktree preparation
+// must never resurrect publish authority.
+func StopPRAutopilot(id, prepRunID string, now time.Time) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE pr_autopilot
+		SET stopped_run_id=CASE WHEN automatic_run_id<>'' THEN automatic_run_id ELSE ? END,
+		    pending_wake=0, enabled=0,
+		    review_status=CASE WHEN review_status='running' THEN '' ELSE review_status END,
+		    updated_at=MAX(updated_at+1,?)
+		WHERE thread_id=? AND (automatic_run_id<>'' OR ?<>'')`,
+		Args: []any{prepRunID, timeToInt64(now), id, prepRunID}}
 }
 
 // PRWakeProjection runs inside the notification's run + outbox transaction.
