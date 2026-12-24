@@ -153,12 +153,17 @@ func TestBoatMessageWake(t *testing.T) {
 	if err != nil || list.Total != 2 || len(list.Threads) != 1 {
 		t.Fatalf("scoped sleeping list: %+v %v", list, err)
 	}
-	_, historyErr := cli.MessageList(readCtx, protocol.MessageListParams{ThreadID: one})
-	_, childrenErr := cli.ThreadChildren(readCtx, one)
-	_, artifactErr := cli.ArtifactList(readCtx, protocol.ArtifactListParams{ThreadID: one})
-	if historyErr == nil || childrenErr == nil || artifactErr == nil || len(boat.starting) != 0 || readCtx.Err() != nil {
-		t.Fatalf("unexpected passive reads: %v, %v, %v", historyErr, childrenErr, artifactErr)
+	assertPassive := func(_ any, err error) {
+		t.Helper()
+		if err == nil || len(boat.starting) != 0 || readCtx.Err() != nil {
+			t.Fatalf("expected immediate refusal without waking Boat, got %v", err)
+		}
 	}
+	assertPassive(cli.MessageList(readCtx, protocol.MessageListParams{ThreadID: one}))
+	assertPassive(cli.ThreadChildren(readCtx, one))
+	assertPassive(cli.ArtifactList(readCtx, protocol.ArtifactListParams{ThreadID: one}))
+	assertPassive(cli.RequestList(readCtx, protocol.RequestListParams{ThreadID: one}))
+	assertPassive(cli.ProviderRateLimits(readCtx, protocol.ProviderRateLimitsParams{HostID: hostID}))
 	// Two independent messages share a single resume and bootstrap.
 	go send(one)
 	awaitWake()

@@ -703,7 +703,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	th, _ := st.FindThread("th-1")
 	th.HostID = h.ID
 	sh := NewShell()
-	sh.ActiveTab, sh.ActiveThreadID = TabChat, th.ID
+	sh.ActiveTab, sh.ActiveThreadID, sh.LastThreadID = TabChat, th.ID, th.ID
 	tt := newPhoneTester(st, sh)
 	tt.Frame()
 	if _, ok := tt.Find("Project and host Sleeping · build"); !ok || be.listMessagesCalls != 0 {
@@ -718,6 +718,14 @@ func TestMobileBoatChatWake(t *testing.T) {
 		t.Fatalf("timeout %v, draft %q, messages %v", be.timeout, sh.DraftText, st.ActiveMessages[th.ID])
 	}
 	tapByLabel(t, tt, "Back")
+	tapByLabel(t, tt, "Chat")
+	if sh.DraftText != "Keep this message" {
+		t.Fatal("failed message missing on Chat tab")
+	}
+	sh.DraftText = "Keep this edit"
+	sh.Sync()
+	tt.Frame()
+	tapByLabel(t, tt, "New thread")
 	sh.openThread(st, "cap-1")
 	tt.Frame()
 	if sh.DraftText != "" {
@@ -725,7 +733,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	}
 	sh.openThread(st, th.ID)
 	tt.Frame()
-	if sh.DraftText != "Keep this message" {
+	if sh.DraftText != "Keep this edit" {
 		t.Fatal("failed message missing on return")
 	}
 	prevCalls := be.listMessagesCalls

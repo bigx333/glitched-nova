@@ -2211,46 +2211,6 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 
 const defaultSandboxIdleCheckInterval = 30 * time.Second
 
-func isPassiveRemoteMethod(method string) bool {
-	method = strings.TrimSpace(method)
-	if method == "" {
-		return true
-	}
-	if strings.HasPrefix(method, "host.") || strings.HasPrefix(method, "sandbox.") {
-		return true
-	}
-	switch method {
-	case protocol.MethodThreadList,
-		protocol.MethodThreadChildren,
-		protocol.MethodArtifactList,
-		protocol.MethodCaptainList,
-		protocol.MethodCaptainCrewList,
-		protocol.MethodMessageList,
-		protocol.MethodMessageQueueList,
-		protocol.MethodThreadPromptSuggestion,
-		protocol.MethodGitBranches,
-		protocol.MethodGitStatus,
-		protocol.MethodDaemonInfo,
-		protocol.MethodDaemonHealth,
-		protocol.MethodProjectList,
-		protocol.MethodWorktreeList,
-		protocol.MethodDriveVolumeList,
-		protocol.MethodTerminalList,
-		protocol.MethodRequestList,
-		protocol.MethodProviderList,
-		protocol.MethodProviderModels,
-		protocol.MethodProviderCapabilities,
-		protocol.MethodProviderCheckUpdates,
-		protocol.MethodProviderRateLimits,
-		protocol.MethodPortsList,
-		protocol.MethodSubscribeEvents,
-		string(protocol.EventCLIUpdatesAvailable):
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || !s.isRemoteHost(hostID) {
@@ -2270,7 +2230,7 @@ func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 }
 
 func (s *Server) touchSandboxActivityForMethod(hostID, method string) {
-	if isPassiveRemoteMethod(method) {
+	if hosts.IsPassiveRemoteMethod(method) {
 		return
 	}
 	s.touchSandboxActivity(hostID, time.Now().UTC())
@@ -3201,7 +3161,7 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 			if ev.Delta != nil && ev.Delta.HostID == "" {
 				ev.Delta.HostID = hostID
 			}
-			if !isPassiveRemoteMethod(method) {
+			if !hosts.IsPassiveRemoteMethod(method) {
 				if (ev.Delta != nil && isActiveRemoteRealtimeDelta(ev.Delta.Kind)) || isActiveRemoteRealtimeHint(ev.Hint) {
 					s.touchSandboxActivity(hostID, time.Now().UTC())
 				}

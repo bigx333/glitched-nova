@@ -2074,27 +2074,36 @@ func renderTouchComposer(
 	_ = bottomBarVisible
 
 	epoch := st.HubEpoch()
-	restored := false
+	// New clears the shared composer before this chat unmounts. Keep the
+	// latest edit to a recovered message while this thread still owns it.
+	var recovered string
 	ui.OnCleanup(func() {
-		if restored {
-			if text := s.draftTextSig.Peek(); text != "" && epoch == st.HubEpoch() {
-				st.SaveUnsentMessage(threadID, text, nil)
+		if recovered != "" {
+			if epoch == st.HubEpoch() {
+				st.SaveUnsentMessage(threadID, recovered, nil)
 			}
 			s.DraftText = ""
 			s.draftTextSig.Set("")
 		}
 	})
-	ui.Watch(func() bool {
+	type draftState struct {
+		text    string
+		pending bool
+	}
+	ui.Watch(func() draftState {
 		st.Track(state.DomainMessages)
-		return (restored || len(st.UnsentMessages[threadID]) > 0) && s.draftTextSig.Get() == ""
-	}, func(restore, _ bool) {
-		if !restore || threadID != s.currentChatThreadID(st) {
+		return draftState{s.draftTextSig.Get(), len(st.UnsentMessages[threadID]) > 0}
+	}, func(draft, _ draftState) {
+		if threadID != s.currentChatThreadID(st) {
 			return
 		}
-		pending := st.UnsentMessages[threadID]
-		restored = len(pending) > 0
-		if restored {
-			s.DraftText = pending[0].Text
+		if recovered != "" {
+			recovered = draft.text
+		}
+		if draft.pending && draft.text == "" {
+			pending := st.UnsentMessages[threadID]
+			recovered = pending[0].Text
+			s.DraftText = recovered
 			s.draftTextSig.Set(s.DraftText)
 			st.UnsentMessages[threadID] = pending[1:]
 		}

@@ -1239,18 +1239,51 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 	return health, nil
 }
 
+// IsPassiveRemoteMethod reports whether a background refresh should neither
+// wake a sleeping Boat machine nor extend the sandbox idle deadline.
+func IsPassiveRemoteMethod(method string) bool {
+	method = strings.TrimSpace(method)
+	if method == "" {
+		return true
+	}
+	if strings.HasPrefix(method, "host.") || strings.HasPrefix(method, "sandbox.") {
+		return true
+	}
+	switch method {
+	case protocol.MethodThreadList,
+		protocol.MethodThreadChildren,
+		protocol.MethodArtifactList,
+		protocol.MethodCaptainList,
+		protocol.MethodCaptainCrewList,
+		protocol.MethodMessageList,
+		protocol.MethodMessageQueueList,
+		protocol.MethodThreadPromptSuggestion,
+		protocol.MethodGitBranches,
+		protocol.MethodGitStatus,
+		protocol.MethodDaemonInfo,
+		protocol.MethodDaemonHealth,
+		protocol.MethodProjectList,
+		protocol.MethodWorktreeList,
+		protocol.MethodDriveVolumeList,
+		protocol.MethodTerminalList,
+		protocol.MethodRequestList,
+		protocol.MethodProviderList,
+		protocol.MethodProviderModels,
+		protocol.MethodProviderCapabilities,
+		protocol.MethodProviderCheckUpdates,
+		protocol.MethodProviderRateLimits,
+		protocol.MethodPortsList,
+		protocol.MethodSubscribeEvents,
+		string(protocol.EventCLIUpdatesAvailable):
+		return true
+	default:
+		return false
+	}
+}
+
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
-	// The UI refreshes these in the background, including crew rosters for
-	// chats that are not open. Never start a sleeping Boat VM for a refresh.
-	allowBoatWake := true
-	switch method {
-	case protocol.MethodThreadList, protocol.MethodThreadChildren, protocol.MethodArtifactList, protocol.MethodDriveVolumeList,
-		protocol.MethodCaptainList, protocol.MethodCaptainCrewList, protocol.MethodMessageList, protocol.MethodMessageQueueList,
-		protocol.MethodThreadPromptSuggestion, protocol.MethodGitStatus, protocol.MethodGitBranches:
-		allowBoatWake = false
-	}
-	cli, err := m.peerClient(ctx, hostID, allowBoatWake)
+	cli, err := m.peerClient(ctx, hostID, !IsPassiveRemoteMethod(method))
 	if err != nil {
 		return nil, err
 	}
@@ -1273,7 +1306,7 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 // ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,
 // subscribe.commandOutput) to the peer daemon identified by hostID.
 func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
-	cli, err := m.PeerClient(ctx, hostID)
+	cli, err := m.peerClient(ctx, hostID, !IsPassiveRemoteMethod(method))
 	if err != nil {
 		return nil, err
 	}
