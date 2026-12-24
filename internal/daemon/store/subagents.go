@@ -62,12 +62,15 @@ func hydrateSubagent(ctx context.Context, db *sqlite.DB, t *protocol.Thread) err
 	rows, err := db.Query(ctx, subagentTree+`SELECT s.path,s.placement,s.prompt,s.base_branch,s.stack_on_thread_id,s.report_at,
  s.started_at,s.rest_state,p.pushed_sha,p.pull_request_json,(SELECT count(*) FROM tree WHERE parent=s.thread_id),
  EXISTS(SELECT 1 FROM tree WHERE busy OR unread),(SELECT status FROM runs WHERE thread_id=s.thread_id ORDER BY ordinal DESC LIMIT 1),
- s.parent_thread_id,(SELECT summary_json FROM subagent_peers WHERE thread_id=s.thread_id),s.deferred_report_at,s.followup_held
- FROM subagent_states s LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, t.ID, t.ID)
+ s.parent_thread_id,(SELECT summary_json FROM subagent_peers WHERE thread_id=s.thread_id),s.deferred_report_at,s.followup_held,
+ th.status,th.active_run_id
+ FROM subagent_states s JOIN threads th ON th.id=s.thread_id LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, t.ID, t.ID)
 	if err != nil || len(rows.Values) == 0 {
 		return err
 	}
 	r := rows.Values[0]
+	t.Status = protocol.ThreadStatus(asString(r[17]))
+	t.ActiveRunID = asString(r[18])
 	a := &protocol.SubagentSummary{Path: asString(r[0]), Placement: protocol.SubagentPlacement(asString(r[1])), BaseBranch: asString(r[3]),
 		StackOnThreadID: asString(r[4]), ReportAt: asTimePtr(r[5]), Branch: t.Branch, Pushed: asString(r[8]) != "", SubagentCount: asInt(r[10])}
 	if raw := asString(r[9]); raw != "" {
@@ -220,12 +223,13 @@ func (s *Store) ReleaseSubagentReport(ctx context.Context, id, runID string) err
 }
 
 func (s *Store) RecoverSubagentReports(ctx context.Context) ([]string, error) {
-	// Release any steer follow-up holds abandoned by a previous daemon crash.
+	// Release any local steer follow-up holds abandoned by a previous daemon crash.
+	// Mirrored peer holds belong to their remote daemon and reconcile via polling.
 	if _, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `UPDATE subagent_states SET followup_held=0,
 			rest_state=CASE WHEN report_status='completed' THEN 'done' ELSE 'idle' END,
 			deferred_report_at=COALESCE(deferred_report_at, updated_at)
-			WHERE followup_held=1`,
+			WHERE followup_held=1 AND thread_id NOT IN (SELECT thread_id FROM subagent_peers)`,
 	}}); err != nil {
 		return nil, err
 	}

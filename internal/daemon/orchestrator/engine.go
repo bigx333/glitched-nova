@@ -1436,7 +1436,11 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.cancelSubagentWake(p.ThreadID)
-	e.cancelThreadFollowUp(p.ThreadID)
+	if target.Subagent != nil {
+		e.cancelSubagentFollowUp(ctx, p.ThreadID, p.Teardown)
+	} else {
+		e.finishThreadFollowUp(p.ThreadID)
+	}
 
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
 
@@ -4251,7 +4255,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			stopped := fu.stopped
 			as.mu.Unlock()
 			effectiveStatus := runStatus
-			if stopped {
+			if stopped && thread.Subagent != nil {
 				effectiveStatus = protocol.RunStatusInterrupted
 				_ = e.store.DiscardHeldSubagentReport(ctx, as.threadID, runID)
 			} else {

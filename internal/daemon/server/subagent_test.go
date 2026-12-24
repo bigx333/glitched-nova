@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
@@ -274,18 +276,29 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
 	}, "local child did not finish wake turn")
 
-	// Simulate a rejected forwarded mutation leaving the settled peer active while localChild finishes a turn.
-	if err := hub.Store().SetPeerActive(ctx, remoteDraft.Thread.ID, true); err != nil {
+	// Simulate a rejected forwarded mutation leaving the settled peer active when localChild finishes,
+	// so localChild genuinely defers its report; then verify the unchanged terminal peer poll clears
+	// active and releases localChild's deferred report (S19/S25).
+	nowNS := time.Now().UnixNano()
+	if _, err := hub.Store().WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE subagent_peers SET active=1 WHERE thread_id=?`, Args: []any{remoteDraft.Thread.ID}},
+		{SQL: `UPDATE subagent_states SET deferred_report_at=?,report_at=NULL WHERE thread_id=?`, Args: []any{nowNS, localChild.Thread.ID}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := agent.SubagentMessage(ctx, protocol.SubagentMessageParams{ParentThreadID: root.ID, Ref: localChild.Thread.ID, Text: "wrap up"}); err != nil {
+	if st, err := hub.Store().GetSubagentState(ctx, localChild.Thread.ID); err != nil || st.DeferredReportAt == nil || st.ReportAt != nil {
+		t.Fatalf("localChild not deferred before peer poll: %+v %v", st, err)
+	}
+	// Polling the unchanged terminal peer via SubagentRead clears active and must release localChild's deferred report.
+	if _, err := agent.SubagentRead(ctx, protocol.SubagentReadParams{ParentThreadID: localChild.Thread.ID, Ref: remoteDraft.Thread.ID}); err != nil {
 		t.Fatal(err)
 	}
-	// Polling the unchanged terminal peer clears active and must release localChild's deferred report.
-	eventually(t, 8*time.Second, func() bool {
-		st, err := hub.Store().GetSubagentState(ctx, localChild.Thread.ID)
-		return err == nil && st.DeferredReportAt == nil
-	}, "unchanged terminal peer poll did not release deferred ancestor")
+	if active, err := hub.Store().ActivePeerSubagents(ctx); err != nil || len(active) != 0 {
+		t.Fatalf("peer watch still active after unchanged terminal poll: %v %v", active, err)
+	}
+	if st, err := hub.Store().GetSubagentState(ctx, localChild.Thread.ID); err != nil || st.DeferredReportAt != nil {
+		t.Fatalf("unchanged terminal peer poll did not release deferred ancestor: %+v %v", st, err)
+	}
 
 	// S20: create nested subagent 1.1.1 on peer1 and 1.1.2 on peer2 directly on peer1 so hub's cache is cold.
 	nestedLocal, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedLocal", Prompt: "local", ProviderID: provider.MockDriverID})

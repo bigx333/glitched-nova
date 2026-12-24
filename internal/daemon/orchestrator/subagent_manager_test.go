@@ -337,13 +337,22 @@ func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
 	if ps.DeferredReportAt == nil || ps.ReportAt != nil {
 		t.Fatalf("parent did not defer while child held follow-up: %+v", ps)
 	}
-	// Explicit StopThread discards child's held report (no wake to parent) and releases parent's deferred report.
-	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID}); err != nil {
+	// Explicit StopThread (with Teardown=true) discards child's held report, moves the held steer
+	// to the pending queue without starting a second run, and releases parent's deferred report (S18/S23).
+	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID, Teardown: true}); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, 3*time.Second, func() bool { return !e.hasLiveSession(child.Thread.ID) }, "child session did not exit after teardown")
+	time.Sleep(50 * time.Millisecond)
 	cs, _ := st.GetSubagentState(ctx, child.Thread.ID)
 	if cs.FollowUpHeld || cs.ReportAt != nil || cs.DeferredReportAt != nil || cs.RestState != protocol.SubagentStatusIdle {
 		t.Fatalf("held report not discarded on stop: %+v", cs)
+	}
+	if runs, err := st.ListRuns(ctx, child.Thread.ID); err != nil || len(runs) != 1 {
+		t.Fatalf("teardown redispatched a second run after stop: runs=%+v err=%v", runs, err)
+	}
+	if queued, err := st.ListQueuedMessages(ctx, child.Thread.ID); err != nil || len(queued) != 1 || queued[0].Text != "adjust" {
+		t.Fatalf("canceled held steer not moved to pending queue: %+v err=%v", queued, err)
 	}
 	if pending, _ := st.PendingSubagentReports(ctx, parent.Thread.ID); len(pending) != 0 {
 		t.Fatalf("stopped child woke parent: %+v", pending)
@@ -351,5 +360,34 @@ func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
 	ps, _ = st.GetSubagentState(ctx, parent.Thread.ID)
 	if ps.ReportAt == nil || ps.DeferredReportAt != nil {
 		t.Fatalf("parent deferred report not released after child stop: %+v", ps)
+	}
+
+	// Crew threads preserve completed run-end notifications on StopThread during a held follow-up (S24).
+	capTh, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Cap", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crewTh, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, ParentThreadID: capTh.ID, CaptainID: capTh.ID, Title: "Crew", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crewEndStatus protocol.RunStatus
+	e.AddOnThreadRunEnd(func(tid, _ string, st protocol.RunStatus, _ string) {
+		if tid == crewTh.ID {
+			crewEndStatus = st
+		}
+	})
+	if _, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: crewTh.ID, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, crewTh.ID) == "Initial reply." }, "crew did not stream")
+	crewAS := sessionFor(t, e, crewTh.ID)
+	steerAndAwaitWrite(t, ctx, e, crewAS, crewTh.ID, "extra")
+	e.handleProviderEvent(ctx, crewAS, turnEndEvent(nil))
+	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: crewTh.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if crewEndStatus != protocol.RunStatusCompleted {
+		t.Fatalf("crew run-end status = %q, want completed", crewEndStatus)
 	}
 }

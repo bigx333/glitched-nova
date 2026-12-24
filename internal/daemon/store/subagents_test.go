@@ -152,16 +152,39 @@ func TestSubagentFollowUpHoldTreeAndPeerDeactivation(t *testing.T) {
 		t.Fatalf("reopen not atomic: thread=%+v state=%+v errs=%v,%v", cth, cs, err, err2)
 	}
 
-	// SyncPeerSubagent reports deactivation when an active peer returns an unchanged terminal snapshot.
+	// Hydrating against a stale caller Thread struct still reads runtime status atomically with followup_held (S22).
+	stale := protocol.Thread{ID: c.ID, Status: protocol.ThreadStatusIdle}
+	if err := st.withReader(ctx, func(reader *sqlite.DB) error { return hydrateSubagent(ctx, reader, &stale) }); err != nil {
+		t.Fatal(err)
+	}
+	if stale.Status != protocol.ThreadStatusWorking || stale.ActiveRunID != runC.ID || stale.Subagent.Status != protocol.SubagentStatusWorking {
+		t.Fatalf("stale hydration lost active reopen: %+v %+v", stale, stale.Subagent)
+	}
+
+	// SyncPeerSubagent mirrors FollowUpHeld without RecoverSubagentReports turning it into a local report (S21),
+	// and reports deactivation when an active peer returns an unchanged terminal snapshot (S19).
 	peerDraft, err := st.CreateOutboundDraft(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, ParentThreadID: root.ID, HostID: "h1", InitialPrompt: "peer"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetPeerActive(ctx, peerDraft.ID, true); err != nil {
-		t.Fatal(err)
-	}
 	snap := peerDraft
 	snap.Status = protocol.ThreadStatusIdle
+	snap.Subagent.Status = protocol.SubagentStatusWorking
+	if deactivated, err := st.SyncPeerSubagent(ctx, snap, SubagentState{StartedAt: &now, FollowUpHeld: true}, ""); err != nil || deactivated {
+		t.Fatalf("SyncPeerSubagent hold=(%v,%v), want (false,nil)", deactivated, err)
+	}
+	wakeParents, err := st.RecoverSubagentReports(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range wakeParents {
+		if pid == root.ID {
+			t.Fatalf("RecoverSubagentReports converted mirrored peer hold into local wake: %v", wakeParents)
+		}
+	}
+	if ps, err := st.GetSubagentState(ctx, peerDraft.ID); err != nil || !ps.FollowUpHeld || ps.ReportAt != nil || ps.DeferredReportAt != nil {
+		t.Fatalf("RecoverSubagentReports mutated mirrored peer hold: %+v %v", ps, err)
+	}
 	snap.Subagent.Status = protocol.SubagentStatusDone
 	deactivated, err := st.SyncPeerSubagent(ctx, snap, SubagentState{StartedAt: &now, RestState: protocol.SubagentStatusDone}, "")
 	if err != nil || !deactivated {

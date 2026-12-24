@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/protocol"
 )
@@ -227,9 +228,11 @@ func (e *Engine) finishThreadFollowUp(threadID string) {
 	}
 }
 
-// cancelThreadFollowUp stops a live session's held follow-up without publishing
-// any provisional subagent report.
-func (e *Engine) cancelThreadFollowUp(threadID string) {
+// cancelSubagentFollowUp stops a managed subagent's held follow-up without
+// publishing any provisional report and moves canceled held steers (and any
+// remaining ledgered steers on teardown) into the pending queue so session exit
+// cannot redispatch them into a new run after Stop.
+func (e *Engine) cancelSubagentFollowUp(ctx context.Context, threadID string, teardown bool) {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
 	e.sessionsMu.Unlock()
@@ -241,10 +244,37 @@ func (e *Engine) cancelThreadFollowUp(threadID string) {
 	as.inferredSteerRunID = ""
 	as.inferredSteerIDs = nil
 	fu := takeFollowUpLocked(as)
+	ctrl := as.ctrl
+	var steerIDs []string
 	if fu != nil {
 		fu.stopped = true
+		if fu.steerID != "" {
+			steerIDs = append(steerIDs, fu.steerID)
+		}
+		steerIDs = append(steerIDs, fu.extraSteers...)
 	}
 	as.mu.Unlock()
+	if ctrl != nil {
+		var canceled []provider.RoutedSteer
+		if teardown {
+			canceled = ctrl.DrainSteers()
+		} else {
+			for _, id := range steerIDs {
+				if st, ok := ctrl.AckSteer(id); ok {
+					canceled = append(canceled, st)
+				}
+			}
+		}
+		for _, st := range canceled {
+			var attIDs []string
+			for _, a := range st.Attachments {
+				attIDs = append(attIDs, a.ID)
+			}
+			mode := steerQueueMode(as.takeLedgerNotification(st.ID))
+			e.clearSteerMessage(ctx, st.ID)
+			_ = e.enqueueSteerRedispatch(context.WithoutCancel(ctx), threadID, st.ID, st.Text, attIDs, mode)
+		}
+	}
 	if fu != nil && fu.finish != nil {
 		fu.finish(false)
 	}
