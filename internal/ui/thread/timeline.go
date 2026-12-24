@@ -2108,14 +2108,14 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							versionStep("ver-next-", "Next version", "chevron.right", activeVer < totalVersions, activeVer+1)
 						})
 
-						if !initMsg.CreatedAt.IsZero() {
-							theme.Tabular(theme.Readout.Apply(ui.Text(initMsg.CreatedAt.Format("15:04")))).
-								Style(
-									mygostyle.TextColor(func() mygostyle.Color { return pFn().TextFaint }),
-									mygostyle.Padding(0, theme.Space6),
-									mygostyle.SingleLine(true),
-								)
-						}
+						ui.Row().Style(mygostyle.Padding(0, 0, 0, theme.Space6)).Children(func() {
+							renderRelativeTime("umsg-time-"+msgID, func() time.Time {
+								if m := msgFn(); m != nil {
+									return m.CreatedAt
+								}
+								return time.Time{}
+							}, pFn)
+						})
 					})
 			})
 		})
@@ -2420,8 +2420,8 @@ func renderAgentMessage(
 		return threadPaletteCtx(c, st)
 	}
 
-	// Flat, unboxed markdown with a quiet footer. The model and token count
-	// stay; the actions show while the message is hovered or holds the focus.
+	// Flat, unboxed markdown with a quiet footer. The model and time stay;
+	// the actions show while the message is hovered or holds the focus.
 	hovered := ui.NewSignal(false)
 	row := ui.Column().Key("amsg-" + msgID).OnHover(hovered.Set)
 	revealFn := func() bool { return hovered.Get() || row.FocusWithin() }
@@ -2532,7 +2532,7 @@ func renderAgentMessage(
 				return st.ReplyActionsForMessage(threadID, msgID)
 			})
 
-			// Footer: live state, the model and tokens, then the actions,
+			// Footer: live state, the model and time, then the actions,
 			// which show while the message is hovered or holds the focus.
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).Children(func() {
 				ui.Dynamic(func() {
@@ -2551,11 +2551,9 @@ func renderAgentMessage(
 						if m.ModelID != "" {
 							theme.Label(theme.SmallStrong, modelDisplayName(st, "", m.ModelID), p.TextMuted).Style(mygostyle.SingleLine(true))
 						}
-						if m.Usage != nil && m.Usage.TotalTokens > 0 {
-							theme.Tabular(theme.Label(theme.Readout, formatCompactTokens(m.Usage.TotalTokens)+" tok", p.TextMuted)).Style(mygostyle.SingleLine(true))
-						}
 					})
 				})
+				renderRelativeTime("amsg-time-"+msgID, func() time.Time { return agentMessageTime(msgFn()) }, pFn)
 
 				ui.Show(func() bool {
 					m := msgFn()
@@ -2587,6 +2585,68 @@ func renderAgentMessage(
 				})
 			})
 		})
+}
+
+// agentMessageTime is when m settled, or zero while it still streams.
+func agentMessageTime(m *protocol.Message) time.Time {
+	if m == nil || m.Status == "streaming" {
+		return time.Time{}
+	}
+	if m.UpdatedAt.IsZero() {
+		return m.CreatedAt
+	}
+	return m.UpdatedAt
+}
+
+// untilRelativeChange is how long state.FormatRelativeAgo(now, ts) keeps its
+// current text.
+func untilRelativeChange(now, ts time.Time) time.Duration {
+	d := now.Sub(ts)
+	unit := 24 * time.Hour
+	switch {
+	case d < time.Minute:
+		return time.Minute - d
+	case d < time.Hour:
+		unit = time.Minute
+	case d < 24*time.Hour:
+		unit = time.Hour
+	}
+	return unit - d%unit
+}
+
+// renderRelativeTime shows how long ago atFn was, with the exact local time in
+// its tooltip, and nothing while atFn is zero. The label updates in place, so
+// a tick does not dismiss an open tooltip.
+func renderRelativeTime(key string, atFn func() time.Time, pFn func() theme.Palette) {
+	c := ui.Current()
+	ui.Show(func() bool { return !atFn().IsZero() }, func() {
+		tick := ui.NewSignal(0)
+		type wake struct {
+			at     int64
+			tick   int
+			active bool
+		}
+		// Timers can stall while the machine sleeps, so the window becoming
+		// active refreshes the label too.
+		wakeFn := func() wake {
+			return wake{at: atFn().UnixNano(), tick: tick.Get(), active: c.WindowActive().Get()}
+		}
+		ui.Watch(wakeFn, func(cur, _ wake) {
+			ui.OnCleanup(c.After(untilRelativeChange(c.Now(), time.Unix(0, cur.at)), func() {
+				tick.Update(func(v int) int { return v + 1 })
+			}))
+		})
+		theme.Tabular(theme.Readout.Apply(ui.Text(func() string {
+			_ = wakeFn()
+			return state.FormatRelativeAgo(c.Now(), atFn())
+		}))).Key(key).
+			Tooltip(func() string { return atFn().Local().Format("Mon, Jan 2, 2006 at 15:04:05") }).
+			Style(
+				mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }),
+				mygostyle.Padding(0, theme.Space6, 0, 0),
+				mygostyle.SingleLine(true),
+			)
+	})
 }
 
 // renderThinking is the reasoning disclosure: one quiet row that opens to the
