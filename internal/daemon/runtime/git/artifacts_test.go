@@ -9,6 +9,7 @@ import (
 )
 
 func TestFormatPRArtifactsSection(t *testing.T) {
+	t.Parallel()
 	body := "Original PR\n\n## Tests\n\nPassed"
 	var artifacts []protocol.ThreadArtifact
 	for _, link := range []string{"", "/api/artifacts/thread/sha", "file:///private/shot.png", "http://127.0.0.1:8080/a", "http://127.1/a", "http://localhost./x", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://10.0.0.1/", "http://192.168.1.1/", "https://localhost/a", "https://hub.local/a", "http://100.64.0.7/a", "https://user:pass@example.com/a", "https://example.com/a?token=secret", "https://cdn.example.com/a>\n<!-- nova-artifacts:end -->"} {
