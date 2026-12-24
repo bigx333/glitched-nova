@@ -2065,6 +2065,50 @@ func resolveMobileRequest(
 
 // --- Glitched Touch Composer ---
 
+const (
+	composerActionGap   float32 = 8                       // from the send circle to the card's edge around it
+	composerActionInset         = theme.HairlineWidth + 6 // from the send circle to the corner of the card's box
+	composerNotchSize           = CompactHeight + composerActionGap + composerActionInset
+	// composerHitInset places the button, whose hit area is larger than the
+	// circle it draws.
+	composerHitInset = composerActionInset - (HitMin-CompactHeight)/2
+)
+
+// composerContour is the composer card's outline: the card steps in around
+// the send button, which sits in its bottom right corner.
+var composerContour = theme.NotchedContour(RadiusComposer, theme.Notch{
+	Width:  composerNotchSize,
+	Height: composerNotchSize,
+	Radius: CompactHeight/2 + composerActionGap,
+})
+
+// renderComposerSurface paints card's surface and edge along composerContour,
+// with an accent ring and glow while card holds the focus.
+func renderComposerSurface(card ui.Element) {
+	focus := ui.AnimateTo(func() float32 {
+		if card.FocusWithin() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
+	theme.ContourSurface(theme.ContourSpec{
+		Outline: composerContour,
+		Fill:    func() mygostyle.Color { return theme.Current().Card },
+		Border:  func() mygostyle.Color { return theme.Current().Border },
+		Shadows: func() []mygostyle.BoxShadow {
+			k := focus.Get()
+			if k <= 0.01 {
+				return nil
+			}
+			accent := theme.Current().Accent
+			return []mygostyle.BoxShadow{
+				{Spread: 1, Color: accent.Alpha(0.6 * k)},
+				{Y: 8, Blur: 30, Color: accent.Alpha(0.14 * k)},
+			}
+		},
+	})
+}
+
 func renderTouchComposer(
 	st *state.AppState,
 	s *Shell,
@@ -2150,32 +2194,22 @@ func renderTouchComposer(
 			})
 
 			// The composer card: Card surface, accent ring and glow on focus,
-			// the working glow while an agent runs.
+			// the working glow while an agent runs. It steps in around the
+			// send button at its corner.
 			card := ui.Column().Key("mobile-composer-card").
 				Style(
 					mygostyle.Width(mygostyle.Fill),
-					mygostyle.Radius(RadiusComposer),
-					mygostyle.Padding(8, 8, 8, 14),
+					mygostyle.Padding(9, 9, composerHitInset, 15),
 					mygostyle.Gap(4),
-					mygostyle.Dynamic(func() mygostyle.Attr {
-						accent := theme.Current().Accent
-						return mygostyle.FocusWithin(
-							mygostyle.Shadow(
-								mygostyle.BoxShadow{Spread: 1, Color: accent.Alpha(0.6)},
-								mygostyle.BoxShadow{Y: 8, Blur: 30, Color: accent.Alpha(0.14)},
-							),
-						)
-					}),
-					ui.Animate(&ui.Transition{Shadow: true, Animation: ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}}),
 				)
-			CardFill(card, theme.Palette{}).Style(mygostyle.BorderWidth(theme.HairlineWidth))
 
 			card.Children(func() {
-				theme.WorkingGlow(card, func() bool {
+				renderComposerSurface(card)
+				theme.ContourGlow(func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
 					return isWorking && !isPending
-				}, RadiusComposer, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
+				}, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
 
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2205,9 +2239,9 @@ func renderTouchComposer(
 				).Label("Message")
 
 				// Control row: model, speed and access chips in one row that
-				// scrolls sideways, then the send or stop button.
+				// scrolls sideways, up to the notch.
 				ui.Row().Key("mobile-composer-controls").
-					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {
 						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
 						edgeScroll(chips, 0, 6, func() {
@@ -2218,6 +2252,12 @@ func renderTouchComposer(
 								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
 							})
 						})
+					})
+
+				// The send or stop button, in the notch of the card's corner.
+				ui.Box().Key("mobile-composer-action").
+					Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(composerHitInset), mygostyle.Bottom(composerHitInset)).
+					Children(func() {
 						renderComposerSendButton(st, s, threadID, func() {
 							provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
 							sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
@@ -2418,12 +2458,13 @@ func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, sen
 		})
 		stop.Draw(func(pt *ui.Painter, r ui.Rect) {
 			cur := theme.Current()
+			// Both faces are opaque: the button sits outside the card.
 			fill := cur.Danger.Alpha(0.16)
 			if pressed.Peek() {
 				fill = cur.Danger.Alpha(0.26)
 			}
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
+			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, theme.Over(fill, cur.Card), size/2)
 			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
 		})
 	}, func() {
@@ -2472,7 +2513,7 @@ func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, sen
 				}
 			}
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
+			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, theme.Over(fill, cur.Card), size/2)
 			var path ui.Path
 			path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
 			path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)

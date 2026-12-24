@@ -10,7 +10,9 @@ import (
 // composerCardRadius is the composer card's corner, shared by Home and threads.
 const composerCardRadius = theme.ModalRadius
 
-// composerCardShadows returns the composer card's focus ring + drop shadow + drag-over ring.
+// composerCardShadows returns the composer card's drop shadow + drag-over
+// ring. While the composer holds focus (k fades it in), a soft accent glow
+// lies under it, as its spectral edge thickens.
 func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver func() bool) []s.BoxShadow {
 	p := pal()
 	sh := []s.BoxShadow{
@@ -20,8 +22,7 @@ func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver fu
 	kv := k()
 	if kv > 0.01 {
 		sh = append(sh,
-			s.BoxShadow{Spread: 1, Color: p.Accent.Alpha(0.64 * kv)},
-			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.11 * kv)},
+			s.BoxShadow{Y: 8, Blur: 30, Color: p.Accent.Alpha(0.18 * kv)},
 		)
 	} else if p.PanelShadow.A > 0 {
 		sh = append(sh, s.BoxShadow{Y: 1, Blur: 2, Color: p.PanelShadow})
@@ -32,17 +33,23 @@ func composerCardShadows(pal func() theme.Palette, k func() float32, dragOver fu
 	return sh
 }
 
-// styleComposerCard gives the composer its card surface and edge. While the
-// composer holds focus (k fades it in), the edge turns into an accent ring
-// with a soft accent glow under it.
-func styleComposerCard(el ui.Element, pal func() theme.Palette, k func() float32, dragOver func() bool) ui.Element {
-	return el.Style(
-		s.Radius(composerCardRadius),
-		s.BorderWidth(theme.HairlineWidth),
-		s.Background(func() s.Color { return pal().Card }),
-		s.BorderColor(func() s.Color { p := pal(); return p.Border.Mix(p.TextMuted.Alpha(0.48), 0.3) }),
-		s.Shadow(func() []s.BoxShadow { return composerCardShadows(pal, k, dragOver) }),
-	)
+// composerContour is the composer card's outline: the card steps in around
+// the send button, which sits in its bottom right corner.
+var composerContour = theme.NotchedContour(composerCardRadius, theme.Notch{
+	Width:  composerNotchSize,
+	Height: composerNotchSize,
+	Radius: composerSendSize/2 + composerSendGap,
+})
+
+// renderComposerSurface paints the composer's card surface and edge along
+// composerContour, with shadows.
+func renderComposerSurface(pal func() theme.Palette, shadows func() []s.BoxShadow) {
+	theme.ContourSurface(theme.ContourSpec{
+		Outline: composerContour,
+		Fill:    func() s.Color { return pal().Card },
+		Border:  func() s.Color { p := pal(); return p.Border.Mix(p.TextMuted.Alpha(0.48), 0.3) },
+		Shadows: shadows,
+	})
 }
 
 // popoverPanel styles an attached picker panel: the popover surface with the
@@ -121,5 +128,14 @@ func envControl(key, iconName string, text func() string, label func() string, t
 // The send and stop buttons are 30px circles; their color and press settle
 // on the fast motion token.
 const composerSendSize float32 = 30
+
+const (
+	composerSendGap   = theme.Space8                       // from the button to the card's edge around it
+	composerSendInset = theme.HairlineWidth + theme.Space6 // from the button to the corner of the card's box
+	composerNotchSize = composerSendSize + composerSendGap + composerSendInset
+	// composerNotchRoom keeps the toolbar's last control clear of the notch,
+	// measured inside the card's edge.
+	composerNotchRoom = composerNotchSize - theme.HairlineWidth + theme.Space6
+)
 
 var composerSendAnim = ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}
