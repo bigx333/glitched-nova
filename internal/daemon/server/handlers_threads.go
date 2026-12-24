@@ -2027,7 +2027,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if s.hosts == nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
-		if s.launches.settingUp(p.TargetHostID) {
+		if s.launches.settingUp(strings.TrimSpace(p.TargetHostID)) {
 			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "this sandbox is still being set up, try again once its thread has started", true)
 		}
 		res, err := hosts.MoveThreadToHost(ctx, s.store, s.git, s.hosts, p)
