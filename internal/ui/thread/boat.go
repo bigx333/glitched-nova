@@ -65,15 +65,31 @@ func renderBoatStatus(st *state.AppState, hostID string) {
 }
 
 func restoreUnsentMessages(st *state.AppState, cs *composerState, threadID string) {
+	epoch := st.HubEpoch()
+	restored := false
+	ui.OnCleanup(func() {
+		if !restored || epoch != st.HubEpoch() {
+			return
+		}
+		text := protocol.ComposeMessageWithLinkedThreads(cs.Draft.Peek(), cs.LinkedThreads.Peek())
+		if text != "" || len(cs.Attachments.Peek()) > 0 {
+			_, atts := messageAttachments(threadID, cs.Attachments.Peek())
+			st.SaveUnsentMessage(threadID, text, atts)
+		}
+	})
 	ui.Watch(func() bool {
 		st.Track(state.DomainMessages)
-		return len(st.UnsentMessages[threadID]) > 0 && cs.Draft.Get() == "" &&
+		return (restored || len(st.UnsentMessages[threadID]) > 0) && cs.Draft.Get() == "" &&
 			len(cs.Attachments.Get()) == 0 && len(cs.LinkedThreads.Get()) == 0
 	}, func(restore, _ bool) {
-		if !restore || len(st.UnsentMessages[threadID]) == 0 {
+		if !restore {
 			return
 		}
 		pending := st.UnsentMessages[threadID]
+		restored = len(pending) > 0
+		if !restored {
+			return
+		}
 		msg := pending[0]
 		st.UnsentMessages[threadID] = pending[1:]
 		links, body := protocol.SplitMessageLinkedThreads(msg.Text)

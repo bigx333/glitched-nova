@@ -717,10 +717,22 @@ func TestMobileBoatChatWake(t *testing.T) {
 	if be.timeout < 4*time.Minute || sh.DraftText != "Keep this message" || len(st.ActiveMessages[th.ID]) != 0 {
 		t.Fatalf("timeout %v, draft %q, messages %v", be.timeout, sh.DraftText, st.ActiveMessages[th.ID])
 	}
+	tapByLabel(t, tt, "Back")
+	sh.openThread(st, "cap-1")
+	tt.Frame()
+	if sh.DraftText != "" {
+		t.Fatal("failed message leaked into a different chat")
+	}
+	sh.openThread(st, th.ID)
+	tt.Frame()
+	if sh.DraftText != "Keep this message" {
+		t.Fatal("failed message missing on return")
+	}
+	prevCalls := be.listMessagesCalls
 	h.Status, h.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
 	st.UpsertHost(h)
 	tt.Frame()
-	if _, ok := tt.Find("Project and host Awake · build"); !ok || be.listMessagesCalls != 1 {
+	if _, ok := tt.Find("Project and host Awake · build"); !ok || be.listMessagesCalls != prevCalls+1 {
 		t.Fatalf("awake chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
 	}
 }

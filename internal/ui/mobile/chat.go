@@ -2073,12 +2073,27 @@ func renderTouchComposer(
 ) {
 	_ = bottomBarVisible
 
+	epoch := st.HubEpoch()
+	restored := false
+	ui.OnCleanup(func() {
+		if restored {
+			if text := s.draftTextSig.Peek(); text != "" && epoch == st.HubEpoch() {
+				st.SaveUnsentMessage(threadID, text, nil)
+			}
+			s.DraftText = ""
+			s.draftTextSig.Set("")
+		}
+	})
 	ui.Watch(func() bool {
 		st.Track(state.DomainMessages)
-		return len(st.UnsentMessages[threadID]) > 0 && s.draftTextSig.Get() == ""
+		return (restored || len(st.UnsentMessages[threadID]) > 0) && s.draftTextSig.Get() == ""
 	}, func(restore, _ bool) {
-		if restore && len(st.UnsentMessages[threadID]) > 0 && threadID == s.currentChatThreadID(st) {
-			pending := st.UnsentMessages[threadID]
+		if !restore || threadID != s.currentChatThreadID(st) {
+			return
+		}
+		pending := st.UnsentMessages[threadID]
+		restored = len(pending) > 0
+		if restored {
 			s.DraftText = pending[0].Text
 			s.draftTextSig.Set(s.DraftText)
 			st.UnsentMessages[threadID] = pending[1:]
@@ -2805,13 +2820,7 @@ func sendMobileMessage(
 		}
 		if err != nil {
 			st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == optimisticID })
-			if threadID == s.currentChatThreadID(st) && s.draftTextSig.Peek() == "" {
-				s.DraftText = text
-				s.draftTextSig.Set(text)
-				st.Touch(state.DomainMessages)
-			} else {
-				st.SaveUnsentMessage(threadID, text, nil)
-			}
+			st.SaveUnsentMessage(threadID, text, nil)
 			s.touch()
 			st.PushToast(state.ToastError, "Send failed", err.Error())
 			return

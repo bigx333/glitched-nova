@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -57,19 +58,23 @@ func TestBoatMessageWake(t *testing.T) {
 	dir := t.TempDir()
 	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, creds, "boat_message_wake")
-	hub, err := server.New(server.Config{
-		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
-		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
-	})
-	if err != nil {
-		t.Fatal(err)
+	startHub := func() (*server.Server, *client.Client) {
+		t.Helper()
+		hub, err := server.New(server.Config{
+			DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+			Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
+			SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hub.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+		return hub, newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 	}
-	if err := hub.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	defer hub.Shutdown(context.Background())
-	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	hub, cli := startHub()
 	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "build"})
 	if err != nil || created.Host == nil {
 		t.Fatalf("create: %+v %v", created, err)
@@ -148,11 +153,11 @@ func TestBoatMessageWake(t *testing.T) {
 	if err != nil || list.Total != 2 || len(list.Threads) != 1 {
 		t.Fatalf("scoped sleeping list: %+v %v", list, err)
 	}
-	if _, err := cli.MessageList(readCtx, protocol.MessageListParams{ThreadID: one}); err == nil {
-		t.Fatal("unexpected history response without a live peer")
-	}
-	if len(boat.starting) != 0 {
-		t.Fatal("passive reads woke the machine")
+	_, historyErr := cli.MessageList(readCtx, protocol.MessageListParams{ThreadID: one})
+	_, childrenErr := cli.ThreadChildren(readCtx, one)
+	_, artifactErr := cli.ArtifactList(readCtx, protocol.ArtifactListParams{ThreadID: one})
+	if historyErr == nil || childrenErr == nil || artifactErr == nil || len(boat.starting) != 0 || readCtx.Err() != nil {
+		t.Fatalf("unexpected passive reads: %v, %v, %v", historyErr, childrenErr, artifactErr)
 	}
 	// Two independent messages share a single resume and bootstrap.
 	go send(one)
@@ -189,9 +194,13 @@ func TestBoatMessageWake(t *testing.T) {
 			t.Fatalf("delivered %d copies to %s", count, tid)
 		}
 	}
-	// Normal polling should detect an independent idle archive, without a
-	// message, even if the last known peer connection still looks healthy.
+	// Boat's idle timer can fire while the hub is shut down.
+	_ = cli.Close()
+	if err := hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
 	boat.setState(id, sandbox.StateStopped)
+	hub, cli = startHub()
 	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now())
 	if h := host(); h.Status != protocol.HostStatusStopped || len(h.Sandbox.CachedThreads) != 2 {
 		t.Fatalf("external archive not reflected: %+v", h)

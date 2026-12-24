@@ -977,6 +977,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// Shutdown runtime subsystems.
 	if s.hosts != nil {
 		_ = s.hosts.Close()
+		// Boat can archive a running machine while this hub is down. Save
+		// the last known chats locally without making a final remote call.
+		all, _ := s.store.ListHosts(ctx, false)
+		for _, h := range all {
+			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
+				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
+				_, _ = s.store.UpsertHost(ctx, h)
+			}
+		}
 	}
 	if s.pty != nil {
 		s.pty.CloseAll()

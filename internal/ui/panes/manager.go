@@ -655,6 +655,7 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 	if st.Backend != nil {
 		backend := st.Backend
 		delivery := st.Preferences.MessageDelivery()
+		epoch := st.HubEpoch()
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -665,8 +666,14 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 				Delivery: delivery,
 			})
 			m.postUI(st, func() {
+				if epoch != st.HubEpoch() {
+					return
+				}
 				switch {
 				case err != nil:
+					if st.ThreadBoatStatus(threadID).Label != "" {
+						st.SaveUnsentMessage(threadID, comment, nil)
+					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())
 				case res.Queued != nil:
 					st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent finishes its turn.")

@@ -726,6 +726,10 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 // verifying /healthz identity before sending credentials, and starting realtime
 // event fan-in stamped with HostID into EventSink.
 func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, error) {
+	return m.connect(ctx, hostID, true)
+}
+
+func (m *Manager) connect(ctx context.Context, hostID string, allowBoatWake bool) (protocol.Host, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -753,6 +757,10 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 	}
 	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
+	}
+	// A stop can finish while a background read waits for this host lock.
+	if !allowBoatWake && BoatNeedsWake(host) {
+		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
 	}
 	wake := isStoppedSandbox(host) || BoatNeedsWake(host)
 	m.mu.RLock()
@@ -1104,6 +1112,10 @@ func (m *Manager) Close() error {
 // stopped sandboxes or opening SSH tunnels) as needed. Returns (nil, nil) when hostID
 // refers to the local daemon ("" | "local" | LocalHostID).
 func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client, error) {
+	return m.peerClient(ctx, hostID, true)
+}
+
+func (m *Manager) peerClient(ctx context.Context, hostID string, allowBoatWake bool) (*client.Client, error) {
 	if m.IsLocalHost(hostID) {
 		return nil, nil
 	}
@@ -1121,7 +1133,7 @@ func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client
 		return pc.client, nil
 	}
 
-	if _, err := m.Connect(ctx, id); err != nil {
+	if _, err := m.connect(ctx, id, allowBoatWake); err != nil {
 		return nil, err
 	}
 
@@ -1231,17 +1243,14 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
 	// The UI refreshes these in the background, including crew rosters for
 	// chats that are not open. Never start a sleeping Boat VM for a refresh.
+	allowBoatWake := true
 	switch method {
-	case protocol.MethodCaptainCrewList, protocol.MethodMessageList, protocol.MethodMessageQueueList,
+	case protocol.MethodThreadList, protocol.MethodThreadChildren, protocol.MethodArtifactList, protocol.MethodDriveVolumeList,
+		protocol.MethodCaptainList, protocol.MethodCaptainCrewList, protocol.MethodMessageList, protocol.MethodMessageQueueList,
 		protocol.MethodThreadPromptSuggestion, protocol.MethodGitStatus, protocol.MethodGitBranches:
-		if m.ConnectedPeerClient(hostID) == nil {
-			h, err := m.loadHost(ctx, hostID)
-			if err == nil && BoatNeedsWake(h) {
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
-			}
-		}
+		allowBoatWake = false
 	}
-	cli, err := m.PeerClient(ctx, hostID)
+	cli, err := m.peerClient(ctx, hostID, allowBoatWake)
 	if err != nil {
 		return nil, err
 	}

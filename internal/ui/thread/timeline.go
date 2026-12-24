@@ -3513,12 +3513,7 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 		})
 }
 
-// sendThreadMessage sends text with attachments, using cs for the model,
-// permission and delivery settings.
-func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
-	if st == nil || threadID == "" {
-		return
-	}
+func messageAttachments(threadID string, attachments []composerAttachment) ([]string, []protocol.Attachment) {
 	now := time.Now()
 	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
@@ -3537,6 +3532,17 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		})
 	}
 
+	return attIDs, atts
+}
+
+// sendThreadMessage sends text with attachments, using cs for the model,
+// permission and delivery settings.
+func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
+	if st == nil || threadID == "" {
+		return
+	}
+	now := time.Now()
+	attIDs, atts := messageAttachments(threadID, attachments)
 	prevStatus := protocol.ThreadStatusIdle
 	if th, ok := st.FindThread(threadID); ok && th != nil {
 		prevStatus = th.Status

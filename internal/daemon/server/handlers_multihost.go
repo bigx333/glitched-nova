@@ -2221,6 +2221,8 @@ func isPassiveRemoteMethod(method string) bool {
 	}
 	switch method {
 	case protocol.MethodThreadList,
+		protocol.MethodThreadChildren,
+		protocol.MethodArtifactList,
 		protocol.MethodCaptainList,
 		protocol.MethodCaptainCrewList,
 		protocol.MethodMessageList,

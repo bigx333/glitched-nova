@@ -1043,18 +1043,26 @@ func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedM
 	})
 	st.Touch(state.DomainMessages)
 	epoch := st.HubEpoch()
+	backend := st.Backend
+	var queue protocol.MessageQueueListResult
 	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
+		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
 			ItemID:   qm.ID,
 		}, nil)
+		// QueueSendNow may have removed the item before dispatch failed.
+		if err != nil {
+			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
+		}
+		return err
 	}, func(err error) {
 		if err == nil || epoch != st.HubEpoch() {
 			return
 		}
 		st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == "msg-steer-"+qm.ID })
-		if !slices.ContainsFunc(st.QueuedMessages[threadID], func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }) {
-			st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], qm)
+		same := func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }
+		if i := slices.IndexFunc(queue.Items, same); i >= 0 && !slices.ContainsFunc(st.QueuedMessages[threadID], same) {
+			st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], queue.Items[i])
 		}
 		st.Touch(state.DomainMessages, state.DomainData)
 		st.PushToast(state.ToastError, "Could not send queued message", err.Error())
