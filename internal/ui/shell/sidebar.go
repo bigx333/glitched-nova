@@ -2954,8 +2954,10 @@ func sidebarFooterButtonBase(key string, active bool, width float32) (ui.Element
 }
 
 func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func() bool) {
+	// The bottom padding matches the main panel's margin, so the footer
+	// controls and the panel end on the same line.
 	ui.Row().Key("sb-footer").
-		Style(style.Width(style.Fill), style.Height(40), style.Padding(6, 0, 6, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
+		Style(style.Width(style.Fill), style.Height(42), style.Padding(theme.Space6, 0, theme.Space8, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
 		Children(func() {
 			ui.Show(showBottomNav, func() {
 				ui.Row().Key("sb-bottom-nav").

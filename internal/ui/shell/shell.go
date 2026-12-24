@@ -266,10 +266,11 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func(
 
 	// The content panel sits one step above the chrome, inset 8 from the
 	// window edges and flush under the tab strip, whose active tab joins it.
+	// The body row stretches it: a Fill height would ignore the bottom margin
+	// and run the panel to the window edge.
 	panel := theme.PanelSurface(ui.Column().Key("nova-main-panel"), theme.Palette{}).
 		Style(
 			s.Grow(1),
-			s.Height(s.Fill),
 			s.Margin(0, theme.Space8, theme.Space8, 0),
 			s.MarginLeft(func() float32 {
 				if sidebarOpen() {
