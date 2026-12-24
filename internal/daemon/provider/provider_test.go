@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,48 @@ import (
 
 	"glitched-nova/internal/protocol"
 )
+
+func jsonStringContent(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
+}
+
+// Capture the native argv before MSYS can reinterpret embedded quotes,
+// backslashes or paths. The scripts only handle the protocol over stdio.
+func runScriptFixture(args []string) int {
+	if path := os.Getenv("ARGS_LOG"); path != "" {
+		if err := os.WriteFile(path, []byte(strings.Join(args[2:], "\n")+"\n"), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	cmd := exec.Command(args[0], args[1])
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// Windows cannot execute a shell script via its shebang.
+func fixtureShell(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return "/bin/sh"
+	}
+	if sh, err := exec.LookPath("sh.exe"); err == nil {
+		return sh
+	}
+	if git, err := exec.LookPath("git.exe"); err == nil {
+		sh := filepath.Join(filepath.Dir(git), "..", "bin", "sh.exe")
+		if _, err := os.Stat(sh); err == nil {
+			return sh
+		}
+	}
+	t.Fatal("scripted provider fixtures require sh.exe (Git for Windows)")
+	return ""
+}
 
 // TestHelperProcess is invoked as a subprocess by unit tests to emulate
 // Claude Code CLI, Codex app-server, and process-group teardown behavior.
@@ -40,7 +83,7 @@ func TestHelperProcess(t *testing.T) {
 		runHelperCodexPromptPred(args)
 	case "codex-unauth":
 		runHelperCodexUnauth(args)
-	case "pgid-sleeper":
+	case "pgid-sleeper", "pgid-launcher":
 		runHelperPGIDSleeper()
 	case "pgid-child":
 		select {}
@@ -717,8 +760,8 @@ func runHelperCodex(args []string) {
 				"id":      req.ID,
 				"result": map[string]any{
 					"rateLimits": map[string]any{
-						"limitId":   "codex",
-						"planType":  "plus",
+						"limitId":  "codex",
+						"planType": "plus",
 						// Future relative to the real clock: the RateLimitStore expires windows past their reset.
 						"primary":   map[string]any{"usedPercent": 64, "windowDurationMins": 300, "resetsAt": time.Now().Add(3 * time.Hour).Unix()},
 						"secondary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": time.Now().Add(4 * 24 * time.Hour).Unix()},
@@ -1068,6 +1111,9 @@ func runHelperPGIDSleeper() {
 		os.Exit(2)
 	}
 	fmt.Printf("PID=%d CHILD=%d\n", os.Getpid(), child.Process.Pid)
+	if os.Getenv("HELPER_MODE") == "pgid-launcher" {
+		return
+	}
 	select {}
 }
 
@@ -1107,10 +1153,9 @@ func TestTurnControlStopVsCancelAndProcessGroupKill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	if err := cmd.Start(); err != nil {
+	if err := ctrl.startProcess(cmd); err != nil {
 		t.Fatalf("start pgid-sleeper: %v", err)
 	}
-	ctrl.TrackProcess(cmd.Process.Pid)
 
 	reader := bufio.NewReader(stdout)
 	line, err := reader.ReadString('\n')
@@ -1144,7 +1189,10 @@ func TestTurnControlStopVsCancelAndProcessGroupKill(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if isProcessAlive(childPID) {
-		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		if child, err := os.FindProcess(childPID); err == nil {
+			_ = child.Kill()
+			_ = child.Release()
+		}
 		t.Fatalf("grandchild process %d survived KillProcessGroup!", childPID)
 	}
 }
@@ -2123,7 +2171,7 @@ func TestCodexAdapterCapabilitiesHonest(t *testing.T) {
 func TestEnrichedPATHPreservesBaseAndAppendsStandardDirs(t *testing.T) {
 	t.Setenv("NOVA_SKIP_SHELL_PATH", "1")
 	home := filepath.Join(string(os.PathSeparator), "tmp", "nova-test-home")
-	got := enrichedPATH("/custom/first:/usr/bin:/bin", home)
+	got := enrichedPATH(strings.Join([]string{"/custom/first", "/usr/bin", "/bin"}, string(os.PathListSeparator)), home)
 	parts := filepath.SplitList(got)
 	if len(parts) < 5 {
 		t.Fatalf("expected enriched PATH entries, got %q", got)
@@ -2283,7 +2331,6 @@ func TestProvider_ClaudeAndCodexMCPArgInjection(t *testing.T) {
 	codexArgsLog := filepath.Join(tmp, "codex_args.txt")
 	fakeCodex := filepath.Join(tmp, "fake-codex")
 	codexScript := `#!/bin/sh
-printf '%s\n' "$@" > "$ARGS_LOG"
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
@@ -2300,7 +2347,8 @@ done
 	}
 
 	codexAdapter := NewCodexAdapter(CodexConfig{
-		BinaryPath: fakeCodex,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeCodex)},
 		Env:        map[string]string{"ARGS_LOG": codexArgsLog},
 	})
 	codexSess, err := codexAdapter.StartSession(context.Background(), SessionRequest{
@@ -2346,7 +2394,6 @@ done
 	claudeArgsLog := filepath.Join(tmp, "claude_args.txt")
 	fakeClaude := filepath.Join(tmp, "fake-claude")
 	claudeScript := `#!/bin/sh
-printf '%s\n' "$@" > "$ARGS_LOG"
 printf '{"type":"system","subtype":"init","session_id":"claude_sess_mcp","model":"claude-sonnet-4-6"}\n'
 cat >/dev/null
 `
@@ -2359,7 +2406,8 @@ cat >/dev/null
 	}
 
 	claudeAdapter := NewClaudeAdapter(ClaudeConfig{
-		BinaryPath: fakeClaude,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeClaude)},
 		Env:        map[string]string{"ARGS_LOG": claudeArgsLog},
 	})
 	claudeSess, err := claudeAdapter.StartSession(context.Background(), SessionRequest{
@@ -2407,11 +2455,12 @@ func TestCodexClaudeAndACPSkillHarnessDelivery(t *testing.T) {
 	// 1. Claude passes --plugin-dir <skillRoot>.
 	claudeArgsLog := filepath.Join(tmp, "claude_skill_args.txt")
 	fakeClaude := filepath.Join(tmp, "fake-claude-skill")
-	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_LOG\"\nprintf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude_sess_skill\",\"model\":\"claude-sonnet-4-6\"}\\n'\ncat >/dev/null\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nprintf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude_sess_skill\",\"model\":\"claude-sonnet-4-6\"}\\n'\ncat >/dev/null\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	claudeSess, err := NewClaudeAdapter(ClaudeConfig{
-		BinaryPath: fakeClaude,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeClaude)},
 		Env:        map[string]string{"ARGS_LOG": claudeArgsLog},
 	}).StartSession(context.Background(), SessionRequest{
 		ThreadID: "thr_claude_skills",
@@ -2461,7 +2510,8 @@ done
 		t.Fatal(err)
 	}
 	codexSess, err := NewCodexAdapter(CodexConfig{
-		BinaryPath: fakeCodex,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeCodex)},
 		Env:        map[string]string{"METHODS_LOG": codexMethodsLog},
 	}).StartSession(context.Background(), SessionRequest{
 		ThreadID: "thr_codex_skills",
@@ -2483,7 +2533,7 @@ done
 	if extraIdx < 0 || startIdx < 0 || extraIdx > startIdx {
 		t.Fatalf("expected skills/extraRoots/set before thread/start, got:\n%s", codexLog)
 	}
-	if !strings.Contains(codexLog, wantRoot) {
+	if !strings.Contains(codexLog, jsonStringContent(wantRoot)) {
 		t.Fatalf("expected extraRoots %q in Codex RPC log, got:\n%s", wantRoot, codexLog)
 	}
 
@@ -2510,7 +2560,8 @@ done
 		t.Fatal(err)
 	}
 	codexOldSess, err := NewCodexAdapter(CodexConfig{
-		BinaryPath: fakeCodexOld,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeCodexOld)},
 		Env:        map[string]string{"METHODS_LOG": codexFallbackLog},
 	}).StartSession(context.Background(), SessionRequest{
 		ThreadID: "thr_codex_skills_fallback",
@@ -2525,7 +2576,7 @@ done
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(fbLogBytes), "glitched-nova-skills") || !strings.Contains(string(fbLogBytes), skillFile) {
+	if !strings.Contains(string(fbLogBytes), "glitched-nova-skills") || !strings.Contains(string(fbLogBytes), jsonStringContent(skillFile)) {
 		t.Fatalf("expected <glitched-nova-skills> fallback in developerInstructions, got:\n%s", string(fbLogBytes))
 	}
 }
@@ -2537,7 +2588,6 @@ func TestClaudePermissionFlagsAndControlRoundtrip(t *testing.T) {
 	fakeClaude := filepath.Join(tmp, "fake-claude-perm")
 
 	script := `#!/bin/sh
-printf '%s\n' "$@" > "$ARGS_LOG"
 printf '{"type":"system","subtype":"init","session_id":"claude_perm_sess","model":"claude-sonnet-4-6"}\n'
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$STDIN_LOG"
@@ -2578,7 +2628,8 @@ done
 
 	// Verify FullAccess launches with --print, --permission-prompt-tool stdio, --permission-mode bypassPermissions, --allow-dangerously-skip-permissions.
 	adapter := NewClaudeAdapter(ClaudeConfig{
-		BinaryPath: fakeClaude,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeClaude)},
 		Env:        map[string]string{"ARGS_LOG": argsLog, "STDIN_LOG": stdinLog},
 	})
 	fullSess, err := adapter.StartSession(context.Background(), SessionRequest{
@@ -2821,7 +2872,8 @@ done
 	}
 
 	adapter := NewCodexAdapter(CodexConfig{
-		BinaryPath: fakeCodex,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(fakeCodex)},
 		Env:        map[string]string{"RPC_LOG": rpcLog},
 	})
 	sess, err := adapter.StartSession(context.Background(), SessionRequest{
@@ -3092,7 +3144,7 @@ func TestRegistryDiskCachePersistenceAndRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat cache file: %v", err)
 	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
+	if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("cache file perm = %#o, want 0600", perm)
 	}
 
@@ -3248,8 +3300,8 @@ func runHelperClaudePromptPred(_ []string) {
 					},
 				})
 				writeLine(map[string]any{
-					"type":    "result",
-					"subtype": "success",
+					"type":     "result",
+					"subtype":  "success",
 					"is_error": false,
 				})
 				writeLine(map[string]any{
@@ -3258,8 +3310,8 @@ func runHelperClaudePromptPred(_ []string) {
 				})
 			case "paused_turn":
 				writeLine(map[string]any{
-					"type":    "result",
-					"subtype": "success",
+					"type":     "result",
+					"subtype":  "success",
 					"is_error": false,
 				})
 				writeLine(map[string]any{

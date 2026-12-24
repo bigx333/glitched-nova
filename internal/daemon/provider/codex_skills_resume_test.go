@@ -37,7 +37,8 @@ done
 	skillRoot := filepath.Join(tmp, "overlay")
 	skillPath := filepath.Join(skillRoot, "skills", "changed-skill", "SKILL.md")
 	sess, err := NewCodexAdapter(CodexConfig{
-		BinaryPath: bin,
+		BinaryPath: os.Args[0],
+		ExtraArgs:  []string{"--fixture-shell", fixtureShell(t), filepath.ToSlash(bin)},
 		Env:        map[string]string{"METHODS_LOG": rpcLog},
 	}).StartSession(ctx, SessionRequest{
 		ProviderSessionID: "existing",
@@ -57,7 +58,7 @@ done
 	}
 	for _, line := range strings.Split(string(log), "\n") {
 		if strings.Contains(line, `"method":"thread/resume"`) {
-			if !strings.Contains(line, "glitched-nova-skills") || !strings.Contains(line, skillPath) {
+			if !strings.Contains(line, "glitched-nova-skills") || !strings.Contains(line, jsonStringContent(skillPath)) {
 				t.Fatalf("Codex refused extraRoots and resumed without the updated skill catalog: %s", line)
 			}
 			return

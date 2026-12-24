@@ -432,13 +432,12 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 	}
 	cmd.Stderr = io.Discard
 
-	if err := cmd.Start(); err != nil {
-		return nil, "", nil, fmt.Errorf("start claude discovery cli: %w", err)
-	}
-
 	ctrl := NewTurnControl(ctx)
 	ctrl.SetKillGrace(300 * time.Millisecond)
-	ctrl.TrackProcess(cmd.Process.Pid)
+
+	if err := ctrl.startProcess(cmd); err != nil {
+		return nil, "", nil, fmt.Errorf("start claude discovery cli: %w", err)
+	}
 
 	cleanup := func() {
 		_ = stdin.Close()
@@ -995,10 +994,9 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		return nil, fmt.Errorf("claude stderr pipe: %w", err)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := ctrl.startProcess(cmd); err != nil {
 		return nil, fmt.Errorf("start claude cli: %w", err)
 	}
-	ctrl.TrackProcess(cmd.Process.Pid)
 
 	hbInterval := req.HeartbeatInterval
 	if hbInterval <= 0 {

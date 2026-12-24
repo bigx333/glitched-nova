@@ -519,13 +519,12 @@ func (a *ACPAdapter) probeACP(ctx context.Context, bin string) acpProbeOutcome {
 	stderrBuf := newTailBuffer(4096)
 	cmd.Stderr = stderrBuf
 
-	if err := cmd.Start(); err != nil {
-		return acpProbeOutcome{errMsg: fmt.Sprintf("start %s acp probe: %v", a.cfg.DefaultBinary, err)}
-	}
-
 	ctrl := NewTurnControl(ctx)
 	ctrl.SetKillGrace(300 * time.Millisecond)
-	ctrl.TrackProcess(cmd.Process.Pid)
+
+	if err := ctrl.startProcess(cmd); err != nil {
+		return acpProbeOutcome{errMsg: fmt.Sprintf("start %s acp probe: %v", a.cfg.DefaultBinary, err)}
+	}
 
 	cleanup := func() {
 		_ = stdin.Close()
@@ -1033,10 +1032,9 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 		return nil, fmt.Errorf("acp stderr pipe: %w", err)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := ctrl.startProcess(cmd); err != nil {
 		return nil, fmt.Errorf("start %s acp: %w", a.cfg.DefaultBinary, err)
 	}
-	ctrl.TrackProcess(cmd.Process.Pid)
 
 	hbInterval := req.HeartbeatInterval
 	if hbInterval <= 0 {

@@ -487,7 +487,7 @@ func (m *DaemonManager) Stop(ctx context.Context) error {
 	}
 
 	// Send SIGTERM for graceful drain.
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+	if err := signalProcess(pid, syscall.SIGTERM); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
 		}
@@ -499,7 +499,7 @@ func (m *DaemonManager) Stop(ctx context.Context) error {
 	}
 
 	// Escalate to SIGKILL after grace period expires.
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := signalProcess(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("send SIGKILL to daemon pid %d: %w", pid, err)
 	}
 	if m.waitForExit(ctx, pid, 2*time.Second) {
@@ -549,7 +549,7 @@ func (m *DaemonManager) spawnDetached() (<-chan spawnExit, int, error) {
 	cmd.Stdin = devNull
 	cmd.Stdout = devNull
 	cmd.Stderr = m.stderrTail
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	configureDetached(cmd)
 	if len(m.opts.Env) > 0 {
 		cmd.Env = append(os.Environ(), m.opts.Env...)
 	}
@@ -784,7 +784,7 @@ func processAlive(pid int) bool {
 	if pid <= 1 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
+	err := signalProcess(pid, 0)
 	if err == nil {
 		return true
 	}

@@ -1,6 +1,6 @@
 // Package pty manages local pseudo-terminal (PTY) shell sessions for novad.
 //
-// It uses github.com/creack/pty to spawn isolated login shells with a sanitized
+// It spawns isolated login shells with a sanitized
 // environment, maintains a 1 MiB sequenced replay ring buffer per session,
 // batches output in 2ms windows (flushing immediately on exit), enforces
 // ordered per-terminal write/resize FIFO lanes, sizes shared PTYs to the
@@ -21,10 +21,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	creackpty "github.com/creack/pty"
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
@@ -278,10 +276,7 @@ func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.Ter
 	cmd.Dir = cwd
 	cmd.Env = BuildCleanEnv(os.Environ(), params.Env)
 
-	ptmx, err := creackpty.StartWithSize(cmd, &creackpty.Winsize{
-		Cols: uint16(cols),
-		Rows: uint16(rows),
-	})
+	ptmx, err := startTerminal(cmd, cols, rows)
 	if err != nil {
 		return protocol.TerminalSession{}, fmt.Errorf("pty: start %s: %w", shell, err)
 	}
@@ -307,10 +302,9 @@ func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.Ter
 		shell:           shell,
 		cols:            cols,
 		rows:            rows,
-		pid:             cmd.Process.Pid,
+		pid:             ptmx.pid,
 		running:         true,
 		createdAt:       now,
-		cmd:             cmd,
 		ptmx:            ptmx,
 		ring:            newReplayRing(m.replayBytes),
 		mirror:          mirror,
@@ -329,9 +323,9 @@ func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.Ter
 	if m.closed || len(m.sessions) >= m.maxTerminals {
 		closed := m.closed
 		m.mu.Unlock()
-		_ = terminateProcessGroup(cmd.Process.Pid)
+		_ = ptmx.kill()
 		_ = ptmx.Close()
-		_ = cmd.Wait()
+		_ = ptmx.wait()
 		if mirror != nil {
 			mirror.Close()
 		}
@@ -569,22 +563,21 @@ type viewerState struct {
 }
 
 type session struct {
-	mu       sync.Mutex
-	id       string
-	threadID string
-	title    string
-	cwd      string
-	shell    string
-	cols     int
-	rows     int
-	pid      int
-	running  bool
-	exitCode *int
+	mu        sync.Mutex
+	id        string
+	threadID  string
+	title     string
+	cwd       string
+	shell     string
+	cols      int
+	rows      int
+	pid       int
+	running   bool
+	exitCode  *int
 	createdAt time.Time
 	exitedAt  *time.Time
 
-	cmd    *exec.Cmd
-	ptmx   *os.File
+	ptmx   *terminal
 	ring   *replayRing
 	mirror FrameMirror
 
@@ -592,13 +585,13 @@ type session struct {
 	clientInputSeq   map[string]uint64
 	clientInputOrder []string
 
-	lane          chan laneOp
-	laneStop      chan struct{}
-	laneClosed    bool
-	laneDone      chan struct{}
-	readerDone    chan struct{}
-	killOnce      sync.Once
-	cleanupOnce   sync.Once
+	lane        chan laneOp
+	laneStop    chan struct{}
+	laneClosed  bool
+	laneDone    chan struct{}
+	readerDone  chan struct{}
+	killOnce    sync.Once
+	cleanupOnce sync.Once
 
 	maxQueuedOutput int
 	batchWindow     time.Duration
@@ -900,10 +893,7 @@ func (s *session) setPTYSizeLocked(cols, rows int) error {
 	if cols == s.cols && rows == s.rows {
 		return nil
 	}
-	if err := creackpty.Setsize(s.ptmx, &creackpty.Winsize{
-		Cols: uint16(cols),
-		Rows: uint16(rows),
-	}); err != nil {
+	if err := s.ptmx.resize(cols, rows); err != nil {
 		return fmt.Errorf("pty: resize: %w", err)
 	}
 	s.cols = cols
@@ -987,7 +977,7 @@ func (s *session) readAndWaitLoop() {
 exited:
 	<-readDone
 	exitCode := 0
-	if err := s.cmd.Wait(); err != nil {
+	if err := s.ptmx.wait(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
@@ -1086,7 +1076,7 @@ func (s *session) kill() {
 		s.mu.Unlock()
 
 		if running && pid > 0 {
-			_ = terminateProcessGroup(pid)
+			_ = ptmx.kill()
 		}
 		<-s.laneDone
 		if ptmx != nil {
@@ -1333,7 +1323,9 @@ func resolveShell(requested string, explicitArgs []string) (string, []string) {
 		shell = strings.TrimSpace(os.Getenv("SHELL"))
 	}
 	if shell == "" {
-		if runtime.GOOS == "darwin" {
+		if runtime.GOOS == "windows" {
+			shell = "cmd.exe"
+		} else if runtime.GOOS == "darwin" {
 			shell = "/bin/zsh"
 		} else {
 			shell = "/bin/sh"
@@ -1368,20 +1360,4 @@ func base64DecodedLen(s string) int {
 		return 0
 	}
 	return base64.StdEncoding.DecodedLen(len(s))
-}
-
-func terminateProcessGroup(pid int) error {
-	if pid <= 0 {
-		return nil
-	}
-	// creack/pty starts child with Setsid: true, so pgid == pid.
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-pid, 0); err != nil {
-			return nil
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	return syscall.Kill(-pid, syscall.SIGKILL)
 }

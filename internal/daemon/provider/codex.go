@@ -336,13 +336,12 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitU
 	}
 	cmd.Stderr = io.Discard
 
-	if err := cmd.Start(); err != nil {
-		return nil, "", fmt.Errorf("start codex discovery app-server: %w", err)
-	}
-
 	ctrl := NewTurnControl(ctx)
 	ctrl.SetKillGrace(300 * time.Millisecond)
-	ctrl.TrackProcess(cmd.Process.Pid)
+
+	if err := ctrl.startProcess(cmd); err != nil {
+		return nil, "", fmt.Errorf("start codex discovery app-server: %w", err)
+	}
 
 	cleanup := func() {
 		_ = stdin.Close()
@@ -905,10 +904,9 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		return nil, fmt.Errorf("codex stderr pipe: %w", err)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := ctrl.startProcess(cmd); err != nil {
 		return nil, fmt.Errorf("start codex app-server: %w", err)
 	}
-	ctrl.TrackProcess(cmd.Process.Pid)
 
 	hbInterval := req.HeartbeatInterval
 	if hbInterval <= 0 {

@@ -238,6 +238,11 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	closeWatcher, err := lifecycle.WatchShutdown(stopSignals)
+	if err != nil {
+		return fmt.Errorf("watch daemon shutdown: %w", err)
+	}
+	defer closeWatcher()
 
 	remoteToken := ""
 	if tokens != nil {
