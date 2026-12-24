@@ -164,6 +164,9 @@ type Engine struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 
+	stopEpochsMu sync.Mutex
+	stopEpochs   map[string]uint64
+
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
 
@@ -245,6 +248,7 @@ type activeSession struct {
 	activeTurnID     string
 	isolatedWorktree bool
 	managedSubagent  bool
+	runStopEpoch     uint64
 	settling         bool
 	turnOrdinal     int
 	assistantText    strings.Builder
@@ -898,6 +902,22 @@ type titleGenerateEffectPayload struct {
 	Prompt   string `json:"prompt"`
 }
 
+func (e *Engine) threadStopEpoch(threadID string) uint64 {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	return e.stopEpochs[threadID]
+}
+
+func (e *Engine) bumpThreadStopEpoch(threadID string) uint64 {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	if e.stopEpochs == nil {
+		e.stopEpochs = make(map[string]uint64)
+	}
+	e.stopEpochs[threadID]++
+	return e.stopEpochs[threadID]
+}
+
 // SendMessage validates, commits atomically via EventSink (with optional
 // commandID idempotence), and schedules either a fresh turn, an in-flight
 // steer, an interrupt-and-send, or a queued follow-up message.
@@ -915,6 +935,11 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+
+	return e.sendMessageWithExistingUserLocked(ctx, commandID, p, existingUserMsg)
+}
+
+func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
@@ -1024,6 +1049,17 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
+			if thread.Subagent != nil {
+				e.bumpThreadStopEpoch(thread.ID)
+				if thread.ActiveRunID != "" {
+					// A cold-starting subagent run has no active session turn to settle;
+					// mark it interrupted before committing its replacement run.
+					now := e.nowFn()
+					if err := e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+						return protocol.MessageSendResult{}, err
+					}
+				}
+			}
 			// Fall through to start a fresh turn.
 		default: // "steer" or "auto"
 			// Steer if the live session's adapter can take this message; else queue cleanly.
@@ -1442,6 +1478,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if err != nil {
 		return err
 	}
+	e.bumpThreadStopEpoch(p.ThreadID)
 	e.cancelSubagentWake(p.ThreadID)
 	e.finishThreadFollowUp(p.ThreadID)
 
@@ -2527,6 +2564,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeRunID = p.RunID
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
+	as.runStopEpoch = e.threadStopEpoch(thread.ID)
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
 	}
@@ -3873,6 +3911,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	turnID := as.activeTurnID
 	turnOrdinal := as.turnOrdinal
 	isolatedWorktree := as.isolatedWorktree
+	managedSubagent := as.managedSubagent
+	runStopEpoch := as.runStopEpoch
 	providerSessionID := as.providerSessionID
 	if isolatedWorktree {
 		providerSessionID = ""
@@ -4259,7 +4299,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 				}
 				e.hub.PublishDelta(runEndDelta)
 			})
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, func() {
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, func() {
 				as.mu.Lock()
 				dequeued := fu.dequeued
 				as.mu.Unlock()
@@ -4286,14 +4326,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		return
 	}
-	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, nil)
+	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, nil)
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
 // idle-compaction check, and, with drain, draining the next queued message.
 // dequeued, if set, runs once that drain has taken the message, or right away
 // when there is no drain.
-func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, dequeued func()) {
+func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, runStopEpoch uint64, managedSubagent bool, dequeued func()) {
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -4303,7 +4343,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
-		e.drainNextQueued(as.threadID, thread.ProjectID, func(drained bool) {
+		e.drainNextQueued(as.threadID, thread.ProjectID, runID, runStopEpoch, managedSubagent, func(drained bool) {
 			if dequeued != nil {
 				dequeued()
 			}
@@ -4331,16 +4371,57 @@ func (e *Engine) runFinished() {
 // drainNextQueued dispatches the thread's next queued message, then calls
 // done, if set, reporting whether there was one. It dequeues under the thread
 // lock, so a send that saw the thread busy has written its queued row first
-// rather than landing after the drain with nothing left to drain it. It runs
+// rather than landing after the drain with nothing left to drain it. For
+// managed subagents it also verifies StopThread did not win since the run
+// started and commits the promoted turn under the same thread lock. It runs
 // on its own goroutine: callers include the session's event pump and holders
 // of the thread lock.
-func (e *Engine) drainNextQueued(threadID, projectID string, done func(drained bool)) {
+func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	go func() {
 		ctx := context.Background()
 		unlock := e.threadLocks.Lock(threadID)
 		var next *protocol.QueuedMessage
 		if !e.closed.Load() {
-			next, _ = e.store.DequeueNextMessage(ctx, threadID)
+			allow := true
+			if managedSubagent {
+				if e.threadStopEpoch(threadID) != runStopEpoch {
+					allow = false
+				} else if th, err := e.store.GetThread(ctx, threadID); err != nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+					allow = false
+				} else if afterRunID != "" {
+					if r, err := e.store.GetRun(ctx, afterRunID); err != nil || r.Status != protocol.RunStatusCompleted {
+						allow = false
+					}
+				}
+			}
+			if allow {
+				next, _ = e.store.DequeueNextMessage(ctx, threadID)
+			}
+		}
+		if next != nil && managedSubagent {
+			var attIDs []string
+			for _, a := range next.Attachments {
+				attIDs = append(attIDs, a.ID)
+			}
+			if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
+				_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			} else {
+				_, _ = e.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{
+					ThreadID:      threadID,
+					Text:          next.Text,
+					AttachmentIDs: attIDs,
+					Delivery:      "auto",
+				}, nil)
+			}
+			unlock()
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+				ProjectID: projectID,
+				ThreadID:  threadID,
+			})
+			if done != nil {
+				done(true)
+			}
+			return
 		}
 		unlock()
 		if next != nil {
@@ -4378,6 +4459,8 @@ func (e *Engine) drainNextQueued(threadID, projectID string, done func(drained b
 func (e *Engine) drainAfterProviderTurn(as *activeSession) {
 	as.mu.Lock()
 	closed := as.closed
+	runStopEpoch := as.runStopEpoch
+	managedSubagent := as.managedSubagent
 	as.mu.Unlock()
 	if closed || e.closed.Load() {
 		return
@@ -4386,7 +4469,7 @@ func (e *Engine) drainAfterProviderTurn(as *activeSession) {
 	if err != nil {
 		return
 	}
-	e.drainNextQueued(as.threadID, thread.ProjectID, nil)
+	e.drainNextQueued(as.threadID, thread.ProjectID, "", runStopEpoch, managedSubagent, nil)
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {

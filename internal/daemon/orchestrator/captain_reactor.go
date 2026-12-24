@@ -263,7 +263,18 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			return AgentNotificationResult{Item: saved}, nil
 
 		case "interrupt":
-			e.stopActiveSessionLocked(ctx, target.ID, false)
+			if target.Subagent != nil {
+				e.interruptAndAwaitSettleLocked(ctx, target.ID)
+				e.bumpThreadStopEpoch(target.ID)
+				if target.ActiveRunID != "" {
+					now := e.nowFn()
+					if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+						return AgentNotificationResult{}, err
+					}
+				}
+			} else {
+				e.stopActiveSessionLocked(ctx, target.ID, false)
+			}
 			// Fall through to start a fresh notification turn.
 
 		default: // "auto"
@@ -342,6 +353,10 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 	unlock := e.threadLocks.Lock(threadID)
 	defer unlock()
 
+	return e.sendWithoutUserMessageLocked(ctx, threadID, wakePrompt, attachmentIDs, delivery, queueMode)
+}
+
+func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string) (protocol.MessageSendResult, error) {
 	e.preemptIdleCompaction(threadID)
 	e.NotifyThreadChanged(threadID)
 
@@ -365,6 +380,15 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, target.ID)
+			if target.Subagent != nil {
+				e.bumpThreadStopEpoch(target.ID)
+				if target.ActiveRunID != "" {
+					now := e.nowFn()
+					if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+						return protocol.MessageSendResult{}, err
+					}
+				}
+			}
 		default:
 			if e.canSteer(target.ID, attachmentIDs) {
 				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)

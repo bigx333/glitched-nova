@@ -402,3 +402,50 @@ func TestSubagentBusyInputQueuesAndStopTeardownDoesNotRestart(t *testing.T) {
 		t.Fatalf("crew run-end status = %q, want completed", crewEndStatus)
 	}
 }
+
+func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
+	ctx := t.Context()
+	// S29: a concurrent clean completion racing StopThread must not promote queued input.
+	e, root := subagentFixture(t)
+	child := sharedChild(t, e, root.ID)
+	queuedRes, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: child.Thread.ID, Text: "after stop"})
+	if err != nil || queuedRes.Queued == nil {
+		t.Fatalf("queue busy subagent: %+v %v", queuedRes, err)
+	}
+	runEpoch := e.threadStopEpoch(child.Thread.ID)
+	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID, Teardown: true}); err != nil {
+		t.Fatal(err)
+	}
+	drainDone := make(chan bool, 1)
+	e.drainNextQueued(child.Thread.ID, child.Thread.ProjectID, child.RunID, runEpoch, true, func(drained bool) {
+		drainDone <- drained
+	})
+	if drained := <-drainDone; drained {
+		t.Fatal("clean completion racing StopThread drained queued subagent input")
+	}
+	if runs, err := e.store.ListRuns(ctx, child.Thread.ID); err != nil || len(runs) != 1 || runs[0].Status != protocol.RunStatusInterrupted {
+		t.Fatalf("unexpected runs after stop race: %+v %v", runs, err)
+	}
+	if queued, err := e.store.ListQueuedMessages(ctx, child.Thread.ID); err != nil || len(queued) != 1 || queued[0].Text != "after stop" {
+		t.Fatalf("queued message lost after stop race: %+v %v", queued, err)
+	}
+
+	// S30: Send now while a managed subagent run is still starting marks the old run interrupted.
+	cold := sharedChild(t, e, root.ID)
+	q, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: cold.Thread.ID, Text: "replace starting"})
+	if err != nil || q.Queued == nil {
+		t.Fatalf("queue cold-starting subagent: %+v %v", q, err)
+	}
+	replaced, err := e.QueueSendNow(ctx, "", cold.Thread.ID, q.Queued.ID)
+	if err != nil || replaced.Run == nil || replaced.Run.ID == cold.RunID {
+		t.Fatalf("QueueSendNow: %+v %v", replaced, err)
+	}
+	oldRun, err := e.store.GetRun(ctx, cold.RunID)
+	if err != nil || oldRun.Status != protocol.RunStatusInterrupted {
+		t.Fatalf("superseded starting run = (%+v, %v), want interrupted", oldRun, err)
+	}
+	newRun, err := e.store.GetRun(ctx, replaced.Run.ID)
+	if err != nil || newRun.Status != protocol.RunStatusStarting {
+		t.Fatalf("replacement run = (%+v, %v), want starting", newRun, err)
+	}
+}

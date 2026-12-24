@@ -987,6 +987,9 @@ func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bo
 	}
 	provID := ""
 	th, ok := st.FindThread(threadID)
+	if ok && th != nil && th.Subagent != nil {
+		return false
+	}
 	running := ok && th != nil && (th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking)
 	if running {
 		provID = th.ProviderID
