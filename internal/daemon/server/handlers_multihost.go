@@ -583,6 +583,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if uerr != nil {
 				return sb, nil, uerr
 			}
+			s.launches.claimHost(p.LaunchID, savedSB.HostID)
 			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
@@ -941,21 +942,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				return nil, sandboxLinkedCaptainsConflictError(caps)
 			}
 		}
-		if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
+		if err := s.deleteSandbox(ctx, providerID, sandboxID, hostID); err != nil {
 			return nil, err
 		}
-		_ = s.store.DeleteSandbox(ctx, sandboxID)
-		if hostID != "" {
-			if s.hosts != nil {
-				_ = s.hosts.RemoveHost(ctx, hostID)
-				s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
-			}
-			if s.hostSecrets != nil {
-				_ = s.hostSecrets.Delete(hostID)
-			}
-			s.forgetRemoteHost(hostID)
-		}
-		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodSandboxFork:
@@ -1307,6 +1296,9 @@ func (s *Server) emitSetupProgress(launchID, step, label, detail, phase, errMsg 
 	launchID = strings.TrimSpace(launchID)
 	if launchID == "" || s.engine == nil {
 		return
+	}
+	if s.launches.setStep(launchID, step, label, detail, phase, errMsg) {
+		return // clients follow the launch record
 	}
 	s.engine.PublishRealtime(protocol.RealtimeEvent{
 		Type: protocol.RealtimeDelta,
@@ -1794,6 +1786,26 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 
 func isEphemeralSandboxHost(h protocol.Host) bool {
 	return h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Ephemeral
+}
+
+// deleteSandbox deletes a sandbox and everything the hub knows about its host.
+func (s *Server) deleteSandbox(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) error {
+	if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
+		return err
+	}
+	_ = s.store.DeleteSandbox(ctx, sandboxID)
+	if hostID != "" {
+		if s.hosts != nil {
+			_ = s.hosts.RemoveHost(ctx, hostID)
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+		}
+		if s.hostSecrets != nil {
+			_ = s.hostSecrets.Delete(hostID)
+		}
+		s.forgetRemoteHost(hostID)
+	}
+	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
+	return nil
 }
 
 func sandboxLinkedCaptainsConflictError(caps []protocol.Thread) error {
@@ -3103,6 +3115,15 @@ func isActiveRemoteRealtimeHint(hint *protocol.HintEvent) bool {
 func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 	if s.engine == nil {
 		return
+	}
+	if (ev.Hint != nil && ev.Hint.Table == protocol.TableLaunches) || (ev.Delta != nil && ev.Delta.Kind == protocol.DeltaLaunch) {
+		return // another hub's launches belong to its own clients
+	}
+	if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaSetupProgress && ev.Delta.SetupProgress != nil {
+		sp := ev.Delta.SetupProgress
+		if s.launches.setStep(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error) {
+			return
+		}
 	}
 	var deletedHostID, deletedThreadID string
 	if ev.Hint != nil {

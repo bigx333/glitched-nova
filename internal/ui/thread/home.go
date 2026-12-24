@@ -3,11 +3,9 @@ package thread
 import (
 	"cmp"
 	"context"
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -1120,18 +1118,6 @@ func renderHomeBranchControl(cs *composerState, keyPrefix string, snapFn func() 
 	})
 }
 
-type homeLaunchSnapshot struct {
-	Params          protocol.ThreadCreateParams
-	Prompt          string
-	Title           string
-	ProjectName     string
-	IsCloud         bool
-	CloudProviderID protocol.SandboxProviderID
-	SelectedProj    protocol.Project
-	HasSelectedProj bool
-	CloudRepoURL    string
-}
-
 func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	if st == nil || cs == nil {
 		return
@@ -1182,24 +1168,11 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		AttachmentIDs:  attIDs,
 	}
 
-	cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
-	var (
-		selectedProj    protocol.Project
-		hasSelectedProj bool
-		cloudRepoURL    string
-		projName        string
-	)
-	if params.ProjectID != "" {
-		for _, pr := range st.Projects {
-			if pr.ID == params.ProjectID {
-				selectedProj = pr
-				hasSelectedProj = true
-				projName = strings.TrimSpace(pr.Name)
-				if isCloud {
-					cloudRepoURL = state.ProjectCloneURL(pr)
-				}
-				break
-			}
+	projName := ""
+	for _, pr := range st.Projects {
+		if params.ProjectID != "" && pr.ID == params.ProjectID {
+			projName = strings.TrimSpace(pr.Name)
+			break
 		}
 	}
 
@@ -1208,209 +1181,5 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	cs.Attachments.Set(nil)
 	cs.LinkedThreads.Set(nil)
 
-	snap := homeLaunchSnapshot{
-		Params:          params,
-		Prompt:          prompt,
-		Title:           title,
-		ProjectName:     projName,
-		IsCloud:         isCloud,
-		CloudProviderID: cloudProviderID,
-		SelectedProj:    selectedProj,
-		HasSelectedProj: hasSelectedProj,
-		CloudRepoURL:    cloudRepoURL,
-	}
-	pendingID := st.NextPendingLaunchID()
-	runHomeThreadLaunch(st, pendingID, snap)
-}
-
-func runHomeThreadLaunch(st *state.AppState, pendingID string, snap homeLaunchSnapshot) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	now := time.Now()
-	params := snap.Params
-	params.LaunchID = pendingID
-
-	var steps []state.LaunchStep
-	switch {
-	case snap.IsCloud:
-		steps = append(steps, state.LaunchStep{
-			Key:       "sandbox",
-			Label:     "Setting up " + state.SandboxProviderShortName(snap.CloudProviderID) + " sandbox",
-			Status:    state.LaunchStepRunning,
-			StartedAt: now,
-		})
-		if snap.HasSelectedProj && snap.CloudRepoURL != "" {
-			cloneLabel := "Cloning repository"
-			if snap.ProjectName != "" {
-				cloneLabel = "Cloning " + snap.ProjectName
-			}
-			steps = append(steps, state.LaunchStep{
-				Key:    "clone_repo",
-				Label:  cloneLabel,
-				Status: state.LaunchStepPending,
-			})
-		}
-		steps = append(steps, state.LaunchStep{
-			Key:    "create_thread",
-			Label:  "Starting thread",
-			Status: state.LaunchStepPending,
-		})
-	case params.WorktreeMode == "worktree":
-		steps = append(steps,
-			state.LaunchStep{
-				Key:       "create_worktree",
-				Label:     "Creating git worktree",
-				Detail:    params.BaseBranch,
-				Status:    state.LaunchStepRunning,
-				StartedAt: now,
-			},
-			state.LaunchStep{
-				Key:    "create_thread",
-				Label:  "Starting thread",
-				Status: state.LaunchStepPending,
-			},
-		)
-	default:
-		steps = append(steps, state.LaunchStep{
-			Key:       "create_thread",
-			Label:     "Starting thread",
-			Status:    state.LaunchStepRunning,
-			StartedAt: now,
-		})
-	}
-
-	pl := &state.PendingLaunch{
-		ID:            pendingID,
-		Kind:          protocol.ThreadKindThread,
-		Title:         snap.Title,
-		HostID:        params.HostID,
-		HostLabel:     st.HostDisplayName(params.HostID),
-		ProjectID:     params.ProjectID,
-		ProjectName:   snap.ProjectName,
-		WorktreeMode:  params.WorktreeMode,
-		Branch:        params.BaseBranch,
-		ProviderID:    params.ProviderID,
-		ModelID:       params.ModelID,
-		InitialPrompt: snap.Prompt,
-		StartedAt:     now,
-		Steps:         steps,
-		RetryFn: func() {
-			runHomeThreadLaunch(st, pendingID, snap)
-		},
-	}
-	st.StartPendingLaunch(pl)
-
-	timeout := 20 * time.Second
-	if snap.IsCloud {
-		timeout = state.SandboxProvisionTimeout
-	}
-
-	reportStep := func(stepKey, label, detail, phase, errMsg string) {
-		st.Dispatch(func() {
-			st.ApplySetupProgress(pendingID, stepKey, label, detail, phase, errMsg)
-		})
-	}
-
-	var (
-		created       protocol.Thread
-		createdSB     protocol.SandboxCreateResult
-		createdHostID string
-		hasCreatedSB  bool
-		remoteProj    protocol.Project
-		hasRemoteProj bool
-		refreshedWTs  []protocol.Worktree
-		refreshed     bool
-	)
-	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
-		if snap.IsCloud {
-			reportStep("sandbox", "", "Provisioning sandbox environment", "running", "")
-			sbRes, targetHostID, err := state.EnsureCloudSandboxWithLaunchID(ctx, st.Backend, snap.CloudProviderID, snap.Title, snap.CloudRepoURL, pendingID)
-			if err != nil {
-				return err
-			}
-			createdSB = sbRes
-			createdHostID = targetHostID
-			hasCreatedSB = true
-			params.HostID = targetHostID
-			params.WorktreePath = ""
-			reportStep("sandbox", "", "Sandbox ready", "done", "")
-			if snap.HasSelectedProj && snap.CloudRepoURL != "" {
-				reportStep("clone_repo", "", state.RedactCloneURL(snap.CloudRepoURL), "running", "")
-				if rp, err := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.BaseBranch, pendingID); err == nil {
-					remoteProj = rp
-					hasRemoteProj = true
-					params.ProjectID = rp.ID
-					params.WorktreeMode = "checkout"
-					if rp.DefaultBranch != "" && params.BaseBranch == "" {
-						params.BaseBranch = rp.DefaultBranch
-					}
-					reportStep("clone_repo", "", rp.RootPath, "done", "")
-				} else {
-					params.ProjectID = ""
-					params.WorktreeMode = "scratch"
-					params.BaseBranch = ""
-					reportStep("clone_repo", "", "Continuing in scratch workspace", "done", "")
-				}
-			} else {
-				params.ProjectID = ""
-				params.WorktreeMode = "scratch"
-				params.BaseBranch = ""
-			}
-			reportStep("create_thread", "", "", "running", "")
-		} else if params.WorktreeMode == "worktree" {
-			reportStep("create_worktree", "", params.BaseBranch, "running", "")
-		} else {
-			reportStep("create_thread", "", "", "running", "")
-		}
-
-		th, err := st.Backend.CreateThread(ctx, params)
-		if err != nil || strings.TrimSpace(th.ID) == "" {
-			if hasCreatedSB {
-				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
-				hasCreatedSB = false
-				hasRemoteProj = false
-			}
-			if err != nil {
-				return err
-			}
-			return errors.New("daemon returned an empty thread ID")
-		}
-		if params.WorktreeMode == "worktree" {
-			reportStep("create_worktree", "", th.Branch, "done", "")
-		}
-		reportStep("create_thread", "", "", "done", "")
-		created = th
-		if th.WorktreeMode == "worktree" || th.WorktreeMode == "existing_worktree" {
-			var wtRes protocol.WorktreeListResult
-			if werr := st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
-				refreshedWTs = wtRes.Worktrees
-				refreshed = true
-			}
-		}
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.FailPendingLaunch(pendingID, err.Error())
-			st.PushToast(state.ToastError, "Could not create thread", err.Error())
-			return
-		}
-		if created.ID == "" {
-			msg := "daemon returned an empty thread ID"
-			st.FailPendingLaunch(pendingID, msg)
-			st.PushToast(state.ToastError, "Could not create thread", msg)
-			return
-		}
-		if hasCreatedSB {
-			st.ApplyCreatedSandbox(createdSB)
-		}
-		if hasRemoteProj {
-			st.UpsertProject(remoteProj)
-		}
-		if refreshed {
-			st.Worktrees = refreshedWTs
-			st.Touch(state.DomainData)
-		}
-		st.CompletePendingLaunch(pendingID, created)
-	})
+	st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projName, Thread: &params})
 }

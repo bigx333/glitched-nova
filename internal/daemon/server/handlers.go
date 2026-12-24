@@ -473,6 +473,13 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSandboxExec:
 		return s.handleSandboxRPC(ctx, req)
 
+	// --- launch.* ---
+	case protocol.MethodLaunchStart,
+		protocol.MethodLaunchList,
+		protocol.MethodLaunchRetry,
+		protocol.MethodLaunchDismiss:
+		return s.handleLaunchRPC(req)
+
 	// --- 29. visual.* ---
 	case protocol.MethodArtifactList, protocol.MethodArtifactGet, protocol.MethodArtifactScan,
 		protocol.MethodArtifactSave, protocol.MethodArtifactDelete, protocol.MethodArtifactAttachPR:

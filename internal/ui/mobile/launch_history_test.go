@@ -1,0 +1,139 @@
+package mobile
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// finishedRunBackend serves a thread whose run ended without the phone seeing
+// any of its events.
+type finishedRunBackend struct {
+	*mockMobileBackend
+}
+
+func (b *finishedRunBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if _, err := b.mockMobileBackend.ListMessages(ctx, p); err != nil {
+		return protocol.MessageListResult{}, err
+	}
+	now := time.Now()
+	return protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "u-1", ThreadID: p.ThreadID, Role: protocol.RoleUser, Status: "complete", Text: "Fix flaky tests", CreatedAt: now},
+		{ID: "a-1", ThreadID: p.ThreadID, Role: protocol.RoleAssistant, Status: "complete", Text: "Fixed in the sandbox", CreatedAt: now.Add(time.Second)},
+	}}, nil
+}
+
+func launchSandboxThread(t *testing.T) (*finishedRunBackend, *state.AppState, *Shell, interface{ Frame() }) {
+	t.Helper()
+	be := &finishedRunBackend{mockMobileBackend: &mockMobileBackend{}}
+	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = be
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	sh := NewShell()
+	sh.startNewThread(st)
+	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	sh.DraftText = "Fix flaky tests"
+	sh.Sync()
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	tt.Frame()
+	tt.Frame()
+	if sh.ActiveThreadID == "" || state.IsPendingLaunchID(sh.ActiveThreadID) {
+		t.Fatalf("launch did not complete, active thread %q", sh.ActiveThreadID)
+	}
+	return be, st, sh, tt
+}
+
+// The launch seeds the prompt locally, which must not pass for loaded history.
+func TestMobileSandboxLaunchLoadsHistory(t *testing.T) {
+	be, st, sh, _ := launchSandboxThread(t)
+	if be.listMessagesCalls != 1 {
+		t.Fatalf("ListMessages calls after launch = %d, want 1", be.listMessagesCalls)
+	}
+	msgs := st.MessagesFor(sh.ActiveThreadID)
+	if len(msgs) != 2 || msgs[1].Text != "Fixed in the sandbox" {
+		t.Fatalf("messages after launch = %+v", msgs)
+	}
+}
+
+// Events of a sandbox run are not replayed, so a phone coming back from the
+// background has to read the open chat again.
+func TestMobileReconnectReloadsOpenChat(t *testing.T) {
+	be, st, _, tt := launchSandboxThread(t)
+	before := be.listMessagesCalls
+	st.NoteEventStreamStarted()
+	st.Notify()
+	tt.Frame()
+	tt.Frame()
+	if got := be.listMessagesCalls - before; got != 1 {
+		t.Fatalf("ListMessages calls after reconnect = %d, want 1", got)
+	}
+}
+
+// A prompt meant for a sandbox must never run on the hub because the sandbox
+// is gone or its provider is signed out.
+func TestMobileUnavailableSandboxDoesNotRunOnHub(t *testing.T) {
+	for _, hostID := range []string{state.CloudProviderHostID(protocol.SandboxProviderBoat), "sbx_boat_deleted"} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev"}}
+		sh := NewShell()
+		sh.startNewThread(st)
+		sh.DraftHostID = hostID
+		sh.DraftText = "Run this in a sandbox"
+		sh.Sync()
+		tt := newPhoneTester(st, sh)
+		tapByLabel(t, tt, "Send message")
+		tt.Frame()
+		if len(be.created) != 0 {
+			t.Fatalf("%s: launched on host %q", hostID, be.created[0].HostID)
+		}
+		if sh.DraftText != "Run this in a sandbox" {
+			t.Fatalf("%s: draft lost, got %q", hostID, sh.DraftText)
+		}
+		if !tt.HasText("Host unavailable") {
+			t.Fatalf("%s: no explanation shown: %q", hostID, tt.Texts())
+		}
+	}
+}
+
+// Boat signs out while the New Captain sheet is open.
+func TestMobileCaptainKeepsUnavailableHost(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+	sh := NewShell()
+	openMobileNewCaptainSheet(st, sh)
+	boat := state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	selectMobileCaptainHost(st, sh, boat)
+	st.SandboxProviders[0].Credentials.Configured = false
+	ensureMobileNewCaptainDefaults(st, sh)
+	launchMobileCaptain(st, sh)
+	if sh.NewCaptainHostID != boat || sh.NewCaptainError == "" || len(st.PendingLaunches) != 0 {
+		t.Fatalf("host %q, error %q, launches %d", sh.NewCaptainHostID, sh.NewCaptainError, len(st.PendingLaunches))
+	}
+}
+
+// The app was closed during a launch and restored on its placeholder.
+func TestMobileRestoredLaunchOpensItsThread(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	sh := NewShell()
+	sh.ActiveThreadID, sh.LastThreadID = "pending-old", "pending-gone"
+	tt := newPhoneTester(st, sh)
+	if sh.ActiveThreadID != "pending-old" {
+		t.Fatalf("left the placeholder before the hub was asked: %q", sh.ActiveThreadID)
+	}
+	st.ApplyLaunches([]protocol.Launch{{ID: "pending-old", Rev: 9, Status: protocol.LaunchDone, Thread: &protocol.Thread{ID: "th-1"}}}, time.Now())
+	st.Notify()
+	tt.Frame()
+	tt.Frame()
+	if sh.ActiveThreadID != "th-1" || sh.LastThreadID != "" {
+		t.Fatalf("active %q, last %q", sh.ActiveThreadID, sh.LastThreadID)
+	}
+}

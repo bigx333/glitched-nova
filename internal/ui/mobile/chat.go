@@ -42,10 +42,6 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		if retryAt := s.MessagesRetryAfter[threadID]; !retryAt.IsZero() && time.Now().Before(retryAt) {
 			return
 		}
-		if len(st.MessagesFor(threadID)) > 0 {
-			s.MessagesLoaded[threadID] = true
-			return
-		}
 	}
 	s.MessagesLoading[threadID] = true
 	var res protocol.MessageListResult
@@ -2562,204 +2558,6 @@ func renderMobilePromptSuggestionPill(
 	})
 }
 
-type mobileThreadLaunchSnapshot struct {
-	Params          protocol.ThreadCreateParams
-	Prompt          string
-	Title           string
-	ProjectName     string
-	IsCloud         bool
-	CloudProviderID protocol.SandboxProviderID
-	SelectedProj    protocol.Project
-	HasSelectedProj bool
-	CloudRepoURL    string
-}
-
-func runMobileThreadLaunch(st *state.AppState, s *Shell, pendingID string, snap mobileThreadLaunchSnapshot) {
-	if st == nil || st.Backend == nil || s == nil {
-		return
-	}
-	now := time.Now()
-	params := snap.Params
-	params.LaunchID = pendingID
-
-	var steps []state.LaunchStep
-	switch {
-	case snap.IsCloud:
-		steps = append(steps, state.LaunchStep{
-			Key:       "sandbox",
-			Label:     "Setting up " + state.SandboxProviderShortName(snap.CloudProviderID) + " sandbox",
-			Status:    state.LaunchStepRunning,
-			StartedAt: now,
-		})
-		if snap.HasSelectedProj && snap.CloudRepoURL != "" {
-			cloneLabel := "Cloning repository"
-			if snap.ProjectName != "" {
-				cloneLabel = "Cloning " + snap.ProjectName
-			}
-			steps = append(steps, state.LaunchStep{
-				Key:    "clone_repo",
-				Label:  cloneLabel,
-				Status: state.LaunchStepPending,
-			})
-		}
-		steps = append(steps, state.LaunchStep{
-			Key:    "create_thread",
-			Label:  "Starting thread",
-			Status: state.LaunchStepPending,
-		})
-	case params.WorktreeMode == "worktree":
-		steps = append(steps,
-			state.LaunchStep{
-				Key:       "create_worktree",
-				Label:     "Creating git worktree",
-				Detail:    params.BaseBranch,
-				Status:    state.LaunchStepRunning,
-				StartedAt: now,
-			},
-			state.LaunchStep{
-				Key:    "create_thread",
-				Label:  "Starting thread",
-				Status: state.LaunchStepPending,
-			},
-		)
-	default:
-		steps = append(steps, state.LaunchStep{
-			Key:       "create_thread",
-			Label:     "Starting thread",
-			Status:    state.LaunchStepRunning,
-			StartedAt: now,
-		})
-	}
-
-	pl := &state.PendingLaunch{
-		ID:            pendingID,
-		Kind:          protocol.ThreadKindThread,
-		Title:         snap.Title,
-		HostID:        params.HostID,
-		HostLabel:     st.HostDisplayName(params.HostID),
-		ProjectID:     params.ProjectID,
-		ProjectName:   snap.ProjectName,
-		WorktreeMode:  params.WorktreeMode,
-		Branch:        params.BaseBranch,
-		ProviderID:    params.ProviderID,
-		ModelID:       params.ModelID,
-		InitialPrompt: snap.Prompt,
-		StartedAt:     now,
-		Steps:         steps,
-		RetryFn: func() {
-			runMobileThreadLaunch(st, s, pendingID, snap)
-		},
-	}
-	st.StartPendingLaunch(pl)
-	s.openThread(st, pendingID)
-
-	timeout := 15 * time.Second
-	if snap.IsCloud {
-		timeout = state.SandboxProvisionTimeout
-	}
-
-	reportStep := func(stepKey, label, detail, phase, errMsg string) {
-		st.Dispatch(func() {
-			st.ApplySetupProgress(pendingID, stepKey, label, detail, phase, errMsg)
-		})
-	}
-
-	var (
-		created       protocol.Thread
-		createdSB     protocol.SandboxCreateResult
-		createdHostID string
-		hasCreatedSB  bool
-		remoteProj    protocol.Project
-		hasRemoteProj bool
-	)
-	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
-		if snap.IsCloud {
-			reportStep("sandbox", "", "Provisioning sandbox environment", "running", "")
-			sbRes, targetHostID, err := state.EnsureCloudSandboxWithLaunchID(ctx, st.Backend, snap.CloudProviderID, snap.Prompt, snap.CloudRepoURL, pendingID)
-			if err != nil {
-				return err
-			}
-			createdSB = sbRes
-			createdHostID = targetHostID
-			hasCreatedSB = true
-			params.HostID = targetHostID
-			reportStep("sandbox", "", "Sandbox ready", "done", "")
-			if snap.HasSelectedProj && snap.CloudRepoURL != "" {
-				reportStep("clone_repo", "", state.RedactCloneURL(snap.CloudRepoURL), "running", "")
-				if rp, err := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, "", pendingID); err == nil {
-					remoteProj = rp
-					hasRemoteProj = true
-					params.ProjectID = rp.ID
-					params.WorktreeMode = "checkout"
-					if rp.DefaultBranch != "" {
-						params.BaseBranch = rp.DefaultBranch
-					}
-					reportStep("clone_repo", "", rp.RootPath, "done", "")
-				} else {
-					params.ProjectID = ""
-					params.WorktreeMode = "scratch"
-					reportStep("clone_repo", "", "Continuing in scratch workspace", "done", "")
-				}
-			} else {
-				params.ProjectID = ""
-				params.WorktreeMode = "scratch"
-			}
-			reportStep("create_thread", "", "", "running", "")
-		} else if params.WorktreeMode == "worktree" {
-			reportStep("create_worktree", "", params.BaseBranch, "running", "")
-		} else {
-			reportStep("create_thread", "", "", "running", "")
-		}
-
-		var err error
-		created, err = st.Backend.CreateThread(ctx, params)
-		if err != nil || strings.TrimSpace(created.ID) == "" {
-			if hasCreatedSB {
-				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
-				hasCreatedSB = false
-				hasRemoteProj = false
-			}
-			if err != nil {
-				return err
-			}
-			return errors.New("daemon returned an empty thread ID")
-		}
-		if params.WorktreeMode == "worktree" {
-			reportStep("create_worktree", "", created.Branch, "done", "")
-		}
-		reportStep("create_thread", "", "", "done", "")
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.FailPendingLaunch(pendingID, err.Error())
-			st.PushToast(state.ToastError, "Could not start thread", err.Error())
-			return
-		}
-		if created.ID == "" {
-			msg := "daemon returned an empty thread ID"
-			st.FailPendingLaunch(pendingID, msg)
-			st.PushToast(state.ToastError, "Could not start thread", msg)
-			return
-		}
-		if hasCreatedSB {
-			st.ApplyCreatedSandbox(createdSB)
-		}
-		if hasRemoteProj {
-			st.UpsertProject(remoteProj)
-		}
-		st.CompletePendingLaunch(pendingID, created)
-		if s.ActiveThreadID == pendingID {
-			s.ActiveThreadID = created.ID
-		}
-		if s.LastThreadID == pendingID {
-			s.LastThreadID = created.ID
-		}
-		s.ComposingNew = false
-		s.touch()
-		st.Touch(state.DomainThreads, state.DomainData)
-	})
-}
-
 func sendMobileMessage(
 	st *state.AppState,
 	s *Shell,
@@ -2776,6 +2574,13 @@ func sendMobileMessage(
 	if text == "" || st == nil || st.Backend == nil || s.Sending || state.IsPendingLaunchID(threadID) {
 		return
 	}
+	launchHostID := st.NormalizeLaunchHostID(hostID)
+	if threadID == "" && launchHostID == "" && st.IsRemoteHost(hostID) {
+		// The chosen sandbox or machine is gone or signed out. Its work must
+		// not run on the hub instead.
+		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
+		return
+	}
 	s.DraftText = ""
 	s.draftTextSig.Set("")
 	s.touch()
@@ -2787,7 +2592,7 @@ func sendMobileMessage(
 			title = title[:56] + "…"
 		}
 		params := protocol.ThreadCreateParams{
-			HostID:         st.NormalizeLaunchHostID(hostID),
+			HostID:         launchHostID,
 			ProjectID:      projectID,
 			ProviderID:     providerID,
 			ModelID:        modelID,
@@ -2796,39 +2601,7 @@ func sendMobileMessage(
 			PermissionMode: perm,
 			InitialPrompt:  text,
 		}
-		cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
-		var (
-			selectedProj    protocol.Project
-			hasSelectedProj bool
-			cloudRepoURL    string
-			projName        string
-		)
-		if projectID != "" {
-			for _, pr := range st.Projects {
-				if pr.ID == projectID {
-					selectedProj = pr
-					hasSelectedProj = true
-					projName = strings.TrimSpace(pr.Name)
-					if isCloud {
-						cloudRepoURL = state.ProjectCloneURL(pr)
-					}
-					break
-				}
-			}
-		}
-		snap := mobileThreadLaunchSnapshot{
-			Params:          params,
-			Prompt:          text,
-			Title:           title,
-			ProjectName:     projName,
-			IsCloud:         isCloud,
-			CloudProviderID: cloudProviderID,
-			SelectedProj:    selectedProj,
-			HasSelectedProj: hasSelectedProj,
-			CloudRepoURL:    cloudRepoURL,
-		}
-		pendingID := st.NextPendingLaunchID()
-		runMobileThreadLaunch(st, s, pendingID, snap)
+		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}))
 		return
 	}
 	s.Sending = true
@@ -4540,9 +4313,19 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			RemoteURL: repoURL,
 			BaseDir:   baseDir,
 			Branch:    repo.DefaultBranch,
+			CreateProject: &protocol.ProjectCreateParams{
+				Name:          firstNonEmptyStr(repo.Name, repo.FullName, deriveRepoNameFromInput(repoURL)),
+				RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
+				DefaultBranch: repo.DefaultBranch,
+			},
 		}, &cloned); err != nil {
 			return err
 		}
+		if cloned.Project != nil {
+			created = *cloned.Project
+			return nil
+		}
+		// An older hub only clones.
 		var err error
 		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
@@ -4752,9 +4535,17 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			HostID:    rpcHostID,
 			RemoteURL: repoURL,
 			BaseDir:   baseDir,
+			CreateProject: &protocol.ProjectCreateParams{
+				RepoURL: normalizeRepoURLForProject(repoURL),
+			},
 		}, &cloned); err != nil {
 			return err
 		}
+		if cloned.Project != nil {
+			created = *cloned.Project
+			return nil
+		}
+		// An older hub only clones.
 		name := deriveRepoNameFromInput(repoURL)
 		if cloned.Checkout.RepoFullName != "" {
 			name = cloned.Checkout.RepoFullName

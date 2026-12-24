@@ -1813,6 +1813,10 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			RemoteURL: strings.TrimSpace(remoteURL),
 			BaseDir:   strings.TrimSpace(baseDir),
 			Branch:    strings.TrimSpace(branch),
+			CreateProject: &protocol.ProjectCreateParams{
+				Name:          strings.TrimSpace(name),
+				DefaultBranch: strings.TrimSpace(branch),
+			},
 		}, &cloneRes); err != nil {
 			return err
 		}
@@ -1820,6 +1824,12 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		if clonedPath == "" {
 			return errors.New("daemon returned empty cloned repository path")
 		}
+		if cloneRes.Project != nil {
+			created = *cloneRes.Project
+			setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			return nil
+		}
+		// An older hub only clones.
 		projName := strings.TrimSpace(name)
 		if projName == "" {
 			projName = deriveModalRepoName(remoteURL, clonedPath)
@@ -2117,6 +2127,10 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			RemoteURL: rawURL,
 			BaseDir:   baseDir,
 			Branch:    branch,
+			CreateProject: &protocol.ProjectCreateParams{
+				Name:          name,
+				DefaultBranch: branch,
+			},
 		}, &cloneRes); err != nil {
 			return err
 		}
@@ -2124,6 +2138,12 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		if clonedPath == "" {
 			return errors.New("daemon returned empty cloned repository path")
 		}
+		if cloneRes.Project != nil {
+			created = *cloneRes.Project
+			setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			return nil
+		}
+		// An older hub only clones.
 		projName := name
 		if projName == "" {
 			projName = deriveModalRepoName(rawURL, clonedPath)

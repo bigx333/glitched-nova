@@ -18,6 +18,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 )
@@ -27,6 +28,7 @@ type mockBackend struct {
 	mu               sync.Mutex
 	createdProjects  []protocol.ProjectCreateParams
 	createdThreads   []protocol.ThreadCreateParams
+	launched         protocol.LaunchStartParams
 	updatedThreads   []protocol.ThreadUpdateParams
 	sentMessages     []protocol.MessageSendParams
 	resolvedRequests []protocol.RequestResolveParams
@@ -69,6 +71,12 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 	defer m.mu.Unlock()
 	m.calledMethods = append(m.calledMethods, method)
 	switch method {
+	case protocol.MethodLaunchStart, protocol.MethodLaunchRetry:
+		if p, ok := params.(protocol.LaunchStartParams); ok {
+			m.launched = p
+		}
+		th, err := m.createThreadLocked(*m.launched.Thread)
+		return launchtest.Finish(m.launched, result, th, err)
 	case protocol.MethodThreadReadToolOutput:
 		if out, ok := result.(*protocol.ThreadReadToolOutputResult); ok {
 			out.Content = m.fullToolOutput
@@ -259,9 +267,7 @@ func (m *mockBackend) CreateProject(_ context.Context, p protocol.ProjectCreateP
 	}, nil
 }
 
-func (m *mockBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *mockBackend) createThreadLocked(p protocol.ThreadCreateParams) (protocol.Thread, error) {
 	m.createdThreads = append(m.createdThreads, p)
 	if m.createThreadErr != nil {
 		return protocol.Thread{}, m.createThreadErr
@@ -3070,99 +3076,35 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 
 type cloudLaunchMockBackend struct {
 	state.BaseBackend
-	mu                     sync.Mutex
-	rpcMethods             []string
-	sandboxParams          []protocol.SandboxCreateParams
-	sandboxDeletes         []protocol.SandboxActionParams
-	sandboxCreateRemaining time.Duration
-	cloneParams            []protocol.ProjectCloneParams
-	projectParams          []protocol.ProjectCreateParams
-	threadParams           []protocol.ThreadCreateParams
-	createThreadErr        error
-	seq                    int
-	projSeq                int
+	rpcMethods   []string
+	threadParams []protocol.ThreadCreateParams
+	launchErr    error
 }
 
-func (m *cloudLaunchMockBackend) Call(ctx context.Context, method string, params any, result any) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *cloudLaunchMockBackend) Call(_ context.Context, method string, params any, result any) error {
 	m.rpcMethods = append(m.rpcMethods, method)
-	switch method {
-	case protocol.MethodSandboxCreate:
-		if dl, ok := ctx.Deadline(); ok {
-			m.sandboxCreateRemaining = time.Until(dl)
-		}
-		p, _ := params.(protocol.SandboxCreateParams)
-		m.sandboxParams = append(m.sandboxParams, p)
-		m.seq++
-		hostID := fmt.Sprintf("host-cloud-%s-%d", p.ProviderID, m.seq)
-		if out, ok := result.(*protocol.SandboxCreateResult); ok {
-			*out = protocol.SandboxCreateResult{
-				Sandbox: protocol.SandboxInstance{
-					ID:         fmt.Sprintf("sb-%s-%d", p.ProviderID, m.seq),
-					ProviderID: p.ProviderID,
-					HostID:     hostID,
-					Name:       p.Name,
-					State:      "running",
-				},
-				Host: &protocol.Host{
-					ID:   hostID,
-					Name: p.Name,
-					Kind: protocol.HostKindSandbox,
-				},
-			}
-		}
-	case protocol.MethodSandboxDelete:
-		p, _ := params.(protocol.SandboxActionParams)
-		m.sandboxDeletes = append(m.sandboxDeletes, p)
-	case protocol.MethodProjectClone:
-		p, _ := params.(protocol.ProjectCloneParams)
-		m.cloneParams = append(m.cloneParams, p)
-		if out, ok := result.(*protocol.ProjectCloneResult); ok {
-			*out = protocol.ProjectCloneResult{
-				Path: "/workspace/repo",
-				Checkout: protocol.CheckoutInfo{
-					Path:   "/workspace/repo",
-					Branch: "main",
-				},
-			}
-		}
+	if method != protocol.MethodLaunchStart {
+		return nil
 	}
-	return nil
-}
-
-func (m *cloudLaunchMockBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.rpcMethods = append(m.rpcMethods, protocol.MethodProjectCreate)
-	m.projectParams = append(m.projectParams, p)
-	m.projSeq++
-	return protocol.Project{
-		ID:            fmt.Sprintf("proj-created-%d", m.projSeq),
-		HostID:        p.HostID,
-		Name:          p.Name,
-		RootPath:      p.RootPath,
-		RepoIdentity:  p.RepoURL,
-		DefaultBranch: p.DefaultBranch,
-	}, nil
-}
-
-func (m *cloudLaunchMockBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.rpcMethods = append(m.rpcMethods, protocol.MethodThreadCreate)
+	lp := params.(protocol.LaunchStartParams)
+	p := *lp.Thread
 	m.threadParams = append(m.threadParams, p)
-	if m.createThreadErr != nil {
-		return protocol.Thread{}, m.createThreadErr
-	}
-	return protocol.Thread{
+	return launchtest.Finish(lp, result, protocol.Thread{
 		ID:           fmt.Sprintf("th-cloud-%d", len(m.threadParams)),
 		HostID:       p.HostID,
 		ProjectID:    p.ProjectID,
 		WorktreeMode: p.WorktreeMode,
 		Title:        p.Title,
 		Status:       protocol.ThreadStatusWorking,
-	}, nil
+	}, m.launchErr)
+}
+
+// setupCalls returns the calls that do the work of a launch, which only the
+// hub may do.
+func (m *cloudLaunchMockBackend) setupCalls() []string {
+	return slices.DeleteFunc(slices.Clone(m.rpcMethods), func(method string) bool {
+		return !strings.HasPrefix(method, "sandbox.") && method != protocol.MethodProjectClone && method != protocol.MethodProjectCreate && method != protocol.MethodThreadCreate
+	})
 }
 
 func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
@@ -3301,7 +3243,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 			t.Fatalf("expected local ProjectsForHost to exclude cloud-only project, got %+v", localProjs)
 		}
 
-		// Submit a prompt -> auto-creates boat sandbox with RepoURL, clones & binds repo, then creates thread.
+		// Submit a prompt -> one launch request; the hub does the rest.
 		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 			t.Fatalf("focus composer: %v", err)
 		}
@@ -3312,33 +3254,14 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 		tt.Frame()
 
-		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderBoat || !mb.sandboxParams[0].Ephemeral || mb.sandboxParams[0].RepoURL != "https://github.com/org/repo.git" {
-			t.Fatalf("expected 1 ephemeral boat sandbox.create call with RepoURL, got %+v", mb.sandboxParams)
-		}
-		if len(mb.cloneParams) != 1 || mb.cloneParams[0].HostID != "host-cloud-boat-1" || mb.cloneParams[0].RemoteURL != "https://github.com/org/repo.git" || mb.cloneParams[0].Branch != "main" {
-			t.Fatalf("expected 1 project.clone on new sandbox host with branch main, got %+v", mb.cloneParams)
-		}
-		if len(mb.projectParams) != 1 || mb.projectParams[0].HostID != "host-cloud-boat-1" || mb.projectParams[0].RootPath != "/workspace/repo" {
-			t.Fatalf("expected remote project.create binding cloned repo on sandbox host, got %+v", mb.projectParams)
-		}
 		if len(mb.threadParams) != 1 {
-			t.Fatalf("expected 1 thread.create call, got %+v", mb.threadParams)
+			t.Fatalf("expected 1 launch, got %+v", mb.threadParams)
 		}
-		tp := mb.threadParams[0]
-		if tp.HostID != "host-cloud-boat-1" || tp.ProjectID != "proj-created-1" || tp.WorktreeMode != "checkout" {
-			t.Fatalf("unexpected thread.create params for cloud repo launch: %+v", tp)
+		if tp := mb.threadParams[0]; tp.HostID != "cloud:boat" || tp.ProjectID != "proj-cloud-1" || tp.BaseBranch != "main" {
+			t.Fatalf("unexpected launch params for cloud repo: %+v", tp)
 		}
-		var launchOrder []string
-		for _, m := range mb.rpcMethods {
-			if m == protocol.MethodSandboxCreate || m == protocol.MethodProjectClone || m == protocol.MethodThreadCreate {
-				launchOrder = append(launchOrder, m)
-			}
-		}
-		if len(launchOrder) != 3 || launchOrder[0] != protocol.MethodSandboxCreate || launchOrder[1] != protocol.MethodProjectClone || launchOrder[2] != protocol.MethodThreadCreate {
-			t.Fatalf("expected sandbox.create -> project.clone -> thread.create, got order=%+v (all=%+v)", launchOrder, mb.rpcMethods)
-		}
-		if _, ok := st.HostByID("host-cloud-boat-1"); !ok || len(st.Sandboxes) != 1 {
-			t.Fatalf("expected created sandbox & host upserted in AppState; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
+		if calls := mb.setupCalls(); len(calls) != 0 {
+			t.Fatalf("setup belongs to the hub, but the app called %v", calls)
 		}
 	})
 
@@ -3395,18 +3318,14 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 		tt.Frame()
 
-		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != customCloud || !mb.sandboxParams[0].Ephemeral {
-			t.Fatalf("expected ephemeral custom sandbox.create, got %+v", mb.sandboxParams)
-		}
-		if len(mb.threadParams) != 1 || mb.threadParams[0].HostID != "host-cloud-custom-1" {
-			t.Fatalf("expected thread created on host-cloud-custom-1, got %+v", mb.threadParams)
+		if len(mb.threadParams) != 1 || mb.threadParams[0].HostID != "cloud:custom" {
+			t.Fatalf("expected a launch on cloud:custom, got %+v", mb.threadParams)
 		}
 	})
 
-	// 4. Failed thread.create after sandbox.create cleans up the orphaned sandbox,
-	// does NOT upsert it into AppState, and uses the extended 4-minute provisioning timeout.
-	t.Run("FailedThreadCreateCleansUpOrphanSandboxAndUses4mTimeout", func(t *testing.T) {
-		mb := &cloudLaunchMockBackend{createThreadErr: errors.New("remote daemon unavailable")}
+	// 4. A failed launch is reported, and cleaning up is left to the hub.
+	t.Run("FailedLaunchIsReported", func(t *testing.T) {
+		mb := &cloudLaunchMockBackend{launchErr: errors.New("remote daemon unavailable")}
 		st := state.NewAppState(mb)
 		st.Sound.SetMuted(true)
 		st.Hosts = []protocol.Host{
@@ -3446,21 +3365,11 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 		tt.Frame()
 
-		if mb.sandboxCreateRemaining < 3*time.Minute || mb.sandboxCreateRemaining > 4*time.Minute+5*time.Second {
-			t.Fatalf("expected ~4m provisioning timeout on cloud sandbox.create, got %v", mb.sandboxCreateRemaining)
+		if calls := mb.setupCalls(); len(calls) != 0 {
+			t.Fatalf("setup belongs to the hub, but the app called %v", calls)
 		}
-		if len(mb.sandboxDeletes) != 1 {
-			t.Fatalf("expected 1 sandbox.delete orphan cleanup call, got %d (%+v)", len(mb.sandboxDeletes), mb.sandboxDeletes)
-		}
-		del := mb.sandboxDeletes[0]
-		if del.ProviderID != protocol.SandboxProviderBoat || del.SandboxID != "sb-boat-1" || del.HostID != "host-cloud-boat-1" {
-			t.Fatalf("unexpected orphan cleanup params: %+v", del)
-		}
-		if len(st.Sandboxes) != 0 {
-			t.Fatalf("expected failed cloud launch not to upsert sandbox into AppState, got %+v", st.Sandboxes)
-		}
-		if _, exists := st.HostByID("host-cloud-boat-1"); exists {
-			t.Fatalf("expected failed cloud launch not to upsert sandbox host into AppState, got %+v", st.Hosts)
+		if len(st.PendingLaunches) != 1 || !slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool { return toast.Body == "remote daemon unavailable" }) {
+			t.Fatalf("failed launch not reported: launches=%+v toasts=%+v", st.PendingLaunches, st.Toasts)
 		}
 	})
 
@@ -3888,7 +3797,10 @@ func TestChatViewSetupProgressCardAndRetryDismiss(t *testing.T) {
 	}
 
 	// 3. Dynamic granular daemon sub-step renders live on next frame.
-	st.ApplySetupProgress(pendingID, "bootstrap_novad", "Bootstrapping novad", "Installing daemon binary", "running", "")
+	rec := protocol.Launch{Steps: pl.Steps}
+	rec.SetStep("bootstrap_novad", "Bootstrapping novad", "Installing daemon binary", state.LaunchStepRunning, "", time.Now())
+	pl.Steps = rec.Steps
+	st.Touch(state.DomainThreads, state.DomainMessages)
 	tt.Frame()
 	if !tt.HasText("Bootstrapping novad") || !tt.HasText("Installing daemon binary") {
 		t.Fatalf("expected granular sub-step rendered live; texts=%q", tt.Texts())

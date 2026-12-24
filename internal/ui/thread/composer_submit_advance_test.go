@@ -11,6 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -26,9 +27,13 @@ func (b *advanceBackend) SendMessage(_ context.Context, p protocol.MessageSendPa
 	return protocol.MessageSendResult{}, nil
 }
 
-func (b *advanceBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
-	b.created = append(b.created, p)
-	return protocol.Thread{ID: "th-launched", Title: p.Title, Status: protocol.ThreadStatusWorking}, nil
+func (b *advanceBackend) Call(_ context.Context, method string, params, result any) error {
+	if method != protocol.MethodLaunchStart {
+		return state.ErrBackendUnavailable
+	}
+	p := params.(protocol.LaunchStartParams)
+	b.created = append(b.created, *p.Thread)
+	return launchtest.Finish(p, result, protocol.Thread{ID: "th-launched", Title: p.Title, Status: protocol.ThreadStatusWorking}, nil)
 }
 
 func (b *advanceBackend) ResolveRequest(_ context.Context, p protocol.RequestResolveParams) error {

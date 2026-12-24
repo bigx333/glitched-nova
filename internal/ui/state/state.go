@@ -3,9 +3,7 @@ package state
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -182,26 +180,6 @@ type AddProjectModalState struct {
 
 // LaunchStepStatus tracks the lifecycle state of a single setup step during an
 // asynchronous thread or Captain launch.
-type LaunchStepStatus string
-
-const (
-	LaunchStepPending LaunchStepStatus = "pending"
-	LaunchStepRunning LaunchStepStatus = "running"
-	LaunchStepDone    LaunchStepStatus = "done"
-	LaunchStepError   LaunchStepStatus = "error"
-)
-
-// LaunchStep represents one visible step inside the in-chat Setup Progress Card.
-type LaunchStep struct {
-	Key       string
-	Label     string
-	Detail    string
-	Status    LaunchStepStatus
-	Error     string
-	StartedAt time.Time
-	EndedAt   time.Time
-}
-
 // PendingLaunch tracks an in-flight thread or Captain setup (sandbox provisioning,
 // repository clone, worktree creation, and daemon thread/Captain startup) while
 // the user is already viewing the live chat screen.
@@ -223,6 +201,11 @@ type PendingLaunch struct {
 	Error         string
 	Failed        bool
 	RetryFn       func()
+
+	request        *protocol.LaunchStartParams // when this client started it
+	startedHere    bool
+	confirmedAt    time.Time // when the hub's record last arrived
+	cancelDelivery context.CancelFunc
 }
 
 // AppState is the central UI state store shared across shell, tile, and Stage 3 views.
@@ -327,6 +310,11 @@ type AppState struct {
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
 	ThreadsSeq uint64
+
+	// EventStreamSeq increments every time the hub's event stream starts.
+	// Events of threads on other hosts are not replayed, so messages loaded
+	// under an earlier value may be missing some.
+	EventStreamSeq uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
 	ArtifactsSeq uint64
@@ -334,6 +322,9 @@ type AppState struct {
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
+	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
+	launchedThreads map[string]string // launch ID -> the thread it made
+	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
 	UnsentMessages  map[string][]protocol.QueuedMessage // failed sends awaiting an empty composer
 	ActiveMessages  map[string][]protocol.Message
@@ -683,10 +674,6 @@ func (s *AppState) IsRemoteHost(hostID string) bool {
 	return true
 }
 
-// CloudProviderHostPrefix prefixes virtual host IDs representing on-demand
-// sandbox launches (e.g. "cloud:boat", "cloud:docker").
-const CloudProviderHostPrefix = "cloud:"
-
 // CloudProviderHostID returns the virtual host ID for launching a fresh cloud
 // sandbox on provider id, or "" when id is empty.
 func CloudProviderHostID(id protocol.SandboxProviderID) string {
@@ -694,21 +681,13 @@ func CloudProviderHostID(id protocol.SandboxProviderID) string {
 	if trimmed == "" {
 		return ""
 	}
-	return CloudProviderHostPrefix + trimmed
+	return protocol.CloudProviderHostPrefix + trimmed
 }
 
 // ParseCloudProviderHostID extracts the sandbox provider ID from a virtual
 // cloud host ID ("cloud:<provider>").
 func ParseCloudProviderHostID(hostID string) (protocol.SandboxProviderID, bool) {
-	trimmed := strings.TrimSpace(hostID)
-	if !strings.HasPrefix(trimmed, CloudProviderHostPrefix) {
-		return "", false
-	}
-	raw := strings.TrimSpace(strings.TrimPrefix(trimmed, CloudProviderHostPrefix))
-	if raw == "" {
-		return "", false
-	}
-	return protocol.SandboxProviderID(raw), true
+	return protocol.ParseCloudProviderHostID(hostID)
 }
 
 // IsCloudProviderHost reports whether hostID targets an on-demand cloud
@@ -779,273 +758,8 @@ func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	return h.ID
 }
 
-// ProjectCloneURL extracts a cloneable Git URL from proj, checking linked
-// project repos first and then proj.RepoIdentity. It accepts http://, https://,
-// ssh://, and git@ URLs, and normalizes shorthand "owner/repo" (and
-// "remote:owner/repo") to "https://github.com/owner/repo.git". Returns "" when
-// proj has no cloneable remote URL (for example local-only "root:<sha>" repos).
-func ProjectCloneURL(proj protocol.Project) string {
-	for _, r := range proj.Repos {
-		if u := normalizeProjectCloneURL(r.RemoteURL); u != "" {
-			return u
-		}
-		if u := normalizeProjectCloneURL(r.RepoFullName); u != "" {
-			return u
-		}
-	}
-	return normalizeProjectCloneURL(proj.RepoIdentity)
-}
-
-// RedactCloneURL masks any embedded credentials in an HTTP/HTTPS clone URL
-// (user:pass@host, token:@host, token:x-oauth-basic@host, token@host) before
-// displaying it in setup progress UI.
-func RedactCloneURL(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.User == nil {
-		return rawURL
-	}
-	if u.Scheme == "http" || u.Scheme == "https" {
-		redacted := *u
-		user := u.User.Username()
-		switch strings.ToLower(user) {
-		case "", "git", "x-access-token", "oauth2":
-		default:
-			user = "xxxxx"
-		}
-		if _, hasPass := u.User.Password(); hasPass {
-			redacted.User = url.UserPassword(user, "xxxxx")
-		} else if user != u.User.Username() {
-			redacted.User = url.User(user)
-		} else {
-			return rawURL
-		}
-		return redacted.String()
-	}
-	if _, hasPass := u.User.Password(); hasPass {
-		return u.Redacted()
-	}
-	return rawURL
-}
-
-func normalizeProjectCloneURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "root:") || strings.HasPrefix(lower, "gitdir:") {
-		return ""
-	}
-	if strings.HasPrefix(lower, "remote:") {
-		trimmed = strings.TrimSpace(trimmed[len("remote:"):])
-		lower = strings.ToLower(trimmed)
-	}
-	if strings.HasPrefix(lower, "https://") ||
-		strings.HasPrefix(lower, "http://") ||
-		strings.HasPrefix(lower, "ssh://") ||
-		strings.HasPrefix(lower, "git@") {
-		return trimmed
-	}
-	if !strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, ".") && !strings.ContainsAny(trimmed, " \t\n\r:\\") {
-		parts := strings.Split(trimmed, "/")
-		if len(parts) == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-			repo := strings.TrimSuffix(parts[1], ".git")
-			if repo != "" {
-				return "https://github.com/" + parts[0] + "/" + repo + ".git"
-			}
-		}
-	}
-	return ""
-}
-
-// EnsureCloudSandbox provisions a fresh ephemeral sandbox for providerID via
-// sandbox.create (passing optional repoURL) and returns the result alongside
-// the resolved target host ID.
-func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle, repoURL string) (protocol.SandboxCreateResult, string, error) {
-	return EnsureCloudSandboxWithLaunchID(ctx, backend, providerID, hintTitle, repoURL, "")
-}
-
-// EnsureCloudSandboxWithLaunchID provisions a fresh ephemeral sandbox for
-// providerID via sandbox.create, associating live daemon setup progress events
-// with launchID when supported by the protocol.
-func EnsureCloudSandboxWithLaunchID(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle, repoURL, launchID string) (protocol.SandboxCreateResult, string, error) {
-	if backend == nil {
-		return protocol.SandboxCreateResult{}, "", ErrBackendUnavailable
-	}
-	var sbRes protocol.SandboxCreateResult
-	params := protocol.SandboxCreateParams{
-		ProviderID: providerID,
-		Name:       cloudSandboxAutoName(providerID, hintTitle),
-		RepoURL:    strings.TrimSpace(repoURL),
-		Ephemeral:  true,
-		LaunchID:   strings.TrimSpace(launchID),
-	}
-	if err := backend.Call(ctx, protocol.MethodSandboxCreate, params, &sbRes); err != nil {
-		return protocol.SandboxCreateResult{}, "", err
-	}
-	targetHostID := ""
-	if sbRes.Host != nil && strings.TrimSpace(sbRes.Host.ID) != "" {
-		targetHostID = strings.TrimSpace(sbRes.Host.ID)
-	} else {
-		targetHostID = strings.TrimSpace(sbRes.Sandbox.HostID)
-	}
-	if targetHostID == "" {
-		return sbRes, "", fmt.Errorf("cloud sandbox %q did not return a target host ID", sbRes.Sandbox.ID)
-	}
-	return sbRes, targetHostID, nil
-}
-
-// PrepareCloudSandboxProject clones repoURL onto targetHostID and registers a
-// bound project record on that sandbox host.
-func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch string) (protocol.Project, error) {
-	return PrepareCloudSandboxProjectWithLaunchID(ctx, backend, targetHostID, proj, repoURL, branch, "")
-}
-
-// PrepareCloudSandboxProjectWithLaunchID clones repoURL onto targetHostID and
-// registers a bound project record on that sandbox host, associating live
-// daemon setup progress events with launchID when supported by the protocol.
-// When branch does not exist on the remote it retries with the remote's
-// default branch. Any other clone error is returned as is.
-func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch, launchID string) (protocol.Project, error) {
-	targetHostID = strings.TrimSpace(targetHostID)
-	repoURL = strings.TrimSpace(repoURL)
-	if backend == nil || targetHostID == "" || repoURL == "" {
-		return protocol.Project{}, errors.New("clone repository: missing backend, sandbox host, or repository URL")
-	}
-	var cloneRes protocol.ProjectCloneResult
-	cloneBranch := strings.TrimSpace(branch)
-	cloneParams := protocol.ProjectCloneParams{
-		HostID:    targetHostID,
-		RemoteURL: repoURL,
-		Branch:    cloneBranch,
-		LaunchID:  strings.TrimSpace(launchID),
-	}
-	err := backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes)
-	if err != nil && cloneBranch != "" && isMissingRemoteBranch(err) {
-		cloneParams.Branch = ""
-		err = backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes)
-	}
-	if err != nil {
-		return protocol.Project{}, fmt.Errorf("clone repository: %w", err)
-	}
-	clonedPath := strings.TrimSpace(cloneRes.Path)
-	if clonedPath == "" {
-		return protocol.Project{}, errors.New("clone repository: sandbox returned no clone path")
-	}
-	name := strings.TrimSpace(proj.Name)
-	if name == "" {
-		name = "project"
-	}
-	defBranch := strings.TrimSpace(cloneRes.Checkout.Branch)
-	if defBranch == "" {
-		defBranch = cloneBranch
-	}
-	if defBranch == "" {
-		defBranch = strings.TrimSpace(proj.DefaultBranch)
-	}
-	createParams := protocol.ProjectCreateParams{
-		HostID:        targetHostID,
-		Name:          name,
-		RootPath:      clonedPath,
-		DefaultBranch: defBranch,
-	}
-	remoteProj, err := backend.CreateProject(ctx, createParams)
-	if errors.Is(err, ErrBackendUnavailable) {
-		err = backend.Call(ctx, protocol.MethodProjectCreate, createParams, &remoteProj)
-	}
-	if err != nil {
-		return protocol.Project{}, fmt.Errorf("register sandbox project: %w", err)
-	}
-	if strings.TrimSpace(remoteProj.ID) == "" {
-		return protocol.Project{}, errors.New("register sandbox project: daemon returned empty project ID")
-	}
-	if remoteProj.HostID == "" {
-		remoteProj.HostID = targetHostID
-	}
-	return remoteProj, nil
-}
-
-// isMissingRemoteBranch reports whether a clone failed only because the
-// requested branch does not exist on the remote.
-func isMissingRemoteBranch(err error) bool {
-	return errorMatchesAny(strings.ToLower(err.Error()),
-		"remote branch", "not found in upstream", "couldn't find remote ref", "could not find remote branch")
-}
-
-func cloudSandboxAutoName(providerID protocol.SandboxProviderID, hintTitle string) string {
-	var b strings.Builder
-	lastDash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(hintTitle)) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			b.WriteRune(r)
-			lastDash = false
-		case !lastDash && b.Len() > 0:
-			b.WriteByte('-')
-			lastDash = true
-		}
-		if b.Len() >= 24 {
-			break
-		}
-	}
-	if slug := strings.Trim(b.String(), "-"); slug != "" {
-		return slug
-	}
-	if pid := strings.TrimSpace(string(providerID)); pid != "" {
-		return "nova-" + pid
-	}
-	return "cloud-sandbox"
-}
-
-// ApplyCreatedSandbox upserts the sandbox and optional host returned by
-// sandbox.create into AppState.
-func (s *AppState) ApplyCreatedSandbox(res protocol.SandboxCreateResult) {
-	if s == nil {
-		return
-	}
-	if res.Sandbox.ID != "" {
-		s.UpsertSandbox(res.Sandbox)
-	}
-	if res.Host != nil && res.Host.ID != "" {
-		s.UpsertHost(*res.Host)
-	}
-}
-
-// CleanupCloudSandbox performs a best-effort sandbox.delete for an ephemeral
-// cloud sandbox when thread or captain creation fails after sandbox creation.
-// It uses context.WithoutCancel with a short 15s timeout so cleanup runs even
-// if the parent launch context timed out or was cancelled.
-func CleanupCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, sb protocol.SandboxCreateResult, targetHostID string) {
-	if backend == nil {
-		return
-	}
-	sandboxID := strings.TrimSpace(sb.Sandbox.ID)
-	hostID := strings.TrimSpace(targetHostID)
-	if hostID == "" {
-		if sb.Host != nil {
-			hostID = strings.TrimSpace(sb.Host.ID)
-		}
-		if hostID == "" {
-			hostID = strings.TrimSpace(sb.Sandbox.HostID)
-		}
-	}
-	if providerID == "" {
-		providerID = sb.Sandbox.ProviderID
-	}
-	if sandboxID == "" && hostID == "" {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
-	_ = backend.Call(cleanCtx, protocol.MethodSandboxDelete, protocol.SandboxActionParams{
-		ProviderID: providerID,
-		SandboxID:  sandboxID,
-		HostID:     hostID,
-	}, nil)
-}
+// ProjectCloneURL returns a cloneable Git URL of proj, or "".
+func ProjectCloneURL(proj protocol.Project) string { return protocol.ProjectCloneURL(proj) }
 
 // HostDisplayName returns a concise human-readable label for hostID.
 func (s *AppState) HostDisplayName(hostID string) string {
@@ -1181,17 +895,7 @@ func IsCaptainBootstrapMessage(msg protocol.Message) bool {
 
 // SandboxProviderShortName returns a compact label for a sandbox provider ID.
 func SandboxProviderShortName(id protocol.SandboxProviderID) string {
-	switch id {
-	case protocol.SandboxProviderBoat:
-		return "boat.dev"
-	case protocol.SandboxProviderDocker:
-		return "Docker"
-	default:
-		if id == "" {
-			return "Sandbox"
-		}
-		return string(id)
-	}
+	return protocol.SandboxProviderShortName(id)
 }
 
 // UpsertHost inserts or updates a host in s.Hosts by ID.
@@ -1979,171 +1683,9 @@ func (s *AppState) StartPendingLaunch(pl *PendingLaunch) {
 	}
 	pl.Failed = false
 	pl.Error = ""
-	if s.PendingLaunches == nil {
-		s.PendingLaunches = make(map[string]*PendingLaunch)
-	}
-	s.PendingLaunches[pl.ID] = pl
-	delete(s.ThreadErrors, pl.ID)
-
-	now := pl.StartedAt
-	placeholder := protocol.Thread{
-		ID:           pl.ID,
-		Kind:         pl.Kind,
-		Title:        pl.Title,
-		Status:       protocol.ThreadStatusWorking,
-		HostID:       pl.HostID,
-		ProjectID:    pl.ProjectID,
-		WorktreeMode: pl.WorktreeMode,
-		Branch:       pl.Branch,
-		ProviderID:   pl.ProviderID,
-		ModelID:      pl.ModelID,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-	s.UpsertThread(placeholder)
-
-	if prompt := strings.TrimSpace(pl.InitialPrompt); prompt != "" && len(s.ActiveMessages[pl.ID]) == 0 {
-		s.ActiveMessages[pl.ID] = []protocol.Message{
-			{
-				ID:            fmt.Sprintf("msg-init-%s", pl.ID),
-				ThreadID:      pl.ID,
-				Role:          protocol.RoleUser,
-				Status:        "complete",
-				Text:          prompt,
-				ActiveVersion: 1,
-				VersionCount:  1,
-				CreatedAt:     now,
-				UpdatedAt:     now,
-			},
-		}
-	}
-
+	s.showPendingLaunch(pl)
 	s.OpenOrFocusThread(pl.ID)
-	s.Touch(DomainThreads, DomainMessages, DomainNav)
-}
-
-// ApplySetupProgress updates an existing step by key on a PendingLaunch, or
-// inserts a new granular daemon sub-step (such as "base_image", "wait_running",
-// "bootstrap_novad", "wait_healthz", "connect_host") before the final
-// "create_thread" step.
-func (s *AppState) ApplySetupProgress(launchID, stepKey, label, detail, phase, errMsg string) {
-	pl := s.PendingLaunch(launchID)
-	if pl == nil {
-		return
-	}
-	stepKey = strings.TrimSpace(stepKey)
-	if stepKey == "" {
-		return
-	}
-	now := time.Now()
-	status := LaunchStepRunning
-	switch strings.ToLower(strings.TrimSpace(phase)) {
-	case "pending":
-		status = LaunchStepPending
-	case "done", "completed", "complete":
-		status = LaunchStepDone
-	case "error", "failed":
-		status = LaunchStepError
-	default:
-		status = LaunchStepRunning
-	}
-
-	idx := slices.IndexFunc(pl.Steps, func(st LaunchStep) bool { return st.Key == stepKey })
-	if idx >= 0 {
-		step := &pl.Steps[idx]
-		if trimmed := strings.TrimSpace(label); trimmed != "" {
-			step.Label = trimmed
-		}
-		if detail != "" {
-			step.Detail = detail
-		}
-		switch status {
-		case LaunchStepRunning:
-			if step.StartedAt.IsZero() {
-				step.StartedAt = now
-			}
-			step.EndedAt = time.Time{}
-			step.Error = ""
-			// Moving forward to a planned step cleanly completes earlier running steps.
-			for j := 0; j < idx; j++ {
-				if pl.Steps[j].Status == LaunchStepRunning {
-					pl.Steps[j].Status = LaunchStepDone
-					if pl.Steps[j].EndedAt.IsZero() {
-						pl.Steps[j].EndedAt = now
-					}
-				}
-			}
-		case LaunchStepDone:
-			if step.StartedAt.IsZero() {
-				step.StartedAt = now
-			}
-			step.EndedAt = now
-			step.Error = ""
-			// Completing an outer stage such as "sandbox" also finishes any
-			// still-running granular sub-steps inserted directly after it.
-			if stepKey == "sandbox" {
-				for j := idx + 1; j < len(pl.Steps); j++ {
-					k := pl.Steps[j].Key
-					if k == "clone_repo" || k == "create_worktree" || k == "create_thread" {
-						break
-					}
-					if pl.Steps[j].Status == LaunchStepRunning {
-						pl.Steps[j].Status = LaunchStepDone
-						if pl.Steps[j].EndedAt.IsZero() {
-							pl.Steps[j].EndedAt = now
-						}
-					}
-				}
-			}
-		case LaunchStepError:
-			if step.StartedAt.IsZero() {
-				step.StartedAt = now
-			}
-			step.EndedAt = now
-			step.Error = strings.TrimSpace(errMsg)
-		}
-		step.Status = status
-		s.Touch(DomainThreads, DomainMessages)
-		return
-	}
-
-	stepLabel := strings.TrimSpace(label)
-	if stepLabel == "" {
-		stepLabel = stepKey
-	}
-	ns := LaunchStep{
-		Key:    stepKey,
-		Label:  stepLabel,
-		Detail: detail,
-		Status: status,
-		Error:  strings.TrimSpace(errMsg),
-	}
-	if status == LaunchStepRunning || status == LaunchStepDone || status == LaunchStepError {
-		ns.StartedAt = now
-	}
-	if status == LaunchStepDone || status == LaunchStepError {
-		ns.EndedAt = now
-	}
-
-	// Insert granular daemon sub-steps before any pending "clone_repo" /
-	// "create_worktree" step, or before the final "create_thread" step.
-	insertAt := len(pl.Steps)
-	for i, existing := range pl.Steps {
-		if existing.Key == "clone_repo" && existing.Status == LaunchStepPending {
-			insertAt = i
-			break
-		}
-		if existing.Key == "create_worktree" && existing.Status == LaunchStepPending {
-			insertAt = i
-			break
-		}
-		if existing.Key == "create_thread" {
-			insertAt = i
-			break
-		}
-	}
-	pl.Steps = slices.Insert(pl.Steps, insertAt, ns)
-	s.Touch(DomainThreads, DomainMessages)
+	s.Touch(DomainNav)
 }
 
 // CompletePendingLaunch swaps the temporary pending placeholder ID to the real
@@ -2280,16 +1822,6 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 		}
 	}
 	s.Touch(DomainThreads)
-}
-
-// DismissPendingLaunch removes a pending launch and its placeholder thread,
-// navigating away from the placeholder tab if it is active.
-func (s *AppState) DismissPendingLaunch(pendingID string) {
-	if s == nil || pendingID == "" {
-		return
-	}
-	delete(s.PendingLaunches, pendingID)
-	s.RemoveThread(pendingID)
 }
 
 // SetThreadStatus updates Status (and clears LastError when leaving the error
@@ -2871,8 +2403,10 @@ func (s *AppState) reconcileRuntimeRequests(threadID string, incoming []protocol
 }
 
 // SyncPendingThreadFlags ensures every cached thread with pending ActiveRequests
-// retains NeedsAttention=true and Status=waiting across racing ThreadList refreshes.
+// retains NeedsAttention=true and Status=waiting across racing ThreadList
+// refreshes, and that launch placeholders stay listed.
 func (s *AppState) SyncPendingThreadFlags() {
+	s.RestorePendingThreads()
 	for tid := range s.ActiveRequests {
 		if len(s.PendingRequestsFor(tid)) > 0 {
 			s.syncThreadAttention(tid)
@@ -3572,6 +3106,12 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 	s.Touch(DomainData, DomainThreads)
 }
 
+// NoteEventStreamStarted records that the hub's event stream (re)started.
+func (s *AppState) NoteEventStreamStarted() {
+	s.EventStreamSeq++
+	s.Touch(DomainConnection)
+}
+
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into
 // AppState's in-memory caches for zero-latency streaming UI updates.
 func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
@@ -3923,15 +3463,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 		}
 
-	case protocol.DeltaSetupProgress:
-		if d.SetupProgress != nil {
-			sp := d.SetupProgress
-			s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
-		} else if len(d.Payload) > 0 {
-			var sp protocol.SetupProgressDelta
-			if err := json.Unmarshal(d.Payload, &sp); err == nil {
-				s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
-			}
+	case protocol.DeltaLaunch:
+		if d.Launch != nil {
+			s.ApplyLaunch(*d.Launch)
 		}
 
 	case protocol.DeltaProviderRateLimits:

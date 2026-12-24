@@ -58,6 +58,7 @@ const (
 	TableNotifications    = "notifications"
 	TableHosts            = "hosts"
 	TableSandboxes        = "sandboxes"
+	TableLaunches         = "launches"
 	TableAccountPool      = "account_pool"
 	TableReplyActions     = "reply_actions"
 	TableVisualArtifacts  = "visual_artifacts"
@@ -122,6 +123,8 @@ const (
 	DeltaProviderRateLimits DeltaKind = "provider_rate_limits"
 	// DeltaReplyAction pushes the latest snapshot of one reply action.
 	DeltaReplyAction DeltaKind = "reply_action"
+	// DeltaLaunch pushes the latest record of one launch.
+	DeltaLaunch DeltaKind = "launch"
 )
 
 // DeltaEvent carries a live streaming update over a subscription stream.
@@ -157,6 +160,7 @@ type DeltaEvent struct {
 	PromptSuggestion *PromptSuggestionDelta      `json:"promptSuggestion,omitempty"`
 	RateLimits       *ProviderRateLimits         `json:"rateLimits,omitempty"`
 	ReplyAction      *ReplyActionDelta           `json:"replyAction,omitempty"`
+	Launch           *Launch                     `json:"launch,omitempty"`
 }
 
 // RealtimeEventKind discriminates top-level messages pushed on subscription streams.

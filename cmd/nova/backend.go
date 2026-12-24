@@ -44,6 +44,8 @@ type clientBackend struct {
 	// rosterCallTimeout bounds each captain.crewList call (0: default).
 	rosterCallTimeout time.Duration
 	rosters           *rosterSync
+	// refresher is the running event stream's refresher, if any.
+	refresher *cdcRefresher
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -1329,6 +1331,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			b.syncTray()
 		}
 	})
+	b.dispatchUI(st, st.RestorePendingThreads)
+	// This snapshot may be older than events already applied, and a reconnect
+	// can run two hydrations at once. Read the threads again after it.
+	b.refreshThreads()
 	// Rosters follow in their own dispatch so a slow host never delays the
 	// first paint.
 	// A (re)connect hydrate also forgets back-offs: the host may be back or
@@ -1368,6 +1374,16 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 
 	refresher := newCDCRefresher(ctx, b, st)
 	defer refresher.stop()
+	b.mu.Lock()
+	b.refresher = refresher
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		if b.refresher == refresher {
+			b.refresher = nil
+		}
+		b.mu.Unlock()
+	}()
 
 	var (
 		lastSeq                int64
@@ -1424,6 +1440,13 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 			}
 			continue
 		}
+
+		// AfterSeq replays only the hub's own events. Threads on sandboxes and
+		// other hosts have none, so a run that ended since the last snapshot
+		// would look active forever. Read again now that events are flowing.
+		b.refreshThreads()
+		refresher.enqueue(protocol.HintEvent{Table: protocol.TableLaunches, Op: protocol.HintUpdate})
+		b.dispatchUI(st, st.NoteEventStreamStarted)
 
 		for {
 			var ev protocol.RealtimeEvent
@@ -1654,6 +1677,17 @@ func newCDCRefresher(parent context.Context, b *clientBackend, st *state.AppStat
 	return r
 }
 
+// refreshThreads reloads the thread lists through the running event stream's
+// refresher. It does nothing when no stream is running.
+func (b *clientBackend) refreshThreads() {
+	b.mu.RLock()
+	r := b.refresher
+	b.mu.RUnlock()
+	if r != nil {
+		r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate})
+	}
+}
+
 func (r *cdcRefresher) stop() {
 	r.cancel()
 	r.wg.Wait()
@@ -1752,6 +1786,15 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})
+		}
+
+	case protocol.TableLaunches:
+		asked := time.Now()
+		var res protocol.LaunchListResult
+		if err := cli.Call(ctx, protocol.MethodLaunchList, nil, &res); err == nil {
+			r.backend.dispatchUI(r.state, func() { r.state.ApplyLaunches(res.Launches, asked) })
+			// Launches finished meanwhile carry their threads as created.
+			r.backend.refreshThreads()
 		}
 
 	case protocol.TableMessages, protocol.TableTurnItems, protocol.TableReplyActions:

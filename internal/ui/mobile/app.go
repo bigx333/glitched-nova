@@ -87,6 +87,7 @@ type Shell struct {
 	ModelProviderFilter     string
 	Sending                 bool
 	MessagesLoaded          map[string]bool
+	eventStreamSeq          uint64 // st.EventStreamSeq that MessagesLoaded belongs to
 	MessagesLoading         map[string]bool
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
@@ -868,6 +869,39 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		if c != nil && c.Theme() != nil {
 			st.DarkMode = c.Theme().Dark
 		}
+	})
+
+	// A chat opened while its thread was launching moves on to the thread,
+	// also when the app was closed in between.
+	ui.Watch(func() [2]string {
+		_ = st.Track(state.DomainThreads, state.DomainNav)
+		_ = s.track()
+		return [2]string{st.LaunchedThread(s.ActiveThreadID), st.LaunchedThread(s.LastThreadID)}
+	}, func(ids, _ [2]string) {
+		if s.LastThreadID != ids[1] {
+			s.LastThreadID = ids[1]
+			s.touch()
+		}
+		if s.ActiveThreadID != ids[0] {
+			s.ActiveThreadID = ids[0]
+			s.touch()
+		}
+	})
+
+	// Chats loaded before the event stream (re)started may miss messages, tool
+	// calls and approvals. Reload the open one now and the others when opened.
+	ui.Watch(func() uint64 {
+		_ = st.Track(state.DomainConnection)
+		return st.EventStreamSeq
+	}, func(cur, _ uint64) {
+		if cur == s.eventStreamSeq {
+			return
+		}
+		s.eventStreamSeq = cur
+		s.MessagesLoaded = make(map[string]bool)
+		s.MessagesFailures = make(map[string]int)
+		s.MessagesRetryAfter = make(map[string]time.Time)
+		ensureThreadMessages(st, s, s.currentChatThreadID(st), true)
 	})
 
 	c.Root().Style(style.Background(func() style.Color { return theme.Current().Canvas }))

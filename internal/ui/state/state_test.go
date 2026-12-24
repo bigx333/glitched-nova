@@ -868,38 +868,7 @@ func TestBaseBackendNewMethodsReturnUnavailable(t *testing.T) {
 	}
 }
 
-type cloudSandboxTestBackend struct {
-	state.BaseBackend
-	calls []protocol.SandboxCreateParams
-}
-
-func (b *cloudSandboxTestBackend) Call(_ context.Context, method string, params any, result any) error {
-	if method != protocol.MethodSandboxCreate {
-		return nil
-	}
-	p, _ := params.(protocol.SandboxCreateParams)
-	b.calls = append(b.calls, p)
-	if out, ok := result.(*protocol.SandboxCreateResult); ok {
-		hostID := "host-sb-" + string(p.ProviderID)
-		*out = protocol.SandboxCreateResult{
-			Sandbox: protocol.SandboxInstance{
-				ID:         "sb-" + string(p.ProviderID),
-				ProviderID: p.ProviderID,
-				HostID:     hostID,
-				Name:       p.Name,
-				State:      "running",
-			},
-			Host: &protocol.Host{
-				ID:   hostID,
-				Name: p.Name,
-				Kind: protocol.HostKindSandbox,
-			},
-		}
-	}
-	return nil
-}
-
-func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
+func TestCloudProviderHostHelpers(t *testing.T) {
 	if got := state.CloudProviderHostID(protocol.SandboxProviderBoat); got != "cloud:boat" {
 		t.Fatalf("CloudProviderHostID(boat) = %q, want cloud:boat", got)
 	}
@@ -959,26 +928,6 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 	}
 	if got := st.HostDisplayName(state.CloudProviderHostID(customCloud)); got != "Cloud · custom" {
 		t.Fatalf("HostDisplayName(cloud:custom) with 2 configured = %q, want Cloud · custom", got)
-	}
-
-	// EnsureCloudSandbox + ApplyCreatedSandbox provisions and upserts sandbox & host.
-	bk := &cloudSandboxTestBackend{}
-	res, targetHostID, err := state.EnsureCloudSandbox(context.Background(), bk, protocol.SandboxProviderBoat, "Ship OAuth fix!", "https://github.com/org/repo.git")
-	if err != nil {
-		t.Fatalf("EnsureCloudSandbox failed: %v", err)
-	}
-	if targetHostID != "host-sb-boat" {
-		t.Fatalf("targetHostID = %q, want host-sb-boat", targetHostID)
-	}
-	if len(bk.calls) != 1 || bk.calls[0].ProviderID != protocol.SandboxProviderBoat || !bk.calls[0].Ephemeral || bk.calls[0].RepoURL != "https://github.com/org/repo.git" {
-		t.Fatalf("unexpected sandbox.create params: %+v", bk.calls)
-	}
-	st.ApplyCreatedSandbox(res)
-	if _, ok := st.HostByID("host-sb-boat"); !ok {
-		t.Fatal("expected ApplyCreatedSandbox to upsert host-sb-boat")
-	}
-	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-boat" {
-		t.Fatalf("expected ApplyCreatedSandbox to upsert sb-boat, got %+v", st.Sandboxes)
 	}
 
 	// ProjectsForHost: Cloud includes both local checkout and Cloud Git-URL hub projects;
@@ -1050,30 +999,7 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 	}
 }
 
-type cleanupCloudSandboxTestBackend struct {
-	state.BaseBackend
-	deleted          []protocol.SandboxActionParams
-	ctxErr           error
-	timeoutRemaining time.Duration
-	hasDeadline      bool
-}
-
-func (b *cleanupCloudSandboxTestBackend) Call(ctx context.Context, method string, params any, _ any) error {
-	if method != protocol.MethodSandboxDelete {
-		return nil
-	}
-	b.ctxErr = ctx.Err()
-	if dl, ok := ctx.Deadline(); ok {
-		b.hasDeadline = true
-		b.timeoutRemaining = time.Until(dl)
-	}
-	if p, ok := params.(protocol.SandboxActionParams); ok {
-		b.deleted = append(b.deleted, p)
-	}
-	return nil
-}
-
-func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
+func TestNormalizeLaunchHostID(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
@@ -1119,35 +1045,6 @@ func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
 	}
 	if got := st.NormalizeLaunchHostID("host-deleted"); got != "" {
 		t.Fatalf("NormalizeLaunchHostID(deleted host) = %q, want empty", got)
-	}
-
-	// CleanupCloudSandbox detaches from a cancelled caller context and sends sandbox.delete.
-	parentCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	bk := &cleanupCloudSandboxTestBackend{}
-	sbRes := protocol.SandboxCreateResult{
-		Sandbox: protocol.SandboxInstance{
-			ID:         "sb-orphan-1",
-			ProviderID: protocol.SandboxProviderBoat,
-			HostID:     "host-sb-orphan-1",
-		},
-		Host: &protocol.Host{
-			ID:   "host-sb-orphan-1",
-			Kind: protocol.HostKindSandbox,
-		},
-	}
-	state.CleanupCloudSandbox(parentCtx, bk, protocol.SandboxProviderBoat, sbRes, "host-sb-orphan-1")
-	if len(bk.deleted) != 1 {
-		t.Fatalf("expected 1 sandbox.delete cleanup call, got %d", len(bk.deleted))
-	}
-	if bk.deleted[0].ProviderID != protocol.SandboxProviderBoat || bk.deleted[0].SandboxID != "sb-orphan-1" || bk.deleted[0].HostID != "host-sb-orphan-1" {
-		t.Fatalf("unexpected cleanup SandboxActionParams: %+v", bk.deleted[0])
-	}
-	if bk.ctxErr != nil {
-		t.Fatalf("expected cleanup ctx detached from parent cancellation, got err=%v", bk.ctxErr)
-	}
-	if !bk.hasDeadline || bk.timeoutRemaining <= 5*time.Second || bk.timeoutRemaining > 20*time.Second {
-		t.Fatalf("expected ~15s cleanup timeout, got hasDeadline=%v remaining=%v", bk.hasDeadline, bk.timeoutRemaining)
 	}
 }
 
@@ -1567,15 +1464,20 @@ func TestPendingLaunchLifecycleAndSubSteps(t *testing.T) {
 		t.Fatalf("expected layout created for %s, got %+v", pendingID, lay)
 	}
 
-	// 2. ApplySetupProgress dynamically inserts granular daemon sub-steps before pending clone_repo/create_thread.
-	st.ApplySetupProgress(pendingID, "base_image", "Pulling base image", "ubuntu:24.04", "running", "")
+	// 2. The hub's finer sub-steps go before pending clone_repo/create_thread.
+	setStep := func(key, label, detail string, status state.LaunchStepStatus) {
+		rec := protocol.Launch{Steps: pl.Steps}
+		rec.SetStep(key, label, detail, status, "", time.Now())
+		pl.Steps = rec.Steps
+	}
+	setStep("base_image", "Pulling base image", "ubuntu:24.04", state.LaunchStepRunning)
 	if lbl := st.ActivePendingStepLabel(pendingID); lbl != "Pulling base image" {
 		t.Fatalf("expected active step label to reflect granular sub-step, got %q", lbl)
 	}
-	st.ApplySetupProgress(pendingID, "base_image", "", "Image ready", "done", "")
-	st.ApplySetupProgress(pendingID, "wait_running", "Starting container", "Waiting for sandbox VM", "running", "")
-	st.ApplySetupProgress(pendingID, "sandbox", "", "Sandbox ready", "done", "")
-	st.ApplySetupProgress(pendingID, "clone_repo", "", "https://github.com/acme/nova.git", "running", "")
+	setStep("base_image", "", "Image ready", state.LaunchStepDone)
+	setStep("wait_running", "Starting container", "Waiting for sandbox VM", state.LaunchStepRunning)
+	setStep("sandbox", "", "Sandbox ready", state.LaunchStepDone)
+	setStep("clone_repo", "", "https://github.com/acme/nova.git", state.LaunchStepRunning)
 	if lbl := st.ActivePendingStepLabel(pendingID); lbl != "Cloning glitched-nova" {
 		t.Fatalf("expected active step label 'Cloning glitched-nova', got %q", lbl)
 	}
@@ -2617,91 +2519,6 @@ func TestApplyMessageListKeepsTurnEndStatusDespiteStaleThreadStatus(t *testing.T
 	}
 }
 
-type cloudCloneFallbackBackend struct {
-	state.BaseBackend
-	cloneCalls   []protocol.ProjectCloneParams
-	cloneErr     error
-	failBranches map[string]bool
-	defaultHead  string
-	createdProj  protocol.ProjectCreateParams
-}
-
-func (b *cloudCloneFallbackBackend) Call(_ context.Context, method string, params any, result any) error {
-	if method != protocol.MethodProjectClone {
-		return nil
-	}
-	p, _ := params.(protocol.ProjectCloneParams)
-	b.cloneCalls = append(b.cloneCalls, p)
-	if b.cloneErr != nil {
-		return b.cloneErr
-	}
-	if p.Branch != "" && b.failBranches[p.Branch] {
-		return errors.New("remote branch not found: " + p.Branch)
-	}
-	br := p.Branch
-	if br == "" {
-		br = b.defaultHead
-	}
-	if out, ok := result.(*protocol.ProjectCloneResult); ok {
-		*out = protocol.ProjectCloneResult{
-			Path: "/workspace/repo",
-			Checkout: protocol.CheckoutInfo{
-				Path:   "/workspace/repo",
-				Branch: br,
-			},
-		}
-	}
-	return nil
-}
-
-func (b *cloudCloneFallbackBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
-	b.createdProj = p
-	return protocol.Project{
-		ID:            "proj-sb-1",
-		HostID:        p.HostID,
-		Name:          p.Name,
-		RootPath:      p.RootPath,
-		DefaultBranch: p.DefaultBranch,
-	}, nil
-}
-
-func TestPrepareCloudSandboxProjectCloneBranchAndFallback(t *testing.T) {
-	// 1. Existing remote branch clones directly with --branch.
-	bk1 := &cloudCloneFallbackBackend{defaultHead: "main"}
-	proj1, err := state.PrepareCloudSandboxProject(context.Background(), bk1, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "release")
-	if err != nil || len(bk1.cloneCalls) != 1 || bk1.cloneCalls[0].Branch != "release" || proj1.DefaultBranch != "release" {
-		t.Fatalf("direct branch clone failed: err=%v calls=%+v proj=%+v", err, bk1.cloneCalls, proj1)
-	}
-
-	// 2. Missing/unpushed branch falls back to remote default branch instead of dropping to scratch.
-	bk2 := &cloudCloneFallbackBackend{
-		failBranches: map[string]bool{"main": true},
-		defaultHead:  "master",
-	}
-	proj2, err := state.PrepareCloudSandboxProject(context.Background(), bk2, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "main")
-	if err != nil {
-		t.Fatalf("expected fallback clone to succeed, err=%v calls=%+v", err, bk2.cloneCalls)
-	}
-	if len(bk2.cloneCalls) != 2 || bk2.cloneCalls[0].Branch != "main" || bk2.cloneCalls[1].Branch != "" {
-		t.Fatalf("expected [main, \"\"] clone attempts, got %+v", bk2.cloneCalls)
-	}
-	if proj2.DefaultBranch != "master" || bk2.createdProj.DefaultBranch != "master" {
-		t.Fatalf("expected cloned default branch master, got proj=%+v created=%+v", proj2, bk2.createdProj)
-	}
-}
-
-func TestPrepareCloudSandboxProjectReturnsCloneErrorWithoutRetry(t *testing.T) {
-	const gitErr = "git_error: git clone --branch master https://github.com/org/repo.git /tmp/clones/repo (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled"
-	bk := &cloudCloneFallbackBackend{cloneErr: errors.New(gitErr)}
-	_, err := state.PrepareCloudSandboxProject(context.Background(), bk, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "master")
-	if err == nil || !containsSubstring(err.Error(), "could not read Username") {
-		t.Fatalf("expected the git error back, got %v", err)
-	}
-	if len(bk.cloneCalls) != 1 {
-		t.Fatalf("auth failure must not retry without --branch, got calls %+v", bk.cloneCalls)
-	}
-}
-
 func TestThreadGoneHook(t *testing.T) {
 	st := state.NewAppState(nil)
 	var gone []string
@@ -2943,16 +2760,5 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 	}
 	if hint := state.ErrorRecoveryHint("clone repository: dial tcp 127.0.0.1:28480: connection refused"); !containsSubstring(hint, "Sandbox or host could not be reached") {
 		t.Errorf("transport failure wrapped as clone repository got %q, want reachability hint", hint)
-	}
-	for raw, want := range map[string]string{
-		"https://ghp_secret@github.com/o/r.git":               "https://xxxxx@github.com/o/r.git",
-		"https://ghp_secret:@github.com/o/r.git":              "https://xxxxx:xxxxx@github.com/o/r.git",
-		"https://ghp_secret:x-oauth-basic@github.com/o/r.git": "https://xxxxx:xxxxx@github.com/o/r.git",
-		"https://x-access-token:pass@github.com/o/r.git":      "https://x-access-token:xxxxx@github.com/o/r.git",
-		"git@github.com:Ayvu-io/ayvu.git":                     "git@github.com:Ayvu-io/ayvu.git",
-	} {
-		if got := state.RedactCloneURL(raw); got != want {
-			t.Errorf("RedactCloneURL(%q) = %q, want %q", raw, got, want)
-		}
 	}
 }

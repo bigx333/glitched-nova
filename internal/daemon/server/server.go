@@ -279,7 +279,9 @@ type Server struct {
 	cleanupClosed bool
 	cleanupWG     sync.WaitGroup
 
+	bgCtx    context.Context
 	bgCancel context.CancelFunc
+	launches *launchManager
 	serveWG  sync.WaitGroup
 
 	limitResumeMu     sync.Mutex
@@ -496,6 +498,8 @@ func New(cfg Config) (*Server, error) {
 		sandboxLastBusy:          make(map[string]time.Time),
 		pairAttempts:             make(map[string][]time.Time),
 	}
+	s.launches = newLaunchManager(s)
+
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
@@ -744,7 +748,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	s.bgCancel = bgCancel
+	s.bgCtx, s.bgCancel = bgCtx, bgCancel
+	s.launches.load()
 	s.started = true
 	s.refreshPairingStatus(ctx)
 	s.ready.Store(true)
@@ -1854,7 +1859,8 @@ func (w *outputWindow) ack(credits int) {
 // --- WebSocket NDJSON RPC Connection ---
 
 type activeStream struct {
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
+	detached bool // keeps running when the client disconnects
 	window *outputWindow
 }
 
@@ -1896,7 +1902,9 @@ func (c *wsConn) cleanup() {
 	c.cancel()
 	c.streamsMu.Lock()
 	for id, st := range c.streams {
-		st.cancel()
+		if !st.detached {
+			st.cancel()
+		}
 		delete(c.streams, id)
 	}
 	c.streamsMu.Unlock()
@@ -1962,9 +1970,10 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	if req.Method == protocol.MethodTerminalWrite || req.Method == protocol.MethodTerminalResize {
 		termID := extractTerminalID(req.Params)
 		c.wg.Add(1)
+		run := c.unary(req)
 		c.server.enqueueTerminalOp(termID, func() {
 			defer c.wg.Done()
-			c.dispatchUnary(req)
+			run()
 		})
 		return
 	}
@@ -1975,11 +1984,19 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 		return
 	}
 
+	run := c.unary(req)
+
+	// Work a client asked for is finished even if the client disconnects.
+	if outlivesConnection(req.Method) {
+		c.server.goCleanup(run)
+		return
+	}
+
 	// Standard unary RPCs run concurrently.
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		c.dispatchUnary(req)
+		run()
 	}()
 }
 
@@ -1996,19 +2013,31 @@ func rpcScopeFromContext(ctx context.Context) protocol.Scope {
 	return protocol.ScopeFull
 }
 
-func (c *wsConn) dispatchUnary(req protocol.Request) {
-	reqCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
+// unary registers req, so that a cancel frame right behind it finds it, and
+// returns the function that runs it.
+func (c *wsConn) unary(req protocol.Request) func() {
+	detached := outlivesConnection(req.Method)
+	base := c.ctx
+	if detached {
+		base = c.server.bgCtx
+	}
+	reqCtx, cancel := context.WithCancel(withRPCScope(base, c.scope))
 	c.streamsMu.Lock()
-	c.streams[req.ID] = &activeStream{cancel: cancel}
+	c.streams[req.ID] = &activeStream{cancel: cancel, detached: detached}
 	c.streamsMu.Unlock()
 
-	defer func() {
-		c.streamsMu.Lock()
-		delete(c.streams, req.ID)
-		c.streamsMu.Unlock()
-		cancel()
-	}()
+	return func() {
+		defer func() {
+			c.streamsMu.Lock()
+			delete(c.streams, req.ID)
+			c.streamsMu.Unlock()
+			cancel()
+		}()
+		c.runUnary(reqCtx, req)
+	}
+}
 
+func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	res, err := c.server.dispatchRPC(reqCtx, req)
 	if err != nil {
 		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
@@ -2022,6 +2051,10 @@ func (c *wsConn) dispatchUnary(req protocol.Request) {
 	_ = c.sendResponse(frame)
 }
 
+// onSubscribedContextKey holds the function that an event stream calls once
+// it is registered.
+type onSubscribedContextKey struct{}
+
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
 	var win *outputWindow
@@ -2032,9 +2065,18 @@ func (c *wsConn) startStream(req protocol.Request) {
 	c.streams[req.ID] = &activeStream{cancel: cancel, window: win}
 	c.streamsMu.Unlock()
 
+	subscribed := make(chan struct{})
+	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
+	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
+	if req.Method == protocol.MethodSubscribeEvents {
+		// Whatever the client reads next must not miss events after it.
+		defer func() { <-subscribed }()
+	}
+
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
+		defer onSubscribed()
 		defer func() {
 			c.streamsMu.Lock()
 			delete(c.streams, req.ID)

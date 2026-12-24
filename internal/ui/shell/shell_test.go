@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -1253,98 +1254,39 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 
 type captainCreateMockBackend struct {
 	state.BaseBackend
-	mu                     sync.Mutex
-	calls                  []recordedCall
-	updateSettings         []protocol.AppPreferences
-	captainCreateErr       error
-	cloneErr               error
-	sandboxCreateRemaining time.Duration
-	seq                    int
+	mu               sync.Mutex
+	calls            []recordedCall
+	updateSettings   []protocol.AppPreferences
+	captainCreateErr error
+	seq              int
 }
 
 func (b *captainCreateMockBackend) Call(ctx context.Context, method string, params any, result any) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
-	if method == protocol.MethodSandboxCreate {
-		if dl, ok := ctx.Deadline(); ok {
-			b.sandboxCreateRemaining = time.Until(dl)
-		}
+	if method == protocol.MethodLaunchStart {
 		b.seq++
-		if out, ok := result.(*protocol.SandboxCreateResult); ok {
-			p, _ := params.(protocol.SandboxCreateParams)
-			hostID := fmt.Sprintf("host-cap-sb-%s-%d", p.ProviderID, b.seq)
-			*out = protocol.SandboxCreateResult{
-				Sandbox: protocol.SandboxInstance{
-					ID:         fmt.Sprintf("sb-cap-%d", b.seq),
-					ProviderID: p.ProviderID,
-					HostID:     hostID,
-					Name:       p.Name,
-					State:      "running",
-				},
-				Host: &protocol.Host{
-					ID:   hostID,
-					Name: p.Name,
-					Kind: protocol.HostKindSandbox,
-				},
-			}
+		lp := params.(protocol.LaunchStartParams)
+		if lp.Thread != nil {
+			return launchtest.Finish(lp, result, protocol.Thread{ID: fmt.Sprintf("th-daemon-%d", b.seq), Title: lp.Title, HostID: lp.Thread.HostID}, nil)
 		}
-		return nil
-	}
-	if method == protocol.MethodProjectClone {
-		if b.cloneErr != nil {
-			return b.cloneErr
-		}
-		if out, ok := result.(*protocol.ProjectCloneResult); ok {
-			p, _ := params.(protocol.ProjectCloneParams)
-			*out = protocol.ProjectCloneResult{
-				Path: "/workspace/glitched-nova",
-				Checkout: protocol.CheckoutInfo{
-					Path:          "/workspace/glitched-nova",
-					RemoteURL:     p.RemoteURL,
-					Branch:        "main",
-					DefaultBranch: "main",
-				},
-			}
-		}
-		return nil
-	}
-	if method == protocol.MethodProjectCreate {
-		if out, ok := result.(*protocol.Project); ok {
-			p, _ := params.(protocol.ProjectCreateParams)
-			*out = protocol.Project{
-				ID:            "proj-remote-1",
-				HostID:        p.HostID,
-				Name:          p.Name,
-				RootPath:      p.RootPath,
-				DefaultBranch: p.DefaultBranch,
-			}
-		}
-		return nil
-	}
-	if method == protocol.MethodCaptainCreate {
-		if b.captainCreateErr != nil {
-			return b.captainCreateErr
-		}
-		b.seq++
-		if out, ok := result.(*protocol.Thread); ok {
-			p, _ := params.(protocol.CaptainCreateParams)
-			*out = protocol.Thread{
-				ID:             fmt.Sprintf("cap-daemon-%d", b.seq),
-				Kind:           protocol.ThreadKindCaptain,
-				Title:          p.Title,
-				HostID:         p.HostID,
-				ProjectID:      p.ProjectID,
-				WorktreeMode:   p.WorktreeMode,
-				Branch:         p.Branch,
-				ProviderID:     p.ProviderID,
-				ModelID:        p.ModelID,
-				Effort:         p.Effort,
-				Speed:          p.Speed,
-				PermissionMode: p.PermissionMode,
-				Status:         protocol.ThreadStatusWorking,
-			}
-		}
+		p := *lp.Captain
+		return launchtest.Finish(lp, result, protocol.Thread{
+			ID:             fmt.Sprintf("cap-daemon-%d", b.seq),
+			Kind:           protocol.ThreadKindCaptain,
+			Title:          p.Title,
+			HostID:         p.HostID,
+			ProjectID:      p.ProjectID,
+			WorktreeMode:   p.WorktreeMode,
+			Branch:         p.Branch,
+			ProviderID:     p.ProviderID,
+			ModelID:        p.ModelID,
+			Effort:         p.Effort,
+			Speed:          p.Speed,
+			PermissionMode: p.PermissionMode,
+			Status:         protocol.ThreadStatusWorking,
+		}, b.captainCreateErr)
 	}
 	return nil
 }
@@ -1536,19 +1478,11 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	}
 	tt.Frame()
 
-	var createCalls []recordedCall
-	for _, call := range mb.calls {
-		if call.Method == protocol.MethodCaptainCreate {
-			createCalls = append(createCalls, call)
-		}
+	launched := mb.launchedCaptains()
+	if len(launched) != 1 {
+		t.Fatalf("expected 1 Captain launch, got %+v", mb.calls)
 	}
-	if len(createCalls) != 1 {
-		t.Fatalf("expected 1 captain.create RPC call, got %+v", mb.calls)
-	}
-	gotParams, ok := createCalls[0].Params.(protocol.CaptainCreateParams)
-	if !ok {
-		t.Fatalf("expected CaptainCreateParams, got %T", createCalls[0].Params)
-	}
+	gotParams := launched[0]
 	if gotParams.ProjectID != "proj-1" || gotParams.WorktreeMode != "checkout" || gotParams.Branch != "main" ||
 		gotParams.ProviderID != "claude" || gotParams.ModelID != "claude-opus-4-6" ||
 		gotParams.Effort != protocol.EffortHigh || gotParams.Speed != protocol.ModelSpeedFast ||
@@ -1655,29 +1589,18 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	}
 	tt.Frame()
 
-	var launchCalls []recordedCall
+	launched := mb.launchedCaptains()
+	if len(launched) != 1 || launched[0].HostID != "cloud:boat" || launched[0].ProjectID != "proj-1" {
+		t.Fatalf("expected 1 Captain launch on cloud:boat, got %+v", launched)
+	}
 	for _, call := range mb.calls {
-		if call.Method == protocol.MethodSandboxCreate || call.Method == protocol.MethodCaptainCreate {
-			launchCalls = append(launchCalls, call)
+		if call.Method == protocol.MethodSandboxCreate || call.Method == protocol.MethodProjectClone || call.Method == protocol.MethodCaptainCreate {
+			t.Fatalf("setup belongs to the hub, but the app called %s", call.Method)
 		}
-	}
-	if len(launchCalls) != 2 || launchCalls[0].Method != protocol.MethodSandboxCreate || launchCalls[1].Method != protocol.MethodCaptainCreate {
-		t.Fatalf("expected [sandbox.create, captain.create], got %+v (all=%+v)", launchCalls, mb.calls)
-	}
-	sbParams, ok := launchCalls[0].Params.(protocol.SandboxCreateParams)
-	if !ok || sbParams.ProviderID != protocol.SandboxProviderBoat || !sbParams.Ephemeral {
-		t.Fatalf("unexpected SandboxCreateParams: %+v", launchCalls[0].Params)
-	}
-	capParams, ok := launchCalls[1].Params.(protocol.CaptainCreateParams)
-	if !ok || capParams.HostID != "host-cap-sb-boat-1" || capParams.ProjectID != "proj-remote-1" || capParams.WorktreeMode != "checkout" {
-		t.Fatalf("unexpected CaptainCreateParams for cloud launch: %+v", launchCalls[1].Params)
-	}
-	if _, ok := st.HostByID("host-cap-sb-boat-1"); !ok || len(st.Sandboxes) != 1 {
-		t.Fatalf("expected sandbox and host upserted in AppState; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
 	}
 }
 
-func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
+func TestNewCaptainModalCloudFailureIsReported(t *testing.T) {
 	mb := &captainCreateMockBackend{captainCreateErr: fmt.Errorf("captain boot failed")}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -1721,96 +1644,15 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 	}
 	tt.Frame()
 
-	if mb.sandboxCreateRemaining < 3*time.Minute || mb.sandboxCreateRemaining > 4*time.Minute+5*time.Second {
-		t.Fatalf("expected ~4m provisioning timeout on cloud captain sandbox.create, got %v", mb.sandboxCreateRemaining)
-	}
-	var delCalls []protocol.SandboxActionParams
 	for _, call := range mb.calls {
 		if call.Method == protocol.MethodSandboxDelete {
-			if p, ok := call.Params.(protocol.SandboxActionParams); ok {
-				delCalls = append(delCalls, p)
-			}
+			t.Fatal("cleaning up belongs to the hub, but the app called sandbox.delete")
 		}
 	}
-	if len(delCalls) != 1 {
-		t.Fatalf("expected 1 sandbox.delete orphan cleanup call, got %d (%+v)", len(delCalls), mb.calls)
-	}
-	if delCalls[0].ProviderID != protocol.SandboxProviderBoat || delCalls[0].SandboxID != "sb-cap-1" || delCalls[0].HostID != "host-cap-sb-boat-1" {
-		t.Fatalf("unexpected orphan cleanup params: %+v", delCalls[0])
-	}
-	if len(st.Sandboxes) != 0 {
-		t.Fatalf("expected failed cloud captain not to upsert sandbox into AppState, got %+v", st.Sandboxes)
-	}
-	if _, exists := st.HostByID("host-cap-sb-boat-1"); exists {
-		t.Fatalf("expected failed cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
-	}
-}
-
-func TestNewCaptainModalCloudCloneFailureSurfacesGitError(t *testing.T) {
-	const gitErr = "git clone --branch master git@github.com:Ayvu-io/ayvu.git /tmp/clones/ayvu (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled"
-	mb := &captainCreateMockBackend{cloneErr: fmt.Errorf("%s", gitErr)}
-	st := state.NewAppState(mb)
-	st.Sound.SetMuted(true)
-	st.Hosts = []protocol.Host{
-		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
-	}
-	st.Projects = []protocol.Project{
-		{
-			ID:            "proj-1",
-			Name:          "ayvu",
-			RootPath:      "/tmp/ayvu",
-			RepoIdentity:  "git@github.com:Ayvu-io/ayvu.git",
-			DefaultBranch: "master",
-		},
-	}
-	st.SandboxProviders = []protocol.SandboxProviderInfo{
-		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
-	}
-	st.SetProviders([]protocol.ProviderInfo{
-		{
-			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
-		},
-	})
-	st.OpenNewCaptainModal()
-
-	tt := ui.NewTester(func() {
-		shell.RootView(st, shell.RouteRenderer{})
-	}, 1280, 820)
-	if err := tt.Click("Host: This machine"); err != nil {
-		t.Fatalf("open Host menu: %v", err)
-	}
-	if err := choosePopoverMenuItem(tt, "Cloud"); err != nil {
-		t.Fatalf("choose Cloud: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Launch Captain"); err != nil {
-		t.Fatalf("click Launch Captain: %v", err)
-	}
-	tt.Frame()
-
-	if len(st.PendingLaunches) != 1 {
-		t.Fatalf("expected one pending launch, got %d", len(st.PendingLaunches))
-	}
-	var pl *state.PendingLaunch
-	for _, v := range st.PendingLaunches {
-		pl = v
-	}
-	if !pl.Failed {
-		t.Fatalf("expected failed launch, got %+v", pl)
-	}
-	if !strings.Contains(pl.Error, "could not read Username") {
-		t.Errorf("PendingLaunch.Error = %q, want the git error", pl.Error)
-	}
-	idx := slices.IndexFunc(pl.Steps, func(s state.LaunchStep) bool { return s.Key == "clone_repo" })
-	if idx < 0 {
-		t.Fatalf("missing clone_repo step: %+v", pl.Steps)
-	}
-	if step := pl.Steps[idx]; step.Status != state.LaunchStepError || !strings.Contains(step.Error, "could not read Username") {
-		t.Errorf("clone_repo step = %+v, want error status with the git error", step)
-	}
-	if hint := state.ErrorRecoveryHint(pl.Error); strings.Contains(hint, "Sandbox or host could not be reached") {
-		t.Errorf("ErrorRecoveryHint(%q) = %q, must not blame sandbox reachability", pl.Error, hint)
+	if len(st.PendingLaunches) != 1 || !slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool {
+		return toast.Kind == state.ToastError && toast.Body == "captain boot failed"
+	}) {
+		t.Fatalf("failed launch not reported: launches=%+v toasts=%+v", st.PendingLaunches, st.Toasts)
 	}
 }
 
@@ -1879,19 +1721,11 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	}
 	tt.Frame()
 
-	var capParams protocol.CaptainCreateParams
-	foundCap := false
-	for _, call := range mb.calls {
-		if call.Method == protocol.MethodCaptainCreate {
-			if p, ok := call.Params.(protocol.CaptainCreateParams); ok {
-				capParams = p
-				foundCap = true
-			}
-		}
+	launched := mb.launchedCaptains()
+	if len(launched) != 1 {
+		t.Fatalf("expected 1 Captain launch, got %+v", mb.calls)
 	}
-	if !foundCap {
-		t.Fatalf("expected captain.create call, got %+v", mb.calls)
-	}
+	capParams := launched[0]
 	if capParams.ProviderID != "antigravity" || capParams.ModelID != "gemini-3-pro" {
 		t.Fatalf("expected Docker CaptainCreate with antigravity/gemini-3-pro, got %+v", capParams)
 	}
@@ -1992,7 +1826,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	}
 	tt.Frame()
 	for _, call := range mb.calls {
-		if call.Method == protocol.MethodSandboxCreate || call.Method == protocol.MethodCaptainCreate {
+		if call.Method == protocol.MethodLaunchStart {
 			t.Fatalf("expected no sandbox.create or captain.create call when launching cloud Captain without Git remote URL, got %+v", mb.calls)
 		}
 	}
@@ -2144,13 +1978,23 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	}
 }
 
+func (b *captainCreateMockBackend) launchedCaptains() []protocol.CaptainCreateParams {
+	var out []protocol.CaptainCreateParams
+	for _, call := range b.calls {
+		if p, ok := call.Params.(protocol.LaunchStartParams); ok && p.Captain != nil {
+			out = append(out, *p.Captain)
+		}
+	}
+	return out
+}
+
 type inspectDuringCaptainCreateBackend struct {
 	captainCreateMockBackend
 	onCaptainCreate func()
 }
 
 func (b *inspectDuringCaptainCreateBackend) Call(ctx context.Context, method string, params any, result any) error {
-	if method == protocol.MethodCaptainCreate && b.onCaptainCreate != nil {
+	if method == protocol.MethodLaunchStart && b.onCaptainCreate != nil {
 		b.onCaptainCreate()
 	}
 	return b.captainCreateMockBackend.Call(ctx, method, params, result)

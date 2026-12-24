@@ -941,6 +941,17 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_pr_autopilot_enabled ON pr_autopilot(enabled, project_id)`,
 		},
 	},
+	{
+		Version: 14,
+		Name:    "launches",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS launches (
+				id TEXT PRIMARY KEY,
+				launch_json TEXT NOT NULL,
+				params_json TEXT NOT NULL
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
