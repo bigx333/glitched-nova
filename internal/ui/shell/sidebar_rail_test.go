@@ -80,4 +80,33 @@ func TestSidebarResizeRail(t *testing.T) {
 			t.Fatalf("sidebar width %v, want %v", got, want)
 		}
 	})
+
+	t.Run("drag shut and back open", func(t *testing.T) {
+		st.SetSidebarWidth(theme.SidebarDefaultWidth)
+		tt.Advance(time.Second)
+		start := find().Center()
+		at := func(x float32) ui.Point { return ui.Point{X: x, Y: start.Y} }
+
+		tt.Press(start, 0)
+		tt.MoveTo(at(60))
+		tt.Frame()
+		if st.Sidebar.Open {
+			t.Fatal("dragging to 60px left the sidebar open")
+		}
+		tt.MoveTo(at(300))
+		tt.Frame()
+		if want := theme.SidebarDefaultWidth + 300 - start.X; !st.Sidebar.Open || st.Sidebar.Width != want {
+			t.Fatalf("dragged back: open=%v width=%v, want open at %v", st.Sidebar.Open, st.Sidebar.Width, want)
+		}
+
+		tt.MoveTo(at(60))
+		tt.Release(at(60))
+		tt.Frame()
+		if st.Sidebar.Open {
+			t.Fatal("letting go at 60px left the sidebar open")
+		}
+		if _, ok := tt.Find("Resize sidebar"); ok {
+			t.Fatal("the rail stayed after the drag closed the sidebar")
+		}
+	})
 }
