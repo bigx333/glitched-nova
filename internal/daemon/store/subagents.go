@@ -20,7 +20,6 @@ type SubagentState struct {
 	Placement                                            protocol.SubagentPlacement
 	SharedWorkspaceThreadID, StackOnThreadID, BaseBranch string
 	StartedAt, DeferredReportAt, ReportAt                *time.Time
-	FollowUpHeld                                         bool
 	RestState                                            protocol.SubagentStatus
 	ReportRunID, ReportReleasedByRunID, ReportError      string
 	ReportStatus                                         protocol.RunStatus
@@ -31,7 +30,7 @@ func (s *Store) GetSubagentState(ctx context.Context, id string) (SubagentState,
 	rows, err := s.readQuery(ctx, `SELECT s.thread_id,s.parent_thread_id,s.path,s.prompt,s.placement,
  s.shared_workspace_thread_id,s.stack_on_thread_id,s.base_branch,s.started_at,s.deferred_report_at,
  s.report_at,s.rest_state,s.report_run_id,s.report_released_by_run_id,s.report_error,s.report_status,
- p.repo_full_name,p.pushed_sha,s.followup_held FROM subagent_states s LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, id)
+ p.repo_full_name,p.pushed_sha FROM subagent_states s LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, id)
 	if err != nil {
 		return SubagentState{}, err
 	}
@@ -43,17 +42,16 @@ func (s *Store) GetSubagentState(ctx context.Context, id string) (SubagentState,
 		Placement: protocol.SubagentPlacement(asString(r[4])), SharedWorkspaceThreadID: asString(r[5]), StackOnThreadID: asString(r[6]), BaseBranch: asString(r[7]),
 		StartedAt: asTimePtr(r[8]), DeferredReportAt: asTimePtr(r[9]), ReportAt: asTimePtr(r[10]), RestState: protocol.SubagentStatus(asString(r[11])),
 		ReportRunID: asString(r[12]), ReportReleasedByRunID: asString(r[13]), ReportError: asString(r[14]), ReportStatus: protocol.RunStatus(asString(r[15])),
-		RepoFullName: asString(r[16]), PushedSHA: asString(r[17]), FollowUpHeld: asBool(r[18])}, nil
+		RepoFullName: asString(r[16]), PushedSHA: asString(r[17])}, nil
 }
 
-// Active descendants only. A working grandchild or one holding a steer
-// follow-up makes its own parent waiting.
+// Active descendants only. A working grandchild makes its own parent waiting.
 const subagentTree = `WITH RECURSIVE tree(id,parent,busy,unread) AS (
- SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status='working' OR s.followup_held=1 OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
+ SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status='working' OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
  FROM subagent_states s JOIN threads t ON t.id=s.thread_id
  WHERE s.parent_thread_id=? AND t.archived=0 AND t.kind='subagent' AND t.captain_id IS NULL
  UNION ALL
- SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status='working' OR s.followup_held=1 OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
+ SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status='working' OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
  FROM tree JOIN subagent_states s ON s.parent_thread_id=tree.id JOIN threads t ON t.id=s.thread_id
  WHERE t.archived=0 AND t.kind='subagent' AND t.captain_id IS NULL
 ) `
@@ -62,15 +60,15 @@ func hydrateSubagent(ctx context.Context, db *sqlite.DB, t *protocol.Thread) err
 	rows, err := db.Query(ctx, subagentTree+`SELECT s.path,s.placement,s.prompt,s.base_branch,s.stack_on_thread_id,s.report_at,
  s.started_at,s.rest_state,p.pushed_sha,p.pull_request_json,(SELECT count(*) FROM tree WHERE parent=s.thread_id),
  EXISTS(SELECT 1 FROM tree WHERE busy OR unread),(SELECT status FROM runs WHERE thread_id=s.thread_id ORDER BY ordinal DESC LIMIT 1),
- s.parent_thread_id,(SELECT summary_json FROM subagent_peers WHERE thread_id=s.thread_id),s.deferred_report_at,s.followup_held,
+ s.parent_thread_id,(SELECT summary_json FROM subagent_peers WHERE thread_id=s.thread_id),s.deferred_report_at,
  th.status,th.active_run_id
  FROM subagent_states s JOIN threads th ON th.id=s.thread_id LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, t.ID, t.ID)
 	if err != nil || len(rows.Values) == 0 {
 		return err
 	}
 	r := rows.Values[0]
-	t.Status = protocol.ThreadStatus(asString(r[17]))
-	t.ActiveRunID = asString(r[18])
+	t.Status = protocol.ThreadStatus(asString(r[16]))
+	t.ActiveRunID = asString(r[17])
 	a := &protocol.SubagentSummary{Path: asString(r[0]), Placement: protocol.SubagentPlacement(asString(r[1])), BaseBranch: asString(r[3]),
 		StackOnThreadID: asString(r[4]), ReportAt: asTimePtr(r[5]), Branch: t.Branch, Pushed: asString(r[8]) != "", SubagentCount: asInt(r[10])}
 	if raw := asString(r[9]); raw != "" {
@@ -82,7 +80,7 @@ func hydrateSubagent(ctx context.Context, db *sqlite.DB, t *protocol.Thread) err
 	case r[6] == nil:
 		a.Status = protocol.SubagentStatusDraft
 		a.Prompt = asString(r[2])
-	case t.ActiveRunID != "" || t.Status == protocol.ThreadStatusWorking || asBool(r[16]):
+	case t.ActiveRunID != "" || t.Status == protocol.ThreadStatusWorking:
 		a.Status = protocol.SubagentStatusWorking
 	case asBool(r[11]) || r[15] != nil:
 		a.Status = protocol.SubagentStatusWaiting
@@ -194,7 +192,7 @@ func (s *Store) RecordSubagentPublication(ctx context.Context, id, sha string, p
 // window is observable by a simultaneously finishing parent.
 func subagentRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string, now int64) []sqlite.Statement {
 	if status == protocol.RunStatusInterrupted || status == protocol.RunStatusAborted {
-		return []sqlite.Statement{{SQL: `UPDATE subagent_states SET rest_state='idle',followup_held=0,deferred_report_at=NULL,report_at=NULL,report_status='',report_error='',updated_at=?
+		return []sqlite.Statement{{SQL: `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,report_status='',report_error='',updated_at=?
  WHERE thread_id=? AND started_at IS NOT NULL AND EXISTS(SELECT 1 FROM threads WHERE id=? AND active_run_id='')`, Args: []any{now, threadID, threadID}}}
 	}
 	rest := "done"
@@ -202,7 +200,7 @@ func subagentRunEnd(threadID, runID string, status protocol.RunStatus, errMsg st
 		rest = "idle"
 	}
 	return []sqlite.Statement{
-		{SQL: `UPDATE subagent_states SET rest_state=?,followup_held=0,report_run_id=?,report_status=?,report_error=?,report_released_by_run_id='',report_at=NULL,deferred_report_at=?,updated_at=?
+		{SQL: `UPDATE subagent_states SET rest_state=?,report_run_id=?,report_status=?,report_error=?,report_released_by_run_id='',report_at=NULL,deferred_report_at=?,updated_at=?
  WHERE thread_id=? AND started_at IS NOT NULL AND EXISTS(SELECT 1 FROM threads WHERE id=? AND active_run_id='' AND archived=0 AND captain_id IS NULL)`,
 			Args: []any{rest, runID, string(status), errMsg, now, now, threadID, threadID}},
 		releaseSubagentReport(threadID, runID, now),
@@ -212,7 +210,7 @@ func subagentRunEnd(threadID, runID string, status protocol.RunStatus, errMsg st
 func releaseSubagentReport(id, runID string, now int64) sqlite.Statement {
 	return sqlite.Statement{SQL: subagentTree + `UPDATE subagent_states SET report_at=deferred_report_at,deferred_report_at=NULL,
  report_released_by_run_id=COALESCE(NULLIF(?,''),report_run_id),updated_at=?
- WHERE thread_id=? AND followup_held=0 AND deferred_report_at IS NOT NULL
+ WHERE thread_id=? AND deferred_report_at IS NOT NULL
  AND EXISTS(SELECT 1 FROM threads WHERE id=? AND archived=0 AND active_run_id='' AND status<>'working' AND captain_id IS NULL)
  AND NOT EXISTS(SELECT 1 FROM tree WHERE busy OR unread)`, Args: []any{id, runID, now, id, id}}
 }
@@ -223,16 +221,6 @@ func (s *Store) ReleaseSubagentReport(ctx context.Context, id, runID string) err
 }
 
 func (s *Store) RecoverSubagentReports(ctx context.Context) ([]string, error) {
-	// Release any local steer follow-up holds abandoned by a previous daemon crash.
-	// Mirrored peer holds belong to their remote daemon and reconcile via polling.
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `UPDATE subagent_states SET followup_held=0,
-			rest_state=CASE WHEN report_status='completed' THEN 'done' ELSE 'idle' END,
-			deferred_report_at=COALESCE(deferred_report_at, updated_at)
-			WHERE followup_held=1 AND thread_id NOT IN (SELECT thread_id FROM subagent_peers)`,
-	}}); err != nil {
-		return nil, err
-	}
 	deferred, err := s.readQuery(ctx, `SELECT thread_id FROM subagent_states WHERE deferred_report_at IS NOT NULL ORDER BY length(path) DESC`)
 	if err != nil {
 		return nil, err

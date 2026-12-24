@@ -292,7 +292,7 @@ func TestSubagentRolePrompt(t *testing.T) {
 	}
 }
 
-func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
+func TestSubagentBusyInputQueuesAndStopTeardownDoesNotRestart(t *testing.T) {
 	ctx := t.Context()
 	noAck := false
 	adapter := provider.NewMockAdapter(provider.MockTurnScript{
@@ -315,7 +315,6 @@ func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := sharedChild(t, e, root.ID)
-	// Start child on the mock adapter and steer it so turn end arms a held follow-up.
 	d, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.Thread.ID, Title: "Child", Prompt: "inspect", ProviderID: provider.MockDriverID})
 	if err != nil {
 		t.Fatal(err)
@@ -326,33 +325,45 @@ func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
 	}
 	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, child.Thread.ID) == "Initial reply." }, "child did not stream")
 	as := sessionFor(t, e, child.Thread.ID)
-	steerAndAwaitWrite(t, ctx, e, as, child.Thread.ID, "adjust")
-	e.handleProviderEvent(ctx, as, turnEndEvent(nil))
-	if !e.followUpPending(child.Thread.ID) {
-		t.Fatal("expected held follow-up on child")
+
+	// Busy managed subagents queue messages/notifications instead of steering in-flight.
+	res, err := e.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: child.Thread.ID, Text: "adjust"})
+	if err != nil || res.Queued == nil || res.Queued.Text != "adjust" {
+		t.Fatalf("busy subagent steer should queue: res=%+v err=%v", res, err)
 	}
-	// Parent completes while child holds follow-up -> parent must defer.
+	if _, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: child.Thread.ID, Summary: "note", WakePrompt: "note", Delivery: "steer"}); err != nil {
+		t.Fatalf("busy subagent steer notification: %v", err)
+	}
+	if pending := as.ctrl.PendingSteers(); len(pending) != 0 {
+		t.Fatalf("managed subagent accepted in-flight steer: %+v", pending)
+	}
+
+	// Parent completes while child is working -> parent defers.
 	settleSubagent(t, e, parent, protocol.RunStatusCompleted)
 	ps, _ := st.GetSubagentState(ctx, parent.Thread.ID)
 	if ps.DeferredReportAt == nil || ps.ReportAt != nil {
-		t.Fatalf("parent did not defer while child held follow-up: %+v", ps)
+		t.Fatalf("parent did not defer while child was working: %+v", ps)
 	}
-	// Explicit StopThread (with Teardown=true) discards child's held report, moves the held steer
-	// to the pending queue without starting a second run, and releases parent's deferred report (S18/S23).
+
+	// StopThread with Teardown=true terminates child cleanly without starting a second run,
+	// leaves queued items preserved in queued_messages, and releases parent's deferred report.
 	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID, Teardown: true}); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 3*time.Second, func() bool { return !e.hasLiveSession(child.Thread.ID) }, "child session did not exit after teardown")
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-as.pumpDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("child session pump did not exit after teardown")
+	}
 	cs, _ := st.GetSubagentState(ctx, child.Thread.ID)
-	if cs.FollowUpHeld || cs.ReportAt != nil || cs.DeferredReportAt != nil || cs.RestState != protocol.SubagentStatusIdle {
-		t.Fatalf("held report not discarded on stop: %+v", cs)
+	if cs.ReportAt != nil || cs.DeferredReportAt != nil || cs.RestState != protocol.SubagentStatusIdle {
+		t.Fatalf("stopped child produced report: %+v", cs)
 	}
 	if runs, err := st.ListRuns(ctx, child.Thread.ID); err != nil || len(runs) != 1 {
-		t.Fatalf("teardown redispatched a second run after stop: runs=%+v err=%v", runs, err)
+		t.Fatalf("teardown started extra run after stop: runs=%+v err=%v", runs, err)
 	}
-	if queued, err := st.ListQueuedMessages(ctx, child.Thread.ID); err != nil || len(queued) != 1 || queued[0].Text != "adjust" {
-		t.Fatalf("canceled held steer not moved to pending queue: %+v err=%v", queued, err)
+	if queued, err := st.ListQueuedMessages(ctx, child.Thread.ID); err != nil || len(queued) != 2 || queued[0].Text != "adjust" {
+		t.Fatalf("queued items not preserved on stop: %+v err=%v", queued, err)
 	}
 	if pending, _ := st.PendingSubagentReports(ctx, parent.Thread.ID); len(pending) != 0 {
 		t.Fatalf("stopped child woke parent: %+v", pending)
@@ -362,7 +373,7 @@ func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
 		t.Fatalf("parent deferred report not released after child stop: %+v", ps)
 	}
 
-	// Crew threads preserve completed run-end notifications on StopThread during a held follow-up (S24).
+	// Crew threads retain in-flight steering and completed run-end notifications on StopThread.
 	capTh, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Cap", ProviderID: provider.MockDriverID})
 	if err != nil {
 		t.Fatal(err)

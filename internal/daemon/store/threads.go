@@ -1550,18 +1550,6 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 
 // UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
 func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
-	return s.updateRunStatus(ctx, id, status, providerSessionID, errMsg, usage, completedAt, false)
-}
-
-// UpdateRunStatusHoldSubagentReport updates a run to its provisional terminal
-// state while a steer follow-up turn is armed, holding subagent report
-// publication (followup_held=1, deferred_report_at NULL, report_at NULL) until
-// the follow-up reopens, expires, or is stopped.
-func (s *Store) UpdateRunStatusHoldSubagentReport(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
-	return s.updateRunStatus(ctx, id, status, providerSessionID, errMsg, usage, completedAt, true)
-}
-
-func (s *Store) updateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time, holdSubagentReport bool) error {
 	usageJSON, err := marshalOptionalJSON(usage)
 	if err != nil {
 		return err
@@ -1614,109 +1602,10 @@ func (s *Store) updateRunStatus(ctx context.Context, id string, status protocol.
 				Args: []any{id, string(thrStatus), id, nowNS, threadID},
 			})
 			if managed {
-				if holdSubagentReport && status != protocol.RunStatusInterrupted && status != protocol.RunStatusAborted {
-					// Hold follow-up state distinctly from descendant deferral so
-					// stopping a descendant cannot release a provisional report,
-					// while subagentTree still counts this child as busy.
-					stmts = append(stmts, sqlite.Statement{
-						SQL: `UPDATE subagent_states
-							SET rest_state='idle', followup_held=1, report_run_id=?, report_status=?, report_error=?,
-							    report_released_by_run_id='', report_at=NULL, deferred_report_at=NULL, updated_at=?
-							WHERE thread_id=? AND started_at IS NOT NULL
-							AND EXISTS(SELECT 1 FROM threads WHERE id=? AND active_run_id='' AND archived=0 AND captain_id IS NULL)`,
-						Args: []any{id, string(status), errMsg, nowNS, threadID, threadID},
-					})
-				} else {
-					stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
-				}
+				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
 			}
 		}
 
-		_, err = writer.Transaction(ctx, stmts)
-		return err
-	})
-}
-
-// FinalizeHeldSubagentReport publishes a subagent report held for a steer
-// follow-up once that follow-up window expires without reopening.
-func (s *Store) FinalizeHeldSubagentReport(ctx context.Context, threadID, runID string, status protocol.RunStatus, errMsg string) error {
-	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT status FROM runs WHERE id = ? AND thread_id = ?`, runID, threadID)
-		if err != nil || len(rows.Values) == 0 {
-			return err
-		}
-		cur := protocol.RunStatus(asString(rows.Values[0][0]))
-		if cur == protocol.RunStatusRunning || cur == protocol.RunStatusInterrupted || cur == protocol.RunStatusAborted {
-			return nil
-		}
-		held, err := writer.Query(ctx, `SELECT 1 FROM subagent_states WHERE thread_id=? AND report_run_id=? AND followup_held=1`, threadID, runID)
-		if err != nil || len(held.Values) == 0 {
-			return err
-		}
-		_, err = writer.Transaction(ctx, subagentRunEnd(threadID, runID, status, errMsg, nowUTC().UnixNano()))
-		return err
-	})
-}
-
-// DiscardHeldSubagentReport clears a held follow-up report without publishing
-// when the thread is explicitly stopped before the follow-up opens.
-func (s *Store) DiscardHeldSubagentReport(ctx context.Context, threadID, runID string) error {
-	nowNS := nowUTC().UnixNano()
-	_, err := s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL: `UPDATE subagent_states
-				SET rest_state='idle', followup_held=0, deferred_report_at=NULL, report_at=NULL,
-				    report_status='', report_error='', report_released_by_run_id='', updated_at=?
-				WHERE thread_id=? AND report_run_id=? AND followup_held=1`,
-			Args: []any{nowNS, threadID, runID},
-		},
-	})
-	return err
-}
-
-// ReopenRunForFollowUp atomically transitions a completed run back to running,
-// restores the thread's working/active_run_id state, and clears any held
-// subagent follow-up flag in one transaction (zero inactive gap for peer polls)
-// while preserving protection against late callbacks after stop.
-func (s *Store) ReopenRunForFollowUp(ctx context.Context, id, providerSessionID string) error {
-	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, status,
-			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id) FROM runs WHERE id = ?`, id)
-		if err != nil {
-			return err
-		}
-		if len(rows.Values) == 0 {
-			return ErrNotFound
-		}
-		threadID := asString(rows.Values[0][0])
-		curStatus := protocol.RunStatus(asString(rows.Values[0][2]))
-		managed := asBool(rows.Values[0][3])
-		if curStatus == protocol.RunStatusInterrupted || curStatus == protocol.RunStatusAborted {
-			return nil
-		}
-		if providerSessionID == "" {
-			providerSessionID = asString(rows.Values[0][1])
-		}
-		now := nowUTC().UnixNano()
-		stmts := []sqlite.Statement{
-			{
-				SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = '', completed_at = NULL WHERE id = ?`,
-				Args: []any{string(protocol.RunStatusRunning), providerSessionID, id},
-			},
-			{
-				SQL:  `UPDATE threads SET status = ?, active_run_id = ?, needs_attention = 0, updated_at = ? WHERE id = ?`,
-				Args: []any{string(protocol.ThreadStatusWorking), id, now, threadID},
-			},
-		}
-		if managed {
-			stmts = append(stmts, sqlite.Statement{
-				SQL: `UPDATE subagent_states
-					SET rest_state='idle', followup_held=0, deferred_report_at=NULL, report_at=NULL,
-					    report_status='', report_error='', report_released_by_run_id='', updated_at=?
-					WHERE thread_id=? AND report_run_id=?`,
-				Args: []any{now, threadID, id},
-			})
-		}
 		_, err = writer.Transaction(ctx, stmts)
 		return err
 	})
@@ -1739,7 +1628,7 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 			Args: []any{string(protocol.RunStatusAborted), reason, nowNS},
 		},
 		{
-			SQL:  `UPDATE subagent_states SET rest_state='idle',followup_held=0,deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status='aborted' AND completed_at=?)`,
+			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status='aborted' AND completed_at=?)`,
 			Args: []any{nowNS, nowNS},
 		},
 		{

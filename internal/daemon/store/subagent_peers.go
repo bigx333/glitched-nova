@@ -69,7 +69,7 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 	if err != nil {
 		return false, err
 	}
-	active := a.Status == protocol.SubagentStatusWorking || a.Status == protocol.SubagentStatusWaiting || d.DeferredReportAt != nil || d.FollowUpHeld
+	active := a.Status == protocol.SubagentStatusWorking || a.Status == protocol.SubagentStatusWaiting || d.DeferredReportAt != nil
 	now := nowUTC().UnixNano()
 	deactivated := false
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
@@ -81,8 +81,8 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 		stmts := []sqlite.Statement{
 			{SQL: `UPDATE threads SET status=?,active_run_id=?,permission_mode=?,branch=?,updated_at=? WHERE id=?`,
 				Args: []any{string(t.Status), t.ActiveRunID, string(t.PermissionMode), t.Branch, now, t.ID}},
-			{SQL: `UPDATE subagent_states SET placement=?,started_at=?,base_branch=?,stack_on_thread_id=?,rest_state=?,followup_held=?,updated_at=? WHERE thread_id=?`,
-				Args: []any{string(a.Placement), nullTime(d.StartedAt), a.BaseBranch, a.StackOnThreadID, string(d.RestState), boolToInt(d.FollowUpHeld), now, t.ID}},
+			{SQL: `UPDATE subagent_states SET placement=?,started_at=?,base_branch=?,stack_on_thread_id=?,rest_state=?,updated_at=? WHERE thread_id=?`,
+				Args: []any{string(a.Placement), nullTime(d.StartedAt), a.BaseBranch, a.StackOnThreadID, string(d.RestState), now, t.ID}},
 		}
 		if d.ReportAt != nil {
 			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE subagent_states SET report_at=?,report_run_id=?,report_released_by_run_id=?,report_status=?,report_error=?

@@ -244,6 +244,7 @@ type activeSession struct {
 	activeMessageID  string
 	activeTurnID     string
 	isolatedWorktree bool
+	managedSubagent  bool
 	settling         bool
 	turnOrdinal     int
 	assistantText    strings.Builder
@@ -1012,6 +1013,12 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 	}
 
 	if e.threadBusy(thread) {
+		// Managed subagents run atomic turns with durable reports, so busy
+		// input queues cleanly instead of steering in-flight or reopening a
+		// settled run across a provider follow-up window.
+		if thread.Subagent != nil && delivery != "interrupt" {
+			delivery = "queue"
+		}
 		switch delivery {
 		case "queue":
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
@@ -1043,7 +1050,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 		return false
 	}
 	as.mu.Lock()
-	live := !as.closed && as.session != nil
+	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
 	if !live {
@@ -1436,11 +1443,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.cancelSubagentWake(p.ThreadID)
-	if target.Subagent != nil {
-		e.cancelSubagentFollowUp(ctx, p.ThreadID, p.Teardown)
-	} else {
-		e.finishThreadFollowUp(p.ThreadID)
-	}
+	e.finishThreadFollowUp(p.ThreadID)
 
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
 
@@ -3061,6 +3064,7 @@ func (e *Engine) ensureSession(
 		permissionMode:    perm,
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
+		managedSubagent:   thread.Subagent != nil,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
@@ -3855,9 +3859,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		// Settling until the run's end is published, so an interrupt waiting
 		// on this turn doesn't start the next one before it.
-		if outcome == "interrupted" || outcome == "aborted" {
-			fu.stopped = true
-		}
 		as.settling = true
 		as.mu.Unlock()
 		// An interrupted follow-up turn was stopped for input that starts a
@@ -4101,11 +4102,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			thread = updated
 		}
 	}
-	if fu != nil {
-		_ = e.store.UpdateRunStatusHoldSubagentReport(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
-	} else {
-		_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
-	}
+	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 	if !superseded {
 		_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
@@ -4251,16 +4248,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	if fu != nil {
 		finish := func(drain bool) {
 			ctx := context.Background()
-			as.mu.Lock()
-			stopped := fu.stopped
-			as.mu.Unlock()
-			effectiveStatus := runStatus
-			if stopped && thread.Subagent != nil {
-				effectiveStatus = protocol.RunStatusInterrupted
-				_ = e.store.DiscardHeldSubagentReport(ctx, as.threadID, runID)
-			} else {
-				_ = e.store.FinalizeHeldSubagentReport(ctx, as.threadID, runID, runStatus, errMsg)
-			}
 			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 				ThreadID: as.threadID,
 				Events: []store.EventInput{
@@ -4272,17 +4259,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 				}
 				e.hub.PublishDelta(runEndDelta)
 			})
-			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
-				thread = th
-				if th.Subagent != nil {
-					e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{
-						ProjectID: th.ProjectID,
-						ThreadID:  as.threadID,
-						RunID:     runID,
-					})
-				}
-			}
-			e.finishSettledRun(ctx, as, thread, runID, effectiveStatus, errMsg, needsAttention, drain, func() {
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, func() {
 				as.mu.Lock()
 				dequeued := fu.dequeued
 				as.mu.Unlock()

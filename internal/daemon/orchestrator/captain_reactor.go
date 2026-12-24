@@ -236,6 +236,9 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 		if len(projections) > 0 {
 			return AgentNotificationResult{}, nil
 		}
+		if target.Subagent != nil && delivery != "interrupt" {
+			delivery = "queue"
+		}
 		switch delivery {
 		case "queue":
 			saved, serr := e.persistNotificationTurnItem(ctx, target, item)
@@ -352,6 +355,9 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
 	if e.threadBusy(target) {
+		if target.Subagent != nil && delivery != "interrupt" {
+			delivery = "queue"
+		}
 		switch delivery {
 		case "queue":
 			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)

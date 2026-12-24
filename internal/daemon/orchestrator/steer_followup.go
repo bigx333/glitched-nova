@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
-	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/protocol"
 )
@@ -52,9 +51,6 @@ type followUpTurn struct {
 	// drainOnFinish is set by a taker that wants the queue drained but found
 	// no finish yet; the settle still attaching it then drains.
 	drainOnFinish bool
-	// stopped is set when an explicit stop or interrupted follow-up cancels
-	// the hold so finish discards held subagent reports instead of publishing.
-	stopped bool
 	// dequeued, when set, closes once finish's queue drain has taken the
 	// next queued message, or right away when finish does not drain.
 	dequeued chan struct{}
@@ -225,58 +221,6 @@ func (e *Engine) finishThreadFollowUp(threadID string) {
 	e.sessionsMu.Unlock()
 	if as != nil {
 		e.finishFollowUp(as, false)
-	}
-}
-
-// cancelSubagentFollowUp stops a managed subagent's held follow-up without
-// publishing any provisional report and moves canceled held steers (and any
-// remaining ledgered steers on teardown) into the pending queue so session exit
-// cannot redispatch them into a new run after Stop.
-func (e *Engine) cancelSubagentFollowUp(ctx context.Context, threadID string, teardown bool) {
-	e.sessionsMu.Lock()
-	as := e.sessions[threadID]
-	e.sessionsMu.Unlock()
-	if as == nil {
-		return
-	}
-	as.mu.Lock()
-	as.lastSettledRunID = ""
-	as.inferredSteerRunID = ""
-	as.inferredSteerIDs = nil
-	fu := takeFollowUpLocked(as)
-	ctrl := as.ctrl
-	var steerIDs []string
-	if fu != nil {
-		fu.stopped = true
-		if fu.steerID != "" {
-			steerIDs = append(steerIDs, fu.steerID)
-		}
-		steerIDs = append(steerIDs, fu.extraSteers...)
-	}
-	as.mu.Unlock()
-	if ctrl != nil {
-		var canceled []provider.RoutedSteer
-		if teardown {
-			canceled = ctrl.DrainSteers()
-		} else {
-			for _, id := range steerIDs {
-				if st, ok := ctrl.AckSteer(id); ok {
-					canceled = append(canceled, st)
-				}
-			}
-		}
-		for _, st := range canceled {
-			var attIDs []string
-			for _, a := range st.Attachments {
-				attIDs = append(attIDs, a.ID)
-			}
-			mode := steerQueueMode(as.takeLedgerNotification(st.ID))
-			e.clearSteerMessage(ctx, st.ID)
-			_ = e.enqueueSteerRedispatch(context.WithoutCancel(ctx), threadID, st.ID, st.Text, attIDs, mode)
-		}
-	}
-	if fu != nil && fu.finish != nil {
-		fu.finish(false)
 	}
 }
 
@@ -572,7 +516,8 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(as.threadID)
-	_ = e.store.ReopenRunForFollowUp(ctx, runID, providerSessionID)
+	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
 
 	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)
