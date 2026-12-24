@@ -241,11 +241,13 @@ type ThreadLayout struct {
 	ExpandedPaneID string    `json:"expandedPaneId,omitempty"`
 
 	// HiddenSide is the side panel while it is hidden: out of view, but still
-	// open, so its shells and pages keep running. SideRatio is the chat's share
-	// of the width beside it when it was last hidden (0 if unknown).
+	// open, so its shells and pages keep running. It is the whole split tree,
+	// with an empty hiddenChatSlot leaf where the pane left in view goes back.
 	HiddenSide *TileNode `json:"hiddenSide,omitempty"`
-	SideRatio  float32   `json:"sideRatio,omitempty"`
 }
+
+// hiddenChatSlot is the ID of the leaf holding the chat's place in HiddenSide.
+const hiddenChatSlot = "hidden-chat-slot"
 
 // ChatLeaf returns the pane holding the thread's Chat tab, or nil. Chat is the
 // thread's fixed pane; every other pane makes up the side panel.
@@ -533,6 +535,9 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 	// Leaf is now empty: collapse it out of the tree.
 	if hidden {
 		l.HiddenSide = removeEmptyLeaf(l.HiddenSide, leafID)
+		if l.HiddenSide.ID == hiddenChatSlot {
+			l.HiddenSide = nil
+		}
 		s.Touch(DomainTiles)
 		return true
 	}
@@ -728,17 +733,11 @@ func (s *AppState) ToggleRightPane(threadID string) {
 			s.Touch(DomainTiles)
 			return
 		}
-		if l.Root.Axis == AxisRow && l.Root.First == chat {
-			l.SideRatio = l.Root.Ratio
-		}
-		side := removedLeaf(l.Root, chat.ID)
 		// Panes split off the chat while the panel was hidden join it.
 		if l.HiddenSide != nil {
-			joined := &TileNode{ID: s.nextID("split"), IsSplit: true, Axis: AxisCol, First: side, Second: l.HiddenSide}
-			joined.SetRatio(0.5)
-			side = joined
+			l.Root = replaceNode(l.HiddenSide, hiddenChatSlot, l.Root)
 		}
-		l.HiddenSide = side
+		l.HiddenSide = replaceNode(l.Root, chat.ID, &TileNode{ID: hiddenChatSlot})
 		l.Root = chat
 		l.ActivePaneID = chat.ID
 		l.ExpandedPaneID = ""
@@ -746,51 +745,47 @@ func (s *AppState) ToggleRightPane(threadID string) {
 		return
 	}
 
-	side := l.HiddenSide
-	// With no panel to bring back, tools docked into the chat's own tab strip
-	// move out to a new one.
-	var docked []PaneTab
-	if side == nil && l.ChatLeaf() != nil {
-		for _, tab := range chat.Tabs {
-			if tab.Kind != PaneChat {
-				docked = append(docked, tab)
-			}
+	if l.HiddenSide == nil {
+		l.HiddenSide = &TileNode{
+			ID:       s.nextID("split"),
+			IsSplit:  true,
+			Axis:     AxisRow,
+			Ratio:    0.55,
+			RatioPct: 55,
+			First:    &TileNode{ID: hiddenChatSlot},
+			Second:   s.newSidePane(chat),
 		}
 	}
-	if len(docked) > 0 {
-		chat.Tabs = slices.DeleteFunc(slices.Clone(chat.Tabs), func(tab PaneTab) bool { return tab.Kind != PaneChat })
-		active := docked[0].ID
-		if slices.ContainsFunc(docked, func(tab PaneTab) bool { return tab.ID == chat.ActiveTabID }) {
-			active = chat.ActiveTabID
+	l.Root = replaceNode(l.HiddenSide, hiddenChatSlot, l.Root)
+	l.HiddenSide = nil
+	l.ActivePaneID = removedLeaf(l.Root, chat.ID).FirstLeaf().ID
+	l.ExpandedPaneID = ""
+	s.Touch(DomainTiles)
+}
+
+// newSidePane makes the pane of a new side panel: the tools docked into the
+// chat's own tab strip, moved out of it, or else the default ones.
+func (s *AppState) newSidePane(chat *TileNode) *TileNode {
+	var own, docked []PaneTab
+	for _, tab := range chat.Tabs {
+		if tab.Kind == PaneChat {
+			own = append(own, tab)
+		} else {
+			docked = append(docked, tab)
 		}
-		chat.ActiveTabID = chat.Tabs[0].ID
-		side = &TileNode{ID: s.nextID("pane"), Tabs: docked, ActiveTabID: active}
 	}
-	if side == nil {
-		tabs := []PaneTab{
+	if len(own) == 0 || len(docked) == 0 {
+		docked = []PaneTab{
 			{ID: s.nextID("pane-tab"), Kind: PaneOverview, Title: "Overview", Icon: "square.grid.2x2", Closable: true},
 			{ID: s.nextID("pane-tab"), Kind: PaneDiffs, Title: "Diffs", Icon: "doc.on.doc", Closable: true},
 			{ID: s.nextID("pane-tab"), Kind: PaneFiles, Title: "Files", Icon: "folder", Closable: true},
 		}
-		side = &TileNode{ID: s.nextID("pane"), Tabs: tabs, ActiveTabID: tabs[0].ID}
+		return &TileNode{ID: s.nextID("pane"), Tabs: docked, ActiveTabID: docked[0].ID}
 	}
-	root := &TileNode{
-		ID:      s.nextID("split"),
-		IsSplit: true,
-		Axis:    AxisRow,
-		First:   l.Root,
-		Second:  side,
-	}
-	ratio := l.SideRatio
-	if ratio == 0 {
-		ratio = 0.55
-	}
-	root.SetRatio(ratio)
-	l.Root = root
-	l.HiddenSide = nil
-	l.ActivePaneID = side.FirstLeaf().ID
-	l.ExpandedPaneID = ""
-	s.Touch(DomainTiles)
+	side := &TileNode{ID: s.nextID("pane"), Tabs: docked, ActiveTabID: chat.ActiveTabID}
+	side.ActiveTab() // falls back to the first tab when Chat was active
+	chat.Tabs, chat.ActiveTabID = own, own[0].ID
+	return side
 }
 
 // ToggleExpandPane maximizes a leaf pane to fill the TileSurface, or restores all tiles.

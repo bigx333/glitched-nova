@@ -24,8 +24,11 @@ func TestChatPaneNeverCloses(t *testing.T) {
 func TestToggleRightPaneRestoresPanel(t *testing.T) {
 	st := NewAppState(nil)
 	l := st.LayoutForThread("t1")
-	st.MovePaneTab("t1", "side", "tab-files", "side", DropBottom)
+	// Files goes between Chat and the rest, so Chat's own split is nested.
+	st.MovePaneTab("t1", "side", "tab-files", "main", DropRight)
 	st.SetSplitRatio("t1", l.Root.ID, 0.7)
+	nested := l.Root.First.ID
+	st.SetSplitRatio("t1", nested, 0.6)
 
 	for range 2 {
 		st.ToggleRightPane("t1")
@@ -33,8 +36,8 @@ func TestToggleRightPaneRestoresPanel(t *testing.T) {
 			t.Fatalf("want only chat after one toggle, got %d panes", l.Root.LeafCount())
 		}
 		st.ToggleRightPane("t1")
-		if l.Root.LeafCount() != 3 || l.Root.First != l.ChatLeaf() || l.Root.Ratio != 0.7 {
-			t.Fatalf("panel not restored: panes=%d ratio=%v", l.Root.LeafCount(), l.Root.Ratio)
+		if n := l.Root.FindNode(nested); l.Root.LeafCount() != 3 || l.Root.Ratio != 0.7 || n == nil || n.Ratio != 0.6 || n.First != l.ChatLeaf() {
+			t.Fatalf("panel not restored: panes=%d root=%+v nested=%+v", l.Root.LeafCount(), l.Root, n)
 		}
 	}
 }
