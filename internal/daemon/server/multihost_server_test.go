@@ -376,6 +376,7 @@ func initMultiHostClonedRepos(t *testing.T) (string, string) {
 }
 
 func TestMultiHost_HealthzAuthHeadersAndFailClosedNonLoopback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// 1. Fail-closed: non-loopback address without remote auth MUST fail on Start.
@@ -478,6 +479,7 @@ func TestMultiHost_HealthzAuthHeadersAndFailClosedNonLoopback(t *testing.T) {
 }
 
 func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -936,6 +938,7 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 }
 
 func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -1323,6 +1326,7 @@ func TestSandboxCreateEphemeralFailureCleansUpRemoteAndStore(t *testing.T) {
 }
 
 func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -1903,6 +1907,7 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 }
 
 func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
+	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -2237,6 +2242,7 @@ func TestSandboxCreateStreamsSetupProgress(t *testing.T) {
 }
 
 func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -2472,6 +2478,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 }
 
 func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -2675,6 +2682,7 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 }
 
 func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
+	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -2835,6 +2843,7 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 }
 
 func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -2922,6 +2931,7 @@ func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
 }
 
 func TestServer_PairingModeHealthzAndRevoke(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -3009,6 +3019,7 @@ func TestServer_PairingModeHealthzAndRevoke(t *testing.T) {
 }
 
 func TestPairingRedeemHardening(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

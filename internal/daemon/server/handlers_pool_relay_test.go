@@ -115,6 +115,7 @@ func TestSandboxUsesHubAccountPool(t *testing.T) {
 }
 
 func TestPoolRelayRequiresFullScope(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	srv := startPoolServer(t, ctx, server.Config{})

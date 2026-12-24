@@ -21,6 +21,7 @@ import (
 )
 
 func TestArtifactRPCAndHTTP(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
@@ -96,6 +97,7 @@ func TestArtifactRPCAndHTTP(t *testing.T) {
 }
 
 func TestArtifactAutoCollectionAtTurnEnd(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	mock := provider.NewMockAdapter(provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "art-perm", Kind: protocol.RequestKindPermission, Title: "Verify", ToolName: "bash"}}, TextChunks: []string{"Done"}})
@@ -145,6 +147,7 @@ func TestArtifactAutoCollectionAtTurnEnd(t *testing.T) {
 }
 
 func TestArtifactPRCreationAndUpdate(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	gh := filepath.Join(dir, "gh")
