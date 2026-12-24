@@ -143,9 +143,15 @@ func (s *AppState) DismissPendingLaunch(id string) {
 }
 
 func (s *AppState) sendDismiss(id string) {
-	if backend := s.Backend; backend != nil {
+	if s.Backend != nil {
+		call := s.Backend.Call
+		if b, ok := s.Backend.(interface {
+			PinCall() func(context.Context, string, any, any) error
+		}); ok {
+			call = b.PinCall() // this hub, even if the user switches right away
+		}
 		s.runAsync(launchCallTimeout, func(ctx context.Context) error {
-			return backend.Call(ctx, protocol.MethodLaunchDismiss, protocol.IDParams{ID: id}, nil)
+			return call(ctx, protocol.MethodLaunchDismiss, protocol.IDParams{ID: id}, nil)
 		}, func(error) {})
 	}
 }
