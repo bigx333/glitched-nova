@@ -280,6 +280,13 @@ func TestClaudeSteerStartedAfterResultIsPersisted(t *testing.T) {
 				t.Fatalf("run = %+v (reply in %s), want completed with the reply in it", run, replyRunID)
 			}
 
+			// Hooks run after the event that announces the end.
+			waitUntil(t, 3*time.Second, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return ends >= wantEnds
+			}, "run-end hooks did not run")
+
 			// No extra end: drain what is already published, then check hooks.
 			for drained := false; !drained; {
 				select {
