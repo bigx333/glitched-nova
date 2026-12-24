@@ -51,6 +51,9 @@ type followUpTurn struct {
 	// drainOnFinish is set by a taker that wants the queue drained but found
 	// no finish yet; the settle still attaching it then drains.
 	drainOnFinish bool
+	// stopEpoch is the thread's stop epoch when a provider-started turn was
+	// accepted, carried through both empty and output-producing completions.
+	stopEpoch uint64
 	// dequeued, when set, closes once finish's queue drain has taken the
 	// next queued message, or right away when finish does not drain.
 	dequeued chan struct{}
@@ -171,10 +174,12 @@ const defaultProviderTurnWatchdog = 10 * time.Minute
 // so a turn with no output leaves no run behind. When that turn answers a
 // steer only inferred as answered, it reopens the steer's run instead.
 func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
-	fu := &followUpTurn{started: true}
+	epoch := e.threadStopEpoch(as.threadID)
+	fu := &followUpTurn{started: true, stopEpoch: epoch}
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID
 	}
+	as.runStopEpoch = epoch
 	as.followUp = fu
 	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
 		as.mu.Lock()
@@ -184,7 +189,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 		}
 		takeFollowUpLocked(as)
 		as.mu.Unlock()
-		e.drainAfterProviderTurn(as)
+		e.drainAfterProviderTurn(as, fu.stopEpoch)
 	})
 }
 
@@ -480,6 +485,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	as.activeRunID = runID
 	as.activeMessageID = msg.ID
 	as.activeTurnID = turnID
+	if fu.started {
+		as.runStopEpoch = fu.stopEpoch
+	}
 	as.activeMsgItems = 0
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}

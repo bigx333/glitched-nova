@@ -405,7 +405,8 @@ func TestSubagentBusyInputQueuesAndStopTeardownDoesNotRestart(t *testing.T) {
 
 func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 	ctx := t.Context()
-	// S29: a concurrent clean completion racing StopThread must not promote queued input.
+	// S29/S34: a clean completion paused after persisting `completed`, followed by StopThread
+	// before draining, must leave the queued message untouched (exercising the stop-epoch gate).
 	e, root := subagentFixture(t)
 	child := sharedChild(t, e, root.ID)
 	queuedRes, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: child.Thread.ID, Text: "after stop"})
@@ -413,6 +414,7 @@ func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 		t.Fatalf("queue busy subagent: %+v %v", queuedRes, err)
 	}
 	runEpoch := e.threadStopEpoch(child.Thread.ID)
+	settleSubagent(t, e, child, protocol.RunStatusCompleted)
 	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID, Teardown: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -421,16 +423,37 @@ func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 		drainDone <- drained
 	})
 	if drained := <-drainDone; drained {
-		t.Fatal("clean completion racing StopThread drained queued subagent input")
+		t.Fatal("clean completion paused before StopThread still drained queued subagent input")
 	}
-	if runs, err := e.store.ListRuns(ctx, child.Thread.ID); err != nil || len(runs) != 1 || runs[0].Status != protocol.RunStatusInterrupted {
+	if runs, err := e.store.ListRuns(ctx, child.Thread.ID); err != nil || len(runs) != 1 || runs[0].Status != protocol.RunStatusCompleted {
 		t.Fatalf("unexpected runs after stop race: %+v %v", runs, err)
 	}
 	if queued, err := e.store.ListQueuedMessages(ctx, child.Thread.ID); err != nil || len(queued) != 1 || queued[0].Text != "after stop" {
 		t.Fatalf("queued message lost after stop race: %+v %v", queued, err)
 	}
 
-	// S30: Send now while a managed subagent run is still starting marks the old run interrupted.
+	// S32: after Stop leaves a session alive, a new provider-started turn captures the post-stop
+	// epoch and carries it through completion so input queued behind it still drains.
+	as := &activeSession{threadID: child.Thread.ID, managedSubagent: true, runStopEpoch: runEpoch}
+	as.mu.Lock()
+	e.armProviderTurnLocked(as, time.Now())
+	postStopEpoch := as.followUp.stopEpoch
+	if as.followUp.timer != nil {
+		as.followUp.timer.Stop()
+	}
+	as.followUp = nil
+	as.mu.Unlock()
+	if postStopEpoch == runEpoch {
+		t.Fatalf("provider-started turn inherited stale stop epoch %d", postStopEpoch)
+	}
+	e.drainAfterProviderTurn(as, postStopEpoch)
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, err := e.store.ListRuns(ctx, child.Thread.ID)
+		return err == nil && len(runs) == 2
+	}, "post-stop provider-started turn did not drain queued input")
+
+	// S30/S33: Send now while a managed subagent run is still starting marks the old run interrupted,
+	// and a late startup failure for the superseded run does not insert an error message or fail it.
 	cold := sharedChild(t, e, root.ID)
 	q, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: cold.Thread.ID, Text: "replace starting"})
 	if err != nil || q.Queued == nil {
@@ -447,5 +470,18 @@ func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 	newRun, err := e.store.GetRun(ctx, replaced.Run.ID)
 	if err != nil || newRun.Status != protocol.RunStatusStarting {
 		t.Fatalf("replacement run = (%+v, %v), want starting", newRun, err)
+	}
+	e.failRunImmediately(ctx, cold.Thread, cold.RunID, "late provider start failure")
+	if oldRunAfter, err := e.store.GetRun(ctx, cold.RunID); err != nil || oldRunAfter.Status != protocol.RunStatusInterrupted {
+		t.Fatalf("late startup failure mutated superseded run: %+v %v", oldRunAfter, err)
+	}
+	msgs, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: cold.Thread.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs.Messages {
+		if m.RunID == cold.RunID && m.Role == protocol.RoleAssistant && m.Status == "error" {
+			t.Fatalf("late startup failure added error assistant message for superseded run: %+v", m)
+		}
 	}
 }

@@ -3891,7 +3891,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			// input that starts its own turn, and a failed one must not
 			// dispatch more input on its own.
 			if fu != nil && drain && (outcome == "settled" || outcome == "completed" || outcome == "") {
-				e.drainAfterProviderTurn(as)
+				e.drainAfterProviderTurn(as, fu.stopEpoch)
 			}
 			return
 		}
@@ -4456,10 +4456,9 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 // drainAfterProviderTurn drains the queue after a provider-started turn ended
 // without opening a run: input queued while it held the thread would
 // otherwise wait for an unrelated turn.
-func (e *Engine) drainAfterProviderTurn(as *activeSession) {
+func (e *Engine) drainAfterProviderTurn(as *activeSession, runStopEpoch uint64) {
 	as.mu.Lock()
 	closed := as.closed
-	runStopEpoch := as.runStopEpoch
 	managedSubagent := as.managedSubagent
 	as.mu.Unlock()
 	if closed || e.closed.Load() {
@@ -4995,8 +4994,21 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 		}
 	}
 
-	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
-	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
+	if thread.Subagent != nil {
+		unlock := e.threadLocks.Lock(thread.ID)
+		fresh, err := e.store.GetThread(ctx, thread.ID)
+		if err != nil || fresh.Archived || fresh.ActiveRunID != runID {
+			unlock()
+			return
+		}
+		thread = fresh
+		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
+		unlock()
+	} else {
+		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
+	}
 	e.syncKeepAwake()
 
 	errMsgID, errText, hintOp := e.ensureRunErrorMessage(ctx, thread.ID, thread.ModelID, runID, errMsg, now)
