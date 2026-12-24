@@ -6,6 +6,8 @@
 #
 # Default outdir: /tmp/nova-ui-gallery/<git short sha>[-dirty].
 # NOVA_UI_GALLERY_ONLY=<substring> renders only matching scenes.
+# NOVA_UI_GALLERY_JOBS=<n> sets the number of render processes (default: half
+# the CPUs, at most 8).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -25,7 +27,32 @@ mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd -P)"
 rm -f "${OUT_DIR}"/*.png
 
-NOVA_UI_GALLERY="${OUT_DIR}" go test ./cmd/nova/ -run '^TestUIGallery$' -count=1
+CPUS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+JOBS=$((CPUS / 2))
+((JOBS < 1)) && JOBS=1
+((JOBS > 8)) && JOBS=8
+JOBS="${NOVA_UI_GALLERY_JOBS:-${JOBS}}"
+[[ "${JOBS}" =~ ^[1-9][0-9]*$ ]] || { echo "ui-gallery: NOVA_UI_GALLERY_JOBS must be a positive number" >&2; exit 2; }
+
+# Compile once, then render in separate processes: Testers share one signal
+# graph per process, so scenes cannot overlap inside one.
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+go test -c -o "${WORK_DIR}/gallery.test" ./cmd/nova/
+pids=()
+for ((i = 0; i < JOBS; i++)); do
+  (
+    cd cmd/nova
+    NOVA_UI_GALLERY="${OUT_DIR}" NOVA_UI_GALLERY_SHARD="${i}/${JOBS}" \
+      exec "${WORK_DIR}/gallery.test" -test.run '^TestUIGallery$' -test.count=1 -test.timeout=10m
+  ) >"${WORK_DIR}/${i}.log" 2>&1 &
+  pids+=("$!")
+done
+failed=0
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || { failed=1; cat "${WORK_DIR}/${i}.log" >&2; }
+done
+((failed == 0)) || exit 1
 
 {
   cat <<'HTML'

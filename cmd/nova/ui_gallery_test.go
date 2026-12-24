@@ -193,7 +193,8 @@ func kitchenSinkScene() galleryScene {
 
 // TestUIGallery renders every scene in dark and light to
 // $NOVA_UI_GALLERY/<nn>-<scene>-<dark|light>.png. Run it through
-// scripts/ui-gallery.sh.
+// scripts/ui-gallery.sh, which renders in several processes:
+// NOVA_UI_GALLERY_SHARD=<i>/<n> renders every nth image, starting at the ith.
 func TestUIGallery(t *testing.T) {
 	outDir := os.Getenv(galleryEnv)
 	if outDir == "" {
@@ -206,12 +207,24 @@ func TestUIGallery(t *testing.T) {
 	// depend on the machine's zone.
 	time.Local = time.UTC
 
+	shard, shards := 0, 1
+	if v := os.Getenv(galleryEnv + "_SHARD"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d/%d", &shard, &shards); err != nil || shards < 1 || shard < 0 || shard >= shards {
+			t.Fatalf("%s_SHARD=%q, want <i>/<n> with 0 <= i < n", galleryEnv, v)
+		}
+	}
+
 	only := os.Getenv(galleryEnv + "_ONLY")
+	image := 0
 	for i, sc := range galleryScenes() {
 		if only != "" && !strings.Contains(sc.name, only) {
 			continue
 		}
 		for _, mode := range []string{"dark", "light"} {
+			image++
+			if (image-1)%shards != shard {
+				continue
+			}
 			name := fmt.Sprintf("%02d-%s-%s.png", i+1, sc.name, mode)
 			t.Run(strings.TrimSuffix(name, ".png"), func(t *testing.T) {
 				g := newGallery(t, sc, mode == "dark")
