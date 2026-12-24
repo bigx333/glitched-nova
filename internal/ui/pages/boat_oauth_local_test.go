@@ -6,9 +6,34 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
+
+func TestBoatDelayedClientStatusRespectsEmailEdits(t *testing.T) {
+	ss := newSettingsPageState()
+	ss.BoatOAuthEmail.Set("previous@boat.test")
+	configured := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		ss.renderBoatEmail(state.NewAppState(nil), nil, configured, func() {}, func() {})
+	}, 432, 400)
+	tt.Frame()
+	configured.Set(true)
+	tt.Frame()
+	if !tt.HasText("Continue in browser") {
+		t.Fatal("a prefilled address must not override the hub's browser sign-in")
+	}
+	configured.Set(false)
+	tt.Frame()
+	tt.Type("x")
+	configured.Set(true)
+	tt.Frame()
+	if !tt.HasText("Get code") {
+		t.Fatal("a late status response must not replace an email being edited")
+	}
+}
 
 func TestBoatLocalOAuthListenerPinsClientAndRejectsHubSwitch(t *testing.T) {
 	// 1. Hub switch with same mutable backend wrapper (mirrors cmd/nova clientBackend.SetClient):

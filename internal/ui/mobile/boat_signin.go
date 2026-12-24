@@ -33,13 +33,15 @@ func (s *Shell) syncBoatSignIn(st *state.AppState) {
 		s.boatAuthEmailSig.Set("")
 		return
 	}
-	if s.boatChallenge.Peek() == nil {
-		return
-	}
 	if bp := findBoatSandboxProvider(st); bp != nil {
 		if bp.Credentials.Configured {
-			s.endBoatSignIn("")
 			s.boatAuthOpen.Set(false)
+		}
+		if s.boatChallenge.Peek() == nil {
+			return
+		}
+		if bp.Credentials.Configured {
+			s.endBoatSignIn("")
 			ident := nonEmpty(bp.Credentials.MaskedHint, nonEmpty(bp.Credentials.AccountEmail, bp.Credentials.AccountLogin))
 			st.PushToast(state.ToastSuccess, "Connected to boat.dev", ident)
 		} else if message := boatauth.FlowError(bp.Credentials, s.boatAuthServerFlowID); message != "" {

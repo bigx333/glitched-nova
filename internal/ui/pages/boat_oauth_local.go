@@ -249,6 +249,16 @@ func startBoatLocalOAuthListener(
 	go func() {
 		<-flowCtx.Done()
 		l.stop()
+		l.mu.Lock()
+		handled := l.handled
+		l.mu.Unlock()
+		if flowCtx.Err() == context.DeadlineExceeded && !handled {
+			st.Dispatch(func() {
+				if st.HubEpoch() == startEpoch && ss.boatOAuthFlowID == flowID {
+					ss.endBoatSignIn("Boat sign-in expired. Start again to open a new link.")
+				}
+			})
+		}
 	}()
 
 	return redirectURI, l, nil

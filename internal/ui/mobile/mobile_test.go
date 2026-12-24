@@ -3802,6 +3802,19 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 		t.Fatal("expected Boat auth form expanded")
 	}
 
+	// Provider hydration can finish after the sheet opens.
+	st.SandboxProviders[0].Credentials.Configured = true
+	st.Touch(state.DomainData)
+	tt.Advance(400 * time.Millisecond)
+	if sh.boatAuthOpen.Peek() {
+		t.Fatal("an existing connection should dismiss the email sheet")
+	}
+	st.SandboxProviders[0].Credentials.Configured = false
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tapByLabel(t, tt, "Connect boat.dev")
+	tt.Advance(400 * time.Millisecond)
+
 	emailNode, ok := tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
 	if !ok {
 		t.Fatalf("expected Boat.dev email TextField; access=%+v", tt.AccessAll())

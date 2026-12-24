@@ -162,7 +162,7 @@ func boatError(message func() string) {
 }
 
 func (ss *settingsPageState) renderBoatEmail(st *state.AppState, draft *sandboxCredDraft, configured *ui.Signal[bool], advanced, closeDialog func()) {
-	useEmail := ui.NewSignal(!configured.Peek() && ss.BoatOAuthEmail.Peek() != "")
+	useEmail := ui.NewSignal(false)
 	browser := func() bool {
 		return configured.Get() && !useEmail.Get()
 	}
