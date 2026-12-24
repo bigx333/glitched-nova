@@ -177,17 +177,17 @@ func (s *Server) registerOrchestrationTools() {
 			"baseBranch":      strSchema("Alias for base_branch."),
 		}
 	}
-	s.registerTool("subagent_list", "List the current thread's direct subagents or the full tree with path, status and placement.", objSchema(map[string]any{"tree": boolSchema("Include all descendants.")}), s.handleSubagentList)
-	s.registerTool("subagent_draft", "Draft a subagent brief or revise an unstarted draft by ref.", objSchema(target(draftFields())), s.subagentHandler("draft"))
-	s.registerTool("subagent_start", "Start a draft in a shared or fresh workspace.", objSchema(target(placement(map[string]any{})), "placement"), s.subagentHandler("start"))
-	s.registerTool("subagent_create", "Draft a child and start it when a prompt is provided. Defaults to shared. Captains delegate through Crew.", objSchema(placement(draftFields())), s.handleSubagentCreate)
-	s.registerTool("subagent_message", "Send follow-up work to a started subagent that is not currently working.", objSchema(target(map[string]any{"text": strSchema("Follow-up task."), "message": strSchema("Alias for text.")})), s.subagentHandler("message"))
-	s.registerTool("subagent_read", "Read a descendant's status and latest messages.", objSchema(target(map[string]any{"limit": intRangeSchema("Number of latest messages, default 6.", 1, 20)})), s.subagentHandler("read"))
-	s.registerTool("subagent_stop", "Stop selected working subagents, or all descendants. Stopped runs do not report.", objSchema(target(map[string]any{
+	s.registerTool("subagent_list", "List direct child subagents (or the full descendant tree with tree=true) with positional path (1, 1.2), status, placement, branch, and PR.", objSchema(map[string]any{"tree": boolSchema("Include all descendants.")}), s.handleSubagentList)
+	s.registerTool("subagent_draft", "Draft a child subagent brief (does not run until subagent_start) or revise an unstarted draft by ref. Pass a self-contained prompt; subagents do not see the parent conversation.", objSchema(target(draftFields())), s.subagentHandler("draft"))
+	s.registerTool("subagent_start", "Start a drafted subagent asynchronously in a shared (read-only) or fresh (isolated git worktree/branch) workspace. Completion reports arrive automatically.", objSchema(target(placement(map[string]any{})), "placement"), s.subagentHandler("start"))
+	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Defaults to placement='shared' (read-only); pass placement='fresh' for code edits. Captains delegate through crew_spawn.", objSchema(placement(draftFields())), s.handleSubagentCreate)
+	s.registerTool("subagent_message", "Send follow-up feedback, answers, or next steps to a started subagent at rest (cannot message a draft or working subagent; wait for its report or stop it first).", objSchema(target(map[string]any{"text": strSchema("Follow-up task."), "message": strSchema("Alias for text.")})), s.subagentHandler("message"))
+	s.registerTool("subagent_read", "Read a descendant subagent's live status, placement, branch/PR metadata, and latest messages.", objSchema(target(map[string]any{"limit": intRangeSchema("Number of latest messages, default 6.", 1, 20)})), s.subagentHandler("read"))
+	s.registerTool("subagent_stop", "Stop selected working subagents by ref/ID, or all working descendants with all=true. Stopped runs settle as idle and never emit completion reports.", objSchema(target(map[string]any{
 		"refs": strArraySchema("Subagent refs or IDs."), "thread_ids": strArraySchema("Alias for refs."), "threadIds": strArraySchema("Alias for refs."), "all": boolSchema("Stop all working descendants."), "teardown": boolSchema("Close the provider process."),
 	})), s.handleSubagentStop)
-	s.registerTool("subagent_diff", "Review a fresh subagent's changes, including uncommitted edits. Specify a file to expand a lockfile.", objSchema(target(map[string]any{"path": strSchema("Optional relative file path.")})), s.subagentHandler("diff"))
-	s.registerTool("subagent_open_pr", "With full authorization, commit and publish a reviewed fresh branch and open or update its PR.", objSchema(target(map[string]any{"title": strSchema("PR title."), "body": strSchema("PR description."), "draft": boolSchema("Open as draft."), "commit_message": strSchema("Commit message for uncommitted edits.")})), s.subagentHandler("openPR"))
+	s.registerTool("subagent_diff", "Inspect a fresh subagent's diff against its base branch, including uncommitted edits. Lockfiles are summarized unless path is specified.", objSchema(target(map[string]any{"path": strSchema("Optional relative file path.")})), s.subagentHandler("diff"))
+	s.registerTool("subagent_open_pr", "Requires full daemon authorization (ScopeFull; denied for standard agent-scoped MCP sessions). Commits uncommitted edits on a reviewed fresh subagent branch, verifies origin, pushes, and opens or updates its PR.", objSchema(target(map[string]any{"title": strSchema("PR title."), "body": strSchema("PR description."), "draft": boolSchema("Open as draft."), "commit_message": strSchema("Commit message for uncommitted edits.")})), s.subagentHandler("openPR"))
 
 	// --- Thread Management ---
 	s.registerTool(

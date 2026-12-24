@@ -148,7 +148,9 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if report.Snippet != "" {
 				summary.Summary = report.Snippet
 			}
-			summary.Title = protocol.SubagentLabel(child.Subagent.Path) + " · " + summary.Title
+			if child.Subagent.Path != "" {
+				summary.Title = protocol.SubagentLabel(child.Subagent.Path) + " · " + summary.Title
+			}
 			items = append(items, summary)
 		}
 		params = buildCrewBatchNotificationParams(target.ID, false, items)
@@ -1196,7 +1198,7 @@ func formatSubagentWakePrompt(items []CrewCompletionSummary) string {
 		fmt.Fprintf(&b, "%d subagent threads finished their runs:\n", len(items))
 	}
 	writeCompletionItemDetails(&b, "Subagent", items)
-	b.WriteString("\nReview the subagent result and decide next steps.")
+	b.WriteString("\nReview the report (use `subagent_read` for full history or `subagent_diff` to inspect `fresh` worktree changes), send follow-up revisions with `subagent_message` if needed, or integrate and report the result.")
 	return b.String()
 }
 

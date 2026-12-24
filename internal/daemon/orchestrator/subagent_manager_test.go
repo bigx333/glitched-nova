@@ -240,12 +240,53 @@ func TestSubagentStopParentKeepsChildAndIgnoresLateCompletion(t *testing.T) {
 }
 
 func TestSubagentRolePrompt(t *testing.T) {
-	th := protocol.Thread{Kind: protocol.ThreadKindSubagent, Subagent: &protocol.SubagentSummary{Path: "2.3", Placement: protocol.SubagentPlacementShared}}
-	if got := formatSubagentRolePrompt(th); !strings.Contains(got, "Subagent 2.3") || !strings.Contains(got, "read-only") || !strings.Contains(got, "may delegate") {
-		t.Fatal(got)
+	th := protocol.Thread{ID: "thr_s1", Kind: protocol.ThreadKindSubagent, Subagent: &protocol.SubagentSummary{Path: "2.3", Placement: protocol.SubagentPlacementShared}}
+	got := formatSubagentRolePrompt(th)
+	for _, want := range []string{"## Subagent Role", "Subagent 2.3", "read-only", "may delegate", "Do not call `clarify_questions`"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("shared subagent prompt missing %q:\n%s", want, got)
+		}
 	}
+	baseDepth2 := formatNovaBasePrompt(th)
+	if !strings.Contains(baseDepth2, "**Subagents:**") {
+		t.Fatalf("depth-2 subagent base prompt should include Subagents guidance:\n%s", baseDepth2)
+	}
+	if strings.Contains(baseDepth2, "ALWAYS call `clarify_questions`") || strings.Contains(baseDepth2, "**Reply Actions:**") {
+		t.Fatalf("subagent base prompt must not instruct direct user clarify_questions/reply_actions:\n%s", baseDepth2)
+	}
+
 	th.Subagent.Placement, th.Subagent.Path = protocol.SubagentPlacementFresh, "2.3.1"
-	if got := formatSubagentRolePrompt(th); !strings.Contains(got, "Subagent 2.3.1") || !strings.Contains(got, "uncommitted") || !strings.Contains(got, "Do not spawn") {
-		t.Fatal(got)
+	got = formatSubagentRolePrompt(th)
+	for _, want := range []string{"Subagent 2.3.1", "uncommitted", "subagent_diff", "Do not spawn"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("depth-3 fresh subagent prompt missing %q:\n%s", want, got)
+		}
+	}
+	baseDepth3 := formatNovaBasePrompt(th)
+	if strings.Contains(baseDepth3, "**Subagents:**") || strings.Contains(baseDepth3, "subagent_create") {
+		t.Fatalf("depth-3 subagent base prompt must omit subagent spawning instructions:\n%s", baseDepth3)
+	}
+
+	normalBase := formatNovaBasePrompt(protocol.Thread{ID: "thr_root", Kind: protocol.ThreadKindThread})
+	for _, want := range []string{"**Subagents:**", "`subagent_draft`", "`subagent_start`", "`stack_on`", "Never poll or `wait` on subagents", "subagent_draft` or `subagent_create"} {
+		if !strings.Contains(normalBase, want) {
+			t.Fatalf("normal thread base prompt missing %q:\n%s", want, normalBase)
+		}
+	}
+
+	capBase := formatNovaBasePrompt(protocol.Thread{ID: "thr_cap", Kind: protocol.ThreadKindCaptain})
+	if strings.Contains(capBase, "**Subagents:**") || strings.Contains(capBase, "subagent_create") {
+		t.Fatalf("captain base prompt leaked subagent spawning:\n%s", capBase)
+	}
+	if !strings.Contains(capBase, "crew_spawn") {
+		t.Fatalf("captain base prompt missing crew_spawn host_id hint:\n%s", capBase)
+	}
+
+	crewBase := formatNovaBasePrompt(protocol.Thread{ID: "thr_crew", Kind: protocol.ThreadKindSubagent, CaptainID: "thr_cap"})
+	if strings.Contains(crewBase, "**Subagents:**") || strings.Contains(crewBase, "subagent_create") {
+		t.Fatalf("crew base prompt leaked subagent spawning:\n%s", crewBase)
+	}
+	if !strings.Contains(crewBase, "cannot call `request_credentials` directly") {
+		t.Fatalf("crew base prompt should note credential escalation:\n%s", crewBase)
 	}
 }

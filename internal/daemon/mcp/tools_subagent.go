@@ -12,6 +12,7 @@ import (
 // from the MCP session, never from agent-supplied arguments.
 type subagentArgs struct {
 	protocol.SubagentDraftParams
+	Subagent        string                     `json:"subagent"`
 	ThreadID        string                     `json:"thread_id"`
 	ThreadIDCamel   string                     `json:"threadId"`
 	InitialPrompt   string                     `json:"initialPrompt"`
@@ -42,7 +43,7 @@ func (s *Server) subagentHandler(op string) toolHandler {
 		if err != nil {
 			return nil, err
 		}
-		ref := firstNonEmptyStr(a.Ref, a.ThreadID, a.ThreadIDCamel)
+		ref := firstNonEmptyStr(a.Ref, a.Subagent, a.ThreadID, a.ThreadIDCamel)
 		if ref == "" && op != "create" && op != "draft" {
 			return nil, errInvalidArgs("ref is required")
 		}

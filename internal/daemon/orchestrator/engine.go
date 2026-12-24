@@ -5443,6 +5443,16 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 }
 
 func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
+	isSubagent := thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == ""
+	isCrew := thread.CaptainID != "" && thread.CaptainID != thread.ID
+	isCaptain := thread.Kind == protocol.ThreadKindCaptain
+	subDepth := 0
+	if thread.Subagent != nil {
+		subDepth = protocol.SubagentDepth(thread.Subagent.Path)
+	}
+	canSpawnSubagents := !isCrew && !isCaptain &&
+		(thread.Kind == "" || thread.Kind == protocol.ThreadKindThread || (isSubagent && subDepth < protocol.MaxSubagentDepth))
+
 	var b strings.Builder
 	b.WriteString("## Glitched Nova Workspace & Built-in MCP Tools\n")
 	b.WriteString("You are running inside Glitched Nova")
@@ -5458,8 +5468,14 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	}
 	b.WriteString(" with the built-in `nova` MCP server connected.\n")
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
-	b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
+	if !isSubagent {
+		b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
+	}
+	if isSubagent || isCrew {
+		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch). Child/crew threads cannot call `request_credentials` directly — report needed secret names upward so your parent or Captain can request them; when secrets are already provisioned, Claude Code exports them via `CLAUDE_ENV_FILE` and other shells source `NOVA_SECRETS_ENV`.\n")
+	} else {
+		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
+	}
 	if thread.ID != "" && !isolated {
 		fmt.Fprintf(&b, "- Save verification screenshots and recordings in `%s/` for automatic capture. Use `artifact_save` for other files, `artifact_list` to inspect captures, and `artifact_attach_pr` to link them.\n", filepath.ToSlash(store.ArtifactDirectory(thread.ID)))
 	}
@@ -5467,13 +5483,22 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `issue_list`, `issue_create`, `issue_update`, `issue_comment`, `pr_list`, `pr_overview`, `pr_checks`, `pr_comments`, `pr_comment`, `automation_list`, `automation_create` (defaults `enabled: false` for human approval), `automation_update`, `automation_trigger`.\n")
-	if thread.CaptainID == "" && (thread.Kind == protocol.ThreadKindThread || thread.Kind == protocol.ThreadKindSubagent) {
-		b.WriteString("- **Subagents:** Use `subagent_draft` then `subagent_start`, or `subagent_create` with a prompt. Choose shared for read-only work or fresh for isolated edits. Route with host_id, provider_id, model_id and effort. Use a path (1 or 1.2) or ID with `subagent_read`, `subagent_message`, `subagent_stop` and `subagent_diff`. Review changes before `subagent_open_pr` (full authorization required). Check `subagent_list` for status. Completion reports arrive automatically.\n")
+	if canSpawnSubagents {
+		b.WriteString("- **Subagents:** Delegate parallel or context-heavy work to child subagents (up to 12 active per thread, max depth 3); do small lookups yourself. Every brief must be self-contained — a subagent does not see this conversation or earlier tool output. Use `subagent_draft` (pass `ref` to revise) then `subagent_start` to stage work, or `subagent_create` with `prompt` to launch in one call. Choose `placement`: `shared` runs read-only on your working tree (including uncommitted changes) for exploring/auditing; `fresh` creates an isolated git worktree and branch for code edits (keep parallel `fresh` writers on disjoint files, or pass `stack_on` with a sibling's pushed branch when changes build on each other). Route optionally with `host_id`, `provider_id`, `model_id`, and `effort`. Address children by path (`1`, `1.2`, `Subagent 1.2`) or ID with `subagent_list`, `subagent_read`, `subagent_message` (only when at rest — never while working), `subagent_stop` (stopped runs do not report), and `subagent_diff` (review `fresh` edits before shipping; `subagent_open_pr` requires full daemon authorization). Never poll or `wait` on subagents — completion reports arrive automatically once a subagent and its descendants settle.\n")
 	}
 	b.WriteString("- **Threads & Wait:** `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`, `provider_capabilities`.\n")
-	b.WriteString("- **Reply Actions:** Use `reply_actions` (`actions: [{ label, prompt, target: \"thread\" | \"subagent\", model?, cwd? }]`) to attach 1 to 4 concrete, self-contained next-step buttons to your reply when helpful. Pick `target: \"subagent\"` when the result should come back to this conversation so you can carry on with it. Pick `target: \"thread\"` when it is an independent piece of work the user may want to follow on its own. Write each `prompt` as a complete, self-contained brief; nothing runs until the user clicks a button. Call `reply_actions` before you write the reply text that places them, then put each returned `[Label](action:<id>)` link inline on the bullet or line it belongs to (for example `- Pebble sent a replacement link. [Fill in the form](action:<id>)`). Buttons you do not place inline still render below the reply.\n")
+	if !isSubagent {
+		b.WriteString("- **Reply Actions:** Use `reply_actions` (`actions: [{ label, prompt, target: \"thread\" | \"subagent\", model?, cwd? }]`) to attach 1 to 4 concrete, self-contained next-step buttons to your reply when helpful. Pick `target: \"subagent\"` when the result should come back to this conversation so you can carry on with it. Pick `target: \"thread\"` when it is an independent piece of work the user may want to follow on its own. Write each `prompt` as a complete, self-contained brief; nothing runs until the user clicks a button. Call `reply_actions` before you write the reply text that places them, then put each returned `[Label](action:<id>)` link inline on the bullet or line it belongs to (for example `- Pebble sent a replacement link. [Fill in the form](action:<id>)`). Buttons you do not place inline still render below the reply.\n")
+	}
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
-	b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_create` or `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+	switch {
+	case isCaptain:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+	case canSpawnSubagents:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_draft` or `subagent_create` to delegate work across machines or cloud/Docker sandboxes).")
+	default:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`.")
+	}
 	return b.String()
 }
 

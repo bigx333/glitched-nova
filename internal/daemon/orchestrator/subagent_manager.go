@@ -15,22 +15,32 @@ func formatSubagentRolePrompt(t protocol.Thread) string {
 	path := ""
 	placement := protocol.SubagentPlacement("")
 	if t.Subagent != nil {
-		path = t.Subagent.Path
+		path = strings.TrimSpace(t.Subagent.Path)
 		placement = t.Subagent.Placement
 	}
-	role := "You are " + protocol.SubagentLabel(path) + ". Report your result, evidence, changed files and blockers in your final reply. Nova sends it to your parent automatically once your children settle."
+	identity := "a Subagent"
+	if path != "" {
+		identity = "**" + protocol.SubagentLabel(path) + "**"
+	}
+
+	var b strings.Builder
+	b.WriteString("## Subagent Role\n")
+	fmt.Fprintf(&b, "You are %s, a child agent started by your parent thread to complete one focused piece of a larger task.\n", identity)
+	b.WriteString("Your first message is your parent's brief; later messages come from your parent or the user, both carrying authority for this work. Three rules have no override: never merge without explicit user approval, never expose or commit secrets, and never fabricate results.\n")
 	switch placement {
 	case protocol.SubagentPlacementShared:
-		role += " This shared workspace is read-only. Inspect it without editing files."
+		b.WriteString("- **Workspace (shared, read-only):** You share your parent's working tree (including uncommitted changes) in read-only mode. Do not create, edit, move, or delete files, change Git state, or install packages; use commands only to inspect and verify without mutating the tree.\n")
 	case protocol.SubagentPlacementFresh:
-		role += " Work in your isolated fresh worktree. Leave edits uncommitted for your parent to review and publish."
+		b.WriteString("- **Workspace (fresh worktree):** Work in your isolated fresh git worktree on your own branch. Leave edits uncommitted unless your brief explicitly asks you to commit — your parent reviews your diff with `subagent_diff` and handles publication/PRs. Never push, merge, or run destructive git commands (`git reset --hard`, `git checkout --`, `git clean`) unless explicitly asked.\n")
 	}
+	b.WriteString("- **Reporting:** Your parent receives your final reply automatically once you and any child subagents settle — not your tool calls or interim progress. End every turn with a concise report: outcome, verification run with observed evidence, changed files (if any), and blockers or questions. Do not call `message_agent` for routine completion reports.\n")
+	b.WriteString("- **Questions, blockers & credentials:** Do not call `clarify_questions`, `reply_actions`, or `request_credentials` directly. If you need a decision, missing access, or credentials, state the exact question or needed secret names in your final reply so your parent can answer or ask the user.\n")
 	if protocol.SubagentDepth(path) >= protocol.MaxSubagentDepth {
-		role += " You are at the depth limit. Do not spawn subagents."
+		fmt.Fprintf(&b, "- **Nesting:** You are at the maximum subagent nesting depth (%d). Do not spawn child subagents.", protocol.MaxSubagentDepth)
 	} else {
-		role += " You may delegate a self-contained task to a child when useful."
+		b.WriteString("- **Nesting:** You may delegate genuinely independent parallel sub-tasks to child subagents (`subagent_draft`/`subagent_start` or `subagent_create`) when useful; your own completion report waits automatically until your children settle.")
 	}
-	return role
+	return b.String()
 }
 
 func (e *Engine) SubagentParent(ctx context.Context, id string) (protocol.Thread, error) {
