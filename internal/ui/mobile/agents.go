@@ -257,8 +257,10 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 	if s.NewCaptainHostProvs == nil {
 		s.NewCaptainHostProvs = make(map[string]bool)
 	}
-	if s.NewCaptainHostID != "" {
-		s.NewCaptainHostID = st.NormalizeLaunchHostID(s.NewCaptainHostID)
+	// A chosen host that became unavailable stays chosen, so that the Captain
+	// does not run on the hub instead.
+	if norm := st.NormalizeLaunchHostID(s.NewCaptainHostID); norm != "" || !st.IsRemoteHost(s.NewCaptainHostID) {
+		s.NewCaptainHostID = norm
 	}
 	if !s.NewCaptainInitialized {
 		if st != nil {
@@ -574,6 +576,11 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	title := strings.TrimSpace(s.NewCaptainTitle)
 	hostID := strings.TrimSpace(s.NewCaptainHostID)
 	projID := strings.TrimSpace(s.NewCaptainProjectID)
+	if st.NormalizeLaunchHostID(hostID) == "" && st.IsRemoteHost(hostID) {
+		s.NewCaptainError = "The chosen host is unavailable. Choose where to run this Captain."
+		s.touch()
+		return
+	}
 	if projID == "" {
 		s.NewCaptainError = "Add a project first to launch a Captain."
 		s.touch()

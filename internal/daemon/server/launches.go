@@ -25,6 +25,9 @@ const (
 	// its placeholder for the thread.
 	keepDoneLaunch   = 24 * time.Hour
 	keepFailedLaunch = 7 * 24 * time.Hour
+	// Dismissed launches are remembered so that a late launch.start for one
+	// does not start it again.
+	keepDismissedLaunch = time.Hour
 )
 
 // launchManager runs launches and keeps their records. Every change is stored
@@ -69,7 +72,9 @@ func (m *launchManager) load() {
 func (m *launchManager) pruneLocked(now time.Time) {
 	for id, it := range m.items {
 		age := now.Sub(it.Launch.UpdatedAt)
-		if (it.Launch.Status == protocol.LaunchDone && age > keepDoneLaunch) || (it.Launch.Status == protocol.LaunchFailed && age > keepFailedLaunch) {
+		if (it.Launch.Status == protocol.LaunchDone && age > keepDoneLaunch) ||
+			(it.Launch.Status == protocol.LaunchFailed && age > keepFailedLaunch) ||
+			(it.Launch.Status == protocol.LaunchDismissed && age > keepDismissedLaunch) {
 			delete(m.items, id)
 			_ = m.s.store.DeleteLaunch(context.Background(), id)
 		}
@@ -77,15 +82,34 @@ func (m *launchManager) pruneLocked(now time.Time) {
 }
 
 // saveLocked stores it and pushes it to clients.
-func (m *launchManager) saveLocked(it *launchItem) error {
+func (m *launchManager) saveLocked(it *launchItem) {
 	it.Launch.Rev++
-	err := m.s.store.SaveLaunch(context.Background(), it.LaunchRecord)
+	_ = m.s.store.SaveLaunch(context.Background(), it.LaunchRecord)
 	m.publishLocked(it.Launch)
-	return err
+}
+
+// acceptLocked runs a new launch. Accepting it promises to remember it, so
+// nothing changes when it cannot be stored.
+func (m *launchManager) acceptLocked(p protocol.LaunchStartParams, rev int64) (protocol.Launch, error) {
+	it := &launchItem{LaunchRecord: store.LaunchRecord{Launch: protocol.NewLaunch(p, time.Now().UTC()), Params: p}}
+	it.Launch.Rev = rev
+	if err := m.s.store.SaveLaunch(context.Background(), it.LaunchRecord); err != nil {
+		return protocol.Launch{}, err
+	}
+	m.items[p.ID] = it
+	m.publishLocked(it.Launch)
+	m.runLocked(it)
+	return copyLaunch(it.Launch), nil
+}
+
+// copyLaunch returns l with steps of its own, for use outside the lock.
+func copyLaunch(l protocol.Launch) protocol.Launch {
+	l.Steps = slices.Clone(l.Steps)
+	return l
 }
 
 func (m *launchManager) publishLocked(l protocol.Launch) {
-	l.Steps = slices.Clone(l.Steps)
+	l = copyLaunch(l)
 	m.s.engine.PublishRealtime(protocol.RealtimeEvent{
 		Type:  protocol.RealtimeDelta,
 		Delta: &protocol.DeltaEvent{Kind: protocol.DeltaLaunch, Timestamp: time.Now().UTC(), Launch: &l},
@@ -102,9 +126,9 @@ func (m *launchManager) list() []protocol.Launch {
 	m.pruneLocked(time.Now().UTC())
 	out := make([]protocol.Launch, 0, len(m.items))
 	for _, it := range m.items {
-		l := it.Launch
-		l.Steps = slices.Clone(l.Steps)
-		out = append(out, l)
+		if it.Launch.Status != protocol.LaunchDismissed {
+			out = append(out, copyLaunch(it.Launch))
+		}
 	}
 	slices.SortFunc(out, func(a, b protocol.Launch) int { return a.StartedAt.Compare(b.StartedAt) })
 	return out
@@ -115,16 +139,9 @@ func (m *launchManager) start(p protocol.LaunchStartParams) (protocol.Launch, er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if it, ok := m.items[p.ID]; ok {
-		return it.Launch, nil
+		return copyLaunch(it.Launch), nil
 	}
-	it := &launchItem{LaunchRecord: store.LaunchRecord{Launch: protocol.NewLaunch(p, time.Now().UTC()), Params: p}}
-	// Accepting a launch promises to remember it.
-	if err := m.saveLocked(it); err != nil {
-		return protocol.Launch{}, err
-	}
-	m.items[p.ID] = it
-	m.runLocked(it)
-	return it.Launch, nil
+	return m.acceptLocked(p, 1)
 }
 
 func (m *launchManager) retry(id string) (protocol.Launch, error) {
@@ -135,34 +152,27 @@ func (m *launchManager) retry(id string) (protocol.Launch, error) {
 		return protocol.Launch{}, protocol.NewRPCError(protocol.ErrCodeNotFound, "this launch no longer exists", false)
 	}
 	if it.Launch.Status != protocol.LaunchFailed {
-		return it.Launch, nil
+		return copyLaunch(it.Launch), nil
 	}
-	rev := it.Launch.Rev
-	it.Launch = protocol.NewLaunch(it.Params, time.Now().UTC())
-	it.Launch.Rev = rev
-	if err := m.saveLocked(it); err != nil {
-		return protocol.Launch{}, err
-	}
-	m.runLocked(it)
-	return it.Launch, nil
+	return m.acceptLocked(it.Params, it.Launch.Rev+1)
 }
 
-// dismiss forgets a launch, stopping it if it is still running.
+// dismiss hides a launch, stopping it if it is still running. One whose start
+// has not arrived yet is kept from starting.
 func (m *launchManager) dismiss(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it, ok := m.items[id]
 	if !ok {
-		return
+		it = &launchItem{}
+		it.Launch.ID = id
+		m.items[id] = it
 	}
-	delete(m.items, id)
 	if it.cancel != nil {
 		it.cancel()
 	}
-	_ = m.s.store.DeleteLaunch(context.Background(), id)
-	it.Launch.Rev++
-	it.Launch.Status = protocol.LaunchDismissed
-	m.publishLocked(it.Launch)
+	it.Launch.Status, it.Launch.UpdatedAt = protocol.LaunchDismissed, time.Now().UTC()
+	m.saveLocked(it)
 }
 
 // setStep records progress of the launch id. It reports whether the hub runs
@@ -185,7 +195,7 @@ func (m *launchManager) setStep(id, key, label, detail, phase, errMsg string) bo
 		status = protocol.LaunchStepError
 	}
 	it.Launch.SetStep(key, label, detail, status, errMsg, time.Now().UTC())
-	_ = m.saveLocked(it)
+	m.saveLocked(it)
 	return true
 }
 
@@ -207,7 +217,7 @@ func (m *launchManager) runLocked(it *launchItem) {
 func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.items[it.Launch.ID] != it {
+	if it.Launch.Status != protocol.LaunchRunning {
 		return // dismissed
 	}
 	it.cancel = nil
@@ -223,7 +233,7 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	default:
 		it.Launch.Fail(mapRPCError(err).Message, now)
 	}
-	_ = m.saveLocked(it)
+	m.saveLocked(it)
 }
 
 func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
@@ -318,9 +328,9 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 	if err != nil {
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_ = s.callLocal(cleanCtx, protocol.MethodSandboxDelete, protocol.SandboxActionParams{
-			ProviderID: provider, SandboxID: sb.Sandbox.ID, HostID: sbHostID,
-		}, nil)
+		// Not sandbox.delete, which spares a sandbox with a Captain: when the
+		// reply to its creation got lost, the sandbox has this launch's own.
+		_ = s.deleteSandbox(cleanCtx, provider, sb.Sandbox.ID, sbHostID)
 	}
 	return th, err
 }

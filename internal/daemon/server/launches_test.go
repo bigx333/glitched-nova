@@ -36,6 +36,7 @@ func (a *gatedSandboxAdapter) Create(ctx context.Context, creds map[string]strin
 
 type launchFixture struct {
 	hub     *server.Server
+	peer    *server.Server // runs in every sandbox
 	adapter *gatedSandboxAdapter
 	dir     string
 	repo    string // checkout on the hub whose remote is cloneable
@@ -82,8 +83,9 @@ func newLaunchFixture(t *testing.T) *launchFixture {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("NOVA_LINUX_NOVAD_BIN", stubNovadBinary(t))
+	f.peer = startTestServer(t)
 	f.adapter = &gatedSandboxAdapter{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, startTestServer(t)),
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, f.peer),
 		creating:           make(chan struct{}, 8), gate: make(chan struct{}),
 	}
 	f.start(t)
@@ -182,6 +184,13 @@ func TestLaunchFailureDeletesSandboxAndRetries(t *testing.T) {
 	close(f.adapter.gate)
 	cli := f.client(t)
 	proj := f.project(t, cli)
+	// A Captain whose creation reply got lost must not keep the sandbox alive.
+	peer := newConnectedClient(t, f.peer, f.peer.Tokens().Full, protocol.ScopeFull)
+	if err := peer.Call(context.Background(), protocol.MethodCaptainCreate, protocol.CaptainCreateParams{
+		Title: "Lost", ProjectID: f.project(t, peer).ID, WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 	moved := f.remote + ".moved"
 	if err := os.Rename(f.remote, moved); err != nil {
 		t.Fatal(err)
@@ -223,6 +232,10 @@ func TestLaunchDismissStopsSetup(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if l := launchByID(t, cli, "pending-3"); l != nil {
 		t.Fatalf("dismissed launch still listed: %+v", l)
+	}
+	// A resend of the start that was still on its way does not bring it back.
+	if l := startLaunch(t, cli, protocol.LaunchStartParams{ID: "pending-3", Thread: boatThread("", "")}); l.Status != protocol.LaunchDismissed {
+		t.Fatalf("late start = %+v", l)
 	}
 	if list, err := f.adapter.List(context.Background(), nil); err != nil || len(list) != 0 {
 		t.Fatalf("dismissed launch left sandboxes %+v, %v", list, err)

@@ -1970,9 +1970,10 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	if req.Method == protocol.MethodTerminalWrite || req.Method == protocol.MethodTerminalResize {
 		termID := extractTerminalID(req.Params)
 		c.wg.Add(1)
+		run := c.unary(req)
 		c.server.enqueueTerminalOp(termID, func() {
 			defer c.wg.Done()
-			c.dispatchUnary(req)
+			run()
 		})
 		return
 	}
@@ -1983,9 +1984,11 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 		return
 	}
 
+	run := c.unary(req)
+
 	// Work a client asked for is finished even if the client disconnects.
 	if outlivesConnection(req.Method) {
-		c.server.goCleanup(func() { c.dispatchUnary(req) })
+		c.server.goCleanup(run)
 		return
 	}
 
@@ -1993,7 +1996,7 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		c.dispatchUnary(req)
+		run()
 	}()
 }
 
@@ -2010,7 +2013,9 @@ func rpcScopeFromContext(ctx context.Context) protocol.Scope {
 	return protocol.ScopeFull
 }
 
-func (c *wsConn) dispatchUnary(req protocol.Request) {
+// unary registers req, so that a cancel frame right behind it finds it, and
+// returns the function that runs it.
+func (c *wsConn) unary(req protocol.Request) func() {
 	detached := outlivesConnection(req.Method)
 	base := c.ctx
 	if detached {
@@ -2021,13 +2026,18 @@ func (c *wsConn) dispatchUnary(req protocol.Request) {
 	c.streams[req.ID] = &activeStream{cancel: cancel, detached: detached}
 	c.streamsMu.Unlock()
 
-	defer func() {
-		c.streamsMu.Lock()
-		delete(c.streams, req.ID)
-		c.streamsMu.Unlock()
-		cancel()
-	}()
+	return func() {
+		defer func() {
+			c.streamsMu.Lock()
+			delete(c.streams, req.ID)
+			c.streamsMu.Unlock()
+			cancel()
+		}()
+		c.runUnary(reqCtx, req)
+	}
+}
 
+func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	res, err := c.server.dispatchRPC(reqCtx, req)
 	if err != nil {
 		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))

@@ -103,6 +103,23 @@ func TestMobileUnavailableSandboxDoesNotRunOnHub(t *testing.T) {
 	}
 }
 
+// Boat signs out while the New Captain sheet is open.
+func TestMobileCaptainKeepsUnavailableHost(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+	sh := NewShell()
+	openMobileNewCaptainSheet(st, sh)
+	boat := state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	selectMobileCaptainHost(st, sh, boat)
+	st.SandboxProviders[0].Credentials.Configured = false
+	ensureMobileNewCaptainDefaults(st, sh)
+	launchMobileCaptain(st, sh)
+	if sh.NewCaptainHostID != boat || sh.NewCaptainError == "" || len(st.PendingLaunches) != 0 {
+		t.Fatalf("host %q, error %q, launches %d", sh.NewCaptainHostID, sh.NewCaptainError, len(st.PendingLaunches))
+	}
+}
+
 // The app was closed during a launch and restored on its placeholder.
 func TestMobileRestoredLaunchOpensItsThread(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})

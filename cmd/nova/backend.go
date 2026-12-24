@@ -1485,11 +1485,6 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 				refresher.enqueue(*ev.Hint)
 			} else if ev.Type == protocol.RealtimeDelta && ev.Delta != nil {
 				switch ev.Delta.Kind {
-				case protocol.DeltaLaunch:
-					// The record has the thread as it was created.
-					if ev.Delta.Launch != nil && ev.Delta.Launch.Status == protocol.LaunchDone {
-						b.refreshThreads()
-					}
 				case protocol.DeltaRunEnd:
 					refresher.enqueue(protocol.HintEvent{
 						Table:  protocol.TableThreads,

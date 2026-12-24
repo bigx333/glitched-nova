@@ -941,21 +941,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				return nil, sandboxLinkedCaptainsConflictError(caps)
 			}
 		}
-		if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
+		if err := s.deleteSandbox(ctx, providerID, sandboxID, hostID); err != nil {
 			return nil, err
 		}
-		_ = s.store.DeleteSandbox(ctx, sandboxID)
-		if hostID != "" {
-			if s.hosts != nil {
-				_ = s.hosts.RemoveHost(ctx, hostID)
-				s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
-			}
-			if s.hostSecrets != nil {
-				_ = s.hostSecrets.Delete(hostID)
-			}
-			s.forgetRemoteHost(hostID)
-		}
-		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodSandboxFork:
@@ -1797,6 +1785,26 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 
 func isEphemeralSandboxHost(h protocol.Host) bool {
 	return h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Ephemeral
+}
+
+// deleteSandbox deletes a sandbox and everything the hub knows about its host.
+func (s *Server) deleteSandbox(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) error {
+	if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
+		return err
+	}
+	_ = s.store.DeleteSandbox(ctx, sandboxID)
+	if hostID != "" {
+		if s.hosts != nil {
+			_ = s.hosts.RemoveHost(ctx, hostID)
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+		}
+		if s.hostSecrets != nil {
+			_ = s.hostSecrets.Delete(hostID)
+		}
+		s.forgetRemoteHost(hostID)
+	}
+	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
+	return nil
 }
 
 func sandboxLinkedCaptainsConflictError(caps []protocol.Thread) error {
