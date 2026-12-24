@@ -1478,7 +1478,6 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if err != nil {
 		return err
 	}
-	e.bumpThreadStopEpoch(p.ThreadID)
 	e.cancelSubagentWake(p.ThreadID)
 	e.finishThreadFollowUp(p.ThreadID)
 
@@ -1512,6 +1511,11 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if stoppedPrepRunID != "" {
 		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
+
+	// Advance the stop epoch after stop actions while still holding threadLocks
+	// (LIFO before defer unlock) so any turn accepted before or during Stop
+	// cannot drain queued input after Stop returns.
+	defer e.bumpThreadStopEpoch(p.ThreadID)
 
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
@@ -2466,7 +2470,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	}
 	adapter, err := e.registry.Get(p.ProviderID)
 	if err != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
+		e.failRunImmediately(ctx, thread, p.RunID, "", fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
 		return nil
 	}
 
@@ -2477,7 +2481,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, err.Error())
+		e.failRunImmediately(ctx, thread, p.RunID, "", err.Error())
 		return nil
 	}
 
@@ -2499,7 +2503,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		UpdatedAt: now,
 	}
 	if _, merr := e.store.CreateMessage(ctx, assistantMsg); merr != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, merr.Error())
+		e.failRunImmediately(ctx, thread, p.RunID, "", merr.Error())
 		return nil
 	}
 	turnID := uuid.NewString()
@@ -2675,7 +2679,7 @@ func (e *Engine) dispatchTurnToSession(
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
 				return
 			}
-			e.failRunImmediately(ctx, thread, p.RunID, startErr.Error())
+			e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, startErr.Error())
 			return
 		}
 		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
@@ -2701,7 +2705,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 	}
 	adapter, err := e.registry.Get(retry.payload.ProviderID)
 	if err != nil {
-		e.failRunImmediately(ctx, thread, retry.payload.RunID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
+		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
 		return
 	}
 	cwd := retry.payload.CwdOverride
@@ -2714,7 +2718,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 	}
 	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
 	if err != nil {
-		e.failRunImmediately(ctx, thread, retry.payload.RunID, err.Error())
+		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, err.Error())
 		return
 	}
 	e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, retry.payload, retry.assistantMsgID, retry.turnID, true)
@@ -4986,7 +4990,7 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 	return created.ID, errText, protocol.HintInsert
 }
 
-func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, errMsg string) {
+func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
 	now := e.nowFn()
 	if e.vault != nil && errMsg != "" {
 		if redactVals := e.vault.RedactValues(thread.ID); len(redactVals) > 0 {
@@ -4999,6 +5003,9 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 		fresh, err := e.store.GetThread(ctx, thread.ID)
 		if err != nil || fresh.Archived || fresh.ActiveRunID != runID {
 			unlock()
+			if assistantMsgID != "" {
+				e.abortAssistantMessage(ctx, assistantMsgID)
+			}
 			return
 		}
 		thread = fresh

@@ -432,29 +432,31 @@ func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 		t.Fatalf("queued message lost after stop race: %+v %v", queued, err)
 	}
 
-	// S32: after Stop leaves a session alive, a new provider-started turn captures the post-stop
-	// epoch and carries it through completion so input queued behind it still drains.
+	// S32/S36: after Stop leaves a session alive, a new provider-started turn captures the post-stop
+	// epoch and drains input queued behind it through normal turn settlement.
 	as := &activeSession{threadID: child.Thread.ID, managedSubagent: true, runStopEpoch: runEpoch}
 	as.mu.Lock()
 	e.armProviderTurnLocked(as, time.Now())
-	postStopEpoch := as.followUp.stopEpoch
-	if as.followUp.timer != nil {
-		as.followUp.timer.Stop()
-	}
-	as.followUp = nil
 	as.mu.Unlock()
-	if postStopEpoch == runEpoch {
-		t.Fatalf("provider-started turn inherited stale stop epoch %d", postStopEpoch)
-	}
-	e.drainAfterProviderTurn(as, postStopEpoch)
+	e.settleTurnTerminal(ctx, as, "settled", "", nil)
 	waitUntil(t, 3*time.Second, func() bool {
 		runs, err := e.store.ListRuns(ctx, child.Thread.ID)
 		return err == nil && len(runs) == 2
 	}, "post-stop provider-started turn did not drain queued input")
 
-	// S30/S33: Send now while a managed subagent run is still starting marks the old run interrupted,
-	// and a late startup failure for the superseded run does not insert an error message or fail it.
+	// S30/S33/S35: Send now while a managed subagent run is still starting marks the old run interrupted,
+	// and a late startup failure for the superseded run aborts any streaming placeholder without failing it.
 	cold := sharedChild(t, e, root.ID)
+	placeholder, err := e.store.CreateMessage(ctx, protocol.Message{
+		ID:       "msg-streaming-placeholder",
+		ThreadID: cold.Thread.ID,
+		RunID:    cold.RunID,
+		Role:     protocol.RoleAssistant,
+		Status:   "streaming",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	q, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: cold.Thread.ID, Text: "replace starting"})
 	if err != nil || q.Queued == nil {
 		t.Fatalf("queue cold-starting subagent: %+v %v", q, err)
@@ -471,9 +473,13 @@ func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 	if err != nil || newRun.Status != protocol.RunStatusStarting {
 		t.Fatalf("replacement run = (%+v, %v), want starting", newRun, err)
 	}
-	e.failRunImmediately(ctx, cold.Thread, cold.RunID, "late provider start failure")
+	e.failRunImmediately(ctx, cold.Thread, cold.RunID, placeholder.ID, "late provider start failure")
 	if oldRunAfter, err := e.store.GetRun(ctx, cold.RunID); err != nil || oldRunAfter.Status != protocol.RunStatusInterrupted {
 		t.Fatalf("late startup failure mutated superseded run: %+v %v", oldRunAfter, err)
+	}
+	gotPlaceholder, err := e.store.GetMessage(ctx, placeholder.ID)
+	if err != nil || gotPlaceholder.Status != "aborted" {
+		t.Fatalf("superseded streaming placeholder = (%+v, %v), want status aborted", gotPlaceholder, err)
 	}
 	msgs, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: cold.Thread.ID})
 	if err != nil {
