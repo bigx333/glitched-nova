@@ -28,6 +28,9 @@ const (
 const (
 	launchCallTimeout    = 10 * time.Second
 	launchDeliverTimeout = 3 * time.Minute
+
+	// dismissedRev hides every record of a launch dismissed here.
+	dismissedRev = math.MaxInt64
 )
 
 // StartLaunch asks the hub to set up a thread or Captain and opens its
@@ -45,11 +48,27 @@ func (s *AppState) StartLaunch(p protocol.LaunchStartParams) string {
 // deliverLaunch sends pl's request until the hub answers. The hub starts an ID
 // only once, so sending again after a lost connection is safe.
 func (s *AppState) deliverLaunch(pl *PendingLaunch) {
-	epoch, req := s.HubEpoch(), *pl.request
+	backend, epoch, req := s.Backend, s.HubEpoch(), *pl.request
 	deliverCtx, cancel := context.WithCancel(context.Background())
 	pl.cancelDelivery = cancel
+	background := s.Window() != nil || s.asyncDispatch != nil
 	var l protocol.Launch
-	s.callUntilAnswered(deliverCtx, protocol.MethodLaunchStart, req, &l, func(err error) {
+	s.runAsync(launchDeliverTimeout, func(ctx context.Context) error {
+		for {
+			err := callLaunchStart(deliverCtx, backend, req, &l)
+			var rpcErr *protocol.RPCError
+			if err == nil || errors.As(err, &rpcErr) || !background || s.HubEpoch() != epoch {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return err
+			case <-deliverCtx.Done():
+				return err
+			case <-time.After(time.Second):
+			}
+		}
+	}, func(err error) {
 		cancel()
 		if s.HubEpoch() != epoch || s.PendingLaunch(req.ID) != pl {
 			return // switched hub, dismissed, or already done
@@ -65,29 +84,10 @@ func (s *AppState) deliverLaunch(pl *PendingLaunch) {
 	})
 }
 
-// callUntilAnswered repeats an idempotent call until the hub answers it, stop
-// ends, or launchDeliverTimeout passes.
-func (s *AppState) callUntilAnswered(stop context.Context, method string, params, out any, done func(error)) {
-	backend, epoch := s.Backend, s.HubEpoch()
-	background := s.Window() != nil || s.asyncDispatch != nil
-	s.runAsync(launchDeliverTimeout, func(ctx context.Context) error {
-		for {
-			callCtx, cancel := context.WithTimeout(stop, launchCallTimeout)
-			err := backend.Call(callCtx, method, params, out)
-			cancel()
-			var rpcErr *protocol.RPCError
-			if err == nil || errors.As(err, &rpcErr) || !background || s.HubEpoch() != epoch {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return err
-			case <-stop.Done():
-				return err
-			case <-time.After(time.Second):
-			}
-		}
-	}, done)
+func callLaunchStart(ctx context.Context, backend Backend, req protocol.LaunchStartParams, l *protocol.Launch) error {
+	ctx, cancel := context.WithTimeout(ctx, launchCallTimeout)
+	defer cancel()
+	return backend.Call(ctx, protocol.MethodLaunchStart, req, l)
 }
 
 func launchDeliveryError(err error) string {
@@ -136,16 +136,17 @@ func (s *AppState) DismissPendingLaunch(id string) {
 	if pl := s.PendingLaunch(id); pl != nil && pl.cancelDelivery != nil {
 		pl.cancelDelivery()
 	}
-	s.setLaunchRev(id, math.MaxInt64)
+	s.setLaunchRev(id, dismissedRev)
 	delete(s.PendingLaunches, id)
 	s.RemoveThread(id)
-	if s.Backend != nil {
-		epoch := s.HubEpoch()
-		s.callUntilAnswered(context.Background(), protocol.MethodLaunchDismiss, protocol.IDParams{ID: id}, nil, func(err error) {
-			if err != nil && s.HubEpoch() == epoch {
-				delete(s.launchRevs, id) // the hub still has it, so show it again
-			}
-		})
+	s.sendDismiss(id)
+}
+
+func (s *AppState) sendDismiss(id string) {
+	if backend := s.Backend; backend != nil {
+		s.runAsync(launchCallTimeout, func(ctx context.Context) error {
+			return backend.Call(ctx, protocol.MethodLaunchDismiss, protocol.IDParams{ID: id}, nil)
+		}, func(error) {})
 	}
 }
 
@@ -202,6 +203,9 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 	listed := make(map[string]bool, len(launches))
 	for _, l := range launches {
 		listed[l.ID] = true
+		if s.launchRevs[l.ID] == dismissedRev {
+			s.sendDismiss(l.ID) // the hub missed it
+		}
 		s.ApplyLaunch(l)
 	}
 	for id, pl := range s.PendingLaunches {

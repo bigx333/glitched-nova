@@ -981,6 +981,9 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 	}
 
 	sub, err := s.engine.Hub().SubscribeBeforeSnapshot(ctx, filter, func(lctx context.Context) (int64, []protocol.RealtimeEvent, error) {
+		if registered, ok := lctx.Value(onSubscribedContextKey{}).(func()); ok {
+			registered()
+		}
 		return s.decideThreadResume(lctx, "", p.AfterSeq, filter)
 	})
 	if err != nil {

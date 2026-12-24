@@ -114,6 +114,11 @@ func TestApplyLaunchMirrorsTheHub(t *testing.T) {
 	if s.PendingLaunch("pending-b") != nil || len(hub.calls) != 1 || hub.calls[0] != protocol.MethodLaunchDismiss {
 		t.Fatalf("dismissed launch = %+v, calls %v", s.PendingLaunch("pending-b"), hub.calls)
 	}
+	// A hub that still lists it missed the dismissal and is told again.
+	s.ApplyLaunches([]protocol.Launch{b}, time.Now())
+	if s.PendingLaunch("pending-b") != nil || len(hub.calls) != 2 || hub.calls[1] != protocol.MethodLaunchDismiss {
+		t.Fatalf("calls after a lost dismissal = %v", hub.calls)
+	}
 
 	// One dismissed elsewhere is missing from the hub's list.
 	c := l

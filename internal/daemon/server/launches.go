@@ -40,7 +40,8 @@ type launchManager struct {
 
 type launchItem struct {
 	store.LaunchRecord
-	cancel context.CancelFunc // set while running
+	cancel context.CancelFunc // set until its work ends
+	hostID string             // sandbox made for it, likewise
 }
 
 func newLaunchManager(s *Server) *launchManager {
@@ -175,6 +176,28 @@ func (m *launchManager) dismiss(id string) {
 	m.saveLocked(it)
 }
 
+// claimHost notes that the sandbox hostID is made for the launch id.
+func (m *launchManager) claimHost(id, hostID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if it, ok := m.items[id]; ok && it.cancel != nil {
+		it.hostID = hostID
+	}
+}
+
+// settingUp reports whether hostID is the sandbox of an unfinished launch,
+// which deletes it when it fails.
+func (m *launchManager) settingUp(hostID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range m.items {
+		if hostID != "" && it.hostID == hostID {
+			return true
+		}
+	}
+	return false
+}
+
 // setStep records progress of the launch id. It reports whether the hub runs
 // a launch with that ID; late progress of an ended one is dropped.
 func (m *launchManager) setStep(id, key, label, detail, phase, errMsg string) bool {
@@ -217,10 +240,10 @@ func (m *launchManager) runLocked(it *launchItem) {
 func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	it.cancel, it.hostID = nil, ""
 	if it.Launch.Status != protocol.LaunchRunning {
 		return // dismissed
 	}
-	it.cancel = nil
 	now := time.Now().UTC()
 	switch {
 	case err == nil:

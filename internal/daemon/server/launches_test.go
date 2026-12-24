@@ -22,6 +22,14 @@ type gatedSandboxAdapter struct {
 	*mockSandboxAdapter
 	creating chan struct{}
 	gate     chan struct{}
+	onDelete func() // optional
+}
+
+func (a *gatedSandboxAdapter) Delete(ctx context.Context, creds map[string]string, id string) error {
+	if a.onDelete != nil {
+		a.onDelete()
+	}
+	return a.mockSandboxAdapter.Delete(ctx, creds, id)
 }
 
 func (a *gatedSandboxAdapter) Create(ctx context.Context, creds map[string]string, p protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
@@ -191,6 +199,11 @@ func TestLaunchFailureDeletesSandboxAndRetries(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Nothing else can move into a sandbox that may still be deleted.
+	var moveErr error
+	f.adapter.onDelete = func() {
+		moveErr = cli.Call(context.Background(), protocol.MethodThreadMoveHost, protocol.ThreadMoveHostParams{ThreadID: "any", TargetHostID: "sbx_boat_sbx-1"}, nil)
+	}
 	moved := f.remote + ".moved"
 	if err := os.Rename(f.remote, moved); err != nil {
 		t.Fatal(err)
@@ -206,6 +219,9 @@ func TestLaunchFailureDeletesSandboxAndRetries(t *testing.T) {
 	}
 	if n := f.adapter.deleteCalls.Load(); n != 1 {
 		t.Fatalf("sandbox deletes = %d, want 1", n)
+	}
+	if moveErr == nil || !strings.Contains(moveErr.Error(), "still being set up") {
+		t.Fatalf("move into the failing sandbox = %v", moveErr)
 	}
 
 	if err := os.Rename(moved, f.remote); err != nil {

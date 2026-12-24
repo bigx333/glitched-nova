@@ -2051,6 +2051,10 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	_ = c.sendResponse(frame)
 }
 
+// onSubscribedContextKey holds the function that an event stream calls once
+// it is registered.
+type onSubscribedContextKey struct{}
+
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
 	var win *outputWindow
@@ -2061,9 +2065,18 @@ func (c *wsConn) startStream(req protocol.Request) {
 	c.streams[req.ID] = &activeStream{cancel: cancel, window: win}
 	c.streamsMu.Unlock()
 
+	subscribed := make(chan struct{})
+	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
+	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
+	if req.Method == protocol.MethodSubscribeEvents {
+		// Whatever the client reads next must not miss events after it.
+		defer func() { <-subscribed }()
+	}
+
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
+		defer onSubscribed()
 		defer func() {
 			c.streamsMu.Lock()
 			delete(c.streams, req.ID)
