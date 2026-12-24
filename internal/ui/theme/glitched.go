@@ -89,6 +89,43 @@ const glowTurn = 5 * time.Second
 // running turn keeps the light moving even when the draft is untouched.
 // Leave DrawOver free for the permission and drag feedback.
 func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, accent s.Color, draft ...func() string) {
+	workingGlow(card, working, radius, nil, nil, accent, draft...)
+}
+
+// ContourGlow is WorkingGlow along outline, over the ContourSurface of the
+// element being built.
+func ContourGlow[V ui.BoolValue](working V, outline Contour, accent s.Color, draft ...func() string) {
+	workingGlow(contourLayer(), working, 0, outline, nil, accent, draft...)
+}
+
+// SpectralEdge keeps the spectral edge of a glow lit between runs.
+type SpectralEdge struct {
+	// Moving tells whether the light travels along the edge between runs.
+	// Where it stops, it holds still and asks for no frames.
+	Moving func() bool
+	// Focus, from 0 to 1, thickens the edge as the surface takes the focus.
+	Focus func() float32
+}
+
+// ContourEdge is ContourGlow with its spectral edge always lit, as edge
+// says. A run adds the reflection along the base.
+func ContourEdge[V ui.BoolValue](working V, outline Contour, edge SpectralEdge, accent s.Color, draft ...func() string) {
+	workingGlow(contourLayer(), working, 0, outline, &edge, accent, draft...)
+}
+
+const (
+	edgeWidth      = 1.3
+	edgeFocusWidth = 2
+	// edgeSweep is how long the light takes to cross the edge.
+	edgeSweep = 4200 * time.Millisecond
+	// edgeFPS is enough for so broad a light, at a fraction of the power.
+	edgeFPS = 30
+)
+
+// workingGlow draws WorkingGlow along outline, or along the card's box
+// rounded by radius without one. With edge, the spectral edge stays lit
+// between runs.
+func workingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, outline Contour, edge *SpectralEdge, accent s.Color, draft ...func() string) {
 	c := ui.Current()
 	active := c.WindowActive()
 	var pulse editPulse
@@ -116,6 +153,8 @@ func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, acc
 			return 0
 		}, ui.Animation{Duration: 280 * time.Millisecond, Ease: Ease})
 	}
+	var moving bool
+	var focus float32
 	ui.Effect(func() {
 		_ = c.Theme()
 		_ = c.Preferences().ReduceMotion
@@ -123,8 +162,15 @@ func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, acc
 		if fade != nil {
 			amount = fade.Get()
 		}
+		if edge != nil {
+			moving, focus = edge.Moving(), edge.Focus()
+		}
 		card.Repaint()
 	})
+	// The light's place advances only while it moves, so that it rests and
+	// sets off again where it is.
+	var phase float64
+	var last time.Time
 	card.Draw(func(pt *ui.Painter, r ui.Rect) {
 		if min(r.W, r.H) < 4 {
 			return
@@ -134,25 +180,45 @@ func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, acc
 		if hue == (s.Color{}) {
 			hue = accent
 		}
+		wash := func(g ui.LinearGradient) {
+			if outline != nil {
+				pt.FillPathGradient(outline.Path(pt, r, 0), g)
+				return
+			}
+			pt.FillGradient(r, g, radius)
+		}
 		// A quiet lip along the top edge keeps the input distinct at rest.
 		if len(draft) > 0 {
-			pt.FillGradient(r, ui.LinearGradient{Angle: 180, From: hue.Alpha(0.049), To: hue.Alpha(0), Start: 0.21, End: 0.78}, radius)
+			wash(ui.LinearGradient{Angle: 180, From: hue.Alpha(0.049), To: hue.Alpha(0), Start: 0.21, End: 0.78})
 		}
 		var frame pulseFrame
-		var phase float64
-		if !pt.ReduceMotion() {
-			frame = pulse.at(pt.Now())
-			phase = float64(pt.Now().UnixMilli()%4200) * (2 * math.Pi / 4200)
+		if pt.ReduceMotion() {
+			phase = 0
+		} else {
+			now := pt.Now()
+			frame = pulse.at(now)
+			if active.Peek() && (moving || amount > 0.001) {
+				dt := min(max(now.Sub(last), 0), 100*time.Millisecond)
+				phase = math.Mod(phase+2*math.Pi*float64(dt)/float64(edgeSweep), 2*math.Pi)
+			}
+			last = now
 			if active.Peek() {
-				if frame.active {
+				switch {
+				case frame.active:
 					pt.AnimationFrameRate(60)
-				} else if amount > 0.001 {
+				case amount > 0.001:
 					pt.AnimationFrame()
+				case moving:
+					pt.AnimationFrameRate(edgeFPS)
 				}
 			}
 		}
 		wave := max(frame.amplitude[0], frame.amplitude[1])
-		if amount+wave < 0.001 {
+		lit := amount
+		if edge != nil {
+			lit = 1
+		}
+		if lit+wave < 0.001 {
 			return
 		}
 		colors := spectrum(p.Dark, hue)
@@ -165,12 +231,18 @@ func WorkingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, acc
 			if p.Dark {
 				ink = ink.Mix(s.RGB(255, 255, 255), 0.23*ridge*ridge+0.14*light)
 			}
-			stops[i] = ui.GradientStop{At: x, Color: ink.Alpha(min(1, amount*(0.38+0.58*ridge)+0.65*light))}
+			stops[i] = ui.GradientStop{At: x, Color: ink.Alpha(min(1, lit*(0.38+0.58*ridge)+0.65*light))}
 		}
-		path := roundedRectPath(r, radius, 0.65)
-		pt.StrokePathGradient(path, 1.3, ui.LinearGradient{Angle: 90, Stops: stops[:]})
+		width := edgeWidth + (edgeFocusWidth-edgeWidth)*focus
+		var path *ui.Path
+		if outline != nil {
+			path = outline.Path(pt, r, width/2)
+		} else {
+			path = roundedRectPath(r, radius, width/2)
+		}
+		pt.StrokePathGradient(path, width, ui.LinearGradient{Angle: 90, Stops: stops[:]})
 		// A reflection along the base fades before reaching the controls.
-		pt.FillGradient(r, ui.LinearGradient{Angle: 0, From: hue.Alpha(0.085*amount + 0.035*wave), To: hue.Alpha(0), End: 0.4}, radius)
+		wash(ui.LinearGradient{Angle: 0, From: hue.Alpha(0.085*amount + 0.035*wave), To: hue.Alpha(0), End: 0.4})
 	})
 }
 

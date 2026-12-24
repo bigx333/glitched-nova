@@ -1347,9 +1347,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			renderEnvDraftPanel(st, cs, opts.KeyPrefix, opts.ThreadID)
 		})
 
-		// The composer card: card surface and edge, accent ring and glow on focus.
-		card := ui.Column().Key(opts.KeyPrefix+"-composer-card").
-			Style(style.Width(style.Fill), style.Overflow(style.Clip))
+		// The composer card: card surface and edge, accent ring and glow on
+		// focus, stepping in around the send button at its corner.
+		card := ui.Column().Key(opts.KeyPrefix + "-composer-card").
+			Style(style.Width(style.Fill))
 		if opts.IsHome {
 			card.Style(style.MinHeight(heroComposerMinH))
 		}
@@ -1362,7 +1363,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
 		dragOver := ui.NewSignal(false)
 		cardDragOver := func() bool { return dragOver.Get() || cs.ThreadDragOver.Get() }
-		styleComposerCard(card, pFn, focusAnim.Get, cardDragOver)
 		card.OnFileDrop(func(files []string) {
 			if !opts.disabled() && len(files) > 0 {
 				attachLocalFiles(st, cs, opts.ThreadID, files)
@@ -1372,10 +1372,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			dragOver.Set(!opts.disabled() && over)
 		})
 
-		baseShadow := func() []style.BoxShadow {
-			return composerCardShadows(pFn, focusAnim.Get, cardDragOver)
-		}
-		applyAccessEffects(card, func() protocol.PermissionMode {
+		accessGlow := playAccessEffects(card, func() protocol.PermissionMode {
 			if isCaptainFn() {
 				return ""
 			}
@@ -1384,16 +1381,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				m = cs.PermissionMode.Get()
 			}
 			return m
-		}, cs.AccessChangedAt.Get, reduceMotion, baseShadow)
+		}, cs.AccessChangedAt.Get, reduceMotion, composerContour)
 
-		card.Children(func() {
-			accent := ui.Untrack(pFn).Accent
-			if opts.IsRunningFn != nil {
-				theme.WorkingGlow(card, opts.IsRunningFn, composerCardRadius, accent, cs.Draft.Get)
-			} else {
-				theme.WorkingGlow(card, opts.IsRunning, composerCardRadius, accent, cs.Draft.Get)
-			}
+		hasContentFn := func() bool {
+			return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
+		}
+		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
+		body := func() {
 			renderComposerAnnotations(cs, opts.KeyPrefix, pFn)
 			renderAttachmentThumbs(cs, opts.KeyPrefix, tkFn)
 
@@ -1719,15 +1714,16 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			stacked := ui.NewMemo(func() bool {
 				w := extent.Get().Width
 				if isCaptainFn() {
-					return w > 0 && w < 365
+					return w > 0 && w < 371
 				}
-				return w > 0 && w < 504
+				return w > 0 && w < 510
 			})
 			toolbar.Style(style.Width(style.Fill), style.Dynamic(func() style.Attr {
 				if stacked.Get() {
-					return style.Of(style.Padding(theme.Space6, 0, theme.Space8, 0), style.Direction(style.Vertical), style.Align(style.End), style.Gap(theme.Space4))
+					// The gap keeps the pickers clear of the notch below them.
+					return style.Of(style.Padding(theme.Space6, 0, theme.Space6, 0), style.Direction(style.Vertical), style.Align(style.End), style.Gap(theme.Space12))
 				}
-				return style.Of(style.Padding(theme.Space6, theme.Space8, theme.Space8, 0), style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
+				return style.Of(style.Padding(theme.Space8, composerNotchRoom, theme.Space6, 0), style.Direction(style.Horizontal), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8))
 			})).Children(func() {
 				// Left controls: Two-Pane Model Picker | optional Access Picker (hidden on Captains)
 				// The clip keeps a Space8 inset on both sides so the model
@@ -1745,10 +1741,11 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					})
 				})
 
-				// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true), style.Dynamic(func() style.Attr {
+				// Right controls: context meter (thread only), attach, queue
+				// pill. The send button sits beside them, in the card's notch.
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true), style.MinHeight(composerSendSize), style.Dynamic(func() style.Attr {
 					if stacked.Get() {
-						return style.Padding(0, theme.Space8, 0, theme.Space8)
+						return style.Padding(0, composerNotchRoom, 0, theme.Space8)
 					}
 					return style.Attr{}
 				})).Children(func() {
@@ -1800,42 +1797,68 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						paperclipIcon(14, attachColorFn)
 					})
 
-					hasContentFn := func() bool {
-						return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
-					}
-					ui.Show(func() bool { return opts.isRunning() && !opts.disabled() }, func() {
-						ui.Show(hasContentFn, func() {
-							ui.DynamicOn(func() string {
-								if st != nil {
-									st.Track(state.DomainData, state.DomainThreads)
-								}
-								return busyDeliveryFor(st, cs, opts.ThreadID)
-							}, func(delivery string) {
-								// One send pill whose action follows Settings -> "Messages sent
-								// while the agent is working" (steer by default).
-								steer := delivery == "steer"
-								label, tip := "Queue", "Send after this turn"
+					ui.Show(func() bool { return runningFn() && hasContentFn() }, func() {
+						ui.DynamicOn(func() string {
+							if st != nil {
+								st.Track(state.DomainData, state.DomainThreads)
+							}
+							return busyDeliveryFor(st, cs, opts.ThreadID)
+						}, func(delivery string) {
+							// One send pill whose action follows Settings -> "Messages sent
+							// while the agent is working" (steer by default).
+							steer := delivery == "steer"
+							label, tip := "Queue", "Send after this turn"
+							if steer {
+								label, tip = "Steer", "Send into the running turn"
+							}
+							busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
+								Style(style.Height(composerSendSize), style.Radius(theme.PillRadius)).
+								Tooltip(tip).
+								Label(label)
+							busyBtn.OnClick(func() {
+								submitNow(cs.Draft.Peek())
+							})
+							busyBtn.Children(func() {
 								if steer {
-									label, tip = "Steer", "Send into the running turn"
+									theme.Icon("bolt", 12, ui.Untrack(pFn).TextMuted)
+								} else {
+									clockIcon(12, func() style.Color { return pFn().TextMuted })
 								}
-								busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
-									Style(style.Height(composerSendSize), style.Radius(theme.PillRadius)).
-									Tooltip(tip).
-									Label(label)
-								busyBtn.OnClick(func() {
-									submitNow(cs.Draft.Peek())
-								})
-								busyBtn.Children(func() {
-									if steer {
-										theme.Icon("bolt", 12, ui.Untrack(pFn).TextMuted)
-									} else {
-										clockIcon(12, func() style.Color { return pFn().TextMuted })
-									}
-									ui.Text(label).Style(style.SingleLine(true))
-								})
+								ui.Text(label).Style(style.SingleLine(true))
 							})
 						})
+					})
+				})
+			})
+		}
 
+		card.Children(func() {
+			renderComposerSurface(pFn, func() []style.BoxShadow {
+				return append(composerCardShadows(pFn, focusAnim.Get, cardDragOver), accessGlow()...)
+			})
+			// The edge moves all the time on Home, as the wave above it does.
+			// A thread left idle holds it still, to draw no frames.
+			edge := theme.SpectralEdge{
+				Moving: func() bool { return opts.IsHome || card.FocusWithin() },
+				Focus:  focusAnim.Get,
+			}
+			accent := ui.Untrack(pFn).Accent
+			if opts.IsRunningFn != nil {
+				theme.ContourEdge(opts.IsRunningFn, composerContour, edge, accent, cs.Draft.Get)
+			} else {
+				theme.ContourEdge(opts.IsRunning, composerContour, edge, accent, cs.Draft.Get)
+			}
+
+			// The padding is the edge the surface paints.
+			ui.Column().Key(opts.KeyPrefix+"-composer-body").
+				Style(style.Width(style.Fill), style.Grow(1), style.Padding(theme.HairlineWidth), style.Radius(composerCardRadius), style.Overflow(style.Clip)).
+				Children(body)
+
+			// The send or stop button, in the notch of the card's corner.
+			ui.Box().Key(opts.KeyPrefix+"-composer-action").
+				Style(style.Position(style.Absolute), style.Right(composerSendInset), style.Bottom(composerSendInset)).
+				Children(func() {
+					ui.Show(runningFn, func() {
 						stopHover := ui.NewSignal(false)
 						stopPress := ui.NewSignal(false)
 						stopBg := ui.AnimateColorTo(func() style.Color {
@@ -1904,7 +1927,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							p := pFn()
 							switch {
 							case !hasContentFn():
-								return p.TextMuted.Alpha(0.30)
+								// Opaque: the notch has the canvas's art behind it.
+								return p.Card.Mix(p.TextMuted, 0.30)
 							case sendPress.Get():
 								return p.AccentPressed
 							case sendHover.Get():
@@ -1969,7 +1993,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						})
 					})
 				})
-			})
 		})
 	})
 

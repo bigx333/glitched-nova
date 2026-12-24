@@ -135,6 +135,26 @@ func applyAccessEffects(
 	reduceMotion func() bool,
 	baseShadow func() []style.BoxShadow,
 ) {
+	glow := playAccessEffects(card, mode, changedAt, reduceMotion, nil)
+	card.Style(style.Shadow(func() []style.BoxShadow {
+		var sh []style.BoxShadow
+		if baseShadow != nil {
+			sh = append(sh, baseShadow()...)
+		}
+		return append(sh, glow()...)
+	}))
+}
+
+// playAccessEffects shakes card and sweeps over it as its access mode
+// changes, the sweep kept inside outline when there is one. It returns the
+// shadows that light the card's edge meanwhile, for the caller to paint.
+func playAccessEffects(
+	card ui.Element,
+	mode func() protocol.PermissionMode,
+	changedAt func() time.Time,
+	reduceMotion func() bool,
+	outline theme.Contour,
+) (glow func() []style.BoxShadow) {
 	shakeX := ui.NewAnimated(0, ui.Animation{})
 	shakeY := ui.NewAnimated(0, ui.Animation{})
 	pulse := ui.NewAnimated(0, ui.Animation{})
@@ -184,40 +204,7 @@ func applyAccessEffects(
 		}
 	})
 
-	card.Style(
-		ui.LivePose(ui.AnimatedPose{X: shakeX, Y: shakeY}),
-		style.Shadow(func() []style.BoxShadow {
-			var sh []style.BoxShadow
-			if baseShadow != nil {
-				sh = append(sh, baseShadow()...)
-			}
-			if reduceMotion != nil && reduceMotion() {
-				return sh
-			}
-			switch activeMode.Get() {
-			case protocol.PermissionFullAccess:
-				if k := pulse.Get(); k > 0.01 {
-					sh = append(sh,
-						style.BoxShadow{Blur: 18, Color: accessDangerDeep.Alpha(0.55 * k), Inset: true},
-						style.BoxShadow{Blur: 24, Spread: 2, Color: accessDangerDeep.Alpha(0.45 * k)},
-					)
-				}
-			case protocol.PermissionSupervised:
-				if k := calm.Get(); k > 0.01 {
-					sh = append(sh,
-						style.BoxShadow{Blur: 16, Color: accessCalmBlue.Alpha(0.45 * k), Inset: true},
-						style.BoxShadow{Blur: 22, Spread: 2, Color: accessCalmBlue.Alpha(0.45 * k)},
-						style.BoxShadow{Spread: 1, Color: accessCalmBlue.Alpha(0.6 * k)},
-					)
-				}
-			case protocol.PermissionAutoEdit:
-				if k := scanEdge.Get(); k > 0.01 {
-					sh = append(sh, style.BoxShadow{Blur: 16, Spread: 1, Color: accessScanTeal.Alpha(0.22 * k)})
-				}
-			}
-			return sh
-		}),
-	)
+	card.Style(ui.LivePose(ui.AnimatedPose{X: shakeX, Y: shakeY}))
 
 	card.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if sweepAt.IsZero() || p.Preferences().ReduceMotion || activeMode.Peek() != protocol.PermissionAutoEdit {
@@ -229,17 +216,52 @@ func applyAccessEffects(
 		}
 		x := r.X - 80 + (r.W+160)*theme.EaseInOut(k)
 		band := ui.Rect{X: x - 60, Y: r.Y, W: 120, H: r.H}
-		p.FillGradient(band, ui.LinearGradient{
-			Stops: []ui.GradientStop{
-				{Color: accessScanTeal.Alpha(0), At: 0},
-				{Color: accessScanTeal.Alpha(0.16), At: 0.8},
-				{Color: accessScanTeal.Alpha(0.5), At: 0.97},
-				{Color: accessScanTeal.Alpha(0), At: 1},
-			},
-			Angle: 90,
-		}, 0)
+		sweep := func() {
+			p.FillGradient(band, ui.LinearGradient{
+				Stops: []ui.GradientStop{
+					{Color: accessScanTeal.Alpha(0), At: 0},
+					{Color: accessScanTeal.Alpha(0.16), At: 0.8},
+					{Color: accessScanTeal.Alpha(0.5), At: 0.97},
+					{Color: accessScanTeal.Alpha(0), At: 1},
+				},
+				Angle: 90,
+			}, 0)
+		}
+		if outline != nil {
+			p.ClipPath(outline.Path(p, r, 0), sweep)
+		} else {
+			sweep()
+		}
 		p.AnimationFrame()
 	})
+
+	return func() []style.BoxShadow {
+		if reduceMotion != nil && reduceMotion() {
+			return nil
+		}
+		switch activeMode.Get() {
+		case protocol.PermissionFullAccess:
+			if k := pulse.Get(); k > 0.01 {
+				return []style.BoxShadow{
+					{Blur: 18, Color: accessDangerDeep.Alpha(0.55 * k), Inset: true},
+					{Blur: 24, Spread: 2, Color: accessDangerDeep.Alpha(0.45 * k)},
+				}
+			}
+		case protocol.PermissionSupervised:
+			if k := calm.Get(); k > 0.01 {
+				return []style.BoxShadow{
+					{Blur: 16, Color: accessCalmBlue.Alpha(0.45 * k), Inset: true},
+					{Blur: 22, Spread: 2, Color: accessCalmBlue.Alpha(0.45 * k)},
+					{Spread: 1, Color: accessCalmBlue.Alpha(0.6 * k)},
+				}
+			}
+		case protocol.PermissionAutoEdit:
+			if k := scanEdge.Get(); k > 0.01 {
+				return []style.BoxShadow{{Blur: 16, Spread: 1, Color: accessScanTeal.Alpha(0.22 * k)}}
+			}
+		}
+		return nil
+	}
 }
 
 func renderAccessIcon(mode func() protocol.PermissionMode, col func() style.Color, changedAt func() time.Time, changedMode func() protocol.PermissionMode) {
