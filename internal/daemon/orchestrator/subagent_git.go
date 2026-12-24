@@ -70,9 +70,9 @@ func (e *Engine) placeFreshSubagent(ctx context.Context, parent protocol.Thread,
 	if _, err := e.git.RunText(ctx, repo, git.PriorityInteractive, nil, "check-ref-format", "refs/heads/"+base); err != nil {
 		return nil, fmt.Errorf("invalid base branch: %w", err)
 	}
-	ref := "refs/heads/" + base
+	ref := "refs/remotes/origin/" + base
 	if _, err := e.git.ResolveRev(ctx, repo, ref); err != nil {
-		ref = "refs/remotes/origin/" + base
+		ref = "refs/heads/" + base
 		if _, err := e.git.ResolveRev(ctx, repo, ref); err != nil {
 			return nil, fmt.Errorf("base branch %q is unavailable", base)
 		}
@@ -80,7 +80,7 @@ func (e *Engine) placeFreshSubagent(ctx context.Context, parent protocol.Thread,
 	d.BaseBranch = base
 	name := "subagent-" + strings.TrimPrefix(t.ID, "thr_")
 	branch := "nova/" + name
-	wt, err := e.worktrees.Ensure(ctx, git.EnsureWorktreeParams{RepoPath: ident.Path, ThreadID: t.ID, ProjectID: t.ProjectID, Name: name, Branch: branch, BaseBranch: ref})
+	wt, err := e.worktrees.Ensure(ctx, git.EnsureWorktreeParams{RepoPath: ident.Path, ThreadID: t.ID, ProjectID: t.ProjectID, Name: name, Branch: branch, BaseBranch: ref, NoRift: true})
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +126,9 @@ func (e *Engine) SubagentDiff(ctx context.Context, p protocol.SubagentDiffParams
 	if err != nil {
 		return protocol.GitDiffResult{}, err
 	}
-	ref := "refs/heads/" + wt.BaseBranch
+	ref := "refs/remotes/origin/" + wt.BaseBranch
 	if _, err := e.git.ResolveRev(ctx, wt.Path, ref); err != nil {
-		ref = "refs/remotes/origin/" + wt.BaseBranch
+		ref = "refs/heads/" + wt.BaseBranch
 	}
 	base, err := e.git.MergeBase(ctx, wt.Path, ref, "HEAD")
 	if err != nil {
@@ -155,10 +155,11 @@ func (e *Engine) SubagentDiff(ctx context.Context, p protocol.SubagentDiffParams
 }
 
 type SubagentPRCreator func(context.Context, protocol.PRCreateParams) (protocol.PullRequest, error)
+type SubagentPRDetailer func(context.Context, string, int) (protocol.PullRequest, error)
 
 // OpenSubagentPR is reachable only through the full-scope RPC. All paths,
 // refs and the repository identity are derived from the owned placement.
-func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRParams, create SubagentPRCreator) (protocol.PullRequest, error) {
+func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRParams, create SubagentPRCreator, detail SubagentPRDetailer) (protocol.PullRequest, error) {
 	var pr protocol.PullRequest
 	t, err := e.ResolveSubagent(ctx, p.ParentThreadID, p.Ref)
 	if err != nil {
@@ -184,6 +185,15 @@ func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRPa
 	ident, err := e.git.CheckoutIdentity(ctx, wt.Path)
 	if err != nil {
 		return pr, err
+	}
+	// Backfill verified repo identity for fresh worktrees adopted by migration v14.
+	if d.RepoFullName == "" && ident.RepoFullName != "" && wt.RepoPath != "" {
+		if repoIdent, rerr := e.git.CheckoutIdentity(ctx, wt.RepoPath); rerr == nil && strings.EqualFold(repoIdent.RepoFullName, ident.RepoFullName) {
+			if serr := e.store.EnsureSubagentPublication(ctx, t.ID, ident.RepoFullName); serr != nil {
+				return pr, serr
+			}
+			d.RepoFullName = ident.RepoFullName
+		}
 	}
 	if d.RepoFullName == "" || ident.RepoFullName != d.RepoFullName || ident.Path != wt.Path || !ident.IsWorktree || ident.Branch != wt.Branch || wt.BaseBranch == wt.Branch {
 		return pr, errors.New("cannot verify subagent repository or branch")
@@ -224,6 +234,41 @@ func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRPa
 	if _, err := e.git.MergeBase(ctx, wt.Path, base, "HEAD"); err != nil {
 		return pr, errors.New("fetch the verified origin base before publishing")
 	}
+	// Refuse to publish commits hidden from SubagentDiff when the local or
+	// remote-tracking base ref diverges ahead of the verified origin base.
+	previewRef := "refs/remotes/origin/" + wt.BaseBranch
+	if _, rerr := e.git.ResolveRev(ctx, wt.Path, previewRef); rerr != nil {
+		previewRef = "refs/heads/" + wt.BaseBranch
+	}
+	if previewBase, perr := e.git.ResolveRev(ctx, wt.Path, previewRef); perr == nil && previewBase != base {
+		if mb, merr := e.git.MergeBase(ctx, wt.Path, previewBase, "HEAD"); merr == nil && mb != "" {
+			if _, ancErr := e.git.RunText(ctx, wt.Path, git.PriorityInteractive, nil, "merge-base", "--is-ancestor", mb, base); ancErr != nil {
+				return pr, errors.New("base branch contains unpublished commits not on origin; reconcile base before publishing")
+			}
+		}
+	}
+	// Verify any previously linked PR is still open against the expected branches
+	// before committing or pushing follow-up work.
+	var refreshedPR *protocol.PullRequest
+	if existing := t.Subagent.PullRequest; existing != nil {
+		if detail == nil {
+			return pr, errors.New("cannot refresh linked pull request")
+		}
+		live, derr := detail(ctx, wt.Path, existing.Number)
+		if derr != nil {
+			return pr, fmt.Errorf("refresh linked PR #%d: %w", existing.Number, derr)
+		}
+		if live.Number != existing.Number || (live.RepoFullName != "" && !strings.EqualFold(live.RepoFullName, d.RepoFullName)) {
+			return pr, errors.New("linked pull request does not match this repository")
+		}
+		if live.State != protocol.PullStateOpen && live.State != protocol.PullStateDraft {
+			return pr, fmt.Errorf("linked pull request #%d is %s; cannot push follow-up commits", live.Number, live.State)
+		}
+		if (live.HeadBranch != "" && live.HeadBranch != wt.Branch) || (live.BaseBranch != "" && live.BaseBranch != wt.BaseBranch) {
+			return pr, fmt.Errorf("linked pull request #%d targets unexpected branches (%s -> %s)", live.Number, live.HeadBranch, live.BaseBranch)
+		}
+		refreshedPR = &live
+	}
 	if err := publisher.rejectForbiddenPaths(ctx, wt.Path, base, ""); err != nil {
 		return pr, err
 	}
@@ -258,8 +303,8 @@ func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRPa
 			return pr, err
 		}
 	}
-	if existing := t.Subagent.PullRequest; existing != nil {
-		pr = *existing
+	if refreshedPR != nil {
+		pr = *refreshedPR
 	} else {
 		pr, err = create(ctx, protocol.PRCreateParams{VerifiedRepo: d.RepoFullName, ThreadID: t.ID, RepoPath: wt.Path, HeadBranch: wt.Branch, BaseBranch: wt.BaseBranch, Title: firstNonEmpty(p.Title, t.Title), Body: p.Body, Draft: p.Draft})
 		if err != nil {

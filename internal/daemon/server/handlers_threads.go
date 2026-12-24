@@ -1244,6 +1244,27 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
 			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
 			if err == nil && parent.CaptainID == "" {
+				p.WorktreePath = strings.TrimSpace(p.WorktreePath)
+				if p.WorktreePath != "" {
+					if s.isRemoteHost(p.HostID) {
+						if isAgent {
+							return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
+						}
+						p.WorktreePath = ""
+					} else if isAgent {
+						canonPath, verr := s.validateAgentWorktreePath(ctx, p.WorktreePath, parentWorktreePath)
+						if verr != nil {
+							return nil, verr
+						}
+						p.WorktreePath = canonPath
+					} else {
+						wtPath, verr := validateExistingWorktreeDir(p.WorktreePath)
+						if verr != nil {
+							return nil, verr
+						}
+						p.WorktreePath = wtPath
+					}
+				}
 				return s.createManagedSubagent(ctx, p)
 			}
 		}
@@ -2194,6 +2215,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
+			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSend, p)
 		}
 		if isAgent {
@@ -2222,6 +2244,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
+			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
@@ -2235,6 +2258,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
+			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageEdit, p)
 		}
 		return s.engine.EditMessage(ctx, req.CommandID, p)
@@ -2248,6 +2272,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
+			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageRetry, p)
 		}
 		return s.engine.RetryMessage(ctx, req.CommandID, p)

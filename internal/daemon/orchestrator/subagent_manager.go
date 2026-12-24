@@ -182,7 +182,7 @@ func (e *Engine) StartSubagent(ctx context.Context, p protocol.SubagentStartPara
 				d.SharedWorkspaceThreadID = state.SharedWorkspaceThreadID
 			}
 		}
-		child.WorktreePath = e.resolveThreadCwd(ctx, parent)
+		child.WorktreePath = firstNonEmpty(strings.TrimSpace(p.SharedWorktreePath), e.resolveThreadCwd(ctx, parent))
 		child.WorktreeMode = parent.WorktreeMode
 		child.Branch = parent.Branch
 		child.PermissionMode = protocol.PermissionPlan
@@ -195,7 +195,7 @@ func (e *Engine) StartSubagent(ctx context.Context, p protocol.SubagentStartPara
 		return protocol.SubagentResult{}, fmt.Errorf("%w: placement must be shared or fresh", store.ErrInvalidInput)
 	}
 	provider, model, effort, speed, perm, _ := e.resolveThreadExecutionConfigLocked(ctx, child)
-	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: d.Prompt}, provider, model, effort, speed, perm, nil,
+	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: d.Prompt, AttachmentIDs: p.InitialAttachments}, provider, model, effort, speed, perm, nil,
 		store.SubagentStartProjections(child, d, e.nowFn())...)
 	if err != nil {
 		if cleanup != nil {
@@ -266,34 +266,43 @@ func (e *Engine) ListSubagents(ctx context.Context, p protocol.SubagentListParam
 	return result, err
 }
 
-func (e *Engine) StopSubagents(ctx context.Context, p protocol.SubagentStopParams) (protocol.SubagentStopResult, error) {
-	out := protocol.SubagentStopResult{Stopped: []string{}}
-	var targets []protocol.Thread
+// ResolveSubagentStopTargets validates and deduplicates local stop targets.
+func (e *Engine) ResolveSubagentStopTargets(ctx context.Context, p protocol.SubagentStopParams) ([]protocol.Thread, error) {
+	refs := append([]string(nil), p.Refs...)
 	if p.Ref != "" {
-		p.Refs = append(p.Refs, p.Ref)
+		refs = append(refs, p.Ref)
 	}
-	if p.All == (len(p.Refs) > 0) {
-		return out, fmt.Errorf("%w: provide refs or all=true", store.ErrInvalidInput)
+	if p.All == (len(refs) > 0) {
+		return nil, fmt.Errorf("%w: provide refs or all=true", store.ErrInvalidInput)
 	}
 	if p.All {
 		tree, err := e.ListSubagents(ctx, protocol.SubagentListParams{ParentThreadID: p.ParentThreadID, Tree: true})
 		if err != nil {
-			return out, err
+			return nil, err
 		}
-		targets = tree.Subagents
-	} else {
-		// Validate the whole selection before stopping any runs.
-		seen := map[string]bool{}
-		for _, ref := range p.Refs {
-			t, err := e.ResolveSubagent(ctx, p.ParentThreadID, ref)
-			if err != nil {
-				return out, err
-			}
-			if !seen[t.ID] {
-				targets = append(targets, t)
-				seen[t.ID] = true
-			}
+		return tree.Subagents, nil
+	}
+	// Validate the whole selection before stopping any runs.
+	var targets []protocol.Thread
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		t, err := e.ResolveSubagent(ctx, p.ParentThreadID, ref)
+		if err != nil {
+			return nil, err
 		}
+		if !seen[t.ID] {
+			targets = append(targets, t)
+			seen[t.ID] = true
+		}
+	}
+	return targets, nil
+}
+
+func (e *Engine) StopSubagents(ctx context.Context, p protocol.SubagentStopParams) (protocol.SubagentStopResult, error) {
+	out := protocol.SubagentStopResult{Stopped: []string{}}
+	targets, err := e.ResolveSubagentStopTargets(ctx, p)
+	if err != nil {
+		return out, err
 	}
 	for _, t := range targets {
 		if t.Subagent.Status != protocol.SubagentStatusWorking {

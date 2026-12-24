@@ -130,6 +130,9 @@ type EnsureWorktreeParams struct {
 	Name       string
 	Branch     string
 	BaseBranch string
+	// NoRift bypasses Rift workspace cloning and forces a clean native git
+	// worktree checked out at BaseBranch (required for fresh subagents).
+	NoRift bool
 }
 
 // Ensure creates or reuses a managed git worktree under `{worktreesDir}/<repo>/<slug>`.
@@ -193,7 +196,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		}
 	}
 
-	if m.UseRift() {
+	if m.UseRift() && !params.NoRift {
 		return m.ensureRift(ctx, ident, params, repoSlug, slug, branch, baseBranch)
 	}
 

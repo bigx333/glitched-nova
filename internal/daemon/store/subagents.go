@@ -59,8 +59,9 @@ const subagentTree = `WITH RECURSIVE tree(id,parent,busy,unread) AS (
 func hydrateSubagent(ctx context.Context, db *sqlite.DB, t *protocol.Thread) error {
 	rows, err := db.Query(ctx, subagentTree+`SELECT s.path,s.placement,s.prompt,s.base_branch,s.stack_on_thread_id,s.report_at,
  s.started_at,s.rest_state,p.pushed_sha,p.pull_request_json,(SELECT count(*) FROM tree WHERE parent=s.thread_id),
- EXISTS(SELECT 1 FROM tree WHERE busy),(SELECT status FROM runs WHERE thread_id=s.thread_id ORDER BY ordinal DESC LIMIT 1),
- s.parent_thread_id,(SELECT summary_json FROM subagent_peers WHERE thread_id=s.thread_id) FROM subagent_states s LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, t.ID, t.ID)
+ EXISTS(SELECT 1 FROM tree WHERE busy OR unread),(SELECT status FROM runs WHERE thread_id=s.thread_id ORDER BY ordinal DESC LIMIT 1),
+ s.parent_thread_id,(SELECT summary_json FROM subagent_peers WHERE thread_id=s.thread_id),s.deferred_report_at
+ FROM subagent_states s LEFT JOIN subagent_publications p ON p.thread_id=s.thread_id WHERE s.thread_id=?`, t.ID, t.ID)
 	if err != nil || len(rows.Values) == 0 {
 		return err
 	}
@@ -78,7 +79,7 @@ func hydrateSubagent(ctx context.Context, db *sqlite.DB, t *protocol.Thread) err
 		a.Prompt = asString(r[2])
 	case t.ActiveRunID != "" || t.Status == protocol.ThreadStatusWorking:
 		a.Status = protocol.SubagentStatusWorking
-	case asBool(r[11]):
+	case asBool(r[11]) || r[15] != nil:
 		a.Status = protocol.SubagentStatusWaiting
 	case t.Status == protocol.ThreadStatusError || asString(r[12]) == "failed":
 		a.Status = protocol.SubagentStatusFailed
@@ -163,6 +164,15 @@ func SubagentStartProjections(t protocol.Thread, d SubagentState, now time.Time)
 		stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO subagent_publications(thread_id,repo_full_name) VALUES(?,?)`, Args: []any{t.ID, d.RepoFullName}})
 	}
 	return stmts
+}
+
+func (s *Store) EnsureSubagentPublication(ctx context.Context, id, repoFullName string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `INSERT INTO subagent_publications(thread_id,repo_full_name) VALUES(?,?)
+			ON CONFLICT(thread_id) DO UPDATE SET repo_full_name=CASE WHEN repo_full_name='' THEN excluded.repo_full_name ELSE repo_full_name END`,
+			Args: []any{id, repoFullName}},
+	})
+	return err
 }
 
 func (s *Store) RecordSubagentPublication(ctx context.Context, id, sha string, pr *protocol.PullRequest) error {

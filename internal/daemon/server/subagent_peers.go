@@ -18,16 +18,17 @@ import (
 const methodSubagentPeer = "subagent.peer"
 
 type peerSubagentRequest struct {
-	ID           string
-	ParentID     string
-	Draft        *protocol.Thread
-	RepoIdentity string
-	Start        *protocol.SubagentStartParams
-	Message      *protocol.SubagentMessageParams
-	Diff         *protocol.SubagentDiffParams
-	Publish      *protocol.SubagentOpenPRParams
-	Stop         *protocol.SubagentStopParams
-	Acknowledge  *time.Time
+	ID            string
+	ParentID      string
+	Draft         *protocol.Thread
+	RepoIdentity  string
+	ExpectProject bool
+	Start         *protocol.SubagentStartParams
+	Message       *protocol.SubagentMessageParams
+	Diff          *protocol.SubagentDiffParams
+	Publish       *protocol.SubagentOpenPRParams
+	Stop          *protocol.SubagentStopParams
+	Acknowledge   *time.Time
 }
 type peerSubagentResponse struct {
 	Thread  protocol.Thread
@@ -60,19 +61,33 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 			return nil, store.ErrInvalidInput
 		}
 		// Bind to a checkout on this machine. Never reuse the caller's path.
+		// Prefer an exact explicit project ID; use repo identity only for
+		// implicit inherited project selection.
 		projects, err := s.store.ListProjects(ctx, false)
 		if err != nil {
 			return nil, err
 		}
 		projectID := ""
-		for _, proj := range projects {
-			if proj.ID == d.ProjectID || (p.RepoIdentity != "" && proj.RepoIdentity == p.RepoIdentity) {
-				projectID = proj.ID
-				break
+		if d.ProjectID != "" {
+			for _, proj := range projects {
+				if proj.ID == d.ProjectID {
+					projectID = proj.ID
+					break
+				}
+			}
+		} else if p.RepoIdentity != "" {
+			for _, proj := range projects {
+				if proj.RepoIdentity == p.RepoIdentity {
+					projectID = proj.ID
+					break
+				}
 			}
 		}
-		if d.ProjectID != "" && projectID == "" {
-			return nil, fmt.Errorf("project %q is unavailable on the target host", d.ProjectID)
+		if (d.ProjectID != "" || p.ExpectProject) && projectID == "" {
+			if d.ProjectID != "" {
+				return nil, fmt.Errorf("%w: project %q is unavailable on the target host", store.ErrInvalidInput, d.ProjectID)
+			}
+			return nil, fmt.Errorf("%w: inherited project is unavailable on the target host", store.ErrInvalidInput)
 		}
 		d.ProjectID = projectID
 		t, err = s.store.ImportSubagentDraft(ctx, d)
@@ -97,7 +112,7 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 	if p.Start != nil {
 		if t.ProjectID == "" {
 			if p.Start.Placement == protocol.SubagentPlacementFresh {
-				return nil, errors.New("fresh placement requires a project on the target host")
+				return nil, fmt.Errorf("%w: fresh placement requires a project on the target host", store.ErrInvalidInput)
 			}
 			parent.WorktreePath, err = s.worktrees.EnsureScratch(p.ParentID)
 			if err != nil {
@@ -119,7 +134,7 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 	case p.Start != nil:
 		p.Start.ParentThreadID, p.Start.Ref = p.ParentID, p.ID
 		if t.Subagent.Status != protocol.SubagentStatusDraft {
-			return nil, errors.New("subagent already started")
+			return nil, fmt.Errorf("%w: subagent already started", store.ErrInvalidInput)
 		}
 		result, err = s.engine.StartSubagent(ctx, *p.Start)
 		started = err == nil
@@ -131,7 +146,7 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 		result, err = s.engine.SubagentDiff(ctx, *p.Diff)
 	case p.Publish != nil:
 		p.Publish.ParentThreadID, p.Publish.Ref = p.ParentID, p.ID
-		result, err = s.engine.OpenSubagentPR(ctx, *p.Publish, s.createPRWithArtifacts)
+		result, err = s.engine.OpenSubagentPR(ctx, *p.Publish, s.createPRWithArtifacts, s.subagentPRDetail)
 	case p.Stop != nil:
 		result, err = s.engine.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: p.ParentID, Ref: p.ID, Teardown: p.Stop.Teardown})
 	}
@@ -193,6 +208,7 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 				p.RepoIdentity = proj.RepoIdentity
 			}
 		}
+		p.ExpectProject = project != "" || t.ProjectID != ""
 		draft := t
 		draft.ProjectID = project
 		draft.HostID = ""
@@ -207,8 +223,11 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 		}
 	}
 	if err := s.proxyTypedRPC(ctx, t.HostID, methodSubagentPeer, p, &r); err != nil {
-		if p.Start != nil && ctx.Err() == nil {
-			_ = s.store.SetPeerActive(ctx, t.ID, false)
+		// Clear the durable watch only on a definitive peer rejection. Leave
+		// ambiguous transport failures active so watchSubagentPeers reconciles.
+		isPoll := p.Start == nil && p.Message == nil && p.Diff == nil && p.Publish == nil && p.Stop == nil && p.Acknowledge == nil
+		if (p.Start != nil && isDefinitivePeerRejection(err)) || (isPoll && t.Subagent.Status == protocol.SubagentStatusDraft && isPeerNotFound(err)) {
+			_ = s.store.SetPeerActive(context.WithoutCancel(ctx), t.ID, false)
 		}
 		return r, err
 	}
@@ -303,10 +322,11 @@ func (s *Server) watchSubagentPeers(ctx context.Context) {
 
 // Walk each foreign subtree under its own root. The returned host ID comes
 // from the authorized local edge, not a reference supplied by the caller.
-func (s *Server) listSubagentTree(ctx context.Context, p protocol.SubagentListParams) (protocol.SubagentListResult, error) {
+func (s *Server) listSubagentTreeWithOwners(ctx context.Context, p protocol.SubagentListParams) (protocol.SubagentListResult, map[string]string, error) {
+	owners := map[string]string{}
 	result, err := s.engine.ListSubagents(ctx, p)
 	if err != nil || !p.Tree {
-		return result, err
+		return result, owners, err
 	}
 	local := result.Subagents
 	result.Subagents = []protocol.Thread{}
@@ -315,17 +335,24 @@ func (s *Server) listSubagentTree(ctx context.Context, p protocol.SubagentListPa
 		if !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
 			continue
 		}
+		owners[t.ID] = t.ID
 		var remote protocol.SubagentListResult
 		if err := s.proxyTypedRPC(ctx, t.HostID, protocol.MethodSubagentList, protocol.SubagentListParams{ParentThreadID: t.ID, Tree: true}, &remote); err != nil {
-			return result, err
+			return result, owners, err
 		}
 		for _, child := range remote.Subagents {
 			child.HostID = t.HostID
 			s.rememberRemoteThreadInfo(child, t.HostID)
+			owners[child.ID] = t.ID
 			result.Subagents = append(result.Subagents, child)
 		}
 	}
-	return result, nil
+	return result, owners, nil
+}
+
+func (s *Server) listSubagentTree(ctx context.Context, p protocol.SubagentListParams) (protocol.SubagentListResult, error) {
+	result, _, err := s.listSubagentTreeWithOwners(ctx, p)
+	return result, err
 }
 
 func (s *Server) routeNestedSubagent(ctx context.Context, parent protocol.Thread, req protocol.Request, ref string) (any, bool, error) {
@@ -333,7 +360,7 @@ func (s *Server) routeNestedSubagent(ctx context.Context, parent protocol.Thread
 	if parent.Subagent != nil {
 		base = parent.Subagent.Path
 	}
-	tree, err := s.listSubagentTree(ctx, protocol.SubagentListParams{ParentThreadID: parent.ID, Tree: true})
+	tree, owners, err := s.listSubagentTreeWithOwners(ctx, protocol.SubagentListParams{ParentThreadID: parent.ID, Tree: true})
 	if err != nil {
 		return nil, true, err
 	}
@@ -342,6 +369,11 @@ func (s *Server) routeNestedSubagent(ctx context.Context, parent protocol.Thread
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return nil, true, err
 		}
+		if ownerID := owners[t.ID]; ownerID != "" && (req.Method == protocol.MethodSubagentStart || req.Method == protocol.MethodSubagentMessage) {
+			if err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
+				return nil, true, err
+			}
+		}
 		params["parentThreadId"], params["ref"] = t.ParentThreadID, t.ID
 		raw, err := s.hosts.ProxyRPC(ctx, t.HostID, req.Method, params)
 		return raw, true, err
@@ -349,29 +381,63 @@ func (s *Server) routeNestedSubagent(ctx context.Context, parent protocol.Thread
 	return nil, false, nil
 }
 
+// activateRemoteSubagentPeer re-arms the hub's durable peer watch whenever an
+// ordinary UI message targets a settled remote subagent (direct or nested).
+func (s *Server) activateRemoteSubagentPeer(ctx context.Context, threadID, hostID string) {
+	if threadID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	if _, err := s.store.PeerProject(ctx, threadID); err == nil {
+		_ = s.store.SetPeerActive(ctx, threadID, true)
+		return
+	}
+	s.remoteIndexMu.RLock()
+	meta, known := s.remoteThreadMeta[threadID]
+	s.remoteIndexMu.RUnlock()
+	if !known || meta.Kind == protocol.ThreadKindSubagent || meta.Subagent != nil {
+		_ = s.store.ActivatePeerSubagentsByHost(ctx, hostID)
+	}
+}
+
+func isDefinitivePeerRejection(err error) bool {
+	if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
+		return true
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeInvalidRequest, protocol.ErrCodeUnauthorized, protocol.ErrCodeForbidden,
+		protocol.ErrCodeNotFound, protocol.ErrCodeConflict, protocol.ErrCodeAlreadyExists,
+		protocol.ErrCodePrecondition, protocol.ErrCodeUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+func isPeerNotFound(err error) bool {
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	var rpcErr *protocol.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound
+}
+
 func (s *Server) stopSubagentTree(ctx context.Context, p protocol.SubagentStopParams) (protocol.SubagentStopResult, error) {
 	result := protocol.SubagentStopResult{Stopped: []string{}}
-	if p.Ref != "" {
-		p.Refs = append(p.Refs, p.Ref)
-	}
-	if p.All == (len(p.Refs) > 0) {
-		return result, store.ErrInvalidInput
-	}
-
-	// Resolve the entire selection before interrupting any runs. Only expand
-	// foreign subtrees when necessary: an offline peer must not block a local stop.
+	// Resolve locally first so an offline peer does not block a local stop.
 	var targets []protocol.Thread
+	var err error
 	expand := p.All
-	for _, ref := range p.Refs {
-		t, err := s.engine.ResolveSubagent(ctx, p.ParentThreadID, ref)
+	if !expand {
+		targets, err = s.engine.ResolveSubagentStopTargets(ctx, p)
 		if errors.Is(err, store.ErrNotFound) {
 			expand = true
-			break
-		}
-		if err != nil {
+		} else if err != nil {
 			return result, err
 		}
-		targets = append(targets, t)
 	}
 	if expand {
 		parent, err := s.engine.SubagentParent(ctx, p.ParentThreadID)
@@ -384,26 +450,32 @@ func (s *Server) stopSubagentTree(ctx context.Context, p protocol.SubagentStopPa
 		}
 		targets = tree.Subagents
 		if !p.All {
+			refs := append([]string(nil), p.Refs...)
+			if p.Ref != "" {
+				refs = append(refs, p.Ref)
+			}
 			path := ""
 			if parent.Subagent != nil {
 				path = parent.Subagent.Path
 			}
 			targets = nil
-			for _, ref := range p.Refs {
-				if t, ok := findSubagent(tree.Subagents, path, ref); ok {
-					targets = append(targets, t)
-				} else {
+			seen := make(map[string]bool)
+			for _, ref := range refs {
+				t, ok := findSubagent(tree.Subagents, path, ref)
+				if !ok {
 					return result, store.ErrNotFound
+				}
+				if !seen[t.ID] {
+					targets = append(targets, t)
+					seen[t.ID] = true
 				}
 			}
 		}
 	}
-	seen := make(map[string]bool)
 	for _, t := range targets {
-		if seen[t.ID] || t.Subagent.Status != protocol.SubagentStatusWorking {
+		if t.Subagent.Status != protocol.SubagentStatusWorking {
 			continue
 		}
-		seen[t.ID] = true
 		if s.isRemoteHost(t.HostID) {
 			// A direct peer edge needs an immediate snapshot to release any
 			// locally deferred ancestors. Deeper edges belong to the peer.

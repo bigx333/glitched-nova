@@ -107,6 +107,11 @@ type SubagentStartParams struct {
 	Placement      SubagentPlacement `json:"placement"`
 	StackOn        string            `json:"stackOn,omitempty"`
 	BaseBranch     string            `json:"baseBranch,omitempty"`
+
+	// Set only by the server for legacy thread.create / reply-action callers
+	// after validating the path; never decoded from RPC JSON.
+	SharedWorktreePath string   `json:"-"`
+	InitialAttachments []string `json:"-"`
 }
 
 type SubagentMessageParams struct {

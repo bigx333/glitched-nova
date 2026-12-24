@@ -90,3 +90,9 @@ func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) error
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=? WHERE thread_id=?`, Args: []any{boolToInt(active), id}}})
 	return err
 }
+
+func (s *Store) ActivatePeerSubagentsByHost(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=1
+		WHERE thread_id IN (SELECT id FROM threads WHERE host_id=? AND archived=0)`, Args: []any{hostID}}})
+	return err
+}

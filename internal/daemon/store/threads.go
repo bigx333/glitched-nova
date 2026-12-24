@@ -1610,6 +1610,49 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 	})
 }
 
+// ReopenRunForFollowUp explicitly transitions a completed run back to running
+// when a steer triggers a provider follow-up turn, invalidating any provisional
+// subagent report while preserving protection against late callbacks after stop.
+func (s *Store) ReopenRunForFollowUp(ctx context.Context, id, providerSessionID string) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, status,
+			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id) FROM runs WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		threadID := asString(rows.Values[0][0])
+		curStatus := protocol.RunStatus(asString(rows.Values[0][2]))
+		managed := asBool(rows.Values[0][3])
+		if curStatus == protocol.RunStatusInterrupted || curStatus == protocol.RunStatusAborted {
+			return nil
+		}
+		if providerSessionID == "" {
+			providerSessionID = asString(rows.Values[0][1])
+		}
+		now := nowUTC().UnixNano()
+		stmts := []sqlite.Statement{
+			{
+				SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = '', completed_at = NULL WHERE id = ?`,
+				Args: []any{string(protocol.RunStatusRunning), providerSessionID, id},
+			},
+		}
+		if managed {
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `UPDATE subagent_states
+					SET rest_state='idle', deferred_report_at=NULL, report_at=NULL,
+					    report_status='', report_error='', report_released_by_run_id='', updated_at=?
+					WHERE thread_id=? AND report_run_id=?`,
+				Args: []any{now, threadID, id},
+			})
+		}
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+}
+
 // AbortActiveRuns marks any starting/running/waiting runs as aborted on startup
 // crash recovery. It also finalises what the dead process would have settled:
 // streaming messages and open tool items of every run that is no longer active.

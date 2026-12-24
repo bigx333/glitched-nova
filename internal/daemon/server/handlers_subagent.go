@@ -158,9 +158,16 @@ func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (a
 			r, err := s.routePeerSubagent(ctx, target, peerSubagentRequest{Publish: &p})
 			return r.Result, err
 		}
-		return s.engine.OpenSubagentPR(ctx, p, s.createPRWithArtifacts)
+		return s.engine.OpenSubagentPR(ctx, p, s.createPRWithArtifacts, s.subagentPRDetail)
 	}
 	return nil, store.ErrInvalidInput
+}
+
+func (s *Server) subagentPRDetail(ctx context.Context, repoPath string, number int) (protocol.PullRequest, error) {
+	if s.pulls == nil {
+		return protocol.PullRequest{}, fmt.Errorf("%w: pull request client unavailable", store.ErrInvalidInput)
+	}
+	return s.pulls.Detail(ctx, repoPath, number)
 }
 
 // Route legacy thread.create callers and reply actions through the same
@@ -172,10 +179,17 @@ func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCre
 	if err != nil || strings.TrimSpace(p.InitialPrompt) == "" {
 		return result.Thread, err
 	}
-	start := protocol.SubagentStartParams{ParentThreadID: p.ParentThreadID, Ref: result.Thread.ID, Placement: protocol.SubagentPlacementShared}
+	start := protocol.SubagentStartParams{
+		ParentThreadID:     p.ParentThreadID,
+		Ref:                result.Thread.ID,
+		Placement:          protocol.SubagentPlacementShared,
+		InitialAttachments: p.AttachmentIDs,
+	}
 	if p.WorktreeMode == "worktree" && p.WorktreePath == "" {
 		start.Placement = protocol.SubagentPlacementFresh
 		start.BaseBranch = p.BaseBranch
+	} else if strings.TrimSpace(p.WorktreePath) != "" {
+		start.SharedWorktreePath = p.WorktreePath
 	}
 	started, err := s.startSubagent(ctx, start)
 	return started.Thread, err

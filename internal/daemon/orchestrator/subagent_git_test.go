@@ -66,12 +66,16 @@ exec git "$@"
 	dir := child.WorktreePath
 	params := protocol.SubagentOpenPRParams{ParentThreadID: root.ID, Ref: "1", Title: "Changes"}
 	calls := 0
+	prState := protocol.PullStateOpen
 	create := func(_ context.Context, p protocol.PRCreateParams) (protocol.PullRequest, error) {
 		calls++
 		if p.HeadBranch != child.Branch || p.ThreadID != child.ID || p.BaseBranch != "main" || p.RepoPath != dir {
 			t.Fatalf("PR params %+v", p)
 		}
-		return protocol.PullRequest{ID: "org/repo#42", Number: 42, RepoFullName: "org/repo", HeadBranch: p.HeadBranch, BaseBranch: p.BaseBranch}, nil
+		return protocol.PullRequest{ID: "org/repo#42", Number: 42, State: prState, RepoFullName: "org/repo", HeadBranch: p.HeadBranch, BaseBranch: p.BaseBranch}, nil
+	}
+	detail := func(_ context.Context, _ string, num int) (protocol.PullRequest, error) {
+		return protocol.PullRequest{ID: "org/repo#42", Number: num, State: prState, RepoFullName: "org/repo", HeadBranch: child.Branch, BaseBranch: "main"}, nil
 	}
 	write := func(name string) {
 		t.Helper()
@@ -83,14 +87,14 @@ exec git "$@"
 		}
 	}
 	write(".nova/drive/hidden")
-	if _, err := e.OpenSubagentPR(ctx, params, create); err == nil || !strings.Contains(err.Error(), "Drive") {
+	if _, err := e.OpenSubagentPR(ctx, params, create, detail); err == nil || !strings.Contains(err.Error(), "Drive") {
 		t.Fatalf("forbidden working path: %v", err)
 	}
 	if err := os.Remove(filepath.Join(dir, ".nova/drive/hidden")); err != nil {
 		t.Fatal(err)
 	}
 	write("first")
-	pr, err := e.OpenSubagentPR(ctx, params, create)
+	pr, err := e.OpenSubagentPR(ctx, params, create, detail)
 	if err != nil || pr.Number != 42 {
 		t.Fatalf("publish %+v %v", pr, err)
 	}
@@ -103,20 +107,28 @@ exec git "$@"
 		t.Fatal("stack did not start from published head")
 	}
 	write("second")
-	updated, err := e.OpenSubagentPR(ctx, params, create)
+	updated, err := e.OpenSubagentPR(ctx, params, create, detail)
 	if err != nil || updated.HeadSHA == pr.HeadSHA || calls != 1 {
 		t.Fatalf("update %+v %v calls=%d", updated, err, calls)
 	}
+	// A merged or closed linked PR must reject follow-up publication before pushing.
+	prState = protocol.PullStateMerged
+	write("third")
+	if _, err := e.OpenSubagentPR(ctx, params, create, detail); err == nil || !strings.Contains(err.Error(), "merged") {
+		t.Fatalf("published to merged PR: %v", err)
+	}
+	_ = os.Remove(filepath.Join(dir, "third"))
+	prState = protocol.PullStateOpen
 	write(".nova/artifacts/hidden")
 	run(dir, "add", "-A")
 	run(dir, "commit", "-m", "forbidden intermediate")
 	run(dir, "rm", ".nova/artifacts/hidden")
 	run(dir, "commit", "-m", "remove")
-	if _, err := e.OpenSubagentPR(ctx, params, create); err == nil || !strings.Contains(err.Error(), "artifact") {
+	if _, err := e.OpenSubagentPR(ctx, params, create, detail); err == nil || !strings.Contains(err.Error(), "artifact") {
 		t.Fatalf("forbidden history: %v", err)
 	}
 	run(dir, "remote", "set-url", "--push", "origin", "git@github.com:other/repo.git")
-	if _, err := e.OpenSubagentPR(ctx, params, create); err == nil || !strings.Contains(err.Error(), "origin") {
+	if _, err := e.OpenSubagentPR(ctx, params, create, detail); err == nil || !strings.Contains(err.Error(), "origin") {
 		t.Fatalf("wrong remote: %v", err)
 	}
 }

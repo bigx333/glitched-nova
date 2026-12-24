@@ -998,6 +998,15 @@ var schemaMigrations = []Migration{
 				CASE WHEN w.id IS NULL THEN n.parent_thread_id ELSE '' END,COALESCE(w.base_branch,''),n.created_at,
 				CASE WHEN (SELECT status FROM runs WHERE thread_id=n.id ORDER BY ordinal DESC LIMIT 1)='completed' THEN 'done' ELSE 'idle' END,n.updated_at
 			FROM numbered n JOIN paths ON paths.id=n.id LEFT JOIN worktrees w ON w.thread_id=n.id AND w.path=n.worktree_path`,
+			`INSERT OR IGNORE INTO subagent_publications(thread_id,repo_full_name)
+				SELECT s.thread_id, COALESCE((
+					SELECT pr.repo_full_name FROM project_repos pr
+					WHERE pr.project_id=t.project_id AND pr.repo_full_name<>''
+					ORDER BY CASE WHEN w.repo_path IS NOT NULL AND pr.local_path=w.repo_path THEN 0 ELSE 1 END, pr.position ASC, pr.id ASC LIMIT 1
+				), '')
+				FROM subagent_states s JOIN threads t ON t.id=s.thread_id
+				LEFT JOIN worktrees w ON w.thread_id=t.id AND w.path=t.worktree_path
+				WHERE s.placement='fresh'`,
 			`UPDATE threads SET permission_mode='plan' WHERE id IN (SELECT thread_id FROM subagent_states WHERE placement='shared')`,
 			`UPDATE threads SET subagent_last_index=(SELECT count(*) FROM subagent_states WHERE parent_thread_id=threads.id)
 				WHERE id IN (SELECT parent_thread_id FROM subagent_states)`,

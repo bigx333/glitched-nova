@@ -1785,6 +1785,14 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
+	case "dismiss", "cancel", "deny", "rejected", "later":
+		e.scheduleSubagentWake(ctx, resolved.ThreadID)
+	default:
+		if resolved.Kind != protocol.RequestKindClarify {
+			e.scheduleSubagentWake(ctx, resolved.ThreadID)
+		}
+	}
 	return resolved, nil
 }
 
@@ -1815,6 +1823,9 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 			nextStatus = protocol.ThreadStatusWorking
 		}
 		_ = e.store.UpdateThreadRuntimeState(ctx, updated.ThreadID, nextStatus, thread.ActiveRunID, false)
+		if nextStatus == protocol.ThreadStatusIdle {
+			e.scheduleSubagentWake(ctx, updated.ThreadID)
+		}
 	}
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
