@@ -1042,12 +1042,31 @@ func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedM
 		UpdatedAt: now,
 	})
 	st.Touch(state.DomainMessages)
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
+	epoch := st.HubEpoch()
+	backend := st.Backend
+	var queue protocol.MessageQueueListResult
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
+		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
 			ItemID:   qm.ID,
 		}, nil)
-	}, nil)
+		// QueueSendNow may have removed the item before dispatch failed.
+		if err != nil {
+			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
+		}
+		return err
+	}, func(err error) {
+		if err == nil || epoch != st.HubEpoch() {
+			return
+		}
+		st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == "msg-steer-"+qm.ID })
+		same := func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }
+		if i := slices.IndexFunc(queue.Items, same); i >= 0 && !slices.ContainsFunc(st.QueuedMessages[threadID], same) {
+			st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], queue.Items[i])
+		}
+		st.Touch(state.DomainMessages, state.DomainData)
+		st.PushToast(state.ToastError, "Could not send queued message", err.Error())
+	})
 }
 
 func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
@@ -2034,7 +2053,7 @@ func ensurePromptSuggestionLoaded(st *state.AppState, cs *composerState, opts co
 		return
 	}
 	th, ok := st.FindThread(opts.ThreadID)
-	if !ok || th == nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+	if !ok || th == nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking || st.BoatHostStatus(th.HostID).DeferReads {
 		return
 	}
 	if len(st.PendingRequestsFor(opts.ThreadID)) > 0 {
@@ -3107,7 +3126,7 @@ func branchCacheKey(hostID, root, threadID string) string {
 }
 
 func ensureBranchesLoaded(st *state.AppState, cs *composerState, hostID, root, threadID string) (protocol.GitBranchesResult, bool) {
-	if cs == nil || (st != nil && st.IsCloudProviderHost(hostID)) {
+	if cs == nil || (st != nil && (st.IsCloudProviderHost(hostID) || st.BoatHostStatus(hostID).DeferReads)) {
 		return protocol.GitBranchesResult{}, false
 	}
 	key := branchCacheKey(hostID, root, threadID)
@@ -3504,12 +3523,13 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 		ensureBranchesLoaded(st, cs, s.hostID, s.root, threadID)
 	})
 	type branchSyncKey struct {
-		hostID string
-		root   string
+		hostID   string
+		root     string
+		deferred bool
 	}
 	ui.Watch(func() branchSyncKey {
 		s := snapFn()
-		return branchSyncKey{hostID: s.hostID, root: s.root}
+		return branchSyncKey{hostID: s.hostID, root: s.root, deferred: st.BoatHostStatus(s.hostID).DeferReads}
 	}, func(cur, _ branchSyncKey) {
 		ensureBranchesLoaded(st, cs, cur.hostID, cur.root, threadID)
 	})
@@ -3552,11 +3572,12 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 						envControl(
 							"footer-host-"+threadID,
 							hostIcon,
-							hostNameFn,
+							func() string { return truncateLabel(hostNameFn(), 20) },
 							func() string { return "Host: " + hostNameFn() },
-							nil,
+							hostNameFn,
 							false,
 						)
+						renderBoatStatus(st, hid)
 					})
 				})
 

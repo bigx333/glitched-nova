@@ -170,8 +170,9 @@ func newVisualRuntime(
 			if prompt == "" || strings.TrimSpace(threadID) == "" || backend == nil {
 				return
 			}
+			timeout := st.MessageTimeout(threadID, 15*time.Second)
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
 				res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
 					ThreadID: threadID,

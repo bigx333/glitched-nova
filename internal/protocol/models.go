@@ -1689,6 +1689,7 @@ type HostSandboxMeta struct {
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
+	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`
 	SnapshotID     string            `json:"snapshotId,omitempty"`

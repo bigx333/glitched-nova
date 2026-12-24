@@ -726,6 +726,10 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 // verifying /healthz identity before sending credentials, and starting realtime
 // event fan-in stamped with HostID into EventSink.
 func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, error) {
+	return m.connect(ctx, hostID, true)
+}
+
+func (m *Manager) connect(ctx context.Context, hostID string, allowBoatWake bool) (protocol.Host, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -744,16 +748,6 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 	unlock := m.lockHost(hostID)
 	defer unlock()
 
-	// Fast-path: already connected.
-	m.mu.RLock()
-	existingPeer := m.peers[hostID]
-	m.mu.RUnlock()
-	if existingPeer != nil && existingPeer.client != nil && existingPeer.client.State() == client.StateConnected {
-		if h, err := m.loadHost(ctx, hostID); err == nil {
-			return m.enrichHost(h), nil
-		}
-	}
-
 	host, err := m.loadHost(ctx, hostID)
 	if err != nil {
 		return protocol.Host{}, err
@@ -761,9 +755,27 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 	if !host.Enabled {
 		return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostDisabled, hostID)
 	}
+	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
+		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
+	}
+	// A stop can finish while a background read waits for this host lock.
+	if !allowBoatWake && BoatNeedsWake(host) {
+		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
+	}
+	wake := isStoppedSandbox(host) || BoatNeedsWake(host)
+	m.mu.RLock()
+	existingPeer := m.peers[hostID]
+	m.mu.RUnlock()
+	if !wake && existingPeer != nil && existingPeer.client != nil && existingPeer.client.State() == client.StateConnected {
+		return m.enrichHost(host), nil
+	}
 
-	// Tear down any stale/broken peer before reconnecting.
+	// Remove stale peers before publishing progress. Otherwise enrichHost
+	// overlays the dead peer's status on the entire wake (including failures).
 	if existingPeer != nil {
+		m.mu.Lock()
+		delete(m.peers, hostID)
+		m.mu.Unlock()
 		m.stopPeer(existingPeer)
 	}
 
@@ -771,7 +783,7 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 	m.emitHostHint(protocol.HintUpdate, host.ID)
 
 	// 1. Transparently wake stopped sandbox hosts via SandboxWaker callback.
-	if isStoppedSandbox(host) {
+	if wake {
 		if m.cfg.SandboxWaker == nil {
 			err := errors.New("hosts: sandbox host is stopped and no SandboxWaker is configured")
 			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, err.Error(), 0, nil)
@@ -780,7 +792,7 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 		}
 		woken, wakeErr := m.cfg.SandboxWaker(ctx, host)
 		if wakeErr != nil {
-			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, wakeErr.Error(), 0, nil)
+			m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, wakeErr.Error(), 0, nil)
 			m.emitHostHint(protocol.HintUpdate, host.ID)
 			return protocol.Host{}, fmt.Errorf("hosts: wake sandbox %s: %w", host.ID, wakeErr)
 		}
@@ -797,6 +809,7 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 			woken.Transport = host.Transport
 		}
 		woken.Enabled = host.Enabled
+		woken.LastError = ""
 		host = woken
 		if saved, serr := m.saveHost(ctx, host); serr == nil {
 			host = saved
@@ -836,7 +849,7 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 		if openedTunnel {
 			_ = m.sshTunnels.Disconnect(host.ID)
 		}
-		m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, reason.Error(), 0, nil)
+		m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, reason.Error(), 0, nil)
 		m.emitHostHint(protocol.HintUpdate, host.ID)
 		return protocol.Host{}, reason
 	}
@@ -954,6 +967,10 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 		}
 	}
 	host.Status = protocol.HostStatusOnline
+	if host.Sandbox != nil {
+		host.Sandbox.CachedThreads = nil
+		host.Sandbox.NeedsBootstrap = false
+	}
 	host.LastError = ""
 	host.LastSeenAt = &now
 	host.LatencyMs = latencyMs
@@ -1095,6 +1112,10 @@ func (m *Manager) Close() error {
 // stopped sandboxes or opening SSH tunnels) as needed. Returns (nil, nil) when hostID
 // refers to the local daemon ("" | "local" | LocalHostID).
 func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client, error) {
+	return m.peerClient(ctx, hostID, true)
+}
+
+func (m *Manager) peerClient(ctx context.Context, hostID string, allowBoatWake bool) (*client.Client, error) {
 	if m.IsLocalHost(hostID) {
 		return nil, nil
 	}
@@ -1112,7 +1133,7 @@ func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client
 		return pc.client, nil
 	}
 
-	if _, err := m.Connect(ctx, id); err != nil {
+	if _, err := m.connect(ctx, id, allowBoatWake); err != nil {
 		return nil, err
 	}
 
@@ -1218,9 +1239,51 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 	return health, nil
 }
 
+// IsPassiveRemoteMethod reports whether a background refresh should neither
+// wake a sleeping Boat machine nor extend the sandbox idle deadline.
+func IsPassiveRemoteMethod(method string) bool {
+	method = strings.TrimSpace(method)
+	if method == "" {
+		return true
+	}
+	if strings.HasPrefix(method, "host.") || strings.HasPrefix(method, "sandbox.") {
+		return true
+	}
+	switch method {
+	case protocol.MethodThreadList,
+		protocol.MethodThreadChildren,
+		protocol.MethodArtifactList,
+		protocol.MethodCaptainList,
+		protocol.MethodCaptainCrewList,
+		protocol.MethodMessageList,
+		protocol.MethodMessageQueueList,
+		protocol.MethodThreadPromptSuggestion,
+		protocol.MethodGitBranches,
+		protocol.MethodGitStatus,
+		protocol.MethodDaemonInfo,
+		protocol.MethodDaemonHealth,
+		protocol.MethodProjectList,
+		protocol.MethodWorktreeList,
+		protocol.MethodDriveVolumeList,
+		protocol.MethodTerminalList,
+		protocol.MethodRequestList,
+		protocol.MethodProviderList,
+		protocol.MethodProviderModels,
+		protocol.MethodProviderCapabilities,
+		protocol.MethodProviderCheckUpdates,
+		protocol.MethodProviderRateLimits,
+		protocol.MethodPortsList,
+		protocol.MethodSubscribeEvents,
+		string(protocol.EventCLIUpdatesAvailable):
+		return true
+	default:
+		return false
+	}
+}
+
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
-	cli, err := m.PeerClient(ctx, hostID)
+	cli, err := m.peerClient(ctx, hostID, !IsPassiveRemoteMethod(method))
 	if err != nil {
 		return nil, err
 	}
@@ -1243,7 +1306,7 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 // ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,
 // subscribe.commandOutput) to the peer daemon identified by hostID.
 func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
-	cli, err := m.PeerClient(ctx, hostID)
+	cli, err := m.peerClient(ctx, hostID, !IsPassiveRemoteMethod(method))
 	if err != nil {
 		return nil, err
 	}
@@ -1748,6 +1811,14 @@ func (m *Manager) lockHost(hostID string) func() {
 	m.hostLocksMu.Unlock()
 	mu.Lock()
 	return mu.Unlock
+}
+
+// BoatNeedsWake includes in-progress archives and resumes. Boat's Start waits
+// for the former and joins the latter before setting up the remote daemon.
+func BoatNeedsWake(h protocol.Host) bool {
+	sb := h.Sandbox
+	return sb != nil && sb.ProviderID == protocol.SandboxProviderBoat &&
+		(isStoppedSandbox(h) || sb.NeedsBootstrap || sb.SandboxState == "stopping" || sb.SandboxState == "starting")
 }
 
 func isStoppedSandbox(h protocol.Host) bool {

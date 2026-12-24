@@ -228,6 +228,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 	cs := newComposerStateFor(st, threadID)
+	restoreUnsentMessages(st, cs, threadID)
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
@@ -298,7 +299,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			ts.HistoryRetryAfter = time.Time{}
 		}
 		ts.LastConn = st.Connection
-		if threadID == "" || isPending || st.Backend == nil || st.Connection != state.ConnConnected ||
+		if threadID == "" || isPending || st.Backend == nil || st.Connection != state.ConnConnected || st.ThreadBoatStatus(threadID).DeferReads ||
 			ts.HistoryLoaded || ts.HistoryLoading || ts.HistoryFailures >= 3 ||
 			(!ts.HistoryRetryAfter.IsZero() && time.Now().Before(ts.HistoryRetryAfter)) {
 			return
@@ -428,7 +429,13 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						if th, ok := st.FindThread(threadID); ok && th != nil && th.Title != "" {
 							title = th.Title
 						}
-						theme.EmptyState("bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
+						st.Track(state.DomainData)
+						boat := st.ThreadBoatStatus(threadID)
+						if boat.DeferReads && boat.Detail != "" {
+							theme.EmptyState("cloud", title, boat.Detail, nil)
+						} else {
+							theme.EmptyState("bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
+						}
 					})
 				}, func() {
 					list := ui.List(entriesFn, func(e timelineEntry) string { return e.Key }, func(entry timelineEntry, _ ui.ListRow) {
@@ -2212,7 +2219,7 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 	st.Touch(state.DomainMessages)
 
 	msgID := msg.ID
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodMessageEdit, protocol.MessageEditParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
@@ -2241,7 +2248,7 @@ func retryMessage(st *state.AppState, threadID, msgID string) {
 	st.Touch(state.DomainData)
 	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
@@ -3506,12 +3513,7 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 		})
 }
 
-// sendThreadMessage sends text with attachments, using cs for the model,
-// permission and delivery settings.
-func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
-	if st == nil || threadID == "" {
-		return
-	}
+func messageAttachments(threadID string, attachments []composerAttachment) ([]string, []protocol.Attachment) {
 	now := time.Now()
 	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
@@ -3530,6 +3532,17 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		})
 	}
 
+	return attIDs, atts
+}
+
+// sendThreadMessage sends text with attachments, using cs for the model,
+// permission and delivery settings.
+func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
+	if st == nil || threadID == "" {
+		return
+	}
+	now := time.Now()
+	attIDs, atts := messageAttachments(threadID, attachments)
 	prevStatus := protocol.ThreadStatusIdle
 	if th, ok := st.FindThread(threadID); ok && th != nil {
 		prevStatus = th.Status
@@ -3537,7 +3550,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 
 	delivery := "auto"
 	steer := isRunning && busyDeliveryFor(st, cs, threadID) == "steer"
-	var optimisticID string
+	var optimisticID, queuedID string
 	if isRunning && !steer {
 		delivery = "queue"
 		qm := protocol.QueuedMessage{
@@ -3549,6 +3562,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			Position:    len(st.QueuedMessages[threadID]),
 			CreatedAt:   now,
 		}
+		queuedID = qm.ID
 		if st.QueuedMessages == nil {
 			st.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 		}
@@ -3572,8 +3586,8 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		}
 		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
 		st.Touch(state.DomainMessages)
+		optimisticID = msg.ID
 		if !steer {
-			optimisticID = msg.ID
 			delete(st.ThreadErrors, threadID)
 			st.Touch(state.DomainData)
 			st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
@@ -3606,32 +3620,35 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		Speed:          speed,
 		PermissionMode: perm,
 	}
-	runBackend(st, func(ctx context.Context) error {
+	epoch := st.HubEpoch()
+	boat := st.ThreadBoatStatus(threadID).Label != ""
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
-		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+		if st.HubEpoch() != epoch || err == nil || (!boat && errors.Is(err, state.ErrBackendUnavailable)) {
 			return
 		}
 		if !steer {
 			if cur, ok := st.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
 				st.SetThreadStatus(threadID, prevStatus)
 			}
-			if optimisticID != "" {
-				msgs := st.ActiveMessages[threadID]
-				for i := len(msgs) - 1; i >= 0; i-- {
-					if msgs[i].ID == optimisticID {
-						st.ActiveMessages[threadID] = slices.Delete(msgs, i, i+1)
-						st.Touch(state.DomainMessages)
-						break
-					}
-				}
-			}
 			if st.ThreadErrors == nil {
 				st.ThreadErrors = make(map[string]string)
 			}
 			st.ThreadErrors[threadID] = err.Error()
 			st.Touch(state.DomainData)
+		}
+		if optimisticID != "" {
+			st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == optimisticID })
+			st.Touch(state.DomainMessages)
+		}
+		if queuedID != "" {
+			st.QueuedMessages[threadID] = slices.DeleteFunc(st.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
+			st.Touch(state.DomainData)
+		}
+		if boat {
+			st.SaveUnsentMessage(threadID, text, atts)
 		}
 		st.PushToast(state.ToastError, "Failed to send message", err.Error())
 	})

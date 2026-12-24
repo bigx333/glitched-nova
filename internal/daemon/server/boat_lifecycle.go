@@ -1,0 +1,126 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/protocol"
+)
+
+// knownBoatThreads supplies the last successful thread snapshots if Boat's own
+// idle timer archived the VM before we could ask novad for a final list.
+func (s *Server) knownBoatThreads(hostID string) []protocol.Thread {
+	var threads []protocol.Thread
+	s.remoteIndexMu.RLock()
+	for _, th := range s.remoteThreadMeta {
+		if th.HostID == hostID {
+			threads = append(threads, th)
+		}
+	}
+	s.remoteIndexMu.RUnlock()
+	sort.Slice(threads, func(i, j int) bool { return threads[i].UpdatedAt.After(threads[j].UpdatedAt) })
+	return threads
+}
+
+// reconcileBoatState only observes Boat. It never starts a VM, renews its TTL
+// or replaces novad's authenticated port with the provider's machine URL.
+func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed *protocol.SandboxInstance) string {
+	state := h.Sandbox.SandboxState
+	id := h.Sandbox.SandboxID
+	s.hosts.WithHostLock(ctx, h.ID, func(disconnect func()) {
+		// Same lock order as Connect -> wakeSandboxHost. A concurrent wake or
+		// stop may have completed since the list was fetched.
+		if s.sandboxLifecycleLocks != nil {
+			unlock := s.sandboxLifecycleLocks.Lock(id)
+			defer unlock()
+		}
+		stored, err := s.store.GetSandbox(ctx, id)
+		if err != nil || stored.HostID != h.ID || stored.ProviderID != protocol.SandboxProviderBoat {
+			return
+		}
+		state = stored.State
+		if state == sandbox.StateDeleted || state != h.Sandbox.SandboxState {
+			return
+		}
+		if listed != nil && listed.State == state {
+			// Refresh mutable provider details even when there was no state
+			// change. Preserve the endpoint, routing and last wake error.
+			updateBoatDetails(&stored, *listed)
+			_, _ = s.store.UpsertSandbox(ctx, stored)
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		live, err := s.sandboxes.Get(checkCtx, protocol.SandboxProviderBoat, id)
+		if errors.Is(err, sandbox.ErrSandboxNotFound) {
+			live.State = sandbox.StateDeleted
+		} else if err != nil || live.ID != id {
+			// A provider outage is not evidence of sleep. The current peer
+			// may still be usable.
+			return
+		}
+		if live.State == state {
+			return
+		}
+		switch live.State {
+		case sandbox.StateStopping, sandbox.StateStopped, sandbox.StateDeleted, sandbox.StateError, sandbox.StateStarting:
+			disconnect()
+			s.forgetSandboxActivity(h.ID)
+		case sandbox.StateRunning:
+			// Woken outside Nova. Leave connection establishment to first use.
+		default:
+			return
+		}
+		stored.State, stored.LastError = live.State, live.LastError
+		updateBoatDetails(&stored, live)
+		saved, err := s.store.UpsertSandbox(ctx, stored)
+		if err != nil {
+			return
+		}
+		var cache *[]protocol.Thread
+		if live.State == sandbox.StateStopped || live.State == sandbox.StateStopping {
+			if threads := s.knownBoatThreads(h.ID); len(threads) != 0 {
+				cache = &threads
+			}
+		}
+		s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, cache)
+		state = saved.State
+		scope := protocol.HintScopes{HostID: h.ID}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, id, scope)
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)
+	})
+	return state
+}
+
+func updateBoatDetails(stored *protocol.SandboxInstance, live protocol.SandboxInstance) {
+	stored.Name = firstString(live.Name, stored.Name)
+	stored.Size = firstString(live.Size, stored.Size)
+	stored.DesktopURL = live.DesktopURL
+	stored.Labels, stored.ProviderMeta = live.Labels, live.ProviderMeta
+}
+
+// A websocket may still look connected after Boat starts archiving. Confirm
+// the state before the first remote RPC, never replay a possibly delivered turn.
+func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
+	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err != nil || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat || !h.Enabled {
+		return err
+	}
+	state := h.Sandbox.SandboxState
+	if state == sandbox.StateRunning || state == sandbox.StateError || state == "" {
+		state = s.reconcileBoatState(ctx, h, nil)
+	}
+	switch state {
+	case sandbox.StateDeleted:
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
+	case sandbox.StateError:
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+	}
+	// Connect serializes concurrent wake requests and verifies novad identity
+	// and readiness before any permission check or message is forwarded.
+	_, err = s.hosts.Connect(ctx, hostID)
+	return err
+}

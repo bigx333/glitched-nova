@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -302,7 +301,11 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 				if sb.Size != "" {
 					parts = append(parts, sb.Size)
 				}
-				if sb.State != "" {
+				status := st.BoatSandboxStatus(sb)
+				if status.Label != "" {
+					parts = append(parts, status.Label)
+					dotCol = p.Tone(status.Tone).Solid
+				} else if sb.State != "" {
 					parts = append(parts, sb.State)
 				}
 				name := nonEmpty(sb.Name, sb.ID)
@@ -333,7 +336,9 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 				}
 
 				actionLabel, tone := "Start", theme.ToneAccent
-				if running {
+				if status.CanWake {
+					actionLabel = "Wake"
+				} else if running {
 					actionLabel, tone = "Stop", theme.ToneDanger
 				}
 				GroupRow("mach-sb-"+sb.ID, GroupRowSpec{
@@ -342,6 +347,9 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 					Subtitle: strings.Join(parts, " · "),
 					Static:   true,
 					Trailing: func() {
+						if sb.ProviderID == protocol.SandboxProviderBoat && !status.CanWake && sb.State != "running" && sb.State != "error" {
+							return
+						}
 						Button("sb-toggle-"+sb.ID, ButtonSpec{
 							Variant:     ButtonTonal,
 							Compact:     true,
@@ -352,7 +360,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 							Disabled:    busy,
 						}).OnClick(func() {
 							mygo.Haptics.Light()
-							toggleSandboxState(st, s, sb, !running)
+							toggleSandboxState(st, s, sb, !running || status.CanWake)
 						})
 					},
 				})
@@ -436,35 +444,21 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 	}
 	s.SandboxBusy[sb.ID] = true
 	s.touch()
-	method := protocol.MethodSandboxStop
-	targetState := "stopped"
-	timeout := 15 * time.Second
-	if start {
-		method = protocol.MethodSandboxStart
-		targetState = "running"
-		timeout = state.SandboxProvisionTimeout
-	}
-	var updated protocol.SandboxInstance
-	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, method, protocol.SandboxActionParams{
-			ProviderID: sb.ProviderID,
-			SandboxID:  sb.ID,
-			HostID:     sb.HostID,
-		}, &updated)
+	epoch := st.HubEpoch()
+	action := state.SandboxAction{Sandbox: sb, Start: start}
+	runBackendWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
+		return action.Run(ctx, st.Backend)
 	}, func(err error) {
 		s.SandboxBusy[sb.ID] = false
 		s.touch()
+		if st.HubEpoch() != epoch {
+			return
+		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Sandbox action failed", err.Error())
 			return
 		}
-		if updated.ID != "" {
-			st.UpsertSandbox(updated)
-		} else {
-			sb.State = targetState
-			st.UpsertSandbox(sb)
-		}
-		st.Touch(state.DomainData)
+		action.Apply(st)
 	})
 }
 

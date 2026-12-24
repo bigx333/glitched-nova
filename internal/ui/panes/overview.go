@@ -85,6 +85,9 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 			threadsSeq: st.ThreadsSeq,
 		}
 	}, func(_, _ crewWatchKey) {
+		if st.ThreadBoatStatus(threadID).DeferReads {
+			return
+		}
 		th, _ := st.FindThread(threadID)
 		isCaptain := th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
 		if !os.loading && st.Backend != nil && (!os.loadedChildren || os.syncedSeq != st.ThreadsSeq || (isCaptain && !os.crewLoaded && os.crewErr == "")) {
@@ -221,8 +224,13 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				theme.Divider()
 				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
 				theme.Divider()
-				artifacts.Section(st, "ov-artifacts-"+key, protocol.ArtifactListParams{ThreadID: threadID})
-				theme.Divider()
+				ui.Show(func() bool {
+					st.Track(state.DomainData, state.DomainThreads)
+					return !st.ThreadBoatStatus(threadID).DeferReads
+				}, func() {
+					artifacts.Section(st, "ov-artifacts-"+key, protocol.ArtifactListParams{ThreadID: threadID})
+					theme.Divider()
+				})
 				renderOverviewDriveSection(st, threadID, leafID, key)
 			})
 	})

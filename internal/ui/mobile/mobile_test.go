@@ -682,6 +682,69 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 	}
 }
 
+type failedBoatMobileBackend struct {
+	*mockMobileBackend
+	timeout time.Duration
+}
+
+func (b *failedBoatMobileBackend) SendMessage(ctx context.Context, _ protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	deadline, _ := ctx.Deadline()
+	b.timeout = time.Until(deadline)
+	return protocol.MessageSendResult{}, errors.New("resume failed")
+}
+
+func TestMobileBoatChatWake(t *testing.T) {
+	be := &failedBoatMobileBackend{mockMobileBackend: &mockMobileBackend{}}
+	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = be
+	h := protocol.Host{ID: "host-boat", Name: "build", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusStopped, Enabled: true,
+		Sandbox: &protocol.HostSandboxMeta{SandboxID: "vm", ProviderID: protocol.SandboxProviderBoat, SandboxState: "stopped"}}
+	st.UpsertHost(h)
+	th, _ := st.FindThread("th-1")
+	th.HostID = h.ID
+	sh := NewShell()
+	sh.ActiveTab, sh.ActiveThreadID, sh.LastThreadID = TabChat, th.ID, th.ID
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+	if _, ok := tt.Find("Project and host Sleeping · build"); !ok || be.listMessagesCalls != 0 {
+		t.Fatalf("sleeping chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
+	}
+	sh.DraftText = "Keep this message"
+	sh.Sync()
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	tt.Frame()
+	if be.timeout < 4*time.Minute || sh.DraftText != "Keep this message" || len(st.ActiveMessages[th.ID]) != 0 {
+		t.Fatalf("timeout %v, draft %q, messages %v", be.timeout, sh.DraftText, st.ActiveMessages[th.ID])
+	}
+	tapByLabel(t, tt, "Back")
+	tapByLabel(t, tt, "Chat")
+	if sh.DraftText != "Keep this message" {
+		t.Fatal("failed message missing on Chat tab")
+	}
+	sh.DraftText = "Keep this edit"
+	sh.Sync()
+	tt.Frame()
+	tapByLabel(t, tt, "New thread")
+	sh.openThread(st, "cap-1")
+	tt.Frame()
+	if sh.DraftText != "" {
+		t.Fatal("failed message leaked into a different chat")
+	}
+	sh.openThread(st, th.ID)
+	tt.Frame()
+	if sh.DraftText != "Keep this edit" {
+		t.Fatal("failed message missing on return")
+	}
+	prevCalls := be.listMessagesCalls
+	h.Status, h.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
+	st.UpsertHost(h)
+	tt.Frame()
+	if _, ok := tt.Find("Project and host Awake · build"); !ok || be.listMessagesCalls != prevCalls+1 {
+		t.Fatalf("awake chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
+	}
+}
+
 func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
@@ -1705,7 +1768,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 		t.Fatalf("expected failed mobile cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
 	}
 
-	// 3. Mobile Machines sandbox create & start use 4m provisioning timeout.
+	// 3. Boat wake also allows time for archiving to finish.
 	be.mu.Lock()
 	be.rpcCalls = nil
 	be.mu.Unlock()
@@ -1725,8 +1788,8 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 		}
 	}
 	be.mu.Unlock()
-	if createRem < 3*time.Minute || startRem < 3*time.Minute {
-		t.Fatalf("expected ~4m timeout for mobile sandbox create (%v) and start (%v)", createRem, startRem)
+	if createRem < 3*time.Minute || startRem < state.BoatWakeTimeout-time.Second {
+		t.Fatalf("unexpected mobile sandbox create (%v) or wake (%v) timeout", createRem, startRem)
 	}
 }
 
