@@ -335,6 +335,7 @@ type AppState struct {
 	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
+	UnsentMessages  map[string][]protocol.QueuedMessage // failed sends awaiting an empty composer
 	ActiveMessages  map[string][]protocol.Message
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
@@ -1861,6 +1862,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
+	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)

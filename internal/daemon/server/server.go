@@ -192,7 +192,7 @@ type Server struct {
 	// transparent Hub-Proxy forwarding when callers omit hostId.
 	remoteIndexMu      sync.RWMutex
 	remoteThreads      map[string]string
-	remoteThreadMeta   map[string]remoteThreadMeta
+	remoteThreadMeta   map[string]protocol.Thread
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -293,15 +293,6 @@ type newbornCaptainWatch struct {
 	id        string
 	title     string
 	projectID string
-}
-
-type remoteThreadMeta struct {
-	HostID         string
-	Kind           protocol.ThreadKind
-	Title          string
-	Archived       bool
-	CaptainID      string
-	ParentThreadID string
 }
 
 // New constructs a Server and wires all runtime services, orchestrator, and scheduler.
@@ -480,7 +471,7 @@ func New(cfg Config) (*Server, error) {
 		scheduler:                sched,
 		autopilot:                autopilot,
 		remoteThreads:            make(map[string]string),
-		remoteThreadMeta:         make(map[string]remoteThreadMeta),
+		remoteThreadMeta:         make(map[string]protocol.Thread),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),

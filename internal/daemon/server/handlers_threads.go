@@ -1092,6 +1092,21 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 		if targetHost != "" {
+			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); err == nil && hosts.BoatNeedsWake(h) {
+				// Host-scoped sidebar refreshes must be as passive as the
+				// aggregated list, including while a send is waking this VM.
+				var res protocol.ThreadListResult
+				for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+					if th.HostID != targetHost || !matchesThreadListParams(th, p) {
+						continue
+					}
+					res.Total++
+					if res.Total > p.Offset && (p.Limit <= 0 || len(res.Threads) < p.Limit) {
+						res.Threads = append(res.Threads, th)
+					}
+				}
+				return res, nil
+			}
 			rp := p
 			rp.HostID = hosts.LocalHostIDAlias
 			var remote protocol.ThreadListResult
@@ -2112,6 +2127,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+				return nil, err
+			}
 			if isAgent && strings.TrimSpace(string(p.PermissionMode)) != "" {
 				var cur protocol.Thread
 				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); gerr != nil {
@@ -2148,6 +2166,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+				return nil, err
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
@@ -2158,6 +2179,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+				return nil, err
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageEdit, p)
 		}
 		return s.engine.EditMessage(ctx, req.CommandID, p)
@@ -2168,6 +2192,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+				return nil, err
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageRetry, p)
 		}
 		return s.engine.RetryMessage(ctx, req.CommandID, p)
@@ -2220,6 +2247,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+				return nil, err
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageQueueNow, p)
 		}
 		return s.engine.QueueSendNow(ctx, req.CommandID, p.ThreadID, p.ItemID)

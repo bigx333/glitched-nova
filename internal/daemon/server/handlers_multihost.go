@@ -489,6 +489,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				for _, inst := range live {
 					if prev, ok := byID[inst.ID]; ok {
+						delete(byID, inst.ID)
+						// A provider listing contains Boat's machine URL, not
+						// the authenticated novad endpoint. Reconcile managed
+						// hosts through the same path as idle expiry and send.
+						if inst.ProviderID == protocol.SandboxProviderBoat && prev.HostID != "" {
+							if h, err := s.store.GetHost(ctx, prev.HostID); err == nil && h.Sandbox != nil {
+								s.reconcileBoatState(ctx, h, &inst)
+								continue
+							}
+						}
 						if inst.HostID == "" {
 							inst.HostID = prev.HostID
 						}
@@ -501,6 +511,15 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					}
 					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
+					}
+				}
+				// Providers can omit deleted machines from the list. Confirm each
+				// absence explicitly before treating the machine as deleted.
+				for _, sb := range byID {
+					if sb.ProviderID == protocol.SandboxProviderBoat && sb.HostID != "" && sb.State != sandbox.StateDeleted {
+						if h, err := s.store.GetHost(ctx, sb.HostID); err == nil && h.Sandbox != nil {
+							s.reconcileBoatState(ctx, h, nil)
+						}
 					}
 				}
 				if refreshed, rerr := s.store.ListSandboxes(ctx, p.ProviderID); rerr == nil {
@@ -689,6 +708,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if providerID == protocol.SandboxProviderBoat && existing.HostID != "" &&
+			(existing.State == sandbox.StateStopped || existing.State == sandbox.StateStopping || existing.State == sandbox.StateStarting) {
+			if h, err := s.store.GetHost(ctx, existing.HostID); err == nil && h.HasToken && h.Sandbox != nil {
+				// Manual Wake and a message in flight share the same connection,
+				// bootstrap and host status events.
+				if _, err := s.hosts.Connect(ctx, h.ID); err != nil {
+					return nil, err
+				}
+				return s.store.GetSandbox(ctx, sandboxID)
+			}
+		}
 		var unlockLifecycle func()
 		if s.sandboxLifecycleLocks != nil && sandboxID != "" {
 			unlockLifecycle = s.sandboxLifecycleLocks.Lock(sandboxID)
@@ -836,6 +866,18 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		hostID := firstString(existing.HostID, p.HostID, sandboxHostID(providerID, sandboxID))
+		if providerID == protocol.SandboxProviderBoat && s.hosts != nil {
+			if h, herr := s.store.GetHost(ctx, hostID); herr == nil && h.Sandbox != nil && h.Sandbox.SandboxID == sandboxID && h.Sandbox.ProviderID == providerID {
+				cached, ok := s.snapshotRemoteThreadsForHost(ctx, hostID)
+				if !ok {
+					cached = s.knownBoatThreads(hostID)
+				}
+				if err := s.sleepSandboxHost(ctx, h, cached); err != nil {
+					return nil, err
+				}
+				return protocol.OKResult{OK: true}, nil
+			}
+		}
 		var cachedPtr *[]protocol.Thread
 		if hostID != "" {
 			if snapped, ok := s.snapshotRemoteThreadsForHost(ctx, hostID); ok {
@@ -1529,6 +1571,15 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	}
 	meta.ProviderID = sb.ProviderID
 	meta.SandboxID = sb.ID
+	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State == sandbox.StateRunning {
+		if ep != nil || hasToken {
+			meta.NeedsBootstrap = false
+		} else if meta.SandboxState == sandbox.StateStopped || meta.SandboxState == sandbox.StateStopping || meta.SandboxState == sandbox.StateStarting {
+			// An external resume does not restore Nova's port or start novad.
+			meta.NeedsBootstrap = true
+			h.Status, h.LastError = protocol.HostStatusOffline, ""
+		}
+	}
 	meta.SandboxState = sb.State
 	if sb.Size != "" {
 		meta.Size = sb.Size
@@ -1560,8 +1611,10 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	switch strings.ToLower(strings.TrimSpace(sb.State)) {
 	case sandbox.StateStopped:
 		h.Status = protocol.HostStatusStopped
+		h.LastError = ""
 	case sandbox.StateStopping:
 		h.Status = protocol.HostStatusOffline
+		h.LastError = ""
 	case sandbox.StateDeleted:
 		h.Status = protocol.HostStatusOffline
 		if h.LastError == "" {
@@ -1638,6 +1691,15 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if s.sandboxLifecycleLocks != nil {
 		unlock := s.sandboxLifecycleLocks.Lock(host.Sandbox.SandboxID)
 		defer unlock()
+	}
+	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
+		// If the previous daemon survived a resume, do not restart it.
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
+		cancel()
+		if err == nil && health.Ready {
+			return host, nil
+		}
 	}
 	inst, err := s.sandboxes.Start(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
 	if err != nil {
@@ -1717,11 +1779,12 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if ep.WSURL != "" {
 		inst.WSURL = ep.WSURL
 	}
-	_, _ = s.store.UpsertSandbox(ctx, inst)
+	if _, err := s.store.UpsertSandbox(ctx, inst); err != nil {
+		return protocol.Host{}, err
+	}
 
 	applySandboxEndpointToHost(&host, ep)
 	host.Sandbox.SandboxState = inst.State
-	host.Sandbox.CachedThreads = nil
 	host.Status = protocol.HostStatusConnecting
 	s.touchSandboxActivity(host.ID, time.Now().UTC())
 
@@ -1768,7 +1831,7 @@ func (s *Server) activeCaptainsOnHost(ctx context.Context, hostID string) []prot
 		if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err == nil {
 			hostCopy := h
 			hostRecord = &hostCopy
-			if h.Status == protocol.HostStatusStopped || (h.Sandbox != nil && strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)) {
+			if h.Status == protocol.HostStatusStopped || (h.Sandbox != nil && (h.Sandbox.SandboxState == sandbox.StateStopped || h.Sandbox.SandboxState == sandbox.StateStopping)) {
 				return s.cachedActiveCaptainsForHostRecord(hostID, hostRecord)
 			}
 		}
@@ -2063,6 +2126,10 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	var savedSB protocol.SandboxInstance
 	var savedHost *protocol.Host
 	stopAndPersist := func() error {
+		if s.sandboxLifecycleLocks != nil {
+			unlock := s.sandboxLifecycleLocks.Lock(sandboxID)
+			defer unlock()
+		}
 		inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
 		if err != nil {
 			return err
@@ -2076,6 +2143,10 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 		}
 		if inst.Name == "" {
 			inst.Name = firstString(existing.Name, host.Name)
+		}
+		if providerID == protocol.SandboxProviderBoat {
+			// Keep the novad endpoint for a health probe after an external resume.
+			inst.HTTPURL, inst.WSURL = host.HTTPURL, host.WSURL
 		}
 		if inst.State == "" || (inst.State != sandbox.StateStopping && inst.State != sandbox.StateDeleted) {
 			inst.State = sandbox.StateStopped
@@ -2151,6 +2222,12 @@ func isPassiveRemoteMethod(method string) bool {
 	switch method {
 	case protocol.MethodThreadList,
 		protocol.MethodCaptainList,
+		protocol.MethodCaptainCrewList,
+		protocol.MethodMessageList,
+		protocol.MethodMessageQueueList,
+		protocol.MethodThreadPromptSuggestion,
+		protocol.MethodGitBranches,
+		protocol.MethodGitStatus,
 		protocol.MethodDaemonInfo,
 		protocol.MethodDaemonHealth,
 		protocol.MethodProjectList,
@@ -2301,6 +2378,8 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 	}
 	prefs, prefsErr := s.store.GetPreferences(ctx)
 
+	var boatStates map[string]string
+	var listedBoat bool
 	for _, h := range allHosts {
 		if ctx.Err() != nil || s.shutting.Load() {
 			return
@@ -2309,85 +2388,38 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 		sbState := strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
-		if sbState == sandbox.StateStopped || sbState == sandbox.StateDeleted {
+		if sbState == sandbox.StateDeleted {
 			continue
 		}
-		if sbState == sandbox.StateStopping && h.Sandbox.ProviderID != protocol.SandboxProviderBoat {
-			continue
-		}
-		if h.Status == protocol.HostStatusProvisioning || (h.Status == protocol.HostStatusStopped && !(h.Sandbox.ProviderID == protocol.SandboxProviderBoat && sbState == sandbox.StateStopping)) {
-			continue
-		}
-
-		// Boat.dev ttlSeconds does NOT count exec commands or novad HTTP requests
-		// as activity (autopr ADR 0001). Always probe live activity rather than
-		// trusting stale cached counts, use only explicit user activity timestamps
-		// (never passive LastSeenAt), and reconcile stopping or unreachable Boat
-		// VMs against Boat provider state so finished archives transition to stopped
-		// (enabling wake-on-connect) and deleted VMs transition to terminal deleted.
 		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
-			reconcileBoatState := func(skipHealthReprobe bool) bool {
-				reconciled := false
-				// Acquire lockHost(h.ID) first via WithHostLock, then sandboxLifecycleLocks
-				// inside it — matching Connect/wakeSandboxHost lock order to prevent deadlocks.
-				// Call disconnect() BEFORE persisting the final status so disconnectLocked
-				// cannot overwrite HostStatusStopped or the deletion error.
-				s.hosts.WithHostLock(ctx, h.ID, func(disconnect func()) {
-					if s.sandboxLifecycleLocks != nil {
-						unlock := s.sandboxLifecycleLocks.Lock(h.Sandbox.SandboxID)
-						defer unlock()
-					}
-					if !skipHealthReprobe {
-						reprobeCtx, reprobeCancel := context.WithTimeout(ctx, 3*time.Second)
-						_, rerr := s.hosts.ProbeHostHealth(reprobeCtx, h.ID)
-						reprobeCancel()
-						if rerr == nil {
-							return
-						}
-					}
-					checkCtx, checkCancel := context.WithTimeout(ctx, 8*time.Second)
-					provSB, perr := s.sandboxes.Get(checkCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID)
-					checkCancel()
-					isMissing := errors.Is(perr, sandbox.ErrSandboxNotFound) || (perr == nil && provSB.State == sandbox.StateDeleted)
-					isStopped := perr == nil && provSB.State == sandbox.StateStopped
-					if !isMissing && !isStopped {
-						return
-					}
-					nextState := sandbox.StateStopped
-					if isMissing {
-						nextState = sandbox.StateDeleted
-					}
-					disconnect()
-					s.forgetSandboxActivity(h.ID)
-					if storedSB, gerr := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); gerr == nil {
-						storedSB.State = nextState
-						storedSB.UpdatedAt = now
-						if savedSB, uerr := s.store.UpsertSandbox(ctx, storedSB); uerr == nil {
-							savedHost := s.syncSandboxHostRecord(ctx, savedSB, nil, false, 0, false)
-							s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
-							if savedHost != nil {
-								s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
-							}
-						}
-					}
-					reconciled = true
-				})
-				return reconciled
+			// Boat archives VMs independently of Nova. Poll the account once per
+			// pass and confirm changes under the host lock before applying them.
+			if boatStates == nil {
+				boatStates = make(map[string]string)
+				checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				items, err := s.sandboxes.List(checkCtx, protocol.SandboxProviderBoat)
+				cancel()
+				listedBoat = err == nil
+				for _, item := range items {
+					boatStates[item.ID] = item.State
+				}
 			}
-
-			if sbState == sandbox.StateStopping {
-				reconcileBoatState(true)
+			observed := boatStates[h.Sandbox.SandboxID]
+			// An omitted machine may have been deleted. Only a direct lookup
+			// can confirm that, and a failed listing tells us nothing.
+			if (listedBoat && observed != sbState) || sbState == sandbox.StateStopping || sbState == sandbox.StateStarting {
+				s.reconcileBoatState(ctx, h, nil)
 				continue
 			}
-
+			if sbState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped {
+				continue
+			}
+			// Only live work or recent explicit activity should extend Boat's TTL.
 			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
 			health, herr := s.hosts.ProbeHostHealth(probeCtx, h.ID)
 			probeCancel()
-
-			if herr != nil {
-				if reconcileBoatState(false) {
-					continue
-				}
+			if herr != nil && s.reconcileBoatState(ctx, h, nil) != sandbox.StateRunning {
+				continue
 			}
 
 			liveBusy := herr == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0)
@@ -2398,6 +2430,8 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 				_ = s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, sandbox.DefaultBoatTTLSeconds)
 				kaCancel()
 			}
+		} else if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || h.Status == protocol.HostStatusProvisioning || h.Status == protocol.HostStatusStopped {
+			continue
 		}
 
 		var threshold time.Duration
@@ -2551,10 +2585,16 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 		}
 		isStopped := h.Status == protocol.HostStatusStopped ||
 			strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)
-		if !isStopped || len(h.Sandbox.CachedThreads) == 0 {
+		cached := h.Sandbox.CachedThreads
+		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Status != protocol.HostStatusOnline && h.Sandbox.SandboxState != sandbox.StateDeleted {
+			// A websocket can disappear before the next provider check.
+			if len(cached) == 0 {
+				cached = s.knownBoatThreads(h.ID)
+			}
+		} else if !isStopped {
 			continue
 		}
-		for _, th := range h.Sandbox.CachedThreads {
+		for _, th := range cached {
 			if th.ID == "" {
 				continue
 			}
@@ -2578,7 +2618,7 @@ func (s *Server) isHostStoppedSandbox(ctx context.Context, hostID string) bool {
 	if h.Status == protocol.HostStatusStopped {
 		return true
 	}
-	return h.Sandbox != nil && strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)
+	return h.Sandbox != nil && (h.Sandbox.SandboxState == sandbox.StateStopped || h.Sandbox.SandboxState == sandbox.StateStopping)
 }
 
 // --- Transparent Multi-Host Routing & Aggregation Helpers ---
@@ -2624,18 +2664,16 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
 	}
 	s.remoteIndexMu.Lock()
 	s.remoteThreads[th.ID] = hostID
-	meta := s.remoteThreadMeta[th.ID]
-	meta.HostID = hostID
-	if th.Kind != "" {
-		meta.Kind = th.Kind
+	// Some proxy replies only include the fields changed by the RPC.
+	prev := s.remoteThreadMeta[th.ID]
+	if th.Kind == "" {
+		th.Kind = prev.Kind
 	}
-	if title := strings.TrimSpace(th.Title); title != "" {
-		meta.Title = title
+	if strings.TrimSpace(th.Title) == "" {
+		th.Title = prev.Title
 	}
-	meta.Archived = th.Archived
-	meta.CaptainID = th.CaptainID
-	meta.ParentThreadID = th.ParentThreadID
-	s.remoteThreadMeta[th.ID] = meta
+	th.HostID = hostID
+	s.remoteThreadMeta[th.ID] = th
 	s.remoteIndexMu.Unlock()
 }
 

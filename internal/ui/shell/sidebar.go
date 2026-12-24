@@ -1164,13 +1164,20 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 	st.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying Captain", capThread.Title)
 
+	onDone := func(err error) {
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			st.SetThreadStatus(captainID, protocol.ThreadStatusError)
+			st.PushToast(state.ToastError, "Retry failed", err.Error())
+		}
+	}
+	timeout := st.MessageTimeout(captainID, 15*time.Second)
 	if msgID := st.LastUserMessageID(captainID); msgID != "" {
-		runShellBackend(st, func(ctx context.Context) error {
+		runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 				ThreadID:  captainID,
 				MessageID: msgID,
 			}, nil)
-		})
+		}, onDone)
 		return
 	}
 	params := protocol.MessageSendParams{
@@ -1182,13 +1189,13 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 		Speed:          capThread.Speed,
 		PermissionMode: protocol.PermissionFullAccess,
 	}
-	runShellBackend(st, func(ctx context.Context) error {
+	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
 			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
 		}
 		return err
-	})
+	}, onDone)
 }
 
 // renderCaptainRow renders a Captain row. groupIDs are the visible
@@ -1399,6 +1406,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 						}
 						theme.Label(theme.Small, sub, p.TextMuted).Style(style.SingleLine(true))
 					}
+					sidebarHostBadge(st, capThread, true)
 				})
 			})
 		})
@@ -1898,18 +1906,16 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					subText = projName
 				case th.Kind == protocol.ThreadKindAutomation:
 					subText = "Automation"
+				case st.BoatHostStatus(th.HostID).Label != "":
+					subText = st.HostDisplayName(th.HostID)
+				case st.IsRemoteHost(th.HostID):
+					subText = "Remote"
 				default:
 					subText = "Local"
 				}
 				theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 
-				if th.HostID != "" && st.IsRemoteHost(th.HostID) {
-					ui.Row().Key("trow-host-"+th.ID).
-						Style(style.Padding(0, 5), style.Height(16), style.Radius(theme.PillRadius), style.Background(p.Hover), style.Align(style.Center), style.NoShrink(true)).
-						Children(func() {
-							theme.Label(theme.Caption, st.HostDisplayName(th.HostID), p.TextMuted).Style(style.SingleLine(true))
-						})
-				}
+				sidebarHostBadge(st, th, false)
 
 				sidebarDiffStat(th.DiffStat)
 			})
@@ -1922,6 +1928,37 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 			renderSubagentRow(st, groupKey, sub, 0, seen)
 		}
 	}
+}
+
+func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
+	if !st.IsRemoteHost(th.HostID) {
+		return
+	}
+	ui.DynamicOn(func() state.BoatStatus {
+		st.Track(state.DomainData)
+		return st.BoatHostStatus(th.HostID)
+	}, func(status state.BoatStatus) {
+		if captain && status.Label == "" {
+			return
+		}
+		name := st.HostDisplayName(th.HostID)
+		label, tip, access := name, name, name
+		if status.Label != "" {
+			label = status.Label
+			access = name + " · " + label
+			tip = access + "\n" + status.Detail
+		}
+		ui.Row().Key("trow-host-"+th.ID).Tooltip(tip).Label(access).
+			Style(style.Padding(0, theme.Space4), style.Height(16), style.Radius(theme.PillRadius), style.Background(func() style.Color { return theme.Current().Hover }), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).
+			Children(func() {
+				if status.Label != "" {
+					theme.Icon("cloud", 10, style.Palette.TextMuted)
+				}
+				theme.Caption.Apply(ui.Text(label)).Style(style.SingleLine(true), style.TextColor(func() style.Color {
+					return theme.Current().Tone(status.Tone).Ink
+				}))
+			})
+	})
 }
 
 const maxSidebarSubagentDepth = 3

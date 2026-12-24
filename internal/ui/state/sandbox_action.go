@@ -1,0 +1,74 @@
+package state
+
+import (
+	"context"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+// SandboxAction keeps desktop and mobile in sync with the daemon. Boat's stop
+// can return before archiving finishes, so read back the host after the action.
+type SandboxAction struct {
+	Sandbox protocol.SandboxInstance
+	Start   bool
+	host    protocol.Host
+}
+
+func (a *SandboxAction) Timeout() time.Duration {
+	if !a.Start {
+		return 15 * time.Second
+	}
+	if a.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+		return BoatWakeTimeout
+	}
+	return SandboxProvisionTimeout
+}
+
+func (a *SandboxAction) Run(ctx context.Context, backend Backend) error {
+	sb := a.Sandbox
+	p := protocol.SandboxActionParams{ProviderID: sb.ProviderID, SandboxID: sb.ID, HostID: sb.HostID}
+	if a.Start {
+		var updated protocol.SandboxInstance
+		if err := backend.Call(ctx, protocol.MethodSandboxStart, p, &updated); err != nil {
+			return err
+		}
+		if updated.ID != "" {
+			a.Sandbox = updated
+		} else {
+			a.Sandbox.State = "running"
+		}
+	} else {
+		if err := backend.Call(ctx, protocol.MethodSandboxStop, p, nil); err != nil {
+			return err
+		}
+		a.Sandbox.State = "stopped"
+	}
+	if sb.ProviderID == protocol.SandboxProviderBoat && sb.HostID != "" {
+		var h protocol.Host
+		if err := backend.Call(ctx, protocol.MethodHostGet, protocol.HostGetParams{ID: sb.HostID}, &h); err == nil && h.ID == sb.HostID && h.Sandbox != nil {
+			a.host = h
+			if h.Sandbox.SandboxState != "" {
+				a.Sandbox.State = h.Sandbox.SandboxState
+			}
+		}
+	}
+	return nil
+}
+
+func (a *SandboxAction) Apply(st *AppState) {
+	st.UpsertSandbox(a.Sandbox)
+	if a.host.ID != "" {
+		st.UpsertHost(a.host)
+	} else if h, ok := st.HostByID(a.Sandbox.HostID); a.Sandbox.HostID != "" && ok {
+		if a.Start {
+			h.Status = protocol.HostStatusOnline
+		} else {
+			h.Status = protocol.HostStatusStopped
+		}
+		if h.Sandbox != nil {
+			h.Sandbox.SandboxState = a.Sandbox.State
+		}
+		st.Touch(DomainData)
+	}
+}

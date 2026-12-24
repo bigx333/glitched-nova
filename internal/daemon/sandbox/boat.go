@@ -290,21 +290,23 @@ func (a *BoatAdapter) Start(ctx context.Context, creds map[string]string, id str
 
 	// Wait out any in-progress archiving state first, and avoid issuing /resume
 	// on a VM that is already running or starting (matches autopr startBoatSandbox).
-	if cur, gerr := a.waitUntilNotArchiving(ctx, creds, id); gerr == nil && cur.ID != "" {
-		if cur.State == StateRunning {
-			_ = a.KeepAlive(ctx, creds, id, DefaultBoatTTLSeconds)
-			return cur, nil
-		}
-		if cur.State == StateStarting {
-			return cur, nil
-		}
-	} else if errors.Is(gerr, ErrSandboxNotFound) || errors.Is(gerr, ErrUnauthorized) {
-		return protocol.SandboxInstance{}, gerr
+	cur, err := a.waitUntilNotArchiving(ctx, creds, id)
+	if err != nil {
+		return protocol.SandboxInstance{}, err
+	}
+	switch cur.State {
+	case StateRunning:
+		_ = a.KeepAlive(ctx, creds, id, DefaultBoatTTLSeconds)
+		return cur, nil
+	case StateStarting:
+		return cur, nil
+	case StateDeleted:
+		return protocol.SandboxInstance{}, ErrSandboxNotFound
 	}
 
 	ttl := DefaultBoatTTLSeconds
 	var resp boatSandboxActionResponse
-	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/resume", a.headers(creds), boatResumeRequest{
+	_, _, err = doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/resume", a.headers(creds), boatResumeRequest{
 		TTLSeconds: &ttl,
 		NoEnv:      true,
 	}, &resp)

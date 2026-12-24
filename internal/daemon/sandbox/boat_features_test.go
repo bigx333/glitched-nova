@@ -1087,3 +1087,34 @@ func TestBoatClaimReviewRegressions(t *testing.T) {
 		t.Fatalf("expected Mode=claim with blank email to stay in claim mode (ErrBoatEmailRequired), got %v", err)
 	}
 }
+
+func TestBoatStartDoesNotResumeAfterFailedStateCheck(t *testing.T) {
+	var resumes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			resumes.Add(1)
+		}
+		switch r.URL.Path {
+		case "/sandboxes/archiving":
+			_, _ = w.Write([]byte(`{"sandbox":{"id":"archiving","state":"archiving"}}`))
+		case "/sandboxes/gone":
+			_, _ = w.Write([]byte(`{"sandbox":{"id":"gone","state":"cancelled"}}`))
+		default:
+			http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	adapter := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	creds := map[string]string{CredAuthMethod: "oauth", CredAccessToken: "test"}
+	previous := BoatArchivingWaitTimeout
+	BoatArchivingWaitTimeout = 10 * time.Millisecond
+	defer func() { BoatArchivingWaitTimeout = previous }()
+	for _, id := range []string{"archiving", "gone", "unavailable"} {
+		if _, err := adapter.Start(context.Background(), creds, id); err == nil {
+			t.Fatalf("expected start failure for %s", id)
+		}
+	}
+	if resumes.Load() != 0 {
+		t.Fatalf("unexpected resume requests: %d", resumes.Load())
+	}
+}

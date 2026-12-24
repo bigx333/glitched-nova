@@ -1134,6 +1134,23 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 	if !tt.HasText("boat-api") {
 		t.Fatalf("expected subtle host badge 'boat-api' on remote sidebar thread row; texts=%q", tt.Texts())
 	}
+	for _, step := range []struct {
+		vm    string
+		conn  protocol.HostStatus
+		label string
+	}{
+		{"stopped", protocol.HostStatusStopped, "Sleeping"},
+		{"stopped", protocol.HostStatusConnecting, "Waking"},
+		{"running", protocol.HostStatusOnline, "Awake"},
+	} {
+		st.Hosts[1].Status = step.conn
+		st.Hosts[1].Sandbox.SandboxState = step.vm
+		st.Touch(state.DomainData)
+		tt.Frame()
+		if !tt.HasText(step.label) {
+			t.Fatalf("missing live Boat sidebar status %q: %q", step.label, tt.Texts())
+		}
+	}
 
 	if err := tt.RightClick("Native shell foundation"); err != nil {
 		t.Fatalf("right-click sidebar thread failed: %v", err)

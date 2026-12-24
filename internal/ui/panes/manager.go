@@ -655,8 +655,9 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 	if st.Backend != nil {
 		backend := st.Backend
 		delivery := st.Preferences.MessageDelivery()
+		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), reviewCommentSendTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
 				ThreadID: threadID,

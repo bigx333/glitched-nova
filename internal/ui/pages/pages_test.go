@@ -2347,7 +2347,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 5. Managed Sandbox create -> stop (hidden by default) -> show stopped -> start -> snapshot -> delete.
+	// 5. Managed Sandbox create -> stop -> show sleeping Boat machine -> wake -> snapshot -> delete.
 	// Also verify Create new sandbox only lists configured providers (boat.dev only).
 	if err := tt.Click("New sandbox"); err != nil {
 		t.Fatalf("click New sandbox: %v", err)
@@ -2390,26 +2390,18 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if stopCalls := bk.callsFor(protocol.MethodSandboxStop); len(stopCalls) == 0 || stopCalls[0].TimeoutRemaining > 20*time.Second {
 		t.Fatalf("expected standard 15s timeout for sandbox.stop, got %+v", stopCalls)
 	}
-	// Running sandboxes are shown by default; stopped sandboxes stay hidden until Show stopped is clicked.
-	if tt.HasText("Start boat-api") {
-		t.Fatalf("expected stopped sandbox hidden by default; texts=%q", tt.Texts())
+	if !tt.HasText("Sleeping") || !tt.HasText("Wake") {
+		t.Fatalf("sleeping Boat machine should stay visible with a wake action: %q", tt.Texts())
 	}
-	if !tt.HasText("No running sandboxes right now.") || !tt.HasText("Show stopped (1)") {
-		t.Fatalf("expected empty running state + Show stopped (1) toggle; texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Show stopped (1)"); err != nil {
-		t.Fatalf("click Show stopped (1): %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Start boat-api"); err != nil {
-		t.Fatalf("click Start boat-api: %v", err)
+	if err := tt.Click("Wake boat-api"); err != nil {
+		t.Fatalf("click Wake boat-api: %v", err)
 	}
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodSandboxStart) || st.Sandboxes[0].State != "running" {
 		t.Fatalf("expected sandbox.start call and state=running, got %+v", st.Sandboxes[0])
 	}
-	if startCalls := bk.callsFor(protocol.MethodSandboxStart); len(startCalls) == 0 || startCalls[0].TimeoutRemaining < 3*time.Minute {
-		t.Fatalf("expected ~4m timeout for sandbox.start, got %+v", startCalls)
+	if startCalls := bk.callsFor(protocol.MethodSandboxStart); len(startCalls) == 0 || startCalls[0].TimeoutRemaining < state.BoatWakeTimeout-time.Second {
+		t.Fatalf("expected Boat wake timeout for sandbox.start, got %+v", startCalls)
 	}
 	if err := tt.Click("Fork boat-api"); err != nil {
 		t.Fatalf("click Fork boat-api: %v", err)

@@ -24,7 +24,7 @@ import (
 )
 
 func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
-	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) || st.ThreadBoatStatus(threadID).DeferReads {
 		return
 	}
 	s.ensureMaps()
@@ -77,7 +77,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 }
 
 func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
-	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) || st.ThreadBoatStatus(threadID).DeferReads {
 		return
 	}
 	if !st.Preferences.PromptSuggestionsEnabled() {
@@ -153,15 +153,13 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		}
 	})
 
-	ui.Watch(func() bool {
+	type historyState struct{ working, deferred bool }
+	ui.Watch(func() historyState {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		if threadID == "" {
-			return false
-		}
 		th, ok := st.FindThread(threadID)
-		return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-	}, func(isWorking, _ bool) {
-		if threadID == "" {
+		return historyState{working: ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), deferred: st.ThreadBoatStatus(threadID).DeferReads}
+	}, func(cur, _ historyState) {
+		if threadID == "" || cur.deferred {
 			return
 		}
 		ensureThreadMessages(st, s, threadID, false)
@@ -170,7 +168,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			if found, ok := st.FindThread(threadID); ok {
 				th = found
 			}
-			ensurePromptSuggestion(st, s, threadID, th, isWorking)
+			ensurePromptSuggestion(st, s, threadID, th, cur.working)
 		}
 	})
 
@@ -641,6 +639,12 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 			}
 		}
 		hostLabel := st.HostDisplayName(hostID)
+		if status := st.BoatHostStatus(hostID); status.Label != "" {
+			if status.CanWake {
+				return hostLabel + " · " + status.Label + "\nSend a message to wake this machine."
+			}
+			return hostLabel + " · " + status.Label
+		}
 		projLabel := projectNameByID(st, projID)
 		if projLabel != "" {
 			return projLabel + " · " + hostLabel
@@ -933,7 +937,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	st.Touch(state.DomainThreads, state.DomainToasts)
 
 	if msgID := st.LastUserMessageID(threadID); msgID != "" {
-		runBackend(st, func(ctx context.Context) error {
+		runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 				ThreadID:  threadID,
 				MessageID: msgID,
@@ -961,7 +965,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		Speed:          speed,
 		PermissionMode: perm,
 	}
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
 			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
@@ -2069,6 +2073,18 @@ func renderTouchComposer(
 ) {
 	_ = bottomBarVisible
 
+	ui.Watch(func() bool {
+		st.Track(state.DomainMessages)
+		return len(st.UnsentMessages[threadID]) > 0 && s.draftTextSig.Get() == ""
+	}, func(restore, _ bool) {
+		if restore && len(st.UnsentMessages[threadID]) > 0 && threadID == s.currentChatThreadID(st) {
+			pending := st.UnsentMessages[threadID]
+			s.DraftText = pending[0].Text
+			s.draftTextSig.Set(s.DraftText)
+			st.UnsentMessages[threadID] = pending[1:]
+		}
+	})
+
 	configOf := func() (
 		provID, modelID string,
 		effort protocol.ReasoningEffort,
@@ -2191,6 +2207,9 @@ func renderTouchComposer(
 				_ = s.track()
 				_, _, _, _, _, hostID, projID, _, _, _, _ := configOf()
 				hostName := st.HostDisplayName(hostID)
+				if status := st.BoatHostStatus(hostID); status.Label != "" {
+					return status.Label + " · " + hostName
+				}
 				if projName := projectNameByID(st, projID); projName != "" {
 					return hostName + " · " + projName
 				}
@@ -2752,8 +2771,10 @@ func sendMobileMessage(
 
 	// Optimistically append user message to active thread timeline.
 	now := time.Now()
+	optimisticID := fmt.Sprintf("local-u-%d", now.UnixNano())
+	epoch := st.HubEpoch()
 	st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
-		ID:        fmt.Sprintf("local-u-%d", now.UnixNano()),
+		ID:        optimisticID,
 		ThreadID:  threadID,
 		Role:      protocol.RoleUser,
 		Status:    "complete",
@@ -2773,15 +2794,24 @@ func sendMobileMessage(
 		PermissionMode: perm,
 	}
 	var res protocol.MessageSendResult
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
 		var err error
 		res, err = st.Backend.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
 		s.Sending = false
+		if st.HubEpoch() != epoch {
+			return
+		}
 		if err != nil {
-			s.DraftText = text
-			s.draftTextSig.Set(text)
+			st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == optimisticID })
+			if threadID == s.currentChatThreadID(st) && s.draftTextSig.Peek() == "" {
+				s.DraftText = text
+				s.draftTextSig.Set(text)
+				st.Touch(state.DomainMessages)
+			} else {
+				st.SaveUnsentMessage(threadID, text, nil)
+			}
 			s.touch()
 			st.PushToast(state.ToastError, "Send failed", err.Error())
 			return

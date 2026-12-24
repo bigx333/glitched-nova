@@ -141,14 +141,14 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		hasSB   bool
 	)
 	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
-			hasHost = true
-		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &provRes); err == nil {
 			hasProv = true
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: force}, &sbRes); err == nil {
 			hasSB = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
+			hasHost = true
 		}
 		return nil
 	}, func(_ error) {
@@ -622,7 +622,12 @@ func linkedCaptainsForSandbox(st *state.AppState, sb protocol.SandboxInstance) [
 	return linkedCaptainsForHost(st, sb.HostID)
 }
 
-func isSandboxRunning(st *state.AppState, sb protocol.SandboxInstance) bool {
+// Keep sleeping Boat machines visible so their state and Wake action remain
+// discoverable even when the stopped-container filter is collapsed.
+func showSandboxByDefault(st *state.AppState, sb protocol.SandboxInstance) bool {
+	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State != "deleted" {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(sb.State)) {
 	case "running", "starting", "connecting", "provisioning", "online":
 		return true
@@ -656,7 +661,7 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 		_ = ss.devicesRev.Get()
 		running := 0
 		for _, sb := range st.Sandboxes {
-			if isSandboxRunning(st, sb) {
+			if showSandboxByDefault(st, sb) {
 				running++
 			}
 		}
@@ -677,7 +682,7 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 		}
 		out := make([]protocol.SandboxInstance, 0, len(st.Sandboxes))
 		for _, sb := range st.Sandboxes {
-			if isSandboxRunning(st, sb) {
+			if showSandboxByDefault(st, sb) {
 				out = append(out, sb)
 			}
 		}
@@ -806,8 +811,15 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										if isSleepingDocker {
 											stateLabel = "Sleeping"
 										}
-										stateBadge := theme.TonalChip(sandboxStateTone(sb.State), stateLabel)
-										if isSleepingDocker {
+										tone := sandboxStateTone(sb.State)
+										boat := st.BoatSandboxStatus(sb)
+										if boat.Label != "" {
+											stateLabel, tone = boat.Label, boat.Tone
+										}
+										stateBadge := theme.TonalChip(tone, stateLabel)
+										if boat.Detail != "" {
+											stateBadge.Tooltip(boat.Detail)
+										} else if isSleepingDocker {
 											stateBadge.Tooltip("Wakes automatically on message")
 										}
 										if sb.Size != "" {
@@ -832,7 +844,9 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										}
 									})
 									metaParts := make([]string, 0, 4)
-									if isSleepingDocker {
+									if st.BoatSandboxStatus(sb).CanWake {
+										metaParts = append(metaParts, "Wakes on send")
+									} else if isSleepingDocker {
 										metaParts = append(metaParts, "Sleeping · auto-wakes on use")
 									}
 									if sb.Image != "" {
@@ -904,53 +918,43 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 								}
 
 								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
-									if sb.State == "stopped" || sb.State == "error" {
-										startBtnLbl := "Start / Resume"
-										if isSleepingDocker {
-											startBtnLbl = "Wake"
+									boat := st.BoatSandboxStatus(sb)
+									start := boat.CanWake || sb.State == "stopped" || sb.State == "error"
+									if sbProv != protocol.SandboxProviderBoat || boat.CanWake || sb.State == "error" || sb.State == "running" {
+										key, icon, label, access := "sb-stop-", "stop.fill", "Stop", "Stop"
+										if start {
+											key, icon, label, access = "sb-start-", "play.fill", "Start / Resume", "Start"
+											if isSleepingDocker || boat.CanWake {
+												label = "Wake"
+											}
+											if boat.CanWake {
+												access = label
+											}
 										}
-										setButton("sb-start-"+sbID, "play.fill", startBtnLbl, false, func() {
-											var updated protocol.SandboxInstance
-											runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSandboxStart, actionParams, &updated)
+										setButton(key+sbID, icon, label, false, func() {
+											epoch := st.HubEpoch()
+											action := state.SandboxAction{Sandbox: sb, Start: start}
+											runRPCWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
+												return action.Run(ctx, st.Backend)
 											}, func(err error) {
-												if err != nil {
-													st.PushToast(state.ToastError, "Start sandbox failed", err.Error())
+												if epoch != st.HubEpoch() {
 													return
 												}
-												if updated.ID == "" {
-													updated = sb
-													updated.State = "running"
-												}
-												st.UpsertSandbox(updated)
-												if h, ok := st.HostByID(sbHostID); ok {
-													h.Status = protocol.HostStatusOnline
-												}
-												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-												st.Touch(state.DomainData)
-												st.PushToast(state.ToastSuccess, "Sandbox running", sbName)
-											})
-										}).Label("Start " + sbName)
-									} else {
-										setButton("sb-stop-"+sbID, "stop.fill", "Stop", false, func() {
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSandboxStop, actionParams, nil)
-											}, func(err error) {
 												if err != nil {
-													st.PushToast(state.ToastError, "Stop sandbox failed", err.Error())
+													st.PushToast(state.ToastError, access+" sandbox failed", err.Error())
 													return
 												}
-												next := sb
-												next.State = "stopped"
-												st.UpsertSandbox(next)
-												if h, ok := st.HostByID(sbHostID); ok {
-													h.Status = protocol.HostStatusStopped
-												}
+												action.Apply(st)
 												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-												st.Touch(state.DomainData)
-												st.PushToast(state.ToastInfo, "Sandbox stopped", sbName)
+												if action.Sandbox.State == "stopping" {
+													st.PushToast(state.ToastInfo, "Going to sleep", sbName)
+												} else if start {
+													st.PushToast(state.ToastSuccess, "Sandbox running", sbName)
+												} else {
+													st.PushToast(state.ToastInfo, "Sandbox stopped", sbName)
+												}
 											})
-										}).Label("Stop " + sbName)
+										}).Label(access + " " + sbName)
 									}
 
 									if sbProv == protocol.SandboxProviderBoat {
