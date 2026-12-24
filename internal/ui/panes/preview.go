@@ -365,7 +365,11 @@ func (m *Manager) closeBrowserTab(st *state.AppState, bt *browserTab) {
 	}
 	if st != nil && bt.threadID != "" {
 		l := st.LayoutForThread(bt.threadID)
-		if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
+		leaf := findLeafContainingTab(l.Root, bt.tabID)
+		if leaf == nil {
+			leaf = findLeafContainingTab(l.HiddenSide, bt.tabID)
+		}
+		if leaf != nil {
 			st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID)
 		}
 	}
@@ -423,6 +427,9 @@ func (m *Manager) syncBrowserPaneTabMeta(st *state.AppState, bt *browserTab) {
 	}
 	l := st.LayoutForThread(bt.threadID)
 	leaf := findLeafContainingTab(l.Root, bt.tabID)
+	if leaf == nil {
+		leaf = findLeafContainingTab(l.HiddenSide, bt.tabID)
+	}
 	if leaf == nil {
 		return
 	}

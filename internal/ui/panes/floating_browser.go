@@ -99,6 +99,18 @@ func (m *Manager) paneTabOf(st *state.AppState, threadID string) *browserTab {
 	return held
 }
 
+// hiddenPaneTabOf is threadID's newest tab in its hidden side panel, or nil.
+func (m *Manager) hiddenPaneTabOf(st *state.AppState, threadID string) *browserTab {
+	hidden := st.LayoutForThread(threadID).HiddenSide
+	tabs, _ := m.browserTabsSnapshot()
+	for i := len(tabs) - 1; i >= 0; i-- {
+		if bt := tabs[i]; bt.threadID == threadID && !bt.detached && findLeafContainingTab(hidden, bt.tabID) != nil {
+			return bt
+		}
+	}
+	return nil
+}
+
 // userFloatTab is the tab of threadID the user floated last, or nil.
 func (m *Manager) userFloatTab(threadID string) *browserTab {
 	m.mu.Lock()
@@ -821,6 +833,13 @@ func (m *Manager) BrowserToggle(st *state.AppState, threadID string) (state.Brow
 		// floated, or the agent's whose page didn't start: the globe
 		// would open a second page.
 		return state.BrowserToggleInPane, nil
+	case (bt == nil || bt.page == nil) && m.hiddenPaneTabOf(st, threadID) != nil:
+		// The thread's page is in its hidden side panel: bring it back.
+		return state.BrowserToggleShow, func() {
+			if hidden := m.hiddenPaneTabOf(st, threadID); hidden != nil {
+				m.dockBrowserTab(st, hidden)
+			}
+		}
 	case bt == nil || bt.page == nil:
 		if m.getBrowserOpener() == nil {
 			return state.BrowserToggleNone, nil

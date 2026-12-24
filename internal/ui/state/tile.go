@@ -239,7 +239,58 @@ type ThreadLayout struct {
 	Root           *TileNode `json:"root"`
 	ActivePaneID   string    `json:"activePaneId"`
 	ExpandedPaneID string    `json:"expandedPaneId,omitempty"`
-	LastSideTabs   []PaneTab `json:"lastSideTabs,omitempty"`
+
+	// HiddenSide is the side panel while it is hidden: out of view, but still
+	// open, so its shells and pages keep running. SideRatio is the chat's share
+	// of the width beside it when it was last hidden (0 if unknown).
+	HiddenSide *TileNode `json:"hiddenSide,omitempty"`
+	SideRatio  float32   `json:"sideRatio,omitempty"`
+}
+
+// ChatLeaf returns the pane holding the thread's Chat tab, or nil. Chat is the
+// thread's fixed pane; every other pane makes up the side panel.
+func (l *ThreadLayout) ChatLeaf() *TileNode {
+	if l == nil {
+		return nil
+	}
+	leaf, _ := findFirstTabOfKind(l.Root, PaneChat)
+	return leaf
+}
+
+// lastSideLeaf returns the last pane that does not hold Chat, or nil when the
+// side panel is closed.
+func (l *ThreadLayout) lastSideLeaf() *TileNode {
+	chat := l.ChatLeaf()
+	if chat == nil {
+		return l.Root.LastLeaf()
+	}
+	return removedLeaf(l.Root, chat.ID).LastLeaf()
+}
+
+// SideCorner returns the pane in the side panel's top-right corner, or nil
+// while the panel is hidden.
+func (l *ThreadLayout) SideCorner() *TileNode {
+	if l == nil || l.Root.LeafCount() <= 1 {
+		return nil
+	}
+	n := removedLeaf(l.Root, l.fixedLeaf().ID)
+	for n != nil && n.IsSplit {
+		if n.Axis == AxisCol {
+			n = n.First
+		} else {
+			n = n.Second
+		}
+	}
+	return n
+}
+
+// fixedLeaf returns the pane that stays when the side panel hides: Chat's, or
+// the first in a layout without one.
+func (l *ThreadLayout) fixedLeaf() *TileNode {
+	if chat := l.ChatLeaf(); chat != nil {
+		return chat
+	}
+	return l.Root.FirstLeaf()
 }
 
 // DefaultThreadLayout constructs Nova's signature initial thread workspace:
@@ -316,6 +367,18 @@ func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
 		tab.Closable = true
 	}
 
+	// A tool opened while the side panel is hidden brings the panel back,
+	// unless the pane in view already has it.
+	if tab.Kind != PaneChat && l.HiddenSide != nil && l.Root.LeafCount() == 1 && (leafID == "" || l.Root.FindNode(leafID) == nil) {
+		if shown, _ := findMatchingTab(l.Root, tab); shown == nil || tab.Kind == PaneShell || tab.Kind == PaneSideThread {
+			s.ToggleRightPane(threadID)
+			if leaf := leafWithTab(l.Root, tab.ID); leaf != nil {
+				s.FocusPaneTab(threadID, leaf.ID, tab.ID)
+				return tab.ID
+			}
+		}
+	}
+
 	// Deduplicate singleton / same-resource tabs across the layout (except shell/task).
 	if tab.Kind != PaneShell && tab.Kind != PaneSideThread {
 		if existingLeaf, existingTab := findMatchingTab(l.Root, tab); existingLeaf != nil {
@@ -341,7 +404,7 @@ func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
 		if tab.Kind == PaneChat {
 			target = l.Root.FirstLeaf()
 		} else if l.Root.LeafCount() > 1 {
-			target = l.Root.LastLeaf()
+			target = l.lastSideLeaf()
 		} else {
 			// Split single pane horizontally to open inspector pane on the right.
 			newLeaf := &TileNode{
@@ -400,6 +463,13 @@ func (s *AppState) EnsureShellTab(threadID string) string {
 		foundLeaf, foundTab = findFirstTabOfKind(l.Root, PaneShell)
 	}
 
+	if foundLeaf == nil && l.Root.LeafCount() == 1 {
+		if hidden, _ := findFirstTabOfKind(l.HiddenSide, PaneShell); hidden != nil {
+			s.ToggleRightPane(threadID)
+			foundLeaf, foundTab = findFirstTabOfKind(l.Root, PaneShell)
+		}
+	}
+
 	if foundLeaf != nil && foundTab != nil {
 		foundLeaf.ActiveTabID = foundTab.ID
 		l.ActivePaneID = foundLeaf.ID
@@ -419,10 +489,16 @@ func (s *AppState) EnsureShellTab(threadID string) string {
 }
 
 // ClosePaneTab removes tabID from leafID, collapsing the leaf and promoting its
-// sibling split when no tabs remain. Never leaves a thread with zero panes.
+// sibling split when no tabs remain. Never leaves a thread with zero panes. It
+// closes tabs of a hidden side panel too.
 func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 	l := s.LayoutForThread(threadID)
 	leaf := l.Root.FindNode(leafID)
+	hidden := false
+	if leaf == nil {
+		leaf = l.HiddenSide.FindNode(leafID)
+		hidden = leaf != nil
+	}
 	if leaf == nil || leaf.IsSplit {
 		return false
 	}
@@ -436,8 +512,8 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 	if idx < 0 {
 		return false
 	}
-	// Do not close a non-closable tab if it is the very last tab in the entire layout.
-	if !leaf.Tabs[idx].Closable && l.Root.LeafCount() == 1 && len(leaf.Tabs) == 1 {
+	// Chat never closes, nor does a non-closable tab that is the layout's last.
+	if leaf.Tabs[idx].Kind == PaneChat || (!leaf.Tabs[idx].Closable && l.Root.LeafCount() == 1 && len(leaf.Tabs) == 1) {
 		return false
 	}
 	closedTab := leaf.Tabs[idx]
@@ -455,6 +531,11 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 	}
 
 	// Leaf is now empty: collapse it out of the tree.
+	if hidden {
+		l.HiddenSide = removeEmptyLeaf(l.HiddenSide, leafID)
+		s.Touch(DomainTiles)
+		return true
+	}
 	if l.Root.ID == leafID {
 		// Re-seed Chat tab if the sole root leaf became empty.
 		leaf.Tabs = []PaneTab{{
@@ -483,14 +564,15 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 	return true
 }
 
-// CloseLeaf closes an entire tile leaf (if another leaf exists).
+// CloseLeaf closes an entire tile leaf and its tabs (if another leaf exists).
+// The pane holding Chat never closes. ToggleRightPane hides panes instead.
 func (s *AppState) CloseLeaf(threadID, leafID string) bool {
 	l := s.LayoutForThread(threadID)
 	if l.Root.LeafCount() <= 1 {
 		return false
 	}
 	leaf := l.Root.FindNode(leafID)
-	if leaf == nil || leaf.IsSplit {
+	if leaf == nil || leaf.IsSplit || leaf == l.ChatLeaf() {
 		return false
 	}
 	for _, tab := range leaf.Tabs {
@@ -498,8 +580,6 @@ func (s *AppState) CloseLeaf(threadID, leafID string) bool {
 			delete(s.pendingShellCommands, shellCommandKey{threadID: threadID, tabID: tab.ID})
 		}
 	}
-	// Remember closed right-side tabs so ToggleRightPane can restore them.
-	l.LastSideTabs = slices.Clone(leaf.Tabs)
 	l.Root = removeEmptyLeaf(l.Root, leafID)
 	if l.ExpandedPaneID == leafID {
 		l.ExpandedPaneID = ""
@@ -635,40 +715,80 @@ func (s *AppState) ResetSplitRatio(threadID, splitID string) bool {
 	return s.SetSplitRatio(threadID, splitID, 0.5)
 }
 
-// ToggleRightPane toggles the secondary inspector pane (Cmd+\), preserving and
-// restoring its tabs when reopened.
+// ToggleRightPane shows or hides the side panel (Cmd+\): every pane but the
+// one holding Chat, which stays put. Hiding closes nothing: the panel comes back
+// with the same panes, tabs and width.
 func (s *AppState) ToggleRightPane(threadID string) {
 	l := s.LayoutForThread(threadID)
+	chat := l.fixedLeaf()
 	if l.Root.LeafCount() > 1 {
-		last := l.Root.LastLeaf()
-		if last != nil {
-			s.CloseLeaf(threadID, last.ID)
+		// An expanded chat covers the panel, so showing it is the toggle.
+		if l.ExpandedPaneID == chat.ID {
+			l.ExpandedPaneID = ""
+			s.Touch(DomainTiles)
+			return
 		}
+		if l.Root.Axis == AxisRow && l.Root.First == chat {
+			l.SideRatio = l.Root.Ratio
+		}
+		side := removedLeaf(l.Root, chat.ID)
+		// Panes split off the chat while the panel was hidden join it.
+		if l.HiddenSide != nil {
+			joined := &TileNode{ID: s.nextID("split"), IsSplit: true, Axis: AxisCol, First: side, Second: l.HiddenSide}
+			joined.SetRatio(0.5)
+			side = joined
+		}
+		l.HiddenSide = side
+		l.Root = chat
+		l.ActivePaneID = chat.ID
+		l.ExpandedPaneID = ""
+		s.Touch(DomainTiles)
 		return
 	}
-	tabs := slices.Clone(l.LastSideTabs)
-	if len(tabs) == 0 {
-		tabs = []PaneTab{
+
+	side := l.HiddenSide
+	// With no panel to bring back, tools docked into the chat's own tab strip
+	// move out to a new one.
+	var docked []PaneTab
+	if side == nil && l.ChatLeaf() != nil {
+		for _, tab := range chat.Tabs {
+			if tab.Kind != PaneChat {
+				docked = append(docked, tab)
+			}
+		}
+	}
+	if len(docked) > 0 {
+		chat.Tabs = slices.DeleteFunc(slices.Clone(chat.Tabs), func(tab PaneTab) bool { return tab.Kind != PaneChat })
+		active := docked[0].ID
+		if slices.ContainsFunc(docked, func(tab PaneTab) bool { return tab.ID == chat.ActiveTabID }) {
+			active = chat.ActiveTabID
+		}
+		chat.ActiveTabID = chat.Tabs[0].ID
+		side = &TileNode{ID: s.nextID("pane"), Tabs: docked, ActiveTabID: active}
+	}
+	if side == nil {
+		tabs := []PaneTab{
 			{ID: s.nextID("pane-tab"), Kind: PaneOverview, Title: "Overview", Icon: "square.grid.2x2", Closable: true},
 			{ID: s.nextID("pane-tab"), Kind: PaneDiffs, Title: "Diffs", Icon: "doc.on.doc", Closable: true},
 			{ID: s.nextID("pane-tab"), Kind: PaneFiles, Title: "Files", Icon: "folder", Closable: true},
 		}
+		side = &TileNode{ID: s.nextID("pane"), Tabs: tabs, ActiveTabID: tabs[0].ID}
 	}
-	sideLeaf := &TileNode{
-		ID:          s.nextID("pane"),
-		Tabs:        tabs,
-		ActiveTabID: tabs[0].ID,
+	root := &TileNode{
+		ID:      s.nextID("split"),
+		IsSplit: true,
+		Axis:    AxisRow,
+		First:   l.Root,
+		Second:  side,
 	}
-	l.Root = &TileNode{
-		ID:       s.nextID("split"),
-		IsSplit:  true,
-		Axis:     AxisRow,
-		Ratio:    0.55,
-		RatioPct: 55,
-		First:    l.Root,
-		Second:   sideLeaf,
+	ratio := l.SideRatio
+	if ratio == 0 {
+		ratio = 0.55
 	}
-	l.ActivePaneID = sideLeaf.ID
+	root.SetRatio(ratio)
+	l.Root = root
+	l.HiddenSide = nil
+	l.ActivePaneID = side.FirstLeaf().ID
 	l.ExpandedPaneID = ""
 	s.Touch(DomainTiles)
 }
@@ -739,6 +859,44 @@ func findFirstTabOfKind(n *TileNode, kind PaneKind) (*TileNode, *PaneTab) {
 		}
 	}
 	return nil, nil
+}
+
+// leafWithTab returns the leaf of n holding the tab tabID, or nil.
+func leafWithTab(n *TileNode, tabID string) *TileNode {
+	if n == nil || tabID == "" {
+		return nil
+	}
+	if n.IsSplit {
+		if leaf := leafWithTab(n.First, tabID); leaf != nil {
+			return leaf
+		}
+		return leafWithTab(n.Second, tabID)
+	}
+	if slices.ContainsFunc(n.Tabs, func(tab PaneTab) bool { return tab.ID == tabID }) {
+		return n
+	}
+	return nil
+}
+
+// removedLeaf returns the subtree n without the leaf targetID, leaving n as it
+// is. It shares n's leaves, but copies the splits above the removed one.
+func removedLeaf(n *TileNode, targetID string) *TileNode {
+	if n == nil || (!n.IsSplit && n.ID == targetID) {
+		return nil
+	}
+	if !n.IsSplit {
+		return n
+	}
+	first, second := removedLeaf(n.First, targetID), removedLeaf(n.Second, targetID)
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	cp := *n
+	cp.First, cp.Second = first, second
+	return &cp
 }
 
 func removeEmptyLeaf(n *TileNode, targetID string) *TileNode {

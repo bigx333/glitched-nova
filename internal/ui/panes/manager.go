@@ -291,11 +291,12 @@ func (m *Manager) dropKey(key string, force bool) {
 }
 
 // PruneThread releases state for any pane belonging to threadID that is no
-// longer present in layout.
+// longer present in layout. A hidden side panel's panes are still present.
 func (m *Manager) PruneThread(threadID string, layout *state.ThreadLayout) {
 	active := make(map[string]bool)
 	if layout != nil && layout.Root != nil {
 		collectLayoutTabKeys(threadID, layout.Root, active)
+		collectLayoutTabKeys(threadID, layout.HiddenSide, active)
 	}
 	prefix := threadID + ":"
 

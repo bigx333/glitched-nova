@@ -156,6 +156,9 @@ func (s *AppState) OpenVisualSidePane(threadID, visualID, rawURL, title string) 
 	// Reuse an existing side-pane tab for the same visualID when already open.
 	if visID != "" && len(s.VisualSidePaneIDs) > 0 {
 		l := s.LayoutForThread(threadID)
+		if leaf, _ := findVisualPreviewTab(l.HiddenSide, s.VisualSidePaneIDs, visID); leaf != nil && l.Root.LeafCount() == 1 {
+			s.ToggleRightPane(threadID)
+		}
 		if leaf, existing := findVisualPreviewTab(l.Root, s.VisualSidePaneIDs, visID); leaf != nil && existing != nil {
 			existing.Title = cleanTitle
 			if extURL != "" {

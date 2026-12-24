@@ -401,6 +401,25 @@ func renderLeaf(
 		_ = st.Track(state.DomainTiles)
 		return st.LayoutForThread(threadID).Root.LeafCount()
 	})
+	// Chat stays put: its pane can't close, and tools opened from it go to the
+	// side panel rather than into its own tab strip.
+	hasChat := ui.NewMemo(func() bool {
+		_ = st.Track(state.DomainTiles)
+		chat := st.LayoutForThread(threadID).ChatLeaf()
+		return chat != nil && chat.ID == leafID
+	})
+	// sideToggle names this pane's side panel button, "" for none.
+	sideToggle := ui.NewMemo(func() string {
+		_ = st.Track(state.DomainTiles)
+		corner := st.LayoutForThread(threadID).SideCorner()
+		switch {
+		case hasChat.Get() && (corner == nil || expanded):
+			return "Show side panel"
+		case corner != nil && !hasChat.Get() && (expanded || corner.ID == leafID):
+			return "Hide side panel"
+		}
+		return ""
+	})
 	tabs := ui.NewMemoFunc(func() []state.PaneTab {
 		_ = st.Track(state.DomainTiles)
 		n := st.LayoutForThread(threadID).Root.FindNode(leafID)
@@ -467,11 +486,11 @@ func renderLeaf(
 
 			tabRow.Children(func() {
 				ui.For(tabs, func(t state.PaneTab) string { return t.ID }, func(t state.PaneTab) {
-					renderPaneTab(st, threadID, leafID, t, pal, activePane, leafCount, draggingTab)
+					renderPaneTab(st, threadID, leafID, t, pal, activePane, leafCount, hasChat, draggingTab)
 				})
 			})
 
-			// Trailing pane controls: +, Expand/Restore, Close pane
+			// Trailing pane controls: +, Expand/Restore, Show/Hide side panel
 			addBtn := theme.IconButton("plus", "Open pane tab", false).Key("add-" + leafID)
 			addBtn.PopoverMenuButton(func(m *ui.Menu) {
 				for _, info := range state.AddablePaneKinds() {
@@ -479,7 +498,11 @@ func renderLeaf(
 					label := info.Label
 					icon := info.Icon
 					m.Item(label).OnClick(func() {
-						st.OpenPaneTab(threadID, leafID, state.PaneTab{
+						target := leafID
+						if hasChat.Peek() {
+							target = ""
+						}
+						st.OpenPaneTab(threadID, target, state.PaneTab{
 							Kind:     kind,
 							Title:    label,
 							Icon:     icon,
@@ -505,12 +528,15 @@ func renderLeaf(
 					})
 			})
 
-			ui.Show(func() bool { return leafCount.Get() > 1 && !expanded }, func() {
-				theme.IconButton("xmark", "Close pane", false).
-					Key("closepane-" + leafID).
-					OnClick(func() {
-						st.CloseLeaf(threadID, leafID)
-					})
+			// The side panel hides from its top-right corner, and shows again
+			// from the same spot in the chat's header.
+			ui.DynamicOn(sideToggle.Get, func(tip string) {
+				if tip == "" {
+					return
+				}
+				theme.IconButton("sidebar.right", tip, false).
+					Key("sidepanel-" + leafID).
+					OnClick(func() { st.ToggleRightPane(threadID) })
 			})
 		})
 
@@ -605,6 +631,7 @@ func renderPaneTab(
 	pal *ui.Memo[theme.Palette],
 	activePane *ui.Memo[bool],
 	leafCount *ui.Memo[int],
+	hasChat *ui.Memo[bool],
 	draggingTab *ui.Signal[bool],
 ) {
 	isSelected := ui.NewMemo(func() bool {
@@ -700,7 +727,8 @@ func renderPaneTab(
 		})
 		m.Separator()
 		m.Item("Close Tab").Disabled(!t.Closable).OnClick(closeTab)
-		if leafCount.Peek() > 1 {
+		// The panel's only pane hides rather than closes; extra splits close.
+		if leafCount.Peek() > 2 && !hasChat.Peek() {
 			m.Item("Close Pane").Danger().OnClick(func() {
 				st.CloseLeaf(threadID, leafID)
 			})
