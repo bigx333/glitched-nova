@@ -229,7 +229,9 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 		// ambiguous transport failures active so watchSubagentPeers reconciles.
 		isPoll := p.Start == nil && p.Message == nil && p.Diff == nil && p.Publish == nil && p.Stop == nil && p.Acknowledge == nil
 		if (p.Start != nil && isDefinitivePeerRejection(err)) || (isPoll && t.Subagent.Status == protocol.SubagentStatusDraft && isPeerNotFound(err)) {
-			_ = s.store.SetPeerActive(context.WithoutCancel(ctx), t.ID, false)
+			bg := context.WithoutCancel(ctx)
+			_ = s.store.SetPeerActive(bg, t.ID, false)
+			s.engine.ReleaseSubagentAncestors(bg, t.ParentThreadID, t.ActiveRunID)
 		}
 		return r, err
 	}
@@ -238,7 +240,9 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 	}
 	r.Thread.HostID = t.HostID
 	s.rememberRemoteThreadInfo(r.Thread, t.HostID)
-	if err := s.store.SyncPeerSubagent(context.WithoutCancel(ctx), r.Thread, r.State, r.Snippet); err != nil {
+	bg := context.WithoutCancel(ctx)
+	deactivated, err := s.store.SyncPeerSubagent(bg, r.Thread, r.State, r.Snippet)
+	if err != nil {
 		return r, err
 	}
 	// Acknowledge only a durably received report. If disconnected here,
@@ -247,12 +251,14 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 		ack := peerSubagentRequest{ID: t.ID, ParentID: t.ParentThreadID, Acknowledge: r.State.ReportAt}
 		_ = s.proxyTypedRPC(ctx, t.HostID, methodSubagentPeer, ack, nil)
 	}
-	if t.Subagent.Status != r.Thread.Subagent.Status || r.State.ReportAt != nil {
-		s.engine.PeerSubagentChanged(context.WithoutCancel(ctx), r.Thread, t.ActiveRunID)
-	}
 	// The hub owns read/unread state once the snapshot has been committed.
-	if local, err := s.store.GetSubagentState(ctx, t.ID); err == nil {
+	// Refresh ReportAt before evaluating changes so a replayed, already-read
+	// report does not hide a watch deactivation that should release ancestors.
+	if local, err := s.store.GetSubagentState(bg, t.ID); err == nil {
 		r.Thread.Subagent.ReportAt = local.ReportAt
+	}
+	if t.Subagent.Status != r.Thread.Subagent.Status || r.State.ReportAt != nil || deactivated {
+		s.engine.PeerSubagentChanged(bg, r.Thread, t.ActiveRunID, deactivated)
 	}
 	return r, nil
 }
@@ -400,12 +406,16 @@ func (s *Server) rememberRemoteSubagentOwner(threadID, ownerID string) {
 
 // resolveRemoteSubagentOwner returns the exact local direct subagent_peers edge
 // that owns threadID on hostID, never activating unrelated settled peers.
-func (s *Server) resolveRemoteSubagentOwner(ctx context.Context, threadID, hostID string) string {
+// Returns an error instead of "" when subtree inspection fails before ownership
+// can be confirmed or ruled out.
+func (s *Server) resolveRemoteSubagentOwner(ctx context.Context, threadID, hostID string) (string, error) {
 	if threadID == "" || !s.isRemoteHost(hostID) {
-		return ""
+		return "", nil
 	}
 	if _, err := s.store.PeerProject(ctx, threadID); err == nil {
-		return threadID
+		return threadID, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
 	}
 	s.remoteIndexMu.RLock()
 	ownerID := s.remoteSubagentOwners[threadID]
@@ -413,50 +423,55 @@ func (s *Server) resolveRemoteSubagentOwner(ctx context.Context, threadID, hostI
 	s.remoteIndexMu.RUnlock()
 	if ownerID != "" {
 		if _, err := s.store.PeerProject(ctx, ownerID); err == nil {
-			return ownerID
+			return ownerID, nil
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return "", err
 		}
 	}
 	if known && meta.Kind != protocol.ThreadKindSubagent && meta.Subagent == nil {
-		return ""
+		return "", nil
 	}
 	peers, err := s.store.PeerSubagentsByHost(ctx, hostID)
-	if err != nil || len(peers) == 0 {
-		return ""
+	if err != nil {
+		return "", err
 	}
+	if len(peers) == 0 {
+		return "", nil
+	}
+	var lookupErr error
 	for _, peerID := range peers {
 		var remote protocol.SubagentListResult
 		if perr := s.proxyTypedRPC(ctx, hostID, protocol.MethodSubagentList, protocol.SubagentListParams{ParentThreadID: peerID, Tree: true}, &remote); perr != nil {
+			if lookupErr == nil {
+				lookupErr = perr
+			}
 			continue
 		}
 		for _, child := range remote.Subagents {
 			s.rememberRemoteSubagentOwner(child.ID, peerID)
 			if child.ID == threadID {
-				return peerID
+				return peerID, nil
 			}
 		}
 	}
-	return ""
+	if lookupErr != nil {
+		return "", lookupErr
+	}
+	return "", nil
 }
 
-func (s *Server) proxyRemoteSubagentRPC(ctx context.Context, parentID, hostID, method string, params any) (any, error) {
-	if method == protocol.MethodSubagentStart || method == protocol.MethodSubagentMessage {
-		if ownerID := s.resolveRemoteSubagentOwner(ctx, parentID, hostID); ownerID != "" {
+func (s *Server) proxyRemoteThreadRPC(ctx context.Context, threadID, hostID, method string, params any, watchSubagent bool) (any, error) {
+	if watchSubagent {
+		ownerID, err := s.resolveRemoteSubagentOwner(ctx, threadID, hostID)
+		if err != nil {
+			return nil, err
+		}
+		if ownerID != "" {
 			unlock := s.subagentPeerLocks.Lock(ownerID)
 			defer unlock()
 			if err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
 				return nil, err
 			}
-		}
-	}
-	return s.hosts.ProxyRPC(ctx, hostID, method, params)
-}
-
-func (s *Server) proxyRemoteThreadMessage(ctx context.Context, threadID, hostID, method string, params any) (any, error) {
-	if ownerID := s.resolveRemoteSubagentOwner(ctx, threadID, hostID); ownerID != "" {
-		unlock := s.subagentPeerLocks.Lock(ownerID)
-		defer unlock()
-		if err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
-			return nil, err
 		}
 	}
 	return s.hosts.ProxyRPC(ctx, hostID, method, params)

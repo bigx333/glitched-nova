@@ -1436,7 +1436,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.cancelSubagentWake(p.ThreadID)
-	e.finishThreadFollowUp(p.ThreadID)
+	e.cancelThreadFollowUp(p.ThreadID)
 
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
 
@@ -3851,6 +3851,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		// Settling until the run's end is published, so an interrupt waiting
 		// on this turn doesn't start the next one before it.
+		if outcome == "interrupted" || outcome == "aborted" {
+			fu.stopped = true
+		}
 		as.settling = true
 		as.mu.Unlock()
 		// An interrupted follow-up turn was stopped for input that starts a
@@ -4244,7 +4247,16 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	if fu != nil {
 		finish := func(drain bool) {
 			ctx := context.Background()
-			_ = e.store.FinalizeHeldSubagentReport(ctx, as.threadID, runID, runStatus, errMsg)
+			as.mu.Lock()
+			stopped := fu.stopped
+			as.mu.Unlock()
+			effectiveStatus := runStatus
+			if stopped {
+				effectiveStatus = protocol.RunStatusInterrupted
+				_ = e.store.DiscardHeldSubagentReport(ctx, as.threadID, runID)
+			} else {
+				_ = e.store.FinalizeHeldSubagentReport(ctx, as.threadID, runID, runStatus, errMsg)
+			}
 			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 				ThreadID: as.threadID,
 				Events: []store.EventInput{
@@ -4258,8 +4270,15 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			})
 			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
 				thread = th
+				if th.Subagent != nil {
+					e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{
+						ProjectID: th.ProjectID,
+						ThreadID:  as.threadID,
+						RunID:     runID,
+					})
+				}
 			}
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, func() {
+			e.finishSettledRun(ctx, as, thread, runID, effectiveStatus, errMsg, needsAttention, drain, func() {
 				as.mu.Lock()
 				dequeued := fu.dequeued
 				as.mu.Unlock()

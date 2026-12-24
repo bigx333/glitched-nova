@@ -422,12 +422,12 @@ func (e *Engine) PeerParentContext(ctx context.Context, parent protocol.Thread) 
 	return context.WithValue(ctx, peerParentKey{}, parent)
 }
 
-func (e *Engine) PeerSubagentChanged(ctx context.Context, t protocol.Thread, previousRun string) {
+func (e *Engine) PeerSubagentChanged(ctx context.Context, t protocol.Thread, previousRun string, deactivated bool) {
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, t.ID, protocol.HintScopes{ThreadID: t.ID, ProjectID: t.ProjectID, HostID: t.HostID})
 	e.hintSubagentAncestors(ctx, t.ParentThreadID)
 	if t.Subagent.ReportAt != nil {
 		e.scheduleSubagentWake(ctx, t.ParentThreadID)
-	} else if t.Subagent.Status == protocol.SubagentStatusIdle {
+	} else if deactivated || t.Subagent.Status == protocol.SubagentStatusIdle {
 		e.ReleaseSubagentAncestors(ctx, t.ParentThreadID, previousRun)
 	}
 }

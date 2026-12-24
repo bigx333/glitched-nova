@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
@@ -77,5 +78,93 @@ func TestSubagentV14AdoptsRegularTreesOnly(t *testing.T) {
 	}
 	if s, err := st.GetThread(ctx, side.ID); err != nil || s.Archived {
 		t.Fatalf("side thread affected: %+v %v", s, err)
+	}
+}
+
+func TestSubagentFollowUpHoldTreeAndPeerDeactivation(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	start := func(parentID string) (protocol.Thread, protocol.Run) {
+		t.Helper()
+		draft, err := st.CreateSubagentDraft(ctx, protocol.ThreadCreateParams{ParentThreadID: parentID, InitialPrompt: "work"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := st.CreateRun(ctx, protocol.Run{ThreadID: draft.ID, ProviderID: "mock", ModelID: "mock", Status: protocol.RunStatusRunning, StartedAt: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts := append(SubagentStartProjections(draft, SubagentState{Placement: protocol.SubagentPlacementShared, SharedWorkspaceThreadID: parentID}, now),
+			sqlite.Statement{SQL: `UPDATE threads SET status='working',active_run_id=? WHERE id=?`, Args: []any{run.ID, draft.ID}})
+		if _, err := st.WriteTx(ctx, stmts); err != nil {
+			t.Fatal(err)
+		}
+		th, err := st.GetThread(ctx, draft.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th, run
+	}
+
+	root, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, runA := start(root.ID)
+	b, runB := start(a.ID)
+	c, runC := start(b.ID)
+
+	// Hold c's completion for a steer follow-up: both b (direct parent) and a (grandparent) must see c as busy.
+	if err := st.UpdateRunStatusHoldSubagentReport(ctx, runC.ID, protocol.RunStatusCompleted, "", "", nil, &now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRunStatus(ctx, runB.ID, protocol.RunStatusCompleted, "", "", nil, &now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRunStatus(ctx, runA.ID, protocol.RunStatusCompleted, "", "", nil, &now); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		th, err := st.GetThread(ctx, id)
+		if err != nil || th.Subagent.Status != protocol.SubagentStatusWaiting || th.Subagent.ReportAt != nil {
+			t.Fatalf("ancestor %s should defer while descendant holds follow-up: %+v %v", id, th.Subagent, err)
+		}
+	}
+	// Stopping a descendant must not release a held follow-up report.
+	if err := st.ReleaseSubagentReport(ctx, c.ID, "stopped-child-run"); err != nil {
+		t.Fatal(err)
+	}
+	if cs, err := st.GetSubagentState(ctx, c.ID); err != nil || !cs.FollowUpHeld || cs.ReportAt != nil {
+		t.Fatalf("held follow-up released prematurely: %+v %v", cs, err)
+	}
+	// Reopen atomically restores working/active_run_id while clearing followup_held.
+	if err := st.ReopenRunForFollowUp(ctx, runC.ID, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	cth, err := st.GetThread(ctx, c.ID)
+	cs, err2 := st.GetSubagentState(ctx, c.ID)
+	if err != nil || err2 != nil || cth.Status != protocol.ThreadStatusWorking || cth.ActiveRunID != runC.ID || cs.FollowUpHeld {
+		t.Fatalf("reopen not atomic: thread=%+v state=%+v errs=%v,%v", cth, cs, err, err2)
+	}
+
+	// SyncPeerSubagent reports deactivation when an active peer returns an unchanged terminal snapshot.
+	peerDraft, err := st.CreateOutboundDraft(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, ParentThreadID: root.ID, HostID: "h1", InitialPrompt: "peer"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPeerActive(ctx, peerDraft.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	snap := peerDraft
+	snap.Status = protocol.ThreadStatusIdle
+	snap.Subagent.Status = protocol.SubagentStatusDone
+	deactivated, err := st.SyncPeerSubagent(ctx, snap, SubagentState{StartedAt: &now, RestState: protocol.SubagentStatusDone}, "")
+	if err != nil || !deactivated {
+		t.Fatalf("SyncPeerSubagent deactivated=(%v,%v), want (true,nil)", deactivated, err)
 	}
 }

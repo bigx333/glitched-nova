@@ -26,7 +26,8 @@ func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (a
 		return nil, fmt.Errorf("%w: parentThreadId is required", store.ErrInvalidInput)
 	}
 	if host := s.resolveThreadHost(ctx, addr.ParentThreadID); host != "" {
-		return s.proxyRemoteSubagentRPC(ctx, addr.ParentThreadID, host, req.Method, req.Params)
+		watch := req.Method == protocol.MethodSubagentStart || req.Method == protocol.MethodSubagentMessage
+		return s.proxyRemoteThreadRPC(ctx, addr.ParentThreadID, host, req.Method, req.Params, watch)
 	}
 	parent, err := s.engine.SubagentParent(ctx, addr.ParentThreadID)
 	if err != nil {

@@ -199,3 +199,129 @@ func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
 		t.Fatalf("worktree list: %s %v", out, err)
 	}
 }
+
+func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
+	ctx := t.Context()
+	hub := startTestServer(t)
+	peer1 := startTestServer(t,
+		provider.NewMockAdapter(
+			provider.MockTurnScript{TextChunks: []string{"peer1 done"}},
+			provider.MockTurnScript{TextChunks: []string{"nested done"}},
+		),
+	)
+	peer2 := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"peer2 done"}}))
+
+	hubClient := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	p1Client := newConnectedClient(t, peer1, peer1.Tokens().Full, protocol.ScopeFull)
+	p2Client := newConnectedClient(t, peer2, peer2.Tokens().Full, protocol.ScopeFull)
+	agent := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
+
+	pair1, err := p1Client.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "peer1", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host1, err := hubClient.HostAdd(ctx, protocol.HostAddParams{Name: "peer1", Transport: protocol.HostTransportDirect, Address: peer1.URL(), PairCode: pair1.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hubClient.HostConnect(ctx, host1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	pair2, err := p2Client.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "peer2", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host2, err := p1Client.HostAdd(ctx, protocol.HostAddParams{Name: "peer2", Transport: protocol.HostTransportDirect, Address: peer2.URL(), PairCode: pair2.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p1Client.HostConnect(ctx, host2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := hubClient.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Root", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localChildDraft, err := agent.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: root.ID, Title: "LocalParent", Prompt: "run", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localChild, err := agent.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: root.ID, Ref: localChildDraft.Thread.ID, Placement: protocol.SubagentPlacementShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, func() bool {
+		th, _ := hub.Store().GetThread(ctx, localChild.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+	}, "local child did not settle")
+
+	// Remote grandchild 1.1 on peer1 settles cleanly.
+	remoteDraft, err := agent.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: localChild.Thread.ID, Title: "RemoteChild", Prompt: "inspect", HostID: host1.ID, ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: localChild.Thread.ID, Ref: remoteDraft.Thread.ID, Placement: protocol.SubagentPlacementShared}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 8*time.Second, func() bool {
+		th, _ := hub.Store().GetThread(ctx, remoteDraft.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone && th.Subagent.ReportAt == nil
+	}, "remote child did not settle and wake parent")
+	eventually(t, 8*time.Second, func() bool {
+		th, _ := hub.Store().GetThread(ctx, localChild.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+	}, "local child did not finish wake turn")
+
+	// Simulate a rejected forwarded mutation leaving the settled peer active while localChild finishes a turn.
+	if err := hub.Store().SetPeerActive(ctx, remoteDraft.Thread.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SubagentMessage(ctx, protocol.SubagentMessageParams{ParentThreadID: root.ID, Ref: localChild.Thread.ID, Text: "wrap up"}); err != nil {
+		t.Fatal(err)
+	}
+	// Polling the unchanged terminal peer clears active and must release localChild's deferred report.
+	eventually(t, 8*time.Second, func() bool {
+		st, err := hub.Store().GetSubagentState(ctx, localChild.Thread.ID)
+		return err == nil && st.DeferredReportAt == nil
+	}, "unchanged terminal peer poll did not release deferred ancestor")
+
+	// S20: create nested subagent 1.1.1 on peer1 and 1.1.2 on peer2 directly on peer1 so hub's cache is cold.
+	nestedLocal, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedLocal", Prompt: "local", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p1Client.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: remoteDraft.Thread.ID, Ref: nestedLocal.Thread.ID, Placement: protocol.SubagentPlacementShared}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, func() bool {
+		th, _ := peer1.Store().GetThread(ctx, nestedLocal.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+	}, "nested local did not settle")
+
+	nestedRemote, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedRemote", Prompt: "remote", HostID: host2.ID, ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p1Client.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: remoteDraft.Thread.ID, Ref: nestedRemote.Thread.ID, Placement: protocol.SubagentPlacementShared}); err != nil {
+		t.Fatal(err)
+	}
+	// Shut down peer2 so peer1's subtree lookup for remoteDraft fails.
+	if err := peer2.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = p1Client.HostDisconnect(ctx, host2.ID)
+	// Cold-cache forward to nestedLocal must fail closed instead of forwarding without a peer watch.
+	beforeMsgs, err := peer1.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: nestedLocal.Thread.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hubClient.MessageSend(ctx, protocol.MessageSendParams{ThreadID: nestedLocal.Thread.ID, Text: "should fail closed"}); err == nil {
+		t.Fatal("cold-cache forward succeeded despite failed subtree ownership lookup")
+	}
+	afterMsgs, err := peer1.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: nestedLocal.Thread.ID})
+	if err != nil || len(afterMsgs.Messages) != len(beforeMsgs.Messages) {
+		t.Fatalf("failed cold-cache lookup still forwarded message: before=%d after=%d err=%v", len(beforeMsgs.Messages), len(afterMsgs.Messages), err)
+	}
+}

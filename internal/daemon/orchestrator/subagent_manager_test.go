@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -288,5 +289,67 @@ func TestSubagentRolePrompt(t *testing.T) {
 	}
 	if !strings.Contains(crewBase, "cannot call `request_credentials` directly") {
 		t.Fatalf("crew base prompt should note credential escalation:\n%s", crewBase)
+	}
+}
+
+func TestSubagentStopDiscardsHeldFollowUpAndReleasesAncestor(t *testing.T) {
+	ctx := t.Context()
+	noAck := false
+	adapter := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks:       []string{"Initial reply."},
+		WaitUntilStopped: true,
+		AckSteers:        &noAck,
+	})
+	st := openTestStore(t)
+	e, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(adapter), EffectPollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.followUpWindow = time.Minute
+	e.EnableCaptainReactor().SetCoalesceWindow(time.Hour)
+	e.StartEffectWorkers(ctx)
+	t.Cleanup(func() { _ = e.Shutdown(context.Background()) })
+
+	root, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "root", WorktreePath: t.TempDir(), ProviderID: provider.MockDriverID, PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := sharedChild(t, e, root.ID)
+	// Start child on the mock adapter and steer it so turn end arms a held follow-up.
+	d, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.Thread.ID, Title: "Child", Prompt: "inspect", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := e.StartSubagent(ctx, protocol.SubagentStartParams{ParentThreadID: parent.Thread.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, child.Thread.ID) == "Initial reply." }, "child did not stream")
+	as := sessionFor(t, e, child.Thread.ID)
+	steerAndAwaitWrite(t, ctx, e, as, child.Thread.ID, "adjust")
+	e.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if !e.followUpPending(child.Thread.ID) {
+		t.Fatal("expected held follow-up on child")
+	}
+	// Parent completes while child holds follow-up -> parent must defer.
+	settleSubagent(t, e, parent, protocol.RunStatusCompleted)
+	ps, _ := st.GetSubagentState(ctx, parent.Thread.ID)
+	if ps.DeferredReportAt == nil || ps.ReportAt != nil {
+		t.Fatalf("parent did not defer while child held follow-up: %+v", ps)
+	}
+	// Explicit StopThread discards child's held report (no wake to parent) and releases parent's deferred report.
+	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID}); err != nil {
+		t.Fatal(err)
+	}
+	cs, _ := st.GetSubagentState(ctx, child.Thread.ID)
+	if cs.FollowUpHeld || cs.ReportAt != nil || cs.DeferredReportAt != nil || cs.RestState != protocol.SubagentStatusIdle {
+		t.Fatalf("held report not discarded on stop: %+v", cs)
+	}
+	if pending, _ := st.PendingSubagentReports(ctx, parent.Thread.ID); len(pending) != 0 {
+		t.Fatalf("stopped child woke parent: %+v", pending)
+	}
+	ps, _ = st.GetSubagentState(ctx, parent.Thread.ID)
+	if ps.ReportAt == nil || ps.DeferredReportAt != nil {
+		t.Fatalf("parent deferred report not released after child stop: %+v", ps)
 	}
 }

@@ -51,6 +51,9 @@ type followUpTurn struct {
 	// drainOnFinish is set by a taker that wants the queue drained but found
 	// no finish yet; the settle still attaching it then drains.
 	drainOnFinish bool
+	// stopped is set when an explicit stop or interrupted follow-up cancels
+	// the hold so finish discards held subagent reports instead of publishing.
+	stopped bool
 	// dequeued, when set, closes once finish's queue drain has taken the
 	// next queued message, or right away when finish does not drain.
 	dequeued chan struct{}
@@ -221,6 +224,29 @@ func (e *Engine) finishThreadFollowUp(threadID string) {
 	e.sessionsMu.Unlock()
 	if as != nil {
 		e.finishFollowUp(as, false)
+	}
+}
+
+// cancelThreadFollowUp stops a live session's held follow-up without publishing
+// any provisional subagent report.
+func (e *Engine) cancelThreadFollowUp(threadID string) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.lastSettledRunID = ""
+	as.inferredSteerRunID = ""
+	as.inferredSteerIDs = nil
+	fu := takeFollowUpLocked(as)
+	if fu != nil {
+		fu.stopped = true
+	}
+	as.mu.Unlock()
+	if fu != nil && fu.finish != nil {
+		fu.finish(false)
 	}
 }
 
@@ -517,7 +543,6 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(as.threadID)
 	_ = e.store.ReopenRunForFollowUp(ctx, runID, providerSessionID)
-	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
 
 	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)

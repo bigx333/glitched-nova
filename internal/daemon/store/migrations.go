@@ -964,7 +964,7 @@ var schemaMigrations = []Migration{
 				parent_thread_id TEXT NOT NULL, path TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '',
 				placement TEXT NOT NULL DEFAULT '', shared_workspace_thread_id TEXT NOT NULL DEFAULT '',
 				stack_on_thread_id TEXT NOT NULL DEFAULT '', base_branch TEXT NOT NULL DEFAULT '',
-				started_at INTEGER, rest_state TEXT NOT NULL DEFAULT '', deferred_report_at INTEGER,
+				started_at INTEGER, rest_state TEXT NOT NULL DEFAULT '', followup_held INTEGER NOT NULL DEFAULT 0, deferred_report_at INTEGER,
 				report_at INTEGER, report_run_id TEXT NOT NULL DEFAULT '', report_released_by_run_id TEXT NOT NULL DEFAULT '',
 				report_status TEXT NOT NULL DEFAULT '', report_error TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
 			)`,
