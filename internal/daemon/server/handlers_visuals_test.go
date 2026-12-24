@@ -37,6 +37,7 @@ func makeTestPNGBytes(t *testing.T, w, h int) []byte {
 }
 
 func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

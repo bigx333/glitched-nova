@@ -47,6 +47,7 @@ func (a *gatedBoat) setState(id, state string) {
 }
 
 func TestBoatMessageWake(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	peer := startTestServer(t)

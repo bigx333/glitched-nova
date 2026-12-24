@@ -9,6 +9,7 @@ import (
 )
 
 func TestDriveSyncMountRPC(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
