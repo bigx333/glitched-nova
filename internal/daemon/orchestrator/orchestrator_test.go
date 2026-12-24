@@ -2211,7 +2211,7 @@ func TestSettleSupersededRunPreservesNewActiveRunState(t *testing.T) {
 	mock := provider.NewMockAdapter(
 		provider.MockTurnScript{
 			TextChunks: []string{"Before steer.", " Done."},
-			StepDelay:  50 * time.Millisecond,
+			StepDelay:  250 * time.Millisecond,
 			AckSteers:  &noAck,
 		},
 		provider.MockTurnScript{
