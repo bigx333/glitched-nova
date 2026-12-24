@@ -3143,6 +3143,12 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		delete(s.PromptSuggestions, tid)
 		s.completeStreamingAssistantMessages(tid, d.RunID)
 		applyRunStart := func(th *protocol.Thread) {
+			if th.Subagent != nil {
+				summary := *th.Subagent
+				summary.Status = protocol.SubagentStatusWorking
+				summary.Prompt = ""
+				th.Subagent = &summary
+			}
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
 			if d.RunStart != nil {
@@ -3197,6 +3203,24 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			delete(s.ThreadErrors, tid)
 		}
 		applyRunEnd := func(th *protocol.Thread) {
+			if th.Subagent != nil && d.RunEnd != nil {
+				summary := *th.Subagent
+				switch d.RunEnd.Status {
+				case protocol.RunStatusCompleted:
+					summary.Status = protocol.SubagentStatusDone
+				case protocol.RunStatusFailed:
+					summary.Status = protocol.SubagentStatusFailed
+				default:
+					summary.Status = protocol.SubagentStatusIdle
+				}
+				for _, child := range s.Subagents {
+					if child.ParentThreadID == th.ID && !child.Archived && child.Subagent != nil && (child.Subagent.Status == protocol.SubagentStatusWorking || child.Subagent.Status == protocol.SubagentStatusWaiting) {
+						summary.Status = protocol.SubagentStatusWaiting
+						break
+					}
+				}
+				th.Subagent = &summary
+			}
 			th.ActiveRunID = ""
 			th.Status = nextStatus
 			if nextStatus == protocol.ThreadStatusError {

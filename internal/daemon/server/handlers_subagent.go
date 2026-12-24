@@ -1,0 +1,213 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (any, error) {
+	addr, err := decodeParams[struct {
+		ParentThreadID string `json:"parentThreadId"`
+		Ref            string `json:"ref"`
+		ThreadID       string `json:"threadId"`
+	}](req.Params)
+	if err != nil {
+		return nil, err
+	}
+	if req.Method == protocol.MethodSubagentOpenPR && rpcScopeFromContext(ctx) != protocol.ScopeFull {
+		return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "publishing requires full access", false)
+	}
+	if addr.ParentThreadID == "" {
+		return nil, fmt.Errorf("%w: parentThreadId is required", store.ErrInvalidInput)
+	}
+	if host := s.resolveThreadHost(ctx, addr.ParentThreadID); host != "" {
+		return s.hosts.ProxyRPC(ctx, host, req.Method, req.Params)
+	}
+	parent, err := s.engine.SubagentParent(ctx, addr.ParentThreadID)
+	if err != nil {
+		return nil, err
+	}
+	ref := firstString(addr.Ref, addr.ThreadID)
+	var target protocol.Thread
+	if ref != "" && req.Method != protocol.MethodSubagentStop {
+		target, err = s.engine.ResolveSubagent(ctx, parent.ID, ref)
+		if err != nil {
+			if result, handled, routeErr := s.routeNestedSubagent(ctx, parent, req, ref); handled {
+				return result, routeErr
+			}
+			return nil, err
+		}
+	}
+	remote := s.isRemoteHost(target.HostID)
+	switch req.Method {
+	case protocol.MethodSubagentDraft:
+		p, err := decodeParams[protocol.SubagentDraftParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Ref = ref
+		if p.PermissionMode != "" {
+			if target.ID != "" && target.ParentThreadID != parent.ID {
+				direct, err := s.engine.SubagentParent(ctx, target.ParentThreadID)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := enforceServerPermissionCeiling(direct.PermissionMode, p.PermissionMode); err != nil {
+					return nil, err
+				}
+			}
+			p.PermissionMode, err = enforceServerPermissionCeiling(parent.PermissionMode, p.PermissionMode)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if s.isRemoteHost(p.HostID) {
+			if _, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.HostID}); err != nil {
+				return nil, err
+			}
+		} else if p.HostID != "" {
+			p.HostID = parent.HostID
+		}
+		return s.engine.DraftSubagent(ctx, p)
+	case protocol.MethodSubagentStart:
+		p, err := decodeParams[protocol.SubagentStartParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Ref = ref
+		return s.startSubagent(ctx, p)
+	case protocol.MethodSubagentMessage:
+		p, err := decodeParams[protocol.SubagentMessageParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Ref = ref
+		if remote {
+			if target.Subagent.Status == protocol.SubagentStatusDraft {
+				return nil, fmt.Errorf("%w: start the draft first", store.ErrInvalidInput)
+			}
+			r, err := s.routePeerSubagent(ctx, target, peerSubagentRequest{Message: &p})
+			return r.turnResult(err)
+		}
+		return s.engine.MessageSubagent(ctx, p)
+	case protocol.MethodSubagentRead:
+		p, err := decodeParams[protocol.SubagentReadParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if p.Limit == 0 {
+			p.Limit = 6
+		}
+		if p.Limit < 1 || p.Limit > 20 {
+			return nil, fmt.Errorf("%w: limit must be 1–20", store.ErrInvalidInput)
+		}
+		if target.ID == "" {
+			return nil, store.ErrInvalidInput
+		}
+		params := protocol.MessageListParams{ThreadID: target.ID, Limit: p.Limit}
+		var msgs protocol.MessageListResult
+		if remote && target.Subagent.Status != protocol.SubagentStatusDraft {
+			r, err := s.routePeerSubagent(ctx, target, peerSubagentRequest{})
+			if err != nil {
+				return nil, err
+			}
+			target = r.Thread
+			if err := s.proxyTypedRPC(ctx, target.HostID, protocol.MethodMessageList, params, &msgs); err != nil {
+				return nil, err
+			}
+		} else {
+			msgs, err = s.store.ListMessages(ctx, params)
+		}
+		return protocol.SubagentReadResult{Thread: target, Messages: msgs.Messages}, err
+	case protocol.MethodSubagentList:
+		p, err := decodeParams[protocol.SubagentListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.listSubagentTree(ctx, p)
+	case protocol.MethodSubagentStop:
+		p, err := decodeParams[protocol.SubagentStopParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Ref = ref
+		return s.stopSubagentTree(ctx, p)
+	case protocol.MethodSubagentDiff:
+		p, err := decodeParams[protocol.SubagentDiffParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Ref = ref
+		if remote {
+			r, err := s.routePeerSubagent(ctx, target, peerSubagentRequest{Diff: &p})
+			return r.Result, err
+		}
+		return s.engine.SubagentDiff(ctx, p)
+	case protocol.MethodSubagentOpenPR:
+		p, err := decodeParams[protocol.SubagentOpenPRParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Ref = ref
+		if remote {
+			r, err := s.routePeerSubagent(ctx, target, peerSubagentRequest{Publish: &p})
+			return r.Result, err
+		}
+		return s.engine.OpenSubagentPR(ctx, p, s.createPRWithArtifacts)
+	}
+	return nil, store.ErrInvalidInput
+}
+
+// Route legacy thread.create callers and reply actions through the same
+// lifecycle. A title alone leaves a draft, as with subagent_create.
+func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	draft := protocol.SubagentDraftParams{ParentThreadID: p.ParentThreadID, Title: firstString(p.Title, "Subagent"), Prompt: p.InitialPrompt,
+		HostID: p.HostID, ProjectID: p.ProjectID, ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, PermissionMode: p.PermissionMode}
+	result, err := s.engine.DraftSubagent(ctx, draft)
+	if err != nil || strings.TrimSpace(p.InitialPrompt) == "" {
+		return result.Thread, err
+	}
+	start := protocol.SubagentStartParams{ParentThreadID: p.ParentThreadID, Ref: result.Thread.ID, Placement: protocol.SubagentPlacementShared}
+	if p.WorktreeMode == "worktree" && p.WorktreePath == "" {
+		start.Placement = protocol.SubagentPlacementFresh
+		start.BaseBranch = p.BaseBranch
+	}
+	started, err := s.startSubagent(ctx, start)
+	return started.Thread, err
+}
+
+// Walk only managed subagent edges. Running the normal handlers preserves
+// provider teardown, artifact cleanup and UI invalidation for each child.
+func (s *Server) cleanupSubagents(ctx context.Context, parent protocol.Thread, remove bool) error {
+	children, err := s.store.ListThreadChildren(ctx, parent.ID)
+	if err != nil {
+		return err
+	}
+	for _, t := range children {
+		if t.Subagent == nil || t.ParentThreadID != parent.ID || (!remove && t.Archived) {
+			continue
+		}
+		method := protocol.MethodThreadArchive
+		if remove {
+			method = protocol.MethodThreadDelete
+		}
+		raw, _ := json.Marshal(protocol.ThreadToggleParams{ID: t.ID, Value: true})
+		if _, err := s.handleThreadRPC(ctx, protocol.Request{Method: method, Params: raw}); err != nil {
+			return err
+		}
+	}
+	if parent.Subagent != nil {
+		if !remove {
+			if err := s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: parent.ID, Teardown: true}); err != nil {
+				return err
+			}
+		}
+		return s.engine.CleanupSubagentWorktree(ctx, parent, remove)
+	}
+	return nil
+}

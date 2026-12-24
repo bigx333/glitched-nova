@@ -1,0 +1,251 @@
+package orchestrator
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// Leave workers off so each terminal event and each delivery boundary is
+// deterministic, including the interval between commit and dispatch.
+func subagentFixture(t *testing.T) (*Engine, protocol.Thread) {
+	t.Helper()
+	st := openTestStore(t)
+	e, err := NewEngine(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Shutdown(context.Background()) })
+	e.EnableCaptainReactor().SetCoalesceWindow(time.Hour)
+	root, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "root", WorktreePath: t.TempDir(), PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, root
+}
+
+func sharedChild(t *testing.T, e *Engine, parent string) protocol.SubagentResult {
+	t.Helper()
+	d, err := e.DraftSubagent(t.Context(), protocol.SubagentDraftParams{ParentThreadID: parent, Prompt: "inspect", Title: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.StartSubagent(t.Context(), protocol.SubagentStartParams{ParentThreadID: parent, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Thread.Subagent == nil || res.Thread.Subagent.Status != protocol.SubagentStatusWorking || res.Thread.Subagent.Prompt != "" || res.Thread.PermissionMode != protocol.PermissionPlan {
+		t.Fatalf("started: %+v", res.Thread)
+	}
+	return res
+}
+
+func settleSubagent(t *testing.T, e *Engine, child protocol.SubagentResult, status protocol.RunStatus) {
+	t.Helper()
+	now := time.Now()
+	reason := ""
+	if status == protocol.RunStatusFailed {
+		reason = "failed for test"
+	}
+	if err := e.store.UpdateRunStatus(t.Context(), child.RunID, status, "", reason, nil, &now); err != nil {
+		t.Fatal(err)
+	}
+	e.notifyThreadRunEnd(child.Thread.ID, child.RunID, status, reason)
+}
+
+func TestSubagentDeferralStopAndRelease(t *testing.T) {
+	ctx := t.Context()
+	e, root := subagentFixture(t)
+	a := sharedChild(t, e, root.ID)
+	b := sharedChild(t, e, a.Thread.ID)
+	c := sharedChild(t, e, b.Thread.ID)
+	if c.Thread.WorktreePath != root.WorktreePath || c.Thread.Subagent.Path != "1.1.1" {
+		t.Fatal("nested shared placement")
+	}
+	if _, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: c.Thread.ID, Prompt: "too deep"}); err == nil {
+		t.Fatal("depth limit")
+	}
+	if _, err := e.MessageSubagent(ctx, protocol.SubagentMessageParams{ParentThreadID: root.ID, Ref: c.Thread.ID, Text: "busy"}); err == nil {
+		t.Fatal("working subagent accepted a message")
+	}
+	settleSubagent(t, e, a, protocol.RunStatusCompleted)
+	settleSubagent(t, e, b, protocol.RunStatusCompleted)
+	for _, id := range []string{a.Thread.ID, b.Thread.ID} {
+		th, _ := e.store.GetThread(ctx, id)
+		if th.Subagent.Status != protocol.SubagentStatusWaiting || th.Subagent.ReportAt != nil {
+			t.Fatalf("expected waiting: %+v", th.Subagent)
+		}
+	}
+	if _, err := e.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: root.ID, Ref: "Subagent 1.1.1"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := e.store.GetSubagentState(ctx, b.Thread.ID)
+	if s.ReportAt == nil || s.DeferredReportAt != nil || s.ReportRunID != b.RunID || s.ReportReleasedByRunID != c.RunID {
+		t.Fatalf("unreleased: %+v", s)
+	}
+	s, _ = e.store.GetSubagentState(ctx, a.Thread.ID)
+	if s.ReportAt != nil || s.DeferredReportAt == nil {
+		t.Fatalf("skipped unread child: %+v", s)
+	}
+	s, _ = e.store.GetSubagentState(ctx, c.Thread.ID)
+	if s.ReportAt != nil || s.RestState != protocol.SubagentStatusIdle {
+		t.Fatalf("stopped child: %+v", s)
+	}
+	e.deliverSubagentReports(ctx, a.Thread.ID)
+	th, _ := e.store.GetThread(ctx, a.Thread.ID)
+	if th.ActiveRunID == "" {
+		t.Fatal("parent not woken")
+	}
+	settleSubagent(t, e, protocol.SubagentResult{Thread: th, RunID: th.ActiveRunID}, protocol.RunStatusCompleted)
+	s, _ = e.store.GetSubagentState(ctx, th.ID)
+	if s.ReportRunID != th.ActiveRunID || s.ReportAt == nil || s.DeferredReportAt != nil {
+		t.Fatalf("expected new parent report: %+v", s)
+	}
+}
+
+func reportTurns(t *testing.T, st *store.Store, id string) int64 {
+	t.Helper()
+	r, err := st.ReadQuery(t.Context(), "SELECT subagent_report_turns FROM threads WHERE id=?", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Values[0][0].(int64)
+}
+
+func TestSubagentAtomicBatchRollbackBudgetAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	e, root := subagentFixture(t)
+	a := sharedChild(t, e, root.ID)
+	b := sharedChild(t, e, root.ID)
+	settleSubagent(t, e, a, protocol.RunStatusCompleted)
+	settleSubagent(t, e, b, protocol.RunStatusFailed)
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER fail_wake BEFORE INSERT ON turn_items BEGIN SELECT RAISE(ABORT,'test rollback'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: root.ID, subagentWake: true}); err == nil {
+		t.Fatal("missing delivery error")
+	}
+	pending, err := e.store.PendingSubagentReports(ctx, root.ID)
+	if err != nil || len(pending) != 2 || reportTurns(t, e.store, root.ID) != 0 {
+		t.Fatalf("rollback: %+v %v", pending, err)
+	}
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: "DROP TRIGGER fail_wake"}, {SQL: "UPDATE threads SET subagent_report_turns=30 WHERE id=?", Args: []any{root.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	e.deliverSubagentReports(ctx, root.ID)
+	if items, _ := e.store.ListTurnItems(ctx, root.ID, ""); len(items) != 0 {
+		t.Fatal("budget ignored")
+	}
+	sent, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: root.ID, Text: "continue"})
+	if err != nil || reportTurns(t, e.store, root.ID) != 0 {
+		t.Fatalf("reset: %v", err)
+	}
+	e.deliverSubagentReports(ctx, root.ID)
+	if items, _ := e.store.ListTurnItems(ctx, root.ID, ""); len(items) != 0 {
+		t.Fatal("interrupted busy root")
+	}
+	settleSubagent(t, e, protocol.SubagentResult{Thread: root, RunID: sent.Run.ID}, protocol.RunStatusCompleted)
+	if _, err = e.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, err := e.store.ListTurnItems(ctx, root.ID, "")
+	if err != nil || len(items) != 1 || items[0].Kind != protocol.TurnItemKindNotification || !strings.Contains(items[0].InputSummary, "failed for test") || !strings.Contains(items[0].InputSummary, "Subagent 1") {
+		t.Fatalf("bad card: %+v %v", items, err)
+	}
+	msgs, _ := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: root.ID})
+	pending, _ = e.store.PendingSubagentReports(ctx, root.ID)
+	if len(msgs.Messages) != 1 || len(pending) != 0 || reportTurns(t, e.store, root.ID) != 1 {
+		t.Fatal("expected one coalesced wake without an extra user message")
+	}
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: "UPDATE threads SET subagent_report_turns=30 WHERE id=?", Args: []any{a.Thread.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.MessageSubagent(ctx, protocol.SubagentMessageParams{ParentThreadID: root.ID, Ref: "1", Text: "continue"}); err != nil || reportTurns(t, e.store, a.Thread.ID) != 0 {
+		t.Fatalf("message reset: %v", err)
+	}
+}
+
+func TestSubagentOwnershipAndMonotonicPaths(t *testing.T) {
+	e, root := subagentFixture(t)
+	ctx := t.Context()
+	for _, kind := range []protocol.ThreadKind{protocol.ThreadKindCaptain, protocol.ThreadKindAutomation, protocol.ThreadKindSideThread} {
+		parent, err := e.store.CreateThread(ctx, protocol.ThreadCreateParams{Kind: kind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Prompt: "denied"}); err == nil {
+			t.Fatal(kind)
+		}
+	}
+	a := sharedChild(t, e, root.ID)
+	b := sharedChild(t, e, root.ID)
+	if _, err := e.ResolveSubagent(ctx, a.Thread.ID, b.Thread.ID); err == nil {
+		t.Fatal("sibling access")
+	}
+	for i := 2; i < protocol.MaxSubagentsPerThread; i++ {
+		if _, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: root.ID, Prompt: "task"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: root.ID, Prompt: "extra"}); err == nil {
+		t.Fatal("capacity")
+	}
+	if _, err := e.store.SetThreadArchived(ctx, a.Thread.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.DraftSubagent(ctx, protocol.SubagentDraftParams{ParentThreadID: root.ID, Prompt: "new"})
+	if err != nil || d.Thread.Subagent.Path != "13" {
+		t.Fatalf("monotonic allocation: %+v %v", d, err)
+	}
+	if _, err := e.ResolveSubagent(ctx, root.ID, "1"); err == nil {
+		t.Fatal("archived child resolved")
+	}
+	if _, err := e.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: root.ID, Refs: []string{"2", "garbage"}}); err == nil {
+		t.Fatal("invalid stop selection")
+	}
+	th, _ := e.store.GetThread(ctx, b.Thread.ID)
+	if th.ActiveRunID != b.RunID {
+		t.Fatal("partial stop")
+	}
+}
+
+func TestSubagentStopParentKeepsChildAndIgnoresLateCompletion(t *testing.T) {
+	ctx := t.Context()
+	e, root := subagentFixture(t)
+	parent := sharedChild(t, e, root.ID)
+	child := sharedChild(t, e, parent.Thread.ID)
+	if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: parent.Thread.ID}); err != nil {
+		t.Fatal(err)
+	}
+	settleSubagent(t, e, parent, protocol.RunStatusCompleted)
+	active, err := e.store.GetThread(ctx, child.Thread.ID)
+	if err != nil || active.ActiveRunID != child.RunID || active.Subagent.Status != protocol.SubagentStatusWorking {
+		t.Fatalf("child affected by parent stop: %+v %v", active, err)
+	}
+	if _, err := e.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: root.ID, All: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{parent.Thread.ID, child.Thread.ID} {
+		state, err := e.store.GetSubagentState(ctx, id)
+		if err != nil || state.RestState != protocol.SubagentStatusIdle || state.DeferredReportAt != nil || state.ReportAt != nil {
+			t.Fatalf("unexpected report after stop: %+v %v", state, err)
+		}
+	}
+}
+
+func TestSubagentRolePrompt(t *testing.T) {
+	th := protocol.Thread{Kind: protocol.ThreadKindSubagent, Subagent: &protocol.SubagentSummary{Path: "2.3", Placement: protocol.SubagentPlacementShared}}
+	if got := formatSubagentRolePrompt(th); !strings.Contains(got, "Subagent 2.3") || !strings.Contains(got, "read-only") || !strings.Contains(got, "may delegate") {
+		t.Fatal(got)
+	}
+	th.Subagent.Placement, th.Subagent.Path = protocol.SubagentPlacementFresh, "2.3.1"
+	if got := formatSubagentRolePrompt(th); !strings.Contains(got, "Subagent 2.3.1") || !strings.Contains(got, "uncommitted") || !strings.Contains(got, "Do not spawn") {
+		t.Fatal(got)
+	}
+}

@@ -1148,11 +1148,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					for i := range remote.Threads {
 						remote.Threads[i].HostID = h.ID
 						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
-						if remote.Threads[i].ID != "" {
-							seen[remote.Threads[i].ID] = struct{}{}
+						if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
+							remote.Total--
+							continue
 						}
+						seen[remote.Threads[i].ID] = struct{}{}
+						res.Threads = append(res.Threads, remote.Threads[i])
 					}
-					res.Threads = append(res.Threads, remote.Threads...)
 					res.Total += remote.Total
 				}
 			}
@@ -1188,6 +1190,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, p, &remote); err != nil {
 				return nil, err
+			}
+			if remote.Subagent != nil {
+				if local, err := s.store.GetSubagentState(ctx, p.ID); err == nil {
+					remote.Subagent.ReportAt = local.ReportAt
+				}
 			}
 			remote.HostID = hostID
 			s.rememberRemoteThreadInfo(remote, hostID)
@@ -1233,6 +1240,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, cerr
 			}
 			p.PermissionMode = normMode
+		}
+		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
+			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
+			if err == nil && parent.CaptainID == "" {
+				return s.createManagedSubagent(ctx, p)
+			}
 		}
 		targetHost := ""
 		if s.isRemoteHost(p.HostID) {
@@ -1470,6 +1483,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
+		}
+		if existing.Subagent != nil && workspaceChangeRequested {
+			return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "managed subagent placement is fixed", false)
 		}
 		if isAgent && p.PermissionMode != nil {
 			if strings.TrimSpace(string(*p.PermissionMode)) == "" {
@@ -1737,6 +1753,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				s.forgetRemoteCaptainChildren(hostID, p.ID)
 			}
 			s.forgetRemoteThread(p.ID)
+			if shadow, err := s.store.GetThread(ctx, p.ID); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
+				if err := s.store.DeleteThread(ctx, p.ID); err != nil {
+					return nil, err
+				}
+				s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
+			}
 			if (isEphemeralSandbox || (isSandboxHost && isCaptain)) && s.remainingIndependentThreadsOnHost(ctx, hostID, p.ID) == 0 {
 				s.teardownSandboxHost(ctx, host)
 				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
@@ -1749,11 +1771,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		s.untrackNewbornCaptain(p.ID)
 		th, _ := s.store.GetThread(ctx, p.ID)
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+		if err := s.cleanupSubagents(ctx, th, true); err != nil {
+			return nil, err
+		}
 		s.engine.ClearPromptSuggestion(p.ID)
 		s.engine.CleanupThreadMCPConfig(p.ID)
 		s.engine.DeleteThreadSecrets(p.ID)
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
 			return nil, err
+		}
+		if th.Subagent != nil {
+			s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
 		}
 		s.cleanupThreadVisualFiles(p.ID)
 		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
@@ -1776,16 +1804,34 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			remote.HostID = hostID
 			s.rememberRemoteThreadInfo(remote, hostID)
+			if shadow, err := s.store.GetThread(ctx, p.ID); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
+				if _, err := s.store.SetThreadArchived(ctx, p.ID, p.Value); err != nil {
+					return nil, err
+				}
+				s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
+			}
 			if p.Value {
 				s.maybeStopIdleEphemeralSandbox(ctx, hostID)
 			}
 			return remote, nil
+		}
+		if p.Value {
+			target, err := s.store.GetThread(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.cleanupSubagents(ctx, target, false); err != nil {
+				return nil, err
+			}
 		}
 		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
 		if err != nil {
 			return nil, err
 		}
 		if p.Value {
+			if th.Subagent != nil {
+				s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
+			}
 			s.engine.ClearPromptSuggestion(th.ID)
 		}
 		s.engine.NotifyThreadChanged(th.ID)

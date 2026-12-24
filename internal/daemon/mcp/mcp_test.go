@@ -393,8 +393,14 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"captain_status",
 		"crew_remove",
 		"subagent_list",
+		"subagent_draft",
+		"subagent_start",
 		"subagent_create",
+		"subagent_message",
+		"subagent_read",
 		"subagent_stop",
+		"subagent_diff",
+		"subagent_open_pr",
 		"thread_list",
 		"thread_get",
 		"thread_rename",
@@ -432,8 +438,8 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"provider_capabilities",
 		"pool_status",
 	}
-	if len(expectedTools) != 70 {
-		t.Fatalf("expectedTools count = %d, want 70", len(expectedTools))
+	if len(expectedTools) != 76 {
+		t.Fatalf("expectedTools count = %d, want 76", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -595,9 +601,9 @@ func TestCodexMCPConfigArgs_And_ClaudeMCPConfigJSON(t *testing.T) {
 			Args:      []string{"server.js", "--note", "line1\nline2\t\"quoted\"\\end\x01"},
 			Cwd:       `/Users/dev/my "proj"`,
 			Env: map[string]string{
-				"API_KEY":    "sec\"ret\\val",
-				"PLAIN":      "ok",
-				"DOT.KEY":    "a\rb",
+				"API_KEY": "sec\"ret\\val",
+				"PLAIN":   "ok",
+				"DOT.KEY": "a\rb",
 			},
 		},
 		"remote-docs": {
@@ -3327,5 +3333,43 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 	}](t, thGetRes)
 	if thGet.Link != wantCrewLink {
 		t.Fatalf("expected thread_get link=%q, got %q", wantCrewLink, thGet.Link)
+	}
+}
+
+func TestMCP_ManagedSubagentLifecycle(t *testing.T) {
+	ctx := t.Context()
+	srv, _ := startTestDaemon(t)
+	cli := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+	parent, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "local", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newServerHarness(t, mcp.Config{ThreadID: parent.ID, Client: cli})
+	draft, _ := h.callTool("subagent_draft", map[string]any{"title": "Check", "prompt": "check imports", "provider_id": provider.MockDriverID, "model_id": "mock-sonnet", "effort": "high"})
+	d := decodeToolJSON[protocol.SubagentResult](t, draft)
+	if d.Thread.Subagent == nil || d.Thread.Subagent.Status != protocol.SubagentStatusDraft || d.Thread.Subagent.Prompt != "check imports" || d.Thread.Effort != "high" {
+		t.Fatalf("draft %+v", d)
+	}
+	revise, _ := h.callTool("subagent_draft", map[string]any{"ref": "Subagent 1", "prompt": "check the tests"})
+	revised := decodeToolJSON[protocol.SubagentResult](t, revise)
+	if revised.Thread.Subagent.Prompt != "check the tests" || revised.Thread.ID != d.Thread.ID {
+		t.Fatal("revision created a second draft")
+	}
+	start, _ := h.callTool("subagent_start", map[string]any{"thread_id": d.Thread.ID, "placement": "shared"})
+	result := decodeToolJSON[protocol.SubagentResult](t, start)
+	if !result.Started || result.RunID == "" || result.Thread.Subagent.Prompt != "" || result.Thread.PermissionMode != protocol.PermissionPlan {
+		t.Fatalf("start %+v", result)
+	}
+	read, _ := h.callTool("subagent_read", map[string]any{"ref": "1", "limit": 1})
+	if got := decodeToolJSON[protocol.SubagentReadResult](t, read); len(got.Messages) != 1 {
+		t.Fatal(got)
+	}
+	create, _ := h.callTool("subagent_create", map[string]any{"title": "Second", "prompt": "review", "placement": "shared"})
+	if got := decodeToolJSON[protocol.SubagentResult](t, create); !got.Started || got.Thread.Subagent.Path != "2" {
+		t.Fatal(got)
+	}
+	list, _ := h.callTool("subagent_list", map[string]any{"tree": true})
+	if got := decodeToolJSON[protocol.SubagentListResult](t, list); len(got.Subagents) != 2 {
+		t.Fatal(got)
 	}
 }

@@ -1,0 +1,414 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+func formatSubagentRolePrompt(t protocol.Thread) string {
+	path := ""
+	placement := protocol.SubagentPlacement("")
+	if t.Subagent != nil {
+		path = t.Subagent.Path
+		placement = t.Subagent.Placement
+	}
+	role := "You are " + protocol.SubagentLabel(path) + ". Report your result, evidence, changed files and blockers in your final reply. Nova sends it to your parent automatically once your children settle."
+	switch placement {
+	case protocol.SubagentPlacementShared:
+		role += " This shared workspace is read-only. Inspect it without editing files."
+	case protocol.SubagentPlacementFresh:
+		role += " Work in your isolated fresh worktree. Leave edits uncommitted for your parent to review and publish."
+	}
+	if protocol.SubagentDepth(path) >= protocol.MaxSubagentDepth {
+		role += " You are at the depth limit. Do not spawn subagents."
+	} else {
+		role += " You may delegate a self-contained task to a child when useful."
+	}
+	return role
+}
+
+func (e *Engine) SubagentParent(ctx context.Context, id string) (protocol.Thread, error) {
+	if parent, ok := ctx.Value(peerParentKey{}).(protocol.Thread); ok && parent.ID == id {
+		return parent, nil
+	}
+	t, err := e.store.GetThread(ctx, id)
+	if err != nil {
+		return t, err
+	}
+	if t.Archived || t.CaptainID != "" || (t.Kind != protocol.ThreadKindThread && (t.Kind != protocol.ThreadKindSubagent || t.Subagent == nil || t.Subagent.Status == protocol.SubagentStatusDraft)) {
+		return t, fmt.Errorf("%w: this thread cannot manage subagents", store.ErrInvalidInput)
+	}
+	return t, nil
+}
+
+// Always walk actual edges from the caller. Paths are local to each root,
+// and a guessed thread ID must never authorize a sibling or unrelated tree.
+func (e *Engine) ResolveSubagent(ctx context.Context, parentID, ref string) (protocol.Thread, error) {
+	parent, err := e.SubagentParent(ctx, parentID)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	path := ""
+	if parent.Subagent != nil {
+		path = parent.Subagent.Path
+	}
+	ref = strings.TrimSpace(ref)
+	return e.store.FindSubagent(ctx, parentID, ref, protocol.ResolveSubagentPath(path, ref))
+}
+
+func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftParams) (protocol.SubagentResult, error) {
+	parent, err := e.SubagentParent(ctx, p.ParentThreadID)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	var t protocol.Thread
+	op := protocol.HintInsert
+	if p.Ref != "" {
+		t, err = e.ResolveSubagent(ctx, parent.ID, p.Ref)
+		if err != nil {
+			return protocol.SubagentResult{}, err
+		}
+		unlock := e.threadLocks.Lock(t.ID)
+		defer unlock()
+		t, err = e.store.GetThread(ctx, t.ID)
+		if err != nil {
+			return protocol.SubagentResult{}, err
+		}
+		if t.Subagent == nil || t.Subagent.Status != protocol.SubagentStatusDraft {
+			return protocol.SubagentResult{}, fmt.Errorf("%w: only drafts can be revised", store.ErrInvalidInput)
+		}
+		if p.HostID != "" && p.HostID != t.HostID || p.ProjectID != "" && p.ProjectID != t.ProjectID {
+			return protocol.SubagentResult{}, fmt.Errorf("%w: cannot move a draft to another host or project", store.ErrInvalidInput)
+		}
+		t.Title = firstNonEmpty(p.Title, t.Title)
+		t.ProviderID = firstNonEmpty(p.ProviderID, t.ProviderID)
+		t.ModelID = firstNonEmpty(p.ModelID, t.ModelID)
+		if p.Effort != "" {
+			t.Effort = p.Effort
+		}
+		if p.PermissionMode != "" {
+			t.PermissionMode = p.PermissionMode
+		}
+		t, err = e.store.ReviseSubagentDraft(ctx, t, firstNonEmpty(p.Prompt, t.Subagent.Prompt))
+		op = protocol.HintUpdate
+	} else {
+		if strings.TrimSpace(p.Title) == "" && strings.TrimSpace(p.Prompt) == "" {
+			return protocol.SubagentResult{}, fmt.Errorf("%w: title or prompt is required", store.ErrInvalidInput)
+		}
+		if p.PermissionMode == "" {
+			p.PermissionMode = parent.PermissionMode
+		}
+		if p.Effort == "" {
+			p.Effort = parent.Effort
+		}
+		remote := p.HostID != "" && p.HostID != "local" && p.HostID != parent.HostID
+		if !remote && p.ProjectID != "" && p.ProjectID != parent.ProjectID {
+			return protocol.SubagentResult{}, fmt.Errorf("%w: subagent must use its parent's project", store.ErrInvalidInput)
+		}
+		create := protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent,
+			ParentThreadID: parent.ID, HostID: firstNonEmpty(p.HostID, parent.HostID), ProjectID: parent.ProjectID,
+			Title: firstNonEmpty(p.Title, GenerateLocalTitle(p.Prompt)), InitialPrompt: p.Prompt,
+			ProviderID: firstNonEmpty(p.ProviderID, parent.ProviderID), ModelID: firstNonEmpty(p.ModelID, parent.ModelID),
+			Effort: p.Effort, Speed: parent.Speed, PermissionMode: p.PermissionMode,
+		}
+		if remote {
+			t, err = e.store.CreateOutboundDraft(ctx, create, p.ProjectID)
+		} else {
+			t, err = e.store.CreateSubagentDraft(ctx, create)
+		}
+	}
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	e.EmitHint(ctx, protocol.TableThreads, op, t.ID, protocol.HintScopes{ThreadID: t.ID, RootThreadID: t.ParentThreadID, ProjectID: t.ProjectID})
+	return protocol.SubagentResult{Thread: t}, nil
+}
+
+func (e *Engine) StartSubagent(ctx context.Context, p protocol.SubagentStartParams) (protocol.SubagentResult, error) {
+	child, err := e.ResolveSubagent(ctx, p.ParentThreadID, p.Ref)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	unlock := e.threadLocks.Lock(child.ID)
+	defer unlock()
+	child, err = e.store.GetThread(ctx, child.ID)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	if child.Archived || child.Subagent == nil || child.Subagent.Status != protocol.SubagentStatusDraft || e.threadBusy(child) {
+		return protocol.SubagentResult{}, fmt.Errorf("%w: expected an unstarted draft", store.ErrInvalidInput)
+	}
+	d, err := e.store.GetSubagentState(ctx, child.ID)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	if strings.TrimSpace(d.Prompt) == "" {
+		return protocol.SubagentResult{}, fmt.Errorf("%w: revise the draft with a prompt first", store.ErrInvalidInput)
+	}
+	parent, err := e.SubagentParent(ctx, d.ParentThreadID)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	d.Placement = p.Placement
+	var cleanup func()
+	switch p.Placement {
+	case protocol.SubagentPlacementShared:
+		if p.StackOn != "" || p.BaseBranch != "" {
+			return protocol.SubagentResult{}, fmt.Errorf("%w: stackOn and baseBranch require fresh placement", store.ErrInvalidInput)
+		}
+		d.SharedWorkspaceThreadID = parent.ID
+		if parent.Subagent != nil && parent.Subagent.Placement == protocol.SubagentPlacementShared {
+			state, err := e.store.GetSubagentState(ctx, parent.ID)
+			if err != nil {
+				return protocol.SubagentResult{}, err
+			}
+			if state.SharedWorkspaceThreadID != "" {
+				d.SharedWorkspaceThreadID = state.SharedWorkspaceThreadID
+			}
+		}
+		child.WorktreePath = e.resolveThreadCwd(ctx, parent)
+		child.WorktreeMode = parent.WorktreeMode
+		child.Branch = parent.Branch
+		child.PermissionMode = protocol.PermissionPlan
+	case protocol.SubagentPlacementFresh:
+		cleanup, err = e.placeFreshSubagent(ctx, parent, &child, &d, p)
+		if err != nil {
+			return protocol.SubagentResult{}, err
+		}
+	default:
+		return protocol.SubagentResult{}, fmt.Errorf("%w: placement must be shared or fresh", store.ErrInvalidInput)
+	}
+	provider, model, effort, speed, perm, _ := e.resolveThreadExecutionConfigLocked(ctx, child)
+	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: d.Prompt}, provider, model, effort, speed, perm, nil,
+		store.SubagentStartProjections(child, d, e.nowFn())...)
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return protocol.SubagentResult{}, err
+	}
+	child, err = e.store.GetThread(ctx, child.ID)
+	e.hintSubagentAncestors(ctx, parent.ID)
+	return protocol.SubagentResult{Thread: child, RunID: res.Run.ID, Started: true}, err
+}
+
+func (e *Engine) MessageSubagent(ctx context.Context, p protocol.SubagentMessageParams) (protocol.SubagentResult, error) {
+	if strings.TrimSpace(p.Text) == "" {
+		return protocol.SubagentResult{}, fmt.Errorf("%w: text is required", store.ErrInvalidInput)
+	}
+	child, err := e.ResolveSubagent(ctx, p.ParentThreadID, p.Ref)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	unlock := e.threadLocks.Lock(child.ID)
+	defer unlock()
+	child, err = e.store.GetThread(ctx, child.ID)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	if child.Archived || child.Subagent == nil || child.Subagent.Status == protocol.SubagentStatusDraft || child.ActiveRunID != "" || e.threadBusy(child) {
+		return protocol.SubagentResult{}, fmt.Errorf("%w: cannot message a draft or working subagent", store.ErrInvalidInput)
+	}
+	e.preemptIdleCompaction(child.ID)
+	e.ClearPromptSuggestion(child.ID)
+	e.NotifyThreadChanged(child.ID)
+	provider, model, effort, speed, perm, child := e.resolveThreadExecutionConfigLocked(ctx, child)
+	res, err := e.startTurnLocked(ctx, "", child, protocol.MessageSendParams{ThreadID: child.ID, Text: p.Text}, provider, model, effort, speed, perm, nil)
+	if err != nil {
+		return protocol.SubagentResult{}, err
+	}
+	child, err = e.store.GetThread(ctx, child.ID)
+	e.hintSubagentAncestors(ctx, child.ParentThreadID)
+	return protocol.SubagentResult{Thread: child, RunID: res.Run.ID, Started: true}, err
+}
+
+func (e *Engine) ListSubagents(ctx context.Context, p protocol.SubagentListParams) (protocol.SubagentListResult, error) {
+	result := protocol.SubagentListResult{ParentThreadID: p.ParentThreadID, Subagents: []protocol.Thread{}}
+	if _, err := e.SubagentParent(ctx, p.ParentThreadID); err != nil {
+		return result, err
+	}
+	var visit func(string) error
+	visit = func(id string) error {
+		children, err := e.store.ListThreadChildren(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, child := range children {
+			if child.Archived || child.Subagent == nil || child.ParentThreadID != id {
+				continue
+			}
+			result.Subagents = append(result.Subagents, child)
+			if p.Tree && child.Subagent.SubagentCount > 0 {
+				if err := visit(child.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	err := visit(p.ParentThreadID)
+	return result, err
+}
+
+func (e *Engine) StopSubagents(ctx context.Context, p protocol.SubagentStopParams) (protocol.SubagentStopResult, error) {
+	out := protocol.SubagentStopResult{Stopped: []string{}}
+	var targets []protocol.Thread
+	if p.Ref != "" {
+		p.Refs = append(p.Refs, p.Ref)
+	}
+	if p.All == (len(p.Refs) > 0) {
+		return out, fmt.Errorf("%w: provide refs or all=true", store.ErrInvalidInput)
+	}
+	if p.All {
+		tree, err := e.ListSubagents(ctx, protocol.SubagentListParams{ParentThreadID: p.ParentThreadID, Tree: true})
+		if err != nil {
+			return out, err
+		}
+		targets = tree.Subagents
+	} else {
+		// Validate the whole selection before stopping any runs.
+		seen := map[string]bool{}
+		for _, ref := range p.Refs {
+			t, err := e.ResolveSubagent(ctx, p.ParentThreadID, ref)
+			if err != nil {
+				return out, err
+			}
+			if !seen[t.ID] {
+				targets = append(targets, t)
+				seen[t.ID] = true
+			}
+		}
+	}
+	for _, t := range targets {
+		if t.Subagent.Status != protocol.SubagentStatusWorking {
+			continue
+		}
+		if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: t.ID, Teardown: p.Teardown}); err != nil {
+			return out, err
+		}
+		out.Stopped = append(out.Stopped, t.ID)
+	}
+	out.Count = len(out.Stopped)
+	return out, nil
+}
+
+func (e *Engine) hintSubagentAncestors(ctx context.Context, id string) {
+	for depth := 0; id != "" && depth < protocol.MaxSubagentDepth; depth++ {
+		parent, err := e.store.GetThread(ctx, id)
+		if err != nil || parent.Subagent == nil {
+			return
+		}
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, parent.ID, protocol.HintScopes{ThreadID: parent.ID, ProjectID: parent.ProjectID})
+		id = parent.ParentThreadID
+	}
+}
+
+// The terminal projection is durable before this hook. A stopped child may
+// unblock an older deferred result, but never produces a result of its own.
+func (e *Engine) subagentRunEnded(id, runID string, status protocol.RunStatus, _ string) {
+	if e.closed.Load() {
+		return
+	}
+	ctx := context.Background()
+	stopped := status == protocol.RunStatusAborted || status == protocol.RunStatusInterrupted
+	if !stopped {
+		e.scheduleSubagentWake(ctx, id)
+	}
+	t, err := e.store.GetThread(ctx, id)
+	if err != nil || t.Subagent == nil || t.Archived {
+		return
+	}
+	e.hintSubagentAncestors(ctx, t.ParentThreadID)
+	if stopped {
+		e.ReleaseSubagentAncestors(ctx, t.ParentThreadID, runID)
+	} else if t.Subagent.ReportAt != nil {
+		e.scheduleSubagentWake(ctx, t.ParentThreadID)
+	}
+}
+
+func (e *Engine) ReleaseSubagentAncestors(ctx context.Context, id, runID string) {
+	for depth := 0; id != "" && depth < protocol.MaxSubagentDepth; depth++ {
+		state, err := e.store.GetSubagentState(ctx, id)
+		if err != nil {
+			return
+		}
+		if state.DeferredReportAt != nil {
+			if err := e.store.ReleaseSubagentReport(ctx, id, runID); err != nil {
+				log.Printf("release subagent report: %v", err)
+				return
+			}
+			e.scheduleSubagentWake(ctx, state.ParentThreadID)
+		}
+		id = state.ParentThreadID
+	}
+}
+
+// Reuse the reactor's coalescing window and shutdown barrier. The timer
+// carries only an address. SQLite owns the batch until delivery commits.
+func (e *Engine) scheduleSubagentWake(ctx context.Context, parent string) {
+	reports, err := e.store.PendingSubagentReports(ctx, parent)
+	if err != nil || len(reports) == 0 || e.closed.Load() {
+		return
+	}
+	target, err := e.store.GetThread(ctx, parent)
+	if err != nil || target.ActiveRunID != "" || target.Status == protocol.ThreadStatusWorking {
+		return
+	}
+	r := e.CaptainReactor()
+	if r == nil {
+		r = e.EnableCaptainReactor()
+	}
+	key := "subagent:" + parent
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active || r.stopped || r.pending[key] != nil || e.closed.Load() {
+		return
+	}
+	batch := &captainPendingBatch{captainID: parent, durable: true}
+	r.pending[key] = batch
+	batch.timer = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key, batch) })
+}
+
+func (e *Engine) cancelSubagentWake(id string) {
+	if r := e.CaptainReactor(); r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		key := "subagent:" + id
+		if batch := r.pending[key]; batch != nil {
+			batch.timer.Stop()
+			delete(r.pending, key)
+		}
+	}
+}
+
+func (e *Engine) deliverSubagentReports(ctx context.Context, parent string) {
+	_, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: parent, subagentWake: true})
+	if err != nil {
+		log.Printf("deliver subagent reports to %s: %v", parent, err)
+	}
+}
+
+// A paired daemon receives a parent identity but no executable local parent.
+// Only the full-scope peer endpoint constructs this context after validating
+// the imported edge. It cannot authorize a local thread as a peer parent.
+type peerParentKey struct{}
+
+func (e *Engine) PeerParentContext(ctx context.Context, parent protocol.Thread) context.Context {
+	return context.WithValue(ctx, peerParentKey{}, parent)
+}
+
+func (e *Engine) PeerSubagentChanged(ctx context.Context, t protocol.Thread, previousRun string) {
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, t.ID, protocol.HintScopes{ThreadID: t.ID, ProjectID: t.ProjectID, HostID: t.HostID})
+	e.hintSubagentAncestors(ctx, t.ParentThreadID)
+	if t.Subagent.ReportAt != nil {
+		e.scheduleSubagentWake(ctx, t.ParentThreadID)
+	} else if t.Subagent.Status == protocol.SubagentStatusIdle {
+		e.ReleaseSubagentAncestors(ctx, t.ParentThreadID, previousRun)
+	}
+}

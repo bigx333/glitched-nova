@@ -340,6 +340,7 @@ type Thread struct {
 	Kind              ThreadKind      `json:"kind"`
 	ProjectID         string          `json:"projectId,omitempty"`
 	ParentThreadID    string          `json:"parentThreadId,omitempty"`
+	Subagent          *SubagentSummary `json:"subagent,omitempty"`
 	CaptainID         string          `json:"captainId,omitempty"`
 	AutomationID      string          `json:"automationId,omitempty"`
 	MovedFromHostID   string          `json:"movedFromHostId,omitempty"`

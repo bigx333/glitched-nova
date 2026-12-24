@@ -252,7 +252,8 @@ type Server struct {
 	newbornCaptains   map[string]newbornCaptainWatch
 
 	// replyActionLocks serializes presses of one reply action.
-	replyActionLocks *orchestrator.KeyedLock
+	replyActionLocks  *orchestrator.KeyedLock
+	subagentPeerLocks *orchestrator.KeyedLock
 
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock
@@ -491,6 +492,7 @@ func New(cfg Config) (*Server, error) {
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		replyActionLocks:         orchestrator.NewKeyedLock(),
+		subagentPeerLocks:        orchestrator.NewKeyedLock(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
@@ -806,6 +808,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
+	s.serveWG.Add(1)
+	go s.watchSubagentPeers(bgCtx)
 	_ = s.scheduler.Start(ctx)
 	s.autopilot.Start(bgCtx)
 

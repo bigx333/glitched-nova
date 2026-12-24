@@ -15,12 +15,15 @@ import (
 func TestSidebarNestsSubagentsUnderParentWithLiveStatus(t *testing.T) {
 	st, _, tt := newReorderTester(t, state.SidebarHybrid, state.GroupFlat)
 	now := time.Now()
-	st.UpsertThread(protocol.Thread{ID: "sub-1", Kind: protocol.ThreadKindSubagent, ParentThreadID: "a", Title: "Audit sidebar", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", CreatedAt: now})
-	st.UpsertThread(protocol.Thread{ID: "sub-grand", Kind: protocol.ThreadKindSubagent, ParentThreadID: "sub-1", Title: "Check child tokens", Status: protocol.ThreadStatusIdle, CreatedAt: now.Add(time.Second)})
+	st.UpsertThread(protocol.Thread{ID: "sub-1", Kind: protocol.ThreadKindSubagent, ParentThreadID: "a", Title: "Audit sidebar", Subagent: &protocol.SubagentSummary{Path: "1", Status: protocol.SubagentStatusWorking, Placement: protocol.SubagentPlacementFresh}, Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", CreatedAt: now})
+	st.UpsertThread(protocol.Thread{ID: "sub-grand", Kind: protocol.ThreadKindSubagent, ParentThreadID: "sub-1", Title: "Check child tokens", Subagent: &protocol.SubagentSummary{Path: "1.1", Status: protocol.SubagentStatusDone, Placement: protocol.SubagentPlacementShared}, Status: protocol.ThreadStatusIdle, CreatedAt: now.Add(time.Second)})
 	st.UpsertThread(protocol.Thread{ID: "sub-gone", Kind: protocol.ThreadKindSubagent, ParentThreadID: "a", Title: "Archived helper", Archived: true, CreatedAt: now})
 	tt.Frame()
 
 	assertShown(t, tt, "Alpha task", "Audit sidebar", "Check child tokens", "Bravo task")
+	if !tt.HasText("1 · working · fresh") || !tt.HasText("1.1 · done · shared") {
+		t.Fatal("missing nested subagent details")
+	}
 	if tt.HasText("Archived helper") {
 		t.Fatalf("archived subagent shows in the sidebar")
 	}
@@ -44,6 +47,9 @@ func TestSidebarNestsSubagentsUnderParentWithLiveStatus(t *testing.T) {
 		RunEnd: &protocol.RunEndDelta{RunID: "run-1", Status: protocol.RunStatusFailed, Error: "boom"},
 	}})
 	tt.Frame()
+	if !tt.HasText("1 · failed · fresh") {
+		t.Fatal("missing updated failure status")
+	}
 	if th, ok := st.FindThread("sub-1"); !ok || th.Status != protocol.ThreadStatusError {
 		t.Fatalf("subagent status not updated by the run end delta")
 	}

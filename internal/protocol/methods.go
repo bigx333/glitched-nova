@@ -62,6 +62,16 @@ const (
 	MethodThreadNotify           = "thread.notify"
 	MethodThreadPromptSuggestion = "thread.promptSuggestion"
 
+	// subagent.*
+	MethodSubagentDraft   = "subagent.draft"
+	MethodSubagentStart   = "subagent.start"
+	MethodSubagentMessage = "subagent.message"
+	MethodSubagentRead    = "subagent.read"
+	MethodSubagentList    = "subagent.list"
+	MethodSubagentStop    = "subagent.stop"
+	MethodSubagentDiff    = "subagent.diff"
+	MethodSubagentOpenPR  = "subagent.openPR"
+
 	// host.*
 	MethodHostList              = "host.list"
 	MethodHostGet               = "host.get"
@@ -347,6 +357,13 @@ var agentAllowedMethods = map[string]bool{
 	MethodProjectGet:        true,
 	MethodThreadList:        true,
 	MethodThreadGet:         true,
+	MethodSubagentDraft:     true,
+	MethodSubagentStart:     true,
+	MethodSubagentMessage:   true,
+	MethodSubagentRead:      true,
+	MethodSubagentList:      true,
+	MethodSubagentStop:      true,
+	MethodSubagentDiff:      true,
 	MethodThreadCreate:      true,
 	MethodThreadUpdate:      true,
 	MethodThreadArchive:     true,
@@ -1380,6 +1397,9 @@ type PRCommentsResult struct {
 }
 
 type PRCreateParams struct {
+	// Set only by the daemon after checking the worktree's origin.
+	VerifiedRepo string `json:"-"`
+
 	RepoPath   string `json:"repoPath"`
 	Title      string `json:"title"`
 	Body       string `json:"body,omitempty"`

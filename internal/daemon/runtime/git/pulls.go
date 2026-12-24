@@ -425,10 +425,18 @@ func (c *PullsClient) List(ctx context.Context, params protocol.PRListParams) ([
 
 // Detail returns full metadata for a single pull request via `gh pr view`.
 func (c *PullsClient) Detail(ctx context.Context, repoPath string, number int) (protocol.PullRequest, error) {
+	return c.detailForRepo(ctx, repoPath, number, "")
+}
+
+func (c *PullsClient) detailForRepo(ctx context.Context, repoPath string, number int, repo string) (protocol.PullRequest, error) {
 	if number <= 0 {
 		return protocol.PullRequest{}, errors.New("gh: pull request number must be > 0")
 	}
-	out, err := c.runGH(ctx, repoPath, "pr", "view", strconv.Itoa(number), "--json", ghPRFields)
+	args := []string{"pr", "view", strconv.Itoa(number), "--json", ghPRFields}
+	if repo != "" {
+		args = append(args, "--repo", repo)
+	}
+	out, err := c.runGH(ctx, repoPath, args...)
 	if err != nil {
 		return protocol.PullRequest{}, err
 	}
@@ -436,8 +444,10 @@ func (c *PullsClient) Detail(ctx context.Context, repoPath string, number int) (
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return protocol.PullRequest{}, fmt.Errorf("gh pr view: parse json: %w", err)
 	}
-	repoFull := c.resolveRepoFullName(ctx, repoPath)
-	return convertGHPR(repoFull, "", raw), nil
+	if repo == "" {
+		repo = c.resolveRepoFullName(ctx, repoPath)
+	}
+	return convertGHPR(repo, "", raw), nil
 }
 
 // Diff returns per-file diffs for a pull request via `gh pr diff`.
@@ -563,6 +573,9 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 		return protocol.PullRequest{}, errors.New("gh: pull request title is required")
 	}
 	args := []string{"pr", "create", "--title", params.Title, "--body", params.Body}
+	if params.VerifiedRepo != "" {
+		args = append(args, "--repo", params.VerifiedRepo)
+	}
 	if strings.TrimSpace(params.BaseBranch) != "" {
 		args = append(args, "--base", params.BaseBranch)
 	}
@@ -583,7 +596,7 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 	// Try to extract PR number from returned URL (e.g. https://github.com/owner/repo/pull/42).
 	num := parsePRNumberFromURL(prURL)
 	if num > 0 {
-		if detail, dErr := c.Detail(ctx, params.RepoPath, num); dErr == nil && detail.Number == num {
+		if detail, dErr := c.detailForRepo(ctx, params.RepoPath, num, params.VerifiedRepo); dErr == nil && detail.Number == num {
 			if detail.URL == "" {
 				detail.URL = prURL
 			}
