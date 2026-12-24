@@ -30,6 +30,7 @@ func runCredentialHelper(t *testing.T, helper, action, input, ghToken string) st
 }
 
 func TestGitHubCredentialHelperShell(t *testing.T) {
+	t.Parallel()
 	const want = "username=x-access-token\npassword=tok\n"
 	if got := runCredentialHelper(t, GitHubCredentialHelper, "get", "protocol=https\nhost=github.com\npath=o/r.git\n\n", "tok"); got != want {
 		t.Fatalf("get https github.com = %q, want %q", got, want)
@@ -98,6 +99,7 @@ func identityEnv(extra map[string]string) map[string]string {
 }
 
 func TestSandboxGitHubConfigEnvRealGit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -148,6 +150,7 @@ func TestSandboxGitHubConfigEnvRealGit(t *testing.T) {
 // through git-http-backend behind Basic auth, with the credential helper
 // scoped to the test server, and checks no credential reaches the disk.
 func TestSandboxGitHubHelperCloneCommitPush(t *testing.T) {
+	t.Parallel()
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git not installed")
@@ -239,6 +242,7 @@ func TestSandboxGitHubHelperCloneCommitPush(t *testing.T) {
 }
 
 func TestScrubSecrets(t *testing.T) {
+	t.Parallel()
 	got := ScrubSecrets("secret gho_x and b64 Z2hvX3g=", "gho_x", "", "Z2hvX3g=")
 	if got != "secret [REDACTED] and b64 [REDACTED]" {
 		t.Errorf("ScrubSecrets = %q", got)

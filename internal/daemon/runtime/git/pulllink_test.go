@@ -11,6 +11,7 @@ import (
 )
 
 func TestLinkPullsToThreads(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	dir := initTestRepo(t, r)
 	ctx := context.Background()
@@ -91,6 +92,7 @@ func TestLinkPullsToThreads(t *testing.T) {
 }
 
 func TestLinkPullsToThreadsWithoutBaseRefMatchesTipOnly(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	dir := initTestRepo(t, r)
 	ctx := context.Background()
@@ -160,6 +162,7 @@ func (l *linkRepo) commitIn(dir, file string) string {
 // Stacked PRs: the lower PR's head branch is the upper PR's base. The lower
 // PR must still link to its own thread, not be subtracted as a base.
 func TestLinkPullsToThreadsStackedPRs(t *testing.T) {
+	t.Parallel()
 	l := newLinkRepo(t)
 	l.run("update-ref", "refs/remotes/origin/main", "main")
 
@@ -191,6 +194,7 @@ func TestLinkPullsToThreadsStackedPRs(t *testing.T) {
 // A crew's worktree moved off the thread's recorded branch: one onto a new
 // branch (PR head named after it), one detached (PR head named differently).
 func TestLinkPullsToThreadsUsesWorktreeHead(t *testing.T) {
+	t.Parallel()
 	l := newLinkRepo(t)
 	l.run("update-ref", "refs/remotes/origin/main", "main")
 	root := t.TempDir()
@@ -234,6 +238,7 @@ func TestLinkPullsToThreadsUsesWorktreeHead(t *testing.T) {
 }
 
 func TestLinkPullsToThreadsSkipsDefaultAndAmbiguousBranches(t *testing.T) {
+	t.Parallel()
 	l := newLinkRepo(t)
 	pulls := []protocol.PullRequest{
 		{ID: "rel", HeadBranch: "main", BaseBranch: "release"},
@@ -261,6 +266,7 @@ func TestLinkPullsToThreadsSkipsDefaultAndAmbiguousBranches(t *testing.T) {
 // into develop, and the develop->main release PR, must not link to a crew
 // branch cut from develop. The crew's own PR still links.
 func TestLinkPullsToThreadsIntegrationBranchNotAttributed(t *testing.T) {
+	t.Parallel()
 	l := newLinkRepo(t)
 	l.run("update-ref", "refs/remotes/origin/main", "main")
 
@@ -296,6 +302,7 @@ func TestLinkPullsToThreadsIntegrationBranchNotAttributed(t *testing.T) {
 // PR fell outside the listed page): a PR whose head is already in its own
 // base is never attributed by SHA.
 func TestLinkPullsToThreadsHeadInOwnBaseNotAttributed(t *testing.T) {
+	t.Parallel()
 	l := newLinkRepo(t)
 	l.run("update-ref", "refs/remotes/origin/main", "main")
 	l.run("checkout", "-b", "develop")
@@ -325,6 +332,7 @@ func TestLinkPullsToThreadsHeadInOwnBaseNotAttributed(t *testing.T) {
 // WorktreePath. The worktree's HEAD belongs to the parent, not to whichever
 // sharer has the lowest ID, and a shared detached HEAD must not tie.
 func TestLinkPullsToThreadsSharedWorktreeOwnedByRoot(t *testing.T) {
+	t.Parallel()
 	l := newLinkRepo(t)
 	l.run("update-ref", "refs/remotes/origin/main", "main")
 	root := t.TempDir()
