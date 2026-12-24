@@ -2170,11 +2170,11 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 2200)
 
-	// 1. Verify Light & Dark rendering + all 5 BYOA/K sandbox providers (boat.dev first).
+	// 1. Verify Light & Dark rendering and sandbox providers (boat.dev first).
 	for _, dark := range []bool{false, true} {
 		st.DarkMode = dark
 		tt.Frame()
-		for _, want := range []string{"Machines & sandboxes", "Machines", "Local machine", "Hub", "Active hub settings", "Sandbox providers (BYOA/K)", "Managed sandboxes", "boat.dev", "Docker / OrbStack"} {
+		for _, want := range []string{"Machines & sandboxes", "Machines", "Local machine", "Hub", "Active hub settings", "Sandbox providers", "Managed sandboxes", "boat.dev", "Docker / OrbStack"} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v: expected %q in Machines & Sandboxes page; texts=%q", dark, want, tt.Texts())
 			}
@@ -2281,8 +2281,12 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	}
 
 	// 4. boat.dev OAuth2 + PKCE sign-in, optional settings save, and session test.
-	if err := tt.Click("Configure boat.dev"); err != nil {
-		t.Fatalf("click Configure boat.dev: %v", err)
+	if err := tt.Click("Sign in to boat.dev"); err != nil {
+		t.Fatalf("click Sign in to boat.dev: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Advanced"); err != nil {
+		t.Fatal(err)
 	}
 	tt.Frame()
 	if err := tt.Click("Boat OAuth Client ID"); err != nil {
@@ -2302,8 +2306,13 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if scParams.ProviderID != protocol.SandboxProviderBoat || scParams.APIKey != "" || scParams.Extra["oauth_client_id"] != "boatapp_test_client" {
 		t.Fatalf("unexpected sandbox.setCredentials params: %+v", scParams)
 	}
-	if err := tt.Click("Sign in with Boat"); err != nil {
-		t.Fatalf("click Sign in with Boat: %v", err)
+	bk.boatOAuthStartRes = &protocol.SandboxOAuthStatusResult{Pending: true, Mode: "pkce", AuthURL: "https://boat.dev/authorize"}
+	if err := tt.Click("Continue in browser"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(tt.OpenedURLs(), []string{bk.boatOAuthStartRes.AuthURL}) || tt.HasText("Get code") {
+		t.Fatalf("expected direct browser sign-in, got %v %v", tt.OpenedURLs(), tt.Texts())
 	}
 	if !bk.hasCall(protocol.MethodSandboxOAuthStart) {
 		t.Fatalf("expected sandbox.oauthStart RPC call")
@@ -2319,6 +2328,10 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
+	if err := tt.Click("Manage boat.dev"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("Test boat.dev"); err != nil {
 		t.Fatalf("click Test boat.dev: %v", err)
 	}
@@ -2326,9 +2339,13 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		t.Fatalf("expected sandbox.testCredentials RPC call")
 	}
 	tt.Frame()
-	if !tt.HasText("Configured") || !tt.HasText("Disconnect Boat") {
-		t.Fatalf("expected Configured + Disconnect Boat after boat.dev OAuth; texts=%q", tt.Texts())
+	if !tt.HasText("user@boat.dev") || !tt.HasText("Disconnect") {
+		t.Fatalf("expected connected account after boat.dev OAuth; texts=%q", tt.Texts())
 	}
+	if err := tt.Click("Done"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 
 	// 5. Managed Sandbox create -> stop (hidden by default) -> show stopped -> start -> snapshot -> delete.
 	// Also verify Create new sandbox only lists configured providers (boat.dev only).
@@ -4675,25 +4692,27 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	}, 1400, 2200)
 	tt.Frame()
 
-	// Expand boat.dev provider card -> clientless sign-in section is visible and invokes sandbox.oauthStart with email.
-	if err := tt.Click("Configure boat.dev"); err != nil {
-		t.Fatalf("click Configure boat.dev: %v", err)
+	// Start with one focused field. No configurations or codes compete with it.
+	if err := tt.Click("Sign in to boat.dev"); err != nil {
+		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Boat.dev account") || !tt.HasText("Sign in with Boat") {
-		t.Fatalf("expected Boat sign-in section in expanded card; texts=%q", tt.Texts())
+	if !tt.HasText("Step 1 of 2") || !tt.HasText("Get code") || tt.HasText("OAuth client ID") || tt.HasText("Save settings") {
+		t.Fatalf("expected just the email step; texts=%q", tt.Texts())
 	}
-	if tt.HasText("Save Key") || tt.HasText("Remove Key") {
-		t.Fatalf("Boat card should not show legacy Save Key / Remove Key; texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Boat.dev email"); err != nil {
-		t.Fatalf("focus Boat.dev email: %v", err)
-	}
-	tt.Type("nova@boat.test")
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if err := tt.Click("Sign in with Boat"); err != nil {
-		t.Fatalf("click Sign in with Boat: %v", err)
+	if !tt.HasText("Enter a valid boat.dev email address.") || bk.hasCall(protocol.MethodSandboxOAuthStart) {
+		t.Fatal("empty email should be rejected before a sign-in attempt")
 	}
+	tt.Type("nova@")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if tt.HasText("Enter a valid boat.dev email address.") {
+		t.Fatal("editing the address should clear the error")
+	}
+	tt.Type("boat.test")
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	startCalls := bk.callsFor(protocol.MethodSandboxOAuthStart)
 	if len(startCalls) != 1 {
@@ -4703,7 +4722,10 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	if startParams.Email != "nova@boat.test" || startParams.ClientID != "" {
 		t.Fatalf("unexpected clientless start params: %+v", startParams)
 	}
-	for _, want := range []string{"123 456", "Open sign-in page", "Copy code", "Waiting for approval on boat.dev…"} {
+	if len(tt.OpenedURLs()) != 0 || tt.Clipboard() != "" || tt.HasText("Get code") || tt.HasText("Account email") {
+		t.Fatalf("code should be shown before leaving Nova; texts=%q", tt.Texts())
+	}
+	for _, want := range []string{"123 456", "Step 2 of 2", "Copy code & open browser"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected pending claim text %q; texts=%q", want, tt.Texts())
 		}
@@ -4712,6 +4734,27 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 		t.Fatalf("click Copy Boat code: %v", err)
 	}
 	tt.Frame()
+
+	if tt.Clipboard() != "123456" || !tt.HasText("Copied") || len(tt.OpenedURLs()) != 0 {
+		t.Fatal("copy alone should give feedback and put only digits on the clipboard")
+	}
+	tt.SetClipboard("original")
+	if err := tt.Click("Copy code & open browser"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if tt.Clipboard() != "123456" || !slices.Equal(tt.OpenedURLs(), []string{bk.boatOAuthStartRes.VerificationURI}) {
+		t.Fatalf("clipboard=%q URLs=%q", tt.Clipboard(), tt.OpenedURLs())
+	}
+	tt.SetClipboard("leave this alone")
+	if err := tt.Click("Reopen sign-in page"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.Clipboard() != "leave this alone" || len(tt.OpenedURLs()) != 2 {
+		t.Fatal("reopening the browser should preserve the clipboard")
+	}
 
 	// S8: A stale OAuthError from an earlier attempt (OAuthFlowID=1 != FlowID=2)
 	// or a stored revoked error during OAuthPending=true must NOT wipe the active code.
@@ -4725,9 +4768,21 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if pg.Settings.BoatOAuthUserCode.Peek() != "123456" || !tt.HasText("Waiting for approval on boat.dev…") {
-		t.Fatalf("stale OAuthError from earlier flow must not discard code; code=%q", pg.Settings.BoatOAuthUserCode.Peek())
+	if pg.Settings.BoatChallenge.Peek() == nil || pg.Settings.BoatChallenge.Peek().Code != "123456" || !tt.HasText("Waiting for approval on boat.dev…") {
+		t.Fatal("stale OAuthError from earlier flow must not discard code")
 	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if err := tt.Click("Resume boat.dev sign-in"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("123 456") || len(bk.callsFor(protocol.MethodSandboxOAuthStart)) != 1 {
+		t.Fatal("resuming should keep the original code")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 
 	// Desktop & Browser preview buttons on Boat sandbox rows invoke sandbox.streamUrl.
 	if err := tt.Click("Desktop boat-dev"); err != nil {
@@ -4759,12 +4814,16 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if tt.HasText("Waiting for approval on boat.dev…") || pg.Settings.BoatOAuthUserCode.Peek() != "" {
-		t.Fatalf("expected pending claim card to clear once connected; code=%q texts=%q", pg.Settings.BoatOAuthUserCode.Peek(), tt.Texts())
+	if tt.HasText("Waiting for approval on boat.dev…") || pg.Settings.BoatChallenge.Peek() != nil {
+		t.Fatalf("expected pending sign-in to clear once connected; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Disconnect Boat") {
-		t.Fatalf("expected Disconnect Boat button when OAuth connected; texts=%q", tt.Texts())
+	if !tt.HasText("nova@boat.test") {
+		t.Fatal("expected connected identity in provider row")
 	}
+	if err := tt.Click("Manage boat.dev"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("Disconnect Boat"); err != nil {
 		t.Fatalf("click Disconnect Boat: %v", err)
 	}

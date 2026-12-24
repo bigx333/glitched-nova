@@ -18,6 +18,7 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
@@ -134,14 +135,12 @@ type settingsPageState struct {
 	BoatOAuthBusy           *ui.Signal[bool]
 	BoatOAuthEmail          *ui.Signal[string]
 	BoatOAuthClientID       *ui.Signal[string]
-	BoatOAuthAuthURL        *ui.Signal[string]
-	BoatOAuthUserCode      *ui.Signal[string]
+	BoatChallenge           *ui.Signal[*boatauth.Challenge]
 	BoatOAuthStatusErr     *ui.Signal[string]
 	boatOAuthLocalListener *boatLocalOAuthListener
 	boatOAuthFlowID        uint64
 	boatOAuthServerFlowID  uint64
 	boatOAuthEpoch         uint64
-	boatOAuthEpochValid    bool
 	boatOAuthPinnedCall    func(context.Context, string, any, any) error
 	SandboxStreamBusy       *ui.Signal[string]
 	ShowNewSandbox          *ui.Signal[bool]
@@ -230,8 +229,7 @@ func newSettingsPageState() settingsPageState {
 		BoatOAuthBusy:           ui.NewSignal(false),
 		BoatOAuthEmail:          ui.NewSignal(""),
 		BoatOAuthClientID:       ui.NewSignal(""),
-		BoatOAuthAuthURL:        ui.NewSignal(""),
-		BoatOAuthUserCode:       ui.NewSignal(""),
+		BoatChallenge:           ui.NewSignal[*boatauth.Challenge](nil),
 		BoatOAuthStatusErr:      ui.NewSignal(""),
 		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),
@@ -417,7 +415,7 @@ func settingsSectionSubtitle(section string) string {
 	case "mcp", "skills":
 		return "Skills and MCP Servers moved to Drive alongside your synced volumes and Memory."
 	case "devices":
-		return "Local host preferences, remote machines over SSH or Tailscale, and BYOA/K cloud sandboxes."
+		return "Manage your hub, remote machines, and local or cloud sandboxes."
 	case "import":
 		return "Scan and import local session history from Claude Code (~/.claude) and Codex (~/.codex)."
 	case "instructions":

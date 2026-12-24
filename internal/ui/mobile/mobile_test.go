@@ -3790,10 +3790,30 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	if !tt.HasText("Connect boat.dev") {
 		t.Fatalf("expected Connect boat.dev row on Machines tab; texts=%q", tt.Texts())
 	}
+	code := func() string {
+		if ch := sh.boatChallenge.Peek(); ch != nil {
+			return ch.Code
+		}
+		return ""
+	}
 	tapByLabel(t, tt, "Connect boat.dev")
-	if !sh.BoatAuthOpen {
+	tt.Advance(400 * time.Millisecond)
+	if !sh.boatAuthOpen.Peek() {
 		t.Fatal("expected Boat auth form expanded")
 	}
+
+	// Provider hydration can finish after the sheet opens.
+	st.SandboxProviders[0].Credentials.Configured = true
+	st.Touch(state.DomainData)
+	tt.Advance(400 * time.Millisecond)
+	if sh.boatAuthOpen.Peek() {
+		t.Fatal("an existing connection should dismiss the email sheet")
+	}
+	st.SandboxProviders[0].Credentials.Configured = false
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tapByLabel(t, tt, "Connect boat.dev")
+	tt.Advance(400 * time.Millisecond)
 
 	emailNode, ok := tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
 	if !ok {
@@ -3806,7 +3826,7 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 		t.Fatalf("expected BoatAuthEmail typed without focus drop, got %q", sh.BoatAuthEmail)
 	}
 
-	tapByLabel(t, tt, "Sign in with Boat")
+	tapByLabel(t, tt, "Get code")
 	be.mu.Lock()
 	var startParams *protocol.SandboxOAuthStartParams
 	for _, rc := range be.rpcCalls {
@@ -3819,10 +3839,20 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	if startParams == nil || startParams.Email != "user@boat.test" || startParams.ClientID != "" {
 		t.Fatalf("expected clientless sandbox.oauthStart with email, got %+v", startParams)
 	}
-	for _, want := range []string{"482 910", "Open link", "Copy code", "Waiting for approval…"} {
+	if len(tt.OpenedURLs()) != 0 || tt.HasText("Get code") || tt.HasText("Boat.dev email") {
+		t.Fatalf("expected only the code step before opening the browser; texts=%q", tt.Texts())
+	}
+	for _, want := range []string{"482 910", "Copy code & open browser"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected pending mobile Boat UI text %q; texts=%q", want, tt.Texts())
 		}
+	}
+
+	tapByLabel(t, tt, "Copy code & open browser")
+	tt.Frame()
+	tt.Frame()
+	if tt.Clipboard() != "482910" || len(tt.OpenedURLs()) != 1 || tt.OpenedURLs()[0] != be.boatOAuthStartRes.VerificationURI {
+		t.Fatalf("expected unformatted code and Boat URL, got %q and %v", tt.Clipboard(), tt.OpenedURLs())
 	}
 
 	// S8: A stale OAuthError from an earlier attempt (OAuthFlowID=1 != FlowID=2)
@@ -3837,8 +3867,8 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if sh.BoatAuthUserCode != "482910" || !tt.HasText("Waiting for approval…") {
-		t.Fatalf("stale OAuthError from earlier flow must not discard mobile code; code=%q", sh.BoatAuthUserCode)
+	if code() != "482910" || !tt.HasText("Waiting for approval…") {
+		t.Fatalf("stale OAuthError from earlier flow must not discard mobile code; code=%q", code())
 	}
 
 	// R4-1: A newer flow ID (OAuthFlowID=3 > FlowID=2) supersedes this code and notifies the user.
@@ -3850,33 +3880,45 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if sh.BoatAuthUserCode != "" || !strings.Contains(sh.BoatAuthError, "newer Boat sign-in") {
-		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", sh.BoatAuthUserCode, sh.BoatAuthError)
+	if code() != "" || !strings.Contains(sh.BoatAuthError, "newer Boat sign-in") {
+		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", code(), sh.BoatAuthError)
 	}
 
 	// Restart on epoch 0, then verify hub switch from initial epoch 0 clears pending claim state.
 	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	tapByLabel(t, tt, "Sign in with Boat")
-	if sh.BoatAuthUserCode != "482910" {
-		t.Fatalf("expected pending mobile Boat code before hub switch, got %q", sh.BoatAuthUserCode)
+	tapByLabel(t, tt, "Get code")
+	if code() != "482910" {
+		t.Fatalf("expected pending mobile Boat code before hub switch, got %q", code())
 	}
 
 	// S4: Switching hubs from initial epoch 0 must clear pending claim state.
 	st.ResetForHubSwitch()
 	tt.Frame()
-	if sh.BoatAuthUserCode != "" {
-		t.Fatalf("expected hub switch from epoch 0 to clear pending mobile Boat code, got %q", sh.BoatAuthUserCode)
+	if code() != "" {
+		t.Fatalf("expected hub switch from epoch 0 to clear pending mobile Boat code, got %q", code())
 	}
 
+	if sh.boatAuthOpen.Peek() || sh.BoatAuthEmail != "" {
+		t.Fatal("hub switch should dismiss the old sheet and clear its email")
+	}
+	tt.Advance(400 * time.Millisecond)
 	// Start again on new hub epoch and complete connection.
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Available: true}}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	tapByLabel(t, tt, "Sign in with Boat")
-	if sh.BoatAuthUserCode != "482910" {
-		t.Fatalf("expected pending mobile Boat code after restart, got %q", sh.BoatAuthUserCode)
+	tapByLabel(t, tt, "Connect boat.dev")
+	tt.Advance(400 * time.Millisecond)
+	emailNode, ok = tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
+	if !ok {
+		t.Fatal("missing email input after hub switch")
+	}
+	tapRect(tt, emailNode.Bounds)
+	tt.Type("user@boat.test")
+	tapByLabel(t, tt, "Get code")
+	if code() != "482910" {
+		t.Fatalf("expected pending mobile Boat code after restart, got %q", code())
 	}
 
 	// Hub pushes TableSandboxes hint with connected Boat credentials.
@@ -3889,9 +3931,10 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if sh.BoatAuthUserCode != "" || sh.BoatAuthOpen {
-		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", sh.BoatAuthUserCode, sh.BoatAuthOpen)
+	if code() != "" || sh.boatAuthOpen.Peek() {
+		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", code(), sh.boatAuthOpen.Peek())
 	}
+	tt.Advance(400 * time.Millisecond)
 	if !tt.HasText("Connected as user@boat.test") {
 		t.Fatalf("expected connected boat.dev row; texts=%q", tt.Texts())
 	}

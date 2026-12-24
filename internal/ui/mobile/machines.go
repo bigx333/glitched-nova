@@ -240,14 +240,6 @@ func mobileLinkedCaptainForSandbox(st *state.AppState, sb protocol.SandboxInstan
 	return protocol.Thread{}, false
 }
 
-func formatMobileBoatCode(code string) string {
-	c := strings.TrimSpace(code)
-	if len(c) == 6 {
-		return c[:3] + " " + c[3:]
-	}
-	return c
-}
-
 func findBoatSandboxProvider(st *state.AppState) *protocol.SandboxProviderInfo {
 	if st == nil {
 		return nil
@@ -277,60 +269,10 @@ func pinMobileBackendCall(b state.Backend) func(context.Context, string, any, an
 }
 
 func renderSandboxesSection(st *state.AppState, s *Shell) {
-	c := ui.Current()
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData, state.DomainConnection)
 	}, func(_, _ uint64) {
-		if s.boatAuthEpochValid && s.boatAuthEpoch != st.HubEpoch() {
-			s.boatAuthFlowID++
-			s.boatAuthEpochValid = false
-			s.boatAuthServerFlowID = 0
-			s.boatAuthPinnedCall = nil
-			s.BoatAuthUserCode = ""
-			s.BoatAuthURL = ""
-			s.BoatAuthError = ""
-			s.BoatAuthBusy = false
-			s.touch()
-			return
-		}
-		if s.BoatAuthUserCode == "" {
-			return
-		}
-		if bp := findBoatSandboxProvider(st); bp != nil && bp.Credentials.Configured {
-			s.boatAuthEpochValid = false
-			s.boatAuthServerFlowID = 0
-			s.boatAuthPinnedCall = nil
-			s.BoatAuthUserCode = ""
-			s.BoatAuthURL = ""
-			s.BoatAuthError = ""
-			s.BoatAuthBusy = false
-			s.BoatAuthOpen = false
-			s.touch()
-			ident := nonEmpty(bp.Credentials.MaskedHint, nonEmpty(bp.Credentials.AccountEmail, bp.Credentials.AccountLogin))
-			st.PushToast(state.ToastSuccess, "Connected to boat.dev", ident)
-			return
-		} else if bp != nil && s.boatAuthServerFlowID != 0 && bp.Credentials.OAuthFlowID > s.boatAuthServerFlowID {
-			s.boatAuthEpochValid = false
-			s.boatAuthServerFlowID = 0
-			s.boatAuthPinnedCall = nil
-			s.BoatAuthUserCode = ""
-			s.BoatAuthURL = ""
-			s.BoatAuthError = "A newer Boat sign-in replaced this code. Tap Sign in with Boat if you still need to connect."
-			s.BoatAuthBusy = false
-			s.touch()
-			return
-		} else if bp != nil && !bp.Credentials.OAuthPending && bp.Credentials.OAuthError != "" &&
-			(s.boatAuthServerFlowID == 0 || bp.Credentials.OAuthFlowID == s.boatAuthServerFlowID) {
-			s.boatAuthEpochValid = false
-			s.boatAuthServerFlowID = 0
-			s.boatAuthPinnedCall = nil
-			s.BoatAuthUserCode = ""
-			s.BoatAuthURL = ""
-			s.BoatAuthError = bp.Credentials.OAuthError
-			s.BoatAuthBusy = false
-			s.touch()
-			return
-		}
+		s.syncBoatSignIn(st)
 	})
 
 	ui.Dynamic(func() {
@@ -339,7 +281,8 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 		p := theme.Current()
 		boatProv := findBoatSandboxProvider(st)
 		boatConnected := boatProv != nil && boatProv.Credentials.Configured
-		groupSection("mach-sec-sandboxes", "Sandboxes (BYOA/K)", "", func() {
+		boatPending := s.boatChallenge.Get() != nil
+		groupSection("mach-sec-sandboxes", "Sandboxes", "", func() {
 			for _, sandbox := range st.Sandboxes {
 				sb := sandbox
 				running := sb.State == "running" || sb.State == "starting"
@@ -437,49 +380,16 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 							Disabled:    s.BoatAuthBusy,
 						}).OnClick(func() {
 							mygo.Haptics.Selection()
-							s.boatAuthFlowID++
-							flowID := s.boatAuthFlowID
-							startEpoch := st.HubEpoch()
-							s.boatAuthEpoch = startEpoch
-							s.boatAuthEpochValid = true
-							pinnedCall := pinMobileBackendCall(st.Backend)
-							s.boatAuthPinnedCall = pinnedCall
-							s.BoatAuthBusy = true
-							s.BoatAuthError = ""
-							s.touch()
-							runBackend(st, func(ctx context.Context) error {
-								return pinnedCall(ctx, protocol.MethodSandboxOAuthDisconnect, protocol.SandboxOAuthDisconnectParams{
-									ProviderID: protocol.SandboxProviderBoat,
-								}, nil)
-							}, func(err error) {
-								if st.HubEpoch() != startEpoch || s.boatAuthFlowID != flowID {
-									return
-								}
-								s.BoatAuthBusy = false
-								s.boatAuthEpochValid = false
-								s.boatAuthPinnedCall = nil
-								if err != nil {
-									s.BoatAuthError = err.Error()
-									st.PushToast(state.ToastError, "Disconnect failed", err.Error())
-									s.touch()
-									return
-								}
-								s.BoatAuthUserCode = ""
-								s.BoatAuthURL = ""
-								s.BoatAuthOpen = false
-								s.touch()
-								st.PushToast(state.ToastInfo, "Boat disconnected", "Boat tokens revoked")
-								fetchMobileMachines(st, s)
-							})
+							s.disconnectBoat(st, false)
 						})
 					},
 				})
 			} else {
 				boatDot := p.TextFaint
-				boatSub := "Sign in with email & 6-digit code (no client ID)"
-				if s.BoatAuthUserCode != "" {
+				boatSub := "Run Ubuntu sandboxes in the cloud"
+				if boatPending {
 					boatDot = p.Warning
-					boatSub = "Waiting for approval · code " + formatMobileBoatCode(s.BoatAuthUserCode)
+					boatSub = "Resume sign-in"
 				} else if boatProv != nil && boatProv.Credentials.Revoked {
 					boatDot = p.Danger
 					boatSub = "Session revoked — tap to sign in again"
@@ -491,8 +401,8 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 					Chevron:  true,
 				}).OnClick(func() {
 					mygo.Haptics.Selection()
-					s.BoatAuthOpen = !s.BoatAuthOpen
-					if s.BoatAuthOpen && s.BoatAuthEmail == "" && boatProv != nil && boatProv.Credentials.AccountEmail != "" {
+					s.boatAuthOpen.Set(true)
+					if s.BoatAuthEmail == "" && boatProv != nil && boatProv.Credentials.AccountEmail != "" {
 						s.BoatAuthEmail = boatProv.Credentials.AccountEmail
 						if s.boatAuthEmailSig != nil {
 							s.boatAuthEmailSig.Set(s.BoatAuthEmail)
@@ -517,203 +427,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 		})
 	})
 
-	// Keep the boat.dev email input mounted outside ui.Dynamic so typing never
-	// remounts the field or drops keyboard focus on mobile.
-	ui.Show(func() bool {
-		_ = st.Track(state.DomainData)
-		_ = s.track()
-		bp := findBoatSandboxProvider(st)
-		return s.BoatAuthOpen && (bp == nil || !bp.Credentials.Configured)
-	}, func() {
-		ui.Box().Style(style.Width(style.Fill), style.Margin(8, 0, 0, 0)).Children(func() {
-			Group(func() {
-				ui.Column().Key("mach-boat-auth-box").
-					Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 14, ScreenMargin), style.Gap(10)).
-					Children(func() {
-						Field("mach-boat-email-in", s.boatAuthEmailSig, FieldSpec{Label: "Boat.dev email"}).
-							Placeholder("you@example.com").
-							Capitalize(ui.CapitalizeNone).
-							Autocorrect(false).
-							Keyboard(ui.KeyboardEmail).
-							Label("Boat.dev email")
-						ui.Dynamic(func() {
-							_ = s.track()
-							p := theme.Current()
-							btnLabel := "Sign in with Boat"
-							if s.BoatAuthUserCode != "" {
-								btnLabel = "New code"
-							}
-							ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-								Button("mach-boat-start", ButtonSpec{
-									Variant:     ButtonPrimary,
-									Compact:     true,
-									Label:       btnLabel,
-									AccessLabel: "Sign in with Boat",
-									Loading:     s.BoatAuthBusy,
-									Disabled:    s.BoatAuthBusy,
-								}).Style(style.Width(style.Fill)).OnClick(func() {
-									mygo.Haptics.Selection()
-									email := strings.TrimSpace(s.BoatAuthEmail)
-									if email == "" {
-										s.BoatAuthError = "Enter your boat.dev email address to sign in."
-										s.touch()
-										return
-									}
-									s.boatAuthFlowID++
-									flowID := s.boatAuthFlowID
-									startEpoch := st.HubEpoch()
-									s.boatAuthEpoch = startEpoch
-									s.boatAuthEpochValid = true
-									s.boatAuthServerFlowID = 0
-									pinnedCall := pinMobileBackendCall(st.Backend)
-									s.boatAuthPinnedCall = pinnedCall
-									s.BoatAuthBusy = true
-									s.BoatAuthUserCode = ""
-									s.BoatAuthURL = ""
-									s.BoatAuthError = ""
-									s.touch()
-									var res protocol.SandboxOAuthStatusResult
-									runBackend(st, func(ctx context.Context) error {
-										return pinnedCall(ctx, protocol.MethodSandboxOAuthStart, protocol.SandboxOAuthStartParams{
-											ProviderID: protocol.SandboxProviderBoat,
-											Mode:       "claim",
-											Email:      email,
-										}, &res)
-									}, func(err error) {
-										if st.HubEpoch() != startEpoch || s.boatAuthFlowID != flowID {
-											return
-										}
-										s.BoatAuthBusy = false
-										if err != nil {
-											s.boatAuthEpochValid = false
-											s.boatAuthServerFlowID = 0
-											s.boatAuthPinnedCall = nil
-											s.BoatAuthError = err.Error()
-											mygo.Haptics.Error()
-											s.touch()
-											return
-										}
-										// Match terminal provider updates to the server flow ID returned by oauthStart
-										// so a stale OAuthError from an earlier attempt never suppresses this code.
-										if bp := findBoatSandboxProvider(st); bp != nil {
-											if bp.Credentials.Configured {
-												s.boatAuthEpochValid = false
-												s.boatAuthServerFlowID = 0
-												s.boatAuthPinnedCall = nil
-												s.BoatAuthOpen = false
-												s.touch()
-												return
-											}
-											if res.FlowID != 0 && bp.Credentials.OAuthFlowID > res.FlowID {
-												s.boatAuthEpochValid = false
-												s.boatAuthServerFlowID = 0
-												s.boatAuthPinnedCall = nil
-												s.BoatAuthError = "A newer Boat sign-in replaced this code. Tap Sign in with Boat if you still need to connect."
-												s.touch()
-												return
-											}
-											if !bp.Credentials.OAuthPending && bp.Credentials.OAuthError != "" &&
-												(res.FlowID == 0 || bp.Credentials.OAuthFlowID == res.FlowID) {
-												s.boatAuthEpochValid = false
-												s.boatAuthServerFlowID = 0
-												s.boatAuthPinnedCall = nil
-												s.BoatAuthError = bp.Credentials.OAuthError
-												s.touch()
-												return
-											}
-										}
-										s.boatAuthServerFlowID = res.FlowID
-										authURL := nonEmpty(res.VerificationURI, res.AuthURL)
-										s.BoatAuthUserCode = res.UserCode
-										s.BoatAuthURL = authURL
-										s.BoatAuthError = ""
-										if authURL != "" {
-											c.OpenURL(authURL)
-										}
-										mygo.Haptics.Success()
-										s.touch()
-									})
-								})
-
-								if s.BoatAuthUserCode != "" {
-									code := s.BoatAuthUserCode
-									formatted := formatMobileBoatCode(code)
-									ui.Column().Key("mach-boat-code-card").
-										Style(
-											style.Width(style.Fill),
-											style.Padding(12),
-											style.Radius(theme.CardRadius),
-											style.Background(p.Surface),
-											style.BorderWidth(theme.HairlineWidth),
-											style.BorderColor(p.Border),
-											style.Gap(8),
-										).
-										Children(func() {
-											Label(Body, "1. Sign in on boat.dev in your browser, then enter this agent code:", style.Color{})
-											Label(SheetTitle, formatted, p.Tone(theme.ToneAccent).Ink).Style(style.Font("monospace"))
-											ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-												if s.BoatAuthURL != "" {
-													openURL := s.BoatAuthURL
-													Button("mach-boat-open-url", ButtonSpec{
-														Variant: ButtonTonal,
-														Compact: true,
-														Label:   "Open link",
-													}).Style(style.Grow(1)).OnClick(func() {
-														c.OpenURL(openURL)
-													})
-												}
-												Button("mach-boat-copy-code", ButtonSpec{
-													Variant: ButtonTonal,
-													Compact: true,
-													Label:   "Copy code",
-												}).Style(style.Grow(1)).OnClick(func() {
-													c.Clipboard().SetText(code)
-													mygo.Haptics.Selection()
-													st.PushToast(state.ToastInfo, "Agent code copied", formatted)
-												})
-											})
-											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-												ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-													theme.Activity(14, true)
-													Label(Meta, "Waiting for approval…", p.TextMuted)
-												})
-												Button("mach-boat-cancel", ButtonSpec{
-													Variant: ButtonGhost,
-													Compact: true,
-													Label:   "Cancel",
-												}).OnClick(func() {
-													cancelCall := s.boatAuthPinnedCall
-													s.boatAuthFlowID++
-													s.boatAuthEpochValid = false
-													s.boatAuthServerFlowID = 0
-													s.boatAuthPinnedCall = nil
-													s.BoatAuthBusy = false
-													s.BoatAuthUserCode = ""
-													s.BoatAuthURL = ""
-													s.BoatAuthError = ""
-													s.touch()
-													if cancelCall == nil {
-														return
-													}
-													runBackend(st, func(ctx context.Context) error {
-														return cancelCall(ctx, protocol.MethodSandboxOAuthDisconnect, protocol.SandboxOAuthDisconnectParams{
-															ProviderID: protocol.SandboxProviderBoat,
-														}, nil)
-													}, nil)
-												})
-											})
-										})
-								}
-
-								if s.BoatAuthError != "" {
-									Notice(theme.ToneDanger, s.BoatAuthError)
-								}
-							})
-						})
-					})
-			})
-		})
-	})
+	renderBoatSheet(st, s)
 }
 
 func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstance, start bool) {

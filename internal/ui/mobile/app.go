@@ -19,6 +19,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -203,18 +204,16 @@ type Shell struct {
 	HubTailscaleKeyOpen bool
 	HubTailscaleAPIKey  string
 
-	// Boat.dev clientless claim sign-in state (Machines tab).
-	BoatAuthOpen           bool
-	BoatAuthEmail          string
-	BoatAuthBusy           bool
-	BoatAuthUserCode       string
-	BoatAuthURL            string
-	BoatAuthError      string
+	// Boat sign-in sheet on the Machines tab.
+	boatAuthOpen         *ui.Signal[bool]
+	boatChallenge        *ui.Signal[*boatauth.Challenge]
+	BoatAuthEmail        string
+	BoatAuthBusy         bool
+	BoatAuthError        string
 	boatAuthFlowID       uint64
 	boatAuthServerFlowID uint64
 	boatAuthEpoch        uint64
-	boatAuthEpochValid bool
-	boatAuthPinnedCall func(context.Context, string, any, any) error
+	boatAuthPinnedCall   func(context.Context, string, any, any) error
 
 	// New sandbox sheet form state.
 	NewSandboxProvider protocol.SandboxProviderID
@@ -455,6 +454,10 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.hubTSKeySig == nil {
 		s.hubTSKeySig = ui.NewSignal(s.HubTailscaleAPIKey)
+	}
+	if s.boatAuthOpen == nil {
+		s.boatAuthOpen = ui.NewSignal(false)
+		s.boatChallenge = ui.NewSignal[*boatauth.Challenge](nil)
 	}
 	if s.boatAuthEmailSig == nil {
 		s.boatAuthEmailSig = ui.NewSignal(s.BoatAuthEmail)
