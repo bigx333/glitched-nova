@@ -279,7 +279,9 @@ type Server struct {
 	cleanupClosed bool
 	cleanupWG     sync.WaitGroup
 
+	bgCtx    context.Context
 	bgCancel context.CancelFunc
+	launches *launchManager
 	serveWG  sync.WaitGroup
 
 	limitResumeMu     sync.Mutex
@@ -496,6 +498,8 @@ func New(cfg Config) (*Server, error) {
 		sandboxLastBusy:          make(map[string]time.Time),
 		pairAttempts:             make(map[string][]time.Time),
 	}
+	s.launches = newLaunchManager(s)
+
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
@@ -744,7 +748,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	s.bgCancel = bgCancel
+	s.bgCtx, s.bgCancel = bgCtx, bgCancel
+	s.launches.load()
 	s.started = true
 	s.refreshPairingStatus(ctx)
 	s.ready.Store(true)
@@ -1854,7 +1859,8 @@ func (w *outputWindow) ack(credits int) {
 // --- WebSocket NDJSON RPC Connection ---
 
 type activeStream struct {
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
+	detached bool // keeps running when the client disconnects
 	window *outputWindow
 }
 
@@ -1896,7 +1902,9 @@ func (c *wsConn) cleanup() {
 	c.cancel()
 	c.streamsMu.Lock()
 	for id, st := range c.streams {
-		st.cancel()
+		if !st.detached {
+			st.cancel()
+		}
 		delete(c.streams, id)
 	}
 	c.streamsMu.Unlock()
@@ -1975,6 +1983,12 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 		return
 	}
 
+	// Work a client asked for is finished even if the client disconnects.
+	if outlivesConnection(req.Method) {
+		c.server.goCleanup(func() { c.dispatchUnary(req) })
+		return
+	}
+
 	// Standard unary RPCs run concurrently.
 	c.wg.Add(1)
 	go func() {
@@ -1997,9 +2011,14 @@ func rpcScopeFromContext(ctx context.Context) protocol.Scope {
 }
 
 func (c *wsConn) dispatchUnary(req protocol.Request) {
-	reqCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
+	detached := outlivesConnection(req.Method)
+	base := c.ctx
+	if detached {
+		base = c.server.bgCtx
+	}
+	reqCtx, cancel := context.WithCancel(withRPCScope(base, c.scope))
 	c.streamsMu.Lock()
-	c.streams[req.ID] = &activeStream{cancel: cancel}
+	c.streams[req.ID] = &activeStream{cancel: cancel, detached: detached}
 	c.streamsMu.Unlock()
 
 	defer func() {

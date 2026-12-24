@@ -1476,6 +1476,7 @@ func (m *Manager) startPeerSession(ctx, peerCtx context.Context, pc *peerConn, h
 func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.Stream) {
 	defer pc.wg.Done()
 	cur := stream
+	var lastSeq int64
 	for {
 		if cur != nil {
 			for {
@@ -1489,6 +1490,12 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 					}
 					_ = err
 					break
+				}
+				if ev.Hint != nil {
+					lastSeq = max(lastSeq, ev.Hint.Seq)
+				}
+				if ev.Delta != nil {
+					lastSeq = max(lastSeq, ev.Delta.Seq)
 				}
 				stampRealtimeEvent(&ev, pc.hostID)
 				m.emitEvent(ev)
@@ -1512,9 +1519,20 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		if pc.client.State() != client.StateConnected {
 			continue
 		}
-		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq})
 		if err == nil {
 			cur = nextStream
+			// The peer replays only a bounded number of missed events, so have
+			// clients read its threads again as well.
+			m.emitEvent(protocol.RealtimeEvent{
+				Type: protocol.RealtimeHint,
+				Hint: &protocol.HintEvent{
+					Table:     protocol.TableThreads,
+					Op:        protocol.HintUpdate,
+					Scopes:    protocol.HintScopes{HostID: pc.hostID},
+					Timestamp: time.Now().UTC(),
+				},
+			})
 		}
 	}
 }

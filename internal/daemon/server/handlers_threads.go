@@ -249,6 +249,10 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if create := p.CreateProject; create != nil {
+			p.CreateProject = nil
+			return s.cloneAndCreateProject(ctx, p, *create)
+		}
 		launchID := strings.TrimSpace(p.LaunchID)
 		remoteURL := git.NormalizeCloneURL(p.RemoteURL)
 		p.RemoteURL = remoteURL

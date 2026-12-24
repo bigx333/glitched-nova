@@ -1308,6 +1308,9 @@ func (s *Server) emitSetupProgress(launchID, step, label, detail, phase, errMsg 
 	if launchID == "" || s.engine == nil {
 		return
 	}
+	if s.launches.setStep(launchID, step, label, detail, phase, errMsg) {
+		return // clients follow the launch record
+	}
 	s.engine.PublishRealtime(protocol.RealtimeEvent{
 		Type: protocol.RealtimeDelta,
 		Delta: &protocol.DeltaEvent{
@@ -3103,6 +3106,15 @@ func isActiveRemoteRealtimeHint(hint *protocol.HintEvent) bool {
 func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 	if s.engine == nil {
 		return
+	}
+	if (ev.Hint != nil && ev.Hint.Table == protocol.TableLaunches) || (ev.Delta != nil && ev.Delta.Kind == protocol.DeltaLaunch) {
+		return // another hub's launches belong to its own clients
+	}
+	if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaSetupProgress && ev.Delta.SetupProgress != nil {
+		sp := ev.Delta.SetupProgress
+		if s.launches.setStep(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error) {
+			return
+		}
 	}
 	var deletedHostID, deletedThreadID string
 	if ev.Hint != nil {

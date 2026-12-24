@@ -12,6 +12,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/thread"
 )
 
@@ -29,11 +30,16 @@ func (b *threadLinkBackend) SendMessage(_ context.Context, p protocol.MessageSen
 	return protocol.MessageSendResult{}, nil
 }
 
-func (b *threadLinkBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+func (b *threadLinkBackend) Call(_ context.Context, method string, params, result any) error {
+	if method != protocol.MethodLaunchStart {
+		return state.ErrBackendUnavailable
+	}
+	lp := params.(protocol.LaunchStartParams)
+	p := *lp.Thread
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.created = append(b.created, p)
-	return protocol.Thread{ID: "th-new", Title: p.Title, ProjectID: p.ProjectID, Status: protocol.ThreadStatusWorking, CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
+	return launchtest.Finish(lp, result, protocol.Thread{ID: "th-new", Title: p.Title, ProjectID: p.ProjectID, Status: protocol.ThreadStatusWorking, CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil)
 }
 
 func (b *threadLinkBackend) snapshot() ([]protocol.MessageSendParams, []protocol.ThreadCreateParams) {

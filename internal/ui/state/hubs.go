@@ -165,7 +165,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.ActiveReplyActions = make(map[string][]protocol.ReplyAction)
 	s.PressingReplyActions = make(map[string]bool)
 	s.PendingMessageJump = make(map[string]string)
-	s.PendingLaunches = make(map[string]*PendingLaunch)
+	s.resetLaunches()
 	s.ThreadErrors = make(map[string]string)
 	s.UnsentMessages = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)

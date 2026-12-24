@@ -97,6 +97,12 @@ const (
 	MethodSandboxOAuthDisconnect   = "sandbox.oauthDisconnect"
 	MethodSandboxExec              = "sandbox.exec"
 
+	// launch.*
+	MethodLaunchStart   = "launch.start"
+	MethodLaunchList    = "launch.list"
+	MethodLaunchRetry   = "launch.retry"
+	MethodLaunchDismiss = "launch.dismiss"
+
 	// message.*
 	MethodMessageList        = "message.list"
 	MethodMessageSend        = "message.send"
@@ -487,11 +493,16 @@ type ProjectCloneParams struct {
 	BaseDir   string `json:"baseDir,omitempty"`
 	Branch    string `json:"branch,omitempty"`
 	LaunchID  string `json:"launchId,omitempty"`
+	// CreateProject also registers the clone as a project, so a client that
+	// goes away meanwhile does not leave a clone without one. The hub fills in
+	// the host and path, and the name, URL and branch when they are empty.
+	CreateProject *ProjectCreateParams `json:"createProject,omitempty"`
 }
 
 type ProjectCloneResult struct {
 	Path     string       `json:"path"`
 	Checkout CheckoutInfo `json:"checkout"`
+	Project  *Project     `json:"project,omitempty"` // with CreateProject
 }
 
 type ProjectSearchGitHubParams struct {

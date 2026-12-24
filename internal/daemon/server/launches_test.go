@@ -1,0 +1,283 @@
+package server_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+// gatedSandboxAdapter holds sandbox creation until gate is closed.
+type gatedSandboxAdapter struct {
+	*mockSandboxAdapter
+	creating chan struct{}
+	gate     chan struct{}
+}
+
+func (a *gatedSandboxAdapter) Create(ctx context.Context, creds map[string]string, p protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
+	a.creating <- struct{}{}
+	select {
+	case <-a.gate:
+		return a.mockSandboxAdapter.Create(ctx, creds, p)
+	case <-ctx.Done():
+		return protocol.SandboxInstance{}, ctx.Err()
+	}
+}
+
+type launchFixture struct {
+	hub     *server.Server
+	adapter *gatedSandboxAdapter
+	dir     string
+	repo    string // checkout on the hub whose remote is cloneable
+	remote  string // the remote, a bare repository
+}
+
+func (f *launchFixture) start(t *testing.T) {
+	t.Helper()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: f.dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, secrets, "boat_live_launch_1234")
+	hub, err := server.New(server.Config{
+		DataDir: f.dir, ListenAddr: "127.0.0.1:0", Version: "hub",
+		Registry:        provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:       sandbox.NewRegistry(secrets, f.adapter),
+		NovadBinaryPath: stubNovadBinary(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	f.hub = hub
+}
+
+func newLaunchFixture(t *testing.T) *launchFixture {
+	t.Helper()
+	base := t.TempDir()
+	f := &launchFixture{dir: t.TempDir(), repo: filepath.Join(base, "app"), remote: filepath.Join(base, "remote.git")}
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main", f.repo)
+	git("-C", f.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+	git("clone", "-q", "--bare", f.repo, f.remote)
+	git("-C", f.repo, "remote", "add", "origin", "https://example.com/acme/app.git")
+	cfg := filepath.Join(base, "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[url \""+f.remote+"\"]\n\tinsteadOf = https://example.com/acme/app.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", stubNovadBinary(t))
+	f.adapter = &gatedSandboxAdapter{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, startTestServer(t)),
+		creating:           make(chan struct{}, 8), gate: make(chan struct{}),
+	}
+	f.start(t)
+	return f
+}
+
+func (f *launchFixture) client(t *testing.T) *client.Client {
+	return newConnectedClient(t, f.hub, f.hub.Tokens().Full, protocol.ScopeFull)
+}
+
+func (f *launchFixture) project(t *testing.T, cli *client.Client) *protocol.Project {
+	t.Helper()
+	p, err := cli.ProjectCreate(context.Background(), protocol.ProjectCreateParams{Name: "app", RootPath: f.repo, DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func startLaunch(t *testing.T, cli *client.Client, p protocol.LaunchStartParams) protocol.Launch {
+	t.Helper()
+	var l protocol.Launch
+	if err := cli.Call(context.Background(), protocol.MethodLaunchStart, p, &l); err != nil {
+		t.Fatalf("launch.start: %v", err)
+	}
+	return l
+}
+
+func launchByID(t *testing.T, cli *client.Client, id string) *protocol.Launch {
+	t.Helper()
+	var res protocol.LaunchListResult
+	if err := cli.Call(context.Background(), protocol.MethodLaunchList, nil, &res); err != nil {
+		t.Fatalf("launch.list: %v", err)
+	}
+	if i := slices.IndexFunc(res.Launches, func(l protocol.Launch) bool { return l.ID == id }); i >= 0 {
+		return &res.Launches[i]
+	}
+	return nil
+}
+
+func waitLaunch(t *testing.T, cli *client.Client, id string, want protocol.LaunchStatus) protocol.Launch {
+	t.Helper()
+	var l *protocol.Launch
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if l = launchByID(t, cli, id); l != nil && l.Status == want {
+			return *l
+		}
+	}
+	t.Fatalf("launch never became %s: %+v", want, l)
+	return protocol.Launch{}
+}
+
+func boatThread(project, branch string) *protocol.ThreadCreateParams {
+	return &protocol.ThreadCreateParams{
+		HostID: "cloud:boat", ProjectID: project, BaseBranch: branch, WorktreeMode: "worktree",
+		ProviderID: "mock", ModelID: "mock-sonnet", InitialPrompt: "go",
+	}
+}
+
+// The client that asked for the launch leaves while the VM is being made. It
+// asked twice, as it would after losing the first reply.
+func TestLaunchFinishesWithoutItsClient(t *testing.T) {
+	f := newLaunchFixture(t)
+	phone := f.client(t)
+	proj := f.project(t, phone)
+	p := protocol.LaunchStartParams{ID: "pending-1", Title: "Go!", ProjectName: "app", Thread: boatThread(proj.ID, "only-on-the-hub")}
+	startLaunch(t, phone, p)
+	<-f.adapter.creating
+	if l := startLaunch(t, phone, p); l.Status != protocol.LaunchRunning {
+		t.Fatalf("repeated start = %+v", l)
+	}
+	_ = phone.Close()
+	close(f.adapter.gate)
+
+	back := f.client(t)
+	l := waitLaunch(t, back, p.ID, protocol.LaunchDone)
+	if l.Thread == nil || l.Thread.HostID != "sbx_boat_sbx-1" || l.Thread.WorktreeMode != "checkout" || l.Thread.Branch != "main" {
+		t.Fatalf("launched thread = %+v", l.Thread)
+	}
+	for _, s := range l.Steps {
+		if s.Status != protocol.LaunchStepDone {
+			t.Errorf("step %s is %s: %s", s.Key, s.Status, s.Error)
+		}
+	}
+	msgs, err := back.MessageList(context.Background(), protocol.MessageListParams{ThreadID: l.Thread.ID})
+	if err != nil || len(msgs.Messages) == 0 || msgs.Messages[0].Text != "go" {
+		t.Fatalf("messages = %+v, %v", msgs, err)
+	}
+	if n := len(f.adapter.creating); n != 0 {
+		t.Fatalf("%d extra sandboxes were requested", n)
+	}
+}
+
+func TestLaunchFailureDeletesSandboxAndRetries(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	cli := f.client(t)
+	proj := f.project(t, cli)
+	moved := f.remote + ".moved"
+	if err := os.Rename(f.remote, moved); err != nil {
+		t.Fatal(err)
+	}
+	p := protocol.LaunchStartParams{ID: "pending-2", Title: "Captain", Captain: &protocol.CaptainCreateParams{
+		HostID: "cloud:boat", ProjectID: proj.ID, Branch: "main", WorktreeMode: "worktree", ProviderID: "mock", ModelID: "mock-sonnet",
+	}}
+	startLaunch(t, cli, p)
+	l := waitLaunch(t, cli, p.ID, protocol.LaunchFailed)
+	i := slices.IndexFunc(l.Steps, func(s protocol.LaunchStep) bool { return s.Key == protocol.LaunchStepClone })
+	if i < 0 || l.Steps[i].Status != protocol.LaunchStepError || !strings.Contains(l.Error, "git clone") {
+		t.Fatalf("failed launch = %+v", l)
+	}
+	if n := f.adapter.deleteCalls.Load(); n != 1 {
+		t.Fatalf("sandbox deletes = %d, want 1", n)
+	}
+
+	if err := os.Rename(moved, f.remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Call(context.Background(), protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	l = waitLaunch(t, cli, p.ID, protocol.LaunchDone)
+	if l.Error != "" || l.Thread.Kind != protocol.ThreadKindCaptain || l.Thread.HostID != "sbx_boat_sbx-2" {
+		t.Fatalf("retried launch = %+v thread %+v", l, l.Thread)
+	}
+}
+
+func TestLaunchDismissStopsSetup(t *testing.T) {
+	f := newLaunchFixture(t)
+	cli := f.client(t)
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "pending-3", Thread: boatThread("", "")})
+	<-f.adapter.creating
+	if err := cli.Call(context.Background(), protocol.MethodLaunchDismiss, protocol.IDParams{ID: "pending-3"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(f.adapter.gate)
+	time.Sleep(200 * time.Millisecond)
+	if l := launchByID(t, cli, "pending-3"); l != nil {
+		t.Fatalf("dismissed launch still listed: %+v", l)
+	}
+	if list, err := f.adapter.List(context.Background(), nil); err != nil || len(list) != 0 {
+		t.Fatalf("dismissed launch left sandboxes %+v, %v", list, err)
+	}
+}
+
+// A hub restart ends a running launch, but not the memory of it.
+func TestLaunchSurvivesHubRestart(t *testing.T) {
+	f := newLaunchFixture(t)
+	startLaunch(t, f.client(t), protocol.LaunchStartParams{ID: "pending-4", Thread: boatThread("", "")})
+	<-f.adapter.creating
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	close(f.adapter.gate)
+	f.start(t)
+	cli := f.client(t)
+	if l := launchByID(t, cli, "pending-4"); l == nil || l.Status != protocol.LaunchFailed || !strings.Contains(l.Error, "restarted") {
+		t.Fatalf("launch after restart = %+v", l)
+	}
+	if err := cli.Call(context.Background(), protocol.MethodLaunchRetry, protocol.IDParams{ID: "pending-4"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, cli, "pending-4", protocol.LaunchDone); l.Prompt != "go" || l.Thread.WorktreeMode != "scratch" {
+		t.Fatalf("retried launch = %+v", l)
+	}
+}
+
+// Work asked for directly is finished too, and cloning registers the project
+// in the same request.
+func TestRequestsOutliveTheirConnection(t *testing.T) {
+	f := newLaunchFixture(t)
+	phone := f.client(t)
+	go func() {
+		_ = phone.Call(context.Background(), protocol.MethodSandboxCreate, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box"}, nil)
+	}()
+	<-f.adapter.creating
+	_ = phone.Close()
+	time.Sleep(100 * time.Millisecond)
+	close(f.adapter.gate)
+	cli := f.client(t)
+	waitFor(t, func() bool {
+		h, err := cli.HostGet(context.Background(), protocol.HostGetParams{ID: "sbx_boat_sbx-1"})
+		return err == nil && h.Status == protocol.HostStatusOnline
+	}, "the sandbox was not created")
+
+	for _, hostID := range []string{"", "sbx_boat_sbx-1"} {
+		var res protocol.ProjectCloneResult
+		if err := cli.Call(context.Background(), protocol.MethodProjectClone, protocol.ProjectCloneParams{
+			HostID: hostID, RemoteURL: "https://example.com/acme/app.git", CreateProject: &protocol.ProjectCreateParams{Name: "clone"},
+		}, &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Project == nil || res.Project.ID == "" || res.Project.HostID != hostID || res.Project.RootPath != res.Path || res.Project.DefaultBranch != "main" {
+			t.Fatalf("host %q: cloned project = %+v", hostID, res.Project)
+		}
+	}
+}

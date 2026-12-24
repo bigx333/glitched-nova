@@ -17,6 +17,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -54,6 +55,7 @@ type mockMobileBackend struct {
 	promptSugErr      error
 	listMessagesCalls int
 	listMessagesErr   error
+	messages          map[string][]protocol.Message // what ListMessages returns
 }
 
 type rpcCallRecord struct {
@@ -122,16 +124,17 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 				Kind: protocol.HostKindSandbox,
 			},
 		}, result)
-	case protocol.MethodCaptainCreate:
-		if m.captainCreateErr != nil {
-			return m.captainCreateErr
+	case protocol.MethodLaunchStart:
+		lp := params.(protocol.LaunchStartParams)
+		if lp.Thread != nil {
+			return launchtest.Finish(lp, result, m.createThreadLocked(*lp.Thread), nil)
 		}
-		p, _ := params.(protocol.CaptainCreateParams)
+		p := *lp.Captain
 		title := p.Title
 		if title == "" {
 			title = "Captain"
 		}
-		return copyJSON(protocol.Thread{
+		return launchtest.Finish(lp, result, protocol.Thread{
 			ID:             "cap-mobile-1",
 			Kind:           protocol.ThreadKindCaptain,
 			Title:          title,
@@ -146,7 +149,7 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			PermissionMode: p.PermissionMode,
 			Status:         protocol.ThreadStatusWorking,
 			UpdatedAt:      time.Now(),
-		}, result)
+		}, m.captainCreateErr)
 	case protocol.MethodProjectSearchGitHub:
 		p, _ := params.(protocol.ProjectSearchGitHubParams)
 		if m.searchGHFunc != nil {
@@ -249,20 +252,28 @@ func (m *mockMobileBackend) ListProviders(_ context.Context) (protocol.ProviderL
 	return protocol.ProviderListResult{Providers: m.providers}, nil
 }
 
-func (m *mockMobileBackend) ListMessages(_ context.Context, _ protocol.MessageListParams) (protocol.MessageListResult, error) {
+func (m *mockMobileBackend) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listMessagesCalls++
 	if m.listMessagesErr != nil {
 		return protocol.MessageListResult{}, m.listMessagesErr
 	}
-	return protocol.MessageListResult{}, nil
+	return protocol.MessageListResult{Messages: m.messages[p.ThreadID]}, nil
 }
 
 func (m *mockMobileBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.createThreadLocked(p), nil
+}
+
+func (m *mockMobileBackend) createThreadLocked(p protocol.ThreadCreateParams) protocol.Thread {
 	m.created = append(m.created, p)
+	if m.messages == nil {
+		m.messages = make(map[string][]protocol.Message)
+	}
+	m.messages["th-created-1"] = []protocol.Message{{ID: "u-created-1", ThreadID: "th-created-1", Role: protocol.RoleUser, Status: "complete", Text: p.InitialPrompt}}
 	return protocol.Thread{
 		ID:             "th-created-1",
 		Title:          p.InitialPrompt,
@@ -274,7 +285,7 @@ func (m *mockMobileBackend) CreateThread(_ context.Context, p protocol.ThreadCre
 		PermissionMode: p.PermissionMode,
 		Status:         protocol.ThreadStatusWorking,
 		UpdatedAt:      time.Now(),
-	}, nil
+	}
 }
 
 func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
@@ -1444,15 +1455,13 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	be.mu.Lock()
 	var capCalls []protocol.CaptainCreateParams
 	for _, call := range be.rpcCalls {
-		if call.Method == protocol.MethodCaptainCreate {
-			if p, ok := call.Params.(protocol.CaptainCreateParams); ok {
-				capCalls = append(capCalls, p)
-			}
+		if p, ok := call.Params.(protocol.LaunchStartParams); ok && p.Captain != nil {
+			capCalls = append(capCalls, *p.Captain)
 		}
 	}
 	be.mu.Unlock()
 	if len(capCalls) != 1 {
-		t.Fatalf("expected 1 captain.create RPC call, got %d", len(capCalls))
+		t.Fatalf("expected 1 launch.start RPC call, got %d", len(capCalls))
 	}
 	got := capCalls[0]
 	if got.ProjectID != "proj-1" || got.ProviderID != "codex" || got.ModelID != "gpt-5-codex" ||
@@ -1544,40 +1553,19 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 		t.Fatalf("expected Claude Opus 4.6 still shown when Cloud selected; texts=%q", tt.Texts())
 	}
 
-	// Launch Captain -> creates ephemeral boat sandbox first, then calls captain.create on new host.
+	// Launch Captain -> asks the hub, which does all of the setup, and nothing else.
 	tapByLabel(t, tt, "Launch Captain")
 	advanceFrames(tt, 1*time.Second)
 
 	be.mu.Lock()
-	var sbCalls []protocol.SandboxCreateParams
-	var capCalls []protocol.CaptainCreateParams
-	var methodOrder []string
-	for _, call := range be.rpcCalls {
-		methodOrder = append(methodOrder, call.Method)
-		switch call.Method {
-		case protocol.MethodSandboxCreate:
-			if p, ok := call.Params.(protocol.SandboxCreateParams); ok {
-				sbCalls = append(sbCalls, p)
-			}
-		case protocol.MethodCaptainCreate:
-			if p, ok := call.Params.(protocol.CaptainCreateParams); ok {
-				capCalls = append(capCalls, p)
-			}
-		}
-	}
+	calls := be.rpcCalls
 	be.mu.Unlock()
-
-	if len(sbCalls) != 1 || sbCalls[0].ProviderID != protocol.SandboxProviderBoat || !sbCalls[0].Ephemeral {
-		t.Fatalf("expected 1 ephemeral boat sandbox.create call, got %+v", sbCalls)
+	if len(calls) != 1 || calls[0].Method != protocol.MethodLaunchStart {
+		t.Fatalf("expected only launch.start, got %+v", calls)
 	}
-	if len(capCalls) != 1 || capCalls[0].HostID != "host-mobile-sb-boat" || capCalls[0].ProjectID != "proj-remote-1" || capCalls[0].WorktreeMode != "checkout" {
-		t.Fatalf("unexpected mobile cloud CaptainCreateParams: %+v", capCalls)
-	}
-	if len(methodOrder) < 3 || methodOrder[0] != protocol.MethodSandboxCreate || methodOrder[1] != protocol.MethodProjectClone || methodOrder[2] != protocol.MethodCaptainCreate {
-		t.Fatalf("expected sandbox.create -> project.clone -> captain.create, got %+v", methodOrder)
-	}
-	if _, ok := st.HostByID("host-mobile-sb-boat"); !ok || len(st.Sandboxes) != 1 {
-		t.Fatalf("expected mobile cloud sandbox & host upserted; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
+	capt := calls[0].Params.(protocol.LaunchStartParams).Captain
+	if capt == nil || capt.HostID != "cloud:boat" || capt.ProjectID != "proj-1" {
+		t.Fatalf("unexpected mobile cloud Captain launch: %+v", capt)
 	}
 
 	// With 2 configured remote sandbox providers -> shows separate "Cloud · <Provider>" pills.
@@ -1739,33 +1727,14 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	advanceFrames(ttCap, 600*time.Millisecond)
 
 	be.mu.Lock()
-	var (
-		sbCreateTimeout time.Duration
-		delCalls        []protocol.SandboxActionParams
-	)
 	for _, c := range be.rpcCalls {
-		switch c.Method {
-		case protocol.MethodSandboxCreate:
-			sbCreateTimeout = c.TimeoutRemaining
-		case protocol.MethodSandboxDelete:
-			if p, ok := c.Params.(protocol.SandboxActionParams); ok {
-				delCalls = append(delCalls, p)
-			}
+		if c.Method == protocol.MethodSandboxCreate || c.Method == protocol.MethodSandboxDelete {
+			t.Fatalf("the phone must leave sandboxes to the hub, called %s", c.Method)
 		}
 	}
 	be.mu.Unlock()
-
-	if sbCreateTimeout < 3*time.Minute || sbCreateTimeout > 4*time.Minute+5*time.Second {
-		t.Fatalf("expected ~4m provisioning timeout for mobile cloud sandbox.create, got %v", sbCreateTimeout)
-	}
-	if len(delCalls) != 1 || delCalls[0].ProviderID != protocol.SandboxProviderBoat || delCalls[0].SandboxID != "sb-mobile-boat" || delCalls[0].HostID != "host-mobile-sb-boat" {
-		t.Fatalf("expected 1 sandbox.delete orphan cleanup call, got %+v", delCalls)
-	}
-	if len(st.Sandboxes) != 0 {
-		t.Fatalf("expected failed mobile cloud captain not to upsert sandbox into AppState, got %+v", st.Sandboxes)
-	}
-	if _, exists := st.HostByID("host-mobile-sb-boat"); exists {
-		t.Fatalf("expected failed mobile cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
+	if !ttCap.HasText("Setup failed") || !ttCap.HasText(context.DeadlineExceeded.Error()) {
+		t.Fatalf("failed launch not shown: %q", ttCap.Texts())
 	}
 
 	// 3. Boat wake also allows time for archiving to finish.
@@ -1988,6 +1957,7 @@ func TestMobileChatRendersErrorMessagesVisibly(t *testing.T) {
 			CreatedAt: now, UpdatedAt: now,
 		},
 	}
+	be.messages = map[string][]protocol.Message{tid: st.ActiveMessages[tid]}
 
 	sh := NewShell()
 	sh.ActiveTab = TabChat
@@ -2025,6 +1995,7 @@ func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
 	st.ActiveMessages[capID] = []protocol.Message{
 		{ID: "mob-u-1", ThreadID: capID, Role: protocol.RoleUser, Status: "complete", Text: "Deploy fix", CreatedAt: now, UpdatedAt: now},
 	}
+	be.messages = map[string][]protocol.Message{capID: st.ActiveMessages[capID]}
 
 	// 1. Mobile Agents tab shows errored Captain with "Error · <detail>" subtitle.
 	sh := NewShell()
