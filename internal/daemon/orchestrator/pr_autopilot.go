@@ -764,14 +764,18 @@ func isForbiddenPublishPath(raw string) bool {
 		p == ".nova/artifacts" || strings.HasPrefix(p, ".nova/artifacts/")
 }
 
+func matchesGitHubOrigin(remote, repo string) bool {
+	remote = strings.ToLower(strings.TrimSuffix(remote, ".git"))
+	repo = strings.ToLower(repo)
+	return remote == "https://github.com/"+repo || remote == "git@github.com:"+repo || remote == "ssh://git@github.com/"+repo
+}
+
 func (g PRGitPublisher) verifyOrigin(ctx context.Context, dir string, a protocol.PRAutopilot) error {
 	remote, err := g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "remote", "get-url", "--push", "--all", "origin")
 	if err != nil {
 		return err
 	}
-	remote = strings.ToLower(strings.TrimSuffix(remote, ".git"))
-	repo := strings.ToLower(a.RepoFullName)
-	if remote != "https://github.com/"+repo && remote != "git@github.com:"+repo && remote != "ssh://git@github.com/"+repo {
+	if !matchesGitHubOrigin(remote, a.RepoFullName) {
 		return errors.New("origin does not push to this GitHub repository")
 	}
 	return nil

@@ -438,6 +438,21 @@ func (r *Runner) MergeBase(ctx context.Context, dir, a, b string) (string, error
 // For directories outside any git repository, it returns an empty GitDiffResult
 // with nil error.
 func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (protocol.GitDiffResult, error) {
+	return r.diffWorkingTree(ctx, dir, "HEAD", pathFilter)
+}
+
+// DiffWorkingTree includes committed, staged, unstaged and untracked edits.
+func (r *Runner) DiffWorkingTree(ctx context.Context, dir, base, pathFilter string) (protocol.GitDiffResult, error) {
+	if pathFilter != "" {
+		if !filepath.IsLocal(pathFilter) {
+			return protocol.GitDiffResult{}, ErrInvalidGitArg
+		}
+		pathFilter = ":(literal)" + pathFilter
+	}
+	return r.diffWorkingTree(ctx, dir, base, pathFilter)
+}
+
+func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter string) (protocol.GitDiffResult, error) {
 	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
 	if err != nil || strings.TrimSpace(topLevel) == "" {
 		if ctx != nil && ctx.Err() != nil {
@@ -447,8 +462,11 @@ func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (p
 	}
 	topLevel = canonicalPath(resolveRelative(dir, topLevel))
 
-	headSHA, err := r.ResolveRev(ctx, topLevel, "HEAD")
+	headSHA, err := r.ResolveRev(ctx, topLevel, base)
 	if err != nil {
+		if base != "HEAD" {
+			return protocol.GitDiffResult{}, err
+		}
 		headSHA = EmptyTreeSHA
 	}
 	args := append(DeterministicDiffPrefix(), "--unified=3")

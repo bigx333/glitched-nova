@@ -163,6 +163,13 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
+	case methodSubagentPeer:
+		return s.handleSubagentPeer(ctx, req)
+	case protocol.MethodSubagentDraft, protocol.MethodSubagentStart, protocol.MethodSubagentMessage,
+		protocol.MethodSubagentRead, protocol.MethodSubagentList, protocol.MethodSubagentStop,
+		protocol.MethodSubagentDiff, protocol.MethodSubagentOpenPR:
+		return s.handleSubagentRPC(ctx, req)
+
 	// --- 4. thread.* ---
 	case protocol.MethodThreadList,
 		protocol.MethodThreadGet,

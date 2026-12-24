@@ -39,6 +39,11 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 	thr := newReplyActionThread(t, s)
 	// Roll the database back to schema 9.
 	if _, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DROP TABLE subagent_peers`},
+		{SQL: `DROP TABLE subagent_publications`},
+		{SQL: `DROP TABLE subagent_states`},
+		{SQL: `ALTER TABLE threads DROP COLUMN subagent_last_index`},
+		{SQL: `ALTER TABLE threads DROP COLUMN subagent_report_turns`},
 		{SQL: `DROP TABLE IF EXISTS visual_artifacts`},
 		{SQL: `DROP TABLE reply_actions`},
 		{SQL: `DELETE FROM schema_migrations WHERE version >= 10`},

@@ -141,19 +141,24 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	// --- Subagent Lifecycle ---
-	s.registerTool(
-		"subagent_list",
-		"List direct child subagent threads spawned under the current thread.",
-		objSchema(map[string]any{}),
-		s.handleSubagentList,
-	)
-
-	s.registerTool(
-		"subagent_create",
-		"Spawn a child subagent thread under the current thread and optionally start it immediately with a prompt.",
-		objSchema(map[string]any{
+	target := func(fields map[string]any) map[string]any {
+		fields["ref"] = strSchema("Subagent ordinal, full path, label or thread ID (1, 1.2, Subagent 1.2).")
+		fields["thread_id"] = strSchema("Alias for ref.")
+		fields["threadId"] = strSchema("Alias for ref.")
+		return fields
+	}
+	placement := func(fields map[string]any) map[string]any {
+		fields["placement"] = enumSchema("string", "Shared is read-only. Fresh creates an isolated git branch and worktree.", "shared", "fresh")
+		fields["stack_on"] = strSchema("Fresh sibling ref with a pushed branch.")
+		fields["stackOn"] = strSchema("Alias for stack_on.")
+		fields["base_branch"] = strSchema("Base branch for a fresh worktree.")
+		fields["baseBranch"] = strSchema("Alias for base_branch.")
+		return fields
+	}
+	draftFields := func() map[string]any {
+		return map[string]any{
 			"title":           strSchema("Title for the subagent thread."),
-			"prompt":          strSchema("Optional initial task prompt dispatched immediately via message.send."),
+			"prompt":          strSchema("Task brief. Only subagent_create starts it immediately."),
 			"initialPrompt":   strSchema("Alias for prompt."),
 			"project_id":      strSchema("Project ID. Defaults to the current thread's project."),
 			"projectId":       strSchema("Alias for project_id."),
@@ -170,23 +175,19 @@ func (s *Server) registerOrchestrationTools() {
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
 			"base_branch":     strSchema("Base git branch when worktree is 'worktree'."),
 			"baseBranch":      strSchema("Alias for base_branch."),
-		}, "title"),
-		s.handleSubagentCreate,
-	)
-
-	s.registerTool(
-		"subagent_stop",
-		"Stop one, selected, or all direct child subagent threads of the current thread.",
-		objSchema(map[string]any{
-			"thread_id":  strSchema("Single child subagent thread ID to stop."),
-			"threadId":   strSchema("Alias for thread_id."),
-			"thread_ids": strArraySchema("List of child subagent thread IDs to stop."),
-			"threadIds":  strArraySchema("Alias for thread_ids."),
-			"all":        boolSchema("Stop all direct child subagent threads when true."),
-			"teardown":   boolSchema("Tear down the provider subprocess when true."),
-		}),
-		s.handleSubagentStop,
-	)
+		}
+	}
+	s.registerTool("subagent_list", "List direct child subagents (or the full descendant tree with tree=true) with positional path (1, 1.2), status, placement, branch, and PR.", objSchema(map[string]any{"tree": boolSchema("Include all descendants.")}), s.handleSubagentList)
+	s.registerTool("subagent_draft", "Draft a child subagent brief (does not run until subagent_start) or revise an unstarted draft by ref. Pass a self-contained prompt; subagents do not see the parent conversation.", objSchema(target(draftFields())), s.subagentHandler("draft"))
+	s.registerTool("subagent_start", "Start a drafted subagent asynchronously in a shared (read-only) or fresh (isolated git worktree/branch) workspace. Completion reports arrive automatically.", objSchema(target(placement(map[string]any{})), "placement"), s.subagentHandler("start"))
+	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Defaults to placement='shared' (read-only); pass placement='fresh' for code edits. Captains delegate through crew_spawn.", objSchema(placement(draftFields())), s.handleSubagentCreate)
+	s.registerTool("subagent_message", "Send follow-up feedback, answers, or next steps to a started subagent at rest (cannot message a draft or working subagent; wait for its report or stop it first).", objSchema(target(map[string]any{"text": strSchema("Follow-up task."), "message": strSchema("Alias for text.")})), s.subagentHandler("message"))
+	s.registerTool("subagent_read", "Read a descendant subagent's live status, placement, branch/PR metadata, and latest messages.", objSchema(target(map[string]any{"limit": intRangeSchema("Number of latest messages, default 6.", 1, 20)})), s.subagentHandler("read"))
+	s.registerTool("subagent_stop", "Stop selected working subagents by ref/ID, or all working descendants with all=true. Stopped runs settle as idle and never emit completion reports.", objSchema(target(map[string]any{
+		"refs": strArraySchema("Subagent refs or IDs."), "thread_ids": strArraySchema("Alias for refs."), "threadIds": strArraySchema("Alias for refs."), "all": boolSchema("Stop all working descendants."), "teardown": boolSchema("Close the provider process."),
+	})), s.handleSubagentStop)
+	s.registerTool("subagent_diff", "Inspect a fresh subagent's diff against its base branch, including uncommitted edits. Lockfiles are summarized unless path is specified.", objSchema(target(map[string]any{"path": strSchema("Optional relative file path.")})), s.subagentHandler("diff"))
+	s.registerTool("subagent_open_pr", "Requires full daemon authorization (ScopeFull; denied for standard agent-scoped MCP sessions). Commits uncommitted edits on a reviewed fresh subagent branch, verifies origin, pushes, and opens or updates its PR.", objSchema(target(map[string]any{"title": strSchema("PR title."), "body": strSchema("PR description."), "draft": boolSchema("Open as draft."), "commit_message": strSchema("Commit message for uncommitted edits.")})), s.subagentHandler("openPR"))
 
 	// --- Thread Management ---
 	s.registerTool(
@@ -1126,13 +1127,25 @@ type subagentListResponse struct {
 	Subagents      []crewThreadSummary `json:"subagents"`
 }
 
-func (s *Server) handleSubagentList(ctx context.Context, _ json.RawMessage) (any, error) {
+func (s *Server) handleSubagentList(ctx context.Context, raw json.RawMessage) (any, error) {
 	threadID, err := s.requireThreadID()
 	if err != nil {
 		return nil, err
 	}
 	if err := s.requireClient(); err != nil {
 		return nil, err
+	}
+	current, err := s.client.ThreadGet(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if s.currentCaptainID(current) == "" {
+		args, err := decodeToolArgs[protocol.SubagentListParams](raw)
+		if err != nil {
+			return nil, err
+		}
+		args.ParentThreadID = threadID
+		return s.client.SubagentList(ctx, args)
 	}
 	res, err := s.client.ThreadChildren(ctx, threadID)
 	if err != nil {
@@ -1151,7 +1164,21 @@ func (s *Server) handleSubagentList(ctx context.Context, _ json.RawMessage) (any
 }
 
 func (s *Server) handleSubagentCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	// Ensure kind defaults to subagent and delegates cleanly to crew_spawn mechanics.
+	id, err := s.requireThreadID()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	current, err := s.client.ThreadGet(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if s.currentCaptainID(current) == "" {
+		return s.subagentHandler("create")(ctx, raw)
+	}
+	// Preserve the Captain shortcut without admitting Crew into the state machine.
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, errInvalidArgs("invalid arguments: %v", err)
@@ -1174,6 +1201,8 @@ type subagentStopResponse struct {
 
 func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
+		Ref            string   `json:"ref"`
+		Refs           []string `json:"refs"`
 		ThreadIDSnake  string   `json:"thread_id"`
 		ThreadID       string   `json:"threadId"`
 		ThreadIDsSnake []string `json:"thread_ids"`
@@ -1193,6 +1222,10 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 			seen[id] = true
 			requested = append(requested, id)
 		}
+	}
+	addID(args.Ref)
+	for _, ref := range args.Refs {
+		addID(ref)
 	}
 	addID(args.ThreadIDSnake)
 	addID(args.ThreadID)
@@ -1214,6 +1247,13 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 		return nil, err
 	}
 
+	current, err := s.client.ThreadGet(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if s.currentCaptainID(current) == "" {
+		return s.client.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: threadID, Refs: requested, All: args.All, Teardown: args.Teardown})
+	}
 	childrenRes, err := s.client.ThreadChildren(ctx, threadID)
 	if err != nil {
 		return nil, err
@@ -1268,22 +1308,22 @@ type threadListResponse struct {
 
 func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		HostSnake  string `json:"host_id"`
-		HostCamel  string `json:"hostId"`
-		ProjSnake  string `json:"project_id"`
-		ProjCamel  string `json:"projectId"`
-		CapSnake   string `json:"captain_id"`
-		CapCamel   string `json:"captainId"`
-		Kind       string `json:"kind"`
-		Status     string `json:"status"`
-		Query      string `json:"query"`
-		Search     string `json:"search"`
-		ArchSnake  bool   `json:"include_archived"`
-		ArchCamel  bool   `json:"includeArchived"`
-		SubSnake   bool   `json:"include_subagents"`
-		SubCamel   bool   `json:"includeSubagents"`
-		Limit      int    `json:"limit"`
-		Offset     int    `json:"offset"`
+		HostSnake string `json:"host_id"`
+		HostCamel string `json:"hostId"`
+		ProjSnake string `json:"project_id"`
+		ProjCamel string `json:"projectId"`
+		CapSnake  string `json:"captain_id"`
+		CapCamel  string `json:"captainId"`
+		Kind      string `json:"kind"`
+		Status    string `json:"status"`
+		Query     string `json:"query"`
+		Search    string `json:"search"`
+		ArchSnake bool   `json:"include_archived"`
+		ArchCamel bool   `json:"includeArchived"`
+		SubSnake  bool   `json:"include_subagents"`
+		SubCamel  bool   `json:"includeSubagents"`
+		Limit     int    `json:"limit"`
+		Offset    int    `json:"offset"`
 	}](raw)
 	if err != nil {
 		return nil, err

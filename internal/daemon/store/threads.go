@@ -27,6 +27,10 @@ const threadSelectCols = `
 // CreateThread creates a new thread (or captain/side_thread/subagent/automation),
 // assigns optional folder membership and tags atomically, and returns it.
 func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	return s.createThread(ctx, p, nil)
+}
+
+func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams, draft *SubagentState) (protocol.Thread, error) {
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 
@@ -39,6 +43,9 @@ func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams)
 		title = "New Thread"
 	}
 	id := "thr_" + uuid.NewString()
+	if draft != nil && draft.ThreadID != "" {
+		id = draft.ThreadID
+	}
 	captainMetaJSON, err := marshalOptionalJSON(p.CaptainMeta)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -88,6 +95,19 @@ func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams)
 			},
 		}
 
+		if draft != nil {
+			projection, err := draftProjection(ctx, writer, id, *draft, nowNS)
+			if err != nil {
+				return err
+			}
+			stmts = append(stmts, projection)
+			if draft.ThreadID == "" {
+				stmts = append(stmts, sqlite.Statement{SQL: `UPDATE threads SET subagent_last_index=subagent_last_index+1 WHERE id=?`, Args: []any{draft.ParentThreadID}})
+			}
+			if draft.Remote {
+				stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO subagent_peers(thread_id,project_id) VALUES(?,?)`, Args: []any{id, draft.RemoteProjectID}})
+			}
+		}
 		if p.FolderID != "" {
 			posRows, err := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM folder_items WHERE folder_id = ?`, p.FolderID)
 			pos := 0
@@ -276,6 +296,15 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			return ErrNotFound
 		}
 		thr := scanThread(rows.Values[0])
+		if thr.Kind == protocol.ThreadKindSubagent && thr.CaptainID == "" && p.PermissionMode != nil && *p.PermissionMode != protocol.PermissionPlan {
+			rows, err := writer.Query(ctx, `SELECT 1 FROM subagent_states WHERE thread_id=? AND placement='shared'`, thr.ID)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) > 0 {
+				return fmt.Errorf("%w: shared subagents are read-only", ErrInvalidInput)
+			}
+		}
 		oldFolderID := thr.FolderID
 
 		if p.Title != nil {
@@ -593,7 +622,7 @@ func (s *Store) SetThreadArchived(ctx context.Context, id string, archived bool)
 		archAt = timeToInt64(now)
 	}
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET archived = ?, archived_at = ?, updated_at = ? WHERE id = ?`, Args: []any{boolToInt(archived), archAt, timeToInt64(now), id}},
+		archiveThreadProjection(id, archived, archAt, timeToInt64(now)),
 	})
 	if err != nil {
 		return protocol.Thread{}, err
@@ -660,7 +689,7 @@ func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (pro
 // DeleteThread permanently removes a thread and its cascading runs/messages/items.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM threads WHERE id = ?`, Args: []any{id}},
+		deleteThreadProjection(id),
 	})
 	if err != nil {
 		return err
@@ -683,10 +712,7 @@ func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived b
 	}
 	stmts := make([]sqlite.Statement, 0, len(ids))
 	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE threads SET archived = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{boolToInt(archived), archAt, timeToInt64(now), id},
-		})
+		stmts = append(stmts, archiveThreadProjection(id, archived, archAt, timeToInt64(now)))
 	}
 	results, err := s.WriteTx(ctx, stmts)
 	if err != nil {
@@ -706,10 +732,7 @@ func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, err
 	}
 	stmts := make([]sqlite.Statement, 0, len(ids))
 	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM threads WHERE id = ?`,
-			Args: []any{id},
-		})
+		stmts = append(stmts, deleteThreadProjection(id))
 	}
 	results, err := s.WriteTx(ctx, stmts)
 	if err != nil {
@@ -1532,7 +1555,8 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 		return err
 	}
 	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json FROM runs WHERE id = ?`, id)
+		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json,
+			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status FROM runs WHERE id = ?`, id)
 		if err != nil {
 			return err
 		}
@@ -1540,6 +1564,15 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			return ErrNotFound
 		}
 		threadID := asString(rows.Values[0][0])
+		managed := asBool(rows.Values[0][3])
+		if managed {
+			// A late provider callback after a stop or a replayed completion
+			// must never produce a new report for an already settled run.
+			switch protocol.RunStatus(asString(rows.Values[0][4])) {
+			case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
+				return nil
+			}
+		}
 		if providerSessionID == "" {
 			providerSessionID = asString(rows.Values[0][1])
 		}
@@ -1559,14 +1592,18 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			if status == protocol.RunStatusFailed {
 				thrStatus = protocol.ThreadStatusError
 			}
+			nowNS := nowUTC().UnixNano()
 			stmts = append(stmts, sqlite.Statement{
 				SQL: `UPDATE threads
 					SET status = CASE WHEN active_run_id = ? OR active_run_id = '' THEN ? ELSE status END,
 					    active_run_id = CASE WHEN active_run_id = ? THEN '' ELSE active_run_id END,
 					    updated_at = ?
 					WHERE id = ?`,
-				Args: []any{id, string(thrStatus), id, timeToInt64(nowUTC()), threadID},
+				Args: []any{id, string(thrStatus), id, nowNS, threadID},
 			})
+			if managed {
+				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
+			}
 		}
 
 		_, err = writer.Transaction(ctx, stmts)
@@ -1591,6 +1628,10 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 			Args: []any{string(protocol.RunStatusAborted), reason, nowNS},
 		},
 		{
+			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status='aborted' AND completed_at=?)`,
+			Args: []any{nowNS, nowNS},
+		},
+		{
 			SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE status = 'streaming' AND run_id IN (` + inactiveRuns + `)`,
 			Args: []any{nowNS},
 		},
@@ -1600,7 +1641,7 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 			Args: []any{string(protocol.TurnPhaseFailed), reason, nowNS, string(protocol.TurnPhaseForming), string(protocol.TurnPhaseRunning)},
 		},
 		{
-			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting')`,
+			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting') AND id NOT IN (SELECT thread_id FROM subagent_peers)`,
 			Args: []any{string(protocol.ThreadStatusIdle), nowNS},
 		},
 	})
@@ -2177,18 +2218,27 @@ func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem) (pro
 	}
 	item.UpdatedAt = now
 
-	touchedJSON, err := marshalOptionalJSON(item.TouchedPaths)
+	stmt, err := TurnItemProjection(item)
 	if err != nil {
 		return protocol.TurnItem{}, err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{stmt})
+	return item, err
+}
+
+// TurnItemProjection persists a fully initialized item in a larger transaction.
+func TurnItemProjection(item protocol.TurnItem) (sqlite.Statement, error) {
+	touchedJSON, err := marshalOptionalJSON(item.TouchedPaths)
+	if err != nil {
+		return sqlite.Statement{}, err
 	}
 	var metaJSON any
 	if len(item.Meta) > 0 && string(item.Meta) != "null" {
 		metaJSON = string(item.Meta)
 	}
 
-	_, err = s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL: `INSERT INTO turn_items (
+	return sqlite.Statement{
+		SQL: `INSERT INTO turn_items (
 				id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
 				title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code,
 				duration_ms, error, journal_offset, journal_length, meta_json, created_at, updated_at
@@ -2211,15 +2261,13 @@ func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem) (pro
 				journal_length = excluded.journal_length,
 				meta_json = excluded.meta_json,
 				updated_at = excluded.updated_at`,
-			Args: []any{
-				item.ID, item.ThreadID, item.RunID, item.MessageID, item.Ordinal, string(item.Kind), string(item.Phase),
-				item.ToolCallID, item.ToolName, item.Title, item.InputSummary, item.OutputPreview, touchedJSON,
-				item.SubThreadID, nullInt(item.ExitCode), item.DurationMs, item.Error, item.JournalOffset, item.JournalLength,
-				metaJSON, timeToInt64(item.CreatedAt), timeToInt64(item.UpdatedAt),
-			},
+		Args: []any{
+			item.ID, item.ThreadID, item.RunID, item.MessageID, item.Ordinal, string(item.Kind), string(item.Phase),
+			item.ToolCallID, item.ToolName, item.Title, item.InputSummary, item.OutputPreview, touchedJSON,
+			item.SubThreadID, nullInt(item.ExitCode), item.DurationMs, item.Error, item.JournalOffset, item.JournalLength,
+			metaJSON, timeToInt64(item.CreatedAt), timeToInt64(item.UpdatedAt),
 		},
-	})
-	return item, err
+	}, nil
 }
 
 // GetTurnItem retrieves a TurnItem by ID.
@@ -2891,6 +2939,11 @@ func scanThread(r []any) protocol.Thread {
 }
 
 func hydrateThreadConn(ctx context.Context, db *sqlite.DB, thr *protocol.Thread) error {
+	if thr.Kind == protocol.ThreadKindSubagent && thr.CaptainID == "" {
+		if err := hydrateSubagent(ctx, db, thr); err != nil {
+			return err
+		}
+	}
 	tagRows, err := db.Query(ctx, `SELECT tag_id FROM thread_tags WHERE thread_id = ? ORDER BY created_at ASC`, thr.ID)
 	if err != nil {
 		return err

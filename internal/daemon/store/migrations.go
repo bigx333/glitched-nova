@@ -952,6 +952,66 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 15,
+		Name:    "subagent_state_machine",
+		Statements: []string{
+			`ALTER TABLE threads ADD COLUMN subagent_report_turns INTEGER NOT NULL DEFAULT 0`,
+			// Never reuse a positional reference, even after deleting the last child.
+			`ALTER TABLE threads ADD COLUMN subagent_last_index INTEGER NOT NULL DEFAULT 0`,
+			`CREATE TABLE subagent_states (
+				thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+				parent_thread_id TEXT NOT NULL, path TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '',
+				placement TEXT NOT NULL DEFAULT '', shared_workspace_thread_id TEXT NOT NULL DEFAULT '',
+				stack_on_thread_id TEXT NOT NULL DEFAULT '', base_branch TEXT NOT NULL DEFAULT '',
+				started_at INTEGER, rest_state TEXT NOT NULL DEFAULT '', deferred_report_at INTEGER,
+				report_at INTEGER, report_run_id TEXT NOT NULL DEFAULT '', report_released_by_run_id TEXT NOT NULL DEFAULT '',
+				report_status TEXT NOT NULL DEFAULT '', report_error TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX idx_subagent_path ON subagent_states(parent_thread_id,path)`,
+			`CREATE INDEX idx_subagent_reports ON subagent_states(parent_thread_id,report_at)`,
+			// Pin repository identity at placement and retain publication metadata
+			// independently of PR autopilot, which need not be enabled.
+			`CREATE TABLE subagent_publications (
+				thread_id TEXT PRIMARY KEY REFERENCES subagent_states(thread_id) ON DELETE CASCADE,
+				repo_full_name TEXT NOT NULL, pushed_sha TEXT NOT NULL DEFAULT '', pull_request_json TEXT
+			)`,
+			// An outbound child keeps a local routing and acknowledgement record.
+			`CREATE TABLE subagent_peers (
+				thread_id TEXT PRIMARY KEY REFERENCES subagent_states(thread_id) ON DELETE CASCADE,
+				project_id TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 0,
+				summary_json TEXT NOT NULL DEFAULT '',snippet TEXT NOT NULL DEFAULT '',observed_at INTEGER
+			)`,
+			// Adopt existing trees rooted at regular threads. Bare rows created by
+			// older integrations after migration still use the legacy reactor.
+			`WITH RECURSIVE numbered AS (
+				SELECT t.id,t.parent_thread_id,t.created_at,t.updated_at,t.worktree_path,t.branch,
+				ROW_NUMBER() OVER (PARTITION BY t.parent_thread_id ORDER BY t.created_at,t.id) AS n
+				FROM threads t WHERE t.kind='subagent' AND t.captain_id IS NULL
+			), paths(id,path) AS (
+				SELECT n.id,CAST(n.n AS TEXT) FROM numbered n JOIN threads p ON p.id=n.parent_thread_id WHERE p.kind='thread' AND p.captain_id IS NULL
+				UNION ALL
+				SELECT n.id,paths.path||'.'||n.n FROM numbered n JOIN paths ON paths.id=n.parent_thread_id
+			)
+			INSERT INTO subagent_states(thread_id,parent_thread_id,path,placement,shared_workspace_thread_id,base_branch,started_at,rest_state,updated_at)
+			SELECT n.id,n.parent_thread_id,paths.path,CASE WHEN w.id IS NULL THEN 'shared' ELSE 'fresh' END,
+				CASE WHEN w.id IS NULL THEN n.parent_thread_id ELSE '' END,COALESCE(w.base_branch,''),n.created_at,
+				CASE WHEN (SELECT status FROM runs WHERE thread_id=n.id ORDER BY ordinal DESC LIMIT 1)='completed' THEN 'done' ELSE 'idle' END,n.updated_at
+			FROM numbered n JOIN paths ON paths.id=n.id LEFT JOIN worktrees w ON w.thread_id=n.id AND w.path=n.worktree_path`,
+			`INSERT OR IGNORE INTO subagent_publications(thread_id,repo_full_name)
+				SELECT s.thread_id, COALESCE((
+					SELECT pr.repo_full_name FROM project_repos pr
+					WHERE pr.project_id=t.project_id AND pr.repo_full_name<>'' AND w.repo_path IS NOT NULL AND pr.local_path=w.repo_path
+					ORDER BY pr.position ASC, pr.id ASC LIMIT 1
+				), '')
+				FROM subagent_states s JOIN threads t ON t.id=s.thread_id
+				LEFT JOIN worktrees w ON w.thread_id=t.id AND w.path=t.worktree_path
+				WHERE s.placement='fresh'`,
+			`UPDATE threads SET permission_mode='plan' WHERE id IN (SELECT thread_id FROM subagent_states WHERE placement='shared')`,
+			`UPDATE threads SET subagent_last_index=(SELECT count(*) FROM subagent_states WHERE parent_thread_id=threads.id)
+				WHERE id IN (SELECT parent_thread_id FROM subagent_states)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

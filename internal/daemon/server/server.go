@@ -196,8 +196,9 @@ type Server struct {
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
-	remoteDriveVolumes map[string]string
-	remoteArtifacts    map[string]string
+	remoteDriveVolumes   map[string]string
+	remoteArtifacts      map[string]string
+	remoteSubagentOwners map[string]string
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -252,7 +253,8 @@ type Server struct {
 	newbornCaptains   map[string]newbornCaptainWatch
 
 	// replyActionLocks serializes presses of one reply action.
-	replyActionLocks *orchestrator.KeyedLock
+	replyActionLocks  *orchestrator.KeyedLock
+	subagentPeerLocks *orchestrator.KeyedLock
 
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock
@@ -479,6 +481,7 @@ func New(cfg Config) (*Server, error) {
 		remoteReqs:               make(map[string]string),
 		remoteDriveVolumes:       make(map[string]string),
 		remoteArtifacts:          make(map[string]string),
+		remoteSubagentOwners:     make(map[string]string),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
@@ -491,6 +494,7 @@ func New(cfg Config) (*Server, error) {
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		replyActionLocks:         orchestrator.NewKeyedLock(),
+		subagentPeerLocks:        orchestrator.NewKeyedLock(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
@@ -806,6 +810,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
+	s.serveWG.Add(1)
+	go s.watchSubagentPeers(bgCtx)
 	_ = s.scheduler.Start(ctx)
 	s.autopilot.Start(bgCtx)
 

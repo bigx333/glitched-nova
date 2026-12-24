@@ -324,7 +324,7 @@ func TestReplyAction_PressSubagentReportsBackToParent(t *testing.T) {
 		t.Fatalf("ReplyActionPress: %v", err)
 	}
 	sub := res.Thread
-	if sub == nil || sub.Kind != protocol.ThreadKindSubagent || sub.ParentThreadID != src.ID {
+	if sub == nil || sub.Kind != protocol.ThreadKindSubagent || sub.ParentThreadID != src.ID || sub.Subagent == nil || sub.Subagent.Path != "1" || sub.Subagent.Placement != protocol.SubagentPlacementShared {
 		t.Fatalf("pressed thread = %+v, want subagent of %s", sub, src.ID)
 	}
 	if run, _ := f.srv.Engine().ActiveTurnContext(src.ID); run != srcRun {

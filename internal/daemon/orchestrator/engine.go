@@ -164,6 +164,9 @@ type Engine struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 
+	stopEpochsMu sync.Mutex
+	stopEpochs   map[string]uint64
+
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
 
@@ -244,6 +247,8 @@ type activeSession struct {
 	activeMessageID  string
 	activeTurnID     string
 	isolatedWorktree bool
+	managedSubagent  bool
+	runStopEpoch     uint64
 	settling         bool
 	turnOrdinal     int
 	assistantText    strings.Builder
@@ -375,6 +380,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		promptSugByThread:  make(map[string]*list.Element),
 		promptSugFallbacks: make(map[string]*promptSugFallback),
 	}
+	eng.AddOnThreadRunEnd(eng.subagentRunEnded)
 	eng.enqueueMessage = cfg.Store.EnqueueMessage
 	eng.enqueueMessageForRun = cfg.Store.EnqueueMessageForRun
 	eng.steerEnqueueBackoff = 50 * time.Millisecond
@@ -648,6 +654,13 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 			}
 		}
 	}
+	parents, err := e.store.RecoverSubagentReports(ctx)
+	if err != nil {
+		return report, err
+	}
+	for _, parent := range parents {
+		e.deliverSubagentReports(ctx, parent)
+	}
 	return report, nil
 }
 
@@ -889,6 +902,22 @@ type titleGenerateEffectPayload struct {
 	Prompt   string `json:"prompt"`
 }
 
+func (e *Engine) threadStopEpoch(threadID string) uint64 {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	return e.stopEpochs[threadID]
+}
+
+func (e *Engine) bumpThreadStopEpoch(threadID string) uint64 {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	if e.stopEpochs == nil {
+		e.stopEpochs = make(map[string]uint64)
+	}
+	e.stopEpochs[threadID]++
+	return e.stopEpochs[threadID]
+}
+
 // SendMessage validates, commits atomically via EventSink (with optional
 // commandID idempotence), and schedules either a fresh turn, an in-flight
 // steer, an interrupt-and-send, or a queued follow-up message.
@@ -906,6 +935,11 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+
+	return e.sendMessageWithExistingUserLocked(ctx, commandID, p, existingUserMsg)
+}
+
+func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
@@ -930,6 +964,14 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 		return protocol.MessageSendResult{}, err
 	}
 
+	if thread.Subagent != nil {
+		if thread.Subagent.Status == protocol.SubagentStatusDraft {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: start the draft with subagent.start", store.ErrInvalidInput)
+		}
+		if thread.Subagent.Placement == protocol.SubagentPlacementShared {
+			p.PermissionMode = protocol.PermissionPlan
+		}
+	}
 	// Resolve provider/model/effort/permission overrides cleanly.
 	prefs, _ := e.store.GetPreferences(ctx)
 	providerID := firstNonEmpty(p.ProviderID, thread.ProviderID, prefs.DefaultProviderID, e.defaultProviderID())
@@ -996,11 +1038,28 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 	}
 
 	if e.threadBusy(thread) {
+		// Managed subagents run atomic turns with durable reports, so busy
+		// input queues cleanly instead of steering in-flight or reopening a
+		// settled run across a provider follow-up window.
+		if thread.Subagent != nil && delivery != "interrupt" {
+			delivery = "queue"
+		}
 		switch delivery {
 		case "queue":
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
+			if thread.Subagent != nil {
+				e.bumpThreadStopEpoch(thread.ID)
+				if thread.ActiveRunID != "" {
+					// A cold-starting subagent run has no active session turn to settle;
+					// mark it interrupted before committing its replacement run.
+					now := e.nowFn()
+					if err := e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+						return protocol.MessageSendResult{}, err
+					}
+				}
+			}
 			// Fall through to start a fresh turn.
 		default: // "steer" or "auto"
 			// Steer if the live session's adapter can take this message; else queue cleanly.
@@ -1027,7 +1086,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 		return false
 	}
 	as.mu.Lock()
-	live := !as.closed && as.session != nil
+	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
 	if !live {
@@ -1070,6 +1129,9 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 		CommandType: "message.queue",
 		ThreadID:    thread.ID,
 		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL: `UPDATE threads SET subagent_report_turns=0 WHERE id=?`, Args: []any{thread.ID},
+			},
 			{
 				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
 				        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1160,8 +1222,8 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 				},
 			},
 			{
-				SQL: `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
-				Args:  []any{now.UnixNano(), now.UnixNano(), thread.ID},
+				SQL:  `UPDATE threads SET subagent_report_turns=0,last_message_at = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
 			},
 		},
 		Events: []store.EventInput{
@@ -1209,6 +1271,7 @@ func (e *Engine) startTurnLocked(
 	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
 	existingUserMsg *protocol.Message,
+	projections ...sqlite.Statement,
 ) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
@@ -1343,7 +1406,7 @@ func (e *Engine) startTurnLocked(
 		CommandID:   commandID,
 		CommandType: "message.send",
 		ThreadID:    thread.ID,
-		ProjectionStatements: []sqlite.Statement{
+		ProjectionStatements: append([]sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
@@ -1359,7 +1422,7 @@ func (e *Engine) startTurnLocked(
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
 				            provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
-				            settled = 0, disposition = 'open', snoozed_until = NULL,
+				            subagent_report_turns=0, settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
@@ -1368,7 +1431,7 @@ func (e *Engine) startTurnLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		},
+		}, projections...),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: msgHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
@@ -1411,9 +1474,11 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	e.ClearPromptSuggestion(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
-	if _, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
+	target, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
 		return err
 	}
+	e.cancelSubagentWake(p.ThreadID)
 	e.finishThreadFollowUp(p.ThreadID)
 
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
@@ -1424,7 +1489,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		Teardown: p.Teardown,
 	})
 
-	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
 		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now)},
@@ -1447,9 +1512,22 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
 
+	// Advance the stop epoch after stop actions while still holding threadLocks
+	// (LIFO before defer unlock) so any turn accepted before or during Stop
+	// cannot drain queued input after Stop returns.
+	defer e.bumpThreadStopEpoch(p.ThreadID)
+
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
 	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
+		// A cold start may have no session to emit an interrupted event.
+		if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+			return err
+		}
+		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
+	}
 	return nil
 }
 
@@ -1755,6 +1833,14 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
+	case "dismiss", "cancel", "deny", "rejected", "later":
+		e.scheduleSubagentWake(ctx, resolved.ThreadID)
+	default:
+		if resolved.Kind != protocol.RequestKindClarify {
+			e.scheduleSubagentWake(ctx, resolved.ThreadID)
+		}
+	}
 	return resolved, nil
 }
 
@@ -1785,6 +1871,9 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 			nextStatus = protocol.ThreadStatusWorking
 		}
 		_ = e.store.UpdateThreadRuntimeState(ctx, updated.ThreadID, nextStatus, thread.ActiveRunID, false)
+		if nextStatus == protocol.ThreadStatusIdle {
+			e.scheduleSubagentWake(ctx, updated.ThreadID)
+		}
 	}
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
@@ -2373,12 +2462,15 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if err != nil {
 		return err
 	}
+	if thread.Subagent != nil && thread.ActiveRunID != p.RunID {
+		return nil
+	}
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		return nil
 	}
 	adapter, err := e.registry.Get(p.ProviderID)
 	if err != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
+		e.failRunImmediately(ctx, thread, p.RunID, "", fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
 		return nil
 	}
 
@@ -2389,7 +2481,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, err.Error())
+		e.failRunImmediately(ctx, thread, p.RunID, "", err.Error())
 		return nil
 	}
 
@@ -2411,7 +2503,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		UpdatedAt: now,
 	}
 	if _, merr := e.store.CreateMessage(ctx, assistantMsg); merr != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, merr.Error())
+		e.failRunImmediately(ctx, thread, p.RunID, "", merr.Error())
 		return nil
 	}
 	turnID := uuid.NewString()
@@ -2454,6 +2546,14 @@ func (e *Engine) dispatchTurnToSession(
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
 	unlockThread := e.threadLocks.Lock(thread.ID)
+	if thread.Subagent != nil {
+		fresh, err := e.store.GetThread(ctx, thread.ID)
+		if err != nil || fresh.Archived || fresh.ActiveRunID != p.RunID {
+			unlockThread()
+			e.abortAssistantMessage(ctx, assistantMsgID)
+			return
+		}
+	}
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		unlockThread()
 		e.abortAssistantMessage(ctx, assistantMsgID)
@@ -2468,6 +2568,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeRunID = p.RunID
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
+	as.runStopEpoch = e.threadStopEpoch(thread.ID)
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
 	}
@@ -2578,7 +2679,7 @@ func (e *Engine) dispatchTurnToSession(
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
 				return
 			}
-			e.failRunImmediately(ctx, thread, p.RunID, startErr.Error())
+			e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, startErr.Error())
 			return
 		}
 		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
@@ -2604,7 +2705,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 	}
 	adapter, err := e.registry.Get(retry.payload.ProviderID)
 	if err != nil {
-		e.failRunImmediately(ctx, thread, retry.payload.RunID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
+		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
 		return
 	}
 	cwd := retry.payload.CwdOverride
@@ -2617,7 +2718,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 	}
 	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
 	if err != nil {
-		e.failRunImmediately(ctx, thread, retry.payload.RunID, err.Error())
+		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, err.Error())
 		return
 	}
 	e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, retry.payload, retry.assistantMsgID, retry.turnID, true)
@@ -3005,6 +3106,7 @@ func (e *Engine) ensureSession(
 		permissionMode:    perm,
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
+		managedSubagent:   thread.Subagent != nil,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
@@ -3793,7 +3895,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			// input that starts its own turn, and a failed one must not
 			// dispatch more input on its own.
 			if fu != nil && drain && (outcome == "settled" || outcome == "completed" || outcome == "") {
-				e.drainAfterProviderTurn(as)
+				e.drainAfterProviderTurn(as, fu.stopEpoch)
 			}
 			return
 		}
@@ -3813,6 +3915,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	turnID := as.activeTurnID
 	turnOrdinal := as.turnOrdinal
 	isolatedWorktree := as.isolatedWorktree
+	managedSubagent := as.managedSubagent
+	runStopEpoch := as.runStopEpoch
 	providerSessionID := as.providerSessionID
 	if isolatedWorktree {
 		providerSessionID = ""
@@ -4199,10 +4303,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 				}
 				e.hub.PublishDelta(runEndDelta)
 			})
-			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
-				thread = th
-			}
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, func() {
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, func() {
 				as.mu.Lock()
 				dequeued := fu.dequeued
 				as.mu.Unlock()
@@ -4229,14 +4330,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		return
 	}
-	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, nil)
+	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, nil)
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
 // idle-compaction check, and, with drain, draining the next queued message.
 // dequeued, if set, runs once that drain has taken the message, or right away
 // when there is no drain.
-func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, dequeued func()) {
+func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, runStopEpoch uint64, managedSubagent bool, dequeued func()) {
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -4246,7 +4347,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
-		e.drainNextQueued(as.threadID, thread.ProjectID, func(drained bool) {
+		e.drainNextQueued(as.threadID, thread.ProjectID, runID, runStopEpoch, managedSubagent, func(drained bool) {
 			if dequeued != nil {
 				dequeued()
 			}
@@ -4274,16 +4375,57 @@ func (e *Engine) runFinished() {
 // drainNextQueued dispatches the thread's next queued message, then calls
 // done, if set, reporting whether there was one. It dequeues under the thread
 // lock, so a send that saw the thread busy has written its queued row first
-// rather than landing after the drain with nothing left to drain it. It runs
+// rather than landing after the drain with nothing left to drain it. For
+// managed subagents it also verifies StopThread did not win since the run
+// started and commits the promoted turn under the same thread lock. It runs
 // on its own goroutine: callers include the session's event pump and holders
 // of the thread lock.
-func (e *Engine) drainNextQueued(threadID, projectID string, done func(drained bool)) {
+func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	go func() {
 		ctx := context.Background()
 		unlock := e.threadLocks.Lock(threadID)
 		var next *protocol.QueuedMessage
 		if !e.closed.Load() {
-			next, _ = e.store.DequeueNextMessage(ctx, threadID)
+			allow := true
+			if managedSubagent {
+				if e.threadStopEpoch(threadID) != runStopEpoch {
+					allow = false
+				} else if th, err := e.store.GetThread(ctx, threadID); err != nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+					allow = false
+				} else if afterRunID != "" {
+					if r, err := e.store.GetRun(ctx, afterRunID); err != nil || r.Status != protocol.RunStatusCompleted {
+						allow = false
+					}
+				}
+			}
+			if allow {
+				next, _ = e.store.DequeueNextMessage(ctx, threadID)
+			}
+		}
+		if next != nil && managedSubagent {
+			var attIDs []string
+			for _, a := range next.Attachments {
+				attIDs = append(attIDs, a.ID)
+			}
+			if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
+				_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			} else {
+				_, _ = e.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{
+					ThreadID:      threadID,
+					Text:          next.Text,
+					AttachmentIDs: attIDs,
+					Delivery:      "auto",
+				}, nil)
+			}
+			unlock()
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+				ProjectID: projectID,
+				ThreadID:  threadID,
+			})
+			if done != nil {
+				done(true)
+			}
+			return
 		}
 		unlock()
 		if next != nil {
@@ -4318,9 +4460,10 @@ func (e *Engine) drainNextQueued(threadID, projectID string, done func(drained b
 // drainAfterProviderTurn drains the queue after a provider-started turn ended
 // without opening a run: input queued while it held the thread would
 // otherwise wait for an unrelated turn.
-func (e *Engine) drainAfterProviderTurn(as *activeSession) {
+func (e *Engine) drainAfterProviderTurn(as *activeSession, runStopEpoch uint64) {
 	as.mu.Lock()
 	closed := as.closed
+	managedSubagent := as.managedSubagent
 	as.mu.Unlock()
 	if closed || e.closed.Load() {
 		return
@@ -4329,7 +4472,7 @@ func (e *Engine) drainAfterProviderTurn(as *activeSession) {
 	if err != nil {
 		return
 	}
-	e.drainNextQueued(as.threadID, thread.ProjectID, nil)
+	e.drainNextQueued(as.threadID, thread.ProjectID, "", runStopEpoch, managedSubagent, nil)
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
@@ -4847,7 +4990,7 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 	return created.ID, errText, protocol.HintInsert
 }
 
-func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, errMsg string) {
+func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
 	now := e.nowFn()
 	if e.vault != nil && errMsg != "" {
 		if redactVals := e.vault.RedactValues(thread.ID); len(redactVals) > 0 {
@@ -4855,8 +4998,24 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 		}
 	}
 
-	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
-	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
+	if thread.Subagent != nil {
+		unlock := e.threadLocks.Lock(thread.ID)
+		fresh, err := e.store.GetThread(ctx, thread.ID)
+		if err != nil || fresh.Archived || fresh.ActiveRunID != runID {
+			unlock()
+			if assistantMsgID != "" {
+				e.abortAssistantMessage(ctx, assistantMsgID)
+			}
+			return
+		}
+		thread = fresh
+		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
+		unlock()
+	} else {
+		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
+	}
 	e.syncKeepAwake()
 
 	errMsgID, errText, hintOp := e.ensureRunErrorMessage(ctx, thread.ID, thread.ModelID, runID, errMsg, now)
@@ -5402,6 +5561,16 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 }
 
 func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
+	isSubagent := thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == ""
+	isCrew := thread.CaptainID != "" && thread.CaptainID != thread.ID
+	isCaptain := thread.Kind == protocol.ThreadKindCaptain
+	subDepth := 0
+	if thread.Subagent != nil {
+		subDepth = protocol.SubagentDepth(thread.Subagent.Path)
+	}
+	canSpawnSubagents := !isCrew && !isCaptain &&
+		(thread.Kind == "" || thread.Kind == protocol.ThreadKindThread || (isSubagent && subDepth < protocol.MaxSubagentDepth))
+
 	var b strings.Builder
 	b.WriteString("## Glitched Nova Workspace & Built-in MCP Tools\n")
 	b.WriteString("You are running inside Glitched Nova")
@@ -5417,8 +5586,14 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	}
 	b.WriteString(" with the built-in `nova` MCP server connected.\n")
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
-	b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
+	if !isSubagent {
+		b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
+	}
+	if isSubagent || isCrew {
+		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch). Child/crew threads cannot call `request_credentials` directly — report needed secret names upward so your parent or Captain can request them; when secrets are already provisioned, Claude Code exports them via `CLAUDE_ENV_FILE` and other shells source `NOVA_SECRETS_ENV`.\n")
+	} else {
+		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
+	}
 	if thread.ID != "" && !isolated {
 		fmt.Fprintf(&b, "- Save verification screenshots and recordings in `%s/` for automatic capture. Use `artifact_save` for other files, `artifact_list` to inspect captures, and `artifact_attach_pr` to link them.\n", filepath.ToSlash(store.ArtifactDirectory(thread.ID)))
 	}
@@ -5426,10 +5601,22 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `issue_list`, `issue_create`, `issue_update`, `issue_comment`, `pr_list`, `pr_overview`, `pr_checks`, `pr_comments`, `pr_comment`, `automation_list`, `automation_create` (defaults `enabled: false` for human approval), `automation_update`, `automation_trigger`.\n")
-	b.WriteString("- **Threads, Subagents, & Wait:** `subagent_list`, `subagent_create` (optional `host_id` to run on a remote machine or sandbox), `subagent_stop`, `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`, `provider_capabilities`.\n")
-	b.WriteString("- **Reply Actions:** Use `reply_actions` (`actions: [{ label, prompt, target: \"thread\" | \"subagent\", model?, cwd? }]`) to attach 1 to 4 concrete, self-contained next-step buttons to your reply when helpful. Pick `target: \"subagent\"` when the result should come back to this conversation so you can carry on with it. Pick `target: \"thread\"` when it is an independent piece of work the user may want to follow on its own. Write each `prompt` as a complete, self-contained brief; nothing runs until the user clicks a button. Call `reply_actions` before you write the reply text that places them, then put each returned `[Label](action:<id>)` link inline on the bullet or line it belongs to (for example `- Pebble sent a replacement link. [Fill in the form](action:<id>)`). Buttons you do not place inline still render below the reply.\n")
+	if canSpawnSubagents {
+		b.WriteString("- **Subagents:** Delegate parallel or context-heavy work to child subagents (up to 12 active per thread, max depth 3); do small lookups yourself. Every brief must be self-contained — a subagent does not see this conversation or earlier tool output. Use `subagent_draft` (pass `ref` to revise) then `subagent_start` to stage work, or `subagent_create` with `prompt` to launch in one call. Choose `placement`: `shared` runs read-only on your working tree (including uncommitted changes) for exploring/auditing; `fresh` creates an isolated git worktree and branch for code edits (keep parallel `fresh` writers on disjoint files, or pass `stack_on` with a sibling's pushed branch when changes build on each other). Route optionally with `host_id`, `provider_id`, `model_id`, and `effort`. Address children by path (`1`, `1.2`, `Subagent 1.2`) or ID with `subagent_list`, `subagent_read`, `subagent_message` (only when at rest — never while working), `subagent_stop` (stopped runs do not report), and `subagent_diff` (review `fresh` edits before shipping; `subagent_open_pr` requires full daemon authorization). Never poll or `wait` on subagents — completion reports arrive automatically once a subagent and its descendants settle.\n")
+	}
+	b.WriteString("- **Threads & Wait:** `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`, `provider_capabilities`.\n")
+	if !isSubagent {
+		b.WriteString("- **Reply Actions:** Use `reply_actions` (`actions: [{ label, prompt, target: \"thread\" | \"subagent\", model?, cwd? }]`) to attach 1 to 4 concrete, self-contained next-step buttons to your reply when helpful. Pick `target: \"subagent\"` when the result should come back to this conversation so you can carry on with it. Pick `target: \"thread\"` when it is an independent piece of work the user may want to follow on its own. Write each `prompt` as a complete, self-contained brief; nothing runs until the user clicks a button. Call `reply_actions` before you write the reply text that places them, then put each returned `[Label](action:<id>)` link inline on the bullet or line it belongs to (for example `- Pebble sent a replacement link. [Fill in the form](action:<id>)`). Buttons you do not place inline still render below the reply.\n")
+	}
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
-	b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_create` or `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+	switch {
+	case isCaptain:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+	case canSpawnSubagents:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_draft` or `subagent_create` to delegate work across machines or cloud/Docker sandboxes).")
+	default:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`.")
+	}
 	return b.String()
 }
 
@@ -5488,7 +5675,9 @@ func (e *Engine) formatSystemPrompt(
 		}
 	}
 
-	if thread.Kind == protocol.ThreadKindCaptain {
+	if thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == "" {
+		parts = append(parts, formatSubagentRolePrompt(thread))
+	} else if thread.Kind == protocol.ThreadKindCaptain {
 		parts = append(parts, formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {

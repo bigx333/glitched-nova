@@ -1961,7 +1961,7 @@ func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
 	})
 }
 
-const maxSidebarSubagentDepth = 3
+const maxSidebarSubagentDepth = protocol.MaxSubagentDepth
 
 // renderSubagentRow renders a subagent as a compact row indented under its
 // parent thread's row, with a connector rule and its live status, recursing
@@ -1983,9 +1983,18 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 	if isSelected {
 		titleColor = p.Text
 	}
-	// A subagent that stopped working is done: show the settled check.
 	glyph := sub
-	if glyph.Status == protocol.ThreadStatusIdle && glyph.ActiveRunID == "" {
+	metadata := ""
+	height := float32(26)
+	if a := sub.Subagent; a != nil {
+		height = 40
+		glyph.Settled = a.Status == protocol.SubagentStatusDone
+		metadata = a.Path + " · " + string(a.Status)
+		if a.Placement != "" {
+			metadata += " · " + string(a.Placement)
+		}
+	} else if glyph.Status == protocol.ThreadStatusIdle && glyph.ActiveRunID == "" {
+		// Legacy Crew rows do not carry a lifecycle summary.
 		glyph.Settled = true
 	}
 
@@ -2005,14 +2014,19 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 				).
 				Label(title).
 				OnClick(func() { st.OpenOrFocusThread(subID) })
-			theme.StyleListRow(row, p, theme.ListRowSpec{Height: 26, Selected: isSelected})
+			theme.StyleListRow(row, p, theme.ListRowSpec{Height: height, Selected: isSelected})
 			if needsAttention {
 				row.Tooltip(st.AttentionTooltip(sub))
 			}
 			row.Children(func() {
 				ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(p.Hairline), style.NoShrink(true))
 				sidebarStatusGlyph(glyph, needsAttention)
-				theme.Label(theme.Small, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+					theme.Label(theme.Small, title, titleColor).Style(style.Width(style.Fill), style.SingleLine(true))
+					if metadata != "" {
+						theme.Label(theme.Caption, metadata, p.TextMuted).Style(style.Width(style.Fill), style.SingleLine(true))
+					}
+				})
 			})
 		})
 

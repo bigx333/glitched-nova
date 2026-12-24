@@ -37,4 +37,14 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 	if !composerCanSteer(st, cs, th.ID) {
 		t.Fatal("running thread: the running provider steers, regardless of the composer pick")
 	}
+
+	// Managed subagents always queue busy input on the daemon, so the composer must match.
+	st.Threads[0].Kind = protocol.ThreadKindSubagent
+	st.Threads[0].Subagent = &protocol.SubagentSummary{Path: "1", Status: protocol.SubagentStatusWorking}
+	if composerCanSteer(st, cs, th.ID) {
+		t.Fatal("managed subagent: composer must not offer Steer")
+	}
+	if got := busyDeliveryFor(st, cs, th.ID); got != "queue" {
+		t.Fatalf("managed subagent busyDeliveryFor = %q, want queue", got)
+	}
 }

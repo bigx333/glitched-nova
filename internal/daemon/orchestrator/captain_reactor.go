@@ -49,6 +49,8 @@ type CrewCompletionSummary struct {
 // AgentNotificationParams describes a structured inter-agent or crew-completion
 // notification delivered to a target thread (typically a Captain).
 type AgentNotificationParams struct {
+	// Set only by the engine. Read and consume the durable batch under the target lock.
+	subagentWake   bool
 	TargetThreadID string                  `json:"targetThreadId"`
 	FromThreadID   string                  `json:"fromThreadId,omitempty"`
 	FromTitle      string                  `json:"fromTitle,omitempty"`
@@ -121,6 +123,39 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 		return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s is archived", store.ErrInvalidInput, target.ID)
 	}
 
+	var projections []sqlite.Statement
+	if target.Subagent != nil && target.Subagent.Status == protocol.SubagentStatusDraft {
+		return AgentNotificationResult{}, fmt.Errorf("%w: start the draft first", store.ErrInvalidInput)
+	}
+	if params.subagentWake {
+		if target.ActiveRunID != "" || e.threadBusy(target) || target.Status == protocol.ThreadStatusWaiting {
+			return AgentNotificationResult{}, nil
+		}
+		reports, err := e.store.PendingSubagentReports(ctx, target.ID)
+		if err != nil || len(reports) == 0 {
+			return AgentNotificationResult{}, err
+		}
+		items := make([]CrewCompletionSummary, 0, len(reports))
+		for _, report := range reports {
+			child, err := e.store.GetThread(ctx, report.ThreadID)
+			if err != nil {
+				return AgentNotificationResult{}, err
+			}
+			if child.Subagent == nil || child.Archived || child.ParentThreadID != target.ID {
+				return AgentNotificationResult{}, store.ErrNotFound
+			}
+			summary := e.buildCrewCompletionSummary(ctx, child, report.ReportRunID, report.ReportStatus, report.ReportError)
+			if report.Snippet != "" {
+				summary.Summary = report.Snippet
+			}
+			if child.Subagent.Path != "" {
+				summary.Title = protocol.SubagentLabel(child.Subagent.Path) + " · " + summary.Title
+			}
+			items = append(items, summary)
+		}
+		params = buildCrewBatchNotificationParams(target.ID, false, items)
+		projections = store.SubagentWakeProjections(target.ID, reports, e.nowFn())
+	}
 	now := e.nowFn()
 	fromTitle := strings.TrimSpace(params.FromTitle)
 	fromID := strings.TrimSpace(params.FromThreadID)
@@ -198,6 +233,12 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
 	if e.threadBusy(target) {
+		if len(projections) > 0 {
+			return AgentNotificationResult{}, nil
+		}
+		if target.Subagent != nil && delivery != "interrupt" {
+			delivery = "queue"
+		}
 		switch delivery {
 		case "queue":
 			saved, serr := e.persistNotificationTurnItem(ctx, target, item)
@@ -222,7 +263,18 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			return AgentNotificationResult{Item: saved}, nil
 
 		case "interrupt":
-			e.stopActiveSessionLocked(ctx, target.ID, false)
+			if target.Subagent != nil {
+				e.interruptAndAwaitSettleLocked(ctx, target.ID)
+				e.bumpThreadStopEpoch(target.ID)
+				if target.ActiveRunID != "" {
+					now := e.nowFn()
+					if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+						return AgentNotificationResult{}, err
+					}
+				}
+			} else {
+				e.stopActiveSessionLocked(ctx, target.ID, false)
+			}
 			// Fall through to start a fresh notification turn.
 
 		default: // "auto"
@@ -251,6 +303,20 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 
 	runID := uuid.NewString()
 	item.RunID = runID
+	if len(projections) > 0 {
+		card, err := store.TurnItemProjection(item)
+		if err != nil {
+			return AgentNotificationResult{}, err
+		}
+		// SQLite rolls the card, acknowledgements and budget back together if
+		// either run creation or outbox insertion fails.
+		result, err := e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, nil, providerID, modelID, effort, speed, permMode, true, append(projections, card)...)
+		if err != nil {
+			return AgentNotificationResult{}, err
+		}
+		e.publishNotificationTurnItem(ctx, target, item)
+		return AgentNotificationResult{Item: item, Result: result}, nil
+	}
 	saved, serr := e.persistNotificationTurnItem(ctx, target, item)
 	if serr != nil {
 		return AgentNotificationResult{}, serr
@@ -287,6 +353,10 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 	unlock := e.threadLocks.Lock(threadID)
 	defer unlock()
 
+	return e.sendWithoutUserMessageLocked(ctx, threadID, wakePrompt, attachmentIDs, delivery, queueMode)
+}
+
+func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string) (protocol.MessageSendResult, error) {
 	e.preemptIdleCompaction(threadID)
 	e.NotifyThreadChanged(threadID)
 
@@ -300,6 +370,9 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
 	if e.threadBusy(target) {
+		if target.Subagent != nil && delivery != "interrupt" {
+			delivery = "queue"
+		}
 		switch delivery {
 		case "queue":
 			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
@@ -307,6 +380,15 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, target.ID)
+			if target.Subagent != nil {
+				e.bumpThreadStopEpoch(target.ID)
+				if target.ActiveRunID != "" {
+					now := e.nowFn()
+					if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+						return protocol.MessageSendResult{}, err
+					}
+				}
+			}
 		default:
 			if e.canSteer(target.ID, attachmentIDs) {
 				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
@@ -324,6 +406,11 @@ func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protoco
 	if err != nil {
 		return protocol.TurnItem{}, err
 	}
+	e.publishNotificationTurnItem(ctx, target, saved)
+	return saved, nil
+}
+
+func (e *Engine) publishNotificationTurnItem(ctx context.Context, target protocol.Thread, saved protocol.TurnItem) {
 	e.markItemInterleaved(target.ID, saved.RunID, saved.CreatedAt)
 	now := e.nowFn()
 	e.hub.PublishDelta(protocol.DeltaEvent{
@@ -347,7 +434,6 @@ func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protoco
 		ThreadID:  target.ID,
 		RunID:     saved.RunID,
 	})
-	return saved, nil
 }
 
 func (e *Engine) resolveThreadExecutionConfigLocked(
@@ -363,6 +449,9 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 	}
 	speed := thread.Speed
 	permMode := thread.PermissionMode
+	if thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared {
+		permMode = protocol.PermissionPlan
+	}
 	if permMode == "" {
 		permMode = prefs.DefaultPermissions
 	}
@@ -670,6 +759,7 @@ type CaptainReactorConfig struct {
 }
 
 type captainPendingBatch struct {
+	durable       bool
 	captainID     string
 	isCaptainWake bool
 	items         []CrewCompletionSummary
@@ -831,6 +921,9 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		return
 	}
 
+	if crew.Subagent != nil {
+		return
+	} // Managed completions are read from SQLite.
 	parent, isCaptainWake, ok := r.resolveCaptainThread(ctx, crew)
 	if !ok {
 		return
@@ -859,7 +952,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	}
 	r.mu.Unlock()
 
-	summary := r.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
+	summary := r.engine.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
 	r.enqueueForCaptain(parent.ID, isCaptainWake, summary)
 }
 
@@ -897,7 +990,7 @@ func (r *CaptainReactor) recordNotifiedRunLocked(runID string) {
 	r.notifiedOrder = append(r.notifiedOrder, runID)
 }
 
-func (r *CaptainReactor) buildCrewCompletionSummary(
+func (r *Engine) buildCrewCompletionSummary(
 	ctx context.Context,
 	crew protocol.Thread,
 	runID string,
@@ -925,7 +1018,7 @@ func (r *CaptainReactor) buildCrewCompletionSummary(
 	}
 }
 
-func (r *CaptainReactor) latestAssistantSnippet(ctx context.Context, threadID, runID string, maxChars int) string {
+func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID, runID string, maxChars int) string {
 	res, err := r.store.ListMessages(ctx, protocol.MessageListParams{
 		ThreadID: threadID,
 		Limit:    25,
@@ -982,9 +1075,11 @@ func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatc
 		r.mu.Unlock()
 		return
 	}
-	if r.pending[parentID] == batch {
-		delete(r.pending, parentID)
+	if r.pending[parentID] != batch {
+		r.mu.Unlock()
+		return
 	}
+	delete(r.pending, parentID)
 	isCaptainWake := batch.isCaptainWake
 	items := append([]CrewCompletionSummary(nil), batch.items...)
 	r.inflight++
@@ -999,11 +1094,15 @@ func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatc
 		r.mu.Unlock()
 	}()
 
-	if len(items) == 0 || r.engine == nil || r.engine.closed.Load() {
+	if r.engine == nil || r.engine.closed.Load() {
 		return
 	}
 
 	ctx := context.Background()
+	if batch.durable {
+		r.engine.deliverSubagentReports(ctx, batch.captainID)
+		return
+	}
 	// Re-verify the parent thread still exists and was not archived during coalescing.
 	parent, err := r.store.GetThread(ctx, parentID)
 	if err != nil || parent.Archived || parent.ArchivedAt != nil {
@@ -1129,7 +1228,7 @@ func formatSubagentWakePrompt(items []CrewCompletionSummary) string {
 		fmt.Fprintf(&b, "%d subagent threads finished their runs:\n", len(items))
 	}
 	writeCompletionItemDetails(&b, "Subagent", items)
-	b.WriteString("\nReview the subagent result and decide next steps.")
+	b.WriteString("\nReview the report (use `subagent_read` for full history or `subagent_diff` to inspect `fresh` worktree changes), send follow-up revisions with `subagent_message` if needed, or integrate and report the result.")
 	return b.String()
 }
 

@@ -1426,6 +1426,9 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 	}
 
 	captainID := s.currentCaptainID(current)
+	if captainID == "" && kind == protocol.ThreadKindSubagent {
+		return s.subagentHandler("create")(ctx, raw)
+	}
 	projectID := s.effectiveProjectID(firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID))
 	if projectID == "" {
 		projectID = current.ProjectID

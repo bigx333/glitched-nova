@@ -1148,11 +1148,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					for i := range remote.Threads {
 						remote.Threads[i].HostID = h.ID
 						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
-						if remote.Threads[i].ID != "" {
-							seen[remote.Threads[i].ID] = struct{}{}
+						if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
+							remote.Total--
+							continue
 						}
+						seen[remote.Threads[i].ID] = struct{}{}
+						res.Threads = append(res.Threads, remote.Threads[i])
 					}
-					res.Threads = append(res.Threads, remote.Threads...)
 					res.Total += remote.Total
 				}
 			}
@@ -1188,6 +1190,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, p, &remote); err != nil {
 				return nil, err
+			}
+			if remote.Subagent != nil {
+				if local, err := s.store.GetSubagentState(ctx, p.ID); err == nil {
+					remote.Subagent.ReportAt = local.ReportAt
+				}
 			}
 			remote.HostID = hostID
 			s.rememberRemoteThreadInfo(remote, hostID)
@@ -1233,6 +1240,33 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, cerr
 			}
 			p.PermissionMode = normMode
+		}
+		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
+			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
+			if err == nil && parent.CaptainID == "" {
+				p.WorktreePath = strings.TrimSpace(p.WorktreePath)
+				if p.WorktreePath != "" {
+					if s.isRemoteHost(p.HostID) {
+						if isAgent {
+							return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
+						}
+						p.WorktreePath = ""
+					} else if isAgent {
+						canonPath, verr := s.validateAgentWorktreePath(ctx, p.WorktreePath, parentWorktreePath)
+						if verr != nil {
+							return nil, verr
+						}
+						p.WorktreePath = canonPath
+					} else {
+						wtPath, verr := validateExistingWorktreeDir(p.WorktreePath)
+						if verr != nil {
+							return nil, verr
+						}
+						p.WorktreePath = wtPath
+					}
+				}
+				return s.createManagedSubagent(ctx, p)
+			}
 		}
 		targetHost := ""
 		if s.isRemoteHost(p.HostID) {
@@ -1470,6 +1504,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
+		}
+		if existing.Subagent != nil && workspaceChangeRequested {
+			return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "managed subagent placement is fixed", false)
 		}
 		if isAgent && p.PermissionMode != nil {
 			if strings.TrimSpace(string(*p.PermissionMode)) == "" {
@@ -1737,6 +1774,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				s.forgetRemoteCaptainChildren(hostID, p.ID)
 			}
 			s.forgetRemoteThread(p.ID)
+			if shadow, err := s.store.GetThread(ctx, p.ID); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
+				if err := s.store.DeleteThread(ctx, p.ID); err != nil {
+					return nil, err
+				}
+				s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
+			}
 			if (isEphemeralSandbox || (isSandboxHost && isCaptain)) && s.remainingIndependentThreadsOnHost(ctx, hostID, p.ID) == 0 {
 				s.teardownSandboxHost(ctx, host)
 				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
@@ -1749,11 +1792,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		s.untrackNewbornCaptain(p.ID)
 		th, _ := s.store.GetThread(ctx, p.ID)
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+		if err := s.cleanupSubagents(ctx, th, true); err != nil {
+			return nil, err
+		}
 		s.engine.ClearPromptSuggestion(p.ID)
 		s.engine.CleanupThreadMCPConfig(p.ID)
 		s.engine.DeleteThreadSecrets(p.ID)
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
 			return nil, err
+		}
+		if th.Subagent != nil {
+			s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
 		}
 		s.cleanupThreadVisualFiles(p.ID)
 		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
@@ -1776,16 +1825,34 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			remote.HostID = hostID
 			s.rememberRemoteThreadInfo(remote, hostID)
+			if shadow, err := s.store.GetThread(ctx, p.ID); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
+				if _, err := s.store.SetThreadArchived(ctx, p.ID, p.Value); err != nil {
+					return nil, err
+				}
+				s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
+			}
 			if p.Value {
 				s.maybeStopIdleEphemeralSandbox(ctx, hostID)
 			}
 			return remote, nil
+		}
+		if p.Value {
+			target, err := s.store.GetThread(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.cleanupSubagents(ctx, target, false); err != nil {
+				return nil, err
+			}
 		}
 		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
 		if err != nil {
 			return nil, err
 		}
 		if p.Value {
+			if th.Subagent != nil {
+				s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
+			}
 			s.engine.ClearPromptSuggestion(th.ID)
 		}
 		s.engine.NotifyThreadChanged(th.ID)
@@ -2148,7 +2215,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSend, p)
+			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSend, p, true)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2176,7 +2243,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSteer, p)
+			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSteer, p, true)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2189,7 +2256,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageEdit, p)
+			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageEdit, p, true)
 		}
 		return s.engine.EditMessage(ctx, req.CommandID, p)
 
@@ -2202,7 +2269,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageRetry, p)
+			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageRetry, p, true)
 		}
 		return s.engine.RetryMessage(ctx, req.CommandID, p)
 
