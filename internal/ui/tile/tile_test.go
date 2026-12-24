@@ -456,9 +456,14 @@ func TestTileMenusAndTrailingControls(t *testing.T) {
 	if err := tt.Click("Shell"); err != nil {
 		t.Fatalf("click Shell menu item failed: %v", err)
 	}
+	// Chat's "+" opens tools in the side panel, never in Chat's own strip.
 	mainLeaf := st.LayoutForThread(tid).Root.FindNode("main")
-	if mainLeaf == nil || len(mainLeaf.Tabs) != 2 {
-		t.Fatalf("expected Shell tab added to main leaf, got %+v", mainLeaf)
+	if mainLeaf == nil || len(mainLeaf.Tabs) != 1 {
+		t.Fatalf("expected Chat alone in main leaf, got %+v", mainLeaf)
+	}
+	side := st.LayoutForThread(tid).Root.FindNode("side")
+	if side == nil || side.ActiveTab().Kind != state.PaneShell {
+		t.Fatalf("expected Shell tab active in side leaf, got %+v", side)
 	}
 
 	// Right-click Overview tab and choose "Split Right" from the popover menu.
@@ -553,6 +558,44 @@ func TestTileActiveOverflowTabScrollsIntoView(t *testing.T) {
 	for _, tab := range side.Tabs {
 		if tab.ID == tabID {
 			t.Fatalf("expected tab %q to be closed after clicking its close button", tabID)
+		}
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestTileSidePanelToggleKeepsChat(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-side"
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, nil)
+	}, 1200, 700)
+	tt.Frame()
+
+	if _, ok := tt.Find("Close pane"); ok {
+		t.Fatal("the side panel offers Close, want Hide")
+	}
+	hide, _ := tt.Find("Hide side panel")
+
+	for range 2 {
+		if err := tt.Click("Hide side panel"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("Chat") || tt.HasText("Overview") {
+			t.Fatalf("hidden panel: texts=%q", tt.Texts())
+		}
+		if show, ok := tt.Find("Show side panel"); !ok || show != hide {
+			t.Fatalf("show button at %v, want where hide was, %v", show, hide)
+		}
+		if err := tt.Click("Show side panel"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		chat, ok1 := tt.Find("Chat")
+		overview, ok2 := tt.Find("Overview")
+		if !ok1 || !ok2 || chat.X >= overview.X {
+			t.Fatalf("want Chat left of Overview, got %v %v", chat, overview)
 		}
 	}
 	assertReactiveClean(t, tt)

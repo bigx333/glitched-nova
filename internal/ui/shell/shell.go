@@ -176,8 +176,10 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 
 			renderMainPanel(st, routes, sidebarOpen.Get)
 
-			ui.Show(sidebarOpen.Get, func() {
-				dragging := ui.NewSignal(false)
+			// The rail outlives a sidebar dragged shut until the pointer lets
+			// go, so the same drag can pull it back open.
+			dragging := ui.NewSignal(false)
+			ui.Show(func() bool { return sidebarOpen.Get() || dragging.Get() }, func() {
 				hovered := ui.NewSignal(false)
 				var startX, startWidth float32
 
@@ -194,10 +196,11 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 					_ = dragging.Get()
 					_ = hovered.Get()
 					_ = pal.Get()
+					_ = sidebarOpen.Get()
 					rail.Repaint()
 				})
 				rail.Draw(func(pt *ui.Painter, r ui.Rect) {
-					if !dragging.Peek() && !hovered.Peek() {
+					if !sidebarOpen.Peek() || (!dragging.Peek() && !hovered.Peek()) {
 						return
 					}
 					pt.Fill(ui.Rect{

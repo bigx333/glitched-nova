@@ -39,6 +39,15 @@ func TestThreadRoutePrunesClosedPaneTabs(t *testing.T) {
 		t.Fatal("expected the shell's find bar open before closing its tab")
 	}
 
+	// Hiding the side panel closes nothing in it.
+	c.Post(func() { st.ToggleRightPane(tid) })
+	tt.Frame()
+	if !paneMgr.ShellFindOpen(tid, shellID) {
+		t.Fatal("hiding the side panel dropped its shell")
+	}
+	c.Post(func() { st.ToggleRightPane(tid) })
+	tt.Frame()
+
 	c.Post(func() { st.ClosePaneTab(tid, "side", shellID) })
 	tt.Frame()
 	if paneMgr.ShellFindOpen(tid, shellID) {
