@@ -21,11 +21,6 @@ const (
 	boatLocalOAuthFlowTimeout  = 10 * time.Minute
 )
 
-// boatLocalOAuthListener runs an ephemeral local loopback HTTP server on the
-// desktop machine so the browser OAuth callback always lands locally, even when
-// Nova is connected to a remote novad hub. On callback it forwards the one-time
-// code + state to the active hub via sandbox.oauthComplete so the hub exchanges
-// and stores the OAuth tokens in its own SecretStore.
 type backendCallPinner interface {
 	PinCall() func(context.Context, string, any, any) error
 }
@@ -89,13 +84,16 @@ func prepareBoatDesktopOAuthStart(
 	return mode, email, redirectURI, listener, nil
 }
 
+// boatLocalOAuthListener runs an ephemeral local loopback HTTP server on the
+// desktop machine so the browser OAuth callback always lands locally, even when
+// Nova is connected to a remote novad hub. On callback it forwards the one-time
+// code + state to the active hub via sandbox.oauthComplete so the hub exchanges
+// and stores the OAuth tokens in its own SecretStore.
 type boatLocalOAuthListener struct {
 	mu      sync.Mutex
 	srv     *http.Server
 	cancel  context.CancelFunc
 	handled bool
-	epoch   uint64
-	flowID  uint64
 }
 
 func (l *boatLocalOAuthListener) stop() {
@@ -138,7 +136,7 @@ func startBoatLocalOAuthListener(
 	}
 
 	flowCtx, cancel := context.WithTimeout(context.Background(), boatLocalOAuthFlowTimeout)
-	l := &boatLocalOAuthListener{cancel: cancel, epoch: startEpoch, flowID: flowID}
+	l := &boatLocalOAuthListener{cancel: cancel}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(boatLocalOAuthCallbackPath, func(w http.ResponseWriter, r *http.Request) {
@@ -201,10 +199,7 @@ func startBoatLocalOAuthListener(
 				if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
 					return
 				}
-				ss.BoatOAuthBusy.Set(false)
-				ss.boatOAuthEpochValid = false
-				ss.boatOAuthPinnedCall = nil
-				ss.BoatOAuthAuthURL.Set("")
+				ss.endBoatSignIn(callErr.Error())
 				st.PushToast(state.ToastError, "Boat sign-in failed", callErr.Error())
 			})
 			return
@@ -222,10 +217,7 @@ func startBoatLocalOAuthListener(
 			if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
 				return
 			}
-			ss.BoatOAuthBusy.Set(false)
-			ss.boatOAuthEpochValid = false
-			ss.boatOAuthPinnedCall = nil
-			ss.BoatOAuthAuthURL.Set("")
+			ss.endBoatSignIn("")
 			hint := ident
 			if res.Login != "" && res.Email != "" {
 				hint = fmt.Sprintf("%s (%s)", res.Login, res.Email)

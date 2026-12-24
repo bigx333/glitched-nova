@@ -807,7 +807,7 @@ func (m *BoatOAuthManager) pollClaimFlow(cancelCtx context.Context, ttl time.Dur
 		}
 	}()
 
-	const expireMsg = "Boat sign-in code expired. Click Sign in with Boat to get a fresh code."
+	const expireMsg = "Boat sign-in code expired. Get a new code to try again."
 	interval := flow.pollInterval
 	if interval <= 0 {
 		interval = defaultClaimPollInterval

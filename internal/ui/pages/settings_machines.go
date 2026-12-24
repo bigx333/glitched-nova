@@ -34,7 +34,7 @@ func defaultSandboxProviderMeta(id protocol.SandboxProviderID) protocol.SandboxP
 		return protocol.SandboxProviderInfo{
 			ID:          protocol.SandboxProviderBoat,
 			Name:        "boat.dev",
-			Description: "Full-root Ubuntu cloud VMs with Boat OAuth sign-in, persistent snapshots, fork, desktop & browser streams, and warm stop/resume.",
+			Description: "Run Ubuntu sandboxes in the cloud with your boat.dev account.",
 			DocsURL:     "https://docs.boat.dev",
 			Available:   true,
 			Capabilities: protocol.SandboxCapabilities{
@@ -199,71 +199,18 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q func() 
 		ss.HostTestResults = make(map[string]protocol.HostTestResult)
 	}
 
+	// A hub change can unmount Settings before the data watcher runs.
+	ui.OnCleanup(func() {
+		if ss.boatOAuthEpoch != st.HubEpoch() {
+			ss.syncBoatSignIn(st)
+		}
+	})
+
 	// Honor quick-navigation shortcut from Home ("+ New boat.dev sandbox…"), hub-switch cleanup, and initial fetches outside view body.
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainNav, state.DomainData, state.DomainConnection)
 	}, func(_, _ uint64) {
-		if ss.boatOAuthEpochValid && ss.boatOAuthEpoch != st.HubEpoch() {
-			ss.boatOAuthFlowID++
-			if ss.boatOAuthLocalListener != nil {
-				ss.boatOAuthLocalListener.stop()
-				ss.boatOAuthLocalListener = nil
-			}
-			ss.boatOAuthEpochValid = false
-			ss.boatOAuthServerFlowID = 0
-			ss.boatOAuthPinnedCall = nil
-			ss.BoatOAuthAuthURL.Set("")
-			ss.BoatOAuthUserCode.Set("")
-			ss.BoatOAuthStatusErr.Set("")
-			ss.BoatOAuthBusy.Set(false)
-		} else if ss.boatOAuthLocalListener != nil && ss.boatOAuthLocalListener.epoch != st.HubEpoch() {
-			ss.boatOAuthFlowID++
-			ss.boatOAuthLocalListener.stop()
-			ss.boatOAuthLocalListener = nil
-			ss.boatOAuthServerFlowID = 0
-			ss.boatOAuthPinnedCall = nil
-			ss.BoatOAuthAuthURL.Set("")
-			ss.BoatOAuthUserCode.Set("")
-			ss.BoatOAuthStatusErr.Set("")
-			ss.BoatOAuthBusy.Set(false)
-		}
-		if ss.BoatOAuthUserCode.Peek() != "" {
-			var boatProv *protocol.SandboxProviderInfo
-			for i := range st.SandboxProviders {
-				if st.SandboxProviders[i].ID == protocol.SandboxProviderBoat {
-					boatProv = &st.SandboxProviders[i]
-					break
-				}
-			}
-			if boatProv != nil && boatProv.Credentials.Configured {
-				ss.boatOAuthEpochValid = false
-				ss.boatOAuthServerFlowID = 0
-				ss.boatOAuthPinnedCall = nil
-				ss.BoatOAuthUserCode.Set("")
-				ss.BoatOAuthAuthURL.Set("")
-				ss.BoatOAuthStatusErr.Set("")
-				ss.BoatOAuthBusy.Set(false)
-				ident := nonEmpty(boatProv.Credentials.MaskedHint, nonEmpty(boatProv.Credentials.AccountEmail, boatProv.Credentials.AccountLogin))
-				st.PushToast(state.ToastSuccess, "Connected to boat.dev", ident)
-			} else if boatProv != nil && ss.boatOAuthServerFlowID != 0 && boatProv.Credentials.OAuthFlowID > ss.boatOAuthServerFlowID {
-				ss.boatOAuthEpochValid = false
-				ss.boatOAuthServerFlowID = 0
-				ss.boatOAuthPinnedCall = nil
-				ss.BoatOAuthUserCode.Set("")
-				ss.BoatOAuthAuthURL.Set("")
-				ss.BoatOAuthStatusErr.Set("A newer Boat sign-in replaced this code. Click Sign in with Boat if you still need to connect.")
-				ss.BoatOAuthBusy.Set(false)
-			} else if boatProv != nil && !boatProv.Credentials.OAuthPending && boatProv.Credentials.OAuthError != "" &&
-				(ss.boatOAuthServerFlowID == 0 || boatProv.Credentials.OAuthFlowID == ss.boatOAuthServerFlowID) {
-				ss.boatOAuthEpochValid = false
-				ss.boatOAuthServerFlowID = 0
-				ss.boatOAuthPinnedCall = nil
-				ss.BoatOAuthUserCode.Set("")
-				ss.BoatOAuthAuthURL.Set("")
-				ss.BoatOAuthStatusErr.Set(boatProv.Credentials.OAuthError)
-				ss.BoatOAuthBusy.Set(false)
-			}
-		}
+		ss.syncBoatSignIn(st)
 		if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteSettings && tab.Route.Section == "devices" && tab.Route.SubPath == "new-sandbox-boat" {
 			ss.ShowNewSandbox.Set(true)
 			ss.NewSandboxProviderIdx.Set(0)
@@ -420,7 +367,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 		return true
 	})
 
-	setGroupTitle("Sandbox providers (BYOA/K)", nil)
+	setGroupTitle("Sandbox providers", nil)
 	setCard("set-sb-providers-card", func() {
 		ui.For(providers.Get, func(sp protocol.SandboxProviderInfo) protocol.SandboxProviderID { return sp.ID }, func(sp protocol.SandboxProviderInfo) {
 			pid := sp.ID
@@ -445,7 +392,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 				return matchesQuery(query, dispName, string(pid), prov.Description, "sandbox byok api key provider")
 			}
 
-			ui.Column().Key("sb-prov-wrap-" + string(pid)).
+			ui.Column().Key("sb-prov-wrap-"+string(pid)).
 				Style(
 					style.Width(style.Fill),
 					style.Background(func() style.Color {
@@ -456,6 +403,10 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 					}),
 				).
 				Children(func() {
+					if pid == protocol.SandboxProviderBoat {
+						ss.renderBoatProvider(st, func() protocol.SandboxCredentialStatus { return curProv().Credentials }, pal)
+						return
+					}
 					ui.Row().Key("sb-prov-row-"+string(pid)).
 						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space16)).
 						Children(func() {
@@ -464,9 +415,6 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 									prov := curProv()
 									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 										theme.BodyStrong.Apply(ui.Text(dispName)).Style(style.TextColor(style.Palette.Text))
-										if prov.ID == protocol.SandboxProviderBoat {
-											theme.TonalChip(theme.ToneAccent, "Featured")
-										}
 										if prov.Credentials.Configured {
 											theme.TonalChip(theme.ToneSuccess, "Configured")
 										} else if prov.Credentials.Revoked {
@@ -512,421 +460,16 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 						})
 
 					ui.Show(expanded, func() {
-						c := ui.Current()
 						draft := ss.draftForSandboxProvider(pid, curProv().Credentials.BaseURL)
 						ui.Column().Key("sb-prov-form-"+string(pid)).
 							Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16, theme.Space16, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 							Children(func() {
-								if pid == protocol.SandboxProviderBoat {
-									isBoatConnected := func() bool {
-										prov := curProv()
-										return prov.Credentials.Configured && prov.Credentials.AuthMethod == "oauth"
-									}
-									ui.Column().Key("sb-boat-oauth-box").
-										Style(style.Width(style.Fill), style.Gap(theme.Space8)).
-										Children(func() {
-											ui.Dynamic(func() {
-												prov := curProv()
-												oauthConnected := prov.Credentials.Configured && prov.Credentials.AuthMethod == "oauth"
-												oauthBusy := ss.BoatOAuthBusy.Get()
-												pendingCode := ss.BoatOAuthUserCode.Get()
-
-												ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
-													ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(theme.Space4)).Children(func() {
-														theme.BodyStrong.Apply(ui.Text("Boat.dev account")).Style(style.TextColor(style.Palette.Text))
-														subText := "Enter your boat.dev email, sign in via your browser, and enter the 6-digit agent code. Works on local and remote hubs with no OAuth app setup."
-														if oauthConnected {
-															ident := nonEmpty(prov.Credentials.AccountEmail, nonEmpty(prov.Credentials.AccountLogin, prov.Credentials.MaskedHint))
-															if ident != "" {
-																subText = "Connected as " + ident + " on active hub. Boat bills your account directly."
-															} else {
-																subText = "Connected via Boat on active hub. Boat bills your account directly."
-															}
-														} else if prov.Credentials.Revoked {
-															subText = "Boat disconnected Nova from your account. Sign in again to resume sandboxes."
-														}
-														theme.Small.Apply(ui.Text(subText)).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-													})
-
-													if oauthConnected {
-														ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-															setButton("sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
-																var status protocol.SandboxCredentialStatus
-																extra := map[string]string{}
-																if org := strings.TrimSpace(draft.Org.Peek()); org != "" {
-																	extra["org"] = org
-																}
-																runRPC(st, func(ctx context.Context) error {
-																	return st.Backend.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
-																		ProviderID: pid,
-																		BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
-																		Extra:      extra,
-																	}, &status)
-																}, func(err error) {
-																	if err != nil {
-																		st.PushToast(state.ToastError, dispName+" test failed", err.Error())
-																		return
-																	}
-																	updateSandboxProviderCredStatus(st, pid, status)
-																	ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-																	st.Touch(state.DomainData)
-																	if status.Valid != nil && !*status.Valid {
-																		st.PushToast(state.ToastError, dispName+" session invalid", nonEmpty(status.Error, "Validation failed"))
-																	} else {
-																		st.PushToast(state.ToastSuccess, dispName+" connected", nonEmpty(status.MaskedHint, "Boat session verified"))
-																	}
-																})
-															}).Label("Test " + dispName)
-
-															setButton("sb-boat-oauth-disconnect", "xmark", "Disconnect Boat", true, func() {
-																if ss.BoatOAuthBusy.Peek() {
-																	return
-																}
-																if ss.boatOAuthLocalListener != nil {
-																	ss.boatOAuthLocalListener.stop()
-																	ss.boatOAuthLocalListener = nil
-																}
-																ss.boatOAuthFlowID++
-																flowID := ss.boatOAuthFlowID
-																startEpoch := st.HubEpoch()
-																ss.boatOAuthEpoch = startEpoch
-																ss.boatOAuthEpochValid = true
-																pinnedCall := pinBackendCall(st.Backend)
-																ss.boatOAuthPinnedCall = pinnedCall
-																ss.BoatOAuthBusy.Set(true)
-																runRPC(st, func(ctx context.Context) error {
-																	return pinnedCall(ctx, protocol.MethodSandboxOAuthDisconnect, protocol.SandboxOAuthDisconnectParams{
-																		ProviderID: protocol.SandboxProviderBoat,
-																	}, nil)
-																}, func(err error) {
-																	if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
-																		return
-																	}
-																	ss.BoatOAuthBusy.Set(false)
-																	ss.boatOAuthEpochValid = false
-																	ss.boatOAuthPinnedCall = nil
-																	if err != nil {
-																		ss.BoatOAuthStatusErr.Set(err.Error())
-																		st.PushToast(state.ToastError, "Disconnect failed", err.Error())
-																		return
-																	}
-																	ss.BoatOAuthAuthURL.Set("")
-																	ss.BoatOAuthUserCode.Set("")
-																	ss.BoatOAuthStatusErr.Set("")
-																	updateSandboxProviderCredStatus(st, protocol.SandboxProviderBoat, protocol.SandboxCredentialStatus{Configured: false, Source: "none"})
-																	ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-																	st.Touch(state.DomainData)
-																	st.PushToast(state.ToastInfo, "Boat disconnected", "Boat tokens revoked")
-																})
-															}).Label("Disconnect Boat")
-														})
-													} else {
-														signLbl := "Sign in with Boat"
-														if oauthBusy {
-															signLbl = "Starting…"
-														} else if prov.Credentials.Revoked {
-															signLbl = "Connect again"
-														} else if pendingCode != "" {
-															signLbl = "New code"
-														}
-														setPrimaryButton("sb-boat-oauth-start", "person.badge.key", signLbl, func() {
-															if ss.BoatOAuthBusy.Peek() {
-																return
-															}
-															explicitClientID := strings.TrimSpace(ss.BoatOAuthClientID.Peek())
-															email := strings.TrimSpace(ss.BoatOAuthEmail.Peek())
-															accountEmail := strings.TrimSpace(prov.Credentials.AccountEmail)
-															baseURL := strings.TrimSpace(draft.BaseURL.Peek())
-															org := strings.TrimSpace(draft.Org.Peek())
-															bindLocal := st.Window() != nil
-
-															ss.boatOAuthFlowID++
-															flowID := ss.boatOAuthFlowID
-															startEpoch := st.HubEpoch()
-															ss.boatOAuthEpoch = startEpoch
-															ss.boatOAuthEpochValid = true
-															ss.boatOAuthServerFlowID = 0
-															pinnedCall := pinBackendCall(st.Backend)
-															ss.boatOAuthPinnedCall = pinnedCall
-															ss.BoatOAuthBusy.Set(true)
-															ss.BoatOAuthUserCode.Set("")
-															ss.BoatOAuthAuthURL.Set("")
-															ss.BoatOAuthStatusErr.Set("")
-															if ss.boatOAuthLocalListener != nil {
-																ss.boatOAuthLocalListener.stop()
-																ss.boatOAuthLocalListener = nil
-															}
-
-															var (
-																res           protocol.SandboxOAuthStatusResult
-																resolvedEmail string
-																startedLn     *boatLocalOAuthListener
-															)
-															runRPC(st, func(ctx context.Context) error {
-																var mode, redirectURI string
-																var perr error
-																mode, resolvedEmail, redirectURI, startedLn, perr = prepareBoatDesktopOAuthStart(
-																	ctx, st, ss, startEpoch, flowID, pinnedCall,
-																	explicitClientID, email, accountEmail, bindLocal,
-																)
-																if perr != nil {
-																	return perr
-																}
-																err := pinnedCall(ctx, protocol.MethodSandboxOAuthStart, protocol.SandboxOAuthStartParams{
-																	ProviderID:  protocol.SandboxProviderBoat,
-																	Mode:        mode,
-																	Email:       resolvedEmail,
-																	ClientID:    explicitClientID,
-																	BaseURL:     baseURL,
-																	Org:         org,
-																	RedirectURI: redirectURI,
-																}, &res)
-																if err != nil && startedLn != nil {
-																	startedLn.stop()
-																	startedLn = nil
-																}
-																return err
-															}, func(err error) {
-																if st.HubEpoch() != startEpoch || ss.boatOAuthFlowID != flowID {
-																	if startedLn != nil {
-																		startedLn.stop()
-																	}
-																	if ss.boatOAuthLocalListener != nil && ss.boatOAuthLocalListener.flowID == flowID {
-																		ss.boatOAuthLocalListener.stop()
-																		ss.boatOAuthLocalListener = nil
-																	}
-																	if ss.boatOAuthFlowID == flowID {
-																		ss.BoatOAuthBusy.Set(false)
-																		ss.boatOAuthEpochValid = false
-																		ss.boatOAuthPinnedCall = nil
-																		ss.BoatOAuthAuthURL.Set("")
-																		ss.BoatOAuthUserCode.Set("")
-																	}
-																	return
-																}
-																ss.BoatOAuthBusy.Set(false)
-																if err != nil {
-																	if startedLn != nil {
-																		startedLn.stop()
-																	}
-																	if ss.boatOAuthLocalListener != nil && ss.boatOAuthLocalListener.flowID == flowID {
-																		ss.boatOAuthLocalListener.stop()
-																		ss.boatOAuthLocalListener = nil
-																	}
-																	ss.boatOAuthEpochValid = false
-																	ss.boatOAuthPinnedCall = nil
-																	ss.BoatOAuthStatusErr.Set(err.Error())
-																	st.PushToast(state.ToastError, "Boat sign-in unavailable", err.Error())
-																	return
-																}
-																if startedLn != nil {
-																	ss.boatOAuthLocalListener = startedLn
-																}
-																if resolvedEmail != "" && strings.TrimSpace(ss.BoatOAuthEmail.Peek()) == "" {
-																	ss.BoatOAuthEmail.Set(resolvedEmail)
-																}
-																// Match terminal provider updates to the server flow ID returned by oauthStart
-																// so a stale OAuthError from an earlier attempt never suppresses this code.
-																for i := range st.SandboxProviders {
-																	if st.SandboxProviders[i].ID == protocol.SandboxProviderBoat {
-																		cred := st.SandboxProviders[i].Credentials
-																		if cred.Configured {
-																			ss.boatOAuthEpochValid = false
-																			ss.boatOAuthServerFlowID = 0
-																			ss.boatOAuthPinnedCall = nil
-																			return
-																		}
-																		if res.FlowID != 0 && cred.OAuthFlowID > res.FlowID {
-																			ss.boatOAuthEpochValid = false
-																			ss.boatOAuthServerFlowID = 0
-																			ss.boatOAuthPinnedCall = nil
-																			ss.BoatOAuthStatusErr.Set("A newer Boat sign-in replaced this code. Click Sign in with Boat if you still need to connect.")
-																			return
-																		}
-																		if !cred.OAuthPending && cred.OAuthError != "" &&
-																			(res.FlowID == 0 || cred.OAuthFlowID == res.FlowID) {
-																			ss.boatOAuthEpochValid = false
-																			ss.boatOAuthServerFlowID = 0
-																			ss.boatOAuthPinnedCall = nil
-																			ss.BoatOAuthStatusErr.Set(cred.OAuthError)
-																			return
-																		}
-																		break
-																	}
-																}
-																ss.boatOAuthServerFlowID = res.FlowID
-																authURL := nonEmpty(res.VerificationURI, res.AuthURL)
-																if res.UserCode != "" {
-																	ss.BoatOAuthUserCode.Set(res.UserCode)
-																	ss.BoatOAuthAuthURL.Set(authURL)
-																	if authURL != "" {
-																		c.OpenURL(authURL)
-																	}
-																	st.PushToast(state.ToastInfo, "Continue in browser", "Sign in to boat.dev, then enter agent code "+formatBoatUserCode(res.UserCode))
-																	return
-																}
-																if authURL != "" {
-																	ss.BoatOAuthAuthURL.Set(authURL)
-																	c.OpenURL(authURL)
-																	st.PushToast(state.ToastInfo, "Continue in browser", "Finish signing in to boat.dev in your browser")
-																}
-															})
-														}).Label("Sign in with Boat")
-													}
-												})
-											})
-
-											// Keep the email input mounted outside volatile ui.Dynamic blocks so
-											// typing never loses focus when background daemon events arrive.
-											ui.Show(func() bool { return !isBoatConnected() }, func() {
-												ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
-													setField(ss.BoatOAuthEmail).
-														Placeholder("Boat.dev email (you@example.com)").
-														Key("sb-boat-oauth-email").
-														Label("Boat.dev email").
-														Style(style.Grow(1))
-												})
-											})
-
-											ui.Dynamic(func() {
-												if isBoatConnected() {
-													return
-												}
-												pendingURL := ss.BoatOAuthAuthURL.Get()
-												pendingCode := ss.BoatOAuthUserCode.Get()
-												statusErr := ss.BoatOAuthStatusErr.Get()
-
-												if pendingCode != "" {
-													formattedCode := formatBoatUserCode(pendingCode)
-													ui.Column().Key("sb-boat-claim-pending").
-														Style(
-															style.Width(style.Fill),
-															style.Padding(theme.Space12),
-															style.Radius(theme.CardRadius),
-															style.Background(func() style.Color { return pal.Get().Surface }),
-															style.BorderWidth(theme.HairlineWidth),
-															style.BorderColor(func() style.Color { return pal.Get().Border }),
-															style.Gap(theme.Space8),
-														).
-														Children(func() {
-															ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
-																theme.Body.Apply(ui.Text("1. Sign in to boat.dev in your browser (GitHub, Google, or email).")).
-																	Style(style.TextColor(style.Palette.Text))
-																if pendingURL != "" {
-																	setButton("sb-boat-oauth-reopen", "arrow.up.right.square", "Open sign-in page", false, func() {
-																		c.OpenURL(pendingURL)
-																	})
-																}
-															})
-															ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
-																ui.Column().Style(style.Gap(theme.Space2)).Children(func() {
-																	theme.Small.Apply(ui.Text("2. Once signed in, enter this agent code on the Boat claim page:")).
-																		Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-																	theme.Heading.Apply(ui.Text(formattedCode)).
-																		Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneAccent).Ink }), style.Font("monospace"))
-																})
-																setButton("sb-boat-copy-code", "doc.on.doc", "Copy code", false, func() {
-																	c.Clipboard().SetText(pendingCode)
-																	st.PushToast(state.ToastInfo, "Agent code copied", formattedCode)
-																}).Label("Copy Boat code")
-															})
-															ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
-																ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-																	theme.Activity(14, true)
-																	theme.Small.Apply(ui.Text("Waiting for approval on boat.dev…")).
-																		Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-																})
-																setButton("sb-boat-cancel-claim", "xmark", "Cancel", false, func() {
-																	cancelCall := ss.boatOAuthPinnedCall
-																	ss.boatOAuthFlowID++
-																	ss.boatOAuthEpochValid = false
-																	ss.boatOAuthServerFlowID = 0
-																	ss.boatOAuthPinnedCall = nil
-																	ss.BoatOAuthBusy.Set(false)
-																	ss.BoatOAuthUserCode.Set("")
-																	ss.BoatOAuthAuthURL.Set("")
-																	ss.BoatOAuthStatusErr.Set("")
-																	if cancelCall == nil {
-																		return
-																	}
-																	runRPC(st, func(ctx context.Context) error {
-																		return cancelCall(ctx, protocol.MethodSandboxOAuthDisconnect, protocol.SandboxOAuthDisconnectParams{
-																			ProviderID: protocol.SandboxProviderBoat,
-																		}, nil)
-																	}, nil)
-																}).Label("Cancel Boat sign-in")
-															})
-														})
-												} else if pendingURL != "" {
-													ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
-														theme.Small.Apply(ui.Text("Waiting for browser sign-in to complete…")).
-															Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-														setButton("sb-boat-oauth-reopen", "arrow.up.right.square", "Open sign-in link", false, func() {
-															c.OpenURL(pendingURL)
-														})
-													})
-												}
-
-												if statusErr != "" {
-													theme.Small.Apply(ui.Text(statusErr)).
-														Style(style.TextColor(func() style.Color { return pal.Get().Danger }))
-												}
-											})
-
-											ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-												setField(draft.Org).
-													Placeholder("Organization wallet (optional)").
-													Key("sb-org-"+string(pid)).
-													Label(dispName+" organization").
-													Style(style.Width(180))
-												setField(draft.BaseURL).
-													Placeholder("Custom base URL (optional)").
-													Key("sb-url-"+string(pid)).
-													Label(dispName+" base URL").
-													Style(style.Grow(1), style.MinWidth(180))
-												ui.Show(func() bool { return !isBoatConnected() }, func() {
-													setField(ss.BoatOAuthClientID).
-														Placeholder("OAuth Client ID (optional)").
-														Key("sb-boat-oauth-client-id").
-														Label("Boat OAuth Client ID").
-														Style(style.Width(200))
-												})
-												setButton("sb-save-opts-"+string(pid), "checkmark", "Save", false, func() {
-													var status protocol.SandboxCredentialStatus
-													extra := map[string]string{}
-													if org := strings.TrimSpace(draft.Org.Peek()); org != "" {
-														extra["org"] = org
-													}
-													if cid := strings.TrimSpace(ss.BoatOAuthClientID.Peek()); cid != "" {
-														extra["oauth_client_id"] = cid
-													}
-													runRPC(st, func(ctx context.Context) error {
-														return st.Backend.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
-															ProviderID: pid,
-															BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
-															Extra:      extra,
-														}, &status)
-													}, func(err error) {
-														if err != nil {
-															st.PushToast(state.ToastError, "Save failed", err.Error())
-															return
-														}
-														updateSandboxProviderCredStatus(st, pid, status)
-														ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-														st.Touch(state.DomainData)
-														st.PushToast(state.ToastSuccess, "Boat settings saved", dispName)
-													})
-												}).Label("Save " + dispName + " settings")
-											})
-										})
-									return
-								}
 								if sp.Capabilities.RequiresAPIKey {
 									setField(draft.APIKey).
 										Password(true).
 										Placeholder("API key (stored in 0600 secrets file)").
-										Key("sb-key-"+string(pid)).
-										Label(dispName+" API key").
+										Key("sb-key-" + string(pid)).
+										Label(dispName + " API key").
 										Style(style.Width(style.Fill))
 								}
 								ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
@@ -937,8 +480,8 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 										}
 										setField(draft.BaseURL).
 											Placeholder(urlPH).
-											Key("sb-url-"+string(pid)).
-											Label(dispName+" base URL").
+											Key("sb-url-" + string(pid)).
+											Label(dispName + " base URL").
 											Style(style.Grow(1))
 									}
 								})
@@ -1745,12 +1288,4 @@ func sanitizeSnapshotName(name string) string {
 		out = out[:40]
 	}
 	return out
-}
-
-func formatBoatUserCode(code string) string {
-	c := strings.TrimSpace(code)
-	if len(c) == 6 {
-		return c[:3] + " " + c[3:]
-	}
-	return c
 }
