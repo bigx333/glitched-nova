@@ -26,7 +26,7 @@ func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (a
 		return nil, fmt.Errorf("%w: parentThreadId is required", store.ErrInvalidInput)
 	}
 	if host := s.resolveThreadHost(ctx, addr.ParentThreadID); host != "" {
-		return s.hosts.ProxyRPC(ctx, host, req.Method, req.Params)
+		return s.proxyRemoteSubagentRPC(ctx, addr.ParentThreadID, host, req.Method, req.Params)
 	}
 	parent, err := s.engine.SubagentParent(ctx, addr.ParentThreadID)
 	if err != nil {
@@ -163,16 +163,19 @@ func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (a
 	return nil, store.ErrInvalidInput
 }
 
-func (s *Server) subagentPRDetail(ctx context.Context, repoPath string, number int) (protocol.PullRequest, error) {
+func (s *Server) subagentPRDetail(ctx context.Context, repoPath string, number int, repo string) (protocol.PullRequest, error) {
 	if s.pulls == nil {
 		return protocol.PullRequest{}, fmt.Errorf("%w: pull request client unavailable", store.ErrInvalidInput)
 	}
-	return s.pulls.Detail(ctx, repoPath, number)
+	return s.pulls.DetailForRepo(ctx, repoPath, number, repo)
 }
 
 // Route legacy thread.create callers and reply actions through the same
 // lifecycle. A title alone leaves a draft, as with subagent_create.
 func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	if s.isRemoteHost(p.HostID) && len(p.AttachmentIDs) > 0 {
+		return protocol.Thread{}, fmt.Errorf("%w: initial attachments are not supported for remote subagents", store.ErrInvalidInput)
+	}
 	draft := protocol.SubagentDraftParams{ParentThreadID: p.ParentThreadID, Title: firstString(p.Title, "Subagent"), Prompt: p.InitialPrompt,
 		HostID: p.HostID, ProjectID: p.ProjectID, ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, PermissionMode: p.PermissionMode}
 	result, err := s.engine.DraftSubagent(ctx, draft)

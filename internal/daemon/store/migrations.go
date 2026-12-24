@@ -1001,8 +1001,8 @@ var schemaMigrations = []Migration{
 			`INSERT OR IGNORE INTO subagent_publications(thread_id,repo_full_name)
 				SELECT s.thread_id, COALESCE((
 					SELECT pr.repo_full_name FROM project_repos pr
-					WHERE pr.project_id=t.project_id AND pr.repo_full_name<>''
-					ORDER BY CASE WHEN w.repo_path IS NOT NULL AND pr.local_path=w.repo_path THEN 0 ELSE 1 END, pr.position ASC, pr.id ASC LIMIT 1
+					WHERE pr.project_id=t.project_id AND pr.repo_full_name<>'' AND w.repo_path IS NOT NULL AND pr.local_path=w.repo_path
+					ORDER BY pr.position ASC, pr.id ASC LIMIT 1
 				), '')
 				FROM subagent_states s JOIN threads t ON t.id=s.thread_id
 				LEFT JOIN worktrees w ON w.thread_id=t.id AND w.path=t.worktree_path

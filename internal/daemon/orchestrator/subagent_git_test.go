@@ -74,8 +74,11 @@ exec git "$@"
 		}
 		return protocol.PullRequest{ID: "org/repo#42", Number: 42, State: prState, RepoFullName: "org/repo", HeadBranch: p.HeadBranch, BaseBranch: p.BaseBranch}, nil
 	}
-	detail := func(_ context.Context, _ string, num int) (protocol.PullRequest, error) {
-		return protocol.PullRequest{ID: "org/repo#42", Number: num, State: prState, RepoFullName: "org/repo", HeadBranch: child.Branch, BaseBranch: "main"}, nil
+	detail := func(_ context.Context, _ string, num int, repoFull string) (protocol.PullRequest, error) {
+		if repoFull != "org/repo" {
+			t.Fatalf("detail repo = %q, want org/repo", repoFull)
+		}
+		return protocol.PullRequest{ID: "org/repo#42", Number: num, State: prState, RepoFullName: repoFull, HeadBranch: child.Branch, BaseBranch: "main"}, nil
 	}
 	write := func(name string) {
 		t.Helper()

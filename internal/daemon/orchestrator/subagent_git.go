@@ -23,6 +23,7 @@ func (e *Engine) placeFreshSubagent(ctx context.Context, parent protocol.Thread,
 	}
 	d.RepoFullName = ident.RepoFullName
 	base := strings.TrimSpace(p.BaseBranch)
+	var ref string
 	if p.StackOn != "" {
 		if base != "" {
 			return nil, fmt.Errorf("%w: choose stackOn or baseBranch", store.ErrInvalidInput)
@@ -47,6 +48,7 @@ func (e *Engine) placeFreshSubagent(ctx context.Context, parent protocol.Thread,
 			}
 		}
 		d.StackOnThreadID = sibling.ID
+		ref = sha
 	} else if base == "" {
 		if parent.Subagent != nil {
 			base = parent.Subagent.BaseBranch
@@ -70,11 +72,13 @@ func (e *Engine) placeFreshSubagent(ctx context.Context, parent protocol.Thread,
 	if _, err := e.git.RunText(ctx, repo, git.PriorityInteractive, nil, "check-ref-format", "refs/heads/"+base); err != nil {
 		return nil, fmt.Errorf("invalid base branch: %w", err)
 	}
-	ref := "refs/remotes/origin/" + base
-	if _, err := e.git.ResolveRev(ctx, repo, ref); err != nil {
-		ref = "refs/heads/" + base
+	if ref == "" {
+		ref = "refs/remotes/origin/" + base
 		if _, err := e.git.ResolveRev(ctx, repo, ref); err != nil {
-			return nil, fmt.Errorf("base branch %q is unavailable", base)
+			ref = "refs/heads/" + base
+			if _, err := e.git.ResolveRev(ctx, repo, ref); err != nil {
+				return nil, fmt.Errorf("base branch %q is unavailable", base)
+			}
 		}
 	}
 	d.BaseBranch = base
@@ -155,7 +159,7 @@ func (e *Engine) SubagentDiff(ctx context.Context, p protocol.SubagentDiffParams
 }
 
 type SubagentPRCreator func(context.Context, protocol.PRCreateParams) (protocol.PullRequest, error)
-type SubagentPRDetailer func(context.Context, string, int) (protocol.PullRequest, error)
+type SubagentPRDetailer func(context.Context, string, int, string) (protocol.PullRequest, error)
 
 // OpenSubagentPR is reachable only through the full-scope RPC. All paths,
 // refs and the repository identity are derived from the owned placement.
@@ -254,7 +258,7 @@ func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRPa
 		if detail == nil {
 			return pr, errors.New("cannot refresh linked pull request")
 		}
-		live, derr := detail(ctx, wt.Path, existing.Number)
+		live, derr := detail(ctx, wt.Path, existing.Number, d.RepoFullName)
 		if derr != nil {
 			return pr, fmt.Errorf("refresh linked PR #%d: %w", existing.Number, derr)
 		}

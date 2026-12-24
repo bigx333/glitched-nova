@@ -4094,7 +4094,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			thread = updated
 		}
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
+	if fu != nil {
+		_ = e.store.UpdateRunStatusHoldSubagentReport(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
+	} else {
+		_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
+	}
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 	if !superseded {
 		_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
@@ -4240,6 +4244,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	if fu != nil {
 		finish := func(drain bool) {
 			ctx := context.Background()
+			_ = e.store.FinalizeHeldSubagentReport(ctx, as.threadID, runID, runStatus, errMsg)
 			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 				ThreadID: as.threadID,
 				Events: []store.EventInput{

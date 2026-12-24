@@ -2215,8 +2215,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSend, p)
+			return s.proxyRemoteThreadMessage(ctx, p.ThreadID, hostID, protocol.MethodMessageSend, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2244,8 +2243,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSteer, p)
+			return s.proxyRemoteThreadMessage(ctx, p.ThreadID, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2258,8 +2256,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageEdit, p)
+			return s.proxyRemoteThreadMessage(ctx, p.ThreadID, hostID, protocol.MethodMessageEdit, p)
 		}
 		return s.engine.EditMessage(ctx, req.CommandID, p)
 
@@ -2272,8 +2269,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			s.activateRemoteSubagentPeer(ctx, p.ThreadID, hostID)
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageRetry, p)
+			return s.proxyRemoteThreadMessage(ctx, p.ThreadID, hostID, protocol.MethodMessageRetry, p)
 		}
 		return s.engine.RetryMessage(ctx, req.CommandID, p)
 

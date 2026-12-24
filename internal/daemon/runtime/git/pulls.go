@@ -428,6 +428,12 @@ func (c *PullsClient) Detail(ctx context.Context, repoPath string, number int) (
 	return c.detailForRepo(ctx, repoPath, number, "")
 }
 
+// DetailForRepo returns full metadata for a single pull request pinned to a
+// specific owner/repo (avoiding gh's default upstream selection in fork checkouts).
+func (c *PullsClient) DetailForRepo(ctx context.Context, repoPath string, number int, repo string) (protocol.PullRequest, error) {
+	return c.detailForRepo(ctx, repoPath, number, repo)
+}
+
 func (c *PullsClient) detailForRepo(ctx context.Context, repoPath string, number int, repo string) (protocol.PullRequest, error) {
 	if number <= 0 {
 		return protocol.PullRequest{}, errors.New("gh: pull request number must be > 0")

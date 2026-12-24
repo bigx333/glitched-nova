@@ -1550,6 +1550,18 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 
 // UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
 func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
+	return s.updateRunStatus(ctx, id, status, providerSessionID, errMsg, usage, completedAt, false)
+}
+
+// UpdateRunStatusHoldSubagentReport updates a run to its provisional terminal
+// state while a steer follow-up turn is armed, holding subagent report
+// publication (deferred_report_at set, report_at NULL) until the follow-up
+// either reopens or expires.
+func (s *Store) UpdateRunStatusHoldSubagentReport(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
+	return s.updateRunStatus(ctx, id, status, providerSessionID, errMsg, usage, completedAt, true)
+}
+
+func (s *Store) updateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time, holdSubagentReport bool) error {
 	usageJSON, err := marshalOptionalJSON(usage)
 	if err != nil {
 		return err
@@ -1592,20 +1604,55 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			if status == protocol.RunStatusFailed {
 				thrStatus = protocol.ThreadStatusError
 			}
+			nowNS := nowUTC().UnixNano()
 			stmts = append(stmts, sqlite.Statement{
 				SQL: `UPDATE threads
 					SET status = CASE WHEN active_run_id = ? OR active_run_id = '' THEN ? ELSE status END,
 					    active_run_id = CASE WHEN active_run_id = ? THEN '' ELSE active_run_id END,
 					    updated_at = ?
 					WHERE id = ?`,
-				Args: []any{id, string(thrStatus), id, timeToInt64(nowUTC()), threadID},
+				Args: []any{id, string(thrStatus), id, nowNS, threadID},
 			})
 			if managed {
-				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowUTC().UnixNano())...)
+				if holdSubagentReport && status != protocol.RunStatusInterrupted && status != protocol.RunStatusAborted {
+					// Keep deferred_report_at set so derived status stays waiting and
+					// peer watches stay active without exposing a provisional report.
+					stmts = append(stmts, sqlite.Statement{
+						SQL: `UPDATE subagent_states
+							SET rest_state='idle', report_run_id=?, report_status=?, report_error=?,
+							    report_released_by_run_id='', report_at=NULL, deferred_report_at=?, updated_at=?
+							WHERE thread_id=? AND started_at IS NOT NULL
+							AND EXISTS(SELECT 1 FROM threads WHERE id=? AND active_run_id='' AND archived=0 AND captain_id IS NULL)`,
+						Args: []any{id, string(status), errMsg, nowNS, nowNS, threadID, threadID},
+					})
+				} else {
+					stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
+				}
 			}
 		}
 
 		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+// FinalizeHeldSubagentReport publishes a subagent report that was held while a
+// steer follow-up window was open, once that window closes without reopening.
+func (s *Store) FinalizeHeldSubagentReport(ctx context.Context, threadID, runID string, status protocol.RunStatus, errMsg string) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT status FROM runs WHERE id = ? AND thread_id = ?`, runID, threadID)
+		if err != nil || len(rows.Values) == 0 {
+			return err
+		}
+		cur := protocol.RunStatus(asString(rows.Values[0][0]))
+		if cur == protocol.RunStatusRunning || cur == protocol.RunStatusInterrupted || cur == protocol.RunStatusAborted {
+			return nil
+		}
+		held, err := writer.Query(ctx, `SELECT 1 FROM subagent_states WHERE thread_id=? AND report_run_id=? AND deferred_report_at IS NOT NULL AND report_at IS NULL`, threadID, runID)
+		if err != nil || len(held.Values) == 0 {
+			return err
+		}
+		_, err = writer.Transaction(ctx, subagentRunEnd(threadID, runID, status, errMsg, nowUTC().UnixNano()))
 		return err
 	})
 }

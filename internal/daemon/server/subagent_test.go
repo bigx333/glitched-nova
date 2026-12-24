@@ -73,6 +73,13 @@ func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
 	if err != nil || follow.RunID == "" || follow.RunID == result.RunID {
 		t.Fatalf("peer follow-up: %+v %v", follow, err)
 	}
+	// Mixing all=true with explicit refs must fail without stopping any working descendant.
+	if _, err := agent.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent.ID, All: true, Refs: []string{"1"}}); err == nil {
+		t.Fatal("mixed all=true and refs should fail")
+	}
+	if stillRunning, err := peer.Store().GetThread(ctx, d.Thread.ID); err != nil || stillRunning.Subagent.Status != protocol.SubagentStatusWorking {
+		t.Fatalf("mixed stop interrupted working subagent: %+v %v", stillRunning.Subagent, err)
+	}
 	stop, err := agent.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent.ID, Refs: []string{"1", d.Thread.ID}, Teardown: true})
 	if err != nil || stop.Count != 1 || stop.Stopped[0] != d.Thread.ID {
 		t.Fatalf("peer stop: %+v %v", stop, err)
