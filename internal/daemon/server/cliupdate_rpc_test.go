@@ -216,6 +216,7 @@ func resolvedTempDir(t *testing.T) string {
 }
 
 func TestServer_CLIUpdatesLocalCheckManualAndMockUpdate(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -358,6 +359,7 @@ func TestServer_CLIUpdatesLocalCheckManualAndMockUpdate(t *testing.T) {
 }
 
 func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
+	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -477,6 +479,7 @@ func TestServer_CLIUpdateBusyRejectionAndWhenIdle(t *testing.T) {
 }
 
 func TestServer_CLIUpdatesMultiHostFanoutAndRemoteUpdate(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -615,6 +618,7 @@ func TestServer_CLIUpdatesMultiHostFanoutAndRemoteUpdate(t *testing.T) {
 }
 
 func TestServer_BackgroundCLIUpdateCheckerBroadcastsNeverAutoUpdates(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

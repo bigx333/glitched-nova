@@ -15,6 +15,7 @@ import (
 )
 
 func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	hub := startTestServer(t)
 	peer := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"peer proof"}}, provider.MockTurnScript{WaitUntilStopped: true}))
@@ -98,6 +99,7 @@ func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
 }
 
 func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
@@ -203,6 +205,7 @@ func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
 }
 
 func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	hub := startTestServer(t)
 	peer1 := startTestServer(t,

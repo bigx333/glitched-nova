@@ -109,6 +109,7 @@ func firstUserText(t *testing.T, c *client.Client, threadID string) string {
 }
 
 func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newReplyActionFixture(t, provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
 	src := f.startSource(t)
@@ -227,6 +228,7 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 }
 
 func TestReplyAction_PressThreadStartsStandaloneThreadOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newReplyActionFixture(t, provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
 	src := f.startSource(t)
@@ -306,6 +308,7 @@ func TestReplyAction_PressThreadStartsStandaloneThreadOnce(t *testing.T) {
 }
 
 func TestReplyAction_PressSubagentReportsBackToParent(t *testing.T) {
+	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
 	ctx := context.Background()
 	slow := provider.MockTurnScript{TextChunks: []string{"a", "b", "c", "d", "e"}, StepDelay: 120 * time.Millisecond}
 	f := newReplyActionFixture(t, slow)
@@ -357,6 +360,7 @@ func TestReplyAction_PressSubagentReportsBackToParent(t *testing.T) {
 }
 
 func TestReplyAction_PressFailureRetriesAndModelOverride(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newReplyActionFixture(t)
 	src, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Source", ProjectID: f.project.ID})
@@ -432,6 +436,7 @@ func TestReplyAction_PressFailureRetriesAndModelOverride(t *testing.T) {
 }
 
 func TestReplyAction_CrewSubagentWakesCrewNotCaptain(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newReplyActionFixture(t)
 	f.srv.Engine().CaptainReactor().SetCoalesceWindow(15 * time.Millisecond)
@@ -495,6 +500,7 @@ func TestReplyAction_CrewSubagentWakesCrewNotCaptain(t *testing.T) {
 }
 
 func TestReplyAction_PressPersistsStartedOnClientDisconnect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newReplyActionFixture(t)
 	src, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Source", ProjectID: f.project.ID})

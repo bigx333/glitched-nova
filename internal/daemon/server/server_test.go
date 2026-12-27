@@ -108,6 +108,7 @@ func newConnectedClient(t *testing.T, srv *server.Server, token string, scope pr
 }
 
 func TestServer_HealthzAuthOriginTicketsAndScopes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 
@@ -206,6 +207,7 @@ func TestServer_HealthzAuthOriginTicketsAndScopes(t *testing.T) {
 }
 
 func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)
 	exitZero := 0
@@ -455,6 +457,7 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 }
 
 func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
@@ -532,6 +535,7 @@ func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
 }
 
 func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mock := provider.NewMockAdapter(provider.MockTurnScript{
 		TextChunks: []string{"Automation ran successfully"},
@@ -835,6 +839,7 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 }
 
 func TestServerKeepAwakeHelper(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GO_WANT_SERVER_KEEPAWAKE_HELPER") != "1" {
 		return
 	}
@@ -842,6 +847,7 @@ func TestServerKeepAwakeHelper(t *testing.T) {
 }
 
 func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	ka := orchestrator.NewKeepAwakeController(orchestrator.KeepAwakeOptions{
@@ -996,6 +1002,7 @@ func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
 }
 
 func TestServer_CreateRecordsOnDiskBranchOverStaleClientBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)
 	wtDir := filepath.Join(t.TempDir(), "attached-wt")
@@ -1053,6 +1060,7 @@ func TestServer_CreateRecordsOnDiskBranchOverStaleClientBranch(t *testing.T) {
 }
 
 func TestServer_ThreadCreateWorktreePersistenceErrorsAndExisting(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)
 	nonGitDir := t.TempDir()
@@ -1177,6 +1185,7 @@ func TestServer_ThreadCreateWorktreePersistenceErrorsAndExisting(t *testing.T) {
 }
 
 func TestServer_WorktreeDeleteReportsFilesystemFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)
 	srv := startTestServer(t)
@@ -1231,6 +1240,7 @@ func TestServer_WorktreeDeleteReportsFilesystemFailure(t *testing.T) {
 }
 
 func TestServer_ThreadUpdateMoveProjectWorktreeAndEvictSession(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)
 	nonGitDir := t.TempDir()
@@ -1414,6 +1424,7 @@ func TestServer_ThreadUpdateMoveProjectWorktreeAndEvictSession(t *testing.T) {
 }
 
 func TestServerStart_FallbackToEphemeralLoopbackOnAddrInUse(t *testing.T) {
+	t.Parallel()
 	// Occupy a loopback TCP port to deterministically trigger syscall.EADDRINUSE.
 	blocker, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1503,6 +1514,7 @@ func TestServerStart_FallbackToEphemeralLoopbackOnAddrInUse(t *testing.T) {
 }
 
 func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
@@ -1591,6 +1603,7 @@ func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 }
 
 func TestServer_CaptainRequiresProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
@@ -1725,6 +1738,7 @@ func (a *probeCountingAdapter) StartSession(_ context.Context, _ provider.Sessio
 }
 
 func TestServerLoadsProviderModelsCacheOnRestartWithoutProbing(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -1824,6 +1838,7 @@ func TestServerLoadsProviderModelsCacheOnRestartWithoutProbing(t *testing.T) {
 }
 
 func TestServer_NewbornCaptainAutoStartFailureAutoCleansUp(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -1942,6 +1957,7 @@ func TestServer_NewbornCaptainAutoStartFailureAutoCleansUp(t *testing.T) {
 }
 
 func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
+	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -2062,6 +2078,7 @@ func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
 }
 
 func TestServer_SetupProgressEventsForThreadCaptainAndClone(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -2198,6 +2215,7 @@ func TestServer_SetupProgressEventsForThreadCaptainAndClone(t *testing.T) {
 }
 
 func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
+	// Not parallel: it relies on short fixed delays, which a busy machine stretches.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -2726,6 +2744,7 @@ exec "` + realGit + `" "$@"
 }
 
 func TestServer_ProjectInspectDirSetupAutoDetection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, err := server.New(server.Config{
 		DataDir:    t.TempDir(),
@@ -2924,6 +2943,7 @@ func TestServer_ProjectInspectDirSetupAutoDetection(t *testing.T) {
 }
 
 func TestServer_PromptSuggestionRPCAndSettingsToggle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mock := provider.NewMockAdapter(
 		provider.MockTurnScript{
@@ -3100,6 +3120,7 @@ func TestServer_PromptSuggestionRPCAndSettingsToggle(t *testing.T) {
 }
 
 func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
@@ -3204,6 +3225,7 @@ func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
 }
 
 func TestAttachmentDownloadSecurityHeaders(t *testing.T) {
+	t.Parallel()
 	srv := startTestServer(t)
 	token := srv.Tokens().Full
 
@@ -3305,6 +3327,7 @@ func TestAttachmentDownloadSecurityHeaders(t *testing.T) {
 }
 
 func TestScopeAgentSearchCannotReadDataDir(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	parentDir := t.TempDir()
 	dataDir := filepath.Join(parentDir, "nova-data")
@@ -3411,6 +3434,7 @@ func TestScopeAgentSearchCannotReadDataDir(t *testing.T) {
 }
 
 func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	srv, err := server.New(server.Config{
@@ -3605,6 +3629,7 @@ func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
 }
 
 func TestServerShutdownConcurrentWithRequestResolveAndCaptainCreate(t *testing.T) {
+	t.Parallel()
 	for iter := 0; iter < 12; iter++ {
 		ctx := context.Background()
 		srv, err := server.New(server.Config{

@@ -108,6 +108,7 @@ func callStdioMCPTool(
 }
 
 func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -515,6 +516,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 }
 
 func TestSecrets_ProjectScopeSeedsSiblingThreadWithoutSQLite(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

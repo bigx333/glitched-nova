@@ -12,6 +12,7 @@ import (
 )
 
 func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 	reg := srv.Engine().Registry()
