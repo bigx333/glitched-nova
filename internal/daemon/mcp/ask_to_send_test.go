@@ -136,7 +136,7 @@ func TestAskToSendGoesOutOnceAllowed(t *testing.T) {
 	if card.ToolName != protocol.ToolCrossThreadSend || card.Kind != protocol.RequestKindPermission {
 		t.Errorf("the card is %+v", card)
 	}
-	for _, want := range []string{"\nTo: “Free 'thread'⟦U+202E⟧”", "running as ‘full_access’", "\n│ run the tests\n│ From: Nova⟦U+200B⟧"} {
+	for _, want := range []string{"\nTo: “Free 'thread'⟦U+202E⟧”", "which may: do anything without asking", "\n│ run the tests\n│ From: Nova⟦U+200B⟧"} {
 		if !strings.Contains(card.Description, want) {
 			t.Errorf("%q isn't on the card:\n%s", want, card.Description)
 		}

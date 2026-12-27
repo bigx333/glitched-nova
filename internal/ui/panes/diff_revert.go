@@ -80,13 +80,19 @@ func (m *Manager) revertChange(ds *diffsPaneState, st *state.AppState, backend s
 		err := backend.Call(ctx, protocol.MethodGitRevert, p, &res)
 		m.postUICtx(nil, st, func() {
 			var rpc *protocol.RPCError
+			why := ""
+			if errors.As(err, &rpc) {
+				why = rpc.Message
+			} else if err != nil {
+				why = err.Error()
+			}
 			switch {
-			case errors.As(err, &rpc) && rpc.Code == protocol.ErrCodeConflict:
+			case rpc != nil && rpc.Code == protocol.ErrCodeConflict:
 				st.PushToast(state.ToastError, "File has changed", name+" isn't as the diff showed it any more. Nothing was changed.")
 			case err != nil && undo:
-				st.PushToast(state.ToastError, "Undo failed", err.Error())
+				st.PushToast(state.ToastError, "Undo failed", why)
 			case err != nil:
-				st.PushToast(state.ToastError, "Revert failed", err.Error())
+				st.PushToast(state.ToastError, "Revert failed", why)
 			case undo:
 				st.PushToast(state.ToastSuccess, "Change is back", name)
 			default:

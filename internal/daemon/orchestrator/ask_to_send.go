@@ -429,10 +429,28 @@ func sendCardWords(asker, target protocol.Thread, mode protocol.PermissionMode, 
 	if redacted {
 		note = " Secrets in it are shown as [NAME] and are not sent in clear."
 	}
-	to := threadLabel(target)
-	return "Send a message to " + to + "?", fmt.Sprintf(
-		"An agent asks to send the message below to a thread of this machine that may do more than it. %s Nothing is sent unless you allow it.%s\n\nFrom: %s\nTo: %s, running as ‘%s’\n\nEverything below is the message, down to the buttons.\n\n│ %s",
-		how, note, threadLabel(asker), to, showHidden(string(mode)), strings.ReplaceAll(showHidden(text), "\n", "\n│ "))
+	name, to := "", threadLabel(target)
+	if strings.TrimSpace(target.Title) != "" {
+		name, _, _ = strings.Cut(to, " (")
+	}
+	return "Send a message to " + cmp.Or(name, to) + "?", fmt.Sprintf(
+		"An agent asks to send the message below to a thread of this machine that may do more than it. %s Nothing is sent unless you allow it.%s\n\nFrom: %s\nTo: %s, which may: %s\n\nEverything below is the message, down to the buttons.\n\n│ %s",
+		how, note, threadLabel(asker), to, modeWords(mode), strings.ReplaceAll(showHidden(text), "\n", "\n│ "))
+}
+
+// modeWords is a permission mode as the composer names it.
+func modeWords(mode protocol.PermissionMode) string {
+	switch mode {
+	case protocol.PermissionPlan:
+		return "only plan"
+	case protocol.PermissionSupervised, "":
+		return "act once you approve"
+	case protocol.PermissionAutoEdit:
+		return "edit files without asking"
+	case protocol.PermissionFullAccess:
+		return "do anything without asking (full access)"
+	}
+	return showHidden(string(mode))
 }
 
 func threadLabel(t protocol.Thread) string {

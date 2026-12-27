@@ -453,6 +453,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitRevert, p)
 		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
 		var (
 			res       protocol.GitRevertResult
 			top, path = "", p.Path
@@ -460,10 +464,6 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if p.Undo != "" {
 			top, path, err = s.reverts.Undo(ctx, p.Undo)
 		} else {
-			var dir string
-			if dir, err = s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID); err != nil {
-				return nil, err
-			}
 			top, res.Undo, res.StillStaged, err = s.reverts.Revert(ctx, dir, p.Path, p.PatchSHA, p.Change)
 		}
 		if err != nil {
@@ -471,8 +471,9 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		s.watchHub.Notify(top, path)
 		s.search.Invalidate(top)
-		if status, serr := s.git.Status(ctx, top); serr == nil {
-			s.emitGitChange(p.ThreadID, top, status, "invocation")
+		// The folder as the thread has it: git may know it by another name.
+		if status, serr := s.git.Status(ctx, dir); serr == nil {
+			s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		}
 		return res, nil
 

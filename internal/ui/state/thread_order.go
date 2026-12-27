@@ -177,7 +177,12 @@ func (s *AppState) preferencesSaved(prefs protocol.AppPreferences, err error, do
 		s.hubPrefs = &prefs
 	case done != nil || !errors.Is(err, ErrBackendUnavailable):
 		// Without a hub, a change of the window's layout isn't worth a word.
-		s.PushToast(ToastError, "Settings not saved", err.Error())
+		why := err.Error()
+		var rpc *protocol.RPCError
+		if errors.As(err, &rpc) {
+			why = rpc.Message // written for the user
+		}
+		s.PushToast(ToastError, "Settings not saved", why)
 	}
 	if done != nil {
 		done(err)
