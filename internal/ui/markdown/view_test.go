@@ -79,7 +79,7 @@ func TestViewCopyButton(t *testing.T) {
 	if err := tt.Click("Copy"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tt.Clipboard(); got != "func main() {}\n" {
+	if got := tt.Clipboard(); got != "func main() {}" {
 		t.Errorf("copied %q", got)
 	}
 	if !tt.HasText("Copied") {

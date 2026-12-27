@@ -1026,7 +1026,7 @@ func buildMarkdownOptions(
 			if id, ok := st.ResolveKnownThreadRef(code); ok {
 				return "thread:" + id, true
 			}
-			if looksLikeFilePath(code) {
+			if state.LooksLikeFilePath(code) {
 				return "file:" + code, true
 			}
 			return "", false
@@ -1038,9 +1038,7 @@ func buildMarkdownOptions(
 				}
 				return fmt.Sprintf("pr:#%d", num), true
 			}
-			if login := in.Login(); login != "" {
-				return "mention:@" + login, true
-			}
+			// Somebody named leads nowhere here, so the name is only text.
 			return "", false
 		},
 		OnLink: func(dest string) {
@@ -1060,13 +1058,8 @@ func buildMarkdownOptions(
 				st.Navigate(route)
 				return
 			}
-			if cleanPath, ok := state.ParseFileLink(dest); ok {
-				st.OpenPaneTab(threadID, "", state.PaneTab{
-					Kind:     state.PaneFile,
-					Title:    filepath.Base(cleanPath),
-					Path:     cleanPath,
-					Closable: true,
-				})
+			if path, line, ok := state.ParseFileTarget(dest); ok {
+				st.OpenWorkspaceFile(threadID, path, line)
 				return
 			}
 			switch {
@@ -1078,7 +1071,7 @@ func buildMarkdownOptions(
 					ResourceID: ref,
 					Closable:   true,
 				})
-			case strings.HasPrefix(dest, "http://"), strings.HasPrefix(dest, "https://"), strings.HasPrefix(dest, "mailto:"):
+			case state.IsWebLink(dest):
 				c.OpenURL(dest)
 			}
 		},
@@ -1112,24 +1105,6 @@ func belongsToLiveWork(it protocol.TurnItem, th *protocol.Thread, oldestMsg time
 		return true
 	default:
 		return !it.CreatedAt.Before(oldestMsg)
-	}
-}
-
-func looksLikeFilePath(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) < 3 || len(s) > 160 || strings.ContainsAny(s, " \t\n") {
-		return false
-	}
-	pathPart := strings.SplitN(s, ":", 2)[0]
-	if !strings.Contains(pathPart, "/") && !strings.Contains(pathPart, ".") {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(pathPart))
-	switch ext {
-	case ".go", ".ts", ".tsx", ".js", ".jsx", ".rs", ".py", ".md", ".json", ".yaml", ".yml", ".sql", ".sh", ".swift", ".css", ".html":
-		return true
-	default:
-		return false
 	}
 }
 

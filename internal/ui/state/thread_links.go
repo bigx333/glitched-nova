@@ -2,6 +2,8 @@ package state
 
 import (
 	"net/url"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"glitched-nova/internal/protocol"
@@ -261,4 +263,76 @@ func ParseNovaEntityRoute(dest string) (Route, bool) {
 	default:
 		return Route{}, false
 	}
+}
+
+// IsWebLink reports whether dest opens outside the app: a page or an address
+// of mail, with its scheme written in any case.
+func IsWebLink(dest string) bool {
+	dest = strings.ToLower(strings.TrimSpace(dest))
+	return strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:")
+}
+
+// ParseFileTarget reads the destination of a link as a file and a line of it,
+// or 0: file: links, and paths as agents write them, src/app.go#L12. What may
+// be a site without its scheme, such as example.com/docs, is none.
+func ParseFileTarget(dest string) (path string, line int, ok bool) {
+	dest = strings.TrimSpace(dest)
+	raw, fragment, _ := strings.Cut(dest, "#")
+	if path, ok = ParseFileLink(dest); !ok {
+		plain, err := url.PathUnescape(raw)
+		if err != nil {
+			return "", 0, false
+		}
+		path = strings.TrimSpace(stripLineColSuffix(plain))
+		if !isPathAlone(path) {
+			return "", 0, false
+		}
+		raw = plain
+	}
+	if l, found := strings.CutPrefix(strings.ToLower(fragment), "l"); found {
+		line = leadingNumber(l)
+	} else if at := strings.LastIndex(raw, path); at >= 0 {
+		line = leadingNumber(strings.TrimPrefix(raw[at+len(path):], ":"))
+	}
+	return path, line, true
+}
+
+func leadingNumber(s string) int {
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	n, _ := strconv.Atoi(s[:end])
+	return n
+}
+
+// isPathAlone reports whether an address without a scheme reads as a path.
+func isPathAlone(p string) bool {
+	if p == "" || strings.HasPrefix(p, "//") || strings.HasSuffix(p, "/") || strings.ContainsAny(p, "\\:?\n") {
+		return false
+	}
+	for _, start := range []string{"/", "./", "../"} {
+		if strings.HasPrefix(p, start) {
+			return true
+		}
+	}
+	first, _, deep := strings.Cut(p, "/")
+	if !deep {
+		return LooksLikeFilePath(p)
+	}
+	return strings.HasPrefix(first, ".") || !strings.Contains(first, ".")
+}
+
+// LooksLikeFilePath reports whether s reads as a source file's path.
+func LooksLikeFilePath(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 3 || len(s) > 160 || strings.ContainsAny(s, " \t\n") {
+		return false
+	}
+	pathPart := strings.SplitN(s, ":", 2)[0]
+	switch strings.ToLower(filepath.Ext(pathPart)) {
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".rs", ".py", ".md", ".json", ".yaml", ".yml", ".sql", ".sh", ".swift", ".css", ".html":
+		return true
+	}
+	return false
 }

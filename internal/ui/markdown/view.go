@@ -15,6 +15,7 @@
 package markdown
 
 import (
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -1524,6 +1525,9 @@ func (st *viewState) anchorNamed(name string) int {
 // on, in document order, skipping one another heading already has.
 func (st *viewState) headingNamed(name string) int {
 	d := st.doc
+	if plain, err := url.PathUnescape(name); err == nil {
+		name = plain // As GitHub and most editors write letters beyond ASCII.
+	}
 	name = strings.ToLower(name)
 	seen := map[string]int{}
 	for i := 1; i < d.Len(); i++ {

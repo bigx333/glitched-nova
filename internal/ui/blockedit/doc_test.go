@@ -533,3 +533,29 @@ func TestBlankLinesBetweenQuotesCountOneForOne(t *testing.T) {
 		}
 	}
 }
+
+// A > pasted within a line stays, and one at its start makes a quote (270).
+func TestPasteOfAQuoteMarkWithinALine(t *testing.T) {
+	d := New("echo hi ")
+	d.rt.Edit(func(e *richtext.Edit) { e.Select(8, 8) })
+	d.Paste("> out.txt", false)
+	if got, want := d.Markdown(), "echo hi > out.txt"; got != want {
+		t.Errorf("within a line: %q, want %q", got, want)
+	}
+	d = New("")
+	d.Paste("> said", false)
+	if ps := paragraphs(d.rt.Text()); !ps[0].style.Quote || ps[0].text != "said" {
+		t.Errorf("at a line's start: %+v", ps)
+	}
+}
+
+// Words copied out of a quote are only the words (271).
+func TestFragmentOfWordsInAQuote(t *testing.T) {
+	d := New("> one two\n> three")
+	if got := d.Fragment(4, 7); got != "two" {
+		t.Errorf("a word: %q", got)
+	}
+	if got := d.Fragment(0, 7); got != "> one two" {
+		t.Errorf("the whole line: %q", got)
+	}
+}

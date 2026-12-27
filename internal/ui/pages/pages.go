@@ -167,7 +167,7 @@ func (p *Pages) ensureMarkdownLinks(st *state.AppState) {
 			st.Navigate(route)
 			return
 		}
-		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
+		if state.IsWebLink(dest) {
 			if c != nil {
 				c.OpenURL(dest)
 			}

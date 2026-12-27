@@ -549,6 +549,10 @@ func (d *Doc) Fragment(start, end int) string {
 	if len(keep) == 0 {
 		return ""
 	}
+	// Words of one line of a quote are only the words.
+	if p := keep[0]; len(keep) == 1 && !owners[0].Code && p.style.Quote && !(start <= p.start && end >= p.end) {
+		return p.text
+	}
 	// Code within one block is its bare code; the whole block keeps its
 	// fences.
 	if b := owners[0]; b.Code && b.ID == owners[len(owners)-1].ID && !(start <= b.Start && end >= b.End) {
@@ -597,6 +601,10 @@ func (d *Doc) Paste(markdown string, literal bool) {
 	pa, pz := paraIndex(ps, start), paraIndex(ps, end)
 	head := []rune(ps[pa].text)[:start-ps[pa].start]
 	tail := []rune(ps[pz].text)[end-ps[pz].start:]
+	if len(head) > 0 && len(fps) == 1 && fps[0].style.Quote {
+		// Within a line a > is no quote's mark: "echo hi" and "> out.txt".
+		fps[0] = para{text: strings.TrimSuffix(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")}
+	}
 	headStyle, tailStyle := ps[pa].style, ps[pz].style
 	headStyle.ID, tailStyle.ID = "", ""
 	headBlock, tailBlock := d.ownerOf(ps, pa), d.ownerOf(ps, pz)
