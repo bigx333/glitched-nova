@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -804,9 +805,20 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 		t.Fatalf("expected EnvRevealed toggled back to false")
 	}
 
-	*sh.envDraftPtr("req-env-1:OPENAI_API_KEY", "") = "sk-mobile-secret"
+	save := func() int {
+		if a, ok := tt.AccessNamed("Save secrets"); ok && !a.Disabled {
+			tapByLabel(t, tt, "Save secrets")
+		}
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		return len(be.resolved)
+	}
+	if n := save(); n != 1 {
+		t.Fatal("a required secret was saved without a value")
+	}
+	sh.envDraftSig("req-env-1:OPENAI_API_KEY", "").Set("sk-mobile-secret")
 	tt.Frame()
-	tapByLabel(t, tt, "Save secrets")
+	save()
 
 	be.mu.Lock()
 	resolved := append([]protocol.RequestResolveParams(nil), be.resolved...)
@@ -1497,8 +1509,8 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		lastSent = be.sent[sentCount-1]
 	}
 	be.mu.Unlock()
-	if sentCount == 0 || lastSent.PermissionMode != protocol.PermissionFullAccess {
-		t.Fatalf("expected mobile Captain SendMessage with PermissionFullAccess, got count=%d last=%+v", sentCount, lastSent)
+	if sentCount == 0 || lastSent.PermissionMode != "" {
+		t.Fatalf("expected mobile Captain SendMessage without a PermissionMode, got count=%d last=%+v", sentCount, lastSent)
 	}
 }
 
@@ -2193,11 +2205,21 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	now := time.Unix(1_000_000, 0)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "canary.html")
+	if err := os.WriteFile(file, []byte("<p>visual"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := "file://" + file
 
 	capThread := protocol.Thread{
 		ID:             "cap-mob-ask",
 		Kind:           protocol.ThreadKindCaptain,
 		Title:          "Deploy Captain",
+		WorktreePath:   root,
 		Status:         protocol.ThreadStatusWaiting,
 		NeedsAttention: true,
 		CreatedAt:      now,
@@ -2263,7 +2285,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 			Kind:          protocol.TurnItemMCPTool,
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "html_render",
-			OutputPreview: `{"kind":"html_visual","title":"Canary Metrics","description":"Latency and error rate chart","fileUrl":"file:///tmp/canary.html"}`,
+			OutputPreview: `{"kind":"html_visual","title":"Canary Metrics","description":"Latency and error rate chart","fileUrl":"` + fileURL + `"}`,
 			CreatedAt:     now,
 		},
 	}
@@ -2325,8 +2347,12 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 		t.Fatalf("expected mobile HTML Visual Card; texts=%q", tt.Texts())
 	}
 	tapByLabel(t, tt, "Open Visual")
-	if st.PreviewURLs[capThread.ID] != "file:///tmp/canary.html" {
-		t.Fatalf("expected st.PreviewURLs updated on mobile Open Visual, got %q", st.PreviewURLs[capThread.ID])
+	if sh.VisualSheetURL != fileURL {
+		t.Fatalf("expected the visual sheet on mobile Open Visual, got %q", sh.VisualSheetURL)
+	}
+	// The file is on the hub's machine, not on this one.
+	if got := st.PreviewURLs[capThread.ID]; got != "" {
+		t.Fatalf("a file of the hub's machine must not open from this one, got %q", got)
 	}
 }
 

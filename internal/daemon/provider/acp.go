@@ -1141,12 +1141,15 @@ type acpSession struct {
 	currentModeID     string
 	currentEffort     protocol.ReasoningEffort
 	resumed           bool
+	cost     costMeter
+	turnCost float64 // of the turn in progress
 	firstTurnSent     bool
 	loadingHistory    bool
 	activeTurnID      string
 	activeMessageID   string
 	activePromptRPCID int64
 	closed            bool
+	granted           bool // "Always" was chosen, which only the agent knows.
 	serverRequests    map[string]*acpPendingRequest
 	openItems         map[string]*acpOpenItem
 	availableCommands []string
@@ -1319,6 +1322,10 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			if strings.TrimSpace(sessResp.SessionID) == "" {
 				sessResp.SessionID = reqResumeID
 			}
+		} else if !s.req.ResumeOnly && !SaysSessionGone(loadErr.Error()) {
+			// Whoever asked decides whether to try again; only an agent that
+			// doesn't know the session gets a new one here.
+			return fmt.Errorf("acp session/load: %w", loadErr)
 		}
 	}
 
@@ -1373,6 +1380,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	s.stateMu.Lock()
 	s.providerSessionID = sid
 	s.resumed = resumed
+	s.cost = newCostMeter(s.adapter.DriverID(), map[bool]string{true: sid}[resumed])
 	s.configOptions = sessResp.ConfigOptions
 	s.modelsState = sessResp.Models
 	s.modesState = sessResp.Modes
@@ -1775,6 +1783,8 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeMessageID = msgID
 	s.activePromptRPCID = rpcID
 	s.firstTurnSent = true
+	s.cost.next()
+	s.turnCost = 0
 	s.stateMu.Unlock()
 
 	s.ctrl.BeginTurn(turnID)
@@ -1934,6 +1944,13 @@ func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolutio
 	}
 
 	outcome := selectACPPermissionOutcome(pending.Options, resolution)
+	for _, opt := range pending.Options {
+		if opt.OptionID == outcome["optionId"] && strings.HasSuffix(strings.ToLower(opt.Kind), "_always") {
+			s.stateMu.Lock()
+			s.granted = true
+			s.stateMu.Unlock()
+		}
+	}
 	if err := s.writePermissionResponse(pending.RawID, outcome); err != nil {
 		return fmt.Errorf("acp respond request: %w", err)
 	}
@@ -2314,6 +2331,7 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	var tokenUsage *protocol.TokenUsage
 	if usagePayload != nil {
 		u, cu := usagePayload.toProtocol()
+		u.EstimatedCostUSD = s.costOfTurn(u.EstimatedCostUSD)
 		if u.TotalTokens > 0 || u.InputTokens > 0 || u.OutputTokens > 0 || cu != nil {
 			tokenUsage = &u
 			s.emit(AgentEvent{
@@ -2988,12 +3006,24 @@ func (p *acpUsagePayload) toProtocol() (protocol.TokenUsage, *protocol.ContextUs
 	return u, cu
 }
 
+// costOfTurn gives what the turn has cost: ACP tells the session's total, and
+// the end of a turn may bring usage without one.
+func (s *acpSession) costOfTurn(total float64) float64 {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if total > 0 {
+		s.turnCost = s.cost.turn(s.adapter.DriverID(), s.providerSessionID, total)
+	}
+	return s.turnCost
+}
+
 func (s *acpSession) handleUsageUpdate(rawUpdate, rawLine []byte) {
 	var p acpUsagePayload
 	if err := json.Unmarshal(rawUpdate, &p); err != nil {
 		return
 	}
 	u, cu := p.toProtocol()
+	u.EstimatedCostUSD = s.costOfTurn(u.EstimatedCostUSD)
 	if u.TotalTokens == 0 && u.InputTokens == 0 && u.OutputTokens == 0 && cu == nil {
 		return
 	}

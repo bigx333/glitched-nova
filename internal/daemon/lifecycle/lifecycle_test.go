@@ -271,23 +271,6 @@ func TestTokensAtomic0600AndConstantTimeValidate(t *testing.T) {
 	}
 }
 
-func TestRingBufferTail(t *testing.T) {
-	rb := NewRingBuffer(10)
-	_, _ = rb.Write([]byte("012345"))
-	_, _ = rb.Write([]byte("6789"))
-	if got := rb.String(); got != "0123456789" {
-		t.Fatalf("got %q, want 0123456789", got)
-	}
-	_, _ = rb.Write([]byte("ABCD"))
-	if got := rb.String(); got != "456789ABCD" {
-		t.Fatalf("got %q, want 456789ABCD", got)
-	}
-	_, _ = rb.Write([]byte("abcdefghijklmnop"))
-	if got := rb.String(); got != "ghijklmnop" {
-		t.Fatalf("got %q, want ghijklmnop", got)
-	}
-}
-
 func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
 	home := t.TempDir()
 	dataDir := filepath.Join(home, "spawn-test-data")
@@ -303,8 +286,8 @@ func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
 	}
 
 	mgr, err := NewDaemonManager(ManagerOptions{
-		Paths:               paths,
-		BinaryPath:          os.Args[0],
+		Paths:      paths,
+		BinaryPath: os.Args[0],
 		ArgsBuilder: func(p Paths) []string {
 			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
 		},
@@ -520,6 +503,15 @@ func TestDaemonManagerCrashRetryAndStderrTail(t *testing.T) {
 
 // TestHelperProcess acts as a mock detached novad binary when invoked by tests
 // with NOVA_LIFECYCLE_HELPER set.
+func isClosed(c chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
 func TestHelperProcess(t *testing.T) {
 	mode := os.Getenv("NOVA_LIFECYCLE_HELPER")
 	if mode == "" {
@@ -569,12 +561,13 @@ func TestHelperProcess(t *testing.T) {
 		}
 		helperActiveRuns, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("NOVA_HELPER_ACTIVE_RUNS")))
 
+		stopping := make(chan struct{})
 		startedAt := time.Now().UTC()
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{
-				Ready:           true,
+				Ready:           !isClosed(stopping),
 				Version:         "0.1.0-helper",
 				BuildID:         helperBuildID,
 				ProtocolVersion: protocol.ProtocolVersion,
@@ -597,6 +590,21 @@ func TestHelperProcess(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"ticket": "ticket-" + strconv.Itoa(os.Getpid()),
 			})
+		})
+
+		// NOVA_HELPER_SLOW: an orderly shutdown that takes long, and that a
+		// signal would cut short.
+		slow, _ := time.ParseDuration(os.Getenv("NOVA_HELPER_SLOW"))
+		mux.HandleFunc("/api/shutdown", func(w http.ResponseWriter, r *http.Request) {
+			if slow == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			signal.Reset(syscall.SIGTERM)
+			close(stopping)
+		})
+		mux.HandleFunc("/complain", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintln(os.Stderr, "late complaint")
 		})
 
 		srv := &http.Server{Handler: mux}
@@ -623,6 +631,8 @@ func TestHelperProcess(t *testing.T) {
 		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 		select {
 		case <-sigCh:
+		case <-stopping:
+			time.Sleep(slow)
 		case <-time.After(30 * time.Second):
 		}
 

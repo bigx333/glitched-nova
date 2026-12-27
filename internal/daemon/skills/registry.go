@@ -2,6 +2,7 @@ package skills
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -349,6 +350,11 @@ type InstallOptions struct {
 	ProjectRoot string
 	TargetRoot  string // Optional override for destination skills root directory
 	LockPath    string // Optional override for skills-lock.json path
+
+	// An update names the folder here, and where the skill was in the
+	// repository: its folder there may be called something else.
+	InstallName string
+	SkillPath   string
 }
 
 // Install validates source, shallow-clones the repository, locates SKILL.md safely,
@@ -398,7 +404,13 @@ func (r *Registry) Install(ctx context.Context, opts InstallOptions) (protocol.S
 	}
 	commitSHA = strings.TrimSpace(commitSHA)
 
-	skillDir, relSkillPath, err := locateSkillDir(cloneDir, repo, skillID)
+	skillDir, relSkillPath, err := "", "", ErrSkillNotFound
+	if opts.SkillPath != "" {
+		skillDir, relSkillPath, err = skillDirAt(cloneDir, opts.SkillPath)
+	}
+	if errors.Is(err, ErrSkillNotFound) {
+		skillDir, relSkillPath, err = locateSkillDir(cloneDir, repo, skillID)
+	}
 	if err != nil {
 		return protocol.SkillInstallResult{}, err
 	}
@@ -409,7 +421,7 @@ func (r *Registry) Install(ctx context.Context, opts InstallOptions) (protocol.S
 		return protocol.SkillInstallResult{}, fmt.Errorf("skills: parse SKILL.md: %w", err)
 	}
 
-	installName := skillID
+	installName := cmp.Or(opts.InstallName, skillID)
 	if installName == "" {
 		if base := filepath.Base(skillDir); skillDir != cloneDir && isSafeSegment(base) {
 			installName = base
@@ -433,6 +445,18 @@ func (r *Registry) Install(ctx context.Context, opts InstallOptions) (protocol.S
 	destDir := filepath.Join(targetRoot, installName)
 	if err := ensureWithinRoot(targetRoot, destDir); err != nil {
 		return protocol.SkillInstallResult{}, err
+	}
+
+	// A skill of this name that came from elsewhere, or that the user wrote,
+	// isn't this one's to replace.
+	if _, serr := os.Lstat(destDir); serr == nil {
+		installed, lerr := ReadLockFile(lockPath)
+		if lerr != nil {
+			return protocol.SkillInstallResult{}, lerr
+		}
+		if entry, ok := installed.Skills[installName]; !ok || !strings.EqualFold(entry.Source, owner+"/"+repo) {
+			return protocol.SkillInstallResult{}, fmt.Errorf("%w: another skill named %q is there already; move %s away to install this one", ErrAmbiguous, installName, destDir)
+		}
 	}
 
 	if err := copySkillDirAtomic(skillDir, targetRoot, installName); err != nil {
@@ -576,6 +600,9 @@ func (r *Registry) CheckUpdates(ctx context.Context, lockPath string) ([]protoco
 	return out, nil
 }
 
+// NotInLockFile ends an update's error about a name that a lock file lacks.
+const NotInLockFile = ": not found in lockfile"
+
 // Update checks installed skills in lockPath and re-installs outdated skills
 // (filtered to names when non-empty) into targetDir, updating skills-lock.json.
 func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names []string) (protocol.SkillUpdateResult, error) {
@@ -583,6 +610,16 @@ func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names
 	updates, err := r.CheckUpdates(ctx, lockPath)
 	if err != nil {
 		return res, err
+	}
+
+	lf, err := ReadLockFile(lockPath)
+	if err != nil {
+		return res, err
+	}
+	hashes, paths := make(map[string]string, len(lf.Skills)), make(map[string]string, len(lf.Skills))
+	for name, entry := range lf.Skills {
+		hashes[name] = entry.ComputedHash
+		paths[name] = entry.SkillPath
 	}
 
 	filter := make(map[string]bool, len(names))
@@ -603,11 +640,26 @@ func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names
 			res.UpToDate = append(res.UpToDate, u.Name)
 			continue
 		}
+		if !filter[u.Name] {
+			// Only a skill that is asked for by name is replaced in spite of
+			// what the user did to it.
+			dir := filepath.Join(targetDir, u.Name)
+			if _, serr := os.Lstat(dir); errors.Is(serr, os.ErrNotExist) {
+				continue // Deleted, and stays so.
+			}
+			if hash, herr := computeDirHash(dir); herr != nil || (hashes[u.Name] != "" && hash != hashes[u.Name]) {
+				res.Errors = append(res.Errors, u.Name+": not updated, because it was changed here")
+				continue
+			}
+		}
 		_, ierr := r.Install(ctx, InstallOptions{
 			Source:     u.Source,
 			SkillID:    u.SkillID,
 			TargetRoot: targetDir,
-			LockPath:   lockPath,
+
+			InstallName: u.Name,
+			SkillPath:   paths[u.Name],
+			LockPath:    lockPath,
 		})
 		if ierr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", u.Name, ierr))
@@ -618,7 +670,7 @@ func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names
 
 	for name := range filter {
 		if !seen[name] {
-			res.Errors = append(res.Errors, fmt.Sprintf("%s: not found in lockfile", name))
+			res.Errors = append(res.Errors, name+NotInLockFile)
 		}
 	}
 	sort.Strings(res.Updated)
@@ -672,36 +724,7 @@ func locateSkillDir(cloneDir, repo, skillID string) (dirPath, relSkillPath strin
 	}
 
 	checkCandidate := func(relDir string) (string, string, bool, error) {
-		var candDir string
-		if relDir == "" || relDir == "." {
-			candDir = cloneDir
-		} else {
-			candDir = filepath.Join(cloneDir, relDir)
-		}
-		skillFile := filepath.Join(candDir, "SKILL.md")
-		info, serr := os.Lstat(skillFile)
-		if serr != nil {
-			return "", "", false, nil
-		}
-		if info.IsDir() {
-			return "", "", false, nil
-		}
-		canonFile, eerr := filepath.EvalSymlinks(skillFile)
-		if eerr != nil {
-			return "", "", false, fmt.Errorf("%w: %v", ErrPathTraversal, eerr)
-		}
-		if err := ensureWithinRoot(canonClone, canonFile); err != nil {
-			return "", "", false, err
-		}
-		canonDir := filepath.Dir(canonFile)
-		if err := ensureWithinRoot(canonClone, canonDir); err != nil {
-			return "", "", false, err
-		}
-		rel, rerr := filepath.Rel(canonClone, canonFile)
-		if rerr != nil {
-			return "", "", false, rerr
-		}
-		return canonDir, filepath.ToSlash(rel), true, nil
+		return skillCandidate(cloneDir, canonClone, relDir)
 	}
 
 	if skillID != "" {
@@ -787,6 +810,50 @@ func locateSkillDir(cloneDir, repo, skillID string) (dirPath, relSkillPath strin
 		return "", "", fmt.Errorf("%w (%s)", ErrAmbiguous, strings.Join(names, ", "))
 	}
 	return "", "", ErrSkillNotFound
+}
+
+// skillDirAt returns the folder of the SKILL.md at skillPath, a lock file's
+// path from the root of the repository.
+func skillDirAt(cloneDir, skillPath string) (dirPath, relSkillPath string, err error) {
+	rel := filepath.FromSlash(path.Dir(filepath.ToSlash(strings.TrimSpace(skillPath))))
+	if !filepath.IsLocal(rel) {
+		return "", "", ErrSkillNotFound
+	}
+	canonClone, err := filepath.EvalSymlinks(cloneDir)
+	if err != nil {
+		return "", "", fmt.Errorf("skills: resolve clone dir: %w", err)
+	}
+	dir, relPath, ok, err := skillCandidate(cloneDir, canonClone, rel)
+	if err == nil && !ok {
+		err = ErrSkillNotFound
+	}
+	return dir, relPath, err
+}
+
+// skillCandidate looks for a SKILL.md in relDir of a clone, and refuses one
+// that leads out of it.
+func skillCandidate(cloneDir, canonClone, relDir string) (dirPath, relSkillPath string, ok bool, err error) {
+	candDir := cloneDir
+	if relDir != "" && relDir != "." {
+		candDir = filepath.Join(cloneDir, relDir)
+	}
+	skillFile := filepath.Join(candDir, "SKILL.md")
+	info, serr := os.Lstat(skillFile)
+	if serr != nil || info.IsDir() {
+		return "", "", false, nil
+	}
+	canonFile, eerr := filepath.EvalSymlinks(skillFile)
+	if eerr != nil {
+		return "", "", false, fmt.Errorf("%w: %v", ErrPathTraversal, eerr)
+	}
+	if err := ensureWithinRoot(canonClone, canonFile); err != nil {
+		return "", "", false, err
+	}
+	rel, rerr := filepath.Rel(canonClone, canonFile)
+	if rerr != nil {
+		return "", "", false, rerr
+	}
+	return filepath.Dir(canonFile), filepath.ToSlash(rel), true, nil
 }
 
 func ensureWithinRoot(root, target string) error {

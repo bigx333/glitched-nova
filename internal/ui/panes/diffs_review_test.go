@@ -27,6 +27,7 @@ type diffReviewMockBackend struct {
 	prCalls      []protocol.PRCreateParams
 	diffCalls    []protocol.GitDiffParams
 
+	sendErr   error
 	commitSHA string
 	commitErr error
 	pushErr   error
@@ -40,7 +41,11 @@ type diffReviewMockBackend struct {
 func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	b.mu.Lock()
 	b.sentMessages = append(b.sentMessages, params)
+	sendErr := b.sendErr
 	b.mu.Unlock()
+	if sendErr != nil {
+		return protocol.MessageSendResult{}, sendErr
+	}
 	if params.Delivery == "queue" {
 		return protocol.MessageSendResult{Queued: &protocol.QueuedMessage{ThreadID: params.ThreadID, Text: params.Text}}, nil
 	}
@@ -842,5 +847,50 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	}
 	if !foundPRErrToast {
 		t.Fatalf("expected 'Create PR failed' error toast, got %+v", st.Toasts)
+	}
+}
+
+func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
+	bk := &diffReviewMockBackend{sendErr: errors.New("hub is down")}
+	st := state.NewAppState(bk)
+	tid := "thread-refused"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
+	}, 1200, 760)
+	for _, button := range []string{"Queue", "Send"} {
+		st.Toasts = nil
+		mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 3, End: 4})
+		tt.Frame()
+		if err := tt.Click("Review comment"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("Written with care.")
+		if err := tt.Click(button); err != nil {
+			t.Fatal(err)
+		}
+		if button == "Queue" {
+			if err := tt.Click("Send Review (1)"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitUntil(t, tt, "the refusal", func() bool { return len(st.Toasts) > 0 })
+		if !tt.HasText("Send Review (1)") {
+			t.Errorf("%s: the comment is gone; texts=%q", button, tt.Texts())
+		}
+		for _, toast := range st.Toasts {
+			if toast.Kind == state.ToastSuccess {
+				t.Errorf("%s: said to be sent: %+v", button, toast)
+			}
+		}
+		if err := tt.Click("Clear"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

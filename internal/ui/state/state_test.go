@@ -1,6 +1,8 @@
 package state_test
 
 import (
+	"path/filepath"
+	"os"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1733,11 +1735,20 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 		}
 	}
 
-	tabID := st.OpenVisualArtifact("cap-1", vis.FileURL, vis.Title)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "arch.html"), []byte("<p>arch"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertThread(protocol.Thread{ID: "cap-1", WorktreePath: root})
+	archURL := "file://" + filepath.Join(root, "arch.html")
+	tabID := st.OpenVisualArtifact("cap-1", archURL, vis.Title)
 	if tabID == "" {
 		t.Fatal("expected non-empty tabID from OpenVisualArtifact")
 	}
-	if st.PreviewURLs["cap-1"] != "file:///tmp/arch.html" {
+	if st.PreviewURLs["cap-1"] != archURL {
 		t.Fatalf("expected PreviewURLs[cap-1] stored, got %q", st.PreviewURLs["cap-1"])
 	}
 	layout := st.LayoutForThread("cap-1")
@@ -1746,7 +1757,7 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 		t.Fatalf("expected active side tab after OpenVisualArtifact, got layout=%+v", layout)
 	}
 	tab := side.ActiveTab()
-	if tab.Kind != state.PanePreview || tab.Path != "file:///tmp/arch.html" || tab.Title != "Architecture Flow" {
+	if tab.Kind != state.PanePreview || tab.Path != archURL || tab.Title != "Architecture Flow" {
 		t.Fatalf("unexpected PanePreview tab: %+v", tab)
 	}
 }

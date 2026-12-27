@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
 )
 
@@ -33,7 +36,7 @@ func TestResolveDaemonStartupFailClosedAndRemoteTokens(t *testing.T) {
 	t.Setenv(lifecycle.EnvRemoteToken, "")
 
 	// Non-loopback without remote token MUST fail closed.
-	df, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "0.0.0.0:27480"}, &bytes.Buffer{})
+	df, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "0.0.0.0:27480"}, io.Discard, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("parseDaemonFlags: %v", err)
 	}
@@ -46,7 +49,7 @@ func TestResolveDaemonStartupFailClosedAndRemoteTokens(t *testing.T) {
 	if err := lifecycle.WriteRemoteToken(tokPath, "remote-secret-from-file"); err != nil {
 		t.Fatalf("WriteRemoteToken: %v", err)
 	}
-	dfFile, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "0.0.0.0:27480", "--remote-token-file", tokPath}, &bytes.Buffer{})
+	dfFile, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "0.0.0.0:27480", "--remote-token-file", tokPath}, io.Discard, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("parseDaemonFlags file: %v", err)
 	}
@@ -60,7 +63,7 @@ func TestResolveDaemonStartupFailClosedAndRemoteTokens(t *testing.T) {
 
 	// Non-loopback with --remote-token-env succeeds.
 	t.Setenv("MY_NOVA_REMOTE_TOK", "remote-secret-from-env")
-	dfEnv, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "100.64.0.10:27480", "--remote-token-env", "MY_NOVA_REMOTE_TOK"}, &bytes.Buffer{})
+	dfEnv, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "100.64.0.10:27480", "--remote-token-env", "MY_NOVA_REMOTE_TOK"}, io.Discard, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("parseDaemonFlags env: %v", err)
 	}
@@ -73,7 +76,7 @@ func TestResolveDaemonStartupFailClosedAndRemoteTokens(t *testing.T) {
 	}
 
 	// Loopback without remote token succeeds (leaves tokens nil so server rotates ephemeral local tokens).
-	dfLocal, err := parseDaemonFlags([]string{"--data-dir", dir, "--port", "0"}, &bytes.Buffer{})
+	dfLocal, err := parseDaemonFlags([]string{"--data-dir", dir, "--port", "0"}, io.Discard, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("parseDaemonFlags local: %v", err)
 	}
@@ -109,5 +112,63 @@ func TestRunDaemonUnsetsRemoteTokenEnv(t *testing.T) {
 	}
 	if _, ok := os.LookupEnv(lifecycle.EnvRemoteToken); ok {
 		t.Fatalf("expected %s to be unset after runDaemon startup", lifecycle.EnvRemoteToken)
+	}
+}
+
+func TestDaemonRefusesMissingRemoteTokenFile(t *testing.T) {
+	t.Setenv(lifecycle.EnvRemoteToken, "")
+	dir := t.TempDir()
+	_, _, _, err := resolveDaemonStartup(daemonFlags{dataDir: dir, port: 0, remoteTokenFile: filepath.Join(dir, "typo"), remoteTokenEnv: lifecycle.EnvRemoteToken})
+	if err == nil || !strings.Contains(err.Error(), "read remote token") {
+		t.Fatalf("a token file that isn't there: %v", err)
+	}
+	if _, _, _, err := resolveDaemonStartup(daemonFlags{dataDir: dir, port: 0, remoteTokenEnv: lifecycle.EnvRemoteToken}); err != nil {
+		t.Fatalf("no remote access configured: %v", err)
+	}
+}
+
+func TestSecondDaemonKeepsTokensOfTheFirst(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := lifecycle.AcquireLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	want, err := lifecycle.RotateTokens(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := lifecycle.WriteToken(tokenFile, "another-token"); err != nil {
+		t.Fatal(err)
+	}
+	err = runDaemon([]string{"--data-dir", dir, "--remote-token-file", tokenFile}, io.Discard, io.Discard)
+	var exit *cliExitError
+	if !errors.As(err, &exit) || exit.code != lifecycle.ExitCodeAlreadyOwned {
+		t.Fatalf("second daemon: %v", err)
+	}
+	if got, err := lifecycle.ReadTokens(dir); err != nil || got != want {
+		t.Fatalf("the second daemon replaced the tokens of the first (%v)", err)
+	}
+}
+
+func TestCommandsRefuseWhatTheyDoNotUnderstand(t *testing.T) {
+	t.Setenv(lifecycle.EnvDataDir, t.TempDir()) // never the user's own
+	for _, args := range [][]string{
+		{"stop", "dev"}, {"status", "dev", "--json"}, {"pair", "x"}, {"daemon", "stop"}, {"mcp", "x"},
+		{"stop", "--data-dir", ""}, {"status", "--data-dir="}, {"pair", "--data-dir", " "}, {"daemon", "--data-dir", ""},
+		{"mcp", "--data-dir", ""}, {"pool", "status", "--data-dir", ""},
+	} {
+		err := run(args, strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !(strings.Contains(err.Error(), "unexpected argument") || strings.Contains(err.Error(), "needs a folder")) {
+			t.Errorf("novad %q: %v", args, err)
+		}
+	}
+	for _, cmd := range []string{"stop", "status", "pair", "daemon", "mcp"} {
+		var stdout, stderr bytes.Buffer
+		err := cliflags.Done(run([]string{cmd, "--help"}, strings.NewReader(""), &stdout, &stderr))
+		if err != nil || !strings.Contains(stdout.String(), "data-dir") || stderr.Len() != 0 {
+			t.Errorf("novad %s --help: %v, stdout %q, stderr %q", cmd, err, stdout.String(), stderr.String())
+		}
 	}
 }

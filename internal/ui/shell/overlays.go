@@ -66,10 +66,11 @@ func ToastStack(st *state.AppState) {
 	}, toastItemsEqual)
 
 	// Keep the pass-through toast viewport mounted even when empty so the first
-	// toast animates in and the last toast animates out cleanly.
+	// toast animates in and the last toast animates out cleanly. It is as high
+	// as the window, so a toast that goes keeps its place on the way out.
 	ui.Overlay(func() {
 		ui.Column().Key("nova-toast-stack").
-			Style(s.Position(s.Absolute), s.Right(18), s.Bottom(18), s.Width(340), s.Gap(8)).
+			Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(18), s.Width(340), s.Gap(8), s.Justify(s.End)).
 			PassThrough(true).
 			Children(func() {
 				ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {
@@ -195,6 +196,16 @@ func GlobalModal(st *state.AppState) {
 				st.Modal = nil
 				st.Touch(state.DomainModal)
 			})
+
+			if m.AltLabel != "" {
+				theme.Button("modal-alt", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: m.AltLabel}).OnClick(func() {
+					st.Modal = nil
+					st.Touch(state.DomainModal)
+					if m.OnAlt != nil {
+						m.OnAlt()
+					}
+				})
+			}
 
 			confirmLbl := m.ConfirmLabel
 			if confirmLbl == "" {

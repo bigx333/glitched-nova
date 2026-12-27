@@ -58,11 +58,11 @@ func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (a
 				if err != nil {
 					return nil, err
 				}
-				if _, err := enforceServerPermissionCeiling(direct.PermissionMode, p.PermissionMode); err != nil {
+				if _, err := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, direct), p.PermissionMode); err != nil {
 					return nil, err
 				}
 			}
-			p.PermissionMode, err = enforceServerPermissionCeiling(parent.PermissionMode, p.PermissionMode)
+			p.PermissionMode, err = enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, parent), p.PermissionMode)
 			if err != nil {
 				return nil, err
 			}

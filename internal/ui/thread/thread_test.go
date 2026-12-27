@@ -51,6 +51,7 @@ type mockBackend struct {
 	branchesRes       protocol.GitBranchesResult
 	branchesFor       map[string]protocol.GitBranchesResult // by HostID+"|"+WorktreePath; falls back to branchesRes
 	branchesErr       error
+	checkoutErr       error
 	checkpoints       []protocol.Checkpoint
 	forkedThread      protocol.Thread
 	probedProviders   []protocol.ProviderInfo
@@ -116,6 +117,7 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 		if p, ok := params.(protocol.GitCheckoutParams); ok {
 			m.checkoutCalls = append(m.checkoutCalls, p)
 		}
+		return m.checkoutErr
 	case protocol.MethodThreadFork:
 		if p, ok := params.(protocol.ThreadForkParams); ok {
 			m.forkCalls = append(m.forkCalls, p)
@@ -987,9 +989,16 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 	if err := tt.Click("Compact"); err != nil {
 		t.Fatalf("click Compact failed: %v", err)
 	}
-	if !tt.HasText("Context compacted") {
-		t.Fatalf("expected compaction marker after Compact; texts=%q", tt.Texts())
+	// The hub's own note comes with the messages; nothing here makes one up.
+	if !slices.Contains(mb.calledMethods, protocol.MethodThreadCompact) {
+		t.Fatalf("Compact called %v; texts=%q", mb.calledMethods, tt.Texts())
 	}
+	for _, m := range st.ActiveMessages[tid] {
+		if strings.HasPrefix(m.ID, "msg-compact-") {
+			t.Fatalf("the app says itself that it was compacted: %+v", m)
+		}
+	}
+
 }
 
 func TestMentionFallbackOnlyTouchedPathsWhenOffline(t *testing.T) {
@@ -1101,6 +1110,23 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 	}
 	if len(mb.checkoutCalls) != 1 || mb.checkoutCalls[0].Branch != "hotfix/auth" || mb.checkoutCalls[0].WorktreePath != "/tmp/wt/branch-test" {
 		t.Fatalf("expected git.checkout RPC with hotfix/auth, got %+v", mb.checkoutCalls)
+	}
+
+	// 3. A branch git refuses goes back to the one the thread is on, with
+	// git's reason (24).
+	mb.checkoutErr = errors.New("local changes would be overwritten")
+	if err := ttChat.Click("Branch hotfix/auth"); err != nil {
+		t.Fatalf("open the branch menu again: %v", err)
+	}
+	if err := chooseMenuItem(ttChat, "release/v0.10"); err != nil {
+		t.Fatalf("choose release/v0.10: %v", err)
+	}
+	ttChat.Frame()
+	if th, _ := st.FindThread(tid); th.Branch != "hotfix/auth" {
+		t.Fatalf("the thread shows %q, which git refused", th.Branch)
+	}
+	if len(st.Toasts) == 0 || !strings.Contains(st.Toasts[len(st.Toasts)-1].Body, "would be overwritten") {
+		t.Fatalf("nothing says why: %+v", st.Toasts)
 	}
 }
 
@@ -3013,7 +3039,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	assertValidRGBA(t, tt.Image())
 }
 
-func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) {
+func TestCaptainThreadComposerHidesAccessPickerAndSendsNoAccess(t *testing.T) {
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -3032,7 +3058,7 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 		Title:          "Release Captain",
 		ProviderID:     "claude",
 		ModelID:        "claude-opus-4-6",
-		PermissionMode: protocol.PermissionSupervised, // Even if stale/supervised, Captain composer must force Full access
+		PermissionMode: protocol.PermissionSupervised,
 		Status:         protocol.ThreadStatusIdle,
 	})
 
@@ -3057,7 +3083,7 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 		}
 	}
 
-	// Sending a message to a Captain always submits PermissionFullAccess.
+	// Sending a message to a Captain names no access, so it keeps its own.
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus Captain composer: %v", err)
 	}
@@ -3069,8 +3095,8 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 	if len(mb.sentMessages) != 1 {
 		t.Fatalf("expected 1 SendMessage call, got %d", len(mb.sentMessages))
 	}
-	if mb.sentMessages[0].PermissionMode != protocol.PermissionFullAccess {
-		t.Fatalf("expected Captain SendMessage PermissionMode=PermissionFullAccess, got %q", mb.sentMessages[0].PermissionMode)
+	if mb.sentMessages[0].PermissionMode != "" {
+		t.Fatalf("expected Captain SendMessage without PermissionMode, got %q", mb.sentMessages[0].PermissionMode)
 	}
 }
 
@@ -4146,11 +4172,19 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 	tid := "th-visual-1"
 	now := time.Now()
 
-	st.UpsertThread(protocol.Thread{ID: tid, Title: "Visual Architecture", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "pipeline-diagram.html")
+	if err := os.WriteFile(file, []byte("<p>visual"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertThread(protocol.Thread{ID: tid, WorktreePath: root, Title: "Visual Architecture", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
 	st.ActiveMessages[tid] = []protocol.Message{
 		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Text: "Diagram the request pipeline", CreatedAt: now, UpdatedAt: now},
 	}
-	fileURL := "file:///tmp/nova-artifacts/pipeline-diagram.html"
+	fileURL := "file://" + file
 	st.ActiveTurnItems[tid] = []protocol.TurnItem{
 		{
 			ID:            "ti-vis-1",
@@ -4159,7 +4193,7 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "html_render",
 			Title:         "html_render",
-			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"file:///tmp/nova-artifacts/pipeline-diagram.html","artifactPath":"/tmp/nova-artifacts/pipeline-diagram.html"}`,
+			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"` + fileURL + `","artifactPath":"` + file + `"}`,
 			CreatedAt:     now,
 		},
 	}

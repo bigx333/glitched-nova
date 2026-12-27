@@ -842,3 +842,19 @@ func TestRedactJSONFindsEscapedValues(t *testing.T) {
 		t.Errorf("RedactJSON(non-JSON secret) = %q", got)
 	}
 }
+
+func TestRedactCutAndTail(t *testing.T) {
+	vals := map[string]string{"KEY": "abcdefghijkl", "PIN": "1234"}
+	for in, want := range map[string]string{
+		"x abcdefgh...": "x [KEY]...", "x abcde...": "x abcde...", "x abcdefgh": "x abcdefgh", "abcdefghijkl...": "[KEY]...", "1234...": "1234...",
+	} {
+		if got := RedactCut(in, vals); got != want {
+			t.Errorf("RedactCut(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"efghijkl x": "[KEY] x", "hijkl x": "hijkl x", "x efghijkl": "x efghijkl", "": ""} {
+		if got := RedactTail(in, vals); got != want {
+			t.Errorf("RedactTail(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -224,7 +224,8 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 		// The blank line that ends a quote before prose is the break
 		// markdownOf writes there, no paragraph; before a code block it
 		// is a line of its own, as no break goes there.
-		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 {
+		// Between two quotes each blank line is one too.
+		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 && !quoteAfterBlanks(lines[i:]) {
 			if _, _, end := fenceAt(i + 1); end < 0 {
 				quoted = false
 				continue
@@ -398,6 +399,27 @@ func quoteOf(line string) (string, int) {
 	}
 }
 
+// quoteAfterBlanks reports whether lines begin with blank ones and go on with a
+// quote.
+func quoteAfterBlanks(lines []string) bool {
+	for i, line := range lines {
+		if line != "" {
+			return i > 0 && depthOf(line) > 0
+		}
+	}
+	return false
+}
+
+// emptyUntilQuote is quoteAfterBlanks for paragraphs.
+func emptyUntilQuote(ps []para) bool {
+	for i, p := range ps {
+		if p.style.Quote || p.text != "" {
+			return i > 0 && p.style.Quote
+		}
+	}
+	return false
+}
+
 func depthOf(line string) int {
 	_, depth := quoteOf(line)
 	return depth
@@ -419,7 +441,8 @@ func markdownOf(ps []para, blocks []Block) (string, []int) {
 					// A blank line ends a quote, or the prose after it
 					// would be the quote's lazy continuation. Before code
 					// an empty line is that blank line itself (parse).
-					if ps[k-1].style.Quote && !ps[k].style.Quote && !(ps[k].text == "" && k == bl.Last && k < len(ps)-1) {
+					// The same goes for empty lines before another quote.
+					if ps[k-1].style.Quote && !ps[k].style.Quote && !(ps[k].text == "" && k == bl.Last && k < len(ps)-1) && !emptyUntilQuote(ps[k:bl.Last+1]) {
 						w.write("\n")
 					}
 				}
@@ -526,6 +549,10 @@ func (d *Doc) Fragment(start, end int) string {
 	if len(keep) == 0 {
 		return ""
 	}
+	// Words of one line of a quote are only the words.
+	if p := keep[0]; len(keep) == 1 && !owners[0].Code && p.style.Quote && !(start <= p.start && end >= p.end) {
+		return p.text
+	}
 	// Code within one block is its bare code; the whole block keeps its
 	// fences.
 	if b := owners[0]; b.Code && b.ID == owners[len(owners)-1].ID && !(start <= b.Start && end >= b.End) {
@@ -574,6 +601,10 @@ func (d *Doc) Paste(markdown string, literal bool) {
 	pa, pz := paraIndex(ps, start), paraIndex(ps, end)
 	head := []rune(ps[pa].text)[:start-ps[pa].start]
 	tail := []rune(ps[pz].text)[end-ps[pz].start:]
+	if len(head) > 0 && len(fps) == 1 && fps[0].style.Quote {
+		// Within a line a > is no quote's mark: "echo hi" and "> out.txt".
+		fps[0] = para{text: strings.TrimSuffix(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")}
+	}
 	headStyle, tailStyle := ps[pa].style, ps[pz].style
 	headStyle.ID, tailStyle.ID = "", ""
 	headBlock, tailBlock := d.ownerOf(ps, pa), d.ownerOf(ps, pz)

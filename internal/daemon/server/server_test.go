@@ -417,7 +417,15 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 	if len(cps.Checkpoints) == 0 {
 		t.Fatal("expected async checkpoint.capture to create a checkpoint")
 	}
-	turns, err := cli.GitTurns(ctx, thread.ID)
+	// The turn's diff is stored after its checkpoint.
+	var turns *protocol.GitTurnsResult
+	for {
+		turns, err = cli.GitTurns(ctx, thread.ID)
+		if err != nil || len(turns.Turns) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if err != nil || len(turns.Turns) == 0 {
 		t.Fatalf("expected turn diffs, got %+v err=%v", turns, err)
 	}
@@ -2366,7 +2374,7 @@ func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadCreate crew: %v", err)
 	}
-	notifyRes, err := agentCli.ThreadNotify(ctx, protocol.ThreadNotifyParams{
+	notifyRes, err := newAgentClient(t, srv, crew.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{
 		ThreadID:     captain.ID,
 		FromThreadID: crew.ID,
 		FromTitle:    crew.Title,
@@ -2490,7 +2498,7 @@ exit 2
 		t.Fatal(err)
 	}
 
-	// Wrapper `git` binary that intercepts `clone https://github.com/acme/demo.git <dst>`
+	// Wrapper `git` binary that intercepts `clone -- https://github.com/acme/demo.git <dst>`
 	// and redirects it to our local alphaDir repo while delegating all other git calls directly.
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -2506,7 +2514,7 @@ if [ "$1" = "clone" ]; then
       shift
       # Replace the normalized GitHub URL with our local repo path.
       newargs=""
-      exec "` + realGit + `" clone "` + alphaDir + `" "$2"
+      exec "` + realGit + `" clone "` + alphaDir + `" "$3"
     fi
   done
 fi
@@ -3335,7 +3343,17 @@ func TestScopeAgentSearchCannotReadDataDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+	// The agent's workspace is the folder around the data directory.
+	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := fullCli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Around", RootPath: parentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Around", WorktreeMode: "checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCli := newAgentClient(t, srv, own.ID)
 
 	assertForbidden := func(op string, err error) {
 		t.Helper()
@@ -3508,7 +3526,7 @@ func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
 		t.Fatalf("unparented default permissionMode = %q, want %q", unparented.PermissionMode, protocol.PermissionSupervised)
 	}
 
-	crew, err := agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+	crew, err := newAgentClient(t, srv, captain.ID).ThreadCreate(ctx, protocol.ThreadCreateParams{
 		ProjectID:      proj.ID,
 		CaptainID:      captain.ID,
 		Title:          "Captain Full Access Crew",

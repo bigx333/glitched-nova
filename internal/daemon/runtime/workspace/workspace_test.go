@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -1054,6 +1056,107 @@ func TestMCPHostStdioAndHTTPSSE(t *testing.T) {
 	}
 }
 
+func TestMCPServerThatEndedIsStartedAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	host := NewMCPHost()
+	defer host.CloseAll()
+	srv := protocol.MCPServer{ID: "s", Transport: protocol.MCPTransportStdio, Command: os.Args[0],
+		Args: []string{"-test.run=^TestHelperMCPStdioServer$"}, Env: map[string]string{"NOVA_TEST_MCP_STDIO": "1"}}
+	call := func() error {
+		_, err := host.CallTool(ctx, srv, "echo_tool", json.RawMessage(`{"message":"x"}`))
+		return err
+	}
+	if err := call(); err != nil {
+		t.Fatal(err)
+	}
+	conn := host.pool["s"].conn.(*stdioMCPConn)
+	_ = conn.cmd.Process.Kill()
+	<-conn.readDone
+	if err := call(); err != nil {
+		t.Fatalf("after its program was killed: %v", err)
+	}
+}
+
+func TestMCPServerThatForgotTheSessionGetsANewOne(t *testing.T) {
+	var sessions, calls int
+	known := ""
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "initialize" {
+			sessions++
+			known = fmt.Sprintf("s%d", sessions)
+			w.Header().Set("MCP-Session-Id", known)
+		} else if r.Header.Get("MCP-Session-Id") != known {
+			http.Error(w, "no such session", http.StatusNotFound)
+			return
+		}
+		if req.Method == "tools/call" {
+			calls++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[],"content":[]}}`, req.ID)
+	}))
+	defer web.Close()
+	host := NewMCPHost()
+	defer host.CloseAll()
+	srv := protocol.MCPServer{ID: "h", Transport: protocol.MCPTransportHTTP, URL: web.URL}
+	for i := range 2 {
+		if _, err := host.CallTool(t.Context(), srv, "x", nil); err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+		known = "restarted"
+	}
+	if sessions != 2 || calls != 2 {
+		t.Fatalf("%d sessions, %d calls; want 2 and 2", sessions, calls)
+	}
+}
+
+// Sandboxes have no lsof.
+func TestPortsFromProc(t *testing.T) {
+	dir, folder := t.TempDir(), t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func(addr, state, inode string) string {
+		return "   0: " + addr + " 00000000:0000 " + state + " 00000000:00000000 00:00000000 00000000     0        0 " + inode + " 1 0000000000000000 100 0 0 10 0\n"
+	}
+	head := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	write("net/tcp", head+line("00000000:0C33", "0A", "11")+line("0100007F:1F90", "01", "12")+line("0A00020A:0050", "0A", "13"))
+	write("net/tcp6", head+line("00000000000000000000000001000000:1538", "0A", "14"))
+	write("42/stat", "42 (python3 (dev)) S 7 42 42 0 -1")
+	write("7/stat", "7 (sh) S 1 7 7 0 -1")
+	if err := os.MkdirAll(filepath.Join(dir, "42", "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"42/fd/3": "socket:[11]", "42/cwd": folder} {
+		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &PortScanner{lsofBin: "no-lsof-here", psBin: "ps", procDir: dir}
+	ports, err := s.List(t.Context(), "", []int{7})
+	if err != nil || len(ports) != 2 {
+		t.Fatalf("%+v, %v; want ports 3123 and 5432", ports, err)
+	}
+	if p := ports[0]; p.Port != 3123 || p.PID != 42 || p.Command != "python3 (dev)" || p.Cwd != folder || !p.Workspace || p.URL != "http://127.0.0.1:3123" {
+		t.Fatalf("the shell's server: %+v", p)
+	}
+	if p := ports[1]; p.Port != 5432 || p.Host != "localhost" || p.Workspace {
+		t.Fatalf("the other one: %+v", p)
+	}
+}
+
 func TestMCPStdioEnvScrubsDaemonTokens(t *testing.T) {
 	t.Setenv("NOVA_REMOTE_TOKEN", "dummy")
 	t.Setenv("NOVA_HUB_TOKEN", "dummy")
@@ -1152,4 +1255,89 @@ func TestFsWatchHubConcurrentUnwatchDuringDelivery(t *testing.T) {
 	}
 	subAfter.Close()
 	subAfter.Close()
+}
+
+func TestDeleteAndRenameTakeTheLinkItself(t *testing.T) {
+	ctx, root, f := context.Background(), t.TempDir(), NewFS()
+	if err := os.MkdirAll(filepath.Join(root, "src", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"dir": "src", "file": "src/a.txt", "way": "src"} {
+		if err := os.Symlink(to, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.DeleteFile(ctx, root, "dir/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Rename(ctx, root, "file", "moved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "dir")); !os.IsNotExist(err) {
+		t.Errorf("the link is still there: %v", err)
+	}
+	if to, err := os.Readlink(filepath.Join(root, "moved")); err != nil || to != "src/a.txt" {
+		t.Errorf("the link did not move: %q, %v", to, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "src", "a.txt")); err != nil || string(raw) != "a" {
+		t.Errorf("what the links lead to changed: %q, %v", raw, err)
+	}
+	// Through a link further up it is still what the path names.
+	if err := f.DeleteFile(ctx, root, "way/deep"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "src", "deep")); !os.IsNotExist(err) {
+		t.Errorf("way/deep is still there: %v", err)
+	}
+	if err := f.DeleteFile(ctx, root, "."); err == nil {
+		t.Error("the workspace itself was deleted")
+	}
+}
+
+func TestCreateFileNeverReplaces(t *testing.T) {
+	ctx, root, f := context.Background(), t.TempDir(), NewFS()
+	if _, err := f.CreateFile(ctx, root, "new/a.txt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "new", "a.txt"), []byte("text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateFile(ctx, root, "new/a.txt", ""); !errors.Is(err, store.ErrAlreadyExists) {
+		t.Errorf("creating over a file: %v", err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(root, "new", "a.txt")); string(raw) != "text" {
+		t.Errorf("the file has %q", raw)
+	}
+}
+
+func TestMemorySaveKeepsOtherTopicsAndNewerText(t *testing.T) {
+	ms := NewMemoryStore(t.TempDir())
+	first, err := ms.Save(protocol.MemorySaveParams{ID: "one", File: "topic-1.md", Title: "One", Body: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Forget("one"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := ms.Save(protocol.MemorySaveParams{ID: "two", File: "topic-1.md", Title: "Two", Body: "second"})
+	if err != nil || second.File != "topic-1-2.md" {
+		t.Errorf("the second topic: %+v, %v", second, err)
+	}
+	if got, err := ms.Get("one"); err != nil || strings.TrimSpace(got.Body) != "first" {
+		t.Errorf("the forgotten topic: %+v, %v", got, err)
+	}
+
+	// An edit replaces only the text it was made from.
+	base := second.UpdatedAt
+	saved, err := ms.Save(protocol.MemorySaveParams{ID: "two", File: second.File, Title: "Two", Body: "agent", BaseUpdatedAt: &base})
+	if err != nil || saved.File != second.File {
+		t.Fatalf("an edit of the current topic: %+v, %v", saved, err)
+	}
+	if _, err := ms.Save(protocol.MemorySaveParams{ID: "two", File: second.File, Title: "Two", Body: "user", BaseUpdatedAt: &base}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("an edit of an older topic: %v", err)
+	}
+	_ = first
 }

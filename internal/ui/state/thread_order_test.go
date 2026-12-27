@@ -243,10 +243,10 @@ func TestEnqueuePreferencesSaveSerializesAndCoalesces(t *testing.T) {
 	}
 	st := &AppState{Backend: be}
 
-	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"first"}})
+	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"first"}}, nil)
 	<-be.firstHit
-	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"middle"}})
-	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"latest"}})
+	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"middle"}}, nil)
+	st.enqueuePreferencesSave(protocol.AppPreferences{SidebarThreadOrder: []string{"latest"}}, nil)
 	close(be.firstGate)
 	<-be.done
 

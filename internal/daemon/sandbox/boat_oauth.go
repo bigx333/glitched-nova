@@ -1467,7 +1467,9 @@ func (m *BoatOAuthManager) EnsureFreshCreds(ctx context.Context, creds map[strin
 		err    error
 	)
 	for attempt := 0; attempt < 2; attempt++ {
-		refreshCtx, cancel := context.WithTimeout(ctx, boatOAuthRequestWindow)
+		// boat.dev ends the old refresh token as it gives a new one, so its
+		// answer must be kept also when whoever asked has gone.
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), boatOAuthRequestWindow)
 		if useAssertion {
 			tokens, err = m.RefreshWithAssertion(refreshCtx, baseURL, assertion)
 		} else {

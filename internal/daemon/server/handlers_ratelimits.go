@@ -122,9 +122,6 @@ func rateLimitsPath(dataDir string) string {
 }
 
 const (
-	// limitResumeMaxWait skips resets further out than a week plus a day:
-	// those are not a session or weekly window.
-	limitResumeMaxWait = 8 * 24 * time.Hour
 	limitResumePrompt  = "Continue where you left off. (Resumed automatically after the usage limit reset.)"
 )
 
@@ -207,8 +204,9 @@ func (s *Server) stopLimitResumes() {
 }
 
 // limitResumeTarget reports when threadID's provider limit resets, if the
-// thread is still waiting on the run that hit it.
-func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) (time.Time, bool) {
+// thread is still waiting on the run that hit it. With orEnded a limit counts
+// too that has reset since the run ended, as when the machine slept meanwhile.
+func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string, orEnded bool) (time.Time, bool) {
 	prefs, err := s.store.GetPreferences(ctx)
 	if err != nil || !prefs.AutoResumeAfterLimitEnabled() {
 		return time.Time{}, false
@@ -248,7 +246,12 @@ func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) 
 	}
 	now := limitResumeNow()
 	w, rejected := rl.RejectedWindow(now, modelID)
-	if !rejected || w.ResetsAt == nil || w.ResetsAt.Sub(now) > limitResumeMaxWait {
+	if !rejected && orEnded && last.CompletedAt != nil {
+		// Which limit held when the run ended?
+		then, _ := s.registry.RateLimits().GetAsOf(providerID, *last.CompletedAt)
+		w, rejected = then.RejectedWindow(*last.CompletedAt, modelID)
+	}
+	if !rejected || w.ResetsAt == nil || w.ResetsAt.Sub(now) > protocol.LimitResumeMaxWait {
 		return time.Time{}, false
 	}
 	return *w.ResetsAt, true
@@ -260,11 +263,11 @@ func (s *Server) evaluateLimitResume(baseCtx context.Context, threadID, runID st
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
-	resetAt, ok := s.limitResumeTarget(ctx, threadID, runID)
+	resetAt, ok := s.limitResumeTarget(ctx, threadID, runID, true)
 	if !ok {
 		return
 	}
-	wait := resetAt.Sub(limitResumeNow()) + limitResumeGrace
+	wait := max(0, resetAt.Sub(limitResumeNow())+limitResumeGrace)
 	s.armLimitResume(threadID, wait, func(nextCtx context.Context) { s.fireLimitResume(nextCtx, threadID, runID) })
 }
 
@@ -277,7 +280,7 @@ func (s *Server) fireLimitResume(baseCtx context.Context, threadID, runID string
 	// Re-check everything: the user may have sent a message, archived the
 	// thread or turned the setting off while we waited. A still-rejected
 	// window (a later reset) re-arms instead of sending.
-	if _, stillLimited := s.limitResumeTarget(ctx, threadID, runID); stillLimited {
+	if _, stillLimited := s.limitResumeTarget(ctx, threadID, runID, false); stillLimited {
 		s.evaluateLimitResume(baseCtx, threadID, runID)
 		return
 	}

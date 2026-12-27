@@ -674,6 +674,10 @@ func renderHTMLVisual(
 				if vis.Description != "" {
 					theme.Label(theme.Small, vis.Description, p.TextSecondary)
 				}
+				if path := visualFallbackPath(vis); vis.ID == "" && path != "" {
+					// The agent chose the file and the title, so say which file it is.
+					theme.Label(theme.Small, path, p.TextSecondary)
+				}
 			})
 		})
 
@@ -690,7 +694,7 @@ func renderHTMLVisual(
 				if st == nil {
 					return
 				}
-				if strings.TrimSpace(vis.FileURL) != "" {
+				if strings.TrimSpace(vis.FileURL) != "" && (vis.ID == "" || st.VisualRuntime == nil) {
 					st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
 				} else {
 					st.OpenVisualSidePane(threadID, vis.ID, vis.FileURL, vis.Title)

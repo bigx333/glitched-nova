@@ -1,0 +1,201 @@
+package pages
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// skillsBackend answers about skills with functions.
+type skillsBackend struct {
+	hookBackend
+	update func(protocol.SkillUpdateParams) *protocol.SkillUpdateResult
+	search func(query string) *protocol.SkillSearchResult
+}
+
+func (b *skillsBackend) SkillUpdate(_ context.Context, p protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	return b.update(p), nil
+}
+
+func (b *skillsBackend) SkillSearch(_ context.Context, p protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
+	return b.search(p.Query), nil
+}
+
+// A link followed again leads to its place again, and Back doesn't (235).
+func TestDriveLinkLeadsThereAgain(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	link := state.Route{Kind: state.RouteDrive, ID: "vol", SubPath: "a.md"}
+	elsewhere := state.Route{Kind: state.RouteThreads}
+	st.Navigate(link)
+	frames(tt)
+	pg.Drive.SelectedPath.Set("b.md")
+	st.Navigate(elsewhere)
+	frames(tt)
+	st.Back()
+	frames(tt)
+	if got := pg.Drive.SelectedPath.Peek(); got != "b.md" {
+		t.Fatalf("Back shows %q", got)
+	}
+	st.Navigate(elsewhere)
+	frames(tt)
+	st.Navigate(link)
+	frames(tt)
+	if got := pg.Drive.SelectedPath.Peek(); got != "a.md" {
+		t.Fatalf("the link shows %q", got)
+	}
+}
+
+// A topic made for a project belongs to one, and can go to another until it
+// is saved (237).
+func TestProjectTopicHasAProject(t *testing.T) {
+	var saved protocol.MemorySaveParams
+	bk := &hookBackend{call: func(method string, params, _ any) error {
+		if method == protocol.MethodMemorySave {
+			saved = params.(protocol.MemorySaveParams)
+		}
+		return nil
+	}}
+	st, pg, tt := newHookEnv(t, bk)
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"})
+	pg.Memory.ScopeFilter.Set(string(protocol.MemoryScopeProject))
+	frames(tt)
+	if err := tt.Click("New Topic"); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.MemoryTopics) != 0 {
+		t.Fatal("a topic for a project was made without any")
+	}
+	st.Projects = []protocol.Project{{ID: "one", Name: "One"}, {ID: "two", Name: "Two"}}
+	st.Threads = []protocol.Thread{{ID: "t", ProjectID: "two"}}
+	st.LastThreadID = "t"
+	if err := tt.Click("New Topic"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	topic := st.MemoryTopics[0]
+	if topic.ProjectID != "two" || !tt.HasText("Project: Two") {
+		t.Fatalf("the topic is for %q; %q", topic.ProjectID, tt.Texts())
+	}
+	draft := pg.Memory.Draft(topic)
+	draft.setProject(st, "one")
+	saveMemoryDraft(st, &pg.Memory, topic.ID, draft, false)
+	if saved.ProjectID != "one" {
+		t.Fatalf("saved for %q", saved.ProjectID)
+	}
+}
+
+// Words searched for while the directory still looks for others are looked
+// for too (238).
+func TestSkillSearchFindsTheLastWords(t *testing.T) {
+	bk := &skillsBackend{}
+	st := state.NewAppState(bk)
+	bk.search = func(q string) *protocol.SkillSearchResult {
+		if q == "" {
+			searchSkillsRegistry(st, "charts") // typed meanwhile
+		}
+		return &protocol.SkillSearchResult{Skills: []protocol.SkillRegistryItem{{Name: "for " + q}}}
+	}
+	searchSkillsRegistry(st, "")
+	if len(st.SkillRegistryResults) != 1 || st.SkillRegistryResults[0].Name != "for charts" || st.SkillSearchLoading {
+		t.Fatalf("results %+v, loading %v", st.SkillRegistryResults, st.SkillSearchLoading)
+	}
+}
+
+// An update that failed is still there to try again (77), and one is for the
+// skill of its scope (239).
+func TestSkillUpdatesAreToldApart(t *testing.T) {
+	bk := &skillsBackend{update: func(protocol.SkillUpdateParams) *protocol.SkillUpdateResult {
+		return &protocol.SkillUpdateResult{Errors: []string{"tidy: no network"}}
+	}}
+	st := state.NewAppState(bk)
+	st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "tidy", Scope: "global", UpdateAvailable: true}, {Name: "tidy", Scope: "project", UpdateAvailable: true}}
+	updateInstalledSkills(st, []string{"tidy"}, "global", "", "k")
+	if !st.SkillUpdates[0].UpdateAvailable {
+		t.Fatal("a failed update counts as done")
+	}
+	bk.update = func(protocol.SkillUpdateParams) *protocol.SkillUpdateResult {
+		return &protocol.SkillUpdateResult{Updated: []string{"tidy"}}
+	}
+	updateInstalledSkills(st, []string{"tidy"}, "global", "", "k")
+	if st.SkillUpdates[0].UpdateAvailable || !st.SkillUpdates[1].UpdateAvailable {
+		t.Fatalf("updates %+v", st.SkillUpdates)
+	}
+	if _, ok := findSkillUpdate(st.SkillUpdates, protocol.Skill{Name: "tidy", Scope: "global"}); ok {
+		t.Fatal("the global skill shows the project's update")
+	}
+}
+
+// An argument in quotes may have spaces, and a server has only what its
+// transport needs (240).
+func TestMCPServerArguments(t *testing.T) {
+	for line, want := range map[string][]string{
+		`-y "/Users/ada/My Files" 'a "b"' c\ d ""`: {"-y", "/Users/ada/My Files", `a "b"`, "c d", ""},
+		`"C:\dir" plain`: {`C:\dir`, "plain"},
+		``:               nil,
+	} {
+		if got, err := splitArguments(line); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, %v", line, got, err)
+		}
+	}
+	if _, err := splitArguments(`"open`); err == nil {
+		t.Error("a quote that isn't closed is taken")
+	}
+
+	var req protocol.MCPServer
+	st, pg, tt := newHookEnv(t, &hookBackend{call: func(method string, params, _ any) error {
+		if method == protocol.MethodMCPUpsert {
+			req = params.(protocol.MCPServer)
+		}
+		return errNo
+	}})
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	pg.Explore.MCPDraftName.Set("files")
+	pg.Explore.MCPDraftCommand.Set("npx")
+	pg.Explore.MCPDraftURL.Set("http://127.0.0.1:1/mcp")
+	pg.Explore.MCPDraftTransport.Set(1)
+	frames(tt)
+	if err := tt.Click("Add MCP Server"); err != nil {
+		t.Fatal(err)
+	}
+	if req.Command != "" || req.URL == "" {
+		t.Fatalf("saved %+v", req)
+	}
+}
+
+// A template pressed twice is added once (241).
+func TestMCPTemplateIsAddedOnce(t *testing.T) {
+	var tt *ui.Tester
+	added := 0
+	busy := false
+	st, pg, tester := newHookEnv(t, &hookBackend{call: func(method string, _, result any) error {
+		if method == protocol.MethodMCPUpsert {
+			added++
+			result.(*protocol.MCPServer).ID = "s"
+		}
+		return nil
+	}})
+	tt = tester
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	frames(tt)
+	pg.Explore.sending.ensure()
+	pg.Explore.sending.keys["template-"+starterMCPTemplates[0].Name] = true
+	pg.Explore.sending.rev.Set(1)
+	frames(tt)
+	for _, a := range tt.AccessAll() {
+		if a.Name == "Add & Probe" {
+			busy = a.Disabled
+			break
+		}
+	}
+	if !busy {
+		t.Fatal("a template on its way can be pressed again")
+	}
+	if added != 0 {
+		t.Fatalf("added %d", added)
+	}
+}

@@ -31,6 +31,9 @@ func (b *threadLinkBackend) SendMessage(_ context.Context, p protocol.MessageSen
 }
 
 func (b *threadLinkBackend) Call(_ context.Context, method string, params, result any) error {
+	if method == protocol.MethodFolderAssign {
+		return nil
+	}
 	if method != protocol.MethodLaunchStart {
 		return state.ErrBackendUnavailable
 	}

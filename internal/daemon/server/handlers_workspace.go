@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -213,12 +215,23 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+				return nil, errAgentElsewhere
+			}
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitStatus, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
+		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if p.ThreadID != "" && p.ThreadID != agentThreadFromContext(ctx) {
+				return nil, errAgentElsewhere
+			}
+			if dir, err = s.agentGitDir(ctx, dir); err != nil {
+				return nil, err
+			}
 		}
 		return s.git.Status(ctx, dir)
 
@@ -250,7 +263,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		if err := s.git.Checkout(ctx, dir, p.Branch, p.Create); err != nil {
+		if err := s.git.Checkout(git.Asked(ctx), dir, p.Branch, p.Create); err != nil {
 			return nil, err
 		}
 		status, err := s.git.Status(ctx, dir)
@@ -271,12 +284,23 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+				return nil, errAgentElsewhere
+			}
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitDiff, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
+		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if p.ThreadID != "" && p.ThreadID != agentThreadFromContext(ctx) {
+				return nil, errAgentElsewhere
+			}
+			if dir, err = s.agentGitDir(ctx, dir); err != nil {
+				return nil, err
+			}
 		}
 		scope := p.Scope
 		if scope == "" {
@@ -388,22 +412,70 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
+			p.Sign = p.Sign || prefs.GitSign
+			p.AuthorName, p.AuthorEmail = cmp.Or(p.AuthorName, prefs.UserName), cmp.Or(p.AuthorEmail, prefs.UserEmail)
+		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
 			p.HostID = ""
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
+			raw, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
+			if err != nil {
+				return nil, err
+			}
+			var res protocol.GitCommitResult
+			if encoded, merr := json.Marshal(raw); merr == nil {
+				_ = json.Unmarshal(encoded, &res)
+			}
+			res.Unsigned = p.Sign && !res.Signed
+			return res, nil
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
 		}
-		sha, err := s.git.Commit(ctx, dir, p.Message, p.Paths)
+		sha, err := s.git.CommitWith(git.Asked(ctx), dir, p.Message, git.CommitOptions{
+			Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
+		})
 		if err != nil {
 			return nil, err
 		}
 		if status, serr := s.git.Status(ctx, dir); serr == nil {
 			s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		}
-		return protocol.GitCommitResult{SHA: sha}, nil
+		return protocol.GitCommitResult{SHA: sha, Signed: p.Sign}, nil
+
+	case protocol.MethodGitRevert:
+		p, err := decodeParams[protocol.GitRevertParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitRevert, p)
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		var (
+			res       protocol.GitRevertResult
+			top, path = "", p.Path
+		)
+		if p.Undo != "" {
+			top, path, err = s.reverts.Undo(ctx, p.Undo)
+		} else {
+			top, res.Undo, res.StillStaged, err = s.reverts.Revert(ctx, dir, p.Path, p.PatchSHA, p.Change)
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.watchHub.Notify(top, path)
+		s.search.Invalidate(top)
+		// The folder as the thread has it: git may know it by another name.
+		if status, serr := s.git.Status(ctx, dir); serr == nil {
+			s.emitGitChange(p.ThreadID, dir, status, "invocation")
+		}
+		return res, nil
 
 	case protocol.MethodGitPush:
 		p, err := decodeParams[protocol.GitPushParams](req.Params)
@@ -418,7 +490,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		if err := s.git.Push(ctx, dir, p.Remote, p.Branch, p.SetUpstream); err != nil {
+		if err := s.git.Push(git.Asked(ctx), dir, p.Remote, p.Branch, p.SetUpstream); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil
@@ -508,7 +580,13 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSWrite, p)
 		}
-		res, err := s.fs.WriteFile(ctx, p.RootPath, p.RelPath, p.Content, p.ExpectedSHA)
+		write := s.fs.WriteFile
+		if p.CreateOnly {
+			write = func(ctx context.Context, root, rel, content, _ string) (protocol.FSWriteResult, error) {
+				return s.fs.CreateFile(ctx, root, rel, content)
+			}
+		}
+		res, err := write(ctx, p.RootPath, p.RelPath, p.Content, p.ExpectedSHA)
 		if err != nil {
 			return nil, err
 		}
@@ -590,6 +668,14 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if s.isRemoteHost(p.HostID) {
+				return nil, errAgentElsewhere
+			}
+			if p.RootPath, err = s.agentPath(ctx, p.RootPath); err != nil {
+				return nil, err
+			}
+		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
 			p.HostID = ""
@@ -601,6 +687,14 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		p, err := decodeParams[protocol.SearchContentParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if s.isRemoteHost(p.HostID) {
+				return nil, errAgentElsewhere
+			}
+			if p.RootPath, err = s.agentPath(ctx, p.RootPath); err != nil {
+				return nil, err
+			}
 		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
@@ -887,7 +981,10 @@ func (s *Server) streamTerminalAttach(ctx context.Context, req protocol.Request,
 	if hostID := s.resolveTerminalHost(ctx, p.TerminalID); hostID != "" {
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodTerminalAttach, p, false, emit)
 	}
-	viewerID := fmt.Sprintf("ws-%d-%s", req.ID, uuid.NewString()[:8])
+	viewerID := strings.TrimSpace(p.ClientID)
+	if viewerID == "" {
+		viewerID = fmt.Sprintf("ws-%d-%s", req.ID, uuid.NewString()[:8])
+	}
 	sub, err := s.pty.Subscribe(p.TerminalID, viewerID, p.AfterSeq, p.Cols, p.Rows)
 	if err != nil {
 		return err

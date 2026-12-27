@@ -132,7 +132,21 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.started || s.stopped || s.cron == nil {
+	if !s.started && !s.stopped {
+		// The daemon answers before it starts the scheduler. The time of the
+		// next run is known all the same.
+		for _, auto := range automations {
+			if !auto.Enabled || strings.TrimSpace(auto.CronExpr) == "" {
+				continue
+			}
+			if next, err := ValidateCronExpr(auto.CronExpr, auto.Timezone); err == nil {
+				next = next.UTC()
+				_ = s.store.UpdateAutomationSchedule(ctx, auto.ID, &next, auto.LastRunAt, auto.LastRunStatus)
+			}
+		}
+		return nil
+	}
+	if s.stopped || s.cron == nil {
 		return nil
 	}
 

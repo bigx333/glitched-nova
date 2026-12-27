@@ -337,7 +337,24 @@ func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
 
 // removeMachine drops the peer host record from the active hub and the saved
 // hub profile, whichever of the two the machine has.
+// It asks first where the machine's token goes with it: pairing it again
+// takes a code from there.
 func (p *Pages) removeMachine(st *state.AppState, e state.MachineEntry) {
+	if ss := &p.Settings; ss.HubActionBusy.Peek() || st.HubSwitching {
+		return
+	}
+	if e.Transport == protocol.HostTransportSSH && e.HubID == "" {
+		p.removeMachineNow(st, e)
+		return
+	}
+	title, label := fmt.Sprintf("Remove %q?", e.Name), "Remove"
+	if e.IsLocal {
+		title, label = fmt.Sprintf("Unpair %q?", e.Name), "Unpair"
+	}
+	st.Confirm(title, "Nova forgets how to reach it. To use it again you need a new pairing code from that machine.", label, func() { p.removeMachineNow(st, e) })
+}
+
+func (p *Pages) removeMachineNow(st *state.AppState, e state.MachineEntry) {
 	ss := &p.Settings
 	if ss.HubActionBusy.Peek() || st.HubSwitching {
 		return
@@ -721,6 +738,21 @@ func (p *Pages) addDirectMachineViaHost(st *state.AppState, params state.HubConn
 	})
 }
 
+// portOf reads a port, 0 for an empty field. What is no port is refused, with
+// the field's name.
+func portOf(st *state.AppState, field, text string) (int, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, true
+	}
+	port, err := strconv.Atoi(text)
+	if err != nil || port < 1 || port > 65535 {
+		st.PushToast(state.ToastWarning, fmt.Sprintf("%q is not a port", text), "The "+field+" is a number from 1 to 65535, or empty for the usual one.")
+		return 0, false
+	}
+	return port, true
+}
+
 func (p *Pages) addSSHMachine(st *state.AppState) {
 	ss := &p.Settings
 	target := strings.TrimSpace(ss.MachineDraftSSHTarget.Peek())
@@ -729,8 +761,14 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 		return
 	}
 	name := nonEmpty(strings.TrimSpace(ss.MachineDraftName.Peek()), target)
-	sshPort, _ := strconv.Atoi(strings.TrimSpace(ss.MachineDraftSSHPort.Peek()))
-	remPort, _ := strconv.Atoi(strings.TrimSpace(ss.MachineDraftRemotePort.Peek()))
+	sshPort, ok := portOf(st, "SSH port", ss.MachineDraftSSHPort.Peek())
+	if !ok {
+		return
+	}
+	remPort, ok := portOf(st, "remote port", ss.MachineDraftRemotePort.Peek())
+	if !ok {
+		return
+	}
 	params := protocol.HostAddParams{
 		Name:      name,
 		Kind:      protocol.HostKindMachine,

@@ -105,6 +105,14 @@ type SessionSkill struct {
 type SessionSkills struct {
 	Root string         `json:"root,omitempty"`
 	List []SessionSkill `json:"list,omitempty"`
+	// Off are skills that the CLI finds by itself and mustn't use.
+	Off []SkillOff `json:"off,omitempty"`
+}
+
+// SkillOff is a skill that the user has turned off.
+type SkillOff struct {
+	Folder string `json:"folder"`
+	Path   string `json:"path"` // Its SKILL.md.
 }
 
 // FormatPromptSkillList formats staged skills for prompt-based harnesses (ACP
@@ -152,6 +160,11 @@ type SessionRequest struct {
 	Env               map[string]string        `json:"env,omitempty"`
 	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
 	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`
+	// CompactAsked says that the user asked for the compaction a ResumeOnly
+	// session is for: it runs whatever the prompt cache is worth.
+	CompactAsked bool `json:"compactAsked,omitempty"`
+	// Rights are what the user allowed for the session that this one resumes.
+	Rights SessionRights `json:"rights,omitzero"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
@@ -178,6 +191,27 @@ type TurnInput struct {
 	Model       string                   `json:"model,omitempty"`
 	Effort      protocol.ReasoningEffort `json:"effort,omitempty"`
 	Speed       protocol.ModelSpeed      `json:"speed,omitempty"`
+	// Compact asks for the conversation to be compacted, with the
+	// instructions in Text for a provider that takes them. An
+	// EventCompacted says how it went, before the turn ends.
+	Compact bool `json:"compact,omitempty"`
+}
+
+// CompactSupport says how a provider compacts a conversation on request.
+type CompactSupport struct {
+	Instructions bool // It takes some.
+}
+
+// Compacter is an adapter whose agent compacts on request, and says that it
+// has.
+type Compacter interface {
+	CompactSupport() CompactSupport
+}
+
+// CompactedEvent reports that the agent has compacted its conversation, or
+// why it couldn't.
+type CompactedEvent struct {
+	Error string `json:"error,omitempty"`
 }
 
 // AgentEventKind discriminates normalized provider session stream events.
@@ -198,6 +232,7 @@ const (
 	EventError              AgentEventKind = "error"
 	EventHeartbeat          AgentEventKind = "heartbeat"
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
+	EventCompacted          AgentEventKind = "compacted"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -222,6 +257,7 @@ type AgentEvent struct {
 	Error              *ErrorEvent              `json:"error,omitempty"`
 	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
+	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
 }
 
 // SessionStartedEvent reports that a provider subprocess initialized a session.
@@ -290,6 +326,13 @@ type CommandOutputChunkEvent struct {
 // RuntimeRequestEvent wraps an interactive approval, clarify, or env prompt.
 type RuntimeRequestEvent struct {
 	Request protocol.RuntimeRequest `json:"request"`
+}
+
+// canceledRequestEvent tells that the agent took a request back.
+func canceledRequestEvent(req protocol.RuntimeRequest) AgentEvent {
+	now := time.Now().UTC()
+	req.Status, req.ResolvedAt = protocol.RequestStatusCanceled, &now
+	return AgentEvent{Kind: EventRuntimeRequest, RuntimeRequest: &RuntimeRequestEvent{Request: req}}
 }
 
 // SteeredEvent confirms that a queued in-flight steer was consumed by the runtime.
@@ -1189,6 +1232,7 @@ type tailBuffer struct {
 	mu       sync.Mutex
 	maxBytes int
 	buf      []byte
+	cut      bool
 }
 
 func newTailBuffer(maxBytes int) *tailBuffer {
@@ -1204,6 +1248,7 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 	b.buf = append(b.buf, p...)
 	if len(b.buf) > b.maxBytes {
 		b.buf = append([]byte(nil), b.buf[len(b.buf)-b.maxBytes:]...)
+		b.cut = true
 	}
 	return len(p), nil
 }
@@ -1211,7 +1256,20 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return strings.TrimSpace(string(b.buf))
+	text := strings.TrimSpace(string(b.buf))
+	if b.cut {
+		// The first line, or word of a single line, may begin in the middle of
+		// a secret, which can't be recognised in a longer message.
+		at := strings.IndexByte(text, '\n')
+		if at < 0 {
+			at = strings.IndexAny(text, " \t")
+		}
+		if at < 0 {
+			return ""
+		}
+		text = strings.TrimSpace(text[at:])
+	}
+	return text
 }
 
 func asString(v any) string {

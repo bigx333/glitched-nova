@@ -534,3 +534,26 @@ func TestReplyAction_PressPersistsStartedOnClientDisconnect(t *testing.T) {
 		t.Fatalf("reconnect press = %+v, want AlreadyStarted with existing thread", again)
 	}
 }
+
+func TestReplyAction_FolderReplacedByLinkIsRefused(t *testing.T) {
+	ctx := t.Context()
+	f := newReplyActionFixture(t, provider.MockTurnScript{WaitUntilStopped: true})
+	src := f.startSource(t)
+	dir := filepath.Join(f.project.RootPath, "sub")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := newAgentClient(t, f.srv, src.ID).ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{ThreadID: src.ID, Actions: []protocol.ReplyActionInput{{Label: "Go", Prompt: "Go", Target: protocol.ReplyActionTargetThread, Cwd: dir}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.full.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ActionID: res.Actions[0].ID}); err == nil || !strings.Contains(err.Error(), "no longer the folder") {
+		t.Fatalf("press: %v", err)
+	}
+}

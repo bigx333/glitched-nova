@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -78,7 +79,7 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 	st.Sound.SetMuted(true)
 
 	// Before hydrate, state holds UI defaults; sending them must not wipe the hub.
-	if _, err := backend.UpdateSettings(ctx, st.Preferences); err != nil {
+	if _, err := backend.UpdateSettings(ctx, st.Preferences); !errors.Is(err, state.ErrBackendUnavailable) {
 		t.Fatalf("UpdateSettings before load: %v", err)
 	}
 	if got := hubPrefs(); got.CaptainPrompt != "hub captain" || got.UserName != "Ada" {
@@ -104,7 +105,7 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 	backend.SetClient(connect())
 	stale := st.Preferences
 	stale.UserName = ""
-	if _, err := backend.UpdateSettings(ctx, stale); err != nil {
+	if _, err := backend.UpdateSettings(ctx, stale); !errors.Is(err, state.ErrBackendUnavailable) {
 		t.Fatalf("UpdateSettings after hub switch: %v", err)
 	}
 	if got := hubPrefs(); got.UserName != "Ada" {

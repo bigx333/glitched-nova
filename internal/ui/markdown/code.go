@@ -290,7 +290,8 @@ func (b *CodeBlockView) CopyButton() ui.Element {
 		}
 	})
 	btn.OnClick(func() {
-		c.WriteClipboard(cs.text.Peek())
+		// Without the last newline, which a terminal would take for Return.
+		c.WriteClipboard(strings.TrimSuffix(strings.TrimSuffix(cs.text.Peek(), "\n"), "\r"))
 		cs.copied.Set(true)
 		if cancel != nil {
 			cancel()

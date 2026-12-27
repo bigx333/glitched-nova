@@ -142,6 +142,10 @@ func overlayProjectSkillsDir(dataCanon, worktreesCanon, cwd, projectRoot string)
 	return base, filepath.Join(base, ".glitched-nova", "skills")
 }
 
+// OffFile is the key under which FindOverlaySkills' disabled names one file,
+// where a name alone would take others of that name along.
+func OffFile(path string) string { return "file:" + canonicalOverlayPath(path) }
+
 func scanOverlayRoot(src OverlaySource, dir, projectBaseCanon, dataCanon string, disabled map[string]bool) []OverlaySkill {
 	rootCanon := canonicalOverlayPath(dir)
 	fi, err := os.Stat(rootCanon)
@@ -169,7 +173,7 @@ func scanOverlayRoot(src OverlaySource, dir, projectBaseCanon, dataCanon string,
 		if strings.HasPrefix(name, ".") || !validOverlaySkillName(name) {
 			continue
 		}
-		if disabled[strings.ToLower(name)] {
+		if disabled[strings.ToLower(name)] || disabled[OffFile(filepath.Join(rootCanon, name, "SKILL.md"))] {
 			continue
 		}
 		if !ent.IsDir() && ent.Type()&fs.ModeSymlink == 0 {

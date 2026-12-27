@@ -277,9 +277,11 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 				Timestamp   string          `json:"timestamp"`
 				Summary     string          `json:"summary"`
 				IsSidechain bool            `json:"isSidechain"`
+				IsMeta      bool            `json:"isMeta"`
 				Message     json.RawMessage `json:"message"`
 			}
-			if json.Unmarshal(trimmed, &rec) == nil {
+			// A sidechain is what a subagent was told and said, not this session.
+			if json.Unmarshal(trimmed, &rec) == nil && !rec.IsSidechain {
 				if rec.SessionID != "" && sessionID == "" {
 					sessionID = rec.SessionID
 				}
@@ -305,9 +307,7 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 						title = cleanTitle(rec.Summary)
 					}
 				case "user":
-					if !rec.IsSidechain {
-						nonSide++
-					}
+					nonSide++
 					text, toolResults := parseClaudeUserMessage(rec.Message)
 					for _, tr := range toolResults {
 						if idx, ok := itemByID[tr.ToolUseID]; ok {
@@ -321,7 +321,8 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 							}
 						}
 					}
-					if strings.TrimSpace(text) != "" {
+					// A meta text is Claude Code's own, in the user's name.
+					if strings.TrimSpace(text) != "" && !rec.IsMeta {
 						if firstUser == "" {
 							firstUser = text
 						}
@@ -341,9 +342,7 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 						})
 					}
 				case "assistant":
-					if !rec.IsSidechain {
-						nonSide++
-					}
+					nonSide++
 					text, reasoning, msgModel, usage, tools := parseClaudeAssistantMessage(rec.Message)
 					if msgModel != "" {
 						modelID = msgModel

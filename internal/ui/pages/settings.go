@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -72,6 +73,7 @@ type settingsPageState struct {
 	ImportCandidates []protocol.ImportCandidate
 	ImportSelected   *ui.Set[string]
 	ImportScanned    bool
+	importProblem    string // why the scan failed
 	ImportScanning   *ui.Signal[bool]
 	ImportRunning    *ui.Signal[bool]
 	ImportProgress   float64
@@ -79,8 +81,6 @@ type settingsPageState struct {
 	importRev        *ui.Signal[int]
 
 	// Agent / Threads policy
-	ArchiveIdleDays   *ui.Signal[string]
-	ArchiveIdleLoaded bool
 
 	// Issue States editor
 	NewStateName     *ui.Signal[string]
@@ -92,6 +92,7 @@ type settingsPageState struct {
 	// Usage charts selection state
 	SelectedDayIdx *ui.Signal[int]
 	UsageFetched   bool
+	usageProblem   string // why it couldn't be loaded
 	UsageLoading   bool
 	UsageFetchedAt time.Time
 	usageRev       *ui.Signal[int]
@@ -159,10 +160,53 @@ type settingsPageState struct {
 
 	Pool accountPoolState
 
+	savedThemeShown bool // the custom theme's form shows the saved one
+
 	// General / Rift CLI install
 	RiftInstall riftInstallState
 	riftReqSeq  uint64
 	riftRev     *ui.Signal[int]
+}
+
+// showSavedTheme begins the form of the custom theme with the one in use, or
+// the one saved last, so it can be changed and chosen again.
+func (ss *settingsPageState) showSavedTheme(st *state.AppState) {
+	if ss.savedThemeShown {
+		return
+	}
+	var saved *protocol.CustomTheme
+	for i := range st.CustomThemes {
+		ct := &st.CustomThemes[i]
+		if ct.BuiltIn || !strings.HasPrefix(ct.ID, "custom-") {
+			continue
+		}
+		if ct.ID == st.Preferences.ActiveThemeID {
+			saved = ct
+			break
+		}
+		if saved == nil || !ct.UpdatedAt.Before(saved.UpdatedAt) {
+			saved = ct
+		}
+	}
+	if saved == nil {
+		return
+	}
+	ss.savedThemeShown = true
+	ss.CustomThemeName.Set(saved.Name)
+	mode := 0
+	if saved.Appearance == "dark" {
+		mode = 1
+	}
+	ss.CustomThemeMode.Set(mode)
+	show := func(token string, hex *ui.Signal[string], col *ui.Signal[style.Color]) {
+		hex.Set(saved.Tokens[token])
+		if c, ok := theme.ParseHex(saved.Tokens[token]); ok {
+			col.Set(c)
+		}
+	}
+	show("accent", ss.CustomThemeAccent, ss.CustomThemeAccentCol)
+	show("background", ss.CustomThemeBackground, ss.CustomThemeBgCol)
+	show("surface", ss.CustomThemeSurface, ss.CustomThemeSurfaceCol)
 }
 
 func newSettingsPageState() settingsPageState {
@@ -194,7 +238,6 @@ func newSettingsPageState() settingsPageState {
 		ImportScanning:          ui.NewSignal(false),
 		ImportRunning:           ui.NewSignal(false),
 		importRev:               ui.NewSignal(0),
-		ArchiveIdleDays:         ui.NewSignal("30"),
 		NewStateName:            ui.NewSignal(""),
 		NewStateCat:             ui.NewSignal(0),
 		NewStateHex:             ui.NewSignal("#6366F1"),
@@ -491,6 +534,17 @@ func persistPrefs(st *state.AppState) {
 	st.SavePreferences(st.Preferences)
 }
 
+// savePrefsSaying saves the preferences, and says so once they are.
+func savePrefsSaying(st *state.AppState, kind state.ToastKind, title, body string) {
+	st.ApplyPreferences(st.Preferences)
+	st.Touch(state.DomainData)
+	st.SavePreferencesThen(st.Preferences, func(err error) {
+		if err == nil {
+			st.PushToast(kind, title, body)
+		}
+	})
+}
+
 func ensureBoolPref(ptr **bool, defaultVal bool) *bool {
 	if *ptr == nil {
 		v := defaultVal
@@ -706,6 +760,27 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		)
 
 		settingRowItem(
+			"gen-keep-running",
+			"Keep running in background",
+			"Quit without asking while agents are at work, and leave them running. When this is off, Nova asks. Kept on this computer only.",
+			"quit background agents daemon ask keep running",
+			q,
+			pal,
+			func() {
+				keep := ui.NewSignal(shell.KeepRunningAfterQuit())
+				ui.Switch(keep, "").
+					Key("set-keep-running").
+					Label("Toggle Keep running in background").
+					OnChange(func() {
+						shell.SetKeepRunningAfterQuit(keep.Peek())
+						if err := shell.SaveShellPrefs(st); err != nil {
+							st.PushToast(state.ToastError, "Couldn't save the setting", err.Error())
+						}
+					})
+			},
+		)
+
+		settingRowItem(
 			"gen-prompt-suggestions",
 			"Suggest next prompt",
 			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn. Press Tab to fill, Esc to dismiss.",
@@ -874,8 +949,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				st.Accent = theme.DefaultAccentName
 				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
 				ss.CustomThemeOpen.Set(false)
-				persistPrefs(st)
-				st.PushToast(state.ToastInfo, "Theme reset", "Restored default background and surface colors")
+				savePrefsSaying(st, state.ToastInfo, "Theme reset", "Restored default background and surface colors")
 			})
 		})
 	})
@@ -904,6 +978,9 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			}
 
 			// Folded Custom theme option card directly inside the Themes grid
+			ui.Watch(func() uint64 {
+				return st.Track(state.DomainTheme, state.DomainData)
+			}, func(_, _ uint64) { ss.showSavedTheme(st) })
 			isCustomActive := func() bool {
 				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
 			}
@@ -972,11 +1049,16 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 									Appearance: preset.Appearance,
 									Tokens:     tokens,
 								}
+								ss.savedThemeShown = true
 								st.UpsertCustomTheme(ct)
 								applyThemePreset(st, preset)
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
-								}, nil)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Theme not saved", err.Error())
+									}
+								})
 							})
 						})
 					})
@@ -1088,7 +1170,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 
 		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
 		curSizeSig := prefStringSignal(st, func() string {
-			return fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
+			return fmt.Sprintf("%.0f", cmp.Or(st.Preferences.CodeFontSize, 13))
 		})
 		settingRowItem("app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, pal, func() {
 			ui.Select(curSizeSig, fontSizes).
@@ -1218,8 +1300,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 											}
 											bgImgSig.Set(picked)
 											st.Preferences.BackgroundImage = picked
-											persistPrefs(st)
-											st.PushToast(state.ToastSuccess, "Background updated", picked)
+											savePrefsSaying(st, state.ToastSuccess, "Background updated", picked)
 										})
 									} else {
 										st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
@@ -1401,14 +1482,14 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 
 	setGroupTitle("Local author identity", nil)
 	setCard("set-prof-card", func() {
-		settingRowItem("prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, pal, func() {
+		settingRowItem("prof-name", "Display / Git Name", "For comments on issues, and for commits Nova makes where git knows no author of its own.", "profile name author", q, pal, func() {
 			setField(nameSig).
 				Placeholder("Local Developer").
 				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
 				Key("set-prof-name").
 				Style(style.Width(240))
 		})
-		settingRowItem("prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, pal, func() {
+		settingRowItem("prof-email", "Git Email", "For commits Nova makes where git knows no author of its own.", "profile email author", q, pal, func() {
 			setField(emailSig).
 				Placeholder("dev@localhost").
 				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
@@ -1417,8 +1498,7 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
 				st.Preferences.UserName = nameSig.Peek()
 				st.Preferences.UserEmail = emailSig.Peek()
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Profile saved", st.Preferences.UserName)
+				savePrefsSaying(st, state.ToastSuccess, "Profile saved", st.Preferences.UserName)
 			})
 		})
 	})
@@ -1631,8 +1711,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 			st.Preferences.Shortcuts = defaultShortcutsCatalog()
 			ss.RebindingAction.Set("")
 			ss.shortcutsRev.Set(ss.shortcutsRev.Peek() + 1)
-			persistPrefs(st)
-			st.PushToast(state.ToastInfo, "Shortcuts reset", "Restored default Nova keybindings")
+			savePrefsSaying(st, state.ToastInfo, "Shortcuts reset", "Restored default Nova keybindings")
 		})
 	})
 
@@ -1709,6 +1788,9 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 									}
 									ss.shortcutsRev.Set(ss.shortcutsRev.Peek() + 1)
 									persistPrefs(st)
+									if other := shortcutAlsoOf(st, act); other != "" {
+										st.PushToast(state.ToastWarning, trimmed+" is taken", other+" has these keys too, so only one of them works.")
+									}
 								}
 								ss.RebindingAction.Set("")
 							})
@@ -1753,6 +1835,21 @@ func shortcutRefusal(action, keys string) string {
 		return keys + " types text, so it can't be a shortcut: add Cmd or Ctrl."
 	case state.ShortcutReservedForAction(action, mods, key):
 		return keys + " is reserved by the composer: add Cmd, Ctrl, or Alt."
+	}
+	return ""
+}
+
+// shortcutAlsoOf names another shortcut with the keys that action has now, or
+// "" when there is none.
+func shortcutAlsoOf(st *state.AppState, action string) string {
+	mods, key, ok := shell.ResolveShortcut(st, action)
+	if !ok {
+		return ""
+	}
+	for _, sc := range defaultShortcutsCatalog() {
+		if m, k, ok := shell.ResolveShortcut(st, sc.Action); ok && sc.Action != action && m == mods && k == key {
+			return sc.Label
+		}
 	}
 	return ""
 }
@@ -2323,7 +2420,16 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 									ModelID:    mid,
 									Favorite:   &fav,
 								}, nil)
-							}, nil)
+							}, func(err error) {
+								if err == nil {
+									return
+								}
+								if i := slices.IndexFunc(st.Models, func(m protocol.ModelInfo) bool { return m.ID == mid && m.ProviderID == provID }); i >= 0 {
+									back(&st.Models[i].Favorite, fav, !fav)
+									st.Touch(state.DomainData)
+								}
+								st.PushToast(state.ToastError, "Favorite not changed", err.Error())
+							})
 						}, pal)
 					})
 				})
@@ -2362,6 +2468,18 @@ func renderSettingsMovedToDriveCard(st *state.AppState, section string, pal *ui.
 
 // --- 10. Import Sessions (Claude Code & Codex) ---
 
+// importTimeout is how long an import may take: many long transcripts are
+// read. Giving up earlier would break it off halfway.
+const importTimeout = 30 * time.Minute
+
+// errText is err's message, or "" for none.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool) {
 	if ss.ImportScanning.Peek() {
 		return
@@ -2373,7 +2491,9 @@ func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool
 	}, func(err error) {
 		ss.ImportScanning.Set(false)
 		ss.ImportScanned = true
+		ss.importProblem = errText(err)
 		if err != nil {
+			ss.importRev.Set(ss.importRev.Peek() + 1)
 			if notify {
 				st.PushToast(state.ToastError, "Scan failed", err.Error())
 			}
@@ -2435,7 +2555,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 					var res protocol.ImportResult
 					var refreshedThreads protocol.ThreadListResult
 					var threadsOK bool
-					runRPC(st, func(ctx context.Context) error {
+					runRPCWithTimeout(st, importTimeout, func(ctx context.Context) error {
 						if err := st.Backend.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, &res); err != nil {
 							return err
 						}
@@ -2519,6 +2639,10 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 				if ss.ImportScanning.Get() {
 					return "Scanning local Claude Code and Codex session transcripts..."
 				}
+				_ = ss.importRev.Get()
+				if ss.importProblem != "" {
+					return "Couldn't look for sessions: " + ss.importProblem
+				}
 				return "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan."
 			}).Style(style.TextColor(func() style.Color {
 				if ss.ImportScanning.Get() {
@@ -2593,8 +2717,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).Style(style.TextColor(style.Palette.Text))
 			setPrimaryButton("inst-save", "checkmark", "Save", func() {
 				st.Preferences.GlobalInstructions = globalInstSig.Peek()
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
+				savePrefsSaying(st, state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
 			})
 		})
 		ui.TextArea(globalInstSig).
@@ -2663,8 +2786,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CaptainPrompt = ""
 					ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
-					persistPrefs(st)
-					st.PushToast(state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
+					savePrefsSaying(st, state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
 				}).Label("Reset Captain prompt to default")
 				setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 					trimmed := strings.TrimSpace(ss.CaptainPromptDraft.Peek())
@@ -2674,8 +2796,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 					} else {
 						st.Preferences.CaptainPrompt = trimmed
 					}
-					persistPrefs(st)
-					st.PushToast(state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
+					savePrefsSaying(st, state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
 				}).Label("Save Captain prompt")
 			})
 		})
@@ -2721,8 +2842,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CrewPrompt = ""
 					ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
-					persistPrefs(st)
-					st.PushToast(state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
+					savePrefsSaying(st, state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
 				}).Label("Reset Crew prompt to default")
 				setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 					trimmed := strings.TrimSpace(ss.CrewPromptDraft.Peek())
@@ -2732,8 +2852,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 					} else {
 						st.Preferences.CrewPrompt = trimmed
 					}
-					persistPrefs(st)
-					st.PushToast(state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
+					savePrefsSaying(st, state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
 				}).Label("Save Crew prompt")
 			})
 		})
@@ -2754,53 +2873,14 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 }
 
 func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
-	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData)
-	}, func(_, _ uint64) {
-		if !ss.ArchiveIdleLoaded {
-			ss.ArchiveIdleLoaded = true
-			if days, ok := st.Preferences.CompactAtOverrides["archive_idle_days"]; ok && days > 0 {
-				ss.ArchiveIdleDays.Set(strconv.FormatInt(days, 10))
-			}
-		}
-	})
-	titlePromptSig := prefStringSignal(st, func() string { return st.Preferences.TitlePrompt })
-
 	setGroupTitle("Thread behavior", nil)
 	setCard("set-threads-card", func() {
-		settingRowItem("th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, pal, func() {
-			setField(titlePromptSig).
-				Placeholder("Concise 3-5 word imperative title").
-				OnChange(func() { st.Preferences.TitlePrompt = titlePromptSig.Peek() }).
-				Key("set-th-title-prompt").
-				Style(style.Width(260))
-		})
-		settingRowItem("th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, pal, func() {
-			setField(ss.ArchiveIdleDays).
-				Placeholder("30").
-				Key("set-th-idle-arch").
-				Style(style.Width(90))
-		})
 		settingRowItem("th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, pal, func() {
 			prefSwitch(st, "set-switch-tab", "Switch to existing thread tab", func() bool {
 				return st.Preferences.SwitchExistingTab
 			}, func(v bool) {
 				st.Preferences.SwitchExistingTab = v
 			})
-		})
-	})
-	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-		setPrimaryButton("set-th-save", "checkmark", "Save Thread Settings", func() {
-			st.Preferences.TitlePrompt = titlePromptSig.Peek()
-			if days, err := strconv.ParseInt(strings.TrimSpace(ss.ArchiveIdleDays.Peek()), 10, 64); err == nil && days > 0 {
-				if st.Preferences.CompactAtOverrides == nil {
-					st.Preferences.CompactAtOverrides = make(map[string]int64)
-				}
-				st.Preferences.CompactAtOverrides["archive_idle_days"] = days
-			}
-			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Saved", "Thread preferences updated")
 		})
 	})
 }
@@ -2810,14 +2890,13 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
-		settingRowItem("git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, pal, func() {
+		settingRowItem("git-branch-pref", "Branch prefix", "Begins the branches of new worktrees that nobody has named, in place of glitched-nova/.", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
-				OnChange(func() { st.Preferences.BranchPref = branchSig.Peek() }).
 				Key("set-git-branch-pref").
 				Style(style.Width(160))
 		})
-		settingRowItem("git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, pal, func() {
+		settingRowItem("git-sign", "Sign commits (GPG / SSH)", "Signs what you commit from the Diffs pane with your own git key. Agents' commits aren't covered.", "git sign gpg ssh", q, pal, func() {
 			prefSwitch(st, "set-git-sign", "Sign commits (GPG / SSH)", func() bool {
 				return st.Preferences.GitSign
 			}, func(v bool) {
@@ -2827,9 +2906,13 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 	})
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
-			st.Preferences.BranchPref = branchSig.Peek()
-			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Saved", "Git & PR settings updated")
+			prefix := strings.TrimSpace(branchSig.Peek())
+			if err := protocol.CheckBranchPrefix(prefix); err != nil {
+				st.PushToast(state.ToastWarning, "Branch prefix not saved", err.Error())
+				return
+			}
+			st.Preferences.BranchPref = prefix
+			savePrefsSaying(st, state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
 	})
 }
@@ -2850,8 +2933,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 			next := strings.ToUpper(strings.TrimSpace(prefixSig.Peek()))
 			st.Preferences.IssuePrefix = next
 			prefixSig.Set(next)
-			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Prefix updated", next)
+			savePrefsSaying(st, state.ToastSuccess, "Prefix updated", next)
 		})
 	})
 
@@ -2925,18 +3007,12 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 									})
 									if idx > 0 {
 										setAction("ist-up-"+sid, theme.ButtonGhost, "", "↑", func() {
-											st.IssueStates[idx-1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx-1]
-											normalizeIssueStatePositions(st.IssueStates)
-											st.Touch(state.DomainData)
-											persistIssueStateOrder(st)
+											swapIssueStates(st, idx, idx-1)
 										})
 									}
 									if idx < n-1 {
 										setAction("ist-dn-"+sid, theme.ButtonGhost, "", "↓", func() {
-											st.IssueStates[idx+1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx+1]
-											normalizeIssueStatePositions(st.IssueStates)
-											st.Touch(state.DomainData)
-											persistIssueStateOrder(st)
+											swapIssueStates(st, idx, idx+1)
 										})
 									}
 									if n > 1 {
@@ -3014,14 +3090,38 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 	})
 }
 
-func persistIssueStateOrder(st *state.AppState) {
-	ids := make([]string, 0, len(st.IssueStates))
-	for _, s := range st.IssueStates {
-		ids = append(ids, s.ID)
+// swapIssueStates swaps two states of the workflow, and back if the hub
+// refuses.
+func swapIssueStates(st *state.AppState, a, b int) {
+	if min(a, b) < 0 || max(a, b) >= len(st.IssueStates) {
+		return
 	}
+	was := slices.Clone(st.IssueStates)
+	next := slices.Clone(was)
+	next[a], next[b] = next[b], next[a]
+	normalizeIssueStatePositions(next)
+	st.IssueStates = next
+	st.Touch(state.DomainData)
+	idsOf := func(states []protocol.IssueState) []string {
+		ids := make([]string, 0, len(states))
+		for _, s := range states {
+			ids = append(ids, s.ID)
+		}
+		return ids
+	}
+	ids := idsOf(next)
 	runRPC(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodIssueStateReorder, protocol.IssueStateReorderParams{StateIDs: ids}, nil)
-	}, nil)
+	}, func(err error) {
+		if err == nil {
+			return
+		}
+		if slices.Equal(idsOf(st.IssueStates), ids) {
+			st.IssueStates = was
+			st.Touch(state.DomainData)
+		}
+		st.PushToast(state.ToastError, "Order not changed", err.Error())
+	})
 }
 
 func normalizeIssueStatePositions(states []protocol.IssueState) {
@@ -3049,6 +3149,7 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 		ss.UsageLoading = false
 		ss.UsageFetched = true
 		ss.UsageFetchedAt = time.Now()
+		ss.usageProblem = errText(err)
 		if err != nil {
 			ss.usageRev.Set(ss.usageRev.Peek() + 1)
 			return
@@ -3105,12 +3206,16 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 		st.Track(state.DomainData)
 		_ = ss.usageRev.Get()
 		if st.Usage == nil || (st.Usage.TotalRuns == 0 && st.Usage.TotalTokens == 0 && len(st.Usage.ByDay) == 0) {
-			return "empty"
+			return "empty" + ss.usageProblem
 		}
 		return fmt.Sprintf("%d:%d:%d:%d:%.2f", st.Usage.TotalRuns, st.Usage.TotalTokens, len(st.Usage.ByDay), len(st.Usage.ByModel), st.Usage.EstimatedCostUSD)
 	}, func(sig string) {
-		if sig == "empty" || st.Usage == nil {
-			theme.EmptyState("chart.bar", "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost.", func() {
+		if strings.HasPrefix(sig, "empty") || st.Usage == nil {
+			title, body := "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost."
+			if ss.usageProblem != "" {
+				title, body = "Couldn't load usage", ss.usageProblem
+			}
+			theme.EmptyState("chart.bar", title, body, func() {
 				setButton("usage-empty-refresh", "arrow.clockwise", "Refresh Usage", false, func() {
 					fetchUsageSummary(st, ss, true)
 				})

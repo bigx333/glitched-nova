@@ -37,7 +37,12 @@ type cachedSource struct {
 	data        []byte
 	contentType string
 	err         string
+	failedAt    time.Time
 }
+
+// visualRetryAfter is how long a visual that couldn't be loaded is left alone
+// before it is asked for again as it comes into view.
+var visualRetryAfter = 5 * time.Second
 
 type lightboxWidgetTarget struct {
 	threadID string
@@ -516,7 +521,7 @@ func (rt *Runtime) LookupContent(visualID string, version int, fallbackPath stri
 	cacheKey := visualVersionKey(visualID, version)
 
 	rt.mu.Lock()
-	if entry, ok := rt.sourceLRU.get(cacheKey); ok {
+	if entry, ok := rt.sourceLRU.get(cacheKey); ok && (entry.err == "" || time.Since(entry.failedAt) < visualRetryAfter) {
 		rt.mu.Unlock()
 		return entry.data, entry.contentType, entry.err, true
 	}
@@ -536,7 +541,7 @@ func (rt *Runtime) LookupContent(visualID string, version int, fallbackPath stri
 		raw, ct, err := fetcher.FetchContent(ctx, visualID, version, fallbackPath)
 		var entry cachedSource
 		if err != nil {
-			entry.err = err.Error()
+			entry.err, entry.failedAt = err.Error(), time.Now()
 		} else {
 			entry.data = raw
 			entry.contentType = ct

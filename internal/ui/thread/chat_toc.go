@@ -622,6 +622,8 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 	}, func(err error) {
 		ts.OlderLoading.Set(false)
 		if err != nil {
+			st.ClearPendingMessageJump(threadID) // or it would be asked for again and again
+			st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
 			return
 		}
 		ts.HistoryHasMore.Set(loaded.HasMore)

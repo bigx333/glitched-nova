@@ -366,23 +366,7 @@ func (r *Runner) Log(ctx context.Context, dir string, limit int) ([]protocol.Git
 
 // Commit stages paths (or all changes when paths is empty) and commits with message.
 func (r *Runner) Commit(ctx context.Context, dir, message string, paths []string) (string, error) {
-	if strings.TrimSpace(message) == "" {
-		return "", errors.New("git: commit message is required")
-	}
-	if len(paths) == 0 {
-		if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "add", "-A"); err != nil {
-			return "", err
-		}
-	} else {
-		args := append([]string{"add", "--"}, paths...)
-		if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, args...); err != nil {
-			return "", err
-		}
-	}
-	if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "commit", "-m", message); err != nil {
-		return "", err
-	}
-	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+	return r.CommitWith(ctx, dir, message, CommitOptions{Paths: paths})
 }
 
 // Push pushes the current or specified branch to remote.
@@ -397,6 +381,13 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 	args := []string{"push"}
 	if setUpstream {
 		args = append(args, "-u")
+		if strings.TrimSpace(branch) == "" && !strings.ContainsAny(branch, "\r\n\x00") {
+			// A new branch has no upstream yet, so git wouldn't know which to
+			// push. Without a branch checked out git says what to do.
+			if name, err := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD"); err == nil {
+				branch = strings.TrimSpace(name)
+			}
+		}
 	}
 	args = append(args, "--", remote)
 	if strings.TrimSpace(branch) != "" || strings.ContainsAny(branch, "\r\n\x00") {

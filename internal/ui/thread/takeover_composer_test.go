@@ -183,3 +183,37 @@ func TestCmdEnterAllowsSwitchedPermissionCard(t *testing.T) {
 		t.Fatalf("Cmd+Enter after switching cards: resolved %+v, messages %d", mb.resolvedRequests, len(st.ActiveMessages[tid]))
 	}
 }
+
+// A card that asks to send a message to another thread is allowed by its
+// button, that once: Cmd+Enter sends the draft beside it (42).
+func TestSendCardIsAllowedByItsButtonOnly(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid, now := "th-send", time.Now()
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Asks", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+	st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-send", ThreadID: tid, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
+		Title: "Send a message?", Description: strings.Repeat("│ a line\n", 200), ToolName: protocol.ToolCrossThreadSend, CreatedAt: now}}
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, tid)
+	}, 980, 900)
+	tt.Frame()
+	if tt.HasText("Always allow") {
+		t.Error("it can be allowed for good")
+	}
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("ship it")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if len(mb.resolvedRequests) != 0 || len(st.ActiveMessages[tid]) == 0 {
+		t.Fatalf("Cmd+Enter answered the card: %+v", mb.resolvedRequests)
+	}
+	if err := tt.Click("Allow"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].Resolution.Decision != "allow" {
+		t.Errorf("Allow: %+v", mb.resolvedRequests)
+	}
+}

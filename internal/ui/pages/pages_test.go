@@ -40,6 +40,9 @@ type recordingBackend struct {
 	updateSettings []protocol.AppPreferences
 	listPulls      []protocol.PRListParams
 	pullsResult    []protocol.PullRequest
+	pullsOf        map[string][]protocol.PullRequest // by project, before pullsResult
+	pullsErrOf     map[string]error
+	failing        map[string]error // by method
 	createProjects []protocol.ProjectCreateParams
 	skillSearches  []protocol.SkillSearchParams
 	skillInstalls  []protocol.SkillInstallParams
@@ -766,6 +769,12 @@ func (b *recordingBackend) ListPulls(_ context.Context, p protocol.PRListParams)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.listPulls = append(b.listPulls, p)
+	if err := b.pullsErrOf[p.ProjectID]; err != nil {
+		return protocol.PRListResult{}, err
+	}
+	if pulls, ok := b.pullsOf[p.ProjectID]; ok {
+		return protocol.PRListResult{Pulls: slices.Clone(pulls)}, nil
+	}
 	return protocol.PRListResult{Pulls: append([]protocol.PullRequest(nil), b.pullsResult...)}, nil
 }
 
@@ -1091,6 +1100,9 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 		}
 	}
 
+	for _, pr := range st.Projects {
+		st.ProjectPullsSync(pr.ID).FetchedAt = now // The pulls above are its list.
+	}
 	return st
 }
 
@@ -1244,7 +1256,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 		{"import", "Import Local CLI Sessions"},
 		{"instructions", "Global Instructions"},
 		{"skills", "Skills & MCP Servers moved to Drive"},
-		{"threads", "Title generation instructions"},
+		{"threads", "Switch to existing thread tab"},
 		{"git", "Branch prefix"},
 		{"issue-states", "Kanban Workflow States"},
 		{"usage", "Daily Token Consumption"},
@@ -1517,7 +1529,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Approve"); err != nil {
 		t.Fatalf("click Approve review event: %v", err)
 	}
-	pg.Pulls.ReviewDraft.Set("LGTM")
+	pg.Pulls.Drafts("org/nova#7").Review.Set("LGTM")
 	tt.Frame()
 	if err := tt.Click("Submit Review"); err != nil {
 		t.Fatalf("click Submit Review: %v", err)
@@ -1529,7 +1541,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 
 	// ChatWithNova -> real CreateThread using daemon-returned Thread.ID
 	pg.Pulls.ChatPanelOpen.Set(true)
-	pg.Pulls.ChatPromptDraft.Set("Check edge cases")
+	pg.Pulls.Drafts("org/nova#7").Chat.Set("Check edge cases")
 	tt.Frame()
 	if err := tt.Click("Open in Thread"); err != nil {
 		t.Fatalf("click Open in Thread: %v", err)
@@ -1871,7 +1883,7 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add comment -> calls issue.addComment and appends daemon ID
-	pg.Issues.CommentDraft.Set("New daemon comment")
+	pg.Issues.Drafts("iss-1").Comment.Set("New daemon comment")
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatalf("click Comment: %v", err)
@@ -1914,16 +1926,28 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected daemon-returned issue ID, got %q", selIss)
 	}
 
-	// BulkBar in List view -> Archive invokes daemon RPC
+	// BulkBar in List view -> Archive moves to the Canceled state. Without one
+	// it must not delete the issues instead.
 	pg.Issues.SelectedIssueID.Set("")
 	pg.Issues.SetViewMode(0)
-	pg.Issues.Selected.Add("iss-1")
-	tt.Frame()
-	if err := tt.Click("Archive"); err != nil {
-		t.Fatalf("click IssuesBulkBar Archive: %v", err)
+	archive := func() {
+		t.Helper()
+		pg.Issues.Selected.Add("iss-1")
+		tt.Frame()
+		if err := tt.Click("Archive"); err != nil {
+			t.Fatalf("click IssuesBulkBar Archive: %v", err)
+		}
 	}
-	if !bk.hasCall(protocol.MethodIssueDelete) && !bk.hasCall(protocol.MethodIssueMove) {
-		t.Fatalf("expected daemon RPC on IssuesBulkBar Archive")
+	archive()
+	if bk.hasCall(protocol.MethodIssueDelete) || bk.hasCall(protocol.MethodIssueMove) || st.Toasts[len(st.Toasts)-1].Title != "Nothing to archive to" {
+		t.Fatalf("Archive without a Canceled state: %+v", st.Toasts)
+	}
+	st.IssueStates = append(st.IssueStates, protocol.IssueState{ID: "st-canceled", Name: "Canceled", Category: protocol.IssueCategoryCanceled})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	archive()
+	if bk.hasCall(protocol.MethodIssueDelete) || !bk.hasCall(protocol.MethodIssueMove) {
+		t.Fatalf("expected issue.move on IssuesBulkBar Archive")
 	}
 }
 
@@ -2043,6 +2067,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	}
 	st.Modal.OnConfirm()
 	st.Modal = nil
+	st.Touch(state.DomainModal)
 	st.Toasts = nil
 	st.Touch(state.DomainModal, state.DomainToasts)
 	tt.Frame()
@@ -2094,16 +2119,13 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected skill.toggle RPC call")
 	}
 
-	// 6. Settings Threads ArchiveIdleDays persists via UpdateSettings
-	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "threads"})
-	pg.Settings.ArchiveIdleDays.Set("14")
+	// 6. The branch prefix is saved with its button, and only one git can use.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "git"})
 	tt.Frame()
-	beforeSettings = len(bk.updateSettings)
-	if err := tt.Click("Save Thread Settings"); err != nil {
-		t.Fatalf("click Save Thread Settings: %v", err)
-	}
-	if len(bk.updateSettings) <= beforeSettings || bk.updateSettings[len(bk.updateSettings)-1].CompactAtOverrides["archive_idle_days"] != 14 {
-		t.Fatalf("expected ArchiveIdleDays=14 persisted via UpdateSettings, got %+v", bk.updateSettings)
+	for _, gone := range []string{"Switch to existing thread tab"} {
+		if tt.HasText(gone) {
+			t.Errorf("Settings still offers %q, which does nothing", gone)
+		}
 	}
 
 	// 7. Settings Issue States create/delete persists via daemon RPCs
@@ -2420,6 +2442,9 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if err := tt.Click("Delete boat-api"); err != nil {
 		t.Fatalf("click Delete boat-api: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 1 {
 		t.Fatalf("expected sandbox.delete call and only forked sandbox remaining, got %+v", st.Sandboxes)
 	}
@@ -2646,6 +2671,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if err := tt.Click("Unpair Local machine"); err != nil {
 		t.Fatalf("click Unpair Local machine: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodHostRemove) {
 		t.Fatalf("expected host.remove RPC call when unpairing Local machine peer")
@@ -2698,6 +2726,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if err := tt.Click("Remove prod-vps"); err != nil {
 		t.Fatalf("click Remove prod-vps: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	if len(hubCtrl.removed) != 1 || hubCtrl.removed[0] != "hub-vps-1" {
 		t.Fatalf("expected RemoveHub(hub-vps-1), got %+v", hubCtrl.removed)
@@ -3000,7 +3031,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 			Name:            "mygo-maintenance",
 			Source:          "egoist/mygo-skills",
 			SkillID:         "sk-1",
-			Scope:           "project",
+			Scope:           "global", // where the test has moved it
 			InstalledCommit: "abc1234",
 			LatestCommit:    "def5678",
 			UpdateAvailable: true,
@@ -3678,6 +3709,9 @@ func TestManagedSandboxesLinkedCaptainLifecycleUI(t *testing.T) {
 	if err := tt.Click("Delete standalone-box"); err != nil {
 		t.Fatalf("click Delete standalone-box: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	delCalls := bk.callsFor(protocol.MethodSandboxDelete)
 	if len(delCalls) != 1 {
@@ -3725,8 +3759,9 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 		t.Fatalf("click Memory New Topic: %v", err)
 	}
 	tt.Frame()
-	pg.Memory.DraftTitle.Set("Drive Memory Topic")
-	pg.Memory.DraftBody.Set("## Synced Notes\n\n- Stored in Drive")
+	draft := pg.Memory.Draft(st.MemoryTopics[0])
+	draft.Title.Set("Drive Memory Topic")
+	draft.Body.Set("## Synced Notes\n\n- Stored in Drive")
 	tt.Frame()
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("click Memory Save: %v", err)
@@ -3796,6 +3831,14 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	if err := tt.Click("Delete"); err != nil {
 		t.Fatalf("click Delete on MCP server: %v", err)
 	}
+	tt.Frame()
+	if bk.hasCall(protocol.MethodMCPDelete) || st.Modal == nil {
+		t.Fatal("deleting an MCP server must ask first")
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
+	st.Touch(state.DomainModal)
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodMCPDelete) {
 		t.Fatalf("expected mcp.delete call from Drive -> MCP Servers")
@@ -4543,7 +4586,7 @@ func TestSettingsProjectsSaveSetupScripts(t *testing.T) {
 	if tt.HasText("Unsaved changes") {
 		t.Fatalf("expected clean setup scripts on open")
 	}
-	pg.Settings.SetupInstallDraft.Set("npm ci")
+	pg.Settings.SetupDraft(st, "p1").Install.Set("npm ci")
 	tt.Frame()
 	if !tt.HasText("Unsaved changes") {
 		t.Fatalf("expected dirty setup scripts after editing; texts=%q", tt.Texts())
@@ -4827,5 +4870,129 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		tt.SetDark(dark)
 		tt.Frame()
+	}
+}
+
+func TestPullWithoutItsRepositoryIsLeftAlone(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	// Its project was removed; the first project has a number 7 of its own.
+	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "other/shop#7", Number: 7, Title: "Gone", RepoFullName: "other/shop", ProjectID: "removed", State: protocol.PullStateOpen, LinkedThreadID: "th-made-it"})
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "other/shop#7"})
+	tt.Frame()
+	for _, m := range []string{protocol.MethodPRGet, protocol.MethodPRChecks, protocol.MethodPRComments} {
+		if calls := bk.callsFor(m); len(calls) > 0 {
+			t.Errorf("%s went to another repository: %+v", m, calls)
+		}
+	}
+	if err := tt.Click("Squash & Merge"); err == nil {
+		t.Error("merging is offered without the repository")
+	}
+	pg.Pulls.Drafts("other/shop#7").Comment.Set("hello")
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := bk.callsFor(protocol.MethodPRComment); len(calls) > 0 {
+		t.Errorf("the comment went to another repository: %+v", calls)
+	}
+	if got := pg.Pulls.Drafts("other/shop#7").Comment.Peek(); got != "hello" {
+		t.Errorf("the comment is gone: %q", got)
+	}
+
+	// A chat about it leaves it with the thread that made it.
+	pg.Pulls.ChatPanelOpen.Set(true)
+	tt.Frame()
+	if err := tt.Click("Open in Thread"); err != nil {
+		t.Fatal(err)
+	}
+	for _, pr := range st.Pulls {
+		if pr.ID == "other/shop#7" && pr.LinkedThreadID != "th-made-it" {
+			t.Errorf("the pull request went to thread %q", pr.LinkedThreadID)
+		}
+	}
+}
+
+func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "org/nova#8", Number: 8, Title: "Next", RepoFullName: st.Pulls[0].RepoFullName, ProjectID: st.Pulls[0].ProjectID, State: protocol.PullStateOpen})
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
+	tt.Frame()
+	d := pg.Pulls.Drafts("org/nova#7")
+	d.Comment.Set("for seven")
+	d.Review.Set("fine")
+	d.Event.Set(1)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#8"})
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := bk.callsFor(protocol.MethodPRComment); len(calls) > 0 {
+		t.Errorf("words for #7 were sent to #8: %+v", calls)
+	}
+	if e := pg.Pulls.Drafts("org/nova#8").Event.Peek(); e != 0 {
+		t.Errorf("the verdict for #7 stands at #8: %d", e)
+	}
+	if d.Comment.Peek() != "for seven" || d.Event.Peek() != 1 {
+		t.Error("the drafts of #7 are gone")
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
+	tt.Frame()
+	pg.Issues.Drafts("iss-1").Comment.Set("for one")
+	pg.Issues.Drafts("iss-1").Desc.Set("half written")
+	pg.Issues.Drafts("iss-1").Editing.Set(true)
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-2"})
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	if bk.hasCall(protocol.MethodIssueAddComment) {
+		t.Error("words for iss-1 were sent to iss-2")
+	}
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
+	tt.Frame()
+	if d := pg.Issues.Drafts("iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
+		t.Error("the drafts of iss-1 are gone")
+	}
+}
+
+func TestPullRepoNames(t *testing.T) {
+	for _, c := range []struct {
+		identity string
+		want     bool
+	}{{"acme/shop", true}, {"Acme/Shop", true}, {"remote:acme/shop", true}, {"github.com/acme/shop", true}, {"other-acme/shop", false}, {"acme/shop2", false}, {"root:abc", false}, {"", false}} {
+		if got := pages.SameRepoForTest("ACME/shop", c.identity); got != c.want {
+			t.Errorf("sameRepo(%q) = %v", c.identity, got)
+		}
+	}
+}
+
+func TestSandboxOffersOnlyWhatItsProviderCanDo(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}, Capabilities: protocol.SandboxCapabilities{SupportsStopResume: true}},
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}, Capabilities: protocol.SandboxCapabilities{SupportsFork: true, SupportsSnapshots: true}},
+	}
+	st.Sandboxes = []protocol.SandboxInstance{
+		{ID: "c1", ProviderID: protocol.SandboxProviderDocker, Name: "dock", State: "running", HostID: "h1"},
+		{ID: "b1", ProviderID: protocol.SandboxProviderBoat, Name: "boat", State: "running", HostID: "h2"},
+	}
+	pg := newTestPages()
+	pg.Settings.DevicesFetched = true
+	routes := pg.RouteRenderer()
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 2400)
+	for label, want := range map[string]bool{"Fork dock": false, "Snapshot dock": false, "Fork boat": true, "Snapshot boat": true} {
+		if _, ok := tt.AccessNamed(label); ok != want {
+			t.Errorf("%q shows: %v, want %v", label, ok, want)
+		}
 	}
 }

@@ -167,6 +167,8 @@ type ModalState struct {
 	Danger       bool
 	TargetID     string
 	OnConfirm    func()
+	AltLabel     string // A second way to go on, if not empty.
+	OnAlt        func()
 }
 
 // AddProjectModalState tracks the unified global Add Project modal overlay.
@@ -214,6 +216,9 @@ type AppState struct {
 	Backend       Backend
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
+	unsaved map[string]func() []string // See TrackUnsaved.
+	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
+	LocalDataDir string
 
 	winMu sync.RWMutex
 	win   *mygo.Window
@@ -229,6 +234,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// The place last gone to, not by Back or a tab, and how many before it.
+	visited string
+	visits  uint64
 	// requestsSeq numbers runtime-request changes (RequestsSeq);
 	// requestsChangedAt holds, per thread, the sequence of its last change.
 	requestsSeq       atomic.Uint64
@@ -315,6 +323,8 @@ type AppState struct {
 	// Events of threads on other hosts are not replayed, so messages loaded
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
+	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
 	ArtifactsSeq uint64
@@ -338,6 +348,7 @@ type AppState struct {
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
+	commandOrder               []commandOf // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
 	ActiveReplyActions map[string][]protocol.ReplyAction
@@ -348,6 +359,7 @@ type AppState struct {
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
+	shellWantsFocus shellCommandKey
 	PreviewURLs                map[string]string
 	VisualArtifacts            map[string]protocol.VisualArtifact
 	VisualSidePaneIDs          map[string]string
@@ -393,6 +405,9 @@ type AppState struct {
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
 	pendingPrefs            *protocol.AppPreferences
+	pendingPrefsDone        []func(error)
+	prefsSeq                atomic.Uint64            // saves begun and ended
+	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
@@ -401,6 +416,9 @@ type AppState struct {
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
 	OnThreadGone func(threadID string)
+	// BeforeCloseShell, when set, ends the shell of a tab that the user closes
+	// and then calls closeTab, or doesn't if they want to keep it.
+	BeforeCloseShell func(threadID, tabID string, closeTab func())
 	// ChatOverlay, when set, runs once as a thread's chat view is made,
 	// inside its timeline, the room between its header and its dock
 	// (banners, queue, composer): timeline and chat are the timeline's and
@@ -658,6 +676,15 @@ func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
 		}
 	}
 	return nil, false
+}
+
+// sameHost reports whether two host IDs mean the same machine. The hub's own
+// has several.
+func (s *AppState) sameHost(a, b string) bool {
+	if !s.IsRemoteHost(a) || !s.IsRemoteHost(b) {
+		return s.IsRemoteHost(a) == s.IsRemoteHost(b)
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
 // IsRemoteHost reports whether hostID refers to a non-local machine or sandbox.
@@ -1568,6 +1595,10 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
+	for _, m := range s.ActiveMessages[id] {
+		delete(s.heldText, m.ID)
+	}
+	delete(s.textGaps, id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
@@ -1587,17 +1618,16 @@ func (s *AppState) RemoveThread(id string) {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id
 	})
 
-	active := s.ActiveTab()
-	activeDeleted := active != nil && active.Route.Kind == RouteThread && active.Route.ID == id
-	s.Tabs = slices.DeleteFunc(s.Tabs, func(tab Tab) bool {
-		if tab.Route.Kind != RouteThread || tab.Route.ID != id {
-			return false
-		}
-		return active == nil || tab.ID != active.ID
-	})
-	if activeDeleted {
+	shows := func(r Route) bool { return r.Kind == RouteThread && r.ID == id }
+	if active := s.ActiveTab(); active != nil && shows(active.Route) {
+		// This may go to a New thread tab that is open already.
 		s.Navigate(Route{Kind: RouteNew})
-	} else if len(s.Tabs) == 0 {
+	}
+	s.Tabs = slices.DeleteFunc(s.Tabs, func(tab Tab) bool { return shows(tab.Route) })
+	for i := range s.Tabs {
+		s.Tabs[i].forget(shows)
+	}
+	if len(s.Tabs) == 0 {
 		s.NewTab(Route{Kind: RouteNew})
 	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav)
@@ -2188,6 +2218,11 @@ func (s *AppState) OpenVisualArtifact(threadID, rawURL, title string) string {
 	if targetURL == "" {
 		return ""
 	}
+	targetURL, err := s.placeVisualFile(threadID, targetURL)
+	if err != nil {
+		s.PushToast(ToastError, "Visual not opened", err.Error())
+		return ""
+	}
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
 		cleanTitle = "Interactive Visual"
@@ -2304,6 +2339,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	s.ActiveMessages[threadID] = merged
+	for i := range merged {
+		s.joinHeldText(threadID, &merged[i])
+	}
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
 	copy(items, res.TurnItems)
@@ -2419,6 +2457,10 @@ func (s *AppState) syncThreadAttention(threadID string) {
 	hasPending := len(s.PendingRequestsFor(threadID)) > 0
 	title := s.PendingRequestTitle(threadID)
 	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		// PR Autopilot flags a thread without a request, which then keeps it.
+		if !hasPending && th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting && th.AttentionReason == "" {
+			return
+		}
 		th.NeedsAttention = hasPending
 		if hasPending {
 			th.Status = protocol.ThreadStatusWaiting
@@ -2550,6 +2592,12 @@ func (s *AppState) noteRequestsChanged(threadID string) {
 // NoteRequestsChanged records a local change to threadID's runtime requests
 // (e.g. an in-app answer), so an older pending-request snapshot leaves it be.
 func (s *AppState) NoteRequestsChanged(threadID string) { s.noteRequestsChanged(threadID) }
+
+// RequestsChangedSince says whether a thread's requests changed after
+// RequestsSeq was token: a list asked for then may lack the newest.
+func (s *AppState) RequestsChangedSince(threadID string, token uint64) bool {
+	return s.requestsChangedAt[threadID] > token
+}
 
 // RequestsSeq returns the runtime-request change sequence. Safe from any
 // goroutine; take it before fetching a pending-request snapshot.
@@ -3087,6 +3135,9 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveHost(delID)
 		}
 	}
+	if h.Table == protocol.TablePullRequests {
+		s.pullsChanged(h.Scopes.ThreadID)
+	}
 	if h.Table == protocol.TableThreadArtifacts {
 		s.ArtifactsSeq++
 		s.Touch(DomainArtifacts)
@@ -3106,10 +3157,28 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 	s.Touch(DomainData, DomainThreads)
 }
 
+// TableRev changes when the hub tells of a change in one of the tables, and
+// when its event stream starts again: some may have been missed then.
+type TableRev struct {
+	stream uint64
+	seq    int64
+}
+
+// TableRev is what the lists of tables that were read may lag behind. It
+// goes with DomainData.
+func (s *AppState) TableRev(tables ...string) TableRev {
+	rev := TableRev{stream: uint64(s.EventStreamSeq)}
+	for _, t := range tables {
+		rev.seq = max(rev.seq, s.DirtyTables[t])
+	}
+	return rev
+}
+
 // NoteEventStreamStarted records that the hub's event stream (re)started.
 func (s *AppState) NoteEventStreamStarted() {
 	s.EventStreamSeq++
-	s.Touch(DomainConnection)
+	s.pullsChanged("")
+	s.Touch(DomainConnection, DomainData)
 }
 
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into
@@ -3292,7 +3361,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID, d.Timestamp)
-		msg.Text += d.Text.Delta
+		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
 		if d.Text.Done {
 			msg.Status = "complete"
 		} else {
@@ -3305,7 +3374,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
-		msg.Reasoning += d.Reasoning.Delta
+		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
 		msg.UpdatedAt = time.Now()
 
 	case protocol.DeltaToolActivity:
@@ -3373,6 +3442,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else {
 			s.CommandOutputs[co.ItemID] += co.Chunk
 		}
+		s.noteCommandOutput(tid, co.ItemID)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {
@@ -3422,7 +3492,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.sameHost(s.Threads[i].HostID, d.HostID) {
 				if gc.Branch != "" {
 					s.Threads[i].Branch = gc.Branch
 				}
