@@ -185,12 +185,13 @@ type scriptedHub struct {
 	answer func(method string, n int) (any, *protocol.RPCError)
 	mu     sync.Mutex
 	calls  map[string]int
+	params map[string]string // of the last call
 	events func(protocol.RealtimeEvent)
 }
 
 func newScriptedHub(t *testing.T, answer func(method string, n int) (any, *protocol.RPCError)) *scriptedHub {
 	t.Helper()
-	h := &scriptedHub{answer: answer, calls: map[string]int{}}
+	h := &scriptedHub{answer: answer, calls: map[string]int{}, params: map[string]string{}}
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -221,6 +222,7 @@ func newScriptedHub(t *testing.T, answer func(method string, n int) (any, *proto
 			}
 			h.mu.Lock()
 			h.calls[req.Method]++
+			h.params[req.Method] = string(req.Params)
 			n := h.calls[req.Method]
 			h.mu.Unlock()
 			go func() {
@@ -338,6 +340,26 @@ func TestChangeDuringTheFirstReadingIsShown(t *testing.T) {
 	}()
 	startSession(t, b, st)
 	ui.eventually(t, "the tag that was made during the first reading", func() bool { return len(st.Tags) == 1 })
+}
+
+func TestForgottenMemoryIsReadToo(t *testing.T) {
+	hub := newScriptedHub(t, func(string, int) (any, *protocol.RPCError) { return nil, nil })
+	b, st, _ := hub.dial(t)
+	if err := b.Hydrate(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	r := newCDCRefresher(t.Context(), b, st)
+	defer r.stop()
+	for _, when := range []string{"at the start", "after a change"} {
+		hub.mu.Lock()
+		got := hub.params[protocol.MethodMemoryList]
+		hub.params[protocol.MethodMemoryList] = ""
+		hub.mu.Unlock()
+		if !strings.Contains(got, `"includeForgotten":true`) {
+			t.Errorf("%s the app asks for memory with %s", when, got)
+		}
+		_ = r.refreshTable(protocol.HintEvent{Table: protocol.TableMemoryTopics})
+	}
 }
 
 func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {

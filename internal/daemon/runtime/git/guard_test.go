@@ -373,3 +373,31 @@ func TestGuardRefusesWhatItCannotAnswer(t *testing.T) {
 		t.Errorf("an old git: %v", err)
 	}
 }
+
+// A new branch has no upstream that git could push to.
+func TestPushOfANewBranchSetsItsUpstream(t *testing.T) {
+	ctx := Asked(context.Background())
+	base := t.TempDir()
+	run := NewRunner()
+	for _, args := range [][]string{{"init", "-q", "--bare", "origin.git"}, {"init", "-q", "work"}} {
+		if _, _, err := run.Run(ctx, base, PriorityInteractive, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work := filepath.Join(base, "work")
+	for _, args := range [][]string{
+		{"-c", "user.name=T", "-c", "user.email=t@nova.local", "commit", "-q", "--allow-empty", "-m", "x"},
+		{"remote", "add", "origin", filepath.Join(base, "origin.git")},
+		{"checkout", "-q", "-b", "feature"},
+	} {
+		if _, _, err := run.Run(ctx, work, PriorityInteractive, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run.Push(ctx, work, "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if up, err := run.RunText(ctx, work, PriorityInteractive, nil, "rev-parse", "--abbrev-ref", "feature@{upstream}"); err != nil || up != "origin/feature" {
+		t.Fatalf("upstream = %q, %v", up, err)
+	}
+}

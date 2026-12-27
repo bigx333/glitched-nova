@@ -765,7 +765,7 @@ func TestTwoDaemonFederationAndThreadHandoff(t *testing.T) {
 	}
 
 	// 5a. Atomicity check: moving to a non-existent target host MUST fail WITHOUT archiving source!
-	_, failErr := hosts.MoveThreadToHost(ctx, hubA.Store(), gitRunnerA, mgr, protocol.ThreadMoveHostParams{
+	_, failErr := hosts.MoveThreadToHost(ctx, hubA.Store(), gitRunnerA, mgr, hubA.Engine(), protocol.ThreadMoveHostParams{
 		ThreadID:          srcThread.ID,
 		TargetHostID:      "nonexistent-host",
 		IncludeDirtyPatch: true,
@@ -783,7 +783,7 @@ func TestTwoDaemonFederationAndThreadHandoff(t *testing.T) {
 	}
 
 	// 5b. Execute real handoff from Hub A -> Peer B (auto-matching project by RepoIdentity!).
-	moveRes, err := hosts.MoveThreadToHost(ctx, hubA.Store(), gitRunnerA, mgr, protocol.ThreadMoveHostParams{
+	moveRes, err := hosts.MoveThreadToHost(ctx, hubA.Store(), gitRunnerA, mgr, hubA.Engine(), protocol.ThreadMoveHostParams{
 		ThreadID:          srcThread.ID,
 		TargetHostID:      peerBHostID,
 		IncludeDirtyPatch: true,
@@ -973,7 +973,7 @@ func TestWrongTokenSSHEndToEndAndPatchConflictWarning(t *testing.T) {
 		t.Fatalf("CreateThread A: %v", err)
 	}
 
-	res, err := hosts.MoveThreadToHost(ctx, hubA.Store(), gitRunnerA, mgr, protocol.ThreadMoveHostParams{
+	res, err := hosts.MoveThreadToHost(ctx, hubA.Store(), gitRunnerA, mgr, hubA.Engine(), protocol.ThreadMoveHostParams{
 		ThreadID:          thrA.ID,
 		TargetHostID:      sshHost.ID,
 		TargetProjectID:   projB.ID,

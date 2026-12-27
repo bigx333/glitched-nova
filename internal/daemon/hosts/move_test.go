@@ -1,0 +1,143 @@
+package hosts_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@nova.local", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@nova.local")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// moveEnv is a hub with a thread in a worktree of its own branch, and a peer
+// with a clone of the same repository.
+type moveEnv struct {
+	hub, peer    *server.Server
+	cli          *client.Client
+	repoA, repoB string
+	wt           string // the thread's worktree on the hub
+	thread       protocol.Thread
+	target       protocol.Project // on the peer
+}
+
+func newMoveEnv(t *testing.T) *moveEnv {
+	t.Helper()
+	ctx := t.Context()
+	hub, err := server.New(server.Config{DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Version: "0.2.0-hub",
+		Registry: provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"the last words"}, WaitUntilStopped: true}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	e := &moveEnv{hub: hub, peer: startTestDaemon(t, "peer")}
+	if e.cli, err = client.New(client.Options{StaticConfig: &protocol.BootstrapConfig{HTTPURL: hub.URL(), WSURL: hub.WSURL(), Token: hub.Tokens().Full, Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cli.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.cli.Close() })
+	if _, err := e.cli.HostAdd(ctx, protocol.HostAddParams{Name: "Peer", Transport: protocol.HostTransportDirect, HTTPURL: e.peer.URL(), WSURL: e.peer.WSURL(), Token: e.peer.Tokens().Full}); err != nil {
+		t.Fatal(err)
+	}
+	e.repoA, e.repoB = initSharedClonedRepos(t)
+	e.wt = filepath.Join(t.TempDir(), "wt")
+	gitIn(t, e.repoA, "worktree", "add", "-b", "nova/feature", "--", e.wt)
+	if e.target, err = e.peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "Shared", RootPath: e.repoB, DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if e.thread, err = hub.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Feature", ProviderID: provider.MockDriverID, ModelID: "mock-fast", WorktreeMode: "worktree", WorktreePath: e.wt, BaseBranch: "nova/feature"}); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *moveEnv) move(t *testing.T, stop bool) (protocol.ThreadMoveHostResult, error) {
+	t.Helper()
+	var res protocol.ThreadMoveHostResult
+	err := e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, protocol.ThreadMoveHostParams{
+		ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID, WorktreeMode: "worktree", ForceStop: stop,
+	}, &res)
+	return res, err
+}
+
+// The other machine can't know the thread's own branch.
+func TestMoveWithAWorktreeStartsAtTheLastCommit(t *testing.T) {
+	e := newMoveEnv(t)
+	want := gitIn(t, e.wt, "rev-parse", "HEAD")
+	res, err := e.move(t, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, res.TargetWorktreePath, "rev-parse", "HEAD"); got != want || res.TargetWorktreePath == e.repoB {
+		t.Fatalf("the new worktree %s is at %s, want %s", res.TargetWorktreePath, got, want)
+	}
+}
+
+// Work that the other machine can't get would stay behind.
+func TestMoveIsRefusedWithoutTheCommits(t *testing.T) {
+	e := newMoveEnv(t)
+	gitIn(t, e.wt, "commit", "--allow-empty", "-m", "only here")
+	e.start(t)
+	_, err := e.move(t, true)
+	if err == nil || !strings.Contains(err.Error(), "neither the branch nova/feature nor its last commit") {
+		t.Fatalf("err = %v", err)
+	}
+	if !e.hub.Engine().HasActiveRun(e.thread.ID) {
+		t.Fatal("the turn was stopped for a move that can't be done")
+	}
+	if res, _ := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{}); len(res.Threads) != 0 {
+		t.Fatal("a thread was made for a move that can't be done")
+	}
+}
+
+func (e *moveEnv) start(t *testing.T) {
+	t.Helper()
+	if _, err := e.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: e.thread.ID, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !e.hub.Engine().HasActiveRun(e.thread.ID); {
+		if time.Now().After(deadline) {
+			t.Fatal("no turn")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // it says something
+}
+
+func TestMoveStopsTheTurnFirst(t *testing.T) {
+	e := newMoveEnv(t)
+	e.start(t)
+	res, err := e.move(t, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th, _ := e.hub.Store().GetThread(t.Context(), e.thread.ID); th.ActiveRunID != "" || e.hub.Engine().HasActiveRun(e.thread.ID) {
+		t.Fatalf("the source still runs: %s", th.Status)
+	}
+	msgs, err := e.peer.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: res.TargetThread.ID})
+	if err != nil || len(msgs.Messages) == 0 || !strings.Contains(msgs.Messages[0].Text, "the last words") {
+		t.Fatalf("what the agent said last didn't go along: %+v (%v)", msgs.Messages, err)
+	}
+}

@@ -397,6 +397,13 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 	args := []string{"push"}
 	if setUpstream {
 		args = append(args, "-u")
+		if strings.TrimSpace(branch) == "" && !strings.ContainsAny(branch, "\r\n\x00") {
+			// A new branch has no upstream yet, so git wouldn't know which to
+			// push. Without a branch checked out git says what to do.
+			if name, err := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD"); err == nil {
+				branch = strings.TrimSpace(name)
+			}
+		}
 	}
 	args = append(args, "--", remote)
 	if strings.TrimSpace(branch) != "" || strings.ContainsAny(branch, "\r\n\x00") {

@@ -884,6 +884,10 @@ type hydrateSnapshot struct {
 // parent threads; the top-level thread list leaves them out.
 var subagentListParams = protocol.ThreadListParams{Kind: protocol.ThreadKindSubagent, IncludeSubagent: true, Limit: 500}
 
+// memoryListParams asks for forgotten topics too: Drive's Memory shows them
+// with "Show forgotten" and can restore them.
+var memoryListParams = protocol.MemoryListParams{IncludeForgotten: true}
+
 func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	cli, err := b.ready()
 	if err != nil {
@@ -1076,7 +1080,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, protocol.TableMemoryTopics, func(c context.Context) error {
-		res, err := cli.MemoryList(c, protocol.MemoryListParams{})
+		res, err := cli.MemoryList(c, memoryListParams)
 		if err != nil {
 			return err
 		}
@@ -2129,7 +2133,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableMemoryTopics:
-		res, err := cli.MemoryList(ctx, protocol.MemoryListParams{})
+		res, err := cli.MemoryList(ctx, memoryListParams)
 		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.MemoryTopics = res.Topics })
 		}
