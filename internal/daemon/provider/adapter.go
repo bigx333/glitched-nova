@@ -160,6 +160,9 @@ type SessionRequest struct {
 	Env               map[string]string        `json:"env,omitempty"`
 	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
 	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`
+	// CompactAsked says that the user asked for the compaction a ResumeOnly
+	// session is for: it runs whatever the prompt cache is worth.
+	CompactAsked bool `json:"compactAsked,omitempty"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
@@ -186,6 +189,27 @@ type TurnInput struct {
 	Model       string                   `json:"model,omitempty"`
 	Effort      protocol.ReasoningEffort `json:"effort,omitempty"`
 	Speed       protocol.ModelSpeed      `json:"speed,omitempty"`
+	// Compact asks for the conversation to be compacted, with the
+	// instructions in Text for a provider that takes them. An
+	// EventCompacted says how it went, before the turn ends.
+	Compact bool `json:"compact,omitempty"`
+}
+
+// CompactSupport says how a provider compacts a conversation on request.
+type CompactSupport struct {
+	Instructions bool // It takes some.
+}
+
+// Compacter is an adapter whose agent compacts on request, and says that it
+// has.
+type Compacter interface {
+	CompactSupport() CompactSupport
+}
+
+// CompactedEvent reports that the agent has compacted its conversation, or
+// why it couldn't.
+type CompactedEvent struct {
+	Error string `json:"error,omitempty"`
 }
 
 // AgentEventKind discriminates normalized provider session stream events.
@@ -206,6 +230,7 @@ const (
 	EventError              AgentEventKind = "error"
 	EventHeartbeat          AgentEventKind = "heartbeat"
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
+	EventCompacted          AgentEventKind = "compacted"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -230,6 +255,7 @@ type AgentEvent struct {
 	Error              *ErrorEvent              `json:"error,omitempty"`
 	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
+	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
 }
 
 // SessionStartedEvent reports that a provider subprocess initialized a session.

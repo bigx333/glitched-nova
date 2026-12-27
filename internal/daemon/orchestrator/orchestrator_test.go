@@ -1980,16 +1980,17 @@ func TestEngine_PromptSuggestionsLRUAndLifecycle(t *testing.T) {
 		t.Fatalf("expected CompactThread to clear prompt suggestion, got %+v", got)
 	}
 
+	// Compacting ends the live session; the next turn begins one.
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "go on"}, 2)
+
 	// 5. Disabling globally clears cached suggestions, emits empty delta, and notifies live sessions.
 	eng.SetPromptSuggestion(th.ID, res1.Run.ID, "Will be cleared on disable")
 	eng.SetPromptSuggestionsEnabled(false)
 	if got := eng.GetPromptSuggestion(th.ID); got != nil {
 		t.Fatalf("expected nil suggestion after disabling globally, got %+v", got)
 	}
-	for _, s := range mock.Sessions() {
-		if s.Request().ThreadID == th.ID && s.PromptSuggestionsEnabled() {
-			t.Fatalf("expected live session PromptSuggestionsEnabled() == false after disable")
-		}
+	if all := mock.Sessions(); all[len(all)-1].Request().ThreadID != th.ID || all[len(all)-1].PromptSuggestionsEnabled() {
+		t.Fatalf("expected live session PromptSuggestionsEnabled() == false after disable")
 	}
 	// Drain until we see an empty clearing delta for th.ID.
 	sawClear := false

@@ -1456,13 +1456,17 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 		params["serviceTier"] = string(protocol.ModelSpeedUltrafast)
 	}
 
-	res, err := s.call(ctx, "turn/start", params)
+	method := "turn/start"
+	if input.Compact {
+		method, params = "thread/compact/start", map[string]any{"threadId": threadID}
+	}
+	res, err := s.call(ctx, method, params)
 	if err != nil {
 		s.stateMu.Lock()
 		s.activeTurnID = ""
 		s.stateMu.Unlock()
 		s.ctrl.EndTurn()
-		return fmt.Errorf("codex turn/start: %w", err)
+		return fmt.Errorf("codex %s: %w", method, err)
 	}
 
 	var startResp struct {
@@ -2392,7 +2396,19 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			},
 		})
 
+	case "thread/compacted": // What older versions send.
+		s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+
 	case "item/completed":
+		var p struct {
+			Item struct {
+				Type string `json:"type"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Item.Type == "contextCompaction" {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+			return
+		}
 		s.handleItemCompleted(params, rawLine)
 
 	case "thread/tokenUsage/updated", "turn/usage":
@@ -3042,3 +3058,6 @@ func codexSkillArgs(off []SkillOff) []string {
 	}
 	return []string{"-c", "skills.config=[" + strings.Join(entries, ",") + "]"}
 }
+
+// CompactSupport: Codex compacts a thread, and takes no instructions for it.
+func (a *CodexAdapter) CompactSupport() CompactSupport { return CompactSupport{} }

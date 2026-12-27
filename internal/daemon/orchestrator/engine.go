@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"bytes"
 	"container/list"
 	"context"
@@ -1971,19 +1972,106 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	return updated, nil
 }
 
-// CompactThread inserts a context compaction marker and updates context usage.
+// CompactThread has the thread's agent compact its conversation, and returns
+// once it has: the note in the chat says so only then. A message sent
+// meanwhile goes first, and calls it off.
 func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol.ThreadCompactParams) error {
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
+	refuse := func(code protocol.ErrorCode, message string) error { return protocol.NewRPCError(code, message, false) }
 	unlock := e.threadLocks.Lock(p.ThreadID)
-	defer unlock()
+	defer func() { unlock() }()
+	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.compact"); err != nil || rec != nil {
+		return err
+	}
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return err
+	}
+	if thread.Kind == protocol.ThreadKindSubagent {
+		return refuse(protocol.ErrCodeUnsupported, "A subagent's conversation can't be compacted on request.")
+	}
+	adapter, err := e.registry.Get(thread.ProviderID)
+	if err != nil {
+		return err
+	}
+	instructions := strings.TrimSpace(p.Instructions)
+	if c, ok := adapter.(provider.Compacter); !ok {
+		return refuse(protocol.ErrCodeUnsupported, "This thread's agent can't compact a conversation on request.")
+	} else if instructions != "" && !c.CompactSupport().Instructions {
+		return refuse(protocol.ErrCodeUnsupported, "This thread's agent takes no instructions for compacting.")
+	}
+	if thread.ActiveRunID != "" || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID) {
+		return refuse(protocol.ErrCodeConflict, "The agent is still working. Compact the conversation once it is done.")
+	}
+	sessionID := e.latestProviderSessionID(ctx, thread.ID, thread.ProviderID)
+	if sessionID == "" {
+		return refuse(protocol.ErrCodeConflict, "There is nothing to compact: the agent has no conversation in this thread that it could go on with.")
+	}
 
-	// Preempt any in-flight silent idle compaction before handling a user message.
+	// Preempt any in-flight silent idle compaction, and take its place.
 	e.preemptIdleCompaction(p.ThreadID)
 	e.ClearPromptSuggestion(p.ThreadID)
-	e.NotifyThreadChanged(p.ThreadID)
+	compactCtx, cancel := context.WithTimeout(ctx, askedCompactionTimeout)
+	defer cancel()
+	active := &activeIdleCompaction{cancel: cancel, done: make(chan struct{})}
+	e.compactMu.Lock()
+	e.activeCompactions[thread.ID] = active
+	e.compactMu.Unlock()
+	ended := sync.OnceFunc(func() {
+		e.compactMu.Lock()
+		if e.activeCompactions[thread.ID] == active {
+			delete(e.activeCompactions, thread.ID)
+		}
+		e.compactMu.Unlock()
+		close(active.done)
+	})
+	defer ended()
+	e.sessionsMu.Lock()
+	idle := e.sessions[thread.ID]
+	delete(e.sessions, thread.ID)
+	e.sessionsMu.Unlock()
+	if idle != nil {
+		if idle.ctrl != nil {
+			idle.ctrl.Cancel()
+		}
+		if idle.session != nil {
+			_ = idle.session.Close()
+		}
+	}
+	unlock()
+	unlock = func() {}
 
+	out, err := e.compactConversation(compactCtx, adapter, thread, sessionID, thread.ModelID, instructions, true, func() bool { return compactCtx.Err() == nil })
+	if compactCtx.Err() != nil {
+		if errors.Is(compactCtx.Err(), context.DeadlineExceeded) {
+			return refuse(protocol.ErrCodeUnavailable, "The agent didn't finish compacting in time.")
+		}
+		return refuse(protocol.ErrCodeConflict, "Compacting was called off, as the thread has something else to do.")
+	}
+	if err != nil {
+		return fmt.Errorf("compact the conversation: %w", err)
+	}
+	if !out.compacted {
+		return refuse(protocol.ErrCodeUnavailable, "The agent did not compact the conversation: "+cmp.Or(out.problem, "it gives no reason")+".")
+	}
+	if last, ok := e.loadIdleCompactLastTurn(ctx, thread); ok {
+		e.markSilentCompacted(thread.ID, last.RunID)
+	}
+	_ = e.store.UpdateThreadCacheExpires(ctx, thread.ID, nil)
+	ended()
+	unlock = e.threadLocks.Lock(p.ThreadID)
+	return e.noteCompaction(ctx, commandID, p, out.context)
+}
+
+// askedCompactionTimeout is the most a compaction may take. Long
+// conversations take minutes.
+const askedCompactionTimeout = 10 * time.Minute
+
+// noteCompaction puts the note into the chat, with how full the context is
+// now, as the agent says.
+func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protocol.ThreadCompactParams, usage *protocol.ContextUsage) error {
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
@@ -1997,12 +2085,11 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: "compact", Text: note}})
 
 	cu := thread.ContextUsage
+	if usage != nil {
+		cu = usage
+	}
 	if cu == nil {
 		cu = &protocol.ContextUsage{LimitTokens: 200000}
-	}
-	cu.UsedTokens = cu.UsedTokens / 3
-	if cu.LimitTokens > 0 {
-		cu.PercentUsed = float64(cu.UsedTokens) / float64(cu.LimitTokens) * 100
 	}
 	cu.LastCompactedAt = &now
 	cuJSON, _ := json.Marshal(cu)

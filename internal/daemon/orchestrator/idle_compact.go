@@ -492,98 +492,123 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 		}
 	}
 
-	cwd := e.resolveThreadCwd(compactCtx, fresh)
-	envVars, _ := e.store.ResolveEnvVars(compactCtx, fresh.ProjectID, fresh.ID)
-	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(compactCtx, fresh)
-
-	ctrl := provider.NewTurnControl(compactCtx)
-	req := provider.SessionRequest{
-		ThreadID:          fresh.ID,
-		ProviderSessionID: freshLast.ProviderSessionID,
-		Cwd:               cwd,
-		Model:             firstNonEmpty(fresh.ModelID, freshLast.ModelID),
-		Effort:            fresh.Effort,
-		Speed:             fresh.Speed,
-		PermissionMode:    fresh.PermissionMode,
-		MCPConfigPath:     mcpPath,
-		CodexMCPArgs:      codexMCPArgs,
-		Env:               envVars,
-		ResumeOnly:        true,
+	wanted := func() bool {
+		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
 	}
-	if fresh.CacheExpires != nil {
-		req.CacheExpires = fresh.CacheExpires.UTC()
-	}
-	poolEnv, poolArgs, _ := e.poolRouting(compactCtx, adapter.DriverID(), fresh.ID)
-	applyPoolRouting(&req, poolEnv, poolArgs)
-
-	sess, err := adapter.StartSession(compactCtx, req, ctrl)
+	out, err := e.compactConversation(compactCtx, adapter, fresh, freshLast.ProviderSessionID, firstNonEmpty(fresh.ModelID, freshLast.ModelID), "", false, wanted)
 	if err != nil {
-		ctrl.Cancel()
 		if errors.Is(err, provider.ErrCompactDeclined) || compactCtx.Err() == nil {
 			e.markSilentCompacted(fresh.ID, freshLast.RunID)
 			_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
 		}
 		return
 	}
-	defer func() {
-		ctrl.Cancel()
-		_ = sess.Close()
-	}()
-
-	// Final gate right before sending /compact (in case user sent a message or disabled setting).
-	if !e.idleCompactEnabled.Load() || compactCtx.Err() != nil || e.hasActiveRun(fresh.ID) || e.followUpPending(fresh.ID) {
+	if out.calledOff {
 		return
 	}
-
-	if err := sess.SendTurn(compactCtx, provider.TurnInput{
-		Text:  "/compact",
-		Model: req.Model,
-	}); err != nil {
-		if compactCtx.Err() == nil {
-			e.markSilentCompacted(fresh.ID, freshLast.RunID)
-			_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
-		}
-		return
-	}
-
-	var latestContext *protocol.ContextUsage
-	completed := false
-	for {
-		select {
-		case <-compactCtx.Done():
-			return
-		case ev, open := <-sess.Events():
-			if !open {
-				goto finished
-			}
-			switch ev.Kind {
-			case provider.EventUsageUpdate:
-				if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
-					cu := *ev.UsageUpdate.ContextUsage
-					latestContext = &cu
-				}
-			case provider.EventTurnCompleted:
-				completed = true
-				goto finished
-			case provider.EventError:
-				if ev.Error != nil && ev.Error.Fatal {
-					goto finished
-				}
-			}
-		}
-	}
-
-finished:
 	if compactCtx.Err() != nil {
 		return
 	}
 	e.markSilentCompacted(fresh.ID, freshLast.RunID)
 	_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
-	if completed && latestContext != nil {
-		_ = e.store.UpdateThreadContextUsage(context.Background(), fresh.ID, latestContext)
+	if out.completed && out.context != nil {
+		_ = e.store.UpdateThreadContextUsage(context.Background(), fresh.ID, out.context)
 		e.EmitHint(context.Background(), protocol.TableThreads, protocol.HintUpdate, fresh.ID, protocol.HintScopes{
 			ProjectID: fresh.ProjectID,
 			ThreadID:  fresh.ID,
 		})
+	}
+}
+
+// compactOutcome is how a compaction went.
+type compactOutcome struct {
+	calledOff bool // before the agent was asked
+	completed bool // the turn ended
+	compacted bool // the agent said that it has compacted
+	problem   string
+	context   *protocol.ContextUsage
+}
+
+// compactConversation has the agent compact the conversation sessionID, in a
+// session of its own that never begins another one. asked is set when the
+// user wants it, and wanted is asked once more right before the agent is.
+func (e *Engine) compactConversation(ctx context.Context, adapter provider.ProviderAdapter, thread protocol.Thread, sessionID, model, instructions string, asked bool, wanted func() bool) (compactOutcome, error) {
+	var out compactOutcome
+	cwd := e.resolveThreadCwd(ctx, thread)
+	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(ctx, thread)
+
+	ctrl := provider.NewTurnControl(ctx)
+	defer ctrl.Cancel()
+	req := provider.SessionRequest{
+		ThreadID:          thread.ID,
+		ProviderSessionID: sessionID,
+		Cwd:               cwd,
+		Model:             model,
+		Effort:            thread.Effort,
+		Speed:             thread.Speed,
+		PermissionMode:    thread.PermissionMode,
+		MCPConfigPath:     mcpPath,
+		CodexMCPArgs:      codexMCPArgs,
+		Env:               envVars,
+		ResumeOnly:        true,
+		CompactAsked:      asked,
+	}
+	if thread.CacheExpires != nil {
+		req.CacheExpires = thread.CacheExpires.UTC()
+	}
+	poolEnv, poolArgs, _ := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	applyPoolRouting(&req, poolEnv, poolArgs)
+
+	sess, err := adapter.StartSession(ctx, req, ctrl)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = sess.Close() }()
+
+	// Somebody may have written, or turned this off, meanwhile.
+	if !wanted() {
+		out.calledOff = true
+		return out, nil
+	}
+	turn := provider.TurnInput{Text: "/compact", Model: model}
+	if asked {
+		turn.Compact, turn.Text = true, instructions
+	}
+	if err := sess.SendTurn(ctx, turn); err != nil {
+		return out, err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case ev, open := <-sess.Events():
+			if !open {
+				return out, nil
+			}
+			switch ev.Kind {
+			case provider.EventUsageUpdate:
+				if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
+					cu := *ev.UsageUpdate.ContextUsage
+					out.context = &cu
+				}
+			case provider.EventCompacted:
+				if ev.Compacted != nil && ev.Compacted.Error != "" {
+					out.problem = ev.Compacted.Error
+				} else {
+					out.compacted = true
+				}
+			case provider.EventTurnCompleted:
+				out.completed = true
+				return out, nil
+			case provider.EventError:
+				if ev.Error != nil {
+					out.problem = ev.Error.Message
+					if ev.Error.Fatal {
+						return out, nil
+					}
+				}
+			}
+		}
 	}
 }

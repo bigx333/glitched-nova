@@ -484,6 +484,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodThreadCreate,
 		protocol.MethodThreadUpdate,
 		protocol.MethodThreadStop,
+		protocol.MethodThreadCompact,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodCaptainCreate,
 		protocol.MethodMessageSend,

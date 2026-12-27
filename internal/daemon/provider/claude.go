@@ -915,7 +915,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		if strings.TrimSpace(req.ProviderSessionID) == "" {
 			return nil, fmt.Errorf("%w: missing claude session id for resume-only compaction", ErrCompactDeclined)
 		}
-		if !cacheSt.idle || a.rateLimited.Load() {
+		if !req.CompactAsked && (!cacheSt.idle || a.rateLimited.Load()) {
 			return nil, ErrCompactDeclined
 		}
 	}
@@ -1253,6 +1253,9 @@ func (s *claudeSession) writeJSON(v any) error {
 }
 
 func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
+	if input.Compact {
+		input.Text = strings.TrimSpace("/compact " + input.Text)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -2183,6 +2186,15 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		})
 	case "compact_boundary":
 		s.handleCompactBoundary(raw)
+	case "status":
+		// The turn of a compaction that failed may still end as a success.
+		var frame struct {
+			Result string `json:"compact_result"`
+			Error  string `json:"compact_error"`
+		}
+		if json.Unmarshal(raw, &frame) == nil && frame.Result == "failed" {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: cmp.Or(strings.TrimSpace(frame.Error), "Claude Code gives no reason")}})
+		}
 	case "steered", "steer_ack":
 		acked, ok := s.ctrl.AckSteer(steerID)
 		id := steerID
@@ -3299,6 +3311,7 @@ func (s *claudeSession) handleCompactBoundary(raw []byte) {
 	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 		return
 	}
+	defer s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
 	if frame.Meta.PostTokens <= 0 {
 		s.stateMu.Lock()
 		s.liveSegments = nil
@@ -3725,3 +3738,6 @@ func claudeSessionSettings(fastMode bool, off []SkillOff) string {
 	raw, _ := json.Marshal(settings)
 	return string(raw)
 }
+
+// CompactSupport: Claude Code takes /compact with instructions.
+func (a *ClaudeAdapter) CompactSupport() CompactSupport { return CompactSupport{Instructions: true} }

@@ -423,6 +423,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 
 	compactThread := func() {
+		st.PushToast(state.ToastInfo, "Compacting the context", "The agent summarizes earlier turns. This may take a few minutes.")
 		runBackend(st, func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{
 				ThreadID: threadID,
@@ -432,18 +433,6 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				st.PushToast(state.ToastError, "The context wasn't compacted", err.Error())
 				return
 			}
-			now := time.Now()
-			st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
-				ID:        fmt.Sprintf("msg-compact-%d", now.UnixNano()),
-				ThreadID:  threadID,
-				Role:      protocol.RoleSystem,
-				Status:    "complete",
-				Text:      "Earlier conversation turns were summarized to keep the active context window focused.",
-				Parts:     []protocol.ContentPart{{Type: "compact", Text: "Context compacted"}},
-				CreatedAt: now,
-				UpdatedAt: now,
-			})
-			st.Touch(state.DomainMessages)
 			reloadHistory()
 			st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
 		})

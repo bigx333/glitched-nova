@@ -989,9 +989,16 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 	if err := tt.Click("Compact"); err != nil {
 		t.Fatalf("click Compact failed: %v", err)
 	}
-	if !tt.HasText("Context compacted") {
-		t.Fatalf("expected compaction marker after Compact; texts=%q", tt.Texts())
+	// The hub's own note comes with the messages; nothing here makes one up.
+	if !slices.Contains(mb.calledMethods, protocol.MethodThreadCompact) {
+		t.Fatalf("Compact called %v; texts=%q", mb.calledMethods, tt.Texts())
 	}
+	for _, m := range st.ActiveMessages[tid] {
+		if strings.HasPrefix(m.ID, "msg-compact-") {
+			t.Fatalf("the app says itself that it was compacted: %+v", m)
+		}
+	}
+
 }
 
 func TestMentionFallbackOnlyTouchedPathsWhenOffline(t *testing.T) {
