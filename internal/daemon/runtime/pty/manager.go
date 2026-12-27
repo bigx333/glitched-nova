@@ -1371,7 +1371,8 @@ func base64DecodedLen(s string) int {
 }
 
 func terminateProcessGroup(pid int) error {
-	if pid <= 0 {
+	// kill(-1) would signal every process of the user.
+	if pid <= 1 {
 		return nil
 	}
 	// creack/pty starts child with Setsid: true, so pgid == pid.
