@@ -556,3 +556,24 @@ func TestDesktopHubSecretStoreUses0600File(t *testing.T) {
 		t.Fatalf("expected 0600 permissions on hub-secrets.json, got %04o", perm)
 	}
 }
+
+func TestCLIHubNamesWithSpacesNeedQuotes(t *testing.T) {
+	dir := t.TempDir()
+	store, _, err := openCLIHubStore(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	my, err := store.Save(client.HubProfile{Name: "My", Kind: client.HubKindRemote, Address: "https://my.example"}, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"remove", "use"} {
+		var out, errOut bytes.Buffer
+		if _, err := dispatchCLI([]string{"hub", sub, "--data-dir", dir, "My", "server"}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "quote") {
+			t.Errorf("hub %s My server: %v", sub, err)
+		}
+	}
+	if _, ok, err := store.Resolve(my.ID); err != nil || !ok {
+		t.Errorf("the hub is gone: %v", err)
+	}
+}

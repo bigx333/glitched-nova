@@ -921,6 +921,12 @@ func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// errTooManyHubWords stops a name with a space that isn't quoted from meaning
+// the hub that has its first word for a name.
+func errTooManyHubWords(words []string) error {
+	return fmt.Errorf("one hub at a time: quote a name with spaces, as in %q", strings.Join(words, " "))
+}
+
 func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("hub use", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -939,6 +945,9 @@ func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
 	}
 	if fs.NArg() < 1 {
 		return errors.New("usage: nova hub use <local|id|name>")
+	}
+	if fs.NArg() > 1 {
+		return errTooManyHubWords(fs.Args())
 	}
 	selector := strings.TrimSpace(fs.Arg(0))
 
@@ -998,9 +1007,12 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 	if fs.NArg() < 1 {
 		return errors.New("usage: nova hub remove <id|name>")
 	}
+	if fs.NArg() > 1 {
+		return errTooManyHubWords(fs.Args())
+	}
 	selector := strings.TrimSpace(fs.Arg(0))
 
-	store, _, err := openCLIHubStore(dataDir, dev)
+	store, paths, err := openCLIHubStore(dataDir, dev)
 	if err != nil {
 		return err
 	}
@@ -1012,6 +1024,9 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("hub %q not found: %w", selector, client.ErrHubNotFound)
 	}
 	if err := store.Delete(prof.ID); err != nil {
+		return err
+	}
+	if err := client.RemoveProviderCache(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName), prof.ID); err != nil {
 		return err
 	}
 

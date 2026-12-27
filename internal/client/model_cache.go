@@ -116,6 +116,38 @@ func SaveProviderCache(path, hubKey string, providers []protocol.ProviderInfo) e
 	return writeFileAtomic(path, out, 0o600)
 }
 
+// RemoveProviderCache drops what is kept of hubKey: its accounts, plans and
+// the paths of its programs.
+func RemoveProviderCache(path, hubKey string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	providerCacheMu.Lock()
+	defer providerCacheMu.Unlock()
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("client: read provider cache %s: %w", path, err)
+	}
+	var cf providerCacheFile
+	if json.Unmarshal(raw, &cf) != nil {
+		return nil // It is written anew when needed.
+	}
+	key := normalizeProviderCacheHubKey(hubKey)
+	if _, ok := cf.Hubs[key]; !ok {
+		return nil
+	}
+	delete(cf.Hubs, key)
+	out, err := json.MarshalIndent(cf, "", "  ")
+	if err != nil {
+		return fmt.Errorf("client: marshal provider cache: %w", err)
+	}
+	return writeFileAtomic(path, append(out, '\n'), 0o600)
+}
+
 func cloneCachedProviders(in []protocol.ProviderInfo) []protocol.ProviderInfo {
 	if len(in) == 0 {
 		return nil

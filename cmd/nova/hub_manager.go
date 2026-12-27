@@ -775,6 +775,10 @@ func (m *HubManager) RemoveHub(ctx context.Context, hubID string) error {
 	if err := m.store.Delete(hubID); err != nil {
 		return err
 	}
+	// What is kept of its accounts goes with it.
+	if err := client.RemoveProviderCache(filepath.Join(m.paths.DataDir, client.ClientModelsCacheFileName), hubID); err != nil {
+		log.Printf("nova: %v", err)
+	}
 
 	if wasActive {
 		return m.switchHubLocked(ctx, client.LocalHubID)
