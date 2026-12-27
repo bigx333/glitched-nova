@@ -2384,3 +2384,118 @@ func TestSettleSupersededRunPreservesNewActiveRunState(t *testing.T) {
 			got.Status, got.ActiveRunID, protocol.ThreadStatusWorking, runBID)
 	}
 }
+
+func newMockEngine(t *testing.T, scripts ...provider.MockTurnScript) (*Engine, *store.Store, *provider.MockAdapter) {
+	t.Helper()
+	st, mock := openTestStore(t), provider.NewMockAdapter(scripts...)
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(mock), EffectPollInterval: 15 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.StartEffectWorkers(context.Background())
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	return eng, st, mock
+}
+
+func runMockTurn(t *testing.T, eng *Engine, st *store.Store, p protocol.MessageSendParams, runs int) {
+	t.Helper()
+	if _, err := eng.SendMessage(context.Background(), "", p); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		all, _ := st.ListRuns(context.Background(), p.ThreadID)
+		return len(all) >= runs && all[runs-1].Status == protocol.RunStatusCompleted
+	}, "the turn did not end")
+}
+
+func TestEngine_CallNamesStayWithTheirThreadAndTurn(t *testing.T) {
+	ctx := context.Background()
+	script := func(title string) provider.MockTurnScript {
+		return provider.MockTurnScript{Tools: []provider.MockToolScript{{ItemID: "call_1", Kind: protocol.TurnItemCommand, ToolName: "sh", Title: title, OutputChunks: []string{"out of " + title}}}, TextChunks: []string{"ok"}}
+	}
+	// Each session of the mock agent plays the script from its beginning.
+	eng, st, _ := newMockEngine(t, script("first"), script("second"))
+	var ids []string
+	for _, title := range []string{"A", "B"} {
+		th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: title, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, th.ID)
+	}
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: ids[0], Text: "go"}, 1)
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: ids[1], Text: "go"}, 1)
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: ids[0], Text: "again"}, 2)
+	titles := func(id string) []string {
+		items, err := st.ListTurnItems(ctx, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, it := range items {
+			if it.Kind == protocol.TurnItemCommand {
+				out = append(out, it.Title)
+				if !strings.Contains(it.OutputPreview, it.Title) || it.ToolCallID != "call_1" {
+					t.Errorf("%s has the output %q and the agent's name %q", it.Title, it.OutputPreview, it.ToolCallID)
+				}
+			}
+		}
+		return out
+	}
+	if a, b := titles(ids[0]), titles(ids[1]); !slices.Equal(a, []string{"first", "second"}) || !slices.Equal(b, []string{"first"}) {
+		t.Errorf("the first thread shows %q, the second %q", a, b)
+	}
+}
+
+func TestEngine_RetryAndEditAskTheSameQuestion(t *testing.T) {
+	ctx := context.Background()
+	reply := provider.MockTurnScript{TextChunks: []string{"ok"}}
+	eng, st, mock := newMockEngine(t, reply, reply, reply, reply)
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Retry", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := st.CreateAttachment(ctx, protocol.Attachment{ID: "att-1", ThreadID: th.ID, Filename: "shot.png", MimeType: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "what is wrong here?", AttachmentIDs: []string{att.ID}}, 1)
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "something else"}, 2)
+	msgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID})
+	if err != nil || len(msgs.Messages) != 4 {
+		t.Fatalf("messages: %+v, %v", msgs.Messages, err)
+	}
+	question, answer := msgs.Messages[0], msgs.Messages[1]
+	res, err := eng.RetryMessage(ctx, "", protocol.MessageRetryParams{ThreadID: th.ID, MessageID: answer.ID})
+	if err != nil || res.Message == nil || res.Message.Text != question.Text || len(res.Message.Attachments) != 1 {
+		t.Fatalf("Retry of the first answer asked %+v, %v", res.Message, err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		all, _ := st.ListRuns(ctx, th.ID)
+		return len(all) == 3 && all[2].Status == protocol.RunStatusCompleted
+	}, "the retry did not end")
+	edited, err := eng.EditMessage(ctx, "", protocol.MessageEditParams{ThreadID: th.ID, MessageID: question.ID, Text: "and here?"})
+	if err != nil || edited.Message == nil || len(edited.Message.Attachments) != 1 {
+		t.Fatalf("the edited message lost its file: %+v, %v", edited.Message, err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		turns := mock.Sessions()[0].SentTurns()
+		return len(turns) == 4 && len(turns[3].Attachments) == 1
+	}, "the agent did not get the file of the edited message")
+}
+
+func TestEngine_TextIsStoredInAPause(t *testing.T) {
+	ctx := context.Background()
+	eng, st, _ := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"what the user ", "has already seen"}, WaitUntilStopped: true})
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Pause", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		msgs, _ := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID})
+		return len(msgs.Messages) == 2 && msgs.Messages[1].Text == "what the user has already seen" && msgs.Messages[1].Status == "streaming"
+	}, "the text of a pause is not stored")
+}

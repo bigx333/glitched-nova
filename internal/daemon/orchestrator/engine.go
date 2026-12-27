@@ -263,8 +263,10 @@ type activeSession struct {
 	assistantReason  strings.Builder
 	textRedactHeld   string
 	reasonRedactHeld string
+	calls            map[string]callName   // The calls of this process, by the agent's names.
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
 	lastFlush          time.Time
+	unsavedText        bool // Text came since lastFlush.
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
 	hasLastCompactAt   bool
@@ -2063,9 +2065,10 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 	// Trigger a fresh turn using the edited text if the message was a user prompt.
 	if edited.Role == protocol.RoleUser {
 		res, err := e.sendMessageWithExistingUser(ctx, commandID, protocol.MessageSendParams{
-			ThreadID: p.ThreadID,
-			Text:     p.Text,
-			Delivery: "interrupt",
+			ThreadID:      p.ThreadID,
+			Text:          p.Text,
+			AttachmentIDs: attachmentIDs(edited.Attachments),
+			Delivery:      "interrupt",
 		}, &edited)
 		if err != nil {
 			return protocol.MessageSendResult{Message: &edited}, err
@@ -2084,25 +2087,37 @@ func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	promptText := msg.Text
 	if msg.Role != protocol.RoleUser {
-		// Find preceding user message in the thread.
-		list, lerr := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 200})
-		if lerr == nil {
-			for i := len(list.Messages) - 1; i >= 0; i-- {
-				if list.Messages[i].Role == protocol.RoleUser {
-					promptText = list.Messages[i].Text
-					break
-				}
+		// The question that this answer was to: the last one before it.
+		list, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, BeforeID: msg.ID, Limit: 200})
+		if err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+		found := false
+		for i := len(list.Messages) - 1; i >= 0 && !found; i-- {
+			if list.Messages[i].Role == protocol.RoleUser {
+				msg, found = list.Messages[i], true
 			}
+		}
+		if !found {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: no question comes before this answer", store.ErrInvalidInput)
 		}
 	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
-		ThreadID: p.ThreadID,
-		Text:     promptText,
-		ModelID:  p.ModelID,
-		Delivery: "interrupt",
+		ThreadID:      p.ThreadID,
+		Text:          msg.Text,
+		AttachmentIDs: attachmentIDs(msg.Attachments),
+		ModelID:       p.ModelID,
+		Delivery:      "interrupt",
 	})
+}
+
+func attachmentIDs(atts []protocol.Attachment) []string {
+	var ids []string
+	for _, a := range atts {
+		ids = append(ids, a.ID)
+	}
+	return ids
 }
 
 // ForkThread forks a thread (optionally creating a new managed worktree) and
@@ -3261,12 +3276,49 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 	return provider.SessionSkills{Root: root, List: list}
 }
 
+// flushPausedText stores streamed text that came since the last write.
+func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
+	var vals map[string]string
+	if e.vault != nil {
+		vals = e.vault.RedactValues(as.threadID)
+	}
+	as.mu.Lock()
+	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
+	as.unsavedText = false
+	runID, msgID := as.activeRunID, as.activeMessageID
+	text, reason := as.assistantText.String(), as.assistantReason.String()
+	if unsaved {
+		as.lastFlush = e.nowFn()
+	}
+	as.mu.Unlock()
+	if unsaved {
+		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil)
+	}
+}
+
 func (e *Engine) pumpSessionEvents(as *activeSession) {
 	defer close(as.pumpDone)
 	ctx := context.Background()
 
-	for ev := range as.session.Events() {
-		e.handleProviderEvent(ctx, as, ev)
+	// Text is stored with the next piece that comes a while after the last
+	// write. The next one may take minutes, and if the daemon dies first, what
+	// the user has already seen would be gone. So a pause stores it too.
+	pause := time.NewTimer(streamMessageFlushPeriod)
+	defer pause.Stop()
+	for events := as.session.Events(); events != nil; {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				break
+			}
+			e.handleProviderEvent(ctx, as, ev)
+			if ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta {
+				pause.Reset(streamMessageFlushPeriod)
+			}
+		case <-pause.C:
+			e.flushPausedText(ctx, as)
+		}
 	}
 
 	// Session channel closed: mark closed and settle any unfinished turn, open
@@ -3483,6 +3535,58 @@ func (e *Engine) showCommandOutput(as *activeSession, co provider.CommandOutputC
 	})
 }
 
+// callName is the ID that a tool call is stored and shown under.
+type callName struct {
+	id    string
+	runID string // The run it was made in.
+	ended bool
+}
+
+// nameCall gives the tool call of ev an ID of its own if the agent's name for
+// it is taken: names are unique only within one process of an agent, and must
+// not lead to another thread's call or an earlier one.
+func (e *Engine) nameCall(ctx context.Context, as *activeSession, ev *provider.AgentEvent) {
+	name := ""
+	switch {
+	case ev.ToolCallUpdate != nil:
+		name = ev.ToolCallUpdate.ItemID
+	case ev.CommandOutputChunk != nil:
+		name = ev.CommandOutputChunk.ItemID
+	}
+	if name == "" {
+		return
+	}
+	as.mu.Lock()
+	call, known := as.calls[name]
+	runID := as.activeRunID
+	as.mu.Unlock()
+	if !known || (call.ended && call.runID != runID && ev.ToolCallUpdate != nil) {
+		call = callName{id: name, runID: runID}
+		if old, err := e.store.GetTurnItem(ctx, name); err == nil && (old.ThreadID != as.threadID || old.RunID != runID) {
+			call.id = "ti_" + uuid.NewString()
+		}
+	}
+	if tc := ev.ToolCallUpdate; tc != nil {
+		call.ended = tc.Phase == protocol.TurnPhaseDone || tc.Phase == protocol.TurnPhaseFailed
+		cp := *tc
+		cp.ItemID = call.id
+		if cp.ToolCallID == "" {
+			cp.ToolCallID = name
+		}
+		ev.ToolCallUpdate = &cp
+	} else {
+		cp := *ev.CommandOutputChunk
+		cp.ItemID = call.id
+		ev.CommandOutputChunk = &cp
+	}
+	as.mu.Lock()
+	if as.calls == nil {
+		as.calls = make(map[string]callName)
+	}
+	as.calls[name] = call
+	as.mu.Unlock()
+}
+
 func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
 	now := ev.Timestamp
 	if now.IsZero() {
@@ -3519,6 +3623,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	if !joinsPieces && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
 		journal(ev)
 	}
+
+	e.nameCall(ctx, as, &ev)
 
 	switch ev.Kind {
 	case provider.EventSessionStarted:
@@ -3596,6 +3702,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if shouldFlush {
 			as.lastFlush = now
 		}
+		as.unsavedText = !shouldFlush
 		as.mu.Unlock()
 
 		if len(redactVals) > 0 {
@@ -3658,6 +3765,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if shouldFlush {
 			as.lastFlush = now
 		}
+		as.unsavedText = !shouldFlush
 		as.mu.Unlock()
 
 		if len(redactVals) > 0 {

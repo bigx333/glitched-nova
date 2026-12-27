@@ -1841,7 +1841,7 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 	newBranchID := "br_" + uuid.NewString()
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id
+		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id, attachments_json
 			FROM messages WHERE id = ? AND thread_id = ?`, p.MessageID, p.ThreadID)
 		if err != nil {
 			return err
@@ -1886,9 +1886,9 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 					parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
 					model_id, usage_json, created_at, updated_at
-				) VALUES (?, ?, '', ?, 'complete', ?, '', NULL, NULL, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)`,
+				) VALUES (?, ?, '', ?, 'complete', ?, '', NULL, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)`,
 				Args: []any{
-					newID, p.ThreadID, role, p.Text, parentID, groupID, groupID, nextIndex, newBranchID, modelID, nowNS, nowNS,
+					newID, p.ThreadID, role, p.Text, rows.Values[0][5], parentID, groupID, groupID, nextIndex, newBranchID, modelID, nowNS, nowNS,
 				},
 			},
 			sqlite.Statement{
