@@ -260,3 +260,72 @@ func TestMemoryKeepsUnsavedText(t *testing.T) {
 		t.Error("a new topic is gone after a refresh")
 	}
 }
+
+func TestAutomationEditorIsLeftOnlyAfterAQuestion(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	st.Automations = []protocol.Automation{{ID: "a1", Name: "First"}, {ID: "a2", Name: "Second", Enabled: true}, {ID: "a3", Name: "Third"}}
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	as := &pg.Automations
+
+	// A link opens it once; after that the editor is the user's.
+	st.Navigate(state.Route{Kind: state.RouteAutomationDetail, ID: "a1"})
+	tt.Frame()
+	if as.EditingID.Peek() != "a1" {
+		t.Fatalf("the link opened %q", as.EditingID.Peek())
+	}
+	click(t, tt, "Second")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if as.EditingID.Peek() != "a2" {
+		t.Fatalf("a change of data went back to %q", as.EditingID.Peek())
+	}
+
+	as.DraftPrompt.Set("half written")
+	click(t, tt, "Third")
+	if as.EditingID.Peek() != "a2" || st.Modal == nil || !slices.Equal(st.UnsavedWork(), []string{"Second"}) {
+		t.Fatalf("left %q for %q without a question", st.UnsavedWork(), as.EditingID.Peek())
+	}
+	st.Modal = nil
+	st.Touch(state.DomainModal)
+	tt.Frame()
+
+	// Pausing it in the list isn't undone by the next Save.
+	click(t, tt, "Pause")
+	click(t, tt, "Save Automation")
+	if a := st.Automations[1]; a.Enabled || a.Prompt != "half written" || len(st.UnsavedWork()) != 0 {
+		t.Errorf("after Pause and Save: %+v, unsaved %q", a, st.UnsavedWork())
+	}
+
+	// One that is gone can be saved as a new one.
+	st.Automations = st.Automations[:1]
+	as.DraftPrompt.Set("more")
+	click(t, tt, "Save Automation")
+	if as.EditingID.Peek() != "new" || as.DraftPrompt.Peek() != "more" {
+		t.Errorf("the text of a deleted automation: editing %q, prompt %q", as.EditingID.Peek(), as.DraftPrompt.Peek())
+	}
+}
+
+func TestSetupScriptsStayWithTheirProject(t *testing.T) {
+	_, st, pg, tt := newProjectSettingsTest(t, []protocol.Project{{ID: "p1", Name: "Alpha", RootPath: "/a"}, {ID: "p2", Name: "Beta", RootPath: "/b"}})
+	open := func(id string) {
+		pg.Settings.SelectedProjectID.Set(id)
+		st.Touch(state.DomainData)
+		tt.Frame()
+		tt.Frame()
+	}
+	open("p1")
+	pg.Settings.SetupDraft(st, "p1").Install.Set("npm ci")
+	open("p2")
+	st.Projects[1].Setup = &protocol.ProjectSetup{ProjectID: "p2", InstallScript: "from another client"}
+	open("p2")
+	if got := pg.Settings.SetupDraft(st, "p2").Install.Peek(); got != "from another client" {
+		t.Errorf("untouched scripts don't follow the hub: %q", got)
+	}
+	open("p1")
+	if got := pg.Settings.SetupDraft(st, "p1").Install.Peek(); got != "npm ci" {
+		t.Errorf("the script is gone: %q", got)
+	}
+}

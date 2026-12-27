@@ -462,17 +462,20 @@ func TestNothingFallsBackToAnotherProject(t *testing.T) {
 			t.Errorf("%s: a commit would go to %q on %q, from %q", id, root, host, base)
 		}
 	}
-	st.Pulls = []protocol.PullRequest{{ID: "other#1", Title: "A stranger's"}}
-	st.Issues = []protocol.Issue{{ID: "i1", Title: "A stranger's"}}
+	st.Pulls = []protocol.PullRequest{{ID: "other#1", Title: "A stranger's"}, {ID: "own#1", Title: "A stranger's", LinkedThreadID: "named"}}
+	st.Issues = []protocol.Issue{{ID: "i1", Title: "A stranger's"}, {ID: "i2", Title: "A stranger's", LinkedThreadIDs: []string{"named"}}}
 	mgr := panes.NewManager()
 	defer mgr.Close()
-	for _, kind := range []state.PaneKind{state.PanePR, state.PaneIssue} {
-		tt := ui.NewTester(func() {
-			theme.ApplySystemTheme(theme.Overrides{})
-			mgr.RenderPane(st, "mine", state.PaneTab{ID: string(kind), Kind: kind}, "side", true)
-		}, 900, 600)
-		if tt.HasText("A stranger's") {
-			t.Errorf("%s shows what isn't the thread's: %q", kind, tt.Texts())
+	for _, kind := range []state.PaneKind{state.PanePR, state.PaneIssue, state.PaneCaptainIssues} {
+		// A tab that names one never shows another, not even the thread's own.
+		for thread, named := range map[string]string{"mine": "", "named": "gone"} {
+			tt := ui.NewTester(func() {
+				theme.ApplySystemTheme(theme.Overrides{})
+				mgr.RenderPane(st, thread, state.PaneTab{ID: string(kind) + thread, Kind: kind, ResourceID: named}, "side", true)
+			}, 900, 600)
+			if tt.HasText("A stranger's") {
+				t.Errorf("%s shows what isn't the thread's: %q", kind, tt.Texts())
+			}
 		}
 	}
 }

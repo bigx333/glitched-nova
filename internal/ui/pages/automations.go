@@ -3,6 +3,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ type automationsPageState struct {
 	Search        *ui.Signal[string]
 
 	// Editor state
+	loaded      protocol.Automation // What the editor began with. See modified.
 	EditingID   *ui.Signal[string] // "" = list view, "new" = creating, else automation ID
 	DraftName   *ui.Signal[string]
 	DraftDesc   *ui.Signal[string]
@@ -183,6 +185,12 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 	as := &p.Automations
 	ensureAutomationMaps(as)
 	pal := pagePalette(st)
+	st.TrackUnsaved("automations", func() []string {
+		if as.modified() {
+			return []string{nonEmpty(as.DraftName.Peek(), "An automation")}
+		}
+		return nil
+	})
 
 	// Clear a project filter whose project was removed.
 	ui.Watch(func() bool {
@@ -196,16 +204,23 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 	})
 
 	if route.Kind == state.RouteAutomationDetail && route.ID != "" {
+		// Once for each visit, as soon as the automation is here. After that the
+		// editor is the user's.
+		shown := false
 		ui.Watch(func() uint64 {
 			return st.Track(state.DomainData)
 		}, func(_, _ uint64) {
-			if as.EditingID.Peek() != route.ID {
-				for _, a := range st.Automations {
-					if a.ID == route.ID {
-						loadAutomationDraft(as, a)
-						fetchAutomationRuns(st, as, a.ID, false)
-						break
+			if shown {
+				return
+			}
+			for _, a := range st.Automations {
+				if a.ID == route.ID {
+					shown = true
+					if as.EditingID.Peek() != a.ID {
+						leaveAutomationDraft(st, as, func() { loadAutomationDraft(as, a) })
 					}
+					fetchAutomationRuns(st, as, a.ID, false)
+					break
 				}
 			}
 		})
@@ -241,7 +256,7 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 				st.Track(state.DomainData)
 				return len(st.Automations) > 0
 			}, func() {
-				startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"})
+				leaveAutomationDraft(st, as, func() { startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"}) })
 			})
 		})
 
@@ -283,7 +298,7 @@ func renderAutomationsListSection(st *state.AppState, as *automationsPageState, 
 			Body:  "An automation runs an agent prompt on a schedule. Start from a template below or write your own.",
 			Action: func() {
 				primaryActionButton("auto-empty-new", "plus", "New Automation", func() {
-					startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"})
+					leaveAutomationDraft(st, as, func() { startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"}) })
 				})
 			},
 			Hints: []theme.EmptyHint{
@@ -365,7 +380,9 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 	row.Children(func() {
 		openBtn := ui.ButtonBase().Key("auto-sel-"+item.ID).Style(style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Cursor(style.CursorPointer)).Label(item.Name)
 		openBtn.OnClick(func() {
-			loadAutomationDraft(as, item)
+			if as.EditingID.Peek() != item.ID {
+				leaveAutomationDraft(st, as, func() { loadAutomationDraft(as, item) })
+			}
 			fetchAutomationRuns(st, as, item.ID, false)
 		})
 		openBtn.Children(func() {
@@ -427,7 +444,7 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 				toggleLabel = "Enable"
 			}
 			theme.Button("auto-tog-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: toggleLabel}).OnClick(func() {
-				toggleAutomation(st, item.ID, !item.Enabled)
+				toggleAutomation(st, as, item.ID, !item.Enabled)
 			})
 		})
 	})
@@ -466,7 +483,7 @@ func renderStarterTemplatesSection(st *state.AppState, as *automationsPageState,
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Margin(theme.Space4, 0, 0, 0)).Children(func() {
 							theme.Mono.Apply(ui.Text(t.CronExpr)).Style(style.TextColor(style.Palette.TextMuted))
 							theme.Button(fmt.Sprintf("auto-use-tmpl-%d", i), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Use"}).OnClick(func() {
-								startNewAutomationDraft(as, st, t)
+								leaveAutomationDraft(st, as, func() { startNewAutomationDraft(as, st, t) })
 							})
 						})
 					})
@@ -489,7 +506,7 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 					return "Edit Automation"
 				})).Style(style.TextColor(style.Palette.TextMuted))
 				theme.Button("auto-ed-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close editor"}).OnClick(func() {
-					as.EditingID.Set("")
+					leaveAutomationDraft(st, as, func() { as.EditingID.Set("") })
 				})
 			})
 
@@ -690,6 +707,28 @@ func renderAutomationRunHistory(st *state.AppState, as *automationsPageState, pa
 	})
 }
 
+// automationDraft is what the editor holds, to tell whether it was changed.
+func (as *automationsPageState) draft() protocol.Automation {
+	return protocol.Automation{
+		ID: as.EditingID.Peek(), Name: as.DraftName.Peek(), Description: as.DraftDesc.Peek(), Prompt: as.DraftPrompt.Peek(), CronExpr: as.DraftCron.Peek(),
+		ProjectID: as.DraftProjID.Peek(), ProviderID: as.DraftProvID.Peek(), ModelID: as.DraftModel.Peek(), PermissionMode: as.DraftPerm.Peek(), Enabled: as.DraftEnable.Peek(),
+	}
+}
+
+func (as *automationsPageState) modified() bool {
+	return as.EditingID.Peek() != "" && !reflect.DeepEqual(as.draft(), as.loaded)
+}
+
+// leaveAutomationDraft puts something else in the editor, after a question if
+// what is in it was changed.
+func leaveAutomationDraft(st *state.AppState, as *automationsPageState, next func()) {
+	if !as.modified() {
+		next()
+		return
+	}
+	st.Confirm(fmt.Sprintf("Discard the changes to %q?", nonEmpty(as.DraftName.Peek(), "this automation")), "They aren't saved yet.", "Discard", next)
+}
+
 func startNewAutomationDraft(as *automationsPageState, st *state.AppState, t automationTemplate) {
 	as.EditingID.Set("new")
 	as.DraftName.Set(t.Name)
@@ -704,6 +743,7 @@ func startNewAutomationDraft(as *automationsPageState, st *state.AppState, t aut
 	if len(st.Projects) > 0 {
 		as.DraftProjID.Set(st.Projects[0].ID)
 	}
+	as.loaded = as.draft()
 }
 
 func loadAutomationDraft(as *automationsPageState, a protocol.Automation) {
@@ -717,6 +757,7 @@ func loadAutomationDraft(as *automationsPageState, a protocol.Automation) {
 	as.DraftModel.Set(a.ModelID)
 	as.DraftPerm.Set(a.PermissionMode)
 	as.DraftEnable.Set(a.Enabled)
+	as.loaded = as.draft()
 }
 
 var automationPermissionOptions = []struct {
@@ -747,6 +788,7 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 	}
 	now := time.Now()
 	edID := as.EditingID.Peek()
+	sent := as.draft()
 	if edID == "new" {
 		params := protocol.AutomationCreateParams{
 			Name:           name,
@@ -772,7 +814,10 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 				return
 			}
 			st.Automations = append([]protocol.Automation{created}, st.Automations...)
-			as.EditingID.Set(created.ID)
+			// Something else may be in the editor by now, or more was typed.
+			if as.EditingID.Peek() == "new" && reflect.DeepEqual(as.draft(), sent) {
+				loadAutomationDraft(as, created)
+			}
 			st.Touch(state.DomainData)
 			st.PushToast(state.ToastSuccess, "Automation created", created.Name)
 		})
@@ -792,6 +837,7 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 			st.Automations[i].PermissionMode = as.DraftPerm.Peek()
 			st.Automations[i].UpdatedAt = now
 			a := st.Automations[i]
+			as.loaded = sent
 			runRPC(st, func(ctx context.Context) error {
 				return st.Backend.Call(ctx, protocol.MethodAutomationUpdate, protocol.AutomationUpdateParams{
 					ID:             a.ID,
@@ -805,15 +851,31 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 					ModelID:        &a.ModelID,
 					PermissionMode: &a.PermissionMode,
 				}, nil)
-			}, nil)
+			}, func(err error) {
+				if err != nil {
+					if as.EditingID.Peek() == a.ID {
+						as.loaded = protocol.Automation{} // Still to be saved.
+					}
+					st.PushToast(state.ToastError, "Automation not saved", err.Error())
+					return
+				}
+				st.PushToast(state.ToastSuccess, "Automation saved", a.Name)
+			})
 			st.Touch(state.DomainData)
-			st.PushToast(state.ToastSuccess, "Automation saved", a.Name)
 			return
 		}
 	}
+	// It was deleted meanwhile. What is written can still be saved as a new one.
+	as.EditingID.Set("new")
+	st.PushToast(state.ToastWarning, "This automation is gone", "Save again to make a new one of what is written.")
 }
 
-func toggleAutomation(st *state.AppState, id string, enabled bool) {
+func toggleAutomation(st *state.AppState, as *automationsPageState, id string, enabled bool) {
+	if as.EditingID.Peek() == id {
+		// The next Save must not undo it.
+		as.DraftEnable.Set(enabled)
+		as.loaded.Enabled = enabled
+	}
 	for i := range st.Automations {
 		if st.Automations[i].ID == id {
 			st.Automations[i].Enabled = enabled

@@ -468,6 +468,9 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 				return &st.Pulls[i]
 			}
 		}
+		if tab.ResourceID != "" {
+			return nil // The one that the tab names is gone, or not here yet.
+		}
 		for i := range st.Pulls {
 			if st.Pulls[i].LinkedThreadID == threadID {
 				return &st.Pulls[i]
@@ -599,6 +602,9 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 				return &st.Issues[i]
 			}
 		}
+		if tab.ResourceID != "" {
+			return nil
+		}
 		for i := range st.Issues {
 			for _, lt := range st.Issues[i].LinkedThreadIDs {
 				if lt == threadID {
@@ -697,10 +703,6 @@ func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab s
 					list = append(list, is)
 				}
 			}
-			if len(list) == 0 {
-				list = st.Issues
-			}
-
 			paneToolbar("cap-iss-bar-"+key, func() {
 				theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
 				theme.Label(theme.BodyStrong, "Captain Issues", style.Color{}).Style(style.SingleLine(true))

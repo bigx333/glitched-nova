@@ -4551,7 +4551,7 @@ func TestSettingsProjectsSaveSetupScripts(t *testing.T) {
 	if tt.HasText("Unsaved changes") {
 		t.Fatalf("expected clean setup scripts on open")
 	}
-	pg.Settings.SetupInstallDraft.Set("npm ci")
+	pg.Settings.SetupDraft(st, "p1").Install.Set("npm ci")
 	tt.Frame()
 	if !tt.HasText("Unsaved changes") {
 		t.Fatalf("expected dirty setup scripts after editing; texts=%q", tt.Texts())
