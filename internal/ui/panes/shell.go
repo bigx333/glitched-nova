@@ -914,7 +914,7 @@ func (m *Manager) EndShell(st *state.AppState, threadID, tabID string, after fun
 				}
 			}
 		}
-		st.Dispatch(func() {
+		m.postUI(st, func() {
 			if running == "" {
 				end()
 				return
@@ -954,7 +954,7 @@ func (m *Manager) endSession(st *state.AppState, id string) {
 		if err == nil || errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
 			return
 		}
-		st.Dispatch(func() { st.PushToast(state.ToastError, "The shell couldn't be ended", err.Error()) })
+		m.postUI(st, func() { st.PushToast(state.ToastError, "The shell couldn't be ended", err.Error()) })
 	}()
 }
 

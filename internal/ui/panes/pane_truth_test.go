@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -55,14 +56,14 @@ func newPane(t *testing.T, tab state.PaneTab, thread protocol.Thread, answer fun
 }
 
 func TestSavingKeepsWindowsLineEnds(t *testing.T) {
-	saved := ""
+	var saved atomic.Value
 	_, mgr, tt := newPane(t, state.PaneTab{ID: "f", Kind: state.PaneFile, Path: "a.txt", Title: "a.txt"}, protocol.Thread{ID: "t", WorktreePath: "/w"},
 		func(method string, params any) (any, error) {
 			switch method {
 			case protocol.MethodFSRead:
 				return protocol.FileContent{Path: "a.txt", Kind: "text", Content: "one\r\ntwo\r\n", SHA256: "x"}, nil
 			case protocol.MethodFSWrite:
-				saved = params.(protocol.FSWriteParams).Content
+				saved.Store(params.(protocol.FSWriteParams).Content)
 				return protocol.FSWriteResult{}, nil
 			}
 			return nil, nil
@@ -73,9 +74,9 @@ func TestSavingKeepsWindowsLineEnds(t *testing.T) {
 	if err := tt.Click("Save"); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, tt, "the save", func() bool { return saved != "" })
-	if saved != "xone\r\ntwo\r\n" {
-		t.Fatalf("saved %q", saved)
+	waitUntil(t, tt, "the save", func() bool { return saved.Load() != nil })
+	if got := saved.Load(); got != "xone\r\ntwo\r\n" {
+		t.Fatalf("saved %q", got)
 	}
 }
 
@@ -97,11 +98,11 @@ func TestLongFileShowsAsItsBeginning(t *testing.T) {
 	}
 }
 
-func filesBackend(asked *[]string) func(string, any) (any, error) {
+func filesBackend(asked *atomic.Int32) func(string, any) (any, error) {
 	return func(method string, params any) (any, error) {
 		switch p := params.(type) {
 		case protocol.FSListParams:
-			*asked = append(*asked, p.RelPath)
+			asked.Add(1)
 			if p.RelPath == "alpha/beta/gamma/delta" {
 				return protocol.FSListResult{Entries: []protocol.FileEntry{{Path: "alpha/beta/gamma/delta/e.txt"}}}, nil
 			}
@@ -116,7 +117,7 @@ func filesBackend(asked *[]string) func(string, any) (any, error) {
 }
 
 func TestFilesBelowTheFourthFolder(t *testing.T) {
-	var asked []string
+	var asked atomic.Int32
 	_, _, tt := newPane(t, state.PaneTab{ID: "files", Kind: state.PaneFiles}, protocol.Thread{ID: "t", WorktreePath: "/w"}, filesBackend(&asked))
 	waitUntil(t, tt, "the tree", func() bool { return tt.HasText("top.txt") })
 	if err := tt.Click("delta"); err != nil {
@@ -129,11 +130,11 @@ func TestFilesBelowTheFourthFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, tt, "the folder to shut", func() bool { return !tt.HasText("gamma") })
-	before := len(asked)
+	before := asked.Load()
 	if err := tt.Click("Refresh file tree"); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, tt, "the refresh", func() bool { return len(asked) > before })
+	waitUntil(t, tt, "the refresh", func() bool { return asked.Load() > before })
 	tt.Frame()
 	if tt.HasText("gamma") {
 		t.Fatal("Refresh opened a folder that was shut")
@@ -141,7 +142,7 @@ func TestFilesBelowTheFourthFolder(t *testing.T) {
 }
 
 func TestFilesFilterFindsDeepFiles(t *testing.T) {
-	var asked []string
+	var asked atomic.Int32
 	_, mgr, tt := newPane(t, state.PaneTab{ID: "files", Kind: state.PaneFiles}, protocol.Thread{ID: "t", WorktreePath: "/w"}, filesBackend(&asked))
 	waitUntil(t, tt, "the tree", func() bool { return tt.HasText("top.txt") })
 	panes.SetFilesFilterForTest(mgr, "t", "files", "deep")
