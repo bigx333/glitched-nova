@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"log"
 	"net"
 	"net/http"
@@ -334,7 +335,11 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 		if candidateName != "" {
 			createURL += "?name=" + url.QueryEscape(candidateName)
 		}
-		status, _, createErr := doJSONRequest(ctx, client, a.ID(), http.MethodPost, createURL, nil, reqBody, &createResp)
+		// It goes on when the caller has gone, or nobody would know of a
+		// container that Docker makes meanwhile.
+		createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		status, _, createErr := doJSONRequest(createCtx, client, a.ID(), http.MethodPost, createURL, nil, reqBody, &createResp)
+		cancel()
 		if createErr == nil {
 			break
 		}
@@ -359,15 +364,24 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 
 	// Start the newly created container immediately so it has an active loopback port binding.
 	ReportProgress(ctx, "create_sandbox", "Starting Docker container", "Starting container…", "running")
+	// One that can't be used is in no list of Nova's that would delete it.
+	discard := func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := a.Delete(ctx, creds, createResp.ID); err != nil {
+			slog.Warn("delete the container that couldn't be started", "container", createResp.ID, "err", err)
+		}
+	}
 	startURL := fmt.Sprintf("%s/%s/containers/%s/start", baseURL, dockerAPIVersion, url.PathEscape(createResp.ID))
-	status, raw, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, startURL, nil, nil, nil)
+	status, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, startURL, nil, nil, nil)
 	if err != nil && status != http.StatusNotModified {
-		_ = raw
+		discard()
 		return protocol.SandboxInstance{}, err
 	}
 
 	inst, err := a.Get(ctx, creds, createResp.ID)
 	if err != nil {
+		discard()
 		return protocol.SandboxInstance{}, err
 	}
 	ReportProgress(ctx, "create_sandbox", "Starting Docker container", "Container running", "done")

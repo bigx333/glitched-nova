@@ -1914,16 +1914,28 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected daemon-returned issue ID, got %q", selIss)
 	}
 
-	// BulkBar in List view -> Archive invokes daemon RPC
+	// BulkBar in List view -> Archive moves to the Canceled state. Without one
+	// it must not delete the issues instead.
 	pg.Issues.SelectedIssueID.Set("")
 	pg.Issues.SetViewMode(0)
-	pg.Issues.Selected.Add("iss-1")
-	tt.Frame()
-	if err := tt.Click("Archive"); err != nil {
-		t.Fatalf("click IssuesBulkBar Archive: %v", err)
+	archive := func() {
+		t.Helper()
+		pg.Issues.Selected.Add("iss-1")
+		tt.Frame()
+		if err := tt.Click("Archive"); err != nil {
+			t.Fatalf("click IssuesBulkBar Archive: %v", err)
+		}
 	}
-	if !bk.hasCall(protocol.MethodIssueDelete) && !bk.hasCall(protocol.MethodIssueMove) {
-		t.Fatalf("expected daemon RPC on IssuesBulkBar Archive")
+	archive()
+	if bk.hasCall(protocol.MethodIssueDelete) || bk.hasCall(protocol.MethodIssueMove) || st.Toasts[len(st.Toasts)-1].Title != "Nothing to archive to" {
+		t.Fatalf("Archive without a Canceled state: %+v", st.Toasts)
+	}
+	st.IssueStates = append(st.IssueStates, protocol.IssueState{ID: "st-canceled", Name: "Canceled", Category: protocol.IssueCategoryCanceled})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	archive()
+	if bk.hasCall(protocol.MethodIssueDelete) || !bk.hasCall(protocol.MethodIssueMove) {
+		t.Fatalf("expected issue.move on IssuesBulkBar Archive")
 	}
 }
 
@@ -4936,6 +4948,28 @@ func TestPullRepoNames(t *testing.T) {
 	}{{"acme/shop", true}, {"Acme/Shop", true}, {"remote:acme/shop", true}, {"github.com/acme/shop", true}, {"other-acme/shop", false}, {"acme/shop2", false}, {"root:abc", false}, {"", false}} {
 		if got := pages.SameRepoForTest("ACME/shop", c.identity); got != c.want {
 			t.Errorf("sameRepo(%q) = %v", c.identity, got)
+		}
+	}
+}
+
+func TestSandboxOffersOnlyWhatItsProviderCanDo(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}, Capabilities: protocol.SandboxCapabilities{SupportsStopResume: true}},
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}, Capabilities: protocol.SandboxCapabilities{SupportsFork: true, SupportsSnapshots: true}},
+	}
+	st.Sandboxes = []protocol.SandboxInstance{
+		{ID: "c1", ProviderID: protocol.SandboxProviderDocker, Name: "dock", State: "running", HostID: "h1"},
+		{ID: "b1", ProviderID: protocol.SandboxProviderBoat, Name: "boat", State: "running", HostID: "h2"},
+	}
+	pg := newTestPages()
+	pg.Settings.DevicesFetched = true
+	routes := pg.RouteRenderer()
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 2400)
+	for label, want := range map[string]bool{"Fork dock": false, "Snapshot dock": false, "Fork boat": true, "Snapshot boat": true} {
+		if _, ok := tt.AccessNamed(label); ok != want {
+			t.Errorf("%q shows: %v, want %v", label, ok, want)
 		}
 	}
 }

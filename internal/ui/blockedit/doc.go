@@ -224,7 +224,8 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 		// The blank line that ends a quote before prose is the break
 		// markdownOf writes there, no paragraph; before a code block it
 		// is a line of its own, as no break goes there.
-		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 {
+		// Between two quotes each blank line is one too.
+		if quoted && lines[i] == "" && i+1 < len(lines) && depthOf(lines[i+1]) == 0 && !quoteAfterBlanks(lines[i:]) {
 			if _, _, end := fenceAt(i + 1); end < 0 {
 				quoted = false
 				continue
@@ -398,6 +399,27 @@ func quoteOf(line string) (string, int) {
 	}
 }
 
+// quoteAfterBlanks reports whether lines begin with blank ones and go on with a
+// quote.
+func quoteAfterBlanks(lines []string) bool {
+	for i, line := range lines {
+		if line != "" {
+			return i > 0 && depthOf(line) > 0
+		}
+	}
+	return false
+}
+
+// emptyUntilQuote is quoteAfterBlanks for paragraphs.
+func emptyUntilQuote(ps []para) bool {
+	for i, p := range ps {
+		if p.style.Quote || p.text != "" {
+			return i > 0 && p.style.Quote
+		}
+	}
+	return false
+}
+
 func depthOf(line string) int {
 	_, depth := quoteOf(line)
 	return depth
@@ -419,7 +441,8 @@ func markdownOf(ps []para, blocks []Block) (string, []int) {
 					// A blank line ends a quote, or the prose after it
 					// would be the quote's lazy continuation. Before code
 					// an empty line is that blank line itself (parse).
-					if ps[k-1].style.Quote && !ps[k].style.Quote && !(ps[k].text == "" && k == bl.Last && k < len(ps)-1) {
+					// The same goes for empty lines before another quote.
+					if ps[k-1].style.Quote && !ps[k].style.Quote && !(ps[k].text == "" && k == bl.Last && k < len(ps)-1) && !emptyUntilQuote(ps[k:bl.Last+1]) {
 						w.write("\n")
 					}
 				}

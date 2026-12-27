@@ -524,3 +524,12 @@ func TestManyUnclosedFencesReadAsText(t *testing.T) {
 		t.Fatalf("%d code blocks, want the ``` one", code)
 	}
 }
+
+// "Add to chat" twice puts two quotes in a draft, with a blank line between.
+func TestBlankLinesBetweenQuotesCountOneForOne(t *testing.T) {
+	for _, md := range []string{"> one\n\n> two", "> one\n\n\n> two", "see\n\n> one\n\n> two\n\nreply", "> a\n\n> b\n\n> c\n\n"} {
+		if got := New(md).Markdown(); got != md {
+			t.Errorf("%q gave %q", md, got)
+		}
+	}
+}

@@ -3254,3 +3254,36 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 		t.Errorf("the token's file: %v, %v", info, err)
 	}
 }
+
+func TestDockerContainerThatCannotStartIsDeleted(t *testing.T) {
+	for _, broken := range []string{"start", "json"} {
+		deleted := make(chan string, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/containers/create"):
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"Id":"c1"}`))
+			case strings.HasSuffix(r.URL.Path, "/"+broken):
+				http.Error(w, `{"message":"port is already allocated"}`, http.StatusInternalServerError)
+			case r.Method == http.MethodDelete:
+				deleted <- r.URL.Path
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}))
+		a := &DockerAdapter{SocketPath: srv.URL, HTTPClient: srv.Client(), HostHomeDir: t.TempDir()}
+		if _, err := a.Create(t.Context(), nil, protocol.SandboxCreateParams{Name: "x"}); err == nil {
+			t.Errorf("%s fails and Create doesn't", broken)
+		}
+		select {
+		case path := <-deleted:
+			if !strings.HasSuffix(path, "/containers/c1") {
+				t.Errorf("deleted %s", path)
+			}
+		default:
+			t.Errorf("%s fails and the container stays", broken)
+		}
+		srv.Close()
+	}
+}

@@ -82,6 +82,16 @@ func sandboxProviderDisplayName(id protocol.SandboxProviderID, fallback string) 
 	}
 }
 
+// sandboxCapabilities says what a provider can do, as the hub told.
+func sandboxCapabilities(st *state.AppState, id protocol.SandboxProviderID) protocol.SandboxCapabilities {
+	for _, sp := range mergedSandboxProviders(st) {
+		if sp.ID == id {
+			return sp.Capabilities
+		}
+	}
+	return protocol.SandboxCapabilities{}
+}
+
 func mergedSandboxProviders(st *state.AppState) []protocol.SandboxProviderInfo {
 	liveByID := make(map[protocol.SandboxProviderID]protocol.SandboxProviderInfo)
 	if st != nil {
@@ -975,50 +985,55 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										}).Label("Browser " + sbName)
 									}
 
-									setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
-										var res protocol.SandboxCreateResult
-										runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
-												ProviderID: sbProv,
-												SandboxID:  sbID,
-												HostID:     sbHostID,
-												Name:       sbName + "-fork",
-											}, &res)
-										}, func(err error) {
-											if err != nil {
-												st.PushToast(state.ToastError, "Fork failed", err.Error())
-												return
-											}
-											if res.Sandbox.ID != "" {
-												st.UpsertSandbox(res.Sandbox)
-											}
-											if res.Host != nil && res.Host.ID != "" {
-												st.UpsertHost(*res.Host)
-											}
-											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-											st.Touch(state.DomainData)
-											st.PushToast(state.ToastSuccess, "Sandbox forked", nonEmpty(res.Sandbox.Name, sbName+"-fork"))
-										})
-									}).Label("Fork " + sbName)
+									caps := sandboxCapabilities(st, sbProv)
+									if caps.SupportsFork {
+										setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
+											var res protocol.SandboxCreateResult
+											runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
+												return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
+													ProviderID: sbProv,
+													SandboxID:  sbID,
+													HostID:     sbHostID,
+													Name:       sbName + "-fork",
+												}, &res)
+											}, func(err error) {
+												if err != nil {
+													st.PushToast(state.ToastError, "Fork failed", err.Error())
+													return
+												}
+												if res.Sandbox.ID != "" {
+													st.UpsertSandbox(res.Sandbox)
+												}
+												if res.Host != nil && res.Host.ID != "" {
+													st.UpsertHost(*res.Host)
+												}
+												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+												st.Touch(state.DomainData)
+												st.PushToast(state.ToastSuccess, "Sandbox forked", nonEmpty(res.Sandbox.Name, sbName+"-fork"))
+											})
+										}).Label("Fork " + sbName)
+									}
 
-									setButton("sb-snap-"+sbID, "camera", "Snapshot", false, func() {
-										snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
-										var snap protocol.SandboxSnapshot
-										runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
-												ProviderID: sbProv,
-												SandboxID:  sbID,
-												HostID:     sbHostID,
-												Name:       snapName,
-											}, &snap)
-										}, func(err error) {
-											if err != nil {
-												st.PushToast(state.ToastError, "Snapshot failed", err.Error())
-												return
-											}
-											st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
-										})
-									}).Label("Snapshot " + sbName)
+									if caps.SupportsSnapshots {
+										setButton("sb-snap-"+sbID, "camera", "Snapshot", false, func() {
+											snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
+											var snap protocol.SandboxSnapshot
+											runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
+												return st.Backend.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
+													ProviderID: sbProv,
+													SandboxID:  sbID,
+													HostID:     sbHostID,
+													Name:       snapName,
+												}, &snap)
+											}, func(err error) {
+												if err != nil {
+													st.PushToast(state.ToastError, "Snapshot failed", err.Error())
+													return
+												}
+												st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
+											})
+										}).Label("Snapshot " + sbName)
+									}
 
 									if len(linkedCaps) > 0 {
 										capID := linkedCapID

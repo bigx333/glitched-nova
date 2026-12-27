@@ -542,27 +542,14 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 					break
 				}
 			}
+			if canceledState == nil {
+				// Archiving moves to that state. Deleting instead would lose them.
+				st.PushToast(state.ToastWarning, "Nothing to archive to", "The workflow has no Canceled state. Add one in Settings > Issue states.")
+				return
+			}
 			toArchive := append([]string(nil), selectedIDs.Peek()...)
-			if canceledState != nil {
-				for _, id := range toArchive {
-					moveIssueToState(st, id, canceledState.ID, canceledState.Name)
-				}
-			} else {
-				for _, id := range toArchive {
-					iid := id
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: iid}, nil)
-					}, func(err error) {
-						if err != nil {
-							return
-						}
-						st.Issues = slices.DeleteFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == iid })
-						if is.SelectedIssueID.Peek() == iid {
-							is.SelectedIssueID.Set("")
-						}
-						st.Touch(state.DomainData)
-					})
-				}
+			for _, id := range toArchive {
+				moveIssueToState(st, id, canceledState.ID, canceledState.Name)
 			}
 			is.Selected.Clear()
 			st.PushToast(state.ToastInfo, "Archived issues", fmt.Sprintf("Updated %d issue(s)", len(toArchive)))
