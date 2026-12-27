@@ -3606,7 +3606,9 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		speed = cs.Speed.Peek()
 	}
 	if th, ok := st.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = protocol.PermissionFullAccess
+		// The composer doesn't show a Captain's access, so a message must not
+		// change it: the hub goes by what the Captain has.
+		perm = ""
 	}
 
 	params := protocol.MessageSendParams{

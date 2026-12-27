@@ -949,7 +949,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
 	prompt := "Retry starting this session and report your status."
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = protocol.PermissionFullAccess
+		perm = "" // The hub goes by what the Captain has.
 		prompt = "Retry starting this Captain session and report your status."
 	}
 	params := protocol.MessageSendParams{
@@ -2166,7 +2166,9 @@ func renderTouchComposer(
 		isCaptain = th != nil && th.Kind == protocol.ThreadKindCaptain
 		provID, modelID, effort, speed, perm, hostID, projID = activeComposerConfig(st, s, th)
 		if isCaptain {
-			perm = protocol.PermissionFullAccess
+			// Access isn't shown for a Captain, so a message must not change
+			// it: the hub goes by what the Captain has.
+			perm = ""
 		}
 		isPending = st.PendingLaunch(threadID) != nil
 		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
@@ -2394,7 +2396,7 @@ func renderComposerChips(
 		}
 	}).OnClick(openModel)
 
-	// Access: strictly 3 levels; hidden for Captains, which always run Full access.
+	// Access: strictly 3 levels; hidden for Captains, which keep what they were made with.
 	if !isCaptain {
 		accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
 		if perm != protocol.PermissionAutoEdit && perm != protocol.PermissionFullAccess {
@@ -4672,7 +4674,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		provID = "claude"
 	}
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = protocol.PermissionFullAccess
+		perm = th.PermissionMode
 	} else if perm == "" || perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
 	}

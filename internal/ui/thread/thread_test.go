@@ -3013,7 +3013,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	assertValidRGBA(t, tt.Image())
 }
 
-func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) {
+func TestCaptainThreadComposerHidesAccessPickerAndSendsNoAccess(t *testing.T) {
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -3032,7 +3032,7 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 		Title:          "Release Captain",
 		ProviderID:     "claude",
 		ModelID:        "claude-opus-4-6",
-		PermissionMode: protocol.PermissionSupervised, // Even if stale/supervised, Captain composer must force Full access
+		PermissionMode: protocol.PermissionSupervised,
 		Status:         protocol.ThreadStatusIdle,
 	})
 
@@ -3057,7 +3057,7 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 		}
 	}
 
-	// Sending a message to a Captain always submits PermissionFullAccess.
+	// Sending a message to a Captain names no access, so it keeps its own.
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus Captain composer: %v", err)
 	}
@@ -3069,8 +3069,8 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 	if len(mb.sentMessages) != 1 {
 		t.Fatalf("expected 1 SendMessage call, got %d", len(mb.sentMessages))
 	}
-	if mb.sentMessages[0].PermissionMode != protocol.PermissionFullAccess {
-		t.Fatalf("expected Captain SendMessage PermissionMode=PermissionFullAccess, got %q", mb.sentMessages[0].PermissionMode)
+	if mb.sentMessages[0].PermissionMode != "" {
+		t.Fatalf("expected Captain SendMessage without PermissionMode, got %q", mb.sentMessages[0].PermissionMode)
 	}
 }
 

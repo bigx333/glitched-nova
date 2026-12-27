@@ -304,3 +304,19 @@ func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
 		t.Fatalf("dropping the screenshot must say so, toasts=%+v", st.Toasts)
 	}
 }
+
+func TestPlanCommandInCaptain(t *testing.T) {
+	st, cs, _, _ := composerSubmitFixture(t)
+	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess})
+	st.Preferences.DefaultPermissions = protocol.PermissionFullAccess
+	opts := composerOptions{ThreadID: "cap"}
+	cap, _ := st.FindThread("cap")
+
+	if !runBuiltinSlashCommand("/plan", st, cs, opts) || cap.PermissionMode != protocol.PermissionFullAccess || !hasToast(st, "No plan mode here") {
+		t.Fatalf("/plan must leave a Captain's access alone: %q, %+v", cap.PermissionMode, st.Toasts)
+	}
+	cap.PermissionMode = protocol.PermissionPlan
+	if !runBuiltinSlashCommand("/plan", st, cs, opts) || cap.PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("/plan must end a Captain's plan mode without giving it more than asking: %q", cap.PermissionMode)
+	}
+}

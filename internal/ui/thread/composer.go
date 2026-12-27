@@ -1116,18 +1116,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 	if !cs.Initialized {
 		c.Post(func() {
 			resolveComposerDefaults(cs, st, opts.ThreadID)
-			if isCaptainFn() {
-				cs.PermissionMode.Set(protocol.PermissionFullAccess)
-				cs.UserPickedPerm = true
-			}
 		})
-	} else if st != nil && opts.ThreadID != "" {
-		if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain && cs.PermissionMode.Peek() != protocol.PermissionFullAccess {
-			c.Post(func() {
-				cs.PermissionMode.Set(protocol.PermissionFullAccess)
-				cs.UserPickedPerm = true
-			})
-		}
 	}
 	type composerSyncKey struct {
 		dataVer uint64
@@ -1148,10 +1137,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 	}, func(_, _ composerSyncKey) {
 		resolveComposerDefaults(cs, st, opts.ThreadID)
-		if isCaptainFn() {
-			cs.PermissionMode.Set(protocol.PermissionFullAccess)
-			cs.UserPickedPerm = true
-		}
 	})
 
 	// Best-effort lazy hydration of prompt prediction when opening an idle thread.
@@ -1241,9 +1226,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
 			return false
-		}
-		if isCaptainFn() {
-			cs.PermissionMode.Set(protocol.PermissionFullAccess)
 		}
 		// Built-in commands send nothing, so attachments cannot block them.
 		if runBuiltinSlashCommand(trimmed, st, cs, opts) {
@@ -2981,12 +2963,24 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
+		var captain *protocol.Thread
+		if st != nil {
+			if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+				captain = th
+			}
+		}
+		// A Captain has no access picker to come back with, so plan mode can
+		// only be ended there, not begun.
+		if captain != nil && captain.PermissionMode != protocol.PermissionPlan {
+			st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(captain.PermissionMode))
+			return true
+		}
 		nextMode := protocol.PermissionPlan
 		toastTitle := "Plan mode enabled"
 		toastBody := "Agent will operate read-only until switched back."
-		if cs.PermissionMode.Peek() == protocol.PermissionPlan {
+		if captain != nil || cs.PermissionMode.Peek() == protocol.PermissionPlan {
 			nextMode = protocol.PermissionSupervised
-			if st != nil && st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
+			if captain == nil && st != nil && st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
 				nextMode = st.Preferences.DefaultPermissions
 			}
 			toastTitle = "Plan mode disabled"
@@ -3813,4 +3807,16 @@ func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) boo
 	cs.Draft.Set(d)
 	cs.PendingCaretEnd = true
 	return true
+}
+
+// captainAccessNote says what a Captain may do, which its composer doesn't show.
+func captainAccessNote(mode protocol.PermissionMode) string {
+	switch mode {
+	case protocol.PermissionFullAccess:
+		return "This Captain has full access."
+	case protocol.PermissionAutoEdit:
+		return "This Captain edits files by itself and asks before it runs commands."
+	default:
+		return "This Captain asks before it edits files or runs commands."
+	}
 }

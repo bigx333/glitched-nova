@@ -1497,8 +1497,8 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		lastSent = be.sent[sentCount-1]
 	}
 	be.mu.Unlock()
-	if sentCount == 0 || lastSent.PermissionMode != protocol.PermissionFullAccess {
-		t.Fatalf("expected mobile Captain SendMessage with PermissionFullAccess, got count=%d last=%+v", sentCount, lastSent)
+	if sentCount == 0 || lastSent.PermissionMode != "" {
+		t.Fatalf("expected mobile Captain SendMessage without a PermissionMode, got count=%d last=%+v", sentCount, lastSent)
 	}
 }
 

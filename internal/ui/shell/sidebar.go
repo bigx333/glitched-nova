@@ -1180,14 +1180,14 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 		}, onDone)
 		return
 	}
+	// It names no access: the hub goes by what the Captain has.
 	params := protocol.MessageSendParams{
-		ThreadID:       captainID,
-		Text:           "Retry starting this Captain session and report your status.",
-		ProviderID:     capThread.ProviderID,
-		ModelID:        capThread.ModelID,
-		Effort:         capThread.Effort,
-		Speed:          capThread.Speed,
-		PermissionMode: protocol.PermissionFullAccess,
+		ThreadID:   captainID,
+		Text:       "Retry starting this Captain session and report your status.",
+		ProviderID: capThread.ProviderID,
+		ModelID:    capThread.ModelID,
+		Effort:     capThread.Effort,
+		Speed:      capThread.Speed,
 	}
 	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)
