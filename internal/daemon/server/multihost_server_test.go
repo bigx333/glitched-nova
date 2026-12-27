@@ -39,6 +39,7 @@ type mockSandboxAdapter struct {
 	snapshots        []protocol.SandboxSnapshot
 	startCalls       atomic.Int32
 	stopCalls        atomic.Int32
+	failStop         atomic.Bool
 	deleteCalls      atomic.Int32
 	execCalls        atomic.Int32
 	deletedIDs       []string
@@ -227,6 +228,9 @@ func (m *mockSandboxAdapter) Start(_ context.Context, _ map[string]string, id st
 
 func (m *mockSandboxAdapter) Stop(_ context.Context, _ map[string]string, id string) (protocol.SandboxInstance, error) {
 	m.stopCalls.Add(1)
+	if m.failStop.Load() {
+		return protocol.SandboxInstance{}, errors.New("engine unreachable")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sb, ok := m.sandboxes[id]
@@ -3084,5 +3088,48 @@ func TestPairingRedeemHardening(t *testing.T) {
 	var redeemErr *protocol.RPCError
 	if !errors.As(err, &redeemErr) || redeemErr.Code != protocol.ErrCodeConflict {
 		t.Fatalf("HostPairRedeem(real code after auto-revoke) err = %v, want ErrCodeConflict", err)
+	}
+}
+
+// A sandbox that couldn't be stopped runs on, and must stay in reach.
+func TestSandboxWhoseStopFailedStaysConnected(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderDocker, protocol.SandboxProviderBoat} {
+		t.Run(string(providerID), func(t *testing.T) {
+			adapter := newMockSandboxAdapter(providerID, startTestServer(t))
+			hubDir := t.TempDir()
+			secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
+			hub, err := server.New(server.Config{DataDir: hubDir, ListenAddr: "127.0.0.1:0", Version: "0.2.0-hub",
+				Registry: provider.NewRegistry(provider.NewMockAdapter()), Sandboxes: sandbox.NewRegistry(secrets, adapter)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hub.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+			t.Setenv("NOVA_LINUX_NOVAD_BIN", stubNovadBinary(t))
+			cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+			if providerID == protocol.SandboxProviderBoat {
+				seedMockBoatOAuth(t, secrets, "boat_live_failed_stop_1234")
+			} else if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{ProviderID: providerID, APIKey: "docker_mock_key_1234"}); err != nil {
+				t.Fatal(err)
+			}
+			sb, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: providerID, Name: "box"})
+			if err != nil || sb.Host == nil {
+				t.Fatalf("SandboxCreate: %+v, %v", sb, err)
+			}
+			online := func() bool {
+				h, err := cli.HostGet(ctx, protocol.HostGetParams{ID: sb.Host.ID})
+				return err == nil && h.Status == protocol.HostStatusOnline
+			}
+			waitFor(t, online, "the sandbox never came online")
+			adapter.failStop.Store(true)
+			if err := cli.Call(ctx, protocol.MethodSandboxStop, protocol.SandboxActionParams{HostID: sb.Host.ID}, nil); err == nil {
+				t.Fatal("the failed stop says nothing")
+			}
+			waitFor(t, online, "a sandbox that runs on shows as offline")
+		})
 	}
 }

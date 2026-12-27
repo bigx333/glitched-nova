@@ -584,7 +584,13 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	c.applyAuthHeaders(req.Header, cfg)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 
-	resp, err := c.opts.HTTPClient.Do(req)
+	// The client's timeout covers the sending too, which takes longer the
+	// larger the file is.
+	uploader := *c.opts.HTTPClient
+	if uploader.Timeout > 0 {
+		uploader.Timeout += uploadTime(req.ContentLength)
+	}
+	resp, err := uploader.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -600,6 +606,12 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 		return nil, fmt.Errorf("decode uploaded attachment: %w", err)
 	}
 	return &att, nil
+}
+
+// uploadTime is what sending n bytes may take: a second for each 64 kB, which
+// is a line of half a megabit.
+func uploadTime(n int64) time.Duration {
+	return time.Duration(max(n, 0)/(64<<10)) * time.Second
 }
 
 // DownloadAttachment streams an attachment body from GET /api/attachments/:id.

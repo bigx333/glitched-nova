@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -885,11 +886,15 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				cachedPtr = &snapped
 			}
 		}
+		wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 		if hostID != "" && s.hosts != nil {
 			_, _ = s.hosts.Disconnect(ctx, hostID)
 		}
 		inst, err := s.sandboxes.Stop(ctx, providerID, sandboxID)
 		if err != nil {
+			if wasConnected {
+				s.reconnectRunningSandbox(hostID)
+			}
 			return nil, err
 		}
 		if inst.ProviderID == "" {
@@ -2196,6 +2201,7 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	// still-running container and persists it as online, and the next reaper pass
 	// stops it a second time.
 	var err error
+	wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 	if hostID != "" && s.hosts != nil {
 		err = s.hosts.DisconnectAndRun(stopCtx, hostID, stopAndPersist)
 	} else {
@@ -2203,6 +2209,9 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	}
 	if err != nil {
 		sleepErr = err
+		if wasConnected {
+			s.reconnectRunningSandbox(hostID)
+		}
 		return err
 	}
 	if cachePtr != nil && savedSB.HostID != "" {
@@ -2217,6 +2226,20 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 		s.engine.EmitHint(stopCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 	}
 	return nil
+}
+
+// reconnectRunningSandbox connects again to a sandbox that couldn't be stopped.
+// It runs on, and would show as offline with its threads out of reach.
+func (s *Server) reconnectRunningSandbox(hostID string) {
+	s.goCleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := s.hosts.Connect(ctx, hostID); err != nil {
+			slog.Warn("reconnect sandbox after a failed stop", "host", hostID, "err", err)
+			return
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
+	})
 }
 
 // --- Sandbox Activity Tracking, Idle Auto-Sleep Reaper & Sleeping Thread Cache ---

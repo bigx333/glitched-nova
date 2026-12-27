@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1052,6 +1053,107 @@ func TestMCPHostStdioAndHTTPSSE(t *testing.T) {
 	httpCall, err := host.CallTool(ctx, httpServer, "ping", nil)
 	if err != nil || !strings.Contains(string(httpCall.Content), "pong") {
 		t.Fatalf("unexpected HTTP/SSE CallTool: %+v err=%v", httpCall, err)
+	}
+}
+
+func TestMCPServerThatEndedIsStartedAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	host := NewMCPHost()
+	defer host.CloseAll()
+	srv := protocol.MCPServer{ID: "s", Transport: protocol.MCPTransportStdio, Command: os.Args[0],
+		Args: []string{"-test.run=^TestHelperMCPStdioServer$"}, Env: map[string]string{"NOVA_TEST_MCP_STDIO": "1"}}
+	call := func() error {
+		_, err := host.CallTool(ctx, srv, "echo_tool", json.RawMessage(`{"message":"x"}`))
+		return err
+	}
+	if err := call(); err != nil {
+		t.Fatal(err)
+	}
+	conn := host.pool["s"].conn.(*stdioMCPConn)
+	_ = conn.cmd.Process.Kill()
+	<-conn.readDone
+	if err := call(); err != nil {
+		t.Fatalf("after its program was killed: %v", err)
+	}
+}
+
+func TestMCPServerThatForgotTheSessionGetsANewOne(t *testing.T) {
+	var sessions, calls int
+	known := ""
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "initialize" {
+			sessions++
+			known = fmt.Sprintf("s%d", sessions)
+			w.Header().Set("MCP-Session-Id", known)
+		} else if r.Header.Get("MCP-Session-Id") != known {
+			http.Error(w, "no such session", http.StatusNotFound)
+			return
+		}
+		if req.Method == "tools/call" {
+			calls++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[],"content":[]}}`, req.ID)
+	}))
+	defer web.Close()
+	host := NewMCPHost()
+	defer host.CloseAll()
+	srv := protocol.MCPServer{ID: "h", Transport: protocol.MCPTransportHTTP, URL: web.URL}
+	for i := range 2 {
+		if _, err := host.CallTool(t.Context(), srv, "x", nil); err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+		known = "restarted"
+	}
+	if sessions != 2 || calls != 2 {
+		t.Fatalf("%d sessions, %d calls; want 2 and 2", sessions, calls)
+	}
+}
+
+// Sandboxes have no lsof.
+func TestPortsFromProc(t *testing.T) {
+	dir, folder := t.TempDir(), t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func(addr, state, inode string) string {
+		return "   0: " + addr + " 00000000:0000 " + state + " 00000000:00000000 00:00000000 00000000     0        0 " + inode + " 1 0000000000000000 100 0 0 10 0\n"
+	}
+	head := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	write("net/tcp", head+line("00000000:0C33", "0A", "11")+line("0100007F:1F90", "01", "12")+line("0A00020A:0050", "0A", "13"))
+	write("net/tcp6", head+line("00000000000000000000000001000000:1538", "0A", "14"))
+	write("42/stat", "42 (python3 (dev)) S 7 42 42 0 -1")
+	write("7/stat", "7 (sh) S 1 7 7 0 -1")
+	if err := os.MkdirAll(filepath.Join(dir, "42", "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"42/fd/3": "socket:[11]", "42/cwd": folder} {
+		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &PortScanner{lsofBin: "no-lsof-here", psBin: "ps", procDir: dir}
+	ports, err := s.List(t.Context(), "", []int{7})
+	if err != nil || len(ports) != 2 {
+		t.Fatalf("%+v, %v; want ports 3123 and 5432", ports, err)
+	}
+	if p := ports[0]; p.Port != 3123 || p.PID != 42 || p.Command != "python3 (dev)" || p.Cwd != folder || !p.Workspace || p.URL != "http://127.0.0.1:3123" {
+		t.Fatalf("the shell's server: %+v", p)
+	}
+	if p := ports[1]; p.Port != 5432 || p.Host != "localhost" || p.Workspace {
+		t.Fatalf("the other one: %+v", p)
 	}
 }
 

@@ -288,6 +288,7 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	}
 
 	hostCfg := dockerHostConfig{
+		Init: true,
 		PortBindings: map[string][]dockerPortBinding{
 			portKey: {{HostIP: "127.0.0.1", HostPort: "0"}},
 		},
@@ -1305,6 +1306,9 @@ type dockerHostConfig struct {
 	PortBindings map[string][]dockerPortBinding `json:"PortBindings,omitempty"`
 	Memory       int64                          `json:"Memory,omitempty"`
 	NanoCPUs     int64                          `json:"NanoCpus,omitempty"`
+	// Init puts an init in front of the container's program, which collects
+	// the programs that lost their parent. "sleep infinity" never would.
+	Init bool `json:"Init,omitempty"`
 }
 
 type dockerCreateRequest struct {

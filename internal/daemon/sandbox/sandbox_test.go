@@ -2214,6 +2214,9 @@ func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
 
 	// Check request 1: no binds, env forwarding preserves caller override and omits empty GOOGLE_API_KEY.
 	req1 := requests[0]
+	if !req1.HostConfig.Init {
+		t.Error("nothing in the container collects programs that lost their parent")
+	}
 	if len(req1.HostConfig.Binds) != 0 {
 		t.Fatalf("expected 0 host auth binds in isolated test mode, got %v", req1.HostConfig.Binds)
 	}
@@ -3197,5 +3200,57 @@ func TestBootstrapNovadWithEnvScrubsTokenFromErrors(t *testing.T) {
 		if strings.Contains(d, token) {
 			t.Errorf("progress detail leaks GH_TOKEN: %s", d)
 		}
+	}
+}
+
+// Files with secrets are the user's alone, but what novad's programs make has
+// the usual rights.
+func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
+	origInterval, origTimeout := BootstrapPollInterval, BootstrapHealthTimeout
+	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, 80*time.Millisecond
+	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
+	mock := &mockBootstrapAdapter{endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: "http://127.0.0.1:1", WSURL: "ws://127.0.0.1:1"}}
+	bin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := protocol.SandboxInstance{ID: "bx_umask", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	_, _ = BootstrapNovad(context.Background(), mock, nil, inst, bin, "tok", DefaultNovadPort)
+	command := ""
+	for _, call := range mock.execCalls {
+		if strings.Contains(call.Command, "nohup") {
+			command = call.Command
+		}
+	}
+	if command == "" {
+		t.Fatalf("no launch command in %+v", mock.execCalls)
+	}
+	dir := t.TempDir()
+	novad := filepath.Join(dir, ".local", "bin", "novad") // every path in it is below $HOME
+	if err := os.MkdirAll(filepath.Dir(novad), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(novad, []byte("#!/bin/sh\numask > "+dir+"/mask\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Never the pkill: it would look for novad on this machine.
+	command = strings.ReplaceAll(command, `(pkill -f '[n]ovad daemon' 2>/dev/null || true); `, "")
+	if strings.Contains(command, "kill") || strings.Contains(command, "/root") {
+		t.Fatalf("not safe to run here: %s", command)
+	}
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Env = []string{"HOME=" + dir}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var mask []byte
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && len(mask) == 0; time.Sleep(10 * time.Millisecond) {
+		mask, _ = os.ReadFile(filepath.Join(dir, "mask"))
+	}
+	if got := strings.TrimSpace(string(mask)); got != "0022" {
+		t.Errorf("novad runs with the mask %q", got)
+	}
+	if info, err := os.Stat(filepath.Join(dir, ".glitched-nova", "remote-token")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the token's file: %v, %v", info, err)
 	}
 }
