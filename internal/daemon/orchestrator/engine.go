@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -255,6 +256,7 @@ type activeSession struct {
 	assistantReason  strings.Builder
 	textRedactHeld   string
 	reasonRedactHeld string
+	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
 	lastFlush          time.Time
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
@@ -1582,7 +1584,7 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 	}
 
 	now := e.nowFn()
-	created, err := e.store.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{
+	request := protocol.RuntimeRequest{
 		ThreadID:    threadID,
 		RunID:       runID,
 		ToolCallID:  strings.TrimSpace(p.ToolCallID),
@@ -1595,7 +1597,13 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		Questions:   p.Questions,
 		EnvFields:   p.EnvFields,
 		CreatedAt:   now,
-	})
+	}
+	if e.vault != nil {
+		if vals := e.vault.RedactValues(threadID); len(vals) > 0 {
+			request = redactRequest(request, vals)
+		}
+	}
+	created, err := e.store.CreateRuntimeRequest(ctx, request)
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
@@ -2580,6 +2588,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
 	as.reasonRedactHeld = ""
+	as.outputRedactHeld = nil
 	as.lastFlush = now
 	as.latestUsage = nil
 	as.latestContext = nil
@@ -3268,6 +3277,35 @@ func (as *activeSession) takeLedgerNotification(steerID string) bool {
 	return notification
 }
 
+// heldOutput is the end of a command's output that could be the beginning of
+// a secret, kept back until more output or the command's end settles it.
+type heldOutput struct {
+	itemID, stream, text string
+	offset               int64
+}
+
+// redactRequest hides credentials in a question or permission request. The
+// driver keeps its own copy, so what the user allows is what runs.
+func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol.RuntimeRequest {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return req
+	}
+	clean := secrets.RedactJSON(raw, vals)
+	if bytes.Equal(clean, raw) {
+		return req
+	}
+	var out protocol.RuntimeRequest
+	if json.Unmarshal(clean, &out) != nil {
+		out = req
+		out.Title, out.Description, out.Command, out.TargetPath, out.Questions = "", "", "", "", nil
+	}
+	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
+	return out
+}
+
+// redactAgentEvent hides credentials in ev. The pieces of streamed text and
+// output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
 	if len(vals) == 0 {
 		return ev
@@ -3275,38 +3313,32 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if len(ev.Raw) > 0 {
 		ev.Raw = secrets.RedactJSON(ev.Raw, vals)
 	}
-	if ev.TextDelta != nil {
-		cp := *ev.TextDelta
-		cp.Delta = secrets.Redact(cp.Delta, vals)
-		ev.TextDelta = &cp
-	}
-	if ev.ReasoningDelta != nil {
-		cp := *ev.ReasoningDelta
-		cp.Delta = secrets.Redact(cp.Delta, vals)
-		ev.ReasoningDelta = &cp
-	}
 	if ev.ToolCallUpdate != nil {
 		cp := *ev.ToolCallUpdate
-		cp.Title = secrets.Redact(cp.Title, vals)
-		cp.InputSummary = secrets.Redact(cp.InputSummary, vals)
-		cp.InputJSON = secrets.Redact(cp.InputJSON, vals)
-		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
-		cp.Error = secrets.Redact(cp.Error, vals)
+		cp.Title = secrets.RedactCut(cp.Title, vals)
+		cp.InputSummary = secrets.RedactCut(cp.InputSummary, vals)
+		if cp.InputJSON != "" {
+			cp.InputJSON = string(secrets.RedactJSON(json.RawMessage(cp.InputJSON), vals))
+		}
+		cp.OutputPreview = secrets.RedactCut(cp.OutputPreview, vals)
+		cp.Error = secrets.RedactCut(cp.Error, vals)
 		ev.ToolCallUpdate = &cp
 	}
-	if ev.CommandOutputChunk != nil {
-		cp := *ev.CommandOutputChunk
-		cp.Chunk = secrets.Redact(cp.Chunk, vals)
-		ev.CommandOutputChunk = &cp
+	if ev.RuntimeRequest != nil {
+		cp := *ev.RuntimeRequest
+		cp.Request = redactRequest(cp.Request, vals)
+		ev.RuntimeRequest = &cp
 	}
 	if ev.Error != nil {
 		cp := *ev.Error
-		cp.Message = secrets.Redact(cp.Message, vals)
+		// Only the end of stderr is kept, and it is part of the message.
+		cp.Message = secrets.RedactCut(secrets.RedactTail(cp.Message, vals), vals)
+		cp.Stderr = secrets.RedactTail(cp.Stderr, vals)
 		ev.Error = &cp
 	}
 	if ev.TurnCompleted != nil {
 		cp := *ev.TurnCompleted
-		cp.Error = secrets.Redact(cp.Error, vals)
+		cp.Error = secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals)
 		ev.TurnCompleted = &cp
 	}
 	if ev.PromptSuggestion != nil {
@@ -3315,6 +3347,70 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		ev.PromptSuggestion = &cp
 	}
 	return ev
+}
+
+// releaseHeldOutput shows what was kept back of an ended command's output: no
+// more of it can come to complete a secret.
+func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Time) {
+	var rest []heldOutput
+	as.mu.Lock()
+	for key, held := range as.outputRedactHeld {
+		if held.itemID == itemID {
+			rest = append(rest, held)
+			delete(as.outputRedactHeld, key)
+		}
+	}
+	as.mu.Unlock()
+	for _, held := range rest {
+		e.showCommandOutput(as, provider.CommandOutputChunkEvent{ItemID: itemID, Stream: held.stream, Chunk: held.text, Offset: held.offset}, now)
+	}
+}
+
+// showCommandOutput journals and publishes a piece of output with its secrets
+// already hidden.
+func (e *Engine) showCommandOutput(as *activeSession, co provider.CommandOutputChunkEvent, now time.Time) {
+	as.mu.Lock()
+	runID := as.activeRunID
+	as.mu.Unlock()
+
+	// 1. Append raw bytes to per-thread RunJournal (bypassing SQLite!).
+	var jOff, jLen int64
+	if j := e.store.Journal(); j != nil && len(co.Chunk) > 0 {
+		jOff, jLen, _ = j.AppendToolOutput(as.threadID, runID, co.ItemID, co.Stream, co.Chunk)
+	}
+
+	// Track journal byte range on open item summary (only persisted on TurnItem update).
+	as.mu.Lock()
+	if item, ok := as.openItems[co.ItemID]; ok {
+		if item.JournalOffset == 0 && jOff > 0 {
+			item.JournalOffset = jOff
+		}
+		item.JournalLength += jLen
+		if len(co.Chunk) > 0 {
+			preview := truncateTail(item.OutputPreview+co.Chunk, maxToolPreviewBytes)
+			item.OutputPreview = preview
+		}
+	}
+	as.mu.Unlock()
+
+	// 2. Push into CommandOutputHub (100ms coalescer + 16 KiB tail-replace).
+	e.cmdHub.Append(as.threadID, co.ItemID, co.Stream, co.Chunk, co.Offset, co.Finished, co.ExitCode)
+
+	// 3. Emit ephemeral in-memory DeltaCommandOutput (never written to SQLite).
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaCommandOutput,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		CommandOutput: &protocol.CommandOutputDelta{
+			ItemID:   co.ItemID,
+			Stream:   co.Stream,
+			Chunk:    co.Chunk,
+			Offset:   co.Offset,
+			Finished: co.Finished,
+			ExitCode: co.ExitCode,
+		},
+	})
 }
 
 func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
@@ -3332,7 +3428,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	// Append non-output lifecycle events to per-thread RunJournal.
-	if j := e.store.Journal(); j != nil && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+	journal := func(ev provider.AgentEvent) {
+		j := e.store.Journal()
+		if j == nil {
+			return
+		}
 		raw, _ := json.Marshal(ev)
 		as.mu.Lock()
 		runID := as.activeRunID
@@ -3343,6 +3443,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			Payload:   raw,
 			Timestamp: now,
 		})
+	}
+	// Pieces of text that may hold parts of a secret are journaled as shown.
+	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
+	if !joinsPieces && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+		journal(ev)
 	}
 
 	switch ev.Kind {
@@ -3429,6 +3534,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if shouldFlush && msgID != "" {
 			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
 		}
+		if joinsPieces {
+			shown := *ev.TextDelta
+			shown.Delta = deltaText
+			piece := ev
+			piece.Raw, piece.TextDelta = nil, &shown
+			journal(piece)
+		}
 		if deltaText != "" || ev.TextDelta.Done {
 			e.hub.PublishDelta(protocol.DeltaEvent{
 				Kind:      protocol.DeltaTextDelta,
@@ -3483,6 +3595,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if shouldFlush && msgID != "" {
 			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
 		}
+		if joinsPieces {
+			shown := *ev.ReasoningDelta
+			shown.Delta = deltaReason
+			piece := ev
+			piece.Raw, piece.ReasoningDelta = nil, &shown
+			journal(piece)
+		}
 		if deltaReason != "" || ev.ReasoningDelta.Done {
 			e.hub.PublishDelta(protocol.DeltaEvent{
 				Kind:      protocol.DeltaReasoningDelta,
@@ -3505,6 +3624,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		e.openFollowUpTurn(ctx, as)
 		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, redactVals)
 		tc := ev.ToolCallUpdate
+		if tc.Phase == protocol.TurnPhaseDone || tc.Phase == protocol.TurnPhaseFailed {
+			e.releaseHeldOutput(as, tc.ItemID, now)
+		}
 		as.mu.Lock()
 		_, known := as.openItems[tc.ItemID]
 		as.mu.Unlock()
@@ -3606,52 +3728,29 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.CommandOutputChunk == nil {
 			return
 		}
-		co := ev.CommandOutputChunk
+		co := *ev.CommandOutputChunk
+		key := co.ItemID + "\x00" + co.Stream
 		as.mu.Lock()
-		runID := as.activeRunID
-		as.mu.Unlock()
-
-		// 1. Append raw bytes to per-thread RunJournal (bypassing SQLite!).
-		var jOff, jLen int64
-		if j := e.store.Journal(); j != nil && len(co.Chunk) > 0 {
-			jOff, jLen, _ = j.AppendToolOutput(as.threadID, runID, co.ItemID, co.Stream, co.Chunk)
+		held := as.outputRedactHeld[key]
+		if held.text != "" {
+			co.Chunk, co.Offset = held.text+co.Chunk, held.offset
+			delete(as.outputRedactHeld, key)
 		}
-
-		// Track journal byte range on open item summary (only persisted on TurnItem update).
-		as.mu.Lock()
-		if item, ok := as.openItems[co.ItemID]; ok {
-			if item.JournalOffset == 0 && jOff > 0 {
-				item.JournalOffset = jOff
-			}
-			item.JournalLength += jLen
-			if len(co.Chunk) > 0 {
-				preview := truncateTail(item.OutputPreview+co.Chunk, maxToolPreviewBytes)
-				if len(redactVals) > 0 {
-					preview = secrets.Redact(preview, redactVals)
+		if len(redactVals) > 0 {
+			var kept string
+			end := co.Offset + int64(len(co.Chunk))
+			co.Chunk, kept = secrets.RedactStream(co.Chunk, redactVals, co.Finished)
+			if kept != "" {
+				if as.outputRedactHeld == nil {
+					as.outputRedactHeld = make(map[string]heldOutput)
 				}
-				item.OutputPreview = preview
+				as.outputRedactHeld[key] = heldOutput{itemID: co.ItemID, stream: co.Stream, text: kept, offset: end - int64(len(kept))}
 			}
 		}
 		as.mu.Unlock()
-
-		// 2. Push into CommandOutputHub (100ms coalescer + 16 KiB tail-replace).
-		e.cmdHub.Append(as.threadID, co.ItemID, co.Stream, co.Chunk, co.Offset, co.Finished, co.ExitCode)
-
-		// 3. Emit ephemeral in-memory DeltaCommandOutput (never written to SQLite).
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaCommandOutput,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			CommandOutput: &protocol.CommandOutputDelta{
-				ItemID:   co.ItemID,
-				Stream:   co.Stream,
-				Chunk:    co.Chunk,
-				Offset:   co.Offset,
-				Finished: co.Finished,
-				ExitCode: co.ExitCode,
-			},
-		})
+		if co.Chunk != "" || co.Finished || ev.CommandOutputChunk.Chunk == "" {
+			e.showCommandOutput(as, co, now)
+		}
 
 	case provider.EventRuntimeRequest:
 		if ev.RuntimeRequest == nil {

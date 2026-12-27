@@ -30,21 +30,63 @@ func RedactStream(s string, values map[string]string, final bool) (shown, kept s
 	return redact(s, values, !final)
 }
 
+// minCut is the shortest piece of a secret that RedactCut and RedactTail hide.
+// Shorter ones say little, and are part of many words.
+const minCut = 6
+
+// RedactCut is Redact for text that may have been cut to a length, with "..."
+// for the rest: the cut may have gone through a secret, whose beginning is
+// then hidden too.
+func RedactCut(s string, values map[string]string) string {
+	s = Redact(s, values)
+	body, cut := strings.CutSuffix(s, "...")
+	if !cut {
+		return s
+	}
+	for _, h := range hiddenValues(values) {
+		for n := min(len(h.value)-1, len(body)); n >= minCut; n-- {
+			if strings.HasSuffix(body, h.value[:n]) {
+				return body[:len(body)-n] + "[" + h.name + "]..."
+			}
+		}
+	}
+	return s
+}
+
+// RedactTail is Redact for text of which only the end was kept: it may begin
+// in the middle of a secret, whose end is then hidden too.
+func RedactTail(s string, values map[string]string) string {
+	s = Redact(s, values)
+	for _, h := range hiddenValues(values) {
+		for n := min(len(h.value)-1, len(s)); n >= minCut; n-- {
+			if strings.HasPrefix(s, h.value[len(h.value)-n:]) {
+				return "[" + h.name + "]" + s[n:]
+			}
+		}
+	}
+	return s
+}
+
 type secret struct{ name, value string }
 
-func redact(s string, values map[string]string, hold bool) (string, string) {
+// hiddenValues returns the values long enough to hide, longest first.
+func hiddenValues(values map[string]string) []secret {
 	var hidden []secret
-	longest := 0
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		if v := values[name]; len(v) >= MinRedacted {
 			hidden = append(hidden, secret{name, v})
-			longest = max(longest, len(v))
 		}
 	}
+	slices.SortStableFunc(hidden, func(a, b secret) int { return cmp.Compare(len(b.value), len(a.value)) })
+	return hidden
+}
+
+func redact(s string, values map[string]string, hold bool) (string, string) {
+	hidden := hiddenValues(values)
 	if len(hidden) == 0 {
 		return s, ""
 	}
-	slices.SortStableFunc(hidden, func(a, b secret) int { return cmp.Compare(len(b.value), len(a.value)) })
+	longest := len(hidden[0].value)
 	var out strings.Builder
 	i := 0
 	for i < len(s) {
