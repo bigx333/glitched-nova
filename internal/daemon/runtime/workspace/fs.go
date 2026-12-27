@@ -572,7 +572,7 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 			hasExistingOwnership = true
 		}
 	}
-	tmp, err := os.CreateTemp(parentDir, ".nova-write-*")
+	tmp, err := newReplacement(abs)
 	if err != nil {
 		return protocol.FSWriteResult{}, err
 	}
