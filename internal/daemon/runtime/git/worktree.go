@@ -40,6 +40,7 @@ type WorktreeManager struct {
 	useRift       bool
 	riftBin       string
 	riftInstaller *RiftInstaller
+	branchPrefix  string // the user's own, or "" for the usual one
 
 	// installCh serializes InstallRift calls; a buffered slot is the held lock.
 	installCh chan struct{}
@@ -51,6 +52,42 @@ func (m *WorktreeManager) SetUseRift(enabled bool) {
 	m.mu.Lock()
 	m.useRift = enabled
 	m.mu.Unlock()
+}
+
+// usualBranchPrefix begins the branches of worktrees that nobody has named.
+const usualBranchPrefix = "glitched-nova/"
+
+// SetBranchPrefix has new worktrees' branches begin with prefix, or as usual
+// for "". One that git could make no branch of is left out.
+func (m *WorktreeManager) SetBranchPrefix(prefix string) {
+	if protocol.CheckBranchPrefix(prefix) != nil {
+		prefix = ""
+	}
+	m.mu.Lock()
+	m.branchPrefix = prefix
+	m.mu.Unlock()
+}
+
+// newBranch names the branch of a new worktree in repo. Where a branch is in
+// the way of the user's prefix, as "ada" is of "ada/fix", the usual one is
+// taken.
+func (m *WorktreeManager) newBranch(ctx context.Context, repo, slug string) string {
+	m.mu.RLock()
+	prefix := m.branchPrefix
+	m.mu.RUnlock()
+	if prefix == "" {
+		return usualBranchPrefix + slug
+	}
+	branch := prefix + slug
+	for at, r := range branch {
+		if r != '/' {
+			continue
+		}
+		if _, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch[:at]); err == nil {
+			return usualBranchPrefix + slug
+		}
+	}
+	return branch
 }
 
 // UseRift reports whether Rift copy-on-write worktrees are currently enabled.
@@ -161,7 +198,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	if err != nil {
 		return protocol.Worktree{}, err
 	}
-	branch, err := validateGitRefOrDefault("branch", params.Branch, "glitched-nova/"+slug)
+	branch, err := validateGitRefOrDefault("branch", params.Branch, m.newBranch(ctx, ident.Path, slug))
 	if err != nil {
 		return protocol.Worktree{}, err
 	}

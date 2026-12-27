@@ -825,6 +825,14 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if len(patch) == 0 {
 			patch = req.Params
 		}
+		var named struct {
+			BranchPrefix string `json:"branchPrefix"`
+		}
+		if json.Unmarshal(patch, &named) == nil {
+			if err := protocol.CheckBranchPrefix(named.BranchPrefix); err != nil {
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
+			}
+		}
 		prefs, err := s.store.UpdatePreferences(ctx, patch)
 		if err != nil {
 			return nil, err
@@ -834,6 +842,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
+			s.worktrees.SetBranchPrefix(prefs.BranchPref)
 		}
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 		return prefs, nil

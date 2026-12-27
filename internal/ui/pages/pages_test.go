@@ -1256,7 +1256,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 		{"import", "Import Local CLI Sessions"},
 		{"instructions", "Global Instructions"},
 		{"skills", "Skills & MCP Servers moved to Drive"},
-		{"threads", "Title generation instructions"},
+		{"threads", "Switch to existing thread tab"},
 		{"git", "Branch prefix"},
 		{"issue-states", "Kanban Workflow States"},
 		{"usage", "Daily Token Consumption"},
@@ -2119,16 +2119,13 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected skill.toggle RPC call")
 	}
 
-	// 6. Settings Threads ArchiveIdleDays persists via UpdateSettings
-	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "threads"})
-	pg.Settings.ArchiveIdleDays.Set("14")
+	// 6. The branch prefix is saved with its button, and only one git can use.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "git"})
 	tt.Frame()
-	beforeSettings = len(bk.updateSettings)
-	if err := tt.Click("Save Thread Settings"); err != nil {
-		t.Fatalf("click Save Thread Settings: %v", err)
-	}
-	if len(bk.updateSettings) <= beforeSettings || bk.updateSettings[len(bk.updateSettings)-1].CompactAtOverrides["archive_idle_days"] != 14 {
-		t.Fatalf("expected ArchiveIdleDays=14 persisted via UpdateSettings, got %+v", bk.updateSettings)
+	for _, gone := range []string{"Switch to existing thread tab"} {
+		if tt.HasText(gone) {
+			t.Errorf("Settings still offers %q, which does nothing", gone)
+		}
 	}
 
 	// 7. Settings Issue States create/delete persists via daemon RPCs

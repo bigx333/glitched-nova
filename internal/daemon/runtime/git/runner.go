@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -93,6 +94,7 @@ type Runner struct {
 	gitBin         string
 	interactiveSem chan struct{}
 	backgroundSem  chan struct{}
+	person         atomic.Pointer[func() Person] // SetPerson
 }
 
 // NewRunner constructs a Runner with 8 interactive and 2 background slots.

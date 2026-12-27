@@ -346,6 +346,14 @@ func New(cfg Config) (*Server, error) {
 	if gitRunner == nil {
 		gitRunner = git.NewRunner()
 	}
+	gitRunner.SetPerson(func() git.Person {
+		prefs, err := st.GetPreferences(context.Background())
+		if err != nil {
+			return git.Person{}
+		}
+		return git.Person{Name: prefs.UserName, Email: prefs.UserEmail}
+	})
+
 	snapMgr := cfg.Snapshots
 	if snapMgr == nil {
 		snapMgr = git.NewSnapshotManager(gitRunner, cfg.DataDir)
@@ -819,6 +827,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
+			s.worktrees.SetBranchPrefix(prefs.BranchPref)
 		}
 	}
 	s.engine.StartEffectWorkers(context.Background())

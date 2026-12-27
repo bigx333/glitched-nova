@@ -81,8 +81,6 @@ type settingsPageState struct {
 	importRev        *ui.Signal[int]
 
 	// Agent / Threads policy
-	ArchiveIdleDays   *ui.Signal[string]
-	ArchiveIdleLoaded bool
 
 	// Issue States editor
 	NewStateName     *ui.Signal[string]
@@ -240,7 +238,6 @@ func newSettingsPageState() settingsPageState {
 		ImportScanning:          ui.NewSignal(false),
 		ImportRunning:           ui.NewSignal(false),
 		importRev:               ui.NewSignal(0),
-		ArchiveIdleDays:         ui.NewSignal("30"),
 		NewStateName:            ui.NewSignal(""),
 		NewStateCat:             ui.NewSignal(0),
 		NewStateHex:             ui.NewSignal("#6366F1"),
@@ -1483,14 +1480,14 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 
 	setGroupTitle("Local author identity", nil)
 	setCard("set-prof-card", func() {
-		settingRowItem("prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, pal, func() {
+		settingRowItem("prof-name", "Display / Git Name", "For comments on issues, and for commits Nova makes where git knows no author of its own.", "profile name author", q, pal, func() {
 			setField(nameSig).
 				Placeholder("Local Developer").
 				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
 				Key("set-prof-name").
 				Style(style.Width(240))
 		})
-		settingRowItem("prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, pal, func() {
+		settingRowItem("prof-email", "Git Email", "For commits Nova makes where git knows no author of its own.", "profile email author", q, pal, func() {
 			setField(emailSig).
 				Placeholder("dev@localhost").
 				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
@@ -2874,52 +2871,14 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 }
 
 func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
-	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData)
-	}, func(_, _ uint64) {
-		if !ss.ArchiveIdleLoaded {
-			ss.ArchiveIdleLoaded = true
-			if days, ok := st.Preferences.CompactAtOverrides["archive_idle_days"]; ok && days > 0 {
-				ss.ArchiveIdleDays.Set(strconv.FormatInt(days, 10))
-			}
-		}
-	})
-	titlePromptSig := prefStringSignal(st, func() string { return st.Preferences.TitlePrompt })
-
 	setGroupTitle("Thread behavior", nil)
 	setCard("set-threads-card", func() {
-		settingRowItem("th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, pal, func() {
-			setField(titlePromptSig).
-				Placeholder("Concise 3-5 word imperative title").
-				OnChange(func() { st.Preferences.TitlePrompt = titlePromptSig.Peek() }).
-				Key("set-th-title-prompt").
-				Style(style.Width(260))
-		})
-		settingRowItem("th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, pal, func() {
-			setField(ss.ArchiveIdleDays).
-				Placeholder("30").
-				Key("set-th-idle-arch").
-				Style(style.Width(90))
-		})
 		settingRowItem("th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, pal, func() {
 			prefSwitch(st, "set-switch-tab", "Switch to existing thread tab", func() bool {
 				return st.Preferences.SwitchExistingTab
 			}, func(v bool) {
 				st.Preferences.SwitchExistingTab = v
 			})
-		})
-	})
-	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-		setPrimaryButton("set-th-save", "checkmark", "Save Thread Settings", func() {
-			st.Preferences.TitlePrompt = titlePromptSig.Peek()
-			if days, err := strconv.ParseInt(strings.TrimSpace(ss.ArchiveIdleDays.Peek()), 10, 64); err == nil && days > 0 {
-				if st.Preferences.CompactAtOverrides == nil {
-					st.Preferences.CompactAtOverrides = make(map[string]int64)
-				}
-				st.Preferences.CompactAtOverrides["archive_idle_days"] = days
-			}
-			savePrefsSaying(st, state.ToastSuccess, "Saved", "Thread preferences updated")
 		})
 	})
 }
@@ -2929,14 +2888,13 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
-		settingRowItem("git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, pal, func() {
+		settingRowItem("git-branch-pref", "Branch prefix", "Begins the branches of new worktrees that nobody has named, in place of glitched-nova/.", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
-				OnChange(func() { st.Preferences.BranchPref = branchSig.Peek() }).
 				Key("set-git-branch-pref").
 				Style(style.Width(160))
 		})
-		settingRowItem("git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, pal, func() {
+		settingRowItem("git-sign", "Sign commits (GPG / SSH)", "Signs what you commit from the Diffs pane with your own git key. Agents' commits aren't covered.", "git sign gpg ssh", q, pal, func() {
 			prefSwitch(st, "set-git-sign", "Sign commits (GPG / SSH)", func() bool {
 				return st.Preferences.GitSign
 			}, func(v bool) {
@@ -2946,7 +2904,12 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 	})
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
-			st.Preferences.BranchPref = branchSig.Peek()
+			prefix := strings.TrimSpace(branchSig.Peek())
+			if err := protocol.CheckBranchPrefix(prefix); err != nil {
+				st.PushToast(state.ToastWarning, "Branch prefix not saved", err.Error())
+				return
+			}
+			st.Preferences.BranchPref = prefix
 			savePrefsSaying(st, state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
 	})

@@ -745,6 +745,9 @@ func (m *Manager) runGitCommit(c *ui.Context, st *state.AppState, ds *diffsPaneS
 			if shortSHA != "" {
 				body = fmt.Sprintf("%s — %s", shortSHA, msg)
 			}
+			if commitRes.Unsigned {
+				st.PushToast(state.ToastWarning, "This commit isn't signed", "The Nova on that machine can't sign commits yet. Update it there.")
+			}
 			if andPush {
 				st.PushToast(state.ToastSuccess, "Committed & pushed", body)
 			} else {

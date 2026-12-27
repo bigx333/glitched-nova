@@ -438,6 +438,13 @@ func hostMenuSubtitle(h protocol.Host) string {
 // worktrees (internal/daemon/runtime/git/worktree.go).
 const worktreeBranchPrefix = "glitched-nova/"
 
+// isWorktreeBranch reports whether Nova named a branch, as usual or with the
+// user's own prefix.
+func isWorktreeBranch(st *state.AppState, branch string) bool {
+	own := st.Preferences.BranchPref
+	return strings.HasPrefix(branch, worktreeBranchPrefix) || own != "" && strings.HasPrefix(branch, own)
+}
+
 // homeBranchState is the branch the launch bar shows and submits for the
 // selected workspace mode.
 type homeBranchState struct {
@@ -481,13 +488,13 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 	picked := strings.TrimSpace(cs.Branch.Get())
 	firstPrimary := ""
 	for _, b := range fetched.Branches {
-		if b = strings.TrimSpace(b); b != "" && !strings.HasPrefix(b, worktreeBranchPrefix) {
+		if b = strings.TrimSpace(b); b != "" && !isWorktreeBranch(st, b) {
 			firstPrimary = b
 			break
 		}
 	}
 	base := cmp.Or(current, defaultBranch, "main")
-	if strings.HasPrefix(current, worktreeBranchPrefix) && firstPrimary != "" {
+	if isWorktreeBranch(st, current) && firstPrimary != "" {
 		base = firstPrimary
 	}
 	switch {
@@ -558,13 +565,13 @@ func selectHomeRunOn(cs *composerState, mode, worktreePath string) {
 // baseBranchMenuGroups orders base-branch choices: the default branch, the
 // checked-out branch, then the rest. Nova worktree branches go in their own
 // group so they never crowd out normal branches.
-func baseBranchMenuGroups(proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
+func baseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
 	add := func(b string) {
 		b = strings.TrimSpace(b)
 		if b == "" || slices.Contains(primary, b) || slices.Contains(worktree, b) {
 			return
 		}
-		if strings.HasPrefix(b, worktreeBranchPrefix) {
+		if isWorktreeBranch(st, b) {
 			worktree = append(worktree, b)
 		} else {
 			primary = append(primary, b)
@@ -917,7 +924,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 		// 3. Branch, right-aligned: a base-branch picker for new worktrees
 		// and sandboxes, or the branch already checked out, read-only.
 		ui.Show(func() bool { return snapFn().hasProject }, func() {
-			renderHomeBranchControl(cs, keyPrefix, snapFn)
+			renderHomeBranchControl(st, cs, keyPrefix, snapFn)
 		})
 	})
 
@@ -1042,7 +1049,7 @@ func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix 
 	})
 }
 
-func renderHomeBranchControl(cs *composerState, keyPrefix string, snapFn func() homeBarSnap) {
+func renderHomeBranchControl(st *state.AppState, cs *composerState, keyPrefix string, snapFn func() homeBarSnap) {
 	ui.DynamicOn(func() bool {
 		sn := snapFn()
 		return sn.branchState.Base
@@ -1090,7 +1097,7 @@ func renderHomeBranchControl(cs *composerState, keyPrefix string, snapFn func() 
 			if sn.activeProject == nil {
 				return
 			}
-			primary, worktree := baseBranchMenuGroups(sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
+			primary, worktree := baseBranchMenuGroups(st, sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
 			item := func(b string) {
 				sub := ""
 				switch b {

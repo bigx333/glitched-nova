@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -410,22 +412,37 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
+			p.Sign = p.Sign || prefs.GitSign
+			p.AuthorName, p.AuthorEmail = cmp.Or(p.AuthorName, prefs.UserName), cmp.Or(p.AuthorEmail, prefs.UserEmail)
+		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
 			p.HostID = ""
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
+			raw, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
+			if err != nil {
+				return nil, err
+			}
+			var res protocol.GitCommitResult
+			if encoded, merr := json.Marshal(raw); merr == nil {
+				_ = json.Unmarshal(encoded, &res)
+			}
+			res.Unsigned = p.Sign && !res.Signed
+			return res, nil
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
 		}
-		sha, err := s.git.Commit(git.Asked(ctx), dir, p.Message, p.Paths)
+		sha, err := s.git.CommitWith(git.Asked(ctx), dir, p.Message, git.CommitOptions{
+			Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
+		})
 		if err != nil {
 			return nil, err
 		}
 		if status, serr := s.git.Status(ctx, dir); serr == nil {
 			s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		}
-		return protocol.GitCommitResult{SHA: sha}, nil
+		return protocol.GitCommitResult{SHA: sha, Signed: p.Sign}, nil
 
 	case protocol.MethodGitPush:
 		p, err := decodeParams[protocol.GitPushParams](req.Params)

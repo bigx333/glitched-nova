@@ -3,7 +3,9 @@ package server_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/daemon/server"
@@ -83,5 +85,47 @@ func TestSkillOnDiskCanBeTurnedOff(t *testing.T) {
 	}
 	if len(res.Errors) != 1 || res.Errors[0] != "three"+skills.NotInLockFile {
 		t.Fatalf("result %+v", res)
+	}
+}
+
+// A prefix that git could make no branch of is refused, and what the
+// preferences say of commits goes with one made from the window (150).
+func TestGitPreferencesCount(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"branchPrefix":"a b/"}`)}); err == nil {
+		t.Fatal("a prefix with a space is saved")
+	}
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"branchPrefix":"ada/","userName":"Ada","userEmail":"ada@example.com","gitSign":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-b", "main", dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "P", RootPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proj
+	var res protocol.GitCommitResult
+	err = cli.Call(ctx, protocol.MethodGitCommit, protocol.GitCommitParams{WorktreePath: dir, Message: "one"}, &res)
+	if err == nil || !strings.Contains(err.Error(), "no key to sign with") {
+		t.Fatalf("signing without a key: %+v, %v", res, err)
+	}
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"gitSign":false}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Call(ctx, protocol.MethodGitCommit, protocol.GitCommitParams{WorktreePath: dir, Message: "one"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an <%ae>").Output(); strings.TrimSpace(string(out)) != "Ada <ada@example.com>" {
+		t.Fatalf("the commit is by %s", out)
 	}
 }

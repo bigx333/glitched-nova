@@ -1230,10 +1230,21 @@ type GitCommitParams struct {
 	ThreadID     string   `json:"threadId,omitempty"`
 	Message      string   `json:"message"`
 	Paths        []string `json:"paths,omitempty"` // empty stages all changes
+
+	// How the user's hub makes commits, for the machine that makes this one.
+	// The hub fills them in from the preferences.
+	Sign        bool   `json:"sign,omitempty"`
+	AuthorName  string `json:"authorName,omitempty"`
+	AuthorEmail string `json:"authorEmail,omitempty"`
 }
 
 type GitCommitResult struct {
 	SHA string `json:"sha"`
+	// Signed answers GitCommitParams.Sign. A machine with an older version
+	// leaves it out.
+	Signed bool `json:"signed,omitempty"`
+	// Unsigned says that the user wants commits signed and this one isn't.
+	Unsigned bool `json:"unsigned,omitempty"`
 }
 
 type GitPushParams struct {
