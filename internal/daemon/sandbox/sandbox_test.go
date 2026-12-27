@@ -1100,6 +1100,16 @@ func TestRegistryEndToEnd(t *testing.T) {
 	if err != nil || !setStatus.Configured || setStatus.AuthMethod != "oauth" || setStatus.MaskedHint != "reg-user (reg@boat.dev)" {
 		t.Fatalf("SetCredentials: %+v err=%v", setStatus, err)
 	}
+	// The organization that pays is reported, stays when it isn't mentioned,
+	// and goes when it is sent empty (151).
+	for _, step := range []struct {
+		extra map[string]string
+		want  string
+	}{{nil, "reg-org"}, {map[string]string{CredOrg: ""}, ""}, {map[string]string{CredOrg: "reg-org"}, "reg-org"}} {
+		if got, err := reg.SetCredentials(ctx, protocol.SandboxSetCredentialsParams{ProviderID: protocol.SandboxProviderBoat, Extra: step.extra}); err != nil || got.Org != step.want {
+			t.Fatalf("saving %v leaves the organization %q, want %q (%v)", step.extra, got.Org, step.want, err)
+		}
+	}
 	testStatus, err := reg.TestCredentials(ctx, protocol.SandboxTestCredentialsParams{
 		ProviderID: protocol.SandboxProviderBoat,
 	})

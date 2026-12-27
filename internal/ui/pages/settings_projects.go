@@ -30,6 +30,7 @@ type projectSettingsState struct {
 
 	EnvVars          map[string][]protocol.EnvVar
 	EnvVarsFetched   map[string]bool
+	problems         map[string]string // why a list couldn't be loaded, by list and project
 	EnvVarsLoading   map[string]bool
 	Worktrees        map[string][]protocol.Worktree
 	WorktreesFetched map[string]bool
@@ -52,6 +53,7 @@ func newProjectSettingsState() projectSettingsState {
 		SelectedProjectID: ui.NewSignal(""),
 		EnvVars:           make(map[string][]protocol.EnvVar),
 		EnvVarsFetched:    make(map[string]bool),
+		problems:          make(map[string]string),
 		EnvVarsLoading:    make(map[string]bool),
 		Worktrees:         make(map[string][]protocol.Worktree),
 		WorktreesFetched:  make(map[string]bool),
@@ -195,12 +197,26 @@ func (ss *projectSettingsState) fetchEnvVars(st *state.AppState, pid string, ref
 	}, func(err error) {
 		ss.EnvVarsLoading[pid] = false
 		ss.EnvVarsFetched[pid] = true
+		ss.problems["env "+pid] = errText(err)
 		if err != nil {
+			ss.bump()
 			return
 		}
 		ss.EnvVars[pid] = res.Vars
 		ss.bump()
 	})
+}
+
+// listEmpty is what stands in the place of an empty list: that there is
+// nothing, or why it couldn't be loaded.
+func (ss *projectSettingsState) listEmpty(list, none, failed string) func() string {
+	return func() string {
+		_ = ss.projRev.Get()
+		if why := ss.problems[list]; why != "" {
+			return failed + why
+		}
+		return none
+	}
 }
 
 func (ss *projectSettingsState) fetchWorktrees(st *state.AppState, pid string, refresh bool) {
@@ -217,7 +233,9 @@ func (ss *projectSettingsState) fetchWorktrees(st *state.AppState, pid string, r
 	}, func(err error) {
 		ss.WorktreesLoading[pid] = false
 		ss.WorktreesFetched[pid] = true
+		ss.problems["worktrees "+pid] = errText(err)
 		if err != nil {
+			ss.bump()
 			return
 		}
 		ss.Worktrees[pid] = res.Worktrees
@@ -692,7 +710,7 @@ func renderProjectEnvVars(st *state.AppState, ss *projectSettingsState, pid stri
 			return slices.Clone(ss.EnvVars[pid])
 		}, slices.Equal)
 		ui.Show(func() bool { return len(envList.Get()) == 0 }, func() {
-			theme.Small.Apply(ui.Text("No environment variables configured for this project.")).
+			theme.Small.Apply(ui.Text(ss.listEmpty("env "+pid, "No environment variables configured for this project.", "Couldn't load the environment variables: "))).
 				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
 		}, func() {
 			setRows("env-rows", func() {
@@ -738,7 +756,7 @@ func renderProjectWorktrees(st *state.AppState, ss *projectSettingsState, pid st
 			})
 		})
 		ui.Show(func() bool { return len(wtList.Get()) == 0 }, func() {
-			theme.Small.Apply(ui.Text("No active Nova worktrees for this project yet.")).
+			theme.Small.Apply(ui.Text(ss.listEmpty("worktrees "+pid, "No active Nova worktrees for this project yet.", "Couldn't load the worktrees: "))).
 				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
 		}, func() {
 			setRows("wt-rows", func() {

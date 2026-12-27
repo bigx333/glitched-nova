@@ -189,10 +189,13 @@ func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetC
 					delete(merged, k)
 				}
 			}
-			if org, ok := params.Extra[CredOrg]; ok && strings.TrimSpace(org) != "" {
-				merged[CredOrg] = strings.TrimSpace(org)
-			} else {
-				delete(merged, CredOrg)
+			// An organization that isn't mentioned stays: it pays.
+			if org, ok := params.Extra[CredOrg]; ok {
+				if org = strings.TrimSpace(org); org != "" {
+					merged[CredOrg] = org
+				} else {
+					delete(merged, CredOrg)
+				}
 			}
 			for k, v := range creds {
 				if k == CredOAuthClientID || k == CredOAuthClientSecret {

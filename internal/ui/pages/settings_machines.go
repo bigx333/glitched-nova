@@ -351,8 +351,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 				st.Preferences.CloneFolder = cloneSig.Peek()
 				st.Preferences.WorktreeFolder = wtSig.Peek()
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Saved", savedToast)
+				savePrefsSaying(st, state.ToastSuccess, "Saved", savedToast)
 			})
 		})
 	})
@@ -528,11 +527,12 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 
 									setButton("sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
 										var status protocol.SandboxCredentialStatus
+										key, address := strings.TrimSpace(draft.APIKey.Peek()), strings.TrimSpace(draft.BaseURL.Peek())
 										runRPC(st, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
 												ProviderID: pid,
-												APIKey:     strings.TrimSpace(draft.APIKey.Peek()),
-												BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
+												APIKey:     key,
+												BaseURL:    address,
 												Extra:      buildExtra(),
 											}, &status)
 										}, func(err error) {
@@ -540,13 +540,21 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 												st.PushToast(state.ToastError, dispName+" test failed", err.Error())
 												return
 											}
-											updateSandboxProviderCredStatus(st, pid, status)
-											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-											st.Touch(state.DomainData)
+											// What was only tried isn't the provider's state.
+											saved := key == "" && address == strings.TrimSpace(ui.Untrack(curProv).Credentials.BaseURL)
+											if saved {
+												updateSandboxProviderCredStatus(st, pid, status)
+												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+												st.Touch(state.DomainData)
+											}
 											if status.Valid != nil && !*status.Valid {
 												st.PushToast(state.ToastError, dispName+" credentials invalid", nonEmpty(status.Error, "Validation failed"))
 											} else {
-												st.PushToast(state.ToastSuccess, dispName+" connected", nonEmpty(status.MaskedHint, "Credentials verified"))
+												hint := nonEmpty(status.MaskedHint, "Credentials verified")
+												if !saved {
+													hint += ". Not saved yet."
+												}
+												st.PushToast(state.ToastSuccess, dispName+" connected", hint)
 											}
 										})
 									}).Label("Test " + dispName)
@@ -1051,20 +1059,22 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										if len(linkedCaps) > 0 {
 											return
 										}
-										runRPC(st, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodSandboxDelete, actionParams, nil)
-										}, func(err error) {
-											if err != nil {
-												st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
-												return
-											}
-											st.RemoveSandbox(sbID)
-											if sbHostID != "" {
-												st.RemoveHost(sbHostID)
-											}
-											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-											st.Touch(state.DomainData)
-											st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
+										st.Confirm(fmt.Sprintf("Delete the sandbox %q?", sbName), "Everything in it goes: files, uncommitted and unpushed work, and what runs there.", "Delete", func() {
+											runRPC(st, func(ctx context.Context) error {
+												return st.Backend.Call(ctx, protocol.MethodSandboxDelete, actionParams, nil)
+											}, func(err error) {
+												if err != nil {
+													st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
+													return
+												}
+												st.RemoveSandbox(sbID)
+												if sbHostID != "" {
+													st.RemoveHost(sbHostID)
+												}
+												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+												st.Touch(state.DomainData)
+												st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
+											})
 										})
 									}).Label("Delete " + sbName)
 									if len(linkedCaps) > 0 {

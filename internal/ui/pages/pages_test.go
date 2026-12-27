@@ -2067,6 +2067,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	}
 	st.Modal.OnConfirm()
 	st.Modal = nil
+	st.Touch(state.DomainModal)
 	st.Toasts = nil
 	st.Touch(state.DomainModal, state.DomainToasts)
 	tt.Frame()
@@ -2444,6 +2445,9 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if err := tt.Click("Delete boat-api"); err != nil {
 		t.Fatalf("click Delete boat-api: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 1 {
 		t.Fatalf("expected sandbox.delete call and only forked sandbox remaining, got %+v", st.Sandboxes)
 	}
@@ -2670,6 +2674,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if err := tt.Click("Unpair Local machine"); err != nil {
 		t.Fatalf("click Unpair Local machine: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodHostRemove) {
 		t.Fatalf("expected host.remove RPC call when unpairing Local machine peer")
@@ -2722,6 +2729,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if err := tt.Click("Remove prod-vps"); err != nil {
 		t.Fatalf("click Remove prod-vps: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	if len(hubCtrl.removed) != 1 || hubCtrl.removed[0] != "hub-vps-1" {
 		t.Fatalf("expected RemoveHub(hub-vps-1), got %+v", hubCtrl.removed)
@@ -3702,6 +3712,9 @@ func TestManagedSandboxesLinkedCaptainLifecycleUI(t *testing.T) {
 	if err := tt.Click("Delete standalone-box"); err != nil {
 		t.Fatalf("click Delete standalone-box: %v", err)
 	}
+	st.Modal.OnConfirm() // It asks first.
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	delCalls := bk.callsFor(protocol.MethodSandboxDelete)
 	if len(delCalls) != 1 {
@@ -3827,6 +3840,7 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	}
 	st.Modal.OnConfirm()
 	st.Modal = nil
+	st.Touch(state.DomainModal)
 	st.Touch(state.DomainModal)
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodMCPDelete) {

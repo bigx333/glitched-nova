@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -148,24 +149,47 @@ func (s *AppState) ReorderSidebarThread(groupIDs []string, draggedID, targetID s
 // SavePreferences persists prefs via Backend.UpdateSettings. When a window is
 // attached, concurrent saves are serialized with latest-wins coalescing so an
 // earlier drop can never overwrite a later one on the daemon.
-func (s *AppState) SavePreferences(prefs protocol.AppPreferences) {
+func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePreferencesThen(prefs, nil) }
+
+// SavePreferencesThen saves prefs and tells done how it went, on the UI
+// thread. A failure is always said; what was chosen stays, and goes with the
+// next save.
+func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
 	}
-	prefs.SidebarThreadOrder = slices.Clone(prefs.SidebarThreadOrder)
+	prefs = *clonePreferences(prefs)
 	if s.Window() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_, _ = s.Backend.UpdateSettings(ctx, prefs)
+		s.prefsSeq.Add(1)
+		_, err := s.Backend.UpdateSettings(ctx, prefs)
+		s.prefsSeq.Add(1)
+		s.preferencesSaved(prefs, err, done)
 		return
 	}
-	s.enqueuePreferencesSave(prefs)
+	s.enqueuePreferencesSave(prefs, done)
 }
 
-func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences) {
+func (s *AppState) preferencesSaved(prefs protocol.AppPreferences, err error, done func(error)) {
+	switch {
+	case err == nil:
+		s.hubPrefs = &prefs
+	case done != nil || !errors.Is(err, ErrBackendUnavailable):
+		// Without a hub, a change of the window's layout isn't worth a word.
+		s.PushToast(ToastError, "Settings not saved", err.Error())
+	}
+	if done != nil {
+		done(err)
+	}
+}
+
+func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done func(error)) {
 	s.prefsSaveMu.Lock()
-	p := prefs
-	s.pendingPrefs = &p
+	s.pendingPrefs = &prefs
+	if done != nil {
+		s.pendingPrefsDone = append(s.pendingPrefsDone, done)
+	}
 	if s.prefsSaving {
 		s.prefsSaveMu.Unlock()
 		return
@@ -176,8 +200,8 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences) {
 	go func() {
 		for {
 			s.prefsSaveMu.Lock()
-			next := s.pendingPrefs
-			s.pendingPrefs = nil
+			next, waiting := s.pendingPrefs, s.pendingPrefsDone
+			s.pendingPrefs, s.pendingPrefsDone = nil, nil
 			if next == nil {
 				s.prefsSaving = false
 				s.prefsSaveMu.Unlock()
@@ -186,8 +210,21 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences) {
 			s.prefsSaveMu.Unlock()
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			_, _ = s.Backend.UpdateSettings(ctx, *next)
+			s.prefsSeq.Add(1)
+			_, err := s.Backend.UpdateSettings(ctx, *next)
+			s.prefsSeq.Add(1)
 			cancel()
+			s.Dispatch(func() {
+				var all func(error)
+				if len(waiting) > 0 {
+					all = func(err error) {
+						for _, done := range waiting {
+							done(err)
+						}
+					}
+				}
+				s.preferencesSaved(*next, err, all)
+			})
 		}
 	}()
 }

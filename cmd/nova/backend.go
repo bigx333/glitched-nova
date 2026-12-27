@@ -114,6 +114,7 @@ func (b *clientBackend) retryHydratePrefs(st *state.AppState, cli *client.Client
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		asked := st.PreferencesSeq()
 		res, err := cli.SettingsGet(ctx)
 		cancel()
 		if err == nil && res != nil {
@@ -121,7 +122,7 @@ func (b *clientBackend) retryHydratePrefs(st *state.AppState, cli *client.Client
 				if b.Client() != cli {
 					return
 				}
-				st.ApplyPreferences(*res)
+				st.ApplyHubPreferences(*res, asked)
 				b.markPrefsLoaded(cli)
 			})
 			return
@@ -698,7 +699,7 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	}
 	if !b.prefsLoaded(cli) {
 		log.Printf("nova: skipping settings update: hub preferences not loaded yet")
-		return prefs, nil
+		return protocol.AppPreferences{}, fmt.Errorf("the hub's settings are not loaded yet: %w", state.ErrBackendUnavailable)
 	}
 	raw, err := json.Marshal(prefs)
 	if err != nil {
@@ -896,6 +897,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	prefsAsked := st.PreferencesSeq()
 
 	b.dispatchUI(st, func() {
 		if !st.ProvidersLoaded {
@@ -1316,7 +1318,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.CustomThemes = snap.customThemes
 		}
 		if snap.prefs != nil {
-			st.ApplyPreferences(*snap.prefs)
+			st.ApplyHubPreferences(*snap.prefs, prefsAsked)
 			b.markPrefsLoaded(cli)
 		} else {
 			go b.retryHydratePrefs(st, cli)
@@ -2163,13 +2165,17 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TablePreferences, protocol.TableCustomThemes:
 		themesRes, themesErr := cli.SettingsThemeList(ctx)
 		got(themesErr)
+		asked := r.state.PreferencesSeq()
 		res, err := cli.SettingsGet(ctx)
 		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				if themesErr == nil && themesRes != nil {
 					r.state.CustomThemes = themesRes.Themes
 				}
-				r.state.ApplyPreferences(*res)
+				if !r.state.ApplyHubPreferences(*res, asked) {
+					// Saved meanwhile: this may be from before.
+					time.AfterFunc(300*time.Millisecond, func() { r.enqueue(h) })
+				}
 				r.backend.markPrefsLoaded(cli)
 			})
 		} else if themesErr == nil && themesRes != nil {

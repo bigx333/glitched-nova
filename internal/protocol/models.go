@@ -1824,6 +1824,7 @@ type SandboxCredentialStatus struct {
 	OAuthFlowID  uint64     `json:"oauthFlowId,omitempty"`
 	MaskedHint   string     `json:"maskedHint,omitempty"`
 	BaseURL      string     `json:"baseUrl,omitempty"`
+	Org          string     `json:"org,omitempty"` // boat.dev organization that pays
 	Valid        *bool      `json:"valid,omitempty"`
 	Error        string     `json:"error,omitempty"`
 	CheckedAt    *time.Time `json:"checkedAt,omitempty"`

@@ -423,3 +423,23 @@ func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 		t.Fatalf("files %+v, toast %+v", ps.DiffFiles, lastToast(st))
 	}
 }
+
+// deadlineBackend notes how long each call may take.
+type deadlineBackend struct {
+	state.BaseBackend
+	left map[string]time.Duration
+}
+
+func newDeadlineBackend() *deadlineBackend {
+	return &deadlineBackend{left: map[string]time.Duration{}}
+}
+
+func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any) error {
+	if at, ok := ctx.Deadline(); ok {
+		b.left[method] = time.Until(at)
+	}
+	if res, ok := result.(*protocol.ImportScanResult); ok {
+		res.Candidates = []protocol.ImportCandidate{{ID: "c", Title: "Old session"}}
+	}
+	return nil
+}
