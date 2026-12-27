@@ -2326,12 +2326,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSwitchVer, p)
 		}
-		msg, err := s.store.SwitchMessageVersion(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		s.engine.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, msg.ID, protocol.HintScopes{ThreadID: p.ThreadID})
-		return msg, nil
+		return s.engine.SwitchMessageVersion(ctx, p)
 
 	case protocol.MethodMessageQueueList:
 		p, err := decodeParams[protocol.IDParams](req.Params)

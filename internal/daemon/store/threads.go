@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,10 +59,16 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 			pRows, err := writer.Query(ctx, `SELECT code FROM projects WHERE id = ?`, p.ProjectID)
 			if err == nil && len(pRows.Values) > 0 {
 				if prefix := strings.TrimSpace(asString(pRows.Values[0][0])); prefix != "" {
-					cRows, err := writer.Query(ctx, `SELECT COUNT(*) + 1 FROM threads WHERE project_id = ?`, p.ProjectID)
-					if err == nil && len(cRows.Values) > 0 {
-						code = fmt.Sprintf("%s-%d", strings.ToUpper(prefix), asInt(cRows.Values[0][0]))
+					// On from the highest number in use, wherever the thread
+					// is by now: a count gives one that is taken after a
+					// thread was deleted or moved.
+					prefix = strings.ToUpper(prefix) + "-"
+					cRows, err := writer.Query(ctx, `SELECT COALESCE(MAX(CAST(substr(code, length(?1) + 1) AS INTEGER)), 0) + 1
+						FROM threads WHERE substr(code, 1, length(?1)) = ?1 AND substr(code, length(?1) + 1) NOT GLOB '*[^0-9]*'`, prefix)
+					if err != nil {
+						return err
 					}
+					code = fmt.Sprintf("%s%d", prefix, asInt(cRows.Values[0][0]))
 				}
 			}
 		}
@@ -710,6 +717,7 @@ func (s *Store) DeleteThread(ctx context.Context, id string) error {
 				sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
 				sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
 				sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
+				freeCrew(`captain_id = ?`, tid),
 				sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
 			)
 		}
@@ -759,15 +767,15 @@ func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, err
 	}
 	stmts := make([]sqlite.Statement, 0, len(ids))
 	for _, id := range ids {
-		stmts = append(stmts, deleteThreadProjection(id))
+		stmts = append(stmts, freeCrew(`captain_id = ?`, id), deleteThreadProjection(id))
 	}
 	results, err := s.WriteTx(ctx, stmts)
 	if err != nil {
 		return 0, err
 	}
 	var total int64
-	for _, r := range results {
-		total += r.Changes
+	for i := 1; i < len(results); i += 2 {
+		total += results[i].Changes
 	}
 	return total, nil
 }
@@ -859,13 +867,20 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 		}
 
 		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at
-			FROM messages WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC`, p.ThreadID)
+			FROM messages WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC, rowid ASC`, p.ThreadID)
 		if err != nil {
 			return err
 		}
 
 		var toCopy [][]any
 		for _, r := range msgRows.Values {
+			if asString(r[3]) == "streaming" {
+				// No run writes the copy, so nothing would ever end it.
+				if strings.TrimSpace(asString(r[4])) == "" && asString(r[0]) != p.FromMessageID {
+					continue
+				}
+				r[3] = "aborted"
+			}
 			toCopy = append(toCopy, r)
 			if p.FromMessageID != "" && asString(r[0]) == p.FromMessageID {
 				break
@@ -1064,10 +1079,22 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 	return s.GetThread(ctx, p.ThreadID)
 }
 
+// freeCrew makes crew that an agent started a normal thread as it loses its
+// Captain. Of the kind subagent it would be in no list any more. Managed
+// subagents have a parent of their own and stay.
+func freeCrew(where string, args ...any) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `UPDATE threads SET kind = 'thread' WHERE kind = 'subagent'
+			AND id NOT IN (SELECT thread_id FROM subagent_states) AND ` + where,
+		Args: args,
+	}
+}
+
 // DemoteCaptain demotes a captain back to a normal thread and unassigns its crew.
 func (s *Store) DemoteCaptain(ctx context.Context, id string) (protocol.Thread, error) {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		freeCrew(`captain_id = ?`, id),
 		{
 			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE captain_id = ?`,
 			Args: []any{nowNS, id},
@@ -1080,7 +1107,7 @@ func (s *Store) DemoteCaptain(ctx context.Context, id string) (protocol.Thread, 
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	if len(results) < 2 || results[1].Changes == 0 {
+	if len(results) < 3 || results[2].Changes == 0 {
 		return protocol.Thread{}, ErrNotFound
 	}
 	return s.GetThread(ctx, id)
@@ -1125,6 +1152,7 @@ func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) 
 func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID string) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		freeCrew(`id = ? AND captain_id = ?`, threadID, captainID),
 		{
 			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ? AND captain_id = ?`,
 			Args: []any{nowNS, threadID, captainID},
@@ -1133,7 +1161,7 @@ func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID strin
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
+	if len(results) < 2 || results[1].Changes == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -1913,7 +1941,7 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 			return ErrNotFound
 		}
 		role := asString(rows.Values[0][1])
-		parentID := asString(rows.Values[0][2])
+		var parentID string
 		groupID := asString(rows.Values[0][3])
 		if groupID == "" {
 			groupID = p.MessageID
@@ -1927,6 +1955,11 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 		nextIndex := 1
 		if len(idxRows.Values) > 0 {
 			nextIndex = asInt(idxRows.Values[0][0])
+		}
+
+		parentID, err = linkShownMessagesConn(ctx, writer, p.ThreadID, groupID)
+		if err != nil {
+			return err
 		}
 
 		// Collect all messages in this version group and their descendants so we deactivate them cleanly.
@@ -1999,6 +2032,9 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 		}
 		targetID = asString(verRows.Values[0][0])
 
+		if _, err := linkShownMessagesConn(ctx, writer, p.ThreadID, groupID); err != nil {
+			return err
+		}
 		toDeactivate, err := collectGroupAndDescendantsConn(ctx, writer, p.ThreadID, groupID)
 		if err != nil {
 			return err
@@ -2022,6 +2058,52 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 		return protocol.Message{}, err
 	}
 	return s.GetMessage(ctx, targetID)
+}
+
+// linkShownMessagesConn writes down which of the messages that are shown follows
+// which. Messages are stored without that, and without it an edit wouldn't
+// know what came after the old version. All versions of a message follow the
+// same one; it returns the one before groupID.
+func linkShownMessagesConn(ctx context.Context, db *sqlite.DB, threadID, groupID string) (before string, err error) {
+	rows, err := db.Query(ctx, `SELECT id, version_group_id, parent_id FROM messages
+		WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC, rowid ASC`, threadID)
+	if err != nil {
+		return "", err
+	}
+	var stmts []sqlite.Statement
+	type shown struct{ id, group, parent string }
+	msgs := make([]shown, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		msgs = append(msgs, shown{asString(r[0]), asString(r[1]), asString(r[2])})
+	}
+	// An edited message has the time of its edit, and is where the old one
+	// was: before what has it for a parent already.
+	known := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		known[m.id] = true
+	}
+	prev := ""
+	for _, m := range msgs {
+		if m.parent == "" || !known[m.parent] {
+			if m.parent != prev {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `UPDATE messages SET parent_id = ? WHERE thread_id = ? AND (id = ? OR (version_group_id != '' AND version_group_id = ?))`,
+					Args: []any{prev, threadID, m.id, m.group},
+				})
+			}
+			m.parent = prev
+		}
+		if m.group == groupID || m.id == groupID {
+			before = m.parent
+		}
+		prev = m.id
+	}
+	if len(stmts) > 0 {
+		if _, err := db.Transaction(ctx, stmts); err != nil {
+			return "", err
+		}
+	}
+	return before, nil
 }
 
 func collectGroupAndDescendantsConn(ctx context.Context, db *sqlite.DB, threadID, groupID string) ([]string, error) {
@@ -2135,15 +2217,15 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 
 	var res protocol.MessageListResult
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
-		var beforeCreated int64
+		var beforeCreated, beforeRow int64
 		hasBefore := false
 		if p.BeforeID != "" {
-			bRows, err := reader.Query(ctx, `SELECT created_at FROM messages WHERE id = ? AND thread_id = ?`, p.BeforeID, p.ThreadID)
+			bRows, err := reader.Query(ctx, `SELECT created_at, rowid FROM messages WHERE id = ? AND thread_id = ?`, p.BeforeID, p.ThreadID)
 			if err != nil {
 				return err
 			}
 			if len(bRows.Values) > 0 {
-				beforeCreated = asInt64(bRows.Values[0][0])
+				beforeCreated, beforeRow = asInt64(bRows.Values[0][0]), asInt64(bRows.Values[0][1])
 				hasBefore = true
 			}
 		}
@@ -2155,14 +2237,14 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
 				FROM messages
-				WHERE thread_id = ? AND is_active = 1 AND created_at < ?
-				ORDER BY created_at DESC LIMIT ?`, p.ThreadID, beforeCreated, limit+1)
+				WHERE thread_id = ? AND is_active = 1 AND (created_at < ? OR (created_at = ? AND rowid < ?))
+				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, beforeCreated, beforeCreated, beforeRow, limit+1)
 		} else {
 			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
 				FROM messages
 				WHERE thread_id = ? AND is_active = 1
-				ORDER BY created_at DESC LIMIT ?`, p.ThreadID, limit+1)
+				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, limit+1)
 		}
 		if err != nil {
 			return err
@@ -2187,6 +2269,9 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 
 		turnItems, err := listTurnItemsConn(ctx, reader, p.ThreadID, "")
 		if err != nil {
+			return err
+		}
+		if turnItems, err = shownTurnItemsConn(ctx, reader, p.ThreadID, turnItems); err != nil {
 			return err
 		}
 		requests, err := listRuntimeRequestsConn(ctx, reader, protocol.RequestListParams{ThreadID: p.ThreadID})
@@ -2408,6 +2493,30 @@ func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID strin
 		out = append(out, scanTurnItem(r))
 	}
 	return out, nil
+}
+
+// shownTurnItemsConn leaves out the steps of answers that belong to a version
+// of a message that isn't shown.
+func shownTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID string, items []protocol.TurnItem) ([]protocol.TurnItem, error) {
+	rows, err := db.Query(ctx, `SELECT id, run_id, is_active FROM messages WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	hiddenMsg, shownRun, anyRun := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, r := range rows.Values {
+		id, run, active := asString(r[0]), asString(r[1]), asBool(r[2])
+		hiddenMsg[id] = !active
+		if run != "" {
+			anyRun[run] = true
+			shownRun[run] = shownRun[run] || active
+		}
+	}
+	return slices.DeleteFunc(items, func(it protocol.TurnItem) bool {
+		if it.MessageID != "" && hiddenMsg[it.MessageID] {
+			return true
+		}
+		return anyRun[it.RunID] && !shownRun[it.RunID]
+	}), nil
 }
 
 func scanTurnItem(r []any) protocol.TurnItem {

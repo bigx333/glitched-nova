@@ -2161,6 +2161,27 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 	return protocol.MessageSendResult{Message: &edited}, e.RecordCommand(ctx, commandID, "message.edit", p.ThreadID)
 }
 
+// SwitchMessageVersion shows another version of a message and what followed it.
+// Not while a turn runs: its answer would end up under the other version.
+func (e *Engine) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwitchVersionParams) (protocol.Message, error) {
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	if e.threadBusy(thread) {
+		return protocol.Message{}, protocol.NewRPCError(protocol.ErrCodeConflict, "wait until the agent is done, or stop it, to change the version", false)
+	}
+	e.preemptIdleCompaction(p.ThreadID)
+	msg, err := e.store.SwitchMessageVersion(ctx, p)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, msg.ID, protocol.HintScopes{ThreadID: p.ThreadID})
+	return msg, nil
+}
+
 // RetryMessage re-runs a previous prompt (or the user prompt preceding an assistant message).
 func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.MessageRetryParams) (protocol.MessageSendResult, error) {
 	msg, err := e.store.GetMessage(ctx, p.MessageID)
@@ -2219,6 +2240,13 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	e.preemptIdleCompaction(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
+	// What the agent has said so far goes along.
+	e.sessionsMu.Lock()
+	as := e.sessions[p.ThreadID]
+	e.sessionsMu.Unlock()
+	if as != nil {
+		e.flushPausedText(ctx, as)
+	}
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
 		return protocol.Thread{}, err
