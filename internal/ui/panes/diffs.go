@@ -276,11 +276,12 @@ func (ds *diffsPaneState) syncAnnotations(filePath string) {
 	diffSt.Refresh()
 }
 
+// The viewer's own Revert and Keep (HunkActions) stay off: they change only the
+// picture, and a change that looked reverted would still be in the file.
 func newPatchDiffState(fp editor.FilePatch, layout editor.DiffLayout, wrap bool) *editor.DiffState {
 	diffSt := &editor.DiffState{
 		Layout:        layout,
 		Wrap:          wrap,
-		HunkActions:   true,
 		LineSelection: true,
 	}
 	if !fp.Binary {
@@ -293,7 +294,6 @@ func newFileDiffState(f protocol.DiffFile, layout editor.DiffLayout, wrap bool) 
 	diffSt := &editor.DiffState{
 		Layout:        layout,
 		Wrap:          wrap,
-		HunkActions:   true,
 		LineSelection: true,
 	}
 	var patchOut *editor.FilePatch
@@ -1593,7 +1593,6 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 				}
 			}, func(cfg, _ diffConfigKey) {
 				cur.Wrap = cfg.wrap
-				cur.HunkActions = true
 				cur.LineSelection = true
 				cur.Font = editor.Font{Family: "monospace", Size: cfg.fontSize}
 				cur.Theme = diffTheme(theme.Current())

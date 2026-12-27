@@ -133,6 +133,10 @@ func (m *Manager) runSetupAgain(c *ui.Context, st *state.AppState, ss *setupPane
 				next.LastStatus = "succeeded"
 				ss.setup.Set(next)
 			}
+			if ss.setup.Peek().LastStatus == "failed" {
+				st.PushToast(state.ToastError, "Setup failed", "A setup script ended with an error. Its log says why.")
+				return
+			}
 			st.PushToast(state.ToastSuccess, "Setup completed", "Project setup finished.")
 		})
 	}()

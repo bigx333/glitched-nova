@@ -1,6 +1,7 @@
 package panes
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -711,6 +712,10 @@ type servicePreviewState struct {
 	ports       *ui.Signal[[]protocol.ListeningPort]
 	activePort  *ui.Signal[int]
 	activeURL   *ui.Signal[string]
+	// elsewhere names the machine that the thread's servers run on, if it
+	// isn't this one. Their address means this machine here, so none of it
+	// is opened.
+	elsewhere   *ui.Signal[string]
 	lastTabPath string
 	manualPort  *ui.Signal[string]
 	portInput   ui.Element
@@ -731,6 +736,7 @@ func (m *Manager) previewStateFor(key string) *servicePreviewState {
 		ports:        ui.NewSignalFunc[[]protocol.ListeningPort](nil, nil),
 		activePort:   ui.NewSignal(0),
 		activeURL:    ui.NewSignal(""),
+		elsewhere:    ui.NewSignal(""),
 		manualPort:   ui.NewSignal(""),
 		errMsg:       ui.NewSignal(""),
 	}
@@ -816,6 +822,10 @@ func (ps *servicePreviewState) selectPort(st *state.AppState, port int, customUR
 		return
 	}
 	ps.activePort.Set(port)
+	if ps.elsewhere.Peek() != "" {
+		ps.activeURL.Set("")
+		return
+	}
 	var u string
 	if isWebURL(customURL) {
 		u = strings.TrimSpace(customURL)
@@ -887,8 +897,8 @@ func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *serv
 				ps.errMsg.Set(loadErr.Error())
 				return
 			}
+			ps.ports.Set(res.Ports) // also when the last server has stopped
 			if len(res.Ports) > 0 {
-				ps.ports.Set(res.Ports)
 				if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" {
 					ps.selectPort(st, res.Ports[0].Port, res.Ports[0].URL)
 				}
@@ -941,7 +951,19 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 	}
 
 	// Both write signals, which a view body may not do.
+	machine := func() string {
+		hostID := resolveThreadHostID(st, threadID)
+		if st == nil || !(st.IsRemoteHost(hostID) || st.IsRemoteHub()) {
+			return ""
+		}
+		return cmp.Or(st.HostDisplayName(hostID), st.ActiveHubLabel(), "another machine")
+	}
+	ui.Watch(func() string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return machine()
+	}, func(name, _ string) { ps.elsewhere.Set(name) })
 	c.Post(func() {
+		ps.elsewhere.Set(machine())
 		applyTabPath(tab.Path)
 		if !ps.loaded && !ps.loading {
 			if isFilePreview.Peek() {
@@ -1103,6 +1125,9 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		// Persistent WebView or headless/empty placeholder
 		ui.DynamicOn(func() string {
 			u := ps.activeURL.Get()
+			if name := ps.elsewhere.Get(); name != "" && ps.activePort.Get() > 0 && u == "" {
+				return fmt.Sprintf("elsewhere:%d:%s", ps.activePort.Get(), name)
+			}
 			if u == "" {
 				return "empty"
 			}
@@ -1113,6 +1138,11 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		}, func(mode string) {
 			if mode == "empty" {
 				theme.EmptyState("globe", "Service Preview", "Start a local dev server or enter a localhost port to preview it live.", nil)
+				return
+			}
+			if rest, ok := strings.CutPrefix(mode, "elsewhere:"); ok {
+				port, name, _ := strings.Cut(rest, ":")
+				theme.EmptyState("globe", "Port "+port+" is on "+name, "This server runs on "+name+" and listens only there, so it can't be shown on this computer.", nil)
 				return
 			}
 			if mode == "wv" {

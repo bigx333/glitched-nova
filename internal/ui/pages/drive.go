@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -213,6 +214,8 @@ func fetchDriveVolume(st *state.AppState, ds *drivePageState, volID string, refr
 			}
 		}
 		if verOK {
+			// The hub counts up from the first; what to go back to is near the end.
+			slices.SortStableFunc(verRes.Versions, func(a, b protocol.DriveVersion) int { return cmp.Compare(b.Version, a.Version) })
 			ds.Versions[volID] = verRes.Versions
 			if len(verRes.Versions) > 0 {
 				maxVer := 0
@@ -1042,7 +1045,10 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 			return
 		}
 		// What is typed while the file is being saved isn't in it.
-		sent, text := of.Buffer.Snapshot(), of.Buffer.String()
+		sent := of.Buffer.Snapshot()
+		var lines strings.Builder // each with its own end
+		_, _ = sent.WriteTo(&lines)
+		text := lines.String()
 		saved := func() {
 			of.Buffer.MarkSavedAt(sent)
 			st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", curPath))

@@ -332,54 +332,76 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 	})
 }
 
+// todoSave is the sending of one thread's todos: one list after the other, the
+// latest last, so that no older one is kept on the hub or comes back on screen.
+type todoSave struct {
+	busy bool
+	next []protocol.TodoItem // what to send after the one under way
+	more bool
+}
+
 func (m *Manager) persistThreadTodos(c *ui.Context, st *state.AppState, threadID string, todos []protocol.TodoItem) {
 	if st == nil || st.Backend == nil || threadID == "" {
 		return
 	}
-	cloned := make([]protocol.TodoItem, len(todos))
-	copy(cloned, todos)
-	params := ThreadTodosUpdateParams{
-		ID:    threadID,
-		Todos: cloned,
+	m.mu.Lock()
+	if m.todoSaves == nil {
+		m.todoSaves = make(map[string]*todoSave)
 	}
+	save := m.todoSaves[threadID]
+	if save == nil {
+		save = &todoSave{}
+		m.todoSaves[threadID] = save
+	}
+	todos = append([]protocol.TodoItem{}, todos...)
+	if save.busy {
+		save.next, save.more = todos, true
+		m.mu.Unlock()
+		return
+	}
+	save.busy = true
+	m.mu.Unlock()
+	m.sendThreadTodos(c, st, threadID, save, todos)
+}
+
+func (m *Manager) sendThreadTodos(c *ui.Context, st *state.AppState, threadID string, save *todoSave, todos []protocol.TodoItem) {
 	backend := st.Backend
-	apply := func(err error, updated protocol.Thread) {
-		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to save todos", err.Error())
-			}
+	call := func(ctx context.Context) (onHub protocol.Thread, known bool, err error) {
+		err = backend.Call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: todos}, &onHub)
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			// Refused: show what the hub has.
+			known = backend.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &onHub) == nil && onHub.ID != ""
+			return onHub, known, err
+		}
+		return onHub, err == nil && onHub.ID != "" && len(onHub.Todos) > 0, err
+	}
+	done := func(onHub protocol.Thread, known bool, err error) {
+		m.mu.Lock()
+		next, more := save.next, save.more
+		save.next, save.more, save.busy = nil, false, more
+		m.mu.Unlock()
+		if more {
+			m.sendThreadTodos(c, st, threadID, save, next)
 			return
 		}
-		if updated.ID != "" && len(updated.Todos) > 0 {
-			if th, ok := st.FindThread(threadID); ok && th != nil {
-				th.Todos = slices.Clone(updated.Todos)
-			}
+		if th, ok := st.FindThread(threadID); ok && th != nil && known {
+			th.Todos = slices.Clone(onHub.Todos)
+			st.Touch(state.DomainThreads)
+		}
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			st.PushToast(state.ToastError, "Failed to save todos", err.Error())
 		}
 	}
-	if st.Window() == nil && c == nil {
-		var updated protocol.Thread
-		err := backend.Call(context.Background(), protocol.MethodThreadUpdate, params, &updated)
-		apply(err, updated)
-		return
-	}
-	if c == nil && st.Window() == nil {
-		return
-	}
 	if st.Window() == nil {
-		// In headless ui.Tester, synchronous backends execute fast; still avoid blocking if async.
-		var updated protocol.Thread
-		err := backend.Call(context.Background(), protocol.MethodThreadUpdate, params, &updated)
-		apply(err, updated)
+		// Without a window (headless ui.Tester) backends answer at once.
+		done(call(context.Background()))
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		var updated protocol.Thread
-		err := backend.Call(ctx, protocol.MethodThreadUpdate, params, &updated)
-		m.postUICtx(c, st, func() {
-			apply(err, updated)
-		})
+		onHub, known, err := call(ctx)
+		m.postUICtx(c, st, func() { done(onHub, known, err) })
 	}()
 }
 
@@ -1067,6 +1089,9 @@ const (
 	// showing a pane anew to refetch, so clicking through threads does not
 	// run gh for each.
 	overviewPullsReshowMinAge = 15 * time.Second
+	// overviewPullsStoppedMinAge is how long a project whose pull requests
+	// can't be read at all is left alone.
+	overviewPullsStoppedMinAge = time.Minute
 	// overviewPullsLoadingText stands in for the empty state until a
 	// project's first fetch lands.
 	overviewPullsLoadingText = "Loading pull requests…"
@@ -1081,8 +1106,16 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overv
 	}
 	projectID := th.ProjectID
 	ps := st.ProjectPullsSync(projectID)
-	if ps.Loading || ps.Stopped {
+	if ps.Loading {
 		return true
+	}
+	if ps.Stopped {
+		// gh is missing or signed out. The user may have seen to that since,
+		// so looking at an Overview again asks again.
+		if !reshown || c.Now().Before(ps.RetryAt) {
+			return true
+		}
+		ps.Stopped, ps.RetryAt = false, time.Time{}
 	}
 	// The first load runs whatever the window's state, since the card has
 	// nothing to show until it lands; refreshes wait for an active window.
@@ -1128,6 +1161,7 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overv
 			case isPermanentPullsError(err):
 				ps.Failures = 0
 				ps.Stopped = true
+				ps.RetryAt = applied.Add(overviewPullsStoppedMinAge)
 			case err != nil:
 				ps.Failures++
 				ps.RetryAt = applied.Add(pullsRetryDelay(ps.Failures))

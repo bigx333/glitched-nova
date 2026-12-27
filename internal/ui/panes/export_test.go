@@ -14,3 +14,7 @@ func DiffTargetForTest(st *state.AppState, threadID string) (root, host, base st
 	t := diffGitTargetFor(st, threadID)
 	return t.WorktreePath, t.HostID, t.BaseBranch
 }
+
+func SetFilesFilterForTest(m *Manager, threadID, tabID, filter string) {
+	m.filesStateFor(paneKey(threadID, tabID)).filter.Set(filter)
+}
