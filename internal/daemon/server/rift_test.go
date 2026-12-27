@@ -24,6 +24,7 @@ import (
 )
 
 func TestServer_RiftWorktreesSettingAndDaemonInfo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dataDir := t.TempDir()
 

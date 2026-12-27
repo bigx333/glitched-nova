@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
@@ -24,6 +25,8 @@ type rootedFSBackend struct {
 	children []protocol.Thread
 	reads    []protocol.FSReadParams
 	writes   []protocol.FSWriteParams
+
+	writeGate chan struct{} // Holds writes until it is closed.
 }
 
 func (b *rootedFSBackend) Call(_ context.Context, method string, params any, result any) error {
@@ -57,7 +60,18 @@ func (b *rootedFSBackend) Call(_ context.Context, method string, params any, res
 		}
 		*result.(*protocol.FileContent) = protocol.FileContent{Content: content, Kind: "text", SHA256: "sha-1"}
 		return nil
+	case protocol.MethodFSStat:
+		p := params.(protocol.FSPathParams)
+		if _, ok := b.files[p.RootPath+"|"+p.RelPath]; !ok {
+			return protocol.NewRPCError(protocol.ErrCodeNotFound, "no such file", false)
+		}
+		return nil
 	case protocol.MethodFSWrite:
+		if b.writeGate != nil {
+			b.mu.Unlock()
+			<-b.writeGate
+			b.mu.Lock()
+		}
 		b.writes = append(b.writes, params.(protocol.FSWriteParams))
 		if res, ok := result.(*protocol.FSWriteResult); ok {
 			res.SHA256 = "sha-2"
@@ -319,4 +333,149 @@ func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
 			t.Fatalf("error banner still shown; texts=%q", tt.Texts())
 		}
 	})
+}
+
+func newRootedFile(t *testing.T, content string) (*rootedFSBackend, *state.AppState, *panes.Manager, *ui.Tester, func() *editor.Buffer) {
+	t.Helper()
+	const tid, root = "thr-1", "/wt/one"
+	b := &rootedFSBackend{files: map[string]string{root + "|notes.txt": content}}
+	st := state.NewAppState(b)
+	st.UpsertThread(protocol.Thread{ID: tid, WorktreePath: root})
+	mgr := panes.NewManager()
+	t.Cleanup(func() { mgr.Close() })
+	id := mgr.OpenFileTab(st, tid, "", "notes.txt", 0)
+	tab := func() (state.PaneTab, string) {
+		l := st.LayoutForThread(tid)
+		leaf := l.Root.FindNode(l.ActivePaneID)
+		for _, x := range leaf.Tabs {
+			if x.ID == id {
+				return x, leaf.ID
+			}
+		}
+		t.Fatal("the tab is gone")
+		return state.PaneTab{}, ""
+	}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		x, leaf := tab()
+		mgr.RenderPane(st, tid, x, leaf, true)
+	}, 900, 600)
+	buffer := func() *editor.Buffer { return panes.FileBufferForTest(mgr, tid, id) }
+	waitUntil(t, tt, "the file", func() bool { return buffer().String() == content })
+	return b, st, mgr, tt, buffer
+}
+
+func TestFileTabKeepsWhatWasTyped(t *testing.T) {
+	b, st, _, tt, buffer := newRootedFile(t, "one")
+
+	// What is typed while the file is being saved isn't saved.
+	buffer().Set("two")
+	tt.Frame()
+	b.mu.Lock()
+	b.writeGate = make(chan struct{})
+	b.mu.Unlock()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	buffer().Set("three")
+	tt.Frame()
+	close(b.writeGate)
+	waitUntil(t, tt, "the save", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.writes) == 1 && len(st.Toasts) > 0
+	})
+	if b.writes[0].Content != "two" || !buffer().Modified() {
+		t.Errorf("saved %q, and the rest counts as saved: %v", b.writes[0].Content, !buffer().Modified())
+	}
+	if got := st.UnsavedWork(); len(got) != 1 {
+		t.Errorf("quitting would ask about %q", got)
+	}
+
+	// Reloading and closing ask first.
+	if err := tt.Click("Reload file"); err != nil {
+		t.Fatal(err)
+	}
+	if st.Modal == nil || buffer().String() != "three" {
+		t.Fatalf("reloading dropped %q without a question", buffer().String())
+	}
+	st.Modal = nil
+	l := st.LayoutForThread("thr-1")
+	leaf := l.Root.FindNode(l.ActivePaneID)
+	id := leaf.ActiveTabID
+	st.RequestClosePaneTab("thr-1", leaf.ID, id)
+	if st.Modal == nil || leaf.ActiveTabID != id {
+		t.Fatal("closing dropped the text without a question")
+	}
+	st.Modal.OnConfirm()
+	if n := l.Root.FindNode(leaf.ID); n != nil && n.ActiveTabID == id {
+		t.Error("the tab did not close")
+	}
+}
+
+func TestNewFileOpensTheOneThatIsThere(t *testing.T) {
+	const tid, root = "thr-1", "/wt/one"
+	b := &rootedFSBackend{files: map[string]string{root + "|deep/README.md": "text"}}
+	st := state.NewAppState(b)
+	st.UpsertThread(protocol.Thread{ID: tid, WorktreePath: root})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tab := state.PaneTab{ID: "files", Kind: state.PaneFiles, Title: "Files"}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, tab, "side", true)
+	}, 900, 600)
+	create := func(path string) {
+		t.Helper()
+		for _, label := range []string{"New", "New file path"} {
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tt.Type(path)
+		if err := tt.Click("Create"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("deep/README.md")
+	waitUntil(t, tt, "the notice", func() bool { return len(st.Toasts) > 0 })
+	b.mu.Lock()
+	if len(b.writes) != 0 {
+		t.Errorf("New emptied a file: %+v", b.writes)
+	}
+	b.mu.Unlock()
+	create("deep/new.md")
+	waitUntil(t, tt, "the write", func() bool { b.mu.Lock(); defer b.mu.Unlock(); return len(b.writes) == 1 })
+	if !b.writes[0].CreateOnly {
+		t.Error("a new file could replace one made meanwhile")
+	}
+}
+
+func TestNothingFallsBackToAnotherProject(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Projects = []protocol.Project{{ID: "first", RootPath: "/first", HostID: "far", DefaultBranch: "trunk"}, {ID: "own", RootPath: "/own"}}
+	st.UpsertThread(protocol.Thread{ID: "orphan", ProjectID: "removed"})
+	st.UpsertThread(protocol.Thread{ID: "mine", ProjectID: "own"})
+	for id, want := range map[string]string{"orphan": "", "mine": "/own", "unknown": ""} {
+		root, host, base := panes.DiffTargetForTest(st, id)
+		if root != want || host != "" || base != "" {
+			t.Errorf("%s: a commit would go to %q on %q, from %q", id, root, host, base)
+		}
+	}
+	st.Pulls = []protocol.PullRequest{{ID: "other#1", Title: "A stranger's"}, {ID: "own#1", Title: "A stranger's", LinkedThreadID: "named"}}
+	st.Issues = []protocol.Issue{{ID: "i1", Title: "A stranger's"}, {ID: "i2", Title: "A stranger's", LinkedThreadIDs: []string{"named"}}}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	for _, kind := range []state.PaneKind{state.PanePR, state.PaneIssue, state.PaneCaptainIssues} {
+		// A tab that names one never shows another, not even the thread's own.
+		for thread, named := range map[string]string{"mine": "", "named": "gone"} {
+			tt := ui.NewTester(func() {
+				theme.ApplySystemTheme(theme.Overrides{})
+				mgr.RenderPane(st, thread, state.PaneTab{ID: string(kind) + thread, Kind: kind, ResourceID: named}, "side", true)
+			}, 900, 600)
+			if tt.HasText("A stranger's") {
+				t.Errorf("%s shows what isn't the thread's: %q", kind, tt.Texts())
+			}
+		}
+	}
 }

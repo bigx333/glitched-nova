@@ -368,6 +368,8 @@ type Thread struct {
 	Effort          ReasoningEffort   `json:"effort,omitempty"`
 	Speed           ModelSpeed        `json:"speed,omitempty"`
 	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
+	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
+	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
 	WorktreeMode    string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
 	Branch          string          `json:"branch,omitempty"`
@@ -580,7 +582,21 @@ type RuntimeRequestResolution struct {
 	SecretFiles   map[string]string   `json:"secretFiles,omitempty"`
 	EnvFilePath   string              `json:"envFilePath,omitempty"`
 	Note          string              `json:"note,omitempty"`
+	// Outcome is what came of an allowed ToolCrossThreadSend, set by the hub.
+	// It is empty while the message is on its way.
+	Outcome string `json:"outcome,omitempty"`
 }
+
+// ToolCrossThreadSend is the ToolName of a card on which the user allows an
+// agent's message to a thread with more rights, that once.
+const ToolCrossThreadSend = "cross_thread_send"
+
+// Outcomes of a ToolCrossThreadSend that was allowed.
+const (
+	SendOutcomeSent    = "sent"
+	SendOutcomeFailed  = "failed"  // The reason is in the note.
+	SendOutcomeUnknown = "unknown" // The daemon ended in between.
+)
 
 // RuntimeRequest represents a pending or resolved takeover prompt (clarify,
 // permission approval, or environment variable request).
@@ -782,6 +798,7 @@ type TerminalSession struct {
 	Cols       int        `json:"cols"`
 	Rows       int        `json:"rows"`
 	PID        int        `json:"pid,omitempty"`
+	// Foreground names a program that runs in the shell, by terminal.list only.
 	Foreground string     `json:"foreground,omitempty"`
 	Running    bool       `json:"running"`
 	ExitCode   *int       `json:"exitCode,omitempty"`
@@ -1823,6 +1840,7 @@ type SandboxCredentialStatus struct {
 	OAuthFlowID  uint64     `json:"oauthFlowId,omitempty"`
 	MaskedHint   string     `json:"maskedHint,omitempty"`
 	BaseURL      string     `json:"baseUrl,omitempty"`
+	Org          string     `json:"org,omitempty"` // boat.dev organization that pays
 	Valid        *bool      `json:"valid,omitempty"`
 	Error        string     `json:"error,omitempty"`
 	CheckedAt    *time.Time `json:"checkedAt,omitempty"`

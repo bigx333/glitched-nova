@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -350,6 +351,19 @@ func (h *ProtocolHandler) lookupPreview(previewID, token string) (previewEntry, 
 	return *entry, true
 }
 
+// serveVisualProblem answers a view with a page that says why there is
+// nothing to see, in the app's colors, and loads it again on a click.
+func serveVisualProblem(w http.ResponseWriter, status int, err error, tokens visual.ThemeTokens) {
+	css := func(c visual.RGB) string { return fmt.Sprintf("rgb(%d,%d,%d)", c.R, c.G, c.B) }
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Visual unavailable</title>
+<body style="margin:0;padding:16px;font:13px system-ui;background:%s;color:%s">
+<p>This visual couldn't be loaded.</p><p style="color:%s">%s</p>
+<button onclick="location.reload()">Load again</button></body>`, css(tokens.Surface), css(tokens.Text), css(tokens.TextMuted), html.EscapeString(err.Error()))
+}
+
 func (h *ProtocolHandler) serveViewHTML(w http.ResponseWriter, r *http.Request, visualID string) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -379,11 +393,11 @@ func (h *ProtocolHandler) serveViewHTML(w http.ResponseWriter, r *http.Request, 
 
 	data, _, err := fetcher.FetchContent(r.Context(), visualID, version, binding.fallbackPath)
 	if err != nil {
+		status := http.StatusBadGateway
 		if errors.Is(err, os.ErrNotExist) {
-			http.NotFound(w, r)
-			return
+			status = http.StatusNotFound
 		}
-		http.Error(w, "failed to load visual", http.StatusBadGateway)
+		serveVisualProblem(w, status, err, tokens)
 		return
 	}
 

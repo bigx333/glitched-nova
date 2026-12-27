@@ -41,6 +41,7 @@ func runSkillGitTest(t *testing.T, dir string, args ...string) string {
 }
 
 func TestServer_SkillsRegistryRPCsAndAutoUpdater(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 

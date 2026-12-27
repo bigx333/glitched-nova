@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,7 @@ func runCredentialHelper(t *testing.T, helper, action, input, ghToken string) st
 }
 
 func TestGitHubCredentialHelperShell(t *testing.T) {
+	t.Parallel()
 	const want = "username=x-access-token\npassword=tok\n"
 	if got := runCredentialHelper(t, GitHubCredentialHelper, "get", "protocol=https\nhost=github.com\npath=o/r.git\n\n", "tok"); got != want {
 		t.Fatalf("get https github.com = %q, want %q", got, want)
@@ -98,6 +100,7 @@ func identityEnv(extra map[string]string) map[string]string {
 }
 
 func TestSandboxGitHubConfigEnvRealGit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -148,6 +151,7 @@ func TestSandboxGitHubConfigEnvRealGit(t *testing.T) {
 // through git-http-backend behind Basic auth, with the credential helper
 // scoped to the test server, and checks no credential reaches the disk.
 func TestSandboxGitHubHelperCloneCommitPush(t *testing.T) {
+	t.Parallel()
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git not installed")
@@ -239,6 +243,7 @@ func TestSandboxGitHubHelperCloneCommitPush(t *testing.T) {
 }
 
 func TestScrubSecrets(t *testing.T) {
+	t.Parallel()
 	got := ScrubSecrets("secret gho_x and b64 Z2hvX3g=", "gho_x", "", "Z2hvX3g=")
 	if got != "secret [REDACTED] and b64 [REDACTED]" {
 		t.Errorf("ScrubSecrets = %q", got)
@@ -406,5 +411,27 @@ func TestSandboxGitCredentialsTokenFallbacks(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	if got := nilClient.SandboxGitCredentials(ctx); got != nil {
 		t.Errorf("nil PullsClient without env token = %v, want nil", got)
+	}
+}
+
+func TestCredentialsInUnreadableAddresses(t *testing.T) {
+	for _, c := range []struct {
+		url, redacted string
+		secrets       []string
+	}{
+		{"https://me:pa^ss@example.com/x.git", "https://xxxxx:xxxxx@example.com/x.git", []string{"pa^ss", "me"}},
+		{"https://git:100%@example.com/x.git", "https://git:xxxxx@example.com/x.git", []string{"100%"}},
+		{"https://me:p@ss^w@example.com/a@b", "https://xxxxx:xxxxx@example.com/a@b", []string{"p@ss^w", "me"}},
+		{"https://me:pa/ss@example.com/x.git", "https://xxxxx:xxxxx@example.com/x.git", []string{"pa/ss", "me"}},
+		{"ssh://git@exa%mple/x", "ssh://git@exa%mple/x", nil},
+		{"git@github.com:a/b.git", "git@github.com:a/b.git", nil},
+		{"https://exa^mple.com/x", "https://exa^mple.com/x", nil},
+	} {
+		if got := RedactURL(c.url); got != c.redacted {
+			t.Errorf("RedactURL(%q) = %q, want %q", c.url, got, c.redacted)
+		}
+		if got := URLSecrets(c.url); !slices.Equal(got, c.secrets) {
+			t.Errorf("URLSecrets(%q) = %q, want %q", c.url, got, c.secrets)
+		}
 	}
 }

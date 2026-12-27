@@ -2,6 +2,7 @@ package thread
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -239,8 +240,35 @@ func TestComposerSkillCommandClearsSentAttachments(t *testing.T) {
 	}
 }
 
+type sendBackend struct {
+	state.BaseBackend
+	err error
+}
+
+func (b sendBackend) SendMessage(context.Context, protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	return protocol.MessageSendResult{}, b.err
+}
+
+func TestMessageTheHubDoesNotTakeComesBack(t *testing.T) {
+	for _, err := range []error{protocol.NewRPCError(protocol.ErrCodeInternal, "disk full", false), context.DeadlineExceeded, state.ErrBackendUnavailable} {
+		st := state.NewAppState(sendBackend{err: err})
+		st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+		files := []composerAttachment{{ID: "a1", Filename: "notes.txt"}}
+		sendThreadMessage(st, newComposerState(), "th", "written with care", files, false)
+		back := st.UnsentMessages["th"]
+		if len(back) != 1 || back[0].Text != "written with care" || len(back[0].Attachments) != 1 || len(st.ActiveMessages["th"]) != 0 {
+			t.Errorf("%v: got back %+v, and the chat shows %+v", err, back, st.ActiveMessages["th"])
+		}
+		th, _ := st.FindThread("th")
+		retryFailedThread(st, newComposerState(), th, "th")
+		if len(st.UnsentMessages["th"]) != 1 {
+			t.Errorf("%v: Retry's own words went to the composer: %+v", err, st.UnsentMessages["th"])
+		}
+	}
+}
+
 func TestRetryFailedThreadLeavesComposerAttachments(t *testing.T) {
-	st := state.NewAppState(nil)
+	st := state.NewAppState(sendBackend{})
 	tid := "th-retry"
 	st.UpsertThread(protocol.Thread{ID: tid, Status: protocol.ThreadStatusError})
 	cs := newComposerState()
@@ -302,5 +330,21 @@ func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
 	}
 	if !hasToast(st, "Screenshot not attached") {
 		t.Fatalf("dropping the screenshot must say so, toasts=%+v", st.Toasts)
+	}
+}
+
+func TestPlanCommandInCaptain(t *testing.T) {
+	st, cs, _, _ := composerSubmitFixture(t)
+	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess})
+	st.Preferences.DefaultPermissions = protocol.PermissionFullAccess
+	opts := composerOptions{ThreadID: "cap"}
+	cap, _ := st.FindThread("cap")
+
+	if !runBuiltinSlashCommand("/plan", st, cs, opts) || cap.PermissionMode != protocol.PermissionFullAccess || !hasToast(st, "No plan mode here") {
+		t.Fatalf("/plan must leave a Captain's access alone: %q, %+v", cap.PermissionMode, st.Toasts)
+	}
+	cap.PermissionMode = protocol.PermissionPlan
+	if !runBuiltinSlashCommand("/plan", st, cs, opts) || cap.PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("/plan must end a Captain's plan mode without giving it more than asking: %q", cap.PermissionMode)
 	}
 }

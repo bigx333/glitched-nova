@@ -32,13 +32,13 @@ type issuesPageState struct {
 
 	SelectedIssueID *ui.Signal[string]
 	LastRouteID     string
-	EditingDesc     *ui.Signal[bool]
-	DescDraft       *ui.Signal[string]
-	CommentDraft    *ui.Signal[string]
+	drafts          map[string]*issueDrafts // By issue.
 	Comments        map[string][]protocol.IssueComment
 	CommentsFetched map[string]bool
 	CommentsLoading map[string]bool
 	commentsRev     *ui.Signal[uint64]
+	commentsAgain   map[string]bool   // changed while they were read
+	commentsProblem map[string]string // why they couldn't be read
 
 	// Bulk selection in List view
 	Selected *ui.Set[string]
@@ -50,6 +50,7 @@ type issuesPageState struct {
 	NewStateID   *ui.Signal[string]
 	NewPriority  *ui.Signal[int] // 0..4
 	NewAssignee  *ui.Signal[string]
+	NewProject   *ui.Signal[string] // the project the dialog is for, or ""
 
 	// Relation add draft
 	NewRelationTargetID *ui.Signal[string]
@@ -59,6 +60,8 @@ type issuesPageState struct {
 	BoardScroll  *ui.ScrollState
 	DetailScroll *ui.ScrollState
 	SearchEl     ui.Element
+
+	sending inFlight
 }
 
 func newIssuesPageState() issuesPageState {
@@ -70,9 +73,6 @@ func newIssuesPageState() issuesPageState {
 		PriorityFilter:      ui.NewSignal(-1),
 		LabelFilter:         ui.NewSignal(""),
 		SelectedIssueID:     ui.NewSignal(""),
-		EditingDesc:         ui.NewSignal(false),
-		DescDraft:           ui.NewSignal(""),
-		CommentDraft:        ui.NewSignal(""),
 		Comments:            make(map[string][]protocol.IssueComment),
 		CommentsFetched:     make(map[string]bool),
 		CommentsLoading:     make(map[string]bool),
@@ -118,15 +118,6 @@ func ensureIssuesMaps(is *issuesPageState) {
 	if is.SelectedIssueID == nil {
 		is.SelectedIssueID = ui.NewSignal("")
 	}
-	if is.EditingDesc == nil {
-		is.EditingDesc = ui.NewSignal(false)
-	}
-	if is.DescDraft == nil {
-		is.DescDraft = ui.NewSignal("")
-	}
-	if is.CommentDraft == nil {
-		is.CommentDraft = ui.NewSignal("")
-	}
 	if is.Comments == nil {
 		is.Comments = make(map[string][]protocol.IssueComment)
 	}
@@ -135,6 +126,9 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 	if is.CommentsLoading == nil {
 		is.CommentsLoading = make(map[string]bool)
+	}
+	if is.commentsAgain == nil {
+		is.commentsAgain, is.commentsProblem = make(map[string]bool), make(map[string]string)
 	}
 	if is.commentsRev == nil {
 		is.commentsRev = ui.NewSignal(uint64(0))
@@ -156,6 +150,9 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 	if is.NewPriority == nil {
 		is.NewPriority = ui.NewSignal(int(protocol.IssuePriorityMedium))
+	}
+	if is.NewProject == nil {
+		is.NewProject = ui.NewSignal("")
 	}
 	if is.NewAssignee == nil {
 		is.NewAssignee = ui.NewSignal("")
@@ -179,12 +176,22 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 }
 
+// openIssue shows an issue beside the list. A tab that a link took to one
+// issue goes to the other's own place, so the link leads there again.
+func openIssue(st *state.AppState, is *issuesPageState, iss protocol.Issue) {
+	if st.ActiveRoute().Kind == state.RouteIssueDetail {
+		st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: iss.ID})
+	}
+	is.SelectedIssueID.Set(iss.ID)
+}
+
 func fetchIssueComments(st *state.AppState, is *issuesPageState, issueID string, refresh bool) {
 	ensureIssuesMaps(is)
 	if issueID == "" {
 		return
 	}
-	if !refresh && (is.CommentsFetched[issueID] || is.CommentsLoading[issueID]) {
+	if is.CommentsLoading[issueID] {
+		is.commentsAgain[issueID] = is.commentsAgain[issueID] || refresh
 		return
 	}
 	is.CommentsLoading[issueID] = true
@@ -193,11 +200,17 @@ func fetchIssueComments(st *state.AppState, is *issuesPageState, issueID string,
 		return st.Backend.Call(ctx, protocol.MethodIssueComments, protocol.IDParams{ID: issueID}, &res)
 	}, func(err error) {
 		is.CommentsLoading[issueID] = false
-		is.CommentsFetched[issueID] = true
+		is.CommentsFetched[issueID] = err == nil
+		is.commentsProblem[issueID] = ""
 		if err != nil {
-			return
+			is.commentsProblem[issueID] = err.Error()
+		} else {
+			is.Comments[issueID] = res.Comments
 		}
-		is.Comments[issueID] = res.Comments
+		if is.commentsAgain[issueID] {
+			delete(is.commentsAgain, issueID)
+			fetchIssueComments(st, is, issueID, false)
+		}
 		is.commentsRev.Set(is.commentsRev.Peek() + 1)
 	})
 }
@@ -239,12 +252,51 @@ func defaultIssueStateID(states []protocol.IssueState) string {
 	return states[0].ID
 }
 
+// issueDrafts is what is being written about one issue.
+type issueDrafts struct {
+	Editing       *ui.Signal[bool] // The description is open for editing.
+	Desc, Comment *ui.Signal[string]
+}
+
+// unsaved names the issues whose description or comment is half written.
+func (is *issuesPageState) unsaved(st *state.AppState) []string {
+	var out []string
+	for id, d := range is.drafts {
+		if !d.Editing.Peek() && strings.TrimSpace(d.Comment.Peek()) == "" {
+			continue
+		}
+		name := "an issue"
+		for _, iss := range st.Issues {
+			if iss.ID == id {
+				name = iss.Code + " " + iss.Title
+			}
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// Drafts returns what is being written about the issue id.
+func (is *issuesPageState) Drafts(id string) *issueDrafts {
+	if is.drafts == nil {
+		is.drafts = make(map[string]*issueDrafts)
+	}
+	d := is.drafts[id]
+	if d == nil {
+		d = &issueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
+		is.drafts[id] = d
+	}
+	return d
+}
+
 // RenderIssues renders Nova's Linear-style local Issue tracker with List View,
 // drag-and-drop Kanban Board View, New Issue modal, and slide-in Detail panel.
 func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 	p.ensureMarkdownLinks(st)
 	pal := pagePalette(st)
+	p.forHub(st)
 	is := &p.Issues
+	st.TrackUnsaved("issues", func() []string { return is.unsaved(st) })
 	ensureIssuesMaps(is)
 	is.viewModeSig = ui.NewSignal(is.ViewMode)
 	ui.Watch(is.viewModeSig.Get, func(v, _ int) {
@@ -260,8 +312,6 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 					if iss.ID == route.ID || iss.Code == route.ID {
 						is.LastRouteID = route.ID
 						is.SelectedIssueID.Set(iss.ID)
-						is.EditingDesc.Set(false)
-						fetchIssueComments(st, is, iss.ID, false)
 						break
 					}
 				}
@@ -287,6 +337,25 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 			is.StateFilter.Set("")
 		}
 	}, slices.Equal)
+
+	// The comments are read as an issue is opened, and as they change.
+	type openedIssue struct {
+		id  string
+		rev state.TableRev
+	}
+	ui.Watch(func() openedIssue {
+		st.Track(state.DomainData)
+		return openedIssue{is.SelectedIssueID.Get(), st.TableRev(protocol.TableIssueComments)}
+	}, func(cur, _ openedIssue) {
+		fetchIssueComments(st, is, cur.id, true)
+	})
+	if sel := is.SelectedIssueID.Peek(); sel != "" {
+		ui.Current().Post(func() { fetchIssueComments(st, is, sel, false) })
+	}
+
+	filterGoesWith(st, is.LabelFilter, func(id string) bool {
+		return slices.ContainsFunc(st.IssueLabels, func(lb protocol.IssueLabel) bool { return lb.ID == id })
+	})
 
 	// Clear SelectedIssueID if the selected issue is removed.
 	ui.Watch(func() bool {
@@ -488,20 +557,7 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 				m.Item(issuePriorityLabel(pv)).OnClick(func() {
 					ids := selectedIDs.Peek()
 					for _, id := range ids {
-						iid := id
-						for i := range st.Issues {
-							if st.Issues[i].ID == iid {
-								st.Issues[i].Priority = pv
-								st.Issues[i].UpdatedAt = time.Now()
-								break
-							}
-						}
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{
-								ID:       iid,
-								Priority: &pv,
-							}, nil)
-						}, nil)
+						setIssuePriority(st, id, pv)
 					}
 					is.Selected.Clear()
 					st.Touch(state.DomainData)
@@ -519,27 +575,14 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 					break
 				}
 			}
+			if canceledState == nil {
+				// Archiving moves to that state. Deleting instead would lose them.
+				st.PushToast(state.ToastWarning, "Nothing to archive to", "The workflow has no Canceled state. Add one in Settings > Issue states.")
+				return
+			}
 			toArchive := append([]string(nil), selectedIDs.Peek()...)
-			if canceledState != nil {
-				for _, id := range toArchive {
-					moveIssueToState(st, id, canceledState.ID, canceledState.Name)
-				}
-			} else {
-				for _, id := range toArchive {
-					iid := id
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: iid}, nil)
-					}, func(err error) {
-						if err != nil {
-							return
-						}
-						st.Issues = slices.DeleteFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == iid })
-						if is.SelectedIssueID.Peek() == iid {
-							is.SelectedIssueID.Set("")
-						}
-						st.Touch(state.DomainData)
-					})
-				}
+			for _, id := range toArchive {
+				moveIssueToState(st, id, canceledState.ID, canceledState.Name)
 			}
 			is.Selected.Clear()
 			st.PushToast(state.ToastInfo, "Archived issues", fmt.Sprintf("Updated %d issue(s)", len(toArchive)))
@@ -737,9 +780,7 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 			Style(style.Grow(1), style.MinWidth(0), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Cursor(style.CursorPointer)).
 			Label(iss.Code + " " + iss.Title)
 		row.OnClick(func() {
-			is.SelectedIssueID.Set(id)
-			is.EditingDesc.Set(false)
-			fetchIssueComments(st, is, id, false)
+			openIssue(st, is, iss)
 		})
 
 		row.Children(func() {
@@ -987,9 +1028,7 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 		Label(iss.Code + " " + iss.Title).
 		Drag(dragIssueCard{IssueID: id}).OnDragging(dragging.Set)
 	card.OnClick(func() {
-		is.SelectedIssueID.Set(id)
-		is.EditingDesc.Set(false)
-		fetchIssueComments(st, is, id, false)
+		openIssue(st, is, iss)
 	})
 
 	card.Children(func() {
@@ -1018,25 +1057,45 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 }
 
 func moveIssueToState(st *state.AppState, issueID, targetStateID, targetStateName string) {
-	for i := range st.Issues {
-		if st.Issues[i].ID == issueID {
-			if st.Issues[i].StateID == targetStateID {
-				return
-			}
-			st.Issues[i].StateID = targetStateID
-			st.Issues[i].UpdatedAt = time.Now()
-			code := st.Issues[i].Code
-			st.Touch(state.DomainData)
-			runRPC(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodIssueMove, protocol.IssueMoveParams{
-					ID:      issueID,
-					StateID: targetStateID,
-				}, nil)
-			}, nil)
-			st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", code, targetStateName))
-			return
-		}
+	i := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == issueID })
+	if i < 0 || st.Issues[i].StateID == targetStateID {
+		return
 	}
+	st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", st.Issues[i].Code, targetStateName))
+	changeIssue(st, issueID, func(cur *protocol.Issue) {
+		cur.StateID, cur.UpdatedAt = targetStateID, time.Now()
+	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
+		back(&cur.StateID, tried.StateID, was.StateID)
+	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: issueID, StateID: targetStateID})
+}
+
+func setIssuePriority(st *state.AppState, id string, priority protocol.IssuePriority) {
+	changeIssue(st, id, func(cur *protocol.Issue) {
+		cur.Priority, cur.UpdatedAt = priority, time.Now()
+	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
+		back(&cur.Priority, tried.Priority, was.Priority)
+	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, Priority: &priority})
+}
+
+func toggleIssueLabel(st *state.AppState, id, labelID string) {
+	i := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id })
+	if i < 0 {
+		return
+	}
+	had := slices.Contains(st.Issues[i].LabelIDs, labelID)
+	with := func(labels []string, on bool) []string {
+		out := slices.DeleteFunc(append([]string{}, labels...), func(x string) bool { return x == labelID })
+		if on {
+			out = append(out, labelID)
+		}
+		return out
+	}
+	labels := with(st.Issues[i].LabelIDs, !had)
+	changeIssue(st, id, func(cur *protocol.Issue) {
+		cur.LabelIDs = labels
+	}, func(cur *protocol.Issue, _, _ protocol.Issue) {
+		cur.LabelIDs = with(cur.LabelIDs, had)
+	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, LabelIDs: labels})
 }
 
 func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {
@@ -1145,17 +1204,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								} {
 									pv := pr
 									m.Item(issuePriorityLabel(pv)).Radio(curPrio == pv).OnClick(func() {
-										if cur := findIssue(); cur != nil {
-											cur.Priority = pv
-											cur.UpdatedAt = time.Now()
-											st.Touch(state.DomainData)
-										}
-										runRPC(st, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{
-												ID:       id,
-												Priority: &pv,
-											}, nil)
-										}, nil)
+										setIssuePriority(st, id, pv)
 									})
 								}
 							}, pal)
@@ -1175,23 +1224,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 											lid := lb.ID
 											has := cur != nil && slices.Contains(cur.LabelIDs, lid)
 											m.Item(lb.Name).Checked(has).OnClick(func() {
-												c := findIssue()
-												if c == nil {
-													return
-												}
-												if slices.Contains(c.LabelIDs, lid) {
-													c.LabelIDs = slices.DeleteFunc(c.LabelIDs, func(x string) bool { return x == lid })
-												} else {
-													c.LabelIDs = append(c.LabelIDs, lid)
-												}
-												labelsCopy := slices.Clone(c.LabelIDs)
-												st.Touch(state.DomainData)
-												runRPC(st, func(ctx context.Context) error {
-													return st.Backend.Call(ctx, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{
-														ID:       id,
-														LabelIDs: labelsCopy,
-													}, nil)
-												}, nil)
+												toggleIssueLabel(st, id, lid)
 											})
 										}
 									}, func() string { return "" }, pal)
@@ -1220,38 +1253,34 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 
 					// Description (Markdown viewer + inline editor)
 					detailSection("iss-desc-card", "Description", -1, func() {
-						ui.Show(is.EditingDesc.Get, func() {
+						ui.Show(is.Drafts(id).Editing.Get, func() {
 							ui.Row().Style(style.Gap(theme.Space6)).Children(func() {
 								subtleActionButton("iss-desc-cancel", "", "Cancel", false, func() {
-									is.EditingDesc.Set(false)
+									is.Drafts(id).Editing.Set(false)
 								})
 								primaryActionButton("iss-desc-save", "checkmark", "Save", func() {
-									desc := is.DescDraft.Peek()
-									if cur := findIssue(); cur != nil {
-										cur.Description = desc
-										cur.UpdatedAt = time.Now()
-									}
-									is.EditingDesc.Set(false)
-									st.Touch(state.DomainData)
-									runRPC(st, func(ctx context.Context) error {
-										return st.Backend.Call(ctx, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{
-											ID:          id,
-											Description: &desc,
-										}, nil)
-									}, nil)
+									desc := is.Drafts(id).Desc.Peek()
+									is.Drafts(id).Editing.Set(false)
+									changeIssue(st, id, func(cur *protocol.Issue) {
+										cur.Description, cur.UpdatedAt = desc, time.Now()
+									}, func(cur *protocol.Issue, tried, was protocol.Issue) {
+										back(&cur.Description, tried.Description, was.Description)
+										// What was written stays, to be saved again.
+										is.Drafts(id).Editing.Set(true)
+									}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, Description: &desc})
 								})
 							})
 						}, func() {
 							ghostActionButton("iss-desc-edit", "square.and.pencil", "Edit", func() {
 								if cur := findIssue(); cur != nil {
-									is.DescDraft.Set(cur.Description)
+									is.Drafts(id).Desc.Set(cur.Description)
 								}
-								is.EditingDesc.Set(true)
+								is.Drafts(id).Editing.Set(true)
 							})
 						})
 					}, func() {
-						ui.Show(is.EditingDesc.Get, func() {
-							ui.TextArea(is.DescDraft).
+						ui.Show(is.Drafts(id).Editing.Get, func() {
+							ui.TextArea(is.Drafts(id).Desc).
 								Placeholder("Write issue description in Markdown...").
 								Key("iss-desc-input").
 								Style(style.Width(style.Fill), style.Height(120))
@@ -1364,7 +1393,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									kind = protocol.IssueRelationRelated
 								}
 								var created protocol.IssueRelation
-								runRPC(st, func(ctx context.Context) error {
+								is.sending.run(st, "relation", func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodIssueRelationAdd, protocol.IssueRelationAddParams{
 										IssueID:       id,
 										TargetIssueID: targetID,
@@ -1397,7 +1426,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									is.NewRelationTargetID.Set("")
 									st.PushToast(state.ToastSuccess, "Relation added", string(kind))
 								})
-							})
+							}).Disabled(is.sending.has("relation"))
 						})
 					})
 
@@ -1434,6 +1463,9 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 					detailSection("iss-comments-card", "Comments", -1, nil, func() {
 						ui.Dynamic(func() {
 							_ = is.commentsRev.Get()
+							if why := is.commentsProblem[id]; why != "" {
+								theme.Small.Apply(ui.Text("Couldn't load the comments: "+why)).Style(style.TextColor(func() style.Color { return pal.Get().DangerInk }), style.Width(style.Fill))
+							}
 							for _, cm := range is.Comments[id] {
 								commentCard("iss-cm-"+cm.ID, cm.Author, cm.CreatedAt, func() {
 									markdown.View(cm.Body, &p.MarkdownOpts).
@@ -1442,13 +1474,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								})
 							}
 						})
-						ui.TextArea(is.CommentDraft).
+						ui.TextArea(is.Drafts(id).Comment).
 							Placeholder("Add a comment...").
 							Key("iss-cm-draft").
 							Style(style.Width(style.Fill), style.Height(64))
 						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 							primaryActionButton("iss-cm-post", "checkmark", "Comment", func() {
-								body := strings.TrimSpace(is.CommentDraft.Peek())
+								body := strings.TrimSpace(is.Drafts(id).Comment.Peek())
 								if body == "" {
 									return
 								}
@@ -1457,7 +1489,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									author = "local"
 								}
 								var created protocol.IssueComment
-								runRPC(st, func(ctx context.Context) error {
+								is.sending.run(st, "comment-"+id, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodIssueAddComment, protocol.IssueAddCommentParams{
 										IssueID: id,
 										Author:  author,
@@ -1472,11 +1504,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 										st.PushToast(state.ToastError, "Comment failed", "daemon returned empty comment ID")
 										return
 									}
-									is.Comments[id] = append(is.Comments[id], created)
+									if !slices.ContainsFunc(is.Comments[id], func(cm protocol.IssueComment) bool { return cm.ID == created.ID }) {
+										is.Comments[id] = append(is.Comments[id], created)
+									}
 									is.commentsRev.Set(is.commentsRev.Peek() + 1)
-									is.CommentDraft.Set("")
+									clearSent(is.Drafts(id).Comment, body)
 								})
-							})
+							}).Disabled(is.sending.has("comment-" + id))
 						})
 					})
 				})
@@ -1484,6 +1518,15 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 }
 
 func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {
+	projectOfNew(st, is.NewModalOpen, func() {
+		beside := ""
+		for _, iss := range st.Issues {
+			if iss.ID == is.SelectedIssueID.Peek() {
+				beside = iss.ProjectID
+			}
+		}
+		is.NewProject.Set(likelyProject(st, func(protocol.Project) bool { return true }, beside, is.NewProject.Peek()))
+	})
 	ui.DialogBase(is.NewModalOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(style.Background(func() style.Color { return pal.Get().Scrim }), style.Align(style.Center), style.Justify(style.Center), style.Padding(theme.Space24))
 		theme.ModalSurface(panel, theme.Palette{}).
@@ -1496,6 +1539,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 			)
 
 		theme.Heading.Apply(ui.Text("New Issue")).Style(style.TextColor(style.Palette.Text))
+		renderProjectChoice(st, "new-iss-project", is.NewProject, func(protocol.Project) string { return "" }, "No project", is.NewProject.Set, pal)
 		theme.Field(is.NewTitle, theme.FieldSpec{}).
 			Placeholder("Issue title...").
 			Key("new-iss-title").
@@ -1549,12 +1593,8 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 				if title == "" {
 					return
 				}
-				projID := ""
-				if len(st.Projects) > 0 {
-					projID = st.Projects[0].ID
-				}
 				params := protocol.IssueCreateParams{
-					ProjectID:   projID,
+					ProjectID:   is.NewProject.Peek(),
 					Title:       title,
 					Description: is.NewDesc.Peek(),
 					StateID:     is.NewStateID.Peek(),
@@ -1562,7 +1602,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 					Assignee:    strings.TrimSpace(is.NewAssignee.Peek()),
 				}
 				var created protocol.Issue
-				runRPC(st, func(ctx context.Context) error {
+				is.sending.run(st, "create", func(ctx context.Context) error {
 					return st.Backend.Call(ctx, protocol.MethodIssueCreate, params, &created)
 				}, func(err error) {
 					if err != nil {
@@ -1573,7 +1613,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 						st.PushToast(state.ToastError, "Create issue failed", "daemon returned empty issue ID")
 						return
 					}
-					st.Issues = append([]protocol.Issue{created}, st.Issues...)
+					st.Issues = withNewest(st.Issues, created, func(x protocol.Issue) string { return x.ID })
 					is.SelectedIssueID.Set(created.ID)
 					is.NewTitle.Set("")
 					is.NewDesc.Set("")
@@ -1582,7 +1622,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 					st.Touch(state.DomainData)
 					st.PushToast(state.ToastSuccess, "Issue created", nonEmpty(created.Code, created.ID)+" · "+created.Title)
 				})
-			})
+			}).Disabled(is.sending.has("create"))
 		})
 	})
 }

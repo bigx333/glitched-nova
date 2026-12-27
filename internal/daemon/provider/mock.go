@@ -306,6 +306,7 @@ type MockSession struct {
 	turnDone    chan struct{}
 	activeStop  chan struct{}
 	steerCh     chan RoutedSteer
+	resting     Resting
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -451,6 +452,10 @@ func (s *MockSession) SendTurn(ctx context.Context, input TurnInput) error {
 
 	s.ctrl.BeginTurn(turnID)
 
+	if input.Compact {
+		s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: script.Error}})
+		script = MockTurnScript{Usage: script.Usage, StepDelay: script.StepDelay, WaitUntilStopped: script.WaitUntilStopped}
+	}
 	go s.runTurn(runID, turnID, msgID, script, stopCh, turnDone)
 	return nil
 }
@@ -846,4 +851,21 @@ func (s *MockSession) Close() error {
 	}
 	s.emitMu.Unlock()
 	return nil
+}
+
+// CompactSupport lets tests compact a mock conversation.
+func (a *MockAdapter) CompactSupport() CompactSupport { return CompactSupport{Instructions: true} }
+
+// SetRest scripts what the session says about being ended.
+func (s *MockSession) SetRest(r Resting) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resting = r
+}
+
+// Rest says what SetRest was given.
+func (s *MockSession) Rest() Resting {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resting
 }

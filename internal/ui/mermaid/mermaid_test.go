@@ -299,7 +299,7 @@ func TestBlockSyntaxErrorShowsSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if got := tt.Clipboard(); got != "flowchart LR\n  A[[[ -->\n" {
+	if got := tt.Clipboard(); got != "flowchart LR\n  A[[[ -->" {
 		t.Fatalf("clipboard = %q", got)
 	}
 	assertClean(t, tt)

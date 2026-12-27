@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,10 +59,16 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 			pRows, err := writer.Query(ctx, `SELECT code FROM projects WHERE id = ?`, p.ProjectID)
 			if err == nil && len(pRows.Values) > 0 {
 				if prefix := strings.TrimSpace(asString(pRows.Values[0][0])); prefix != "" {
-					cRows, err := writer.Query(ctx, `SELECT COUNT(*) + 1 FROM threads WHERE project_id = ?`, p.ProjectID)
-					if err == nil && len(cRows.Values) > 0 {
-						code = fmt.Sprintf("%s-%d", strings.ToUpper(prefix), asInt(cRows.Values[0][0]))
+					// On from the highest number in use, wherever the thread
+					// is by now: a count gives one that is taken after a
+					// thread was deleted or moved.
+					prefix = strings.ToUpper(prefix) + "-"
+					cRows, err := writer.Query(ctx, `SELECT COALESCE(MAX(CAST(substr(code, length(?1) + 1) AS INTEGER)), 0) + 1
+						FROM threads WHERE substr(code, 1, length(?1)) = ?1 AND substr(code, length(?1) + 1) NOT GLOB '*[^0-9]*'`, prefix)
+					if err != nil {
+						return err
 					}
+					code = fmt.Sprintf("%s%d", prefix, asInt(cRows.Values[0][0]))
 				}
 			}
 		}
@@ -136,6 +144,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if err != nil {
 		return protocol.Thread{}, err
 	}
+	s.journal.restore(id)
 	return s.GetThread(ctx, id)
 }
 
@@ -686,16 +695,42 @@ func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (pro
 	return s.GetThread(ctx, id)
 }
 
-// DeleteThread permanently removes a thread and its cascading runs/messages/items.
+// DeleteThread permanently removes a thread and its cascading
+// runs/messages/items, with its events, queued effects, environment variables
+// and journal, which no foreign key ties to it.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		deleteThreadProjection(id),
+	var gone []string
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, managedThreadIDs, id)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		var stmts []sqlite.Statement
+		for _, row := range rows.Values {
+			tid := asString(row[0])
+			gone = append(gone, tid)
+			stmts = append(stmts,
+				// Clients go by the number of the newest event, so that row stays, empty.
+				sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+				sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+				sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
+				freeCrew(`captain_id = ?`, tid),
+				sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+			)
+		}
+		_, err = writer.Transaction(ctx, append(stmts, deleteThreadProjection(id)))
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
+	for _, tid := range gone {
+		if err := s.journal.Delete(tid); err != nil {
+			slog.Warn("delete thread journal", "thread", tid, "err", err)
+		}
 	}
 	return nil
 }
@@ -732,15 +767,15 @@ func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, err
 	}
 	stmts := make([]sqlite.Statement, 0, len(ids))
 	for _, id := range ids {
-		stmts = append(stmts, deleteThreadProjection(id))
+		stmts = append(stmts, freeCrew(`captain_id = ?`, id), deleteThreadProjection(id))
 	}
 	results, err := s.WriteTx(ctx, stmts)
 	if err != nil {
 		return 0, err
 	}
 	var total int64
-	for _, r := range results {
-		total += r.Changes
+	for i := 1; i < len(results); i += 2 {
+		total += results[i].Changes
 	}
 	return total, nil
 }
@@ -832,13 +867,20 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 		}
 
 		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at
-			FROM messages WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC`, p.ThreadID)
+			FROM messages WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC, rowid ASC`, p.ThreadID)
 		if err != nil {
 			return err
 		}
 
 		var toCopy [][]any
 		for _, r := range msgRows.Values {
+			if asString(r[3]) == "streaming" {
+				// No run writes the copy, so nothing would ever end it.
+				if strings.TrimSpace(asString(r[4])) == "" && asString(r[0]) != p.FromMessageID {
+					continue
+				}
+				r[3] = "aborted"
+			}
 			toCopy = append(toCopy, r)
 			if p.FromMessageID != "" && asString(r[0]) == p.FromMessageID {
 				break
@@ -1037,10 +1079,22 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 	return s.GetThread(ctx, p.ThreadID)
 }
 
+// freeCrew makes crew that an agent started a normal thread as it loses its
+// Captain. Of the kind subagent it would be in no list any more. Managed
+// subagents have a parent of their own and stay.
+func freeCrew(where string, args ...any) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `UPDATE threads SET kind = 'thread' WHERE kind = 'subagent'
+			AND id NOT IN (SELECT thread_id FROM subagent_states) AND ` + where,
+		Args: args,
+	}
+}
+
 // DemoteCaptain demotes a captain back to a normal thread and unassigns its crew.
 func (s *Store) DemoteCaptain(ctx context.Context, id string) (protocol.Thread, error) {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		freeCrew(`captain_id = ?`, id),
 		{
 			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE captain_id = ?`,
 			Args: []any{nowNS, id},
@@ -1053,7 +1107,7 @@ func (s *Store) DemoteCaptain(ctx context.Context, id string) (protocol.Thread, 
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	if len(results) < 2 || results[1].Changes == 0 {
+	if len(results) < 3 || results[2].Changes == 0 {
 		return protocol.Thread{}, ErrNotFound
 	}
 	return s.GetThread(ctx, id)
@@ -1098,6 +1152,7 @@ func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) 
 func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID string) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		freeCrew(`id = ? AND captain_id = ?`, threadID, captainID),
 		{
 			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ? AND captain_id = ?`,
 			Args: []any{nowNS, threadID, captainID},
@@ -1106,7 +1161,7 @@ func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID strin
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
+	if len(results) < 2 || results[1].Changes == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -1548,6 +1603,24 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 	return out, nil
 }
 
+func runIsOver(status protocol.RunStatus) bool {
+	switch status {
+	case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
+		return true
+	}
+	return false
+}
+
+// ReopenRun sets a run that has ended going again, for a follow-up turn that
+// belongs to it.
+func (s *Store) ReopenRun(ctx context.Context, id string) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		_, err := writer.Execute(ctx, `UPDATE runs SET status = ?, completed_at = NULL
+			WHERE id = ? AND NOT EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id)`, string(protocol.RunStatusRunning), id)
+		return err
+	})
+}
+
 // UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
 func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
 	usageJSON, err := marshalOptionalJSON(usage)
@@ -1568,10 +1641,18 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 		if managed {
 			// A late provider callback after a stop or a replayed completion
 			// must never produce a new report for an already settled run.
-			switch protocol.RunStatus(asString(rows.Values[0][4])) {
-			case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
+			if runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
 				return nil
 			}
+		}
+		if status == protocol.RunStatusRunning && runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
+			// The start of its session can be told after a run has ended. It
+			// must not run again by that; ReopenRun is for one that does.
+			if providerSessionID == "" {
+				return nil
+			}
+			_, err := writer.Execute(ctx, `UPDATE runs SET provider_session_id = ? WHERE id = ?`, providerSessionID, id)
+			return err
 		}
 		if providerSessionID == "" {
 			providerSessionID = asString(rows.Values[0][1])
@@ -1801,6 +1882,43 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 	return s.GetMessage(ctx, msg.ID)
 }
 
+// LastEdit finds the version of a message that an edit accepted at the given
+// time has made.
+func (s *Store) LastEdit(ctx context.Context, threadID, messageID string, at time.Time) (*protocol.Message, error) {
+	rows, err := s.readQuery(ctx, `SELECT id FROM messages WHERE thread_id = ? AND created_at <= ? AND edit_of_message_id =
+		COALESCE((SELECT NULLIF(version_group_id, '') FROM messages WHERE id = ?), ?) ORDER BY version_index DESC LIMIT 1`,
+		threadID, timeToInt64(at), messageID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, ErrNotFound
+	}
+	msg, err := s.GetMessage(ctx, asString(rows.Values[0][0]))
+	return &msg, err
+}
+
+// UserMessageAround finds the message of the user that a command stored which
+// was accepted at the given time: the last one up to then or, with laterText,
+// the first one with that text from then on. It returns nil if there is none.
+func (s *Store) UserMessageAround(ctx context.Context, threadID string, at time.Time, laterText string) (*protocol.Message, error) {
+	query := `SELECT id FROM messages WHERE thread_id = ? AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+	args := []any{threadID, timeToInt64(at)}
+	if laterText != "" {
+		query = `SELECT id FROM messages WHERE thread_id = ? AND role = 'user' AND created_at >= ? AND trim(text) = ? ORDER BY created_at, rowid LIMIT 1`
+		args = append(args, laterText)
+	}
+	rows, err := s.readQuery(ctx, query, args...)
+	if err != nil || len(rows.Values) == 0 {
+		return nil, err
+	}
+	msg, err := s.GetMessage(ctx, asString(rows.Values[0][0]))
+	if err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
 // EditMessageVersion creates a new branched version of a message in the same
 // version_group_id, deactivates previous versions and their downstream subtrees,
 // and activates the new edited version.
@@ -1814,7 +1932,7 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 	newBranchID := "br_" + uuid.NewString()
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id
+		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id, attachments_json
 			FROM messages WHERE id = ? AND thread_id = ?`, p.MessageID, p.ThreadID)
 		if err != nil {
 			return err
@@ -1823,7 +1941,7 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 			return ErrNotFound
 		}
 		role := asString(rows.Values[0][1])
-		parentID := asString(rows.Values[0][2])
+		var parentID string
 		groupID := asString(rows.Values[0][3])
 		if groupID == "" {
 			groupID = p.MessageID
@@ -1837,6 +1955,11 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 		nextIndex := 1
 		if len(idxRows.Values) > 0 {
 			nextIndex = asInt(idxRows.Values[0][0])
+		}
+
+		parentID, err = linkShownMessagesConn(ctx, writer, p.ThreadID, groupID)
+		if err != nil {
+			return err
 		}
 
 		// Collect all messages in this version group and their descendants so we deactivate them cleanly.
@@ -1859,9 +1982,9 @@ func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditPa
 					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 					parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
 					model_id, usage_json, created_at, updated_at
-				) VALUES (?, ?, '', ?, 'complete', ?, '', NULL, NULL, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)`,
+				) VALUES (?, ?, '', ?, 'complete', ?, '', NULL, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)`,
 				Args: []any{
-					newID, p.ThreadID, role, p.Text, parentID, groupID, groupID, nextIndex, newBranchID, modelID, nowNS, nowNS,
+					newID, p.ThreadID, role, p.Text, rows.Values[0][5], parentID, groupID, groupID, nextIndex, newBranchID, modelID, nowNS, nowNS,
 				},
 			},
 			sqlite.Statement{
@@ -1909,6 +2032,9 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 		}
 		targetID = asString(verRows.Values[0][0])
 
+		if _, err := linkShownMessagesConn(ctx, writer, p.ThreadID, groupID); err != nil {
+			return err
+		}
 		toDeactivate, err := collectGroupAndDescendantsConn(ctx, writer, p.ThreadID, groupID)
 		if err != nil {
 			return err
@@ -1932,6 +2058,52 @@ func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwit
 		return protocol.Message{}, err
 	}
 	return s.GetMessage(ctx, targetID)
+}
+
+// linkShownMessagesConn writes down which of the messages that are shown follows
+// which. Messages are stored without that, and without it an edit wouldn't
+// know what came after the old version. All versions of a message follow the
+// same one; it returns the one before groupID.
+func linkShownMessagesConn(ctx context.Context, db *sqlite.DB, threadID, groupID string) (before string, err error) {
+	rows, err := db.Query(ctx, `SELECT id, version_group_id, parent_id FROM messages
+		WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC, rowid ASC`, threadID)
+	if err != nil {
+		return "", err
+	}
+	var stmts []sqlite.Statement
+	type shown struct{ id, group, parent string }
+	msgs := make([]shown, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		msgs = append(msgs, shown{asString(r[0]), asString(r[1]), asString(r[2])})
+	}
+	// An edited message has the time of its edit, and is where the old one
+	// was: before what has it for a parent already.
+	known := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		known[m.id] = true
+	}
+	prev := ""
+	for _, m := range msgs {
+		if m.parent == "" || !known[m.parent] {
+			if m.parent != prev {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `UPDATE messages SET parent_id = ? WHERE thread_id = ? AND (id = ? OR (version_group_id != '' AND version_group_id = ?))`,
+					Args: []any{prev, threadID, m.id, m.group},
+				})
+			}
+			m.parent = prev
+		}
+		if m.group == groupID || m.id == groupID {
+			before = m.parent
+		}
+		prev = m.id
+	}
+	if len(stmts) > 0 {
+		if _, err := db.Transaction(ctx, stmts); err != nil {
+			return "", err
+		}
+	}
+	return before, nil
 }
 
 func collectGroupAndDescendantsConn(ctx context.Context, db *sqlite.DB, threadID, groupID string) ([]string, error) {
@@ -2045,15 +2217,15 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 
 	var res protocol.MessageListResult
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
-		var beforeCreated int64
+		var beforeCreated, beforeRow int64
 		hasBefore := false
 		if p.BeforeID != "" {
-			bRows, err := reader.Query(ctx, `SELECT created_at FROM messages WHERE id = ? AND thread_id = ?`, p.BeforeID, p.ThreadID)
+			bRows, err := reader.Query(ctx, `SELECT created_at, rowid FROM messages WHERE id = ? AND thread_id = ?`, p.BeforeID, p.ThreadID)
 			if err != nil {
 				return err
 			}
 			if len(bRows.Values) > 0 {
-				beforeCreated = asInt64(bRows.Values[0][0])
+				beforeCreated, beforeRow = asInt64(bRows.Values[0][0]), asInt64(bRows.Values[0][1])
 				hasBefore = true
 			}
 		}
@@ -2065,14 +2237,14 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
 				FROM messages
-				WHERE thread_id = ? AND is_active = 1 AND created_at < ?
-				ORDER BY created_at DESC LIMIT ?`, p.ThreadID, beforeCreated, limit+1)
+				WHERE thread_id = ? AND is_active = 1 AND (created_at < ? OR (created_at = ? AND rowid < ?))
+				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, beforeCreated, beforeCreated, beforeRow, limit+1)
 		} else {
 			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
 				FROM messages
 				WHERE thread_id = ? AND is_active = 1
-				ORDER BY created_at DESC LIMIT ?`, p.ThreadID, limit+1)
+				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, limit+1)
 		}
 		if err != nil {
 			return err
@@ -2097,6 +2269,9 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 
 		turnItems, err := listTurnItemsConn(ctx, reader, p.ThreadID, "")
 		if err != nil {
+			return err
+		}
+		if turnItems, err = shownTurnItemsConn(ctx, reader, p.ThreadID, turnItems); err != nil {
 			return err
 		}
 		requests, err := listRuntimeRequestsConn(ctx, reader, protocol.RequestListParams{ThreadID: p.ThreadID})
@@ -2320,6 +2495,30 @@ func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID strin
 	return out, nil
 }
 
+// shownTurnItemsConn leaves out the steps of answers that belong to a version
+// of a message that isn't shown.
+func shownTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID string, items []protocol.TurnItem) ([]protocol.TurnItem, error) {
+	rows, err := db.Query(ctx, `SELECT id, run_id, is_active FROM messages WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	hiddenMsg, shownRun, anyRun := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, r := range rows.Values {
+		id, run, active := asString(r[0]), asString(r[1]), asBool(r[2])
+		hiddenMsg[id] = !active
+		if run != "" {
+			anyRun[run] = true
+			shownRun[run] = shownRun[run] || active
+		}
+	}
+	return slices.DeleteFunc(items, func(it protocol.TurnItem) bool {
+		if it.MessageID != "" && hiddenMsg[it.MessageID] {
+			return true
+		}
+		return anyRun[it.RunID] && !shownRun[it.RunID]
+	}), nil
+}
+
 func scanTurnItem(r []any) protocol.TurnItem {
 	ti := protocol.TurnItem{
 		ID:            asString(r[0]),
@@ -2496,6 +2695,37 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// WithdrawRuntimeRequest dismisses a request that nobody has answered yet, and
+// ends its thread's wait if it was the last one. It reports false, and changes
+// nothing, if the request was answered first.
+func (s *Store) WithdrawRuntimeRequest(ctx context.Context, id, threadID string) (bool, error) {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runtime_requests SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status = 'pending'`, Args: []any{nowNS, id}},
+		{
+			SQL: `UPDATE threads SET needs_attention = 0, updated_at = ?,
+				status = CASE WHEN status != 'waiting' THEN status WHEN active_run_id != '' THEN 'working' ELSE 'idle' END
+				WHERE id = ? AND needs_attention = 1 AND NOT EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ? AND status = 'pending')
+				AND EXISTS (SELECT 1 FROM runtime_requests WHERE id = ? AND status = 'dismissed' AND resolved_at = ?)`,
+			Args: []any{nowNS, threadID, threadID, id, nowNS},
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
+// SetRequestResolution changes what is kept of an answer, which stays answered.
+func (s *Store) SetRequestResolution(ctx context.Context, id string, res protocol.RuntimeRequestResolution) error {
+	raw, err := marshalOptionalJSON(&res)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET resolution_json = ? WHERE id = ?`, Args: []any{raw, id}}})
+	return err
 }
 
 func scanRuntimeRequest(r []any) protocol.RuntimeRequest {

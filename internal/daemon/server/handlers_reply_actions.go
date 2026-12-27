@@ -83,6 +83,10 @@ func (s *Server) validateReplyActionCwd(ctx context.Context, src protocol.Thread
 	if err != nil {
 		return "", fmt.Errorf("%w: cwd %q: %v", store.ErrInvalidInput, raw, err)
 	}
+	// The path is trimmed on its way to a thread, and would name another folder.
+	if strings.TrimSpace(target) != target {
+		return "", fmt.Errorf("%w: cwd %q must not start or end with a space", store.ErrInvalidInput, raw)
+	}
 	if err := s.checkReplyActionDataDirBoundary(target, raw); err != nil {
 		return "", err
 	}
@@ -233,6 +237,11 @@ func (s *Server) startReplyAction(ctx context.Context, commandID string, action 
 		target, err := canonicalWorkspacePath(action.Cwd)
 		if err != nil {
 			return protocol.Thread{}, fmt.Errorf("%w: cwd %q: %v", store.ErrInvalidInput, action.Cwd, err)
+		}
+		// Cwd was resolved when the button was made and checked. If it leads
+		// elsewhere now, a link took its place.
+		if target != action.Cwd {
+			return protocol.Thread{}, fmt.Errorf("%w: %q is no longer the folder this button was made for", store.ErrInvalidInput, action.Cwd)
 		}
 		if err := s.checkReplyActionDataDirBoundary(target, action.Cwd); err != nil {
 			return protocol.Thread{}, err

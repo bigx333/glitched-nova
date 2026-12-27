@@ -20,7 +20,7 @@ func (c *DriveCondition) Check(exists bool, digest string, totalAfter int64) err
 		return nil
 	}
 	if exists != (c.BaseSHA256 != "") || digest != c.BaseSHA256 {
-		return fmt.Errorf("%w: Drive file changed since mount", ErrConflict)
+		return fmt.Errorf("%w: the Drive file has changed meanwhile", ErrConflict)
 	}
 	if c.MaxBytes > 0 && totalAfter > c.MaxBytes {
 		return fmt.Errorf("Drive volume exceeds %d MiB quota", c.MaxBytes>>20)

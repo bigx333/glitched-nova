@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/runtime/git"
@@ -57,6 +61,7 @@ func MoveThreadToHost(
 	localStore *store.Store,
 	localGit *git.Runner,
 	mgr *Manager,
+	runs LocalRuns,
 	params protocol.ThreadMoveHostParams,
 ) (protocol.ThreadMoveHostResult, error) {
 	if ctx == nil {
@@ -81,14 +86,10 @@ func MoveThreadToHost(
 	}
 
 	// Reject moving an actively running thread unless ForceStop is requested.
-	if srcThread.Status == protocol.ThreadStatusWorking || srcThread.Status == protocol.ThreadStatusWaiting {
+	busy := srcThread.Status == protocol.ThreadStatusWorking || srcThread.Status == protocol.ThreadStatusWaiting || srcThread.ActiveRunID != ""
+	if busy {
 		if !params.ForceStop {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: source thread %s is currently %s (set forceStop=true to stop before moving)", srcThread.ID, srcThread.Status)
-		}
-		if srcClient != nil {
-			if _, stopErr := srcClient.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: srcThread.ID}); stopErr != nil {
-				return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: stop active source thread: %w", stopErr)
-			}
 		}
 	}
 
@@ -113,12 +114,7 @@ func MoveThreadToHost(
 		}
 	}
 
-	// 3. Read source messages & project repo identity.
-	srcMessages, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
-	if err != nil {
-		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
-	}
-
+	// 3. Read the project's repo identity.
 	var repoIdentity string
 	if srcThread.ProjectID != "" {
 		if srcClient != nil {
@@ -132,31 +128,11 @@ func MoveThreadToHost(
 		}
 	}
 
-	// 4. Capture git metadata & optional dirty unified patch from source worktree.
-	var snap *dirtySnapshot
+	// 4. Read where the source worktree is.
 	var warnings []string
-	sourceBranch := strings.TrimSpace(srcThread.Branch)
-	if params.IncludeDirtyPatch && strings.TrimSpace(srcThread.WorktreePath) != "" {
-		snap = captureDirtySnapshot(ctx, localGit, srcClient, srcThread.WorktreePath)
-		if snap != nil {
-			if snap.RepoIdentity != "" {
-				repoIdentity = snap.RepoIdentity
-			}
-			if snap.Branch != "" {
-				sourceBranch = snap.Branch
-			}
-			warnings = append(warnings, snap.Warnings...)
-		}
-	} else if strings.TrimSpace(srcThread.WorktreePath) != "" && srcClient == nil && localGit != nil {
-		if ident, ierr := localGit.CheckoutIdentity(ctx, srcThread.WorktreePath); ierr == nil {
-			if ident.RepoIdentity != "" && repoIdentity == "" {
-				repoIdentity = ident.RepoIdentity
-			}
-			if ident.Branch != "" && sourceBranch == "" {
-				sourceBranch = ident.Branch
-			}
-		}
-	}
+	source := readSourceCheckout(ctx, localGit, srcClient, srcThread)
+	repoIdentity = firstNonEmpty(source.RepoIdentity, repoIdentity)
+	sourceBranch := source.Branch
 
 	// 5. Resolve destination project & worktree mode.
 	targetProjectID := strings.TrimSpace(params.TargetProjectID)
@@ -168,6 +144,8 @@ func MoveThreadToHost(
 		switch {
 		case strings.TrimSpace(params.TargetPath) != "":
 			worktreeMode = "existing_worktree"
+		case targetProjectID != "" && srcThread.WorktreeMode == "worktree":
+			worktreeMode = "worktree" // Not in the project's own checkout.
 		case targetProjectID != "":
 			worktreeMode = "checkout"
 		default:
@@ -177,7 +155,39 @@ func MoveThreadToHost(
 			}
 		}
 	}
+	// The new worktree's base. The other machine may not know the branch.
+	baseBranch := sourceBranch
+	if worktreeMode == "worktree" && strings.TrimSpace(params.TargetPath) == "" && targetProjectID != "" {
+		base, warning, err := targetBase(ctx, localStore, localGit, targetClient, targetProjectID, source)
+		if err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
+		baseBranch = base
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
 
+	// Now that the move can be done, end the turn and take what it leaves.
+	if busy {
+		if err := stopAndSettle(ctx, localStore, runs, srcClient, srcThread.ID); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
+	}
+	srcMessages, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+	if err != nil {
+		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
+	}
+	var snap *dirtySnapshot
+	if params.IncludeDirtyPatch && strings.TrimSpace(srcThread.WorktreePath) != "" {
+		snap = captureDirtySnapshot(ctx, localGit, srcClient, srcThread.WorktreePath)
+		if snap != nil {
+			warnings = append(warnings, snap.Warnings...)
+		}
+	}
+
+	// Its own, not one that an earlier thread of this title left there.
+	worktreeName := uuid.NewString()[:8] + "-" + srcThread.Title
 	providerID := firstNonEmpty(strings.TrimSpace(params.ProviderID), srcThread.ProviderID)
 	modelID := firstNonEmpty(strings.TrimSpace(params.ModelID), srcThread.ModelID)
 
@@ -200,7 +210,7 @@ func MoveThreadToHost(
 			PermissionMode: srcThread.PermissionMode,
 			WorktreeMode:   worktreeMode,
 			WorktreePath:   strings.TrimSpace(params.TargetPath),
-			BaseBranch:     sourceBranch,
+			BaseBranch:     baseBranch,
 		}
 		if createParams.WorktreePath == "" {
 			if targetProjectID != "" {
@@ -209,16 +219,17 @@ func MoveThreadToHost(
 						wt, werr := mgr.cfg.LocalWorktrees.Ensure(ctx, git.EnsureWorktreeParams{
 							RepoPath:   proj.RootPath,
 							ProjectID:  proj.ID,
-							Name:       srcThread.Title,
-							BaseBranch: firstNonEmpty(sourceBranch, proj.DefaultBranch),
+							Name:       worktreeName,
+							BaseBranch: firstNonEmpty(baseBranch, proj.DefaultBranch),
+							NoRift:     true, // Rift starts from the project's checkout as it is.
 						})
 						if werr == nil {
 							createParams.WorktreePath = wt.Path
 							createParams.BaseBranch = wt.Branch
 						} else {
-							warnings = append(warnings, fmt.Sprintf("failed to create local worktree (%v); falling back to project checkout", werr))
-							createParams.WorktreeMode = "checkout"
-							createParams.WorktreePath = proj.RootPath
+							// Not in the project's own checkout: the changes
+							// would be applied to the user's work there.
+							return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create local worktree: %w", werr)
 						}
 					} else {
 						createParams.WorktreePath = proj.RootPath
@@ -284,8 +295,9 @@ func MoveThreadToHost(
 			Effort:         srcThread.Effort,
 			PermissionMode: srcThread.PermissionMode,
 			WorktreeMode:   worktreeMode,
+			WorktreeName:   worktreeName,
 			WorktreePath:   strings.TrimSpace(params.TargetPath),
-			BaseBranch:     sourceBranch,
+			BaseBranch:     baseBranch,
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
 		if cerr != nil {
@@ -360,6 +372,137 @@ func MoveThreadToHost(
 		PatchApplied:       patchApplied,
 		Warnings:           warnings,
 	}, nil
+}
+
+// LocalRuns stops threads of this machine and tells whether they run.
+type LocalRuns interface {
+	StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error
+	HasActiveRun(threadID string) bool
+}
+
+// How long a turn gets to end before a move: first by itself, then after its
+// process was ended. Tests shorten them.
+var (
+	settleGrace    = 10 * time.Second
+	settleTeardown = 5 * time.Second
+)
+
+// stopAndSettle stops the source thread's turn and waits until it has ended,
+// so that what the agent said last goes along.
+func stopAndSettle(ctx context.Context, localStore *store.Store, runs LocalRuns, srcClient *client.Client, threadID string) error {
+	running := func() bool {
+		if srcClient != nil {
+			th, err := srcClient.ThreadGet(ctx, threadID)
+			return err != nil || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking
+		}
+		th, err := localStore.GetThread(ctx, threadID)
+		return err != nil || th.ActiveRunID != "" || runs.HasActiveRun(threadID)
+	}
+	for _, step := range []struct {
+		teardown bool
+		wait     time.Duration
+	}{{false, settleGrace}, {true, settleTeardown}} {
+		p := protocol.ThreadStopParams{ThreadID: threadID, Teardown: step.teardown}
+		var err error
+		if srcClient != nil {
+			_, err = srcClient.ThreadStop(ctx, p)
+		} else if runs != nil {
+			err = runs.StopThread(ctx, "", p)
+		} else {
+			err = errors.New("no way to stop it")
+		}
+		if err != nil {
+			return fmt.Errorf("handoff: stop active source thread: %w", err)
+		}
+		for deadline := time.Now().Add(step.wait); time.Now().Before(deadline); {
+			if !running() {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	return protocol.NewRPCError(protocol.ErrCodeConflict, "the thread's turn doesn't end, so it wasn't moved", true)
+}
+
+type sourceCheckout struct {
+	RepoIdentity, Branch, HeadSHA string
+}
+
+func readSourceCheckout(ctx context.Context, localGit *git.Runner, srcClient *client.Client, thread protocol.Thread) sourceCheckout {
+	src := sourceCheckout{Branch: strings.TrimSpace(thread.Branch)}
+	dir := strings.TrimSpace(thread.WorktreePath)
+	if dir == "" {
+		return src
+	}
+	if srcClient != nil {
+		if st, err := srcClient.GitStatus(ctx, protocol.GitStatusParams{WorktreePath: dir}); err == nil && st != nil {
+			src.Branch, src.HeadSHA = firstNonEmpty(st.Branch, src.Branch), st.HeadSHA
+		}
+	} else if localGit != nil {
+		if ident, err := localGit.CheckoutIdentity(ctx, dir); err == nil {
+			src.RepoIdentity, src.HeadSHA = ident.RepoIdentity, ident.HeadSHA
+			src.Branch = firstNonEmpty(ident.Branch, src.Branch)
+		}
+	}
+	return src
+}
+
+// targetBase says what a new worktree on the target starts from: the source's
+// last commit if the target has it, or else the source's branch, which may be
+// at another commit there. Without
+// either the committed work would stay behind, so that is refused.
+func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runner, targetClient *client.Client, projectID string, src sourceCheckout) (base, warning string, err error) {
+	if src.Branch == "" && src.HeadSHA == "" {
+		return "", "", nil
+	}
+	var branches protocol.GitBranchesResult
+	var hasCommit func(sha string) bool
+	if targetClient != nil {
+		proj, err := targetClient.ProjectGet(ctx, projectID)
+		if err != nil {
+			return "", "", fmt.Errorf("handoff: read target project: %w", err)
+		}
+		res, err := targetClient.GitBranches(ctx, protocol.GitStatusParams{WorktreePath: proj.RootPath})
+		if err != nil {
+			return "", "", fmt.Errorf("handoff: read target branches: %w", err)
+		}
+		branches = *res
+		hasCommit = func(sha string) bool {
+			_, err := targetClient.GitDiff(ctx, protocol.GitDiffParams{WorktreePath: proj.RootPath, Scope: protocol.DiffScopeTurn, FromSHA: sha, ToSHA: sha})
+			return err == nil
+		}
+	} else {
+		proj, err := localStore.GetProject(ctx, projectID)
+		if err != nil {
+			return "", "", fmt.Errorf("handoff: read target project: %w", err)
+		}
+		if localGit == nil {
+			return src.Branch, "", nil
+		}
+		if branches, err = localGit.Branches(ctx, proj.RootPath); err != nil {
+			return "", "", fmt.Errorf("handoff: read target branches: %w", err)
+		}
+		hasCommit = func(sha string) bool {
+			_, err := localGit.ResolveRev(ctx, proj.RootPath, sha+"^{commit}")
+			return err == nil
+		}
+	}
+	commitThere := src.HeadSHA != "" && hasCommit(src.HeadSHA)
+	switch {
+	case commitThere:
+		return src.HeadSHA, "", nil
+	case src.Branch != "" && slices.Contains(branches.Branches, src.Branch):
+		if src.HeadSHA != "" {
+			warning = fmt.Sprintf("branch %s on the target host lacks the source's last commit; push it there to continue from it", src.Branch)
+		}
+		return src.Branch, warning, nil
+	}
+	return "", "", protocol.NewRPCError(protocol.ErrCodeConflict,
+		fmt.Sprintf("the target host has neither the branch %s nor its last commit; push the branch and fetch it there first", src.Branch), false)
 }
 
 func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID string) (protocol.Thread, string, *client.Client, error) {

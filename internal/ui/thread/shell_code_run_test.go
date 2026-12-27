@@ -137,7 +137,7 @@ func TestShellCodeRunButtonStagesBashBlockAndOpensShellTab(t *testing.T) {
 	if err := tt.Click("Copy"); err != nil {
 		t.Fatalf("click Copy: %v", err)
 	}
-	if gotClip := tt.Clipboard(); gotClip != "$ go test ./internal/ui/state/...\n" {
+	if gotClip := tt.Clipboard(); gotClip != "$ go test ./internal/ui/state/..." {
 		t.Fatalf("clipboard = %q, want raw code block", gotClip)
 	}
 

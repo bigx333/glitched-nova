@@ -74,6 +74,16 @@ type HubManager struct {
 	activeCli  *client.Client
 	daemonMgr  *lifecycle.DaemonManager
 	adhocHub   *client.HubProfile
+	// shown is the hub that the app shows or tries to show. With --hub it
+	// isn't the one that hubs.json has for the next start.
+	shown *hubTarget
+}
+
+// hubTarget is what connectTargetLocked was asked to connect to.
+type hubTarget struct {
+	profile client.HubProfile
+	token   string
+	adhoc   bool
 }
 
 var _ state.HubController = (*HubManager)(nil)
@@ -187,7 +197,7 @@ func (m *HubManager) Start(ctx context.Context, override *hubLaunchOverride) err
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		views, activeID := m.snapshotHubViewsLocked(nil, "")
+		views, activeID := m.snapshotHubViewsLocked(m.shownAdhocHub(), m.shownHubID())
 		m.dispatchUI(func() {
 			if len(views) > 0 {
 				m.state.ApplyHubProfiles(views, activeID)
@@ -232,6 +242,7 @@ func (m *HubManager) resolveInitialTargetLocked(ctx context.Context, override *h
 				return client.HubProfile{}, "", false, fmt.Errorf("redeem pairing code for %s: %w", httpBase, err)
 			}
 			prof := m.buildHubProfileFromRedeem(httpBase, "", override.TokenHeader, redeemed, health)
+			m.keepSavedIdentityLocked(&prof, "")
 			saved, err := m.store.Save(prof, redeemed.Token)
 			if err != nil {
 				return client.HubProfile{}, "", false, fmt.Errorf("save paired hub profile: %w", err)
@@ -324,9 +335,40 @@ func (m *HubManager) ListHubs(_ context.Context) ([]state.HubProfileView, string
 	m.connMu.Lock()
 	adhoc := m.adhocHub
 	m.connMu.Unlock()
+	if id := m.shownHubID(); id != "" {
+		activeID = id
+	}
 
 	views, activeID := m.buildHubViews(profiles, activeID, adhoc)
 	return views, activeID, nil
+}
+
+// shownHubID is the ID of the hub that the app shows, or "" before one was
+// chosen.
+func (m *HubManager) shownHubID() string {
+	m.connMu.Lock()
+	defer m.connMu.Unlock()
+	if m.shown == nil {
+		return ""
+	}
+	return m.shown.profile.ID
+}
+
+// RetryConnection tries the hub that is shown again if its first connection
+// failed, as when the app starts before the VPN is up. A client that was
+// connected once looks after itself.
+func (m *HubManager) RetryConnection(ctx context.Context) error {
+	if !m.opMu.TryLock() {
+		return nil // something is connecting already
+	}
+	defer m.opMu.Unlock()
+	m.connMu.Lock()
+	shown, connected, parent := m.shown, m.activeCli != nil, m.parentCtx
+	m.connMu.Unlock()
+	if shown == nil || connected || (parent != nil && parent.Err() != nil) {
+		return nil
+	}
+	return m.connectTargetLocked(ctx, shown.profile, shown.token, shown.adhoc, false)
 }
 
 // SwitchHub implements state.HubController.
@@ -386,6 +428,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 	} else {
 		m.adhocHub = nil
 	}
+	m.shown = &hubTarget{profile: target, token: overrideToken, adhoc: isAdhoc}
 	parentCtx := m.parentCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -435,9 +478,9 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 				return err
 			}
 			if _, err := mgr.EnsureRunning(ctx); err != nil {
-				if ctx.Err() != nil {
+				if parentCtx.Err() != nil {
 					m.clearSwitchingOnUI()
-					return ctx.Err()
+					return parentCtx.Err()
 				}
 				m.markDisconnectedOnUI(err, views, activeID)
 				return err
@@ -505,9 +548,12 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 	if err := cli.Connect(ctx); err != nil {
 		connCancel()
 		_ = cli.Close()
-		if ctx.Err() != nil {
+		if parentCtx.Err() != nil {
 			m.clearSwitchingOnUI()
-			return ctx.Err()
+			return parentCtx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("%s didn't answer in time: %w", nonEmptyStr(target.Name, target.Address, "the hub"), err)
 		}
 		m.markDisconnectedOnUI(err, views, activeID)
 		return err
@@ -562,15 +608,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 	}
 
 	if m.backend != nil && m.state != nil {
-		if err := m.backend.Hydrate(ctx, m.state); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
-			log.Printf("nova: hub hydrate warning (%s): %v", target.ID, err)
-		}
-		go func() {
-			defer close(streamDone)
-			if err := m.backend.RunEventStream(connCtx, m.state, m.state.Sound); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
-				log.Printf("nova: event stream stopped (%s): %v", target.ID, err)
-			}
-		}()
+		m.backend.startSession(ctx, connCtx, m.state, target.ID, streamDone)
 	} else {
 		close(streamDone)
 	}
@@ -617,12 +655,7 @@ func (m *HubManager) AddAndConnectHub(ctx context.Context, params state.HubConne
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	if existing := m.findSavedHubByAddressLocked(httpBase); existing != nil {
-		prof.ID = existing.ID
-		if prof.Name == "" {
-			prof.Name = existing.Name
-		}
-	}
+	m.keepSavedIdentityLocked(&prof, displayName)
 
 	saved, err := m.store.Save(prof, token)
 	if err != nil {
@@ -644,7 +677,7 @@ func (m *HubManager) AddAndConnectHub(ctx context.Context, params state.HubConne
 		return view, nil
 	}
 
-	views, activeID := m.snapshotHubViewsLocked(nil, "")
+	views, activeID := m.snapshotHubViewsLocked(m.shownAdhocHub(), m.shownHubID())
 	if m.state != nil && len(views) > 0 {
 		m.dispatchUI(func() {
 			m.state.ApplyHubProfiles(views, activeID)
@@ -764,23 +797,26 @@ func (m *HubManager) RemoveHub(ctx context.Context, hubID string) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	wasActive := false
-	if active, err := m.store.Active(); err == nil && active.ID == hubID {
-		wasActive = true
-	}
+	// Only the hub that is shown takes the app with it. The one that was used
+	// last can be another, after a start with --hub.
+	wasShown := m.shownHubID() == hubID
 	if m.state != nil && m.state.ActiveHub.ID == hubID {
-		wasActive = true
+		wasShown = true
 	}
 
 	if err := m.store.Delete(hubID); err != nil {
 		return err
 	}
+	// What is kept of its accounts goes with it.
+	if err := client.RemoveProviderCache(filepath.Join(m.paths.DataDir, client.ClientModelsCacheFileName), hubID); err != nil {
+		log.Printf("nova: %v", err)
+	}
 
-	if wasActive {
+	if wasShown {
 		return m.switchHubLocked(ctx, client.LocalHubID)
 	}
 
-	views, activeID := m.snapshotHubViewsLocked(nil, "")
+	views, activeID := m.snapshotHubViewsLocked(m.shownAdhocHub(), m.shownHubID())
 	if m.state != nil && len(views) > 0 {
 		m.dispatchUI(func() {
 			m.state.ApplyHubProfiles(views, activeID)
@@ -963,7 +999,7 @@ func (m *HubManager) Close(stopLocalDaemon bool) {
 
 	if stopLocalDaemon && mgr != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = mgr.Stop(stopCtx)
+		_ = mgr.RequestStop(stopCtx) // the app is quitting: it doesn't wait for the end
 		cancel()
 	}
 }
@@ -1062,6 +1098,12 @@ func (m *HubManager) mintLocalDaemonPairCode(ctx context.Context) (string, error
 	return strings.TrimSpace(pc.Code), nil
 }
 
+func (m *HubManager) shownAdhocHub() *client.HubProfile {
+	m.connMu.Lock()
+	defer m.connMu.Unlock()
+	return m.adhocHub
+}
+
 func (m *HubManager) snapshotHubViewsLocked(adhoc *client.HubProfile, overrideActiveID string) ([]state.HubProfileView, string) {
 	if m.store == nil {
 		return nil, ""
@@ -1117,6 +1159,19 @@ func (m *HubManager) findSavedHubByAddressLocked(httpBase string) *client.HubPro
 		}
 	}
 	return nil
+}
+
+// keepSavedIdentityLocked makes prof the saved hub at the same address, if
+// there is one. Its name stays unless the user gave one now.
+func (m *HubManager) keepSavedIdentityLocked(prof *client.HubProfile, givenName string) {
+	existing := m.findSavedHubByAddressLocked(prof.Address)
+	if existing == nil {
+		return
+	}
+	prof.ID = existing.ID
+	if givenName == "" && existing.Name != "" {
+		prof.Name = existing.Name
+	}
 }
 
 func (m *HubManager) buildHubProfileFromRedeem(httpBase, displayName, tokenHeader string, redeemed protocol.HostPairRedeemResult, health protocol.HealthStatus) client.HubProfile {

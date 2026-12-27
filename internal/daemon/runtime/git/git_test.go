@@ -61,6 +61,7 @@ func listAllFiles(t *testing.T, root string) []string {
 }
 
 func TestRepoIdentityStatusBranchesCommitLogAndDiff(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -134,6 +135,7 @@ func TestRepoIdentityStatusBranchesCommitLogAndDiff(t *testing.T) {
 }
 
 func TestDiffUncommittedNonGitUnbornAndUntracked(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 
@@ -246,6 +248,7 @@ func TestDiffUncommittedNonGitUnbornAndUntracked(t *testing.T) {
 }
 
 func TestIsolatedShadowSnapshotsDoNotPolluteGitObjects(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -387,6 +390,7 @@ func TestIsolatedShadowSnapshotsDoNotPolluteGitObjects(t *testing.T) {
 }
 
 func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -648,6 +652,7 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 }
 
 func TestPullsClientErrorsAndFakeGH(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -754,6 +759,7 @@ esac
 }
 
 func TestNormalizeGitHubShorthandAndCloneURL(t *testing.T) {
+	t.Parallel()
 	shorthandCases := []struct {
 		in   string
 		want string
@@ -810,6 +816,7 @@ func TestNormalizeGitHubShorthandAndCloneURL(t *testing.T) {
 }
 
 func TestSearchGitHubRepos(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 
@@ -965,6 +972,7 @@ exit 2
 }
 
 func TestGitArgumentInjectionRejected(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -1089,6 +1097,7 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 }
 
 func TestPullsClientNoGitHubRepo(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	repoDir := initTestRepo(t, r)
 	for name, stderr := range map[string]string{
@@ -1114,5 +1123,38 @@ func TestPullsClientNoGitHubRepo(t *testing.T) {
 	var ghErr *GHError
 	if !errors.As(err, &ghErr) || errors.Is(err, ErrGHNoGitHubRepo) {
 		t.Errorf("network failure: got %v, want a plain GHError", err)
+	}
+}
+
+func TestWorktreeIsCompleteWhenTheCallerLeaves(t *testing.T) {
+	isolateGitConfig(t)
+	root := canonicalPath(t.TempDir())
+	r := &trapRepo{t: t, root: root, dir: filepath.Join(root, "repo")}
+	r.write("repo/a.txt", "one\n", 0o644)
+	r.git(r.dir, "init")
+	r.git(r.dir, "add", ".")
+	r.git(r.dir, "commit", "-m", "one")
+	// The caller hangs up while git makes the worktree.
+	ctx, cancel := context.WithCancel(t.Context())
+	r.write("git", "#!/bin/sh\ncase \"$*\" in *'worktree add'*) touch '"+root+"/started'; sleep 0.3 ;; esac\nexec git \"$@\"\n", 0o755)
+	go func() {
+		for {
+			if _, err := os.Stat(filepath.Join(root, "started")); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	wts := NewWorktreeManager(NewRunner(WithGitBinary(filepath.Join(root, "git"))), filepath.Join(root, "data"), "")
+	wt, err := wts.Ensure(ctx, EnsureWorktreeParams{RepoPath: r.dir, ThreadID: "t", Name: "w", BaseBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the caller did not leave")
+	}
+	if raw, _ := os.ReadFile(filepath.Join(wt.Path, "a.txt")); string(raw) != "one\n" {
+		t.Errorf("the worktree is half made: %q", raw)
 	}
 }

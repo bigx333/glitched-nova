@@ -183,3 +183,35 @@ func TestParseNovaEntityRoute(t *testing.T) {
 		}
 	}
 }
+
+// A link to a path opens the file, at its line (274).
+func TestParseFileTarget(t *testing.T) {
+	for dest, want := range map[string]struct {
+		path string
+		line int
+	}{
+		"src/app.go":                  {"src/app.go", 0},
+		"src/app.go#L12":              {"src/app.go", 12},
+		"src/app.go#L12-L20":          {"src/app.go", 12},
+		"src/app.go:12":               {"src/app.go", 12},
+		"app.go:12:3":                 {"app.go", 12},
+		"README.md":                   {"README.md", 0},
+		"src/Makefile":                {"src/Makefile", 0},
+		".github/workflows/ci":        {".github/workflows/ci", 0},
+		"/tmp/My%20File.txt#L3":       {"/tmp/My File.txt", 3},
+		"file:src/app.go:7":           {"src/app.go", 7},
+		"file:///tmp/main.go#L10-L20": {"/tmp/main.go", 10},
+	} {
+		if path, line, ok := ParseFileTarget(dest); !ok || path != want.path || line != want.line {
+			t.Errorf("%s: %q %d %v", dest, path, line, ok)
+		}
+	}
+	for _, dest := range []string{"", "#part", "example.com", "example.com/docs", "//host/x", "calc", `\\host\share\x.exe`, "https://x.dev/a.go", "javascript:alert(1)", "src/", "tel:123"} {
+		if path, _, ok := ParseFileTarget(dest); ok {
+			t.Errorf("%q opens the file %q", dest, path)
+		}
+	}
+	if !IsWebLink("HTTPS://x.dev") || IsWebLink("calc") {
+		t.Error("a web link is one in any case, and nothing else is")
+	}
+}

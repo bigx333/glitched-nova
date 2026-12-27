@@ -238,6 +238,7 @@ func (s *SecretStore) Status(providerID protocol.SandboxProviderID) protocol.San
 			Revoked:      revoked,
 			MaskedHint:   hint,
 			BaseURL:      baseURL,
+			Org:          strings.TrimSpace(creds[CredOrg]),
 			Error:        errMsg,
 		}
 	}

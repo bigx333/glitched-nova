@@ -556,6 +556,9 @@ func (ab *AgentBrowser) tab(id *int, thread string) (*browserTab, error) {
 
 // page is t's browse.Page, lazily opened if needed. On the view's thread.
 func (ab *AgentBrowser) page(t *browserTab) (browse.Page, error) {
+	if t.url != "" && !isWebURL(t.url) {
+		return nil, fmt.Errorf("Tab %d isn't at an http or https address, so tools can't use it: load one with browser_navigate.", t.id)
+	}
 	p := ab.mgr.ensureBrowserPage(ab.st, t)
 	switch {
 	case p != nil:
@@ -566,6 +569,25 @@ func (ab *AgentBrowser) page(t *browserTab) (browse.Page, error) {
 		return nil, fmt.Errorf("Tab %d has no address yet: load one with browser_navigate.", t.id)
 	}
 	return nil, errors.New("The browser has no pages here.")
+}
+
+// offWebCheck starts every script that runs in a page for an agent. A tab's
+// address isn't enough: a page can move between the check and the script. The
+// user can open files of this machine in a tab, which agents must not read.
+const offWebCheck = `if (location.protocol !== "http:" && location.protocol !== "https:") throw new Error("The page isn't at an http or https address, so tools can't use it.");
+`
+
+// webPage is a page that runs scripts only while it is on the web.
+type webPage struct{ browse.Page }
+
+func (p webPage) EvalContext(ctx context.Context, js string) (any, error) {
+	return p.Page.EvalContext(ctx, offWebCheck+js)
+}
+
+// checkOnWeb fails for a page that is not on the web.
+func checkOnWeb(ctx context.Context, p browse.Page) error {
+	_, err := webPage{p}.EvalContext(ctx, "return true;")
+	return err
 }
 
 func agentBrowserURL(typed string) (string, error) {
@@ -797,9 +819,16 @@ func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (b
 	if !ok {
 		return browsermcp.Reply{}, errors.New("Screenshots are not supported by this browser engine.")
 	}
+	if err := checkOnWeb(ctx, p); err != nil {
+		return browsermcp.Reply{}, agentBrowserError(err)
+	}
 	png, err := capturer.CapturePage(ctx)
 	if errors.Is(err, browse.ErrNotLaidOut) {
 		png, err = ab.captureWarmed(ctx, t, capturer)
+	}
+	if err == nil {
+		// It may have gone elsewhere while the picture was taken.
+		err = checkOnWeb(ctx, p)
 	}
 	if err != nil {
 		return browsermcp.Reply{}, fmt.Errorf("Tab %d's screenshot failed: %w", t.id, agentBrowserError(err))
@@ -890,11 +919,11 @@ func (ab *AgentBrowser) act(ctx context.Context, tool string, args browserToolAr
 	}
 	switch tool {
 	case "browser_click":
-		err = webtarget.Click(ctx, p, snap, args.Ref)
+		err = webtarget.Click(ctx, webPage{p}, snap, args.Ref)
 	case "browser_type":
-		err = webtarget.Type(ctx, p, snap, args.Ref, args.Text, args.Submit)
+		err = webtarget.Type(ctx, webPage{p}, snap, args.Ref, args.Text, args.Submit)
 	case "browser_select":
-		err = webtarget.Select(ctx, p, snap, args.Ref, webtarget.SelectOptions{Value: args.Value, Label: args.Label})
+		err = webtarget.Select(ctx, webPage{p}, snap, args.Ref, webtarget.SelectOptions{Value: args.Value, Label: args.Label})
 	}
 	unlock()
 	if err != nil {
@@ -921,7 +950,9 @@ func (ab *AgentBrowser) act(ctx context.Context, tool string, args browserToolAr
 	err = ab.view(ctx, func() error {
 		after, _ := ab.mgr.browserTabsSnapshot()
 		for _, o := range after {
-			if !slices.Contains(before, o) {
+			// Others' tabs may have opened meanwhile, with addresses that are
+			// none of this agent's business.
+			if o.threadID == t.threadID && !slices.Contains(before, o) {
 				fmt.Fprintf(&opened, "The page opened tab %d at %s.\n", o.id, o.url)
 			}
 		}
@@ -968,7 +999,7 @@ func (ab *AgentBrowser) scroll(ctx context.Context, args browserToolArgs) (strin
 	if err != nil {
 		return "", err
 	}
-	err = webtarget.Scroll(ctx, p, webtarget.ScrollOptions{
+	err = webtarget.Scroll(ctx, webPage{p}, webtarget.ScrollOptions{
 		Ref:       args.Ref,
 		Snapshot:  snap,
 		Direction: args.Direction,
@@ -1015,7 +1046,7 @@ func (ab *AgentBrowser) waitFor(ctx context.Context, args browserToolArgs) (stri
 		if err != nil {
 			return "", err
 		}
-		matched, err := webtarget.CheckCondition(ctx, p, cond)
+		matched, err := webtarget.CheckCondition(ctx, webPage{p}, cond)
 		unlock()
 		if err != nil {
 			return "", agentBrowserError(err)
@@ -1095,7 +1126,7 @@ func (ab *AgentBrowser) snapshot(ctx context.Context, t *browserTab, p browse.Pa
 	if err != nil {
 		return "", err
 	}
-	s, err := webtarget.Take(ctx, p, webtarget.Options{Full: full})
+	s, err := webtarget.Take(ctx, webPage{p}, webtarget.Options{Full: full})
 	if err == nil {
 		ab.keep(t.id, s)
 	}

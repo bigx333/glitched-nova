@@ -424,10 +424,23 @@ func TestOverviewLinkedPRsHiddenFailureDoesNotDelayReshow(t *testing.T) {
 	close(gate)
 	h.settle()
 	h.backend.set(func(b *scriptedPullsBackend) { b.gate = nil; b.err = nil })
-	h.tt.Advance(pullsRetryDelay(1) + 25*time.Second)
+	h.tt.Advance(state.PullsRetryDelay(1) + 25*time.Second)
 	h.show("t1")
 	h.waitFor("re-show fetch", func() bool { return h.tt.HasText("#7 Feature") })
 	h.wantCalls(2, "re-show after a hidden failure")
+}
+
+// askedAgainWhenShown: the user may have signed in to gh meanwhile, so looking
+// at an Overview again asks again, but not each time.
+func (h *overviewRefreshHarness) askedAgainWhenShown() {
+	h.t.Helper()
+	for range 2 {
+		h.show()
+		h.show("t1")
+		h.waitFor("asking again", func() bool { return h.backend.count() == 2 })
+		h.settle()
+	}
+	h.wantCalls(2, "shown twice in a minute")
 }
 
 func TestOverviewLinkedPRsPermanentErrorStopsRetrying(t *testing.T) {
@@ -436,13 +449,13 @@ func TestOverviewLinkedPRsPermanentErrorStopsRetrying(t *testing.T) {
 	h.settle()
 
 	h.tt.Advance(time.Hour)
-	h.show()
-	h.show("t1")
 	h.wantCalls(1, "permanent error")
+	h.askedAgainWhenShown()
 }
 
 // gh missing, signed out or without a GitHub remote reaches the client as
-// non-retryable unavailable: the poll stops rather than retrying every 2m.
+// non-retryable unavailable: the poll stops rather than retrying every
+// 2m, until an Overview is looked at again.
 func TestOverviewLinkedPRsGHSetupErrorStopsRetrying(t *testing.T) {
 	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) {
 		b.err = protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh: GitHub CLI (gh) is not installed", false)
@@ -451,9 +464,8 @@ func TestOverviewLinkedPRsGHSetupErrorStopsRetrying(t *testing.T) {
 	h.settle()
 
 	h.tt.Advance(time.Hour)
-	h.show()
-	h.show("t1")
 	h.wantCalls(1, "gh setup error")
+	h.askedAgainWhenShown()
 }
 
 // Other gh failures (network, a killed timeout) arrive as non-retryable

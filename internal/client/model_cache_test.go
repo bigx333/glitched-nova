@@ -3,6 +3,7 @@ package client
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -96,5 +97,24 @@ func TestProviderCachePerHubPermissionsAndResilience(t *testing.T) {
 	}
 	if recovered, ok := LoadProviderCache(cachePath, "local"); !ok || len(recovered) != 1 || recovered[0].ID != "claude" {
 		t.Fatalf("expected clean recovery after corruption, got (%+v, %v)", recovered, ok)
+	}
+}
+
+func TestRemoveProviderCacheForgetsOnlyThatHub(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache.json")
+	if err := RemoveProviderCache(path, "gone"); err != nil {
+		t.Fatalf("without a file: %v", err)
+	}
+	for _, hub := range []string{"gone", "stays"} {
+		if err := SaveProviderCache(path, hub, []protocol.ProviderInfo{{ID: "claude", Name: "account of " + hub}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveProviderCache(path, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if _, ok := LoadProviderCache(path, "stays"); !ok || strings.Contains(string(raw), "account of gone") {
+		t.Errorf("the cache has %s", raw)
 	}
 }

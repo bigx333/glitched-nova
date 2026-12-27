@@ -113,6 +113,7 @@ func (f fakeRiftFixture) readLog(t *testing.T) string {
 }
 
 func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -195,7 +196,7 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 	if !strings.Contains(logText, "init --here") {
 		t.Fatalf("expected rift init --here in log:\n%s", logText)
 	}
-	expectedInto := filepath.Join(dataDir, "worktrees", filepath.Base(canonRepo))
+	expectedInto := filepath.Join(canonicalPath(dataDir), "worktrees", filepath.Base(canonRepo))
 	if !strings.Contains(logText, "create --name rift-slot-1 --into "+expectedInto) {
 		t.Fatalf("expected rift create args in log:\n%s", logText)
 	}
@@ -326,6 +327,7 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 }
 
 func TestRiftWorktreeMissingBinaryError(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -369,6 +371,12 @@ func TestRiftWorktreeMissingBinaryError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(orphan, archiveMarkerFile), legacyMetadata, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(orphan, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := markMade(filepath.Join(repoDir, ".git"), orphan); err != nil {
+		t.Fatal(err)
+	}
 	if err := wm.Delete(ctx, repoDir, orphan, false, false); !errors.Is(err, ErrRiftNotFound) {
 		t.Fatalf("expected ErrRiftNotFound on non-forced Delete without rift, got %v", err)
 	}
@@ -384,6 +392,7 @@ func TestRiftWorktreeMissingBinaryError(t *testing.T) {
 }
 
 func TestRiftDisabledPreservesDefaultGitWorktreeBehavior(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -427,6 +436,7 @@ func TestRiftDisabledPreservesDefaultGitWorktreeBehavior(t *testing.T) {
 }
 
 func TestWorktreeManagerRiftConfigConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	fixture := newFakeRift(t)
 	wm := NewWorktreeManager(NewRunner(), t.TempDir(), "")
 

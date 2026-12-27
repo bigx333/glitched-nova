@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/pagepic"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/visual"
 )
@@ -89,6 +90,10 @@ func (h *mygoWebViewHandle) EvalContext(ctx context.Context, js string) (any, er
 }
 
 func (h *mygoWebViewHandle) CapturePNG(ctx context.Context) ([]byte, error) {
+	return pagepic.Take(ctx, h.captureOnce, func(error) bool { return h.wv.IsDestroyed() })
+}
+
+func (h *mygoWebViewHandle) captureOnce(ctx context.Context) ([]byte, error) {
 	type res struct {
 		png []byte
 		err error

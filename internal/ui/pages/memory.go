@@ -3,6 +3,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,11 +21,8 @@ type memoryPageState struct {
 	ShowForgotten *ui.Signal[bool]
 	Search        *ui.Signal[string]
 
-	SelectedID    *ui.Signal[string]
-	DraftTitle    *ui.Signal[string]
-	DraftDesc     *ui.Signal[string]
-	DraftBody     *ui.Signal[string]
-	DraftLoadedID string
+	SelectedID *ui.Signal[string]
+	drafts     map[string]*memoryDraft // By topic.
 
 	ListScroll   *ui.ScrollState
 	DetailScroll *ui.ScrollState
@@ -37,9 +35,6 @@ func newMemoryPageState() memoryPageState {
 		ShowForgotten: ui.NewSignal(false),
 		Search:        ui.NewSignal(""),
 		SelectedID:    ui.NewSignal(""),
-		DraftTitle:    ui.NewSignal(""),
-		DraftDesc:     ui.NewSignal(""),
-		DraftBody:     ui.NewSignal(""),
 		ListScroll:    ui.NewScrollState(),
 		DetailScroll:  ui.NewScrollState(),
 	}
@@ -58,15 +53,6 @@ func ensureMemoryState(ms *memoryPageState) {
 	if ms.SelectedID == nil {
 		ms.SelectedID = ui.NewSignal("")
 	}
-	if ms.DraftTitle == nil {
-		ms.DraftTitle = ui.NewSignal("")
-	}
-	if ms.DraftDesc == nil {
-		ms.DraftDesc = ui.NewSignal("")
-	}
-	if ms.DraftBody == nil {
-		ms.DraftBody = ui.NewSignal("")
-	}
 	if ms.ListScroll == nil {
 		ms.ListScroll = ui.NewScrollState()
 	}
@@ -75,19 +61,161 @@ func ensureMemoryState(ms *memoryPageState) {
 	}
 }
 
-func syncMemoryDraftForID(st *state.AppState, ms *memoryPageState, id string) {
-	if id == "" || ms.DraftLoadedID == id || st == nil {
+// memoryDraft is a topic as it is being edited. It stays while other topics
+// are open, so nothing typed is lost on the way.
+type memoryDraft struct {
+	Title, Desc, Body *ui.Signal[string]
+	project           *ui.Signal[string]
+	base              protocol.MemoryTopic // The topic that the edit began from.
+	isNew             bool                 // The hub doesn't have it yet.
+}
+
+func (d *memoryDraft) modified() bool {
+	return d.Title.Peek() != d.base.Title || d.Desc.Peek() != d.base.Description || d.Body.Peek() != d.base.Body
+}
+
+// follow takes over what the hub has, unless something was typed: then the
+// text stays with the topic it began from, so that saving notices the other.
+func (d *memoryDraft) follow(t protocol.MemoryTopic) {
+	if d.isNew || d.modified() {
 		return
 	}
-	for i := range st.MemoryTopics {
-		if st.MemoryTopics[i].ID == id {
-			ms.DraftLoadedID = id
-			ms.DraftTitle.Set(st.MemoryTopics[i].Title)
-			ms.DraftDesc.Set(st.MemoryTopics[i].Description)
-			ms.DraftBody.Set(st.MemoryTopics[i].Body)
-			return
+	d.base = t
+	d.Title.Set(t.Title)
+	d.Desc.Set(t.Description)
+	d.Body.Set(t.Body)
+}
+
+// Draft returns what is being edited of topic t.
+func (ms *memoryPageState) Draft(t protocol.MemoryTopic) *memoryDraft {
+	if ms.drafts == nil {
+		ms.drafts = make(map[string]*memoryDraft)
+	}
+	d := ms.drafts[t.ID]
+	if d == nil {
+		d = &memoryDraft{Title: ui.NewSignal(t.Title), Desc: ui.NewSignal(t.Description), Body: ui.NewSignal(t.Body), project: ui.NewSignal(t.ProjectID), base: t}
+		ms.drafts[t.ID] = d
+	}
+	return d
+}
+
+func anyProject(protocol.Project) bool { return true }
+
+// setProject has a topic that isn't saved yet be for another project.
+func (d *memoryDraft) setProject(st *state.AppState, id string) {
+	d.project.Set(id)
+	d.base.ProjectID = id
+	if i := slices.IndexFunc(st.MemoryTopics, func(t protocol.MemoryTopic) bool { return t.ID == d.base.ID }); i >= 0 {
+		st.MemoryTopics[i].ProjectID = id
+		st.Touch(state.DomainData)
+	}
+}
+
+// unsaved names the topics with unsaved edits.
+func (ms *memoryPageState) unsaved() []string {
+	var out []string
+	for _, d := range ms.drafts {
+		if d.modified() {
+			out = append(out, nonEmpty(d.Title.Peek(), "Untitled topic"))
 		}
 	}
+	return out
+}
+
+// setMemoryTopic puts what the hub answered in the list, and returns whether
+// it answered with a topic.
+func setMemoryTopic(st *state.AppState, t protocol.MemoryTopic) bool {
+	if t.ID == "" {
+		return false
+	}
+	if i := slices.IndexFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == t.ID }); i >= 0 {
+		st.MemoryTopics[i] = t
+	}
+	st.Touch(state.DomainData)
+	return true
+}
+
+// saveMemoryDraft saves d as the topic id. force replaces whatever is there.
+func saveMemoryDraft(st *state.AppState, ms *memoryPageState, id string, d *memoryDraft, force bool) {
+	if d.isNew && d.base.Scope != protocol.MemoryScopeUser && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == d.base.ProjectID }) {
+		d.setProject(st, likelyProject(st, anyProject, "", "")) // Its project is gone.
+	}
+	sent := d.base
+	sent.ID = id
+	sent.Title, sent.Description, sent.Body = d.Title.Peek(), d.Desc.Peek(), d.Body.Peek()
+	params := protocol.MemorySaveParams{
+		ID:             id,
+		Scope:          sent.Scope,
+		ProjectID:      sent.ProjectID,
+		File:           sent.File,
+		Title:          strings.TrimSpace(sent.Title),
+		Description:    strings.TrimSpace(sent.Description),
+		Body:           sent.Body,
+		SourceThreadID: sent.SourceThreadID,
+	}
+	if !d.isNew && !force {
+		params.BaseUpdatedAt = &d.base.UpdatedAt
+	}
+	var saved protocol.MemoryTopic
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodMemorySave, params, &saved)
+	}, func(err error) {
+		if isConflict(err) {
+			st.Modal = &state.ModalState{
+				Kind:         "confirm",
+				Title:        fmt.Sprintf("%q has changed", nonEmpty(params.Title, params.File)),
+				Body:         "The topic was changed or removed since you began to edit, by an agent or in another window. Replace it with yours, or keep both?",
+				ConfirmLabel: "Replace",
+				Danger:       true,
+				OnConfirm:    func() { saveMemoryDraft(st, ms, id, d, true) },
+				AltLabel:     "Keep Both",
+				OnAlt: func() {
+					mine := newMemoryTopic(st, ms, sent.Scope, sent.ProjectID)
+					mine.Title, mine.Description, mine.Body = sent.Title+" (my version)", sent.Description, sent.Body
+					addMemoryTopic(st, ms, mine)
+					delete(ms.drafts, id) // Shows what the hub has.
+					saveMemoryDraft(st, ms, mine.ID, ms.Draft(mine), false)
+				},
+			}
+			st.Touch(state.DomainModal)
+			return
+		}
+		if err != nil {
+			st.PushToast(state.ToastError, "Memory not saved", err.Error())
+			return
+		}
+		d.isNew = false
+		if !setMemoryTopic(st, saved) {
+			saved = sent
+			setMemoryTopic(st, saved)
+		}
+		// What was typed since stays, as an edit of what was saved.
+		if d.Title.Peek() == sent.Title && d.Desc.Peek() == sent.Description && d.Body.Peek() == sent.Body {
+			d.Title.Set(saved.Title)
+			d.Desc.Set(saved.Description)
+			d.Body.Set(saved.Body)
+		}
+		d.base = saved
+		st.PushToast(state.ToastSuccess, "Memory saved", saved.Title)
+	})
+}
+
+// newMemoryTopic returns a topic with a file name that none in the list has.
+func newMemoryTopic(st *state.AppState, ms *memoryPageState, scope protocol.MemoryScope, projectID string) protocol.MemoryTopic {
+	now := time.Now()
+	file := ""
+	for n := len(st.MemoryTopics) + 1; file == "" || slices.ContainsFunc(st.MemoryTopics, func(t protocol.MemoryTopic) bool { return t.File == file }); n++ {
+		file = fmt.Sprintf("topic-%d.md", n)
+	}
+	return protocol.MemoryTopic{ID: nextLocalID("mem"), Scope: scope, ProjectID: projectID, File: file, CreatedAt: now, UpdatedAt: now}
+}
+
+// addMemoryTopic shows a topic that the hub doesn't have yet.
+func addMemoryTopic(st *state.AppState, ms *memoryPageState, t protocol.MemoryTopic) {
+	st.MemoryTopics = append([]protocol.MemoryTopic{t}, st.MemoryTopics...)
+	ms.Draft(t).isNew = true
+	ms.SelectedID.Set(t.ID)
+	st.Touch(state.DomainData)
 }
 
 // RenderMemory delegates legacy RouteMemory navigation to the unified Drive
@@ -122,9 +250,22 @@ func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
 		}
 	})
 
-	// Keep editor draft signals synced to SelectedID outside view bodies.
-	ui.Watch(ms.SelectedID.Get, func(id, _ string) {
-		syncMemoryDraftForID(st, ms, id)
+	// Edits follow the hub until something is typed, and a topic that the hub
+	// doesn't have yet stays in the list when that is read again.
+	ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) {
+		listed := make(map[string]bool, len(st.MemoryTopics))
+		for _, t := range st.MemoryTopics {
+			listed[t.ID] = true
+			if d := ms.drafts[t.ID]; d != nil {
+				d.follow(t)
+			}
+		}
+		for id, d := range ms.drafts {
+			if d.isNew && !listed[id] {
+				st.MemoryTopics = append([]protocol.MemoryTopic{d.base}, st.MemoryTopics...)
+				st.Touch(state.DomainData)
+			}
+		}
 	})
 
 	pageToolbar("memory-toolbar", pal, func() {
@@ -159,26 +300,22 @@ func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
 				theme.Small.Apply(ui.Text("Show forgotten")).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
 			primaryActionButton("mem-new-btn", "plus", "New Topic", func() {
-				now := time.Now()
 				scope := protocol.MemoryScopeUser
 				if sf := ms.ScopeFilter.Peek(); sf != "" {
 					scope = protocol.MemoryScope(sf)
 				}
-				topic := protocol.MemoryTopic{
-					ID:          nextLocalID("mem"),
-					Scope:       scope,
-					File:        fmt.Sprintf("topic-%d.md", len(st.MemoryTopics)+1),
-					Title:       "Untitled Memory Topic",
-					Description: "Local agent preference or note",
-					Body:        "## Key Context\n\n- Add persistent guidance here.\n",
-					CreatedAt:   now,
-					UpdatedAt:   now,
+				projectID := ""
+				if scope != protocol.MemoryScopeUser {
+					if projectID = likelyProject(st, anyProject, "", ""); projectID == "" {
+						st.PushToast(state.ToastWarning, "No project yet", "A topic for a project needs one. Add a project first.")
+						return
+					}
 				}
-				st.MemoryTopics = append([]protocol.MemoryTopic{topic}, st.MemoryTopics...)
-				ms.DraftLoadedID = ""
-				ms.SelectedID.Set(topic.ID)
-				syncMemoryDraftForID(st, ms, topic.ID)
-				st.Touch(state.DomainData)
+				topic := newMemoryTopic(st, ms, scope, projectID)
+				topic.Title = "Untitled Memory Topic"
+				topic.Description = "Local agent preference or note"
+				topic.Body = "## Key Context\n\n- Add persistent guidance here.\n"
+				addMemoryTopic(st, ms, topic)
 			})
 		})
 	})
@@ -232,9 +369,7 @@ func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
 									}
 								})
 							row.OnClick(func() {
-								ms.DraftLoadedID = ""
 								ms.SelectedID.Set(tid)
-								syncMemoryDraftForID(st, ms, tid)
 							})
 							row.Children(func() {
 								ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
@@ -291,6 +426,35 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 	if topic == nil {
 		return
 	}
+	draft := ms.Draft(*topic)
+	// setForgotten answers at once, and goes by what the hub says then.
+	setForgotten := func(method string, forgotten bool) {
+		t := findTopic()
+		if t == nil {
+			return
+		}
+		before := *t
+		t.Forgotten, t.ForgottenAt = forgotten, nil
+		if forgotten {
+			now := time.Now()
+			t.ForgottenAt = &now
+		}
+		st.Touch(state.DomainData)
+		var res protocol.MemoryTopic
+		runRPC(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, method, protocol.IDParams{ID: tid}, &res)
+		}, func(err error) {
+			if err != nil {
+				setMemoryTopic(st, before)
+				st.PushToast(state.ToastError, "Memory not changed", err.Error())
+				return
+			}
+			if draft.base.UpdatedAt.Equal(before.UpdatedAt) && res.ID != "" {
+				draft.base.UpdatedAt = res.UpdatedAt // Not somebody else's change.
+			}
+			setMemoryTopic(st, res)
+		})
+	}
 
 	ui.Column().Key("mem-detail-"+tid).Style(style.Grow(1), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Overflow(style.Clip)).Children(func() {
 		// Action header
@@ -319,65 +483,41 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 					return t != nil && t.Forgotten
 				}, func() {
 					subtleActionButton("mem-restore-btn", "arrow.clockwise", "Undo / Restore", false, func() {
-						if t := findTopic(); t != nil {
-							t.Forgotten = false
-							t.ForgottenAt = nil
-							t.UpdatedAt = time.Now()
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodMemoryRestore, protocol.IDParams{ID: tid}, nil)
-							}, nil)
-							st.Touch(state.DomainData)
-							st.PushToast(state.ToastSuccess, "Memory restored", t.Title)
-						}
+						setForgotten(protocol.MethodMemoryRestore, false)
+						st.PushToast(state.ToastSuccess, "Memory restored", topic.Title)
 					})
 				}, func() {
 					subtleActionButton("mem-forget-btn", "trash", "Forget", true, func() {
-						if t := findTopic(); t != nil {
-							now := time.Now()
-							t.Forgotten = true
-							t.ForgottenAt = &now
-							t.UpdatedAt = now
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodMemoryForget, protocol.IDParams{ID: tid}, nil)
-							}, nil)
-							st.Touch(state.DomainData)
-							st.PushToast(state.ToastInfo, "Memory forgotten", "Enable 'Show forgotten' to undo/restore.")
-						}
+						setForgotten(protocol.MethodMemoryForget, true)
+						st.PushToast(state.ToastInfo, "Memory forgotten", "Enable 'Show forgotten' to undo/restore.")
 					})
 				})
 				primaryActionButton("mem-save-btn", "checkmark", "Save", func() {
-					if t := findTopic(); t != nil {
-						t.Title = strings.TrimSpace(ms.DraftTitle.Peek())
-						t.Description = strings.TrimSpace(ms.DraftDesc.Peek())
-						t.Body = ms.DraftBody.Peek()
-						t.UpdatedAt = time.Now()
-						params := protocol.MemorySaveParams{
-							ID:             t.ID,
-							Scope:          t.Scope,
-							ProjectID:      t.ProjectID,
-							File:           t.File,
-							Title:          t.Title,
-							Description:    t.Description,
-							Body:           t.Body,
-							SourceThreadID: t.SourceThreadID,
-						}
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodMemorySave, params, nil)
-						}, nil)
-						st.Touch(state.DomainData)
-						st.PushToast(state.ToastSuccess, "Memory saved", t.Title)
-					}
+					saveMemoryDraft(st, ms, tid, draft, false)
 				})
 			})
 		})
 
 		ui.ScrollView().Key("mem-det-scroll").TrackScroll(ms.DetailScroll).Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space4, theme.Space24, theme.Space24, theme.Space24), style.Gap(theme.Space16)).Children(func() {
 			theme.Heading.Apply(ui.Text(func() string {
-				return nonEmpty(ms.DraftTitle.Get(), "Untitled topic")
+				return nonEmpty(draft.Title.Get(), "Untitled topic")
 			})).Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
 			ui.Column().Style(style.Width(style.Fill)).Children(func() {
 				propRow("Scope", func() {
-					theme.Body.Apply(ui.Text(memoryScopeLabel(topic.Scope))).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+					theme.Body.Apply(ui.Text(func() string {
+						st.Track(state.DomainData)
+						label := memoryScopeLabel(topic.Scope)
+						if topic.Scope != protocol.MemoryScopeUser {
+							label += " · " + projectName(st, draft.project.Get())
+						}
+						return label
+					})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+					// Until it is saved it can go to another project.
+					if draft.isNew && topic.Scope != protocol.MemoryScopeUser {
+						renderProjectChoice(st, "mem-new-project", draft.project, func(protocol.Project) string { return "" }, "", func(id string) {
+							draft.setProject(st, id)
+						}, pal)
+					}
 				})
 				propRow("Updated", func() {
 					theme.Tabular(theme.Body.Apply(ui.Text(func() string {
@@ -392,13 +532,13 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
 					formLabel("Title")
-					theme.Field(ms.DraftTitle, theme.FieldSpec{}).
+					theme.Field(draft.Title, theme.FieldSpec{}).
 						Key("mem-ed-title").
 						Style(style.Width(style.Fill), style.Margin(theme.Space6, 0, 0, 0))
 				})
 				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
 					formLabel("Description")
-					theme.Field(ms.DraftDesc, theme.FieldSpec{}).
+					theme.Field(draft.Desc, theme.FieldSpec{}).
 						Key("mem-ed-desc").
 						Style(style.Width(style.Fill), style.Margin(theme.Space6, 0, 0, 0))
 				})
@@ -408,7 +548,7 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 			ui.Row().Key("mem-split-edit").Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.Gap(theme.Space6)).Children(func() {
 					formLabel("Markdown Source")
-					ui.TextArea(ms.DraftBody).
+					ui.TextArea(draft.Body).
 						Placeholder("Write memory notes in Markdown...").
 						Key("mem-ed-body").
 						Style(style.Width(style.Fill), style.Height(320))
@@ -419,8 +559,8 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 					theme.CardSurface(ui.Column().Key("mem-preview-box"), theme.Palette{}).
 						Style(style.Width(style.Fill), style.MinHeight(320), style.Padding(theme.Space12, theme.Space16)).
 						Children(func() {
-							markdown.View(ms.DraftBody, &p.MarkdownOpts).
-								Key("mem-live-md-"+tid).
+							markdown.View(draft.Body, &p.MarkdownOpts).
+								Key("mem-live-md-" + tid).
 								Style(style.Width(style.Fill))
 						})
 				})

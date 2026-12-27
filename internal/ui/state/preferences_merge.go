@@ -1,0 +1,65 @@
+package state
+
+import (
+	"encoding/json"
+	"reflect"
+
+	"glitched-nova/internal/protocol"
+)
+
+// PreferencesSeq changes as a save of the preferences begins and ends. Take
+// it before asking the hub for them. Safe from any goroutine.
+func (s *AppState) PreferencesSeq() uint64 { return s.prefsSeq.Load() }
+
+// ApplyHubPreferences takes over the hub's preferences, but keeps every field
+// that was changed here since the hub was last known: what is typed and not
+// saved yet, or on its way. asked is PreferencesSeq from before the hub was
+// asked. It reports false when a save began or ended since then: the answer
+// may be from before it, so ask again.
+func (s *AppState) ApplyHubPreferences(prefs protocol.AppPreferences, asked uint64) bool {
+	if s.hubPrefs == nil {
+		s.hubPrefs = clonePreferences(prefs)
+		s.ApplyPreferences(prefs)
+		return true
+	}
+	if s.prefsSeq.Load() != asked {
+		return false
+	}
+	known := reflect.ValueOf(s.hubPrefs).Elem()
+	here := reflect.ValueOf(&s.Preferences).Elem()
+	merged := prefs
+	into := reflect.ValueOf(&merged).Elem()
+	for i := range into.NumField() {
+		if !samePreference(here.Field(i), known.Field(i)) {
+			into.Field(i).Set(here.Field(i))
+		}
+	}
+	s.hubPrefs = clonePreferences(prefs)
+	s.ApplyPreferences(merged)
+	return true
+}
+
+// samePreference compares two values, an empty list or map with none.
+func samePreference(a, b reflect.Value) bool {
+	switch a.Kind() {
+	case reflect.Slice, reflect.Map:
+		if a.Len() == 0 && b.Len() == 0 {
+			return true
+		}
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
+}
+
+// clonePreferences copies prefs with its lists and maps, which are changed in
+// place.
+func clonePreferences(prefs protocol.AppPreferences) *protocol.AppPreferences {
+	raw, err := json.Marshal(prefs)
+	if err != nil {
+		return &prefs
+	}
+	out := new(protocol.AppPreferences)
+	if err := json.Unmarshal(raw, out); err != nil {
+		return &prefs
+	}
+	return out
+}

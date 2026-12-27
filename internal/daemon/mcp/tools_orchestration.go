@@ -73,7 +73,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	s.registerTool(
 		"message_agent",
-		"Send a message to another agent thread, or omit 'to' to report status upward to this thread's parent/Captain.",
+		"Send a message to another agent thread, or omit 'to' to report status upward to this thread's parent/Captain. For a thread that may do more than this one, the user is asked first.",
 		objSchema(map[string]any{
 			"to":       strSchema("Target thread ID or code. Omit to report upward to this thread's parent or Captain."),
 			"message":  strSchema("Message or status report text to deliver."),
@@ -368,7 +368,7 @@ func (s *Server) registerOrchestrationTools() {
 			"model_id":    strSchema("Optional model ID override."),
 			"modelId":     strSchema("Alias for model_id."),
 			"effort":      strSchema("Optional reasoning effort override."),
-			"permission_mode": enumSchema("string", "Optional permission mode for each run's thread. Omit to inherit the global default access setting.",
+			"permission_mode": enumSchema("string", "Optional permission mode for each run's thread, at most your own. Omit for the default access setting, or your own if that allows less.",
 				string(protocol.PermissionSupervised), string(protocol.PermissionAutoEdit), string(protocol.PermissionFullAccess), string(protocol.PermissionPlan)),
 			"permissionMode": strSchema("Alias for permission_mode."),
 		}, "name", "prompt"),
@@ -392,7 +392,7 @@ func (s *Server) registerOrchestrationTools() {
 			"model_id":    strSchema("New model ID override."),
 			"modelId":     strSchema("Alias for model_id."),
 			"effort":      strSchema("New reasoning effort override."),
-			"permission_mode": enumSchema("string", "New permission mode for each run's thread. Empty string reverts to the global default.",
+			"permission_mode": enumSchema("string", "New permission mode for each run's thread, at most your own. Empty string reverts to the default access setting, or your own if that allows less.",
 				"", string(protocol.PermissionSupervised), string(protocol.PermissionAutoEdit), string(protocol.PermissionFullAccess), string(protocol.PermissionPlan)),
 			"permissionMode": strSchema("Alias for permission_mode."),
 		}, "id"),
@@ -688,6 +688,65 @@ type messageAgentResponse struct {
 	Result             *protocol.MessageSendResult `json:"result,omitempty"`
 }
 
+// sendCardWait is how long a tool waits for the user's answer before it lets
+// the agent call again: an agent gives a call about a minute.
+var sendCardWait = 55 * time.Second
+
+// sendCardResponse is what message_agent says of a message that the user has
+// to allow.
+type sendCardResponse struct {
+	RequestID string `json:"requestId"`
+	Sent      bool   `json:"sent"`
+	TimedOut  bool   `json:"timedOut,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	Message   string `json:"message"`
+}
+
+// sendOrAsk sends a message to a thread that may do more than this one, if the
+// user allows it on a card.
+func (s *Server) sendOrAsk(ctx context.Context, p protocol.MessageSendParams) (*protocol.MessageSendResult, *sendCardResponse, error) {
+	p.MayAskUser = true
+	res, err := s.client.MessageSend(ctx, p)
+	var (
+		rpcErr *protocol.RPCError
+		card   protocol.SendNeedsUser
+	)
+	if !errors.As(err, &rpcErr) || json.Unmarshal(rpcErr.Details, &card) != nil || !card.NeedsUser || card.RequestID == "" {
+		return res, nil, err
+	}
+	out := &sendCardResponse{RequestID: card.RequestID}
+	for deadline := time.Now().Add(sendCardWait); ; {
+		req, err := s.client.RequestGet(ctx, card.RequestID)
+		if err != nil {
+			return nil, nil, err
+		}
+		allowed, note := false, ""
+		if req.Resolution != nil {
+			allowed, note, out.Outcome = req.Resolution.Decision == "allow", req.Resolution.Note, req.Resolution.Outcome
+		}
+		switch {
+		case out.Outcome == protocol.SendOutcomeSent:
+			out.Sent, out.Message = true, "The user allowed it, and the message was sent."
+			return nil, out, nil
+		case out.Outcome != "":
+			out.Message = "The user allowed it, but " + firstNonEmptyStr(note, "the message could not be sent.")
+			return nil, out, nil
+		case req.Status != protocol.RequestStatusPending && !allowed:
+			out.Message = "The user didn't allow it. Nothing was sent."
+			return nil, out, nil
+		case time.Now().After(deadline):
+			out.TimedOut = true
+			out.Message = "The user hasn't answered yet. To keep waiting, call again with the same message in this turn, or go on without it. The question goes away when your turn ends."
+			return nil, out, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(credentialsPollInterval):
+		}
+	}
+}
+
 func (s *Server) resolveThreadRef(ctx context.Context, ref string) (*protocol.Thread, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" || strings.EqualFold(ref, "this") {
@@ -806,6 +865,21 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 			})
 			if err != nil {
 				return nil, err
+			}
+		} else if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeForbidden {
+			// The ID alone, which doesn't change: the same words again find the
+			// same card.
+			var card *sendCardResponse
+			sendRes, card, err = s.sendOrAsk(ctx, protocol.MessageSendParams{
+				ThreadID: target.ID,
+				Text:     fmt.Sprintf("[agent report from %s | state=%s]\n%s", current.ID, state, body),
+				Delivery: delivery,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if card != nil {
+				return card, nil
 			}
 		} else {
 			return nil, err

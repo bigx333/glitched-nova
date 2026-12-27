@@ -1,0 +1,174 @@
+package thread_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+// pagedBackend has a long conversation and an output of any length.
+type pagedBackend struct {
+	state.BaseBackend
+	msgs     []protocol.Message
+	fail     error
+	failOnly string // fail only pages before a message, "older"
+	output   string
+	stopErr  error
+}
+
+func (b *pagedBackend) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if b.fail != nil && (b.failOnly == "" || p.BeforeID != "") {
+		return protocol.MessageListResult{}, b.fail
+	}
+	end := len(b.msgs)
+	for i, m := range b.msgs {
+		if m.ID == p.BeforeID {
+			end = i
+		}
+	}
+	from := max(0, end-4)
+	return protocol.MessageListResult{Messages: b.msgs[from:end], HasMore: from > 0}, nil
+}
+
+func (b *pagedBackend) StopThread(context.Context, protocol.ThreadStopParams) error { return b.stopErr }
+
+func (b *pagedBackend) Call(_ context.Context, method string, params, result any) error {
+	if method != protocol.MethodThreadReadToolOutput {
+		return state.ErrBackendUnavailable
+	}
+	if b.fail != nil {
+		return b.fail
+	}
+	from := int(params.(protocol.ThreadReadToolOutputParams).Offset)
+	to := min(len(b.output), from+64<<10)
+	*result.(*protocol.ThreadReadToolOutputResult) = protocol.ThreadReadToolOutputResult{Content: b.output[from:to], NextOffset: int64(to), EOF: to == len(b.output)}
+	return nil
+}
+
+func newHistoryChat(t *testing.T, b *pagedBackend) (*state.AppState, func() *ui.Tester) {
+	t.Helper()
+	if b.msgs == nil {
+		b.msgs = tocTestMessages("t", time.Now().Add(-time.Hour), 0, 20)
+	}
+	st := state.NewAppState(b)
+	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
+	st.Threads = []protocol.Thread{{ID: "t", Title: "Long", Status: protocol.ThreadStatusIdle}}
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "t"})
+	return st, func() *ui.Tester {
+		tt := ui.NewTester(func() {
+			theme.ApplyTheme(false, style.Color{})
+			thread.ChatView(st, "t")
+		}, 500, 3000)
+		tt.Frame()
+		return tt
+	}
+}
+
+func TestEarlierMessagesFromTheTopOfTheChat(t *testing.T) {
+	b := &pagedBackend{}
+	st, open := newHistoryChat(t, b)
+	tt := open()
+	const more = "Load earlier messages into the conversation"
+	if err := tt.Click(more); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if n := len(st.ActiveMessages["t"]); n != 8 {
+		t.Fatalf("%d messages after one page more", n)
+	}
+	b.fail, b.failOnly = errors.New("host is away"), "older"
+	if err := tt.Click(more); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Toasts) == 0 || !strings.Contains(st.Toasts[len(st.Toasts)-1].Body, "host is away") {
+		t.Fatal("a failed page says nothing")
+	}
+}
+
+func TestLinkToAnOlderMessage(t *testing.T) {
+	b := &pagedBackend{}
+	st, open := newHistoryChat(t, b)
+	st.OpenOrFocusThreadMessage("t", "m02")
+	tt := open()
+	for range 20 {
+		tt.Frame()
+	}
+	if st.PendingMessageJumpFor("t") != "" || len(st.ActiveMessages["t"]) < 18 {
+		t.Fatalf("%d messages loaded, still waiting for %q", len(st.ActiveMessages["t"]), st.PendingMessageJumpFor("t"))
+	}
+	st.OpenOrFocusThreadMessage("t", "gone")
+	for range 20 {
+		tt.Frame()
+	}
+	if st.PendingMessageJumpFor("t") != "" || st.Toasts[len(st.Toasts)-1].Title != "Message not found" {
+		t.Fatalf("a message that is gone is still waited for: %+v", st.Toasts)
+	}
+}
+
+func TestMessagesThatCannotBeLoadedSayWhy(t *testing.T) {
+	defer thread.SetHistoryRetryPauseForTest(0)()
+	b := &pagedBackend{fail: errors.New("the host doesn't answer")}
+	st, open := newHistoryChat(t, b)
+	tt := open()
+	for range 3 {
+		st.Touch(state.DomainData)
+		tt.Frame()
+	}
+	if !tt.HasText("The messages couldn't be loaded") || !tt.HasText("the host doesn't answer") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	b.fail = nil
+	if err := tt.Click("Try Again"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(st.ActiveMessages["t"]) != 4 {
+		t.Fatal("trying again loads nothing")
+	}
+}
+
+func TestFullOutputIsFull(t *testing.T) {
+	var lines strings.Builder
+	for i := 1; i <= 50000; i++ {
+		fmt.Fprintln(&lines, i)
+	}
+	b := &pagedBackend{output: lines.String()}
+	for _, output := range []string{lines.String(), lines.String()[:100<<10], "short\n"} {
+		b.output = output
+		got, err := thread.ReadFullToolOutputForTest(b, "t", "i")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(output) <= 128<<10 && got != output {
+			t.Errorf("%d bytes came as %d", len(output), len(got))
+		}
+		if !strings.HasPrefix(got, output[:5]) || !strings.HasSuffix(got, output[len(output)-5:]) || len(got) > 130<<10 {
+			t.Errorf("of %d bytes came %d, from %q to %q", len(output), len(got), got[:5], got[len(got)-5:])
+		}
+	}
+}
+
+func TestStopThatFailsIsTakenBack(t *testing.T) {
+	b := &pagedBackend{stopErr: errors.New("hub refuses")}
+	st, open := newHistoryChat(t, b)
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "r"
+	tt := open()
+	if err := tt.Click("Stop"); err != nil {
+		t.Fatal(err)
+	}
+	if th, _ := st.FindThread("t"); th.Status != protocol.ThreadStatusWorking || th.ActiveRunID != "r" || len(st.Toasts) == 0 {
+		t.Fatalf("a thread that works on looks %s, %d notices", th.Status, len(st.Toasts))
+	}
+}

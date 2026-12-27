@@ -484,6 +484,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodThreadCreate,
 		protocol.MethodThreadUpdate,
 		protocol.MethodThreadStop,
+		protocol.MethodThreadCompact,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodCaptainCreate,
 		protocol.MethodMessageSend,
@@ -500,6 +501,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodSandboxSnapshotDelete,
 		protocol.MethodGitCommit,
 		protocol.MethodGitPush,
+		protocol.MethodGitRevert,
 		protocol.MethodProviderUpdateCLI:
 		return true
 	}

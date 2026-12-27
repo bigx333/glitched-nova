@@ -12,6 +12,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// errInvalidHostID is a host-id file that can be read but holds no ID.
+var errInvalidHostID = errors.New("invalid host-id file")
+
 // ReadHostID reads and validates the persistent host UUID from {dataDir}/host-id.
 func ReadHostID(dataDir string) (string, error) {
 	if strings.TrimSpace(dataDir) == "" {
@@ -23,14 +26,15 @@ func ReadHostID(dataDir string) (string, error) {
 	}
 	parsed, err := uuid.Parse(strings.TrimSpace(string(raw)))
 	if err != nil {
-		return "", fmt.Errorf("invalid host-id file: %w", err)
+		return "", fmt.Errorf("%w: %v", errInvalidHostID, err)
 	}
 	return parsed.String(), nil
 }
 
 // EnsureHostID reads {dataDir}/host-id if present and valid, or creates a new
 // persistent UUIDv4 with 0600 permissions using an atomic link-if-not-exists
-// strategy so concurrent daemon startups converge on the exact same host ID.
+// strategy so concurrent daemon startups converge on the exact same host ID. A
+// file that can't be read is an error, not a reason for a new ID.
 func EnsureHostID(dataDir string) (string, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return "", errors.New("empty dataDir")
@@ -41,7 +45,11 @@ func EnsureHostID(dataDir string) (string, error) {
 
 	if existing, err := ReadHostID(dataDir); err == nil {
 		return existing, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInvalidHostID) {
+		// It may be there and only unreadable for now. With a new ID this
+		// machine would be a stranger to every host it is paired with.
+		return "", fmt.Errorf("read host-id: %w", err)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Corrupted/invalid host-id file: replace atomically.
 		id := uuid.NewString()
 		if writeErr := WriteFileAtomic(filepath.Join(dataDir, HostIDFileName), []byte(id+"\n"), 0o600); writeErr != nil {

@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/diffpatch"
 	"glitched-nova/internal/ui/artifacts"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/prcontrols"
@@ -44,7 +46,7 @@ type pullsPageState struct {
 	DiffLayout      *ui.Signal[int] // 0=Split, 1=Unified
 	SelectedFileIdx *ui.Signal[int]
 	ChatPanelOpen   *ui.Signal[bool]
-	ChatPromptDraft *ui.Signal[string]
+	drafts          map[string]*pullDrafts // By pull request.
 
 	// Per-PR cached diff files & comments
 	DiffFiles     map[string][]protocol.PullDiffFile
@@ -56,9 +58,6 @@ type pullsPageState struct {
 	DetailLoading map[string]bool
 	Comments      map[string][]protocol.PullComment
 	commentsRev   *ui.Signal[uint64]
-	CommentDraft  *ui.Signal[string]
-	ReviewDraft   *ui.Signal[string]
-	ReviewEvent   *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
 
 	// New PR dialog
 	NewModalOpen *ui.Signal[bool]
@@ -67,10 +66,17 @@ type pullsPageState struct {
 	NewHead      *ui.Signal[string]
 	NewBase      *ui.Signal[string]
 	NewDraft     *ui.Signal[bool]
+	NewProject   *ui.Signal[string] // the project the dialog is for
+	autoBase     string             // the base the project gave
 
 	ListScroll   *ui.ScrollState
 	DetailScroll *ui.ScrollState
 	SearchEl     ui.Element
+
+	detailAt      map[string]time.Time // when the detail was last read whole
+	detailProblem map[string]string    // why it couldn't be, by pull request
+
+	sending inFlight
 }
 
 func newPullsPageState() pullsPageState {
@@ -82,7 +88,6 @@ func newPullsPageState() pullsPageState {
 		DiffLayout:      ui.NewSignal(0),
 		SelectedFileIdx: ui.NewSignal(0),
 		ChatPanelOpen:   ui.NewSignal(false),
-		ChatPromptDraft: ui.NewSignal(""),
 		DiffFiles:       make(map[string][]protocol.PullDiffFile),
 		DiffFetched:     make(map[string]bool),
 		DiffLoading:     make(map[string]bool),
@@ -92,9 +97,6 @@ func newPullsPageState() pullsPageState {
 		DetailLoading:   make(map[string]bool),
 		Comments:        make(map[string][]protocol.PullComment),
 		commentsRev:     ui.NewSignal(uint64(0)),
-		CommentDraft:    ui.NewSignal(""),
-		ReviewDraft:     ui.NewSignal(""),
-		ReviewEvent:     ui.NewSignal(0),
 		NewModalOpen:    ui.NewSignal(false),
 		NewTitle:        ui.NewSignal(""),
 		NewBody:         ui.NewSignal(""),
@@ -128,9 +130,6 @@ func ensurePullsMaps(ps *pullsPageState) {
 	if ps.ChatPanelOpen == nil {
 		ps.ChatPanelOpen = ui.NewSignal(false)
 	}
-	if ps.ChatPromptDraft == nil {
-		ps.ChatPromptDraft = ui.NewSignal("")
-	}
 	if ps.DiffFiles == nil {
 		ps.DiffFiles = make(map[string][]protocol.PullDiffFile)
 	}
@@ -149,6 +148,9 @@ func ensurePullsMaps(ps *pullsPageState) {
 	if ps.DetailFetched == nil {
 		ps.DetailFetched = make(map[string]bool)
 	}
+	if ps.detailAt == nil {
+		ps.detailAt, ps.detailProblem = make(map[string]time.Time), make(map[string]string)
+	}
 	if ps.DetailLoading == nil {
 		ps.DetailLoading = make(map[string]bool)
 	}
@@ -157,15 +159,6 @@ func ensurePullsMaps(ps *pullsPageState) {
 	}
 	if ps.commentsRev == nil {
 		ps.commentsRev = ui.NewSignal(uint64(0))
-	}
-	if ps.CommentDraft == nil {
-		ps.CommentDraft = ui.NewSignal("")
-	}
-	if ps.ReviewDraft == nil {
-		ps.ReviewDraft = ui.NewSignal("")
-	}
-	if ps.ReviewEvent == nil {
-		ps.ReviewEvent = ui.NewSignal(0)
 	}
 	if ps.NewModalOpen == nil {
 		ps.NewModalOpen = ui.NewSignal(false)
@@ -182,6 +175,9 @@ func ensurePullsMaps(ps *pullsPageState) {
 	if ps.NewBase == nil {
 		ps.NewBase = ui.NewSignal("main")
 	}
+	if ps.NewProject == nil {
+		ps.NewProject = ui.NewSignal("")
+	}
 	if ps.NewDraft == nil {
 		ps.NewDraft = ui.NewSignal(false)
 	}
@@ -193,6 +189,68 @@ func ensurePullsMaps(ps *pullsPageState) {
 	}
 }
 
+// pullDrafts is what is being written about one pull request.
+type pullDrafts struct {
+	Chat, Comment, Review *ui.Signal[string]
+	Event                 *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
+}
+
+// Drafts returns what is being written about the pull request prID.
+func (ps *pullsPageState) Drafts(prID string) *pullDrafts {
+	if ps.drafts == nil {
+		ps.drafts = make(map[string]*pullDrafts)
+	}
+	d := ps.drafts[prID]
+	if d == nil {
+		d = &pullDrafts{Chat: ui.NewSignal(""), Comment: ui.NewSignal(""), Review: ui.NewSignal(""), Event: ui.NewSignal(0)}
+		ps.drafts[prID] = d
+	}
+	return d
+}
+
+// commentPlace names the file and the line a comment is about.
+func commentPlace(cm protocol.PullComment) string {
+	switch {
+	case cm.Path == "":
+		return ""
+	case cm.Line > 0:
+		return fmt.Sprintf(" on %s:%d", cm.Path, cm.Line)
+	default:
+		return " on " + cm.Path
+	}
+}
+
+// clearSent empties a draft that was sent, unless more was written since.
+func clearSent(draft *ui.Signal[string], sent string) {
+	if strings.TrimSpace(draft.Peek()) == sent {
+		draft.Set("")
+	}
+}
+
+// sameRepo compares repository names as GitHub does. A project's identity may
+// have a host or "remote:" before the name.
+func sameRepo(name, identity string) bool {
+	name, identity = strings.ToLower(strings.TrimSpace(name)), strings.ToLower(strings.TrimSpace(identity))
+	identity = strings.TrimPrefix(identity, "remote:")
+	return name != "" && (identity == name || strings.HasSuffix(identity, "/"+name))
+}
+
+const pullRepoMissing = "The repository of this pull request isn't in Nova any more. Add its project again to work on it."
+
+// pullRepo returns the folder that gh works in for pr. gh goes by the folder,
+// so without the right one nothing may be asked or changed: ok is false, and
+// the user is told.
+func pullRepo(st *state.AppState, pr *protocol.PullRequest) (path string, ok bool) {
+	if path = repoPathForPull(st, pr); path == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		st.PushToast(state.ToastError, "Repository not found", pullRepoMissing)
+		return "", false
+	}
+	return path, true
+}
+
+// repoPathForPull is the folder of pr's repository, or "" if it isn't here.
+// The first project stands in only for a pull request that names neither a
+// repository nor a project.
 func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 	if st == nil {
 		return ""
@@ -203,7 +261,7 @@ func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 				if proj.ID == pr.ProjectID {
 					if pr.RepoFullName != "" {
 						for _, r := range proj.Repos {
-							if r.RepoFullName == pr.RepoFullName && r.LocalPath != "" {
+							if sameRepo(pr.RepoFullName, r.RepoFullName) && r.LocalPath != "" {
 								return r.LocalPath
 							}
 						}
@@ -217,30 +275,20 @@ func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 		if pr.RepoFullName != "" {
 			for _, proj := range st.Projects {
 				for _, r := range proj.Repos {
-					if r.RepoFullName == pr.RepoFullName && r.LocalPath != "" {
+					if sameRepo(pr.RepoFullName, r.RepoFullName) && r.LocalPath != "" {
 						return r.LocalPath
 					}
 				}
-				if proj.RepoIdentity == pr.RepoFullName && proj.RootPath != "" {
+				if sameRepo(pr.RepoFullName, proj.RepoIdentity) && proj.RootPath != "" {
 					return proj.RootPath
 				}
 			}
 		}
-	}
-	return defaultRepoPath(st)
-}
-
-// projectIDForRepoPath returns the project rooted at repoPath, or "".
-func projectIDForRepoPath(st *state.AppState, repoPath string) string {
-	if st == nil || repoPath == "" {
-		return ""
-	}
-	for _, proj := range st.Projects {
-		if proj.RootPath == repoPath {
-			return proj.ID
+		if pr.RepoFullName != "" || pr.ProjectID != "" {
+			return ""
 		}
 	}
-	return ""
+	return defaultRepoPath(st)
 }
 
 func defaultRepoPath(st *state.AppState) string {
@@ -277,13 +325,21 @@ func mergePullUpdate(dst *protocol.PullRequest, src protocol.PullRequest) {
 	*dst = src
 }
 
+// pullDetailMaxAge is how old the details of a pull request may be when it is
+// opened again. Reading them costs three runs of gh.
+const pullDetailMaxAge = 30 * time.Second
+
 func fetchPullDetailAndChecks(st *state.AppState, ps *pullsPageState, pr protocol.PullRequest, refresh bool) {
 	ensurePullsMaps(ps)
-	if !refresh && (ps.DetailFetched[pr.ID] || ps.DetailLoading[pr.ID]) {
+	if ps.DetailLoading[pr.ID] || (!refresh && ps.DetailFetched[pr.ID] && time.Since(ps.detailAt[pr.ID]) < pullDetailMaxAge) {
+		return
+	}
+	repoPath := repoPathForPull(st, &pr)
+	if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		ps.DetailFetched[pr.ID] = true // The list's own details stay.
 		return
 	}
 	ps.DetailLoading[pr.ID] = true
-	repoPath := repoPathForPull(st, &pr)
 	params := protocol.PRGetParams{
 		RepoPath: repoPath,
 		RepoFull: pr.RepoFullName,
@@ -298,19 +354,29 @@ func fetchPullDetailAndChecks(st *state.AppState, ps *pullsPageState, pr protoco
 	var commentsRes protocol.PRCommentsResult
 	var commentsOK bool
 	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodPRGet, params, &detail); err == nil && (detail.ID != "" || detail.Number > 0) {
+		getErr := st.Backend.Call(ctx, protocol.MethodPRGet, params, &detail)
+		if getErr == nil && (detail.ID != "" || detail.Number > 0) {
 			detailOK = true
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodPRChecks, params, &checksRes); err == nil {
 			checksOK = true
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodPRComments, params, &commentsRes); err == nil {
+		err := st.Backend.Call(ctx, protocol.MethodPRComments, params, &commentsRes)
+		if err == nil {
 			commentsOK = true
 		}
-		return nil
-	}, func(_ error) {
+		return cmp.Or(err, getErr)
+	}, func(err error) {
 		ps.DetailLoading[prID] = false
-		ps.DetailFetched[prID] = true
+		// What failed is asked again as the pull request is opened again.
+		ps.DetailFetched[prID] = err == nil
+		ps.detailProblem[prID] = ""
+		if err == nil {
+			ps.detailAt[prID] = time.Now()
+		} else {
+			ps.detailProblem[prID] = err.Error()
+		}
+		ps.commentsRev.Set(ps.commentsRev.Peek() + 1)
 		if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
 			if detailOK {
 				if detail.ID == "" {
@@ -350,10 +416,16 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 	if !refresh && (ps.DiffFetched[pr.ID] || ps.DiffLoading[pr.ID]) {
 		return
 	}
+	repoPath := repoPathForPull(st, &pr)
+	if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		ps.DiffFetched[pr.ID] = true
+		ps.DiffError[pr.ID] = pullRepoMissing
+		ps.diffRev.Set(ps.diffRev.Peek() + 1)
+		return
+	}
 	ps.DiffLoading[pr.ID] = true
 	ps.DiffError[pr.ID] = ""
 	ps.diffRev.Set(ps.diffRev.Peek() + 1)
-	repoPath := repoPathForPull(st, &pr)
 	params := protocol.PRGetParams{
 		RepoPath: repoPath,
 		RepoFull: pr.RepoFullName,
@@ -369,6 +441,9 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 		ps.DiffFetched[prID] = true
 		if err != nil {
 			ps.DiffError[prID] = err.Error()
+			if len(ps.DiffFiles[prID]) > 0 {
+				st.PushToast(state.ToastError, "The diff was not refreshed", err.Error())
+			}
 			ps.diffRev.Set(ps.diffRev.Peek() + 1)
 			return
 		}
@@ -382,6 +457,7 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 func (p *Pages) RenderPulls(st *state.AppState, route state.Route) ui.Element {
 	p.ensureMarkdownLinks(st)
 	pal := pagePalette(st)
+	p.forHub(st)
 	ps := &p.Pulls
 	ensurePullsMaps(ps)
 	ui.Watch(func() string {
@@ -408,25 +484,22 @@ func (p *Pages) RenderPulls(st *state.AppState, route state.Route) ui.Element {
 		}
 	})
 
-	// Fetch detail/checks when SelectedPullID changes.
-	ui.Watch(func() string {
+	// Fetch detail/checks when a pull request is opened, and again when the
+	// hub tells of a change.
+	type openPull struct {
+		id  string
+		rev state.TableRev
+	}
+	ui.Watch(func() openPull {
 		st.Track(state.DomainData)
 		sel := ps.SelectedPullID.Get()
-		if sel == "" {
-			return ""
+		if sel == "" || !slices.ContainsFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == sel }) {
+			return openPull{}
 		}
-		if idx := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == sel }); idx >= 0 {
-			return sel
-		}
-		return ""
-	}, func(sel, _ string) {
-		if sel == "" {
-			return
-		}
-		if idx := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == sel }); idx >= 0 {
-			if !ps.DetailFetched[sel] && !ps.DetailLoading[sel] {
-				fetchPullDetailAndChecks(st, ps, st.Pulls[idx], false)
-			}
+		return openPull{sel, st.TableRev(protocol.TablePullRequests, protocol.TablePullChecks, protocol.TablePullComments, protocol.TablePullReviews)}
+	}, func(cur, prev openPull) {
+		if idx := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == cur.id }); cur.id != "" && idx >= 0 {
+			fetchPullDetailAndChecks(st, ps, st.Pulls[idx], cur.id == prev.id)
 		}
 	})
 
@@ -453,8 +526,123 @@ func (p *Pages) RenderPulls(st *state.AppState, route state.Route) ui.Element {
 	return root
 }
 
+// pullsPerTime is how many projects are listed at once: each is a run of gh.
+const pullsPerTime = 3
+
+// pullProjects are the projects whose pull requests the hub can list: those
+// with a folder on its own machine.
+func pullProjects(st *state.AppState) []string {
+	var ids []string
+	for _, pr := range st.Projects {
+		if pr.RootPath != "" && !st.IsRemoteHost(pr.HostID) {
+			ids = append(ids, pr.ID)
+		}
+	}
+	return ids
+}
+
+// listPulls lists the pull requests of projects, a few at a time, and calls
+// done with those that failed.
+func listPulls(st *state.AppState, projects []string, now time.Time, refresh bool, done func(failed map[string]error)) {
+	started := time.Now()
+	failed := make(map[string]error)
+	left, queue := len(projects), projects
+	var next func()
+	next = func() {
+		if len(queue) == 0 {
+			return
+		}
+		id := queue[0]
+		queue = queue[1:]
+		finish := st.StartPullsSync(id)
+		var res protocol.PRListResult
+		runRPCWithTimeout(st, 30*time.Second, func(ctx context.Context) error {
+			var err error
+			res, err = st.Backend.ListPulls(ctx, protocol.PRListParams{ProjectID: id, Refresh: refresh})
+			return err
+		}, func(err error) {
+			if !finish(now.Add(time.Since(started)), res, err) {
+				return
+			}
+			if err != nil {
+				failed[id] = err
+			}
+			if left--; left == 0 && done != nil {
+				done(failed)
+			}
+			next()
+		})
+	}
+	for range min(pullsPerTime, len(projects)) {
+		next()
+	}
+}
+
+// loadMissingPulls lists the projects that have no list yet, or whose list
+// the hub has told of a change in.
+func loadMissingPulls(st *state.AppState, now time.Time) {
+	var due []string
+	for _, id := range pullProjects(st) {
+		sync := st.ProjectPullsSync(id)
+		if sync.Loading || now.Before(sync.RetryAt) || (!sync.FetchedAt.IsZero() && !sync.Stale) {
+			continue
+		}
+		due = append(due, id)
+	}
+	if len(due) > 0 {
+		listPulls(st, due, now, false, nil)
+	}
+}
+
+// refreshPulls lists every project again, with one message at the end.
+func refreshPulls(st *state.AppState, now time.Time) {
+	projects := pullProjects(st)
+	projects = slices.DeleteFunc(projects, func(id string) bool { return st.ProjectPullsSync(id).Loading })
+	if len(projects) == 0 {
+		return
+	}
+	listPulls(st, projects, now, true, func(failed map[string]error) {
+		if why := pullsListProblem(st, failed); why != "" {
+			st.PushToast(state.ToastError, "Some pull requests were not refreshed", why)
+			return
+		}
+		st.PushToast(state.ToastSuccess, "Pull requests synced", "Updated from gh CLI")
+	})
+}
+
+// pullsListProblem says which projects' lists failed and why. A project that
+// isn't on GitHub has none, which is no failure.
+func pullsListProblem(st *state.AppState, failed map[string]error) string {
+	var out []string
+	for _, pr := range st.Projects {
+		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") {
+			out = append(out, pr.Name+": "+err.Error())
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palette]) {
+	c := ui.Current()
 	ps := &p.Pulls
+	ui.Watch(func() uint64 {
+		return st.Track(state.DomainData)
+	}, func(_, _ uint64) {
+		loadMissingPulls(st, c.Now())
+	})
+	c.Post(func() { loadMissingPulls(st, c.Now()) })
+	listState := ui.NewMemo(func() pullsListState {
+		st.Track(state.DomainData)
+		var ls pullsListState
+		failed := make(map[string]error)
+		for _, id := range pullProjects(st) {
+			sync := st.ProjectPullsSync(id)
+			ls.loading = ls.loading || (sync.Loading && sync.FetchedAt.IsZero())
+			failed[id] = sync.Err
+		}
+		ls.problem = pullsListProblem(st, failed)
+		return ls
+	})
 	filtered := ui.NewMemoFunc(func() []protocol.PullRequest {
 		st.Track(state.DomainData)
 		return filterPulls(st.Pulls, ps)
@@ -464,22 +652,7 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 		toolbarGroup(func() {
 			pageSearch("pr-search", ps.Search, &ps.SearchEl, "Filter PRs by title, branch, repo...", 280)
 			ghostActionButton("pr-refresh", "arrow.clockwise", "Refresh", func() {
-				repoPath := defaultRepoPath(st)
-				var res protocol.PRListResult
-				runRPC(st, func(ctx context.Context) error {
-					var err error
-					res, err = st.Backend.ListPulls(ctx, protocol.PRListParams{RepoPath: repoPath, Refresh: true})
-					return err
-				}, func(err error) {
-					if err != nil {
-						st.PushToast(state.ToastInfo, "Pull requests refreshed", "Showing local cached pull requests")
-						return
-					}
-					// Only this repo's entries: Overview panes keep other projects' PRs here.
-					st.ReplaceRepoPulls(projectIDForRepoPath(st, repoPath), res.Pulls)
-					st.Touch(state.DomainData)
-					st.PushToast(state.ToastSuccess, "Pull requests synced", "Updated from gh CLI")
-				})
+				refreshPulls(st, c.Now())
 			})
 		})
 		pageAction("pr-new-btn", "plus", "New PR", func() bool {
@@ -518,10 +691,15 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 	})
 
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
-		ui.DynamicOn(func() bool {
+		type emptyKey struct {
+			hasAny bool
+			list   pullsListState
+		}
+		ui.DynamicOn(func() emptyKey {
 			st.Track(state.DomainData)
-			return len(st.Pulls) > 0
-		}, func(hasAny bool) {
+			return emptyKey{len(st.Pulls) > 0, listState.Get()}
+		}, func(k emptyKey) {
+			hasAny := k.hasAny
 			spec := theme.EmptyStateSpec{
 				Icon:  "arrow.triangle.pull",
 				Title: "No pull requests",
@@ -540,6 +718,12 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 				spec.Title = "No pull requests here"
 				spec.Body = "Nothing in this view matches. Try another tab or clear the filter."
 				spec.Hints = nil
+			}
+			switch {
+			case k.list.loading:
+				spec.Title, spec.Body, spec.Hints = "Loading pull requests…", "The gh CLI is asked about each project.", nil
+			case k.list.problem != "":
+				spec.Title, spec.Body, spec.Hints = "Couldn't load all pull requests", k.list.problem, nil
 			}
 			theme.EmptyStateWith(spec)
 		})
@@ -951,13 +1135,18 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						if pr == nil {
 							return
 						}
+						busy := ps.sending.has("pr-" + prID)
 						repoPath := repoPathForPull(st, pr)
+						if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+							theme.Small.Apply(ui.Text(pullRepoMissing)).Style(s.TextColor(cp.TextMuted))
+							return
+						}
 						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
 							if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
 								num := pr.Number
 								isDraft := pr.Draft
 								primaryActionButton("pr-ctrl-merge", "checkmark", "Squash & Merge", func() {
-									runRPC(st, func(ctx context.Context) error {
+									ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
 											RepoPath: repoPath,
 											Number:   num,
@@ -976,11 +1165,11 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 										}
 										st.PushToast(state.ToastSuccess, "Pull request merged", fmt.Sprintf("#%d merged", num))
 									})
-								})
+								}).Disabled(busy)
 								if isDraft {
 									subtleActionButton("pr-ctrl-ready", "checkmark", "Mark Ready for Review", false, func() {
 										var updated protocol.PullRequest
-										runRPC(st, func(ctx context.Context) error {
+										ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 												RepoPath: repoPath,
 												Number:   num,
@@ -1001,11 +1190,11 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 												st.Touch(state.DomainData)
 											}
 										})
-									})
+									}).Disabled(busy)
 								} else {
 									subtleActionButton("pr-ctrl-draft", "doc.text", "Convert to Draft", false, func() {
 										var updated protocol.PullRequest
-										runRPC(st, func(ctx context.Context) error {
+										ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 												RepoPath: repoPath,
 												Number:   num,
@@ -1026,11 +1215,11 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 												st.Touch(state.DomainData)
 											}
 										})
-									})
+									}).Disabled(busy)
 								}
 								subtleActionButton("pr-ctrl-close", "xmark", "Close PR", true, func() {
 									var updated protocol.PullRequest
-									runRPC(st, func(ctx context.Context) error {
+									ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 											RepoPath: repoPath,
 											Number:   num,
@@ -1050,12 +1239,12 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 											st.Touch(state.DomainData)
 										}
 									})
-								})
+								}).Disabled(busy)
 							} else if pr.State == protocol.PullStateClosed {
 								num := pr.Number
 								primaryActionButton("pr-ctrl-reopen", "arrow.clockwise", "Reopen PR", func() {
 									var updated protocol.PullRequest
-									runRPC(st, func(ctx context.Context) error {
+									ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 											RepoPath: repoPath,
 											Number:   num,
@@ -1075,7 +1264,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 											st.Touch(state.DomainData)
 										}
 									})
-								})
+								}).Disabled(busy)
 							} else {
 								theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: cp.Complete, Icon: "checkmark", Label: "Merged"})
 							}
@@ -1088,11 +1277,14 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 					ui.Dynamic(func() {
 						_ = ps.commentsRev.Get()
 						comments := ps.Comments[prID]
-						if len(comments) == 0 {
+						if why := ps.detailProblem[prID]; why != "" {
+							theme.Small.Apply(ui.Text("Couldn't load everything about this pull request: "+why)).Style(s.TextColor(func() s.Color { return pal.Get().DangerInk }), s.Width(s.Fill))
+						}
+						if len(comments) == 0 && ps.detailProblem[prID] == "" {
 							theme.Small.Apply(ui.Text("No comments yet.")).Style(s.TextColor(func() s.Color { return pal.Get().TextFaint }))
 						} else {
 							for _, cm := range comments {
-								commentCard("pr-cm-"+cm.ID, nonEmpty(cm.Author, "reviewer"), cm.CreatedAt, func() {
+								commentCard("pr-cm-"+cm.ID, nonEmpty(cm.Author, "reviewer")+commentPlace(cm), cm.CreatedAt, func() {
 									markdown.View(cm.Body, &p.MarkdownOpts).Key("pr-cm-md-" + cm.ID).Style(s.Width(s.Fill))
 								})
 							}
@@ -1104,12 +1296,12 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						prNum = prCur.Number
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						theme.Field(ps.CommentDraft, theme.FieldSpec{}).
+						theme.Field(ps.Drafts(prID).Comment, theme.FieldSpec{}).
 							Placeholder("Add a comment on #" + fmt.Sprintf("%d", prNum) + "...").
 							Key("pr-cm-draft").
 							Style(s.Grow(1))
 						subtleActionButton("pr-cm-post", "checkmark", "Comment", false, func() {
-							body := strings.TrimSpace(ps.CommentDraft.Peek())
+							body := strings.TrimSpace(ps.Drafts(prID).Comment.Peek())
 							if body == "" {
 								return
 							}
@@ -1118,9 +1310,12 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								return
 							}
 							num := cur.Number
-							rp := repoPathForPull(st, cur)
+							rp, ok := pullRepo(st, cur)
+							if !ok {
+								return
+							}
 							var created protocol.PullComment
-							runRPC(st, func(ctx context.Context) error {
+							ps.sending.run(st, "comment-"+prID, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 									RepoPath: rp,
 									Number:   num,
@@ -1142,10 +1337,10 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								}
 								ps.Comments[prID] = append(ps.Comments[prID], created)
 								ps.commentsRev.Set(ps.commentsRev.Peek() + 1)
-								ps.CommentDraft.Set("")
+								clearSent(ps.Drafts(prID).Comment, body)
 								st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("#%d", num))
 							})
-						})
+						}).Disabled(ps.sending.has("comment-" + prID))
 					})
 				})
 			})
@@ -1318,21 +1513,9 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 										fl := ps.DiffFiles[prID]
 										return idx < len(fl) && fl[idx].Viewed
 									}, func() {
-										fl := ps.DiffFiles[prID]
-										if idx >= len(fl) {
-											return
+										if fl := ps.DiffFiles[prID]; idx < len(fl) {
+											togglePullFileViewed(st, ps, prID, fl[idx].Path)
 										}
-										fl[idx].Viewed = !fl[idx].Viewed
-										viewed := fl[idx].Viewed
-										path := fl[idx].Path
-										ps.diffRev.Set(ps.diffRev.Peek() + 1)
-										runRPC(st, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{
-												PullID: prID,
-												Path:   path,
-												Viewed: viewed,
-											}, nil)
-										}, nil)
 									}, pal)
 									selBtn := ui.ButtonBase().Key(fmt.Sprintf("pr-df-sel-%d", idx)).
 										Style(s.Grow(1), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space6), s.Cursor(s.CursorPointer)).
@@ -1379,22 +1562,9 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							cur, _, _ := currentFile()
 							return cur.Viewed
 						}, func() {
-							fl := ps.DiffFiles[prID]
-							idx := ps.SelectedFileIdx.Peek()
-							if idx < 0 || idx >= len(fl) {
-								return
+							if cur, _, _ := currentFile(); cur.Path != "" {
+								togglePullFileViewed(st, ps, prID, cur.Path)
 							}
-							fl[idx].Viewed = !fl[idx].Viewed
-							viewed := fl[idx].Viewed
-							path := fl[idx].Path
-							ps.diffRev.Set(ps.diffRev.Peek() + 1)
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{
-									PullID: prID,
-									Path:   path,
-									Viewed: viewed,
-								}, nil)
-							}, nil)
 						}, pal)
 						theme.Small.Apply(ui.Text("Viewed")).Style(s.TextColor(s.Palette.TextMuted))
 					})
@@ -1432,10 +1602,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							d.New.SetLanguage(lang)
 						}
 						if cur.Patch != "" {
-							parsed, err := editor.ParsePatch(cur.Patch)
+							parsed, err := diffpatch.Parse(cur.Patch)
 							if err != nil || len(parsed) == 0 {
 								wrapped := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", cur.Path, cur.Path, cur.Patch)
-								parsed, err = editor.ParsePatch(wrapped)
+								parsed, err = diffpatch.Parse(wrapped)
 							}
 							if err == nil && len(parsed) > 0 {
 								if cur.OldContent != "" || cur.NewContent != "" {
@@ -1461,10 +1631,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 				ui.Column().Key("pr-review-composer").Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						theme.Caption.Apply(ui.Text("Review & Comment")).Style(s.TextColor(s.Palette.TextMuted))
-						theme.Segmented(ps.ReviewEvent, "Comment", "Approve", "Request Changes").Key("pr-rev-event").Label("Review action")
+						theme.Segmented(ps.Drafts(prID).Event, "Comment", "Approve", "Request Changes").Key("pr-rev-event").Label("Review action")
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						theme.Field(ps.ReviewDraft, theme.FieldSpec{}).
+						theme.Field(ps.Drafts(prID).Review, theme.FieldSpec{}).
 							Placeholder(func() string {
 								cur, _, _ := currentFile()
 								return "Leave a review comment on " + cur.Path + "..."
@@ -1472,9 +1642,9 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							Key("pr-rev-draft").
 							Style(s.Grow(1))
 						primaryActionButton("pr-rev-submit", "checkmark", "Submit Review", func() {
-							body := strings.TrimSpace(ps.ReviewDraft.Peek())
+							body := strings.TrimSpace(ps.Drafts(prID).Review.Peek())
 							events := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}
-							ev := events[ps.ReviewEvent.Peek()]
+							ev := events[ps.Drafts(prID).Event.Peek()]
 							if body == "" && ev == "COMMENT" {
 								return
 							}
@@ -1483,7 +1653,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								return
 							}
 							num := curPR.Number
-							rp := repoPathForPull(st, curPR)
+							rp, ok := pullRepo(st, curPR)
+							if !ok {
+								return
+							}
 							files := ps.DiffFiles[prID]
 							idx := ps.SelectedFileIdx.Peek()
 							filePath := ""
@@ -1492,7 +1665,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							}
 							if ev == "COMMENT" {
 								var created protocol.PullComment
-								runRPC(st, func(ctx context.Context) error {
+								ps.sending.run(st, "review-"+prID, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 										RepoPath: rp,
 										Number:   num,
@@ -1516,13 +1689,13 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 									}
 									ps.Comments[prID] = append(ps.Comments[prID], created)
 									ps.commentsRev.Set(ps.commentsRev.Peek() + 1)
-									ps.ReviewDraft.Set("")
+									clearSent(ps.Drafts(prID).Review, body)
 									st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("%s on #%d", filePath, num))
 								})
 								return
 							}
 							var rev protocol.PullReview
-							runRPC(st, func(ctx context.Context) error {
+							ps.sending.run(st, "review-"+prID, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
 									RepoPath: rp,
 									Number:   num,
@@ -1538,14 +1711,46 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 									st.Pulls[idx].Reviews = append(st.Pulls[idx].Reviews, rev)
 									st.Touch(state.DomainData)
 								}
-								ps.ReviewDraft.Set("")
+								clearSent(ps.Drafts(prID).Review, body)
+								ps.Drafts(prID).Event.Set(0)
 								st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, num))
 							})
-						})
+						}).Disabled(ps.sending.has("review-" + prID))
 					})
 				})
 			})
 		})
+	})
+}
+
+// togglePullFileViewed marks a file as viewed or not, and back if the hub
+// refuses.
+func togglePullFileViewed(st *state.AppState, ps *pullsPageState, prID, path string) {
+	find := func() *protocol.PullDiffFile {
+		files := ps.DiffFiles[prID]
+		if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == path }); i >= 0 {
+			return &files[i]
+		}
+		return nil
+	}
+	file := find()
+	if file == nil {
+		return
+	}
+	viewed := !file.Viewed
+	file.Viewed = viewed
+	ps.diffRev.Set(ps.diffRev.Peek() + 1)
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{PullID: prID, Path: path, Viewed: viewed}, nil)
+	}, func(err error) {
+		if err == nil {
+			return
+		}
+		if file := find(); file != nil {
+			back(&file.Viewed, viewed, !viewed)
+			ps.diffRev.Set(ps.diffRev.Peek() + 1)
+		}
+		st.PushToast(state.ToastError, "File not marked", err.Error())
 	})
 }
 
@@ -1595,7 +1800,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				})
 			})
 
-			ui.TextArea(ps.ChatPromptDraft).
+			ui.TextArea(ps.Drafts(prID).Chat).
 				Placeholder("Ask Nova to review diffs, explain changes, or fix failing checks...").
 				Key("pr-nova-prompt").
 				Style(s.Width(s.Fill), s.Height(110))
@@ -1605,7 +1810,8 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				if cur == nil {
 					return
 				}
-				prompt := strings.TrimSpace(ps.ChatPromptDraft.Peek())
+				written := strings.TrimSpace(ps.Drafts(prID).Chat.Peek())
+				prompt := written
 				if prompt == "" {
 					prompt = fmt.Sprintf("Review PR #%d: %s", cur.Number, cur.Title)
 				}
@@ -1613,7 +1819,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				title := fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title)
 				baseBranch := cur.BaseBranch
 				var created protocol.Thread
-				runRPC(st, func(ctx context.Context) error {
+				ps.sending.run(st, "thread-"+prID, func(ctx context.Context) error {
 					var err error
 					created, err = st.Backend.CreateThread(ctx, protocol.ThreadCreateParams{
 						ProjectID:     projID,
@@ -1632,18 +1838,54 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 						return
 					}
 					st.UpsertThread(created)
-					if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+					if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 && st.Pulls[idx].LinkedThreadID == "" {
+						// A thread that made the pull request stays its own.
 						st.Pulls[idx].LinkedThreadID = created.ID
 						st.Touch(state.DomainData)
 					}
-					ps.ChatPromptDraft.Set("")
+					clearSent(ps.Drafts(prID).Chat, written)
 					st.OpenOrFocusThread(created.ID)
 				})
-			})
+			}).Disabled(ps.sending.has("thread-" + prID))
 		})
 }
 
+// noPullsFrom says why no pull request can be opened from a project, or "".
+func noPullsFrom(st *state.AppState, pr protocol.Project) string {
+	switch {
+	case st.IsRemoteHost(pr.HostID):
+		return "on another machine"
+	case pr.RootPath == "":
+		return "has no folder"
+	}
+	return ""
+}
+
+// chooseNewPullProject takes the base branch of a project, but not over one
+// that was typed.
+func (ps *pullsPageState) chooseNewPullProject(st *state.AppState, id string) {
+	ps.NewProject.Set(id)
+	base := "main"
+	if i := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id }); i >= 0 {
+		base = nonEmpty(st.Projects[i].DefaultBranch, base)
+	}
+	if cur := strings.TrimSpace(ps.NewBase.Peek()); cur == "" || cur == nonEmpty(ps.autoBase, "main") {
+		ps.NewBase.Set(base)
+	}
+	ps.autoBase = base
+}
+
 func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme.Palette]) {
+	can := func(pr protocol.Project) bool { return noPullsFrom(st, pr) == "" }
+	projectOfNew(st, ps.NewModalOpen, func() {
+		beside := ""
+		for _, pr := range st.Pulls {
+			if pr.ID == ps.SelectedPullID.Peek() {
+				beside = pr.ProjectID
+			}
+		}
+		ps.chooseNewPullProject(st, likelyProject(st, can, beside, ps.NewProject.Peek()))
+	})
 	ui.DialogBase(ps.NewModalOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(func() s.Color { return pal.Get().Scrim }), s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space24))
 		theme.ModalSurface(panel, theme.Palette{}).
@@ -1656,6 +1898,9 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 			)
 
 		theme.Heading.Apply(ui.Text("New Pull Request")).Style(s.TextColor(s.Palette.Text))
+		renderProjectChoice(st, "new-pr-project", ps.NewProject, func(pr protocol.Project) string { return noPullsFrom(st, pr) }, "", func(id string) {
+			ps.chooseNewPullProject(st, id)
+		}, pal)
 		theme.Field(ps.NewTitle, theme.FieldSpec{}).
 			Placeholder("Pull request title...").
 			Key("new-pr-title").
@@ -1685,7 +1930,16 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 				if title == "" {
 					return
 				}
-				repoPath := defaultRepoPath(st)
+				projectID, repoPath := ps.NewProject.Peek(), ""
+				for _, pr := range st.Projects {
+					if pr.ID == projectID && can(pr) {
+						repoPath = pr.RootPath
+					}
+				}
+				if repoPath == "" {
+					st.PushToast(state.ToastWarning, "Choose a project", "A pull request is opened from a project's folder on this hub's machine.")
+					return
+				}
 				params := protocol.PRCreateParams{
 					RepoPath:   repoPath,
 					Title:      title,
@@ -1697,7 +1951,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 				var created protocol.PullRequest
 				var refreshed protocol.PRListResult
 				var refreshedOK bool
-				runRPC(st, func(ctx context.Context) error {
+				ps.sending.run(st, "create", func(ctx context.Context) error {
 					if err := st.Backend.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 						return err
 					}
@@ -1712,7 +1966,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 						return
 					}
 					if refreshedOK && len(refreshed.Pulls) > 0 {
-						st.ReplaceRepoPulls(projectIDForRepoPath(st, repoPath), refreshed.Pulls)
+						st.ReplaceRepoPulls(projectID, refreshed.Pulls)
 					}
 					if created.ID != "" {
 						if !slices.ContainsFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == created.ID }) {
@@ -1726,9 +1980,15 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 					st.Touch(state.DomainData)
 					st.PushToast(state.ToastSuccess, "Pull request created", nonEmpty(created.ID, title))
 				})
-			})
+			}).Disabled(ps.sending.has("create"))
 		})
 	})
+}
+
+// pullsListState is how the lists behind the page stand.
+type pullsListState struct {
+	loading bool
+	problem string
 }
 
 type pullCounts struct {

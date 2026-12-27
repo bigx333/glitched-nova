@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -441,7 +440,7 @@ func (m *MobileHubManager) AddAndConnectHub(ctx context.Context, params state.Hu
 
 	if existing := m.findSavedRemoteLocked(prof.HostID, httpBase); existing != nil {
 		prof.ID = existing.ID
-		if prof.Name == "" {
+		if strings.TrimSpace(params.Name) == "" && existing.Name != "" {
 			prof.Name = existing.Name
 		}
 	}
@@ -852,9 +851,9 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	if err := cli.Connect(ctx); err != nil {
 		connCancel()
 		_ = cli.Close()
-		if ctx.Err() != nil {
+		if parentCtx.Err() != nil {
 			m.clearSwitchingOnUI()
-			return ctx.Err()
+			return parentCtx.Err()
 		}
 		m.markDisconnectedOnUI(err, views, activeID)
 		return err
@@ -892,15 +891,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	}
 
 	if m.backend != nil && m.state != nil {
-		if err := m.backend.Hydrate(ctx, m.state); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
-			log.Printf("nova mobile: hub hydrate warning (%s): %v", target.ID, err)
-		}
-		go func() {
-			defer close(streamDone)
-			if err := m.backend.RunEventStream(connCtx, m.state, m.state.Sound); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
-				log.Printf("nova mobile: event stream stopped (%s): %v", target.ID, err)
-			}
-		}()
+		m.backend.startSession(ctx, connCtx, m.state, target.ID, streamDone)
 	} else {
 		close(streamDone)
 	}

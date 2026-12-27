@@ -12,6 +12,7 @@ import (
 )
 
 func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv := startTestServer(t)
 	reg := srv.Engine().Registry()
@@ -103,7 +104,12 @@ func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
 
 func limitResumeFixture(t *testing.T, autoResume *bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
 	t.Helper()
-	t.Cleanup(server.SetLimitResumeTimingForTest(10*time.Millisecond, 50*time.Millisecond))
+	return limitResumeFixtureAfter(t, 10*time.Millisecond, autoResume, runErr)
+}
+
+func limitResumeFixtureAfter(t *testing.T, settle time.Duration, autoResume *bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
+	t.Helper()
+	t.Cleanup(server.SetLimitResumeTimingForTest(settle, 50*time.Millisecond))
 	ctx := context.Background()
 	mock := provider.NewMockAdapter(
 		provider.MockTurnScript{Error: runErr},
@@ -157,6 +163,15 @@ func TestServer_AutoResumeAfterLimitResets(t *testing.T) {
 		texts := sent()
 		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
 	}, "thread was not resumed after the limit reset")
+}
+
+// The machine can sleep through the limit's end before anything is planned.
+func TestServer_AutoResumeAfterALimitThatEndedMeanwhile(t *testing.T) {
+	_, sent, _ := limitResumeFixtureAfter(t, 600*time.Millisecond, nil, limitHitError)
+	waitFor(t, func() bool {
+		texts := sent()
+		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
+	}, "thread was not resumed though its limit is over")
 }
 
 func TestServer_AutoResumeCanBeDisabled(t *testing.T) {

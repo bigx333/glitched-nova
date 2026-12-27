@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,7 +16,11 @@ import (
 
 // takeoverUIState stores ephemeral user input state for pending RuntimeRequest cards.
 type takeoverUIState struct {
-	ActiveIndex *ui.Signal[int]
+	// The card that shows is kept by its request's ID, and by its place for
+	// when that request is gone. Turned counts the turns to another one.
+	shownID string
+	shownAt int
+	Turned  *ui.Signal[int]
 
 	// Minimized collapses the stack to a one-line bar. It lives as long as
 	// the stack element does, so it resets once no request is pending.
@@ -37,13 +40,33 @@ type takeoverUIState struct {
 	OtherInput ui.Element
 }
 
-// activeTakeover is the index of the card the stack shows of n pending
-// requests, idx as chosen.
-func activeTakeover(idx, n int) int {
-	if idx < 0 || idx >= n {
-		return 0
+// active is the index of the card the stack shows of pending: the one that
+// shows already, wherever it stands now, and the one in its place once it
+// is gone.
+func (ts *takeoverUIState) active(pending []protocol.RuntimeRequest) int {
+	if i := slices.IndexFunc(pending, func(r protocol.RuntimeRequest) bool { return r.ID == ts.shownID }); i >= 0 {
+		return i
 	}
-	return idx
+	if ts.shownAt < len(pending) {
+		return ts.shownAt
+	}
+	return 0
+}
+
+// show turns the stack to the request with the given ID.
+func (ts *takeoverUIState) show(id string) {
+	ts.shownID = id
+	ts.Turned.Set(ts.Turned.Peek() + 1)
+}
+
+// step turns the stack to the request by places after the one with the
+// given ID, around the ends.
+func (ts *takeoverUIState) step(pending []protocol.RuntimeRequest, id string, by int) {
+	n := len(pending)
+	i := slices.IndexFunc(pending, func(r protocol.RuntimeRequest) bool { return r.ID == id })
+	if n > 0 {
+		ts.show(pending[((i+by)%n+n)%n].ID)
+	}
 }
 
 // showsPermission reports whether the stack shows a permission card of
@@ -54,16 +77,17 @@ func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bo
 	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
 		return false
 	}
-	switch pending[activeTakeover(ts.ActiveIndex.Peek(), len(pending))].Kind {
+	shown := pending[ts.active(pending)]
+	switch shown.Kind {
 	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
 		return false
 	}
-	return true
+	return shown.ToolName != protocol.ToolCrossThreadSend
 }
 
 func newTakeoverUIState() *takeoverUIState {
 	return &takeoverUIState{
-		ActiveIndex:     ui.NewSignal(0),
+		Turned:          ui.NewSignal(0),
 		Minimized:       ui.NewSignal(false),
 		ClarifyStep:     make(map[string]*ui.Signal[int]),
 		ClarifySelected: make(map[string]map[string]*ui.Signal[[]string]),
@@ -185,15 +209,6 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		container := ui.Column().Key("takeover-stack-"+threadID).
 			Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
 
-		ui.Watch(func() int {
-			return len(pendingFn())
-		}, func(n, _ int) {
-			idx := ts.ActiveIndex.Peek()
-			if idx >= n || idx < 0 {
-				ts.ActiveIndex.Set(0)
-			}
-		})
-
 		type takeoverViewKey struct {
 			minimized bool
 			reqID     string
@@ -207,7 +222,8 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				if len(pending) == 0 {
 					return takeoverViewKey{}
 				}
-				idx := activeTakeover(ts.ActiveIndex.Get(), len(pending))
+				_ = ts.Turned.Get()
+				idx := ts.active(pending)
 				req := pending[idx]
 				return takeoverViewKey{
 					minimized: ts.Minimized.Get(),
@@ -223,6 +239,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				}
 				idx := min(max(k.idx, 0), len(pending)-1)
 				activeReq := pending[idx]
+				ts.shownID, ts.shownAt = activeReq.ID, idx
 
 				if k.minimized {
 					renderTakeoverBar(ts, threadID, activeReq, idx, len(pending))
@@ -243,7 +260,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 								pill := theme.ButtonFrame("tk-tab-"+r.ID, theme.ButtonGhost, theme.SizeCompact, reqIdx == idx).
 									Label(label)
 								pill.OnClick(func() {
-									ts.ActiveIndex.Set(reqIdx)
+									ts.show(r.ID)
 								})
 								pill.Children(func() {
 									ui.Text(label).Style(s.SingleLine(true))
@@ -348,6 +365,22 @@ func takeoverCard(key string, body func()) ui.Element {
 			Style(s.Grow(1), s.MinWidth(0), s.Padding(theme.Space12, theme.Space16, theme.Space12, theme.Space12+theme.Space2), s.Gap(theme.Space8)).
 			Children(body)
 	})
+}
+
+// takeoverBody holds what a card says between its title and its buttons. It
+// scrolls once it is higher than the window has room for, so the buttons stay
+// in view.
+func takeoverBody(st *state.AppState, threadID, key string, body func()) {
+	size := ui.Current().Size()
+	ui.ScrollView().Key(key).
+		Style(s.Width(s.Fill), s.Gap(theme.Space8), s.MaxHeight(func() s.Length {
+			st.Track(state.DomainMessages)
+			// Below the tabs and the header, and above the composer, with
+			// a line of the chat; each queued message takes a row.
+			room := size.Get().Height - 420 - 32*float32(min(len(st.QueuedMessages[threadID]), 3))
+			return s.Px(min(max(room, 80), 460))
+		})).
+		Children(body)
 }
 
 func takeoverMinimizeButton(ts *takeoverUIState, reqID string) {
@@ -497,7 +530,7 @@ func renderClarifyTakeover(
 				if step > 0 {
 					stepSig.Set(step - 1)
 				} else if pendingCount > 1 {
-					ts.ActiveIndex.Set((pendingIdx - 1 + pendingCount) % pendingCount)
+					ts.step(st.PendingRequestsFor(threadID), req.ID, -1)
 				} else {
 					stepSig.Set(len(questions) - 1)
 				}
@@ -506,7 +539,7 @@ func renderClarifyTakeover(
 				if step < len(questions)-1 {
 					stepSig.Set(step + 1)
 				} else if pendingCount > 1 {
-					ts.ActiveIndex.Set((pendingIdx + 1) % pendingCount)
+					ts.step(st.PendingRequestsFor(threadID), req.ID, 1)
 				} else {
 					stepSig.Set(0)
 				}
@@ -515,10 +548,10 @@ func renderClarifyTakeover(
 			counterIdx = pendingIdx + 1
 			counterTotal = pendingCount
 			onPrev = func() {
-				ts.ActiveIndex.Set((pendingIdx - 1 + pendingCount) % pendingCount)
+				ts.step(st.PendingRequestsFor(threadID), req.ID, -1)
 			}
 			onNext = func() {
-				ts.ActiveIndex.Set((pendingIdx + 1) % pendingCount)
+				ts.step(st.PendingRequestsFor(threadID), req.ID, 1)
 			}
 		}
 
@@ -662,87 +695,89 @@ func renderClarifyTakeover(
 					})
 				})
 
-			// 2. Title and its age.
-			ui.Column().Key("clarify-title-blk-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-				theme.Label(theme.Title, cardTitle, p.Text)
-				theme.Label(theme.Small, relTime, p.TextMuted).Style(s.SingleLine(true))
-			})
-
-			// 3. Context: the description and a distinct question prompt.
-			desc := strings.TrimSpace(req.Description)
-			prompt := strings.TrimSpace(q.Prompt)
-			if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
-				ui.Column().Key("clarify-body-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-					if desc != "" && desc != cardTitle {
-						theme.Label(theme.Body, desc, p.TextSecondary)
-					}
-					if prompt != "" && prompt != cardTitle && prompt != desc {
-						theme.Label(theme.BodyStrong, prompt, p.Text)
-					}
-					if q.MultiSelect {
-						theme.Label(theme.Small, "Select one or more options", p.TextMuted)
-					}
+			takeoverBody(st, threadID, "clarify-scroll-"+req.ID, func() {
+				// 2. Title and its age.
+				ui.Column().Key("clarify-title-blk-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+					theme.Label(theme.Title, cardTitle, p.Text)
+					theme.Label(theme.Small, relTime, p.TextMuted).Style(s.SingleLine(true))
 				})
-			}
 
-			// 4. Lettered options (A, B, C, ...) and the Other row.
-			ui.Column().Key("clarify-opts-"+req.ID+"-"+q.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-				for i, opt := range q.Options {
-					o := opt
-					optID := o.ID
-					if optID == "" {
-						optID = o.Label
-					}
-					optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, i), o.Label, string(rune('A'+i%26)),
-						func() bool { return slices.Contains(selSig.Get(), optID) },
-						func() { toggleOption(optID) },
-						func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
-								theme.Label(theme.BodyStrong, o.Label, p.Text)
-								if o.Recommended {
-									theme.Label(theme.Small, "· Recommended", p.TextMuted).Style(s.SingleLine(true))
+				// 3. Context: the description and a distinct question prompt.
+				desc := strings.TrimSpace(req.Description)
+				prompt := strings.TrimSpace(q.Prompt)
+				if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
+					ui.Column().Key("clarify-body-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+						if desc != "" && desc != cardTitle {
+							theme.Label(theme.Body, desc, p.TextSecondary)
+						}
+						if prompt != "" && prompt != cardTitle && prompt != desc {
+							theme.Label(theme.BodyStrong, prompt, p.Text)
+						}
+						if q.MultiSelect {
+							theme.Label(theme.Small, "Select one or more options", p.TextMuted)
+						}
+					})
+				}
+
+				// 4. Lettered options (A, B, C, ...) and the Other row.
+				ui.Column().Key("clarify-opts-"+req.ID+"-"+q.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+					for i, opt := range q.Options {
+						o := opt
+						optID := o.ID
+						if optID == "" {
+							optID = o.Label
+						}
+						optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, i), o.Label, string(rune('A'+i%26)),
+							func() bool { return slices.Contains(selSig.Get(), optID) },
+							func() { toggleOption(optID) },
+							func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
+									theme.Label(theme.BodyStrong, o.Label, p.Text)
+									if o.Recommended {
+										theme.Label(theme.Small, "· Recommended", p.TextMuted).Style(s.SingleLine(true))
+									}
+								})
+								if o.Description != "" {
+									theme.Label(theme.Small, o.Description, p.TextSecondary)
 								}
 							})
-							if o.Description != "" {
-								theme.Label(theme.Small, o.Description, p.TextSecondary)
-							}
+					}
+
+					if allowOther {
+						optionRow("clarify-other-opt-"+req.ID+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOtherFn, selectOther, func() {
+							theme.Label(theme.BodyStrong, "Other", p.Text)
 						})
-				}
 
-				if allowOther {
-					optionRow("clarify-other-opt-"+req.ID+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOtherFn, selectOther, func() {
-						theme.Label(theme.BodyStrong, "Other", p.Text)
-					})
-
-					ui.Show(useOtherFn, func() {
-						ui.Row().Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID).
-							Style(s.Width(s.Fill), s.Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2)).
-							Children(func() {
-								inp := ui.TextInput(otherSig).
-									Placeholder("Type a custom answer...").
-									OnSubmit(func() {
-										if strings.TrimSpace(otherSig.Peek()) != "" {
-											if step < len(questions)-1 {
-												stepSig.Set(step + 1)
-											} else {
-												confirmClarify()
+						ui.Show(useOtherFn, func() {
+							ui.Row().Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID).
+								Style(s.Width(s.Fill), s.Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2)).
+								Children(func() {
+									inp := ui.TextInput(otherSig).
+										Placeholder("Type a custom answer...").
+										OnSubmit(func() {
+											if strings.TrimSpace(otherSig.Peek()) != "" {
+												if step < len(questions)-1 {
+													stepSig.Set(step + 1)
+												} else {
+													confirmClarify()
+												}
 											}
-										}
-									})
-								inpEl := inp.Key("clarify-other-input-" + req.ID + "-" + q.ID).
-									Ref(&ts.OtherInput).
-									Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
-									Label("Type a custom answer...").
-									OnChange(func() {
-										if !q.MultiSelect && strings.TrimSpace(otherSig.Peek()) != "" {
-											selSig.Set(nil)
-										}
-									})
-								theme.Body.Apply(inpEl).Style(s.TextColor(p.Text))
-								theme.FieldFrame(inpEl, p, theme.SizeLarge)
-							})
-					})
-				}
+										})
+									inpEl := inp.Key("clarify-other-input-" + req.ID + "-" + q.ID).
+										Ref(&ts.OtherInput).
+										Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
+										Label("Type a custom answer...").
+										OnChange(func() {
+											if !q.MultiSelect && strings.TrimSpace(otherSig.Peek()) != "" {
+												selSig.Set(nil)
+											}
+										})
+									theme.Body.Apply(inpEl).Style(s.TextColor(p.Text))
+									theme.FieldFrame(inpEl, p, theme.SizeLarge)
+								})
+						})
+					}
+				})
 			})
 
 			// 5. Footer: Dismiss, then Next or Confirm as the one primary action.
@@ -815,10 +850,13 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		})
 	}
 
+	// A message to another thread is allowed that once, and by its button only:
+	// a key could allow a long text that nobody has read.
+	send := req.ToolName == protocol.ToolCrossThreadSend
 	takeoverCard("perm-card-"+req.ID, func() {
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
-		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
+		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
 			ui.Shortcut(mods, key, allowNow)
 		}
 
@@ -827,34 +865,36 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			title = "Permission requested"
 		}
 		takeoverHeader(ts, req.ID, "shield", title, func() {
-			if req.ToolName != "" {
+			if req.ToolName != "" && !send {
 				theme.NeutralChip(req.ToolName)
 			}
 		})
 
-		if req.Description != "" {
-			theme.Label(theme.Body, req.Description, p.TextSecondary)
-		}
+		takeoverBody(st, threadID, "perm-scroll-"+req.ID, func() {
+			if req.Description != "" {
+				theme.Label(theme.Body, req.Description, p.TextSecondary)
+			}
 
-		// The command or target in a mono well.
-		if req.Command != "" || req.TargetPath != "" {
-			ui.Column().Key("perm-cmd-"+req.ID).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(theme.Space8, theme.Space12),
-					s.Gap(theme.Space4),
-					s.Radius(theme.ControlRadius),
-					s.Background(func() s.Color { return theme.Current().CodeBg }),
-				).
-				Children(func() {
-					if req.Command != "" {
-						theme.Label(theme.Mono, "$ "+req.Command, p.Text)
-					}
-					if req.TargetPath != "" {
-						theme.Label(theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
-					}
-				})
-		}
+			// The command or target in a mono well.
+			if req.Command != "" || req.TargetPath != "" {
+				ui.Column().Key("perm-cmd-"+req.ID).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(theme.Space8, theme.Space12),
+						s.Gap(theme.Space4),
+						s.Radius(theme.ControlRadius),
+						s.Background(func() s.Color { return theme.Current().CodeBg }),
+					).
+					Children(func() {
+						if req.Command != "" {
+							theme.Label(theme.Mono, "$ "+req.Command, p.Text)
+						}
+						if req.TargetPath != "" {
+							theme.Label(theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
+						}
+					})
+			}
+		})
 
 		// Deny and Later on the start; Always allow and Allow (Cmd+Enter) on the end.
 		ui.Row().Key("perm-actions-"+req.ID).
@@ -867,6 +907,11 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						OnClick(deferLater)
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					if send {
+						theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow"}).
+							OnClick(allowNow)
+						return
+					}
 					theme.Button("perm-always-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
 						OnClick(alwaysAllow)
 					theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).
@@ -899,7 +944,20 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	c := ui.Current()
 	p := ui.Untrack(theme.Current)
 
+	// missing says whether a required field still has no value. The daemon
+	// refuses such an answer, after the card has shown it as given.
+	missing := func() bool {
+		for _, f := range req.EnvFields {
+			if f.Required && strings.TrimSpace(ts.envValue(req.ID, f.Key, f.DefaultVal).Get()) == "" {
+				return true
+			}
+		}
+		return false
+	}
 	saveEnv := func(scope protocol.EnvVarScope) {
+		if ui.Untrack(missing) {
+			return
+		}
 		vals := make(map[string]string, len(req.EnvFields))
 		for _, f := range req.EnvFields {
 			vals[f.Key] = ts.envValue(req.ID, f.Key, f.DefaultVal).Peek()
@@ -920,88 +978,90 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			theme.NeutralChip(fmt.Sprintf("%d vars", len(req.EnvFields)))
 		})
 
-		if req.Description != "" {
-			theme.Label(theme.Body, req.Description, p.TextSecondary)
-		}
-		if req.EnvFile != "" {
-			ui.Row().Key("env-file-note-"+req.ID).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(theme.Space6, theme.Space8),
-					s.Radius(theme.ControlRadius),
-					s.Background(func() s.Color { return theme.Current().InfoSoft }),
-					s.Align(s.Center),
-					s.Gap(theme.Space6),
-				).
-				Children(func() {
-					theme.Icon("doc.text", 12, p.InfoInk)
-					theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
-				})
-		}
+		takeoverBody(st, threadID, "env-scroll-"+req.ID, func() {
+			if req.Description != "" {
+				theme.Label(theme.Body, req.Description, p.TextSecondary)
+			}
+			if req.EnvFile != "" {
+				ui.Row().Key("env-file-note-"+req.ID).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(theme.Space6, theme.Space8),
+						s.Radius(theme.ControlRadius),
+						s.Background(func() s.Color { return theme.Current().InfoSoft }),
+						s.Align(s.Center),
+						s.Gap(theme.Space6),
+					).
+					Children(func() {
+						theme.Icon("doc.text", 12, p.InfoInk)
+						theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
+					})
+			}
 
-		for _, field := range req.EnvFields {
-			f := field
-			valSig := ts.envValue(req.ID, f.Key, f.DefaultVal)
-			revealSig := ts.envReveal(req.ID, f.Key)
+			for _, field := range req.EnvFields {
+				f := field
+				valSig := ts.envValue(req.ID, f.Key, f.DefaultVal)
+				revealSig := ts.envReveal(req.ID, f.Key)
 
-			ui.Column().Key("env-field-"+req.ID+"-"+f.Key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-					label := f.Key
-					if f.Required {
-						label += " *"
-					}
-					theme.Label(theme.Mono, label, p.Text).Style(s.NoShrink(true))
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						desc := f.Description
-						if f.URL != "" {
-							desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
-							if desc == f.URL {
-								desc = ""
+				ui.Column().Key("env-field-"+req.ID+"-"+f.Key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+						label := f.Key
+						if f.Required {
+							label += " *"
+						}
+						theme.Label(theme.Mono, label, p.Text).Style(s.NoShrink(true))
+						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+							desc := f.Description
+							if f.URL != "" {
+								desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
+								if desc == f.URL {
+									desc = ""
+								}
 							}
+							if desc != "" {
+								theme.Label(theme.Small, desc, p.TextMuted)
+							}
+							if f.URL != "" {
+								urlTarget := f.URL
+								linkBtn := theme.ButtonFrame("env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
+									Label(urlTarget)
+								linkBtn.OnClick(func() {
+									c.OpenURL(urlTarget)
+								})
+								linkBtn.Children(func() {
+									theme.Label(theme.Small, urlTarget, p.TextLink).Style(s.SingleLine(true))
+									theme.Icon("arrow.up.right.square", 10, p.TextLink)
+								})
+							}
+						})
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+						inp := ui.TextInput(valSig).
+							Placeholder("Enter " + f.Key)
+						if f.Secret {
+							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						if desc != "" {
-							theme.Label(theme.Small, desc, p.TextMuted)
-						}
-						if f.URL != "" {
-							urlTarget := f.URL
-							linkBtn := theme.ButtonFrame("env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
-								Label(urlTarget)
-							linkBtn.OnClick(func() {
-								c.OpenURL(urlTarget)
-							})
-							linkBtn.Children(func() {
-								theme.Label(theme.Small, urlTarget, p.TextLink).Style(s.SingleLine(true))
-								theme.Icon("arrow.up.right.square", 10, p.TextLink)
-							})
+						inpEl := inp.Key("env-in-" + req.ID + "-" + f.Key).
+							Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
+
+						theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
+						theme.FieldFrame(inpEl, p, theme.SizeDefault)
+						if f.Secret {
+							theme.Button("env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
+								Label(func() string {
+									if revealSig.Get() {
+										return "Hide"
+									}
+									return "Show"
+								}).
+								OnClick(func() {
+									revealSig.Set(!revealSig.Peek())
+								})
 						}
 					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					inp := ui.TextInput(valSig).
-						Placeholder("Enter " + f.Key)
-					if f.Secret {
-						inp.Password(func() bool { return !revealSig.Get() })
-					}
-					inpEl := inp.Key("env-in-" + req.ID + "-" + f.Key).
-						Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
-
-					theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
-					theme.FieldFrame(inpEl, p, theme.SizeDefault)
-					if f.Secret {
-						theme.Button("env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
-							Label(func() string {
-								if revealSig.Get() {
-									return "Hide"
-								}
-								return "Show"
-							}).
-							OnClick(func() {
-								revealSig.Set(!revealSig.Peek())
-							})
-					}
-				})
-			})
-		}
+			}
+		})
 
 		ui.Row().Key("env-actions-"+req.ID).
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
@@ -1014,8 +1074,10 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					theme.Button("env-save-project-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).
+						Disabled(missing).
 						OnClick(func() { saveEnv(protocol.EnvScopeProject) })
 					theme.Button("env-save-thread-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).
+						Disabled(missing).
 						OnClick(func() { saveEnv(protocol.EnvScopeThread) })
 				})
 			})
@@ -1031,42 +1093,13 @@ func resolveRuntimeRequest(
 	if st == nil {
 		return
 	}
-	now := time.Now()
-	reqs := st.ActiveRequests[threadID]
-	for i := range reqs {
-		if reqs[i].ID == reqID {
-			reqs[i].Status = newStatus
-			resCopy := res
-			resCopy.EnvValues = nil
-			reqs[i].Resolution = &resCopy
-			reqs[i].ResolvedAt = &now
-			break
-		}
-	}
-	st.ActiveRequests[threadID] = reqs
-	st.NoteRequestsChanged(threadID)
-
-	hasPending := len(st.PendingRequestsFor(threadID)) > 0
-	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-		th.NeedsAttention = hasPending
-		if !hasPending {
-			th.AttentionReason = ""
-			if th.Status == protocol.ThreadStatusWaiting {
-				if newStatus == protocol.RequestStatusDismissed && th.ActiveRunID == "" {
-					th.Status = protocol.ThreadStatusIdle
-				} else {
-					th.Status = protocol.ThreadStatusWorking
-				}
-			}
+	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
+	}, func(err error) {
+		if err != nil {
+			takeBack()
+			st.TellAnswerLost()
 		}
 	})
-	st.Touch(state.DomainData, state.DomainThreads)
-
-	params := protocol.RequestResolveParams{
-		ID:         reqID,
-		Resolution: res,
-	}
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, params)
-	}, nil)
 }

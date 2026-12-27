@@ -202,6 +202,7 @@ const (
 	MethodGitCommit      = "git.commit"
 	MethodGitPush        = "git.push"
 	MethodGitLog         = "git.log"
+	MethodGitRevert      = "git.revertChange"
 
 	// fs.*
 	MethodFSList   = "fs.list"
@@ -684,6 +685,7 @@ type ThreadCreateParams struct {
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
+	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title, whose worktree is used again.
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
@@ -852,6 +854,17 @@ type MessageSendParams struct {
 	Effort         ReasoningEffort `json:"effort,omitempty"`
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	// MayAskUser says that the agent will wait for the user's answer on a card
+	// if it may not send this by itself. The refusal's details are a
+	// SendNeedsUser then.
+	MayAskUser bool `json:"mayAskUser,omitempty"`
+}
+
+// SendNeedsUser is in the details of a refused message.send for which the user
+// is asked now.
+type SendNeedsUser struct {
+	RequestID string `json:"requestId"`
+	NeedsUser bool   `json:"needsUser"`
 }
 
 type MessageSendResult struct {
@@ -1159,6 +1172,8 @@ type TerminalAttachParams struct {
 	AfterSeq   int64  `json:"afterSeq,omitempty"`
 	Cols       int    `json:"cols,omitempty"`
 	Rows       int    `json:"rows,omitempty"`
+	// ClientID names the viewer, whose later terminal.resize has the same.
+	ClientID string `json:"clientId,omitempty"`
 }
 
 type TerminalWriteParams struct {
@@ -1222,16 +1237,49 @@ type GitCheckpointsResult struct {
 	Checkpoints []Checkpoint `json:"checkpoints"`
 }
 
+// GitRevertParams takes one change of the uncommitted diff back in its file, or
+// undoes that.
+type GitRevertParams struct {
+	HostID       string `json:"hostId,omitempty"`
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+	Path         string `json:"path,omitempty"`
+	// PatchSHA is the SHA-256 of the file's patch as git.diff gave it. The hub
+	// refuses if the diff has another one by now.
+	PatchSHA string `json:"patchSha,omitempty"`
+	Change   int    `json:"change"` // The number of its run of - and + lines, from 0.
+	// Undo is that of a GitRevertResult, and all but the place is left out then.
+	Undo string `json:"undo,omitempty"`
+}
+
+type GitRevertResult struct {
+	Undo string `json:"undo,omitempty"`
+	// StillStaged says that git has the change staged still, as only a part of
+	// the file's changes was.
+	StillStaged bool `json:"stillStaged,omitempty"`
+}
+
 type GitCommitParams struct {
 	HostID       string   `json:"hostId,omitempty"`
 	WorktreePath string   `json:"worktreePath,omitempty"`
 	ThreadID     string   `json:"threadId,omitempty"`
 	Message      string   `json:"message"`
 	Paths        []string `json:"paths,omitempty"` // empty stages all changes
+
+	// How the user's hub makes commits, for the machine that makes this one.
+	// The hub fills them in from the preferences.
+	Sign        bool   `json:"sign,omitempty"`
+	AuthorName  string `json:"authorName,omitempty"`
+	AuthorEmail string `json:"authorEmail,omitempty"`
 }
 
 type GitCommitResult struct {
 	SHA string `json:"sha"`
+	// Signed answers GitCommitParams.Sign. A machine with an older version
+	// leaves it out.
+	Signed bool `json:"signed,omitempty"`
+	// Unsigned says that the user wants commits signed and this one isn't.
+	Unsigned bool `json:"unsigned,omitempty"`
 }
 
 type GitPushParams struct {
@@ -1287,6 +1335,8 @@ type FSWriteParams struct {
 	RelPath     string `json:"relPath"`
 	Content     string `json:"content"`
 	ExpectedSHA string `json:"expectedSha,omitempty"`
+	// CreateOnly refuses to write over a file that is there already.
+	CreateOnly bool `json:"createOnly,omitempty"`
 }
 
 type FSWriteResult struct {
@@ -1482,10 +1532,11 @@ type IssueUpdateParams struct {
 	StateID         *string        `json:"stateId,omitempty"`
 	Priority        *IssuePriority `json:"priority,omitempty"`
 	Assignee        *string        `json:"assignee,omitempty"`
-	LabelIDs        []string       `json:"labelIds,omitempty"`
-	LinkedThreadIDs []string       `json:"linkedThreadIds,omitempty"`
-	LinkedPRURLs    []string       `json:"linkedPrUrls,omitempty"`
-	DueDate         *time.Time     `json:"dueDate,omitempty"`
+	// Nil leaves these three as they are, an empty list clears them.
+	LabelIDs        []string   `json:"labelIds,omitzero"`
+	LinkedThreadIDs []string   `json:"linkedThreadIds,omitzero"`
+	LinkedPRURLs    []string   `json:"linkedPrUrls,omitzero"`
+	DueDate         *time.Time `json:"dueDate,omitempty"`
 	Unread          *bool          `json:"unread,omitempty"`
 }
 
@@ -1628,6 +1679,11 @@ type DriveWriteParams struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
 	Message  string `json:"message,omitempty"`
+	// BaseSHA256 is the digest of the file that Content was made from, or ""
+	// for one that must not be there yet. A write that isn't made from the
+	// version it replaces is refused as a conflict. nil replaces whatever is
+	// there.
+	BaseSHA256 *string `json:"baseSha256,omitempty"`
 }
 
 type DriveDeleteParams struct {
@@ -1667,6 +1723,10 @@ type MemorySaveParams struct {
 	Description    string      `json:"description,omitempty"`
 	Body           string      `json:"body"`
 	SourceThreadID string      `json:"sourceThreadId,omitempty"`
+	// BaseUpdatedAt is the UpdatedAt of the topic that this edit was made
+	// from. A save that isn't made from the topic it replaces is refused as a
+	// conflict. nil replaces whatever is there.
+	BaseUpdatedAt *time.Time `json:"baseUpdatedAt,omitempty"`
 }
 
 // --- skill.* ---

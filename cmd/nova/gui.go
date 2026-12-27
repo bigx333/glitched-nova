@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -15,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,6 +26,7 @@ import (
 	"glitched-nova/internal/browse/sysweb"
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pages"
@@ -61,59 +62,79 @@ func (c guiLaunchConfig) hubOverride() *hubLaunchOverride {
 	}
 }
 
-func parseGUILaunchArgs(args []string) guiLaunchConfig {
+// parseGUILaunchArgs reads the app's flags. What it doesn't understand is an
+// error: a mistyped --data-dir must not open the user's own data. Links and
+// the arguments that macOS itself passes to an app are left alone.
+func parseGUILaunchArgs(args []string) (guiLaunchConfig, error) {
 	cfg := guiLaunchConfig{
 		port:   -1,
 		dev:    strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_DEV")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_DEV")), "true"),
 		hubURL: strings.TrimSpace(os.Getenv(envHubURL)),
 	}
+	port := ""
+	values := map[string]*string{
+		"--data-dir":         &cfg.dataDir,
+		"--port":             &port,
+		"--hub":              &cfg.hubURL,
+		"--hub-pair":         &cfg.hubPair,
+		"--hub-token-env":    &cfg.hubTokenEnv,
+		"--hub-token-file":   &cfg.hubTokenFile,
+		"--hub-token-header": &cfg.hubTokenHeader,
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch {
-		case arg == "--dev":
+		if arg == "--dev" {
 			cfg.dev = true
-		case arg == "--data-dir" && i+1 < len(args):
-			i++
-			cfg.dataDir = args[i]
-		case strings.HasPrefix(arg, "--data-dir="):
-			cfg.dataDir = strings.TrimPrefix(arg, "--data-dir=")
-		case arg == "--port" && i+1 < len(args):
-			i++
-			if p, err := strconv.Atoi(args[i]); err == nil {
+			continue
+		}
+		name, val, hasVal := strings.Cut(arg, "=")
+		if dst, ok := values[name]; ok {
+			if !hasVal {
+				if i+1 >= len(args) {
+					return cfg, fmt.Errorf("%s needs a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			*dst = val
+			switch name {
+			case "--data-dir":
+				if err := cliflags.CheckDataDir(val); err != nil {
+					return cfg, err
+				}
+			case "--port":
+				p, err := strconv.Atoi(val)
+				if err != nil || p < 0 || p > 65535 {
+					return cfg, fmt.Errorf("--port: %q is no port", val)
+				}
 				cfg.port = p
 			}
-		case strings.HasPrefix(arg, "--port="):
-			if p, err := strconv.Atoi(strings.TrimPrefix(arg, "--port=")); err == nil {
-				cfg.port = p
+			continue
+		}
+		if isMacOSLaunchArg(arg) {
+			// Such as -AppleLanguages (en): its value isn't ours either.
+			if !hasVal && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
 			}
-		case arg == "--hub" && i+1 < len(args):
-			i++
-			cfg.hubURL = args[i]
-		case strings.HasPrefix(arg, "--hub="):
-			cfg.hubURL = strings.TrimPrefix(arg, "--hub=")
-		case arg == "--hub-pair" && i+1 < len(args):
-			i++
-			cfg.hubPair = args[i]
-		case strings.HasPrefix(arg, "--hub-pair="):
-			cfg.hubPair = strings.TrimPrefix(arg, "--hub-pair=")
-		case arg == "--hub-token-env" && i+1 < len(args):
-			i++
-			cfg.hubTokenEnv = args[i]
-		case strings.HasPrefix(arg, "--hub-token-env="):
-			cfg.hubTokenEnv = strings.TrimPrefix(arg, "--hub-token-env=")
-		case arg == "--hub-token-file" && i+1 < len(args):
-			i++
-			cfg.hubTokenFile = args[i]
-		case strings.HasPrefix(arg, "--hub-token-file="):
-			cfg.hubTokenFile = strings.TrimPrefix(arg, "--hub-token-file=")
-		case arg == "--hub-token-header" && i+1 < len(args):
-			i++
-			cfg.hubTokenHeader = args[i]
-		case strings.HasPrefix(arg, "--hub-token-header="):
-			cfg.hubTokenHeader = strings.TrimPrefix(arg, "--hub-token-header=")
+			continue
+		}
+		if strings.Contains(arg, "://") {
+			continue
+		}
+		return cfg, fmt.Errorf("unknown argument %q (run `nova help` for usage)", arg)
+	}
+	return cfg, nil
+}
+
+// isMacOSLaunchArg tells the user defaults that macOS and Xcode pass to an app
+// on its command line from flags of Nova.
+func isMacOSLaunchArg(arg string) bool {
+	for _, prefix := range []string{"-psn_", "-NS", "-Apple", "-com.apple."} {
+		if strings.HasPrefix(arg, prefix) {
+			return true
 		}
 	}
-	return cfg
+	return false
 }
 
 // terminalHostTracker keeps a thread-safe mapping from workspace root to remote
@@ -266,7 +287,13 @@ func renderGUIRoot(st *state.AppState, routes shell.RouteRenderer, paneMgr *pane
 // bindBrowserLifetimes destroys a thread's browser pages as the thread goes,
 // or every thread's on a hub switch.
 func bindBrowserLifetimes(st *state.AppState, paneMgr *panes.Manager) {
-	st.OnThreadGone = paneMgr.ForgetBrowserThread
+	st.OnThreadGone = func(threadID string) {
+		paneMgr.ForgetBrowserThread(threadID)
+		paneMgr.EndThreadShells(st, threadID)
+	}
+	st.BeforeCloseShell = func(threadID, tabID string, closeTab func()) {
+		paneMgr.EndShell(st, threadID, tabID, closeTab)
+	}
 	st.ChatOverlay = func(threadID string, timeline, chat ui.Element) {
 		paneMgr.FloatingBrowserInChat(st, threadID, timeline, chat)
 	}
@@ -289,12 +316,16 @@ func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostT
 		}
 		if existingSessionID != "" {
 			conn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
-				TerminalID: existingSessionID,
-				Cols:       120,
-				Rows:       32,
+				TerminalID: existingSessionID, // its size comes with the first layout
 			})
 			if err == nil {
 				return conn, existingSessionID, nil
+			}
+			var gone *protocol.RPCError
+			if !errors.As(err, &gone) || gone.Code != protocol.ErrCodeNotFound {
+				// The shell may well run on: a new one in its place would
+				// leave it out of reach.
+				return nil, "", err
 			}
 		}
 		// When connected to a VPS hub and targeting the hub itself, HostID is ""
@@ -313,8 +344,6 @@ func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostT
 		}
 		conn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
 			TerminalID: sess.ID,
-			Cols:       120,
-			Rows:       32,
 		})
 		if err != nil {
 			return nil, "", err
@@ -456,7 +485,10 @@ func launchEditor(st *state.AppState, name, prog string, args []string) {
 
 // runGUI boots the native macOS MyGo v0.10.0 desktop application.
 func runGUI(args []string) error {
-	launchCfg := parseGUILaunchArgs(args)
+	launchCfg, err := parseGUILaunchArgs(args)
+	if err != nil {
+		return err
+	}
 
 	mygo.App.SetName("Glitched Nova")
 	mygo.App.SetVersion(appVersion)
@@ -530,9 +562,8 @@ func runGUI(args []string) error {
 	})
 
 	var (
-		cleanupOnce   sync.Once
-		cleanupFn     func()
-		quitConfirmed atomic.Bool
+		cleanupOnce sync.Once
+		cleanupFn   func()
 	)
 	runCleanup := func() {
 		cleanupOnce.Do(func() {
@@ -545,22 +576,16 @@ func runGUI(args []string) error {
 		})
 	}
 
-	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if e.SessionEnding || quitConfirmed.Load() {
-			return
-		}
-		appMu.Lock()
-		st := appState
-		appMu.Unlock()
-		if st == nil || shell.ActiveRunCount(st) == 0 || shell.KeepRunningAfterQuit() {
-			return
-		}
-		e.PreventDefault()
-		shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
-			quitConfirmed.Store(true)
-			mygo.App.Quit()
-		})
-	})
+	guard := &quitGuard{
+		state: func() *state.AppState {
+			appMu.Lock()
+			defer appMu.Unlock()
+			return appState
+		},
+		quit:    func() { mygo.App.Quit() },
+		confirm: askBeforeQuit,
+	}
+	mygo.App.OnBeforeQuit(guard.beforeQuit)
 
 	mygo.App.OnQuit(func() {
 		runCleanup()
@@ -621,6 +646,7 @@ func runGUI(args []string) error {
 		visualDataDir := ""
 		if pathsErr == nil {
 			visualDataDir = strings.TrimSpace(paths.DataDir)
+			st.LocalDataDir = visualDataDir
 		}
 		visualRT := newVisualRuntime(st, backend, visualDataDir != "", visualDataDir, func(threadID, visualID, title, rawURL string) {
 			st.OpenVisualSidePane(threadID, visualID, rawURL, title)
@@ -774,8 +800,8 @@ func runGUI(args []string) error {
 					ButtonLabel: "Attach",
 					Multiple:    true,
 				})
-				if err != nil || len(chosen) == 0 {
-					return
+				if err != nil {
+					chosen = nil
 				}
 				st.Dispatch(func() {
 					cb(chosen)
@@ -795,12 +821,7 @@ func runGUI(args []string) error {
 			}
 			mygo.App.Focus()
 		}
-		requestQuit := func() {
-			shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
-				quitConfirmed.Store(true)
-				mygo.App.Quit()
-			})
-		}
+		requestQuit := guard.request
 
 		// Native macOS App Menu (includes RoleAppMenu + RoleEditMenu) and Menu Bar Tray.
 		shell.InstallAppMenu(st, requestQuit)
@@ -864,10 +885,10 @@ func runGUI(args []string) error {
 		pendingURLs = nil
 		appMu.Unlock()
 
+		win.OnClose(guard.windowClose)
 		win.OnClosed(func() {
 			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
-			runCleanup()
 		})
 
 		mygo.App.OnActivate(func(_ bool) {
@@ -883,6 +904,12 @@ func runGUI(args []string) error {
 					pCtx, cancel := context.WithTimeout(bgCtx, 5*time.Second)
 					defer cancel()
 					_ = cli.ProbeOrReconnect(pCtx)
+				}()
+			} else if hubMgr != nil {
+				go func() {
+					rCtx, cancel := context.WithTimeout(bgCtx, time.Minute)
+					defer cancel()
+					_ = hubMgr.RetryConnection(rCtx) // shown in the window
 				}()
 			}
 		})

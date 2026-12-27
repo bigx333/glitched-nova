@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/audio"
 )
@@ -17,6 +18,7 @@ type SoundPlayer struct {
 	sounds map[string]*audio.Sound
 	volume float64
 	muted  bool
+	played map[string]time.Time // when each sound was last played
 }
 
 // NewSoundPlayer constructs a SoundPlayer preloaded with Nova's built-in cues.
@@ -86,17 +88,33 @@ func (s *SoundPlayer) Play(name string) {
 	if s == nil || name == "" {
 		return
 	}
-	s.mu.RLock()
-	muted := s.muted
-	vol := s.volume
-	snd := s.sounds[name]
-	s.mu.RUnlock()
-	if muted || vol <= 0 || snd == nil {
+	vol, snd := s.cue(name, time.Now())
+	if snd == nil {
 		return
 	}
 	p := snd.NewPlayer()
 	p.SetVolume(vol)
 	p.Play()
+}
+
+// cue gives what Play should sound at now, or nil. The same sound isn't given
+// twice within a second: after a break of the link the hub tells of every run
+// that ended meanwhile, all at once.
+func (s *SoundPlayer) cue(name string, now time.Time) (float64, *audio.Sound) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snd := s.sounds[name]
+	if s.muted || s.volume <= 0 || snd == nil {
+		return 0, nil
+	}
+	if last, ok := s.played[name]; ok && now.Sub(last) < time.Second {
+		return 0, nil
+	}
+	if s.played == nil {
+		s.played = make(map[string]time.Time)
+	}
+	s.played[name] = now
+	return s.volume, snd
 }
 
 type noteSpec struct {

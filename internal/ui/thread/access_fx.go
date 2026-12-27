@@ -398,6 +398,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 	})
 
 	selectMode := func(next protocol.PermissionMode) {
+		prev := cs.PermissionMode.Peek()
 		if normalizePermissionMode(cs.PermissionMode.Peek()) != next {
 			cs.AccessChangedAt.Set(c.Now())
 			cs.AccessChangedMode.Set(next)
@@ -421,7 +422,11 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 					PermissionMode: &modeCopy,
 				})
 				return err
-			}, nil)
+			}, func(err error) {
+				if err != nil {
+					takeBackMode(st, cs, threadID, prev, modeCopy, err)
+				}
+			})
 		} else if st != nil && !cs.SkipPersistDefaultPerm {
 			st.Preferences.DefaultPermissions = next
 			st.Touch(state.DomainData)

@@ -16,6 +16,7 @@ import (
 )
 
 func TestServeMDNSConnRepliesUnicastOnQU(t *testing.T) {
+	t.Parallel()
 	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		t.Fatalf("listen server udp: %v", err)
@@ -80,6 +81,7 @@ func TestServeMDNSConnRepliesUnicastOnQU(t *testing.T) {
 }
 
 func TestAttachTailscaleCompanionListenerAuthAndShutdown(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

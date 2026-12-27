@@ -54,7 +54,13 @@ type mcpClientConn interface {
 	call(ctx context.Context, method string, params any) (json.RawMessage, error)
 	notify(ctx context.Context, method string, params any) error
 	close() error
+	// ended says that no call can go through any more.
+	ended() bool
 }
+
+// errMCPSessionGone is a server over HTTP that doesn't know the session, as
+// after its restart. It has done nothing with the request.
+var errMCPSessionGone = errors.New("mcp http: the server doesn't know the session any more")
 
 type pooledMCP struct {
 	digest       string
@@ -115,6 +121,11 @@ func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) ([]p
 		return nil, err
 	}
 	tools, err := fetchAllTools(ctx, entry.conn)
+	if errors.Is(err, errMCPSessionGone) {
+		if entry, err = h.ensureConnected(ctx, server, true); err == nil {
+			tools = entry.tools
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -148,10 +159,17 @@ func (h *MCPHost) CallTool(ctx context.Context, server protocol.MCPServer, toolN
 		}
 	}
 
-	raw, err := entry.conn.call(ctx, "tools/call", map[string]any{
+	params := map[string]any{
 		"name":      toolName,
 		"arguments": parsedArgs,
-	})
+	}
+	raw, err := entry.conn.call(ctx, "tools/call", params)
+	if errors.Is(err, errMCPSessionGone) {
+		if entry, err = h.ensureConnected(ctx, server, true); err != nil {
+			return protocol.MCPCallResult{}, err
+		}
+		raw, err = entry.conn.call(ctx, "tools/call", params)
+	}
 	if err != nil {
 		return protocol.MCPCallResult{}, err
 	}
@@ -206,7 +224,7 @@ func (h *MCPHost) ensureConnected(ctx context.Context, server protocol.MCPServer
 	digest := mcpConfigDigest(server)
 	if server.ID != "" && !forceRefresh {
 		h.mu.Lock()
-		if ent, ok := h.pool[server.ID]; ok && ent.digest == digest {
+		if ent, ok := h.pool[server.ID]; ok && ent.digest == digest && !ent.conn.ended() {
 			h.mu.Unlock()
 			return ent, nil
 		}
@@ -548,6 +566,12 @@ func (c *stdioMCPConn) close() error {
 	return nil
 }
 
+func (c *stdioMCPConn) ended() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
 type limitedBuffer struct {
 	mu  sync.Mutex
 	buf *bytes.Buffer
@@ -613,10 +637,11 @@ func (c *httpMCPConn) call(ctx context.Context, method string, params any) (json
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
 	c.mu.Lock()
-	if c.sessionID != "" {
-		req.Header.Set("MCP-Session-Id", c.sessionID)
-	}
+	session := c.sessionID
 	c.mu.Unlock()
+	if session != "" {
+		req.Header.Set("MCP-Session-Id", session)
+	}
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}
@@ -626,6 +651,9 @@ func (c *httpMCPConn) call(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound && session != "" {
+		return nil, errMCPSessionGone
+	}
 
 	if sid := strings.TrimSpace(resp.Header.Get("MCP-Session-Id")); sid != "" {
 		c.mu.Lock()
@@ -694,6 +722,8 @@ func (c *httpMCPConn) notify(ctx context.Context, method string, params any) err
 }
 
 func (c *httpMCPConn) close() error { return nil }
+
+func (c *httpMCPConn) ended() bool { return false }
 
 func parseSSEJSONRPC(raw []byte, expectedID int64) (jsonRPCResponse, bool) {
 	scanner := bufio.NewScanner(bytes.NewReader(raw))

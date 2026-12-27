@@ -646,6 +646,36 @@ func TestConfirmQuitIfActiveRuns(t *testing.T) {
 	}
 }
 
+func TestQuittingTwiceAsksOnce(t *testing.T) {
+	shell.SetKeepRunningAfterQuit(false)
+	asked, answer := make(chan struct{}, 4), make(chan struct{})
+	t.Cleanup(shell.SetMessageDialogForTest(func(mygo.MessageOptions) (mygo.MessageResult, error) {
+		asked <- struct{}{}
+		<-answer
+		return mygo.MessageResult{Button: 2}, nil
+	}))
+	st := seedTestState()
+	never := func() { t.Error("Cancel quits") }
+	shell.ConfirmQuitIfActiveRuns(nil, st, never)
+	<-asked
+	shell.ConfirmQuitIfActiveRuns(nil, st, never)
+	select {
+	case <-asked:
+		t.Fatal("a second question on top of the open one")
+	case <-time.After(50 * time.Millisecond):
+	}
+	answer <- struct{}{}
+	for { // after an answer it asks again
+		shell.ConfirmQuitIfActiveRuns(nil, st, never)
+		select {
+		case <-asked:
+			answer <- struct{}{}
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func choosePopoverMenuItem(tt *ui.Tester, path ...string) error {
 	for i, label := range path {
 		if i < len(path)-1 {
@@ -2413,5 +2443,39 @@ func TestFloatingLayerSitsBetweenContentAndOverlays(t *testing.T) {
 	tt.Advance(time.Second)
 	if err := tt.Click("Jump to Next Needs You"); err != nil {
 		t.Fatalf("the floating layer covers the palette: %v", err)
+	}
+}
+
+func TestConfirmQuitIfUnsaved(t *testing.T) {
+	st := state.NewAppState(nil)
+	quit := make(chan struct{}, 1)
+	shell.ConfirmQuitIfUnsaved(st, func() { quit <- struct{}{} })
+	select {
+	case <-quit:
+	default:
+		t.Fatal("asked though nothing is unsaved")
+	}
+	st.TrackUnsaved("drive", func() []string { return []string{"a.md"} })
+	for button, quits := range map[int]bool{0: true, 1: false} {
+		asked := make(chan mygo.MessageOptions, 1)
+		restore := shell.SetMessageDialogForTest(func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+			asked <- opts
+			return mygo.MessageResult{Button: button}, nil
+		})
+		shell.ConfirmQuitIfUnsaved(st, func() { quit <- struct{}{} })
+		if opts := <-asked; opts.Detail != "a.md" {
+			t.Errorf("the question names %q", opts.Detail)
+		}
+		select {
+		case <-quit:
+			if !quits {
+				t.Error("Cancel quits")
+			}
+		case <-time.After(300 * time.Millisecond):
+			if quits {
+				t.Error("does not quit")
+			}
+		}
+		restore()
 	}
 }

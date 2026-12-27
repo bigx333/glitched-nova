@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -139,17 +140,23 @@ func RotateTokens(dataDir string) (TokenPair, error) {
 		return TokenPair{}, fmt.Errorf("generate agent token: %w", err)
 	}
 
-	if err := WriteToken(filepath.Join(dataDir, TokenFileName), fullTok); err != nil {
-		return TokenPair{}, fmt.Errorf("write %s: %w", TokenFileName, err)
+	pair := TokenPair{Full: fullTok, Agent: agentTok}
+	if err := WriteTokens(dataDir, pair); err != nil {
+		return TokenPair{}, err
 	}
-	if err := WriteToken(filepath.Join(dataDir, AgentTokenFileName), agentTok); err != nil {
-		return TokenPair{}, fmt.Errorf("write %s: %w", AgentTokenFileName, err)
-	}
+	return pair, nil
+}
 
-	return TokenPair{
-		Full:  fullTok,
-		Agent: agentTok,
-	}, nil
+// WriteTokens stores both tokens in dataDir with 0600 permissions. Only the
+// daemon that holds the folder's lock may do so.
+func WriteTokens(dataDir string, pair TokenPair) error {
+	if err := WriteToken(filepath.Join(dataDir, TokenFileName), pair.Full); err != nil {
+		return fmt.Errorf("write %s: %w", TokenFileName, err)
+	}
+	if err := WriteToken(filepath.Join(dataDir, AgentTokenFileName), pair.Agent); err != nil {
+		return fmt.Errorf("write %s: %w", AgentTokenFileName, err)
+	}
+	return nil
 }
 
 // ReadToken reads and trims a token file from disk.
@@ -205,6 +212,35 @@ func ValidateTokenScope(headerOrToken string, pair TokenPair) (protocol.Scope, b
 		return protocol.ScopeAgent, true
 	}
 	return "", false
+}
+
+// AgentThreadHeader carries an AgentThreadProof next to the agents' token.
+const AgentThreadHeader = "X-Nova-Agent-Thread"
+
+// AgentThreadProof names the thread that a helper process works for. All
+// agents share one token; the full token, which agents are not given, keys the
+// signature. An agent that may run any command can read that token too, so
+// this stops only agents confined to their tools.
+func AgentThreadProof(threadID, fullToken string) string {
+	threadID = strings.TrimSpace(threadID)
+	mac := hmac.New(sha256.New, []byte(strings.TrimSpace(fullToken)))
+	mac.Write([]byte("nova agent thread:" + threadID))
+	return threadID + ":" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyAgentThreadProof returns the thread that proof names, or "" if the
+// proof was not made with fullToken.
+func VerifyAgentThreadProof(proof, fullToken string) string {
+	proof = strings.TrimSpace(proof)
+	i := strings.LastIndexByte(proof, ':')
+	if i <= 0 || strings.TrimSpace(fullToken) == "" {
+		return ""
+	}
+	threadID := proof[:i]
+	if !hmac.Equal([]byte(proof), []byte(AgentThreadProof(threadID, fullToken))) {
+		return ""
+	}
+	return threadID
 }
 
 func extractBearerToken(headerOrToken string) string {

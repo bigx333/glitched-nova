@@ -55,7 +55,7 @@ func TestCodeBlockWithActionsRendersAndFiresCallback(t *testing.T) {
 		t.Fatalf("click Copy: %v", err)
 	}
 	tt.Frame()
-	if got := tt.Clipboard(); got != "echo hello\n" {
+	if got := tt.Clipboard(); got != "echo hello" {
 		t.Fatalf("Copy clipboard = %q, want %q", got, "echo hello\n")
 	}
 
@@ -91,7 +91,7 @@ func TestDefaultCodeBlockUnchanged(t *testing.T) {
 		t.Fatalf("click Copy: %v", err)
 	}
 	tt.Frame()
-	if got := tt.Clipboard(); got != "fmt.Println(\"ok\")\n" {
+	if got := tt.Clipboard(); got != "fmt.Println(\"ok\")" {
 		t.Fatalf("Copy clipboard = %q", got)
 	}
 }
