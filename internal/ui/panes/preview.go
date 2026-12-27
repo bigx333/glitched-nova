@@ -509,7 +509,8 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 			if !m.isBrowserTabOpen(bt) {
 				return
 			}
-			if u = normalizeBrowserURL(u); u == "" {
+			// The page names the address, and WebKit lets it name a file.
+			if u = normalizeBrowserURL(u); !isWebURL(u) && !strings.EqualFold(u, "about:blank") {
 				return
 			}
 			opened := m.openBrowserTab(st, bt.threadID, u)
@@ -705,7 +706,7 @@ type servicePreviewState struct {
 	webViewErr    *ui.Signal[string]
 	visualToken   string
 	visualRT      *visuals.Runtime
-	untrusted     bool
+	openedURL     string // What webView was last sent to.
 
 	ports       *ui.Signal[[]protocol.ListeningPort]
 	activePort  *ui.Signal[int]
@@ -746,7 +747,7 @@ func (m *Manager) SetServicePorts(threadID, tabID string, ports []protocol.Liste
 	ps.loading = false
 	ps.errMsg.Set("")
 	if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" && len(ports) > 0 {
-		ps.selectPort(ports[0].Port, ports[0].URL)
+		ps.selectPort(nil, ports[0].Port, ports[0].URL)
 	}
 }
 
@@ -786,27 +787,43 @@ func (ps *servicePreviewState) setDirectURL(st *state.AppState, u string) {
 	}
 	ps.activePort.Set(0)
 	ps.activeURL.Set(u)
-	if ps.webView != nil && !ps.webView.IsDestroyed() {
-		ps.bindVisualIfNeeded(st, u)
-		_ = ps.webView.Page().LoadURL(u)
-	}
+	ps.load(st, u)
 }
 
-func (ps *servicePreviewState) selectPort(port int, customURL string) {
+// load sends the open web view to u. What a page may do and which cookies it
+// has are settled as its view is made, so a file or visual never shares one
+// with a server: ensureWebView then makes another.
+func (ps *servicePreviewState) load(st *state.AppState, u string) {
+	if ps.webView == nil || ps.webView.IsDestroyed() || u == ps.openedURL {
+		return
+	}
+	if isVisualSchemeURL(u) || isVisualSchemeURL(ps.openedURL) {
+		ps.releaseVisual()
+		ps.webViewReady.Set(false)
+		ps.webView.Destroy()
+		ps.webView = nil
+		return
+	}
+	ps.openedURL = u
+	ps.bindVisualIfNeeded(st, u)
+	_ = ps.webView.Page().LoadURL(u)
+}
+
+// selectPort shows the server at port. customURL is the hub's word, so only a
+// server's address counts.
+func (ps *servicePreviewState) selectPort(st *state.AppState, port int, customURL string) {
 	if port <= 0 {
 		return
 	}
 	ps.activePort.Set(port)
 	var u string
-	if strings.TrimSpace(customURL) != "" {
-		u = customURL
+	if isWebURL(customURL) {
+		u = strings.TrimSpace(customURL)
 	} else {
 		u = fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
 	ps.activeURL.Set(u)
-	if ps.webView != nil && !ps.webView.IsDestroyed() {
-		_ = ps.webView.Page().LoadURL(u)
-	}
+	ps.load(st, u)
 }
 
 func (ps *servicePreviewState) ensureWebView(st *state.AppState, untrusted bool) {
@@ -829,7 +846,6 @@ func (ps *servicePreviewState) ensureWebView(st *state.AppState, untrusted bool)
 	opts := mygo.WebViewOptions{URL: u}
 	if untrusted || isVisualSchemeURL(u) {
 		opts.Page = mygo.PageOptions{Untrusted: true}
-		ps.untrusted = true
 	}
 	wv, err := win.NewWebView(opts)
 	if err != nil {
@@ -838,6 +854,7 @@ func (ps *servicePreviewState) ensureWebView(st *state.AppState, untrusted bool)
 		return
 	}
 	ps.webView = wv
+	ps.openedURL = u
 	ps.bindVisualIfNeeded(st, u)
 	ps.webViewReady.Set(true)
 }
@@ -873,7 +890,7 @@ func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *serv
 			if len(res.Ports) > 0 {
 				ps.ports.Set(res.Ports)
 				if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" {
-					ps.selectPort(res.Ports[0].Port, res.Ports[0].URL)
+					ps.selectPort(st, res.Ports[0].Port, res.Ports[0].URL)
 				}
 			}
 		})
@@ -893,7 +910,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		if tabPath != "" && tabPath != ps.lastTabPath {
 			ps.lastTabPath = tabPath
 			if port, err := strconv.Atoi(strings.TrimPrefix(tabPath, ":")); err == nil && port > 0 {
-				ps.selectPort(port, "")
+				ps.selectPort(st, port, "")
 			} else if isSupportedPreviewURL(tabPath) {
 				ps.setDirectURL(st, tabPath)
 			} else if normalized := state.NormalizeVisualURL(tabPath); isSupportedPreviewURL(normalized) {
@@ -1003,7 +1020,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 				connectManual := func() {
 					raw := strings.TrimSpace(strings.TrimPrefix(ps.manualPort.Peek(), ":"))
 					if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
-						ps.selectPort(port, "")
+						ps.selectPort(st, port, "")
 						ps.manualPort.Set("")
 					}
 				}
@@ -1056,7 +1073,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 							isSel := activePort == item.Port
 							compactButton(fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", label, isSel).
 								OnClick(func() {
-									ps.selectPort(item.Port, item.URL)
+									ps.selectPort(st, item.Port, item.URL)
 								})
 						}
 					})
@@ -1132,6 +1149,11 @@ func isSupportedPreviewURL(raw string) bool {
 		strings.HasPrefix(lower, "https://") ||
 		strings.HasPrefix(lower, "file://") ||
 		strings.HasPrefix(lower, visuals.Scheme+"://")
+}
+
+func isWebURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 func normalizeBrowserURL(raw string) string {

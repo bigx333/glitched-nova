@@ -621,6 +621,7 @@ func runGUI(args []string) error {
 		visualDataDir := ""
 		if pathsErr == nil {
 			visualDataDir = strings.TrimSpace(paths.DataDir)
+			st.LocalDataDir = visualDataDir
 		}
 		visualRT := newVisualRuntime(st, backend, visualDataDir != "", visualDataDir, func(threadID, visualID, title, rawURL string) {
 			st.OpenVisualSidePane(threadID, visualID, rawURL, title)

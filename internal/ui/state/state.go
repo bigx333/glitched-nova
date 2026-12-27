@@ -214,6 +214,8 @@ type AppState struct {
 	Backend       Backend
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
+	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
+	LocalDataDir string
 
 	winMu sync.RWMutex
 	win   *mygo.Window
@@ -2186,6 +2188,11 @@ func (s *AppState) OpenVisualArtifact(threadID, rawURL, title string) string {
 	}
 	targetURL := NormalizeVisualURL(rawURL)
 	if targetURL == "" {
+		return ""
+	}
+	targetURL, err := s.placeVisualFile(threadID, targetURL)
+	if err != nil {
+		s.PushToast(ToastError, "Visual not opened", err.Error())
 		return ""
 	}
 	cleanTitle := strings.TrimSpace(title)

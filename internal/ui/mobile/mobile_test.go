@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -2193,11 +2194,21 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	now := time.Unix(1_000_000, 0)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "canary.html")
+	if err := os.WriteFile(file, []byte("<p>visual"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := "file://" + file
 
 	capThread := protocol.Thread{
 		ID:             "cap-mob-ask",
 		Kind:           protocol.ThreadKindCaptain,
 		Title:          "Deploy Captain",
+		WorktreePath:   root,
 		Status:         protocol.ThreadStatusWaiting,
 		NeedsAttention: true,
 		CreatedAt:      now,
@@ -2263,7 +2274,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 			Kind:          protocol.TurnItemMCPTool,
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "html_render",
-			OutputPreview: `{"kind":"html_visual","title":"Canary Metrics","description":"Latency and error rate chart","fileUrl":"file:///tmp/canary.html"}`,
+			OutputPreview: `{"kind":"html_visual","title":"Canary Metrics","description":"Latency and error rate chart","fileUrl":"` + fileURL + `"}`,
 			CreatedAt:     now,
 		},
 	}
@@ -2325,8 +2336,12 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 		t.Fatalf("expected mobile HTML Visual Card; texts=%q", tt.Texts())
 	}
 	tapByLabel(t, tt, "Open Visual")
-	if st.PreviewURLs[capThread.ID] != "file:///tmp/canary.html" {
-		t.Fatalf("expected st.PreviewURLs updated on mobile Open Visual, got %q", st.PreviewURLs[capThread.ID])
+	if sh.VisualSheetURL != fileURL {
+		t.Fatalf("expected the visual sheet on mobile Open Visual, got %q", sh.VisualSheetURL)
+	}
+	// The file is on the hub's machine, not on this one.
+	if got := st.PreviewURLs[capThread.ID]; got != "" {
+		t.Fatalf("a file of the hub's machine must not open from this one, got %q", got)
 	}
 }
 

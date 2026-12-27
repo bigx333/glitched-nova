@@ -1340,7 +1340,9 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 			if artifactURL == "" && s != nil {
 				artifactURL = s.VisualSheetURL
 			}
-			if st != nil && artifactURL != "" {
+			// A file of the hub's machine isn't here; the sheet shows its page.
+			isHubFile := strings.HasPrefix(strings.ToLower(artifactURL), "file:") && st.IsRemoteHub()
+			if st != nil && artifactURL != "" && !isHubFile {
 				st.OpenVisualArtifact(threadID, artifactURL, vis.Title)
 			}
 		})

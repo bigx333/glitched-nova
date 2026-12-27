@@ -1,6 +1,7 @@
 package panes_test
 
 import (
+	"errors"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,6 +35,7 @@ type fakeBrowsePage struct {
 	selectedVal  string
 	selectedLbl  string
 	clickedRef   string
+	onClick      func()
 	lastScroll   string
 	waitChecks   int
 	waitReadyAt  int
@@ -228,6 +230,15 @@ func parseWebtargetArgs(js string) (map[string]any, error) {
 }
 
 func (f *fakeBrowsePage) EvalContext(_ context.Context, js string) (any, error) {
+	f.mu.Lock()
+	at := f.url
+	f.mu.Unlock()
+	if strings.Contains(js, "location.protocol") && !strings.HasPrefix(at, "http") {
+		return nil, errors.New("The page isn't at an http or https address, so tools can't use it.")
+	}
+	if strings.HasSuffix(js, "return true;") {
+		return true, nil
+	}
 	args, err := parseWebtargetArgs(js)
 	if err != nil {
 		return nil, err
@@ -277,6 +288,12 @@ func (f *fakeBrowsePage) EvalContext(_ context.Context, js string) (any, error) 
 		switch action {
 		case "click":
 			f.clickedRef = ref
+			if hook := f.onClick; hook != nil {
+				f.onClick = nil
+				f.mu.Unlock()
+				hook()
+				f.mu.Lock()
+			}
 			if popup := f.openPopupURL; popup != "" {
 				f.openPopupURL = ""
 				ev := f.events
@@ -526,5 +543,58 @@ func TestAgentBrowser_AllToolsAndTabLeasing(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("FakePage: https://example.org") {
 		t.Fatalf("expected PaneBrowser to render browse.Page.Show(c), texts=%q", tt.Texts())
+	}
+}
+
+func TestAgentBrowser_PagesAndToolsStayOnTheWeb(t *testing.T) {
+	st := state.NewAppState(nil)
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	var pages []*fakeBrowsePage
+	mgr.SetBrowserOpener(func(u string, events browse.Events) (browse.Page, error) {
+		p := newFakeBrowsePage(u, events)
+		pages = append(pages, p)
+		return p, nil
+	})
+	ab := mgr.AgentBrowser(st)
+	ab.SetTimings(0, 2*time.Second, 5*time.Minute)
+	ctxA := browsermcp.WithThread(context.Background(), "thread-a")
+	ctxB := browsermcp.WithThread(context.Background(), "thread-b")
+
+	rep, err := callBrowserTool(t, ab, ctxA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A page asks for a window on a file, while another thread's agent opens a tab.
+	pages[0].openPopupURL = "file:///etc/hosts"
+	pages[0].onClick = func() {
+		if _, err := callBrowserTool(t, ab, ctxB, "browser_navigate", map[string]any{"url": "https://example.com/?token=B"}); err != nil {
+			t.Error(err)
+		}
+	}
+	rep, err = callBrowserTool(t, ab, ctxA, "browser_click", map[string]any{"ref": extractRef(t, rep.Text, `button "Submit"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rep.Text, "The page opened") || strings.Contains(rep.Text, "token=B") {
+		t.Errorf("the click tells of tabs that aren't its page's:\n%s", rep.Text)
+	}
+	if len(pages) != 2 {
+		t.Errorf("the page opened a file: %d pages", len(pages))
+	}
+
+	// The page leaves the web by itself, which its tab isn't told of.
+	pages[0].mu.Lock()
+	pages[0].url = "file:///etc/hosts"
+	pages[0].mu.Unlock()
+	for tool, args := range map[string]map[string]any{
+		"browser_snapshot": {}, "browser_screenshot": {}, "browser_scroll": {"direction": "down"}, "browser_wait_for": {"text": "x"},
+	} {
+		if rep, err := callBrowserTool(t, ab, ctxA, tool, args); err == nil || !strings.Contains(err.Error(), "http or https") {
+			t.Errorf("%s of a file: %q, %v", tool, rep.Text, err)
+		}
+	}
+	if _, err := callBrowserTool(t, ab, ctxA, "browser_navigate", map[string]any{"url": "http://localhost:3000/next"}); err != nil {
+		t.Errorf("back to the web: %v", err)
 	}
 }

@@ -250,6 +250,9 @@ func TestCLIBrowserMCPSubcommand(t *testing.T) {
 	// Verify browser-mcp stdio server initializes, lists all 9 browser_* tools,
 	// and bridges calls over the local browser.sock + browser.token.
 	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "ipc-token"), []byte("full-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ln, err := browsermcp.Listen(dataDir)
 	if err != nil {
 		t.Fatalf("browsermcp.Listen: %v", err)

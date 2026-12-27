@@ -748,7 +748,16 @@ func TestPanePreviewAcceptsFileURLVisualArtifact(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 
-	fileURL := "file:///tmp/nova-visuals/arch-flow.html"
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "arch-flow.html")
+	if err := os.WriteFile(file, []byte("<p>flow"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertThread(protocol.Thread{ID: tid, WorktreePath: root})
+	fileURL := "file://" + file
 	tabID := st.OpenVisualArtifact(tid, fileURL, "Architecture Flow")
 	layout := st.LayoutForThread(tid)
 	leaf := layout.Root.FindNode(layout.ActivePaneID)

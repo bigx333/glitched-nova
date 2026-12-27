@@ -4146,11 +4146,19 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 	tid := "th-visual-1"
 	now := time.Now()
 
-	st.UpsertThread(protocol.Thread{ID: tid, Title: "Visual Architecture", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "pipeline-diagram.html")
+	if err := os.WriteFile(file, []byte("<p>visual"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertThread(protocol.Thread{ID: tid, WorktreePath: root, Title: "Visual Architecture", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
 	st.ActiveMessages[tid] = []protocol.Message{
 		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Text: "Diagram the request pipeline", CreatedAt: now, UpdatedAt: now},
 	}
-	fileURL := "file:///tmp/nova-artifacts/pipeline-diagram.html"
+	fileURL := "file://" + file
 	st.ActiveTurnItems[tid] = []protocol.TurnItem{
 		{
 			ID:            "ti-vis-1",
@@ -4159,7 +4167,7 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "html_render",
 			Title:         "html_render",
-			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"file:///tmp/nova-artifacts/pipeline-diagram.html","artifactPath":"/tmp/nova-artifacts/pipeline-diagram.html"}`,
+			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"` + fileURL + `","artifactPath":"` + file + `"}`,
 			CreatedAt:     now,
 		},
 	}

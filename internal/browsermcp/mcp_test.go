@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/daemon/lifecycle"
 )
 
 // session runs Serve with call, and returns a func that sends a message
@@ -58,6 +60,9 @@ func socketDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.WriteFile(filepath.Join(dir, lifecycle.TokenFileName), []byte("full-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -156,7 +161,7 @@ func TestServeAnswersCallsAsTheyEnd(t *testing.T) {
 
 func TestTheBridgeReachesTheApp(t *testing.T) {
 	dir := socketDir(t)
-	call := Dial(dir)
+	call := DialWithThread(dir, "t")
 	if _, err := call(context.Background(), "browser_tabs", json.RawMessage(`{}`)); !errors.Is(err, ErrNoApp) {
 		t.Fatalf("with no app: %v", err)
 	}
@@ -306,14 +311,14 @@ func TestTheBridgeSaysWhyItCantReachTheApp(t *testing.T) {
 	go Accept(ln, func(context.Context, string, json.RawMessage) (Reply, error) { return Text("ok"), nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Dial(dir)(ctx, "browser_tabs", json.RawMessage(`{}`)); !errors.Is(err, context.Canceled) {
+	if _, err := DialWithThread(dir, "t")(ctx, "browser_tabs", json.RawMessage(`{}`)); !errors.Is(err, context.Canceled) {
 		t.Errorf("a call given up on: %v", err)
 	}
 	if os.Geteuid() == 0 {
 		t.Skip("root reaches a socket whatever its mode")
 	}
 	os.Chmod(Socket(dir), 0)
-	if _, err := Dial(dir)(context.Background(), "browser_tabs", json.RawMessage(`{}`)); err == nil || errors.Is(err, ErrNoApp) || !strings.Contains(err.Error(), "can't be reached") {
+	if _, err := DialWithThread(dir, "t")(context.Background(), "browser_tabs", json.RawMessage(`{}`)); err == nil || errors.Is(err, ErrNoApp) || !strings.Contains(err.Error(), "can't be reached") {
 		t.Errorf("a socket the server may not use: %v", err)
 	}
 }
@@ -365,7 +370,7 @@ func TestTheBridgeOutlastsAFailingAccept(t *testing.T) {
 	go Accept(&flaky{Listener: ln, fails: 3}, func(context.Context, string, json.RawMessage) (Reply, error) { return Text("ok"), nil })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if got, err := Dial(dir)(ctx, "browser_tabs", json.RawMessage(`{}`)); err != nil || got.Text != "ok" {
+	if got, err := DialWithThread(dir, "t")(ctx, "browser_tabs", json.RawMessage(`{}`)); err != nil || got.Text != "ok" {
 		t.Errorf("after accepts failed: %+v, %v", got, err)
 	}
 }
@@ -396,7 +401,7 @@ func TestTheBridgeHearsOnlyAHangUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	req, _ := json.Marshal(bridgeRequest{Token: strings.TrimSpace(string(tok)), Tool: "browser_tabs", Args: json.RawMessage(`{}`)})
+	req, _ := json.Marshal(bridgeRequest{Token: strings.TrimSpace(string(tok)), Thread: "t", Proof: lifecycle.AgentThreadProof("t", "full-token"), Tool: "browser_tabs", Args: json.RawMessage(`{}`)})
 	conn.Write(append(req, '\n', '\n'))
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	line, err := bufio.NewReader(conn).ReadString('\n')
@@ -412,7 +417,7 @@ func TestServeEndsWithItsContext(t *testing.T) {
 	defer inW.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, inR, io.Discard, Dial(socketDir(t))) }()
+	go func() { done <- Serve(ctx, inR, io.Discard, DialWithThread(socketDir(t), "t")) }()
 	cancel()
 	select {
 	case err := <-done:
@@ -465,7 +470,7 @@ func TestTheBridgeAuthenticatesToken(t *testing.T) {
 	if called != 0 {
 		t.Errorf("handler ran %d times on unauthenticated callers", called)
 	}
-	if r, err := Dial(dir)(context.Background(), "browser_tabs", json.RawMessage(`{"action":"list"}`)); err != nil || r.Text != "ok:browser_tabs" {
+	if r, err := DialWithThread(dir, "t")(context.Background(), "browser_tabs", json.RawMessage(`{"action":"list"}`)); err != nil || r.Text != "ok:browser_tabs" {
 		t.Errorf("valid token dial: %+v, %v", r, err)
 	}
 	if err := ln.Close(); err != nil {
@@ -499,8 +504,9 @@ func TestServeEncodesImageReply(t *testing.T) {
 	}
 }
 
-func TestBridgePropagatesThread(t *testing.T) {
+func TestBridgeBelievesOnlyProvenThreads(t *testing.T) {
 	dir := socketDir(t)
+	const full = "full-token"
 	ln, err := Listen(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -509,9 +515,24 @@ func TestBridgePropagatesThread(t *testing.T) {
 	go Accept(ln, func(ctx context.Context, _ string, _ json.RawMessage) (Reply, error) {
 		return Text("thread=" + ThreadFromContext(ctx)), nil
 	})
-	r, err := DialWithThread(dir, "01THREADXYZ")(context.Background(), "browser_tabs", json.RawMessage(`{"action":"list"}`))
+	list := json.RawMessage(`{"action":"list"}`)
+	r, err := DialWithThread(dir, "01THREADXYZ")(context.Background(), "browser_tabs", list)
 	if err != nil || r.Text != "thread=01THREADXYZ" {
 		t.Errorf("DialWithThread: %+v, %v", r, err)
+	}
+	if r, err := Dial(dir)(context.Background(), "browser_tabs", list); err == nil {
+		t.Errorf("a caller without a thread got %+v", r)
+	}
+	for _, proof := range []string{"", "other", lifecycle.AgentThreadProof("other", full), lifecycle.AgentThreadProof("01THREADXYZ", "agent-token")} {
+		if thread, err := provenThread(dir, bridgeRequest{Thread: "01THREADXYZ", Proof: proof, Tool: "browser_tabs"}); err == nil {
+			t.Errorf("proof %q counts for %q", proof, thread)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, lifecycle.TokenFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DialWithThread(dir, "01THREADXYZ")(context.Background(), "browser_tabs", list); err == nil {
+		t.Error("a thread counts though nothing can prove it")
 	}
 }
 

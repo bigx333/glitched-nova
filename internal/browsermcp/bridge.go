@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"glitched-nova/internal/daemon/lifecycle"
 )
 
 // The bridge is how the server reaches the app: a unix socket in the
@@ -94,6 +96,8 @@ var ErrNoApp = errors.New("The Nova app isn't open on this machine, so its brows
 type bridgeRequest struct {
 	Token  string          `json:"token,omitempty"`
 	Thread string          `json:"thread,omitempty"`
+	// Proof is lifecycle.AgentThreadProof of Thread.
+	Proof string `json:"proof,omitempty"`
 	Tool   string          `json:"tool"`
 	Args   json.RawMessage `json:"args"`
 }
@@ -149,7 +153,11 @@ func DialWithThread(dir, thread string) Call {
 		if raw, err := os.ReadFile(TokenPath(dir)); err == nil {
 			token = strings.TrimSpace(string(raw))
 		}
-		if err := json.NewEncoder(conn).Encode(bridgeRequest{Token: token, Thread: thread, Tool: tool, Args: args}); err != nil {
+		req := bridgeRequest{Token: token, Thread: strings.TrimSpace(thread), Tool: tool, Args: args}
+		if full, err := lifecycle.ReadToken(filepath.Join(dir, lifecycle.TokenFileName)); err == nil && req.Thread != "" {
+			req.Proof = lifecycle.AgentThreadProof(req.Thread, full)
+		}
+		if err := json.NewEncoder(conn).Encode(req); err != nil {
 			if ctx.Err() != nil {
 				return Reply{}, ctx.Err()
 			}
@@ -263,7 +271,7 @@ func Accept(ln net.Listener, call Call) error {
 			return err
 		}
 		delay = 0
-		go answer(conn, expectedToken, call)
+		go answer(conn, filepath.Dir(ln.Addr().String()), expectedToken, call)
 	}
 }
 
@@ -272,7 +280,23 @@ var requestTime atomic.Int64
 
 func init() { requestTime.Store(int64(10 * time.Second)) }
 
-func answer(conn net.Conn, expectedToken string, call Call) {
+// provenThread is the thread a caller works for. Whoever starts browser-mcp by
+// hand can name any thread, so it counts only with the daemon's proof.
+func provenThread(dir string, req bridgeRequest) (string, error) {
+	if req.Tool == InternalVisualPreviewTool {
+		return req.Thread, nil // It reaches no tab.
+	}
+	if req.Thread == "" {
+		return "", errors.New("The browser's tools need to know the agent's thread: start browser-mcp with -thread.")
+	}
+	full, err := lifecycle.ReadToken(filepath.Join(dir, lifecycle.TokenFileName))
+	if err != nil || lifecycle.VerifyAgentThreadProof(req.Proof, full) != req.Thread {
+		return "", errors.New("The browser can't tell that this agent works in the thread it names. If Nova was updated, restart it.")
+	}
+	return req.Thread, nil
+}
+
+func answer(conn net.Conn, dir, expectedToken string, call Call) {
 	defer conn.Close()
 	if err := verifyPeer(conn); err != nil {
 		_ = json.NewEncoder(conn).Encode(bridgeReply{Error: err.Error()})
@@ -290,10 +314,15 @@ func answer(conn net.Conn, expectedToken string, call Call) {
 		_ = json.NewEncoder(conn).Encode(bridgeReply{Error: "browser: unauthorized"})
 		return
 	}
+	thread, err := provenThread(dir, req)
+	if err != nil {
+		_ = json.NewEncoder(conn).Encode(bridgeReply{Error: err.Error()})
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if req.Thread != "" {
-		ctx = WithThread(ctx, req.Thread)
+	if thread != "" {
+		ctx = WithThread(ctx, thread)
 	}
 	// The caller sends nothing more that matters: its connection
 	// ending is it hanging up.

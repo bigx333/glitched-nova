@@ -84,6 +84,9 @@ func (p *e2ePage) CapturePage(context.Context) ([]byte, error) {
 
 // EvalContext answers webtarget's snapshot script with an empty page.
 func (p *e2ePage) EvalContext(_ context.Context, js string) (any, error) {
+	if strings.HasSuffix(js, "return true;") {
+		return true, nil
+	}
 	const prefix = "const args = "
 	i := strings.Index(js, prefix)
 	if i < 0 {
