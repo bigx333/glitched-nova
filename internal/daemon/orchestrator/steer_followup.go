@@ -524,6 +524,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(as.threadID)
+	_ = e.store.ReopenRun(ctx, runID)
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
 

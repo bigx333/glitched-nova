@@ -893,6 +893,9 @@ type turnSteerEffectPayload struct {
 type turnInterruptEffectPayload struct {
 	ThreadID string `json:"threadId"`
 	Teardown bool   `json:"teardown"`
+	// StopEpoch is the thread's stop count from this stop on. A turn that
+	// began at that count or later came after it.
+	StopEpoch uint64 `json:"stopEpoch"`
 }
 
 type requestRespondEffectPayload struct {
@@ -1496,8 +1499,9 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 
 	now := e.nowFn()
 	payload, _ := json.Marshal(turnInterruptEffectPayload{
-		ThreadID: p.ThreadID,
-		Teardown: p.Teardown,
+		ThreadID:  p.ThreadID,
+		Teardown:  p.Teardown,
+		StopEpoch: e.threadStopEpoch(p.ThreadID) + 1,
 	})
 
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
@@ -2454,7 +2458,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
 			return err
 		}
-		e.stopActiveSessionLocked(ctx, payload.ThreadID, payload.Teardown)
+		e.stopLateSession(ctx, payload)
 		return nil
 
 	case EffectRuntimeRequestRespond:
@@ -2492,10 +2496,11 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if err != nil {
 		return err
 	}
-	if thread.Subagent != nil && thread.ActiveRunID != p.RunID {
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		return nil
 	}
-	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+	if thread.ActiveRunID != p.RunID {
+		e.endUnsentRun(ctx, thread, p.RunID, "")
 		return nil
 	}
 	adapter, err := e.registry.Get(p.ProviderID)
@@ -2576,17 +2581,17 @@ func (e *Engine) dispatchTurnToSession(
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
 	unlockThread := e.threadLocks.Lock(thread.ID)
-	if thread.Subagent != nil {
-		fresh, err := e.store.GetThread(ctx, thread.ID)
-		if err != nil || fresh.Archived || fresh.ActiveRunID != p.RunID {
-			unlockThread()
-			e.abortAssistantMessage(ctx, assistantMsgID)
-			return
-		}
-	}
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		unlockThread()
 		e.abortAssistantMessage(ctx, assistantMsgID)
+		return
+	}
+	// A stop, or a message that takes this one's place, may have come while
+	// the turn had no session: the thread's run isn't this one any more.
+	fresh, err := e.store.GetThread(ctx, thread.ID)
+	if err != nil || (thread.Subagent != nil && fresh.Archived) || fresh.ActiveRunID != p.RunID {
+		unlockThread()
+		e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
 		return
 	}
 
@@ -4437,8 +4442,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			thread = updated
 		}
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
-	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
+	// Before the thread shows as idle: an idle thread with the times of the
+	// turn before would be compacted at once for that one's cache.
 	if !superseded {
 		_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
 		if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
@@ -4448,6 +4453,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
 		}
 	}
+	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
+	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
 	// 5. Record UsageLedger if token usage was reported.
 	if usage != nil && (usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0) {
@@ -4986,6 +4993,26 @@ func isTransientStoreError(err error) bool {
 	return true
 }
 
+// stopLateSession is the second half of a stop: it ends a session that only
+// started while the stop was under way. StopThread has done the rest, so what
+// began after the stop, and a thread without a session, are left alone.
+func (e *Engine) stopLateSession(ctx context.Context, p turnInterruptEffectPayload) {
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+	e.sessionsMu.Lock()
+	as := e.sessions[p.ThreadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	newer := as.runStopEpoch >= p.StopEpoch
+	as.mu.Unlock()
+	if !newer {
+		e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	}
+}
+
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
@@ -4994,9 +5021,18 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 	}
 	e.sessionsMu.Unlock()
 
-	if as == nil {
-		// Ensure DB state is idle if no live session exists.
+	hasTurn := false
+	if as != nil {
+		as.mu.Lock()
+		hasTurn = as.activeRunID != "" || as.settling || as.followUp != nil
+		as.mu.Unlock()
+	}
+	if !hasTurn {
+		// No session has the thread's run, if it has one. Taking it away
+		// tells a turn whose session still starts not to begin.
 		_ = e.store.UpdateThreadRuntimeState(ctx, threadID, protocol.ThreadStatusIdle, "", false)
+	}
+	if as == nil {
 		return
 	}
 
@@ -5362,6 +5398,34 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
 
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusFailed, errMsg)
+}
+
+// endUnsentRun ends a run whose turn was never sent, since the thread was
+// stopped or given another message before its session had started.
+func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
+	if assistantMsgID != "" {
+		e.abortAssistantMessage(ctx, assistantMsgID)
+	}
+	run, err := e.store.GetRun(ctx, runID)
+	if err != nil || run.CompletedAt != nil {
+		return
+	}
+	now := e.nowFn()
+	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusInterrupted, "", "", nil, &now)
+	e.syncKeepAwake()
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaRunEnd,
+		ThreadID:  thread.ID,
+		RunID:     runID,
+		Timestamp: now,
+		RunEnd:    &protocol.RunEndDelta{RunID: runID, Status: protocol.RunStatusInterrupted},
+	})
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
+		ProjectID: thread.ProjectID,
+		ThreadID:  thread.ID,
+		RunID:     runID,
+	})
+	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
 func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {

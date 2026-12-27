@@ -1,0 +1,185 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// slowStartAdapter is a mock agent whose process takes until it is let go to
+// start.
+type slowStartAdapter struct {
+	*provider.MockAdapter
+	starting chan struct{}
+	letGo    chan struct{}
+}
+
+func (a *slowStartAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	a.starting <- struct{}{}
+	<-a.letGo
+	return a.MockAdapter.StartSession(ctx, req, ctrl)
+}
+
+func newRaceEngine(t *testing.T, adapter provider.ProviderAdapter) (*Engine, *store.Store, protocol.Thread) {
+	t.Helper()
+	st := openTestStore(t)
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(adapter), EffectPollInterval: 15 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.StartEffectWorkers(context.Background())
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	th, err := st.CreateThread(context.Background(), protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eng, st, th
+}
+
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func runStatuses(st *store.Store, threadID string) (out []protocol.RunStatus) {
+	runs, _ := st.ListRuns(context.Background(), threadID)
+	for _, r := range runs {
+		out = append(out, r.Status)
+	}
+	return out
+}
+
+// A stop while the agent's process still starts must hold.
+func TestStopWhileTheSessionStarts(t *testing.T) {
+	ctx := context.Background()
+	mock := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"worked on it"}})
+	adapter := &slowStartAdapter{mock, make(chan struct{}, 4), make(chan struct{})}
+	eng, st, th := newRaceEngine(t, adapter)
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	<-adapter.starting
+	if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	close(adapter.letGo)
+	waitUntil(t, 5*time.Second, func() bool {
+		s := runStatuses(st, th.ID)
+		return s[0] != protocol.RunStatusStarting && s[0] != protocol.RunStatusRunning
+	}, "the stopped run never ended")
+	if s := runStatuses(st, th.ID); s[0] != protocol.RunStatusInterrupted {
+		t.Fatalf("the agent worked on a message that was stopped: run is %s", s[0])
+	}
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "next"}, 2)
+}
+
+// A stop in the moment in which a turn moves from a session that couldn't
+// resume to another one.
+func TestStopWhileATurnMovesToAnotherSession(t *testing.T) {
+	ctx := context.Background()
+	adapter := &resumeTestAdapter{}
+	eng, st, th := newRaceEngine(t, adapter)
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "one"}, 1)
+	if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return !eng.hasLiveSession(th.ID) }, "session still there")
+
+	run, err := st.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	eng.retryTurnWithSession(nil, resumeRetryState{
+		payload: turnStartEffectPayload{ThreadID: th.ID, RunID: run.ID, Text: "two", ProviderID: provider.MockDriverID, ModelID: "mock-fast", RunOrdinal: 2},
+		turnID:  "turn",
+	}, sessionAttempt{})
+	time.Sleep(50 * time.Millisecond)
+	if s := runStatuses(st, th.ID); s[1] != protocol.RunStatusInterrupted {
+		t.Fatalf("the stopped turn went on in another session: run is %s", s[1])
+	}
+}
+
+// The second half of a stop comes from a queue. What was sent meanwhile isn't
+// its business.
+func TestMessageRightAfterAStopKeepsItsRun(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter())
+	epoch := eng.bumpThreadStopEpoch(th.ID) // the stop is done
+	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, "new-run", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.executeEffect(ctx, store.OutboxEffect{Kind: EffectProviderTurnInterrupt, Payload: mustJSON(t, turnInterruptEffectPayload{ThreadID: th.ID, Teardown: true, StopEpoch: epoch})}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.GetThread(ctx, th.ID); got.ActiveRunID != "new-run" || got.Status != protocol.ThreadStatusWorking {
+		t.Fatalf("the late stop took the new run away: %s, run %q", got.Status, got.ActiveRunID)
+	}
+}
+
+func TestRunThatIsOverStaysOver(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"done"}}))
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}, 1)
+	runs, _ := st.ListRuns(ctx, th.ID)
+	if err := st.UpdateRunStatus(ctx, runs[0].ID, protocol.RunStatusRunning, "late-name", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.GetRun(ctx, runs[0].ID); got.Status != protocol.RunStatusCompleted || got.CompletedAt == nil || got.ProviderSessionID != "late-name" {
+		t.Fatalf("after its session said that it started: %+v", got)
+	}
+}
+
+// An idle thread must never have the cache's end of the turn before.
+func TestTurnTimesAreStoredBeforeTheThreadIsIdle(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"done"}, StepDelay: 30 * time.Millisecond}))
+	old := time.Now().Add(time.Minute).UTC()
+	if err := st.UpdateThreadCacheExpires(ctx, th.ID, &old); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	bad := make(chan struct{}, 1)
+	go func() {
+		started := false
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			got, err := st.GetThread(ctx, th.ID)
+			if err != nil {
+				continue
+			}
+			started = started || got.Status == protocol.ThreadStatusWorking
+			if started && got.Status == protocol.ThreadStatusIdle && got.CacheExpires != nil {
+				select {
+				case bad <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}, 1)
+	close(stop)
+	select {
+	case <-bad:
+		t.Fatal("the thread was idle with the times of the turn before")
+	default:
+	}
+}

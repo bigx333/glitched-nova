@@ -1575,6 +1575,24 @@ func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, 
 	return out, nil
 }
 
+func runIsOver(status protocol.RunStatus) bool {
+	switch status {
+	case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
+		return true
+	}
+	return false
+}
+
+// ReopenRun sets a run that has ended going again, for a follow-up turn that
+// belongs to it.
+func (s *Store) ReopenRun(ctx context.Context, id string) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		_, err := writer.Execute(ctx, `UPDATE runs SET status = ?, completed_at = NULL
+			WHERE id = ? AND NOT EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id)`, string(protocol.RunStatusRunning), id)
+		return err
+	})
+}
+
 // UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
 func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
 	usageJSON, err := marshalOptionalJSON(usage)
@@ -1595,10 +1613,18 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 		if managed {
 			// A late provider callback after a stop or a replayed completion
 			// must never produce a new report for an already settled run.
-			switch protocol.RunStatus(asString(rows.Values[0][4])) {
-			case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
+			if runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
 				return nil
 			}
+		}
+		if status == protocol.RunStatusRunning && runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
+			// The start of its session can be told after a run has ended. It
+			// must not run again by that; ReopenRun is for one that does.
+			if providerSessionID == "" {
+				return nil
+			}
+			_, err := writer.Execute(ctx, `UPDATE runs SET provider_session_id = ? WHERE id = ?`, providerSessionID, id)
+			return err
 		}
 		if providerSessionID == "" {
 			providerSessionID = asString(rows.Values[0][1])
