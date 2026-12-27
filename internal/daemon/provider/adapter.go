@@ -163,6 +163,8 @@ type SessionRequest struct {
 	// CompactAsked says that the user asked for the compaction a ResumeOnly
 	// session is for: it runs whatever the prompt cache is worth.
 	CompactAsked bool `json:"compactAsked,omitempty"`
+	// Rights are what the user allowed for the session that this one resumes.
+	Rights SessionRights `json:"rights,omitzero"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`

@@ -306,6 +306,7 @@ type MockSession struct {
 	turnDone    chan struct{}
 	activeStop  chan struct{}
 	steerCh     chan RoutedSteer
+	resting     Resting
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -854,3 +855,17 @@ func (s *MockSession) Close() error {
 
 // CompactSupport lets tests compact a mock conversation.
 func (a *MockAdapter) CompactSupport() CompactSupport { return CompactSupport{Instructions: true} }
+
+// SetRest scripts what the session says about being ended.
+func (s *MockSession) SetRest(r Resting) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resting = r
+}
+
+// Rest says what SetRest was given.
+func (s *MockSession) Rest() Resting {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resting
+}

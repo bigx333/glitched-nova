@@ -1149,6 +1149,7 @@ type acpSession struct {
 	activeMessageID   string
 	activePromptRPCID int64
 	closed            bool
+	granted           bool // "Always" was chosen, which only the agent knows.
 	serverRequests    map[string]*acpPendingRequest
 	openItems         map[string]*acpOpenItem
 	availableCommands []string
@@ -1943,6 +1944,13 @@ func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolutio
 	}
 
 	outcome := selectACPPermissionOutcome(pending.Options, resolution)
+	for _, opt := range pending.Options {
+		if opt.OptionID == outcome["optionId"] && strings.HasSuffix(strings.ToLower(opt.Kind), "_always") {
+			s.stateMu.Lock()
+			s.granted = true
+			s.stateMu.Unlock()
+		}
+	}
 	if err := s.writePermissionResponse(pending.RawID, outcome); err != nil {
 		return fmt.Errorf("acp respond request: %w", err)
 	}

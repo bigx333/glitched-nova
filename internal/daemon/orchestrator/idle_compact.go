@@ -480,9 +480,19 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 			e.sessionsMu.Unlock()
 			return
 		}
-		delete(e.sessions, fresh.ID)
 	}
 	e.sessionsMu.Unlock()
+	if existing != nil {
+		// Whatever the agent left running would end with its process.
+		if why := existing.whyItStays(compactCtx); why != "" {
+			e.markSilentCompacted(fresh.ID, freshLast.RunID)
+			return
+		}
+		if !e.takeIdleSession(existing) {
+			return
+		}
+		e.keepRights(existing)
+	}
 	if existing != nil {
 		if existing.ctrl != nil {
 			existing.ctrl.Cancel()

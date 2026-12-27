@@ -1033,6 +1033,7 @@ type codexSession struct {
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
 	closed            bool
+	granted           bool // Something was allowed for the session, which only Codex knows.
 	serverRequests    map[string]*codexPendingRequest
 	openItems         map[string]*codexOpenItem
 	streamedTextItems map[string]bool
@@ -1723,6 +1724,12 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 		result = map[string]any{
 			"decision": codexDecision,
 		}
+	}
+
+	if result["scope"] == "session" || result["decision"] == "acceptForSession" || result["decision"] == "approved_for_session" {
+		s.stateMu.Lock()
+		s.granted = true
+		s.stateMu.Unlock()
 	}
 
 	respFrame := struct {

@@ -168,6 +168,9 @@ type Engine struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 
+	restedMu sync.Mutex
+	rested   map[string]restedSession // by thread, see rest.go
+
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
 
@@ -311,6 +314,10 @@ type activeSession struct {
 	// turnEnded is set once a run of this session has ended, see
 	// armProviderTurnLocked.
 	turnEnded bool
+	// idleSince is when its last run ended, and toolsSince when its first
+	// tool began, see rest.go.
+	idleSince  time.Time
+	toolsSince time.Time
 
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
@@ -386,6 +393,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		commandLocks:       NewKeyedLock(),
 		driveLocks:         NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
+		rested:             make(map[string]restedSession),
 		staleSessions:      make(map[string]map[string]bool),
 		lanes:              make(map[string]chan struct{}),
 		pollInterval:       cfg.EffectPollInterval,
@@ -696,8 +704,9 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 	e.workersCan = cancel
 	e.lanesMu.Unlock()
 
-	e.workersWG.Add(2)
+	e.workersWG.Add(3)
 	go e.outboxPoller(wctx)
+	go e.restLoop(wctx)
 	go e.compactLoop(wctx)
 }
 
@@ -2033,6 +2042,8 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	delete(e.sessions, thread.ID)
 	e.sessionsMu.Unlock()
 	if idle != nil {
+		// The user asked for it, so whatever runs ends; what they allowed stays.
+		e.keepRights(idle)
 		if idle.ctrl != nil {
 			idle.ctrl.Cancel()
 		}
@@ -3388,6 +3399,7 @@ func (e *Engine) ensureSessionAttempt(
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
 	}
+	req.Rights = e.takeRights(thread.ID, adapter.DriverID(), resumeID, perm)
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	sess, err := adapter.StartSession(ctx, req, ctrl)
@@ -3397,6 +3409,9 @@ func (e *Engine) ensureSessionAttempt(
 		ctrl = provider.NewTurnControl(parentCtx)
 		req.ProviderSessionID = attempt.resume
 		resumeID = attempt.resume
+		if resumeID == "" {
+			req.Rights = provider.SessionRights{}
+		}
 		sess, err = adapter.StartSession(ctx, req, ctrl)
 	}
 	if err != nil {
@@ -4067,6 +4082,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		e.openFollowUpTurn(ctx, as)
 		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, redactVals)
 		tc := ev.ToolCallUpdate
+		as.mu.Lock()
+		if as.toolsSince.IsZero() {
+			as.toolsSince = cmp.Or(ev.Timestamp, now)
+		}
+		as.mu.Unlock()
 		if tc.Phase == protocol.TurnPhaseDone || tc.Phase == protocol.TurnPhaseFailed {
 			e.releaseHeldOutput(as, tc.ItemID, now)
 		}
@@ -4449,6 +4469,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	as.activeMessageID = ""
 	as.activeTurnID = ""
 	as.turnEnded = true
+	as.idleSince = now
 	as.settling = true
 	as.resumeRetry = nil
 	as.lastSettledRunID = ""

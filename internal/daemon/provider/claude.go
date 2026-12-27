@@ -958,7 +958,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 			"--disable-slash-commands",
 		)
 	} else {
-		if pm := claudePermissionMode(req.PermissionMode); pm != "" {
+		if pm := cmp.Or(req.Rights.Mode, claudePermissionMode(req.PermissionMode)); pm != "" {
 			args = append(args, "--permission-mode", pm)
 		}
 		if req.PermissionMode == protocol.PermissionFullAccess {
@@ -1029,6 +1029,10 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		cost:              newCostMeter(ClaudeDriverID, req.ProviderSessionID),
 	}
 	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
+	s.grantedMode = req.Rights.Mode
+	for _, tool := range req.Rights.Allowed {
+		s.allowedTools[tool] = true
+	}
 
 	ctrl.SetStopHook(s.StopTurn)
 
@@ -1131,6 +1135,12 @@ type claudeSession struct {
 	openTools         map[string]*claudeOpenTool
 	pendingRequests   map[string]*claudePendingRequest
 	allowedTools      map[string]bool
+	// What ending the process would lose, see Rest.
+	tasks       map[string]bool // background tasks, by ID
+	crons       int
+	wakesUntil  time.Time
+	granted     bool   // The user allowed something that only the CLI knows.
+	grantedMode string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
@@ -1603,6 +1613,12 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				}
 			}
 		}
+	}
+
+	if updates, ok := respBody["updatedPermissions"]; ok {
+		s.stateMu.Lock()
+		s.noteRightsLocked(updates)
+		s.stateMu.Unlock()
 	}
 
 	frame := map[string]any{
@@ -2184,6 +2200,8 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				Resumed:           s.req.ProviderSessionID != "",
 			},
 		})
+	case "background_tasks_changed", "task_started", "task_notification", "task_updated":
+		s.followTask(raw)
 	case "compact_boundary":
 		s.handleCompactBoundary(raw)
 	case "status":
@@ -2475,6 +2493,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 			kind := classifyToolKind(blk.Name)
 
 			s.stateMu.Lock()
+			s.followTimerLocked(blk.Name)
 			if existing, ok := s.openTools[blk.ID]; ok {
 				existing.InputSummary = summary
 				existing.TouchedPaths = paths
