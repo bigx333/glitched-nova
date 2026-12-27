@@ -31,11 +31,16 @@ func TestVisualThatFailedIsLoadedAgain(t *testing.T) {
 	visualRetryAfter = 30 * time.Millisecond
 	defer func() { visualRetryAfter = prev }()
 	f := &awayFetcher{err: errors.New("the hub is away <for> a moment"), content: map[string]string{}}
-	rt := NewRuntime(RuntimeConfig{Fetcher: f, OnUI: func(fn func()) { fn() }})
+	// The test's goroutine is the UI's.
+	onUI := make(chan func(), 64)
+	rt := NewRuntime(RuntimeConfig{Fetcher: f, OnUI: func(fn func()) { onUI <- fn }})
 	defer rt.Close()
 	wait := func(what string, ok func() bool) {
 		t.Helper()
 		for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			for len(onUI) > 0 {
+				(<-onUI)()
+			}
 			if time.Now().After(end) {
 				t.Fatal(what)
 			}

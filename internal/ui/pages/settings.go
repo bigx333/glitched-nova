@@ -978,7 +978,9 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			}
 
 			// Folded Custom theme option card directly inside the Themes grid
-			ss.showSavedTheme(st)
+			ui.Watch(func() uint64 {
+				return st.Track(state.DomainTheme, state.DomainData)
+			}, func(_, _ uint64) { ss.showSavedTheme(st) })
 			isCustomActive := func() bool {
 				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
 			}

@@ -105,6 +105,11 @@ func (p *e2ePage) EvalContext(_ context.Context, js string) (any, error) {
 	return map[string]any{"epoch": args["epoch"], "url": p.url, "title": "E2E", "refs": 0, "truncated": false, "text": "- main", "elements": []any{}}, nil
 }
 
+// archivingBackend is a hub that archives what it is asked to.
+type archivingBackend struct{ state.BaseBackend }
+
+func (archivingBackend) ArchiveThread(context.Context, string, bool) error { return nil }
+
 // TestFloatingBrowserEndToEnd drives CAP-20 through the app's own wiring:
 // the window root (renderGUIRoot), the thread route (buildRouteRenderer),
 // agent tool calls, and the user's clicks on the pane tab, the floating
@@ -346,6 +351,7 @@ func TestFloatingBrowserEndToEnd(t *testing.T) {
 	}
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: alpha})
 	tt.Frame()
+	st.Backend = archivingBackend{} // a hub that agrees
 	if err := tt.RightClick("Beta work"); err != nil {
 		t.Fatal(err)
 	}
