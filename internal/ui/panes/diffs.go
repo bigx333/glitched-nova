@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/diffpatch"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -348,7 +349,7 @@ func newFileDiffState(f protocol.DiffFile, layout editor.DiffLayout, wrap bool) 
 	if !f.Binary {
 		applied := false
 		if f.Patch != "" {
-			if parsed, err := editor.ParsePatch(f.Patch); err == nil && len(parsed) > 0 {
+			if parsed, err := diffpatch.Parse(f.Patch); err == nil && len(parsed) > 0 {
 				if f.OldContent != "" || f.NewContent != "" {
 					if err := diffSt.SetPatchFiles(parsed[0], f.OldContent, f.NewContent); err == nil {
 						applied = true
@@ -379,7 +380,7 @@ func newFileDiffState(f protocol.DiffFile, layout editor.DiffLayout, wrap bool) 
 // SetDiffPatch parses a unified git diff patch and populates PaneDiffs directly.
 // Useful for previews and deterministic headless UI tests.
 func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
-	patches, err := editor.ParsePatch(unifiedPatch)
+	patches, err := diffpatch.Parse(unifiedPatch)
 	if err != nil {
 		return err
 	}

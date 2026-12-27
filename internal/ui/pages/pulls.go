@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/diffpatch"
 	"glitched-nova/internal/ui/artifacts"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/prcontrols"
@@ -1601,10 +1602,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							d.New.SetLanguage(lang)
 						}
 						if cur.Patch != "" {
-							parsed, err := editor.ParsePatch(cur.Patch)
+							parsed, err := diffpatch.Parse(cur.Patch)
 							if err != nil || len(parsed) == 0 {
 								wrapped := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", cur.Path, cur.Path, cur.Patch)
-								parsed, err = editor.ParsePatch(wrapped)
+								parsed, err = diffpatch.Parse(wrapped)
 							}
 							if err == nil && len(parsed) > 0 {
 								if cur.OldContent != "" || cur.NewContent != "" {
