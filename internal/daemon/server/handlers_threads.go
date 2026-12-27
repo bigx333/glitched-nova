@@ -1828,6 +1828,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		s.engine.ClearPromptSuggestion(p.ID)
 		s.engine.CleanupThreadMCPConfig(p.ID)
 		s.engine.DeleteThreadSecrets(p.ID)
+		s.engine.WithdrawAsksAbout(ctx, p.ID)
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
 			return nil, err
 		}
@@ -3647,6 +3648,7 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 	_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
 	s.engine.CleanupThreadMCPConfig(watched.id)
 	s.engine.DeleteThreadSecrets(watched.id)
+	s.engine.WithdrawAsksAbout(cleanCtx, watched.id)
 	if derr := s.store.DeleteThread(cleanCtx, watched.id); derr != nil {
 		return
 	}

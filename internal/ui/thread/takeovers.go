@@ -77,11 +77,12 @@ func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bo
 	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
 		return false
 	}
-	switch pending[ts.active(pending)].Kind {
+	shown := pending[ts.active(pending)]
+	switch shown.Kind {
 	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
 		return false
 	}
-	return true
+	return shown.ToolName != protocol.ToolCrossThreadSend
 }
 
 func newTakeoverUIState() *takeoverUIState {
@@ -849,10 +850,13 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		})
 	}
 
+	// A message to another thread is allowed that once, and by its button only:
+	// a key could allow a long text that nobody has read.
+	send := req.ToolName == protocol.ToolCrossThreadSend
 	takeoverCard("perm-card-"+req.ID, func() {
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
-		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
+		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
 			ui.Shortcut(mods, key, allowNow)
 		}
 
@@ -861,7 +865,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			title = "Permission requested"
 		}
 		takeoverHeader(ts, req.ID, "shield", title, func() {
-			if req.ToolName != "" {
+			if req.ToolName != "" && !send {
 				theme.NeutralChip(req.ToolName)
 			}
 		})
@@ -903,6 +907,11 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						OnClick(deferLater)
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					if send {
+						theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow"}).
+							OnClick(allowNow)
+						return
+					}
 					theme.Button("perm-always-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
 						OnClick(alwaysAllow)
 					theme.Button("perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).

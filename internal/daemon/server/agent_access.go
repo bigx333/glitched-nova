@@ -160,6 +160,33 @@ func (s *Server) mayReport(ctx context.Context, targetID string) error {
 	return s.mayDrive(ctx, targetID, "send it there")
 }
 
+// askToSend has the user asked about a message that the agent may not send by
+// itself, for held, if the agent will wait for the answer.
+func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, held error) error {
+	own := s.agentSelf(ctx)
+	if !p.MayAskUser || own.ID == "" {
+		return held
+	}
+	card, err := s.engine.AskToSend(ctx, own.ID, p, func(ctx context.Context, t protocol.Thread) (int, protocol.PermissionMode, bool) {
+		return serverPermissionModeRank(s.effectivePermissionMode(ctx, t))
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return held
+	} else if err != nil {
+		return err
+	}
+	e := protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("thread %q may do more than you; the user is asked now whether to send it", p.ThreadID), false)
+	e.Details, _ = json.Marshal(protocol.SendNeedsUser{RequestID: card.ID, NeedsUser: true})
+	return e
+}
+
+func (s *Server) beforeAgentSend(ctx context.Context, targetID, text string) error {
+	if own := s.agentSelf(ctx); own.ID != "" {
+		return s.engine.BeforeAgentSend(ctx, own.ID, targetID, text)
+	}
+	return nil
+}
+
 // holdAgentRPC holds a call made with an agent's token to the rights of that
 // agent's thread. It returns the call to carry out, written again from what
 // was checked, so a field given twice can't slip past the check.
@@ -186,13 +213,19 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		if err != nil {
 			return req, err
 		}
-		return req, s.mayReport(ctx, p.ThreadID)
+		if err := s.mayReport(ctx, p.ThreadID); err != nil {
+			return req, s.askToSend(ctx, p, err)
+		}
+		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Text)
 	case protocol.MethodThreadNotify:
 		p, err := decodeParams[protocol.ThreadNotifyParams](req.Params)
 		if err != nil {
 			return req, err
 		}
-		return req, s.mayReport(ctx, p.ThreadID)
+		if err := s.mayReport(ctx, p.ThreadID); err != nil {
+			return req, err
+		}
+		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Summary)
 	case protocol.MethodThreadUpdate:
 		p, err := decodeParams[protocol.ThreadUpdateParams](req.Params)
 		if err != nil {

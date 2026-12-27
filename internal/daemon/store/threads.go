@@ -2697,6 +2697,37 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 	return nil
 }
 
+// WithdrawRuntimeRequest dismisses a request that nobody has answered yet, and
+// ends its thread's wait if it was the last one. It reports false, and changes
+// nothing, if the request was answered first.
+func (s *Store) WithdrawRuntimeRequest(ctx context.Context, id, threadID string) (bool, error) {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runtime_requests SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status = 'pending'`, Args: []any{nowNS, id}},
+		{
+			SQL: `UPDATE threads SET needs_attention = 0, updated_at = ?,
+				status = CASE WHEN status != 'waiting' THEN status WHEN active_run_id != '' THEN 'working' ELSE 'idle' END
+				WHERE id = ? AND needs_attention = 1 AND NOT EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ? AND status = 'pending')
+				AND EXISTS (SELECT 1 FROM runtime_requests WHERE id = ? AND status = 'dismissed' AND resolved_at = ?)`,
+			Args: []any{nowNS, threadID, threadID, id, nowNS},
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
+// SetRequestResolution changes what is kept of an answer, which stays answered.
+func (s *Store) SetRequestResolution(ctx context.Context, id string, res protocol.RuntimeRequestResolution) error {
+	raw, err := marshalOptionalJSON(&res)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET resolution_json = ? WHERE id = ?`, Args: []any{raw, id}}})
+	return err
+}
+
 func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 	req := protocol.RuntimeRequest{
 		ID:          asString(r[0]),

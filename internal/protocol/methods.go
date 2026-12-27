@@ -852,6 +852,17 @@ type MessageSendParams struct {
 	Effort         ReasoningEffort `json:"effort,omitempty"`
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	// MayAskUser says that the agent will wait for the user's answer on a card
+	// if it may not send this by itself. The refusal's details are a
+	// SendNeedsUser then.
+	MayAskUser bool `json:"mayAskUser,omitempty"`
+}
+
+// SendNeedsUser is in the details of a refused message.send for which the user
+// is asked now.
+type SendNeedsUser struct {
+	RequestID string `json:"requestId"`
+	NeedsUser bool   `json:"needsUser"`
 }
 
 type MessageSendResult struct {

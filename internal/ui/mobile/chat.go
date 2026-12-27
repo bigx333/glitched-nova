@@ -1479,7 +1479,7 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 	takeoverCard("perm-card-"+req.ID, p, func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 			takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-			if req.ToolName != "" {
+			if req.ToolName != "" && req.ToolName != protocol.ToolCrossThreadSend {
 				Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: req.ToolName})
 			}
 			mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
@@ -1507,12 +1507,15 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 					resolve("allow")
 				})
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-				Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
-					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						resolve("always")
-					})
+				// A message to another thread is allowed that once only.
+				if req.ToolName != protocol.ToolCrossThreadSend {
+					Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
+						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							resolve("always")
+						})
+				}
 				Button("perm-deny-"+reqID, ButtonSpec{Variant: ButtonDanger, Label: "Deny"}).
 					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 					OnClick(func() {

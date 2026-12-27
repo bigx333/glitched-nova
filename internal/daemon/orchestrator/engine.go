@@ -168,6 +168,11 @@ type Engine struct {
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 
+	// Messages that the user is asked about, see ask_to_send.go.
+	asksMu       sync.Mutex
+	asks         []*askToSend
+	answeredAsks []*askToSend
+
 	restedMu sync.Mutex
 	rested   map[string]restedSession // by thread, see rest.go
 
@@ -647,6 +652,8 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
 		}
 	}
+
+	e.recoverSentAsks(ctx)
 
 	// Scan journals directory and cleanly close unfinished JSONL files.
 	if j := e.store.Journal(); j != nil && j.Dir() != "" {
@@ -1507,6 +1514,8 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if err != nil {
 		return err
 	}
+	e.withdrawAsksOf(ctx, p.ThreadID, "")
+	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
 	e.finishThreadFollowUp(p.ThreadID)
 
@@ -1680,6 +1689,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		return existing, false, nil
 	}
 	if err := checkRequiredEnv(existing, p.Resolution); err != nil {
+		return protocol.RuntimeRequest{}, false, err
+	}
+	if p.Resolution, err = e.checkSendAnswer(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
 
@@ -1879,6 +1891,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		return protocol.RuntimeRequest{}, false, err
 	}
 
+	e.answerAsk(resolved, dec == "allow")
+
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
@@ -1938,6 +1952,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	if err := e.store.DismissRuntimeRequest(ctx, requestID); err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	e.answerAsk(existing, false)
 	updated, err := e.store.GetRuntimeRequest(ctx, requestID)
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
@@ -4631,6 +4646,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			})
 		}
 	}
+
+	e.withdrawAsksOf(ctx, as.threadID, runID)
 
 	// 4. Update Run + Thread projections in SQLite.
 	// Preserve waiting / needs_attention when persistent runtime requests

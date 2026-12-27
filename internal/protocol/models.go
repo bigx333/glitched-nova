@@ -580,7 +580,21 @@ type RuntimeRequestResolution struct {
 	SecretFiles   map[string]string   `json:"secretFiles,omitempty"`
 	EnvFilePath   string              `json:"envFilePath,omitempty"`
 	Note          string              `json:"note,omitempty"`
+	// Outcome is what came of an allowed ToolCrossThreadSend, set by the hub.
+	// It is empty while the message is on its way.
+	Outcome string `json:"outcome,omitempty"`
 }
+
+// ToolCrossThreadSend is the ToolName of a card on which the user allows an
+// agent's message to a thread with more rights, that once.
+const ToolCrossThreadSend = "cross_thread_send"
+
+// Outcomes of a ToolCrossThreadSend that was allowed.
+const (
+	SendOutcomeSent    = "sent"
+	SendOutcomeFailed  = "failed"  // The reason is in the note.
+	SendOutcomeUnknown = "unknown" // The daemon ended in between.
+)
 
 // RuntimeRequest represents a pending or resolved takeover prompt (clarify,
 // permission approval, or environment variable request).
