@@ -650,6 +650,21 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 		})
 	})
 
+	// The keyboard goes to the terminal once it is there, unless something
+	// that opened since has it.
+	giveKeyboard := func() {
+		if !sh.terminalEl.Valid() {
+			return
+		}
+		if !st.TakeShellFocus(threadID, tab.ID) {
+			return
+		}
+		if !st.CommandPalette.Open && st.Modal == nil && !st.AddProjectModal.Open {
+			ui.Flush()
+			sh.terminalEl.Focus()
+		}
+	}
+
 	root.Children(func() {
 		// Shell toolbar: cwd/session indicator, Find toggle, Reconnect/Restart, Clear
 		paneToolbar("shell-bar-"+key, func() {
@@ -763,6 +778,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 		// Persistent terminal viewport or headless-safe fallback (never recreates PTY on unrelated state changes)
 		ui.DynamicOn(func() *terminal.Terminal { return sh.term.Get() }, func(t *terminal.Terminal) {
 			if t != nil {
+				c.Post(giveKeyboard)
 				terminal.View(t).
 					Key("ghostty-term-"+key).
 					Ref(&sh.terminalEl).
@@ -800,6 +816,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 		return st.Track(state.DomainTiles)
 	}, func(_, _ uint64) {
 		m.consumeStagedShellCommand(c, st, sh, threadID, tab.ID, leafID, workspaceRoot)
+		giveKeyboard()
 	})
 
 	return root
@@ -822,7 +839,7 @@ func renderShellFindBar(sh *shellPaneState, key string) {
 						t.SearchNext()
 					}
 				})
-			inp.Key("shell-find-in-"+key).
+			inp.Key("shell-find-in-" + key).
 				Ref(&sh.findInput).
 				Style(style.Grow(1))
 

@@ -13,6 +13,8 @@ func TestPalettePromptIsAsTyped(t *testing.T) {
 	for query, want := range map[string]string{
 		"Fix README.md in API":               "Fix README.md in API",
 		"Fix project:web HTTP://Example.Com": "Fix HTTP://Example.Com",
+		"https://x.dev/a":                    "https://x.dev/a", // (233)
+		"see main.go:12 at 12:30":            "see main.go:12 at 12:30",
 	} {
 		for _, it := range buildPaletteItemsForQuery(st, query) {
 			if it.ID == "quick-new-thread" {

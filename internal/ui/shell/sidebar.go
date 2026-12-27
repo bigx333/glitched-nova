@@ -16,6 +16,69 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+// tryThreadChange shows a change of a thread at once and has the hub make
+// it. When the hub refuses, undo takes back what still stands as tried, and
+// the reason shows under failed.
+func tryThreadChange(st *state.AppState, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context) error) {
+	cur, ok := st.FindThread(threadID)
+	if !ok {
+		return
+	}
+	was := *cur
+	st.UpdateThreadCopies(threadID, change)
+	tried := was
+	change(&tried)
+	st.Touch(state.DomainThreads)
+	runShellBackendResult(st, call, func(err error) {
+		if err == nil {
+			return
+		}
+		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) { undo(th, tried, was) })
+		st.Touch(state.DomainThreads)
+		st.PushToast(state.ToastError, failed, err.Error())
+	})
+}
+
+func archiveThread(st *state.AppState, threadID string) {
+	tryThreadChange(st, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+		state.Back(&cur.Archived, tried.Archived, was.Archived)
+	}, func(ctx context.Context) error {
+		return st.Backend.ArchiveThread(ctx, threadID, true)
+	})
+}
+
+// demoteCaptain makes a Captain a thread once the hub has.
+func demoteCaptain(st *state.AppState, captainID string) {
+	runShellBackendResult(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Failed to demote Captain", err.Error())
+			return
+		}
+		st.UpdateThreadCopies(captainID, func(th *protocol.Thread) { th.Kind, th.CaptainMeta = protocol.ThreadKindThread, nil })
+		st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
+		st.Touch(state.DomainThreads)
+		st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
+	})
+}
+
+// rememberDisposition returns a function that puts a thread back into the
+// inbox, or where it was.
+func rememberDisposition(st *state.AppState, threadID string) func() {
+	cur, ok := st.FindThread(threadID)
+	if !ok {
+		return func() {}
+	}
+	was := *cur
+	return func() {
+		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+			th.Disposition, th.Settled, th.SnoozedUntil = was.Disposition, was.Settled, was.SnoozedUntil
+		})
+		st.Touch(state.DomainThreads)
+	}
+}
+
 func runShellBackend(st *state.AppState, fn func(ctx context.Context) error) {
 	if st == nil || st.Backend == nil || fn == nil {
 		return
@@ -1074,6 +1137,25 @@ func deleteCaptainThread(st *state.AppState, captainID, title string) {
 		st.DismissPendingLaunch(captainID)
 		return
 	}
+	st.PushToast(state.ToastInfo, "Deleting Captain", title)
+	runShellBackendResult(st, func(ctx context.Context) error {
+		err := st.Backend.DeleteThread(ctx, captainID)
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: captainID}, nil)
+		}
+		return err
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Failed to delete Captain", err.Error())
+			return
+		}
+		dropDeletedCaptain(st, captainID, title)
+	})
+}
+
+// dropDeletedCaptain takes a Captain that the hub has deleted out of the
+// window, with its crew and its sandbox when nothing else is on that.
+func dropDeletedCaptain(st *state.AppState, captainID, title string) {
 	hostID := ""
 	if th, ok := st.FindThread(captainID); ok {
 		hostID = strings.TrimSpace(th.HostID)
@@ -1138,17 +1220,6 @@ func deleteCaptainThread(st *state.AppState, captainID, title string) {
 		toastTitle = "Captain and linked sandbox deleted"
 	}
 	st.PushToast(state.ToastInfo, toastTitle, title)
-	runShellBackendResult(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, captainID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: captainID}, nil)
-		}
-		return err
-	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.PushToast(state.ToastError, "Failed to delete Captain", err.Error())
-		}
-	})
 }
 
 func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
@@ -1274,33 +1345,11 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 		}
 		if !isPending {
 			m.Item("Demote to Thread").OnClick(func() {
-				st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
-				if th, ok := st.FindThread(captainID); ok {
-					th.Kind = protocol.ThreadKindThread
-					th.CaptainMeta = nil
-				}
-				st.Touch(state.DomainThreads)
-				runShellBackend(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
-				})
-				st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
+				demoteCaptain(st, captainID)
 			})
 			m.Separator()
 			m.Item("Archive").Danger().OnClick(func() {
-				for i := range st.Captains {
-					if st.Captains[i].ID == captainID {
-						st.Captains[i].Archived = true
-					}
-				}
-				for i := range st.Threads {
-					if st.Threads[i].ID == captainID {
-						st.Threads[i].Archived = true
-					}
-				}
-				st.Touch(state.DomainThreads)
-				runShellBackend(st, func(ctx context.Context) error {
-					return st.Backend.ArchiveThread(ctx, captainID, true)
-				})
+				archiveThread(st, captainID)
 			})
 		} else {
 			m.Separator()
@@ -1549,35 +1598,14 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 	if prevFolderID == targetFolderID {
 		return
 	}
-	// Optimistic local state update across both Threads and Captains caches.
-	th.FolderID = targetFolderID
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			st.Threads[i].FolderID = targetFolderID
+	tryThreadChange(st, threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+		state.Back(&cur.FolderID, tried.FolderID, was.FolderID)
+	}, func(ctx context.Context) error {
+		if targetFolderID != "" {
+			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
 		}
-	}
-	for i := range st.Captains {
-		if st.Captains[i].ID == threadID {
-			st.Captains[i].FolderID = targetFolderID
-		}
-	}
-	st.Touch(state.DomainThreads)
-
-	if targetFolderID != "" {
-		runShellBackend(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{
-				FolderID: targetFolderID,
-				ThreadID: threadID,
-			}, nil)
-		})
-	} else if prevFolderID != "" {
-		runShellBackend(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{
-				FolderID: prevFolderID,
-				ThreadID: threadID,
-			}, nil)
-		})
-	}
+		return st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
+	})
 }
 
 func renderThreadsByFolder(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
@@ -2041,6 +2069,7 @@ func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string
 	if st == nil || threadID == "" {
 		return
 	}
+	takeBack := rememberDisposition(st, threadID)
 	until := opt.until(now)
 	title := ""
 	if cur, ok := st.FindThread(threadID); ok {
@@ -2082,9 +2111,8 @@ func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string
 		return nil
 	}, func(err error) {
 		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to snooze thread", err.Error())
-			}
+			takeBack()
+			st.PushToast(state.ToastError, "Failed to snooze thread", err.Error())
 			return
 		}
 		if updated.ID != "" {
@@ -2118,6 +2146,7 @@ func settleThread(st *state.AppState, act *sidebarActivityState, threadID string
 	if st == nil || threadID == "" {
 		return
 	}
+	takeBack := rememberDisposition(st, threadID)
 	title := ""
 	if cur, ok := st.FindThread(threadID); ok {
 		title = cur.Title
@@ -2157,9 +2186,8 @@ func settleThread(st *state.AppState, act *sidebarActivityState, threadID string
 		return nil
 	}, func(err error) {
 		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to settle thread", err.Error())
-			}
+			takeBack()
+			st.PushToast(state.ToastError, "Failed to settle thread", err.Error())
 			return
 		}
 		if updated.ID != "" {
@@ -2191,6 +2219,7 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 	if st == nil || threadID == "" {
 		return
 	}
+	takeBack := rememberDisposition(st, threadID)
 	if cur, ok := st.FindThread(threadID); ok {
 		cur.Disposition = protocol.DispositionOpen
 		cur.Settled = false
@@ -2227,9 +2256,8 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 		return nil
 	}, func(err error) {
 		if err != nil {
-			if !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Failed to reopen thread", err.Error())
-			}
+			takeBack()
+			st.PushToast(state.ToastError, "Failed to reopen thread", err.Error())
 			return
 		}
 		if updated.ID != "" {
@@ -2363,22 +2391,16 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 	m.Item(pinLabel).OnClick(func() {
 		if cur, ok := st.FindThread(threadID); ok {
 			pinned := !cur.Pinned
-			cur.Pinned = pinned
-			st.Touch(state.DomainThreads)
-			runShellBackend(st, func(ctx context.Context) error {
+			tryThreadChange(st, threadID, "Failed to pin or unpin thread", func(th *protocol.Thread) { th.Pinned = pinned }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+				state.Back(&cur.Pinned, tried.Pinned, was.Pinned)
+			}, func(ctx context.Context) error {
 				return st.Backend.PinThread(ctx, threadID, pinned)
 			})
 		}
 	})
 	m.Separator()
 	m.Item("Archive").Danger().OnClick(func() {
-		if cur, ok := st.FindThread(threadID); ok {
-			cur.Archived = true
-			st.Touch(state.DomainThreads)
-			runShellBackend(st, func(ctx context.Context) error {
-				return st.Backend.ArchiveThread(ctx, threadID, true)
-			})
-		}
+		archiveThread(st, threadID)
 	})
 }
 

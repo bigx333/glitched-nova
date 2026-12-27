@@ -3058,7 +3058,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		return false
 	case "/shell":
 		if st != nil && opts.ThreadID != "" {
-			st.OpenPaneTab(opts.ThreadID, "", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Closable: true})
+			st.FocusShell(opts.ThreadID)
 			return true
 		}
 		return false

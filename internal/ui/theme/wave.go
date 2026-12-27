@@ -123,7 +123,7 @@ type wave struct {
 	last, wake      time.Time
 	edit            editPulse
 	phase           float64
-	over            bool
+	over, resting   bool
 	target, pointer ui.Point
 	pressure        float32
 	dots            shader.Instances
@@ -136,7 +136,10 @@ func Wave(key string, edits func() string, _ func() bool) ui.Element {
 	c := ui.Current()
 	el := ui.Box().Key(key)
 	w := &wave{wake: c.Now()}
+	// Behind another app it rests, and goes on from where it stood.
+	active := c.WindowActive()
 	ui.Effect(func() {
+		w.resting = !active.Get()
 		_ = c.Theme()
 		_ = c.Preferences().ReduceMotion
 		el.Repaint()
@@ -171,7 +174,7 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 	var pulse pulseFrame
 	if pt.ReduceMotion() {
 		w.phase, w.pressure = 0, 0
-	} else {
+	} else if !w.resting {
 		pulse = w.edit.at(now)
 		w.phase += dt * 0.58
 		want := float32(0)

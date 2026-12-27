@@ -86,3 +86,11 @@ const (
 
 // TellAnswerLost shows that an answer didn't reach the hub.
 func (s *AppState) TellAnswerLost() { s.PushToast(ToastError, AnswerLostTitle, AnswerLostBody) }
+
+// Back returns a value to what it was, unless it has changed again since it
+// was tried.
+func Back[V comparable](cur *V, tried, was V) {
+	if *cur == tried {
+		*cur = was
+	}
+}

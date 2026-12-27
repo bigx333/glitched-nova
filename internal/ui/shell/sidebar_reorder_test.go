@@ -29,6 +29,9 @@ func (b *reorderBackend) UpdateSettings(_ context.Context, p protocol.AppPrefere
 	return p, nil
 }
 
+// Call takes every change, as moving a thread to a folder.
+func (b *reorderBackend) Call(context.Context, string, any, any) error { return nil }
+
 // lastSaved returns the last persisted sidebar order and how many saves ran.
 func (b *reorderBackend) lastSaved() ([]string, int) {
 	b.mu.Lock()

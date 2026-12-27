@@ -131,6 +131,8 @@ type Client struct {
 
 	nextID atomic.Uint64
 
+	patience atomic.Pointer[func(method string, params any) time.Duration]
+
 	// Lock ordering: writeMu -> connMu; pendingMu is always a leaf lock.
 	writeMu sync.Mutex
 
@@ -361,6 +363,8 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx, done := c.patient(ctx, method, params)
+	defer done()
 	rawParams, err := protocol.MarshalParams(params)
 	if err != nil {
 		return fmt.Errorf("marshal params for %s: %w", method, err)

@@ -356,6 +356,7 @@ type AppState struct {
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
+	shellWantsFocus shellCommandKey
 	PreviewURLs                map[string]string
 	VisualArtifacts            map[string]protocol.VisualArtifact
 	VisualSidePaneIDs          map[string]string

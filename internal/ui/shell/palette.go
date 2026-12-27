@@ -419,17 +419,15 @@ func parsePaletteQuery(raw string) parsedQuery {
 		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
 	}
 	for _, tok := range strings.Fields(trimmed) {
-		if k, v, ok := strings.Cut(tok, ":"); ok && k != "" && v != "" {
-			k = strings.ToLower(k)
+		k, v, ok := strings.Cut(tok, ":")
+		k = strings.ToLower(k)
+		// Other words with a colon are words: an address, main.go:12.
+		if ok && v != "" && (k == "kind" || k == "status" || k == "project") {
 			pq.filters[k] = strings.ToLower(v)
-			// Only the palette's own filters aren't part of a prompt.
-			if k != "kind" && k != "status" && k != "project" {
-				pq.words = append(pq.words, tok)
-			}
-		} else {
-			pq.terms = append(pq.terms, strings.ToLower(tok))
-			pq.words = append(pq.words, tok)
+			continue
 		}
+		pq.terms = append(pq.terms, strings.ToLower(tok))
+		pq.words = append(pq.words, tok)
 	}
 	return pq
 }
@@ -610,7 +608,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				paletteItem{
 					ID: "act-open-shell", Category: "Actions", Title: "Open Shell Terminal Pane", Icon: "terminal", Shortcut: shortcutLabel(st, "shell.focus"),
 					Run: func() {
-						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Icon: "terminal", Closable: true})
+						st.FocusShell(tid)
 					},
 				},
 				paletteItem{

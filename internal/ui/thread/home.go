@@ -163,8 +163,10 @@ func HomeView(st *state.AppState) ui.Element {
 		// Drawn last, over the whole view.
 		defer renderThreadDropOverlay("home-link-drop", cs, pFn)
 
-		ui.ScrollView().Key("nova-home-scroll").
-			Style(s.Width(s.Fill), s.Height(s.Fill)).
+		scroll := ui.ScrollView().Key("nova-home-scroll").
+			Style(s.Width(s.Fill), s.Height(s.Fill))
+		place := scroll.Size()
+		scroll.
 			Children(func() {
 				// Centered hero column lifted slightly above vertical center.
 				centerCol := ui.Column().Key("nova-home-center").
@@ -174,8 +176,9 @@ func HomeView(st *state.AppState) ui.Element {
 						s.Justify(s.Center),
 						s.Padding(theme.Space12, theme.Space24, theme.Space32, theme.Space24),
 						s.MinHeight(func() s.Length {
-							if heroMinH := max(winSize.Get().Height-86, 0); heroMinH > 0 {
-								return s.Length(heroMinH)
+							// As high as its place, so there is nothing to scroll.
+							if h := place.Get().Height; h > 0 {
+								return s.Px(h)
 							}
 							return s.Percent(100)
 						}),

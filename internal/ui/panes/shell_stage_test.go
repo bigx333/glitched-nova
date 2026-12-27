@@ -524,3 +524,21 @@ func TestShellStageExitedShellReconnectsAndDelivers(t *testing.T) {
 		t.Fatalf("expected 1 reused Shell tab after reconnect, got %d", countShellTabs(st, tid))
 	}
 }
+
+// Cmd+J gives the shell the keyboard, and goes to the one the thread has
+// (180).
+func TestFocusShellGivesItTheKeyboard(t *testing.T) {
+	const tid = "thr-focus"
+	st, _, rec, tt := newWorkspaceStageTest(t, tid, "/tmp/nova-focus", "Hello", nil)
+	st.FocusShell(tid)
+	waitUntil(t, tt, "the terminal to have the keyboard", func() bool { return rec.count() == 1 && tt.Focused("Terminal") })
+	if err := tt.Focus("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	st.FocusShell(tid)
+	waitUntil(t, tt, "the same terminal to have it again", func() bool { return tt.Focused("Terminal") })
+	if n := countShellTabs(st, tid); n != 1 {
+		t.Fatalf("%d shells", n)
+	}
+}

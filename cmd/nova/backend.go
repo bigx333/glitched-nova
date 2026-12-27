@@ -62,11 +62,17 @@ var _ state.Backend = (*clientBackend)(nil)
 // newClientBackend creates a state.Backend adapter backed by cli (which may be
 // nil during startup and attached later via SetClient).
 func newClientBackend(cli *client.Client) *clientBackend {
+	if cli != nil {
+		cli.SetPatience(callPatience)
+	}
 	return &clientBackend{client: cli}
 }
 
 // SetClient atomically replaces the underlying RPC client.
 func (b *clientBackend) SetClient(cli *client.Client) {
+	if cli != nil {
+		cli.SetPatience(callPatience)
+	}
 	b.mu.Lock()
 	b.client = cli
 	b.prefsClient = nil

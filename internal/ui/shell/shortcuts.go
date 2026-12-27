@@ -155,12 +155,7 @@ func runGlobalShortcut(st *state.AppState, action string) {
 		}
 	case "shell.focus":
 		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {
-			st.OpenPaneTab(route.ID, "", state.PaneTab{
-				Kind:     state.PaneShell,
-				Title:    "Shell",
-				Icon:     "terminal",
-				Closable: true,
-			})
+			st.FocusShell(route.ID)
 		}
 	case "diffs.open":
 		if route := st.ActiveRoute(); route.Kind == state.RouteThread && route.ID != "" {

@@ -54,11 +54,7 @@ func (f *inFlight) run(st *state.AppState, key string, call func(ctx context.Con
 
 // back returns a value to what it was, unless it has changed again since it
 // was tried.
-func back[V comparable](cur *V, tried, was V) {
-	if *cur == tried {
-		*cur = was
-	}
-}
+func back[V comparable](cur *V, tried, was V) { state.Back(cur, tried, was) }
 
 // changeIssue shows a change of an issue at once and has the hub make it.
 // When the hub refuses, undo takes back what still stands as tried.
