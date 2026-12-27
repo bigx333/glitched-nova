@@ -113,6 +113,7 @@ func (f fakeRiftFixture) readLog(t *testing.T) string {
 }
 
 func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -326,6 +327,7 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 }
 
 func TestRiftWorktreeMissingBinaryError(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -390,6 +392,7 @@ func TestRiftWorktreeMissingBinaryError(t *testing.T) {
 }
 
 func TestRiftDisabledPreservesDefaultGitWorktreeBehavior(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -433,6 +436,7 @@ func TestRiftDisabledPreservesDefaultGitWorktreeBehavior(t *testing.T) {
 }
 
 func TestWorktreeManagerRiftConfigConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	fixture := newFakeRift(t)
 	wm := NewWorktreeManager(NewRunner(), t.TempDir(), "")
 

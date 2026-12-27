@@ -328,6 +328,7 @@ func TestInstallRift_ConcurrentCallsDownloadOnce(t *testing.T) {
 }
 
 func TestInstallRift_HonorsContextWhileWaiting(t *testing.T) {
+	t.Parallel()
 	wm := NewWorktreeManager(nil, t.TempDir(), "")
 	wm.installCh <- struct{}{} // another install holds the slot
 	ctx, cancel := context.WithCancel(context.Background())

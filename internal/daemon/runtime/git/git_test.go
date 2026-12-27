@@ -61,6 +61,7 @@ func listAllFiles(t *testing.T, root string) []string {
 }
 
 func TestRepoIdentityStatusBranchesCommitLogAndDiff(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -134,6 +135,7 @@ func TestRepoIdentityStatusBranchesCommitLogAndDiff(t *testing.T) {
 }
 
 func TestDiffUncommittedNonGitUnbornAndUntracked(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 
@@ -246,6 +248,7 @@ func TestDiffUncommittedNonGitUnbornAndUntracked(t *testing.T) {
 }
 
 func TestIsolatedShadowSnapshotsDoNotPolluteGitObjects(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -387,6 +390,7 @@ func TestIsolatedShadowSnapshotsDoNotPolluteGitObjects(t *testing.T) {
 }
 
 func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -648,6 +652,7 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 }
 
 func TestPullsClientErrorsAndFakeGH(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -754,6 +759,7 @@ esac
 }
 
 func TestNormalizeGitHubShorthandAndCloneURL(t *testing.T) {
+	t.Parallel()
 	shorthandCases := []struct {
 		in   string
 		want string
@@ -810,6 +816,7 @@ func TestNormalizeGitHubShorthandAndCloneURL(t *testing.T) {
 }
 
 func TestSearchGitHubRepos(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 
@@ -965,6 +972,7 @@ exit 2
 }
 
 func TestGitArgumentInjectionRejected(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	ctx := context.Background()
 	repoDir := initTestRepo(t, r)
@@ -1089,6 +1097,7 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 }
 
 func TestPullsClientNoGitHubRepo(t *testing.T) {
+	t.Parallel()
 	r := NewRunner()
 	repoDir := initTestRepo(t, r)
 	for name, stderr := range map[string]string{
