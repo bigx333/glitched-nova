@@ -1282,11 +1282,9 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											probeMCPServer(st, sid)
 										})
 										subtleActionButton("exp-mcp-del-"+sid, "trash", "Delete", true, func() {
-											st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
-											st.Touch(state.DomainData)
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: sid}, nil)
-											}, nil)
+											st.Confirm(fmt.Sprintf("Delete MCP server %q?", curSrv().Name), "Its command or address, headers and variables, keys included, are deleted too.", "Delete", func() {
+												deleteMCPServer(st, sid)
+											})
 										})
 									})
 								})
@@ -1483,5 +1481,28 @@ func mcpStatusMark(status string, pal *ui.Memo[theme.Palette]) {
 			theme.Dot(c)
 		})
 		theme.Small.Apply(ui.Text(status)).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+	})
+}
+
+// deleteMCPServer removes a server, and brings it back if the hub refuses.
+func deleteMCPServer(st *state.AppState, id string) {
+	idx := slices.IndexFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == id })
+	if idx < 0 {
+		return
+	}
+	removed := st.MCPServers[idx]
+	st.MCPServers = slices.Delete(slices.Clone(st.MCPServers), idx, idx+1)
+	st.Touch(state.DomainData)
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: id}, nil)
+	}, func(err error) {
+		if err == nil {
+			return
+		}
+		if !slices.ContainsFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == id }) {
+			st.MCPServers = slices.Insert(slices.Clone(st.MCPServers), min(idx, len(st.MCPServers)), removed)
+			st.Touch(state.DomainData)
+		}
+		st.PushToast(state.ToastError, "Delete failed", err.Error())
 	})
 }

@@ -3725,8 +3725,9 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 		t.Fatalf("click Memory New Topic: %v", err)
 	}
 	tt.Frame()
-	pg.Memory.DraftTitle.Set("Drive Memory Topic")
-	pg.Memory.DraftBody.Set("## Synced Notes\n\n- Stored in Drive")
+	draft := pg.Memory.Draft(st.MemoryTopics[0])
+	draft.Title.Set("Drive Memory Topic")
+	draft.Body.Set("## Synced Notes\n\n- Stored in Drive")
 	tt.Frame()
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("click Memory Save: %v", err)
@@ -3796,6 +3797,13 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	if err := tt.Click("Delete"); err != nil {
 		t.Fatalf("click Delete on MCP server: %v", err)
 	}
+	tt.Frame()
+	if bk.hasCall(protocol.MethodMCPDelete) || st.Modal == nil {
+		t.Fatal("deleting an MCP server must ask first")
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
+	st.Touch(state.DomainModal)
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodMCPDelete) {
 		t.Fatalf("expected mcp.delete call from Drive -> MCP Servers")
