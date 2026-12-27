@@ -153,7 +153,8 @@ func (r *Runner) acquire(ctx context.Context, priority Priority) (func(), error)
 }
 
 // Run executes git with the given arguments, working directory, priority, and
-// optional extra environment variables.
+// optional extra environment variables. Unless ctx is marked with Asked, the
+// repository's own config can't choose the programs that git starts.
 func (r *Runner) Run(ctx context.Context, dir string, priority Priority, extraEnv map[string]string, args ...string) ([]byte, []byte, error) {
 	return r.RunWithStdin(ctx, dir, priority, extraEnv, nil, args...)
 }
@@ -169,11 +170,23 @@ func (r *Runner) RunWithStdin(ctx context.Context, dir string, priority Priority
 	}
 	defer release()
 
-	cmd := exec.CommandContext(ctx, r.gitBin, args...)
+	env, runArgs := nonInteractiveGitEnv(os.Environ(), extraEnv), args
+	if !isAsked(ctx) {
+		runArgs, env, err = guardCommand(ctx, r.gitBin, dir, env, args)
+		if err != nil {
+			failure := &GitError{Args: append([]string(nil), args...), Dir: dir, ExitCode: -1, Err: err}
+			var ge *GitError
+			if errors.As(err, &ge) {
+				failure.ExitCode, failure.Stderr, failure.Err = ge.ExitCode, ge.Stderr, ge.Err
+			}
+			return nil, nil, failure
+		}
+	}
+	cmd := exec.CommandContext(ctx, r.gitBin, runArgs...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = nonInteractiveGitEnv(os.Environ(), extraEnv)
+	cmd.Env = env
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}

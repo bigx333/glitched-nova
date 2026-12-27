@@ -100,7 +100,7 @@ func runRift(ctx context.Context, bin, dir string, args ...string) ([]byte, []by
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = nonInteractiveGitEnv(os.Environ(), nil)
+	cmd.Env = SafeEnv(nonInteractiveGitEnv(os.Environ(), nil))
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

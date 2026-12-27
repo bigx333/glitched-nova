@@ -21,6 +21,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
 
@@ -659,7 +660,7 @@ func indexViaGit(ctx context.Context, canonRoot, dataDir string, capLimit int) (
 	}
 	cmd := exec.CommandContext(ctx, "git", "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = canonRoot
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	cmd.Env = git.SafeEnv(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never"))
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, false

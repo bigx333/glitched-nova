@@ -127,6 +127,14 @@ func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv 
 		mergedExtra[k] = v
 	}
 	cmd.Env = nonInteractiveGitEnv(os.Environ(), mergedExtra)
+	if repoPath != "" {
+		// gh runs git itself.
+		g, err := readGuard(ctx, c.runner.gitBin, []string{repoPath}, cmd.Env, true)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = g.environ(cmd.Env)
+	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

@@ -2490,7 +2490,7 @@ exit 2
 		t.Fatal(err)
 	}
 
-	// Wrapper `git` binary that intercepts `clone https://github.com/acme/demo.git <dst>`
+	// Wrapper `git` binary that intercepts `clone -- https://github.com/acme/demo.git <dst>`
 	// and redirects it to our local alphaDir repo while delegating all other git calls directly.
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -2506,7 +2506,7 @@ if [ "$1" = "clone" ]; then
       shift
       # Replace the normalized GitHub URL with our local repo path.
       newargs=""
-      exec "` + realGit + `" clone "` + alphaDir + `" "$2"
+      exec "` + realGit + `" clone "` + alphaDir + `" "$3"
     fi
   done
 fi

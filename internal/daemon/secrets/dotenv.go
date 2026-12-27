@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"glitched-nova/internal/daemon/runtime/git"
 )
 
 // EnvFile resolves the dotenv file rel inside workspace and verifies that it
@@ -77,6 +79,7 @@ func EnvFile(workspace, rel string) (string, error) {
 	}
 
 	cmd := exec.Command("git", "-C", canonWorkspace, "check-ignore", "-q", "--", cleanRel)
+	cmd.Env = git.SafeEnv(os.Environ())
 	switch err := cmd.Run(); {
 	case err == nil:
 		return resolved, nil

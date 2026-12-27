@@ -261,7 +261,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		if err := s.git.Checkout(ctx, dir, p.Branch, p.Create); err != nil {
+		if err := s.git.Checkout(git.Asked(ctx), dir, p.Branch, p.Create); err != nil {
 			return nil, err
 		}
 		status, err := s.git.Status(ctx, dir)
@@ -418,7 +418,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		sha, err := s.git.Commit(ctx, dir, p.Message, p.Paths)
+		sha, err := s.git.Commit(git.Asked(ctx), dir, p.Message, p.Paths)
 		if err != nil {
 			return nil, err
 		}
@@ -440,7 +440,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		if err := s.git.Push(ctx, dir, p.Remote, p.Branch, p.SetUpstream); err != nil {
+		if err := s.git.Push(git.Asked(ctx), dir, p.Remote, p.Branch, p.SetUpstream); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil
