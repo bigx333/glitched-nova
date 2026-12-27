@@ -405,3 +405,66 @@ func TestRegistryInstallFromGlitchedNovaRepoPath(t *testing.T) {
 		t.Fatalf("installed skill name = %q, want custom-skill", res.Skill.Name)
 	}
 }
+
+func TestSkillsKeepWhatTheUserDid(t *testing.T) {
+	ctx := context.Background()
+	reposRoot, workDir, _ := setupTestSkillRepo(t)
+	root := t.TempDir()
+	reg := NewRegistry(t.TempDir())
+	reg.GitCloneBase = reposRoot
+	target, lock := filepath.Join(root, "skills"), filepath.Join(root, "skills-lock.json")
+	opts := InstallOptions{Source: "acme/agent-skills", SkillID: "test-skill", TargetRoot: target, LockPath: lock}
+	file := filepath.Join(target, "test-skill", "SKILL.md")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One the user wrote under the same name.
+	write(file, "mine")
+	if _, err := reg.Install(ctx, opts); err == nil {
+		t.Error("installing replaced a skill of the user's")
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != "mine" {
+		t.Errorf("the user's skill has %q", raw)
+	}
+	if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Install(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Install(ctx, opts); err != nil {
+		t.Errorf("installing the same skill again: %v", err)
+	}
+
+	write(filepath.Join(workDir, "skills", "test-skill", "SKILL.md"), "---\nname: test-skill\ndescription: v2\n---\nv2\n")
+	runGitTest(t, workDir, "commit", "-am", "v2")
+	runGitTest(t, workDir, "push", "origin", "main")
+
+	// Changed here: kept, and said.
+	original, _ := os.ReadFile(file)
+	write(file, string(original)+"my own line\n")
+	res, err := reg.Update(ctx, lock, target, nil)
+	if err != nil || len(res.Updated) != 0 || len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "changed here") {
+		t.Errorf("updating a changed skill: %+v, %v", res, err)
+	}
+	if raw, _ := os.ReadFile(file); !strings.Contains(string(raw), "my own line") {
+		t.Error("the user's change is gone")
+	}
+	// Deleted: stays so, unless it is asked for by name.
+	if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = reg.Update(ctx, lock, target, nil); err != nil || len(res.Updated) != 0 {
+		t.Errorf("updating brought back a deleted skill: %+v, %v", res, err)
+	}
+	if res, err = reg.Update(ctx, lock, target, []string{"test-skill"}); err != nil || len(res.Updated) != 1 {
+		t.Errorf("updating by name: %+v, %v", res, err)
+	}
+}

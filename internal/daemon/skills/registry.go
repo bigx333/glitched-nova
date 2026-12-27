@@ -435,6 +435,18 @@ func (r *Registry) Install(ctx context.Context, opts InstallOptions) (protocol.S
 		return protocol.SkillInstallResult{}, err
 	}
 
+	// A skill of this name that came from elsewhere, or that the user wrote,
+	// isn't this one's to replace.
+	if _, serr := os.Lstat(destDir); serr == nil {
+		installed, lerr := ReadLockFile(lockPath)
+		if lerr != nil {
+			return protocol.SkillInstallResult{}, lerr
+		}
+		if entry, ok := installed.Skills[installName]; !ok || !strings.EqualFold(entry.Source, owner+"/"+repo) {
+			return protocol.SkillInstallResult{}, fmt.Errorf("%w: another skill named %q is there already; move %s away to install this one", ErrAmbiguous, installName, destDir)
+		}
+	}
+
 	if err := copySkillDirAtomic(skillDir, targetRoot, installName); err != nil {
 		return protocol.SkillInstallResult{}, err
 	}
@@ -585,6 +597,15 @@ func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names
 		return res, err
 	}
 
+	lf, err := ReadLockFile(lockPath)
+	if err != nil {
+		return res, err
+	}
+	hashes := make(map[string]string, len(lf.Skills))
+	for name, entry := range lf.Skills {
+		hashes[name] = entry.ComputedHash
+	}
+
 	filter := make(map[string]bool, len(names))
 	for _, n := range names {
 		n = strings.TrimSpace(n)
@@ -602,6 +623,18 @@ func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names
 		if !u.UpdateAvailable {
 			res.UpToDate = append(res.UpToDate, u.Name)
 			continue
+		}
+		if !filter[u.Name] {
+			// Only a skill that is asked for by name is replaced in spite of
+			// what the user did to it.
+			dir := filepath.Join(targetDir, u.Name)
+			if _, serr := os.Lstat(dir); errors.Is(serr, os.ErrNotExist) {
+				continue // Deleted, and stays so.
+			}
+			if hash, herr := computeDirHash(dir); herr != nil || (hashes[u.Name] != "" && hash != hashes[u.Name]) {
+				res.Errors = append(res.Errors, u.Name+": not updated, because it was changed here")
+				continue
+			}
 		}
 		_, ierr := r.Install(ctx, InstallOptions{
 			Source:     u.Source,
