@@ -706,6 +706,27 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		)
 
 		settingRowItem(
+			"gen-keep-running",
+			"Keep running in background",
+			"Quit without asking while agents are at work, and leave them running. When this is off, Nova asks. Kept on this computer only.",
+			"quit background agents daemon ask keep running",
+			q,
+			pal,
+			func() {
+				keep := ui.NewSignal(shell.KeepRunningAfterQuit())
+				ui.Switch(keep, "").
+					Key("set-keep-running").
+					Label("Toggle Keep running in background").
+					OnChange(func() {
+						shell.SetKeepRunningAfterQuit(keep.Peek())
+						if err := shell.SaveShellPrefs(st); err != nil {
+							st.PushToast(state.ToastError, "Couldn't save the setting", err.Error())
+						}
+					})
+			},
+		)
+
+		settingRowItem(
 			"gen-prompt-suggestions",
 			"Suggest next prompt",
 			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn. Press Tab to fill, Esc to dismiss.",

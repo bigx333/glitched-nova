@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -554,9 +553,8 @@ func runGUI(args []string) error {
 	})
 
 	var (
-		cleanupOnce   sync.Once
-		cleanupFn     func()
-		quitConfirmed atomic.Bool
+		cleanupOnce sync.Once
+		cleanupFn   func()
 	)
 	runCleanup := func() {
 		cleanupOnce.Do(func() {
@@ -569,24 +567,16 @@ func runGUI(args []string) error {
 		})
 	}
 
-	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if e.SessionEnding || quitConfirmed.Load() {
-			return
-		}
-		appMu.Lock()
-		st := appState
-		appMu.Unlock()
-		if st == nil || (len(st.UnsavedWork()) == 0 && (shell.ActiveRunCount(st) == 0 || shell.KeepRunningAfterQuit())) {
-			return
-		}
-		e.PreventDefault()
-		shell.ConfirmQuitIfUnsaved(st, func() {
-			shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
-				quitConfirmed.Store(true)
-				mygo.App.Quit()
-			})
-		})
-	})
+	guard := &quitGuard{
+		state: func() *state.AppState {
+			appMu.Lock()
+			defer appMu.Unlock()
+			return appState
+		},
+		quit:    func() { mygo.App.Quit() },
+		confirm: askBeforeQuit,
+	}
+	mygo.App.OnBeforeQuit(guard.beforeQuit)
 
 	mygo.App.OnQuit(func() {
 		runCleanup()
@@ -822,12 +812,7 @@ func runGUI(args []string) error {
 			}
 			mygo.App.Focus()
 		}
-		requestQuit := func() {
-			shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
-				quitConfirmed.Store(true)
-				mygo.App.Quit()
-			})
-		}
+		requestQuit := guard.request
 
 		// Native macOS App Menu (includes RoleAppMenu + RoleEditMenu) and Menu Bar Tray.
 		shell.InstallAppMenu(st, requestQuit)
@@ -891,10 +876,10 @@ func runGUI(args []string) error {
 		pendingURLs = nil
 		appMu.Unlock()
 
+		win.OnClose(guard.windowClose)
 		win.OnClosed(func() {
 			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
-			runCleanup()
 		})
 
 		mygo.App.OnActivate(func(_ bool) {
@@ -910,6 +895,12 @@ func runGUI(args []string) error {
 					pCtx, cancel := context.WithTimeout(bgCtx, 5*time.Second)
 					defer cancel()
 					_ = cli.ProbeOrReconnect(pCtx)
+				}()
+			} else if hubMgr != nil {
+				go func() {
+					rCtx, cancel := context.WithTimeout(bgCtx, time.Minute)
+					defer cancel()
+					_ = hubMgr.RetryConnection(rCtx) // shown in the window
 				}()
 			}
 		})

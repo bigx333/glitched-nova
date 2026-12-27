@@ -646,6 +646,36 @@ func TestConfirmQuitIfActiveRuns(t *testing.T) {
 	}
 }
 
+func TestQuittingTwiceAsksOnce(t *testing.T) {
+	shell.SetKeepRunningAfterQuit(false)
+	asked, answer := make(chan struct{}, 4), make(chan struct{})
+	t.Cleanup(shell.SetMessageDialogForTest(func(mygo.MessageOptions) (mygo.MessageResult, error) {
+		asked <- struct{}{}
+		<-answer
+		return mygo.MessageResult{Button: 2}, nil
+	}))
+	st := seedTestState()
+	never := func() { t.Error("Cancel quits") }
+	shell.ConfirmQuitIfActiveRuns(nil, st, never)
+	<-asked
+	shell.ConfirmQuitIfActiveRuns(nil, st, never)
+	select {
+	case <-asked:
+		t.Fatal("a second question on top of the open one")
+	case <-time.After(50 * time.Millisecond):
+	}
+	answer <- struct{}{}
+	for { // after an answer it asks again
+		shell.ConfirmQuitIfActiveRuns(nil, st, never)
+		select {
+		case <-asked:
+			answer <- struct{}{}
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func choosePopoverMenuItem(tt *ui.Tester, path ...string) error {
 	for i, label := range path {
 		if i < len(path)-1 {

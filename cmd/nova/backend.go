@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,14 @@ type clientBackend struct {
 	rosters           *rosterSync
 	// refresher is the running event stream's refresher, if any.
 	refresher *cdcRefresher
+	// missed are the tables a hydration didn't get while no refresher ran.
+	missed []protocol.HintEvent
+	// requestsClient is the client whose open requests the UI state has. What
+	// a later hydration finds beyond them was asked while the link was down.
+	requestsClient *client.Client
+	// askAgainAfter is the first pause before a busy hub is asked again
+	// (0: a second). It doubles each time.
+	askAgainAfter time.Duration
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -61,6 +70,8 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.mu.Lock()
 	b.client = cli
 	b.prefsClient = nil
+	b.requestsClient = nil
+	b.missed = nil
 	b.mu.Unlock()
 }
 
@@ -892,22 +903,31 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		mu       sync.Mutex
 		snap     hydrateSnapshot
 		coreErrs []error
+		missed   []protocol.HintEvent
 		wg       sync.WaitGroup
 	)
+	replay := b.recordHints()
 
-	fetch := func(core bool, fn func(context.Context) error) {
+	fetch := func(core bool, table string, fn func(context.Context) error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := fn(reqCtx); err != nil && core {
-				mu.Lock()
+			err := fn(reqCtx)
+			if err == nil {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if core {
 				coreErrs = append(coreErrs, err)
-				mu.Unlock()
+			}
+			if table != "" && worthAskingAgain(err) {
+				missed = append(missed, protocol.HintEvent{Table: table, Op: protocol.HintUpdate})
 			}
 		}()
 	}
 
-	fetch(true, func(c context.Context) error {
+	fetch(true, protocol.TableProjects, func(c context.Context) error {
 		res, err := cli.ProjectList(c, protocol.ProjectListParams{})
 		if err != nil {
 			return err
@@ -919,7 +939,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableWorktrees, func(c context.Context) error {
 		res, err := cli.WorktreeList(c, protocol.WorktreeListParams{})
 		if err != nil {
 			return err
@@ -931,7 +951,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(true, func(c context.Context) error {
+	fetch(true, protocol.TableThreads, func(c context.Context) error {
 		res, err := cli.ThreadList(c, protocol.ThreadListParams{Limit: 500})
 		if err != nil {
 			return err
@@ -943,7 +963,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableThreads, func(c context.Context) error {
 		res, err := cli.ThreadList(c, subagentListParams)
 		if err != nil {
 			return err
@@ -955,7 +975,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableFolders, func(c context.Context) error {
 		res, err := cli.FolderList(c)
 		if err != nil {
 			return err
@@ -967,7 +987,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableTags, func(c context.Context) error {
 		res, err := cli.TagList(c)
 		if err != nil {
 			return err
@@ -979,7 +999,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableThreads, func(c context.Context) error {
 		epoch := st.HubEpoch()
 		res, err := cli.CaptainList(c)
 		if err != nil {
@@ -995,7 +1015,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableIssues, func(c context.Context) error {
 		res, err := cli.IssueList(c, protocol.IssueListParams{})
 		if err != nil {
 			return err
@@ -1007,7 +1027,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableIssueStates, func(c context.Context) error {
 		res, err := cli.IssueStateList(c)
 		if err != nil {
 			return err
@@ -1019,7 +1039,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableIssueLabels, func(c context.Context) error {
 		res, err := cli.IssueLabelList(c)
 		if err != nil {
 			return err
@@ -1031,7 +1051,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableAutomations, func(c context.Context) error {
 		res, err := cli.AutomationList(c, protocol.AutomationListParams{})
 		if err != nil {
 			return err
@@ -1043,7 +1063,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableDriveVolumes, func(c context.Context) error {
 		res, err := cli.DriveVolumeList(c, protocol.DriveVolumeListParams{})
 		if err != nil {
 			return err
@@ -1055,7 +1075,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableMemoryTopics, func(c context.Context) error {
 		res, err := cli.MemoryList(c, protocol.MemoryListParams{})
 		if err != nil {
 			return err
@@ -1067,7 +1087,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableSkills, func(c context.Context) error {
 		res, err := cli.SkillList(c, protocol.SkillListParams{})
 		if err != nil {
 			return err
@@ -1079,7 +1099,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableMCPServers, func(c context.Context) error {
 		res, err := cli.MCPList(c, protocol.MCPListParams{})
 		if err != nil {
 			return err
@@ -1091,7 +1111,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableProviders, func(c context.Context) error {
 		res, err := cli.ProviderList(c)
 		if err != nil {
 			return err
@@ -1103,7 +1123,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableCustomThemes, func(c context.Context) error {
 		res, err := cli.SettingsThemeList(c)
 		if err != nil {
 			return err
@@ -1115,7 +1135,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, "", func(c context.Context) error {
 		res, err := cli.SettingsGet(c)
 		if err != nil {
 			return err
@@ -1126,7 +1146,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, tableDaemonInfo, func(c context.Context) error {
 		res, err := cli.DaemonInfo(c)
 		if err != nil {
 			return err
@@ -1137,7 +1157,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableUsage, func(c context.Context) error {
 		from := time.Now().UTC().AddDate(0, 0, -30)
 		to := time.Now().UTC()
 		res, err := cli.UsageSummary(c, protocol.UsageSummaryParams{From: &from, To: &to})
@@ -1150,7 +1170,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableAccountPool, func(c context.Context) error {
 		res, err := cli.PoolStatus(c)
 		if err != nil {
 			return err
@@ -1161,7 +1181,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableNotifications, func(c context.Context) error {
 		res, err := cli.SettingsNotificationList(c, protocol.SettingsNotifListParams{Limit: 100})
 		if err != nil {
 			return err
@@ -1173,7 +1193,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableRuntimeRequests, func(c context.Context) error {
 		// Changes after this point are newer than the snapshot.
 		token, gen := st.RequestsSeq(), st.NextRequestSnapshotGen()
 		res, err := cli.RequestList(c, protocol.RequestListParams{Status: protocol.RequestStatusPending})
@@ -1190,7 +1210,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableHosts, func(c context.Context) error {
 		res, err := cli.HostList(c, protocol.HostListParams{IncludeDisabled: true})
 		if err != nil {
 			return err
@@ -1202,7 +1222,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableSandboxes, func(c context.Context) error {
 		res, err := cli.SandboxProviders(c)
 		if err != nil {
 			return err
@@ -1214,7 +1234,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, func(c context.Context) error {
+	fetch(false, protocol.TableSandboxes, func(c context.Context) error {
 		res, err := cli.SandboxList(c, protocol.SandboxListParams{})
 		if err != nil {
 			return err
@@ -1227,10 +1247,6 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	wg.Wait()
-
-	if len(coreErrs) > 0 && !snap.hasProjects && !snap.hasThreads {
-		return errors.Join(coreErrs...)
-	}
 
 	if snap.hasProviders && len(snap.providers) > 0 {
 		b.saveProviderCache(snap.providers)
@@ -1325,6 +1341,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
+			known := pendingRequestIDs(st)
+			defer b.tellOfNewRequests(st, cli, known)
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1332,6 +1350,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 	})
 	b.dispatchUI(st, st.RestorePendingThreads)
+	// What changed while this was read may be newer than what was read, and
+	// what a busy hub didn't answer is asked for again.
+	replay()
+	b.askFor(missed...)
 	// This snapshot may be older than events already applied, and a reconnect
 	// can run two hydrations at once. Read the threads again after it.
 	b.refreshThreads()
@@ -1345,7 +1367,146 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		rs.trigger(snap.rosterTargets, snap.captainsEpoch)
 	}
 
+	if !snap.hasProjects && !snap.hasThreads {
+		return errors.Join(coreErrs...)
+	}
 	return nil
+}
+
+// startSession starts the event stream on connCtx, which closes streamDone when
+// it ends, and then reads everything. In this order, since the hub doesn't
+// repeat what it told before a client listened.
+func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.AppState, hubID string, streamDone chan struct{}) {
+	listening := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		if err := b.runEventStream(connCtx, st, st.Sound, listening); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
+			log.Printf("nova: event stream stopped (%s): %v", hubID, err)
+		}
+	}()
+	select {
+	case <-listening:
+	case <-streamDone:
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second): // a busy hub: the stream reads again once it is up
+	}
+	if err := b.Hydrate(ctx, st); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
+		log.Printf("nova: hub hydrate warning (%s): %v", hubID, err)
+	}
+}
+
+// worthAskingAgain says whether a call failed because the hub was busy or
+// slow, and not because it refuses it or doesn't know it.
+func worthAskingAgain(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(joined.Unwrap(), worthAskingAgain)
+	}
+	if errors.Is(err, client.ErrClientClosed) || errors.Is(err, state.ErrBackendUnavailable) {
+		return false
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case protocol.ErrCodeTimeout, protocol.ErrCodeUnavailable, protocol.ErrCodeRateLimited, protocol.ErrCodeCanceled, protocol.ErrCodeInternal:
+			return true
+		}
+		return rpcErr.Retryable
+	}
+	return true
+}
+
+// askFor reads tables through the running refresher, or as soon as one runs.
+func (b *clientBackend) askFor(hints ...protocol.HintEvent) {
+	b.mu.Lock()
+	r := b.refresher
+	if r == nil {
+		b.missed = append(b.missed, hints...)
+	}
+	b.mu.Unlock()
+	if r != nil {
+		for _, h := range hints {
+			r.enqueue(h)
+		}
+	}
+}
+
+// recordHints remembers what changes from now on until the returned function
+// is called, which has all of that read once more.
+func (b *clientBackend) recordHints() (replay func()) {
+	b.mu.RLock()
+	r := b.refresher
+	b.mu.RUnlock()
+	if r == nil {
+		return func() {}
+	}
+	rec := &hintRecord{hints: make(map[string]protocol.HintEvent)}
+	r.mu.Lock()
+	r.records = append(r.records, rec)
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		r.records = slices.DeleteFunc(r.records, func(x *hintRecord) bool { return x == rec })
+		r.mu.Unlock()
+		for _, h := range rec.hints {
+			r.enqueue(h)
+		}
+	}
+}
+
+func pendingRequestIDs(st *state.AppState) map[string]bool {
+	ids := make(map[string]bool)
+	for tid := range st.ActiveRequests {
+		for _, req := range st.PendingRequestsFor(tid) {
+			ids[req.ID] = true
+		}
+	}
+	return ids
+}
+
+// tellOfNewRequests tells of the open requests that aren't in known. The hub
+// doesn't repeat them after a break of the link. At the first reading they are
+// no news.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, known map[string]bool) {
+	b.mu.Lock()
+	first := b.requestsClient != cli
+	if b.client == cli {
+		b.requestsClient = cli
+	}
+	b.mu.Unlock()
+	if first {
+		return
+	}
+	for tid := range st.ActiveRequests {
+		for _, req := range st.PendingRequestsFor(tid) {
+			if !known[req.ID] {
+				b.tellOfRequest(st, req, nil)
+			}
+		}
+	}
+}
+
+func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRequest, player *theme.SoundPlayer) {
+	if player == nil {
+		player = st.Sound
+	}
+	if player != nil && st.Preferences.CompletionSound != "" {
+		player.Play("knock")
+	}
+	if !st.Preferences.SystemNotifications {
+		return
+	}
+	subtitle := req.Title
+	if subtitle == "" {
+		subtitle = "Action required"
+	}
+	body := req.Description
+	if body == "" {
+		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
+	}
+	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
@@ -1368,6 +1529,11 @@ func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captai
 // thread, triggers targeted refreshes on CDC HintEvents, and plays completion/
 // attention audio cues and optional OS notifications.
 func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer) error {
+	return b.runEventStream(ctx, st, soundPlayer, nil)
+}
+
+// runEventStream closes listening once the hub sends events for the first time.
+func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer, listening chan struct{}) error {
 	if st == nil {
 		return errors.New("app state is required")
 	}
@@ -1376,7 +1542,12 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 	defer refresher.stop()
 	b.mu.Lock()
 	b.refresher = refresher
+	missed := b.missed
+	b.missed = nil
 	b.mu.Unlock()
+	for _, h := range missed {
+		refresher.enqueue(h)
+	}
 	defer func() {
 		b.mu.Lock()
 		if b.refresher == refresher {
@@ -1439,6 +1610,11 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 				return ctx.Err()
 			}
 			continue
+		}
+
+		if listening != nil {
+			close(listening)
+			listening = nil
 		}
 
 		// AfterSeq replays only the hub's own events. Threads on sandboxes and
@@ -1567,24 +1743,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if req.Status != protocol.RequestStatusPending {
 			return
 		}
-		player := soundPlayer
-		if player == nil {
-			player = st.Sound
-		}
-		if player != nil && st.Preferences.CompletionSound != "" {
-			player.Play("knock")
-		}
-		if st.Preferences.SystemNotifications {
-			subtitle := req.Title
-			if subtitle == "" {
-				subtitle = "Action required"
-			}
-			body := req.Description
-			if body == "" {
-				body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
-			}
-			b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
-		}
+		b.tellOfRequest(st, req, soundPlayer)
 
 	case protocol.EventCLIUpdatesAvailable:
 		// Already projected into st.ApplyCLIUpdates(..., true) by st.ApplyRealtimeEvent on the UI thread.
@@ -1658,9 +1817,23 @@ type cdcRefresher struct {
 
 	mu      sync.Mutex
 	pending map[string]protocol.HintEvent
+	records []*hintRecord // see recordHints
 	wakeCh  chan struct{}
 	wg      sync.WaitGroup
+
+	// attempts counts per table how often a busy hub was asked again.
+	attempts map[string]int
 }
+
+// hintRecord collects the hints that arrive during a hydration.
+type hintRecord struct{ hints map[string]protocol.HintEvent }
+
+// tableDaemonInfo is no table: it has the refresher read daemon.info again.
+const tableDaemonInfo = "_daemon_info"
+
+// maxAskAgain is how often a table is asked for again: after 1, 2, 4, 8 and 16
+// seconds.
+const maxAskAgain = 5
 
 func newCDCRefresher(parent context.Context, b *clientBackend, st *state.AppState) *cdcRefresher {
 	ctx, cancel := context.WithCancel(parent)
@@ -1707,7 +1880,14 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 	}
 	r.mu.Lock()
 	r.pending[key] = h
+	for _, rec := range r.records {
+		rec.hints[key] = h
+	}
 	r.mu.Unlock()
+	r.wake()
+}
+
+func (r *cdcRefresher) wake() {
 	select {
 	case r.wakeCh <- struct{}{}:
 	default:
@@ -1730,42 +1910,85 @@ func (r *cdcRefresher) loop() {
 			r.pending = make(map[string]protocol.HintEvent)
 			r.mu.Unlock()
 
-			for _, hint := range batch {
+			for key, hint := range batch {
 				if r.ctx.Err() != nil {
 					return
 				}
-				r.refreshTable(hint)
+				r.settle(key, hint, r.refreshTable(hint))
 			}
 		}
 	}
 }
 
-func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
+// settle has a table read again later that a busy hub didn't answer for.
+func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
+	if !worthAskingAgain(err) || r.attempts[key] >= maxAskAgain {
+		delete(r.attempts, key)
+		return
+	}
+	if r.attempts == nil {
+		r.attempts = make(map[string]int)
+	}
+	first := r.backend.askAgainAfter
+	if first <= 0 {
+		first = time.Second
+	}
+	time.AfterFunc(first<<r.attempts[key], func() {
+		if r.ctx.Err() != nil {
+			return
+		}
+		r.mu.Lock()
+		if _, newer := r.pending[key]; !newer {
+			r.pending[key] = h
+		}
+		r.mu.Unlock()
+		r.wake()
+	})
+	r.attempts[key]++
+}
+
+// refreshTable reads what a hint is about and shows it. It returns what went
+// wrong; the part that did arrive is shown all the same.
+func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	cli, err := r.backend.ready()
 	if err != nil {
-		return
+		return err
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 
+	var errs []error
+	got := func(err error) bool {
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return err == nil
+	}
+
 	switch h.Table {
+	case tableDaemonInfo:
+		if res, err := cli.DaemonInfo(ctx); got(err) && res != nil {
+			info := *res
+			r.backend.dispatchUI(r.state, func() { r.state.DaemonInfo = &info })
+		}
+
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Projects = res.Projects })
 		}
 
 	case protocol.TableWorktrees:
-		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); err == nil && res != nil {
+		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Worktrees = res.Worktrees })
 		}
-		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); err == nil && pres != nil {
+		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Projects = pres.Projects })
 		}
 
 	case protocol.TableThreads, protocol.TableRuns:
 		res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Threads = res.Threads
 				r.state.ThreadsSeq++
@@ -1774,11 +1997,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 				r.backend.syncTray()
 			})
 		}
-		if subs, err := cli.ThreadList(ctx, subagentListParams); err == nil && subs != nil {
+		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Subagents = subs.Threads })
 		}
 		epoch := r.state.HubEpoch()
-		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
+		if caps, err := cli.CaptainList(ctx); got(err) && caps != nil {
 			// Copy what the sweep needs before the list reaches the UI.
 			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			r.backend.dispatchUI(r.state, func() {
@@ -1791,7 +2014,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	case protocol.TableLaunches:
 		asked := time.Now()
 		var res protocol.LaunchListResult
-		if err := cli.Call(ctx, protocol.MethodLaunchList, nil, &res); err == nil {
+		if err := cli.Call(ctx, protocol.MethodLaunchList, nil, &res); got(err) {
 			r.backend.dispatchUI(r.state, func() { r.state.ApplyLaunches(res.Launches, asked) })
 			// Launches finished meanwhile carry their threads as created.
 			r.backend.refreshThreads()
@@ -1800,10 +2023,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	case protocol.TableMessages, protocol.TableTurnItems, protocol.TableReplyActions:
 		tid := h.Scopes.ThreadID
 		if tid == "" {
-			return
+			return nil
 		}
 		res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: tid, Limit: 200})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.ApplyMessageList(tid, *res)
 			})
@@ -1812,7 +2035,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	case protocol.TableRuntimeRequests:
 		tid := h.Scopes.ThreadID
 		res, err := cli.RequestList(ctx, protocol.RequestListParams{ThreadID: tid})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				if tid != "" {
 					r.state.ReconcileRuntimeRequests(tid, res.Requests, false)
@@ -1832,10 +2055,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	case protocol.TableQueuedMessages:
 		tid := h.Scopes.ThreadID
 		if tid == "" {
-			return
+			return nil
 		}
 		res, err := cli.MessageQueueList(ctx, tid)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.QueuedMessages[tid] = res.Items
 			})
@@ -1843,11 +2066,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 
 	case protocol.TableVisualArtifacts:
 		if h.Op == protocol.HintDelete {
-			return
+			return nil
 		}
 		if tid := strings.TrimSpace(h.Scopes.ThreadID); tid != "" {
 			res, err := cli.VisualList(ctx, protocol.VisualListParams{ThreadID: tid})
-			if err == nil && res != nil {
+			if got(err) && res != nil {
 				visuals := res.Visuals
 				r.backend.dispatchUI(r.state, func() {
 					r.state.ApplyVisualArtifacts(tid, visuals)
@@ -1855,7 +2078,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			}
 		} else if id := strings.TrimSpace(h.EntityID); id != "" {
 			res, err := cli.VisualGet(ctx, protocol.VisualGetParams{ID: id})
-			if err == nil && res != nil && res.Artifact.ID != "" {
+			if got(err) && res != nil && res.Artifact.ID != "" {
 				art := res.Artifact
 				r.backend.dispatchUI(r.state, func() {
 					r.state.ApplyVisualArtifacts(art.ThreadID, []protocol.VisualArtifact{art})
@@ -1865,67 +2088,67 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 
 	case protocol.TableFolders, protocol.TableFolderItems:
 		res, err := cli.FolderList(ctx)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Folders = res.Folders })
 		}
 
 	case protocol.TableTags, protocol.TableThreadTags:
 		res, err := cli.TagList(ctx)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Tags = res.Tags })
 		}
 
 	case protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations:
 		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Issues = res.Issues })
 		}
 
 	case protocol.TableIssueStates:
 		res, err := cli.IssueStateList(ctx)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.IssueStates = res.States })
 		}
 
 	case protocol.TableIssueLabels:
 		res, err := cli.IssueLabelList(ctx)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.IssueLabels = res.Labels })
 		}
 
 	case protocol.TableAutomations, protocol.TableAutomationRuns:
 		res, err := cli.AutomationList(ctx, protocol.AutomationListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Automations = res.Automations })
 		}
 
 	case protocol.TableDriveVolumes, protocol.TableDriveEntries, protocol.TableDriveVersions:
 		res, err := cli.DriveVolumeList(ctx, protocol.DriveVolumeListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.DriveVolumes = res.Volumes })
 		}
 
 	case protocol.TableMemoryTopics:
 		res, err := cli.MemoryList(ctx, protocol.MemoryListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.MemoryTopics = res.Topics })
 		}
 
 	case protocol.TableSkills:
 		res, err := cli.SkillList(ctx, protocol.SkillListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Skills = res.Skills })
 		}
 
 	case protocol.TableMCPServers:
 		res, err := cli.MCPList(ctx, protocol.MCPListParams{})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.MCPServers = res.Servers })
 		}
 
 	case protocol.TableProviders:
 		res, err := cli.ProviderList(ctx)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			if len(res.Providers) > 0 {
 				r.backend.saveProviderCache(res.Providers)
 			}
@@ -1934,8 +2157,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 
 	case protocol.TablePreferences, protocol.TableCustomThemes:
 		themesRes, themesErr := cli.SettingsThemeList(ctx)
+		got(themesErr)
 		res, err := cli.SettingsGet(ctx)
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				if themesErr == nil && themesRes != nil {
 					r.state.CustomThemes = themesRes.Themes
@@ -1953,39 +2177,40 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		from := time.Now().UTC().AddDate(0, 0, -30)
 		to := time.Now().UTC()
 		res, err := cli.UsageSummary(ctx, protocol.UsageSummaryParams{From: &from, To: &to})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			u := *res
 			r.backend.dispatchUI(r.state, func() { r.state.Usage = &u })
 		}
 
 	case protocol.TableAccountPool:
-		if res, err := cli.PoolStatus(ctx); err == nil && res != nil {
+		if res, err := cli.PoolStatus(ctx); got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.SetPoolStatus(res) })
 		}
 
 	case protocol.TableNotifications:
 		res, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{Limit: 100})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.SyncNotifications(res.Notifications, true) })
 		}
 
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
-		if err == nil && res != nil {
+		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Hosts = res.Hosts })
 		}
 
 	case protocol.TableSandboxes:
-		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); err == nil && res != nil {
+		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Sandboxes = res.Sandboxes })
 		}
-		if pres, err := cli.SandboxProviders(ctx); err == nil && pres != nil {
+		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.SandboxProviders = pres.Providers })
 		}
-		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); err == nil && hres != nil {
+		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Hosts = hres.Hosts })
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func syncOpenTabTitles(st *state.AppState) {
