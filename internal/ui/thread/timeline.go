@@ -2283,7 +2283,7 @@ func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Threa
 	}
 	// The retry prompt is not the user's draft: the composer's attachments
 	// stay for the user's own message.
-	sendThreadMessage(st, cs, threadID, prompt, nil, false)
+	postThreadMessage(st, cs, threadID, prompt, nil, false, false)
 }
 
 func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string) {
@@ -3536,8 +3536,13 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 }
 
 // sendThreadMessage sends text with attachments, using cs for the model,
-// permission and delivery settings.
+// permission and delivery settings. If the hub doesn't take it, the composer
+// gets it back.
 func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
+	postThreadMessage(st, cs, threadID, text, attachments, isRunning, true)
+}
+
+func postThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning, giveBack bool) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -3623,12 +3628,11 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		PermissionMode: perm,
 	}
 	epoch := st.HubEpoch()
-	boat := st.ThreadBoatStatus(threadID).Label != ""
 	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
-		if st.HubEpoch() != epoch || err == nil || (!boat && errors.Is(err, state.ErrBackendUnavailable)) {
+		if st.HubEpoch() != epoch || err == nil {
 			return
 		}
 		if !steer {
@@ -3649,10 +3653,17 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			st.QueuedMessages[threadID] = slices.DeleteFunc(st.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
 			st.Touch(state.DomainData)
 		}
-		if boat {
+		if giveBack {
+			// The composer brings it back once it is empty.
 			st.SaveUnsentMessage(threadID, text, atts)
 		}
-		st.PushToast(state.ToastError, "Failed to send message", err.Error())
+		detail := err.Error()
+		var refused *protocol.RPCError
+		if giveBack && !errors.As(err, &refused) && !errors.Is(err, state.ErrBackendUnavailable) {
+			// The answer didn't come, which doesn't say that the message didn't arrive.
+			detail += ". It may have arrived all the same, so look before you send it again."
+		}
+		st.PushToast(state.ToastError, "Failed to send message", detail)
 	})
 }
 
