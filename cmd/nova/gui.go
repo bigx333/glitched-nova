@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -286,7 +287,13 @@ func renderGUIRoot(st *state.AppState, routes shell.RouteRenderer, paneMgr *pane
 // bindBrowserLifetimes destroys a thread's browser pages as the thread goes,
 // or every thread's on a hub switch.
 func bindBrowserLifetimes(st *state.AppState, paneMgr *panes.Manager) {
-	st.OnThreadGone = paneMgr.ForgetBrowserThread
+	st.OnThreadGone = func(threadID string) {
+		paneMgr.ForgetBrowserThread(threadID)
+		paneMgr.EndThreadShells(st, threadID)
+	}
+	st.BeforeCloseShell = func(threadID, tabID string, closeTab func()) {
+		paneMgr.EndShell(st, threadID, tabID, closeTab)
+	}
 	st.ChatOverlay = func(threadID string, timeline, chat ui.Element) {
 		paneMgr.FloatingBrowserInChat(st, threadID, timeline, chat)
 	}
@@ -309,12 +316,16 @@ func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostT
 		}
 		if existingSessionID != "" {
 			conn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
-				TerminalID: existingSessionID,
-				Cols:       120,
-				Rows:       32,
+				TerminalID: existingSessionID, // its size comes with the first layout
 			})
 			if err == nil {
 				return conn, existingSessionID, nil
+			}
+			var gone *protocol.RPCError
+			if !errors.As(err, &gone) || gone.Code != protocol.ErrCodeNotFound {
+				// The shell may well run on: a new one in its place would
+				// leave it out of reach.
+				return nil, "", err
 			}
 		}
 		// When connected to a VPS hub and targeting the hub itself, HostID is ""
@@ -333,8 +344,6 @@ func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostT
 		}
 		conn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
 			TerminalID: sess.ID,
-			Cols:       120,
-			Rows:       32,
 		})
 		if err != nil {
 			return nil, "", err

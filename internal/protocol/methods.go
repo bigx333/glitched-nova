@@ -1159,6 +1159,8 @@ type TerminalAttachParams struct {
 	AfterSeq   int64  `json:"afterSeq,omitempty"`
 	Cols       int    `json:"cols,omitempty"`
 	Rows       int    `json:"rows,omitempty"`
+	// ClientID names the viewer, whose later terminal.resize has the same.
+	ClientID string `json:"clientId,omitempty"`
 }
 
 type TerminalWriteParams struct {
@@ -1484,10 +1486,11 @@ type IssueUpdateParams struct {
 	StateID         *string        `json:"stateId,omitempty"`
 	Priority        *IssuePriority `json:"priority,omitempty"`
 	Assignee        *string        `json:"assignee,omitempty"`
-	LabelIDs        []string       `json:"labelIds,omitempty"`
-	LinkedThreadIDs []string       `json:"linkedThreadIds,omitempty"`
-	LinkedPRURLs    []string       `json:"linkedPrUrls,omitempty"`
-	DueDate         *time.Time     `json:"dueDate,omitempty"`
+	// Nil leaves these three as they are, an empty list clears them.
+	LabelIDs        []string   `json:"labelIds,omitzero"`
+	LinkedThreadIDs []string   `json:"linkedThreadIds,omitzero"`
+	LinkedPRURLs    []string   `json:"linkedPrUrls,omitzero"`
+	DueDate         *time.Time `json:"dueDate,omitempty"`
 	Unread          *bool          `json:"unread,omitempty"`
 }
 

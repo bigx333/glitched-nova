@@ -406,6 +406,9 @@ type AppState struct {
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
 	OnThreadGone func(threadID string)
+	// BeforeCloseShell, when set, ends the shell of a tab that the user closes
+	// and then calls closeTab, or doesn't if they want to keep it.
+	BeforeCloseShell func(threadID, tabID string, closeTab func())
 	// ChatOverlay, when set, runs once as a thread's chat view is made,
 	// inside its timeline, the room between its header and its dock
 	// (banners, queue, composer): timeline and chat are the timeline's and

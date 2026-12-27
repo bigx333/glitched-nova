@@ -931,7 +931,10 @@ func (s *Server) streamTerminalAttach(ctx context.Context, req protocol.Request,
 	if hostID := s.resolveTerminalHost(ctx, p.TerminalID); hostID != "" {
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodTerminalAttach, p, false, emit)
 	}
-	viewerID := fmt.Sprintf("ws-%d-%s", req.ID, uuid.NewString()[:8])
+	viewerID := strings.TrimSpace(p.ClientID)
+	if viewerID == "" {
+		viewerID = fmt.Sprintf("ws-%d-%s", req.ID, uuid.NewString()[:8])
+	}
 	sub, err := s.pty.Subscribe(p.TerminalID, viewerID, p.AfterSeq, p.Cols, p.Rows)
 	if err != nil {
 		return err

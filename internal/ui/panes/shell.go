@@ -2,9 +2,12 @@ package panes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +17,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -184,7 +188,7 @@ type shellPaneState struct {
 	connecting     *ui.Signal[bool]
 	attempted      bool
 	exited         *ui.Signal[bool]
-	exitCode       *ui.Signal[int]
+	exit           *ui.Signal[shellExit]
 	attachErr      *ui.Signal[string]
 
 	// Built-in ShellFindBar state (Cmd+F)
@@ -193,6 +197,30 @@ type shellPaneState struct {
 	findStatus *ui.Signal[terminal.SearchStatus]
 	findInput  ui.Element
 	terminalEl ui.Element
+}
+
+// shellExit is how a shell ended. The zero value is one whose end nobody told
+// of: the link broke, and the shell may still run.
+type shellExit struct {
+	known bool
+	code  int // -1: a signal ended it, or the daemon couldn't tell
+}
+
+func (e shellExit) label() string {
+	switch {
+	case !e.known:
+		return "Disconnected"
+	case e.code < 0:
+		return "Exited (signal)"
+	}
+	return fmt.Sprintf("Exited (%d)", e.code)
+}
+
+func (e shellExit) tone() theme.Tone {
+	if e.known && e.code != 0 {
+		return theme.ToneDanger
+	}
+	return theme.ToneWarning
 }
 
 func (s *shellPaneState) stopReadyTimerLocked() {
@@ -243,7 +271,7 @@ func (m *Manager) shellStateFor(key string) *shellPaneState {
 		sessionID:  ui.NewSignal(""),
 		connecting: ui.NewSignal(false),
 		exited:     ui.NewSignal(false),
-		exitCode:   ui.NewSignal(0),
+		exit:       ui.NewSignal(shellExit{}),
 		attachErr:  ui.NewSignal(""),
 		findOpen:   ui.NewSignal(false),
 		findQuery:  ui.NewSignal(""),
@@ -317,9 +345,13 @@ func (m *Manager) consumeStagedShellCommand(
 				sh.mu.Lock()
 				sh.attempted = false
 				sh.mu.Unlock()
-				sh.sessionID.Set("")
+				sessionID := "" // a new shell, unless only the link to it ended
+				if !exited || !sh.exit.Peek().known {
+					sessionID = sh.sessionID.Peek()
+				}
+				sh.sessionID.Set(sessionID)
 				postAttach := func() {
-					m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, "")
+					m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, sessionID)
 				}
 				if c != nil {
 					c.Post(postAttach)
@@ -485,7 +517,13 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 			ShellIntegration: true,
 			OptionAsAlt:      optionAsMeta,
 			Font:             terminal.Font{Size: fontSize},
-			OnExit: func(code int) {
+			OnExit: func(int) {
+				// The terminal has no program of its own, so the connection
+				// knows how it ended.
+				var end shellExit
+				if told, ok := conn.(interface{ ExitCode() (int, bool) }); ok {
+					end.code, end.known = told.ExitCode()
+				}
 				m.postUICtx(c, st, func() {
 					sh.mu.Lock()
 					if sh.attachGen != gen {
@@ -495,7 +533,7 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 					sh.stopReadyTimerLocked()
 					sh.mu.Unlock()
 					sh.exited.Set(true)
-					sh.exitCode.Set(code)
+					sh.exit.Set(end)
 				})
 			},
 			OnSearch: func(status terminal.SearchStatus) {
@@ -646,7 +684,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 				case sh.connecting.Get():
 					return "connecting"
 				case sh.exited.Get():
-					return fmt.Sprintf("exited:%d", sh.exitCode.Get())
+					return sh.exit.Get().label()
 				case sh.term.Get() != nil:
 					return "connected"
 				default:
@@ -657,12 +695,12 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 				case status == "connecting":
 					theme.Spinner(12, style.Palette.Accent)
 					theme.Label(theme.Small, "Connecting...", style.Color{}).Style(style.SingleLine(true))
-				case strings.HasPrefix(status, "exited:"):
-					theme.TonalChip(theme.ToneWarning, fmt.Sprintf("Exited (%d)", sh.exitCode.Peek()))
 				case status == "connected":
 					theme.Chip(theme.ChipSpec{Kind: theme.ChipDot, Tone: theme.ToneSuccess, Label: "Connected"})
-				default:
+				case status == "offline":
 					theme.Chip(theme.ChipSpec{Kind: theme.ChipDot, Label: "Offline"})
+				default:
+					theme.TonalChip(sh.exit.Peek().tone(), status)
 				}
 			})
 
@@ -697,12 +735,20 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 				}
 				paneIconButton("shell-restart-"+key, "arrow.clockwise", reconnectLabel, false).
 					OnClick(func() {
-						sh.closeTerminal()
-						sh.mu.Lock()
-						sh.attempted = false
-						sh.mu.Unlock()
-						sh.sessionID.Set("")
-						m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, "")
+						again := func(sessionID string) {
+							sh.closeTerminal()
+							sh.mu.Lock()
+							sh.attempted = false
+							sh.mu.Unlock()
+							sh.sessionID.Set(sessionID)
+							m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, sessionID)
+						}
+						if !running && !(sh.exited.Peek() && sh.exit.Peek().known) {
+							// Only the link ended: the shell is still there.
+							again(sh.sessionID.Peek())
+							return
+						}
+						m.EndShell(st, threadID, tab.ID, func() { again("") })
 					})
 			})
 		})
@@ -820,6 +866,81 @@ func renderShellFindBar(sh *shellPaneState, key string) {
 		})
 }
 
+var linkScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+
+// EndShell ends the shell of a tab, and what runs in it, and then calls after.
+// If a program runs in it the user is asked first. Closing only the connection
+// would leave the shell running, out of reach and holding its ports.
+func (m *Manager) EndShell(st *state.AppState, threadID, tabID string, after func()) {
+	m.mu.Lock()
+	sh := m.shells[paneKey(threadID, tabID)]
+	m.mu.Unlock()
+	if sh == nil || sh.sessionID.Peek() == "" || st.Backend == nil || (sh.exited.Peek() && sh.exit.Peek().known) {
+		after()
+		return
+	}
+	id, hostID := sh.sessionID.Peek(), sh.hostID
+	end := func() {
+		after()
+		m.endSession(st, id)
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		var res protocol.TerminalListResult
+		err := st.Backend.Call(ctx, protocol.MethodTerminalList, protocol.TerminalListParams{HostID: hostID}, &res)
+		running := ""
+		if err == nil {
+			for _, s := range res.Sessions {
+				if s.ID == id {
+					running = s.Foreground
+				}
+			}
+		}
+		st.Dispatch(func() {
+			if running == "" {
+				end()
+				return
+			}
+			st.Confirm(fmt.Sprintf("End %s?", running), "It runs in this shell and ends with it.", "End Shell", end)
+		})
+	}()
+}
+
+// EndThreadShells ends the shells of a thread that is deleted.
+func (m *Manager) EndThreadShells(st *state.AppState, threadID string) {
+	if threadID == "" {
+		return // another hub: its threads and shells stay
+	}
+	m.mu.Lock()
+	var ids []string
+	for key, sh := range m.shells {
+		if id := sh.sessionID.Peek(); strings.HasPrefix(key, threadID+":") && id != "" && !sh.exited.Peek() {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.endSession(st, id)
+	}
+}
+
+func (m *Manager) endSession(st *state.AppState, id string) {
+	if st.Backend == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := st.Backend.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: id}, nil)
+		var rpcErr *protocol.RPCError
+		if err == nil || errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
+			return
+		}
+		st.Dispatch(func() { st.PushToast(state.ToastError, "The shell couldn't be ended", err.Error()) })
+	}()
+}
+
 // parseFileLineLink extracts a workspace-relative path and optional 1-based line
 // number from terminal output links such as "internal/ui/panes/shell.go:42:5".
 func parseFileLineLink(link, workspaceRoot string) (relPath string, line int, ok bool) {
@@ -827,11 +948,20 @@ func parseFileLineLink(link, workspaceRoot string) (relPath string, line int, ok
 	if trimmed == "" {
 		return "", 0, false
 	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-		return "", 0, false
+	if scheme, rest, found := strings.Cut(trimmed, "://"); found && linkScheme.MatchString(scheme) || strings.HasPrefix(strings.ToLower(trimmed), "mailto:") {
+		if !strings.EqualFold(scheme, "file") {
+			return "", 0, false // the system's
+		}
+		// "file://mac.local/my%20notes.txt": the machine's name isn't part of
+		// the path, whose special letters are written as numbers.
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			rest = rest[slash:]
+		}
+		if plain, err := url.PathUnescape(rest); err == nil {
+			rest = plain
+		}
+		trimmed = rest
 	}
-	trimmed = strings.TrimPrefix(trimmed, "file://")
 
 	// Strip optional :line or :line:col suffix.
 	pathPart := trimmed

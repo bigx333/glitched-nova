@@ -782,6 +782,7 @@ type TerminalSession struct {
 	Cols       int        `json:"cols"`
 	Rows       int        `json:"rows"`
 	PID        int        `json:"pid,omitempty"`
+	// Foreground names a program that runs in the shell, by terminal.list only.
 	Foreground string     `json:"foreground,omitempty"`
 	Running    bool       `json:"running"`
 	ExitCode   *int       `json:"exitCode,omitempty"`

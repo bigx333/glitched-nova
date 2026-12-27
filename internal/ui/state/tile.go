@@ -507,6 +507,10 @@ func (s *AppState) RequestClosePaneTab(threadID, leafID, tabID string) {
 				})
 				return
 			}
+			if t.ID == tabID && t.Kind == PaneShell && s.BeforeCloseShell != nil {
+				s.BeforeCloseShell(threadID, tabID, func() { s.ClosePaneTab(threadID, leafID, tabID) })
+				return
+			}
 		}
 	}
 	s.ClosePaneTab(threadID, leafID, tabID)

@@ -19,8 +19,10 @@ import (
 const (
 	// maxTerminalWriteChunk matches the daemon PTY MAX_INPUT_BYTES (64 KiB).
 	maxTerminalWriteChunk = 64 * 1024
-	// defaultTerminalAckBatch sends stream credit ACKs every 4 received chunks.
-	defaultTerminalAckBatch = 4
+	// defaultTerminalAckBatch acknowledges every chunk. The daemon stops at 8
+	// chunks or 64 KiB without an acknowledgement, and in a flood four chunks
+	// are more than that: both would wait for each other for good.
+	defaultTerminalAckBatch = 1
 	// defaultTerminalWriteTimeout bounds individual write/resize RPC calls.
 	defaultTerminalWriteTimeout = 10 * time.Second
 )
@@ -37,7 +39,7 @@ type TerminalConnOptions struct {
 	// Cols and Rows optionally announce the initial viewport size on attach.
 	Cols int
 	Rows int
-	// AckBatch controls how many output chunks trigger a credit ACK (default 4).
+	// AckBatch controls how many output chunks trigger a credit ACK (default 1).
 	AckBatch int
 	// WriteTimeout bounds each terminal.write and terminal.resize RPC (default 10s).
 	WriteTimeout time.Duration
@@ -111,6 +113,7 @@ func NewTerminalConn(ctx context.Context, c *Client, opts TerminalConnOptions) (
 		AfterSeq:   opts.AfterSeq,
 		Cols:       opts.Cols,
 		Rows:       opts.Rows,
+		ClientID:   opts.ClientID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("attach terminal %s: %w", opts.TerminalID, err)
