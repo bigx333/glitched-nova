@@ -26,7 +26,8 @@ Most of the app's visual identity lives in these files:
 
 ## Commands and skills
 
-- Run UI tests: `go test -count=1 ./internal/ui/... ./cmd/nova/...`
+- Run UI tests: `scripts/test-ui.sh`. It runs all of `./internal/ui/...` and `./cmd/nova/...`, splitting the slow packages across processes.
+- Run one slow UI package: `scripts/test-shards.sh ./cmd/nova`
 - Before opening a PR or pushing to one, run the full suite as CI does: `CGO_ENABLED=0 go test -race -count=1 ./...`
 - Run MyGo static checks: `go tool mygo vet .`
 - Load MyGo version-matched guidance: `go tool mygo skills`
