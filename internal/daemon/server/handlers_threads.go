@@ -1812,6 +1812,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		s.cleanupThreadVisualFiles(p.ID)
 		_ = s.store.DeleteThreadArtifactBlobs(p.ID)
+		_ = s.snapshots.GCThread(p.ID)
 		s.engine.NotifyThreadChanged(p.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,
@@ -3599,6 +3600,7 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 	if derr := s.store.DeleteThread(cleanCtx, watched.id); derr != nil {
 		return
 	}
+	_ = s.snapshots.GCThread(watched.id)
 	s.engine.NotifyThreadChanged(watched.id)
 	s.engine.EmitHint(cleanCtx, protocol.TableThreads, protocol.HintDelete, watched.id, protocol.HintScopes{
 		ProjectID: th.ProjectID,

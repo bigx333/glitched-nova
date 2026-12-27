@@ -4825,6 +4825,11 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		return err
 	}
 
+	// The thread may have been deleted, and its snapshots with it, meanwhile.
+	if _, terr := e.store.GetThread(ctx, p.ThreadID); errors.Is(terr, store.ErrNotFound) {
+		return e.snapshots.GCThread(p.ThreadID)
+	}
+
 	// Determine previous checkpoint (or baseSHA) to compute TurnDiff.
 	prevCPs, _ := e.store.ListCheckpoints(ctx, p.ThreadID)
 	fromSHA := snapRes.Checkpoint.BaseSHA

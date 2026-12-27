@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -136,6 +137,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if err != nil {
 		return protocol.Thread{}, err
 	}
+	s.journal.restore(id)
 	return s.GetThread(ctx, id)
 }
 
@@ -686,16 +688,41 @@ func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (pro
 	return s.GetThread(ctx, id)
 }
 
-// DeleteThread permanently removes a thread and its cascading runs/messages/items.
+// DeleteThread permanently removes a thread and its cascading
+// runs/messages/items, with its events, queued effects, environment variables
+// and journal, which no foreign key ties to it.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		deleteThreadProjection(id),
+	var gone []string
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, managedThreadIDs, id)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		var stmts []sqlite.Statement
+		for _, row := range rows.Values {
+			tid := asString(row[0])
+			gone = append(gone, tid)
+			stmts = append(stmts,
+				// Clients go by the number of the newest event, so that row stays, empty.
+				sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+				sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+				sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
+				sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+			)
+		}
+		_, err = writer.Transaction(ctx, append(stmts, deleteThreadProjection(id)))
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
+	for _, tid := range gone {
+		if err := s.journal.Delete(tid); err != nil {
+			slog.Warn("delete thread journal", "thread", tid, "err", err)
+		}
 	}
 	return nil
 }

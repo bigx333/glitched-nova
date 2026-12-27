@@ -75,6 +75,7 @@ type RunJournal struct {
 
 	mu      sync.Mutex
 	threads map[string]*threadJournalBuffer
+	deleted map[string]bool // Threads that take no more entries.
 	closed  bool
 
 	wakeCh chan struct{}
@@ -105,6 +106,7 @@ func NewRunJournal(dir string, opts JournalOptions) (*RunJournal, error) {
 		flushInterval: interval,
 		flushBytes:    flushBytes,
 		threads:       make(map[string]*threadJournalBuffer),
+		deleted:       make(map[string]bool),
 		wakeCh:        make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
@@ -159,6 +161,9 @@ func (j *RunJournal) Append(threadID string, entry JournalEntry) (int64, int64, 
 	defer j.mu.Unlock()
 	if j.closed {
 		return 0, 0, ErrClosed
+	}
+	if j.deleted[threadID] {
+		return 0, 0, ErrNotFound
 	}
 
 	tb, err := j.ensureThreadStateLocked(threadID, path)
@@ -245,6 +250,38 @@ func (j *RunJournal) AppendToolOutput(threadID, runID, itemID, stream, data stri
 		pos = end
 	}
 	return firstOffset, totalLen, nil
+}
+
+// Delete removes threadID's journal and shutdown marker, and refuses further
+// entries, which an agent that is still ending could send.
+func (j *RunJournal) Delete(threadID string) error {
+	path, err := j.JournalPath(threadID)
+	if err != nil {
+		return err
+	}
+	marker, err := j.ShutdownMarkerPath(threadID)
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	delete(j.threads, threadID)
+	j.deleted[threadID] = true
+	var errs []error
+	for _, p := range []string{path, marker} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// restore takes entries again for a thread that was made anew under its old
+// ID, such as one that came back from another host.
+func (j *RunJournal) restore(threadID string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	delete(j.deleted, threadID)
 }
 
 // Flush immediately flushes any buffered writes for threadID to disk.
@@ -695,6 +732,12 @@ func (j *RunJournal) readToolOutputFiltered(threadID, itemID string, offset int6
 // WriteShutdownMarker atomically creates {dir}/{threadID}.shutdown to mark a
 // graceful daemon shutdown for threadID (distinguishing clean shutdown from crash).
 func (j *RunJournal) WriteShutdownMarker(threadID string) error {
+	j.mu.Lock()
+	deleted := j.deleted[threadID]
+	j.mu.Unlock()
+	if deleted {
+		return nil
+	}
 	if err := j.Flush(threadID); err != nil {
 		return err
 	}
