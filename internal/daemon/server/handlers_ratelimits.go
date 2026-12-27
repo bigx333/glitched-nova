@@ -122,9 +122,6 @@ func rateLimitsPath(dataDir string) string {
 }
 
 const (
-	// limitResumeMaxWait skips resets further out than a week plus a day:
-	// those are not a session or weekly window.
-	limitResumeMaxWait = 8 * 24 * time.Hour
 	limitResumePrompt  = "Continue where you left off. (Resumed automatically after the usage limit reset.)"
 )
 
@@ -254,7 +251,7 @@ func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string, 
 		then, _ := s.registry.RateLimits().GetAsOf(providerID, *last.CompletedAt)
 		w, rejected = then.RejectedWindow(*last.CompletedAt, modelID)
 	}
-	if !rejected || w.ResetsAt == nil || w.ResetsAt.Sub(now) > limitResumeMaxWait {
+	if !rejected || w.ResetsAt == nil || w.ResetsAt.Sub(now) > protocol.LimitResumeMaxWait {
 		return time.Time{}, false
 	}
 	return *w.ResetsAt, true

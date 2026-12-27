@@ -154,6 +154,10 @@ func pickComposerAttachments(st *state.AppState, cs *composerState, threadID str
 	if picker := OnPickAttachmentFiles; picker != nil {
 		picker(func(paths []string) {
 			attachLocalFiles(st, cs, threadID, paths)
+			// The click on the paper clip took the keyboard from the draft.
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
+			}
 		})
 	}
 }

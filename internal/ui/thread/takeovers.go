@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,7 +16,11 @@ import (
 
 // takeoverUIState stores ephemeral user input state for pending RuntimeRequest cards.
 type takeoverUIState struct {
-	ActiveIndex *ui.Signal[int]
+	// The card that shows is kept by its request's ID, and by its place for
+	// when that request is gone. Turned counts the turns to another one.
+	shownID string
+	shownAt int
+	Turned  *ui.Signal[int]
 
 	// Minimized collapses the stack to a one-line bar. It lives as long as
 	// the stack element does, so it resets once no request is pending.
@@ -37,13 +40,33 @@ type takeoverUIState struct {
 	OtherInput ui.Element
 }
 
-// activeTakeover is the index of the card the stack shows of n pending
-// requests, idx as chosen.
-func activeTakeover(idx, n int) int {
-	if idx < 0 || idx >= n {
-		return 0
+// active is the index of the card the stack shows of pending: the one that
+// shows already, wherever it stands now, and the one in its place once it
+// is gone.
+func (ts *takeoverUIState) active(pending []protocol.RuntimeRequest) int {
+	if i := slices.IndexFunc(pending, func(r protocol.RuntimeRequest) bool { return r.ID == ts.shownID }); i >= 0 {
+		return i
 	}
-	return idx
+	if ts.shownAt < len(pending) {
+		return ts.shownAt
+	}
+	return 0
+}
+
+// show turns the stack to the request with the given ID.
+func (ts *takeoverUIState) show(id string) {
+	ts.shownID = id
+	ts.Turned.Set(ts.Turned.Peek() + 1)
+}
+
+// step turns the stack to the request by places after the one with the
+// given ID, around the ends.
+func (ts *takeoverUIState) step(pending []protocol.RuntimeRequest, id string, by int) {
+	n := len(pending)
+	i := slices.IndexFunc(pending, func(r protocol.RuntimeRequest) bool { return r.ID == id })
+	if n > 0 {
+		ts.show(pending[((i+by)%n+n)%n].ID)
+	}
 }
 
 // showsPermission reports whether the stack shows a permission card of
@@ -54,7 +77,7 @@ func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bo
 	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
 		return false
 	}
-	switch pending[activeTakeover(ts.ActiveIndex.Peek(), len(pending))].Kind {
+	switch pending[ts.active(pending)].Kind {
 	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
 		return false
 	}
@@ -63,7 +86,7 @@ func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bo
 
 func newTakeoverUIState() *takeoverUIState {
 	return &takeoverUIState{
-		ActiveIndex:     ui.NewSignal(0),
+		Turned:          ui.NewSignal(0),
 		Minimized:       ui.NewSignal(false),
 		ClarifyStep:     make(map[string]*ui.Signal[int]),
 		ClarifySelected: make(map[string]map[string]*ui.Signal[[]string]),
@@ -185,15 +208,6 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		container := ui.Column().Key("takeover-stack-"+threadID).
 			Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
 
-		ui.Watch(func() int {
-			return len(pendingFn())
-		}, func(n, _ int) {
-			idx := ts.ActiveIndex.Peek()
-			if idx >= n || idx < 0 {
-				ts.ActiveIndex.Set(0)
-			}
-		})
-
 		type takeoverViewKey struct {
 			minimized bool
 			reqID     string
@@ -207,7 +221,8 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				if len(pending) == 0 {
 					return takeoverViewKey{}
 				}
-				idx := activeTakeover(ts.ActiveIndex.Get(), len(pending))
+				_ = ts.Turned.Get()
+				idx := ts.active(pending)
 				req := pending[idx]
 				return takeoverViewKey{
 					minimized: ts.Minimized.Get(),
@@ -223,6 +238,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				}
 				idx := min(max(k.idx, 0), len(pending)-1)
 				activeReq := pending[idx]
+				ts.shownID, ts.shownAt = activeReq.ID, idx
 
 				if k.minimized {
 					renderTakeoverBar(ts, threadID, activeReq, idx, len(pending))
@@ -243,7 +259,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 								pill := theme.ButtonFrame("tk-tab-"+r.ID, theme.ButtonGhost, theme.SizeCompact, reqIdx == idx).
 									Label(label)
 								pill.OnClick(func() {
-									ts.ActiveIndex.Set(reqIdx)
+									ts.show(r.ID)
 								})
 								pill.Children(func() {
 									ui.Text(label).Style(s.SingleLine(true))
@@ -497,7 +513,7 @@ func renderClarifyTakeover(
 				if step > 0 {
 					stepSig.Set(step - 1)
 				} else if pendingCount > 1 {
-					ts.ActiveIndex.Set((pendingIdx - 1 + pendingCount) % pendingCount)
+					ts.step(st.PendingRequestsFor(threadID), req.ID, -1)
 				} else {
 					stepSig.Set(len(questions) - 1)
 				}
@@ -506,7 +522,7 @@ func renderClarifyTakeover(
 				if step < len(questions)-1 {
 					stepSig.Set(step + 1)
 				} else if pendingCount > 1 {
-					ts.ActiveIndex.Set((pendingIdx + 1) % pendingCount)
+					ts.step(st.PendingRequestsFor(threadID), req.ID, 1)
 				} else {
 					stepSig.Set(0)
 				}
@@ -515,10 +531,10 @@ func renderClarifyTakeover(
 			counterIdx = pendingIdx + 1
 			counterTotal = pendingCount
 			onPrev = func() {
-				ts.ActiveIndex.Set((pendingIdx - 1 + pendingCount) % pendingCount)
+				ts.step(st.PendingRequestsFor(threadID), req.ID, -1)
 			}
 			onNext = func() {
-				ts.ActiveIndex.Set((pendingIdx + 1) % pendingCount)
+				ts.step(st.PendingRequestsFor(threadID), req.ID, 1)
 			}
 		}
 
@@ -1046,42 +1062,13 @@ func resolveRuntimeRequest(
 	if st == nil {
 		return
 	}
-	now := time.Now()
-	reqs := st.ActiveRequests[threadID]
-	for i := range reqs {
-		if reqs[i].ID == reqID {
-			reqs[i].Status = newStatus
-			resCopy := res
-			resCopy.EnvValues = nil
-			reqs[i].Resolution = &resCopy
-			reqs[i].ResolvedAt = &now
-			break
-		}
-	}
-	st.ActiveRequests[threadID] = reqs
-	st.NoteRequestsChanged(threadID)
-
-	hasPending := len(st.PendingRequestsFor(threadID)) > 0
-	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-		th.NeedsAttention = hasPending
-		if !hasPending {
-			th.AttentionReason = ""
-			if th.Status == protocol.ThreadStatusWaiting {
-				if newStatus == protocol.RequestStatusDismissed && th.ActiveRunID == "" {
-					th.Status = protocol.ThreadStatusIdle
-				} else {
-					th.Status = protocol.ThreadStatusWorking
-				}
-			}
+	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
+	}, func(err error) {
+		if err != nil {
+			takeBack()
+			st.TellAnswerLost()
 		}
 	})
-	st.Touch(state.DomainData, state.DomainThreads)
-
-	params := protocol.RequestResolveParams{
-		ID:         reqID,
-		Resolution: res,
-	}
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, params)
-	}, nil)
 }

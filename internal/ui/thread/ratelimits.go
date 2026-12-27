@@ -78,7 +78,7 @@ func renderRateLimitBanner(st *state.AppState, threadID string) {
 		}
 		p := threadPalette(st)
 		text := usage.ProviderName(target.providerID) + ": " + usage.LimitHitText(w, now)
-		if willAutoResume(st, target.thread, w) {
+		if willAutoResume(st, target.thread, w, now) {
 			text += " · will resume automatically"
 		}
 		danger := p.Tone(theme.ToneDanger)
@@ -98,8 +98,9 @@ func renderRateLimitBanner(st *state.AppState, threadID string) {
 // rejection reported during the run, which the UI cannot see, so this may
 // stay silent on a resume that does happen but never promises one that
 // won't (see the server's limitResumeTarget).
-func willAutoResume(st *state.AppState, th protocol.Thread, w protocol.RateLimitWindow) bool {
+func willAutoResume(st *state.AppState, th protocol.Thread, w protocol.RateLimitWindow, now time.Time) bool {
 	return st.Preferences.AutoResumeAfterLimitEnabled() && w.ResetsAt != nil &&
+		w.ResetsAt.Sub(now) <= protocol.LimitResumeMaxWait &&
 		!th.Archived && th.ActiveRunID == "" && th.Status == protocol.ThreadStatusError &&
 		protocol.IsUsageLimitError(st.ThreadErrors[th.ID])
 }

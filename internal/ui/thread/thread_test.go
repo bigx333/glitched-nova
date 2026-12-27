@@ -51,6 +51,7 @@ type mockBackend struct {
 	branchesRes       protocol.GitBranchesResult
 	branchesFor       map[string]protocol.GitBranchesResult // by HostID+"|"+WorktreePath; falls back to branchesRes
 	branchesErr       error
+	checkoutErr       error
 	checkpoints       []protocol.Checkpoint
 	forkedThread      protocol.Thread
 	probedProviders   []protocol.ProviderInfo
@@ -116,6 +117,7 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 		if p, ok := params.(protocol.GitCheckoutParams); ok {
 			m.checkoutCalls = append(m.checkoutCalls, p)
 		}
+		return m.checkoutErr
 	case protocol.MethodThreadFork:
 		if p, ok := params.(protocol.ThreadForkParams); ok {
 			m.forkCalls = append(m.forkCalls, p)
@@ -1101,6 +1103,23 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 	}
 	if len(mb.checkoutCalls) != 1 || mb.checkoutCalls[0].Branch != "hotfix/auth" || mb.checkoutCalls[0].WorktreePath != "/tmp/wt/branch-test" {
 		t.Fatalf("expected git.checkout RPC with hotfix/auth, got %+v", mb.checkoutCalls)
+	}
+
+	// 3. A branch git refuses goes back to the one the thread is on, with
+	// git's reason (24).
+	mb.checkoutErr = errors.New("local changes would be overwritten")
+	if err := ttChat.Click("Branch hotfix/auth"); err != nil {
+		t.Fatalf("open the branch menu again: %v", err)
+	}
+	if err := chooseMenuItem(ttChat, "release/v0.10"); err != nil {
+		t.Fatalf("choose release/v0.10: %v", err)
+	}
+	ttChat.Frame()
+	if th, _ := st.FindThread(tid); th.Branch != "hotfix/auth" {
+		t.Fatalf("the thread shows %q, which git refused", th.Branch)
+	}
+	if len(st.Toasts) == 0 || !strings.Contains(st.Toasts[len(st.Toasts)-1].Body, "would be overwritten") {
+		t.Fatalf("nothing says why: %+v", st.Toasts)
 	}
 }
 

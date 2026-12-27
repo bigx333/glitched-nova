@@ -74,7 +74,10 @@ func TestShellFloodSizeAndExitCode(t *testing.T) {
 	}
 
 	// The smallest of two windows counts, and the other one when that is gone.
-	conn = openShell(t, cli, "read x; stty size; read x; stty size")
+	conn = openShell(t, cli, `for want in "40 60" "40 100"; do
+		n=0; until [ "$(stty size)" = "$want" ] || [ $n -gt 200 ]; do sleep 0.05; n=$((n+1)); done
+		stty size
+	done`)
 	other, err := cli.OpenTerminalConn(context.Background(), client.TerminalConnOptions{TerminalID: conn.TerminalID()})
 	if err != nil {
 		t.Fatal(err)
@@ -84,12 +87,14 @@ func TestShellFloodSizeAndExitCode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, _ = conn.Write([]byte("\n"))
-	time.Sleep(200 * time.Millisecond)
+	// The first size shows before the other window goes.
+	first := make([]byte, 256)
+	n, err := conn.Read(first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = other.Close()
-	time.Sleep(200 * time.Millisecond)
-	_, _ = conn.Write([]byte("\n"))
-	if out := string(readAll(t, conn)); !strings.Contains(out, "40 60") || !strings.Contains(out, "40 100") {
+	if out := string(first[:n]) + string(readAll(t, conn)); !strings.Contains(out, "40 60") || !strings.Contains(out, "40 100") {
 		t.Fatalf("the sizes of two windows on one shell: %q", out)
 	}
 }

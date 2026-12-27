@@ -2025,46 +2025,13 @@ func resolveMobileRequest(
 	if st == nil || reqID == "" {
 		return
 	}
-	now := time.Now()
-	reqs := st.ActiveRequests[threadID]
-	for i := range reqs {
-		if reqs[i].ID == reqID {
-			reqs[i].Status = newStatus
-			resCopy := res
-			resCopy.EnvValues = nil // Never retain raw secret values in UI memory.
-			reqs[i].Resolution = &resCopy
-			reqs[i].ResolvedAt = &now
-			break
-		}
-	}
-	st.ActiveRequests[threadID] = reqs
-	st.NoteRequestsChanged(threadID)
-
-	if th, ok := st.FindThread(threadID); ok {
-		hasPending := len(st.PendingRequestsFor(threadID)) > 0
-		th.NeedsAttention = hasPending
-		if !hasPending {
-			th.AttentionReason = ""
-			if th.Status == protocol.ThreadStatusWaiting {
-				if newStatus == protocol.RequestStatusDismissed && th.ActiveRunID == "" {
-					th.Status = protocol.ThreadStatusIdle
-				} else {
-					th.Status = protocol.ThreadStatusWorking
-				}
-			}
-		}
-	}
-
-	params := protocol.RequestResolveParams{
-		ID:         reqID,
-		Resolution: res,
-	}
-	st.Touch(state.DomainThreads, state.DomainData)
+	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, params)
+		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
 	}, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, "Request failed", err.Error())
+			takeBack()
+			st.TellAnswerLost()
 		}
 	})
 }

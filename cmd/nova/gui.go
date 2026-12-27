@@ -800,8 +800,8 @@ func runGUI(args []string) error {
 					ButtonLabel: "Attach",
 					Multiple:    true,
 				})
-				if err != nil || len(chosen) == 0 {
-					return
+				if err != nil {
+					chosen = nil
 				}
 				st.Dispatch(func() {
 					cb(chosen)

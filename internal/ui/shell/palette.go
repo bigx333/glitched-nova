@@ -404,6 +404,7 @@ type parsedQuery struct {
 	actionsOnly bool
 	filters     map[string]string
 	terms       []string
+	words       []string // the terms as they were typed
 	rawText     string
 }
 
@@ -419,9 +420,15 @@ func parsePaletteQuery(raw string) parsedQuery {
 	}
 	for _, tok := range strings.Fields(trimmed) {
 		if k, v, ok := strings.Cut(tok, ":"); ok && k != "" && v != "" {
-			pq.filters[strings.ToLower(k)] = strings.ToLower(v)
+			k = strings.ToLower(k)
+			pq.filters[k] = strings.ToLower(v)
+			// Only the palette's own filters aren't part of a prompt.
+			if k != "kind" && k != "status" && k != "project" {
+				pq.words = append(pq.words, tok)
+			}
 		} else {
 			pq.terms = append(pq.terms, strings.ToLower(tok))
+			pq.words = append(pq.words, tok)
 		}
 	}
 	return pq
@@ -471,7 +478,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 
 	// Quick compose action when user types a freeform prompt in search mode
 	if !pq.actionsOnly && len(pq.terms) > 0 && kindFilter == "" {
-		prompt := strings.Join(pq.terms, " ")
+		prompt := strings.Join(pq.words, " ")
 		items = append(items, paletteItem{
 			ID:       "quick-new-thread",
 			Category: "Quick start",

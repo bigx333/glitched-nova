@@ -72,6 +72,7 @@ type composerState struct {
 	UserPickedModel        bool
 	UserPickedPerm         bool
 	UserPickedSpeed        bool
+	threadSeen             threadRunsWith // what the thread ran with when last looked at
 	SkipPersistDefaultPerm bool
 	Draft                  *ui.Signal[string]
 	ProviderID             *ui.Signal[string]
@@ -302,6 +303,7 @@ func newComposerStateFor(st *state.AppState, threadID string) *composerState {
 	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, threadID)
 	cs.Initialized = snap.Initialized
 	cs.UserPickedModel = snap.UserPickedModel
+	cs.threadSeen = snap.Seen
 	cs.ProviderID = ui.NewSignal(snap.ProviderID)
 	cs.ModelID = ui.NewSignal(snap.ModelID)
 	cs.Effort = ui.NewSignal(snap.Effort)
@@ -371,6 +373,7 @@ type slashCommandSpec struct {
 	IsSkill      bool
 	SkillName    string
 	SkillContent string
+	SkillText    string // the skill's own description, empty when it has none
 }
 
 var builtinSlashCommands = []slashCommandSpec{
@@ -607,11 +610,43 @@ func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID s
 	return "", "", false
 }
 
+// threadRunsWith is what a thread's next message is sent with.
+type threadRunsWith struct {
+	ProviderID string
+	ModelID    string
+	Effort     protocol.ReasoningEffort
+	Speed      protocol.ModelSpeed
+}
+
+// follow takes over what changed on the thread since it was last looked at:
+// a model chosen in another window or on the phone. What is picked here
+// changes the thread too, so the thread's newest change is the newest pick.
+func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread) {
+	now := threadRunsWith{th.ProviderID, th.ModelID, th.Effort, th.Speed}
+	if now == cur.Seen {
+		return
+	}
+	if now.ModelID != "" && (now.ModelID != cur.Seen.ModelID || now.ProviderID != cur.Seen.ProviderID) {
+		cur.ModelID = now.ModelID
+		if now.ProviderID != "" {
+			cur.ProviderID = now.ProviderID
+		}
+	}
+	if now.Effort != "" && now.Effort != cur.Seen.Effort {
+		cur.Effort = now.Effort
+	}
+	if now.Speed != cur.Seen.Speed {
+		cur.Speed = now.Speed
+	}
+	cur.Seen = now
+}
+
 type composerDefaultsSnapshot struct {
 	Initialized     bool
 	UserPickedModel bool
 	UserPickedPerm  bool
 	UserPickedSpeed bool
+	Seen            threadRunsWith
 	ProviderID      string
 	ModelID         string
 	Effort          protocol.ReasoningEffort
@@ -679,13 +714,17 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 		}
 	}
 
-	// Keep permission mode synced with thread / preferences before manual override.
-	if !cur.UserPickedPerm && st != nil {
-		if threadID != "" {
-			if th, ok := st.FindThread(threadID); ok && th.PermissionMode != "" {
+	// A thread's own settings count, wherever they were changed. On Home it
+	// is the preferences, until something is picked.
+	if st != nil && threadID != "" {
+		if th, ok := st.FindThread(threadID); ok {
+			if th.PermissionMode != "" {
 				cur.PermissionMode = th.PermissionMode
 			}
-		} else if st.Preferences.DefaultPermissions != "" {
+			cur.follow(th)
+		}
+	} else if !cur.UserPickedPerm && st != nil {
+		if st.Preferences.DefaultPermissions != "" {
 			cur.PermissionMode = st.Preferences.DefaultPermissions
 		}
 	}
@@ -785,6 +824,7 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 		UserPickedModel: cs.UserPickedModel,
 		UserPickedPerm:  cs.UserPickedPerm,
 		UserPickedSpeed: cs.UserPickedSpeed,
+		Seen:            cs.threadSeen,
 		ProviderID:      cs.ProviderID.Peek(),
 		ModelID:         cs.ModelID.Peek(),
 		Effort:          cs.Effort.Peek(),
@@ -800,6 +840,7 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 	next := computeComposerDefaults(cur, st, threadID)
 	cs.Initialized = next.Initialized
 	cs.UserPickedModel = next.UserPickedModel
+	cs.threadSeen = next.Seen
 	cs.ProviderID.Set(next.ProviderID)
 	cs.ModelID.Set(next.ModelID)
 	cs.Effort.Set(next.Effort)
@@ -1036,13 +1077,14 @@ func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedM
 	// Append steered message optimistically to timeline.
 	now := time.Now()
 	st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
-		ID:        "msg-steer-" + qm.ID,
-		ThreadID:  threadID,
-		Role:      protocol.RoleUser,
-		Status:    "complete",
-		Text:      qm.Text,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          "msg-steer-" + qm.ID,
+		ThreadID:    threadID,
+		Role:        protocol.RoleUser,
+		Status:      "complete",
+		Text:        qm.Text,
+		Attachments: slices.Clone(qm.Attachments),
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	})
 	st.Touch(state.DomainMessages)
 	epoch := st.HubEpoch()
@@ -1076,16 +1118,54 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	if st == nil {
 		return
 	}
-	st.QueuedMessages[threadID] = slices.DeleteFunc(st.QueuedMessages[threadID], func(x protocol.QueuedMessage) bool {
-		return x.ID == itemID
-	})
+	queue := st.QueuedMessages[threadID]
+	at := slices.IndexFunc(queue, func(x protocol.QueuedMessage) bool { return x.ID == itemID })
+	if at < 0 {
+		return
+	}
+	item := queue[at]
+	st.QueuedMessages[threadID] = slices.Delete(slices.Clone(queue), at, at+1)
 	st.Touch(state.DomainMessages)
+	epoch, backend := st.HubEpoch(), st.Backend
+	var left protocol.MessageQueueListResult
+	var listErr error
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{
+		err := backend.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
 			ItemID:   itemID,
 		}, nil)
-	}, nil)
+		if err != nil {
+			listErr = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &left)
+		}
+		return err
+	}, func(err error) {
+		if err == nil || epoch != st.HubEpoch() {
+			return
+		}
+		// The message still waits, unless the hub says it was sent already.
+		same := func(x protocol.QueuedMessage) bool { return x.ID == itemID }
+		now := st.QueuedMessages[threadID]
+		if (listErr != nil || slices.ContainsFunc(left.Items, same)) && !slices.ContainsFunc(now, same) {
+			st.QueuedMessages[threadID] = slices.Insert(slices.Clone(now), min(at, len(now)), item)
+		}
+		st.Touch(state.DomainMessages, state.DomainData)
+		st.PushToast(state.ToastError, "Could not cancel the queued message", err.Error())
+	})
+}
+
+// takeBackMode returns to the access a thread had when the hub didn't take
+// the new one, unless another was chosen meanwhile.
+func takeBackMode(st *state.AppState, cs *composerState, threadID string, prev, tried protocol.PermissionMode, err error) {
+	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		if th.PermissionMode == tried {
+			th.PermissionMode = prev
+		}
+	})
+	if cs.PermissionMode.Peek() == tried {
+		cs.PermissionMode.Set(prev)
+	}
+	st.Touch(state.DomainThreads)
+	st.PushToast(state.ToastError, "The access was not changed", err.Error())
 }
 
 // renderComposer builds the composer card shared by HomeView and ChatView.
@@ -1158,6 +1238,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 
 	// Trigger backend @ file search whenever the active mention query or workspace root changes.
 	type mentionWatchKey struct {
+		host   string
 		active bool
 		query  string
 		root   string
@@ -1173,16 +1254,17 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		return mentionWatchKey{
 			active: true,
 			query:  q,
+			host:   composerWorkspaceHost(st, cs, opts.ThreadID),
 			root:   composerWorkspaceRoot(st, cs, opts.ThreadID),
 		}
 	}, func(cur, _ mentionWatchKey) {
 		if cur.active {
-			ensureMentionSearch(st, cs, cur.root, cur.query)
+			ensureMentionSearch(st, cs, cur.host, cur.root, cur.query)
 		}
 	})
 	if q, active := activeMentionQuery(cs.Draft.Peek()); active {
 		c.Post(func() {
-			ensureMentionSearch(st, cs, composerWorkspaceRoot(st, cs, opts.ThreadID), q)
+			ensureMentionSearch(st, cs, composerWorkspaceHost(st, cs, opts.ThreadID), composerWorkspaceRoot(st, cs, opts.ThreadID), q)
 		})
 	}
 
@@ -1279,6 +1361,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return active
 		}, func() {
 			type mentionKey struct {
+				host  string
 				query string
 				root  string
 				rev   uint64
@@ -1292,6 +1375,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				q, _ := activeMentionQuery(cs.Draft.Get())
 				return mentionKey{
 					query: q,
+					host:  composerWorkspaceHost(st, cs, opts.ThreadID),
 					root:  composerWorkspaceRoot(st, cs, opts.ThreadID),
 					rev:   cs.MentionRev.Get(),
 					data:  dv,
@@ -2246,13 +2330,23 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 			}
 		}
 	}
-	if cs != nil && strings.TrimSpace(cs.WorktreePath.Get()) != "" {
+	if cs != nil {
 		return strings.TrimSpace(cs.WorktreePath.Get())
 	}
-	if st != nil && len(st.Projects) > 0 && strings.TrimSpace(st.Projects[0].RootPath) != "" {
-		return strings.TrimSpace(st.Projects[0].RootPath)
-	}
 	return ""
+}
+
+// composerWorkspaceHost is the machine composerWorkspaceRoot's folder is on.
+func composerWorkspaceHost(st *state.AppState, cs *composerState, threadID string) string {
+	if st != nil && threadID != "" {
+		if th, ok := st.FindThread(threadID); ok && th != nil {
+			return th.HostID
+		}
+	}
+	if st == nil || cs == nil {
+		return ""
+	}
+	return homeBranchLookupHostID(st, cs, homeActiveProject(st, cs))
 }
 
 func detectAttachmentMIME(filename string, data []byte) string {
@@ -2634,18 +2728,22 @@ func activeSlashPrefix(draft string) (string, bool) {
 	return strings.ToLower(trimmed), true
 }
 
-func mentionCacheKey(root, query string) string {
-	return root + "\x00" + strings.ToLower(strings.TrimSpace(query))
+func mentionCacheKey(hostID, root, query string) string {
+	return hostID + "\x00" + root + "\x00" + strings.ToLower(strings.TrimSpace(query))
 }
 
-func ensureMentionSearch(st *state.AppState, cs *composerState, root, query string) {
+func ensureMentionSearch(st *state.AppState, cs *composerState, hostID, root, query string) {
 	if st == nil || st.Backend == nil || cs == nil || strings.TrimSpace(root) == "" {
+		return
+	}
+	// A machine that sleeps isn't woken for a list of files.
+	if st.IsCloudProviderHost(hostID) || st.BoatHostStatus(hostID).DeferReads {
 		return
 	}
 	if cs.MentionCache == nil {
 		cs.MentionCache = make(map[string][]string)
 	}
-	cacheKey := mentionCacheKey(root, query)
+	cacheKey := mentionCacheKey(hostID, root, query)
 	if _, ok := cs.MentionCache[cacheKey]; ok {
 		return
 	}
@@ -2670,6 +2768,7 @@ func ensureMentionSearch(st *state.AppState, cs *composerState, root, query stri
 			}
 		}
 		return st.Backend.Call(ctx, protocol.MethodSearchFiles, protocol.SearchFilesParams{
+			HostID:   hostID,
 			RootPath: root,
 			Query:    q,
 			Limit:    12,
@@ -2697,7 +2796,7 @@ func ensureMentionSearch(st *state.AppState, cs *composerState, root, query stri
 	})
 }
 
-func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, query string) []mentionCandidate {
+func mentionCandidates(st *state.AppState, cs *composerState, threadID, hostID, root, query string) []mentionCandidate {
 	q := strings.ToLower(strings.TrimSpace(query))
 	seen := make(map[string]bool)
 	out := make([]mentionCandidate, 0, 12)
@@ -2714,7 +2813,7 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, qu
 
 	usedBackendFiles := false
 	if cs != nil && cs.MentionCache != nil && root != "" && !cs.MentionBackendErr {
-		if files, ok := cs.MentionCache[mentionCacheKey(root, query)]; ok {
+		if files, ok := cs.MentionCache[mentionCacheKey(hostID, root, query)]; ok {
 			usedBackendFiles = true
 			for _, f := range files {
 				add(f, f, "file", "doc.text", false)
@@ -2757,7 +2856,7 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, qu
 
 func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
 	root := composerWorkspaceRoot(st, cs, threadID)
-	items := mentionCandidates(st, cs, threadID, root, query)
+	items := mentionCandidates(st, cs, threadID, composerWorkspaceHost(st, cs, threadID), root, query)
 	if len(items) == 0 {
 		return
 	}
@@ -2835,6 +2934,7 @@ func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCom
 				IsSkill:      true,
 				SkillName:    name,
 				SkillContent: sk.Content,
+				SkillText:    strings.TrimSpace(sk.Description),
 			})
 		}
 	}
@@ -2888,7 +2988,7 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 						return
 					}
 					if sc.IsSkill {
-						sp := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, "")
+						sp := formatSkillPrompt(sc.SkillName, sc.SkillText, sc.SkillContent, "")
 						cs.Draft.Set(sp)
 						ui.Flush()
 						if cs.Editor.Valid() {
@@ -2986,6 +3086,8 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			toastTitle = "Plan mode disabled"
 			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
 		}
+		cs.UserPickedPerm = true
+		prevMode := cs.PermissionMode.Peek()
 		cs.PermissionMode.Set(nextMode)
 		if st != nil {
 			if opts.ThreadID != "" {
@@ -3002,8 +3104,8 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 					})
 					return err
 				}, func(err error) {
-					if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-						st.PushToast(state.ToastError, "Mode update failed", err.Error())
+					if err != nil {
+						takeBackMode(st, cs, tid, prevMode, modeCopy, err)
 					}
 				})
 			}
@@ -3047,7 +3149,7 @@ func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState,
 	}
 	for _, sc := range availableSlashCommands(st, opts) {
 		if sc.IsSkill && sc.Command == cmd {
-			expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
+			expanded := formatSkillPrompt(sc.SkillName, sc.SkillText, sc.SkillContent, rest)
 			if opts.OnSubmit != nil {
 				opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(expanded, cs.LinkedThreads.Peek()))
 				return true
@@ -3721,20 +3823,22 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 							if th == nil {
 								return
 							}
-							th.Branch = br
-							st.Touch(state.DomainThreads)
+							prev := s.branch
+							show := func(branch string) {
+								st.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
+								if cs != nil {
+									if cur, ok := cs.BranchCache[branchCacheKey(s.hostID, s.root, threadID)]; ok {
+										cur.Current = branch
+										cs.BranchCache[branchCacheKey(s.hostID, s.root, threadID)] = cur
+									}
+									cs.BranchRev.Set(cs.BranchRev.Peek() + 1)
+								}
+								st.Touch(state.DomainThreads)
+							}
+							show(br)
 							wp := th.WorktreePath
 							if wp == "" {
 								wp = s.root
-							}
-							if cs != nil && cs.BranchCache != nil {
-								if cacheKey := branchCacheKey(s.hostID, s.root, threadID); cacheKey != "" {
-									if cur, ok := cs.BranchCache[cacheKey]; ok {
-										cur.Current = br
-										cs.BranchCache[cacheKey] = cur
-									}
-								}
-								cs.BranchRev.Set(cs.BranchRev.Peek() + 1)
 							}
 							runBackend(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{
@@ -3742,7 +3846,15 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 									ThreadID:     threadID,
 									Branch:       br,
 								}, nil)
-							}, nil)
+							}, func(err error) {
+								if err == nil {
+									return
+								}
+								if cur, ok := st.FindThread(threadID); ok && cur.Branch == br {
+									show(prev)
+								}
+								st.PushToast(state.ToastError, "Could not switch to "+br, err.Error())
+							})
 						})
 					}
 				}, ui.PopoverMenuButtonOptions{
