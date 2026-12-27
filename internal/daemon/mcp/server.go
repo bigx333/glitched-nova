@@ -282,7 +282,14 @@ func RunStdioWithIO(ctx context.Context, dataDir, threadID, projectID string, in
 		if err != nil {
 			return protocol.BootstrapConfig{}, fmt.Errorf("read agent token: %w", err)
 		}
+		// Says which thread this agent works in. Without it the daemon gives
+		// the agent the least that any thread has.
+		var headers map[string]string
+		if full, err := lifecycle.ReadToken(filepath.Join(dataDir, lifecycle.TokenFileName)); err == nil && strings.TrimSpace(threadID) != "" {
+			headers = map[string]string{lifecycle.AgentThreadHeader: lifecycle.AgentThreadProof(threadID, full)}
+		}
 		return protocol.BootstrapConfig{
+			ExtraHeaders:    headers,
 			HTTPURL:         info.HTTPURL,
 			WSURL:           info.WSURL,
 			SocketPath:      info.SocketPath,

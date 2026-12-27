@@ -1563,6 +1563,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(DefaultReadLimit)
 
 	wc := newWSConn(s, conn, scope)
+	if scope == protocol.ScopeAgent {
+		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
+	}
 	if srv, ok := r.Context().Value(tsCompanionCtxKey{}).(*http.Server); ok {
 		wc.companionSrv = srv
 	}
@@ -1874,6 +1877,7 @@ type wsConn struct {
 	server       *Server
 	conn         *websocket.Conn
 	scope        protocol.Scope
+	agentThread  string // The thread an agent proved to work for, or "".
 	companionSrv *http.Server
 
 	ctx    context.Context
@@ -2027,7 +2031,7 @@ func (c *wsConn) unary(req protocol.Request) func() {
 	if detached {
 		base = c.server.bgCtx
 	}
-	reqCtx, cancel := context.WithCancel(withRPCScope(base, c.scope))
+	reqCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(base, c.scope), c.agentThread))
 	c.streamsMu.Lock()
 	c.streams[req.ID] = &activeStream{cancel: cancel, detached: detached}
 	c.streamsMu.Unlock()
@@ -2044,7 +2048,14 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
-	res, err := c.server.dispatchRPC(reqCtx, req)
+	var res any
+	var err error
+	if c.scope != protocol.ScopeFull {
+		req, err = c.server.holdAgentRPC(reqCtx, req)
+	}
+	if err == nil {
+		res, err = c.server.dispatchRPC(reqCtx, req)
+	}
 	if err != nil {
 		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
 		return
@@ -2062,7 +2073,7 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 type onSubscribedContextKey struct{}
 
 func (c *wsConn) startStream(req protocol.Request) {
-	streamCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
+	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
 	var win *outputWindow
 	if req.Method == protocol.MethodTerminalAttach {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)

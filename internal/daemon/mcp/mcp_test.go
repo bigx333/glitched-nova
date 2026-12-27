@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
@@ -240,6 +241,50 @@ func connectDaemonClient(t *testing.T, srv *server.Server, token string, scope p
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// connectAgentClient connects as `nova mcp` does for the agent of a thread.
+func connectAgentClient(t *testing.T, srv *server.Server, threadID string) *client.Client {
+	t.Helper()
+	c, err := client.New(client.Options{
+		StaticConfig: &protocol.BootstrapConfig{
+			HTTPURL: srv.URL(), WSURL: srv.WSURL(), Token: srv.Tokens().Agent,
+			Scope: protocol.ScopeAgent, ProtocolVersion: protocol.ProtocolVersion,
+		},
+		ExtraHeaders: map[string]string{lifecycle.AgentThreadHeader: lifecycle.AgentThreadProof(threadID, srv.Tokens().Full)},
+	})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestMCP_StdioProvesItsThread(t *testing.T) {
+	ctx := t.Context()
+	srv, dataDir := startTestDaemon(t)
+	user := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	for mode, allowed := range map[protocol.PermissionMode]bool{protocol.PermissionFullAccess: true, protocol.PermissionSupervised: false} {
+		th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Caller", PermissionMode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"automation_create","arguments":{"name":"N","prompt":"P","permission_mode":"full_access"}}}` + "\n")
+		var out bytes.Buffer
+		if err := mcp.RunStdioWithIO(ctx, dataDir, th.ID, "", in, &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := !strings.Contains(out.String(), "forbidden"); got != allowed {
+			t.Errorf("%s agent creates a full_access automation: allowed=%v: %s", mode, got, out.String())
+		}
+	}
+	autos, err := user.AutomationList(ctx, protocol.AutomationListParams{})
+	if err != nil || len(autos.Automations) != 1 || autos.Automations[0].PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("automations: %+v, %v", autos, err)
+	}
 }
 
 func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
@@ -2980,7 +3025,6 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 
 	srv, dataDir := startTestDaemon(t)
 	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentClient := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
 		Name:     "Notify Project",
@@ -3008,6 +3052,7 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 		t.Fatalf("ThreadCreate: %v", err)
 	}
 
+	agentClient := connectAgentClient(t, srv, crew.ID)
 	crewHarness := newServerHarness(t, mcp.Config{
 		DataDir:   dataDir,
 		ThreadID:  crew.ID,

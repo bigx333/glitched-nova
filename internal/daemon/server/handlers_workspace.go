@@ -213,12 +213,23 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+				return nil, errAgentElsewhere
+			}
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitStatus, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
+		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if p.ThreadID != "" && p.ThreadID != agentThreadFromContext(ctx) {
+				return nil, errAgentElsewhere
+			}
+			if dir, err = s.agentGitDir(ctx, dir); err != nil {
+				return nil, err
+			}
 		}
 		return s.git.Status(ctx, dir)
 
@@ -271,12 +282,23 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+				return nil, errAgentElsewhere
+			}
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitDiff, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
+		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if p.ThreadID != "" && p.ThreadID != agentThreadFromContext(ctx) {
+				return nil, errAgentElsewhere
+			}
+			if dir, err = s.agentGitDir(ctx, dir); err != nil {
+				return nil, err
+			}
 		}
 		scope := p.Scope
 		if scope == "" {
@@ -590,6 +612,14 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if s.isRemoteHost(p.HostID) {
+				return nil, errAgentElsewhere
+			}
+			if p.RootPath, err = s.agentPath(ctx, p.RootPath); err != nil {
+				return nil, err
+			}
+		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
 			p.HostID = ""
@@ -601,6 +631,14 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		p, err := decodeParams[protocol.SearchContentParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+			if s.isRemoteHost(p.HostID) {
+				return nil, errAgentElsewhere
+			}
+			if p.RootPath, err = s.agentPath(ctx, p.RootPath); err != nil {
+				return nil, err
+			}
 		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID

@@ -276,7 +276,7 @@ func (s *Server) startSubagent(ctx context.Context, p protocol.SubagentStartPara
 		if err != nil {
 			return protocol.SubagentResult{}, err
 		}
-		if _, err := enforceServerPermissionCeiling(parent.PermissionMode, t.PermissionMode); err != nil {
+		if _, err := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, parent), t.PermissionMode); err != nil {
 			return protocol.SubagentResult{}, err
 		}
 	}

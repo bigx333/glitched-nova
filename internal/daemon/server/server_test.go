@@ -2366,7 +2366,7 @@ func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadCreate crew: %v", err)
 	}
-	notifyRes, err := agentCli.ThreadNotify(ctx, protocol.ThreadNotifyParams{
+	notifyRes, err := newAgentClient(t, srv, crew.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{
 		ThreadID:     captain.ID,
 		FromThreadID: crew.ID,
 		FromTitle:    crew.Title,
@@ -3335,7 +3335,17 @@ func TestScopeAgentSearchCannotReadDataDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+	// The agent's workspace is the folder around the data directory.
+	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := fullCli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Around", RootPath: parentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Around", WorktreeMode: "checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCli := newAgentClient(t, srv, own.ID)
 
 	assertForbidden := func(op string, err error) {
 		t.Helper()
@@ -3508,7 +3518,7 @@ func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
 		t.Fatalf("unparented default permissionMode = %q, want %q", unparented.PermissionMode, protocol.PermissionSupervised)
 	}
 
-	crew, err := agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+	crew, err := newAgentClient(t, srv, captain.ID).ThreadCreate(ctx, protocol.ThreadCreateParams{
 		ProjectID:      proj.ID,
 		CaptainID:      captain.ID,
 		Title:          "Captain Full Access Crew",
