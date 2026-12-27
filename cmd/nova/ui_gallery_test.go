@@ -272,7 +272,10 @@ func newGallery(t *testing.T, sc galleryScene, dark bool) *gallery {
 	tt.SetScale(2)
 	tt.SetDark(dark)
 	g := &gallery{t: t, st: st, pg: pg, panes: paneMgr, tt: tt}
-	g.settle()
+	// One frame mounts the app for the scene's setup. Settling here would
+	// animate the home page's wave on the CPU for every scene, only to
+	// navigate away from it.
+	g.tt.Frame()
 	return g
 }
 
