@@ -44,7 +44,7 @@ type pullsPageState struct {
 	DiffLayout      *ui.Signal[int] // 0=Split, 1=Unified
 	SelectedFileIdx *ui.Signal[int]
 	ChatPanelOpen   *ui.Signal[bool]
-	ChatPromptDraft *ui.Signal[string]
+	drafts          map[string]*pullDrafts // By pull request.
 
 	// Per-PR cached diff files & comments
 	DiffFiles     map[string][]protocol.PullDiffFile
@@ -56,9 +56,6 @@ type pullsPageState struct {
 	DetailLoading map[string]bool
 	Comments      map[string][]protocol.PullComment
 	commentsRev   *ui.Signal[uint64]
-	CommentDraft  *ui.Signal[string]
-	ReviewDraft   *ui.Signal[string]
-	ReviewEvent   *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
 
 	// New PR dialog
 	NewModalOpen *ui.Signal[bool]
@@ -82,7 +79,6 @@ func newPullsPageState() pullsPageState {
 		DiffLayout:      ui.NewSignal(0),
 		SelectedFileIdx: ui.NewSignal(0),
 		ChatPanelOpen:   ui.NewSignal(false),
-		ChatPromptDraft: ui.NewSignal(""),
 		DiffFiles:       make(map[string][]protocol.PullDiffFile),
 		DiffFetched:     make(map[string]bool),
 		DiffLoading:     make(map[string]bool),
@@ -92,9 +88,6 @@ func newPullsPageState() pullsPageState {
 		DetailLoading:   make(map[string]bool),
 		Comments:        make(map[string][]protocol.PullComment),
 		commentsRev:     ui.NewSignal(uint64(0)),
-		CommentDraft:    ui.NewSignal(""),
-		ReviewDraft:     ui.NewSignal(""),
-		ReviewEvent:     ui.NewSignal(0),
 		NewModalOpen:    ui.NewSignal(false),
 		NewTitle:        ui.NewSignal(""),
 		NewBody:         ui.NewSignal(""),
@@ -128,9 +121,6 @@ func ensurePullsMaps(ps *pullsPageState) {
 	if ps.ChatPanelOpen == nil {
 		ps.ChatPanelOpen = ui.NewSignal(false)
 	}
-	if ps.ChatPromptDraft == nil {
-		ps.ChatPromptDraft = ui.NewSignal("")
-	}
 	if ps.DiffFiles == nil {
 		ps.DiffFiles = make(map[string][]protocol.PullDiffFile)
 	}
@@ -158,15 +148,6 @@ func ensurePullsMaps(ps *pullsPageState) {
 	if ps.commentsRev == nil {
 		ps.commentsRev = ui.NewSignal(uint64(0))
 	}
-	if ps.CommentDraft == nil {
-		ps.CommentDraft = ui.NewSignal("")
-	}
-	if ps.ReviewDraft == nil {
-		ps.ReviewDraft = ui.NewSignal("")
-	}
-	if ps.ReviewEvent == nil {
-		ps.ReviewEvent = ui.NewSignal(0)
-	}
 	if ps.NewModalOpen == nil {
 		ps.NewModalOpen = ui.NewSignal(false)
 	}
@@ -193,6 +174,56 @@ func ensurePullsMaps(ps *pullsPageState) {
 	}
 }
 
+// pullDrafts is what is being written about one pull request.
+type pullDrafts struct {
+	Chat, Comment, Review *ui.Signal[string]
+	Event                 *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
+}
+
+// Drafts returns what is being written about the pull request prID.
+func (ps *pullsPageState) Drafts(prID string) *pullDrafts {
+	if ps.drafts == nil {
+		ps.drafts = make(map[string]*pullDrafts)
+	}
+	d := ps.drafts[prID]
+	if d == nil {
+		d = &pullDrafts{Chat: ui.NewSignal(""), Comment: ui.NewSignal(""), Review: ui.NewSignal(""), Event: ui.NewSignal(0)}
+		ps.drafts[prID] = d
+	}
+	return d
+}
+
+// clearSent empties a draft that was sent, unless more was written since.
+func clearSent(draft *ui.Signal[string], sent string) {
+	if strings.TrimSpace(draft.Peek()) == sent {
+		draft.Set("")
+	}
+}
+
+// sameRepo compares repository names as GitHub does. A project's identity may
+// have a host or "remote:" before the name.
+func sameRepo(name, identity string) bool {
+	name, identity = strings.ToLower(strings.TrimSpace(name)), strings.ToLower(strings.TrimSpace(identity))
+	identity = strings.TrimPrefix(identity, "remote:")
+	return name != "" && (identity == name || strings.HasSuffix(identity, "/"+name))
+}
+
+const pullRepoMissing = "The repository of this pull request isn't in Nova any more. Add its project again to work on it."
+
+// pullRepo returns the folder that gh works in for pr. gh goes by the folder,
+// so without the right one nothing may be asked or changed: ok is false, and
+// the user is told.
+func pullRepo(st *state.AppState, pr *protocol.PullRequest) (path string, ok bool) {
+	if path = repoPathForPull(st, pr); path == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		st.PushToast(state.ToastError, "Repository not found", pullRepoMissing)
+		return "", false
+	}
+	return path, true
+}
+
+// repoPathForPull is the folder of pr's repository, or "" if it isn't here.
+// The first project stands in only for a pull request that names neither a
+// repository nor a project.
 func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 	if st == nil {
 		return ""
@@ -203,7 +234,7 @@ func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 				if proj.ID == pr.ProjectID {
 					if pr.RepoFullName != "" {
 						for _, r := range proj.Repos {
-							if r.RepoFullName == pr.RepoFullName && r.LocalPath != "" {
+							if sameRepo(pr.RepoFullName, r.RepoFullName) && r.LocalPath != "" {
 								return r.LocalPath
 							}
 						}
@@ -217,14 +248,17 @@ func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 		if pr.RepoFullName != "" {
 			for _, proj := range st.Projects {
 				for _, r := range proj.Repos {
-					if r.RepoFullName == pr.RepoFullName && r.LocalPath != "" {
+					if sameRepo(pr.RepoFullName, r.RepoFullName) && r.LocalPath != "" {
 						return r.LocalPath
 					}
 				}
-				if proj.RepoIdentity == pr.RepoFullName && proj.RootPath != "" {
+				if sameRepo(pr.RepoFullName, proj.RepoIdentity) && proj.RootPath != "" {
 					return proj.RootPath
 				}
 			}
+		}
+		if pr.RepoFullName != "" || pr.ProjectID != "" {
+			return ""
 		}
 	}
 	return defaultRepoPath(st)
@@ -282,8 +316,12 @@ func fetchPullDetailAndChecks(st *state.AppState, ps *pullsPageState, pr protoco
 	if !refresh && (ps.DetailFetched[pr.ID] || ps.DetailLoading[pr.ID]) {
 		return
 	}
-	ps.DetailLoading[pr.ID] = true
 	repoPath := repoPathForPull(st, &pr)
+	if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		ps.DetailFetched[pr.ID] = true // The list's own details stay.
+		return
+	}
+	ps.DetailLoading[pr.ID] = true
 	params := protocol.PRGetParams{
 		RepoPath: repoPath,
 		RepoFull: pr.RepoFullName,
@@ -350,10 +388,16 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 	if !refresh && (ps.DiffFetched[pr.ID] || ps.DiffLoading[pr.ID]) {
 		return
 	}
+	repoPath := repoPathForPull(st, &pr)
+	if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		ps.DiffFetched[pr.ID] = true
+		ps.DiffError[pr.ID] = pullRepoMissing
+		ps.diffRev.Set(ps.diffRev.Peek() + 1)
+		return
+	}
 	ps.DiffLoading[pr.ID] = true
 	ps.DiffError[pr.ID] = ""
 	ps.diffRev.Set(ps.diffRev.Peek() + 1)
-	repoPath := repoPathForPull(st, &pr)
 	params := protocol.PRGetParams{
 		RepoPath: repoPath,
 		RepoFull: pr.RepoFullName,
@@ -952,6 +996,10 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 							return
 						}
 						repoPath := repoPathForPull(st, pr)
+						if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+							theme.Small.Apply(ui.Text(pullRepoMissing)).Style(s.TextColor(cp.TextMuted))
+							return
+						}
 						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
 							if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
 								num := pr.Number
@@ -1104,12 +1152,12 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						prNum = prCur.Number
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						theme.Field(ps.CommentDraft, theme.FieldSpec{}).
+						theme.Field(ps.Drafts(prID).Comment, theme.FieldSpec{}).
 							Placeholder("Add a comment on #" + fmt.Sprintf("%d", prNum) + "...").
 							Key("pr-cm-draft").
 							Style(s.Grow(1))
 						subtleActionButton("pr-cm-post", "checkmark", "Comment", false, func() {
-							body := strings.TrimSpace(ps.CommentDraft.Peek())
+							body := strings.TrimSpace(ps.Drafts(prID).Comment.Peek())
 							if body == "" {
 								return
 							}
@@ -1118,7 +1166,10 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								return
 							}
 							num := cur.Number
-							rp := repoPathForPull(st, cur)
+							rp, ok := pullRepo(st, cur)
+							if !ok {
+								return
+							}
 							var created protocol.PullComment
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
@@ -1142,7 +1193,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								}
 								ps.Comments[prID] = append(ps.Comments[prID], created)
 								ps.commentsRev.Set(ps.commentsRev.Peek() + 1)
-								ps.CommentDraft.Set("")
+								clearSent(ps.Drafts(prID).Comment, body)
 								st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("#%d", num))
 							})
 						})
@@ -1461,10 +1512,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 				ui.Column().Key("pr-review-composer").Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						theme.Caption.Apply(ui.Text("Review & Comment")).Style(s.TextColor(s.Palette.TextMuted))
-						theme.Segmented(ps.ReviewEvent, "Comment", "Approve", "Request Changes").Key("pr-rev-event").Label("Review action")
+						theme.Segmented(ps.Drafts(prID).Event, "Comment", "Approve", "Request Changes").Key("pr-rev-event").Label("Review action")
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						theme.Field(ps.ReviewDraft, theme.FieldSpec{}).
+						theme.Field(ps.Drafts(prID).Review, theme.FieldSpec{}).
 							Placeholder(func() string {
 								cur, _, _ := currentFile()
 								return "Leave a review comment on " + cur.Path + "..."
@@ -1472,9 +1523,9 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							Key("pr-rev-draft").
 							Style(s.Grow(1))
 						primaryActionButton("pr-rev-submit", "checkmark", "Submit Review", func() {
-							body := strings.TrimSpace(ps.ReviewDraft.Peek())
+							body := strings.TrimSpace(ps.Drafts(prID).Review.Peek())
 							events := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}
-							ev := events[ps.ReviewEvent.Peek()]
+							ev := events[ps.Drafts(prID).Event.Peek()]
 							if body == "" && ev == "COMMENT" {
 								return
 							}
@@ -1483,7 +1534,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								return
 							}
 							num := curPR.Number
-							rp := repoPathForPull(st, curPR)
+							rp, ok := pullRepo(st, curPR)
+							if !ok {
+								return
+							}
 							files := ps.DiffFiles[prID]
 							idx := ps.SelectedFileIdx.Peek()
 							filePath := ""
@@ -1516,7 +1570,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 									}
 									ps.Comments[prID] = append(ps.Comments[prID], created)
 									ps.commentsRev.Set(ps.commentsRev.Peek() + 1)
-									ps.ReviewDraft.Set("")
+									clearSent(ps.Drafts(prID).Review, body)
 									st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("%s on #%d", filePath, num))
 								})
 								return
@@ -1538,7 +1592,8 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 									st.Pulls[idx].Reviews = append(st.Pulls[idx].Reviews, rev)
 									st.Touch(state.DomainData)
 								}
-								ps.ReviewDraft.Set("")
+								clearSent(ps.Drafts(prID).Review, body)
+								ps.Drafts(prID).Event.Set(0)
 								st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, num))
 							})
 						})
@@ -1595,7 +1650,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				})
 			})
 
-			ui.TextArea(ps.ChatPromptDraft).
+			ui.TextArea(ps.Drafts(prID).Chat).
 				Placeholder("Ask Nova to review diffs, explain changes, or fix failing checks...").
 				Key("pr-nova-prompt").
 				Style(s.Width(s.Fill), s.Height(110))
@@ -1605,7 +1660,8 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				if cur == nil {
 					return
 				}
-				prompt := strings.TrimSpace(ps.ChatPromptDraft.Peek())
+				written := strings.TrimSpace(ps.Drafts(prID).Chat.Peek())
+				prompt := written
 				if prompt == "" {
 					prompt = fmt.Sprintf("Review PR #%d: %s", cur.Number, cur.Title)
 				}
@@ -1632,11 +1688,12 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 						return
 					}
 					st.UpsertThread(created)
-					if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+					if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 && st.Pulls[idx].LinkedThreadID == "" {
+						// A thread that made the pull request stays its own.
 						st.Pulls[idx].LinkedThreadID = created.ID
 						st.Touch(state.DomainData)
 					}
-					ps.ChatPromptDraft.Set("")
+					clearSent(ps.Drafts(prID).Chat, written)
 					st.OpenOrFocusThread(created.ID)
 				})
 			})

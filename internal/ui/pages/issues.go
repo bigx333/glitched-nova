@@ -32,9 +32,7 @@ type issuesPageState struct {
 
 	SelectedIssueID *ui.Signal[string]
 	LastRouteID     string
-	EditingDesc     *ui.Signal[bool]
-	DescDraft       *ui.Signal[string]
-	CommentDraft    *ui.Signal[string]
+	drafts          map[string]*issueDrafts // By issue.
 	Comments        map[string][]protocol.IssueComment
 	CommentsFetched map[string]bool
 	CommentsLoading map[string]bool
@@ -70,9 +68,6 @@ func newIssuesPageState() issuesPageState {
 		PriorityFilter:      ui.NewSignal(-1),
 		LabelFilter:         ui.NewSignal(""),
 		SelectedIssueID:     ui.NewSignal(""),
-		EditingDesc:         ui.NewSignal(false),
-		DescDraft:           ui.NewSignal(""),
-		CommentDraft:        ui.NewSignal(""),
 		Comments:            make(map[string][]protocol.IssueComment),
 		CommentsFetched:     make(map[string]bool),
 		CommentsLoading:     make(map[string]bool),
@@ -117,15 +112,6 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 	if is.SelectedIssueID == nil {
 		is.SelectedIssueID = ui.NewSignal("")
-	}
-	if is.EditingDesc == nil {
-		is.EditingDesc = ui.NewSignal(false)
-	}
-	if is.DescDraft == nil {
-		is.DescDraft = ui.NewSignal("")
-	}
-	if is.CommentDraft == nil {
-		is.CommentDraft = ui.NewSignal("")
 	}
 	if is.Comments == nil {
 		is.Comments = make(map[string][]protocol.IssueComment)
@@ -239,12 +225,50 @@ func defaultIssueStateID(states []protocol.IssueState) string {
 	return states[0].ID
 }
 
+// issueDrafts is what is being written about one issue.
+type issueDrafts struct {
+	Editing       *ui.Signal[bool] // The description is open for editing.
+	Desc, Comment *ui.Signal[string]
+}
+
+// unsaved names the issues whose description or comment is half written.
+func (is *issuesPageState) unsaved(st *state.AppState) []string {
+	var out []string
+	for id, d := range is.drafts {
+		if !d.Editing.Peek() && strings.TrimSpace(d.Comment.Peek()) == "" {
+			continue
+		}
+		name := "an issue"
+		for _, iss := range st.Issues {
+			if iss.ID == id {
+				name = iss.Code + " " + iss.Title
+			}
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// Drafts returns what is being written about the issue id.
+func (is *issuesPageState) Drafts(id string) *issueDrafts {
+	if is.drafts == nil {
+		is.drafts = make(map[string]*issueDrafts)
+	}
+	d := is.drafts[id]
+	if d == nil {
+		d = &issueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
+		is.drafts[id] = d
+	}
+	return d
+}
+
 // RenderIssues renders Nova's Linear-style local Issue tracker with List View,
 // drag-and-drop Kanban Board View, New Issue modal, and slide-in Detail panel.
 func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 	p.ensureMarkdownLinks(st)
 	pal := pagePalette(st)
 	is := &p.Issues
+	st.TrackUnsaved("issues", func() []string { return is.unsaved(st) })
 	ensureIssuesMaps(is)
 	is.viewModeSig = ui.NewSignal(is.ViewMode)
 	ui.Watch(is.viewModeSig.Get, func(v, _ int) {
@@ -260,7 +284,6 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 					if iss.ID == route.ID || iss.Code == route.ID {
 						is.LastRouteID = route.ID
 						is.SelectedIssueID.Set(iss.ID)
-						is.EditingDesc.Set(false)
 						fetchIssueComments(st, is, iss.ID, false)
 						break
 					}
@@ -738,7 +761,6 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 			Label(iss.Code + " " + iss.Title)
 		row.OnClick(func() {
 			is.SelectedIssueID.Set(id)
-			is.EditingDesc.Set(false)
 			fetchIssueComments(st, is, id, false)
 		})
 
@@ -988,7 +1010,6 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 		Drag(dragIssueCard{IssueID: id}).OnDragging(dragging.Set)
 	card.OnClick(func() {
 		is.SelectedIssueID.Set(id)
-		is.EditingDesc.Set(false)
 		fetchIssueComments(st, is, id, false)
 	})
 
@@ -1220,18 +1241,18 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 
 					// Description (Markdown viewer + inline editor)
 					detailSection("iss-desc-card", "Description", -1, func() {
-						ui.Show(is.EditingDesc.Get, func() {
+						ui.Show(is.Drafts(id).Editing.Get, func() {
 							ui.Row().Style(style.Gap(theme.Space6)).Children(func() {
 								subtleActionButton("iss-desc-cancel", "", "Cancel", false, func() {
-									is.EditingDesc.Set(false)
+									is.Drafts(id).Editing.Set(false)
 								})
 								primaryActionButton("iss-desc-save", "checkmark", "Save", func() {
-									desc := is.DescDraft.Peek()
+									desc := is.Drafts(id).Desc.Peek()
 									if cur := findIssue(); cur != nil {
 										cur.Description = desc
 										cur.UpdatedAt = time.Now()
 									}
-									is.EditingDesc.Set(false)
+									is.Drafts(id).Editing.Set(false)
 									st.Touch(state.DomainData)
 									runRPC(st, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{
@@ -1244,14 +1265,14 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 						}, func() {
 							ghostActionButton("iss-desc-edit", "square.and.pencil", "Edit", func() {
 								if cur := findIssue(); cur != nil {
-									is.DescDraft.Set(cur.Description)
+									is.Drafts(id).Desc.Set(cur.Description)
 								}
-								is.EditingDesc.Set(true)
+								is.Drafts(id).Editing.Set(true)
 							})
 						})
 					}, func() {
-						ui.Show(is.EditingDesc.Get, func() {
-							ui.TextArea(is.DescDraft).
+						ui.Show(is.Drafts(id).Editing.Get, func() {
+							ui.TextArea(is.Drafts(id).Desc).
 								Placeholder("Write issue description in Markdown...").
 								Key("iss-desc-input").
 								Style(style.Width(style.Fill), style.Height(120))
@@ -1442,13 +1463,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								})
 							}
 						})
-						ui.TextArea(is.CommentDraft).
+						ui.TextArea(is.Drafts(id).Comment).
 							Placeholder("Add a comment...").
 							Key("iss-cm-draft").
 							Style(style.Width(style.Fill), style.Height(64))
 						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 							primaryActionButton("iss-cm-post", "checkmark", "Comment", func() {
-								body := strings.TrimSpace(is.CommentDraft.Peek())
+								body := strings.TrimSpace(is.Drafts(id).Comment.Peek())
 								if body == "" {
 									return
 								}
@@ -1474,7 +1495,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									}
 									is.Comments[id] = append(is.Comments[id], created)
 									is.commentsRev.Set(is.commentsRev.Peek() + 1)
-									is.CommentDraft.Set("")
+									clearSent(is.Drafts(id).Comment, body)
 								})
 							})
 						})

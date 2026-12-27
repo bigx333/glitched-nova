@@ -1517,7 +1517,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Approve"); err != nil {
 		t.Fatalf("click Approve review event: %v", err)
 	}
-	pg.Pulls.ReviewDraft.Set("LGTM")
+	pg.Pulls.Drafts("org/nova#7").Review.Set("LGTM")
 	tt.Frame()
 	if err := tt.Click("Submit Review"); err != nil {
 		t.Fatalf("click Submit Review: %v", err)
@@ -1529,7 +1529,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 
 	// ChatWithNova -> real CreateThread using daemon-returned Thread.ID
 	pg.Pulls.ChatPanelOpen.Set(true)
-	pg.Pulls.ChatPromptDraft.Set("Check edge cases")
+	pg.Pulls.Drafts("org/nova#7").Chat.Set("Check edge cases")
 	tt.Frame()
 	if err := tt.Click("Open in Thread"); err != nil {
 		t.Fatalf("click Open in Thread: %v", err)
@@ -1871,7 +1871,7 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add comment -> calls issue.addComment and appends daemon ID
-	pg.Issues.CommentDraft.Set("New daemon comment")
+	pg.Issues.Drafts("iss-1").Comment.Set("New daemon comment")
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatalf("click Comment: %v", err)
@@ -4827,5 +4827,107 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		tt.SetDark(dark)
 		tt.Frame()
+	}
+}
+
+func TestPullWithoutItsRepositoryIsLeftAlone(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	// Its project was removed; the first project has a number 7 of its own.
+	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "other/shop#7", Number: 7, Title: "Gone", RepoFullName: "other/shop", ProjectID: "removed", State: protocol.PullStateOpen, LinkedThreadID: "th-made-it"})
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "other/shop#7"})
+	tt.Frame()
+	for _, m := range []string{protocol.MethodPRGet, protocol.MethodPRChecks, protocol.MethodPRComments} {
+		if calls := bk.callsFor(m); len(calls) > 0 {
+			t.Errorf("%s went to another repository: %+v", m, calls)
+		}
+	}
+	if err := tt.Click("Squash & Merge"); err == nil {
+		t.Error("merging is offered without the repository")
+	}
+	pg.Pulls.Drafts("other/shop#7").Comment.Set("hello")
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := bk.callsFor(protocol.MethodPRComment); len(calls) > 0 {
+		t.Errorf("the comment went to another repository: %+v", calls)
+	}
+	if got := pg.Pulls.Drafts("other/shop#7").Comment.Peek(); got != "hello" {
+		t.Errorf("the comment is gone: %q", got)
+	}
+
+	// A chat about it leaves it with the thread that made it.
+	pg.Pulls.ChatPanelOpen.Set(true)
+	tt.Frame()
+	if err := tt.Click("Open in Thread"); err != nil {
+		t.Fatal(err)
+	}
+	for _, pr := range st.Pulls {
+		if pr.ID == "other/shop#7" && pr.LinkedThreadID != "th-made-it" {
+			t.Errorf("the pull request went to thread %q", pr.LinkedThreadID)
+		}
+	}
+}
+
+func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "org/nova#8", Number: 8, Title: "Next", RepoFullName: st.Pulls[0].RepoFullName, ProjectID: st.Pulls[0].ProjectID, State: protocol.PullStateOpen})
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
+	tt.Frame()
+	d := pg.Pulls.Drafts("org/nova#7")
+	d.Comment.Set("for seven")
+	d.Review.Set("fine")
+	d.Event.Set(1)
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#8"})
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := bk.callsFor(protocol.MethodPRComment); len(calls) > 0 {
+		t.Errorf("words for #7 were sent to #8: %+v", calls)
+	}
+	if e := pg.Pulls.Drafts("org/nova#8").Event.Peek(); e != 0 {
+		t.Errorf("the verdict for #7 stands at #8: %d", e)
+	}
+	if d.Comment.Peek() != "for seven" || d.Event.Peek() != 1 {
+		t.Error("the drafts of #7 are gone")
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
+	tt.Frame()
+	pg.Issues.Drafts("iss-1").Comment.Set("for one")
+	pg.Issues.Drafts("iss-1").Desc.Set("half written")
+	pg.Issues.Drafts("iss-1").Editing.Set(true)
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-2"})
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatal(err)
+	}
+	if bk.hasCall(protocol.MethodIssueAddComment) {
+		t.Error("words for iss-1 were sent to iss-2")
+	}
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
+	tt.Frame()
+	if d := pg.Issues.Drafts("iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
+		t.Error("the drafts of iss-1 are gone")
+	}
+}
+
+func TestPullRepoNames(t *testing.T) {
+	for _, c := range []struct {
+		identity string
+		want     bool
+	}{{"acme/shop", true}, {"Acme/Shop", true}, {"remote:acme/shop", true}, {"github.com/acme/shop", true}, {"other-acme/shop", false}, {"acme/shop2", false}, {"root:abc", false}, {"", false}} {
+		if got := pages.SameRepoForTest("ACME/shop", c.identity); got != c.want {
+			t.Errorf("sameRepo(%q) = %v", c.identity, got)
+		}
 	}
 }
