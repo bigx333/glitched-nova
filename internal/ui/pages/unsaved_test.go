@@ -138,10 +138,14 @@ func TestDriveSaveAsksBeforeReplacingAnothersText(t *testing.T) {
 	keepBoth, replace := st.Modal.OnAlt, st.Modal.OnConfirm
 	st.Modal = nil
 	st.Touch(state.DomainModal)
+	typeInDrive(tt, pg, "mine, and more")
 	keepBoth()
 	tt.Frame()
 	if bk.files["a.md"] != "the agent's" || bk.files["a-2.md"] != "mine" || pg.Drive.SelectedPath.Peek() != "a-2.md" {
 		t.Errorf("keep both: %q", bk.files)
+	}
+	if got := st.UnsavedWork(); pg.Drive.EditorState.Buffer.String() != "mine, and more" || !slices.Equal(got, []string{"a-2.md"}) {
+		t.Errorf("what was typed since is gone: %q, unsaved %q", pg.Drive.EditorState.Buffer.String(), got)
 	}
 	replace()
 	if bk.files["a.md"] != "mine" {

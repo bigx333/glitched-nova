@@ -1232,6 +1232,7 @@ type tailBuffer struct {
 	mu       sync.Mutex
 	maxBytes int
 	buf      []byte
+	cut      bool
 }
 
 func newTailBuffer(maxBytes int) *tailBuffer {
@@ -1247,6 +1248,7 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 	b.buf = append(b.buf, p...)
 	if len(b.buf) > b.maxBytes {
 		b.buf = append([]byte(nil), b.buf[len(b.buf)-b.maxBytes:]...)
+		b.cut = true
 	}
 	return len(p), nil
 }
@@ -1254,7 +1256,20 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return strings.TrimSpace(string(b.buf))
+	text := strings.TrimSpace(string(b.buf))
+	if b.cut {
+		// The first line, or word of a single line, may begin in the middle of
+		// a secret, which can't be recognised in a longer message.
+		at := strings.IndexByte(text, '\n')
+		if at < 0 {
+			at = strings.IndexAny(text, " \t")
+		}
+		if at < 0 {
+			return ""
+		}
+		text = strings.TrimSpace(text[at:])
+	}
+	return text
 }
 
 func asString(v any) string {

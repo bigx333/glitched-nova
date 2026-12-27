@@ -23,3 +23,14 @@ func TestSaysSessionGone(t *testing.T) {
 		}
 	}
 }
+
+// The rest of a secret can't be recognised in the middle of an error's text.
+func TestCutStderrStartsAtALine(t *testing.T) {
+	for said, want := range map[string]string{"token=secretvalue\nlast words\n": "last words", "token=secretvalue last\n": "last", "token=secretvaluesecret\n": ""} {
+		b := newTailBuffer(16)
+		_, _ = b.Write([]byte(said))
+		if got := b.String(); got != want {
+			t.Errorf("%q: got %q", said, got)
+		}
+	}
+}

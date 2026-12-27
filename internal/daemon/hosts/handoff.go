@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/store"
@@ -142,6 +144,8 @@ func MoveThreadToHost(
 		switch {
 		case strings.TrimSpace(params.TargetPath) != "":
 			worktreeMode = "existing_worktree"
+		case targetProjectID != "" && srcThread.WorktreeMode == "worktree":
+			worktreeMode = "worktree" // Not in the project's own checkout.
 		case targetProjectID != "":
 			worktreeMode = "checkout"
 		default:
@@ -182,6 +186,8 @@ func MoveThreadToHost(
 		}
 	}
 
+	// Its own, not one that an earlier thread of this title left there.
+	worktreeName := uuid.NewString()[:8] + "-" + srcThread.Title
 	providerID := firstNonEmpty(strings.TrimSpace(params.ProviderID), srcThread.ProviderID)
 	modelID := firstNonEmpty(strings.TrimSpace(params.ModelID), srcThread.ModelID)
 
@@ -213,8 +219,9 @@ func MoveThreadToHost(
 						wt, werr := mgr.cfg.LocalWorktrees.Ensure(ctx, git.EnsureWorktreeParams{
 							RepoPath:   proj.RootPath,
 							ProjectID:  proj.ID,
-							Name:       srcThread.Title,
+							Name:       worktreeName,
 							BaseBranch: firstNonEmpty(baseBranch, proj.DefaultBranch),
+							NoRift:     true, // Rift starts from the project's checkout as it is.
 						})
 						if werr == nil {
 							createParams.WorktreePath = wt.Path
@@ -288,6 +295,7 @@ func MoveThreadToHost(
 			Effort:         srcThread.Effort,
 			PermissionMode: srcThread.PermissionMode,
 			WorktreeMode:   worktreeMode,
+			WorktreeName:   worktreeName,
 			WorktreePath:   strings.TrimSpace(params.TargetPath),
 			BaseBranch:     baseBranch,
 		}
@@ -444,7 +452,8 @@ func readSourceCheckout(ctx context.Context, localGit *git.Runner, srcClient *cl
 }
 
 // targetBase says what a new worktree on the target starts from: the source's
-// branch if the target has it, or else the source's last commit. Without
+// last commit if the target has it, or else the source's branch, which may be
+// at another commit there. Without
 // either the committed work would stay behind, so that is refused.
 func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runner, targetClient *client.Client, projectID string, src sourceCheckout) (base, warning string, err error) {
 	if src.Branch == "" && src.HeadSHA == "" {
@@ -484,13 +493,13 @@ func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runn
 	}
 	commitThere := src.HeadSHA != "" && hasCommit(src.HeadSHA)
 	switch {
+	case commitThere:
+		return src.HeadSHA, "", nil
 	case src.Branch != "" && slices.Contains(branches.Branches, src.Branch):
-		if !commitThere && src.HeadSHA != "" {
+		if src.HeadSHA != "" {
 			warning = fmt.Sprintf("branch %s on the target host lacks the source's last commit; push it there to continue from it", src.Branch)
 		}
 		return src.Branch, warning, nil
-	case commitThere:
-		return src.HeadSHA, "", nil
 	}
 	return "", "", protocol.NewRPCError(protocol.ErrCodeConflict,
 		fmt.Sprintf("the target host has neither the branch %s nor its last commit; push the branch and fetch it there first", src.Branch), false)

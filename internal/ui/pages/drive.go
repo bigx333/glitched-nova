@@ -1077,7 +1077,11 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 				OnAlt: func() {
 					mine := ds.freePath(vid, curPath)
 					writeDriveFile(st, ds, vid, mine, text, "Added "+mine, new(string), func() {
+						// What was typed since goes along, unsaved.
+						of.Buffer.MarkSavedAt(sent)
 						delete(ds.Open, driveReadKey(vid, curPath))
+						k := driveReadKey(vid, mine) // The same if the file is gone by now.
+						ds.Open[k] = &driveOpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
 						fetchDriveFile(st, ds, vid, curPath, true)
 						if ds.SelectedVolID.Peek() == vid && ds.SelectedPath.Peek() == curPath {
 							ds.SelectedPath.Set(mine)

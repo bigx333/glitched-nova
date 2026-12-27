@@ -708,15 +708,18 @@ type servicePreviewState struct {
 	visualToken   string
 	visualRT      *visuals.Runtime
 	openedURL     string // What webView was last sent to.
+	openedOn      string // Whose servers webView was made for, see machine.
 
 	ports       *ui.Signal[[]protocol.ListeningPort]
 	activePort  *ui.Signal[int]
 	activeURL   *ui.Signal[string]
+	portURL     string // The address activePort was chosen by, or "".
 	// elsewhere names the machine that the thread's servers run on, if it
 	// isn't this one. Their address means this machine here, so their ports
 	// are carried over first.
 	elsewhere *ui.Signal[string]
 	hostID    string          // of that machine
+	machine   string          // It, apart from all others whatever they are named, or "" for this one.
 	carried   map[int]carried // by the port there
 	carryErr  *ui.Signal[string]
 	post      func(*state.AppState, func()) // on the UI thread
@@ -807,18 +810,30 @@ func (ps *servicePreviewState) setDirectURL(st *state.AppState, u string) {
 	ps.load(st, u)
 }
 
-// load sends the open web view to u. What a page may do and which cookies it
-// has are settled as its view is made, so a file or visual never shares one
-// with a server: ensureWebView then makes another.
-func (ps *servicePreviewState) load(st *state.AppState, u string) {
-	if ps.webView == nil || ps.webView.IsDestroyed() || u == ps.openedURL {
+func (ps *servicePreviewState) dropView() {
+	if ps.webView == nil {
 		return
 	}
-	if isVisualSchemeURL(u) || isVisualSchemeURL(ps.openedURL) {
-		ps.releaseVisual()
-		ps.webViewReady.Set(false)
-		ps.webView.Destroy()
-		ps.webView = nil
+	ps.releaseVisual()
+	ps.webViewReady.Set(false)
+	ps.webView.Destroy()
+	ps.webView = nil
+}
+
+// load sends the open web view to u. What a page may do and which cookies it
+// has are settled as its view is made, so a file or visual never shares one
+// with a server, nor one machine with another, whose servers all have the
+// address 127.0.0.1 here: ensureWebView then makes another.
+func (ps *servicePreviewState) load(st *state.AppState, u string) {
+	if ps.webView == nil || ps.webView.IsDestroyed() {
+		return
+	}
+	moved := ps.openedOn != ps.machine
+	if u == ps.openedURL && !moved {
+		return
+	}
+	if moved || isVisualSchemeURL(u) || isVisualSchemeURL(ps.openedURL) {
+		ps.dropView()
 		return
 	}
 	ps.openedURL = u
@@ -833,6 +848,7 @@ func (ps *servicePreviewState) selectPort(st *state.AppState, port int, customUR
 		return
 	}
 	ps.activePort.Set(port)
+	ps.portURL = customURL
 	if ps.elsewhere.Peek() != "" {
 		ps.carryOver(st, port, customURL)
 		return
@@ -867,6 +883,8 @@ func (ps *servicePreviewState) ensureWebView(st *state.AppState, untrusted bool)
 	opts := mygo.WebViewOptions{URL: u}
 	if untrusted || isVisualSchemeURL(u) {
 		opts.Page = mygo.PageOptions{Untrusted: true}
+	} else if on := ps.machine; on != "" {
+		opts.Page.Session = mygo.NewSession(on)
 	}
 	wv, err := win.NewWebView(opts)
 	if err != nil {
@@ -876,6 +894,7 @@ func (ps *servicePreviewState) ensureWebView(st *state.AppState, untrusted bool)
 	}
 	ps.webView = wv
 	ps.openedURL = u
+	ps.openedOn = ps.machine
 	ps.bindVisualIfNeeded(st, u)
 	ps.webViewReady.Set(true)
 }
@@ -970,17 +989,31 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		return cmp.Or(st.HostDisplayName(hostID), st.ActiveHubLabel(), "another machine")
 	}
 	setMachine := func(name string) {
-		hostID := resolveThreadHostID(st, threadID)
-		if name != ps.elsewhere.Peek() || hostID != ps.hostID {
-			ps.dropCarried()
-		}
-		ps.hostID = hostID
+		ps.hostID = resolveThreadHostID(st, threadID)
 		ps.elsewhere.Set(name)
+		on := ""
+		if name != "" {
+			on = "preview " + st.ActiveHub.ID + " " + ps.hostID
+		}
+		if on == ps.machine {
+			return
+		}
+		ps.machine = on
+		port := ps.activePort.Peek()
+		if port > 0 {
+			// The page shown is the other machine's. It goes first: its port
+			// here may be taken again at once.
+			ps.dropView()
+		}
+		ps.dropCarried()
+		if port > 0 {
+			ps.selectPort(st, port, ps.portURL)
+		}
 	}
 	ui.Watch(func() string {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return machine()
-	}, func(name, _ string) { setMachine(name) })
+		return st.ActiveHub.ID + " " + resolveThreadHostID(st, threadID) + " " + machine()
+	}, func(_, _ string) { setMachine(machine()) })
 	c.Post(func() {
 		setMachine(machine())
 		applyTabPath(tab.Path)
@@ -1172,7 +1205,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 				}
 				theme.EmptyState("globe", "Can't show port "+port+" on "+name, why, func() {
 					paneButton("prev-carry-again-"+key, theme.ButtonSecondary, "arrow.clockwise", "Try Again", false).
-						OnClick(func() { ps.selectPort(st, ps.activePort.Peek(), "") })
+						OnClick(func() { ps.selectPort(st, ps.activePort.Peek(), ps.portURL) })
 				})
 				return
 			}

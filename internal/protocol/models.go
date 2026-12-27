@@ -368,6 +368,8 @@ type Thread struct {
 	Effort          ReasoningEffort   `json:"effort,omitempty"`
 	Speed           ModelSpeed        `json:"speed,omitempty"`
 	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
+	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
+	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
 	WorktreeMode    string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
 	Branch          string          `json:"branch,omitempty"`

@@ -281,12 +281,12 @@ func (m *Manager) dropKey(key string, force bool) {
 	}
 	if pr != nil {
 		pr.closed = true
-		pr.dropCarried()
 		pr.releaseVisual()
 		if pr.webView != nil && !pr.webView.IsDestroyed() {
 			pr.webView.Destroy()
 			pr.webView = nil
 		}
+		pr.dropCarried()
 	}
 	if changed {
 		m.bumpFloat()

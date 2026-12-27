@@ -685,6 +685,7 @@ type ThreadCreateParams struct {
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
+	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title, whose worktree is used again.
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`

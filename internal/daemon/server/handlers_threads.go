@@ -1217,6 +1217,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		s.hydrateThreadAttention(ctx, &th)
+		th.LivePermissionMode = s.livePermissionMode(th)
 		return th, nil
 
 	case protocol.MethodThreadCreate:
@@ -1381,8 +1382,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
-					Name:       p.Title,
+					Name:       firstString(p.WorktreeName, p.Title),
 					BaseBranch: branch,
+					NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
 				})
 				if werr != nil {
 					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", werr.Error())
@@ -2792,10 +2794,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if isAgent {
+			ceiling := lowerPermissionMode(protocol.PermissionSupervised, s.agentCeiling(ctx))
 			if strings.TrimSpace(string(p.PermissionMode)) == "" {
-				p.PermissionMode = protocol.PermissionSupervised
+				p.PermissionMode = ceiling
 			} else {
-				normMode, cerr := enforceServerPermissionCeiling(protocol.PermissionSupervised, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(ceiling, p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}

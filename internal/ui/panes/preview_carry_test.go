@@ -82,8 +82,14 @@ func TestPreviewShowsAServerOnAnotherMachine(t *testing.T) {
 	if asked, stopped := b.state(); len(asked) != 2 || asked[1] != "vps" || stopped != 0 {
 		t.Errorf("asked for %q, stopped %d", asked, stopped)
 	}
+	// Another machine of the same name isn't taken for this one.
+	st.UpsertHost(protocol.Host{ID: "vps2", Name: "builder"})
+	st.UpsertThread(protocol.Thread{ID: "t", HostID: "vps2", WorktreePath: "/w"})
+	st.Touch(state.DomainThreads)
+	waitUntil(t, tt, "the other machine's server", func() bool { asked, _ := b.state(); return len(asked) == 3 && asked[2] == "vps2" })
+	waitUntil(t, tt, "the same page there", func() bool { return strings.Contains(all(), "http://127.0.0.1:3124/app?x=1") })
 	mgr.ClosePane("t", "p")
-	if _, stopped := b.state(); stopped != 1 {
+	if _, stopped := b.state(); stopped != 2 {
 		t.Errorf("stopped %d times", stopped)
 	}
 }

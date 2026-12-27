@@ -203,8 +203,10 @@ func (m *WorktreeManager) SetUpFolder(typed string) error {
 		return fmt.Errorf("Nova can't write to %s: %w.", at, reason(err))
 	}
 	_ = os.Remove(probe)
-	if err := os.WriteFile(filepath.Join(real, folderMark), []byte(folderMarkText), 0o644); err != nil {
-		return fmt.Errorf("%s can't be set up: %w.", at, reason(err))
+	if mark := filepath.Join(real, folderMark); !isThere(mark) {
+		if err := os.WriteFile(mark, []byte(folderMarkText), 0o644); err != nil {
+			return fmt.Errorf("%s can't be set up: %w.", at, reason(err))
+		}
 	}
 	m.foldersMu.Lock()
 	defer m.foldersMu.Unlock()

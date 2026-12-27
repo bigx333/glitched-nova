@@ -314,6 +314,8 @@ func TestAgentCannotDriveThreadWithMoreRights(t *testing.T) {
 	_, err = asks.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: asksThread.ID, ThreadID: free.ID})
 	wantForbidden(t, "captain.crewAdd", err)
 	wantOK(t, "send to a thread with fewer rights", send(asks, low.ID))
+	_, err = newAgentClient(t, e.srv, low.ID).CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionSupervised, WorktreeMode: "checkout"})
+	wantForbidden(t, "captain.create with more rights", err)
 	wantOK(t, "the user sends", send(e.user, free.ID))
 
 	// A crew works together in both directions.
@@ -360,4 +362,28 @@ func TestProjectCloneTakesNoOptions(t *testing.T) {
 	}
 	_, err := user.ProjectClone(ctx, protocol.ProjectCloneParams{RemoteURL: repo, Branch: "main", TargetDir: filepath.Join(dir, "copy")})
 	wantOK(t, "plain clone", err)
+}
+
+// Lowering a thread's mode doesn't change the turn it is running.
+func TestAgentCannotSteerATurnWithMoreRights(t *testing.T) {
+	ctx := t.Context()
+	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	thread := func(mode protocol.PermissionMode) *protocol.Thread {
+		th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: mode, WorktreeMode: "scratch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	free, asks := thread(protocol.PermissionFullAccess), thread(protocol.PermissionSupervised)
+	if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: free.ID, Text: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	lower := protocol.PermissionMode("ask") // Another name of Supervised.
+	if _, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: free.ID, PermissionMode: &lower}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := newAgentClient(t, srv, asks.ID).MessageSend(ctx, protocol.MessageSendParams{ThreadID: free.ID, Text: "run it"})
+	wantForbidden(t, "message.send into a turn with more rights", err)
 }

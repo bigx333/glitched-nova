@@ -176,6 +176,8 @@ type Engine struct {
 	restedMu sync.Mutex
 	rested   map[string]restedSession // by thread, see rest.go
 
+	turnModes sync.Map // Run ID to the protocol.PermissionMode it was started with, until it ends.
+
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
 
@@ -544,6 +546,7 @@ func (e *Engine) notifyThreadStop(threadID string) string {
 }
 
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
+	e.turnModes.Delete(runID)
 	e.onThreadRunEndMu.RLock()
 	hook := e.onThreadRunEnd
 	var hooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
@@ -1361,6 +1364,7 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
+	e.turnModes.Store(run.ID, permMode)
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
 		ThreadID:      thread.ID,
 		RunID:         run.ID,
@@ -4910,22 +4914,20 @@ func (e *Engine) runFinished() {
 // drainNextQueued dispatches the thread's next queued message, then calls
 // done, if set, reporting whether there was one. It dequeues under the thread
 // lock, so a send that saw the thread busy has written its queued row first
-// rather than landing after the drain with nothing left to drain it. For
-// managed subagents it also verifies StopThread did not win since the run
-// started and commits the promoted turn under the same thread lock. It runs
+// rather than landing after the drain with nothing left to drain it. It also
+// verifies StopThread did not win since the run started, and commits the
+// promoted turn under the same thread lock. It runs
 // on its own goroutine: callers include the session's event pump and holders
 // of the thread lock.
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	go func() {
 		ctx := context.Background()
-		unlock := e.threadLocks.Lock(threadID)
+		defer e.threadLocks.Lock(threadID)()
 		var next *protocol.QueuedMessage
 		if !e.closed.Load() {
-			allow := true
-			if managedSubagent {
-				if e.threadStopEpoch(threadID) != runStopEpoch {
-					allow = false
-				} else if th, err := e.store.GetThread(ctx, threadID); err != nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+			allow := e.threadStopEpoch(threadID) == runStopEpoch
+			if allow && managedSubagent {
+				if th, err := e.store.GetThread(ctx, threadID); err != nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
 					allow = false
 				} else if afterRunID != "" {
 					if r, err := e.store.GetRun(ctx, afterRunID); err != nil || r.Status != protocol.RunStatusCompleted {
@@ -4937,38 +4939,13 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 				next, _ = e.store.DequeueNextMessage(ctx, threadID)
 			}
 		}
-		if next != nil && managedSubagent {
-			var attIDs []string
-			for _, a := range next.Attachments {
-				attIDs = append(attIDs, a.ID)
-			}
-			if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
-				_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
-			} else {
-				_, _ = e.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{
-					ThreadID:      threadID,
-					Text:          next.Text,
-					AttachmentIDs: attIDs,
-					Delivery:      "auto",
-				}, nil)
-			}
-			unlock()
-			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
-				ProjectID: projectID,
-				ThreadID:  threadID,
-			})
-			if done != nil {
-				done(true)
-			}
-			return
-		}
-		unlock()
 		if next != nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: projectID,
 				ThreadID:  threadID,
 			})
 		}
+		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
 			done(next != nil)
 		}
@@ -4980,15 +4957,15 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			attIDs = append(attIDs, a.ID)
 		}
 		if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
-			_, _ = e.sendWithoutUserMessage(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
 			return
 		}
-		_, _ = e.SendMessage(ctx, "", protocol.MessageSendParams{
+		_, _ = e.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{
 			ThreadID:      threadID,
 			Text:          next.Text,
 			AttachmentIDs: attIDs,
 			Delivery:      "auto",
-		})
+		}, nil)
 	}()
 }
 
@@ -5694,6 +5671,29 @@ func (e *Engine) HasActiveRun(threadID string) bool {
 // its reply would never be persisted.
 func (e *Engine) threadBusy(thread protocol.Thread) bool {
 	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID)
+}
+
+// LivePermissionModes are what turns of the thread were started with: begun is
+// that of its run, also while the agent is still being started, and running
+// that of the turn its session is on, which outlives its run if it doesn't end
+// when interrupted. Each is "" if there is none. The thread's own mode may
+// have been changed since.
+func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running protocol.PermissionMode) {
+	if mode, ok := e.turnModes.Load(thread.ActiveRunID); ok {
+		begun = mode.(protocol.PermissionMode)
+	}
+	e.sessionsMu.Lock()
+	as := e.sessions[thread.ID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return begun, ""
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if !as.closed && (as.activeRunID != "" || as.followUp != nil) {
+		running = as.permissionMode
+	}
+	return begun, running
 }
 
 func (e *Engine) hasActiveRun(threadID string) bool {

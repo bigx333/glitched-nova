@@ -50,13 +50,13 @@ func (ps *servicePreviewState) carryOver(st *state.AppState, port int, customURL
 		ps.carryErr.Set("Nova isn't connected to that machine.")
 		return
 	}
-	hostID, machine := ps.hostID, ps.elsewhere.Peek()
+	hostID, machine := ps.hostID, ps.machine
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		here, stop, err := pc.CarryPort(ctx, hostID, port)
 		ps.post(st, func() {
-			current := !ps.closed && ps.hostID == hostID && ps.elsewhere.Peek() == machine
+			current := !ps.closed && ps.machine == machine
 			if err != nil {
 				if current && ps.activePort.Peek() == port {
 					ps.carryErr.Set(err.Error())

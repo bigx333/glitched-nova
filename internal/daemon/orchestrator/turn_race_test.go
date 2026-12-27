@@ -183,3 +183,42 @@ func TestTurnTimesAreStoredBeforeTheThreadIsIdle(t *testing.T) {
 	default:
 	}
 }
+
+// The stop comes between the end of a turn and the taking of the next message.
+func TestStopKeepsTheQueueFromStarting(t *testing.T) {
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter())
+	ctx := t.Context()
+	if _, err := st.EnqueueMessage(ctx, protocol.QueuedMessage{ID: "q1", ThreadID: th.ID, Text: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	before := eng.threadStopEpoch(th.ID)
+	if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	drained := make(chan bool, 1)
+	eng.drainNextQueued(th.ID, "", "", before, false, func(d bool) { drained <- d })
+	if <-drained {
+		t.Fatal("the next message started after the stop")
+	}
+}
+
+// The turn that was to be replaced goes on, with the rights it has.
+func TestFailedReplacementKeepsTheTurnsMode(t *testing.T) {
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	ctx := t.Context()
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "one", PermissionMode: protocol.PermissionFullAccess}); err != nil {
+		t.Fatal(err)
+	}
+	th, _ = st.GetThread(ctx, th.ID)
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	unlock := eng.threadLocks.Lock(th.ID)
+	_, err := eng.startTurnLocked(gone, "", th, protocol.MessageSendParams{ThreadID: th.ID, Text: "two"}, provider.MockDriverID, "mock-fast", "", "", protocol.PermissionPlan, nil)
+	unlock()
+	if err == nil {
+		t.Fatal("the replacement started")
+	}
+	if begun, _ := eng.LivePermissionModes(th); begun != protocol.PermissionFullAccess {
+		t.Fatalf("the turn is taken for %q", begun)
+	}
+}

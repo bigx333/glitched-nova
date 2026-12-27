@@ -77,14 +77,15 @@ func (e *moveEnv) move(t *testing.T, stop bool) (protocol.ThreadMoveHostResult, 
 	t.Helper()
 	var res protocol.ThreadMoveHostResult
 	err := e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, protocol.ThreadMoveHostParams{
-		ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID, WorktreeMode: "worktree", ForceStop: stop,
+		ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID, ForceStop: stop,
 	}, &res)
 	return res, err
 }
 
-// The other machine can't know the thread's own branch.
+// A branch of that name on the other machine may be at something else.
 func TestMoveWithAWorktreeStartsAtTheLastCommit(t *testing.T) {
 	e := newMoveEnv(t)
+	gitIn(t, e.repoB, "branch", "nova/feature", gitIn(t, e.repoB, "commit-tree", "HEAD^{tree}", "-m", "other"))
 	want := gitIn(t, e.wt, "rev-parse", "HEAD")
 	res, err := e.move(t, false)
 	if err != nil {
@@ -92,6 +93,10 @@ func TestMoveWithAWorktreeStartsAtTheLastCommit(t *testing.T) {
 	}
 	if got := gitIn(t, res.TargetWorktreePath, "rev-parse", "HEAD"); got != want || res.TargetWorktreePath == e.repoB {
 		t.Fatalf("the new worktree %s is at %s, want %s", res.TargetWorktreePath, got, want)
+	}
+	again, err := e.move(t, false)
+	if err != nil || again.TargetWorktreePath == res.TargetWorktreePath {
+		t.Fatalf("another move went to the first one's worktree %s (%v)", again.TargetWorktreePath, err)
 	}
 }
 

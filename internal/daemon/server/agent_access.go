@@ -73,6 +73,25 @@ func (s *Server) effectivePermissionMode(ctx context.Context, t protocol.Thread)
 	return t.PermissionMode
 }
 
+// drivenPermissionMode is the most that a message to a local thread can use: a
+// running turn keeps the mode it began with when the thread's is lowered.
+func (s *Server) drivenPermissionMode(ctx context.Context, t protocol.Thread) protocol.PermissionMode {
+	return higherPermissionMode(s.effectivePermissionMode(ctx, t), s.livePermissionMode(t))
+}
+
+func (s *Server) livePermissionMode(t protocol.Thread) protocol.PermissionMode {
+	return higherPermissionMode(s.engine.LivePermissionModes(t))
+}
+
+// higherPermissionMode returns live if a turn runs with it and it allows more.
+func higherPermissionMode(mode, live protocol.PermissionMode) protocol.PermissionMode {
+	saved, _, known := serverPermissionModeRank(mode)
+	if running, _, ok := serverPermissionModeRank(live); ok && known && live != "" && running > saved {
+		return live
+	}
+	return mode
+}
+
 // agentSelf returns the calling agent's own thread. Its ID is empty when the
 // caller did not prove one.
 func (s *Server) agentSelf(ctx context.Context) protocol.Thread {
@@ -117,7 +136,7 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	mode := protocol.PermissionMode("")
 	switch {
 	case err == nil && !s.isRemoteHost(target.HostID):
-		mode = s.effectivePermissionMode(ctx, target)
+		mode = s.drivenPermissionMode(ctx, target)
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return held
 	default:
@@ -135,8 +154,8 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 		}
 		// Without a mode of its own it runs with a default that only its own
 		// host knows, so take the most.
-		mode = target.PermissionMode
-		if isUnsetMode(mode) {
+		mode = higherPermissionMode(target.PermissionMode, target.LivePermissionMode)
+		if isUnsetMode(target.PermissionMode) {
 			mode = protocol.PermissionFullAccess
 		}
 	}
@@ -168,7 +187,7 @@ func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, he
 		return held
 	}
 	card, err := s.engine.AskToSend(ctx, own.ID, p, func(ctx context.Context, t protocol.Thread) (int, protocol.PermissionMode, bool) {
-		return serverPermissionModeRank(s.effectivePermissionMode(ctx, t))
+		return serverPermissionModeRank(s.drivenPermissionMode(ctx, t))
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return held
@@ -455,7 +474,7 @@ func (s *Server) holdSubagentTurn(ctx context.Context, req protocol.Request) err
 	}
 	// Starting a draft in the parent's workspace makes it read-only, but the
 	// mode it was given still counts: placement is the caller's to choose.
-	mode := s.effectivePermissionMode(ctx, target)
+	mode := s.drivenPermissionMode(ctx, target)
 	if s.isRemoteHost(target.HostID) && isUnsetMode(target.PermissionMode) && mode != protocol.PermissionPlan {
 		mode = protocol.PermissionFullAccess
 	}
