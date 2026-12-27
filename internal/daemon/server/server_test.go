@@ -417,7 +417,15 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 	if len(cps.Checkpoints) == 0 {
 		t.Fatal("expected async checkpoint.capture to create a checkpoint")
 	}
-	turns, err := cli.GitTurns(ctx, thread.ID)
+	// The turn's diff is stored after its checkpoint.
+	var turns *protocol.GitTurnsResult
+	for {
+		turns, err = cli.GitTurns(ctx, thread.ID)
+		if err != nil || len(turns.Turns) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if err != nil || len(turns.Turns) == 0 {
 		t.Fatalf("expected turn diffs, got %+v err=%v", turns, err)
 	}
