@@ -276,6 +276,9 @@ type activeSession struct {
 
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
+	// requestNames has the agent's own ID for each open request, by Nova's.
+	// Agents count from the start in every process, so theirs aren't unique.
+	requestNames map[string]string
 	itemOrdinal  int
 	// Steered-reply and interleaved-card tracking; see steer_followup.go and
 	// interleave_split.go. splitSteers dedupes steer confirmations.
@@ -3310,6 +3313,12 @@ func (e *Engine) ensureSessionAttempt(
 		ctrl.Cancel()
 		return nil, err
 	}
+	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
+		// The agent couldn't load the conversation and began another one,
+		// which needs to be told what was said.
+		e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumeID)
+		resumeID = ""
+	}
 
 	as := &activeSession{
 		threadID:          thread.ID,
@@ -3333,6 +3342,7 @@ func (e *Engine) ensureSessionAttempt(
 		ctrl:              ctrl,
 		openItems:         make(map[string]*protocol.TurnItem),
 		openRequests:      make(map[string]protocol.RuntimeRequest),
+		requestNames:      make(map[string]string),
 		pumpDone:          make(chan struct{}),
 	}
 
@@ -4056,71 +4066,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 
 	case provider.EventRuntimeRequest:
-		if ev.RuntimeRequest == nil {
-			return
+		if ev.RuntimeRequest != nil {
+			e.handleAgentRequest(ctx, as, ev.RuntimeRequest.Request, now)
 		}
-		req := ev.RuntimeRequest.Request
-		as.mu.Lock()
-		runID := as.activeRunID
-		as.mu.Unlock()
-
-		if req.ID == "" {
-			req.ID = uuid.NewString()
-		}
-		req.ThreadID = as.threadID
-		if req.RunID == "" {
-			req.RunID = runID
-		}
-		if req.Status == "" {
-			req.Status = protocol.RequestStatusPending
-		}
-		if req.CreatedAt.IsZero() {
-			req.CreatedAt = now
-		}
-
-		if req.Status != protocol.RequestStatusPending {
-			as.mu.Lock()
-			delete(as.openRequests, req.ID)
-			as.mu.Unlock()
-			if current, err := e.store.GetRuntimeRequest(ctx, req.ID); err == nil && current.Status == protocol.RequestStatusPending {
-				_ = e.store.DismissRuntimeRequest(ctx, req.ID)
-			}
-			e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, req.ID, protocol.HintScopes{
-				ThreadID: as.threadID,
-				RunID:    req.RunID,
-			})
-			e.hub.PublishDelta(protocol.DeltaEvent{
-				Kind:           protocol.DeltaRuntimeRequest,
-				ThreadID:       as.threadID,
-				RunID:          req.RunID,
-				Timestamp:      now,
-				RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
-			})
-			return
-		}
-
-		as.mu.Lock()
-		as.openRequests[req.ID] = req
-		as.mu.Unlock()
-
-		created, err := e.store.CreateRuntimeRequest(ctx, req)
-		if err == nil {
-			req = created
-		}
-		e.ClearPromptSuggestion(as.threadID)
-		_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWaiting, runID, true)
-
-		e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintInsert, req.ID, protocol.HintScopes{
-			ThreadID: as.threadID,
-			RunID:    runID,
-		})
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:           protocol.DeltaRuntimeRequest,
-			ThreadID:       as.threadID,
-			RunID:          runID,
-			Timestamp:      now,
-			RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
-		})
 
 	case provider.EventSteered:
 		if ev.Steered != nil && as.ctrl != nil {
@@ -5230,16 +5178,18 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 
 	as.mu.Lock()
 	delete(as.openRequests, requestID)
+	name, ok := as.requestNames[requestID]
+	delete(as.requestNames, requestID)
 	sess := as.session
 	as.mu.Unlock()
-	if sess == nil {
-		return
+	if sess == nil || !ok {
+		return // not a question of this process, or answered already
 	}
 
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
-	_ = sess.RespondRequest(ctx, requestID, m)
+	_ = sess.RespondRequest(ctx, name, m)
 }
 
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {

@@ -3,6 +3,7 @@ package provider
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1025,6 +1026,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		streamedTextMsgs:  make(map[string]bool),
 		streamedThinkMsgs: make(map[string]bool),
 		cache:             &cacheSt,
+		cost:              newCostMeter(ClaudeDriverID, req.ProviderSessionID),
 	}
 	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 
@@ -1142,7 +1144,9 @@ type claudeSession struct {
 	// controlWaiters receive the body of the control_response answering a
 	// control_request this session sent (get_usage); nil on error.
 	controlWaiters    map[string]chan json.RawMessage
-	lastUsage         protocol.TokenUsage
+	lastUsage         protocol.TokenUsage // of the turn in progress
+	usageDone         bool                // lastUsage is of a turn that has ended
+	cost              costMeter
 	cache             *claudeCacheState
 	lastPromptTokens  int64
 	knownPromptTokens int64
@@ -1277,6 +1281,8 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.blocks = make(map[int]*claudeBlockState)
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
+	s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
+	s.cost.next()
 	s.stateMu.Unlock()
 
 	s.ctrl.BeginTurn(turnID)
@@ -1903,6 +1909,7 @@ func (s *claudeSession) handleLine(line []byte) {
 		IsError   bool            `json:"is_error"`
 		Result    string          `json:"result"`
 		Error     string          `json:"error"`
+		Errors    []string        `json:"errors"`
 		CostUSD   float64         `json:"total_cost_usd"`
 		Usage     json.RawMessage `json:"usage"`
 		// ParentToolUseID is set on frames from a subagent's conversation.
@@ -1930,6 +1937,8 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleUser(env.Message, env.SteerID, line)
 	case "control_request":
 		s.handleControlRequest(env.RequestID, env.Request, line)
+	case "control_cancel_request":
+		s.handleControlCancel(env.RequestID)
 	case "control_response":
 		s.handleControlResponse(line)
 	case "rate_limit_event":
@@ -1939,7 +1948,7 @@ func (s *claudeSession) handleLine(line []byte) {
 	case "command_lifecycle":
 		s.handleCommandLifecycle(line)
 	case "result":
-		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
+		s.handleResult(env.Subtype, env.IsError, env.Result, cmp.Or(env.Error, strings.TrimSpace(strings.Join(env.Errors, "\n"))), env.CostUSD, env.Usage, line)
 	}
 }
 
@@ -2592,6 +2601,17 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 	}
 }
 
+// handleControlCancel closes a question that the agent no longer waits for.
+func (s *claudeSession) handleControlCancel(reqID string) {
+	s.stateMu.Lock()
+	pending, ok := s.pendingRequests[reqID]
+	delete(s.pendingRequests, reqID)
+	s.stateMu.Unlock()
+	if ok {
+		s.emit(canceledRequestEvent(pending.Request))
+	}
+}
+
 func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessage, rawLine []byte) {
 	if reqID == "" {
 		reqID = "req_" + uuid.NewString()
@@ -2848,6 +2868,16 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 
 func (s *claudeSession) handleResult(subtype string, isError bool, resultText, errField string, costUSD float64, rawUsage json.RawMessage, rawLine []byte) {
 	s.observeModelUsage(rawLine)
+	// The CLI tells what the whole session has cost so far.
+	s.stateMu.Lock()
+	costUSD = s.cost.turn(ClaudeDriverID, s.providerSessionID, costUSD)
+	s.stateMu.Unlock()
+	defer func() {
+		s.stateMu.Lock()
+		s.usageDone = true
+		s.cost.next()
+		s.stateMu.Unlock()
+	}()
 	var finalUsage *protocol.TokenUsage
 	if meta, ok := parseClaudeUsageMeta(rawUsage, costUSD); ok {
 		if meta.PromptTokens > 0 {
@@ -2857,6 +2887,7 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 		finalUsage = &merged
 	} else if costUSD > 0 {
 		s.stateMu.Lock()
+		s.beginUsageLocked()
 		s.lastUsage.EstimatedCostUSD = costUSD
 		u := s.lastUsage
 		s.stateMu.Unlock()
@@ -3159,10 +3190,19 @@ func (s *claudeSession) contextLimit() int64 {
 	return 0
 }
 
+// beginUsageLocked starts a turn's usage at zero, also for one that the CLI
+// begins by itself: a figure that is zero must not keep the turn before's.
+func (s *claudeSession) beginUsageLocked() {
+	if s.usageDone {
+		s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
+	}
+}
+
 func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.TokenUsage {
 	u := meta.Usage
 	limit := s.contextLimit()
 	s.stateMu.Lock()
+	s.beginUsageLocked()
 	if u.InputTokens > 0 {
 		s.lastUsage.InputTokens = u.InputTokens
 	}

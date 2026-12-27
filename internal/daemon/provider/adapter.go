@@ -292,6 +292,13 @@ type RuntimeRequestEvent struct {
 	Request protocol.RuntimeRequest `json:"request"`
 }
 
+// canceledRequestEvent tells that the agent took a request back.
+func canceledRequestEvent(req protocol.RuntimeRequest) AgentEvent {
+	now := time.Now().UTC()
+	req.Status, req.ResolvedAt = protocol.RequestStatusCanceled, &now
+	return AgentEvent{Kind: EventRuntimeRequest, RuntimeRequest: &RuntimeRequestEvent{Request: req}}
+}
+
 // SteeredEvent confirms that a queued in-flight steer was consumed by the runtime.
 type SteeredEvent struct {
 	SteerID string `json:"steerId"`

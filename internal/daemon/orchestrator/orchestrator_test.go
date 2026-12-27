@@ -664,6 +664,7 @@ type resumeTestAdapter struct {
 	failTurnOnResume  map[string]bool
 	failTurn          []string // How the next turns fail: "error: …" ends one properly, "exit: …" ends the process, "" goes well.
 	nextSeq           int
+	forgets           bool // begins another conversation instead of the one asked for, and says nothing
 }
 
 func (a *resumeTestAdapter) takeFailure() string {
@@ -704,7 +705,7 @@ func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.Session
 	failAsync := req.ProviderSessionID != "" && a.failTurnOnResume[req.ProviderSessionID]
 	a.nextSeq++
 	sid := req.ProviderSessionID
-	if sid == "" {
+	if sid == "" || a.forgets {
 		sid = "prov_sess_" + string(rune('0'+a.nextSeq))
 	}
 	a.mu.Unlock()

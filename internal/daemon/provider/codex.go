@@ -3,6 +3,7 @@ package provider
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1986,8 +1987,12 @@ func (s *codexSession) handleMessage(line []byte) {
 	}
 }
 
+func codexRequestID(raw json.RawMessage) string {
+	return "codex_req_" + strings.Trim(string(bytes.TrimSpace(raw)), `"`)
+}
+
 func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string, params json.RawMessage, rawLine []byte) {
-	reqID := "codex_req_" + strings.Trim(string(bytes.TrimSpace(rawID)), `"`)
+	reqID := codexRequestID(rawID)
 	var p struct {
 		ItemID      string   `json:"itemId"`
 		CallID      string   `json:"callId"`
@@ -2223,7 +2228,31 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 }
 
 func (s *codexSession) handleNotification(method string, params json.RawMessage, rawLine []byte) {
+	// Codex runs its subagents as further threads over the same connection.
+	// What they say and the end of their turns isn't this thread's.
+	var about struct {
+		ThreadID  string          `json:"threadId"`
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	_ = json.Unmarshal(params, &about)
+	s.stateMu.Lock()
+	own := s.providerSessionID
+	s.stateMu.Unlock()
+	if about.ThreadID != "" && own != "" && about.ThreadID != own && method != "serverRequest/resolved" {
+		return
+	}
 	switch method {
+	case "serverRequest/resolved":
+		// Answered, or taken back: then nobody has answered it here.
+		reqID := codexRequestID(about.RequestID)
+		s.stateMu.Lock()
+		pending, ok := s.serverRequests[reqID]
+		delete(s.serverRequests, reqID)
+		s.stateMu.Unlock()
+		if ok {
+			s.emit(canceledRequestEvent(pending.Request))
+		}
+
 	case "turn/started":
 		var p struct {
 			TurnID string `json:"turnId"`
@@ -2405,6 +2434,26 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 	}
 }
 
+// codexWord is a word that Codex sends as a text or, in newer versions, within
+// an object: {"type":"update"}, {"message":"…"}.
+type codexWord string
+
+func (w *codexWord) UnmarshalJSON(raw []byte) error {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		*w = codexWord(text)
+		return nil
+	}
+	var obj struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	// Anything else must not cost the whole item.
+	_ = json.Unmarshal(raw, &obj)
+	*w = codexWord(cmp.Or(obj.Message, obj.Type))
+	return nil
+}
+
 type codexItemPayload struct {
 	ID               string `json:"id"`
 	Type             string `json:"type"`
@@ -2417,10 +2466,10 @@ type codexItemPayload struct {
 	Server           string `json:"server"`
 	Tool             string `json:"tool"`
 	Query            string `json:"query"`
-	Error            string `json:"error"`
+	Error            codexWord `json:"error"`
 	Changes          []struct {
 		Path string `json:"path"`
-		Kind string `json:"kind"`
+		Kind codexWord `json:"kind"`
 	} `json:"changes"`
 }
 
@@ -2521,8 +2570,8 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 	}
 
 	phase := protocol.TurnPhaseDone
-	errText := it.Error
-	if strings.EqualFold(it.Status, "failed") || strings.EqualFold(it.Status, "declined") || (it.ExitCode != nil && *it.ExitCode != 0) {
+	errText := string(it.Error)
+	if errText != "" || strings.EqualFold(it.Status, "failed") || strings.EqualFold(it.Status, "declined") || (it.ExitCode != nil && *it.ExitCode != 0) {
 		phase = protocol.TurnPhaseFailed
 		if errText == "" && it.ExitCode != nil {
 			errText = fmt.Sprintf("exit code %d", *it.ExitCode)
