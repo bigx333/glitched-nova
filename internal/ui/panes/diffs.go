@@ -163,7 +163,10 @@ type diffsPaneState struct {
 	commenting     *ui.Signal[bool]
 	commentPath    *ui.Signal[string]
 	commentRange   *ui.Signal[editor.DiffLineRange]
+	commentSpans   []diffLineSpan // the file's lines that the draft is about
 	commentDraft   *ui.Signal[string]
+	commentFocus   bool // the draft's field takes the keyboard as it shows
+	bodyWidth      *ui.Signal[float32]
 	commentInput   ui.Element
 	queuedComments []diffCommentItem
 	postedComments []diffCommentItem
@@ -213,6 +216,7 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		commentPath:    ui.NewSignal(""),
 		commentRange:   ui.NewSignal(editor.DiffLineRange{}),
 		commentDraft:   ui.NewSignal(""),
+		bodyWidth:      ui.NewSignal[float32](0),
 		commentsRev:    ui.NewSignal(uint64(0)),
 		fileListScroll: ui.NewScrollState(),
 		gitPanel:       ui.NewSignal(""),
@@ -236,6 +240,50 @@ func (ds *diffsPaneState) bumpComments() {
 	ds.commentsRev.Set(ds.commentsRev.Peek() + 1)
 }
 
+const (
+	// draftAnnotationHeight has room for the draft's lines, its field and
+	// its buttons.
+	draftAnnotationHeight = 112
+	// narrowDiffPane is the width below which the list of files leaves a
+	// comment no room to be written.
+	narrowDiffPane = 720
+)
+
+func (ds *diffsPaneState) narrow() bool {
+	w := ds.bodyWidth.Get()
+	return w > 0 && w < narrowDiffPane
+}
+
+// draftComment opens the comment on lines r of path's diff view.
+func (ds *diffsPaneState) draftComment(path string, r editor.DiffLineRange) {
+	ds.commentSpans = ds.selectionSpans(path, r)
+	ds.commentFocus = true
+	ds.commentPath.Set(path)
+	ds.commentRange.Set(r)
+	ds.commenting.Set(true)
+}
+
+// placeDraft puts the draft back at its lines of the file in a diff that was
+// loaded again: the view may have others around them now.
+func (ds *diffsPaneState) placeDraft() {
+	if !ds.commenting.Peek() || len(ds.commentSpans) == 0 {
+		return
+	}
+	path, r := ds.commentPath.Peek(), ds.commentRange.Peek()
+	last := ds.commentSpans[len(ds.commentSpans)-1]
+	r.Start = ds.viewLineOf(path, r.Side, ds.commentSpans[0].start)
+	r.End = max(r.Start, ds.viewLineOf(path, r.Side, last.end))
+	ds.commentRange.Set(r)
+}
+
+// anchorOf is the view line a comment shows below now.
+func (ds *diffsPaneState) anchorOf(cm diffCommentItem) int {
+	if len(cm.FileLines) == 0 {
+		return cm.anchorLine()
+	}
+	return ds.viewLineOf(cm.Path, cm.Side, cm.FileLines[len(cm.FileLines)-1].end)
+}
+
 func (ds *diffsPaneState) syncAnnotations(filePath string) {
 	diffSt := ds.fileDiffs[filePath]
 	if diffSt == nil {
@@ -246,7 +294,7 @@ func (ds *diffsPaneState) syncAnnotations(filePath string) {
 		if cm.Path == filePath {
 			anns = append(anns, editor.DiffAnnotation{
 				Side:   cm.Side,
-				Line:   cm.anchorLine(),
+				Line:   ds.anchorOf(cm),
 				Height: 54,
 				Key:    "posted:" + cm.ID,
 			})
@@ -256,7 +304,7 @@ func (ds *diffsPaneState) syncAnnotations(filePath string) {
 		if cm.Path == filePath {
 			anns = append(anns, editor.DiffAnnotation{
 				Side:   cm.Side,
-				Line:   cm.anchorLine(),
+				Line:   ds.anchorOf(cm),
 				Height: 54,
 				Key:    "queued:" + cm.ID,
 			})
@@ -268,7 +316,7 @@ func (ds *diffsPaneState) syncAnnotations(filePath string) {
 		anns = append(anns, editor.DiffAnnotation{
 			Side:   r.Side,
 			Line:   endLine,
-			Height: 84,
+			Height: draftAnnotationHeight,
 			Key:    "draft:" + filePath,
 		})
 	}
@@ -380,6 +428,7 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 			return newPatchDiffState(fpCopy, l, ds.wrap.Peek())
 		}
 	}
+	ds.placeDraft()
 
 	if len(ds.files) > 0 {
 		ds.selectedPath.Set(ds.files[0].Path)
@@ -424,6 +473,7 @@ func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
 			return next
 		}
 	}
+	ds.placeDraft()
 
 	if len(files) == 0 {
 		ds.selectedPath.Set("")
@@ -471,9 +521,7 @@ func (m *Manager) StartDiffComment(threadID, tabID, path string, r editor.DiffLi
 		ds.selectedPath.Set(path)
 	}
 	sel := ds.selectedPath.Peek()
-	ds.commentPath.Set(sel)
-	ds.commentRange.Set(r)
-	ds.commenting.Set(true)
+	ds.draftComment(sel, r)
 	ds.syncAnnotations(sel)
 	ds.bumpComments()
 }
@@ -867,6 +915,8 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 	root := ui.Column().Key("pane-diffs-"+key).
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
+	size := root.Size()
+	ui.Watch(func() float32 { return size.Get().Width }, func(w, _ float32) { ds.bodyWidth.Set(w) })
 	root.Children(func() {
 		paneToolbar("diffs-bar-"+key, func() {
 			renderTurnPicker(c, m, st, ds, threadID, key)
@@ -1028,7 +1078,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 				}
 				return "empty"
 			}
-			if ds.showSidebar.Get() {
+			if ds.showSidebar.Get() && !(ds.commenting.Get() && ds.narrow()) {
 				return "split"
 			}
 			return "single"
@@ -1416,9 +1466,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 		startComment := func(r editor.DiffLineRange) {
 			start, end := normalizeDiffRange(r.Start, r.End)
 			r.Start, r.End = start, end
-			ds.commentPath.Set(filePath)
-			ds.commentRange.Set(r)
-			ds.commenting.Set(true)
+			ds.draftComment(filePath, r)
 			ds.syncAnnotations(filePath)
 			ds.bumpComments()
 		}
@@ -1475,13 +1523,12 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space2)).Children(func() {
 							theme.Icon("text.bubble", 12, style.Palette.TextMuted)
 							dynLabel(theme.Small, func() string {
-								r := ds.commentRange.Get()
-								spans := ds.selectionSpans(filePath, r)
-								fileLines := spanRanges(spans, r)
+								_ = ds.commentsRev.Get()
+								fileLines := spanRanges(ds.commentSpans, ds.commentRange.Get())
 								return "Comment on " + filePath + ":" + formatLineRanges(fileLines)
 							}, func(p theme.Palette) style.Color { return p.TextSecondary }).Style(style.Grow(1), style.SingleLine(true))
 						})
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+						func() {
 							queueFn := func() {
 								body := strings.TrimSpace(ds.commentDraft.Peek())
 								if body == "" {
@@ -1489,8 +1536,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 								}
 								r := ds.commentRange.Peek()
 								startLine, endLine := normalizeDiffRange(r.Start, r.End)
-								spans := ds.selectionSpans(filePath, r)
-								fileLines := spanRanges(spans, r)
+								fileLines := spanRanges(ds.commentSpans, r)
 								ds.queuedComments = append(ds.queuedComments, diffCommentItem{
 									ID:        ds.nextCommentID("q"),
 									Path:      filePath,
@@ -1512,8 +1558,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 								}
 								r := ds.commentRange.Peek()
 								startLine, endLine := normalizeDiffRange(r.Start, r.End)
-								spans := ds.selectionSpans(filePath, r)
-								fileLines := spanRanges(spans, r)
+								fileLines := spanRanges(ds.commentSpans, r)
 								item := diffCommentItem{
 									ID:        ds.nextCommentID("c"),
 									Path:      filePath,
@@ -1537,33 +1582,46 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 							inp.Key("ann-draft-in-"+key).
 								Ref(&ds.commentInput).
 								Label("Review comment").
-								Style(style.Grow(1), style.MinWidth(120))
-							paneButton("ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
-							paneButton("ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
-							// Only offered when the selection has lines to quote.
-							ui.Show(func() bool {
-								return diffSelectionQuote(filePath, ds.selectionSpans(filePath, ds.commentRange.Get())) != ""
-							}, func() {
-								paneIconButton("ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
-									quote := diffSelectionQuote(filePath, ds.selectionSpans(filePath, ds.commentRange.Peek()))
-									if quote == "" {
-										return
-									}
-									st.AddToChat(threadID, quote)
-									if strings.TrimSpace(ds.commentDraft.Peek()) == "" {
-										ds.commenting.Set(false)
-										ds.syncAnnotations(filePath)
-										ds.bumpComments()
+								Style(style.Width(style.Fill), style.MinWidth(0))
+							if ds.commentFocus {
+								ds.commentFocus = false
+								ui.Current().Post(func() {
+									ui.Flush()
+									if ds.commentInput.Valid() {
+										ds.commentInput.Focus()
 									}
 								})
+							}
+							buttons := ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4), style.Wrap(true))
+							buttons.Children(func() {
+								paneButton("ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
+								paneButton("ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
+								// Only offered when the selection has lines to quote.
+								ui.Show(func() bool {
+									_, _ = ds.commentRange.Get(), ds.commentsRev.Get()
+									return diffSelectionQuote(filePath, ds.commentSpans) != ""
+								}, func() {
+									paneIconButton("ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
+										quote := diffSelectionQuote(filePath, ds.commentSpans)
+										if quote == "" {
+											return
+										}
+										st.AddToChat(threadID, quote)
+										if strings.TrimSpace(ds.commentDraft.Peek()) == "" {
+											ds.commenting.Set(false)
+											ds.syncAnnotations(filePath)
+											ds.bumpComments()
+										}
+									})
+								})
+								paneIconButton("ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
+									ds.commenting.Set(false)
+									ds.commentDraft.Set("")
+									ds.syncAnnotations(filePath)
+									ds.bumpComments()
+								})
 							})
-							paneIconButton("ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
-								ds.commenting.Set(false)
-								ds.commentDraft.Set("")
-								ds.syncAnnotations(filePath)
-								ds.bumpComments()
-							})
-						})
+						}()
 					})
 			}
 		}
@@ -1613,10 +1671,11 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 						return ds.commenting.Get() && ds.commentPath.Get() == filePath
 					}, func(active bool) {
 						paneIconButton("diff-comment-btn-"+key, "plus.bubble", "Comment", active).OnClick(func() {
-							next := !ds.commenting.Peek()
-							ds.commenting.Set(next)
-							ds.commentPath.Set(filePath)
-							ds.commentRange.Set(ds.headerCommentRange(filePath))
+							if ds.commenting.Peek() {
+								ds.commenting.Set(false)
+							} else {
+								ds.draftComment(filePath, ds.headerCommentRange(filePath))
+							}
 							ds.syncAnnotations(filePath)
 							ds.bumpComments()
 						})

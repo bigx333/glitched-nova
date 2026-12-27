@@ -366,6 +366,22 @@ func takeoverCard(key string, body func()) ui.Element {
 	})
 }
 
+// takeoverBody holds what a card says between its title and its buttons. It
+// scrolls once it is higher than the window has room for, so the buttons stay
+// in view.
+func takeoverBody(st *state.AppState, threadID, key string, body func()) {
+	size := ui.Current().Size()
+	ui.ScrollView().Key(key).
+		Style(s.Width(s.Fill), s.Gap(theme.Space8), s.MaxHeight(func() s.Length {
+			st.Track(state.DomainMessages)
+			// Below the tabs and the header, and above the composer, with
+			// a line of the chat; each queued message takes a row.
+			room := size.Get().Height - 420 - 32*float32(min(len(st.QueuedMessages[threadID]), 3))
+			return s.Px(min(max(room, 80), 460))
+		})).
+		Children(body)
+}
+
 func takeoverMinimizeButton(ts *takeoverUIState, reqID string) {
 	takeoverHeaderButton("takeover-min-"+reqID, "Minimize", "Minimize", func(fg func() s.Color) {
 		ui.Icon(takeoverMinimizeSVG).Style(s.Width(12), s.Height(12), s.TextColor(fg))
@@ -678,87 +694,89 @@ func renderClarifyTakeover(
 					})
 				})
 
-			// 2. Title and its age.
-			ui.Column().Key("clarify-title-blk-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-				theme.Label(theme.Title, cardTitle, p.Text)
-				theme.Label(theme.Small, relTime, p.TextMuted).Style(s.SingleLine(true))
-			})
-
-			// 3. Context: the description and a distinct question prompt.
-			desc := strings.TrimSpace(req.Description)
-			prompt := strings.TrimSpace(q.Prompt)
-			if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
-				ui.Column().Key("clarify-body-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-					if desc != "" && desc != cardTitle {
-						theme.Label(theme.Body, desc, p.TextSecondary)
-					}
-					if prompt != "" && prompt != cardTitle && prompt != desc {
-						theme.Label(theme.BodyStrong, prompt, p.Text)
-					}
-					if q.MultiSelect {
-						theme.Label(theme.Small, "Select one or more options", p.TextMuted)
-					}
+			takeoverBody(st, threadID, "clarify-scroll-"+req.ID, func() {
+				// 2. Title and its age.
+				ui.Column().Key("clarify-title-blk-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+					theme.Label(theme.Title, cardTitle, p.Text)
+					theme.Label(theme.Small, relTime, p.TextMuted).Style(s.SingleLine(true))
 				})
-			}
 
-			// 4. Lettered options (A, B, C, ...) and the Other row.
-			ui.Column().Key("clarify-opts-"+req.ID+"-"+q.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-				for i, opt := range q.Options {
-					o := opt
-					optID := o.ID
-					if optID == "" {
-						optID = o.Label
-					}
-					optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, i), o.Label, string(rune('A'+i%26)),
-						func() bool { return slices.Contains(selSig.Get(), optID) },
-						func() { toggleOption(optID) },
-						func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
-								theme.Label(theme.BodyStrong, o.Label, p.Text)
-								if o.Recommended {
-									theme.Label(theme.Small, "· Recommended", p.TextMuted).Style(s.SingleLine(true))
+				// 3. Context: the description and a distinct question prompt.
+				desc := strings.TrimSpace(req.Description)
+				prompt := strings.TrimSpace(q.Prompt)
+				if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
+					ui.Column().Key("clarify-body-"+req.ID).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+						if desc != "" && desc != cardTitle {
+							theme.Label(theme.Body, desc, p.TextSecondary)
+						}
+						if prompt != "" && prompt != cardTitle && prompt != desc {
+							theme.Label(theme.BodyStrong, prompt, p.Text)
+						}
+						if q.MultiSelect {
+							theme.Label(theme.Small, "Select one or more options", p.TextMuted)
+						}
+					})
+				}
+
+				// 4. Lettered options (A, B, C, ...) and the Other row.
+				ui.Column().Key("clarify-opts-"+req.ID+"-"+q.ID).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+					for i, opt := range q.Options {
+						o := opt
+						optID := o.ID
+						if optID == "" {
+							optID = o.Label
+						}
+						optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, i), o.Label, string(rune('A'+i%26)),
+							func() bool { return slices.Contains(selSig.Get(), optID) },
+							func() { toggleOption(optID) },
+							func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
+									theme.Label(theme.BodyStrong, o.Label, p.Text)
+									if o.Recommended {
+										theme.Label(theme.Small, "· Recommended", p.TextMuted).Style(s.SingleLine(true))
+									}
+								})
+								if o.Description != "" {
+									theme.Label(theme.Small, o.Description, p.TextSecondary)
 								}
 							})
-							if o.Description != "" {
-								theme.Label(theme.Small, o.Description, p.TextSecondary)
-							}
+					}
+
+					if allowOther {
+						optionRow("clarify-other-opt-"+req.ID+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOtherFn, selectOther, func() {
+							theme.Label(theme.BodyStrong, "Other", p.Text)
 						})
-				}
 
-				if allowOther {
-					optionRow("clarify-other-opt-"+req.ID+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOtherFn, selectOther, func() {
-						theme.Label(theme.BodyStrong, "Other", p.Text)
-					})
-
-					ui.Show(useOtherFn, func() {
-						ui.Row().Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID).
-							Style(s.Width(s.Fill), s.Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2)).
-							Children(func() {
-								inp := ui.TextInput(otherSig).
-									Placeholder("Type a custom answer...").
-									OnSubmit(func() {
-										if strings.TrimSpace(otherSig.Peek()) != "" {
-											if step < len(questions)-1 {
-												stepSig.Set(step + 1)
-											} else {
-												confirmClarify()
+						ui.Show(useOtherFn, func() {
+							ui.Row().Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID).
+								Style(s.Width(s.Fill), s.Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2)).
+								Children(func() {
+									inp := ui.TextInput(otherSig).
+										Placeholder("Type a custom answer...").
+										OnSubmit(func() {
+											if strings.TrimSpace(otherSig.Peek()) != "" {
+												if step < len(questions)-1 {
+													stepSig.Set(step + 1)
+												} else {
+													confirmClarify()
+												}
 											}
-										}
-									})
-								inpEl := inp.Key("clarify-other-input-" + req.ID + "-" + q.ID).
-									Ref(&ts.OtherInput).
-									Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
-									Label("Type a custom answer...").
-									OnChange(func() {
-										if !q.MultiSelect && strings.TrimSpace(otherSig.Peek()) != "" {
-											selSig.Set(nil)
-										}
-									})
-								theme.Body.Apply(inpEl).Style(s.TextColor(p.Text))
-								theme.FieldFrame(inpEl, p, theme.SizeLarge)
-							})
-					})
-				}
+										})
+									inpEl := inp.Key("clarify-other-input-" + req.ID + "-" + q.ID).
+										Ref(&ts.OtherInput).
+										Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
+										Label("Type a custom answer...").
+										OnChange(func() {
+											if !q.MultiSelect && strings.TrimSpace(otherSig.Peek()) != "" {
+												selSig.Set(nil)
+											}
+										})
+									theme.Body.Apply(inpEl).Style(s.TextColor(p.Text))
+									theme.FieldFrame(inpEl, p, theme.SizeLarge)
+								})
+						})
+					}
+				})
 			})
 
 			// 5. Footer: Dismiss, then Next or Confirm as the one primary action.
@@ -848,29 +866,31 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			}
 		})
 
-		if req.Description != "" {
-			theme.Label(theme.Body, req.Description, p.TextSecondary)
-		}
+		takeoverBody(st, threadID, "perm-scroll-"+req.ID, func() {
+			if req.Description != "" {
+				theme.Label(theme.Body, req.Description, p.TextSecondary)
+			}
 
-		// The command or target in a mono well.
-		if req.Command != "" || req.TargetPath != "" {
-			ui.Column().Key("perm-cmd-"+req.ID).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(theme.Space8, theme.Space12),
-					s.Gap(theme.Space4),
-					s.Radius(theme.ControlRadius),
-					s.Background(func() s.Color { return theme.Current().CodeBg }),
-				).
-				Children(func() {
-					if req.Command != "" {
-						theme.Label(theme.Mono, "$ "+req.Command, p.Text)
-					}
-					if req.TargetPath != "" {
-						theme.Label(theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
-					}
-				})
-		}
+			// The command or target in a mono well.
+			if req.Command != "" || req.TargetPath != "" {
+				ui.Column().Key("perm-cmd-"+req.ID).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(theme.Space8, theme.Space12),
+						s.Gap(theme.Space4),
+						s.Radius(theme.ControlRadius),
+						s.Background(func() s.Color { return theme.Current().CodeBg }),
+					).
+					Children(func() {
+						if req.Command != "" {
+							theme.Label(theme.Mono, "$ "+req.Command, p.Text)
+						}
+						if req.TargetPath != "" {
+							theme.Label(theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
+						}
+					})
+			}
+		})
 
 		// Deny and Later on the start; Always allow and Allow (Cmd+Enter) on the end.
 		ui.Row().Key("perm-actions-"+req.ID).
@@ -949,88 +969,90 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			theme.NeutralChip(fmt.Sprintf("%d vars", len(req.EnvFields)))
 		})
 
-		if req.Description != "" {
-			theme.Label(theme.Body, req.Description, p.TextSecondary)
-		}
-		if req.EnvFile != "" {
-			ui.Row().Key("env-file-note-"+req.ID).
-				Style(
-					s.Width(s.Fill),
-					s.Padding(theme.Space6, theme.Space8),
-					s.Radius(theme.ControlRadius),
-					s.Background(func() s.Color { return theme.Current().InfoSoft }),
-					s.Align(s.Center),
-					s.Gap(theme.Space6),
-				).
-				Children(func() {
-					theme.Icon("doc.text", 12, p.InfoInk)
-					theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
-				})
-		}
+		takeoverBody(st, threadID, "env-scroll-"+req.ID, func() {
+			if req.Description != "" {
+				theme.Label(theme.Body, req.Description, p.TextSecondary)
+			}
+			if req.EnvFile != "" {
+				ui.Row().Key("env-file-note-"+req.ID).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(theme.Space6, theme.Space8),
+						s.Radius(theme.ControlRadius),
+						s.Background(func() s.Color { return theme.Current().InfoSoft }),
+						s.Align(s.Center),
+						s.Gap(theme.Space6),
+					).
+					Children(func() {
+						theme.Icon("doc.text", 12, p.InfoInk)
+						theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
+					})
+			}
 
-		for _, field := range req.EnvFields {
-			f := field
-			valSig := ts.envValue(req.ID, f.Key, f.DefaultVal)
-			revealSig := ts.envReveal(req.ID, f.Key)
+			for _, field := range req.EnvFields {
+				f := field
+				valSig := ts.envValue(req.ID, f.Key, f.DefaultVal)
+				revealSig := ts.envReveal(req.ID, f.Key)
 
-			ui.Column().Key("env-field-"+req.ID+"-"+f.Key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-					label := f.Key
-					if f.Required {
-						label += " *"
-					}
-					theme.Label(theme.Mono, label, p.Text).Style(s.NoShrink(true))
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						desc := f.Description
-						if f.URL != "" {
-							desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
-							if desc == f.URL {
-								desc = ""
+				ui.Column().Key("env-field-"+req.ID+"-"+f.Key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+						label := f.Key
+						if f.Required {
+							label += " *"
+						}
+						theme.Label(theme.Mono, label, p.Text).Style(s.NoShrink(true))
+						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+							desc := f.Description
+							if f.URL != "" {
+								desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
+								if desc == f.URL {
+									desc = ""
+								}
 							}
+							if desc != "" {
+								theme.Label(theme.Small, desc, p.TextMuted)
+							}
+							if f.URL != "" {
+								urlTarget := f.URL
+								linkBtn := theme.ButtonFrame("env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
+									Label(urlTarget)
+								linkBtn.OnClick(func() {
+									c.OpenURL(urlTarget)
+								})
+								linkBtn.Children(func() {
+									theme.Label(theme.Small, urlTarget, p.TextLink).Style(s.SingleLine(true))
+									theme.Icon("arrow.up.right.square", 10, p.TextLink)
+								})
+							}
+						})
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+						inp := ui.TextInput(valSig).
+							Placeholder("Enter " + f.Key)
+						if f.Secret {
+							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						if desc != "" {
-							theme.Label(theme.Small, desc, p.TextMuted)
-						}
-						if f.URL != "" {
-							urlTarget := f.URL
-							linkBtn := theme.ButtonFrame("env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
-								Label(urlTarget)
-							linkBtn.OnClick(func() {
-								c.OpenURL(urlTarget)
-							})
-							linkBtn.Children(func() {
-								theme.Label(theme.Small, urlTarget, p.TextLink).Style(s.SingleLine(true))
-								theme.Icon("arrow.up.right.square", 10, p.TextLink)
-							})
+						inpEl := inp.Key("env-in-" + req.ID + "-" + f.Key).
+							Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
+
+						theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
+						theme.FieldFrame(inpEl, p, theme.SizeDefault)
+						if f.Secret {
+							theme.Button("env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
+								Label(func() string {
+									if revealSig.Get() {
+										return "Hide"
+									}
+									return "Show"
+								}).
+								OnClick(func() {
+									revealSig.Set(!revealSig.Peek())
+								})
 						}
 					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					inp := ui.TextInput(valSig).
-						Placeholder("Enter " + f.Key)
-					if f.Secret {
-						inp.Password(func() bool { return !revealSig.Get() })
-					}
-					inpEl := inp.Key("env-in-" + req.ID + "-" + f.Key).
-						Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
-
-					theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
-					theme.FieldFrame(inpEl, p, theme.SizeDefault)
-					if f.Secret {
-						theme.Button("env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
-							Label(func() string {
-								if revealSig.Get() {
-									return "Hide"
-								}
-								return "Show"
-							}).
-							OnClick(func() {
-								revealSig.Set(!revealSig.Peek())
-							})
-					}
-				})
-			})
-		}
+			}
+		})
 
 		ui.Row().Key("env-actions-"+req.ID).
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
