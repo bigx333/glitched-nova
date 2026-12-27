@@ -223,6 +223,13 @@ func (r *Registry) DeleteCredentials(providerID protocol.SandboxProviderID) erro
 	if _, err := r.Adapter(providerID); err != nil {
 		return err
 	}
+	if providerID == protocol.SandboxProviderBoat && r.boatOAuth != nil {
+		// A renewal under way would store new tokens afterwards.
+		return r.boatOAuth.WithCredsLock(func(cancelFlows func()) error {
+			cancelFlows()
+			return r.secrets.Delete(providerID)
+		})
+	}
 	return r.secrets.Delete(providerID)
 }
 

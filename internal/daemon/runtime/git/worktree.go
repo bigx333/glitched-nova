@@ -196,6 +196,11 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		}
 	}
 
+	// Killing git halfway would leave a folder with half of the files, which the
+	// next thread of this name would take for a worktree. So this goes on when
+	// whoever asked for it has gone.
+	ctx = context.WithoutCancel(ctx)
+
 	if m.UseRift() && !params.NoRift {
 		return m.ensureRift(ctx, ident, params, repoSlug, slug, branch, baseBranch)
 	}

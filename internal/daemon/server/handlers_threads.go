@@ -332,7 +332,13 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		args = append(args, "--", remoteURL, target)
 		urlSecrets := git.URLSecrets(remoteURL)
 		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
+		_, targetErr := os.Lstat(target)
 		if _, _, err := s.git.Run(git.Asked(ctx), "", git.PriorityInteractive, nil, args...); err != nil {
+			// A clone that was cut short leaves a folder that would be in the
+			// way of the next one.
+			if os.IsNotExist(targetErr) {
+				_ = os.RemoveAll(target)
+			}
 			rpcErr := scrubbedRPCError(err, urlSecrets...)
 			s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", rpcErr.Message)
 			return nil, rpcErr
