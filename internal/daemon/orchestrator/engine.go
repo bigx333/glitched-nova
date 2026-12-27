@@ -239,6 +239,13 @@ type activeSession struct {
 
 	resumedFrom     string
 	resumeConfirmed bool
+	// secondResume: the conversation was resumed once more after a failure
+	// that didn't say it is gone.
+	secondResume bool
+	// replaces is the conversation this new one takes the place of, until it
+	// has had output. Until then its own ID isn't stored, and the next turn
+	// tries the old one first.
+	replaces string
 	resumeRetried   bool
 	resumeRetry     *resumeRetryState
 	handoffNeeded   bool
@@ -2580,7 +2587,7 @@ func (e *Engine) dispatchTurnToSession(
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
 	}
-	if as.isolatedWorktree {
+	if as.isolatedWorktree || as.replaces != "" {
 		provSessionID = ""
 	}
 	as.turnOrdinal = p.RunOrdinal
@@ -2606,7 +2613,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.reopenBaseUsage = nil
 	as.inferredSteerRunID = ""
 	as.inferredSteerIDs = nil
-	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
+	if as.resumedFrom != "" && !as.resumeConfirmed {
 		as.resumeRetry = &resumeRetryState{
 			payload:        p,
 			assistantMsgID: assistantMsgID,
@@ -2669,10 +2676,9 @@ func (e *Engine) dispatchTurnToSession(
 		Speed:       protocol.ModelSpeed(p.Speed),
 	}); err != nil {
 		// If SendTurn fails immediately on a resumed session (e.g. `claude --resume`
-		// exited because the session ID is stale), clear the stale ID and retry once
-		// on a clean fresh session instead of failing the run permanently.
-		if resumedFrom != "" && !resumeConfirmed && !alreadyRetried && ctx.Err() == nil && !e.closed.Load() {
-			e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumedFrom)
+		// exited), try again as the failure asks for instead of failing the run.
+		if resumedFrom != "" && !resumeConfirmed && ctx.Err() == nil && !e.closed.Load() {
+			next := e.nextAttempt(as, err.Error())
 			as.mu.Lock()
 			as.activeRunID = ""
 			as.activeMessageID = ""
@@ -2683,7 +2689,7 @@ func (e *Engine) dispatchTurnToSession(
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
-			freshAS, startErr := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
+			freshAS, startErr := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), next)
 			if startErr == nil {
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
 				return
@@ -2695,7 +2701,56 @@ func (e *Engine) dispatchTurnToSession(
 	}
 }
 
-func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry resumeRetryState) {
+// sessionAttempt is how the next session for a turn begins after one that
+// couldn't resume the thread's conversation. An agent that says it doesn't
+// know the conversation gets a new one at once. After any other failure the
+// same one is resumed once more, then a new one begins, and the old one is
+// given up only when that has had output: a used-up plan or a lost connection
+// must not cost the conversation.
+type sessionAttempt struct {
+	resume   string // Resume this conversation for the second time.
+	fresh    bool   // Begin a new conversation, whatever the thread had before.
+	replaces string // The conversation the new one takes the place of, if it may still be there.
+}
+
+// nextAttempt says how to go on after as failed to resume, with the agent's
+// own words for it.
+func (e *Engine) nextAttempt(as *activeSession, said string) sessionAttempt {
+	as.mu.Lock()
+	threadID, providerID, id, second := as.threadID, as.providerID, as.resumedFrom, as.secondResume
+	as.mu.Unlock()
+	return e.attemptAfter(threadID, providerID, id, second, said)
+}
+
+func (e *Engine) attemptAfter(threadID, providerID, id string, second bool, said string) sessionAttempt {
+	switch {
+	case provider.SaysSessionGone(said):
+		e.markProviderSessionStale(threadID, providerID, id)
+		return sessionAttempt{fresh: true}
+	case !second:
+		return sessionAttempt{resume: id}
+	default:
+		return sessionAttempt{fresh: true, replaces: id}
+	}
+}
+
+// keepReplacement gives up the conversation that as took the place of, now
+// that as has had output, and gives the run its own.
+func (e *Engine) keepReplacement(ctx context.Context, as *activeSession) {
+	as.mu.Lock()
+	replaced, sid, runID := as.replaces, as.providerSessionID, as.activeRunID
+	as.replaces = ""
+	as.mu.Unlock()
+	if replaced == "" {
+		return
+	}
+	e.markProviderSessionStale(as.threadID, as.providerID, replaced)
+	if runID != "" && sid != "" {
+		_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, sid, "", nil, nil)
+	}
+}
+
+func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeRetryState, next sessionAttempt) {
 	ctx := context.Background()
 	if staleSession != nil {
 		if staleSession.ctrl != nil {
@@ -2725,7 +2780,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 		e.abortAssistantMessage(ctx, retry.assistantMsgID)
 		return
 	}
-	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
+	freshAS, err := e.ensureSessionAttempt(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission), next)
 	if err != nil {
 		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, err.Error())
 		return
@@ -2733,7 +2788,9 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 	e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, retry.payload, retry.assistantMsgID, retry.turnID, true)
 }
 
-func (e *Engine) tryResumeFallback(as *activeSession) bool {
+// tryResumeFallback runs the turn again when the session that was to resume
+// the conversation failed before any output, with said for the reason.
+func (e *Engine) tryResumeFallback(as *activeSession, said string) bool {
 	if as == nil || e.closed.Load() {
 		return false
 	}
@@ -2741,7 +2798,6 @@ func (e *Engine) tryResumeFallback(as *activeSession) bool {
 	if as.activeRunID == "" ||
 		as.resumedFrom == "" ||
 		as.resumeConfirmed ||
-		as.resumeRetried ||
 		as.resumeRetry == nil ||
 		as.assistantText.Len() > 0 ||
 		as.assistantReason.Len() > 0 ||
@@ -2755,8 +2811,6 @@ func (e *Engine) tryResumeFallback(as *activeSession) bool {
 		return false
 	}
 	retry := *as.resumeRetry
-	staleID := as.resumedFrom
-	provID := as.providerID
 	tid := as.threadID
 	as.activeRunID = ""
 	as.activeMessageID = ""
@@ -2768,7 +2822,7 @@ func (e *Engine) tryResumeFallback(as *activeSession) bool {
 	}
 	as.mu.Unlock()
 
-	e.markProviderSessionStale(tid, provID, staleID)
+	next := e.nextAttempt(as, said)
 	e.sessionsMu.Lock()
 	if e.sessions[tid] == as {
 		delete(e.sessions, tid)
@@ -2776,7 +2830,7 @@ func (e *Engine) tryResumeFallback(as *activeSession) bool {
 	e.sessionsMu.Unlock()
 	e.syncKeepAwake()
 
-	go e.retryTurnWithFreshSession(as, retry)
+	go e.retryTurnWithSession(as, retry, next)
 	return true
 }
 
@@ -2973,6 +3027,19 @@ func (e *Engine) ensureSession(
 	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
+	return e.ensureSessionAttempt(ctx, thread, adapter, modelID, cwd, effort, speed, perm, sessionAttempt{})
+}
+
+func (e *Engine) ensureSessionAttempt(
+	ctx context.Context,
+	thread protocol.Thread,
+	adapter provider.ProviderAdapter,
+	modelID, cwd string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	perm protocol.PermissionMode,
+	attempt sessionAttempt,
+) (*activeSession, error) {
 	normalCwd := e.resolveThreadCwd(ctx, thread)
 	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
 	if !isolated {
@@ -2989,6 +3056,7 @@ func (e *Engine) ensureSession(
 		speedMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.speed == speed
 		effortMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.effort == effort
 		reusable := !existing.closed &&
+			existing.replaces == "" && // Try the old conversation first.
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
 			existing.isolatedWorktree == isolated &&
@@ -3015,7 +3083,7 @@ func (e *Engine) ensureSession(
 	var priorSessionID string
 	if existing != nil {
 		existing.mu.Lock()
-		if existing.providerID == adapter.DriverID() && !existing.isolatedWorktree && !isolated && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
+		if existing.providerID == adapter.DriverID() && existing.replaces == "" && !existing.isolatedWorktree && !isolated && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
 			priorSessionID = strings.TrimSpace(existing.providerSessionID)
 		}
 		existing.mu.Unlock()
@@ -3057,7 +3125,9 @@ func (e *Engine) ensureSession(
 	}
 
 	var resumeID string
-	if !isolated && adapter.Capabilities().ResumeSession {
+	if attempt.resume != "" {
+		resumeID = attempt.resume
+	} else if !attempt.fresh && !isolated && adapter.Capabilities().ResumeSession {
 		resumeID = e.latestProviderSessionID(ctx, thread.ID, adapter.DriverID())
 		if resumeID == "" && priorSessionID != "" {
 			resumeID = priorSessionID
@@ -3091,14 +3161,12 @@ func (e *Engine) ensureSession(
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	sess, err := adapter.StartSession(ctx, req, ctrl)
-	if err != nil && req.ProviderSessionID != "" && ctx.Err() == nil {
-		// Resume failed immediately (e.g. stale/expired provider session ID):
-		// clear the stale ID and retry cleanly as a fresh session.
-		e.markProviderSessionStale(thread.ID, adapter.DriverID(), req.ProviderSessionID)
+	for err != nil && req.ProviderSessionID != "" && ctx.Err() == nil {
+		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
 		ctrl.Cancel()
 		ctrl = provider.NewTurnControl(parentCtx)
-		req.ProviderSessionID = ""
-		resumeID = ""
+		req.ProviderSessionID = attempt.resume
+		resumeID = attempt.resume
 		sess, err = adapter.StartSession(ctx, req, ctrl)
 	}
 	if err != nil {
@@ -3121,6 +3189,8 @@ func (e *Engine) ensureSession(
 		skillsRoot:        runSkills.Root,
 		poolSignature:     poolSignature,
 		resumedFrom:       resumeID,
+		secondResume:      attempt.resume != "",
+		replaces:          attempt.replaces,
 		handoffNeeded:     !isolated && resumeID == "",
 		session:           sess,
 		ctrl:              ctrl,
@@ -3206,7 +3276,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	stillActive := as.activeRunID != ""
 	as.mu.Unlock()
 
-	if stillActive && e.tryResumeFallback(as) {
+	if stillActive && e.tryResumeFallback(as, "") {
 		return
 	}
 
@@ -3458,7 +3528,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.providerSessionID = ev.SessionStarted.ProviderSessionID
 		runID := as.activeRunID
-		isolated := as.isolatedWorktree
+		isolated := as.isolatedWorktree || as.replaces != ""
 		// Only a session that has ended a turn can start one of its own:
 		// a start before that is the provider's handshake (Codex, ACP) or
 		// the turn about to be dispatched.
@@ -3504,6 +3574,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta.Delta != "" {
 			e.splitAfterInterleavedItem(ctx, as, redactVals)
 		}
+		e.keepReplacement(ctx, as)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -3565,6 +3636,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta.Delta != "" {
 			e.splitAfterInterleavedItem(ctx, as, redactVals)
 		}
+		e.keepReplacement(ctx, as)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -3633,6 +3705,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if !known {
 			e.splitAfterInterleavedItem(ctx, as, redactVals)
 		}
+		e.keepReplacement(ctx, as)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -3912,7 +3985,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		if ev.Error.Fatal {
-			if e.tryResumeFallback(as) {
+			said := ev.Error.Stderr
+			if strings.TrimSpace(said) == "" {
+				said = ev.Error.Message
+			}
+			if e.tryResumeFallback(as, said) {
 				return
 			}
 			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
@@ -3922,7 +3999,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TurnCompleted == nil {
 			return
 		}
-		if ev.TurnCompleted.Outcome == "error" && e.tryResumeFallback(as) {
+		// A turn that ends properly with an error, such as a used-up plan, is
+		// no reason to give up its conversation.
+		if said := ev.TurnCompleted.Error; ev.TurnCompleted.Outcome == "error" &&
+			(provider.SaysSessionGone(said) || strings.Contains(strings.ToLower(said), "failed to resume session")) &&
+			e.tryResumeFallback(as, said) {
 			return
 		}
 		// The provider answers queued steers in a turn of its own after this
@@ -3970,6 +4051,9 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 // to start a turn itself, so the queue must not race it.
 func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
 	now := e.nowFn()
+	if outcome == "settled" || outcome == "completed" || outcome == "" {
+		e.keepReplacement(ctx, as)
+	}
 
 	var redactVals map[string]string
 	if e.vault != nil {
@@ -4017,7 +4101,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	managedSubagent := as.managedSubagent
 	runStopEpoch := as.runStopEpoch
 	providerSessionID := as.providerSessionID
-	if isolatedWorktree {
+	if isolatedWorktree || as.replaces != "" {
 		providerSessionID = ""
 	}
 	var trailingText, trailingReason string

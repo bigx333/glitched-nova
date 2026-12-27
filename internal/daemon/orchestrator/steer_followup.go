@@ -516,7 +516,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		as.ctrl.MarkTurnStarted(turnID)
 	}
 	providerSessionID := as.providerSessionID
-	if as.isolatedWorktree {
+	if as.isolatedWorktree || as.replaces != "" {
 		providerSessionID = ""
 	}
 	ordinal := as.turnOrdinal

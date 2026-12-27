@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -661,7 +662,19 @@ type resumeTestAdapter struct {
 	requests          []provider.SessionRequest
 	failStartOnResume map[string]bool
 	failTurnOnResume  map[string]bool
+	failTurn          []string // How the next turns fail: "error: …" ends one properly, "exit: …" ends the process, "" goes well.
 	nextSeq           int
+}
+
+func (a *resumeTestAdapter) takeFailure() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.failTurn) == 0 {
+		return ""
+	}
+	next := a.failTurn[0]
+	a.failTurn = a.failTurn[1:]
+	return next
 }
 
 func (a *resumeTestAdapter) DriverID() string { return provider.MockDriverID }
@@ -697,6 +710,7 @@ func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.Session
 	a.mu.Unlock()
 
 	s := &resumeTestSession{
+		adapter:   a,
 		sid:       sid,
 		failAsync: failAsync,
 		events:    make(chan provider.AgentEvent, 16),
@@ -713,6 +727,7 @@ func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.Session
 }
 
 type resumeTestSession struct {
+	adapter   *resumeTestAdapter
 	sid       string
 	failAsync bool
 	events    chan provider.AgentEvent
@@ -739,6 +754,15 @@ func (s *resumeTestSession) SendTurn(_ context.Context, input provider.TurnInput
 					Fatal:   true,
 				},
 			}
+			_ = s.Close()
+			return
+		}
+		if failure := s.adapter.takeFailure(); failure != "" {
+			if said, ok := strings.CutPrefix(failure, "error: "); ok {
+				s.events <- provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, MessageID: input.MessageID, Outcome: "error", Error: said}}
+				return
+			}
+			s.events <- provider.AgentEvent{Kind: provider.EventError, Error: &provider.ErrorEvent{Code: "process_exited", Message: strings.TrimPrefix(failure, "exit: "), Fatal: true}}
 			_ = s.Close()
 			return
 		}
@@ -847,6 +871,77 @@ func TestEngine_SessionResumeAndStaleFallback(t *testing.T) {
 	runs, _ = st.ListRuns(ctx, th.ID)
 	if runs[3].ProviderSessionID == "" || runs[3].ProviderSessionID == freshSID {
 		t.Fatalf("expected new ProviderSessionID after async fallback, got %q", runs[3].ProviderSessionID)
+	}
+}
+
+// A limit, a lost connection or a crash in the first turn after a restart must
+// not cost the conversation.
+func TestEngine_FailedResumeKeepsConversation(t *testing.T) {
+	const old = "prov_sess_1"
+	for _, c := range []struct {
+		name     string
+		failures []string
+		resumes  []string // The conversation of each session started for the turn; "" is a new one.
+		status   protocol.RunStatus
+		next     string // What the next turn resumes.
+	}{
+		{"a limit", []string{"error: You've hit your session limit"}, []string{old}, protocol.RunStatusFailed, old},
+		{"a crash", []string{"exit: signal: killed"}, []string{old, old}, protocol.RunStatusCompleted, old},
+		{"two crashes", []string{"exit: signal: killed", "exit: signal: killed"}, []string{old, old, ""}, protocol.RunStatusCompleted, "prov_sess_4"},
+		{"nothing works", []string{"exit: a", "exit: b", "exit: c"}, []string{old, old, ""}, protocol.RunStatusFailed, old},
+		{"a limit in the new one", []string{"exit: a", "exit: b", "error: You've hit your session limit"}, []string{old, old, ""}, protocol.RunStatusFailed, old},
+		{"gone", []string{"exit: No conversation found with session ID: x"}, []string{old, ""}, protocol.RunStatusCompleted, "prov_sess_3"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, st := context.Background(), openTestStore(t)
+			adapter := &resumeTestAdapter{}
+			eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(adapter), EffectPollInterval: 15 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng.StartEffectWorkers(ctx)
+			defer func() { _ = eng.Shutdown(context.Background()) }()
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Resume", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn := func(n int) protocol.Run {
+				t.Helper()
+				if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+					t.Fatal(err)
+				}
+				var run protocol.Run
+				waitUntil(t, 5*time.Second, func() bool {
+					runs, _ := st.ListRuns(ctx, th.ID)
+					if len(runs) >= n {
+						run = runs[n-1]
+					}
+					return run.Status == protocol.RunStatusCompleted || run.Status == protocol.RunStatusFailed
+				}, "the turn did not end")
+				return run
+			}
+			turn(1)
+			_ = eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
+			before := len(adapter.RecordedRequests())
+			adapter.mu.Lock()
+			adapter.failTurn = c.failures
+			adapter.mu.Unlock()
+			if run := turn(2); run.Status != c.status {
+				t.Errorf("the turn ended as %s (%s)", run.Status, run.Error)
+			}
+			var got []string
+			for _, req := range adapter.RecordedRequests()[before:] {
+				got = append(got, req.ProviderSessionID)
+			}
+			if !slices.Equal(got, c.resumes) {
+				t.Errorf("sessions resumed %q, want %q", got, c.resumes)
+			}
+			// As after another restart of the agent.
+			_ = eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
+			if got := eng.latestProviderSessionID(ctx, th.ID, provider.MockDriverID); got != c.next {
+				t.Errorf("the next turn resumes %q, want %q", got, c.next)
+			}
+		})
 	}
 }
 

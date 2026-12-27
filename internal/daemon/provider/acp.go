@@ -1319,6 +1319,10 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			if strings.TrimSpace(sessResp.SessionID) == "" {
 				sessResp.SessionID = reqResumeID
 			}
+		} else if !s.req.ResumeOnly && !SaysSessionGone(loadErr.Error()) {
+			// Whoever asked decides whether to try again; only an agent that
+			// doesn't know the session gets a new one here.
+			return fmt.Errorf("acp session/load: %w", loadErr)
 		}
 	}
 
