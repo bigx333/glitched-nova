@@ -320,6 +320,8 @@ type AppState struct {
 	// Events of threads on other hosts are not replayed, so messages loaded
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
+	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
 	ArtifactsSeq uint64
@@ -343,6 +345,7 @@ type AppState struct {
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[string]string
+	commandOrder               []commandOf // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
 	ActiveReplyActions map[string][]protocol.ReplyAction
@@ -666,6 +669,15 @@ func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
 		}
 	}
 	return nil, false
+}
+
+// sameHost reports whether two host IDs mean the same machine. The hub's own
+// has several.
+func (s *AppState) sameHost(a, b string) bool {
+	if !s.IsRemoteHost(a) || !s.IsRemoteHost(b) {
+		return s.IsRemoteHost(a) == s.IsRemoteHost(b)
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
 // IsRemoteHost reports whether hostID refers to a non-local machine or sandbox.
@@ -1576,6 +1588,10 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
+	for _, m := range s.ActiveMessages[id] {
+		delete(s.heldText, m.ID)
+	}
+	delete(s.textGaps, id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
@@ -1595,17 +1611,16 @@ func (s *AppState) RemoveThread(id string) {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id
 	})
 
-	active := s.ActiveTab()
-	activeDeleted := active != nil && active.Route.Kind == RouteThread && active.Route.ID == id
-	s.Tabs = slices.DeleteFunc(s.Tabs, func(tab Tab) bool {
-		if tab.Route.Kind != RouteThread || tab.Route.ID != id {
-			return false
-		}
-		return active == nil || tab.ID != active.ID
-	})
-	if activeDeleted {
+	shows := func(r Route) bool { return r.Kind == RouteThread && r.ID == id }
+	if active := s.ActiveTab(); active != nil && shows(active.Route) {
+		// This may go to a New thread tab that is open already.
 		s.Navigate(Route{Kind: RouteNew})
-	} else if len(s.Tabs) == 0 {
+	}
+	s.Tabs = slices.DeleteFunc(s.Tabs, func(tab Tab) bool { return shows(tab.Route) })
+	for i := range s.Tabs {
+		s.Tabs[i].forget(shows)
+	}
+	if len(s.Tabs) == 0 {
 		s.NewTab(Route{Kind: RouteNew})
 	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav)
@@ -2317,6 +2332,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	s.ActiveMessages[threadID] = merged
+	for i := range merged {
+		s.joinHeldText(threadID, &merged[i])
+	}
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
 	copy(items, res.TurnItems)
@@ -2432,6 +2450,10 @@ func (s *AppState) syncThreadAttention(threadID string) {
 	hasPending := len(s.PendingRequestsFor(threadID)) > 0
 	title := s.PendingRequestTitle(threadID)
 	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		// PR Autopilot flags a thread without a request, which then keeps it.
+		if !hasPending && th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting && th.AttentionReason == "" {
+			return
+		}
 		th.NeedsAttention = hasPending
 		if hasPending {
 			th.Status = protocol.ThreadStatusWaiting
@@ -2563,6 +2585,12 @@ func (s *AppState) noteRequestsChanged(threadID string) {
 // NoteRequestsChanged records a local change to threadID's runtime requests
 // (e.g. an in-app answer), so an older pending-request snapshot leaves it be.
 func (s *AppState) NoteRequestsChanged(threadID string) { s.noteRequestsChanged(threadID) }
+
+// RequestsChangedSince says whether a thread's requests changed after
+// RequestsSeq was token: a list asked for then may lack the newest.
+func (s *AppState) RequestsChangedSince(threadID string, token uint64) bool {
+	return s.requestsChangedAt[threadID] > token
+}
 
 // RequestsSeq returns the runtime-request change sequence. Safe from any
 // goroutine; take it before fetching a pending-request snapshot.
@@ -3305,7 +3333,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID, d.Timestamp)
-		msg.Text += d.Text.Delta
+		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
 		if d.Text.Done {
 			msg.Status = "complete"
 		} else {
@@ -3318,7 +3346,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
-		msg.Reasoning += d.Reasoning.Delta
+		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
 		msg.UpdatedAt = time.Now()
 
 	case protocol.DeltaToolActivity:
@@ -3386,6 +3414,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else {
 			s.CommandOutputs[co.ItemID] += co.Chunk
 		}
+		s.noteCommandOutput(tid, co.ItemID)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {
@@ -3435,7 +3464,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.sameHost(s.Threads[i].HostID, d.HostID) {
 				if gc.Branch != "" {
 					s.Threads[i].Branch = gc.Branch
 				}

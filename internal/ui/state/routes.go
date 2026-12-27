@@ -197,6 +197,21 @@ func (s *AppState) focusNewThreadTab(query string) *Tab {
 	return nil
 }
 
+// forget takes places that are gone out of a tab's history, so that Back and
+// Forward don't lead there.
+func (t *Tab) forget(gone func(Route) bool) {
+	kept, idx := make([]Route, 0, len(t.History)), 0
+	for i, r := range t.History {
+		if !gone(r) && (len(kept) == 0 || kept[len(kept)-1].Key() != r.Key()) {
+			kept = append(kept, r)
+		}
+		if i == t.HistoryIdx {
+			idx = max(0, len(kept)-1)
+		}
+	}
+	t.History, t.HistoryIdx = kept, idx
+}
+
 // NewTab opens and selects a new window tab positioned after pinned tabs or at the end.
 func (s *AppState) NewTab(route Route) *Tab {
 	if route.Kind == "" {
@@ -204,6 +219,7 @@ func (s *AppState) NewTab(route Route) *Tab {
 	}
 	if route.Kind == RouteNew {
 		if existing := s.focusNewThreadTab(route.Query); existing != nil {
+			s.Touch(DomainNav)
 			return existing
 		}
 	}
@@ -337,7 +353,7 @@ func (s *AppState) SelectTab(id string) bool {
 	return true
 }
 
-// SelectTabIndex activates the tab at zero-based index (clamped: idx == 8 selects last tab like macOS Cmd+9).
+// SelectTabIndex activates the tab at zero-based index (past the end: the last one).
 func (s *AppState) SelectTabIndex(idx int) bool {
 	if len(s.Tabs) == 0 || idx < 0 {
 		return false
@@ -387,10 +403,8 @@ func (s *AppState) MoveTab(fromID, toID string) bool {
 	if moving.Pinned != target.Pinned {
 		return false
 	}
+	// It lands where the target was: after it when moving right.
 	s.Tabs = slices.Delete(s.Tabs, fromIdx, fromIdx+1)
-	if fromIdx < toIdx {
-		toIdx--
-	}
 	s.Tabs = slices.Insert(s.Tabs, toIdx, moving)
 	s.Touch(DomainNav)
 	return true

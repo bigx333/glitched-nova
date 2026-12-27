@@ -342,6 +342,51 @@ func TestChangeDuringTheFirstReadingIsShown(t *testing.T) {
 	ui.eventually(t, "the tag that was made during the first reading", func() bool { return len(st.Tags) == 1 })
 }
 
+// A list of a thread's requests can be older than what the app has already.
+func TestSecondQuestionStaysWhileTheFirstIsRead(t *testing.T) {
+	question := func(id string) protocol.RuntimeRequest {
+		return protocol.RuntimeRequest{ID: id, ThreadID: "th", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending}
+	}
+	var ask func(id string)
+	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+		if method == protocol.MethodRequestList {
+			ask("second") // while the list is on its way
+			return protocol.RequestListResult{Requests: []protocol.RuntimeRequest{question("first")}}, nil
+		}
+		return nil, nil
+	})
+	b, st, ui := hub.dial(t)
+	ask = func(id string) {
+		ui.run(func() {
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaRuntimeRequest, ThreadID: "th",
+				RuntimeRequest: &protocol.RuntimeRequestDelta{Request: question(id)}}})
+		})
+	}
+	ask("first")
+	r := newCDCRefresher(t.Context(), b, st)
+	defer r.stop()
+	if err := r.refreshTable(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Scopes: protocol.HintScopes{ThreadID: "th"}}); err != nil {
+		t.Fatal(err)
+	}
+	ui.run(func() {
+		if n := len(st.PendingRequestsFor("th")); n != 2 {
+			t.Fatalf("%d of 2 questions are left", n)
+		}
+	})
+}
+
+func TestDeletedVisualDoesNotHideAChange(t *testing.T) {
+	r := &cdcRefresher{pending: make(map[string]protocol.HintEvent), wakeCh: make(chan struct{}, 1)}
+	scopes := protocol.HintScopes{ThreadID: "th"}
+	r.enqueue(protocol.HintEvent{Table: protocol.TableVisualArtifacts, Op: protocol.HintUpdate, EntityID: "a", Scopes: scopes})
+	r.enqueue(protocol.HintEvent{Table: protocol.TableVisualArtifacts, Op: protocol.HintDelete, EntityID: "b", Scopes: scopes})
+	for _, h := range r.pending {
+		if h.Op != protocol.HintUpdate {
+			t.Fatalf("what is read is %+v", h)
+		}
+	}
+}
+
 func TestForgottenMemoryIsReadToo(t *testing.T) {
 	hub := newScriptedHub(t, func(string, int) (any, *protocol.RPCError) { return nil, nil })
 	b, st, _ := hub.dial(t)

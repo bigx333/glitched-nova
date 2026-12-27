@@ -184,6 +184,9 @@ func runGlobalShortcut(st *state.AppState, action string) {
 		if strings.HasPrefix(action, "tab.select") {
 			var idx int
 			if _, err := fmt.Sscanf(action, "tab.select%d", &idx); err == nil && idx >= 1 && idx <= 9 {
+				if idx == 9 { // the last one, as elsewhere on macOS
+					idx = len(st.Tabs)
+				}
 				st.SelectTabIndex(idx - 1)
 			}
 		}

@@ -3823,6 +3823,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			deltaText = as.textRedactHeld + deltaText
 			as.textRedactHeld = ""
 		}
+		textAt := as.assistantText.Len()
 		if deltaText != "" {
 			as.assistantText.WriteString(deltaText)
 		}
@@ -3862,6 +3863,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 					Index:     ev.TextDelta.Index,
 					Delta:     deltaText,
 					Done:      ev.TextDelta.Done,
+					Offset:    &textAt,
 				},
 			})
 		}
@@ -3886,6 +3888,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			deltaReason = as.reasonRedactHeld + deltaReason
 			as.reasonRedactHeld = ""
 		}
+		reasonAt := as.assistantReason.Len()
 		if deltaReason != "" {
 			as.assistantReason.WriteString(deltaReason)
 		}
@@ -3925,6 +3928,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 					Index:     ev.ReasoningDelta.Index,
 					Delta:     deltaReason,
 					Done:      ev.ReasoningDelta.Done,
+					Offset:    &reasonAt,
 				},
 			})
 		}
@@ -4283,6 +4287,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		providerSessionID = ""
 	}
 	var trailingText, trailingReason string
+	textAt, reasonAt := as.assistantText.Len(), as.assistantReason.Len()
 	if as.textRedactHeld != "" {
 		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
 		as.assistantText.WriteString(trailingText)
@@ -4410,6 +4415,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 				MessageID: msgID,
 				Delta:     trailingText,
 				Done:      true,
+				Offset:    &textAt,
 			},
 		})
 	}
@@ -4423,6 +4429,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 				MessageID: msgID,
 				Delta:     trailingReason,
 				Done:      true,
+				Offset:    &reasonAt,
 			},
 		})
 	}

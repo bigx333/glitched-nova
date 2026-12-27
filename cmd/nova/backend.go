@@ -1871,8 +1871,8 @@ func (r *cdcRefresher) stop() {
 }
 
 func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
-	if h.Table == "" {
-		return
+	if h.Table == "" || h.Table == protocol.TableVisualArtifacts && h.Op == protocol.HintDelete {
+		return // a deletion asks for nothing, and would take a change's place
 	}
 	key := h.Table
 	if key == protocol.TableRuns {
@@ -2038,18 +2038,19 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 
 	case protocol.TableRuntimeRequests:
 		tid := h.Scopes.ThreadID
+		asked := r.state.RequestsSeq()
 		res, err := cli.RequestList(ctx, protocol.RequestListParams{ThreadID: tid})
 		if got(err) && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				if tid != "" {
-					r.state.ReconcileRuntimeRequests(tid, res.Requests, false)
+					r.state.ReconcileRuntimeRequests(tid, res.Requests, r.state.RequestsChangedSince(tid, asked))
 				} else {
 					grouped := make(map[string][]protocol.RuntimeRequest)
 					for _, req := range res.Requests {
 						grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
 					}
 					for k, v := range grouped {
-						r.state.ReconcileRuntimeRequests(k, v, false)
+						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
 					}
 				}
 				r.backend.syncTray()

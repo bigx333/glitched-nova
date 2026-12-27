@@ -35,6 +35,7 @@ const (
 	entryActivityCluster
 	entryNotificationCard
 	entryVisual
+	entryEarlier // the button that loads the messages before the first one here
 	entryImageGallery
 	entryVisualError
 	entryDiffCard
@@ -86,6 +87,8 @@ type chatViewState struct {
 	HistoryLoading     bool
 	HistoryHasMore     *ui.Signal[bool]
 	HistoryError       string
+	HistoryFailed      *ui.Signal[string] // why the messages can't be shown, once Nova gave up
+	HistoryStale       bool               // read them again once the reading under way is done
 	HistoryRetryAfter  time.Time
 	HistoryFailures    int
 	OlderLoading       *ui.Signal[bool]
@@ -99,6 +102,10 @@ type chatViewState struct {
 	VisualSpecRev      *ui.Signal[uint64]
 	VisualImages       *visuals.ImageCache
 }
+
+// historyRetryPause is how long a chat waits after its messages couldn't be
+// loaded for the first time. It doubles.
+var historyRetryPause = 2 * time.Second
 
 func newChatViewState() *chatViewState {
 	return &chatViewState{
@@ -118,6 +125,7 @@ func newChatViewState() *chatViewState {
 		CopiedMsgID:        ui.NewSignal(""),
 		OpenAnnotation:     ui.NewSignal(""),
 		HistoryHasMore:     ui.NewSignal(false),
+		HistoryFailed:      ui.NewSignal(""),
 		OlderLoading:       ui.NewSignal(false),
 		TocOpen:            ui.NewSignal(false),
 		TocTab:             ui.NewSignal(""),
@@ -291,7 +299,16 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	// queued messages) from the daemon when opening a thread or reconnecting.
 	// Never query the daemon for client-side pending launch placeholder IDs.
 	isPending := state.IsPendingLaunchID(threadID)
-	maybeLoadHistory := func() {
+	var maybeLoadHistory func()
+	reloadHistory := func() {
+		ts.HistoryStale = ts.HistoryLoading
+		ts.HistoryLoaded = false
+		ts.HistoryError = ""
+		ts.HistoryFailures = 0
+		ts.HistoryRetryAfter = time.Time{}
+		maybeLoadHistory()
+	}
+	maybeLoadHistory = func() {
 		if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
 			ts.HistoryLoaded = false
 			ts.HistoryError = ""
@@ -324,18 +341,26 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				ts.HistoryError = ""
 				ts.HistoryFailures = 0
 				ts.HistoryRetryAfter = time.Time{}
-				ts.HistoryHasMore.Set(loaded.HasMore)
+				ts.HistoryFailed.Set("")
+				if msgs := st.ActiveMessages[tid]; !(loaded.HasMore && len(msgs) > 0 && len(loaded.Messages) > 0 && msgs[0].CreatedAt.Before(loaded.Messages[0].CreatedAt)) {
+					// Else older pages are here already, and know if there's more.
+					ts.HistoryHasMore.Set(loaded.HasMore)
+				}
 				st.ApplyMessageList(tid, loaded)
 				hydrateThreadVisualsAsync(st, tid)
+				if ts.HistoryStale {
+					reloadHistory()
+				}
 			} else if errors.Is(err, state.ErrBackendUnavailable) {
 				ts.HistoryLoaded = true
 			} else {
 				ts.HistoryFailures++
 				ts.HistoryError = err.Error()
-				backoff := min(2*time.Second<<min(ts.HistoryFailures-1, 4), 30*time.Second)
+				backoff := min(historyRetryPause<<min(ts.HistoryFailures-1, 4), 30*time.Second)
 				ts.HistoryRetryAfter = time.Now().Add(backoff)
 				if ts.HistoryFailures >= 3 {
 					ts.HistoryLoaded = true
+					ts.HistoryFailed.Set(err.Error())
 				}
 			}
 		})
@@ -346,6 +371,18 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}, func(_, _ uint64) {
 		maybeLoadHistory()
 	})
+	// Pieces of a reply that the hub sent while the link was down don't come
+	// again, so once events flow, or a piece turns out to be missing, the
+	// messages are read again. The hub stores text a moment after it sends it.
+	ui.Watch(func() [2]uint64 {
+		st.Track(state.DomainMessages, state.DomainConnection)
+		return [2]uint64{st.TextGaps(threadID), st.EventStreamSeq}
+	}, func(now, before [2]uint64) {
+		if isPending || now == before {
+			return
+		}
+		c.After(200*time.Millisecond, reloadHistory)
+	})
 
 	isRunningFn := func() bool {
 		st.Track(state.DomainThreads)
@@ -355,39 +392,61 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	entriesFn := func() []timelineEntry {
 		st.Track(state.DomainMessages, state.DomainThreads, state.DomainData)
 		th, _ := st.FindThread(threadID)
-		return buildTimelineEntries(st, threadID, th)
+		entries := buildTimelineEntries(st, threadID, th)
+		if ts.HistoryHasMore.Get() && len(entries) > 0 {
+			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
+		}
+		return entries
 	}
 
 	stopActiveRun := func() {
+		runID, status := "", protocol.ThreadStatus("")
 		if th, ok := st.FindThread(threadID); ok && th != nil {
+			runID, status = th.ActiveRunID, th.Status
 			th.Status = protocol.ThreadStatusIdle
 			th.ActiveRunID = ""
 			st.Touch(state.DomainThreads)
 		}
 		runBackend(st, func(ctx context.Context) error {
 			return st.Backend.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
-		}, nil)
+		}, func(err error) {
+			if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+				return
+			}
+			// It works on, and must not look stopped.
+			if th, ok := st.FindThread(threadID); ok && th != nil && th.ActiveRunID == "" && runID != "" {
+				th.Status, th.ActiveRunID = status, runID
+				st.Touch(state.DomainThreads)
+			}
+			st.PushToast(state.ToastError, "The thread couldn't be stopped", err.Error())
+		})
 	}
 
 	compactThread := func() {
-		now := time.Now()
-		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
-			ID:        fmt.Sprintf("msg-compact-%d", now.UnixNano()),
-			ThreadID:  threadID,
-			Role:      protocol.RoleSystem,
-			Status:    "complete",
-			Text:      "Earlier conversation turns were summarized to keep the active context window focused.",
-			Parts:     []protocol.ContentPart{{Type: "compact", Text: "Context compacted"}},
-			CreatedAt: now,
-			UpdatedAt: now,
-		})
-		st.Touch(state.DomainMessages)
-		st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
 		runBackend(st, func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{
 				ThreadID: threadID,
 			}, nil)
-		}, nil)
+		}, func(err error) {
+			if err != nil {
+				st.PushToast(state.ToastError, "The context wasn't compacted", err.Error())
+				return
+			}
+			now := time.Now()
+			st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
+				ID:        fmt.Sprintf("msg-compact-%d", now.UnixNano()),
+				ThreadID:  threadID,
+				Role:      protocol.RoleSystem,
+				Status:    "complete",
+				Text:      "Earlier conversation turns were summarized to keep the active context window focused.",
+				Parts:     []protocol.ContentPart{{Type: "compact", Text: "Context compacted"}},
+				CreatedAt: now,
+				UpdatedAt: now,
+			})
+			st.Touch(state.DomainMessages)
+			reloadHistory()
+			st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
+		})
 	}
 
 	forkCurrentThread := func() {
@@ -433,6 +492,14 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						boat := st.ThreadBoatStatus(threadID)
 						if boat.DeferReads && boat.Detail != "" {
 							theme.EmptyState("cloud", title, boat.Detail, nil)
+						} else if why := ts.HistoryFailed.Get(); why != "" {
+							theme.EmptyState("exclamationmark.triangle", "The messages couldn't be loaded", why, func() {
+								theme.Button("chat-history-retry-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Try Again"}).
+									OnClick(func() {
+										ts.HistoryFailed.Set("")
+										reloadHistory()
+									})
+							})
 						} else {
 							theme.EmptyState("bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
 						}
@@ -480,6 +547,23 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								return
 							}
 						}
+						if ts.OlderLoading.Get() || !ts.HistoryLoaded {
+							return
+						}
+						more := ts.HistoryHasMore.Get()
+						c.Post(func() {
+							if st.PendingMessageJumpFor(threadID) != jumpID {
+								return
+							}
+							if more {
+								loadOlderThreadHistory(st, ts, threadID)
+								return
+							}
+							// Not kept for later: the chat would jump while
+							// something else is read.
+							st.ClearPendingMessageJump(threadID)
+							st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
+						})
 					})
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
@@ -1440,6 +1524,18 @@ func renderTimelineRow(
 	c *ui.Context,
 ) {
 	switch entry.Kind {
+	case entryEarlier:
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center)).Children(func() {
+			ui.DynamicOn(ts.OlderLoading.Get, func(loading bool) {
+				label := "Load earlier messages"
+				if loading {
+					label = "Loading earlier messages…"
+				}
+				theme.Button("chat-earlier-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: label, Loading: loading, Disabled: loading}).
+					Label(label + " into the conversation"). // the message rail has one too
+					OnClick(func() { loadOlderThreadHistory(st, ts, threadID) })
+			})
+		})
 	case entryUserMessage:
 		if entry.MessageIdx >= 0 {
 			renderUserMessage(st, ts, threadID, entry.MessageIdx)
@@ -3100,27 +3196,72 @@ func loadFullToolOutput(st *state.AppState, ts *chatViewState, threadID, itemID 
 	if ts != nil {
 		ts.loadingFullOut(itemID).Set(true)
 	}
-	var res protocol.ThreadReadToolOutputResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodThreadReadToolOutput, protocol.ThreadReadToolOutputParams{
-			ThreadID: threadID,
-			ItemID:   itemID,
-		}, &res)
+	var out string
+	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
+		var err error
+		out, err = readFullToolOutput(ctx, st.Backend, threadID, itemID)
+		return err
 	}, func(err error) {
 		if ts != nil {
 			ts.loadingFullOut(itemID).Set(false)
 		}
-		if err == nil && res.Content != "" {
+		if err != nil {
+			st.PushToast(state.ToastError, "The output couldn't be loaded", err.Error())
+			return
+		}
+		if out != "" {
 			if st.CommandOutputs == nil {
 				st.CommandOutputs = make(map[string]string)
 			}
-			st.CommandOutputs[itemID] = res.Content
+			st.CommandOutputs[itemID] = out
 			st.Touch(state.DomainData)
 		}
 		if ts != nil {
 			ts.loadedFullOut(itemID).Set(true)
 		}
 	})
+}
+
+// A very long output shows its start and its end, where the result is.
+const (
+	fullOutputStart = 32 << 10
+	fullOutputEnd   = 96 << 10
+)
+
+// readFullToolOutput reads all that a command has printed, which the hub gives
+// a part at a time.
+func readFullToolOutput(ctx context.Context, backend state.Backend, threadID, itemID string) (string, error) {
+	var start, end strings.Builder
+	left := 0 // bytes between the two
+	for offset := int64(0); ; {
+		var res protocol.ThreadReadToolOutputResult
+		if err := backend.Call(ctx, protocol.MethodThreadReadToolOutput, protocol.ThreadReadToolOutputParams{
+			ThreadID: threadID, ItemID: itemID, Offset: offset,
+		}, &res); err != nil {
+			return "", err
+		}
+		part := res.Content
+		if room := fullOutputStart - start.Len(); left == 0 && end.Len() == 0 && room > 0 {
+			n := min(room, len(part))
+			start.WriteString(part[:n])
+			part = part[n:]
+		}
+		end.WriteString(part)
+		if over := end.Len() - fullOutputEnd; over > fullOutputEnd || res.EOF && over > 0 {
+			tail := end.String()[over:]
+			end.Reset()
+			end.WriteString(tail)
+			left += over
+		}
+		if res.EOF || res.NextOffset <= offset {
+			break
+		}
+		offset = res.NextOffset
+	}
+	if left == 0 {
+		return start.String() + end.String(), nil
+	}
+	return strings.ToValidUTF8(fmt.Sprintf("%s\n\n… %d KB left out …\n\n%s", start.String(), (left+1023)/1024, end.String()), ""), nil
 }
 
 func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p theme.Palette) (string, mygostyle.Color) {

@@ -1,0 +1,144 @@
+package state
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+func textEvent(offset int, delta string) protocol.RealtimeEvent {
+	return protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, ThreadID: "t", RunID: "r",
+		Text: &protocol.TextDelta{MessageID: "m", Delta: delta, Offset: &offset}}}
+}
+
+func listOf(text string) protocol.MessageListResult {
+	return protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "t", RunID: "r", Role: protocol.RoleAssistant, Status: "streaming", Text: text, CreatedAt: time.Unix(1, 0)}}}
+}
+
+func TestStreamedTextIsWholeAndOnce(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	text := func() string { return s.ActiveMessages["t"][0].Text }
+
+	// The list is ahead of the events.
+	s.ApplyRealtimeEvent(textEvent(0, "The "))
+	s.ApplyMessageList("t", listOf("The quick brown"))
+	s.ApplyRealtimeEvent(textEvent(4, "quick "))
+	s.ApplyRealtimeEvent(textEvent(10, "brown fox"))
+	if text() != "The quick brown fox" {
+		t.Fatalf("text %q", text())
+	}
+
+	// The link breaks: " jumps" (19 to 25) never comes.
+	gaps := s.TextGaps("t")
+	s.ApplyRealtimeEvent(textEvent(25, " over"))
+	s.ApplyRealtimeEvent(textEvent(30, " it"))
+	if text() != "The quick brown fox" || s.TextGaps("t") != gaps+1 {
+		t.Fatalf("text with a hole %q, %d gaps told", text(), s.TextGaps("t")-gaps)
+	}
+	s.ApplyMessageList("t", listOf("The quick brown fox jumps o"))
+	if text() != "The quick brown fox jumps over it" {
+		t.Fatalf("after the list %q", text())
+	}
+}
+
+func TestTabsGoWhereTheyShould(t *testing.T) {
+	s := NewAppState(nil)
+	for _, id := range []string{"a", "b"} {
+		s.UpsertThread(protocol.Thread{ID: id, Title: id})
+	}
+	order := func() string {
+		var out []string
+		for _, tab := range s.Tabs {
+			out = append(out, tab.Route.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	first := s.ActiveTab().ID // New thread
+	one := s.NewTab(Route{Kind: RouteThread, ID: "a"}).ID
+	two := s.NewTab(Route{Kind: RouteThread, ID: "b"}).ID
+	if s.MoveTab(one, two); order() != ",b,a" {
+		t.Fatalf("dropped on its right neighbour: %q", order())
+	}
+	if s.MoveTab(one, two); order() != ",a,b" {
+		t.Fatalf("dropped on its left neighbour: %q", order())
+	}
+
+	// A deleted thread is in no tab and no history.
+	s.SelectTab(one)
+	s.Navigate(Route{Kind: RouteThread, ID: "b"})
+	s.Navigate(Route{Kind: RouteThread, ID: "a"})
+	s.SelectTab(two)
+	s.RemoveThread("b")
+	if s.ActiveTabID != first || len(s.Tabs) != 2 {
+		t.Fatalf("the deleted thread keeps a tab: %+v", s.Tabs)
+	}
+	for _, tab := range s.Tabs {
+		for _, r := range tab.History {
+			if r.ID == "b" {
+				t.Fatalf("Back leads to the deleted thread: %+v", tab.History)
+			}
+		}
+		if tab.HistoryIdx < 0 || tab.HistoryIdx >= len(tab.History) || tab.History[tab.HistoryIdx].Key() != tab.Route.Key() {
+			t.Fatalf("history and place differ: %+v", tab)
+		}
+	}
+
+	// Going to the New thread tab that is open tells the views.
+	s.SelectTab(one)
+	before := s.Track(DomainNav)
+	s.NewTab(Route{Kind: RouteNew})
+	if s.Track(DomainNav) == before {
+		t.Fatal("no view hears of the tab")
+	}
+}
+
+func TestAutopilotsFlagStaysWithoutARequest(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusIdle, NeedsAttention: true})
+	s.ApplyMessageList("t", protocol.MessageListResult{})
+	if th, _ := s.FindThread("t"); !th.NeedsAttention {
+		t.Fatal("opening the thread took it from Needs you")
+	}
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWaiting, NeedsAttention: true})
+	s.ApplyMessageList("t", protocol.MessageListResult{})
+	if th, _ := s.FindThread("t"); th.NeedsAttention {
+		t.Fatal("a thread whose question is answered still needs you")
+	}
+}
+
+func TestGitChangeOfAnotherMachine(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "here", WorktreePath: "/w", Branch: "main"})
+	s.UpsertThread(protocol.Thread{ID: "there", HostID: "vps", WorktreePath: "/w", Branch: "main"})
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaGitChange, HostID: "vps",
+		GitChange: &protocol.GitChangeDelta{WorktreePath: "/w", Branch: "fix"}}})
+	here, _ := s.FindThread("here")
+	there, _ := s.FindThread("there")
+	if here.Branch != "main" || there.Branch != "fix" {
+		t.Fatalf("here %s, there %s", here.Branch, there.Branch)
+	}
+}
+
+func TestOldCommandOutputIsForgotten(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	s.UpsertThread(protocol.Thread{ID: "idle"})
+	put := func(threadID, item string) {
+		s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, ThreadID: threadID,
+			CommandOutput: &protocol.CommandOutputDelta{ItemID: item, Chunk: "x"}}})
+	}
+	put("busy", "first")
+	for i := range 500 {
+		put("idle", fmt.Sprint(i))
+	}
+	if n := len(s.CommandOutputs); n > maxCommandOutputs {
+		t.Fatalf("the output of %d commands is kept", n)
+	}
+	if s.CommandOutputs["first"] == "" || s.CommandOutputs["499"] == "" || s.CommandOutputs["0"] != "" {
+		t.Fatal("kept the wrong ones")
+	}
+}

@@ -176,6 +176,8 @@ func (s *AppState) ResetForHubSwitch() {
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
 	s.DismissedPromptSuggestions = make(map[string]string)
 	s.CommandOutputs = make(map[string]string)
+	s.commandOrder = nil
+	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)
 	s.VisualArtifacts = make(map[string]protocol.VisualArtifact)
 	s.VisualSidePaneIDs = make(map[string]string)

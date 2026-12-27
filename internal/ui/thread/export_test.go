@@ -1,6 +1,11 @@
 package thread
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"glitched-nova/internal/ui/state"
+)
 
 // SetSentThumbRetryAfter overrides the failed-preview retry delay for a test.
 func SetSentThumbRetryAfter(d time.Duration) (restore func()) {
@@ -29,4 +34,15 @@ func CountBrowserToggleBuilds() (builds *int, restore func()) {
 	n := 0
 	onBrowserToggleBuilt = func() { n++ }
 	return &n, func() { onBrowserToggleBuilt = nil }
+}
+
+// SetHistoryRetryPauseForTest shortens the wait between attempts to load a chat.
+func SetHistoryRetryPauseForTest(d time.Duration) (restore func()) {
+	prev := historyRetryPause
+	historyRetryPause = d
+	return func() { historyRetryPause = prev }
+}
+
+func ReadFullToolOutputForTest(b state.Backend, threadID, itemID string) (string, error) {
+	return readFullToolOutput(context.Background(), b, threadID, itemID)
 }
