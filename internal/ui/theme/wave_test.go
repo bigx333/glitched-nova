@@ -94,3 +94,29 @@ func TestWaveContinuesPastIdle(t *testing.T) {
 		t.Fatal("wave stopped animating while idle instead of continuing")
 	}
 }
+
+// Behind another app the ribbon asks for no frames, and goes on from where it
+// stood (225).
+func TestWaveRestsBehindAnotherApp(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ApplyTheme(true, s.Color{})
+		Wave("wave", nil, nil).Style(s.Width(s.Fill), s.Height(s.Fill))
+	}, 320, 110)
+	moves := func() bool {
+		tt.Advance(100 * time.Millisecond)
+		before := string(tt.Image().Pix)
+		tt.Advance(500 * time.Millisecond)
+		return string(tt.Image().Pix) != before
+	}
+	if !moves() {
+		t.Fatal("the ribbon doesn't move in front")
+	}
+	tt.SetWindowActive(false)
+	if moves() {
+		t.Fatal("the ribbon moves behind another app")
+	}
+	tt.SetWindowActive(true)
+	if !moves() {
+		t.Fatal("the ribbon doesn't go on")
+	}
+}

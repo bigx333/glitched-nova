@@ -250,6 +250,9 @@ func TestCLIBrowserMCPSubcommand(t *testing.T) {
 	// Verify browser-mcp stdio server initializes, lists all 9 browser_* tools,
 	// and bridges calls over the local browser.sock + browser.token.
 	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "ipc-token"), []byte("full-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ln, err := browsermcp.Listen(dataDir)
 	if err != nil {
 		t.Fatalf("browsermcp.Listen: %v", err)
@@ -336,11 +339,11 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 
 	// 1. Verify parseGUILaunchArgs handles --hub flags and NOVA_HUB_URL env.
 	t.Setenv(envHubURL, "https://env-vps.tailnet:3773")
-	envCfg := parseGUILaunchArgs(nil)
+	envCfg, _ := parseGUILaunchArgs(nil)
 	if envCfg.hubURL != "https://env-vps.tailnet:3773" || envCfg.hubOverride() == nil {
 		t.Fatalf("expected NOVA_HUB_URL to populate guiLaunchConfig, got %+v", envCfg)
 	}
-	flagCfg := parseGUILaunchArgs([]string{
+	flagCfg, err := parseGUILaunchArgs([]string{
 		"--data-dir", "/tmp/x",
 		"--hub", "https://flag-vps.tailnet:3773",
 		"--hub-pair=NOVA-ABCD-EFGH",
@@ -348,7 +351,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		"--hub-token-file=/tmp/tok",
 		"--hub-token-header=X-Nova-Token",
 	})
-	if flagCfg.hubURL != "https://flag-vps.tailnet:3773" ||
+	if err != nil || flagCfg.hubURL != "https://flag-vps.tailnet:3773" ||
 		flagCfg.hubPair != "NOVA-ABCD-EFGH" ||
 		flagCfg.hubTokenEnv != "MY_TOK" ||
 		flagCfg.hubTokenFile != "/tmp/tok" ||
@@ -448,6 +451,16 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 	}
 	if added.ID == "" || added.Name != "prod-vps" || added.Kind != client.HubKindRemote || !added.Active || added.HostID != pc.HostID {
 		t.Fatalf("unexpected added hub item: %+v", added)
+	}
+
+	// Adding the active hub again, with another token, reports it as active.
+	t.Setenv("CLI_HUB_TOKEN", remoteSecret)
+	stdout.Reset()
+	if _, err := dispatchCLI([]string{"hub", "add", "--data-dir", cliDataDir, "--address", vpsSrv.URL(), "--token-env", "CLI_HUB_TOKEN", "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub add again: %v", err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &added); err != nil || !added.Active {
+		t.Fatalf("the active hub, added again: %s (%v)", stdout.String(), err)
 	}
 
 	// Verify hubs.json never stores any plaintext token.
@@ -551,5 +564,26 @@ func TestDesktopHubSecretStoreUses0600File(t *testing.T) {
 	}
 	if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("expected 0600 permissions on hub-secrets.json, got %04o", perm)
+	}
+}
+
+func TestCLIHubNamesWithSpacesNeedQuotes(t *testing.T) {
+	dir := t.TempDir()
+	store, _, err := openCLIHubStore(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	my, err := store.Save(client.HubProfile{Name: "My", Kind: client.HubKindRemote, Address: "https://my.example"}, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"remove", "use"} {
+		var out, errOut bytes.Buffer
+		if _, err := dispatchCLI([]string{"hub", sub, "--data-dir", dir, "My", "server"}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "quote") {
+			t.Errorf("hub %s My server: %v", sub, err)
+		}
+	}
+	if _, ok, err := store.Resolve(my.ID); err != nil || !ok {
+		t.Errorf("the hub is gone: %v", err)
 	}
 }

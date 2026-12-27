@@ -12,6 +12,7 @@ import (
 // message.list reports a steer the agent has not taken as steerPending, and
 // message.interruptSteer delivers it as the next turn.
 func TestServer_PendingSteerListedAndInterruptedNow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	noAck := false
 	mock := provider.NewMockAdapter(provider.MockTurnScript{

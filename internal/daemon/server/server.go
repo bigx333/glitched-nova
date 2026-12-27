@@ -166,6 +166,7 @@ type Server struct {
 	git           *git.Runner
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
+	reverts *git.Reverter
 	pulls         *git.PullsClient
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
@@ -236,6 +237,7 @@ type Server struct {
 
 	// Last import scan candidates cached for import.run lookups.
 	importMu         sync.Mutex
+	importRunMu sync.Mutex // one import at a time
 	importCandidates map[string]protocol.ImportCandidate
 
 	// Serializes visual artifact versioning, atomic disk writes, and DB commits.
@@ -345,6 +347,14 @@ func New(cfg Config) (*Server, error) {
 	if gitRunner == nil {
 		gitRunner = git.NewRunner()
 	}
+	gitRunner.SetPerson(func() git.Person {
+		prefs, err := st.GetPreferences(context.Background())
+		if err != nil {
+			return git.Person{}
+		}
+		return git.Person{Name: prefs.UserName, Email: prefs.UserEmail}
+	})
+
 	snapMgr := cfg.Snapshots
 	if snapMgr == nil {
 		snapMgr = git.NewSnapshotManager(gitRunner, cfg.DataDir)
@@ -457,6 +467,15 @@ func New(cfg Config) (*Server, error) {
 		git:                      gitRunner,
 		snapshots:                snapMgr,
 		worktrees:                wtMgr,
+		reverts: git.NewReverter(gitRunner, func(ctx context.Context, root, rel string, content []byte, expected string) error {
+			var err error
+			if expected == "" {
+				_, err = fsSvc.CreateFile(ctx, root, rel, string(content))
+			} else {
+				_, err = fsSvc.WriteFile(ctx, root, rel, string(content), expected)
+			}
+			return err
+		}),
 		pulls:                    pullsClient,
 		fs:                       fsSvc,
 		watchHub:                 watchHub,
@@ -662,6 +681,18 @@ func (s *Server) Start(ctx context.Context) error {
 	var pair lifecycle.TokenPair
 	if s.cfg.Tokens != nil {
 		pair = *s.cfg.Tokens
+		// Stored for local clients only now that the lock is held: a second
+		// daemon must not replace the tokens of the one that runs.
+		if !s.cfg.SkipWriteFiles {
+			if err := lifecycle.WriteTokens(s.cfg.DataDir, pair); err != nil {
+				if s.lock != nil {
+					_ = s.lock.Unlock()
+					s.lock = nil
+				}
+				s.mu.Unlock()
+				return fmt.Errorf("write tokens: %w", err)
+			}
+		}
 	} else if s.cfg.SkipWriteFiles {
 		full, err := lifecycle.GenerateToken()
 		if err != nil {
@@ -729,6 +760,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 	mux.HandleFunc("GET "+accountpool.RelayPath, s.handlePoolRelay)
+	mux.HandleFunc("GET /api/ports/{port}", s.handlePortCarry)
+	mux.HandleFunc("GET /api/ports/{port}/{host...}", s.handlePortCarry)
 
 	s.httpServer = &http.Server{
 		Handler:           mux,
@@ -806,6 +839,11 @@ func (s *Server) Start(ctx context.Context) error {
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
+			s.worktrees.SetBranchPrefix(prefs.BranchPref)
+			s.worktrees.SetFolder(prefs.WorktreeFolder)
+			if stored, err := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{HostID: string(protocol.HostKindLocal), IncludeArchived: true}); err == nil {
+				s.worktrees.Adopt(ctx, stored)
+			}
 		}
 	}
 	s.engine.StartEffectWorkers(context.Background())
@@ -1563,6 +1601,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(DefaultReadLimit)
 
 	wc := newWSConn(s, conn, scope)
+	if scope == protocol.ScopeAgent {
+		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
+	}
 	if srv, ok := r.Context().Value(tsCompanionCtxKey{}).(*http.Server); ok {
 		wc.companionSrv = srv
 	}
@@ -1874,6 +1915,7 @@ type wsConn struct {
 	server       *Server
 	conn         *websocket.Conn
 	scope        protocol.Scope
+	agentThread  string // The thread an agent proved to work for, or "".
 	companionSrv *http.Server
 
 	ctx    context.Context
@@ -2027,7 +2069,7 @@ func (c *wsConn) unary(req protocol.Request) func() {
 	if detached {
 		base = c.server.bgCtx
 	}
-	reqCtx, cancel := context.WithCancel(withRPCScope(base, c.scope))
+	reqCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(base, c.scope), c.agentThread))
 	c.streamsMu.Lock()
 	c.streams[req.ID] = &activeStream{cancel: cancel, detached: detached}
 	c.streamsMu.Unlock()
@@ -2044,7 +2086,14 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
-	res, err := c.server.dispatchRPC(reqCtx, req)
+	var res any
+	var err error
+	if c.scope != protocol.ScopeFull {
+		req, err = c.server.holdAgentRPC(reqCtx, req)
+	}
+	if err == nil {
+		res, err = c.server.dispatchRPC(reqCtx, req)
+	}
 	if err != nil {
 		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
 		return
@@ -2062,7 +2111,7 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 type onSubscribedContextKey struct{}
 
 func (c *wsConn) startStream(req protocol.Request) {
-	streamCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
+	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
 	var win *outputWindow
 	if req.Method == protocol.MethodTerminalAttach {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)

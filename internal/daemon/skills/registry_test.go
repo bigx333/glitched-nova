@@ -405,3 +405,117 @@ func TestRegistryInstallFromGlitchedNovaRepoPath(t *testing.T) {
 		t.Fatalf("installed skill name = %q, want custom-skill", res.Skill.Name)
 	}
 }
+
+func TestSkillsKeepWhatTheUserDid(t *testing.T) {
+	ctx := context.Background()
+	reposRoot, workDir, _ := setupTestSkillRepo(t)
+	root := t.TempDir()
+	reg := NewRegistry(t.TempDir())
+	reg.GitCloneBase = reposRoot
+	target, lock := filepath.Join(root, "skills"), filepath.Join(root, "skills-lock.json")
+	opts := InstallOptions{Source: "acme/agent-skills", SkillID: "test-skill", TargetRoot: target, LockPath: lock}
+	file := filepath.Join(target, "test-skill", "SKILL.md")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One the user wrote under the same name.
+	write(file, "mine")
+	if _, err := reg.Install(ctx, opts); err == nil {
+		t.Error("installing replaced a skill of the user's")
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != "mine" {
+		t.Errorf("the user's skill has %q", raw)
+	}
+	if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Install(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Install(ctx, opts); err != nil {
+		t.Errorf("installing the same skill again: %v", err)
+	}
+
+	write(filepath.Join(workDir, "skills", "test-skill", "SKILL.md"), "---\nname: test-skill\ndescription: v2\n---\nv2\n")
+	runGitTest(t, workDir, "commit", "-am", "v2")
+	runGitTest(t, workDir, "push", "origin", "main")
+
+	// Changed here: kept, and said.
+	original, _ := os.ReadFile(file)
+	write(file, string(original)+"my own line\n")
+	res, err := reg.Update(ctx, lock, target, nil)
+	if err != nil || len(res.Updated) != 0 || len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "changed here") {
+		t.Errorf("updating a changed skill: %+v, %v", res, err)
+	}
+	if raw, _ := os.ReadFile(file); !strings.Contains(string(raw), "my own line") {
+		t.Error("the user's change is gone")
+	}
+	// Deleted: stays so, unless it is asked for by name.
+	if err := os.RemoveAll(filepath.Dir(file)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = reg.Update(ctx, lock, target, nil); err != nil || len(res.Updated) != 0 {
+		t.Errorf("updating brought back a deleted skill: %+v, %v", res, err)
+	}
+	if res, err = reg.Update(ctx, lock, target, []string{"test-skill"}); err != nil || len(res.Updated) != 1 {
+		t.Errorf("updating by name: %+v, %v", res, err)
+	}
+}
+
+// An update finds the skill where it was in the repository, and puts it in
+// the folder it has here (75).
+func TestUpdateGoesByWhereTheSkillWas(t *testing.T) {
+	ctx := context.Background()
+	reposRoot, workDir, _ := setupTestSkillRepo(t)
+	reg := NewRegistry(t.TempDir())
+	reg.GitCloneBase = reposRoot
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := func(message string) {
+		t.Helper()
+		runGitTest(t, workDir, "add", "-A")
+		runGitTest(t, workDir, "commit", "-m", message)
+		runGitTest(t, workDir, "push", "origin", "main")
+	}
+	// The skill's folder is a link, and the repository is itself one skill
+	// with a name that makes no folder.
+	write(filepath.Join(workDir, "shared", "real-place", "SKILL.md"), "---\nname: linked\ndescription: v1\n---\n")
+	if err := os.Symlink(filepath.Join("..", "shared", "real-place"), filepath.Join(workDir, "skills", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(workDir, "SKILL.md"), "---\nname: Whole Thing!\ndescription: v1\n---\n")
+	push("two more")
+	for _, skill := range []string{"linked", ""} {
+		root := t.TempDir()
+		target, lock := filepath.Join(root, "skills"), filepath.Join(root, "skills-lock.json")
+		if _, err := reg.Install(ctx, InstallOptions{Source: "acme/agent-skills", SkillID: skill, TargetRoot: target, LockPath: lock}); err != nil {
+			t.Fatalf("install %q: %v", skill, err)
+		}
+		before, _ := os.ReadDir(target)
+		write(filepath.Join(workDir, "shared", "real-place", "SKILL.md"), "---\nname: linked\ndescription: v2 "+skill+"\n---\n")
+		write(filepath.Join(workDir, "SKILL.md"), "---\nname: Whole Thing!\ndescription: v2 "+skill+"\n---\n")
+		push("changed " + skill)
+		res, err := reg.Update(ctx, lock, target, nil)
+		after, _ := os.ReadDir(target)
+		if err != nil || len(res.Updated) != 1 || len(res.Errors) != 0 || len(after) != 1 || after[0].Name() != before[0].Name() {
+			t.Fatalf("update %q: %+v %v, folders %v then %v", skill, res, err, before, after)
+		}
+		if raw, _ := os.ReadFile(filepath.Join(target, after[0].Name(), "SKILL.md")); !strings.Contains(string(raw), "v2") {
+			t.Fatalf("%q isn't updated: %s", skill, raw)
+		}
+	}
+}

@@ -7,6 +7,7 @@ package sysweb
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strings"
 
@@ -15,10 +16,12 @@ import (
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/browse"
+	"glitched-nova/internal/pagepic"
 	"glitched-nova/internal/webtarget"
 )
 
-// Background fills a page until it paints: the app's dark surface.
+// Background fills a page until it paints: the app's dark surface. A page
+// that sets no ground of its own gets one then (giveGround).
 const Background = "#0c0c0e"
 
 // page is a page in a web view.
@@ -52,6 +55,10 @@ func (p page) Close() {
 // hidden. A web view never placed has no size: WKWebView snapshots it to
 // no image, which is browse.ErrNotLaidOut.
 func (p page) CapturePage(ctx context.Context) ([]byte, error) {
+	return pagepic.Take(ctx, p.captureOnce, func(err error) bool { return p.view.IsDestroyed() || errors.Is(err, browse.ErrNotLaidOut) })
+}
+
+func (p page) captureOnce(ctx context.Context) ([]byte, error) {
 	type res struct {
 		png []byte
 		err error
@@ -175,7 +182,10 @@ func open(win *mygo.Window, url string, ev browse.Events) (browse.Page, error) {
 		}
 	}
 	p.OnWillNavigate(func(*mygo.NavigateEvent) { on(ev.Changed) })
+	ground := func() { go giveGround(p.EvalContext, v.SetBackgroundColor) }
+	p.OnDOMReady(ground)
 	p.OnDidFinishLoad(func() {
+		ground()
 		on(func() {
 			syncSPAURL()
 			if ev.Changed != nil {

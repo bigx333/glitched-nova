@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
@@ -103,7 +104,8 @@ func readAttachmentFile(path string) ([]byte, error) {
 // even has a GIF header Go accepts.
 func fileContentFromBytes(name string, raw []byte) protocol.FileContent {
 	sniffed, _, _ := mime.ParseMediaType(http.DetectContentType(raw))
-	if isImagePath(name) || isLikelyBinary(raw) ||
+	// What isn't UTF-8 would be spoiled by saving it as text.
+	if isImagePath(name) || isLikelyBinary(raw) || !utf8.Valid(raw) ||
 		strings.HasPrefix(sniffed, "application/") ||
 		(strings.HasPrefix(sniffed, "image/") && hasControlBytes(raw) && isDecodableImage(raw)) {
 		return protocol.FileContent{

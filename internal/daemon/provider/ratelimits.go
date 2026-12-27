@@ -130,10 +130,16 @@ func (s *RateLimitStore) OnChange(fn func(protocol.ProviderRateLimits)) {
 
 // Get returns the latest snapshot for providerID.
 func (s *RateLimitStore) Get(providerID string) (protocol.ProviderRateLimits, bool) {
+	return s.GetAsOf(providerID, s.now())
+}
+
+// GetAsOf returns providerID's limits as they were at a time in the past, with
+// the windows that have reset since.
+func (s *RateLimitStore) GetAsOf(providerID string, at time.Time) (protocol.ProviderRateLimits, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rl, ok := s.byID[providerID]
-	return expireWindows(cloneRateLimits(rl), s.now()), ok
+	return expireWindows(cloneRateLimits(rl), at), ok
 }
 
 // LastRejectedAt is when providerID last reported a rejected window (zero if

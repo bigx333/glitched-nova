@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -19,6 +20,8 @@ type ProjectPullsSync struct {
 	Failures  int       // consecutive transient failures
 	RetryAt   time.Time // no fetch before this after a failure
 	Stopped   bool      // a permanent RPC error: no fetch until a hub switch
+	Stale     bool      // the hub told of a change since the last fetch
+	Err       error     // why the last fetch failed, or nil
 }
 
 // ProjectPullsSync returns projectID's poll state, creating it on first use.
@@ -33,6 +36,77 @@ func (s *AppState) ProjectPullsSync(projectID string) *ProjectPullsSync {
 		s.projectPulls[projectID] = p
 	}
 	return p
+}
+
+// PullsStoppedMinAge is how long a project whose pull requests can't be read
+// at all is left alone.
+const PullsStoppedMinAge = time.Minute
+
+// PullsRetryDelay is 5s doubling per consecutive failure, capped at 2m.
+func PullsRetryDelay(failures int) time.Duration {
+	d := 5 * time.Second
+	for i := 1; i < failures && d < 2*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 2*time.Minute)
+}
+
+// IsPermanentPullsError reports a pr.list failure retrying cannot fix: a
+// permanent RPC error, or the hub's non-retryable unavailable for gh missing,
+// signed out or without a GitHub repository. Other gh failures arrive as
+// git_error and are retried.
+func IsPermanentPullsError(err error) bool {
+	var rpcErr *protocol.RPCError
+	return IsPermanentRPCError(err) ||
+		errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable && !rpcErr.Retryable
+}
+
+// StartPullsSync begins a pr.list of projectID. finish takes the answer, with
+// the UI clock's time as it lands, and reports false for one that came after
+// a hub switch: it belongs to the old hub.
+func (s *AppState) StartPullsSync(projectID string) (finish func(now time.Time, res protocol.PRListResult, err error) bool) {
+	ps := s.ProjectPullsSync(projectID)
+	ps.Loading, ps.Stale = true, false
+	gen, created := s.PullsGen(), s.PullsCreated()
+	return func(now time.Time, res protocol.PRListResult, err error) bool {
+		if gen != s.PullsGen() {
+			return false
+		}
+		ps.Loading, ps.Err = false, err
+		switch {
+		case IsPermanentPullsError(err):
+			ps.Failures = 0
+			ps.Stopped = true
+			ps.RetryAt = now.Add(PullsStoppedMinAge)
+		case err != nil:
+			ps.Failures++
+			ps.RetryAt = now.Add(PullsRetryDelay(ps.Failures))
+		case created != s.PullsCreated():
+			// A PR created meanwhile may be missing from this list: merge
+			// to keep it, and leave FetchedAt at the last full list so the
+			// next due poll replaces.
+			ps.Failures = 0
+			s.MergePulls(res.Pulls)
+		default:
+			ps.Failures = 0
+			ps.FetchedAt = now
+			s.ReplaceRepoPulls(projectID, res.Pulls)
+		}
+		s.Touch(DomainData)
+		return true
+	}
+}
+
+// pullsChanged has the lists read again that a pull request of threadID is
+// in: its project's, or all when that isn't known.
+func (s *AppState) pullsChanged(threadID string) {
+	if th, ok := s.FindThread(threadID); ok && th.ProjectID != "" {
+		s.ProjectPullsSync(th.ProjectID).Stale = true
+		return
+	}
+	for _, p := range s.projectPulls {
+		p.Stale = true
+	}
 }
 
 // AddCreatedPull records a PR this client just created. A pr.list started
@@ -142,6 +216,7 @@ type AutopilotState struct {
 	Busy    bool
 	Loaded  bool
 	loading bool
+	retryAt time.Time // no read before this after a failed one
 }
 
 func (s *AppState) PRAutopilot(id string) *AutopilotState {
@@ -158,7 +233,7 @@ func (s *AppState) PRAutopilot(id string) *AutopilotState {
 
 // LoadPRAutopilot runs after mounting, outside the rendering binding.
 func (s *AppState) LoadPRAutopilot(id string, ap *AutopilotState) {
-	if s.prAutopilots[id] == ap && !ap.Loaded && !ap.loading {
+	if s.prAutopilots[id] == ap && !ap.Loaded && !ap.loading && !time.Now().Before(ap.retryAt) {
 		ap.loading = true
 		s.refreshPRAutopilot(id, ap)
 	}
@@ -174,6 +249,17 @@ func (s *AppState) ConfigurePRAutopilot(params protocol.PRAutopilotSetParams) {
 
 func (s *AppState) RecheckPRAutopilot(id string) {
 	s.callPRAutopilot(id, s.PRAutopilot(id), protocol.MethodPRAutopilotTrigger, protocol.PRAutopilotParams{ThreadID: id})
+}
+
+// autopilotRetryAfter is the wait before a failed read is tried again.
+const autopilotRetryAfter = 5 * time.Second
+
+// after runs fn on the UI thread in d. Without a window nothing waits.
+func (s *AppState) after(d time.Duration, fn func()) {
+	if s.Window() == nil {
+		return
+	}
+	time.AfterFunc(d, func() { s.Dispatch(fn) })
 }
 
 func (s *AppState) callPRAutopilot(id string, ap *AutopilotState, method string, params any) {
@@ -202,7 +288,20 @@ func (s *AppState) callPRAutopilot(id string, ap *AutopilotState, method string,
 		if err != nil && !read {
 			s.PushToast(ToastError, "PR Autopilot", err.Error())
 		}
-		ap.Loaded, ap.loading = true, false
+		if read {
+			ap.loading = false
+		}
+		if err == nil || IsPermanentRPCError(err) {
+			ap.Loaded = true
+		} else if read && !ap.Loaded {
+			// What couldn't be read isn't off. It is read again soon.
+			ap.retryAt = time.Now().Add(autopilotRetryAfter)
+			s.after(autopilotRetryAfter, func() {
+				if s.prAutopilots[id] == ap {
+					s.LoadPRAutopilot(id, ap)
+				}
+			})
+		}
 		s.Touch(DomainData)
 	})
 }

@@ -16,12 +16,14 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -472,6 +474,37 @@ func (f *FS) ReadFile(ctx context.Context, rootPath, relPath string, maxBytes in
 	return res, nil
 }
 
+// CreateFile writes a new file, and fails with store.ErrAlreadyExists if there is one.
+func (f *FS) CreateFile(ctx context.Context, rootPath, relPath, content string) (protocol.FSWriteResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return protocol.FSWriteResult{}, ctx.Err()
+	}
+	abs, err := f.ResolvePath(rootPath, relPath, true)
+	if err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	file, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return protocol.FSWriteResult{}, fmt.Errorf("%w: %s", store.ErrAlreadyExists, relPath)
+	}
+	if err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	_, err = file.WriteString(content)
+	if cerr := file.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(abs)
+		return protocol.FSWriteResult{}, err
+	}
+	sum := sha256.Sum256([]byte(content))
+	return protocol.FSWriteResult{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}, nil
+}
+
 // WriteFile writes UTF-8 content to rootPath/relPath atomically, optionally
 // enforcing an optimistic concurrency SHA-256 check (`expectedSHA` / `baseSha`).
 func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expectedSHA string) (protocol.FSWriteResult, error) {
@@ -539,7 +572,7 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 			hasExistingOwnership = true
 		}
 	}
-	tmp, err := os.CreateTemp(parentDir, ".nova-write-*")
+	tmp, err := newReplacement(abs)
 	if err != nil {
 		return protocol.FSWriteResult{}, err
 	}
@@ -597,13 +630,28 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 	}, nil
 }
 
+// resolveEntry is ResolvePath for deleting or moving relPath: a link at its end
+// is the entry itself, not what it leads to.
+func (f *FS) resolveEntry(canonRoot, relPath string) (string, error) {
+	resolved, err := f.ResolvePath(canonRoot, relPath, false)
+	if err != nil || resolved == canonRoot {
+		return resolved, err
+	}
+	rel := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	parent, err := f.ResolvePath(canonRoot, path.Dir(rel), false)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, path.Base(rel)), nil
+}
+
 // DeleteFile removes a file or directory inside rootPath (refusing to delete root itself).
 func (f *FS) DeleteFile(ctx context.Context, rootPath, relPath string) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	canonRoot := canonicalEval(rootPath)
-	abs, err := f.ResolvePath(canonRoot, relPath, false)
+	abs, err := f.resolveEntry(canonRoot, relPath)
 	if err != nil {
 		return err
 	}
@@ -631,7 +679,7 @@ func (f *FS) Rename(ctx context.Context, rootPath, fromPath, toPath string) erro
 		return ctx.Err()
 	}
 	canonRoot := canonicalEval(rootPath)
-	src, err := f.ResolvePath(canonRoot, fromPath, false)
+	src, err := f.resolveEntry(canonRoot, fromPath)
 	if err != nil {
 		return err
 	}

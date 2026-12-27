@@ -3,8 +3,11 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -127,6 +130,13 @@ func (s *AppState) OpenVisualSidePane(threadID, visualID, rawURL, title string) 
 	if strings.HasPrefix(strings.ToLower(extURL), "novavisual://") {
 		extURL = ""
 	}
+	if strings.TrimSpace(visualID) != "" {
+		// Its page comes from the hub; the file is only for opening it elsewhere.
+		var err error
+		if extURL, err = s.placeVisualFile(threadID, extURL); err != nil {
+			extURL = ""
+		}
+	}
 
 	version := 1
 	uiState := ""
@@ -183,6 +193,11 @@ func (s *AppState) OpenVisualSidePane(threadID, visualID, rawURL, title string) 
 		targetURL = NormalizeVisualURL(rawURL)
 	}
 	if targetURL == "" {
+		return ""
+	}
+	targetURL, err := s.placeVisualFile(threadID, targetURL)
+	if err != nil {
+		s.PushToast(ToastError, "Visual not opened", err.Error())
 		return ""
 	}
 
@@ -296,6 +311,80 @@ func findVisualPreviewTab(n *TileNode, byTab map[string]string, visualID string)
 		}
 	}
 	return nil, nil
+}
+
+// placeVisualFile returns the address to open for a visual at rawURL. An agent
+// names the file of a visual, so with its links resolved it must be in the
+// folders for visuals, the thread's scratch folder or its workspace. Addresses
+// that aren't files stay as they are.
+func (s *AppState) placeVisualFile(threadID, rawURL string) (string, error) {
+	if !strings.HasPrefix(strings.ToLower(rawURL), "file:") {
+		return rawURL, nil
+	}
+	path := localPathFromVisualURL(rawURL)
+	th, ok := s.FindThread(threadID)
+	if !ok || th == nil {
+		th = &protocol.Thread{}
+	}
+	workspace, hostID := strings.TrimSpace(th.WorktreePath), strings.TrimSpace(th.HostID)
+	for _, pr := range s.Projects {
+		if pr.ID == th.ProjectID && th.ProjectID != "" {
+			workspace, hostID = firstNonEmptyString(workspace, pr.RootPath), firstNonEmptyString(hostID, pr.HostID)
+		}
+	}
+	if !s.IsLocalMacHost(hostID) {
+		return "", fmt.Errorf("%s is on another machine.", path)
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%q is not a file.", rawURL)
+	}
+	file, err := filepath.EvalSymlinks(filepath.Clean(path))
+	if err != nil {
+		return "", fmt.Errorf("%s doesn't exist.", path)
+	}
+	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a file.", path)
+	}
+	place := &url.URL{Scheme: "file", Path: filepath.ToSlash(file)}
+	dataDir := realFolder(s.LocalDataDir)
+	if dataDir != "" {
+		for _, dir := range []string{"visuals", "html-artifacts", filepath.Join("scratch", threadID)} {
+			if isInsideFolder(file, realFolder(filepath.Join(dataDir, dir))) {
+				return place.String(), nil
+			}
+		}
+	}
+	// A workspace around the data folder doesn't open that one's files.
+	work := realFolder(workspace)
+	if isInsideFolder(file, work) && (dataDir == "" || !isInsideFolder(file, dataDir) || isInsideFolder(work, dataDir)) {
+		return place.String(), nil
+	}
+	return "", fmt.Errorf("%s is outside the thread's folders.", path)
+}
+
+// realFolder is dir with its links resolved, or "" if it isn't a full path.
+func realFolder(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return filepath.Clean(dir)
+}
+
+// isInsideFolder compares paths with their links resolved. The file systems of
+// macOS and Windows ignore case.
+func isInsideFolder(path, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		path, dir = strings.ToLower(path), strings.ToLower(dir)
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func localPathFromVisualURL(raw string) string {

@@ -216,6 +216,8 @@ type TextDelta struct {
 	Index     int    `json:"index,omitempty"`
 	Delta     string `json:"delta"`
 	Done      bool   `json:"done,omitempty"`
+	// Offset is how many bytes of the message's text come before Delta.
+	Offset *int `json:"offset,omitempty"`
 }
 
 // ReasoningDelta streams incremental reasoning / thinking text.
@@ -224,6 +226,8 @@ type ReasoningDelta struct {
 	Index     int    `json:"index,omitempty"`
 	Delta     string `json:"delta"`
 	Done      bool   `json:"done,omitempty"`
+	// Offset is how many bytes of the message's text come before Delta.
+	Offset *int `json:"offset,omitempty"`
 }
 
 // ToolActivityDelta reports progress on a tool call, edit, or subagent item.

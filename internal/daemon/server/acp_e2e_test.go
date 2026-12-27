@@ -18,6 +18,7 @@ import (
 
 // TestHelperServerACPProcess emulates `agy acp --stdio` for end-to-end daemon server tests.
 func TestHelperServerACPProcess(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("NOVA_SERVER_ACP_HELPER") != "1" {
 		return
 	}
@@ -198,6 +199,7 @@ func TestHelperServerACPProcess(t *testing.T) {
 }
 
 func TestServer_AntigravityACPThreadMCPAndPermissionResolution(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 

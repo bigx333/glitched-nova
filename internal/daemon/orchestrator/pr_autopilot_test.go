@@ -451,6 +451,7 @@ if [ "$1" = "push" ]; then
  echo "$@" > "$NOVA_PUSH_RECORD"
  exit 0
 fi
+[ "$1" = "lfs" ] && exit 0
 exec git "$@"
 `), 0700); err != nil {
 		t.Fatal(err)

@@ -184,6 +184,11 @@ type ProviderRateLimitsResult struct {
 // Other limits (context, output tokens) do not match.
 var usageLimitErrorRE = regexp.MustCompile(`(?i)\b(usage[ _-]?limit|rate[ _-]?limit|hit your (?:[a-z]+ )?limit)`)
 
+// LimitResumeMaxWait is how far off a limit's reset may be for the hub to
+// resume a thread then: a week plus a day. What is further out is not a
+// session or weekly window. The UI promises no resume beyond it.
+const LimitResumeMaxWait = 8 * 24 * time.Hour
+
 // IsUsageLimitError reports whether a run error reads as a subscription
 // usage or rate limit. The hub's auto-resume and the UI's "will resume"
 // hint share it.

@@ -921,6 +921,9 @@ func (g PRGitPublisher) Publish(ctx context.Context, dir string, a protocol.PRAu
 	if err := g.rejectForbiddenPaths(ctx, dir, a.HeadSHA, sha); err != nil {
 		return false, err
 	}
+	if err = g.Runner.PushLFS(ctx, dir, sha); err != nil {
+		return false, err
+	}
 	_, err = g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "push", "--", "origin", sha+":refs/heads/"+a.HeadBranch)
 	return err == nil, err
 }

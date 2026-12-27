@@ -21,7 +21,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	creackpty "github.com/creack/pty"
@@ -56,7 +55,7 @@ const (
 var (
 	ErrSessionNotFound  = errors.New("pty: terminal session not found")
 	ErrSessionClosed    = errors.New("pty: terminal session is closed or exited")
-	ErrTooManyTerminals = errors.New("pty: maximum terminal session limit reached")
+	ErrTooManyTerminals = errors.New("too many shells are running: close a Shell tab or end one with exit first")
 	ErrInputTooLarge    = errors.New("pty: input exceeds 64 KiB limit")
 	ErrInvalidSize      = errors.New("pty: invalid terminal dimensions")
 )
@@ -230,6 +229,27 @@ func (m *Manager) reapExpired(now time.Time) {
 	}
 }
 
+// dropEndedLocked makes room for one more shell, if there is none, by forgetting
+// the one that ended first.
+func (m *Manager) dropEndedLocked() *session {
+	if len(m.sessions) < m.maxTerminals {
+		return nil
+	}
+	var first *session
+	var at time.Time
+	for _, s := range m.sessions {
+		s.mu.Lock()
+		if !s.running && s.exitedAt != nil && (first == nil || s.exitedAt.Before(at)) {
+			first, at = s, *s.exitedAt
+		}
+		s.mu.Unlock()
+	}
+	if first != nil {
+		delete(m.sessions, first.id)
+	}
+	return first
+}
+
 // Create spawns a new PTY shell session.
 func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.TerminalSession, error) {
 	if ctx != nil && ctx.Err() != nil {
@@ -268,11 +288,15 @@ func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.Ter
 		m.mu.Unlock()
 		return protocol.TerminalSession{}, fmt.Errorf("pty: session %q already exists", id)
 	}
-	if len(m.sessions) >= m.maxTerminals {
-		m.mu.Unlock()
+	ended := m.dropEndedLocked()
+	full := len(m.sessions) >= m.maxTerminals
+	m.mu.Unlock()
+	if ended != nil {
+		ended.cleanupFinal()
+	}
+	if full {
 		return protocol.TerminalSession{}, ErrTooManyTerminals
 	}
-	m.mu.Unlock()
 
 	cmd := exec.Command(shell, args...)
 	cmd.Dir = cwd
@@ -329,7 +353,7 @@ func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.Ter
 	if m.closed || len(m.sessions) >= m.maxTerminals {
 		closed := m.closed
 		m.mu.Unlock()
-		_ = terminateProcessGroup(cmd.Process.Pid)
+		_ = terminateSession(cmd.Process.Pid)
 		_ = ptmx.Close()
 		_ = cmd.Wait()
 		if mirror != nil {
@@ -365,6 +389,7 @@ func (m *Manager) List(threadID string) []protocol.TerminalSession {
 	for _, s := range sessions {
 		out = append(out, s.snapshot())
 	}
+	nameForeground(out)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
 			return out[i].ID < out[j].ID
@@ -570,6 +595,8 @@ type viewerState struct {
 
 type session struct {
 	mu       sync.Mutex
+	// earlySizes are the sizes told by clients whose stream isn't attached yet.
+	earlySizes map[string][2]int
 	id       string
 	threadID string
 	title    string
@@ -648,7 +675,10 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	if cols > 0 && rows > 0 && cols <= maxCols && rows <= maxRows {
 		vs.cols = cols
 		vs.rows = rows
+	} else if size, told := s.earlySizes[viewerID]; told {
+		vs.cols, vs.rows = size[0], size[1]
 	}
+	delete(s.earlySizes, viewerID)
 
 	// Build initial replay queue while holding s.mu so no live event is missed or duplicated.
 	events, gap := s.ring.replayAfter(afterSeq)
@@ -857,6 +887,13 @@ func (s *session) applyResize(viewerID string, cols, rows int) error {
 			vs.rows = rows
 			return s.recomputeSizeLocked()
 		}
+	}
+	// Its stream may still be on the way.
+	if viewerID != "" && len(s.earlySizes) < 64 {
+		if s.earlySizes == nil {
+			s.earlySizes = make(map[string][2]int)
+		}
+		s.earlySizes[viewerID] = [2]int{cols, rows}
 	}
 	// If no tracked viewer matched, apply directly when no sized viewers are attached.
 	hasSizedViewer := false
@@ -1086,7 +1123,7 @@ func (s *session) kill() {
 		s.mu.Unlock()
 
 		if running && pid > 0 {
-			_ = terminateProcessGroup(pid)
+			_ = terminateSession(pid)
 		}
 		<-s.laneDone
 		if ptmx != nil {
@@ -1368,20 +1405,4 @@ func base64DecodedLen(s string) int {
 		return 0
 	}
 	return base64.StdEncoding.DecodedLen(len(s))
-}
-
-func terminateProcessGroup(pid int) error {
-	if pid <= 0 {
-		return nil
-	}
-	// creack/pty starts child with Setsid: true, so pgid == pid.
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-pid, 0); err != nil {
-			return nil
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	return syscall.Kill(-pid, syscall.SIGKILL)
 }

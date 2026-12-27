@@ -20,6 +20,7 @@ import (
 
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/server"
@@ -47,7 +48,7 @@ func (e *cliExitError) Error() string {
 func (e *cliExitError) Unwrap() error { return e.err }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+	if err := cliflags.Done(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)); err != nil {
 		var exitErr *cliExitError
 		if errors.As(err, &exitErr) {
 			if exitErr.err != nil {
@@ -153,9 +154,8 @@ type daemonFlags struct {
 	dev             bool
 }
 
-func parseDaemonFlags(args []string, stderr io.Writer) (daemonFlags, error) {
+func parseDaemonFlags(args []string, stdout, stderr io.Writer) (daemonFlags, error) {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var df daemonFlags
 	fs.StringVar(&df.dataDir, "data-dir", "", "Override daemon data directory")
@@ -165,7 +165,7 @@ func parseDaemonFlags(args []string, stderr io.Writer) (daemonFlags, error) {
 	fs.StringVar(&df.remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
 	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return daemonFlags{}, err
 	}
 	return df, nil
@@ -182,7 +182,9 @@ func resolveDaemonStartup(df daemonFlags) (paths lifecycle.Paths, listenAddr str
 	}
 
 	remoteTok, tokErr := lifecycle.ReadRemoteTokenWithEnv(df.remoteTokenFile, df.remoteTokenEnv)
-	if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
+	// Only "nothing configured" means no remote access: a file that was named
+	// and isn't there is an error.
+	if tokErr != nil && !(errors.Is(tokErr, os.ErrNotExist) && strings.TrimSpace(df.remoteTokenFile) == "") {
 		return lifecycle.Paths{}, "", nil, fmt.Errorf("read remote token: %w", tokErr)
 	}
 
@@ -204,7 +206,7 @@ func resolveDaemonStartup(df daemonFlags) (paths lifecycle.Paths, listenAddr str
 }
 
 func runDaemon(args []string, stdout, stderr io.Writer) error {
-	df, err := parseDaemonFlags(args, stderr)
+	df, err := parseDaemonFlags(args, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -225,19 +227,10 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("ensure host-id: %w", err)
 	}
 
-	// When using a static remote token, persist ipc-token and ipc-token-agent (0600)
-	// so local `novad mcp`, `novad status`, and `novad stop` work against this dataDir.
-	if tokens != nil {
-		if err := lifecycle.WriteToken(paths.TokenFile, tokens.Full); err != nil {
-			return fmt.Errorf("write %s: %w", lifecycle.TokenFileName, err)
-		}
-		if err := lifecycle.WriteToken(paths.AgentTokenFile, tokens.Agent); err != nil {
-			return fmt.Errorf("write %s: %w", lifecycle.AgentTokenFileName, err)
-		}
-	}
-
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	ctx, requestStop := context.WithCancel(ctx)
+	defer requestStop()
 
 	remoteToken := ""
 	if tokens != nil {
@@ -259,9 +252,9 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		RemoteToken:            remoteToken,
 		AllowEphemeralFallback: allowEphemeralFallback,
 		StrictListenAddr:       strictListenAddr,
-		OnShutdown: func() {
-			stopSignals()
-		},
+		// Signals stay caught: a stop also sends SIGTERM, which would end the
+		// daemon in the middle of its shutdown.
+		OnShutdown: requestStop,
 	})
 	if err != nil {
 		return err
@@ -309,7 +302,6 @@ type statusOutput struct {
 
 func runStatus(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -320,7 +312,7 @@ func runStatus(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&dev, "dev", false, "Probe isolated development daemon")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -390,7 +382,6 @@ func runStatus(args []string, stdout, stderr io.Writer) error {
 
 func runStop(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -399,7 +390,7 @@ func runStop(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
 	fs.BoolVar(&dev, "dev", false, "Stop isolated development daemon")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -413,7 +404,7 @@ func runStop(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*lifecycle.DefaultStopWait)
 	defer cancel()
 
 	if err := mgr.Stop(ctx); err != nil {
@@ -433,7 +424,6 @@ type pairOutput struct {
 
 func runPair(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -448,7 +438,7 @@ func runPair(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&label, "label", "", "Optional label for the paired client")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 	if ttl <= 0 {
@@ -493,7 +483,7 @@ func runPair(args []string, stdout, stderr io.Writer) error {
 
 	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{
 		Label:      strings.TrimSpace(label),
-		TTLSeconds: int(ttl.Seconds()),
+		TTLSeconds: max(1, int(ttl.Seconds())), // the daemon takes 0 for "not given"
 	})
 	if err != nil {
 		return fmt.Errorf("create pairing code: %w", err)
@@ -560,7 +550,6 @@ func extractURLPort(rawURL string, fallback int) int {
 
 func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir   string
@@ -577,7 +566,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs.StringVar(&projID, "project", "", "Calling Nova project ID")
 	fs.StringVar(&projAlt, "project-id", "", "Alias for --project")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 

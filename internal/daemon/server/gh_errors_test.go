@@ -12,6 +12,7 @@ import (
 // unavailable, so polls such as the Overview's linked PRs stop; other gh
 // failures (network, timeouts) stay git_error.
 func TestMapRPCError_GHSetupFailuresAreUnavailable(t *testing.T) {
+	t.Parallel()
 	for name, err := range map[string]error{
 		"missing":        git.ErrGHNotFound,
 		"signed out":     fmt.Errorf("%w: run gh auth login", git.ErrGHNotAuthenticated),

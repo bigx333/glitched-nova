@@ -17,6 +17,7 @@ import (
 // daemon's own directory (listing some other repo's PRs, or failing with
 // "not a git repository", which clients treat as permanent).
 func TestPRListUnknownProjectFailsWithoutRunningGH(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

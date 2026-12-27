@@ -253,8 +253,9 @@ func (ss *settingsPageState) renderBoatApproval(st *state.AppState, ch *boatauth
 
 func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandboxCredDraft, connected bool, configured *ui.Signal[bool], back func()) {
 	boatHeader("Advanced settings", "")
-	org := ui.NewSignal(draft.Org.Peek())
-	baseURL := ui.NewSignal(draft.BaseURL.Peek())
+	saved := sandboxCredStatus(st, boatID)
+	org := ui.NewSignal(nonEmpty(draft.Org.Peek(), saved.Org))
+	baseURL := ui.NewSignal(nonEmpty(draft.BaseURL.Peek(), saved.BaseURL))
 	clientID := ui.NewSignal(ss.BoatOAuthClientID.Peek())
 	field := func(value *ui.Signal[string], key, label, access string) {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
@@ -275,10 +276,7 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandb
 	ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Justify(style.End)).Children(func() {
 		setButton("sb-boat-back", "", "Back", false, back).Disabled(ss.BoatOAuthBusy)
 		setPrimaryButton("sb-save-opts-boat", "", "Save settings", func() {
-			params := protocol.SandboxSetCredentialsParams{ProviderID: boatID, BaseURL: strings.TrimSpace(baseURL.Peek()), Extra: map[string]string{}}
-			if v := strings.TrimSpace(org.Peek()); v != "" {
-				params.Extra["org"] = v
-			}
+			params := protocol.SandboxSetCredentialsParams{ProviderID: boatID, BaseURL: strings.TrimSpace(baseURL.Peek()), Extra: map[string]string{"org": strings.TrimSpace(org.Peek())}}
 			if v := strings.TrimSpace(clientID.Peek()); v != "" {
 				params.Extra["oauth_client_id"] = v
 			}
@@ -314,7 +312,8 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandb
 
 func (ss *settingsPageState) testBoat(st *state.AppState, draft *sandboxCredDraft) {
 	params := protocol.SandboxTestCredentialsParams{ProviderID: boatID, BaseURL: draft.BaseURL.Peek()}
-	if org := draft.Org.Peek(); org != "" {
+	org := nonEmpty(draft.Org.Peek(), sandboxCredStatus(st, boatID).Org)
+	if org != "" {
 		params.Extra = map[string]string{"org": org}
 	}
 	var status protocol.SandboxCredentialStatus
@@ -332,6 +331,7 @@ func (ss *settingsPageState) testBoat(st *state.AppState, draft *sandboxCredDraf
 			ss.BoatOAuthStatusErr.Set(err.Error())
 			return
 		}
+		status.Org = nonEmpty(status.Org, org)
 		updateSandboxProviderCredStatus(st, boatID, status)
 		st.Touch(state.DomainData)
 		if status.Valid != nil && !*status.Valid {
@@ -340,4 +340,14 @@ func (ss *settingsPageState) testBoat(st *state.AppState, draft *sandboxCredDraf
 			st.PushToast(state.ToastSuccess, "boat.dev connected", nonEmpty(status.MaskedHint, "Boat session verified"))
 		}
 	})
+}
+
+// sandboxCredStatus is what the hub last said of a provider's credentials.
+func sandboxCredStatus(st *state.AppState, id protocol.SandboxProviderID) protocol.SandboxCredentialStatus {
+	for _, sp := range st.SandboxProviders {
+		if sp.ID == id {
+			return sp.Credentials
+		}
+	}
+	return protocol.SandboxCredentialStatus{}
 }

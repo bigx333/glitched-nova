@@ -90,6 +90,8 @@ type CommitRequest struct {
 	ProjectionStatements []sqlite.Statement
 	Events               []EventInput
 	Effects              []EffectInput
+	// AcceptedAt is the time of the receipt (default: now).
+	AcceptedAt time.Time
 }
 
 // CommitResult reports the outcome of EventSink.Commit.
@@ -142,6 +144,10 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 	}
 
 	now := nowUTC()
+	acceptedAt := req.AcceptedAt
+	if acceptedAt.IsZero() {
+		acceptedAt = now
+	}
 
 	// Capture current high-water seq in case this commit writes 0 events.
 	var baseSeq int64
@@ -193,7 +199,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO command_receipts (command_id, thread_id, command_type, result_seq, status, error, accepted_at)
 			      VALUES (?, ?, ?, COALESCE((SELECT MAX(seq) FROM events), 0), 'accepted', '', ?)`,
-			Args: []any{req.CommandID, req.ThreadID, cmdType, timeToInt64(now)},
+			Args: []any{req.CommandID, req.ThreadID, cmdType, timeToInt64(acceptedAt)},
 		})
 	}
 
@@ -268,7 +274,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 			CommandType: cmdType,
 			ResultSeq:   resultSeq,
 			Status:      "accepted",
-			AcceptedAt:  now,
+			AcceptedAt:  acceptedAt,
 		}
 	}
 	return out, nil

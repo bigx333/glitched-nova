@@ -41,6 +41,8 @@ type CachedImage struct {
 	Width  int
 	Height int
 	Err    string
+
+	failedAt time.Time // of a load that may work another time
 }
 
 // Valid reports whether c holds a decoded bitmap or SVG.
@@ -144,7 +146,7 @@ func (c *ImageCache) Lookup(item ImageItem) (CachedImage, bool) {
 	key := visualVersionKey(item.ID, version)
 
 	c.mu.Lock()
-	if entry, ok := c.lru.get(key); ok {
+	if entry, ok := c.lru.get(key); ok && (entry.failedAt.IsZero() || time.Since(entry.failedAt) < visualRetryAfter) {
 		c.mu.Unlock()
 		return entry, true
 	}
@@ -171,7 +173,7 @@ func (c *ImageCache) fetchAndDecode(key string, item ImageItem, version int, fet
 	data, contentType, err := fetcher.FetchContent(ctx, item.ID, version, item.FallbackPath)
 	var res CachedImage
 	if err != nil {
-		res = CachedImage{Err: err.Error()}
+		res = CachedImage{Err: err.Error(), failedAt: time.Now()}
 	} else {
 		ct := strings.ToLower(strings.TrimSpace(contentType))
 		if ct == "" {

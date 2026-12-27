@@ -949,7 +949,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
 	prompt := "Retry starting this session and report your status."
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = protocol.PermissionFullAccess
+		perm = "" // The hub goes by what the Captain has.
 		prompt = "Retry starting this Captain session and report your status."
 	}
 	params := protocol.MessageSendParams{
@@ -1340,7 +1340,9 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 			if artifactURL == "" && s != nil {
 				artifactURL = s.VisualSheetURL
 			}
-			if st != nil && artifactURL != "" {
+			// A file of the hub's machine isn't here; the sheet shows its page.
+			isHubFile := strings.HasPrefix(strings.ToLower(artifactURL), "file:") && st.IsRemoteHub()
+			if st != nil && artifactURL != "" && !isHubFile {
 				st.OpenVisualArtifact(threadID, artifactURL, vis.Title)
 			}
 		})
@@ -1477,7 +1479,7 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 	takeoverCard("perm-card-"+req.ID, p, func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 			takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-			if req.ToolName != "" {
+			if req.ToolName != "" && req.ToolName != protocol.ToolCrossThreadSend {
 				Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: req.ToolName})
 			}
 			mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
@@ -1505,12 +1507,15 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 					resolve("allow")
 				})
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-				Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
-					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						resolve("always")
-					})
+				// A message to another thread is allowed that once only.
+				if req.ToolName != protocol.ToolCrossThreadSend {
+					Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
+						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							resolve("always")
+						})
+				}
 				Button("perm-deny-"+reqID, ButtonSpec{Variant: ButtonDanger, Label: "Deny"}).
 					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 					OnClick(func() {
@@ -1956,6 +1961,14 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			reqID := req.ID
 			Button("env-save-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save secrets"}).
 				Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+				Disabled(func() bool {
+					for _, f := range req.EnvFields {
+						if f.Required && strings.TrimSpace(s.envDraftSig(reqID+":"+f.Key, f.DefaultVal).Get()) == "" {
+							return true
+						}
+					}
+					return false
+				}).
 				OnClick(func() {
 					mygo.Haptics.Success()
 					vals := make(map[string]string, len(req.EnvFields))
@@ -2015,46 +2028,13 @@ func resolveMobileRequest(
 	if st == nil || reqID == "" {
 		return
 	}
-	now := time.Now()
-	reqs := st.ActiveRequests[threadID]
-	for i := range reqs {
-		if reqs[i].ID == reqID {
-			reqs[i].Status = newStatus
-			resCopy := res
-			resCopy.EnvValues = nil // Never retain raw secret values in UI memory.
-			reqs[i].Resolution = &resCopy
-			reqs[i].ResolvedAt = &now
-			break
-		}
-	}
-	st.ActiveRequests[threadID] = reqs
-	st.NoteRequestsChanged(threadID)
-
-	if th, ok := st.FindThread(threadID); ok {
-		hasPending := len(st.PendingRequestsFor(threadID)) > 0
-		th.NeedsAttention = hasPending
-		if !hasPending {
-			th.AttentionReason = ""
-			if th.Status == protocol.ThreadStatusWaiting {
-				if newStatus == protocol.RequestStatusDismissed && th.ActiveRunID == "" {
-					th.Status = protocol.ThreadStatusIdle
-				} else {
-					th.Status = protocol.ThreadStatusWorking
-				}
-			}
-		}
-	}
-
-	params := protocol.RequestResolveParams{
-		ID:         reqID,
-		Resolution: res,
-	}
-	st.Touch(state.DomainThreads, state.DomainData)
+	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, params)
+		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
 	}, func(err error) {
 		if err != nil {
-			st.PushToast(state.ToastError, "Request failed", err.Error())
+			takeBack()
+			st.TellAnswerLost()
 		}
 	})
 }
@@ -2166,7 +2146,9 @@ func renderTouchComposer(
 		isCaptain = th != nil && th.Kind == protocol.ThreadKindCaptain
 		provID, modelID, effort, speed, perm, hostID, projID = activeComposerConfig(st, s, th)
 		if isCaptain {
-			perm = protocol.PermissionFullAccess
+			// Access isn't shown for a Captain, so a message must not change
+			// it: the hub goes by what the Captain has.
+			perm = ""
 		}
 		isPending = st.PendingLaunch(threadID) != nil
 		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
@@ -2394,7 +2376,7 @@ func renderComposerChips(
 		}
 	}).OnClick(openModel)
 
-	// Access: strictly 3 levels; hidden for Captains, which always run Full access.
+	// Access: strictly 3 levels; hidden for Captains, which keep what they were made with.
 	if !isCaptain {
 		accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
 		if perm != protocol.PermissionAutoEdit && perm != protocol.PermissionFullAccess {
@@ -4672,7 +4654,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		provID = "claude"
 	}
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = protocol.PermissionFullAccess
+		perm = th.PermissionMode
 	} else if perm == "" || perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
 	}

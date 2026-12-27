@@ -3,6 +3,8 @@ package state_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -219,17 +221,26 @@ func TestHydrateThreadVisualsTableHintAndSidePane(t *testing.T) {
 	}
 
 	// 3. OpenVisualSidePane binds novavisual:// URL and reuses tab on repeat call.
-	tabID := st.OpenVisualSidePane("th-1", "vis_1", "file:///tmp/latency.html", "Latency Overview v2")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "latency.html"), []byte("<p>p95"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertThread(protocol.Thread{ID: "th-1", WorktreePath: root})
+	latencyURL := "file://" + filepath.Join(root, "latency.html")
+	tabID := st.OpenVisualSidePane("th-1", "vis_1", latencyURL, "Latency Overview v2")
 	if tabID == "" {
 		t.Fatal("expected non-empty tabID from OpenVisualSidePane")
 	}
 	if !strings.HasPrefix(st.PreviewURLs["th-1"], visuals.Scheme+"://v/vis_1/index.html") {
 		t.Fatalf("expected novavisual:// side-pane URL, got %q", st.PreviewURLs["th-1"])
 	}
-	if st.VisualSidePaneID(tabID) != "vis_1" || st.VisualSidePaneExternalURL(tabID) != "file:///tmp/latency.html" {
+	if st.VisualSidePaneID(tabID) != "vis_1" || st.VisualSidePaneExternalURL(tabID) != latencyURL {
 		t.Fatalf("unexpected side-pane metadata: id=%q ext=%q", st.VisualSidePaneID(tabID), st.VisualSidePaneExternalURL(tabID))
 	}
-	tabID2 := st.OpenVisualSidePane("th-1", "vis_1", "file:///tmp/latency.html", "Latency Overview v2")
+	tabID2 := st.OpenVisualSidePane("th-1", "vis_1", latencyURL, "Latency Overview v2")
 	if tabID2 != tabID {
 		t.Fatalf("expected repeat OpenVisualSidePane to focus existing tab %q, got %q", tabID, tabID2)
 	}
@@ -252,5 +263,49 @@ func TestHydrateThreadVisualsTableHintAndSidePane(t *testing.T) {
 	})
 	if _, exists := st.LatestVisualMeta("vis_1"); exists {
 		t.Fatal("expected vis_1 removed after HintDelete")
+	}
+}
+
+func TestVisualFileOpensOnlyFromThreadsFolders(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(parts ...string) string {
+		path := filepath.Join(append([]string{base}, parts...)...)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	outside, link := file("outside", "secret"), filepath.Join(base, "work", "link")
+	inWork := file("work", "page.html")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	st := state.NewAppState(nil)
+	st.LocalDataDir = filepath.Join(base, "work", "data")
+	st.UpsertThread(protocol.Thread{ID: "th-1", WorktreePath: filepath.Join(base, "work")})
+	st.UpsertThread(protocol.Thread{ID: "far", HostID: "other", WorktreePath: filepath.Join(base, "work")})
+
+	for _, ok := range []string{inWork, file("work", "data", "visuals", "v.html"), file("work", "data", "html-artifacts", "v.html"), file("work", "data", "scratch", "th-1", "v.html")} {
+		if st.OpenVisualArtifact("th-1", "file://"+ok, "Report") == "" || st.PreviewURLs["th-1"] != "file://"+ok {
+			t.Errorf("%s did not open: %+v", ok, st.Toasts)
+		}
+	}
+	st.PreviewURLs = nil
+	for _, bad := range []string{outside, link, filepath.Join(base, "work"), file("work", "data", "ipc-token"), file("work", "data", "scratch", "th-2", "v.html"), filepath.Join(base, "work", "..", "outside", "secret"), filepath.Join(base, "none")} {
+		if st.OpenVisualArtifact("th-1", "file://"+bad, "Report") != "" || st.OpenVisualSidePane("th-1", "", "file://"+bad, "Report") != "" {
+			t.Errorf("%s opened", bad)
+		}
+	}
+	if st.OpenVisualSidePane("far", "", "file://"+inWork, "Report") != "" || len(st.PreviewURLs) != 0 {
+		t.Errorf("a file of another machine's thread opened: %v", st.PreviewURLs)
+	}
+	if st.OpenVisualArtifact("th-1", "https://example.com/", "Report") == "" {
+		t.Error("a web address no longer opens")
 	}
 }

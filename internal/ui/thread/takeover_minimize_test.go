@@ -228,6 +228,13 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 	if !tt.HasText("API_KEY *") {
 		t.Fatalf("expected env card next; texts=%q", tt.Texts())
 	}
+	// A required value can't be left out.
+	for _, label := range []string{"Save to Project", "Save to Thread"} {
+		_ = tt.Click(label)
+	}
+	if len(mb.resolvedRequests) != 1 {
+		t.Fatalf("saved without the required value: %+v", mb.resolvedRequests[1:])
+	}
 	if err := tt.Click("Minimize"); err != nil {
 		t.Fatalf("click Minimize on env card: %v", err)
 	}

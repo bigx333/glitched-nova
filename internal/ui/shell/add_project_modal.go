@@ -1528,6 +1528,8 @@ func scheduleFolderInspect(st *state.AppState, ms *addProjectModalState, hostID 
 	}
 	trimmed := strings.TrimSpace(ms.FolderPath.Peek())
 	if trimmed == "" {
+		ms.FolderInspectSeq++
+		ms.FolderInspecting = false
 		ms.FolderInsp = nil
 		ms.FolderInspErr = ""
 		ms.FolderLastInsp = ""
@@ -1538,6 +1540,10 @@ func scheduleFolderInspect(st *state.AppState, ms *addProjectModalState, hostID 
 	if trimmed == ms.FolderLastInsp {
 		return
 	}
+	// An answer about the path typed before says nothing about this one.
+	ms.FolderInspectSeq++
+	ms.FolderInspecting = false
+	ms.FolderLastInsp = ""
 	ms.FolderInsp = nil
 	ms.ApplySuggestedSetup.Set(false)
 	ms.FolderDebounce++

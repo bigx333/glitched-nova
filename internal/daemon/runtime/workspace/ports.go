@@ -21,6 +21,7 @@ const defaultPortProbeTimeout = 250 * time.Millisecond
 type PortScanner struct {
 	lsofBin string
 	psBin   string
+	procDir string // read where there is no lsof, as in a sandbox
 }
 
 // NewPortScanner creates a PortScanner using system `lsof` and `ps`.
@@ -28,6 +29,7 @@ func NewPortScanner() *PortScanner {
 	return &PortScanner{
 		lsofBin: "lsof",
 		psBin:   "ps",
+		procDir: "/proc",
 	}
 }
 
@@ -41,6 +43,10 @@ func (s *PortScanner) List(ctx context.Context, worktreePath string, ptyPIDs []i
 	scanCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
+	if _, err := exec.LookPath(s.lsofBin); err != nil {
+		ports, cwds, ppids := scanProc(s.procDir)
+		return markWorkspacePorts(ports, cwds, ppids, worktreePath, ptyPIDs), nil
+	}
 	out, err := exec.CommandContext(scanCtx, s.lsofBin, "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcPn").Output()
 	if err != nil {
 		// lsof returns exit code 1 when no listening sockets match.
@@ -68,6 +74,12 @@ func (s *PortScanner) List(ctx context.Context, worktreePath string, ptyPIDs []i
 	cwds := s.lookupCWDs(scanCtx, pidStrings)
 	ppids := s.lookupParentPIDs(scanCtx)
 
+	return markWorkspacePorts(ports, cwds, ppids, worktreePath, ptyPIDs), nil
+}
+
+// markWorkspacePorts adds each port's folder, marks the ones that belong to the
+// workspace and puts those first.
+func markWorkspacePorts(ports []protocol.ListeningPort, cwds map[int]string, ppids map[int]int, worktreePath string, ptyPIDs []int) []protocol.ListeningPort {
 	ptySet := make(map[int]bool, len(ptyPIDs))
 	for _, pid := range ptyPIDs {
 		if pid > 0 {
@@ -96,7 +108,7 @@ func (s *PortScanner) List(ctx context.Context, worktreePath string, ptyPIDs []i
 		}
 		return ports[i].Port < ports[j].Port
 	})
-	return ports, nil
+	return ports
 }
 
 // Probe performs a fast 250ms TCP dial check against 127.0.0.1:<port>.

@@ -349,3 +349,26 @@ func TestHomeNewWorktreeAvoidsWorktreeBranchFallbackWithoutMainOrMaster(t *testi
 
 	mustAccess(t, tt, "Base branch: develop")
 }
+
+// Home fits its place exactly, so it has nothing to scroll and no bar (322).
+func TestHomeHasNothingToScroll(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{{ID: "p", Name: "One", RootPath: "/one"}}
+	for _, h := range []float32{760, 901, 1100} {
+		tt := ui.NewTester(func() {
+			theme.ApplyTheme(true, s.Color{})
+			// What is around Home takes more of the window than it knows.
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Box().Style(s.Height(90), s.NoShrink(true))
+				thread.HomeView(st)
+			})
+		}, 1200, h)
+		tt.Frame()
+		tt.Frame()
+		if p := (ui.Point{X: 40, Y: 400}); tt.SurfaceScrollsAt(p, -10) || tt.SurfaceScrollsAt(p, 10) {
+			t.Errorf("Home scrolls in a window %v high", h)
+		}
+	}
+}

@@ -174,7 +174,20 @@ func isPlaceholderHTTPUser(u string) bool {
 // token@host forms while preserving ssh://git@host and git@host:path URLs.
 func RedactURL(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.User == nil {
+	if err != nil {
+		if scheme, user, pass, rest, ok := cutUserinfo(rawURL); ok {
+			redacted := "xxxxx"
+			if isPlaceholderHTTPUser(user) || !strings.HasPrefix(scheme, "http") {
+				redacted = user
+			}
+			if pass != "" {
+				redacted += ":xxxxx"
+			}
+			return scheme + "://" + redacted + "@" + rest
+		}
+		return rawURL
+	}
+	if u.User == nil {
 		return rawURL
 	}
 	if u.Scheme == "http" || u.Scheme == "https" {
@@ -198,6 +211,30 @@ func RedactURL(rawURL string) string {
 	return rawURL
 }
 
+// cutUserinfo splits an address that Go can't parse, such as one with a "^" or
+// a lone "%" in its password: what stands before the last "@" of the authority
+// are the credentials. A password with a "/" ends the authority early, so
+// without an "@" there, the last one of the address counts.
+func cutUserinfo(rawURL string) (scheme, user, pass, rest string, ok bool) {
+	scheme, after, ok := strings.Cut(strings.TrimSpace(rawURL), "://")
+	if !ok {
+		return "", "", "", "", false
+	}
+	authority := after
+	if i := strings.IndexAny(after, "/?#"); i >= 0 {
+		authority = after[:i]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		at = strings.LastIndex(after, "@")
+	}
+	if at < 0 {
+		return "", "", "", "", false
+	}
+	user, pass, _ = strings.Cut(after[:at], ":")
+	return strings.ToLower(scheme), user, pass, after[at+1:], true
+}
+
 // URLSecrets extracts embedded credentials (decoded and raw percent-encoded
 // forms of passwords and HTTP/HTTPS username-slot tokens, including
 // token:@host and token:x-oauth-basic@host) from rawURL so callers can scrub
@@ -205,7 +242,18 @@ func RedactURL(rawURL string) string {
 func URLSecrets(rawURL string) []string {
 	s := strings.TrimSpace(rawURL)
 	u, err := url.Parse(s)
-	if err != nil || u.User == nil {
+	if err != nil {
+		var out []string
+		scheme, user, pass, _, _ := cutUserinfo(s)
+		if pass != "" && !strings.EqualFold(pass, "x-oauth-basic") {
+			out = append(out, pass)
+		}
+		if strings.HasPrefix(scheme, "http") && !isPlaceholderHTTPUser(user) {
+			out = append(out, user)
+		}
+		return out
+	}
+	if u.User == nil {
 		return nil
 	}
 	var out []string

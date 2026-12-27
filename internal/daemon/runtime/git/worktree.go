@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,6 +41,11 @@ type WorktreeManager struct {
 	useRift       bool
 	riftBin       string
 	riftInstaller *RiftInstaller
+	branchPrefix  string // the user's own, or "" for the usual one
+	folder        string // the user's own for new worktrees, or "" for worktreesDir
+
+	foldersMu sync.Mutex // around changing the list of folders
+	names     sync.Map   // locks by repository and name, see lockName
 
 	// installCh serializes InstallRift calls; a buffered slot is the held lock.
 	installCh chan struct{}
@@ -51,6 +57,42 @@ func (m *WorktreeManager) SetUseRift(enabled bool) {
 	m.mu.Lock()
 	m.useRift = enabled
 	m.mu.Unlock()
+}
+
+// usualBranchPrefix begins the branches of worktrees that nobody has named.
+const usualBranchPrefix = "glitched-nova/"
+
+// SetBranchPrefix has new worktrees' branches begin with prefix, or as usual
+// for "". One that git could make no branch of is left out.
+func (m *WorktreeManager) SetBranchPrefix(prefix string) {
+	if protocol.CheckBranchPrefix(prefix) != nil {
+		prefix = ""
+	}
+	m.mu.Lock()
+	m.branchPrefix = prefix
+	m.mu.Unlock()
+}
+
+// newBranch names the branch of a new worktree in repo. Where a branch is in
+// the way of the user's prefix, as "ada" is of "ada/fix", the usual one is
+// taken.
+func (m *WorktreeManager) newBranch(ctx context.Context, repo, slug string) string {
+	m.mu.RLock()
+	prefix := m.branchPrefix
+	m.mu.RUnlock()
+	if prefix == "" {
+		return usualBranchPrefix + slug
+	}
+	branch := prefix + slug
+	for at, r := range branch {
+		if r != '/' {
+			continue
+		}
+		if _, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch[:at]); err == nil {
+			return usualBranchPrefix + slug
+		}
+	}
+	return branch
 }
 
 // UseRift reports whether Rift copy-on-write worktrees are currently enabled.
@@ -135,7 +177,9 @@ type EnsureWorktreeParams struct {
 	NoRift bool
 }
 
-// Ensure creates or reuses a managed git worktree under `{worktreesDir}/<repo>/<slug>`.
+// Ensure creates a managed git worktree under `<folder>/<repo>/<slug>`, or
+// reuses the one that Nova has made. Beside anything else of that name, a new
+// one is called `<slug>-2`.
 func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParams) (protocol.Worktree, error) {
 	if strings.TrimSpace(params.RepoPath) == "" {
 		return protocol.Worktree{}, errors.New("git worktree: repoPath is required")
@@ -157,11 +201,16 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		slug = "wt-" + uuid.NewString()[:8]
 	}
 
-	targetPath, err := validateGitArg("worktree path", filepath.Join(m.worktreesDir, repoSlug, slug))
+	defer m.lockName(ident.CommonGitDir + "\x00" + slug)()
+	known, err := m.knownWorktrees(ctx, ident.Path)
 	if err != nil {
 		return protocol.Worktree{}, err
 	}
-	branch, err := validateGitRefOrDefault("branch", params.Branch, "glitched-nova/"+slug)
+	slug, existing, err := m.findPlace(ident, known, repoSlug, slug)
+	if err != nil {
+		return protocol.Worktree{}, err
+	}
+	branch, err := validateGitRefOrDefault("branch", params.Branch, m.newBranch(ctx, ident.Path, slug))
 	if err != nil {
 		return protocol.Worktree{}, err
 	}
@@ -174,9 +223,12 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		return protocol.Worktree{}, err
 	}
 
-	// Reuse if already exists as a valid git worktree.
-	if info, statErr := os.Stat(targetPath); statErr == nil && info.IsDir() {
-		if existingIdent, idErr := m.runner.CheckoutIdentity(ctx, targetPath); idErr == nil {
+	// Reuse the one that Nova has made. It stays where it is, also when new
+	// ones go elsewhere now.
+	if existing != "" {
+		if existingIdent, idErr := m.runner.CheckoutIdentity(ctx, existing); idErr != nil {
+			return protocol.Worktree{}, idErr
+		} else {
 			now := time.Now().UTC()
 			return protocol.Worktree{
 				ID:         "wt_" + repoSlug + "_" + slug,
@@ -196,12 +248,34 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		}
 	}
 
-	if m.UseRift() && !params.NoRift {
-		return m.ensureRift(ctx, ident, params, repoSlug, slug, branch, baseBranch)
+	// Killing git halfway would leave a folder with half of the files, which the
+	// next thread of this name would take for a worktree. So this goes on when
+	// whoever asked for it has gone.
+	ctx = context.WithoutCancel(ctx)
+
+	parent, err := m.makeRepoFolder(repoSlug)
+	if err != nil {
+		return protocol.Worktree{}, err
+	}
+	targetPath, err := validateGitArg("worktree path", filepath.Join(parent, slug))
+	if err != nil {
+		return protocol.Worktree{}, err
+	}
+	if slices.Contains(known, targetPath) {
+		// Somebody has thrown its folder away. Only this one is forgotten:
+		// others may be on a disk that isn't connected.
+		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "remove", "--force", "--", targetPath)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-		return protocol.Worktree{}, fmt.Errorf("git worktree: mkdir parent: %w", err)
+	if m.UseRift() && !params.NoRift {
+		wt, err := m.ensureRift(ctx, ident, params, parent, repoSlug, slug, branch, baseBranch)
+		if err == nil {
+			if err = markMade(ident.CommonGitDir, wt.Path); err != nil {
+				_ = m.deleteRiftWorkspace(ctx, ident.Path, wt.Path, true)
+				wt = protocol.Worktree{}
+			}
+		}
+		return wt, err
 	}
 
 	// If branch already exists locally, attach to it; otherwise create `-b <branch> <baseBranch>`.
@@ -217,7 +291,14 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	}
 
 	wtIdent, err := m.runner.CheckoutIdentity(ctx, targetPath)
+	if err == nil {
+		err = markMade(ident.CommonGitDir, targetPath)
+	}
 	if err != nil {
+		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "remove", "--force", "--", targetPath)
+		if branchExistsErr != nil {
+			_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "branch", "-D", "--", branch)
+		}
 		return protocol.Worktree{}, err
 	}
 	now := time.Now().UTC()
@@ -367,7 +448,7 @@ func (m *WorktreeManager) Restore(ctx context.Context, worktreePath string) erro
 }
 
 // Delete removes a git worktree via `git worktree remove` (with `--force` if set),
-// prunes stale worktree metadata, and optionally deletes its local branch.
+// if Nova made it, and optionally deletes its local branch.
 func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath string, force, deleteBranch bool) error {
 	ident, err := m.runner.CheckoutIdentity(ctx, repoPath)
 	if err != nil {
@@ -383,6 +464,17 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 	if canonWT == ident.Path {
 		return errors.New("git worktree: refusing to delete primary repository checkout")
+	}
+	if isThere(canonWT) {
+		if !wasMadeHere(canonWT) {
+			return fmt.Errorf("git worktree: %s wasn't made by Nova, so it stays", canonWT)
+		}
+	} else if !force {
+		for _, dir := range m.allWorktreeDirs() {
+			if strings.HasPrefix(canonWT, dir+string(filepath.Separator)) && m.isAway(dir) {
+				return awayError(dir)
+			}
+		}
 	}
 
 	if hasRiftMarker(canonWT) {
@@ -434,7 +526,6 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
-	_, _, _ = m.runner.Run(ctx, ident.Path, PriorityBackground, nil, "worktree", "prune")
 
 	if deleteBranch && branchToDelete != "" {
 		validBranch, berr := validateGitRef("branch", branchToDelete)

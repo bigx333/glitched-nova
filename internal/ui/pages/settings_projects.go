@@ -30,15 +30,15 @@ type projectSettingsState struct {
 
 	EnvVars          map[string][]protocol.EnvVar
 	EnvVarsFetched   map[string]bool
+	problems         map[string]string // why a list couldn't be loaded, by list and project
 	EnvVarsLoading   map[string]bool
 	Worktrees        map[string][]protocol.Worktree
 	WorktreesFetched map[string]bool
 	WorktreesLoading map[string]bool
 
-	// SetupLoadedProjID is the project the setup and env drafts belong to.
-	SetupLoadedProjID string
-	SetupInstallDraft *ui.Signal[string]
-	SetupRunDraft     *ui.Signal[string]
+	// EnvDraftProjID is the project that the env draft belongs to.
+	EnvDraftProjID string
+	setupDrafts    map[string]*setupDraft // By project.
 	SetupSaving       *ui.Signal[bool]
 
 	NewEnvKey    *ui.Signal[string]
@@ -53,12 +53,11 @@ func newProjectSettingsState() projectSettingsState {
 		SelectedProjectID: ui.NewSignal(""),
 		EnvVars:           make(map[string][]protocol.EnvVar),
 		EnvVarsFetched:    make(map[string]bool),
+		problems:          make(map[string]string),
 		EnvVarsLoading:    make(map[string]bool),
 		Worktrees:         make(map[string][]protocol.Worktree),
 		WorktreesFetched:  make(map[string]bool),
 		WorktreesLoading:  make(map[string]bool),
-		SetupInstallDraft: ui.NewSignal(""),
-		SetupRunDraft:     ui.NewSignal(""),
 		SetupSaving:       ui.NewSignal(false),
 		NewEnvKey:         ui.NewSignal(""),
 		NewEnvVal:         ui.NewSignal(""),
@@ -124,9 +123,14 @@ func (ss *projectSettingsState) reconcile(st *state.AppState) {
 		return
 	}
 	ss.RemovedProjectID = ""
-	if ss.SetupLoadedProjID != cur {
-		ss.SetupLoadedProjID = cur
-		ss.resetSetupDrafts(st, cur)
+	// Scripts nobody touched follow the hub.
+	for pid, d := range ss.setupDrafts {
+		if d.Install.Peek() == d.base[0] && d.Run.Peek() == d.base[1] {
+			ss.resetSetupDrafts(st, pid)
+		}
+	}
+	if ss.EnvDraftProjID != cur {
+		ss.EnvDraftProjID = cur
 		ss.NewEnvKey.Set("")
 		ss.NewEnvVal.Set("")
 		ss.NewEnvSecret.Set(false)
@@ -135,11 +139,48 @@ func (ss *projectSettingsState) reconcile(st *state.AppState) {
 	ss.fetchWorktrees(st, cur, false)
 }
 
+// setupDraft is what is being written in a project's setup scripts. It stays
+// while other projects are open.
+type setupDraft struct {
+	Install, Run *ui.Signal[string]
+	base         [2]string // The scripts that the edit began from.
+}
+
+// SetupDraft returns what is being written in the scripts of project pid.
+func (ss *projectSettingsState) SetupDraft(st *state.AppState, pid string) *setupDraft {
+	d := ss.setupDrafts[pid]
+	if d == nil {
+		if ss.setupDrafts == nil {
+			ss.setupDrafts = make(map[string]*setupDraft)
+		}
+		proj, _ := findProject(st, pid)
+		ps := summarizeProject(proj)
+		d = &setupDraft{Install: ui.NewSignal(ps.InstallScript), Run: ui.NewSignal(ps.RunScript), base: [2]string{ps.InstallScript, ps.RunScript}}
+		ss.setupDrafts[pid] = d
+	}
+	return d
+}
+
 func (ss *projectSettingsState) resetSetupDrafts(st *state.AppState, pid string) {
-	proj, _ := findProject(st, pid)
-	ps := summarizeProject(proj)
-	ss.SetupInstallDraft.Set(ps.InstallScript)
-	ss.SetupRunDraft.Set(ps.RunScript)
+	proj, ok := findProject(st, pid)
+	if !ok {
+		return
+	}
+	ps, d := summarizeProject(proj), ss.SetupDraft(st, pid)
+	d.base = [2]string{ps.InstallScript, ps.RunScript}
+	d.Install.Set(ps.InstallScript)
+	d.Run.Set(ps.RunScript)
+}
+
+// unsavedSetup names the projects whose scripts have unsaved changes.
+func (ss *projectSettingsState) unsavedSetup(st *state.AppState) []string {
+	var out []string
+	for pid, d := range ss.setupDrafts {
+		if d.Install.Peek() != d.base[0] || d.Run.Peek() != d.base[1] {
+			out = append(out, "Setup scripts of "+projectName(st, pid))
+		}
+	}
+	return out
 }
 
 func (ss *projectSettingsState) fetchEnvVars(st *state.AppState, pid string, refresh bool) {
@@ -156,12 +197,26 @@ func (ss *projectSettingsState) fetchEnvVars(st *state.AppState, pid string, ref
 	}, func(err error) {
 		ss.EnvVarsLoading[pid] = false
 		ss.EnvVarsFetched[pid] = true
+		ss.problems["env "+pid] = errText(err)
 		if err != nil {
+			ss.bump()
 			return
 		}
 		ss.EnvVars[pid] = res.Vars
 		ss.bump()
 	})
+}
+
+// listEmpty is what stands in the place of an empty list: that there is
+// nothing, or why it couldn't be loaded.
+func (ss *projectSettingsState) listEmpty(list, none, failed string) func() string {
+	return func() string {
+		_ = ss.projRev.Get()
+		if why := ss.problems[list]; why != "" {
+			return failed + why
+		}
+		return none
+	}
 }
 
 func (ss *projectSettingsState) fetchWorktrees(st *state.AppState, pid string, refresh bool) {
@@ -178,7 +233,9 @@ func (ss *projectSettingsState) fetchWorktrees(st *state.AppState, pid string, r
 	}, func(err error) {
 		ss.WorktreesLoading[pid] = false
 		ss.WorktreesFetched[pid] = true
+		ss.problems["worktrees "+pid] = errText(err)
 		if err != nil {
+			ss.bump()
 			return
 		}
 		ss.Worktrees[pid] = res.Worktrees
@@ -261,6 +318,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() str
 		return reconcileKey{st.Track(state.DomainData, state.DomainSidebar, state.DomainNav), ss.SelectedProjectID.Get()}
 	}, func(_, _ reconcileKey) {
 		ss.reconcile(st)
+		st.TrackUnsaved("setup", func() []string { return ss.unsavedSetup(st) })
 	})
 
 	openAddModal := func() {
@@ -499,9 +557,10 @@ func renderProjectHeader(st *state.AppState, ss *projectSettingsState, ps projec
 }
 
 func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid string, proj *ui.Memo[projectSummary], pal *ui.Memo[theme.Palette]) {
+	draft := ss.SetupDraft(st, pid)
 	isDirty := func() bool {
 		ps := proj.Get()
-		return ss.SetupInstallDraft.Get() != ps.InstallScript || ss.SetupRunDraft.Get() != ps.RunScript
+		return draft.Install.Get() != ps.InstallScript || draft.Run.Get() != ps.RunScript
 	}
 	helper := func(text string) {
 		theme.Small.Apply(ui.Text(text)).
@@ -511,7 +570,7 @@ func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid
 		if ss.SetupSaving.Peek() {
 			return
 		}
-		install, run := ss.SetupInstallDraft.Peek(), ss.SetupRunDraft.Peek()
+		install, run := draft.Install.Peek(), draft.Run.Peek()
 		ss.SetupSaving.Set(true)
 		runRPC(st, func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
@@ -532,6 +591,7 @@ func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid
 				}
 				setup.InstallScript, setup.RunScript = install, run
 				st.Projects[i].Setup = &setup
+				draft.base = [2]string{install, run}
 				st.Touch(state.DomainData)
 			}
 			ss.bump()
@@ -543,13 +603,13 @@ func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid
 	setBox("proj-setup-card").Children(func() {
 		setFieldLabel("Install script")
 		helper("Runs automatically when Nova creates a new worktree.")
-		ui.TextArea(ss.SetupInstallDraft).
+		ui.TextArea(draft.Install).
 			Placeholder("go mod download && npm ci").
 			Key("proj-install-script").
 			Style(style.Width(style.Fill), style.Height(72), style.Font("monospace"))
 		setFieldLabel("Dev / run script")
 		helper("Command used to start the project's dev server.")
-		ui.TextArea(ss.SetupRunDraft).
+		ui.TextArea(draft.Run).
 			Placeholder("go run ./cmd/server").
 			Key("proj-run-script").
 			Style(style.Width(style.Fill), style.Height(60), style.Font("monospace"))
@@ -650,7 +710,7 @@ func renderProjectEnvVars(st *state.AppState, ss *projectSettingsState, pid stri
 			return slices.Clone(ss.EnvVars[pid])
 		}, slices.Equal)
 		ui.Show(func() bool { return len(envList.Get()) == 0 }, func() {
-			theme.Small.Apply(ui.Text("No environment variables configured for this project.")).
+			theme.Small.Apply(ui.Text(ss.listEmpty("env "+pid, "No environment variables configured for this project.", "Couldn't load the environment variables: "))).
 				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
 		}, func() {
 			setRows("env-rows", func() {
@@ -696,7 +756,7 @@ func renderProjectWorktrees(st *state.AppState, ss *projectSettingsState, pid st
 			})
 		})
 		ui.Show(func() bool { return len(wtList.Get()) == 0 }, func() {
-			theme.Small.Apply(ui.Text("No active Nova worktrees for this project yet.")).
+			theme.Small.Apply(ui.Text(ss.listEmpty("worktrees "+pid, "No active Nova worktrees for this project yet.", "Couldn't load the worktrees: "))).
 				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }))
 		}, func() {
 			setRows("wt-rows", func() {

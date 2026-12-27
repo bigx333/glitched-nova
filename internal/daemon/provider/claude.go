@@ -3,6 +3,7 @@ package provider
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -914,7 +915,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		if strings.TrimSpace(req.ProviderSessionID) == "" {
 			return nil, fmt.Errorf("%w: missing claude session id for resume-only compaction", ErrCompactDeclined)
 		}
-		if !cacheSt.idle || a.rateLimited.Load() {
+		if !req.CompactAsked && (!cacheSt.idle || a.rateLimited.Load()) {
 			return nil, ErrCompactDeclined
 		}
 	}
@@ -947,7 +948,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		args = append(args, "--effort", eff)
 	}
 	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
-	args = append(args, "--settings", fmt.Sprintf(`{"fastMode":%t}`, fastMode))
+	args = append(args, "--settings", claudeSessionSettings(fastMode, req.Skills.Off))
 	if req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
@@ -957,7 +958,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 			"--disable-slash-commands",
 		)
 	} else {
-		if pm := claudePermissionMode(req.PermissionMode); pm != "" {
+		if pm := cmp.Or(req.Rights.Mode, claudePermissionMode(req.PermissionMode)); pm != "" {
 			args = append(args, "--permission-mode", pm)
 		}
 		if req.PermissionMode == protocol.PermissionFullAccess {
@@ -1025,8 +1026,13 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		streamedTextMsgs:  make(map[string]bool),
 		streamedThinkMsgs: make(map[string]bool),
 		cache:             &cacheSt,
+		cost:              newCostMeter(ClaudeDriverID, req.ProviderSessionID),
 	}
 	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
+	s.grantedMode = req.Rights.Mode
+	for _, tool := range req.Rights.Allowed {
+		s.allowedTools[tool] = true
+	}
 
 	ctrl.SetStopHook(s.StopTurn)
 
@@ -1129,6 +1135,12 @@ type claudeSession struct {
 	openTools         map[string]*claudeOpenTool
 	pendingRequests   map[string]*claudePendingRequest
 	allowedTools      map[string]bool
+	// What ending the process would lose, see Rest.
+	tasks       map[string]bool // background tasks, by ID
+	crons       int
+	wakesUntil  time.Time
+	granted     bool   // The user allowed something that only the CLI knows.
+	grantedMode string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
@@ -1142,7 +1154,9 @@ type claudeSession struct {
 	// controlWaiters receive the body of the control_response answering a
 	// control_request this session sent (get_usage); nil on error.
 	controlWaiters    map[string]chan json.RawMessage
-	lastUsage         protocol.TokenUsage
+	lastUsage         protocol.TokenUsage // of the turn in progress
+	usageDone         bool                // lastUsage is of a turn that has ended
+	cost              costMeter
 	cache             *claudeCacheState
 	lastPromptTokens  int64
 	knownPromptTokens int64
@@ -1249,6 +1263,9 @@ func (s *claudeSession) writeJSON(v any) error {
 }
 
 func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
+	if input.Compact {
+		input.Text = strings.TrimSpace("/compact " + input.Text)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1277,6 +1294,8 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.blocks = make(map[int]*claudeBlockState)
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
+	s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
+	s.cost.next()
 	s.stateMu.Unlock()
 
 	s.ctrl.BeginTurn(turnID)
@@ -1596,6 +1615,12 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		}
 	}
 
+	if updates, ok := respBody["updatedPermissions"]; ok {
+		s.stateMu.Lock()
+		s.noteRightsLocked(updates)
+		s.stateMu.Unlock()
+	}
+
 	frame := map[string]any{
 		"type": "control_response",
 		"response": map[string]any{
@@ -1903,6 +1928,7 @@ func (s *claudeSession) handleLine(line []byte) {
 		IsError   bool            `json:"is_error"`
 		Result    string          `json:"result"`
 		Error     string          `json:"error"`
+		Errors    []string        `json:"errors"`
 		CostUSD   float64         `json:"total_cost_usd"`
 		Usage     json.RawMessage `json:"usage"`
 		// ParentToolUseID is set on frames from a subagent's conversation.
@@ -1930,6 +1956,8 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleUser(env.Message, env.SteerID, line)
 	case "control_request":
 		s.handleControlRequest(env.RequestID, env.Request, line)
+	case "control_cancel_request":
+		s.handleControlCancel(env.RequestID)
 	case "control_response":
 		s.handleControlResponse(line)
 	case "rate_limit_event":
@@ -1939,7 +1967,7 @@ func (s *claudeSession) handleLine(line []byte) {
 	case "command_lifecycle":
 		s.handleCommandLifecycle(line)
 	case "result":
-		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
+		s.handleResult(env.Subtype, env.IsError, env.Result, cmp.Or(env.Error, strings.TrimSpace(strings.Join(env.Errors, "\n"))), env.CostUSD, env.Usage, line)
 	}
 }
 
@@ -2172,8 +2200,19 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				Resumed:           s.req.ProviderSessionID != "",
 			},
 		})
+	case "background_tasks_changed", "task_started", "task_notification", "task_updated":
+		s.followTask(raw)
 	case "compact_boundary":
 		s.handleCompactBoundary(raw)
+	case "status":
+		// The turn of a compaction that failed may still end as a success.
+		var frame struct {
+			Result string `json:"compact_result"`
+			Error  string `json:"compact_error"`
+		}
+		if json.Unmarshal(raw, &frame) == nil && frame.Result == "failed" {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: cmp.Or(strings.TrimSpace(frame.Error), "Claude Code gives no reason")}})
+		}
 	case "steered", "steer_ack":
 		acked, ok := s.ctrl.AckSteer(steerID)
 		id := steerID
@@ -2454,6 +2493,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 			kind := classifyToolKind(blk.Name)
 
 			s.stateMu.Lock()
+			s.followTimerLocked(blk.Name)
 			if existing, ok := s.openTools[blk.ID]; ok {
 				existing.InputSummary = summary
 				existing.TouchedPaths = paths
@@ -2589,6 +2629,17 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 				Error:         errText,
 			},
 		})
+	}
+}
+
+// handleControlCancel closes a question that the agent no longer waits for.
+func (s *claudeSession) handleControlCancel(reqID string) {
+	s.stateMu.Lock()
+	pending, ok := s.pendingRequests[reqID]
+	delete(s.pendingRequests, reqID)
+	s.stateMu.Unlock()
+	if ok {
+		s.emit(canceledRequestEvent(pending.Request))
 	}
 }
 
@@ -2848,6 +2899,16 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 
 func (s *claudeSession) handleResult(subtype string, isError bool, resultText, errField string, costUSD float64, rawUsage json.RawMessage, rawLine []byte) {
 	s.observeModelUsage(rawLine)
+	// The CLI tells what the whole session has cost so far.
+	s.stateMu.Lock()
+	costUSD = s.cost.turn(ClaudeDriverID, s.providerSessionID, costUSD)
+	s.stateMu.Unlock()
+	defer func() {
+		s.stateMu.Lock()
+		s.usageDone = true
+		s.cost.next()
+		s.stateMu.Unlock()
+	}()
 	var finalUsage *protocol.TokenUsage
 	if meta, ok := parseClaudeUsageMeta(rawUsage, costUSD); ok {
 		if meta.PromptTokens > 0 {
@@ -2857,6 +2918,7 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 		finalUsage = &merged
 	} else if costUSD > 0 {
 		s.stateMu.Lock()
+		s.beginUsageLocked()
 		s.lastUsage.EstimatedCostUSD = costUSD
 		u := s.lastUsage
 		s.stateMu.Unlock()
@@ -3159,10 +3221,19 @@ func (s *claudeSession) contextLimit() int64 {
 	return 0
 }
 
+// beginUsageLocked starts a turn's usage at zero, also for one that the CLI
+// begins by itself: a figure that is zero must not keep the turn before's.
+func (s *claudeSession) beginUsageLocked() {
+	if s.usageDone {
+		s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
+	}
+}
+
 func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.TokenUsage {
 	u := meta.Usage
 	limit := s.contextLimit()
 	s.stateMu.Lock()
+	s.beginUsageLocked()
 	if u.InputTokens > 0 {
 		s.lastUsage.InputTokens = u.InputTokens
 	}
@@ -3259,6 +3330,7 @@ func (s *claudeSession) handleCompactBoundary(raw []byte) {
 	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 		return
 	}
+	defer s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
 	if frame.Meta.PostTokens <= 0 {
 		s.stateMu.Lock()
 		s.liveSegments = nil
@@ -3668,3 +3740,23 @@ func (s *claudeSession) failControlWaiters() {
 		close(ch)
 	}
 }
+
+// claudeSessionSettings are the settings of one session. Claude Code knows a
+// skill to leave out by the name of its folder.
+func claudeSessionSettings(fastMode bool, off []SkillOff) string {
+	settings := struct {
+		FastMode       bool              `json:"fastMode"`
+		SkillOverrides map[string]string `json:"skillOverrides,omitempty"`
+	}{FastMode: fastMode}
+	for _, sk := range off {
+		if settings.SkillOverrides == nil {
+			settings.SkillOverrides = make(map[string]string)
+		}
+		settings.SkillOverrides[sk.Folder] = "off"
+	}
+	raw, _ := json.Marshal(settings)
+	return string(raw)
+}
+
+// CompactSupport: Claude Code takes /compact with instructions.
+func (a *ClaudeAdapter) CompactSupport() CompactSupport { return CompactSupport{Instructions: true} }

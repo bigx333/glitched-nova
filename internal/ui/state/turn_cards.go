@@ -458,11 +458,17 @@ func decodeVisualTurnJSONObject(raw []byte) (payload visualTurnJSONPayload, wrap
 	var wrapped struct {
 		Tool   string          `json:"tool"`
 		Result json.RawMessage `json:"result"`
+		// The hub's tool_call puts the start of a long result here.
+		TruncatedResult string `json:"truncatedResult"`
 	}
 	if err := json.Unmarshal(raw, &wrapped); err == nil && (strings.TrimSpace(wrapped.Tool) != "" || len(wrapped.Result) > 0) {
 		wt := canonicalVisualTool(wrapped.Tool)
 		if wt == "html_preview" {
 			return visualTurnJSONPayload{}, wt, true
+		}
+		if wt != "" && len(wrapped.Result) == 0 && wrapped.TruncatedResult != "" {
+			payload, _, _ := decodeCutVisual(wrapped.TruncatedResult)
+			return payload, wt, true
 		}
 		if len(wrapped.Result) > 0 {
 			var inner visualTurnJSONPayload
@@ -496,8 +502,88 @@ func decodeVisualTurnJSON(raw string) (visualTurnJSONPayload, string, bool) {
 				return out, wt, true
 			}
 		}
+		return decodeCutVisual(s[start:])
 	}
 	return visualTurnJSONPayload{}, "", false
+}
+
+// decodeCutVisual reads a visual's answer that was cut off: the daemon keeps
+// only the start of a tool's output. What came whole counts, above all the
+// ID the hub has the visual under.
+func decodeCutVisual(raw string) (payload visualTurnJSONPayload, wrappedTool string, ok bool) {
+	whole, lastKey, rest := wholeMembers(raw)
+	var tool string
+	_ = json.Unmarshal(whole["tool"], &tool)
+	wrappedTool = canonicalVisualTool(tool)
+	inner := ""
+	switch {
+	case len(whole["result"]) > 0:
+		inner = string(whole["result"])
+	case len(whole["truncatedResult"]) > 0:
+		_ = json.Unmarshal(whole["truncatedResult"], &inner)
+	case lastKey == "result":
+		inner = rest
+	case lastKey == "truncatedResult":
+		inner = cutString(rest)
+	}
+	if inner != "" {
+		payload, _, ok = decodeCutVisual(inner)
+		return payload, wrappedTool, ok || wrappedTool != ""
+	}
+	if wrappedTool != "" {
+		return payload, wrappedTool, true
+	}
+	members, err := json.Marshal(whole)
+	if err != nil || json.Unmarshal(members, &payload) != nil || !payloadLooksLikeVisual(payload) {
+		return visualTurnJSONPayload{}, "", false
+	}
+	return payload, "", true
+}
+
+// wholeMembers returns the members of a JSON object that came whole, and the
+// name and the start of the one it was cut off in.
+func wholeMembers(raw string) (whole map[string]json.RawMessage, lastKey, rest string) {
+	whole = map[string]json.RawMessage{}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return whole, "", ""
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		key, isKey := t.(string)
+		if err != nil || !isKey {
+			return whole, "", ""
+		}
+		rest = strings.TrimLeft(raw[dec.InputOffset():], " \t\r\n:")
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return whole, key, rest
+		}
+		// A number at the very end may go on after the cut.
+		if strings.TrimSpace(raw[dec.InputOffset():]) == "" {
+			return whole, key, rest
+		}
+		whole[key] = value
+	}
+	return whole, "", ""
+}
+
+// cutString reads the start of a JSON string that was cut off.
+func cutString(raw string) string {
+	// An escape cut in two is at most six bytes long (\u0000), after the
+	// daemon's own "...".
+	raw = strings.TrimSuffix(raw, "...")
+	for range 8 {
+		var out string
+		if json.Unmarshal([]byte(raw+`"`), &out) == nil {
+			return out
+		}
+		if len(raw) < 2 {
+			break
+		}
+		raw = raw[:len(raw)-1]
+	}
+	return ""
 }
 
 func extractVisualInputMeta(raw string) (title, desc, wrappedTool string) {

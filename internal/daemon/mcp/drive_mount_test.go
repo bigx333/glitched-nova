@@ -14,7 +14,6 @@ func TestMCPDriveMountCaptainFlushAndCrewReadOnly(t *testing.T) {
 	ctx := t.Context()
 	srv, dir := startTestDaemon(t)
 	cli := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agent := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 	project, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Crew", RootPath: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +30,7 @@ func TestMCPDriveMountCaptainFlushAndCrewReadOnly(t *testing.T) {
 	if err := os.WriteFile(file, []byte("spawn rules"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	agent := connectAgentClient(t, srv, cap.ID)
 	h := newServerHarness(t, mcp.Config{DataDir: dir, ThreadID: cap.ID, ProjectID: project.ID, Client: agent})
 	out, _ := h.callTool("crew_spawn", map[string]any{"title": "Worker", "prompt": "Read rules"})
 	spawn := decodeToolJSON[struct {

@@ -2,12 +2,15 @@ package git
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -127,6 +130,14 @@ func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv 
 		mergedExtra[k] = v
 	}
 	cmd.Env = nonInteractiveGitEnv(os.Environ(), mergedExtra)
+	if repoPath != "" {
+		// gh runs git itself.
+		g, err := readGuard(ctx, c.runner.gitBin, []string{repoPath}, cmd.Env, true)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Env = g.environ(cmd.Env)
+	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -539,11 +550,12 @@ func (c *PullsClient) Comments(ctx context.Context, repoPath string, number int)
 	if number <= 0 {
 		return nil, errors.New("gh: pull request number must be > 0")
 	}
-	out, err := c.runGH(ctx, repoPath, "pr", "view", strconv.Itoa(number), "--json", "comments")
+	out, err := c.runGH(ctx, repoPath, "pr", "view", strconv.Itoa(number), "--json", "comments,url")
 	if err != nil {
 		return nil, err
 	}
 	var wrap struct {
+		URL      string `json:"url"`
 		Comments []struct {
 			ID        string    `json:"id"`
 			Author    ghAuthor  `json:"author"`
@@ -569,6 +581,76 @@ func (c *PullsClient) Comments(ctx context.Context, repoPath string, number int)
 			CreatedAt: cm.CreatedAt,
 			UpdatedAt: updated,
 		})
+	}
+	if wrap.URL != "" {
+		inline, err := c.inlineComments(ctx, repoPath, wrap.URL)
+		if err != nil {
+			return nil, err
+		}
+		comments = append(comments, inline...)
+		slices.SortStableFunc(comments, func(a, b protocol.PullComment) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	}
+	return comments, nil
+}
+
+// pullAPI returns the arguments of gh api for the pull request at prURL. gh
+// takes a fork's own repository from its folder, so the address decides.
+func pullAPI(prURL, path string) ([]string, error) {
+	u, err := url.Parse(strings.TrimSpace(prURL))
+	if err != nil {
+		return nil, fmt.Errorf("gh: pull request address: %w", err)
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if u.Host == "" || len(parts) < 4 || parts[2] != "pull" || !ValidPRRepo(parts[0]+"/"+parts[1]) {
+		return nil, fmt.Errorf("gh: unexpected pull request address %q", prURL)
+	}
+	if _, err := strconv.Atoi(parts[3]); err != nil {
+		return nil, fmt.Errorf("gh: unexpected pull request address %q", prURL)
+	}
+	return []string{"api", "--hostname", u.Host, "repos/" + parts[0] + "/" + parts[1] + "/pulls/" + parts[3] + path}, nil
+}
+
+// inlineComments reads the comments on files and lines of a pull request.
+func (c *PullsClient) inlineComments(ctx context.Context, repoPath, prURL string) ([]protocol.PullComment, error) {
+	args, err := pullAPI(prURL, "/comments?per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.runGH(ctx, repoPath, append(args, "--paginate")...)
+	if err != nil {
+		return nil, err
+	}
+	var comments []protocol.PullComment
+	// Older versions of gh print one array for each page.
+	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
+		var page []struct {
+			ID   int64 `json:"id"`
+			User struct {
+				Login     string `json:"login"`
+				AvatarURL string `json:"avatar_url"`
+			} `json:"user"`
+			Body         string    `json:"body"`
+			Path         string    `json:"path"`
+			Line         int       `json:"line"`
+			OriginalLine int       `json:"original_line"`
+			Side         string    `json:"side"`
+			InReplyTo    int64     `json:"in_reply_to_id"`
+			CreatedAt    time.Time `json:"created_at"`
+			UpdatedAt    time.Time `json:"updated_at"`
+		}
+		if err := dec.Decode(&page); err != nil {
+			return nil, fmt.Errorf("gh pr comments: parse json: %w", err)
+		}
+		for _, cm := range page {
+			pc := protocol.PullComment{
+				ID: strconv.FormatInt(cm.ID, 10), Author: cm.User.Login, AvatarURL: cm.User.AvatarURL, Body: cm.Body,
+				Path: cm.Path, Line: cmp.Or(cm.Line, cm.OriginalLine), Side: cm.Side, CreatedAt: cm.CreatedAt, UpdatedAt: cm.UpdatedAt,
+			}
+			if cm.InReplyTo != 0 {
+				pc.InReplyTo = strconv.FormatInt(cm.InReplyTo, 10)
+			}
+			comments = append(comments, pc)
+		}
 	}
 	return comments, nil
 }
@@ -633,7 +715,9 @@ func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams
 	}, nil
 }
 
-// Comment adds a comment to a pull request via `gh pr comment`.
+// Comment adds a comment to a pull request: a general one, or with a path one
+// on that file, or on the line given of it. One that GitHub refuses there is
+// posted nowhere else.
 func (c *PullsClient) Comment(ctx context.Context, params protocol.PRCommentParams) error {
 	if params.Number <= 0 {
 		return errors.New("gh: pull request number must be > 0")
@@ -641,7 +725,43 @@ func (c *PullsClient) Comment(ctx context.Context, params protocol.PRCommentPara
 	if strings.TrimSpace(params.Body) == "" {
 		return errors.New("gh: comment body is required")
 	}
+	if params.Path != "" {
+		return c.commentOnFile(ctx, params)
+	}
+	if params.Line != 0 {
+		return errors.New("gh: a comment on a line needs the path of its file")
+	}
 	_, err := c.runGH(ctx, params.RepoPath, "pr", "comment", strconv.Itoa(params.Number), "--body", params.Body)
+	return err
+}
+
+func (c *PullsClient) commentOnFile(ctx context.Context, params protocol.PRCommentParams) error {
+	out, err := c.runGH(ctx, params.RepoPath, "pr", "view", strconv.Itoa(params.Number), "--json", "url,headRefOid")
+	if err != nil {
+		return err
+	}
+	var pr struct {
+		URL        string `json:"url"`
+		HeadRefOid string `json:"headRefOid"`
+	}
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return fmt.Errorf("gh pr view: parse json: %w", err)
+	}
+	args, err := pullAPI(pr.URL, "/comments")
+	if err != nil {
+		return err
+	}
+	comment := map[string]any{"body": params.Body, "commit_id": pr.HeadRefOid, "path": params.Path}
+	if params.Line > 0 {
+		comment["line"], comment["side"] = params.Line, cmp.Or(params.Side, "RIGHT")
+	} else {
+		comment["subject_type"] = "file"
+	}
+	body, err := json.Marshal(comment)
+	if err != nil {
+		return err
+	}
+	_, err = c.runGHInput(ctx, params.RepoPath, nil, body, append(args, "--method", "POST", "--input", "-")...)
 	return err
 }
 

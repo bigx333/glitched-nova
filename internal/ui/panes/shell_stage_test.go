@@ -26,6 +26,7 @@ type fakePTYConn struct {
 	chunks  [][]byte
 	eof     bool
 	closed  bool
+	broken  bool // the link ended, and not the shell
 	written []byte
 	resizes [][2]int
 }
@@ -50,6 +51,19 @@ func (f *fakePTYConn) Exit() {
 	f.eof = true
 	f.cond.Broadcast()
 	f.mu.Unlock()
+}
+
+func (f *fakePTYConn) Break() {
+	f.mu.Lock()
+	f.broken = true
+	f.mu.Unlock()
+	f.Exit()
+}
+
+func (f *fakePTYConn) ExitCode() (int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return 0, f.eof && !f.broken
 }
 
 func (f *fakePTYConn) Read(p []byte) (int, error) {
@@ -485,7 +499,7 @@ func TestShellStageExitedShellReconnectsAndDelivers(t *testing.T) {
 
 	rec.get(0).conn.Exit()
 	waitUntil(t, tt, "shell marked exited", func() bool {
-		return tt.HasText("Exited")
+		return tt.HasText("Exited (0)")
 	})
 
 	buttons = playButtonCenters(tt)
@@ -508,5 +522,23 @@ func TestShellStageExitedShellReconnectsAndDelivers(t *testing.T) {
 	}
 	if countShellTabs(st, tid) != 1 {
 		t.Fatalf("expected 1 reused Shell tab after reconnect, got %d", countShellTabs(st, tid))
+	}
+}
+
+// Cmd+J gives the shell the keyboard, and goes to the one the thread has
+// (180).
+func TestFocusShellGivesItTheKeyboard(t *testing.T) {
+	const tid = "thr-focus"
+	st, _, rec, tt := newWorkspaceStageTest(t, tid, "/tmp/nova-focus", "Hello", nil)
+	st.FocusShell(tid)
+	waitUntil(t, tt, "the terminal to have the keyboard", func() bool { return rec.count() == 1 && tt.Focused("Terminal") })
+	if err := tt.Focus("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	st.FocusShell(tid)
+	waitUntil(t, tt, "the same terminal to have it again", func() bool { return tt.Focused("Terminal") })
+	if n := countShellTabs(st, tid); n != 1 {
+		t.Fatalf("%d shells", n)
 	}
 }

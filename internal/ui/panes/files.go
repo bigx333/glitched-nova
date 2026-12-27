@@ -2,10 +2,13 @@ package panes
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +31,14 @@ import (
 
 // --- PaneFiles (Workspace + Drive file tree with ui.Tree) ---
 
+// filesTreeDepth is how many levels of folders the tree reads at once.
+const filesTreeDepth = 4
+
+type fileSearch struct {
+	query string
+	files []string
+}
+
 type filesPaneState struct {
 	expanded      *ui.Set[string]
 	selected      *ui.Signal[string]
@@ -45,6 +56,10 @@ type filesPaneState struct {
 	errMsg   *ui.Signal[string]
 
 	// Workspace entries keyed by normalized relative path.
+	opened   bool            // the first list has come, with all folders open
+	asked    map[string]bool // folders whose content was asked for on its own
+	// found has the files that the hub's search gave for a filter.
+	found *ui.Signal[fileSearch]
 	entries      map[string]protocol.FileEntry
 	children     map[string][]string
 	roots        []string
@@ -70,6 +85,8 @@ func (m *Manager) filesStateFor(key string) *filesPaneState {
 		errMsg:      ui.NewSignal(""),
 		entries:     make(map[string]protocol.FileEntry),
 		children:    make(map[string][]string),
+		asked:       make(map[string]bool),
+		found:       ui.NewSignalFunc(fileSearch{}, func(a, b fileSearch) bool { return a.query == b.query && slices.Equal(a.files, b.files) }),
 	}
 	m.fileTrees[key] = s
 	return s
@@ -141,10 +158,14 @@ func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
 		})
 	}
 	sortPaths(fs.roots)
+	// All folders open with the first list. After that they stay as the user
+	// left them.
+	first := !fs.opened && len(fs.entries) > 0
+	fs.opened = fs.opened || first
 	for parent, kids := range fs.children {
 		sortPaths(kids)
 		fs.children[parent] = kids
-		if fs.entries[parent].IsDir {
+		if first && fs.entries[parent].IsDir {
 			fs.expanded.Add(parent)
 		}
 	}
@@ -171,7 +192,7 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 			err := backend.Call(context.Background(), protocol.MethodFSList, protocol.FSListParams{
 				HostID:   hostID,
 				RootPath: rootPath,
-				Depth:    4,
+				Depth:    filesTreeDepth,
 			}, &res)
 			if err == nil {
 				entries = res.Entries
@@ -194,7 +215,65 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 				fs.errMsg.Set(loadErr.Error())
 				return
 			}
+			clear(fs.asked)
 			fs.rebuildTree(entries)
+		})
+	}()
+}
+
+// loadFolders asks for what is in folders that were opened below the four
+// levels that loadFilesTree reads.
+func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneState) {
+	if st.Backend == nil || fs.rootPath == "" {
+		return
+	}
+	for _, dir := range fs.expanded.Keys() {
+		if e, ok := fs.entries[dir]; !ok || !e.IsDir || len(fs.children[dir]) > 0 || fs.asked[dir] || strings.Count(dir, "/") < filesTreeDepth-1 {
+			continue
+		}
+		fs.asked[dir] = true
+		root := fs.rootPath
+		params := protocol.FSListParams{HostID: fs.hostID, RootPath: root, RelPath: dir, Depth: 1}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var res protocol.FSListResult
+			err := st.Backend.Call(ctx, protocol.MethodFSList, params, &res)
+			m.postUICtx(c, st, func() {
+				if fs.rootPath != root {
+					return
+				}
+				if err != nil {
+					delete(fs.asked, dir)
+					fs.errMsg.Set(err.Error())
+					return
+				}
+				all := slices.Collect(maps.Values(fs.entries))
+				fs.rebuildTree(append(all, res.Entries...))
+			})
+		}()
+	}
+}
+
+// searchFiles asks the hub for files that match the filter, as the tree has
+// only the upper levels.
+func (m *Manager) searchFiles(c *ui.Context, st *state.AppState, fs *filesPaneState, query string) {
+	if st.Backend == nil || fs.rootPath == "" || query == "" {
+		return
+	}
+	root := fs.rootPath
+	params := protocol.SearchFilesParams{HostID: fs.hostID, RootPath: root, Query: query, Limit: 200}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var res protocol.SearchResult
+		if err := st.Backend.Call(ctx, protocol.MethodSearchFiles, params, &res); err != nil {
+			return
+		}
+		m.postUICtx(c, st, func() {
+			if fs.rootPath == root && strings.ToLower(strings.TrimSpace(fs.filter.Peek())) == query {
+				fs.found.Set(fileSearch{query, res.Files})
+			}
 		})
 	}()
 }
@@ -354,14 +433,26 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						if st.Backend != nil && rootPath != "" {
 							backend := st.Backend
 							go func() {
-								var res protocol.FSWriteResult
-								err := backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
-									HostID:   hostID,
-									RootPath: rootPath,
-									RelPath:  rel,
-									Content:  "",
-								}, &res)
+								// The tree shows a few levels only, so the name may be
+								// taken without the user seeing it. Ask first, as an
+								// older daemon doesn't know CreateOnly.
+								exists := true
+								err := backend.Call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
+									HostID: hostID, RootPath: rootPath, RelPath: rel,
+								}, nil)
+								if isNotFoundErr(err) {
+									exists = false
+									err = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+										HostID:     hostID,
+										RootPath:   rootPath,
+										RelPath:    rel,
+										CreateOnly: true,
+									}, nil)
+								}
 								m.postUICtx(c, st, func() {
+									if exists && err == nil {
+										st.PushToast(state.ToastInfo, "This file is there already", rel)
+									}
 									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
 										st.PushToast(state.ToastError, "Create file failed", err.Error())
 										return
@@ -403,11 +494,20 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 			paneErrorBanner(fs.errMsg)
 		})
 
+		ui.Watch(func() string {
+			_ = fs.treeRev.Get()
+			return strings.Join(fs.expanded.Keys(), "\x00")
+		}, func(_, _ string) { m.loadFolders(c, st, fs) })
+		ui.Watch(func() string { return strings.ToLower(strings.TrimSpace(fs.filter.Get())) }, func(q, _ string) {
+			m.searchFiles(c, st, fs, q)
+		})
+
 		// Compute filtered roots/children when a live filter is typed, else show empty state or persistent ui.Tree.
 		ui.DynamicOn(func() string {
 			q := strings.ToLower(strings.TrimSpace(fs.filter.Get()))
 			if q != "" {
-				return "filter:" + q
+				_ = fs.treeRev.Get()
+				return fmt.Sprintf("filter%d:%s", len(fs.found.Get().files), q)
 			}
 			_ = fs.treeRev.Get()
 			if len(fs.roots) == 0 && !fs.loading.Get() {
@@ -415,15 +515,19 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 			}
 			return "tree"
 		}, func(mode string) {
-			if strings.HasPrefix(mode, "filter:") {
-				filterQ := strings.TrimPrefix(mode, "filter:")
+			if strings.HasPrefix(mode, "filter") {
+				_, filterQ, _ := strings.Cut(mode, ":")
 				var matches []string
 				for path, e := range fs.entries {
 					if !e.IsDir && strings.Contains(strings.ToLower(path), filterQ) {
 						matches = append(matches, path)
 					}
 				}
+				if found := fs.found.Peek(); found.query == filterQ {
+					matches = append(matches, found.files...)
+				}
 				slices.Sort(matches)
+				matches = slices.Compact(matches)
 				if len(matches) == 0 {
 					theme.EmptyState("magnifyingglass", "No matching files", "No workspace files match \""+fs.filter.Peek()+"\".", nil)
 					return
@@ -611,6 +715,7 @@ type filePaneState struct {
 	// threadRoot is the thread's own workspace root the tab was loaded for;
 	// reloads key off it, since rootPath may point at a crew worktree.
 	threadRoot string
+	cutOff *ui.Signal[bool] // only the beginning of a long file is here
 	// fromCrew names the crew thread whose worktree the file came from when it
 	// wasn't found in the thread's own workspace.
 	fromCrew    *ui.Signal[string]
@@ -650,6 +755,7 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	}
 	buf := editor.NewBuffer("")
 	s := &filePaneState{
+		cutOff:   ui.NewSignal(false),
 		fromCrew:   ui.NewSignal(""),
 		loading:    ui.NewSignal(false),
 		loaded:     ui.NewSignal(false),
@@ -846,6 +952,8 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		}
 	}
 	readRoot, fromCrew := rootPath, ""
+	buf := fs.editorState.Buffer
+	version := buf.Version()
 
 	go func() {
 		var fc protocol.FileContent
@@ -944,6 +1052,9 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
 			if data, err := os.ReadFile(abs); err == nil {
 				fc, raw = fileContentFromBytes(tab.Path, data), data
+				// With it, saving notices that the file changed meanwhile.
+				sum := sha256.Sum256(data)
+				fc.SHA256 = hex.EncodeToString(sum[:])
 			}
 		}
 
@@ -966,6 +1077,10 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 			}
 			fs.rootPath = readRoot
 			fs.fromCrew.Set(fromCrew)
+			if fs.editorState.Buffer == buf && buf.Version() != version && buf.Modified() {
+				fs.errMsg.Set("The file was read again, but you typed meanwhile, so your text stays.")
+				return
+			}
 			fs.mimeType = fc.MimeType
 			fs.size = fc.Size
 			if binary {
@@ -977,6 +1092,8 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 				return
 			}
 			fs.imageSrc = nil
+			fs.cutOff.Set(fc.Truncated)
+			fs.editorState.ReadOnly = fc.Truncated || tab.Kind == state.PaneAttachment
 			// Detect the language (and Markdown/CSV) by name, but keep fs.path
 			// on tab.Path so the pane doesn't see a path change and reload.
 			fs.applyLoadedText(name, fc.Content, "", fc.SHA256)
@@ -986,10 +1103,16 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 }
 
 func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, leafID, tabID string, fs *filePaneState) {
-	if fs.saving.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
+	if fs.saving.Peek() || fs.cutOff.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
 		return
 	}
-	content := fs.editorState.Buffer.String()
+	// What is typed while the file is being saved isn't in it.
+	buf := fs.editorState.Buffer
+	sent := buf.Snapshot()
+	// Each line with its own end, which String() writes as "\n" for all.
+	var text strings.Builder
+	_, _ = buf.WriteTo(&text)
+	content := text.String()
 	fs.saving.Set(true)
 	fs.errMsg.Set("")
 	backend := st.Backend
@@ -1040,10 +1163,11 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 			if newSHA != "" {
 				fs.sha256 = newSHA
 			}
-			fs.editorState.Buffer.MarkSaved()
+			buf.MarkSavedAt(sent)
+			dirty := fs.editorState.Buffer.Modified()
 			fs.editorState.Refresh()
-			fs.dirty.Set(false)
-			setPaneTabDirty(st, threadID, leafID, tabID, false)
+			fs.dirty.Set(dirty)
+			setPaneTabDirty(st, threadID, leafID, tabID, dirty)
 			st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
 		})
 	}()
@@ -1093,7 +1217,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		}
 		if fs.editorState != nil {
 			fs.editorState.Font = editor.Font{Family: "monospace", Size: cur.fontSize}
-			fs.editorState.ReadOnly = tab.Kind == state.PaneAttachment
+			fs.editorState.ReadOnly = fs.cutOff.Peek() || tab.Kind == state.PaneAttachment
 			fs.editorState.Refresh()
 		}
 		pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
@@ -1199,7 +1323,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 					Key("file-csv-mode-" + key)
 			}
 
-			ui.Show(func() bool { return fs.fileKind.Get() != "binary" && tab.Kind != state.PaneAttachment }, func() {
+			ui.Show(func() bool { return fs.fileKind.Get() != "binary" && !fs.cutOff.Get() && tab.Kind != state.PaneAttachment }, func() {
 				ui.DynamicOn(fs.dirty.Get, func(dirty bool) {
 					variant := theme.ButtonGhost
 					if dirty {
@@ -1212,14 +1336,24 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			})
 			paneIconButton("file-reload-"+key, "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
-					fs.loaded.Set(false)
-					m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+					reload := func() {
+						fs.loaded.Set(false)
+						m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+					}
+					if !fs.dirty.Peek() {
+						reload()
+						return
+					}
+					st.Confirm(fmt.Sprintf("Reload %q?", filepath.Base(tab.Path)), "What you changed since the last save is lost.", "Reload", reload)
 				})
 		})
 
 		ui.DynamicOn(func() string {
 			if e := fs.errMsg.Get(); e != "" {
 				return "err:" + e
+			}
+			if fs.cutOff.Get() {
+				return "cut"
 			}
 			if fc := fs.fromCrew.Get(); fc != "" {
 				return "crew:" + fc
@@ -1228,6 +1362,10 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		}, func(banner string) {
 			if strings.HasPrefix(banner, "err:") {
 				paneErrorBanner(strings.TrimPrefix(banner, "err:"))
+			} else if banner == "cut" {
+				ui.Row().Key("file-cut-"+key).Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
+					theme.Label(theme.Small, "This file is too long to show whole. This is its beginning, and it can't be edited here.", style.Color{})
+				})
 			} else if strings.HasPrefix(banner, "crew:") {
 				ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
 					theme.Label(theme.Small, "From crew worktree: "+strings.TrimPrefix(banner, "crew:"), style.Color{})
@@ -1336,7 +1474,8 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 func renderBinaryOrMediaFile(fs *filePaneState, displayPath, key string, isRemote bool) {
 	if fs.remoteURL != "" && isImagePath(displayPath) {
 		ui.Column().Key("file-netimg-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
-			netimage.Image(fs.remoteURL, netimage.Options{Fit: ui.Contain}).
+			// Not ui.Contain: netimage takes that, its zero value, for Cover.
+			netimage.Image(fs.remoteURL, netimage.Options{Fit: ui.ScaleDown}).
 				Key("netimg-" + fs.remoteURL).
 				Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 		})

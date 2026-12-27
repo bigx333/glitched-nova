@@ -67,6 +67,8 @@ func (b *mockPaneBackend) Call(_ context.Context, method string, params any, res
 			}
 		}
 		return state.ErrBackendUnavailable
+	case protocol.MethodFSStat:
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, "no such file", false)
 	case protocol.MethodFSWrite:
 		if p, ok := params.(protocol.FSWriteParams); ok {
 			b.writeParams = append(b.writeParams, p)
@@ -748,7 +750,16 @@ func TestPanePreviewAcceptsFileURLVisualArtifact(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 
-	fileURL := "file:///tmp/nova-visuals/arch-flow.html"
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "arch-flow.html")
+	if err := os.WriteFile(file, []byte("<p>flow"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertThread(protocol.Thread{ID: tid, WorktreePath: root})
+	fileURL := "file://" + file
 	tabID := st.OpenVisualArtifact(tid, fileURL, "Architecture Flow")
 	layout := st.LayoutForThread(tid)
 	leaf := layout.Root.FindNode(layout.ActivePaneID)

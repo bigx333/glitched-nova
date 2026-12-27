@@ -258,13 +258,17 @@ func bootstrapNovad(
 	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
 		`export PATH="%s" IS_SANDBOX=1 && `+
-			`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
-			`{ %s; NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
+			// 077 is for the files with secrets only: novad and every program
+			// that it starts inherit the mask of this shell.
+			`umask 022 && mkdir -p %s && chmod 700 %s && `+
+			`(umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token) && `+
+			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
 			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); `+
 			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadLaunchPath,
+		remoteNovadData,
 		remoteNovadData,
 		shellQuote(tokenB64),
 		remoteNovadData,

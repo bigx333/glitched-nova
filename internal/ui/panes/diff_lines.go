@@ -165,3 +165,31 @@ func (ds *diffsPaneState) headerCommentRange(path string) editor.DiffLineRange {
 	}
 	return r
 }
+
+// viewLineOf is the line of path's diff view that shows a line of the file on
+// one side, or the first when the view doesn't have it.
+func (ds *diffsPaneState) viewLineOf(path string, side editor.DiffSide, fileLine int) int {
+	fp := ds.filePatches[path]
+	if fp == nil {
+		return fileLine // The view holds the whole files.
+	}
+	old := side == editor.DiffOld
+	view := 0
+	for _, h := range fp.Hunks {
+		file := max(0, h.NewStart-1)
+		if old {
+			file = max(0, h.OldStart-1)
+		}
+		for _, l := range h.Lines {
+			if l == "" || l[0] == '\\' || (old && l[0] == '+') || (!old && l[0] == '-') {
+				continue
+			}
+			if file == fileLine {
+				return view
+			}
+			view++
+			file++
+		}
+	}
+	return 0
+}

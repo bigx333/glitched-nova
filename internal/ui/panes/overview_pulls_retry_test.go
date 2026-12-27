@@ -83,8 +83,8 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 
 func TestPullsRetryDelayBacksOffAndCaps(t *testing.T) {
 	for failures, want := range map[int]time.Duration{1: 5 * time.Second, 2: 10 * time.Second, 3: 20 * time.Second, 10: 2 * time.Minute} {
-		if got := pullsRetryDelay(failures); got != want {
-			t.Errorf("pullsRetryDelay(%d) = %v, want %v", failures, got, want)
+		if got := state.PullsRetryDelay(failures); got != want {
+			t.Errorf("state.PullsRetryDelay(%d) = %v, want %v", failures, got, want)
 		}
 	}
 }

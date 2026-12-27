@@ -1,0 +1,96 @@
+package state
+
+import (
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+// AnswerRequest shows a request as answered before the hub has said so. The
+// function it returns takes that back, for a hub that didn't get the answer:
+// the card returns, unless the hub has settled the request meanwhile.
+// Secret values stay out of the state.
+func (s *AppState) AnswerRequest(threadID, reqID string, status protocol.RuntimeRequestStatus, res protocol.RuntimeRequestResolution) (takeBack func()) {
+	now := time.Now()
+	mine := &now
+	res.EnvValues = nil
+	find := func() *protocol.RuntimeRequest {
+		reqs := s.ActiveRequests[threadID]
+		for i := range reqs {
+			if reqs[i].ID == reqID {
+				return &reqs[i]
+			}
+		}
+		return nil
+	}
+	var before protocol.RuntimeRequest
+	if req := find(); req != nil {
+		before = *req
+		req.Status, req.Resolution, req.ResolvedAt = status, &res, mine
+	}
+	s.NoteRequestsChanged(threadID)
+
+	type attention struct {
+		reason string
+		status protocol.ThreadStatus
+	}
+	had := attention{}
+	if th, ok := s.FindThread(threadID); ok {
+		had = attention{th.AttentionReason, th.Status}
+	}
+	hasPending := len(s.PendingRequestsFor(threadID)) > 0
+	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.NeedsAttention = hasPending
+		if hasPending {
+			return
+		}
+		th.AttentionReason = ""
+		if th.Status == protocol.ThreadStatusWaiting {
+			if status == protocol.RequestStatusDismissed && th.ActiveRunID == "" {
+				th.Status = protocol.ThreadStatusIdle
+			} else {
+				th.Status = protocol.ThreadStatusWorking
+			}
+		}
+	})
+	s.Touch(DomainData, DomainThreads)
+
+	return func() {
+		req := find()
+		if req == nil || req.ResolvedAt != mine {
+			return
+		}
+		*req = before
+		s.NoteRequestsChanged(threadID)
+		if before.Status == protocol.RequestStatusPending {
+			s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+				th.NeedsAttention = true
+				if th.AttentionReason == "" {
+					th.AttentionReason = had.reason
+				}
+				if had.status == protocol.ThreadStatusWaiting {
+					th.Status = had.status
+				}
+			})
+		}
+		s.Touch(DomainData, DomainThreads)
+	}
+}
+
+// AnswerLostTitle and AnswerLostBody say that an answer didn't reach the
+// hub. The error isn't quoted: it can hold a credential from the answer.
+const (
+	AnswerLostTitle = "Your answer was not delivered"
+	AnswerLostBody  = "The agent is still waiting. Answer again."
+)
+
+// TellAnswerLost shows that an answer didn't reach the hub.
+func (s *AppState) TellAnswerLost() { s.PushToast(ToastError, AnswerLostTitle, AnswerLostBody) }
+
+// Back returns a value to what it was, unless it has changed again since it
+// was tried.
+func Back[V comparable](cur *V, tried, was V) {
+	if *cur == tried {
+		*cur = was
+	}
+}

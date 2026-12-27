@@ -133,6 +133,10 @@ func (m *Manager) runSetupAgain(c *ui.Context, st *state.AppState, ss *setupPane
 				next.LastStatus = "succeeded"
 				ss.setup.Set(next)
 			}
+			if ss.setup.Peek().LastStatus == "failed" {
+				st.PushToast(state.ToastError, "Setup failed", "A setup script ended with an error. Its log says why.")
+				return
+			}
 			st.PushToast(state.ToastSuccess, "Setup completed", "Project setup finished.")
 		})
 	}()
@@ -433,7 +437,12 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 							return
 						}
 						aux.draftMessage.Set("")
-						m.sendReviewComment(st, targetMemo.Peek(), txt)
+						m.sendReviewComment(st, targetMemo.Peek(), txt, func() {
+							if typed := aux.draftMessage.Peek(); strings.TrimSpace(typed) != "" {
+								txt += "\n" + typed
+							}
+							aux.draftMessage.Set(txt)
+						}, nil)
 					}
 					inp := theme.Field(aux.draftMessage, theme.FieldSpec{}).
 						Placeholder("Message " + title + "...").
@@ -463,13 +472,13 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 				return &st.Pulls[i]
 			}
 		}
+		if tab.ResourceID != "" {
+			return nil // The one that the tab names is gone, or not here yet.
+		}
 		for i := range st.Pulls {
 			if st.Pulls[i].LinkedThreadID == threadID {
 				return &st.Pulls[i]
 			}
-		}
-		if len(st.Pulls) > 0 {
-			return &st.Pulls[0]
 		}
 		return nil
 	}
@@ -597,15 +606,15 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 				return &st.Issues[i]
 			}
 		}
+		if tab.ResourceID != "" {
+			return nil
+		}
 		for i := range st.Issues {
 			for _, lt := range st.Issues[i].LinkedThreadIDs {
 				if lt == threadID {
 					return &st.Issues[i]
 				}
 			}
-		}
-		if len(st.Issues) > 0 {
-			return &st.Issues[0]
 		}
 		return nil
 	}
@@ -698,10 +707,6 @@ func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab s
 					list = append(list, is)
 				}
 			}
-			if len(list) == 0 {
-				list = st.Issues
-			}
-
 			paneToolbar("cap-iss-bar-"+key, func() {
 				theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
 				theme.Label(theme.BodyStrong, "Captain Issues", style.Color{}).Style(style.SingleLine(true))

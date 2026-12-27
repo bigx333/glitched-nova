@@ -19,6 +19,7 @@ import (
 )
 
 func TestServer_BoatOAuthStreamSnapshotDeleteAndKeepAlive(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -217,6 +218,7 @@ func TestServer_BoatOAuthStreamSnapshotDeleteAndKeepAlive(t *testing.T) {
 }
 
 func TestServer_BoatClientlessClaimOAuthLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -330,6 +332,7 @@ func TestServer_BoatClientlessClaimOAuthLifecycle(t *testing.T) {
 }
 
 func TestServer_BoatForkBootstrapsAndStartReusesHealthyDaemon(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 

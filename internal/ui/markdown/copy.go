@@ -133,10 +133,16 @@ func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 	md := st.copyMarkdown(parts)
 	text := st.copyText(parts)
 	var body string
-	if owner, fm := st.inFrontmatter(parts); owner != nil {
-		// Metadata is not Markdown, which would read a comment as a
-		// heading and a dash as a list item: its lines are code.
-		body = `<pre><code class="language-` + html.EscapeString(owner.doc.Block(fm).Info()) + `">` + html.EscapeString(text) + "\n</code></pre>\n"
+	if owner, block := st.inOneText(parts); owner != nil {
+		// Code, HTML and metadata are not Markdown, which would read a
+		// comment as a heading and a dash as a list item.
+		lang := ""
+		if info, _, _ := strings.Cut(owner.doc.Block(block).Info(), " "); info != "" {
+			lang = ` class="language-` + html.EscapeString(info) + `"`
+		}
+		body = "<pre><code" + lang + ">" + html.EscapeString(strings.TrimSuffix(text, "\n")) + "\n</code></pre>\n"
+	} else if cells := st.cellsHTML(parts); cells != "" {
+		body = cells
 	} else {
 		// A selection is not a document: lines of it that look like the
 		// fences of front matter, as code of YAML selected in part, are
@@ -152,10 +158,10 @@ func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 	))
 }
 
-// inFrontmatter returns the view and block of front matter that all the
-// selected parts are in, those of views sharing this one's selection
-// included.
-func (st *viewState) inFrontmatter(parts []ui.SelectedText) (*viewState, int) {
+// inOneText returns the view and block of code, HTML or front matter that
+// all the selected parts are in, those of views sharing this one's
+// selection included.
+func (st *viewState) inOneText(parts []ui.SelectedText) (*viewState, int) {
 	var view *viewState
 	fm := 0
 	for _, p := range parts {
@@ -169,12 +175,57 @@ func (st *viewState) inFrontmatter(parts []ui.SelectedText) (*viewState, int) {
 			owner = next
 			inf, ok = owner.elem(p.Element.ID())
 		}
-		if owner.doc.Block(inf.block).Kind != parser.Frontmatter || view != nil && (view != owner || fm != inf.block) {
+		switch owner.doc.Block(inf.block).Kind {
+		case parser.Frontmatter, parser.CodeBlock, parser.HTMLBlock:
+		default:
+			return nil, 0
+		}
+		if view != nil && (view != owner || fm != inf.block) {
 			return nil, 0
 		}
 		view, fm = owner, inf.block
 	}
 	return view, fm
+}
+
+// cellsHTML returns the selected cells of one table as a table, or "" for
+// another selection. Markdown reads rows as a table only below its header.
+func (st *viewState) cellsHTML(parts []ui.SelectedText) string {
+	d := st.doc
+	table, row, cell := -1, -1, -1
+	var b strings.Builder
+	for _, p := range parts {
+		inf, ok := st.elem(p.Element.ID())
+		if !ok || d.Block(inf.block).Kind != parser.TableCell {
+			return ""
+		}
+		inRow := d.Block(inf.block).Parent
+		if t := d.Block(inRow).Parent; table < 0 {
+			table = t
+		} else if t != table {
+			return ""
+		}
+		if inf.block != cell {
+			if cell >= 0 {
+				b.WriteString("</td>")
+			}
+			if inRow != row {
+				if row >= 0 {
+					b.WriteString("</tr>\n")
+				}
+				b.WriteString("<tr>")
+			}
+			b.WriteString("<td>")
+			row, cell = inRow, inf.block
+		}
+		var text strings.Builder
+		st.writeText(&text, inf, p)
+		b.WriteString(html.EscapeString(text.String()))
+	}
+	if len(parts) < 2 || cell < 0 {
+		return ""
+	}
+	return "<table>\n" + b.String() + "</td></tr>\n</table>\n"
 }
 
 // markdownData returns Markdown as Copy as Markdown puts it on the
@@ -411,9 +462,31 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	if b < a {
 		a, b = b, a
 	}
-	body := d.Source()[a:b]
 	prefix := st.openAt(fi.block, a)
 	suffix := st.closeAt(li.block, b)
+	// Code that goes on into other blocks, or comes after them, has its
+	// fences on both sides: with one of them, all that follows changes
+	// places with it.
+	if fi.block != li.block {
+		if fb.Kind == parser.CodeBlock {
+			if !fb.Fenced {
+				prefix = "    "
+			} else if atStart {
+				a = lineStartOf(d.Source(), fb.Start)
+			} else {
+				open := lineStartOf(d.Source(), fb.Start)
+				prefix = d.Source()[open:lineEndOf(d.Source(), open)] + "\n"
+			}
+		}
+		if lb.Kind == parser.CodeBlock && lb.Fenced {
+			if atEnd && !lb.Open {
+				b = lb.End
+			} else {
+				suffix = "\n" + fenceOf(d.Source(), lb.Start)
+			}
+		}
+	}
+	body := d.Source()[a:b]
 	// Emphasis's delimiters open and close nothing next to whitespace,
 	// as **bold **: what the selection has at its ends goes outside them.
 	var lead, trail string
@@ -429,6 +502,30 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 		return lead + trail
 	}
 	return lead + prefix + body + suffix + trail
+}
+
+// fenceOf returns a line that closes the code block whose opening fence is
+// on the line at off, within the quotes and lists around it.
+func fenceOf(src string, off int) string {
+	line := src[lineStartOf(src, off):lineEndOf(src, off)]
+	at := strings.Index(line, "```")
+	if at < 0 {
+		at = strings.Index(line, "~~~")
+	}
+	if at < 0 {
+		return "```"
+	}
+	around := strings.Map(func(r rune) rune {
+		if r == '>' {
+			return r
+		}
+		return ' ' // A list's marker isn't repeated.
+	}, line[:at])
+	end := at
+	for end < len(line) && line[end] == line[at] {
+		end++
+	}
+	return around + line[at:end]
 }
 
 // inEmphasis reports whether the innermost span of block i whose syntax

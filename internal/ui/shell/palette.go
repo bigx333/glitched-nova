@@ -404,6 +404,7 @@ type parsedQuery struct {
 	actionsOnly bool
 	filters     map[string]string
 	terms       []string
+	words       []string // the terms as they were typed
 	rawText     string
 }
 
@@ -418,11 +419,15 @@ func parsePaletteQuery(raw string) parsedQuery {
 		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
 	}
 	for _, tok := range strings.Fields(trimmed) {
-		if k, v, ok := strings.Cut(tok, ":"); ok && k != "" && v != "" {
-			pq.filters[strings.ToLower(k)] = strings.ToLower(v)
-		} else {
-			pq.terms = append(pq.terms, strings.ToLower(tok))
+		k, v, ok := strings.Cut(tok, ":")
+		k = strings.ToLower(k)
+		// Other words with a colon are words: an address, main.go:12.
+		if ok && v != "" && (k == "kind" || k == "status" || k == "project") {
+			pq.filters[k] = strings.ToLower(v)
+			continue
 		}
+		pq.terms = append(pq.terms, strings.ToLower(tok))
+		pq.words = append(pq.words, tok)
 	}
 	return pq
 }
@@ -471,7 +476,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 
 	// Quick compose action when user types a freeform prompt in search mode
 	if !pq.actionsOnly && len(pq.terms) > 0 && kindFilter == "" {
-		prompt := strings.Join(pq.terms, " ")
+		prompt := strings.Join(pq.words, " ")
 		items = append(items, paletteItem{
 			ID:       "quick-new-thread",
 			Category: "Quick start",
@@ -603,7 +608,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				paletteItem{
 					ID: "act-open-shell", Category: "Actions", Title: "Open Shell Terminal Pane", Icon: "terminal", Shortcut: shortcutLabel(st, "shell.focus"),
 					Run: func() {
-						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneShell, Title: "Shell", Icon: "terminal", Closable: true})
+						st.FocusShell(tid)
 					},
 				},
 				paletteItem{
