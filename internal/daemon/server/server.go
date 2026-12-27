@@ -750,6 +750,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 	mux.HandleFunc("GET "+accountpool.RelayPath, s.handlePoolRelay)
+	mux.HandleFunc("GET /api/ports/{port}", s.handlePortCarry)
+	mux.HandleFunc("GET /api/ports/{port}/{host...}", s.handlePortCarry)
 
 	s.httpServer = &http.Server{
 		Handler:           mux,

@@ -713,9 +713,14 @@ type servicePreviewState struct {
 	activePort  *ui.Signal[int]
 	activeURL   *ui.Signal[string]
 	// elsewhere names the machine that the thread's servers run on, if it
-	// isn't this one. Their address means this machine here, so none of it
-	// is opened.
-	elsewhere   *ui.Signal[string]
+	// isn't this one. Their address means this machine here, so their ports
+	// are carried over first.
+	elsewhere *ui.Signal[string]
+	hostID    string          // of that machine
+	carried   map[int]carried // by the port there
+	carryErr  *ui.Signal[string]
+	post      func(*state.AppState, func()) // on the UI thread
+	closed    bool
 	lastTabPath string
 	manualPort  *ui.Signal[string]
 	portInput   ui.Element
@@ -737,6 +742,8 @@ func (m *Manager) previewStateFor(key string) *servicePreviewState {
 		activePort:   ui.NewSignal(0),
 		activeURL:    ui.NewSignal(""),
 		elsewhere:    ui.NewSignal(""),
+		carryErr:     ui.NewSignal(""),
+		post:         func(st *state.AppState, fn func()) { m.postUICtx(nil, st, fn) },
 		manualPort:   ui.NewSignal(""),
 		errMsg:       ui.NewSignal(""),
 	}
@@ -791,6 +798,10 @@ func (ps *servicePreviewState) setDirectURL(st *state.AppState, u string) {
 	if u == "" || u == ps.activeURL.Peek() {
 		return
 	}
+	if port := loopbackPort(u); port > 0 && ps.elsewhere.Peek() != "" {
+		ps.selectPort(st, port, u)
+		return
+	}
 	ps.activePort.Set(0)
 	ps.activeURL.Set(u)
 	ps.load(st, u)
@@ -823,7 +834,7 @@ func (ps *servicePreviewState) selectPort(st *state.AppState, port int, customUR
 	}
 	ps.activePort.Set(port)
 	if ps.elsewhere.Peek() != "" {
-		ps.activeURL.Set("")
+		ps.carryOver(st, port, customURL)
 		return
 	}
 	var u string
@@ -958,12 +969,20 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		}
 		return cmp.Or(st.HostDisplayName(hostID), st.ActiveHubLabel(), "another machine")
 	}
+	setMachine := func(name string) {
+		hostID := resolveThreadHostID(st, threadID)
+		if name != ps.elsewhere.Peek() || hostID != ps.hostID {
+			ps.dropCarried()
+		}
+		ps.hostID = hostID
+		ps.elsewhere.Set(name)
+	}
 	ui.Watch(func() string {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		return machine()
-	}, func(name, _ string) { ps.elsewhere.Set(name) })
+	}, func(name, _ string) { setMachine(name) })
 	c.Post(func() {
-		ps.elsewhere.Set(machine())
+		setMachine(machine())
 		applyTabPath(tab.Path)
 		if !ps.loaded && !ps.loading {
 			if isFilePreview.Peek() {
@@ -1033,6 +1052,9 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 				theme.Icon("globe", theme.IconControl, style.Palette.TextMuted)
 				dynLabel(theme.Mono, func() string {
 					urlLabel := ps.activeURL.Get()
+					if name := ps.elsewhere.Get(); name != "" && ps.activePort.Get() > 0 {
+						return fmt.Sprintf(":%d on %s", ps.activePort.Get(), name)
+					}
 					if urlLabel == "" {
 						return "Localhost Preview"
 					}
@@ -1126,7 +1148,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		ui.DynamicOn(func() string {
 			u := ps.activeURL.Get()
 			if name := ps.elsewhere.Get(); name != "" && ps.activePort.Get() > 0 && u == "" {
-				return fmt.Sprintf("elsewhere:%d:%s", ps.activePort.Get(), name)
+				return fmt.Sprintf("elsewhere:%d:%s:%s", ps.activePort.Get(), url.QueryEscape(name), ps.carryErr.Get())
 			}
 			if u == "" {
 				return "empty"
@@ -1141,8 +1163,17 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 				return
 			}
 			if rest, ok := strings.CutPrefix(mode, "elsewhere:"); ok {
-				port, name, _ := strings.Cut(rest, ":")
-				theme.EmptyState("globe", "Port "+port+" is on "+name, "This server runs on "+name+" and listens only there, so it can't be shown on this computer.", nil)
+				parts := strings.SplitN(rest, ":", 3)
+				port, why := parts[0], parts[2]
+				name, _ := url.QueryUnescape(parts[1])
+				if why == "" {
+					theme.EmptyState("globe", "Port "+port+" is on "+name, "Connecting to it…", nil)
+					return
+				}
+				theme.EmptyState("globe", "Can't show port "+port+" on "+name, why, func() {
+					paneButton("prev-carry-again-"+key, theme.ButtonSecondary, "arrow.clockwise", "Try Again", false).
+						OnClick(func() { ps.selectPort(st, ps.activePort.Peek(), "") })
+				})
 				return
 			}
 			if mode == "wv" {
