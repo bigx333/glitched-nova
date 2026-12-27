@@ -1287,6 +1287,8 @@ type FSWriteParams struct {
 	RelPath     string `json:"relPath"`
 	Content     string `json:"content"`
 	ExpectedSHA string `json:"expectedSha,omitempty"`
+	// CreateOnly refuses to write over a file that is there already.
+	CreateOnly bool `json:"createOnly,omitempty"`
 }
 
 type FSWriteResult struct {
@@ -1628,6 +1630,11 @@ type DriveWriteParams struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
 	Message  string `json:"message,omitempty"`
+	// BaseSHA256 is the digest of the file that Content was made from, or ""
+	// for one that must not be there yet. A write that isn't made from the
+	// version it replaces is refused as a conflict. nil replaces whatever is
+	// there.
+	BaseSHA256 *string `json:"baseSha256,omitempty"`
 }
 
 type DriveDeleteParams struct {
@@ -1667,6 +1674,10 @@ type MemorySaveParams struct {
 	Description    string      `json:"description,omitempty"`
 	Body           string      `json:"body"`
 	SourceThreadID string      `json:"sourceThreadId,omitempty"`
+	// BaseUpdatedAt is the UpdatedAt of the topic that this edit was made
+	// from. A save that isn't made from the topic it replaces is refused as a
+	// conflict. nil replaces whatever is there.
+	BaseUpdatedAt *time.Time `json:"baseUpdatedAt,omitempty"`
 }
 
 // --- skill.* ---

@@ -530,7 +530,13 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSWrite, p)
 		}
-		res, err := s.fs.WriteFile(ctx, p.RootPath, p.RelPath, p.Content, p.ExpectedSHA)
+		write := s.fs.WriteFile
+		if p.CreateOnly {
+			write = func(ctx context.Context, root, rel, content, _ string) (protocol.FSWriteResult, error) {
+				return s.fs.CreateFile(ctx, root, rel, content)
+			}
+		}
+		res, err := write(ctx, p.RootPath, p.RelPath, p.Content, p.ExpectedSHA)
 		if err != nil {
 			return nil, err
 		}

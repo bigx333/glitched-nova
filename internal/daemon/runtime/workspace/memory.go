@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -126,6 +128,10 @@ func (m *MemoryStore) Save(params protocol.MemorySaveParams) (protocol.MemoryTop
 		}
 	}
 
+	if params.BaseUpdatedAt != nil && (existing == nil || !existing.UpdatedAt.Equal(*params.BaseUpdatedAt)) {
+		return protocol.MemoryTopic{}, fmt.Errorf("%w: the memory topic has changed meanwhile", store.ErrConflict)
+	}
+
 	id := strings.TrimSpace(params.ID)
 	if id == "" {
 		id = "mem_" + uuid.NewString()
@@ -138,6 +144,16 @@ func (m *MemoryStore) Save(params protocol.MemorySaveParams) (protocol.MemoryTop
 	slug := sanitizeSlug(slugSource)
 	if slug == "" {
 		slug = id
+	}
+	// Never write over another topic, forgotten ones included. Without an ID the
+	// caller means the topic of that name, as agents do to update one.
+	base := slug
+	for n := 2; strings.TrimSpace(params.ID) != ""; n++ {
+		held, err := readMemoryFile(m.topicPath(scope, strings.TrimSpace(params.ProjectID), slug))
+		if errors.Is(err, os.ErrNotExist) || (err == nil && held.ID == id) {
+			break
+		}
+		slug = fmt.Sprintf("%s-%d", base, n)
 	}
 	fileName := slug + ".md"
 

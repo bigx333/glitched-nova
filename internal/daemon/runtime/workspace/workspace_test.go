@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -1152,4 +1153,89 @@ func TestFsWatchHubConcurrentUnwatchDuringDelivery(t *testing.T) {
 	}
 	subAfter.Close()
 	subAfter.Close()
+}
+
+func TestDeleteAndRenameTakeTheLinkItself(t *testing.T) {
+	ctx, root, f := context.Background(), t.TempDir(), NewFS()
+	if err := os.MkdirAll(filepath.Join(root, "src", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, to := range map[string]string{"dir": "src", "file": "src/a.txt", "way": "src"} {
+		if err := os.Symlink(to, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.DeleteFile(ctx, root, "dir/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Rename(ctx, root, "file", "moved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "dir")); !os.IsNotExist(err) {
+		t.Errorf("the link is still there: %v", err)
+	}
+	if to, err := os.Readlink(filepath.Join(root, "moved")); err != nil || to != "src/a.txt" {
+		t.Errorf("the link did not move: %q, %v", to, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "src", "a.txt")); err != nil || string(raw) != "a" {
+		t.Errorf("what the links lead to changed: %q, %v", raw, err)
+	}
+	// Through a link further up it is still what the path names.
+	if err := f.DeleteFile(ctx, root, "way/deep"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "src", "deep")); !os.IsNotExist(err) {
+		t.Errorf("way/deep is still there: %v", err)
+	}
+	if err := f.DeleteFile(ctx, root, "."); err == nil {
+		t.Error("the workspace itself was deleted")
+	}
+}
+
+func TestCreateFileNeverReplaces(t *testing.T) {
+	ctx, root, f := context.Background(), t.TempDir(), NewFS()
+	if _, err := f.CreateFile(ctx, root, "new/a.txt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "new", "a.txt"), []byte("text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateFile(ctx, root, "new/a.txt", ""); !errors.Is(err, store.ErrAlreadyExists) {
+		t.Errorf("creating over a file: %v", err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(root, "new", "a.txt")); string(raw) != "text" {
+		t.Errorf("the file has %q", raw)
+	}
+}
+
+func TestMemorySaveKeepsOtherTopicsAndNewerText(t *testing.T) {
+	ms := NewMemoryStore(t.TempDir())
+	first, err := ms.Save(protocol.MemorySaveParams{ID: "one", File: "topic-1.md", Title: "One", Body: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Forget("one"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := ms.Save(protocol.MemorySaveParams{ID: "two", File: "topic-1.md", Title: "Two", Body: "second"})
+	if err != nil || second.File != "topic-1-2.md" {
+		t.Errorf("the second topic: %+v, %v", second, err)
+	}
+	if got, err := ms.Get("one"); err != nil || strings.TrimSpace(got.Body) != "first" {
+		t.Errorf("the forgotten topic: %+v, %v", got, err)
+	}
+
+	// An edit replaces only the text it was made from.
+	base := second.UpdatedAt
+	saved, err := ms.Save(protocol.MemorySaveParams{ID: "two", File: second.File, Title: "Two", Body: "agent", BaseUpdatedAt: &base})
+	if err != nil || saved.File != second.File {
+		t.Fatalf("an edit of the current topic: %+v, %v", saved, err)
+	}
+	if _, err := ms.Save(protocol.MemorySaveParams{ID: "two", File: second.File, Title: "Two", Body: "user", BaseUpdatedAt: &base}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("an edit of an older topic: %v", err)
+	}
+	_ = first
 }

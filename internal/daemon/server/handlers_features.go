@@ -466,7 +466,11 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		if hostID := s.resolveDriveVolumeHost(ctx, p.VolumeID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveWrite, p)
 		}
-		entry, ver, err := s.drive.Write(ctx, p.VolumeID, p.Path, []byte(p.Content), p.Message, nil)
+		var condition *store.DriveCondition
+		if p.BaseSHA256 != nil {
+			condition = &store.DriveCondition{BaseSHA256: *p.BaseSHA256}
+		}
+		entry, ver, err := s.drive.Write(ctx, p.VolumeID, p.Path, []byte(p.Content), p.Message, condition)
 		if err != nil {
 			return nil, err
 		}
