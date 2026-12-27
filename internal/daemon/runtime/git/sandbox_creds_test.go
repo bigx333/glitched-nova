@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -406,5 +407,27 @@ func TestSandboxGitCredentialsTokenFallbacks(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	if got := nilClient.SandboxGitCredentials(ctx); got != nil {
 		t.Errorf("nil PullsClient without env token = %v, want nil", got)
+	}
+}
+
+func TestCredentialsInUnreadableAddresses(t *testing.T) {
+	for _, c := range []struct {
+		url, redacted string
+		secrets       []string
+	}{
+		{"https://me:pa^ss@example.com/x.git", "https://xxxxx:xxxxx@example.com/x.git", []string{"pa^ss", "me"}},
+		{"https://git:100%@example.com/x.git", "https://git:xxxxx@example.com/x.git", []string{"100%"}},
+		{"https://me:p@ss^w@example.com/a@b", "https://xxxxx:xxxxx@example.com/a@b", []string{"p@ss^w", "me"}},
+		{"https://me:pa/ss@example.com/x.git", "https://xxxxx:xxxxx@example.com/x.git", []string{"pa/ss", "me"}},
+		{"ssh://git@exa%mple/x", "ssh://git@exa%mple/x", nil},
+		{"git@github.com:a/b.git", "git@github.com:a/b.git", nil},
+		{"https://exa^mple.com/x", "https://exa^mple.com/x", nil},
+	} {
+		if got := RedactURL(c.url); got != c.redacted {
+			t.Errorf("RedactURL(%q) = %q, want %q", c.url, got, c.redacted)
+		}
+		if got := URLSecrets(c.url); !slices.Equal(got, c.secrets) {
+			t.Errorf("URLSecrets(%q) = %q, want %q", c.url, got, c.secrets)
+		}
 	}
 }
