@@ -27,6 +27,7 @@ Most of the app's visual identity lives in these files:
 ## Commands and skills
 
 - Run UI tests: `go test -count=1 ./internal/ui/... ./cmd/nova/...`
+- Before opening a PR or pushing to one, run the full suite as CI does: `CGO_ENABLED=0 go test -race -count=1 ./...`
 - Run MyGo static checks: `go tool mygo vet .`
 - Load MyGo version-matched guidance: `go tool mygo skills`
 - Verify the real desktop app, daemon, CLI, and MCP server in an isolated sandbox: read `.agents/skills/verify-nova/SKILL.md`.
