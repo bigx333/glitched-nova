@@ -194,7 +194,9 @@ func readState(top, path string) (fileState, error) {
 	return fileState{exists: true, data: data, mode: info.Mode().Perm()}, nil
 }
 
-func isValidText(s string) bool { return !strings.ContainsRune(s, '\uFFFD') && !strings.ContainsRune(s, 0) }
+func isValidText(s string) bool {
+	return !strings.ContainsRune(s, '\uFFFD') && !strings.ContainsRune(s, 0)
+}
 
 // put makes the file what now says, if it still is as was says.
 func (v *Reverter) put(ctx context.Context, top, path string, was, now fileState) error {

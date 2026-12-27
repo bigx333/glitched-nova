@@ -200,7 +200,10 @@ func TestAskToSendLooksOnceMore(t *testing.T) {
 			t.Errorf("the agent hears %+v", a)
 		}
 		_ = r.answer(card.ID, "allow")
-		r.until("the thread still waits", func() bool { th, _ := r.srv.Store().GetThread(ctx, r.asker.ID); return th.Status == protocol.ThreadStatusIdle && !th.NeedsAttention })
+		r.until("the thread still waits", func() bool {
+			th, _ := r.srv.Store().GetThread(ctx, r.asker.ID)
+			return th.Status == protocol.ThreadStatusIdle && !th.NeedsAttention
+		})
 		if r.got("late") != 0 || len(r.cards(protocol.RequestStatusPending)) != 0 {
 			t.Error("it was sent, or is still asked")
 		}

@@ -101,4 +101,3 @@ func (m *Manager) revertChange(ds *diffsPaneState, st *state.AppState, backend s
 		})
 	}()
 }
-
