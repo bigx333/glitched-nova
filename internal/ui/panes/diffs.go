@@ -118,14 +118,8 @@ func diffGitTargetFor(st *state.AppState, threadID string) diffGitTarget {
 			t.BaseBranch = strings.TrimSpace(proj.DefaultBranch)
 		}
 	}
-	if len(st.Projects) > 0 {
-		if t.HostID == "" {
-			t.HostID = strings.TrimSpace(st.Projects[0].HostID)
-		}
-		if t.BaseBranch == "" {
-			t.BaseBranch = strings.TrimSpace(st.Projects[0].DefaultBranch)
-		}
-	}
+	// What isn't known stays empty: the daemon then goes by the thread, or
+	// refuses. Another project's machine or branch would be a wrong guess.
 	return t
 }
 
@@ -481,6 +475,17 @@ func (m *Manager) StartDiffComment(threadID, tabID, path string, r editor.DiffLi
 	ds.commentRange.Set(r)
 	ds.commenting.Set(true)
 	ds.syncAnnotations(sel)
+	ds.bumpComments()
+}
+
+// requeue puts comments that the hub didn't take back in the review, to be
+// sent again.
+func (ds *diffsPaneState) requeue(comments []diffCommentItem) {
+	ds.postedComments = slices.DeleteFunc(ds.postedComments, func(p diffCommentItem) bool {
+		return slices.ContainsFunc(comments, func(c diffCommentItem) bool { return c.ID == p.ID })
+	})
+	ds.queuedComments = append(slices.Clone(comments), ds.queuedComments...)
+	ds.syncAnnotations(ds.selectedPath.Peek())
 	ds.bumpComments()
 }
 
@@ -1092,18 +1097,19 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					if len(ds.queuedComments) == 0 {
 						return
 					}
-					count := len(ds.queuedComments)
-					formatted := formatBatchReviewComments(ds.queuedComments)
-					ds.postedComments = append(ds.postedComments, ds.queuedComments...)
+					sent := ds.queuedComments
+					formatted := formatBatchReviewComments(sent)
+					ds.postedComments = append(ds.postedComments, sent...)
 					ds.queuedComments = nil
 					ds.syncAnnotations(ds.selectedPath.Peek())
 					ds.bumpComments()
-					m.sendReviewComment(st, threadID, formatted)
-					toastBody := fmt.Sprintf("%d inline comments sent to agent", count)
-					if count == 1 {
-						toastBody = "1 inline comment sent to agent"
-					}
-					st.PushToast(state.ToastSuccess, "Review sent", toastBody)
+					m.sendReviewComment(st, threadID, formatted, func() { ds.requeue(sent) }, func() {
+						toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
+						if len(sent) == 1 {
+							toastBody = "1 inline comment sent to agent"
+						}
+						st.PushToast(state.ToastSuccess, "Review sent", toastBody)
+					})
 				})
 		})
 	theme.Divider()
@@ -1523,7 +1529,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 								ds.commenting.Set(false)
 								ds.syncAnnotations(filePath)
 								ds.bumpComments()
-								m.sendReviewComment(st, threadID, formatted)
+								m.sendReviewComment(st, threadID, formatted, func() { ds.requeue([]diffCommentItem{item}) }, nil)
 							}
 							inp := theme.Field(ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 								Placeholder("Write a review comment for the agent...").

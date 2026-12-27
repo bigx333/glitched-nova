@@ -552,13 +552,15 @@ func runGUI(args []string) error {
 		appMu.Lock()
 		st := appState
 		appMu.Unlock()
-		if st == nil || shell.ActiveRunCount(st) == 0 || shell.KeepRunningAfterQuit() {
+		if st == nil || (len(st.UnsavedWork()) == 0 && (shell.ActiveRunCount(st) == 0 || shell.KeepRunningAfterQuit())) {
 			return
 		}
 		e.PreventDefault()
-		shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
-			quitConfirmed.Store(true)
-			mygo.App.Quit()
+		shell.ConfirmQuitIfUnsaved(st, func() {
+			shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
+				quitConfirmed.Store(true)
+				mygo.App.Quit()
+			})
 		})
 	})
 

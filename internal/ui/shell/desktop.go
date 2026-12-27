@@ -651,6 +651,41 @@ func SetupTray(st *state.AppState, iconPNG []byte, onShow func()) (*mygo.Tray, e
 	})
 }
 
+// ConfirmQuitIfUnsaved asks before quitting drops what isn't saved, and runs
+// onConfirm if nothing is or the user agrees.
+func ConfirmQuitIfUnsaved(st *state.AppState, onConfirm func()) {
+	unsaved := st.UnsavedWork()
+	if len(unsaved) == 0 {
+		onConfirm()
+		return
+	}
+	shown := unsaved[:min(len(unsaved), 5)]
+	detail := strings.Join(shown, "\n")
+	if more := len(unsaved) - len(shown); more > 0 {
+		detail += fmt.Sprintf("\nand %d more", more)
+	}
+	parent := st.Window()
+	go func() {
+		dialogFnMu.RLock()
+		ask := showMessageDialog
+		dialogFnMu.RUnlock()
+		res, err := ask(mygo.MessageOptions{
+			Parent:             parent,
+			Type:               mygo.MessageWarning,
+			Title:              "Unsaved Changes",
+			Message:            "Quit without saving?",
+			Detail:             detail,
+			Buttons:            []string{"Quit Without Saving", "Cancel"},
+			DefaultButton:      1,
+			CancelButton:       1,
+			DestructiveButtons: []int{0},
+		})
+		if err == nil && res.Button == 0 {
+			onConfirm()
+		}
+	}()
+}
+
 // ConfirmQuitIfActiveRuns guards quitting while local agent runs are active.
 // If no runs are active or KeepRunningAfterQuit() is true, onConfirm (or
 // app.Quit()) executes immediately. Otherwise, a native mygo.Dialog.Message

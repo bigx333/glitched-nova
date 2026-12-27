@@ -196,6 +196,16 @@ func GlobalModal(st *state.AppState) {
 				st.Touch(state.DomainModal)
 			})
 
+			if m.AltLabel != "" {
+				theme.Button("modal-alt", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: m.AltLabel}).OnClick(func() {
+					st.Modal = nil
+					st.Touch(state.DomainModal)
+					if m.OnAlt != nil {
+						m.OnAlt()
+					}
+				})
+			}
+
 			confirmLbl := m.ConfirmLabel
 			if confirmLbl == "" {
 				confirmLbl = "Confirm"

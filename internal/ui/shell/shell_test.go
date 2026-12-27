@@ -2415,3 +2415,37 @@ func TestFloatingLayerSitsBetweenContentAndOverlays(t *testing.T) {
 		t.Fatalf("the floating layer covers the palette: %v", err)
 	}
 }
+
+func TestConfirmQuitIfUnsaved(t *testing.T) {
+	st := state.NewAppState(nil)
+	quit := make(chan struct{}, 1)
+	shell.ConfirmQuitIfUnsaved(st, func() { quit <- struct{}{} })
+	select {
+	case <-quit:
+	default:
+		t.Fatal("asked though nothing is unsaved")
+	}
+	st.TrackUnsaved("drive", func() []string { return []string{"a.md"} })
+	for button, quits := range map[int]bool{0: true, 1: false} {
+		asked := make(chan mygo.MessageOptions, 1)
+		restore := shell.SetMessageDialogForTest(func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+			asked <- opts
+			return mygo.MessageResult{Button: button}, nil
+		})
+		shell.ConfirmQuitIfUnsaved(st, func() { quit <- struct{}{} })
+		if opts := <-asked; opts.Detail != "a.md" {
+			t.Errorf("the question names %q", opts.Detail)
+		}
+		select {
+		case <-quit:
+			if !quits {
+				t.Error("Cancel quits")
+			}
+		case <-time.After(300 * time.Millisecond):
+			if quits {
+				t.Error("does not quit")
+			}
+		}
+		restore()
+	}
+}

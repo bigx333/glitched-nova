@@ -433,7 +433,12 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 							return
 						}
 						aux.draftMessage.Set("")
-						m.sendReviewComment(st, targetMemo.Peek(), txt)
+						m.sendReviewComment(st, targetMemo.Peek(), txt, func() {
+							if typed := aux.draftMessage.Peek(); strings.TrimSpace(typed) != "" {
+								txt += "\n" + typed
+							}
+							aux.draftMessage.Set(txt)
+						}, nil)
 					}
 					inp := theme.Field(aux.draftMessage, theme.FieldSpec{}).
 						Placeholder("Message " + title + "...").
@@ -467,9 +472,6 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 			if st.Pulls[i].LinkedThreadID == threadID {
 				return &st.Pulls[i]
 			}
-		}
-		if len(st.Pulls) > 0 {
-			return &st.Pulls[0]
 		}
 		return nil
 	}
@@ -603,9 +605,6 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 					return &st.Issues[i]
 				}
 			}
-		}
-		if len(st.Issues) > 0 {
-			return &st.Issues[0]
 		}
 		return nil
 	}

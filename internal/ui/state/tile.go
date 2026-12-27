@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"slices"
 )
 
@@ -488,6 +489,27 @@ func (s *AppState) EnsureShellTab(threadID string) string {
 		Icon:     "terminal",
 		Closable: true,
 	})
+}
+
+// RequestClosePaneTab closes a tab as the user asks for, after a question if it
+// has unsaved changes.
+func (s *AppState) RequestClosePaneTab(threadID, leafID, tabID string) {
+	l := s.LayoutForThread(threadID)
+	leaf := l.Root.FindNode(leafID)
+	if leaf == nil {
+		leaf = l.HiddenSide.FindNode(leafID)
+	}
+	if leaf != nil {
+		for _, t := range leaf.Tabs {
+			if t.ID == tabID && t.Dirty {
+				s.Confirm(fmt.Sprintf("Close %q without saving?", t.Title), "What you changed since the last save is lost.", "Close Without Saving", func() {
+					s.ClosePaneTab(threadID, leafID, tabID)
+				})
+				return
+			}
+		}
+	}
+	s.ClosePaneTab(threadID, leafID, tabID)
 }
 
 // ClosePaneTab removes tabID from leafID, collapsing the leaf and promoting its

@@ -167,6 +167,8 @@ type ModalState struct {
 	Danger       bool
 	TargetID     string
 	OnConfirm    func()
+	AltLabel     string // A second way to go on, if not empty.
+	OnAlt        func()
 }
 
 // AddProjectModalState tracks the unified global Add Project modal overlay.
@@ -214,6 +216,7 @@ type AppState struct {
 	Backend       Backend
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
+	unsaved map[string]func() []string // See TrackUnsaved.
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
 

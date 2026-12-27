@@ -2,8 +2,10 @@ package panes
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -354,14 +356,26 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						if st.Backend != nil && rootPath != "" {
 							backend := st.Backend
 							go func() {
-								var res protocol.FSWriteResult
-								err := backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
-									HostID:   hostID,
-									RootPath: rootPath,
-									RelPath:  rel,
-									Content:  "",
-								}, &res)
+								// The tree shows a few levels only, so the name may be
+								// taken without the user seeing it. Ask first, as an
+								// older daemon doesn't know CreateOnly.
+								exists := true
+								err := backend.Call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
+									HostID: hostID, RootPath: rootPath, RelPath: rel,
+								}, nil)
+								if isNotFoundErr(err) {
+									exists = false
+									err = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+										HostID:     hostID,
+										RootPath:   rootPath,
+										RelPath:    rel,
+										CreateOnly: true,
+									}, nil)
+								}
 								m.postUICtx(c, st, func() {
+									if exists && err == nil {
+										st.PushToast(state.ToastInfo, "This file is there already", rel)
+									}
 									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
 										st.PushToast(state.ToastError, "Create file failed", err.Error())
 										return
@@ -846,6 +860,8 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		}
 	}
 	readRoot, fromCrew := rootPath, ""
+	buf := fs.editorState.Buffer
+	version := buf.Version()
 
 	go func() {
 		var fc protocol.FileContent
@@ -944,6 +960,9 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
 			if data, err := os.ReadFile(abs); err == nil {
 				fc, raw = fileContentFromBytes(tab.Path, data), data
+				// With it, saving notices that the file changed meanwhile.
+				sum := sha256.Sum256(data)
+				fc.SHA256 = hex.EncodeToString(sum[:])
 			}
 		}
 
@@ -966,6 +985,10 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 			}
 			fs.rootPath = readRoot
 			fs.fromCrew.Set(fromCrew)
+			if fs.editorState.Buffer == buf && buf.Version() != version && buf.Modified() {
+				fs.errMsg.Set("The file was read again, but you typed meanwhile, so your text stays.")
+				return
+			}
 			fs.mimeType = fc.MimeType
 			fs.size = fc.Size
 			if binary {
@@ -989,7 +1012,10 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	if fs.saving.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
 		return
 	}
-	content := fs.editorState.Buffer.String()
+	// What is typed while the file is being saved isn't in it.
+	buf := fs.editorState.Buffer
+	sent := buf.Snapshot()
+	content := buf.String()
 	fs.saving.Set(true)
 	fs.errMsg.Set("")
 	backend := st.Backend
@@ -1040,10 +1066,11 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 			if newSHA != "" {
 				fs.sha256 = newSHA
 			}
-			fs.editorState.Buffer.MarkSaved()
+			buf.MarkSavedAt(sent)
+			dirty := fs.editorState.Buffer.Modified()
 			fs.editorState.Refresh()
-			fs.dirty.Set(false)
-			setPaneTabDirty(st, threadID, leafID, tabID, false)
+			fs.dirty.Set(dirty)
+			setPaneTabDirty(st, threadID, leafID, tabID, dirty)
 			st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
 		})
 	}()
@@ -1212,8 +1239,15 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			})
 			paneIconButton("file-reload-"+key, "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
-					fs.loaded.Set(false)
-					m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+					reload := func() {
+						fs.loaded.Set(false)
+						m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+					}
+					if !fs.dirty.Peek() {
+						reload()
+						return
+					}
+					st.Confirm(fmt.Sprintf("Reload %q?", filepath.Base(tab.Path)), "What you changed since the last save is lost.", "Reload", reload)
 				})
 		})
 

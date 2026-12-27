@@ -712,7 +712,7 @@ func renderPaneTab(
 	})
 
 	closeTab := func() {
-		st.ClosePaneTab(threadID, leafID, t.ID)
+		st.RequestClosePaneTab(threadID, leafID, t.ID)
 	}
 	if t.Closable {
 		tabEl.OnPointer(middleClickPointer(tabEl, closeTab))

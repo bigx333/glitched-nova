@@ -67,6 +67,8 @@ func (b *mockPaneBackend) Call(_ context.Context, method string, params any, res
 			}
 		}
 		return state.ErrBackendUnavailable
+	case protocol.MethodFSStat:
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, "no such file", false)
 	case protocol.MethodFSWrite:
 		if p, ok := params.(protocol.FSWriteParams); ok {
 			b.writeParams = append(b.writeParams, p)

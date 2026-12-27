@@ -585,13 +585,9 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 				}
 			}
 		}
-		if st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
-			return ""
-		}
 	}
-	if len(st.Projects) > 0 && st.Projects[0].RootPath != "" {
-		return st.Projects[0].RootPath
-	}
+	// Never another project's folder: what is written, committed or deleted
+	// there would be someone else's.
 	return ""
 }
 
@@ -643,14 +639,19 @@ func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath stri
 const reviewCommentSendTimeout = 15 * time.Second
 
 // sendReviewComment routes a diff or file review comment to OnSendReviewComment
-// or directly into the thread via Backend.SendMessage.
-func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string) {
+// or directly into the thread via Backend.SendMessage. giveBack puts the words
+// back where they were written if the hub doesn't take them. sent, if not nil,
+// says that they arrived in place of the usual notice.
+func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string, giveBack, sent func()) {
 	comment = strings.TrimSpace(comment)
 	if comment == "" {
 		return
 	}
 	if m.OnSendReviewComment != nil {
 		m.OnSendReviewComment(threadID, comment)
+		if sent != nil {
+			sent()
+		}
 		return
 	}
 	if st.Backend != nil {
@@ -674,10 +675,14 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 				case err != nil:
 					if st.ThreadBoatStatus(threadID).Label != "" {
 						st.SaveUnsentMessage(threadID, comment, nil)
+					} else if giveBack != nil {
+						giveBack()
 					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())
 				case res.Queued != nil:
 					st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent finishes its turn.")
+				case sent != nil:
+					sent()
 				default:
 					st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
 				}
