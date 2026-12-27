@@ -202,6 +202,7 @@ const (
 	MethodGitCommit      = "git.commit"
 	MethodGitPush        = "git.push"
 	MethodGitLog         = "git.log"
+	MethodGitRevert      = "git.revertChange"
 
 	// fs.*
 	MethodFSList   = "fs.list"
@@ -1233,6 +1234,28 @@ type GitTurnsResult struct {
 
 type GitCheckpointsResult struct {
 	Checkpoints []Checkpoint `json:"checkpoints"`
+}
+
+// GitRevertParams takes one change of the uncommitted diff back in its file, or
+// undoes that.
+type GitRevertParams struct {
+	HostID       string `json:"hostId,omitempty"`
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+	Path         string `json:"path,omitempty"`
+	// PatchSHA is the SHA-256 of the file's patch as git.diff gave it. The hub
+	// refuses if the diff has another one by now.
+	PatchSHA string `json:"patchSha,omitempty"`
+	Change   int    `json:"change"` // The number of its run of - and + lines, from 0.
+	// Undo is that of a GitRevertResult, and all but the place is left out then.
+	Undo string `json:"undo,omitempty"`
+}
+
+type GitRevertResult struct {
+	Undo string `json:"undo,omitempty"`
+	// StillStaged says that git has the change staged still, as only a part of
+	// the file's changes was.
+	StillStaged bool `json:"stillStaged,omitempty"`
 }
 
 type GitCommitParams struct {

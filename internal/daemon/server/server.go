@@ -166,6 +166,7 @@ type Server struct {
 	git           *git.Runner
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
+	reverts *git.Reverter
 	pulls         *git.PullsClient
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
@@ -466,6 +467,15 @@ func New(cfg Config) (*Server, error) {
 		git:                      gitRunner,
 		snapshots:                snapMgr,
 		worktrees:                wtMgr,
+		reverts: git.NewReverter(gitRunner, func(ctx context.Context, root, rel string, content []byte, expected string) error {
+			var err error
+			if expected == "" {
+				_, err = fsSvc.CreateFile(ctx, root, rel, string(content))
+			} else {
+				_, err = fsSvc.WriteFile(ctx, root, rel, string(content), expected)
+			}
+			return err
+		}),
 		pulls:                    pullsClient,
 		fs:                       fsSvc,
 		watchHub:                 watchHub,

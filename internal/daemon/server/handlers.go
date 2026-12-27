@@ -53,6 +53,7 @@ func mapRPCError(err error) *protocol.RPCError {
 	}
 	var conflictErr *workspace.ConflictError
 	if errors.Is(err, store.ErrConflict) ||
+		errors.Is(err, git.ErrFileMoved) ||
 		errors.Is(err, store.ErrPairingCodeExpired) ||
 		errors.Is(err, store.ErrPairingCodeRedeemed) ||
 		errors.As(err, &conflictErr) {
@@ -289,7 +290,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodGitCheckpoints,
 		protocol.MethodGitCommit,
 		protocol.MethodGitPush,
-		protocol.MethodGitLog:
+		protocol.MethodGitLog,
+		protocol.MethodGitRevert:
 		return s.handleGitRPC(ctx, req)
 
 	// --- 14. fs.* ---

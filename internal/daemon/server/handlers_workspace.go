@@ -444,6 +444,38 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		return protocol.GitCommitResult{SHA: sha, Signed: p.Sign}, nil
 
+	case protocol.MethodGitRevert:
+		p, err := decodeParams[protocol.GitRevertParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitRevert, p)
+		}
+		var (
+			res       protocol.GitRevertResult
+			top, path = "", p.Path
+		)
+		if p.Undo != "" {
+			top, path, err = s.reverts.Undo(ctx, p.Undo)
+		} else {
+			var dir string
+			if dir, err = s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID); err != nil {
+				return nil, err
+			}
+			top, res.Undo, res.StillStaged, err = s.reverts.Revert(ctx, dir, p.Path, p.PatchSHA, p.Change)
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.watchHub.Notify(top, path)
+		s.search.Invalidate(top)
+		if status, serr := s.git.Status(ctx, top); serr == nil {
+			s.emitGitChange(p.ThreadID, top, status, "invocation")
+		}
+		return res, nil
+
 	case protocol.MethodGitPush:
 		p, err := decodeParams[protocol.GitPushParams](req.Params)
 		if err != nil {

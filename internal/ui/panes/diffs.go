@@ -324,8 +324,8 @@ func (ds *diffsPaneState) syncAnnotations(filePath string) {
 	diffSt.Refresh()
 }
 
-// The viewer's own Revert and Keep (HunkActions) stay off: they change only the
-// picture, and a change that looked reverted would still be in the file.
+// The viewer's own Revert and Keep change only the picture, so the pane gives
+// it a Revert of its own (diff_revert.go), where it can change the file.
 func newPatchDiffState(fp editor.FilePatch, layout editor.DiffLayout, wrap bool) *editor.DiffState {
 	diffSt := &editor.DiffState{
 		Layout:        layout,
@@ -1640,6 +1640,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 			cur.OnGutterButton = startComment
 			cur.OnLineSelection = startComment
 			cur.RenderAnnotation = renderAnnotation
+			m.offerRevert(ds, st, cur, threadID, *activeFile)
 			ui.Watch(func() diffConfigKey {
 				_ = st.Track(state.DomainTheme)
 				p := theme.Current()
