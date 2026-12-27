@@ -1854,6 +1854,43 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 	return s.GetMessage(ctx, msg.ID)
 }
 
+// LastEdit finds the version of a message that an edit accepted at the given
+// time has made.
+func (s *Store) LastEdit(ctx context.Context, threadID, messageID string, at time.Time) (*protocol.Message, error) {
+	rows, err := s.readQuery(ctx, `SELECT id FROM messages WHERE thread_id = ? AND created_at <= ? AND edit_of_message_id =
+		COALESCE((SELECT NULLIF(version_group_id, '') FROM messages WHERE id = ?), ?) ORDER BY version_index DESC LIMIT 1`,
+		threadID, timeToInt64(at), messageID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, ErrNotFound
+	}
+	msg, err := s.GetMessage(ctx, asString(rows.Values[0][0]))
+	return &msg, err
+}
+
+// UserMessageAround finds the message of the user that a command stored which
+// was accepted at the given time: the last one up to then or, with laterText,
+// the first one with that text from then on. It returns nil if there is none.
+func (s *Store) UserMessageAround(ctx context.Context, threadID string, at time.Time, laterText string) (*protocol.Message, error) {
+	query := `SELECT id FROM messages WHERE thread_id = ? AND role = 'user' AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+	args := []any{threadID, timeToInt64(at)}
+	if laterText != "" {
+		query = `SELECT id FROM messages WHERE thread_id = ? AND role = 'user' AND created_at >= ? AND trim(text) = ? ORDER BY created_at, rowid LIMIT 1`
+		args = append(args, laterText)
+	}
+	rows, err := s.readQuery(ctx, query, args...)
+	if err != nil || len(rows.Values) == 0 {
+		return nil, err
+	}
+	msg, err := s.GetMessage(ctx, asString(rows.Values[0][0]))
+	if err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
 // EditMessageVersion creates a new branched version of a message in the same
 // version_group_id, deactivates previous versions and their downstream subtrees,
 // and activates the new edited version.

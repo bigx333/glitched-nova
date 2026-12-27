@@ -1958,6 +1958,14 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			reqID := req.ID
 			Button("env-save-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save secrets"}).
 				Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+				Disabled(func() bool {
+					for _, f := range req.EnvFields {
+						if f.Required && strings.TrimSpace(s.envDraftSig(reqID+":"+f.Key, f.DefaultVal).Get()) == "" {
+							return true
+						}
+					}
+					return false
+				}).
 				OnClick(func() {
 					mygo.Haptics.Success()
 					vals := make(map[string]string, len(req.EnvFields))

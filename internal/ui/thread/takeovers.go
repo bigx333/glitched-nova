@@ -899,7 +899,20 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	c := ui.Current()
 	p := ui.Untrack(theme.Current)
 
+	// missing says whether a required field still has no value. The daemon
+	// refuses such an answer, after the card has shown it as given.
+	missing := func() bool {
+		for _, f := range req.EnvFields {
+			if f.Required && strings.TrimSpace(ts.envValue(req.ID, f.Key, f.DefaultVal).Get()) == "" {
+				return true
+			}
+		}
+		return false
+	}
 	saveEnv := func(scope protocol.EnvVarScope) {
+		if ui.Untrack(missing) {
+			return
+		}
 		vals := make(map[string]string, len(req.EnvFields))
 		for _, f := range req.EnvFields {
 			vals[f.Key] = ts.envValue(req.ID, f.Key, f.DefaultVal).Peek()
@@ -1014,8 +1027,10 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					theme.Button("env-save-project-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).
+						Disabled(missing).
 						OnClick(func() { saveEnv(protocol.EnvScopeProject) })
 					theme.Button("env-save-thread-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).
+						Disabled(missing).
 						OnClick(func() { saveEnv(protocol.EnvScopeThread) })
 				})
 			})

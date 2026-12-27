@@ -3060,6 +3060,18 @@ func (s *Server) proxyRawRPC(ctx context.Context, hostID, method string, rawPara
 	return raw, err
 }
 
+// threadAnywhere reads a thread of this machine or of the host that has it.
+func (s *Server) threadAnywhere(ctx context.Context, id string) (protocol.Thread, error) {
+	hostID := s.resolveThreadHost(ctx, id)
+	if hostID == "" {
+		return s.store.GetThread(ctx, id)
+	}
+	var remote protocol.Thread
+	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &remote)
+	remote.HostID = hostID
+	return remote, err
+}
+
 func (s *Server) proxyTypedRPC(ctx context.Context, hostID, method string, params any, out any) error {
 	raw, err := s.hosts.ProxyRPC(ctx, hostID, method, params)
 	if err != nil {

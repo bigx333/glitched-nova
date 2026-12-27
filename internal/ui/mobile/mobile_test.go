@@ -805,9 +805,20 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 		t.Fatalf("expected EnvRevealed toggled back to false")
 	}
 
-	*sh.envDraftPtr("req-env-1:OPENAI_API_KEY", "") = "sk-mobile-secret"
+	save := func() int {
+		if a, ok := tt.AccessNamed("Save secrets"); ok && !a.Disabled {
+			tapByLabel(t, tt, "Save secrets")
+		}
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		return len(be.resolved)
+	}
+	if n := save(); n != 1 {
+		t.Fatal("a required secret was saved without a value")
+	}
+	sh.envDraftSig("req-env-1:OPENAI_API_KEY", "").Set("sk-mobile-secret")
 	tt.Frame()
-	tapByLabel(t, tt, "Save secrets")
+	save()
 
 	be.mu.Lock()
 	resolved := append([]protocol.RequestResolveParams(nil), be.resolved...)
