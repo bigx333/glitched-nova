@@ -234,6 +234,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// The place last gone to, not by Back or a tab, and how many before it.
+	visited string
+	visits  uint64
 	// requestsSeq numbers runtime-request changes (RequestsSeq);
 	// requestsChangedAt holds, per thread, the sequence of its last change.
 	requestsSeq       atomic.Uint64

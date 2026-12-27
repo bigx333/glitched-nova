@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/protocol"
 )
 
@@ -156,5 +159,51 @@ func TestEngineDisabledGlobalSkillStaysDisabledInProjectThreads(t *testing.T) {
 	scoped := engine.prepareRunSkills(ctx, protocol.Thread{ProjectID: proj.ID}, projDir)
 	if len(unscoped.List) != 0 || len(scoped.List) != 0 {
 		t.Fatalf("disabled global-helper staged in %d project skill(s) and %d unscoped skill(s), want 0 in both", len(scoped.List), len(unscoped.List))
+	}
+}
+
+// A skill on disk that is off stays out of the next turn, also in a work tree
+// and where the CLI finds it, but not another of that name (34).
+func TestSkillOnDiskThatIsOffStaysOut(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	st := openTestStore(t)
+	projDir, tree := t.TempDir(), filepath.Join(st.DataDir(), "worktrees", "copy")
+	proj, err := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "Project", RootPath: projDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewEngine(Config{Store: st, Skills: workspace.NewSkillStore(), Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Shutdown(ctx)
+	writeOverlayTestSkill(t, filepath.Join(st.DataDir(), "skills"), "helper", "The global one")
+	for _, dir := range []string{projDir, tree} {
+		writeOverlayTestSkill(t, filepath.Join(dir, ".glitched-nova", "skills"), "helper", "The project's")
+		writeOverlayTestSkill(t, filepath.Join(dir, ".claude", "skills"), "native", "Found by the CLI")
+	}
+	found, err := engine.skills.Discover(projDir, proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range found {
+		if sk.ProjectID == proj.ID {
+			if err := st.MarkSkill(ctx, sk, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got := engine.prepareRunSkills(ctx, protocol.Thread{ProjectID: proj.ID}, tree)
+	if len(got.List) != 1 || got.List[0].Description != "The global one" {
+		t.Fatalf("staged %+v", got.List)
+	}
+	if !slices.ContainsFunc(got.Off, func(o provider.SkillOff) bool {
+		return o.Folder == "native" && strings.Contains(o.Path, filepath.Join("worktrees", "copy"))
+	}) {
+		t.Fatalf("the CLI isn't told of the copy in the work tree: %+v", got.Off)
+	}
+	if other := engine.prepareRunSkills(ctx, protocol.Thread{}, t.TempDir()); len(other.Off) != 0 {
+		t.Fatalf("another thread is told of %+v", other.Off)
 	}
 }

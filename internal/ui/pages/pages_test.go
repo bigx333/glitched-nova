@@ -3034,7 +3034,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 			Name:            "mygo-maintenance",
 			Source:          "egoist/mygo-skills",
 			SkillID:         "sk-1",
-			Scope:           "project",
+			Scope:           "global", // where the test has moved it
 			InstalledCommit: "abc1234",
 			LatestCommit:    "def5678",
 			UpdateAvailable: true,

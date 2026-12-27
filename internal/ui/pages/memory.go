@@ -65,6 +65,7 @@ func ensureMemoryState(ms *memoryPageState) {
 // are open, so nothing typed is lost on the way.
 type memoryDraft struct {
 	Title, Desc, Body *ui.Signal[string]
+	project           *ui.Signal[string]
 	base              protocol.MemoryTopic // The topic that the edit began from.
 	isNew             bool                 // The hub doesn't have it yet.
 }
@@ -92,10 +93,22 @@ func (ms *memoryPageState) Draft(t protocol.MemoryTopic) *memoryDraft {
 	}
 	d := ms.drafts[t.ID]
 	if d == nil {
-		d = &memoryDraft{Title: ui.NewSignal(t.Title), Desc: ui.NewSignal(t.Description), Body: ui.NewSignal(t.Body), base: t}
+		d = &memoryDraft{Title: ui.NewSignal(t.Title), Desc: ui.NewSignal(t.Description), Body: ui.NewSignal(t.Body), project: ui.NewSignal(t.ProjectID), base: t}
 		ms.drafts[t.ID] = d
 	}
 	return d
+}
+
+func anyProject(protocol.Project) bool { return true }
+
+// setProject has a topic that isn't saved yet be for another project.
+func (d *memoryDraft) setProject(st *state.AppState, id string) {
+	d.project.Set(id)
+	d.base.ProjectID = id
+	if i := slices.IndexFunc(st.MemoryTopics, func(t protocol.MemoryTopic) bool { return t.ID == d.base.ID }); i >= 0 {
+		st.MemoryTopics[i].ProjectID = id
+		st.Touch(state.DomainData)
+	}
 }
 
 // unsaved names the topics with unsaved edits.
@@ -124,6 +137,9 @@ func setMemoryTopic(st *state.AppState, t protocol.MemoryTopic) bool {
 
 // saveMemoryDraft saves d as the topic id. force replaces whatever is there.
 func saveMemoryDraft(st *state.AppState, ms *memoryPageState, id string, d *memoryDraft, force bool) {
+	if d.isNew && d.base.Scope != protocol.MemoryScopeUser && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == d.base.ProjectID }) {
+		d.setProject(st, likelyProject(st, anyProject, "", "")) // Its project is gone.
+	}
 	sent := d.base
 	sent.ID = id
 	sent.Title, sent.Description, sent.Body = d.Title.Peek(), d.Desc.Peek(), d.Body.Peek()
@@ -288,7 +304,14 @@ func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
 				if sf := ms.ScopeFilter.Peek(); sf != "" {
 					scope = protocol.MemoryScope(sf)
 				}
-				topic := newMemoryTopic(st, ms, scope, "")
+				projectID := ""
+				if scope != protocol.MemoryScopeUser {
+					if projectID = likelyProject(st, anyProject, "", ""); projectID == "" {
+						st.PushToast(state.ToastWarning, "No project yet", "A topic for a project needs one. Add a project first.")
+						return
+					}
+				}
+				topic := newMemoryTopic(st, ms, scope, projectID)
 				topic.Title = "Untitled Memory Topic"
 				topic.Description = "Local agent preference or note"
 				topic.Body = "## Key Context\n\n- Add persistent guidance here.\n"
@@ -481,7 +504,20 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 			})).Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
 			ui.Column().Style(style.Width(style.Fill)).Children(func() {
 				propRow("Scope", func() {
-					theme.Body.Apply(ui.Text(memoryScopeLabel(topic.Scope))).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+					theme.Body.Apply(ui.Text(func() string {
+						st.Track(state.DomainData)
+						label := memoryScopeLabel(topic.Scope)
+						if topic.Scope != protocol.MemoryScopeUser {
+							label += " · " + projectName(st, draft.project.Get())
+						}
+						return label
+					})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+					// Until it is saved it can go to another project.
+					if draft.isNew && topic.Scope != protocol.MemoryScopeUser {
+						renderProjectChoice(st, "mem-new-project", draft.project, func(protocol.Project) string { return "" }, "", func(id string) {
+							draft.setProject(st, id)
+						}, pal)
+					}
 				})
 				propRow("Updated", func() {
 					theme.Tabular(theme.Body.Apply(ui.Text(func() string {
@@ -524,7 +560,7 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 						Style(style.Width(style.Fill), style.MinHeight(320), style.Padding(theme.Space12, theme.Space16)).
 						Children(func() {
 							markdown.View(draft.Body, &p.MarkdownOpts).
-								Key("mem-live-md-"+tid).
+								Key("mem-live-md-" + tid).
 								Style(style.Width(style.Fill))
 						})
 				})

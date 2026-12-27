@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -56,6 +57,8 @@ type explorePageState struct {
 	RegistryScroll *ui.ScrollState
 	SearchEl       ui.Element
 	RegistryEl     ui.Element
+
+	sending inFlight
 }
 
 func newExplorePageState() explorePageState {
@@ -217,7 +220,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 							updAllLbl = "Updating…"
 						}
 						updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
-							updateInstalledSkills(st, outdatedNames.Peek(), "", "")
+							updateInstalledSkills(st, outdatedNames.Peek(), "", "", "__all__")
 						}).Label("Update all")
 						if st.SkillUpdateBusy["__all__"] {
 							updAllBtn.Disabled(true)
@@ -413,7 +416,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										return ""
 									}
 									updName := nonEmpty(updInfo.Name, a.Name)
-									return fmt.Sprintf("%s:%t", updName, st.SkillUpdateBusy[updName])
+									return fmt.Sprintf("%s:%t", updName, st.SkillUpdateBusy[skillUpdateKey(updInfo, a)])
 								}, func(sig string) {
 									if sig == "" {
 										return
@@ -426,13 +429,14 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 									activeScope := nonEmpty(a.Scope, "project")
 									updName := nonEmpty(updInfo.Name, a.Name)
 									updLbl := "Update"
-									if st.SkillUpdateBusy[updName] {
+									busyKey := skillUpdateKey(updInfo, a)
+									if st.SkillUpdateBusy[busyKey] {
 										updLbl = "Updating…"
 									}
 									updBtn := subtleActionButton("exp-sk-update-one", "arrow.down.circle", updLbl, false, func() {
-										updateInstalledSkills(st, []string{updName}, nonEmpty(updInfo.Scope, activeScope), a.ProjectID)
+										updateInstalledSkills(st, []string{updName}, nonEmpty(updInfo.Scope, activeScope), a.ProjectID, busyKey)
 									}).Label("Update " + a.Name)
-									if st.SkillUpdateBusy[updName] {
+									if st.SkillUpdateBusy[busyKey] {
 										updBtn.Disabled(true)
 									}
 								})
@@ -765,10 +769,13 @@ func activeProjectIDForScope(st *state.AppState, scope string) string {
 }
 
 func searchSkillsRegistry(st *state.AppState, query string) {
-	if st == nil || st.Backend == nil || st.SkillSearchLoading {
+	if st == nil || st.Backend == nil {
 		return
 	}
 	q := strings.TrimSpace(query)
+	if st.SkillSearchLoading && st.SkillRegistryQuery == q {
+		return
+	}
 	st.SkillSearchLoading = true
 	st.SkillRegistryQuery = q
 	st.Touch(state.DomainData)
@@ -781,6 +788,9 @@ func searchSkillsRegistry(st *state.AppState, query string) {
 		})
 		return err
 	}, func(err error) {
+		if st.SkillRegistryQuery != q {
+			return // Other words are looked for by now.
+		}
 		st.SkillSearchLoading = false
 		if err != nil {
 			st.Touch(state.DomainData)
@@ -952,16 +962,19 @@ func checkSkillUpdates(st *state.AppState) {
 	})
 }
 
-func updateInstalledSkills(st *state.AppState, names []string, scope, projectID string) {
+// skillUpdateKey names the update of one skill among those under way.
+func skillUpdateKey(u protocol.SkillUpdateInfo, sk protocol.Skill) string {
+	return nonEmpty(u.Scope, sk.Scope) + ":" + nonEmpty(u.Name, sk.Name)
+}
+
+// updateInstalledSkills updates the named skills, under busyKey while it
+// takes.
+func updateInstalledSkills(st *state.AppState, names []string, scope, projectID, busyKey string) {
 	if st == nil || st.Backend == nil || len(names) == 0 {
 		return
 	}
 	if st.SkillUpdateBusy == nil {
 		st.SkillUpdateBusy = make(map[string]bool)
-	}
-	busyKey := "__all__"
-	if len(names) == 1 {
-		busyKey = names[0]
 	}
 	if st.SkillUpdateBusy[busyKey] {
 		return
@@ -997,16 +1010,17 @@ func updateInstalledSkills(st *state.AppState, names []string, scope, projectID 
 			st.Skills = listRes.Skills
 		}
 		updatedSet := make(map[string]bool, len(names))
-		if res != nil && len(res.Updated) > 0 {
-			for _, n := range res.Updated {
-				updatedSet[strings.ToLower(strings.TrimSpace(n))] = true
-			}
-		} else {
-			for _, n := range names {
-				updatedSet[strings.ToLower(strings.TrimSpace(n))] = true
-			}
+		done := names // The daemon may say nothing at all.
+		if res != nil && len(res.Updated)+len(res.UpToDate)+len(res.Errors) > 0 {
+			done = slices.Concat(res.Updated, res.UpToDate)
+		}
+		for _, n := range done {
+			updatedSet[strings.ToLower(strings.TrimSpace(n))] = true
 		}
 		for i := range st.SkillUpdates {
+			if !sameSkillScope(st.SkillUpdates[i].Scope, scope) {
+				continue
+			}
 			if updatedSet[strings.ToLower(strings.TrimSpace(st.SkillUpdates[i].Name))] ||
 				updatedSet[strings.ToLower(strings.TrimSpace(st.SkillUpdates[i].SkillID))] {
 				st.SkillUpdates[i].UpdateAvailable = false
@@ -1042,9 +1056,14 @@ func isRegistrySkillInstalled(skills []protocol.Skill, item protocol.SkillRegist
 	return false
 }
 
+// sameSkillScope compares two scopes. One that isn't known fits any.
+func sameSkillScope(a, b string) bool {
+	return a == "" || b == "" || strings.EqualFold(a, b)
+}
+
 func findSkillUpdate(updates []protocol.SkillUpdateInfo, sk protocol.Skill) (protocol.SkillUpdateInfo, bool) {
 	for _, u := range updates {
-		if !u.UpdateAvailable {
+		if !u.UpdateAvailable || !sameSkillScope(u.Scope, sk.Scope) {
 			continue
 		}
 		if (u.Name != "" && strings.EqualFold(u.Name, sk.Name)) ||
@@ -1165,15 +1184,18 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 					if tIdx < 0 || tIdx >= len(transports) {
 						tIdx = 0
 					}
-					req := protocol.MCPServer{
-						Name:      name,
-						Scope:     "global",
-						Transport: transports[tIdx],
-						Command:   strings.TrimSpace(es.MCPDraftCommand.Peek()),
-						Args:      strings.Fields(es.MCPDraftArgs.Peek()),
-						URL:       strings.TrimSpace(es.MCPDraftURL.Peek()),
-						Enabled:   true,
-						Status:    "disconnected",
+					req := protocol.MCPServer{Name: name, Scope: "global", Transport: transports[tIdx], Enabled: true, Status: "disconnected"}
+					// Only what the transport needs: the other fields may still
+					// hold what was typed before it was changed.
+					if req.Transport == protocol.MCPTransportStdio {
+						args, err := splitArguments(es.MCPDraftArgs.Peek())
+						if err != nil {
+							st.PushToast(state.ToastWarning, "Check the arguments", err.Error())
+							return
+						}
+						req.Command, req.Args = strings.TrimSpace(es.MCPDraftCommand.Peek()), args
+					} else {
+						req.URL = strings.TrimSpace(es.MCPDraftURL.Peek())
 					}
 					var saved protocol.MCPServer
 					runRPC(st, func(ctx context.Context) error {
@@ -1337,7 +1359,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 									var saved protocol.MCPServer
 									var probed protocol.MCPServer
 									var probeErr error
-									runRPC(st, func(ctx context.Context) error {
+									es.sending.run(st, "template-"+t.Name, func(ctx context.Context) error {
 										if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
 											return err
 										}
@@ -1372,7 +1394,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
 										}
 									})
-								})
+								}).Disabled(es.sending.has("template-" + t.Name))
 						})
 				})
 			})
@@ -1523,4 +1545,52 @@ func toggleSkill(st *state.AppState, id string) {
 		}
 		st.PushToast(state.ToastError, "Skill not changed", err.Error())
 	})
+}
+
+// splitArguments splits a line into arguments as a shell does: quotes and
+// backslashes keep a space in one.
+func splitArguments(line string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	inWord, escaped := false, false
+	for _, r := range line {
+		switch {
+		case escaped:
+			if quote == '"' && r != '"' && r != '\\' {
+				cur.WriteRune('\\')
+			}
+			cur.WriteRune(r)
+			escaped = false
+		case r == '\\' && quote != '\'':
+			inWord, escaped = true, true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			inWord, quote = true, r
+		case unicode.IsSpace(r):
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			inWord = true
+			cur.WriteRune(r)
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("a quote (%c) is not closed", quote)
+	}
+	if escaped {
+		cur.WriteRune('\\')
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out, nil
 }

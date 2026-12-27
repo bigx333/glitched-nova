@@ -29,6 +29,7 @@ type drivePageState struct {
 	LastRouteSection string
 	LastRouteID      string
 	LastRouteSubPath string
+	lastVisit        uint64
 	lastNavRev       uint64
 
 	ScopeFilter   *ui.Signal[protocol.DriveVolumeScope]
@@ -351,6 +352,11 @@ func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 
 	syncDriveRoute := func(r state.Route) {
 		normSection := normalizeDriveSection(r.Section)
+		// A link followed again leads to its place again.
+		if n := st.Visits(r); n != 0 && n != ds.lastVisit {
+			ds.lastVisit = n
+			ds.LastRouteID, ds.LastRouteSubPath, ds.LastRouteSection = "", "", "\x00"
+		}
 		if r.ID != "" || r.SubPath != "" {
 			if r.ID != ds.LastRouteID || r.SubPath != ds.LastRouteSubPath {
 				ds.ActiveTab.Set("files")

@@ -105,6 +105,14 @@ type SessionSkill struct {
 type SessionSkills struct {
 	Root string         `json:"root,omitempty"`
 	List []SessionSkill `json:"list,omitempty"`
+	// Off are skills that the CLI finds by itself and mustn't use.
+	Off []SkillOff `json:"off,omitempty"`
+}
+
+// SkillOff is a skill that the user has turned off.
+type SkillOff struct {
+	Folder string `json:"folder"`
+	Path   string `json:"path"` // Its SKILL.md.
 }
 
 // FormatPromptSkillList formats staged skills for prompt-based harnesses (ACP

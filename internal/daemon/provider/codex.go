@@ -883,6 +883,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 	args := make([]string, 0, len(a.cfg.ExtraArgs)+len(req.CodexMCPArgs)+1+len(req.ExtraArgs))
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.CodexMCPArgs...)
+	args = append(args, codexSkillArgs(req.Skills.Off)...)
 	args = append(args, "app-server")
 	args = append(args, req.ExtraArgs...)
 
@@ -3027,4 +3028,17 @@ func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, er
 		return RateLimitUpdate{}, err
 	}
 	return parseCodexRateLimitsRead(raw), nil
+}
+
+// codexSkillArgs has Codex leave skills out that it finds by itself.
+func codexSkillArgs(off []SkillOff) []string {
+	if len(off) == 0 {
+		return nil
+	}
+	entries := make([]string, 0, len(off))
+	for _, sk := range off {
+		path, _ := json.Marshal(sk.Path) // A JSON string is one of TOML too.
+		entries = append(entries, "{path="+string(path)+",enabled=false}")
+	}
+	return []string{"-c", "skills.config=[" + strings.Join(entries, ",") + "]"}
 }

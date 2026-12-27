@@ -329,3 +329,28 @@ func TestSetupScriptsStayWithTheirProject(t *testing.T) {
 		t.Errorf("the script is gone: %q", got)
 	}
 }
+
+// A file that an agent deletes while it is open says so, but not over what
+// was typed (236).
+func TestFileThatIsGoneSaysSo(t *testing.T) {
+	for _, typed := range []string{"", "one, edited"} {
+		bk, st, pg, tt := newUnsavedEnv(t)
+		openDriveFile(tt, st, pg, "a.md")
+		if typed != "" {
+			typeInDrive(tt, pg, typed)
+		}
+		bk.broken["a.md"] = protocol.FileContent{} // reading it fails now
+		for i := range st.DriveVolumes {
+			st.DriveVolumes[i].CurrentVersion += 10 // as the hub's list tells
+		}
+		st.Touch(state.DomainData)
+		tt.Frame()
+		tt.Frame()
+		if said := tt.HasText("It couldn't be read: "); said != (typed == "") {
+			t.Errorf("with %q typed: said that it is gone: %v; %q", typed, said, tt.Texts())
+		}
+		if typed != "" && pg.Drive.EditorState.Buffer.String() != typed {
+			t.Errorf("what was typed is gone: %q", pg.Drive.EditorState.Buffer.String())
+		}
+	}
+}

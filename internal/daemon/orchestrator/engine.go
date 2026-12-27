@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
@@ -234,6 +235,7 @@ type activeSession struct {
 	providerSessionID string
 	mcpConfigHash     string
 	skillsRoot        string
+	skillsOff []provider.SkillOff
 	poolSignature     string
 	session           provider.Session
 	ctrl              *provider.TurnControl
@@ -3204,6 +3206,7 @@ func (e *Engine) ensureSessionAttempt(
 			existing.permissionMode == perm &&
 			existing.mcpConfigHash == mcpHash &&
 			existing.skillsRoot == runSkills.Root &&
+			slices.Equal(existing.skillsOff, runSkills.Off) &&
 			speedMatches &&
 			effortMatches &&
 			existing.poolSignature == poolSignature
@@ -3333,6 +3336,7 @@ func (e *Engine) ensureSessionAttempt(
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		skillsRoot:        runSkills.Root,
+		skillsOff:         runSkills.Off,
 		poolSignature:     poolSignature,
 		resumedFrom:       resumeID,
 		secondResume:      attempt.resume != "",
@@ -3387,14 +3391,21 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 			}
 		}
 	}
+	off := e.skillsOff(ctx, thread, cwd)
+	if len(off) > 0 && disabled == nil {
+		disabled = make(map[string]bool)
+	}
+	for _, sk := range off {
+		disabled[skills.OffFile(sk.Path)] = true
+	}
 	homeDir, _ := os.UserHomeDir()
 	set := skills.FindOverlaySkills(dataDir, homeDir, cwd, projectRoot, disabled)
 	if len(set.Skills) == 0 {
-		return provider.SessionSkills{}
+		return provider.SessionSkills{Off: off}
 	}
 	root, err := skills.BuildOverlay(dataDir, set)
 	if err != nil || root == "" {
-		return provider.SessionSkills{}
+		return provider.SessionSkills{Off: off}
 	}
 	list := make([]provider.SessionSkill, 0, len(set.Skills))
 	for _, sk := range set.Skills {
@@ -3405,7 +3416,36 @@ func (e *Engine) prepareRunSkills(ctx context.Context, thread protocol.Thread, c
 			DisableModelInvocation: sk.DisableModelInvocation,
 		})
 	}
-	return provider.SessionSkills{Root: root, List: list}
+	return provider.SessionSkills{Root: root, List: list, Off: off}
+}
+
+// skillsOff returns the files of the skills on disk that are off, as a turn
+// in cwd finds them: also the copy of a project's skill in its work tree.
+func (e *Engine) skillsOff(ctx context.Context, thread protocol.Thread, cwd string) []provider.SkillOff {
+	marks, err := e.store.SkillMarks(ctx)
+	if err != nil || len(marks) == 0 {
+		return nil
+	}
+	paths := make(map[string]bool)
+	for _, m := range marks {
+		if m.ProjectID == "" || m.ProjectID == thread.ProjectID {
+			paths[m.Path] = true
+		}
+	}
+	if e.skills != nil {
+		if found, err := e.skills.Discover(cwd, thread.ProjectID); err == nil {
+			for _, sk := range found {
+				if store.SkillOff(marks, sk) {
+					paths[sk.SourcePath] = true
+				}
+			}
+		}
+	}
+	off := make([]provider.SkillOff, 0, len(paths))
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		off = append(off, provider.SkillOff{Folder: filepath.Base(filepath.Dir(path)), Path: path})
+	}
+	return off
 }
 
 // flushPausedText stores streamed text that came since the last write.
@@ -6165,8 +6205,9 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	disabledSkills := make(map[string]bool)
 	if e.skills != nil && cwd != "" {
 		if discovered, derr := e.skills.Discover(cwd, thread.ProjectID); derr == nil {
+			marks, _ := e.store.SkillMarks(ctx)
 			for _, sk := range discovered {
-				if sk.Enabled {
+				if sk.Enabled && !store.SkillOff(marks, sk) {
 					res.Skills = append(res.Skills, sk.Name)
 					seenSkills[strings.ToLower(strings.TrimSpace(sk.Name))] = true
 					if sk.SourcePath != "" {

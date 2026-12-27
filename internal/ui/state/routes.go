@@ -223,6 +223,7 @@ func (s *AppState) NewTab(route Route) *Tab {
 			return existing
 		}
 	}
+	s.visited, s.visits = route.Key(), s.visits+1
 	if route.Kind == RouteSettings && route.Section == "" {
 		route.Section = s.Sidebar.ActiveSettingsSection
 		if route.Section == "" {
@@ -410,6 +411,15 @@ func (s *AppState) MoveTab(fromID, toID string) bool {
 	return true
 }
 
+// Visits counts how often a link, the palette or a button led to route's
+// place last, and is 0 when one is there by Back, Forward or another tab.
+func (s *AppState) Visits(route Route) uint64 {
+	if s.visited != route.Key() {
+		return 0
+	}
+	return s.visits
+}
+
 // Navigate navigates the active tab to route and pushes it onto that tab's history stack.
 func (s *AppState) Navigate(route Route) {
 	if route.Kind == "" {
@@ -421,6 +431,7 @@ func (s *AppState) Navigate(route Route) {
 			return
 		}
 	}
+	s.visited, s.visits = route.Key(), s.visits+1
 	if route.Kind == RouteSettings && route.Section == "" {
 		route.Section = s.Sidebar.ActiveSettingsSection
 		if route.Section == "" {

@@ -948,7 +948,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		args = append(args, "--effort", eff)
 	}
 	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
-	args = append(args, "--settings", fmt.Sprintf(`{"fastMode":%t}`, fastMode))
+	args = append(args, "--settings", claudeSessionSettings(fastMode, req.Skills.Off))
 	if req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
@@ -3707,4 +3707,21 @@ func (s *claudeSession) failControlWaiters() {
 	for _, ch := range waiters {
 		close(ch)
 	}
+}
+
+// claudeSessionSettings are the settings of one session. Claude Code knows a
+// skill to leave out by the name of its folder.
+func claudeSessionSettings(fastMode bool, off []SkillOff) string {
+	settings := struct {
+		FastMode       bool              `json:"fastMode"`
+		SkillOverrides map[string]string `json:"skillOverrides,omitempty"`
+	}{FastMode: fastMode}
+	for _, sk := range off {
+		if settings.SkillOverrides == nil {
+			settings.SkillOverrides = make(map[string]string)
+		}
+		settings.SkillOverrides[sk.Folder] = "off"
+	}
+	raw, _ := json.Marshal(settings)
+	return string(raw)
 }

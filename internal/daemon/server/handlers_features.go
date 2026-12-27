@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -653,6 +655,13 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 				}
 			}
 		}
+		if marks, merr := s.store.SkillMarks(ctx); merr == nil {
+			for i := range dbSkills {
+				if dbSkills[i].SourcePath != "" && store.SkillOff(marks, dbSkills[i]) {
+					dbSkills[i].Enabled = false
+				}
+			}
+		}
 		return protocol.SkillListResult{Skills: dbSkills}, nil
 
 	case protocol.MethodSkillGet:
@@ -702,6 +711,13 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		sk, err := s.store.ToggleSkill(ctx, p.ID, p.Enabled)
+		if errors.Is(err, store.ErrNotFound) {
+			// One that was found on disk has no row.
+			if found, ok := s.skillOnDisk(ctx, p.ID); ok {
+				sk, err = found, s.store.MarkSkill(ctx, found, p.Enabled)
+				sk.Enabled = p.Enabled
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -925,12 +941,40 @@ func (s *Server) resolveSkillScopeTargets(ctx context.Context, scope, projectID 
 	return targets, nil
 }
 
+// skillOnDisk finds a skill by the ID that skill.list gives one on disk.
+func (s *Server) skillOnDisk(ctx context.Context, id string) (protocol.Skill, bool) {
+	is := func(sk protocol.Skill) bool { return sk.ID == id }
+	found, _ := s.skills.Discover("", "")
+	if projects, err := s.store.ListProjects(ctx, true); err == nil {
+		for _, proj := range projects {
+			if strings.TrimSpace(proj.RootPath) == "" {
+				continue
+			}
+			inProject, _ := s.skills.Discover(proj.RootPath, proj.ID)
+			found = append(found, inProject...)
+		}
+	}
+	if drive, _, err := s.skillRegistry.ScopePaths("drive", ""); err == nil {
+		files, _ := filepath.Glob(filepath.Join(drive, "*", "SKILL.md"))
+		for _, file := range files {
+			if sk, err := workspace.ParseSkillFile(file, "drive", ""); err == nil {
+				found = append(found, sk)
+			}
+		}
+	}
+	if i := slices.IndexFunc(found, is); i >= 0 {
+		return found[i], true
+	}
+	return protocol.Skill{}, false
+}
+
 func (s *Server) updateSkillsForScopes(ctx context.Context, p protocol.SkillUpdateParams) (protocol.SkillUpdateResult, error) {
 	targets, err := s.resolveSkillScopeTargets(ctx, p.Scope, p.ProjectID)
 	if err != nil {
 		return protocol.SkillUpdateResult{}, err
 	}
 	var combined protocol.SkillUpdateResult
+	lacking, looked := make(map[string]int), 0
 	for _, t := range targets {
 		// When updating across multiple scopes without an explicit scope filter,
 		// skip lockfiles that do not exist yet.
@@ -946,7 +990,20 @@ func (s *Server) updateSkillsForScopes(ctx context.Context, p protocol.SkillUpda
 		}
 		combined.Updated = append(combined.Updated, res.Updated...)
 		combined.UpToDate = append(combined.UpToDate, res.UpToDate...)
-		combined.Errors = append(combined.Errors, res.Errors...)
+		looked++
+		for _, e := range res.Errors {
+			if name, missing := strings.CutSuffix(e, skills.NotInLockFile); missing {
+				lacking[name]++
+			} else {
+				combined.Errors = append(combined.Errors, e)
+			}
+		}
+	}
+	// A name is missing only if every place lacks it.
+	for name, n := range lacking {
+		if n == looked {
+			combined.Errors = append(combined.Errors, name+skills.NotInLockFile)
+		}
 	}
 	sort.Strings(combined.Updated)
 	sort.Strings(combined.UpToDate)
