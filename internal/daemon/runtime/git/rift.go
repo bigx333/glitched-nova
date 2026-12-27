@@ -124,7 +124,7 @@ func (m *WorktreeManager) ensureRift(
 	ctx context.Context,
 	ident protocol.CheckoutInfo,
 	params EnsureWorktreeParams,
-	repoSlug, slug, branch, baseBranch string,
+	parentDir, repoSlug, slug, branch, baseBranch string,
 ) (protocol.Worktree, error) {
 	branch, err := validateGitRef("branch", branch)
 	if err != nil {
@@ -138,11 +138,6 @@ func (m *WorktreeManager) ensureRift(
 	// Ensure the project root is registered with Rift (idempotent; restores .rift marker if missing).
 	if _, _, err := runRift(ctx, bin, ident.Path, "init", "--here"); err != nil {
 		return protocol.Worktree{}, err
-	}
-
-	parentDir := filepath.Join(m.worktreesDir, repoSlug)
-	if err := os.MkdirAll(parentDir, 0o755); err != nil {
-		return protocol.Worktree{}, fmt.Errorf("rift worktree: mkdir parent: %w", err)
 	}
 
 	stdout, _, err := runRift(ctx, bin, ident.Path, "create", "--name", slug, "--into", parentDir)

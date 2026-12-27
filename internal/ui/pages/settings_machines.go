@@ -345,13 +345,21 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem("dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, pal, func() {
 			setField(wtSig).
 				Placeholder(wtPlaceholder).
-				OnChange(func() { st.Preferences.WorktreeFolder = wtSig.Peek() }).
 				Key("set-dev-wt").
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 				st.Preferences.CloneFolder = cloneSig.Peek()
-				st.Preferences.WorktreeFolder = wtSig.Peek()
-				savePrefsSaying(st, state.ToastSuccess, "Saved", savedToast)
+				// The hub looks at the folder first, and may refuse it. Until it
+				// has taken it, no other switch may send it along.
+				next := st.Preferences
+				next.WorktreeFolder = strings.TrimSpace(wtSig.Peek())
+				st.SavePreferencesThen(next, func(err error) {
+					if err == nil {
+						st.Preferences.WorktreeFolder = next.WorktreeFolder
+						st.Touch(state.DomainData)
+						st.PushToast(state.ToastSuccess, "Saved", savedToast)
+					}
+				})
 			})
 		})
 	})

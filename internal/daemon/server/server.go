@@ -828,6 +828,10 @@ func (s *Server) Start(ctx context.Context) error {
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
 			s.worktrees.SetBranchPrefix(prefs.BranchPref)
+			s.worktrees.SetFolder(prefs.WorktreeFolder)
+			if stored, err := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{HostID: string(protocol.HostKindLocal), IncludeArchived: true}); err == nil {
+				s.worktrees.Adopt(ctx, stored)
+			}
 		}
 	}
 	s.engine.StartEffectWorkers(context.Background())

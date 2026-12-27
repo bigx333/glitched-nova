@@ -826,11 +826,18 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			patch = req.Params
 		}
 		var named struct {
-			BranchPrefix string `json:"branchPrefix"`
+			BranchPrefix   string  `json:"branchPrefix"`
+			WorktreeFolder *string `json:"worktreeFolder"`
 		}
 		if json.Unmarshal(patch, &named) == nil {
 			if err := protocol.CheckBranchPrefix(named.BranchPrefix); err != nil {
 				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
+			}
+			// One that is stored already is no reason to refuse the others.
+			if now, err := s.store.GetPreferences(ctx); err == nil && s.worktrees != nil && named.WorktreeFolder != nil && *named.WorktreeFolder != now.WorktreeFolder {
+				if err := s.worktrees.SetUpFolder(*named.WorktreeFolder); err != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
+				}
 			}
 		}
 		prefs, err := s.store.UpdatePreferences(ctx, patch)
@@ -843,6 +850,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
 			s.worktrees.SetBranchPrefix(prefs.BranchPref)
+			s.worktrees.SetFolder(prefs.WorktreeFolder)
 		}
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 		return prefs, nil
