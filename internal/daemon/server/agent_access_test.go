@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/client"
@@ -337,4 +338,26 @@ func TestAgentCannotDriveThreadWithMoreRights(t *testing.T) {
 	}
 	_, err = newAgentClient(t, e.srv, child.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: free.ID, Summary: "done"})
 	wantOK(t, "report to the parent", err)
+}
+
+func TestProjectCloneTakesNoOptions(t *testing.T) {
+	ctx := t.Context()
+	srv := startTestServer(t)
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	repo, dir := initTempGitRepo(t), t.TempDir()
+	hit := filepath.Join(dir, "hit")
+	trap := "--upload-pack=touch '" + hit + "'; git-upload-pack"
+	for _, c := range [][2]string{{trap, ""}, {" " + trap, ""}, {"-u" + hit, ""}, {repo, trap}, {repo, " --config=core.sshCommand=x"}} {
+		_, err := user.ProjectClone(ctx, protocol.ProjectCloneParams{RemoteURL: c[0], Branch: c[1], TargetDir: filepath.Join(dir, "sub", "clone")})
+		if err == nil || !strings.Contains(err.Error(), "must not start with '-'") {
+			t.Errorf("clone %q at %q: %v", c[0], c[1], err)
+		}
+	}
+	for _, name := range []string{"hit", "sub"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s was made", name)
+		}
+	}
+	_, err := user.ProjectClone(ctx, protocol.ProjectCloneParams{RemoteURL: repo, Branch: "main", TargetDir: filepath.Join(dir, "copy")})
+	wantOK(t, "plain clone", err)
 }

@@ -282,6 +282,12 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if remoteURL == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "remoteUrl is required", false)
 		}
+		p.Branch = strings.TrimSpace(p.Branch)
+		for name, val := range map[string]string{"remoteUrl": remoteURL, "branch": p.Branch} {
+			if strings.HasPrefix(val, "-") {
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, name+" must not start with '-'", false)
+			}
+		}
 		homePath, _ := os.UserHomeDir()
 		target := expandHomePath(p.TargetDir, homePath)
 		if target == "" {
@@ -323,7 +329,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if p.Branch != "" {
 			args = append(args, "--branch", p.Branch)
 		}
-		args = append(args, remoteURL, target)
+		args = append(args, "--", remoteURL, target)
 		urlSecrets := git.URLSecrets(remoteURL)
 		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
 		if _, _, err := s.git.Run(ctx, "", git.PriorityInteractive, nil, args...); err != nil {
