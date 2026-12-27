@@ -140,17 +140,23 @@ func RotateTokens(dataDir string) (TokenPair, error) {
 		return TokenPair{}, fmt.Errorf("generate agent token: %w", err)
 	}
 
-	if err := WriteToken(filepath.Join(dataDir, TokenFileName), fullTok); err != nil {
-		return TokenPair{}, fmt.Errorf("write %s: %w", TokenFileName, err)
+	pair := TokenPair{Full: fullTok, Agent: agentTok}
+	if err := WriteTokens(dataDir, pair); err != nil {
+		return TokenPair{}, err
 	}
-	if err := WriteToken(filepath.Join(dataDir, AgentTokenFileName), agentTok); err != nil {
-		return TokenPair{}, fmt.Errorf("write %s: %w", AgentTokenFileName, err)
-	}
+	return pair, nil
+}
 
-	return TokenPair{
-		Full:  fullTok,
-		Agent: agentTok,
-	}, nil
+// WriteTokens stores both tokens in dataDir with 0600 permissions. Only the
+// daemon that holds the folder's lock may do so.
+func WriteTokens(dataDir string, pair TokenPair) error {
+	if err := WriteToken(filepath.Join(dataDir, TokenFileName), pair.Full); err != nil {
+		return fmt.Errorf("write %s: %w", TokenFileName, err)
+	}
+	if err := WriteToken(filepath.Join(dataDir, AgentTokenFileName), pair.Agent); err != nil {
+		return fmt.Errorf("write %s: %w", AgentTokenFileName, err)
+	}
+	return nil
 }
 
 // ReadToken reads and trims a token file from disk.

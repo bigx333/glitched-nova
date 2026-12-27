@@ -967,7 +967,7 @@ func (m *HubManager) Close(stopLocalDaemon bool) {
 
 	if stopLocalDaemon && mgr != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = mgr.Stop(stopCtx)
+		_ = mgr.RequestStop(stopCtx) // the app is quitting: it doesn't wait for the end
 		cancel()
 	}
 }

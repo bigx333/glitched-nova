@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 )
@@ -307,6 +308,11 @@ func Run(ctx context.Context, bin string, args []string, env Env) error {
 	}
 	if len(rest) < cmd.minArgs || (!cmd.unboundedArgs && len(rest) > cmd.maxArgs) {
 		return fmt.Errorf("usage: %s %s", bin, cmd.usage)
+	}
+	if dir, given := p.vals["data-dir"]; given {
+		if err := cliflags.CheckDataDir(dir); err != nil {
+			return err
+		}
 	}
 	inv := &invocation{bin: bin, env: env, parsed: p, args: rest, json: p.bools["json"]}
 	c, release, err := env.Dial(ctx, p.vals["data-dir"], p.bools["dev"])

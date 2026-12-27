@@ -339,11 +339,11 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 
 	// 1. Verify parseGUILaunchArgs handles --hub flags and NOVA_HUB_URL env.
 	t.Setenv(envHubURL, "https://env-vps.tailnet:3773")
-	envCfg := parseGUILaunchArgs(nil)
+	envCfg, _ := parseGUILaunchArgs(nil)
 	if envCfg.hubURL != "https://env-vps.tailnet:3773" || envCfg.hubOverride() == nil {
 		t.Fatalf("expected NOVA_HUB_URL to populate guiLaunchConfig, got %+v", envCfg)
 	}
-	flagCfg := parseGUILaunchArgs([]string{
+	flagCfg, err := parseGUILaunchArgs([]string{
 		"--data-dir", "/tmp/x",
 		"--hub", "https://flag-vps.tailnet:3773",
 		"--hub-pair=NOVA-ABCD-EFGH",
@@ -351,7 +351,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		"--hub-token-file=/tmp/tok",
 		"--hub-token-header=X-Nova-Token",
 	})
-	if flagCfg.hubURL != "https://flag-vps.tailnet:3773" ||
+	if err != nil || flagCfg.hubURL != "https://flag-vps.tailnet:3773" ||
 		flagCfg.hubPair != "NOVA-ABCD-EFGH" ||
 		flagCfg.hubTokenEnv != "MY_TOK" ||
 		flagCfg.hubTokenFile != "/tmp/tok" ||
@@ -451,6 +451,16 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 	}
 	if added.ID == "" || added.Name != "prod-vps" || added.Kind != client.HubKindRemote || !added.Active || added.HostID != pc.HostID {
 		t.Fatalf("unexpected added hub item: %+v", added)
+	}
+
+	// Adding the active hub again, with another token, reports it as active.
+	t.Setenv("CLI_HUB_TOKEN", remoteSecret)
+	stdout.Reset()
+	if _, err := dispatchCLI([]string{"hub", "add", "--data-dir", cliDataDir, "--address", vpsSrv.URL(), "--token-env", "CLI_HUB_TOKEN", "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub add again: %v", err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &added); err != nil || !added.Active {
+		t.Fatalf("the active hub, added again: %s (%v)", stdout.String(), err)
 	}
 
 	// Verify hubs.json never stores any plaintext token.

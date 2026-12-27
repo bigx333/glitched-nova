@@ -22,6 +22,7 @@ import (
 
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/server"
@@ -52,6 +53,11 @@ func (e *cliExitError) Unwrap() error { return e.err }
 // MyGo AppKit initialization. Returns (true, err) when a CLI subcommand was
 // handled, or (false, nil) to continue into GUI mode.
 func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
+	handled, err := runCommand(args, stdout, stderr)
+	return handled, cliflags.Done(err)
+}
+
+func runCommand(args []string, stdout, stderr io.Writer) (bool, error) {
 	if len(args) == 0 {
 		return false, nil
 	}
@@ -79,7 +85,12 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 		printUsage(stdout)
 		return true, nil
 	default:
-		return false, nil
+		// Flags and links are for the app; any other word is a command that
+		// doesn't exist, and opening a window is no answer to that.
+		if strings.HasPrefix(args[0], "-") || strings.Contains(args[0], "://") {
+			return false, nil
+		}
+		return true, fmt.Errorf("unknown command %q (run `nova help` for usage)", args[0])
 	}
 }
 
@@ -133,7 +144,6 @@ func resolveCLIPaths(dataDir string, port int, dev bool) (lifecycle.Paths, error
 
 func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir         string
@@ -152,7 +162,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 	fs.StringVar(&checkSQLitePath, "check-sqlite", "", "Verify SQLite WAL availability at path and exit")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -175,7 +185,9 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	strictListenAddr := explicitListen || (port > 0 && port != defaultPort)
 
 	remoteTok, tokErr := lifecycle.ReadRemoteTokenWithEnv(remoteTokenFile, remoteTokenEnv)
-	if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
+	// Only "nothing configured" means no remote access: a file that was named
+	// and isn't there is an error.
+	if tokErr != nil && !(errors.Is(tokErr, os.ErrNotExist) && strings.TrimSpace(remoteTokenFile) == "") {
 		return fmt.Errorf("read remote token: %w", tokErr)
 	}
 	if !lifecycle.IsLoopbackListenAddr(listenAddr) && remoteTok == "" {
@@ -201,16 +213,12 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("generate agent token: %w", genErr)
 		}
 		tokens = &lifecycle.TokenPair{Full: remoteTok, Agent: agentTok}
-		if err := lifecycle.WriteToken(paths.TokenFile, tokens.Full); err != nil {
-			return fmt.Errorf("write %s: %w", lifecycle.TokenFileName, err)
-		}
-		if err := lifecycle.WriteToken(paths.AgentTokenFile, tokens.Agent); err != nil {
-			return fmt.Errorf("write %s: %w", lifecycle.AgentTokenFileName, err)
-		}
 	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	ctx, requestStop := context.WithCancel(ctx)
+	defer requestStop()
 
 	srv, err := server.New(server.Config{
 		DataDir:                paths.DataDir,
@@ -222,9 +230,9 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 		RemoteToken:            remoteTok,
 		AllowEphemeralFallback: allowEphemeralFallback,
 		StrictListenAddr:       strictListenAddr,
-		OnShutdown: func() {
-			stopSignals()
-		},
+		// Signals stay caught: a stop also sends SIGTERM, which would end the
+		// daemon in the middle of its shutdown.
+		OnShutdown: requestStop,
 	})
 	if err != nil {
 		return err
@@ -270,7 +278,6 @@ type statusOutput struct {
 
 func runStatusCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -281,7 +288,7 @@ func runStatusCLI(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&dev, "dev", false, "Probe isolated development daemon")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -346,7 +353,6 @@ func runStatusCLI(args []string, stdout, stderr io.Writer) error {
 
 func runStopCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -355,7 +361,7 @@ func runStopCLI(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
 	fs.BoolVar(&dev, "dev", false, "Stop isolated development daemon")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -369,7 +375,7 @@ func runStopCLI(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*lifecycle.DefaultStopWait)
 	defer cancel()
 
 	if err := mgr.Stop(ctx); err != nil {
@@ -389,7 +395,6 @@ type pairCLIOutput struct {
 
 func runPairCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -404,7 +409,7 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&label, "label", "", "Optional label for the paired client")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 	if ttl <= 0 {
@@ -449,7 +454,7 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 
 	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{
 		Label:      strings.TrimSpace(label),
-		TTLSeconds: int(ttl.Seconds()),
+		TTLSeconds: max(1, int(ttl.Seconds())), // the daemon takes 0 for "not given"
 	})
 	if err != nil {
 		return fmt.Errorf("create pairing code: %w", err)
@@ -516,7 +521,6 @@ func extractCLIURLPort(rawURL string, fallback int) int {
 
 func runMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir   string
@@ -533,7 +537,7 @@ func runMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs.StringVar(&projID, "project", "", "Calling Nova project ID")
 	fs.StringVar(&projAlt, "project-id", "", "Alias for --project")
 
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -687,7 +691,6 @@ func openCLIHubStore(dataDir string, dev bool) (*client.HubStore, lifecycle.Path
 
 func runHubListCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("hub list", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -698,7 +701,7 @@ func runHubListCLI(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
+	if err := cliflags.Parse(fs, reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true}), stdout, stderr, 0); err != nil {
 		return err
 	}
 
@@ -757,7 +760,6 @@ func runHubListCLI(args []string, stdout, stderr io.Writer) error {
 
 func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("hub add", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir     string
@@ -791,7 +793,7 @@ func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 		"token-header": true,
 		"name":         true,
 	}
-	if err := fs.Parse(reorderFlagsBeforePositionals(args, valFlags)); err != nil {
+	if err := cliflags.Parse(fs, reorderFlagsBeforePositionals(args, valFlags), stdout, stderr, 1); err != nil {
 		return err
 	}
 
@@ -893,6 +895,9 @@ func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 		if err := store.SetActive(saved.ID); err != nil {
 			return err
 		}
+	} else if _, activeID, err := store.List(); err == nil {
+		// Adding the hub in use again, say with a new token, leaves it in use.
+		activate = activeID == saved.ID
 	}
 
 	item := hubCLIItem{
@@ -929,7 +934,6 @@ func errTooManyHubWords(words []string) error {
 
 func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("hub use", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -940,7 +944,7 @@ func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
+	if err := cliflags.Parse(fs, reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true}), stdout, stderr, len(args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -990,7 +994,6 @@ func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
 
 func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("hub remove", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 
 	var (
 		dataDir string
@@ -1001,7 +1004,7 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
-	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
+	if err := cliflags.Parse(fs, reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true}), stdout, stderr, len(args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {

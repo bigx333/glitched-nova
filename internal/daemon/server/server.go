@@ -662,6 +662,18 @@ func (s *Server) Start(ctx context.Context) error {
 	var pair lifecycle.TokenPair
 	if s.cfg.Tokens != nil {
 		pair = *s.cfg.Tokens
+		// Stored for local clients only now that the lock is held: a second
+		// daemon must not replace the tokens of the one that runs.
+		if !s.cfg.SkipWriteFiles {
+			if err := lifecycle.WriteTokens(s.cfg.DataDir, pair); err != nil {
+				if s.lock != nil {
+					_ = s.lock.Unlock()
+					s.lock = nil
+				}
+				s.mu.Unlock()
+				return fmt.Errorf("write tokens: %w", err)
+			}
+		}
 	} else if s.cfg.SkipWriteFiles {
 		full, err := lifecycle.GenerateToken()
 		if err != nil {

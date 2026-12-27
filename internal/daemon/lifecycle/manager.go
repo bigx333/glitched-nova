@@ -37,71 +37,18 @@ const (
 	DefaultMaxRetryBackoff = 10 * time.Second
 	// DefaultStopGrace is the SIGTERM grace period before SIGKILL escalation.
 	DefaultStopGrace = 5 * time.Second
+	// DefaultStopWait is how long Stop waits for a daemon that is shutting down
+	// in an orderly way before it reports it and leaves it alone.
+	DefaultStopWait = 60 * time.Second
+	// StderrFileName is the file in the data directory that a daemon started by
+	// the app writes its standard error to. It is a file and not a pipe because
+	// the daemon outlives the app, and a pipe that nobody reads would end it.
+	StderrFileName = "daemon-stderr.log"
+	// maxStderrFileSize is the size from which on the file is begun anew.
+	maxStderrFileSize = 1 << 20
 	// StderrTailCapacity is the maximum number of stderr bytes retained for crash diagnostics.
 	StderrTailCapacity = 4000
 )
-
-// RingBuffer is a thread-safe circular byte buffer that retains the most recent
-// cap bytes written to it.
-type RingBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-	cap int
-}
-
-// NewRingBuffer constructs a RingBuffer with capacity n bytes.
-func NewRingBuffer(n int) *RingBuffer {
-	if n <= 0 {
-		n = StderrTailCapacity
-	}
-	return &RingBuffer{
-		cap: n,
-		buf: make([]byte, 0, min(n, 4096)),
-	}
-}
-
-// Write appends p to the ring buffer, discarding the oldest bytes beyond capacity.
-func (r *RingBuffer) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	n := len(p)
-	if n == 0 {
-		return 0, nil
-	}
-	if n >= r.cap {
-		r.buf = append(r.buf[:0], p[n-r.cap:]...)
-		return n, nil
-	}
-	overflow := len(r.buf) + n - r.cap
-	if overflow > 0 {
-		copy(r.buf, r.buf[overflow:])
-		r.buf = r.buf[:len(r.buf)-overflow]
-	}
-	r.buf = append(r.buf, p...)
-	return n, nil
-}
-
-// Bytes returns a copy of the currently buffered tail bytes.
-func (r *RingBuffer) Bytes() []byte {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]byte, len(r.buf))
-	copy(out, r.buf)
-	return out
-}
-
-// String returns the currently buffered tail as a string.
-func (r *RingBuffer) String() string {
-	return string(r.Bytes())
-}
-
-// Reset clears the buffered tail.
-func (r *RingBuffer) Reset() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.buf = r.buf[:0]
-}
 
 // ManagerOptions configures a DaemonManager.
 type ManagerOptions struct {
@@ -131,6 +78,9 @@ type ManagerOptions struct {
 	MaxRetryBackoff time.Duration
 	// StopGrace is the SIGTERM grace period before SIGKILL (default 5s).
 	StopGrace time.Duration
+	// StopWait caps the wait for a daemon that agreed to stop and is still
+	// shutting down (default 60s). Such a daemon is never killed.
+	StopWait time.Duration
 	// UseWSTicket causes Bootstrap to also exchange the bearer token for a
 	// short-lived ticket via POST /api/ws-ticket.
 	UseWSTicket bool
@@ -191,12 +141,12 @@ func ExecutableBuildID(configuredBuildID string) string {
 type DaemonManager struct {
 	opts ManagerOptions
 
-	ensureMu   sync.Mutex
-	mu         sync.Mutex
-	lastSpawn  time.Time
-	lastPID    int
-	stderrTail *RingBuffer
-	reapWG     sync.WaitGroup
+	ensureMu    sync.Mutex
+	mu          sync.Mutex
+	lastSpawn   time.Time
+	lastPID     int
+	stderrStart int64 // where the last daemon's lines begin in StderrFileName
+	reapWG      sync.WaitGroup
 }
 
 // NewDaemonManager creates a new DaemonManager with validated defaults.
@@ -232,11 +182,11 @@ func NewDaemonManager(opts ManagerOptions) (*DaemonManager, error) {
 	if opts.StopGrace <= 0 {
 		opts.StopGrace = DefaultStopGrace
 	}
+	if opts.StopWait <= 0 {
+		opts.StopWait = DefaultStopWait
+	}
 
-	return &DaemonManager{
-		opts:       opts,
-		stderrTail: NewRingBuffer(StderrTailCapacity),
-	}, nil
+	return &DaemonManager{opts: opts}, nil
 }
 
 // Paths returns the resolved daemon paths managed by this DaemonManager.
@@ -247,7 +197,47 @@ func (m *DaemonManager) Paths() Paths {
 // StderrTail returns up to the last 4,000 bytes of stderr captured from the
 // most recently spawned daemon process.
 func (m *DaemonManager) StderrTail() string {
-	return m.stderrTail.String()
+	m.mu.Lock()
+	start := m.stderrStart
+	m.mu.Unlock()
+	f, err := os.Open(m.stderrPath())
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	if info.Size() < start { // begun anew since
+		start = 0
+	}
+	raw, _ := io.ReadAll(io.NewSectionReader(f, max(start, info.Size()-StderrTailCapacity), StderrTailCapacity))
+	return string(raw)
+}
+
+func (m *DaemonManager) stderrPath() string {
+	return filepath.Join(m.opts.Paths.DataDir, StderrFileName)
+}
+
+// openStderr opens the file for the next daemon's standard error and remembers
+// where that daemon's lines begin.
+func (m *DaemonManager) openStderr() (*os.File, error) {
+	f, err := os.OpenFile(m.stderrPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	size := int64(0)
+	if info, err := f.Stat(); err == nil {
+		size = info.Size()
+	}
+	if size > maxStderrFileSize && f.Truncate(0) == nil {
+		size = 0
+	}
+	m.mu.Lock()
+	m.stderrStart = size
+	m.mu.Unlock()
+	return f, nil
 }
 
 // Probe reads daemon.json from DataDir, verifies HostID ownership when
@@ -414,12 +404,19 @@ func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStat
 }
 
 // Bootstrap reads daemon.json and ipc-token from the data directory and returns
-// a protocol.BootstrapConfig. If daemon.json is missing (e.g. during a transient
-// restart), Bootstrap attempts EnsureRunning once before failing. When
+// a protocol.BootstrapConfig. If no daemon runs (e.g. during a transient restart
+// or after a crash), Bootstrap attempts EnsureRunning once before failing. When
 // ManagerOptions.UseWSTicket is true, it also exchanges the bearer token for a
 // short-lived ticket via POST /api/ws-ticket.
 func (m *DaemonManager) Bootstrap(ctx context.Context) (protocol.BootstrapConfig, error) {
 	info, err := ReadDaemonInfo(m.opts.Paths.DataDir)
+	if err == nil {
+		// A daemon that crashed leaves its daemon.json behind. The lock tells:
+		// nobody holds it, so nothing runs, and a slow daemon still has it.
+		if held, _, lockErr := IsLockHeld(m.opts.Paths.DataDir); lockErr == nil && !held {
+			err = fmt.Errorf("daemon.json is of a daemon that ended: %w", os.ErrNotExist)
+		}
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		if _, ensureErr := m.EnsureRunning(ctx); ensureErr != nil {
 			return protocol.BootstrapConfig{}, fmt.Errorf("read daemon info: %w (ensure running failed: %v)", err, ensureErr)
@@ -468,47 +465,147 @@ func (m *DaemonManager) MintWSTicket(ctx context.Context) (string, error) {
 	return m.requestWSTicket(ctx, info.HTTPURL, token)
 }
 
-// Stop requests graceful shutdown of the running daemon (via RequestShutdown if
-// configured, then SIGTERM -> StopGrace -> SIGKILL).
+// Stop asks the running daemon to shut down and waits until it has. It signals
+// only the process that holds daemon.lock, and only one that didn't agree to
+// stop: a daemon that is shutting down in an orderly way gets StopWait for it
+// and is never killed.
 func (m *DaemonManager) Stop(ctx context.Context) error {
-	pid := m.resolveTargetPID()
-
-	if m.opts.RequestShutdown != nil {
-		shutCtx, cancel := context.WithTimeout(ctx, min(m.opts.StopGrace, 2*time.Second))
-		_ = m.opts.RequestShutdown(shutCtx)
-		cancel()
-	} else {
-		// Best-effort HTTP shutdown hook if the daemon exposes POST /api/shutdown.
-		m.tryHTTPShutdown(ctx)
+	held, pid, err := m.lockHolder(ctx)
+	if err != nil {
+		return err
+	}
+	if !held {
+		// No daemon runs, whatever daemon.json says: its PID may be another
+		// program's by now. Only a child of ours may still be on its way up.
+		m.mu.Lock()
+		pid = m.lastPID
+		m.mu.Unlock()
+		if pid <= 1 {
+			return nil
+		}
+		return m.terminate(ctx, pid, func() bool { return m.isUnreapedChild(pid) })
 	}
 
+	agreed := m.requestShutdown(ctx, pid)
 	if pid <= 1 || pid == os.Getpid() {
 		return nil
 	}
-
-	// Send SIGTERM for graceful drain.
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
+	if agreed || m.daemonState(ctx, pid) == daemonStopping {
+		if m.waitForExit(ctx, pid, m.opts.StopGrace) {
 			return nil
 		}
-		return fmt.Errorf("send SIGTERM to daemon pid %d: %w", pid, err)
+		if m.daemonState(ctx, pid) != daemonReady {
+			if m.waitForExit(ctx, pid, m.opts.StopWait) {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("daemon pid %d is still shutting down", pid)
+		}
 	}
+	return m.terminate(ctx, pid, func() bool { return m.holdsLock(pid) })
+}
 
-	if exited := m.waitForExit(ctx, pid, m.opts.StopGrace); exited {
-		return nil
-	}
-
-	// Escalate to SIGKILL after grace period expires.
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("send SIGKILL to daemon pid %d: %w", pid, err)
-	}
-	if m.waitForExit(ctx, pid, 2*time.Second) {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+// terminate ends pid with SIGTERM and, after StopGrace, with SIGKILL. Before
+// each signal stillOurs says whether the number still means the process meant.
+func (m *DaemonManager) terminate(ctx context.Context, pid int, stillOurs func() bool) error {
+	for _, step := range []struct {
+		sig  syscall.Signal
+		wait time.Duration
+	}{{syscall.SIGTERM, m.opts.StopGrace}, {syscall.SIGKILL, 2 * time.Second}} {
+		if !stillOurs() {
+			return nil
+		}
+		if step.sig == syscall.SIGKILL && m.daemonState(ctx, pid) == daemonStopping {
+			// It caught the first signal and is on its way out.
+			if m.waitForExit(ctx, pid, m.opts.StopWait) {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("daemon pid %d is still shutting down", pid)
+		}
+		if err := syscall.Kill(pid, step.sig); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return fmt.Errorf("signal daemon pid %d: %w", pid, err)
+		}
+		if m.waitForExit(ctx, pid, step.wait) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 	return fmt.Errorf("daemon pid %d did not exit after SIGKILL", pid)
+}
+
+type daemonState int
+
+const (
+	daemonUnknown  daemonState = iota // it doesn't answer, or can't be asked
+	daemonReady                       // it answers and serves
+	daemonStopping                    // it says so, or has closed its listener
+)
+
+// daemonState asks the daemon with this PID how it is. daemon.json counts only
+// if it is that daemon's.
+func (m *DaemonManager) daemonState(ctx context.Context, pid int) daemonState {
+	info, httpURL, err := m.discoveryTarget()
+	if err != nil || info.PID != pid {
+		return daemonUnknown
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(httpURL, "/")+"/healthz", nil)
+	if err != nil {
+		return daemonUnknown
+	}
+	resp, err := m.opts.HTTPClient.Do(req)
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return daemonStopping
+		}
+		return daemonUnknown
+	}
+	defer resp.Body.Close()
+	var status protocol.HealthStatus
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&status); err != nil {
+		return daemonUnknown
+	}
+	if status.Ready {
+		return daemonReady
+	}
+	return daemonStopping
+}
+
+// lockHolder reads who holds daemon.lock. The number is written just after the
+// lock is taken, so for a moment it can be missing or that of the last holder.
+func (m *DaemonManager) lockHolder(ctx context.Context) (held bool, pid int, err error) {
+	for range 20 {
+		held, pid, err = IsLockHeld(m.opts.Paths.DataDir)
+		if err != nil || !held {
+			return held, 0, err
+		}
+		if pid == os.Getpid() || (pid > 1 && m.holdsLock(pid)) {
+			return true, pid, nil
+		}
+		if err := sleepContext(ctx, 50*time.Millisecond); err != nil {
+			return true, 0, err
+		}
+	}
+	return true, 0, fmt.Errorf("daemon.lock in %s is held, but not by the process it names", m.opts.Paths.DataDir)
+}
+
+func (m *DaemonManager) holdsLock(pid int) bool {
+	return processHasFile(pid, filepath.Join(m.opts.Paths.DataDir, LockFileName))
+}
+
+func (m *DaemonManager) isUnreapedChild(pid int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastPID == pid
 }
 
 type spawnExit struct {
@@ -543,12 +640,16 @@ func (m *DaemonManager) spawnDetached() (<-chan spawnExit, int, error) {
 	}
 	defer devNull.Close()
 
-	m.stderrTail.Reset()
+	stderrFile, err := m.openStderr()
+	if err != nil {
+		return nil, 0, fmt.Errorf("open %s: %w", m.stderrPath(), err)
+	}
+	defer stderrFile.Close()
 
 	cmd := exec.Command(binary, args...)
 	cmd.Stdin = devNull
 	cmd.Stdout = devNull
-	cmd.Stderr = m.stderrTail
+	cmd.Stderr = stderrFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if len(m.opts.Env) > 0 {
 		cmd.Env = append(os.Environ(), m.opts.Env...)
@@ -569,6 +670,11 @@ func (m *DaemonManager) spawnDetached() (<-chan spawnExit, int, error) {
 	go func() {
 		defer m.reapWG.Done()
 		waitErr := cmd.Wait()
+		m.mu.Lock()
+		if m.lastPID == pid {
+			m.lastPID = 0 // the number may belong to another program from now on
+		}
+		m.mu.Unlock()
 		code := 0
 		if waitErr != nil {
 			var ee *exec.ExitError
@@ -724,40 +830,48 @@ func (m *DaemonManager) requestWSTicket(ctx context.Context, httpURL, token stri
 	return payload.Ticket, nil
 }
 
-func (m *DaemonManager) tryHTTPShutdown(ctx context.Context) {
-	info, err := ReadDaemonInfo(m.opts.Paths.DataDir)
-	if err != nil || info.HTTPURL == "" {
-		return
+// requestShutdown asks the daemon with this PID to stop, and says whether it
+// agreed.
+func (m *DaemonManager) requestShutdown(ctx context.Context, pid int) bool {
+	if m.opts.RequestShutdown != nil {
+		ctx, cancel := context.WithTimeout(ctx, min(m.opts.StopGrace, 2*time.Second))
+		defer cancel()
+		return m.opts.RequestShutdown(ctx) == nil
+	}
+	info, httpURL, err := m.discoveryTarget()
+	if err != nil || info.PID != pid {
+		return false
 	}
 	token, err := ReadToken(m.opts.Paths.TokenFile)
 	if err != nil {
-		return
+		return false
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(info.HTTPURL, "/")+"/api/shutdown", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(httpURL, "/")+"/api/shutdown", nil)
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := m.opts.HTTPClient.Do(req)
-	if err == nil && resp != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
-		_ = resp.Body.Close()
+	if err != nil {
+		return false
 	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	return resp.StatusCode == http.StatusOK
 }
 
-func (m *DaemonManager) resolveTargetPID() int {
-	if held, pid, err := IsLockHeld(m.opts.Paths.DataDir); err == nil && held && pid > 1 {
-		return pid
+// RequestStop asks the running daemon to shut down without waiting for the end.
+func (m *DaemonManager) RequestStop(ctx context.Context) error {
+	held, pid, err := m.lockHolder(ctx)
+	if err != nil || !held {
+		return err
 	}
-	if info, err := ReadDaemonInfo(m.opts.Paths.DataDir); err == nil && info.PID > 1 {
-		return info.PID
+	if !m.requestShutdown(ctx, pid) && m.holdsLock(pid) && pid != os.Getpid() {
+		return syscall.Kill(pid, syscall.SIGTERM)
 	}
-	m.mu.Lock()
-	pid := m.lastPID
-	m.mu.Unlock()
-	return pid
+	return nil
 }
 
 func (m *DaemonManager) waitForExit(ctx context.Context, pid int, limit time.Duration) bool {
@@ -792,7 +906,7 @@ func processAlive(pid int) bool {
 }
 
 func (m *DaemonManager) wrapStartupError(err error) error {
-	tail := strings.TrimSpace(m.stderrTail.String())
+	tail := strings.TrimSpace(m.StderrTail())
 	if tail == "" {
 		return err
 	}

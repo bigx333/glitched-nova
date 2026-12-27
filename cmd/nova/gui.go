@@ -26,6 +26,7 @@ import (
 	"glitched-nova/internal/browse/sysweb"
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pages"
@@ -61,59 +62,79 @@ func (c guiLaunchConfig) hubOverride() *hubLaunchOverride {
 	}
 }
 
-func parseGUILaunchArgs(args []string) guiLaunchConfig {
+// parseGUILaunchArgs reads the app's flags. What it doesn't understand is an
+// error: a mistyped --data-dir must not open the user's own data. Links and
+// the arguments that macOS itself passes to an app are left alone.
+func parseGUILaunchArgs(args []string) (guiLaunchConfig, error) {
 	cfg := guiLaunchConfig{
 		port:   -1,
 		dev:    strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_DEV")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_DEV")), "true"),
 		hubURL: strings.TrimSpace(os.Getenv(envHubURL)),
 	}
+	port := ""
+	values := map[string]*string{
+		"--data-dir":         &cfg.dataDir,
+		"--port":             &port,
+		"--hub":              &cfg.hubURL,
+		"--hub-pair":         &cfg.hubPair,
+		"--hub-token-env":    &cfg.hubTokenEnv,
+		"--hub-token-file":   &cfg.hubTokenFile,
+		"--hub-token-header": &cfg.hubTokenHeader,
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch {
-		case arg == "--dev":
+		if arg == "--dev" {
 			cfg.dev = true
-		case arg == "--data-dir" && i+1 < len(args):
-			i++
-			cfg.dataDir = args[i]
-		case strings.HasPrefix(arg, "--data-dir="):
-			cfg.dataDir = strings.TrimPrefix(arg, "--data-dir=")
-		case arg == "--port" && i+1 < len(args):
-			i++
-			if p, err := strconv.Atoi(args[i]); err == nil {
+			continue
+		}
+		name, val, hasVal := strings.Cut(arg, "=")
+		if dst, ok := values[name]; ok {
+			if !hasVal {
+				if i+1 >= len(args) {
+					return cfg, fmt.Errorf("%s needs a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			*dst = val
+			switch name {
+			case "--data-dir":
+				if err := cliflags.CheckDataDir(val); err != nil {
+					return cfg, err
+				}
+			case "--port":
+				p, err := strconv.Atoi(val)
+				if err != nil || p < 0 || p > 65535 {
+					return cfg, fmt.Errorf("--port: %q is no port", val)
+				}
 				cfg.port = p
 			}
-		case strings.HasPrefix(arg, "--port="):
-			if p, err := strconv.Atoi(strings.TrimPrefix(arg, "--port=")); err == nil {
-				cfg.port = p
+			continue
+		}
+		if isMacOSLaunchArg(arg) {
+			// Such as -AppleLanguages (en): its value isn't ours either.
+			if !hasVal && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
 			}
-		case arg == "--hub" && i+1 < len(args):
-			i++
-			cfg.hubURL = args[i]
-		case strings.HasPrefix(arg, "--hub="):
-			cfg.hubURL = strings.TrimPrefix(arg, "--hub=")
-		case arg == "--hub-pair" && i+1 < len(args):
-			i++
-			cfg.hubPair = args[i]
-		case strings.HasPrefix(arg, "--hub-pair="):
-			cfg.hubPair = strings.TrimPrefix(arg, "--hub-pair=")
-		case arg == "--hub-token-env" && i+1 < len(args):
-			i++
-			cfg.hubTokenEnv = args[i]
-		case strings.HasPrefix(arg, "--hub-token-env="):
-			cfg.hubTokenEnv = strings.TrimPrefix(arg, "--hub-token-env=")
-		case arg == "--hub-token-file" && i+1 < len(args):
-			i++
-			cfg.hubTokenFile = args[i]
-		case strings.HasPrefix(arg, "--hub-token-file="):
-			cfg.hubTokenFile = strings.TrimPrefix(arg, "--hub-token-file=")
-		case arg == "--hub-token-header" && i+1 < len(args):
-			i++
-			cfg.hubTokenHeader = args[i]
-		case strings.HasPrefix(arg, "--hub-token-header="):
-			cfg.hubTokenHeader = strings.TrimPrefix(arg, "--hub-token-header=")
+			continue
+		}
+		if strings.Contains(arg, "://") {
+			continue
+		}
+		return cfg, fmt.Errorf("unknown argument %q (run `nova help` for usage)", arg)
+	}
+	return cfg, nil
+}
+
+// isMacOSLaunchArg tells the user defaults that macOS and Xcode pass to an app
+// on its command line from flags of Nova.
+func isMacOSLaunchArg(arg string) bool {
+	for _, prefix := range []string{"-psn_", "-NS", "-Apple", "-com.apple."} {
+		if strings.HasPrefix(arg, prefix) {
+			return true
 		}
 	}
-	return cfg
+	return false
 }
 
 // terminalHostTracker keeps a thread-safe mapping from workspace root to remote
@@ -456,7 +477,10 @@ func launchEditor(st *state.AppState, name, prog string, args []string) {
 
 // runGUI boots the native macOS MyGo v0.10.0 desktop application.
 func runGUI(args []string) error {
-	launchCfg := parseGUILaunchArgs(args)
+	launchCfg, err := parseGUILaunchArgs(args)
+	if err != nil {
+		return err
+	}
 
 	mygo.App.SetName("Glitched Nova")
 	mygo.App.SetVersion(appVersion)

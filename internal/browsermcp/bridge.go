@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
 )
 
@@ -56,10 +57,10 @@ func Main(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	fs := flag.NewFlagSet("browser-mcp", flag.ContinueOnError)
 	dir := fs.String("dir", "", "the app's state directory")
 	thread := fs.String("thread", os.Getenv("NOVA_THREAD"), "the calling thread id")
-	if err := fs.Parse(args); err != nil {
+	if err := cliflags.Parse(fs, args, out, os.Stderr, 0); err != nil {
 		return err
 	}
-	if *dir == "" || fs.NArg() > 0 {
+	if *dir == "" {
 		return errors.New("usage: browser-mcp [-thread ID] -dir DIR")
 	}
 	return Serve(ctx, in, out, DialWithThread(*dir, *thread))
@@ -94,12 +95,12 @@ const ServerName = "nova-browser"
 var ErrNoApp = errors.New("The Nova app isn't open on this machine, so its browser can't be reached. Ask the user to open Nova, then try again.")
 
 type bridgeRequest struct {
-	Token  string          `json:"token,omitempty"`
-	Thread string          `json:"thread,omitempty"`
+	Token  string `json:"token,omitempty"`
+	Thread string `json:"thread,omitempty"`
 	// Proof is lifecycle.AgentThreadProof of Thread.
-	Proof string `json:"proof,omitempty"`
-	Tool   string          `json:"tool"`
-	Args   json.RawMessage `json:"args"`
+	Proof string          `json:"proof,omitempty"`
+	Tool  string          `json:"tool"`
+	Args  json.RawMessage `json:"args"`
 }
 
 type bridgeReply struct {
