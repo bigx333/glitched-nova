@@ -236,6 +236,7 @@ type Server struct {
 
 	// Last import scan candidates cached for import.run lookups.
 	importMu         sync.Mutex
+	importRunMu sync.Mutex // one import at a time
 	importCandidates map[string]protocol.ImportCandidate
 
 	// Serializes visual artifact versioning, atomic disk writes, and DB commits.

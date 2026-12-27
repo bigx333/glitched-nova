@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
@@ -702,6 +704,11 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		// It goes on when whoever asked has gone, and a second import waits for
+		// the first: what that one has brought in isn't brought in twice.
+		ctx = context.WithoutCancel(ctx)
+		s.importRunMu.Lock()
+		defer s.importRunMu.Unlock()
 		importedIDs := s.loadImportedSet(ctx)
 		res := protocol.ImportResult{}
 		for _, cid := range p.CandidateIDs {
@@ -742,16 +749,29 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				res.Errors = append(res.Errors, fmt.Sprintf("create thread %s: %v", cid, terr))
 				continue
 			}
+			// Under IDs of their own: a session that goes on from another one
+			// has that one's messages under the same IDs.
+			newIDs := make(map[string]string, len(parsed.Messages))
+			var failed error
 			for _, m := range parsed.Messages {
-				m.ThreadID = th.ID
-				_, _ = s.store.CreateMessage(ctx, m)
+				newIDs[m.ID] = "msg_" + uuid.NewString()
+				m.ID, m.ThreadID = newIDs[m.ID], th.ID
+				if _, err := s.store.CreateMessage(ctx, m); err != nil {
+					failed = err
+				}
 			}
 			for _, it := range parsed.TurnItems {
-				it.ThreadID = th.ID
-				_, _ = s.store.UpsertTurnItem(ctx, it)
+				it.ID, it.ThreadID, it.MessageID = "item_"+uuid.NewString(), th.ID, newIDs[it.MessageID]
+				if _, err := s.store.UpsertTurnItem(ctx, it); err != nil {
+					failed = err
+				}
+			}
+			if failed != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s is missing some of its messages: %v", cid, failed))
 			}
 			importedIDs[cand.ID] = true
 			importedIDs[cand.SourcePath] = true
+			s.saveImportedSet(ctx, importedIDs) // one by one, in case Nova ends
 			res.ImportedCount++
 			res.ThreadIDs = append(res.ThreadIDs, th.ID)
 			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, th.ID, protocol.HintScopes{
@@ -759,7 +779,6 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				ThreadID:  th.ID,
 			})
 		}
-		s.saveImportedSet(ctx, importedIDs)
 		return res, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
