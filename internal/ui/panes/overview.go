@@ -1060,15 +1060,6 @@ func pullStateChip(s protocol.PullState) ui.Element {
 	return theme.Chip(spec)
 }
 
-// pullsRetryDelay is 5s doubling per consecutive failure, capped at 2m.
-func pullsRetryDelay(failures int) time.Duration {
-	d := 5 * time.Second
-	for i := 1; i < failures && d < 2*time.Minute; i++ {
-		d *= 2
-	}
-	return min(d, 2*time.Minute)
-}
-
 func isPullOpen(s protocol.PullState) bool {
 	return s == protocol.PullStateOpen || s == protocol.PullStateDraft
 }
@@ -1089,9 +1080,6 @@ const (
 	// showing a pane anew to refetch, so clicking through threads does not
 	// run gh for each.
 	overviewPullsReshowMinAge = 15 * time.Second
-	// overviewPullsStoppedMinAge is how long a project whose pull requests
-	// can't be read at all is left alone.
-	overviewPullsStoppedMinAge = time.Minute
 	// overviewPullsLoadingText stands in for the empty state until a
 	// project's first fetch lands.
 	overviewPullsLoadingText = "Loading pull requests…"
@@ -1127,7 +1115,7 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overv
 		schedule(ps.RetryAt.Sub(now))
 		return true
 	}
-	if ps.Failures == 0 && !ps.FetchedAt.IsZero() {
+	if ps.Failures == 0 && !ps.FetchedAt.IsZero() && !ps.Stale {
 		minAge := overviewPullsRefreshInterval
 		if reshown {
 			minAge = overviewPullsReshowMinAge
@@ -1138,10 +1126,9 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overv
 		}
 	}
 
-	ps.Loading = true
+	finish := st.StartPullsSync(projectID)
 	os.pullsUIRrev.Set(os.pullsUIRrev.Peek() + 1)
 	backend := st.Backend
-	gen, created := st.PullsGen(), st.PullsCreated()
 	params := protocol.PRListParams{ProjectID: projectID}
 	started := time.Now()
 	go func() {
@@ -1150,45 +1137,13 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, os *overv
 		res, err := backend.ListPulls(ctx, params)
 		cancel()
 		m.postUICtx(c, st, func() {
-			// A hub switch since the call: the answer belongs to the old hub.
-			if gen != st.PullsGen() {
-				return
-			}
 			// On the UI clock, when the answer lands, however long the call took.
-			applied := now.Add(time.Since(started))
-			ps.Loading = false
-			switch {
-			case isPermanentPullsError(err):
-				ps.Failures = 0
-				ps.Stopped = true
-				ps.RetryAt = applied.Add(overviewPullsStoppedMinAge)
-			case err != nil:
-				ps.Failures++
-				ps.RetryAt = applied.Add(pullsRetryDelay(ps.Failures))
-			case created != st.PullsCreated():
-				// A PR created meanwhile may be missing from this list: merge
-				// to keep it, and leave FetchedAt at the last full list so the
-				// next due poll replaces.
-				ps.Failures = 0
-				st.MergePulls(res.Pulls)
-			default:
-				ps.Failures = 0
-				ps.FetchedAt = applied
-				st.ReplaceRepoPulls(projectID, res.Pulls)
+			if !finish(now.Add(time.Since(started)), res, err) {
+				return
 			}
 			os.pullsUIRrev.Set(os.pullsUIRrev.Peek() + 1)
 			os.pullsPollRev.Set(os.pullsPollRev.Peek() + 1)
 		})
 	}()
 	return true
-}
-
-// isPermanentPullsError reports a pr.list failure retrying cannot fix: a
-// permanent RPC error, or the hub's non-retryable unavailable for gh missing,
-// signed out or without a GitHub repository. Other gh failures arrive as
-// git_error and are retried.
-func isPermanentPullsError(err error) bool {
-	var rpcErr *protocol.RPCError
-	return state.IsPermanentRPCError(err) ||
-		errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable && !rpcErr.Retryable
 }

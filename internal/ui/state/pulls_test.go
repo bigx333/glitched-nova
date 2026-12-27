@@ -106,3 +106,13 @@ func TestReplaceRepoPullsPreservesOtherProjectLinkAndClearsStopped(t *testing.T)
 		t.Fatalf("AddCreatedPull must clear Stopped/Failures via LinkedThreadID project: %+v", *psB)
 	}
 }
+
+// An Autopilot that couldn't be read isn't taken for one that is off (133).
+func TestAutopilotThatCouldNotBeReadIsNotOff(t *testing.T) {
+	st := NewAppState(BaseBackend{})
+	ap := st.PRAutopilot("t")
+	st.LoadPRAutopilot("t", ap)
+	if ap.Loaded {
+		t.Fatal("a failed read counts as loaded")
+	}
+}

@@ -424,7 +424,7 @@ func TestOverviewLinkedPRsHiddenFailureDoesNotDelayReshow(t *testing.T) {
 	close(gate)
 	h.settle()
 	h.backend.set(func(b *scriptedPullsBackend) { b.gate = nil; b.err = nil })
-	h.tt.Advance(pullsRetryDelay(1) + 25*time.Second)
+	h.tt.Advance(state.PullsRetryDelay(1) + 25*time.Second)
 	h.show("t1")
 	h.waitFor("re-show fetch", func() bool { return h.tt.HasText("#7 Feature") })
 	h.wantCalls(2, "re-show after a hidden failure")

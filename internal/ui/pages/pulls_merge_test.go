@@ -1,6 +1,7 @@
 package pages_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -21,6 +22,8 @@ func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 		{ID: "org/nova#100", RepoFullName: "org/nova", Number: 100, Title: "fix: brand new", State: protocol.PullStateOpen, LinkedThreadID: "th-new"},
 	}
 	st := seedPagesTestStateWithBackend(bk)
+	bk.pullsOf = map[string][]protocol.PullRequest{"proj-1": bk.pullsResult}
+	bk.pullsErrOf = map[string]error{"proj-2": errors.New("gh: timeout")}
 	if i := slices.IndexFunc(st.Pulls, func(p protocol.PullRequest) bool { return p.ID == "org/nova#7" }); i >= 0 {
 		st.Pulls[i].LinkedThreadID = "th-stale" // the hub no longer reports this link
 	} else {

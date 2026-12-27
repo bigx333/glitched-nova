@@ -997,7 +997,11 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								applyThemePreset(st, preset)
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
-								}, nil)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Theme not saved", err.Error())
+									}
+								})
 							})
 						})
 					})
@@ -2344,7 +2348,16 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 									ModelID:    mid,
 									Favorite:   &fav,
 								}, nil)
-							}, nil)
+							}, func(err error) {
+								if err == nil {
+									return
+								}
+								if i := slices.IndexFunc(st.Models, func(m protocol.ModelInfo) bool { return m.ID == mid && m.ProviderID == provID }); i >= 0 {
+									back(&st.Models[i].Favorite, fav, !fav)
+									st.Touch(state.DomainData)
+								}
+								st.PushToast(state.ToastError, "Favorite not changed", err.Error())
+							})
 						}, pal)
 					})
 				})
@@ -2946,18 +2959,12 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 									})
 									if idx > 0 {
 										setAction("ist-up-"+sid, theme.ButtonGhost, "", "↑", func() {
-											st.IssueStates[idx-1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx-1]
-											normalizeIssueStatePositions(st.IssueStates)
-											st.Touch(state.DomainData)
-											persistIssueStateOrder(st)
+											swapIssueStates(st, idx, idx-1)
 										})
 									}
 									if idx < n-1 {
 										setAction("ist-dn-"+sid, theme.ButtonGhost, "", "↓", func() {
-											st.IssueStates[idx+1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx+1]
-											normalizeIssueStatePositions(st.IssueStates)
-											st.Touch(state.DomainData)
-											persistIssueStateOrder(st)
+											swapIssueStates(st, idx, idx+1)
 										})
 									}
 									if n > 1 {
@@ -3035,14 +3042,38 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 	})
 }
 
-func persistIssueStateOrder(st *state.AppState) {
-	ids := make([]string, 0, len(st.IssueStates))
-	for _, s := range st.IssueStates {
-		ids = append(ids, s.ID)
+// swapIssueStates swaps two states of the workflow, and back if the hub
+// refuses.
+func swapIssueStates(st *state.AppState, a, b int) {
+	if min(a, b) < 0 || max(a, b) >= len(st.IssueStates) {
+		return
 	}
+	was := slices.Clone(st.IssueStates)
+	next := slices.Clone(was)
+	next[a], next[b] = next[b], next[a]
+	normalizeIssueStatePositions(next)
+	st.IssueStates = next
+	st.Touch(state.DomainData)
+	idsOf := func(states []protocol.IssueState) []string {
+		ids := make([]string, 0, len(states))
+		for _, s := range states {
+			ids = append(ids, s.ID)
+		}
+		return ids
+	}
+	ids := idsOf(next)
 	runRPC(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodIssueStateReorder, protocol.IssueStateReorderParams{StateIDs: ids}, nil)
-	}, nil)
+	}, func(err error) {
+		if err == nil {
+			return
+		}
+		if slices.Equal(idsOf(st.IssueStates), ids) {
+			st.IssueStates = was
+			st.Touch(state.DomainData)
+		}
+		st.PushToast(state.ToastError, "Order not changed", err.Error())
+	})
 }
 
 func normalizeIssueStatePositions(states []protocol.IssueState) {

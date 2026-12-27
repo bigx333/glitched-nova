@@ -492,18 +492,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										toggleLbl = "Enable"
 									}
 									primaryActionButton("exp-sk-toggle", "checkmark", toggleLbl, func() {
-										var next bool
-										for idx := range st.Skills {
-											if st.Skills[idx].ID == skID {
-												st.Skills[idx].Enabled = !st.Skills[idx].Enabled
-												next = st.Skills[idx].Enabled
-												break
-											}
-										}
-										st.Touch(state.DomainData)
-										runRPC(st, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{ID: skID, Enabled: next}, nil)
-										}, nil)
+										toggleSkill(st, skID)
 									})
 								})
 							})
@@ -1504,5 +1493,34 @@ func deleteMCPServer(st *state.AppState, id string) {
 			st.Touch(state.DomainData)
 		}
 		st.PushToast(state.ToastError, "Delete failed", err.Error())
+	})
+}
+
+// toggleSkill switches a skill on or off, and back if the hub refuses.
+func toggleSkill(st *state.AppState, id string) {
+	find := func() *protocol.Skill {
+		if i := slices.IndexFunc(st.Skills, func(x protocol.Skill) bool { return x.ID == id }); i >= 0 {
+			return &st.Skills[i]
+		}
+		return nil
+	}
+	sk := find()
+	if sk == nil {
+		return
+	}
+	next := !sk.Enabled
+	sk.Enabled = next
+	st.Touch(state.DomainData)
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{ID: id, Enabled: next}, nil)
+	}, func(err error) {
+		if err == nil {
+			return
+		}
+		if sk := find(); sk != nil {
+			back(&sk.Enabled, next, !next)
+			st.Touch(state.DomainData)
+		}
+		st.PushToast(state.ToastError, "Skill not changed", err.Error())
 	})
 }

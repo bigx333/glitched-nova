@@ -40,6 +40,9 @@ type recordingBackend struct {
 	updateSettings []protocol.AppPreferences
 	listPulls      []protocol.PRListParams
 	pullsResult    []protocol.PullRequest
+	pullsOf        map[string][]protocol.PullRequest // by project, before pullsResult
+	pullsErrOf     map[string]error
+	failing        map[string]error // by method
 	createProjects []protocol.ProjectCreateParams
 	skillSearches  []protocol.SkillSearchParams
 	skillInstalls  []protocol.SkillInstallParams
@@ -766,6 +769,12 @@ func (b *recordingBackend) ListPulls(_ context.Context, p protocol.PRListParams)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.listPulls = append(b.listPulls, p)
+	if err := b.pullsErrOf[p.ProjectID]; err != nil {
+		return protocol.PRListResult{}, err
+	}
+	if pulls, ok := b.pullsOf[p.ProjectID]; ok {
+		return protocol.PRListResult{Pulls: slices.Clone(pulls)}, nil
+	}
 	return protocol.PRListResult{Pulls: append([]protocol.PullRequest(nil), b.pullsResult...)}, nil
 }
 
@@ -1091,6 +1100,9 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 		}
 	}
 
+	for _, pr := range st.Projects {
+		st.ProjectPullsSync(pr.ID).FetchedAt = now // The pulls above are its list.
+	}
 	return st
 }
 

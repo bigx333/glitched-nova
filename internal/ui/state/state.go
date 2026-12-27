@@ -3128,6 +3128,9 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveHost(delID)
 		}
 	}
+	if h.Table == protocol.TablePullRequests {
+		s.pullsChanged(h.Scopes.ThreadID)
+	}
 	if h.Table == protocol.TableThreadArtifacts {
 		s.ArtifactsSeq++
 		s.Touch(DomainArtifacts)
@@ -3147,10 +3150,28 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 	s.Touch(DomainData, DomainThreads)
 }
 
+// TableRev changes when the hub tells of a change in one of the tables, and
+// when its event stream starts again: some may have been missed then.
+type TableRev struct {
+	stream uint64
+	seq    int64
+}
+
+// TableRev is what the lists of tables that were read may lag behind. It
+// goes with DomainData.
+func (s *AppState) TableRev(tables ...string) TableRev {
+	rev := TableRev{stream: uint64(s.EventStreamSeq)}
+	for _, t := range tables {
+		rev.seq = max(rev.seq, s.DirtyTables[t])
+	}
+	return rev
+}
+
 // NoteEventStreamStarted records that the hub's event stream (re)started.
 func (s *AppState) NoteEventStreamStarted() {
 	s.EventStreamSeq++
-	s.Touch(DomainConnection)
+	s.pullsChanged("")
+	s.Touch(DomainConnection, DomainData)
 }
 
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into

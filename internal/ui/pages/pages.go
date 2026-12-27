@@ -66,6 +66,8 @@ type Pages struct {
 	Memory      memoryPageState
 	Explore     explorePageState
 	Settings    settingsPageState
+
+	hubEpoch uint64 // the hub the filters and choices are for
 }
 
 // NewPages creates a Pages coordinator with sensible Nova defaults.
@@ -84,6 +86,24 @@ func NewPages() *Pages {
 	p.Explore = newExplorePageState()
 	p.Settings = newSettingsPageState()
 	return p
+}
+
+// forHub forgets the filters, choices and lists of the hub one has left. What
+// was being written stays.
+func (p *Pages) forHub(st *state.AppState) {
+	epoch := st.HubEpoch()
+	if p.hubEpoch == epoch {
+		return
+	}
+	p.hubEpoch = epoch
+	issueDrafts, pullDrafts, grouping, view := p.Issues.drafts, p.Pulls.drafts, p.Threads.Grouping, p.Issues.ViewMode
+	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
+	p.Issues.drafts, p.Pulls.drafts = issueDrafts, pullDrafts
+	p.Threads.Grouping = grouping
+	p.Issues.SetViewMode(view)
+	if !p.Automations.modified() {
+		p.Automations = newAutomationsPageState()
+	}
 }
 
 // BindRoutes populates every non-thread page renderer on r.
