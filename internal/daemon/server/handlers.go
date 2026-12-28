@@ -842,7 +842,16 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 				}
 			}
 		}
+		s.sandboxPrefMu.Lock()
+		prevPrefs, prevPrefsErr := s.store.GetPreferences(ctx)
+		if patchTouchesSandboxAutoSleep(patch) {
+			s.bumpSandboxPrefRaisedVersion()
+		}
 		prefs, err := s.store.UpdatePreferences(ctx, patch)
+		if err == nil && prevPrefsErr == nil {
+			s.onSandboxAutoSleepChanged(ctx, prevPrefs, prefs)
+		}
+		s.sandboxPrefMu.Unlock()
 		if err != nil {
 			return nil, err
 		}

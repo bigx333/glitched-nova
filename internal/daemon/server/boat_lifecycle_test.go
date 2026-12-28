@@ -2,9 +2,11 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,8 +19,33 @@ import (
 
 type gatedBoat struct {
 	*mockSandboxAdapter
-	starting chan struct{}
-	finish   chan error
+	starting      chan struct{}
+	finish        chan error
+	keepAlives    atomic.Int32
+	lastKeepTTL   atomic.Int32
+	lastCreateTTL atomic.Int32
+	lastStartTTL  atomic.Int32
+	keepAliveErr  atomic.Pointer[error]
+}
+
+func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
+	a.lastCreateTTL.Store(int32(params.TTLSeconds))
+	return a.mockSandboxAdapter.Create(ctx, creds, params)
+}
+
+func (a *gatedBoat) KeepAlive(_ context.Context, _ map[string]string, _ string, ttlSeconds int) error {
+	a.keepAlives.Add(1)
+	a.lastKeepTTL.Store(int32(ttlSeconds))
+	if p := a.keepAliveErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (a *gatedBoat) StartWithTTL(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (protocol.SandboxInstance, bool, error) {
+	a.lastStartTTL.Store(int32(ttlSeconds))
+	inst, err := a.Start(ctx, creds, id)
+	return inst, err == nil, err
 }
 
 func (a *gatedBoat) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
@@ -161,10 +188,13 @@ func TestBoatMessageWake(t *testing.T) {
 		}
 	}
 	assertPassive(cli.MessageList(readCtx, protocol.MessageListParams{ThreadID: one}))
+	assertPassive(cli.ThreadGet(readCtx, one))
 	assertPassive(cli.ThreadChildren(readCtx, one))
 	assertPassive(cli.ArtifactList(readCtx, protocol.ArtifactListParams{ThreadID: one}))
 	assertPassive(cli.RequestList(readCtx, protocol.RequestListParams{ThreadID: one}))
 	assertPassive(cli.ProviderRateLimits(readCtx, protocol.ProviderRateLimitsParams{HostID: hostID}))
+	assertPassive(nil, cli.Call(readCtx, protocol.MethodGitDiff, protocol.GitDiffParams{HostID: hostID, Path: "/project"}, nil))
+	assertPassive(nil, cli.Call(readCtx, protocol.MethodFSList, protocol.FSListParams{HostID: hostID, RootPath: "/project"}, nil))
 	// Two independent messages share a single resume and bootstrap.
 	go send(one)
 	awaitWake()
@@ -235,5 +265,284 @@ func TestBoatMessageWake(t *testing.T) {
 	}
 	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: one, Text: "never delivered"}); err == nil || !strings.Contains(err.Error(), "deleted") || len(boat.starting) != 0 {
 		t.Fatalf("send into a deleted machine: %v", err)
+	}
+}
+
+func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	peer := startTestServer(t)
+	boat := &gatedBoat{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		starting:           make(chan struct{}, 4),
+		finish:             make(chan error, 4),
+	}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_keepalive_once")
+	hub, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "idle-check"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("create: %+v %v", created, err)
+	}
+	if got := boat.lastCreateTTL.Load(); got != 300 {
+		t.Fatalf("expected default Boat create TTL=300s (5 min), got %d", got)
+	}
+	hostID := created.Host.ID
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID: hostID, WorktreeMode: "scratch", Title: "idle", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionSupervised,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First reap renews once for the create/thread activity; subsequent idle
+	// passes must not keep pushing the archive deadline out.
+	now := time.Now().UTC()
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(30*time.Second))
+	if got := boat.keepAlives.Load(); got != 1 {
+		t.Fatalf("expected 1 KeepAlive renewal after activity, got %d", got)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(60*time.Second))
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(90*time.Second))
+	if got := boat.keepAlives.Load(); got != 1 {
+		t.Fatalf("idle reap passes should not re-extend Boat TTL, got %d KeepAlive calls", got)
+	}
+
+	// Passive read RPCs (like clicking/viewing the thread or Overview PR autopilot)
+	// must not extend TTL either.
+	if _, err := cli.ThreadGet(ctx, th.ID); err != nil {
+		t.Fatalf("ThreadGet: %v", err)
+	}
+	var ap protocol.PRAutopilot
+	if err := cli.Call(ctx, protocol.MethodPRAutopilotGet, protocol.PRAutopilotParams{ThreadID: th.ID}, &ap); err != nil {
+		t.Fatalf("PRAutopilotGet: %v", err)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(120*time.Second))
+	if got := boat.keepAlives.Load(); got != 1 {
+		t.Fatalf("passive reads must not trigger Boat KeepAlive, got %d calls", got)
+	}
+
+	// Raising Sandbox auto-sleep to 15 min extends Boat TTL to 900s on the next pass.
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":15}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(15): %v", err)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(150*time.Second))
+	if got, ttl := boat.keepAlives.Load(), boat.lastKeepTTL.Load(); got != 2 || ttl != 900 {
+		t.Fatalf("expected 15-min setting to renew Boat TTL to 900s (calls=2), got calls=%d ttl=%d", got, ttl)
+	}
+
+	// Disabling Sandbox auto-sleep (0) keeps Boat awake past 15 min without stopping it.
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":0}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(0): %v", err)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(20*time.Minute))
+	if boat.stopCalls.Load() != 0 {
+		t.Fatalf("expected no stop when sandboxAutoSleepMinutes=0, got %d", boat.stopCalls.Load())
+	}
+	if got := boat.keepAlives.Load(); got != 3 {
+		t.Fatalf("expected periodic keepalive when sandboxAutoSleepMinutes=0, got %d calls", got)
+	}
+
+	// Re-enabling 5 min auto-sleep causes the idle Boat VM to sleep cleanly once past 5 min.
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":5}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(5): %v", err)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(30*time.Minute))
+	if boat.stopCalls.Load() != 1 {
+		t.Fatalf("expected idle Boat VM to sleep when past 5-min setting, got stopCalls=%d", boat.stopCalls.Load())
+	}
+
+	// S22: Viewing a sleeping Boat thread (Overview PR Autopilot read) must refuse without waking it.
+	if err := cli.Call(ctx, protocol.MethodPRAutopilotGet, protocol.PRAutopilotParams{ThreadID: th.ID}, &ap); err == nil {
+		t.Fatalf("expected PRAutopilotGet on sleeping Boat VM to fail without waking")
+	}
+	if len(boat.starting) != 0 {
+		t.Fatalf("passive PRAutopilotGet must not wake sleeping Boat VM")
+	}
+
+	// Agent-scoped ThreadUpdate permission check on a sleeping Boat VM must wake it first
+	// and pass the effective TTL (300s for 5-min global pref) into resume.
+	agentCli := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
+	mode := protocol.PermissionSupervised
+	boat.finish <- nil
+	if _, err := agentCli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode}); err != nil {
+		t.Fatalf("agent ThreadUpdate on sleeping Boat VM failed: %v", err)
+	}
+	select {
+	case <-boat.starting:
+	default:
+		t.Fatalf("expected agent ThreadUpdate to wake sleeping Boat VM")
+	}
+	if got := boat.lastStartTTL.Load(); got != 300 {
+		t.Fatalf("expected wake to pass effective TTL=300s into StartWithTTL, got %d", got)
+	}
+
+	// Sending a message on a running Boat VM when its TTL needs renewal (e.g. after raising
+	// the configured timeout) must renew before forwarding. If KeepAlive fails while Boat is
+	// still reported running, prepareMessageHost must refuse with a retryable error.
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":15}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(15) before send: %v", err)
+	}
+	kaFail := errors.New("boat api transient 503")
+	boat.keepAliveErr.Store(&kaFail)
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID, Text: "should fail pre-send renew", ProviderID: "mock", ModelID: "mock-model",
+	}); err == nil {
+		t.Fatalf("expected MessageSend to fail when pre-send Boat KeepAlive fails")
+	}
+	boat.keepAliveErr.Store(nil)
+
+	beforeSend := boat.keepAlives.Load()
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID, Text: "renew before send", ProviderID: "mock", ModelID: "mock-model",
+	}); err != nil {
+		t.Fatalf("MessageSend: %v", err)
+	}
+	if got, ttl := boat.keepAlives.Load(), boat.lastKeepTTL.Load(); got <= beforeSend || ttl != 900 {
+		t.Fatalf("expected prepareMessageHost to renew Boat TTL to 900s before send (before=%d, after=%d, ttl=%d)", beforeSend, got, ttl)
+	}
+	// Wait for the mock run on peer to finish before restarting hub so post-restart
+	// renewal assertions observe an idle peer regardless of CI scheduling delay.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cur, gerr := cli.ThreadGet(ctx, th.ID)
+		if gerr == nil && cur != nil && cur.Status == protocol.ThreadStatusIdle && strings.TrimSpace(cur.ActiveRunID) == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for peer run to settle before hub restart: cur=%+v err=%v", cur, gerr)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// After a hub restart (empty in-memory renewal map), raising Sandbox auto-sleep
+	// from 15 min to 60 min must still renew the running Boat VM once with 3600s.
+	_ = cli.Close()
+	if err := hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hub2, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub2.Shutdown(context.Background()) })
+	cli2 := newConnectedClient(t, hub2, hub2.Tokens().Full, protocol.ScopeFull)
+	beforeRaise := boat.keepAlives.Load()
+	if _, err := cli2.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":60}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(60): %v", err)
+	}
+	hub2.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(30*time.Second))
+	if got, ttl := boat.keepAlives.Load(), boat.lastKeepTTL.Load(); got != beforeRaise+1 || ttl != 3600 {
+		t.Fatalf("expected post-restart setting raise to renew Boat TTL to 3600s once, got delta=%d ttl=%d", got-beforeRaise, ttl)
+	}
+	hub2.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(60*time.Second))
+	if got := boat.keepAlives.Load(); got != beforeRaise+1 {
+		t.Fatalf("expected no duplicate post-restart renewal, got delta=%d", got-beforeRaise)
+	}
+
+	// Explicit Boat AutoStopIdleMs override (60 min) must drive create TTL even when global pref is 5 min.
+	if _, err := cli2.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":5}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(5): %v", err)
+	}
+	explicitSB, err := cli2.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID:     protocol.SandboxProviderBoat,
+		Name:           "explicit-60m",
+		AutoStopIdleMs: 60 * 60 * 1000,
+	})
+	if err != nil || explicitSB.Host == nil {
+		t.Fatalf("explicit SandboxCreate: %+v %v", explicitSB, err)
+	}
+	if got := boat.lastCreateTTL.Load(); got != 3600 {
+		t.Fatalf("expected explicit 60-min override to create Boat with ttlSeconds=3600, got %d", got)
+	}
+	// S13: Stopping and resuming the explicit 60-min Boat VM must pass 3600s directly into StartWithTTL.
+	if _, err := cli2.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: explicitSB.Sandbox.ID}); err != nil {
+		t.Fatalf("explicit SandboxStop: %v", err)
+	}
+	boat.finish <- nil
+	if _, err := cli2.SandboxStart(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: explicitSB.Sandbox.ID}); err != nil {
+		t.Fatalf("explicit SandboxStart: %v", err)
+	}
+	select {
+	case <-boat.starting:
+	default:
+		t.Fatalf("expected explicit SandboxStart to invoke StartWithTTL")
+	}
+	if got := boat.lastStartTTL.Load(); got != 3600 {
+		t.Fatalf("expected explicit 60-min resume to pass ttlSeconds=3600, got %d", got)
+	}
+
+	// S25: Switching Sandbox auto-sleep to Off mid-pass (after initial probe) must abort the stop.
+	stopsBefore := boat.stopCalls.Load()
+	prefErrCh := make(chan error, 1)
+	var fired atomic.Bool
+	hub2.SetBeforeIdleStopForTest(func(targetHostID string) {
+		if targetHostID != hostID || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		_, perr := cli2.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":0}`)})
+		prefErrCh <- perr
+	})
+	hub2.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(10*time.Minute))
+	hub2.SetBeforeIdleStopForTest(nil)
+	if !fired.Load() {
+		t.Fatalf("expected idle reaper to reach pre-stop hook for S25 check")
+	}
+	if perr := <-prefErrCh; perr != nil {
+		t.Fatalf("SettingsUpdate(0) during reaper failed: %v", perr)
+	}
+	if got := boat.stopCalls.Load(); got != stopsBefore {
+		t.Fatalf("reaper must abort stop when Sandbox auto-sleep is switched to Off mid-pass (before=%d, after=%d)", stopsBefore, got)
+	}
+
+	// S17: A message arriving right after the reaper's idle snapshot and before
+	// sleepSandboxHostIfIdle acquires the host lock must abort the stop cleanly.
+	if _, err := cli2.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":5}`)}); err != nil {
+		t.Fatalf("SettingsUpdate(5) before S17: %v", err)
+	}
+	stopsBefore = boat.stopCalls.Load()
+	sendErrCh := make(chan error, 1)
+	fired.Store(false)
+	hub2.SetBeforeIdleStopForTest(func(targetHostID string) {
+		if targetHostID != hostID || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		_, serr := cli2.MessageSend(ctx, protocol.MessageSendParams{
+			ThreadID: th.ID, Text: "race against reaper", ProviderID: "mock", ModelID: "mock-model",
+		})
+		sendErrCh <- serr
+	})
+	hub2.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(20*time.Minute))
+	hub2.SetBeforeIdleStopForTest(nil)
+	if !fired.Load() {
+		t.Fatalf("expected idle reaper to reach pre-stop hook for %s", hostID)
+	}
+	if serr := <-sendErrCh; serr != nil {
+		t.Fatalf("MessageSend racing with idle reaper failed: %v", serr)
+	}
+	if got := boat.stopCalls.Load(); got != stopsBefore {
+		t.Fatalf("reaper must abort stop when a message arrived after idle snapshot (before=%d, after=%d)", stopsBefore, got)
 	}
 }

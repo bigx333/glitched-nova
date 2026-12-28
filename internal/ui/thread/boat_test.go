@@ -19,7 +19,15 @@ import (
 
 type boatBackend struct {
 	mockBackend
-	timeout time.Duration
+	timeout   time.Duration
+	onConnect func()
+}
+
+func (b *boatBackend) Call(ctx context.Context, method string, params, out any) error {
+	if method == protocol.MethodHostConnect && b.onConnect != nil {
+		b.onConnect()
+	}
+	return b.mockBackend.Call(ctx, method, params, out)
 }
 
 func (b *boatBackend) SendMessage(ctx context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -110,8 +118,47 @@ func TestBoatChatWakeStatusAndDraft(t *testing.T) {
 	}
 	tt.Frame()
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !slices.Contains(b.calledMethods, protocol.MethodHostConnect) || len(b.sentMessages) != 1 {
-		t.Fatalf("manual wake should connect without sending: %v", b.calledMethods)
+	called := slices.Clone(b.calledMethods)
+	sentCount := len(b.sentMessages)
+	b.mu.Unlock()
+	if !slices.Contains(called, protocol.MethodHostConnect) || sentCount != 1 {
+		t.Fatalf("manual wake should connect without sending: %v", called)
+	}
+
+	// When messages are already loaded and the Boat VM sleeps, the header chip
+	// and sleep banner must still make the sleeping state and wake action clear,
+	// and waking state must be shared across all wake controls.
+	st.ActiveMessages["chat"] = []protocol.Message{
+		{ID: "m1", ThreadID: "chat", Role: protocol.RoleUser, Text: "earlier question"},
+	}
+	st.Touch(state.DomainMessages)
+	tt.Frame()
+	if !tt.HasText("Sleeping") || !tt.HasText("Wake machine") {
+		t.Fatalf("expected sleep status and banner over loaded messages: %q", tt.Texts())
+	}
+	st.SetBoatWaking(h.ID, true)
+	tt.Frame()
+	if !tt.HasText("Waking") || tt.HasText("Wake machine") || tt.HasText("Wake") {
+		t.Fatalf("expected shared waking state across all wake controls: texts=%q", tt.Texts())
+	}
+	st.SetBoatWaking(h.ID, false)
+	tt.Frame()
+	sawWakingInFlight := false
+	b.onConnect = func() {
+		sawWakingInFlight = st.IsBoatWaking(h.ID) && st.BoatHostStatus(h.ID).Label == "Waking"
+	}
+	if err := tt.Click("Wake machine"); err != nil {
+		t.Fatal(err)
+	}
+	b.onConnect = nil
+	if !sawWakingInFlight || st.IsBoatWaking(h.ID) {
+		t.Fatalf("expected wake to set/clear shared waking flag: sawInFlight=%v stillWaking=%v", sawWakingInFlight, st.IsBoatWaking(h.ID))
+	}
+
+	h.Status, h.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
+	st.UpsertHost(h)
+	tt.Frame()
+	if tt.HasText("Wake machine") || !tt.HasText("Awake") {
+		t.Fatalf("expected sleep banner to disappear once awake: %q", tt.Texts())
 	}
 }

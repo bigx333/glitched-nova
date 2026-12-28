@@ -2885,7 +2885,8 @@ func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
 		t.Fatalf("SandboxSetCredentials: %v", err)
 	}
 
-	// 1. Default DockerAutoSleepMinutes (nil -> 15 min) populates HostSandboxMeta.AutoStopIdleMs.
+	// 1. Default SandboxAutoSleepMinutes (nil -> 5 min) leaves HostSandboxMeta.AutoStopIdleMs at 0
+	// so the container inherits live preference changes instead of freezing its creation-time timeout.
 	createdDefault, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID: protocol.SandboxProviderDocker,
 		Name:       "docker-default-sleep",
@@ -2893,16 +2894,27 @@ func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
 	if err != nil || createdDefault.Host == nil || createdDefault.Host.Sandbox == nil {
 		t.Fatalf("SandboxCreate default: %+v err=%v", createdDefault, err)
 	}
-	wantDefaultMs := int64(protocol.DefaultDockerAutoSleepMinutes) * 60 * 1000
-	if createdDefault.Host.Sandbox.AutoStopIdleMs != wantDefaultMs {
-		t.Fatalf("expected default AutoStopIdleMs=%d, got %d", wantDefaultMs, createdDefault.Host.Sandbox.AutoStopIdleMs)
+	if createdDefault.Host.Sandbox.AutoStopIdleMs != 0 {
+		t.Fatalf("expected inherited AutoStopIdleMs=0, got %d", createdDefault.Host.Sandbox.AutoStopIdleMs)
 	}
 
-	// 2. Setting DockerAutoSleepMinutes = 0 disables Docker auto-sleep even after 20 minutes idle!
+	// Raising Sandbox auto-sleep from 5 min to 60 min must keep the existing
+	// container awake past 6 minutes of idle time.
 	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
-		Patch: json.RawMessage(`{"dockerAutoSleepMinutes":0}`),
+		Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":60}`),
 	}); err != nil {
-		t.Fatalf("SettingsUpdate(dockerAutoSleepMinutes=0): %v", err)
+		t.Fatalf("SettingsUpdate(sandboxAutoSleepMinutes=60): %v", err)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(6*time.Minute))
+	if adapter.stopCalls.Load() != 0 {
+		t.Fatalf("expected existing Docker container to stay awake at 6 min after raising setting to 60 min, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+
+	// 2. Setting DockerAutoSleepMinutes = 0 (with sandboxAutoSleepMinutes cleared via 0) disables auto-sleep!
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":0}`),
+	}); err != nil {
+		t.Fatalf("SettingsUpdate(sandboxAutoSleepMinutes=0): %v", err)
 	}
 
 	// Also create a second Docker sandbox while setting is 0 -> AutoStopIdleMs should stay 0.
@@ -2914,19 +2926,19 @@ func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
 		t.Fatalf("SandboxCreate off: %+v err=%v", createdOff, err)
 	}
 	if createdOff.Host.Sandbox.AutoStopIdleMs != 0 {
-		t.Fatalf("expected AutoStopIdleMs=0 when DockerAutoSleepMinutes=0, got %d", createdOff.Host.Sandbox.AutoStopIdleMs)
+		t.Fatalf("expected AutoStopIdleMs=0 when SandboxAutoSleepMinutes=0, got %d", createdOff.Host.Sandbox.AutoStopIdleMs)
 	}
 
-	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(30*time.Minute))
+	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(70*time.Minute))
 	if adapter.stopCalls.Load() != 0 {
-		t.Fatalf("expected 0 stopCalls when DockerAutoSleepMinutes=0, got %d", adapter.stopCalls.Load())
+		t.Fatalf("expected 0 stopCalls when SandboxAutoSleepMinutes=0, got %d", adapter.stopCalls.Load())
 	}
 
-	// 3. Re-enabling DockerAutoSleepMinutes = 10 causes both idle Docker sandboxes to sleep after 20 minutes!
+	// 3. Re-enabling SandboxAutoSleepMinutes = 10 causes both idle Docker sandboxes to sleep after 20 minutes!
 	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
-		Patch: json.RawMessage(`{"dockerAutoSleepMinutes":10}`),
+		Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":10}`),
 	}); err != nil {
-		t.Fatalf("SettingsUpdate(dockerAutoSleepMinutes=10): %v", err)
+		t.Fatalf("SettingsUpdate(sandboxAutoSleepMinutes=10): %v", err)
 	}
 	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(20*time.Minute))
 	if adapter.stopCalls.Load() != 2 {

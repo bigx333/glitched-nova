@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -10,27 +11,49 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+func boatStatusChip(key string, status state.BoatStatus) ui.Element {
+	return theme.Chip(theme.ChipSpec{
+		Kind:  theme.ChipTonal,
+		Tone:  status.Tone,
+		Icon:  status.Icon(),
+		Label: status.Label,
+	}).Key(key).Tooltip(status.Detail)
+}
+
+func wakeBoatHost(st *state.AppState, hostID string) {
+	if st == nil || st.Backend == nil || hostID == "" || st.IsBoatWaking(hostID) {
+		return
+	}
+	st.SetBoatWaking(hostID, true)
+	epoch := st.HubEpoch()
+	call := state.PinCall(st.Backend)
+	var connected protocol.Host
+	runBackendWithTimeout(st, state.BoatWakeTimeout, func(ctx context.Context) error {
+		return call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
+	}, func(err error) {
+		if st.HubEpoch() != epoch {
+			return
+		}
+		st.SetBoatWaking(hostID, false)
+		if err != nil {
+			st.PushToast(state.ToastError, "Could not connect to Boat machine", err.Error())
+			return
+		}
+		st.UpsertHost(connected)
+	})
+}
+
 // Keep the editor mounted while the remote daemon comes online. Opening a
 // sleeping thread is passive, so Wake also lets the user load history first.
 func renderBoatStatus(st *state.AppState, hostID string) {
-	waking := ui.NewSignal(false)
 	ui.DynamicOn(func() state.BoatStatus {
 		st.Track(state.DomainData)
-		status := st.BoatHostStatus(hostID)
-		if waking.Get() {
-			if status.CanWake {
-				return state.BoatStatus{Label: "Waking", Tone: theme.ToneWarning}
-			}
-			if status.CanConnect {
-				return state.BoatStatus{Label: "Connecting", Tone: theme.ToneWarning}
-			}
-		}
-		return status
+		return st.BoatHostStatus(hostID)
 	}, func(status state.BoatStatus) {
 		if status.Label == "" {
 			return
 		}
-		theme.TonalChip(status.Tone, status.Label).Key("boat-status-" + hostID).Tooltip(status.Detail)
+		boatStatusChip("boat-status-"+hostID, status)
 		if !status.CanWake && !status.CanConnect {
 			return
 		}
@@ -41,26 +64,107 @@ func renderBoatStatus(st *state.AppState, hostID string) {
 		theme.Button("boat-wake-"+hostID, theme.ButtonSpec{
 			Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: label, Tooltip: tip,
 		}).OnClick(func() {
-			if waking.Peek() {
-				return
-			}
-			waking.Set(true)
-			epoch := st.HubEpoch()
-			var connected protocol.Host
-			runBackendWithTimeout(st, state.BoatWakeTimeout, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
-			}, func(err error) {
-				waking.Set(false)
-				if st.HubEpoch() != epoch {
-					return
-				}
-				if err != nil {
-					st.PushToast(state.ToastError, "Could not connect to Boat machine", err.Error())
-					return
-				}
-				st.UpsertHost(connected)
-			})
+			wakeBoatHost(st, hostID)
 		})
+	})
+}
+
+// renderBoatHeaderStatus shows the live sandbox VM state beside the thread title
+// so sleeping, waking, and awake machines stay obvious even with messages loaded.
+func renderBoatHeaderStatus(st *state.AppState, threadID string) {
+	if st == nil {
+		return
+	}
+	ui.DynamicOn(func() state.BoatStatus {
+		st.Track(state.DomainThreads, state.DomainData)
+		return st.ThreadSandboxStatus(threadID)
+	}, func(status state.BoatStatus) {
+		if status.Label == "" {
+			return
+		}
+		boatStatusChip("chat-hdr-boat-"+threadID, status)
+	})
+}
+
+// renderBoatSleepBanner shows a compact status strip above loaded messages when
+// the thread's Boat VM is asleep, archiving, waking, or disconnected.
+func renderBoatSleepBanner(st *state.AppState, threadID string, hasEntries func() bool) {
+	if st == nil {
+		return
+	}
+	type bannerKey struct {
+		hostID string
+		status state.BoatStatus
+		show   bool
+	}
+	ui.DynamicOn(func() bannerKey {
+		st.Track(state.DomainThreads, state.DomainData)
+		th, ok := st.FindThread(threadID)
+		if !ok || th == nil || th.HostID == "" {
+			return bannerKey{}
+		}
+		status := st.BoatHostStatus(th.HostID)
+		return bannerKey{
+			hostID: th.HostID,
+			status: status,
+			show:   status.DeferReads && hasEntries(),
+		}
+	}, func(bk bannerKey) {
+		if !bk.show || bk.status.Label == "" {
+			return
+		}
+		status := bk.status
+		hostID := bk.hostID
+		iconColor := style.Palette.TextMuted
+		switch status.Tone {
+		case theme.ToneWarning:
+			iconColor = style.Palette.Warning
+		case theme.ToneDanger:
+			iconColor = style.Palette.Danger
+		case theme.ToneSuccess:
+			iconColor = style.Palette.Success
+		}
+		ui.Row().Key("chat-boat-banner-"+threadID).
+			Style(
+				style.Width(style.Fill),
+				style.Padding(theme.Space6, theme.Space16),
+				style.Align(style.Center),
+				style.Justify(style.SpaceBetween),
+				style.Gap(theme.Space8),
+				style.Background(func() style.Color { return theme.Current().Tone(status.Tone).Soft }),
+				style.NoShrink(true),
+			).
+			Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					theme.Icon(status.Icon(), 12, iconColor)
+					theme.SmallStrong.Apply(ui.Text(status.Label)).Style(
+						style.TextColor(func() style.Color { return theme.Current().Tone(status.Tone).Ink }),
+						style.SingleLine(true),
+						style.NoShrink(true),
+					)
+					if status.Detail != "" {
+						theme.Small.Apply(ui.Text("· "+status.Detail)).Style(
+							style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
+							style.SingleLine(true),
+							style.Grow(1),
+							style.Shrink(1),
+						)
+					}
+				})
+				if status.CanWake || status.CanConnect {
+					btnLabel := "Wake machine"
+					if status.CanConnect {
+						btnLabel = "Reconnect"
+					}
+					theme.Button("chat-boat-banner-wake-"+threadID, theme.ButtonSpec{
+						Variant: theme.ButtonSecondary,
+						Size:    theme.SizeCompact,
+						Label:   btnLabel,
+					}).OnClick(func() {
+						wakeBoatHost(st, hostID)
+					})
+				}
+			})
 	})
 }
 

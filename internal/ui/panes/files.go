@@ -49,11 +49,13 @@ type filesPaneState struct {
 	newFilePath   *ui.Signal[string]
 	newFileHandle ui.Element
 
-	rootPath string
-	hostID   string
-	loading  *ui.Signal[bool]
-	loaded   *ui.Signal[bool]
-	errMsg   *ui.Signal[string]
+	rootPath       string
+	hostID         string
+	loadSeq        uint64
+	retryAfterLoad bool
+	loading        *ui.Signal[bool]
+	loaded         *ui.Signal[bool]
+	errMsg         *ui.Signal[string]
 
 	// Workspace entries keyed by normalized relative path.
 	opened   bool            // the first list has come, with all folders open
@@ -177,6 +179,9 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 		return
 	}
 	fs.loading.Set(true)
+	fs.retryAfterLoad = false
+	fs.loadSeq++
+	seq := fs.loadSeq
 	fs.errMsg.Set("")
 	fs.rootPath = rootPath
 	fs.hostID = hostID
@@ -209,14 +214,29 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 		}
 
 		m.postUICtx(c, st, func() {
+			if seq != fs.loadSeq {
+				return
+			}
 			fs.loading.Set(false)
-			fs.loaded.Set(true)
+			retry := fs.retryAfterLoad
+			fs.retryAfterLoad = false
+			if retry {
+				if st == nil || !st.BoatHostStatus(fs.hostID).DeferReads {
+					m.loadFilesTree(c, st, fs, fs.hostID, fs.rootPath)
+				}
+				return
+			}
 			if loadErr != nil {
 				fs.errMsg.Set(loadErr.Error())
 				return
 			}
+			fs.loaded.Set(true)
 			clear(fs.asked)
 			fs.rebuildTree(entries)
+			m.loadFolders(c, st, fs)
+			if q := strings.ToLower(strings.TrimSpace(fs.filter.Peek())); q != "" {
+				m.searchFiles(c, st, fs, q)
+			}
 		})
 	}()
 }
@@ -224,23 +244,26 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 // loadFolders asks for what is in folders that were opened below the four
 // levels that loadFilesTree reads.
 func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneState) {
-	if st.Backend == nil || fs.rootPath == "" {
+	backend := st.Backend
+	if backend == nil || fs.rootPath == "" || (st != nil && st.BoatHostStatus(fs.hostID).DeferReads) {
 		return
 	}
+	seq := fs.loadSeq
+	hostID := fs.hostID
+	root := fs.rootPath
 	for _, dir := range fs.expanded.Keys() {
 		if e, ok := fs.entries[dir]; !ok || !e.IsDir || len(fs.children[dir]) > 0 || fs.asked[dir] || strings.Count(dir, "/") < filesTreeDepth-1 {
 			continue
 		}
 		fs.asked[dir] = true
-		root := fs.rootPath
-		params := protocol.FSListParams{HostID: fs.hostID, RootPath: root, RelPath: dir, Depth: 1}
+		params := protocol.FSListParams{HostID: hostID, RootPath: root, RelPath: dir, Depth: 1}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			var res protocol.FSListResult
-			err := st.Backend.Call(ctx, protocol.MethodFSList, params, &res)
+			err := backend.Call(ctx, protocol.MethodFSList, params, &res)
 			m.postUICtx(c, st, func() {
-				if fs.rootPath != root {
+				if fs.loadSeq != seq || fs.hostID != hostID || fs.rootPath != root {
 					return
 				}
 				if err != nil {
@@ -250,6 +273,7 @@ func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneSt
 				}
 				all := slices.Collect(maps.Values(fs.entries))
 				fs.rebuildTree(append(all, res.Entries...))
+				m.loadFolders(c, st, fs)
 			})
 		}()
 	}
@@ -258,20 +282,23 @@ func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneSt
 // searchFiles asks the hub for files that match the filter, as the tree has
 // only the upper levels.
 func (m *Manager) searchFiles(c *ui.Context, st *state.AppState, fs *filesPaneState, query string) {
-	if st.Backend == nil || fs.rootPath == "" || query == "" {
+	backend := st.Backend
+	if backend == nil || fs.rootPath == "" || query == "" || (st != nil && st.BoatHostStatus(fs.hostID).DeferReads) {
 		return
 	}
+	seq := fs.loadSeq
+	hostID := fs.hostID
 	root := fs.rootPath
-	params := protocol.SearchFilesParams{HostID: fs.hostID, RootPath: root, Query: query, Limit: 200}
+	params := protocol.SearchFilesParams{HostID: hostID, RootPath: root, Query: query, Limit: 200}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var res protocol.SearchResult
-		if err := st.Backend.Call(ctx, protocol.MethodSearchFiles, params, &res); err != nil {
+		if err := backend.Call(ctx, protocol.MethodSearchFiles, params, &res); err != nil {
 			return
 		}
 		m.postUICtx(c, st, func() {
-			if fs.rootPath == root && strings.ToLower(strings.TrimSpace(fs.filter.Peek())) == query {
+			if fs.loadSeq == seq && fs.hostID == hostID && fs.rootPath == root && strings.ToLower(strings.TrimSpace(fs.filter.Peek())) == query {
 				fs.found.Set(fileSearch{query, res.Files})
 			}
 		})
@@ -333,23 +360,61 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 	type filesTargetKey struct {
 		rootPath string
 		hostID   string
+		deferred bool
 		rev      uint64
 	}
 	ui.Watch(func() filesTargetKey {
 		rev := st.Track(state.DomainThreads, state.DomainData)
+		hostID := resolveThreadHostID(st, threadID)
 		return filesTargetKey{
 			rootPath: workspaceRootForThread(st, threadID),
-			hostID:   resolveThreadHostID(st, threadID),
+			hostID:   hostID,
+			deferred: st != nil && st.BoatHostStatus(hostID).DeferReads,
 			rev:      rev,
 		}
-	}, func(cur, _ filesTargetKey) {
+	}, func(cur, prev filesTargetKey) {
 		if fs.rootPath == "" && cur.rootPath != "" {
 			fs.rootPath = cur.rootPath
 		}
 		rootChanged := cur.rootPath != "" && fs.rootPath != cur.rootPath
 		hostChanged := cur.hostID != fs.hostID && (cur.hostID != "" || fs.hostID != "")
-		if (!fs.loaded.Peek() || rootChanged || hostChanged) && !fs.loading.Peek() {
+		if rootChanged || hostChanged {
+			fs.hostID = cur.hostID
+			fs.rootPath = cur.rootPath
+			fs.loadSeq++
+			fs.retryAfterLoad = false
+			fs.loading.Set(false)
+			fs.loaded.Set(false)
+			fs.errMsg.Set("")
+			fs.opened = false
+			clear(fs.asked)
+			fs.expanded.Clear()
+			fs.found.Set(fileSearch{})
+			fs.rebuildTree(nil)
+		}
+		if cur.deferred {
+			if fs.errMsg.Peek() != "" {
+				fs.errMsg.Set("")
+				fs.loaded.Set(false)
+			}
+			return
+		}
+		wokeFromError := prev.deferred && fs.errMsg.Peek() != ""
+		if fs.loading.Peek() {
+			if prev.deferred {
+				fs.retryAfterLoad = true
+			}
+			return
+		}
+		if (!fs.loaded.Peek() && fs.errMsg.Peek() == "") || wokeFromError || rootChanged || hostChanged {
 			m.loadFilesTree(c, st, fs, cur.hostID, cur.rootPath)
+		} else if prev.deferred {
+			fs.loadSeq++
+			clear(fs.asked)
+			m.loadFolders(c, st, fs)
+			if q := strings.ToLower(strings.TrimSpace(fs.filter.Peek())); q != "" && fs.found.Peek().query != q {
+				m.searchFiles(c, st, fs, q)
+			}
 		}
 	})
 
@@ -431,25 +496,54 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						hostID := resolveThreadHostID(st, threadID)
 						isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 						if st.Backend != nil && rootPath != "" {
-							backend := st.Backend
+							call := state.PinCall(st.Backend)
+							isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
+							needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
+							wakeTimeout := st.MessageTimeout(threadID, 20*time.Second)
+							epoch := st.HubEpoch()
 							go func() {
+								var connected protocol.Host
+								var err error
+								wakeHost := func() error {
+									ctx, cancel := context.WithTimeout(context.Background(), wakeTimeout)
+									defer cancel()
+									return call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
+								}
+								if needsWake {
+									err = wakeHost()
+								}
 								// The tree shows a few levels only, so the name may be
 								// taken without the user seeing it. Ask first, as an
 								// older daemon doesn't know CreateOnly.
 								exists := true
-								err := backend.Call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
-									HostID: hostID, RootPath: rootPath, RelPath: rel,
-								}, nil)
-								if isNotFoundErr(err) {
-									exists = false
-									err = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
-										HostID:     hostID,
-										RootPath:   rootPath,
-										RelPath:    rel,
-										CreateOnly: true,
+								if err == nil {
+									err = call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
+										HostID: hostID, RootPath: rootPath, RelPath: rel,
 									}, nil)
+									if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
+										if err = wakeHost(); err == nil {
+											err = call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
+												HostID: hostID, RootPath: rootPath, RelPath: rel,
+											}, nil)
+										}
+									}
+									if isNotFoundErr(err) {
+										exists = false
+										err = call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+											HostID:     hostID,
+											RootPath:   rootPath,
+											RelPath:    rel,
+											CreateOnly: true,
+										}, nil)
+									}
 								}
 								m.postUICtx(c, st, func() {
+									if st.HubEpoch() != epoch {
+										return
+									}
+									if connected.ID != "" {
+										st.UpsertHost(connected)
+									}
 									if exists && err == nil {
 										st.PushToast(state.ToastInfo, "This file is there already", rel)
 									}
@@ -719,10 +813,12 @@ type filePaneState struct {
 	// fromCrew names the crew thread whose worktree the file came from when it
 	// wasn't found in the thread's own workspace.
 	fromCrew    *ui.Signal[string]
-	hostID      string
-	volumeID    string
-	kind        state.PaneKind
-	loading     *ui.Signal[bool]
+	hostID         string
+	volumeID       string
+	kind           state.PaneKind
+	loadSeq        uint64
+	retryAfterLoad bool
+	loading        *ui.Signal[bool]
 	loaded      *ui.Signal[bool]
 	saving      *ui.Signal[bool]
 	errMsg      *ui.Signal[string]
@@ -921,6 +1017,9 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		return
 	}
 	fs.loading.Set(true)
+	fs.retryAfterLoad = false
+	fs.loadSeq++
+	seq := fs.loadSeq
 	fs.errMsg.Set("")
 	fs.path = tab.Path
 	fs.rootPath = rootPath
@@ -980,7 +1079,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 				RootPath: rootPath,
 				RelPath:  tab.Path,
 			}, &fc)
-			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
 				loadErr = err
 				// Only a missing file falls back; other failures (permission,
 				// symlink rejection) must surface rather than open a different file.
@@ -1045,6 +1144,8 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 					}
 				}
 			}
+		} else if isRemote && tab.Path != "" {
+			loadErr = state.ErrBackendUnavailable
 		}
 
 		// Local disk fallback if backend is stubbed and local path exists (never for remote/sandbox hosts).
@@ -1069,12 +1170,23 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		}
 
 		m.postUICtx(c, st, func() {
+			if seq != fs.loadSeq {
+				return
+			}
 			fs.loading.Set(false)
-			fs.loaded.Set(true)
+			retry := fs.retryAfterLoad
+			fs.retryAfterLoad = false
+			if retry {
+				if st == nil || !st.BoatHostStatus(fs.hostID).DeferReads {
+					m.loadFileContent(c, st, fs, threadID, tab, fs.hostID, fs.threadRoot)
+				}
+				return
+			}
 			if loadErr != nil {
 				fs.errMsg.Set(loadErr.Error())
 				return
 			}
+			fs.loaded.Set(true)
 			fs.rootPath = readRoot
 			fs.fromCrew.Set(fromCrew)
 			if fs.editorState.Buffer == buf && buf.Version() != version && buf.Modified() {
@@ -1103,7 +1215,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 }
 
 func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, leafID, tabID string, fs *filePaneState) {
-	if fs.saving.Peek() || fs.cutOff.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
+	if !fs.loaded.Peek() || fs.saving.Peek() || fs.cutOff.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
 		return
 	}
 	// What is typed while the file is being saved isn't in it.
@@ -1192,6 +1304,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 	type fileTargetKey struct {
 		rootPath string
 		hostID   string
+		deferred bool
 		fontSize float32
 	}
 	ui.Watch(func() fileTargetKey {
@@ -1200,30 +1313,69 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		if fontSize <= 0 {
 			fontSize = 13
 		}
+		hostID := resolveThreadHostID(st, threadID)
 		return fileTargetKey{
 			rootPath: workspaceRootForThread(st, threadID),
-			hostID:   resolveThreadHostID(st, threadID),
+			hostID:   hostID,
+			deferred: tab.Kind != state.PaneDriveFile && tab.Kind != state.PaneAttachment && st != nil && st.BoatHostStatus(hostID).DeferReads,
 			fontSize: fontSize,
 		}
-	}, func(cur, _ fileTargetKey) {
+	}, func(cur, prev fileTargetKey) {
 		if fs.rootPath == "" && cur.rootPath != "" {
 			fs.rootPath = cur.rootPath
 		}
 		if fs.threadRoot == "" {
 			fs.threadRoot = fs.rootPath
 		}
-		if fs.hostID == "" && cur.hostID != "" {
+		if fs.hostID == "" && !fs.loaded.Peek() && cur.hostID != "" {
 			fs.hostID = cur.hostID
-		}
-		if fs.editorState != nil {
-			fs.editorState.Font = editor.Font{Family: "monospace", Size: cur.fontSize}
-			fs.editorState.ReadOnly = fs.cutOff.Peek() || tab.Kind == state.PaneAttachment
-			fs.editorState.Refresh()
 		}
 		pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
 		rootChanged := cur.rootPath != "" && fs.threadRoot != "" && fs.threadRoot != cur.rootPath
-		hostChanged := cur.hostID != "" && fs.hostID != "" && fs.hostID != cur.hostID
-		if (!fs.loaded.Peek() || pathChanged || rootChanged || hostChanged) && !fs.loading.Peek() {
+		hostChanged := cur.hostID != fs.hostID && (cur.hostID != "" || fs.hostID != "")
+		if pathChanged || rootChanged || hostChanged {
+			fs.hostID = cur.hostID
+			fs.threadRoot = cur.rootPath
+			fs.sha256 = ""
+			fs.loadSeq++
+			fs.retryAfterLoad = false
+			fs.loading.Set(false)
+			fs.loaded.Set(false)
+			fs.errMsg.Set("")
+			fs.cutOff.Set(false)
+			fs.fromCrew.Set("")
+			fs.fileKind.Set("text")
+			if fs.editorState != nil {
+				buf := editor.NewBuffer("")
+				buf.MarkSaved()
+				fs.editorState.Buffer = buf
+				fs.editorState.DiffBase = nil
+				fs.editorState.ReadOnly = true
+				fs.editorState.Refresh()
+			}
+			fs.dirty.Set(false)
+			fs.contentRev.Set(fs.contentRev.Peek() + 1)
+		}
+		if fs.editorState != nil {
+			fs.editorState.Font = editor.Font{Family: "monospace", Size: cur.fontSize}
+			fs.editorState.ReadOnly = !fs.loaded.Peek() || fs.cutOff.Peek() || tab.Kind == state.PaneAttachment
+			fs.editorState.Refresh()
+		}
+		if cur.deferred {
+			if fs.errMsg.Peek() != "" {
+				fs.errMsg.Set("")
+				fs.loaded.Set(false)
+			}
+			return
+		}
+		wokeFromError := prev.deferred && fs.errMsg.Peek() != ""
+		if fs.loading.Peek() {
+			if prev.deferred {
+				fs.retryAfterLoad = true
+			}
+			return
+		}
+		if (!fs.loaded.Peek() && fs.errMsg.Peek() == "") || wokeFromError || pathChanged || rootChanged || hostChanged {
 			if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
 				fs.path = tab.Path
 				fs.remoteURL = tab.Path
@@ -1239,6 +1391,13 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		hostID := resolveThreadHostID(st, threadID)
 		return st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
+	})
+	boatStatusMemo := ui.NewMemo(func() state.BoatStatus {
+		if tab.Kind == state.PaneDriveFile || tab.Kind == state.PaneAttachment || st == nil {
+			return state.BoatStatus{}
+		}
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return st.BoatHostStatus(resolveThreadHostID(st, threadID))
 	})
 
 	ui.Watch(func() bool {
@@ -1259,7 +1418,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 	// Scoped Cmd+S save shortcut when this file pane is active.
 	if tab.Kind != state.PaneAttachment {
 		activePane := activePaneMemo(st, threadID, leafID, active)
-		ui.Show(func() bool { return activePane.Get() && fs.fileKind.Get() != "binary" }, func() {
+		ui.Show(func() bool { return activePane.Get() && fs.loaded.Get() && fs.fileKind.Get() != "binary" && !fs.cutOff.Get() }, func() {
 			ui.Shortcut(ui.Cmd, ui.KeyS, func() {
 				m.saveFileContent(c, st, threadID, leafID, tab.ID, fs)
 			})
@@ -1323,7 +1482,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 					Key("file-csv-mode-" + key)
 			}
 
-			ui.Show(func() bool { return fs.fileKind.Get() != "binary" && !fs.cutOff.Get() && tab.Kind != state.PaneAttachment }, func() {
+			ui.Show(func() bool { return fs.loaded.Get() && fs.fileKind.Get() != "binary" && !fs.cutOff.Get() && tab.Kind != state.PaneAttachment }, func() {
 				ui.DynamicOn(fs.dirty.Get, func(dirty bool) {
 					variant := theme.ButtonGhost
 					if dirty {
@@ -1336,6 +1495,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			})
 			paneIconButton("file-reload-"+key, "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
+					if !fs.loaded.Peek() && boatStatusMemo.Peek().DeferReads {
+						return
+					}
 					reload := func() {
 						fs.loaded.Set(false)
 						m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
@@ -1375,10 +1537,21 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 
 		type fileBodyKey struct {
 			mode       string
+			label      string
+			detail     string
 			contentRev uint64
 		}
 		ui.DynamicOn(func() fileBodyKey {
-			if fs.loading.Get() && !fs.loaded.Get() {
+			if !fs.loaded.Get() {
+				if fs.loading.Get() {
+					return fileBodyKey{mode: "loading"}
+				}
+				if bs := boatStatusMemo.Get(); bs.DeferReads {
+					return fileBodyKey{mode: "waiting", label: bs.Label, detail: bs.Detail}
+				}
+				if e := fs.errMsg.Get(); e != "" {
+					return fileBodyKey{mode: "error", detail: e}
+				}
 				return fileBodyKey{mode: "loading"}
 			}
 			if fs.fileKind.Get() == "binary" {
@@ -1402,6 +1575,33 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(theme.Space8)).Children(func() {
 					theme.Spinner(theme.IconEmpty, style.Palette.Accent)
 					theme.Label(theme.Small, "Loading "+filepath.Base(displayPath)+"...", style.Color{})
+				})
+
+			case "waiting":
+				title := "Machine is sleeping"
+				switch bk.label {
+				case "Sleeping", "Waking", "Connecting", "Going to sleep":
+					title = "Machine is " + strings.ToLower(bk.label)
+				case "":
+				default:
+					title = "Machine " + strings.ToLower(bk.label)
+				}
+				detail := bk.detail
+				if detail == "" {
+					detail = "Wake the machine to load " + filepath.Base(displayPath) + "."
+				}
+				icon := "moon.zzz"
+				if bk.label == "Waking" || bk.label == "Connecting" {
+					icon = "cloud"
+				}
+				theme.EmptyState(icon, title, detail, nil)
+
+			case "error":
+				theme.EmptyState("exclamationmark.triangle", "Could not load "+filepath.Base(displayPath), bk.detail, func() {
+					paneButton("file-err-retry-"+key, theme.ButtonSecondary, "arrow.clockwise", "Retry", false).OnClick(func() {
+						fs.errMsg.Set("")
+						m.loadFileContent(c, st, fs, threadID, tab, resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID))
+					})
 				})
 
 			case "binary":

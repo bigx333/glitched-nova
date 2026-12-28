@@ -239,10 +239,10 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 3. Start waits out archiving, then resumes with ttlSeconds + noEnv:true;
+	// 3. StartWithTTL waits out archiving, then resumes with the requested ttlSeconds + noEnv:true;
 	// calling Start again when already running renews TTL via PATCH instead of double-resuming.
-	if _, err := adapter.Start(ctx, creds, "bx_feat1"); err != nil {
-		t.Fatalf("Start from archiving: %v", err)
+	if _, applied, err := adapter.StartWithTTL(ctx, creds, "bx_feat1", 3600); err != nil || !applied {
+		t.Fatalf("StartWithTTL from archiving: applied=%v err=%v", applied, err)
 	}
 	if _, err := adapter.Start(ctx, creds, "bx_feat1"); err != nil {
 		t.Fatalf("Start when already running: %v", err)
@@ -253,6 +253,9 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 	}
 	if resumeBody["noEnv"] != true {
 		t.Fatalf("expected noEnv=true on /resume, got %+v", resumeBody)
+	}
+	if ttl, ok := resumeBody["ttlSeconds"].(float64); !ok || int(ttl) != 3600 {
+		t.Fatalf("expected ttlSeconds=3600 on /resume, got %+v", resumeBody["ttlSeconds"])
 	}
 	if len(patchTTLs) != 1 || patchTTLs[0] != DefaultBoatTTLSeconds {
 		t.Fatalf("expected 1 PATCH ttlSeconds renewal when Start called on running VM, got %+v", patchTTLs)

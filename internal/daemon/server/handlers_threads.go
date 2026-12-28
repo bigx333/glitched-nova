@@ -1500,6 +1500,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
 			if isAgent && (p.PermissionMode != nil || (p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "")) {
+				if _, cerr := s.hosts.Connect(ctx, hostID); cerr != nil {
+					return nil, cerr
+				}
 				var cur protocol.Thread
 				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ID}, &cur); gerr != nil {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)

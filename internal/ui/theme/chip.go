@@ -65,6 +65,8 @@ func Chip(spec ChipSpec) ui.Element {
 		iconTok = style.Palette.Warning
 	case ToneDanger:
 		iconTok = style.Palette.Danger
+	case ToneNeutral:
+		iconTok = style.Palette.TextMuted
 	}
 	if spec.Hue != (style.Color{}) {
 		iconTok = spec.Hue

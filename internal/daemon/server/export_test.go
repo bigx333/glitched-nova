@@ -20,6 +20,14 @@ func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time
 	s.reapIdleSandboxesOnce(ctx, now)
 }
 
+// SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
+// idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.
+func (s *Server) SetBeforeIdleStopForTest(fn func(hostID string)) {
+	s.sandboxActivityMu.Lock()
+	s.beforeIdleStopForTest = fn
+	s.sandboxActivityMu.Unlock()
+}
+
 // SetLimitResumeTimingForTest shortens the auto-resume settle and grace
 // delays and returns a restore function.
 func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {

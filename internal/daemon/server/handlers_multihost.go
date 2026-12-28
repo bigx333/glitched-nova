@@ -539,6 +539,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if s.cfg.SkipSandboxBootstrap {
 			createParams.SkipBootstrap = true
 		}
+		if p.ProviderID == protocol.SandboxProviderBoat && createParams.TTLSeconds <= 0 {
+			createParams.TTLSeconds = s.effectiveBoatTTLSeconds(ctx, &protocol.HostSandboxMeta{
+				ProviderID:           protocol.SandboxProviderBoat,
+				AutoStopIdleMs:       p.AutoStopIdleMs,
+				AutoStopIdleExplicit: p.AutoStopIdleMs != 0,
+			})
+		}
 		progressCtx := ctx
 		if strings.TrimSpace(p.LaunchID) != "" {
 			progressCtx = sandbox.WithProgress(ctx, func(step, label, detail, phase string) {
@@ -565,11 +572,6 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		autoStopIdleMs := p.AutoStopIdleMs
-		if p.ProviderID == protocol.SandboxProviderDocker && autoStopIdleMs == 0 && s.store != nil {
-			if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
-				autoStopIdleMs = prefs.EffectiveDockerAutoSleepIdleMs()
-			}
-		}
 
 		persistCreateAndHint := func(persistCtx context.Context, sb protocol.SandboxInstance, ep *sandbox.EndpointInfo, hasToken bool) (protocol.SandboxInstance, *protocol.Host, error) {
 			if ep != nil {
@@ -737,7 +739,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		defer releaseLifecycle()
-		inst, err := s.sandboxes.Start(ctx, providerID, sandboxID)
+		var hostMeta *protocol.HostSandboxMeta
+		if existing.HostID != "" {
+			if h, herr := s.store.GetHost(ctx, existing.HostID); herr == nil {
+				hostMeta = h.Sandbox
+			}
+		}
+		inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, providerID, sandboxID, hostMeta)
 		if err != nil {
 			return nil, err
 		}
@@ -783,6 +791,14 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr), true)
 		}
 		inst = readyInst
+		renewedBoatTTL := ttlApplied
+		if providerID == protocol.SandboxProviderBoat && !renewedBoatTTL && boatTTL > 0 {
+			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
+			if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, inst.ID, boatTTL); kerr == nil {
+				renewedBoatTTL = true
+			}
+			kaCancel()
+		}
 
 		var ep *sandbox.EndpointInfo
 		hasToken := false
@@ -854,7 +870,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			cancel()
 		}
 		if savedSB.HostID != "" {
-			s.touchSandboxActivity(savedSB.HostID, time.Now().UTC())
+			now := time.Now().UTC()
+			s.touchSandboxActivity(savedSB.HostID, now)
+			if providerID == protocol.SandboxProviderBoat && renewedBoatTTL && boatTTL > 0 {
+				s.markSandboxActivityRenewed(savedSB.HostID, now, boatTTL)
+			}
 		}
 		return savedSB, nil
 
@@ -1127,8 +1147,27 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			surface = "desktop"
 		}
 		if strings.EqualFold(strings.TrimSpace(existing.State), sandbox.StateStopped) {
-			if started, serr := s.sandboxes.Start(ctx, providerID, sandboxID); serr == nil {
+			var hostMeta *protocol.HostSandboxMeta
+			if existing.HostID != "" {
+				if h, herr := s.store.GetHost(ctx, existing.HostID); herr == nil {
+					hostMeta = h.Sandbox
+				}
+			}
+			if started, boatTTL, ttlApplied, serr := s.startSandbox(ctx, providerID, sandboxID, hostMeta); serr == nil {
 				_, _ = s.waitForSandboxRunning(ctx, providerID, started, 90*time.Second)
+				if providerID == protocol.SandboxProviderBoat && boatTTL > 0 {
+					renewed := ttlApplied
+					if !renewed {
+						kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
+						if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, started.ID, boatTTL); kerr == nil {
+							renewed = true
+						}
+						kaCancel()
+					}
+					if renewed && existing.HostID != "" {
+						s.markSandboxActivityRenewed(existing.HostID, time.Now().UTC(), boatTTL)
+					}
+				}
 			}
 		}
 		streamURL, err := s.sandboxes.StreamURL(ctx, providerID, sandboxID, surface)
@@ -1595,6 +1634,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	}
 	if autoStopIdleMs != 0 {
 		meta.AutoStopIdleMs = autoStopIdleMs
+		meta.AutoStopIdleExplicit = true
 	}
 	if cachedThreads != nil {
 		if len(*cachedThreads) == 0 {
@@ -1698,7 +1738,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 			return host, nil
 		}
 	}
-	inst, err := s.sandboxes.Start(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
+	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -1716,6 +1756,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if err != nil {
 		return protocol.Host{}, err
 	}
+	resumedAt := time.Now().UTC()
 
 	var ep sandbox.EndpointInfo
 	hasEP := false
@@ -1783,7 +1824,23 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	applySandboxEndpointToHost(&host, ep)
 	host.Sandbox.SandboxState = inst.State
 	host.Status = protocol.HostStatusConnecting
-	s.touchSandboxActivity(host.ID, time.Now().UTC())
+	now := time.Now().UTC()
+	s.touchSandboxActivity(host.ID, now)
+	if inst.ProviderID == protocol.SandboxProviderBoat && boatTTL > 0 {
+		if !ttlApplied {
+			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
+			if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, inst.ID, boatTTL); kerr == nil {
+				s.markSandboxActivityRenewed(host.ID, now, boatTTL)
+			}
+			kaCancel()
+		} else {
+			renewAt := now
+			if now.Sub(resumedAt) >= 5*time.Second {
+				renewAt = resumedAt
+			}
+			s.markSandboxActivityRenewed(host.ID, renewAt, boatTTL)
+		}
+	}
 
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
 	return host, nil
@@ -2102,6 +2159,16 @@ func (s *Server) stopEphemeralSandboxHost(ctx context.Context, host protocol.Hos
 // optionally saves a snapshot of CachedThreads, re-registers cached thread routing,
 // and emits TableSandboxes and TableHosts hints.
 func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cachedThreads []protocol.Thread) error {
+	return s.sleepSandboxHostIfIdle(ctx, host, cachedThreads, nil, nil)
+}
+
+func (s *Server) sleepSandboxHostIfIdle(
+	ctx context.Context,
+	host protocol.Host,
+	cachedThreads []protocol.Thread,
+	checkIdle func(context.Context) bool,
+	stillIdle func() bool,
+) error {
 	if host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || s.sandboxes == nil {
 		return nil
 	}
@@ -2112,22 +2179,37 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 		return nil
 	}
 
-	s.sandboxSleepMu.Lock()
-	if inFlight, exists := s.sandboxSleeps[sandboxID]; exists {
+	explicitStop := checkIdle == nil && stillIdle == nil
+	var inFlight *sandboxSleepInFlight
+	for {
+		s.sandboxSleepMu.Lock()
+		existing, exists := s.sandboxSleeps[sandboxID]
+		if !exists {
+			inFlight = &sandboxSleepInFlight{done: make(chan struct{})}
+			s.sandboxSleeps[sandboxID] = inFlight
+			s.sandboxSleepMu.Unlock()
+			break
+		}
 		s.sandboxSleepMu.Unlock()
 		select {
-		case <-inFlight.done:
-			return inFlight.err
+		case <-existing.done:
+			if existing.err != nil {
+				return existing.err
+			}
+			if !explicitStop || existing.stopped {
+				return nil
+			}
+			// Joined an idle-stop attempt that skipped stopping because activity
+			// resumed; proceed to perform this explicit Stop request.
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	inFlight := &sandboxSleepInFlight{done: make(chan struct{})}
-	s.sandboxSleeps[sandboxID] = inFlight
-	s.sandboxSleepMu.Unlock()
 	var sleepErr error
+	stopped := true
 	defer func() {
 		inFlight.err = sleepErr
+		inFlight.stopped = stopped && sleepErr == nil
 		s.sandboxSleepMu.Lock()
 		if s.sandboxSleeps[sandboxID] == inFlight {
 			delete(s.sandboxSleeps, sandboxID)
@@ -2189,10 +2271,11 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 			savedSB,
 			nil,
 			host.Sandbox.Ephemeral,
-			host.Sandbox.AutoStopIdleMs,
+			0,
 			false,
 			cachePtr,
 		)
+		s.forgetSandboxActivity(hostID)
 		return nil
 	}
 
@@ -2203,9 +2286,16 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	var err error
 	wasConnected := s.hosts != nil && s.hosts.ConnectedPeerClient(hostID) != nil
 	if hostID != "" && s.hosts != nil {
-		err = s.hosts.DisconnectAndRun(stopCtx, hostID, stopAndPersist)
+		if checkIdle != nil || stillIdle != nil {
+			stopped, err = s.hosts.DisconnectIfIdleAndRun(stopCtx, hostID, checkIdle, stillIdle, stopAndPersist)
+		} else {
+			err = s.hosts.DisconnectAndRun(stopCtx, hostID, stopAndPersist)
+		}
 	} else {
 		err = stopAndPersist()
+	}
+	if !stopped {
+		return nil
 	}
 	if err != nil {
 		sleepErr = err
@@ -2261,6 +2351,10 @@ func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 	if prev, ok := s.sandboxLastActivity[hostID]; !ok || at.After(prev) {
 		s.sandboxLastActivity[hostID] = at
 	}
+	if s.sandboxActivityVer == nil {
+		s.sandboxActivityVer = make(map[string]uint64)
+	}
+	s.sandboxActivityVer[hostID]++
 	s.sandboxActivityMu.Unlock()
 }
 
@@ -2290,7 +2384,22 @@ func (s *Server) touchSandboxBusy(hostID string, at time.Time) {
 	if prev, ok := s.sandboxLastBusy[hostID]; !ok || at.After(prev) {
 		s.sandboxLastBusy[hostID] = at
 	}
+	if s.sandboxActivityVer == nil {
+		s.sandboxActivityVer = make(map[string]uint64)
+	}
+	s.sandboxActivityVer[hostID]++
 	s.sandboxActivityMu.Unlock()
+}
+
+func (s *Server) sandboxActivityVersion(hostID string) uint64 {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return 0
+	}
+	s.sandboxActivityMu.Lock()
+	ver := s.sandboxActivityVer[hostID]
+	s.sandboxActivityMu.Unlock()
+	return ver
 }
 
 func (s *Server) forgetSandboxActivity(hostID string) {
@@ -2301,6 +2410,152 @@ func (s *Server) forgetSandboxActivity(hostID string) {
 	s.sandboxActivityMu.Lock()
 	delete(s.sandboxLastActivity, hostID)
 	delete(s.sandboxLastBusy, hostID)
+	delete(s.sandboxLastRenewed, hostID)
+	s.sandboxActivityMu.Unlock()
+}
+
+type sandboxRenewal struct {
+	at  time.Time
+	ttl int
+}
+
+// effectiveSandboxAutoStop resolves a sandbox's idle auto-sleep threshold and
+// whether auto-sleep is disabled.
+//
+// Provenance rules:
+//   - Records with AutoStopIdleExplicit, any negative AutoStopIdleMs, or any
+//     non-zero Boat AutoStopIdleMs (Boat never copied the global preference)
+//     preserve their per-sandbox override.
+//   - Positive legacy Docker records without AutoStopIdleExplicit inherited the
+//     global preference on creation and now follow the live Sandbox auto-sleep
+//     preference.
+func effectiveSandboxAutoStop(meta *protocol.HostSandboxMeta, prefs protocol.AppPreferences, prefsOK bool) (threshold time.Duration, disabled bool, explicit bool) {
+	if meta == nil {
+		return 0, false, false
+	}
+	explicit = meta.AutoStopIdleExplicit ||
+		meta.AutoStopIdleMs < 0 ||
+		(meta.ProviderID == protocol.SandboxProviderBoat && meta.AutoStopIdleMs != 0)
+	if explicit {
+		if meta.AutoStopIdleMs < 0 {
+			return 0, true, true
+		}
+		if meta.AutoStopIdleMs > 0 {
+			return time.Duration(meta.AutoStopIdleMs) * time.Millisecond, false, true
+		}
+		return 0, false, true
+	}
+	if (meta.ProviderID == protocol.SandboxProviderDocker || meta.ProviderID == protocol.SandboxProviderBoat) && prefsOK {
+		ms := prefs.EffectiveSandboxAutoSleepIdleMs()
+		if ms <= 0 {
+			return 0, true, false
+		}
+		return time.Duration(ms) * time.Millisecond, false, false
+	}
+	return 0, false, false
+}
+
+func (s *Server) effectiveBoatTTLSeconds(ctx context.Context, meta *protocol.HostSandboxMeta) int {
+	var prefs protocol.AppPreferences
+	prefsOK := false
+	if s.store != nil {
+		if p, err := s.store.GetPreferences(ctx); err == nil {
+			prefs, prefsOK = p, true
+		}
+	}
+	if meta == nil {
+		meta = &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat}
+	}
+	threshold, _, _ := effectiveSandboxAutoStop(meta, prefs, prefsOK)
+	if threshold > 0 {
+		return max(int(threshold/time.Second), 1)
+	}
+	return sandbox.DefaultBoatTTLSeconds
+}
+
+func (s *Server) startSandbox(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID string, meta *protocol.HostSandboxMeta) (protocol.SandboxInstance, int, bool, error) {
+	ttl := 0
+	if providerID == protocol.SandboxProviderBoat {
+		ttl = s.effectiveBoatTTLSeconds(ctx, meta)
+	}
+	inst, ttlApplied, err := s.sandboxes.StartWithTTL(ctx, providerID, sandboxID, ttl)
+	return inst, ttl, ttlApplied, err
+}
+
+func (s *Server) sandboxPrefRaisedTime() time.Time {
+	s.sandboxActivityMu.Lock()
+	ts := s.sandboxPrefRaisedAt
+	s.sandboxActivityMu.Unlock()
+	return ts
+}
+
+func (s *Server) sandboxPrefRaisedVersion() uint64 {
+	s.sandboxActivityMu.Lock()
+	ver := s.sandboxPrefRaisedVer
+	s.sandboxActivityMu.Unlock()
+	return ver
+}
+
+func (s *Server) bumpSandboxPrefRaisedVersion() {
+	s.sandboxActivityMu.Lock()
+	s.sandboxPrefRaisedVer++
+	s.sandboxActivityMu.Unlock()
+}
+
+func patchTouchesSandboxAutoSleep(patch json.RawMessage) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &raw); err != nil {
+		return false
+	}
+	for k := range raw {
+		if strings.EqualFold(k, "sandboxAutoSleepMinutes") || strings.EqualFold(k, "dockerAutoSleepMinutes") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) onSandboxAutoSleepChanged(_ context.Context, prev, next protocol.AppPreferences) {
+	oldMins := prev.EffectiveSandboxAutoSleepMinutes()
+	newMins := next.EffectiveSandboxAutoSleepMinutes()
+	if oldMins == newMins {
+		return
+	}
+	if newMins == 0 || (oldMins > 0 && newMins > oldMins) {
+		s.sandboxActivityMu.Lock()
+		s.sandboxPrefRaisedAt = time.Now().UTC()
+		s.sandboxPrefRaisedVer++
+		s.sandboxActivityMu.Unlock()
+	}
+}
+
+func (s *Server) sandboxRenewed(hostID string) sandboxRenewal {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return sandboxRenewal{}
+	}
+	s.sandboxActivityMu.Lock()
+	r := s.sandboxLastRenewed[hostID]
+	s.sandboxActivityMu.Unlock()
+	return r
+}
+
+func (s *Server) markSandboxActivityRenewed(hostID string, at time.Time, ttl int) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || at.IsZero() {
+		return
+	}
+	s.sandboxActivityMu.Lock()
+	if s.sandboxLastRenewed == nil {
+		s.sandboxLastRenewed = make(map[string]sandboxRenewal)
+	}
+	prev := s.sandboxLastRenewed[hostID]
+	if prev.at.IsZero() || at.After(prev.at) || ttl != prev.ttl {
+		if prev.at.After(at) {
+			at = prev.at
+		}
+		s.sandboxLastRenewed[hostID] = sandboxRenewal{at: at, ttl: ttl}
+	}
 	s.sandboxActivityMu.Unlock()
 }
 
@@ -2315,7 +2570,7 @@ func (s *Server) explicitSandboxActivityTime(hostID string) time.Time {
 	return ts
 }
 
-func (s *Server) sandboxActivityTime(hostID string, lastSeenAt *time.Time, updatedAt, createdAt time.Time) time.Time {
+func (s *Server) sandboxActivityTime(hostID string, updatedAt, createdAt time.Time) time.Time {
 	hostID = strings.TrimSpace(hostID)
 	if hostID != "" {
 		s.sandboxActivityMu.Lock()
@@ -2328,9 +2583,6 @@ func (s *Server) sandboxActivityTime(hostID string, lastSeenAt *time.Time, updat
 		if !ts.IsZero() {
 			return ts
 		}
-	}
-	if lastSeenAt != nil && !lastSeenAt.IsZero() {
-		return *lastSeenAt
 	}
 	if !updatedAt.IsZero() {
 		return updatedAt
@@ -2388,6 +2640,9 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		if sbState == sandbox.StateDeleted {
 			continue
 		}
+		threshold, autoSleepDisabled, explicitAutoStop := effectiveSandboxAutoStop(h.Sandbox, prefs, prefsErr == nil)
+
+		boatProbedIdle := false
 		if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
 			// Boat archives VMs independently of Nova. Poll the account once per
 			// pass and confirm changes under the host lock before applying them.
@@ -2420,40 +2675,53 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			}
 
 			liveBusy := herr == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0)
-			lastExplicit := s.explicitSandboxActivityTime(h.ID)
-			recentUser := !lastExplicit.IsZero() && now.Sub(lastExplicit) < time.Duration(sandbox.DefaultBoatTTLSeconds/2)*time.Second
-			if liveBusy || recentUser {
-				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
-				_ = s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, sandbox.DefaultBoatTTLSeconds)
-				kaCancel()
+			ttl := sandbox.DefaultBoatTTLSeconds
+			if threshold > 0 {
+				ttl = max(int(threshold/time.Second), 1)
 			}
+			lastExplicit := s.explicitSandboxActivityTime(h.ID)
+			lastRenewal := s.sandboxRenewed(h.ID)
+			raisedAt := s.sandboxPrefRaisedTime()
+			unrenewedUser := !lastExplicit.IsZero() && lastExplicit.After(lastRenewal.at)
+			ttlGrew := lastRenewal.ttl > 0 && ttl > lastRenewal.ttl
+			prefRaised := !explicitAutoStop && !raisedAt.IsZero() && raisedAt.After(lastRenewal.at)
+			keepAwakeOff := autoSleepDisabled && (lastRenewal.at.IsZero() || now.Sub(lastRenewal.at) >= time.Duration(max(ttl/2, 30))*time.Second)
+			if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff {
+				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
+				kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, ttl)
+				kaCancel()
+				if kerr == nil {
+					mark := lastExplicit
+					if (liveBusy || keepAwakeOff || ttlGrew || prefRaised) && now.After(mark) {
+						mark = now
+					}
+					if prefRaised && raisedAt.After(mark) {
+						mark = raisedAt
+					}
+					if !mark.IsZero() {
+						s.markSandboxActivityRenewed(h.ID, mark, ttl)
+					}
+				}
+			}
+			if liveBusy {
+				s.touchSandboxBusy(h.ID, now)
+				continue
+			}
+			if herr != nil {
+				// Require a confirmed idle health probe before Nova stops a Boat VM.
+				continue
+			}
+			boatProbedIdle = true
 		} else if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || h.Status == protocol.HostStatusProvisioning || h.Status == protocol.HostStatusStopped {
 			continue
 		}
 
-		var threshold time.Duration
-		if h.Sandbox.AutoStopIdleMs < 0 {
-			continue
-		}
-		if h.Sandbox.ProviderID == protocol.SandboxProviderDocker && prefsErr == nil && prefs.EffectiveDockerAutoSleepIdleMs() <= 0 {
-			continue
-		}
-		if h.Sandbox.AutoStopIdleMs > 0 {
-			threshold = time.Duration(h.Sandbox.AutoStopIdleMs) * time.Millisecond
-		} else if h.Sandbox.ProviderID == protocol.SandboxProviderDocker {
-			if prefsErr != nil {
-				continue
-			}
-			ms := prefs.EffectiveDockerAutoSleepIdleMs()
-			if ms <= 0 {
-				continue
-			}
-			threshold = time.Duration(ms) * time.Millisecond
-		} else {
+		if autoSleepDisabled || threshold <= 0 {
 			continue
 		}
 
-		lastActive := s.sandboxActivityTime(h.ID, h.LastSeenAt, h.UpdatedAt, h.CreatedAt)
+		activityVer := s.sandboxActivityVersion(h.ID)
+		lastActive := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
 		if lastActive.IsZero() {
 			s.touchSandboxActivity(h.ID, now)
 			continue
@@ -2467,34 +2735,40 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		// counts refresh once a run or terminal exits. Record sampled busy counts
 		// separately from explicit user activity so they do not drive Boat TTL renewal.
 		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
-		health, herr := s.hosts.ProbeHostHealth(probeCtx, h.ID)
-		if herr == nil {
-			if health.ActiveRuns > 0 || health.ActiveTerminals > 0 {
+		var herr error
+		if !boatProbedIdle {
+			var health protocol.HealthStatus
+			health, herr = s.hosts.ProbeHostHealth(probeCtx, h.ID)
+			if herr == nil {
+				if health.ActiveRuns > 0 || health.ActiveTerminals > 0 {
+					probeCancel()
+					s.touchSandboxBusy(h.ID, now)
+					continue
+				}
+			} else if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
 				probeCancel()
 				s.touchSandboxBusy(h.ID, now)
 				continue
 			}
-		} else if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
-			probeCancel()
-			s.touchSandboxBusy(h.ID, now)
-			continue
 		}
 
 		// Fetch remote threads without waking and without touching sandbox activity.
 		var cachedThreads []protocol.Thread
 		cli := s.hosts.ConnectedPeerClient(h.ID)
 		if cli == nil && herr == nil {
-			// Container is live (healthz responded) and not stopped; safe to inspect threads.
-			if c, cerr := s.hosts.PeerClient(probeCtx, h.ID); cerr == nil {
+			// Container is live (healthz responded) and not stopped; inspect threads without waking.
+			if c, cerr := s.hosts.NoWakePeerClient(probeCtx, h.ID); cerr == nil {
 				cli = c
 			}
 		}
 		busy := false
+		snapped := false
 		if cli != nil {
 			if res, lerr := cli.ThreadList(probeCtx, protocol.ThreadListParams{
 				HostID:          hosts.LocalHostIDAlias,
 				IncludeArchived: true,
 			}); lerr == nil && res != nil {
+				snapped = true
 				cachedThreads = make([]protocol.Thread, 0, len(res.Threads))
 				for _, th := range res.Threads {
 					if th.Status == protocol.ThreadStatusWorking ||
@@ -2509,13 +2783,85 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			}
 		}
 		probeCancel()
+		if !snapped && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+			cachedThreads = s.knownBoatThreads(h.ID)
+		}
 
 		if busy {
 			s.touchSandboxBusy(h.ID, now)
 			continue
 		}
 
-		_ = s.sleepSandboxHost(ctx, h, cachedThreads)
+		// Revalidate idleness and live auto-sleep preferences under the host lock
+		// before disconnecting so a concurrent active RPC, newly started run, or
+		// updated Sandbox auto-sleep preference cannot stop a live sandbox.
+		checkedThreshold := threshold
+		checkedExplicit := explicitAutoStop
+		checkedPrefVer := s.sandboxPrefRaisedVersion()
+		stillIdle := func() bool {
+			if s.sandboxActivityVersion(h.ID) != activityVer {
+				return false
+			}
+			latest := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
+			if latest.After(lastActive) || now.Sub(latest) < checkedThreshold {
+				return false
+			}
+			if !checkedExplicit && s.sandboxPrefRaisedVersion() != checkedPrefVer {
+				return false
+			}
+			return true
+		}
+		revalidateSettings := func(lockCtx context.Context) bool {
+			s.sandboxPrefMu.Lock()
+			prefVer := s.sandboxPrefRaisedVersion()
+			freshPrefs, freshPrefsErr := s.store.GetPreferences(lockCtx)
+			s.sandboxPrefMu.Unlock()
+			meta := h.Sandbox
+			if freshHost, freshHostErr := s.store.GetHost(lockCtx, h.ID); freshHostErr == nil && freshHost.Sandbox != nil {
+				freshState := strings.ToLower(strings.TrimSpace(freshHost.Sandbox.SandboxState))
+				if freshHost.Status == protocol.HostStatusStopped ||
+					freshState == sandbox.StateStopped ||
+					freshState == sandbox.StateStopping ||
+					freshState == sandbox.StateDeleted {
+					return false
+				}
+				meta = freshHost.Sandbox
+			}
+			freshThreshold, freshDisabled, freshExplicit := effectiveSandboxAutoStop(meta, freshPrefs, freshPrefsErr == nil)
+			if freshDisabled || freshThreshold <= 0 {
+				return false
+			}
+			checkedThreshold = freshThreshold
+			checkedExplicit = freshExplicit
+			checkedPrefVer = prefVer
+			return stillIdle()
+		}
+		recheckIdle := func(lockCtx context.Context) bool {
+			if !revalidateSettings(lockCtx) {
+				return false
+			}
+			reProbeCtx, reProbeCancel := context.WithTimeout(lockCtx, 3*time.Second)
+			reHealth, reErr := s.hosts.ProbeHostHealth(reProbeCtx, h.ID)
+			reProbeCancel()
+			if reErr == nil {
+				if reHealth.ActiveRuns > 0 || reHealth.ActiveTerminals > 0 {
+					s.touchSandboxBusy(h.ID, now)
+					return false
+				}
+				return revalidateSettings(lockCtx)
+			}
+			if h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
+				return false
+			}
+			return revalidateSettings(lockCtx)
+		}
+		s.sandboxActivityMu.Lock()
+		hook := s.beforeIdleStopForTest
+		s.sandboxActivityMu.Unlock()
+		if hook != nil {
+			hook(h.ID)
+		}
+		_ = s.sleepSandboxHostIfIdle(ctx, h, cachedThreads, recheckIdle, stillIdle)
 	}
 }
 

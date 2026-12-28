@@ -268,15 +268,15 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Padding(0, 0, theme.Space4, 0))
 	})
 
-	dockerSleepPresets := []int{0, 5, 15, 30, 60}
-	dockerSleepSig := prefIntSignal(st, func() int {
-		eff := st.Preferences.EffectiveDockerAutoSleepMinutes()
-		for i, preset := range dockerSleepPresets {
+	sandboxSleepPresets := []int{0, 5, 15, 30, 60}
+	sandboxSleepSig := prefIntSignal(st, func() int {
+		eff := st.Preferences.EffectiveSandboxAutoSleepMinutes()
+		for i, preset := range sandboxSleepPresets {
 			if preset == eff {
 				return i
 			}
 		}
-		return 2
+		return 1
 	})
 	cloneSig := prefStringSignal(st, func() string { return st.Preferences.CloneFolder })
 	wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
@@ -302,21 +302,22 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			})
 		})
 		settingRowItem(
-			"dev-docker-auto-sleep",
-			"Docker auto-sleep",
-			"Sleep idle Docker sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
-			"docker auto sleep idle sandbox container captain wake",
+			"dev-sandbox-auto-sleep",
+			"Sandbox auto-sleep",
+			"Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
+			"sandbox docker boat auto sleep idle vm container captain wake",
 			q,
 			pal,
 			func() {
-				theme.Segmented(dockerSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
-					Key("set-docker-auto-sleep").
-					Label("Docker auto-sleep").
+				theme.Segmented(sandboxSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
+					Key("set-sandbox-auto-sleep").
+					Label("Sandbox auto-sleep").
 					OnChange(func() {
-						idx := dockerSleepSig.Peek()
-						if idx >= 0 && idx < len(dockerSleepPresets) {
-							mins := dockerSleepPresets[idx]
-							st.Preferences.DockerAutoSleepMinutes = &mins
+						idx := sandboxSleepSig.Peek()
+						if idx >= 0 && idx < len(sandboxSleepPresets) {
+							mins := sandboxSleepPresets[idx]
+							st.Preferences.SandboxAutoSleepMinutes = &mins
+							st.Preferences.DockerAutoSleepMinutes = nil
 							persistPrefs(st)
 						}
 					})
@@ -654,6 +655,9 @@ func showSandboxByDefault(st *state.AppState, sb protocol.SandboxInstance) bool 
 	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State != "deleted" {
 		return true
 	}
+	if st != nil && st.SandboxInstanceStatus(sb).Label == "Waking" {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(sb.State)) {
 	case "running", "starting", "connecting", "provisioning", "online":
 		return true
@@ -827,26 +831,27 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 									linkedCapID = linkedCaps[0].ID
 									linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
 								}
-								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && strings.EqualFold(strings.TrimSpace(sb.State), "stopped")
+								sbStatus := st.SandboxInstanceStatus(sb)
+								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
 
 								ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 										theme.BodyStrong.Apply(ui.Text(sbName)).Style(style.TextColor(style.Palette.Text))
 										theme.TonalChip(theme.ToneAccent, provLabel)
 										stateLabel := nonEmpty(sb.State, "unknown")
-										if isSleepingDocker {
-											stateLabel = "Sleeping"
-										}
+										stateIcon := ""
 										tone := sandboxStateTone(sb.State)
-										boat := st.BoatSandboxStatus(sb)
-										if boat.Label != "" {
-											stateLabel, tone = boat.Label, boat.Tone
+										if sbStatus.Label != "" {
+											stateLabel, tone, stateIcon = sbStatus.Label, sbStatus.Tone, sbStatus.Icon()
 										}
-										stateBadge := theme.TonalChip(tone, stateLabel)
-										if boat.Detail != "" {
-											stateBadge.Tooltip(boat.Detail)
-										} else if isSleepingDocker {
-											stateBadge.Tooltip("Wakes automatically on message")
+										stateBadge := theme.Chip(theme.ChipSpec{
+											Kind:  theme.ChipTonal,
+											Tone:  tone,
+											Icon:  stateIcon,
+											Label: stateLabel,
+										})
+										if sbStatus.Detail != "" {
+											stateBadge.Tooltip(sbStatus.Detail)
 										}
 										if sb.Size != "" {
 											theme.NeutralChip(sb.Size)
@@ -907,7 +912,8 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 									linkedCapID = linkedCaps[0].ID
 									linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
 								}
-								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && strings.EqualFold(strings.TrimSpace(sb.State), "stopped")
+								sbStatus := st.SandboxInstanceStatus(sb)
+								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
 								streamBusyKey := ss.SandboxStreamBusy.Get()
 								actionParams := protocol.SandboxActionParams{
 									ProviderID: sbProv,
@@ -944,29 +950,46 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 								}
 
 								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
-									boat := st.BoatSandboxStatus(sb)
-									start := boat.CanWake || sb.State == "stopped" || sb.State == "error"
-									if sbProv != protocol.SandboxProviderBoat || boat.CanWake || sb.State == "error" || sb.State == "running" {
+									wakeKey := nonEmpty(sbHostID, sbID)
+									tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker
+									transitioning := (tracksWake && st.IsBoatWaking(wakeKey)) ||
+										sbStatus.Label == "Waking" || sbStatus.Label == "Connecting" || sbStatus.Label == "Going to sleep"
+									start := sbStatus.CanWake || sb.State == "stopped" || sb.State == "error"
+									if !transitioning && (sbProv != protocol.SandboxProviderBoat || sbStatus.CanWake || sb.State == "error" || sb.State == "running") {
 										key, icon, label, access := "sb-stop-", "stop.fill", "Stop", "Stop"
 										if start {
 											key, icon, label, access = "sb-start-", "play.fill", "Start / Resume", "Start"
-											if isSleepingDocker || boat.CanWake {
+											if isSleepingDocker || sbStatus.CanWake {
 												label = "Wake"
 											}
-											if boat.CanWake {
+											if sbProv == protocol.SandboxProviderBoat && sbStatus.CanWake {
 												access = label
 											}
 										}
 										setButton(key+sbID, icon, label, false, func() {
+											activeWakeKey := ""
+											if tracksWake && start {
+												activeWakeKey = wakeKey
+												if st.IsBoatWaking(activeWakeKey) {
+													return
+												}
+												st.SetBoatWaking(activeWakeKey, true)
+												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+											}
 											epoch := st.HubEpoch()
+											call := state.PinCall(st.Backend)
 											action := state.SandboxAction{Sandbox: sb, Start: start}
 											runRPCWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
-												return action.Run(ctx, st.Backend)
+												return action.RunCall(ctx, call)
 											}, func(err error) {
 												if epoch != st.HubEpoch() {
 													return
 												}
+												if activeWakeKey != "" {
+													st.SetBoatWaking(activeWakeKey, false)
+												}
 												if err != nil {
+													ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 													st.PushToast(state.ToastError, access+" sandbox failed", err.Error())
 													return
 												}

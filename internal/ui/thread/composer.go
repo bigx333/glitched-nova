@@ -3196,10 +3196,30 @@ func rollbackThread(st *state.AppState, threadID, checkpointID string, onRolledB
 	}
 	resolvedCP := strings.TrimSpace(checkpointID)
 	noCheckpoints := false
-	runBackend(st, func(ctx context.Context) error {
+	hostID := ""
+	if th, ok := st.FindThread(threadID); ok && th != nil {
+		hostID = strings.TrimSpace(th.HostID)
+	}
+	isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
+	needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
+	epoch := st.HubEpoch()
+	call := state.PinCall(st.Backend)
+	var connected protocol.Host
+	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
+		if needsWake {
+			if err := call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected); err != nil {
+				return err
+			}
+		}
 		if resolvedCP == "" {
 			var cps protocol.GitCheckpointsResult
-			if err := st.Backend.Call(ctx, protocol.MethodGitCheckpoints, protocol.IDParams{ID: threadID}, &cps); err != nil {
+			err := call(ctx, protocol.MethodGitCheckpoints, protocol.IDParams{ID: threadID}, &cps)
+			if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
+				if err = call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected); err == nil {
+					err = call(ctx, protocol.MethodGitCheckpoints, protocol.IDParams{ID: threadID}, &cps)
+				}
+			}
+			if err != nil {
 				return err
 			}
 			if len(cps.Checkpoints) == 0 {
@@ -3214,11 +3234,17 @@ func rollbackThread(st *state.AppState, threadID, checkpointID string, onRolledB
 			}
 			resolvedCP = latest.ID
 		}
-		return st.Backend.Call(ctx, protocol.MethodThreadRollback, protocol.ThreadRollbackParams{
+		return call(ctx, protocol.MethodThreadRollback, protocol.ThreadRollbackParams{
 			ThreadID:     threadID,
 			CheckpointID: resolvedCP,
 		}, nil)
 	}, func(err error) {
+		if st.HubEpoch() != epoch {
+			return
+		}
+		if connected.ID != "" {
+			st.UpsertHost(connected)
+		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Rollback failed", err.Error())
 			return

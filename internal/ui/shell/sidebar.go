@@ -1964,26 +1964,53 @@ func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
 	}
 	ui.DynamicOn(func() state.BoatStatus {
 		st.Track(state.DomainData)
-		return st.BoatHostStatus(th.HostID)
+		return st.SandboxStatus(th.HostID)
 	}, func(status state.BoatStatus) {
 		if captain && status.Label == "" {
 			return
 		}
 		name := st.HostDisplayName(th.HostID)
-		label, tip, access := name, name, name
+		label, tip, access, icon := name, name, name, ""
+		tone := theme.ToneNeutral
 		if status.Label != "" {
 			label = status.Label
 			access = name + " · " + label
 			tip = access + "\n" + status.Detail
+			icon = status.Icon()
+			tone = status.Tone
+		}
+		iconColor := style.Palette.TextMuted
+		switch tone {
+		case theme.ToneSuccess:
+			iconColor = style.Palette.Success
+		case theme.ToneWarning:
+			iconColor = style.Palette.Warning
+		case theme.ToneDanger:
+			iconColor = style.Palette.Danger
+		case theme.ToneInfo, theme.ToneAccent:
+			iconColor = style.Palette.Accent
 		}
 		ui.Row().Key("trow-host-"+th.ID).Tooltip(tip).Label(access).
-			Style(style.Padding(0, theme.Space4), style.Height(16), style.Radius(theme.PillRadius), style.Background(func() style.Color { return theme.Current().Hover }), style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).
+			Style(
+				style.Padding(0, theme.Space4),
+				style.Height(16),
+				style.Radius(theme.PillRadius),
+				style.Background(func() style.Color {
+					if status.Label != "" {
+						return theme.Current().Tone(tone).Soft
+					}
+					return theme.Current().Hover
+				}),
+				style.Align(style.Center),
+				style.Gap(theme.Space4),
+				style.NoShrink(true),
+			).
 			Children(func() {
-				if status.Label != "" {
-					theme.Icon("cloud", 10, style.Palette.TextMuted)
+				if icon != "" {
+					theme.Icon(icon, 10, iconColor)
 				}
 				theme.Caption.Apply(ui.Text(label)).Style(style.SingleLine(true), style.TextColor(func() style.Color {
-					return theme.Current().Tone(status.Tone).Ink
+					return theme.Current().Tone(tone).Ink
 				}))
 			})
 	})
@@ -2666,24 +2693,42 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true))
 				if playing {
 					theme.Label(theme.Readout, confirmation, ink).Style(style.SingleLine(true))
-				} else if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
-					stepLbl := st.ActivePendingStepLabel(th.ID)
-					if stepLbl == "" {
-						stepLbl = "Setting up…"
-					}
-					theme.Label(theme.Small, stepLbl, p.AccentInk).Style(style.SingleLine(true))
-				} else if needsAttention {
-					theme.Label(theme.Small, st.AttentionLabel(th), p.WarningInk).Style(style.SingleLine(true))
-				} else if projName != "" || th.Branch != "" {
-					sub := projName
-					if th.Branch != "" {
-						if sub != "" {
-							sub += " · " + th.Branch
-						} else {
-							sub = th.Branch
+				} else {
+					subText := ""
+					subColor := p.TextMuted
+					pendingLaunch := st.PendingLaunch(th.ID)
+					switch {
+					case pendingLaunch != nil && !pendingLaunch.Failed:
+						subText = st.ActivePendingStepLabel(th.ID)
+						if subText == "" {
+							subText = "Setting up…"
 						}
+						subColor = p.AccentInk
+					case needsAttention:
+						subText = st.AttentionLabel(th)
+						subColor = p.WarningInk
+					case projName != "" || th.Branch != "":
+						subText = projName
+						if th.Branch != "" {
+							if subText != "" {
+								subText += " · " + th.Branch
+							} else {
+								subText = th.Branch
+							}
+						}
+					case st.BoatHostStatus(th.HostID).Label != "":
+						subText = st.HostDisplayName(th.HostID)
+					case st.IsRemoteHost(th.HostID):
+						subText = "Remote"
 					}
-					theme.Label(theme.Small, sub, p.TextMuted).Style(style.SingleLine(true))
+					if subText != "" || st.IsRemoteHost(th.HostID) {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+							if subText != "" {
+								theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
+							}
+							sidebarHostBadge(st, th, false)
+						})
+					}
 				}
 			})
 		})

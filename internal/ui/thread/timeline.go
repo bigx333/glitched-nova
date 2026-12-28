@@ -456,10 +456,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		defer renderThreadDropOverlay("chat-link-drop-"+threadID, cs, pFn)
 		// The thread header sits on the panel; the timeline scrolls under it.
 
-		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
+		// 0. Compact thread action header (title, Boat VM status, plan mode badge, Fork & Rollback actions)
 		renderThreadActionHeader(st, cs, threadID, forkCurrentThread, func() {
 			rollbackCurrentThread("")
 		})
+		renderBoatSleepBanner(st, threadID, func() bool { return len(entriesFn()) > 0 })
 
 		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
 		timelineWrap := ui.Row().Key("chat-tl-wrap-"+threadID).
@@ -480,7 +481,31 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						st.Track(state.DomainData)
 						boat := st.ThreadBoatStatus(threadID)
 						if boat.DeferReads && boat.Detail != "" {
-							theme.EmptyState("cloud", title, boat.Detail, nil)
+							heading := boat.Label
+							if heading == "" {
+								heading = title
+							}
+							var wakeAction func()
+							if boat.CanWake || boat.CanConnect {
+								th, _ := st.FindThread(threadID)
+								hostID := ""
+								if th != nil {
+									hostID = th.HostID
+								}
+								btnLabel := "Wake machine"
+								if boat.CanConnect {
+									btnLabel = "Reconnect"
+								}
+								wakeAction = func() {
+									theme.Button("chat-empty-boat-wake-"+threadID, theme.ButtonSpec{
+										Variant: theme.ButtonSecondary,
+										Label:   btnLabel,
+									}).OnClick(func() {
+										wakeBoatHost(st, hostID)
+									})
+								}
+							}
+							theme.EmptyState(boat.Icon(), heading, boat.Detail, wakeAction)
 						} else if why := ts.HistoryFailed.Get(); why != "" {
 							theme.EmptyState("exclamationmark.triangle", "The messages couldn't be loaded", why, func() {
 								theme.Button("chat-history-retry-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Try Again"}).
@@ -751,6 +776,7 @@ func renderThreadActionHeader(
 					})
 				}
 				renderThreadHeaderTitle(st, threadID, titleFn)
+				renderBoatHeaderStatus(st, threadID)
 				ui.Show(inPlanModeFn, func() {
 					theme.TonalChip(theme.ToneInfo, "Plan mode")
 				})

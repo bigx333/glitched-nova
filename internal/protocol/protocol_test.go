@@ -845,6 +845,18 @@ func TestDockerAutoSleepProtocolRoundTrip(t *testing.T) {
 		t.Fatalf("expected 1800000 ms, got %d", customPrefs.EffectiveDockerAutoSleepIdleMs())
 	}
 
+	fifteen := 15
+	unifiedPrefs := roundTrip(t, AppPreferences{SandboxAutoSleepMinutes: &fifteen, DockerAutoSleepMinutes: &thirty})
+	if unifiedPrefs.EffectiveSandboxAutoSleepMinutes() != 15 {
+		t.Fatalf("expected SandboxAutoSleepMinutes=15 to take precedence, got %d min",
+			unifiedPrefs.EffectiveSandboxAutoSleepMinutes())
+	}
+	offUnified := roundTrip(t, AppPreferences{SandboxAutoSleepMinutes: &zero, DockerAutoSleepMinutes: &thirty})
+	if offUnified.EffectiveSandboxAutoSleepMinutes() != 0 {
+		t.Fatalf("expected SandboxAutoSleepMinutes=0 to disable auto-sleep, got %d min",
+			offUnified.EffectiveSandboxAutoSleepMinutes())
+	}
+
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	meta := HostSandboxMeta{
 		ProviderID:     SandboxProviderDocker,

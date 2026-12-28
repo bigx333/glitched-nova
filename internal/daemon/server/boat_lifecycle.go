@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -121,6 +122,44 @@ func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
 	}
 	// Connect serializes concurrent wake requests and verifies novad identity
 	// and readiness before any permission check or message is forwarded.
-	_, err = s.hosts.Connect(ctx, hostID)
-	return err
+	connected, err := s.hosts.Connect(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	// Mark active admission before returning so a concurrent idle-reaper pass
+	// acquiring the host lock after Connect sees fresh activity and aborts stop.
+	now := time.Now().UTC()
+	s.touchSandboxActivity(hostID, now)
+	// A message sent just before Boat's archive deadline could otherwise start
+	// a run that Boat archives before the next 30-second reaper tick.
+	if s.sandboxes != nil && state == sandbox.StateRunning {
+		ttl := s.effectiveBoatTTLSeconds(ctx, connected.Sandbox)
+		last := s.sandboxRenewed(h.ID)
+		refreshWindow := min(defaultSandboxIdleCheckInterval, time.Duration(max(ttl/2, 1))*time.Second)
+		if last.at.IsZero() || now.Sub(last.at) >= refreshWindow || (last.ttl > 0 && ttl > last.ttl) {
+			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
+			kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, ttl)
+			kaCancel()
+			if kerr == nil {
+				s.markSandboxActivityRenewed(h.ID, now, ttl)
+			} else {
+				// Boat may have started archiving between the state check and
+				// the renewal. Reconcile using the post-Connect host snapshot
+				// so a prior state transition does not skip the live lookup.
+				state = s.reconcileBoatState(ctx, connected, nil)
+				switch state {
+				case sandbox.StateDeleted:
+					return protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
+				case sandbox.StateError:
+					return protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+				case sandbox.StateStopping, sandbox.StateStopped, sandbox.StateStarting:
+					_, err = s.hosts.Connect(ctx, hostID)
+					return err
+				default:
+					return protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("Could not confirm Boat machine before sending: %v", kerr), true)
+				}
+			}
+		}
+	}
+	return nil
 }
