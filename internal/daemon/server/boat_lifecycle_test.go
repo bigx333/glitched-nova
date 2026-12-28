@@ -416,6 +416,19 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	if got, ttl := boat.keepAlives.Load(), boat.lastKeepTTL.Load(); got <= beforeSend || ttl != 900 {
 		t.Fatalf("expected prepareMessageHost to renew Boat TTL to 900s before send (before=%d, after=%d, ttl=%d)", beforeSend, got, ttl)
 	}
+	// Wait for the mock run on peer to finish before restarting hub so post-restart
+	// renewal assertions observe an idle peer regardless of CI scheduling delay.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cur, gerr := cli.ThreadGet(ctx, th.ID)
+		if gerr == nil && cur != nil && cur.Status == protocol.ThreadStatusIdle && strings.TrimSpace(cur.ActiveRunID) == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for peer run to settle before hub restart: cur=%+v err=%v", cur, gerr)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 
 	// After a hub restart (empty in-memory renewal map), raising Sandbox auto-sleep
 	// from 15 min to 60 min must still renew the running Boat VM once with 3600s.

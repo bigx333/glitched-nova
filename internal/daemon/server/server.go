@@ -272,6 +272,7 @@ type Server struct {
 	sandboxPrefMu         sync.Mutex
 	sandboxLastActivity   map[string]time.Time
 	sandboxLastBusy       map[string]time.Time
+	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64

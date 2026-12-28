@@ -2351,6 +2351,10 @@ func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 	if prev, ok := s.sandboxLastActivity[hostID]; !ok || at.After(prev) {
 		s.sandboxLastActivity[hostID] = at
 	}
+	if s.sandboxActivityVer == nil {
+		s.sandboxActivityVer = make(map[string]uint64)
+	}
+	s.sandboxActivityVer[hostID]++
 	s.sandboxActivityMu.Unlock()
 }
 
@@ -2380,7 +2384,22 @@ func (s *Server) touchSandboxBusy(hostID string, at time.Time) {
 	if prev, ok := s.sandboxLastBusy[hostID]; !ok || at.After(prev) {
 		s.sandboxLastBusy[hostID] = at
 	}
+	if s.sandboxActivityVer == nil {
+		s.sandboxActivityVer = make(map[string]uint64)
+	}
+	s.sandboxActivityVer[hostID]++
 	s.sandboxActivityMu.Unlock()
+}
+
+func (s *Server) sandboxActivityVersion(hostID string) uint64 {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return 0
+	}
+	s.sandboxActivityMu.Lock()
+	ver := s.sandboxActivityVer[hostID]
+	s.sandboxActivityMu.Unlock()
+	return ver
 }
 
 func (s *Server) forgetSandboxActivity(hostID string) {
@@ -2701,6 +2720,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 
+		activityVer := s.sandboxActivityVersion(h.ID)
 		lastActive := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
 		if lastActive.IsZero() {
 			s.touchSandboxActivity(h.ID, now)
@@ -2779,6 +2799,9 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		checkedExplicit := explicitAutoStop
 		checkedPrefVer := s.sandboxPrefRaisedVersion()
 		stillIdle := func() bool {
+			if s.sandboxActivityVersion(h.ID) != activityVer {
+				return false
+			}
 			latest := s.sandboxActivityTime(h.ID, h.UpdatedAt, h.CreatedAt)
 			if latest.After(lastActive) || now.Sub(latest) < checkedThreshold {
 				return false
