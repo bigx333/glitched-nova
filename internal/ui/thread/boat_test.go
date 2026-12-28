@@ -162,3 +162,131 @@ func TestBoatChatWakeStatusAndDraft(t *testing.T) {
 		t.Fatalf("expected sleep banner to disappear once awake: %q", tt.Texts())
 	}
 }
+
+type cachedBoatBackend struct {
+	boatBackend
+	localCache      map[string]protocol.MessageListResult
+	hubCache        map[string]protocol.MessageListResult
+	hubCacheCalls   int
+	localCacheReads int
+}
+
+func (b *cachedBoatBackend) LoadCachedMessages(p protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.localCacheReads++
+	res, ok := b.localCache[p.ThreadID]
+	return res, ok
+}
+
+func (b *cachedBoatBackend) FetchHubCachedMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.hubCacheCalls++
+	res, ok := b.hubCache[p.ThreadID]
+	if !ok {
+		return protocol.MessageListResult{Cached: true}, nil
+	}
+	return res, nil
+}
+
+func TestBoatSleepingChatShowsLocalAndHubCachedHistory(t *testing.T) {
+	now := time.Now().UTC()
+	h := protocol.Host{
+		ID: "sbx_boat_cached", Name: "cached-box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "cached-box", SandboxState: "stopped"},
+	}
+
+	// Case A: Client L1 SQLite cache hit renders sleeping VM history immediately
+	// AND revalidates once against the hub replica (picking up turns completed on
+	// another device before sleep) with zero live VM RPCs.
+	beA := &cachedBoatBackend{
+		localCache: map[string]protocol.MessageListResult{
+			"chat-l1": {
+				Messages: []protocol.Message{
+					{ID: "m1", ThreadID: "chat-l1", Role: protocol.RoleUser, Text: "cached local question", CreatedAt: now.Add(-3 * time.Second)},
+					{ID: "m2", ThreadID: "chat-l1", Role: protocol.RoleAssistant, Text: "cached local answer", CreatedAt: now.Add(-2 * time.Second)},
+				},
+				HighSeq: 10,
+				Cached:  true,
+			},
+		},
+		hubCache: map[string]protocol.MessageListResult{
+			"chat-l1": {
+				Messages: []protocol.Message{
+					{ID: "m1", ThreadID: "chat-l1", Role: protocol.RoleUser, Text: "cached local question", CreatedAt: now.Add(-3 * time.Second)},
+					{ID: "m2", ThreadID: "chat-l1", Role: protocol.RoleAssistant, Text: "cached local answer", CreatedAt: now.Add(-2 * time.Second)},
+					{ID: "m3", ThreadID: "chat-l1", Role: protocol.RoleAssistant, Text: "newer hub answer", CreatedAt: now.Add(-time.Second)},
+				},
+				HighSeq: 15,
+				Cached:  true,
+			},
+		},
+	}
+	stA := state.NewAppState(beA)
+	stA.Sound.SetMuted(true)
+	stA.Connection = state.ConnConnected
+	stA.UpsertHost(h)
+	stA.UpsertThread(protocol.Thread{ID: "chat-l1", Title: "Cached Local", HostID: h.ID, Status: protocol.ThreadStatusIdle})
+	stA.Navigate(state.Route{Kind: state.RouteThread, ID: "chat-l1"})
+
+	ttA := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
+		thread.ChatView(stA, "chat-l1")
+	}, 1200, 800)
+	ttA.Frame()
+	ttA.Frame()
+
+	for _, want := range []string{"cached local question", "cached local answer", "newer hub answer", "Sleeping", "Wake machine"} {
+		if !ttA.HasText(want) {
+			t.Fatalf("Case A missing %q in sleeping chat: %q", want, ttA.Texts())
+		}
+	}
+	if beA.localCacheReads != 1 || beA.hubCacheCalls != 1 || beA.listMessagesCalls != 0 {
+		t.Fatalf("Case A expected 1 local read, 1 hub revalidation, 0 live reads; got local=%d hub=%d live=%d", beA.localCacheReads, beA.hubCacheCalls, beA.listMessagesCalls)
+	}
+
+	// Waking the VM triggers a live ListMessages refresh.
+	hAwake := h
+	hAwake.Status, hAwake.Sandbox.SandboxState = protocol.HostStatusOnline, "running"
+	stA.UpsertHost(hAwake)
+	ttA.Frame()
+	if beA.listMessagesCalls != 1 {
+		t.Fatalf("Case A expected 1 live ListMessages after wake, got %d", beA.listMessagesCalls)
+	}
+
+	// Case B: Client L1 miss falls back to hub L2 CacheOnly fetch while sleeping (zero live reads).
+	beB := &cachedBoatBackend{
+		hubCache: map[string]protocol.MessageListResult{
+			"chat-l2": {
+				Messages: []protocol.Message{
+					{ID: "m3", ThreadID: "chat-l2", Role: protocol.RoleUser, Text: "hub cached question", CreatedAt: now.Add(-2 * time.Second)},
+					{ID: "m4", ThreadID: "chat-l2", Role: protocol.RoleAssistant, Text: "hub cached answer", CreatedAt: now.Add(-time.Second)},
+				},
+				Cached: true,
+			},
+		},
+	}
+	stB := state.NewAppState(beB)
+	stB.Sound.SetMuted(true)
+	stB.Connection = state.ConnConnected
+	stB.UpsertHost(h)
+	stB.UpsertThread(protocol.Thread{ID: "chat-l2", Title: "Cached Hub", HostID: h.ID, Status: protocol.ThreadStatusIdle})
+	stB.Navigate(state.Route{Kind: state.RouteThread, ID: "chat-l2"})
+
+	ttB := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
+		thread.ChatView(stB, "chat-l2")
+	}, 1200, 800)
+	ttB.Frame()
+	ttB.Frame()
+
+	for _, want := range []string{"hub cached question", "hub cached answer", "Sleeping", "Wake machine"} {
+		if !ttB.HasText(want) {
+			t.Fatalf("Case B missing %q in sleeping chat: %q", want, ttB.Texts())
+		}
+	}
+	if beB.localCacheReads != 1 || beB.hubCacheCalls != 1 || beB.listMessagesCalls != 0 {
+		t.Fatalf("Case B expected 1 local read, 1 hub cache read, 0 live reads; got local=%d hub=%d live=%d", beB.localCacheReads, beB.hubCacheCalls, beB.listMessagesCalls)
+	}
+}

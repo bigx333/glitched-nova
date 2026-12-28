@@ -893,6 +893,21 @@ func (s *Store) SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams)
 		return protocol.SearchGlobalResult{}, err
 	}
 	res.Threads = thrRes.Threads
+	if remThreads, rerr := s.SearchRemoteThreadsReplica(ctx, q, protocol.ThreadKindThread, limit); rerr == nil && len(remThreads) > 0 {
+		seen := make(map[string]struct{}, len(res.Threads))
+		for _, th := range res.Threads {
+			seen[th.ID] = struct{}{}
+		}
+		for _, th := range remThreads {
+			if _, dup := seen[th.ID]; dup {
+				continue
+			}
+			res.Threads = append(res.Threads, th)
+			if len(res.Threads) >= limit {
+				break
+			}
+		}
+	}
 
 	capRes, err := s.ListThreads(ctx, protocol.ThreadListParams{
 		Kind:  protocol.ThreadKindCaptain,
@@ -903,6 +918,21 @@ func (s *Store) SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams)
 		return protocol.SearchGlobalResult{}, err
 	}
 	res.Captains = capRes.Threads
+	if remCaps, rerr := s.SearchRemoteThreadsReplica(ctx, q, protocol.ThreadKindCaptain, limit); rerr == nil && len(remCaps) > 0 {
+		seen := make(map[string]struct{}, len(res.Captains))
+		for _, th := range res.Captains {
+			seen[th.ID] = struct{}{}
+		}
+		for _, th := range remCaps {
+			if _, dup := seen[th.ID]; dup {
+				continue
+			}
+			res.Captains = append(res.Captains, th)
+			if len(res.Captains) >= limit {
+				break
+			}
+		}
+	}
 
 	issRes, err := s.ListIssues(ctx, protocol.IssueListParams{Query: q})
 	if err != nil {

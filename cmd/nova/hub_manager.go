@@ -109,8 +109,14 @@ func newHubManager(opts hubManagerOptions) *HubManager {
 	if httpCli == nil {
 		httpCli = &http.Client{Timeout: 15 * time.Second}
 	}
-	if opts.Backend != nil && strings.TrimSpace(opts.Paths.DataDir) != "" && opts.Backend.ProviderCachePath() == "" {
-		opts.Backend.SetProviderCachePath(filepath.Join(strings.TrimSpace(opts.Paths.DataDir), client.ClientModelsCacheFileName))
+	if opts.Backend != nil && strings.TrimSpace(opts.Paths.DataDir) != "" {
+		dir := strings.TrimSpace(opts.Paths.DataDir)
+		if opts.Backend.ProviderCachePath() == "" {
+			opts.Backend.SetProviderCachePath(filepath.Join(dir, client.ClientModelsCacheFileName))
+		}
+		if opts.Backend.ClientCachePath() == "" {
+			opts.Backend.SetClientCachePath(filepath.Join(dir, client.ClientCacheFileName))
+		}
 	}
 	return &HubManager{
 		store:                  store,
@@ -166,14 +172,22 @@ func (m *HubManager) LoadInitialProfiles() {
 		}
 	}
 	cacheKey := hubCacheKey(activeID, activeAddr)
+	var (
+		cachedWS    client.ClientWorkspaceCache
+		hasCachedWS bool
+	)
 	if m.backend != nil {
 		m.backend.SetActiveHubKey(cacheKey)
+		cachedWS, hasCachedWS = m.backend.LoadCachedWorkspace(cacheKey)
 	}
 	cachedProviders, hasCachedProviders := client.LoadProviderCache(m.providerCachePath(), cacheKey)
 	m.dispatchUI(func() {
 		m.state.ApplyHubProfiles(list, activeID)
 		if hasCachedProviders {
 			m.state.SetProviders(cachedProviders)
+		}
+		if hasCachedWS {
+			applyCachedWorkspaceOnUI(m.state, cachedWS)
 		}
 	})
 }
@@ -444,8 +458,13 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 	}(), target.ID)
 
 	cacheKey := hubCacheKey(target.ID, target.Address)
+	var (
+		cachedWS    client.ClientWorkspaceCache
+		hasCachedWS bool
+	)
 	if m.backend != nil {
 		m.backend.SetActiveHubKey(cacheKey)
+		cachedWS, hasCachedWS = m.backend.LoadCachedWorkspace(cacheKey)
 	}
 	cachedProviders, hasCachedProviders := client.LoadProviderCache(m.providerCachePath(), cacheKey)
 
@@ -458,6 +477,9 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 			m.state.ApplyHubProfiles(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
 				m.state.SetProviders(cachedProviders)
+			}
+			if hasCachedWS && (resetState || prevActiveID != activeID || len(m.state.Threads) == 0) {
+				applyCachedWorkspaceOnUI(m.state, cachedWS)
 			}
 		})
 	}
@@ -811,6 +833,11 @@ func (m *HubManager) RemoveHub(ctx context.Context, hubID string) error {
 	if err := client.RemoveProviderCache(filepath.Join(m.paths.DataDir, client.ClientModelsCacheFileName), hubID); err != nil {
 		log.Printf("nova: %v", err)
 	}
+	if m.backend != nil {
+		m.backend.RemoveHubCache(hubID)
+	} else if err := client.RemoveClientCacheForHub(filepath.Join(m.paths.DataDir, client.ClientCacheFileName), hubID); err != nil {
+		log.Printf("nova: %v", err)
+	}
 
 	if wasShown {
 		return m.switchHubLocked(ctx, client.LocalHubID)
@@ -992,6 +1019,9 @@ func (m *HubManager) Close(stopLocalDaemon bool) {
 	}
 	m.opMu.Lock()
 	m.stopActiveConnectionLocked()
+	if m.backend != nil {
+		m.backend.CloseClientCache()
+	}
 	m.connMu.Lock()
 	mgr := m.daemonMgr
 	m.connMu.Unlock()

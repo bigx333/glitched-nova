@@ -2217,6 +2217,44 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 
 	var res protocol.MessageListResult
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		// Read globalMaxSeq BEFORE querying messages/turn items/requests/queue so
+		// HighSeq is always a safe lower bound on the payload returned. A concurrent
+		// turn commit cannot tag an older payload with the newer turn's HighSeq.
+		// (Read-only connections forbid BEGIN under plugins/sqlite's authorizer.)
+		var globalMaxSeq int64
+		if seqRows, err := reader.Query(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`); err == nil && len(seqRows.Values) > 0 {
+			globalMaxSeq = asInt64(seqRows.Values[0][0])
+		}
+
+		// Incremental sync fast-path: if the caller already has a snapshot at
+		// SinceSeq, the DB hasn't been reset, the thread is not actively running,
+		// and no thread-scoped event occurred after SinceSeq, return Unchanged.
+		if p.SinceSeq > 0 && p.BeforeID == "" && globalMaxSeq > 0 && p.SinceSeq <= globalMaxSeq {
+			thRows, thErr := reader.Query(ctx, `SELECT status, COALESCE(active_run_id, '') FROM threads WHERE id = ?`, p.ThreadID)
+			if thErr == nil && len(thRows.Values) > 0 {
+				status := asString(thRows.Values[0][0])
+				activeRun := strings.TrimSpace(asString(thRows.Values[0][1]))
+				if status != string(protocol.ThreadStatusWorking) && activeRun == "" {
+					evRows, evErr := reader.Query(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread_id = ?`, p.ThreadID)
+					if evErr == nil && len(evRows.Values) > 0 {
+						threadMaxSeq := asInt64(evRows.Values[0][0])
+						if threadMaxSeq > 0 && threadMaxSeq <= p.SinceSeq {
+							hasMore := false
+							if moreRows, merr := reader.Query(ctx, `SELECT 1 FROM messages WHERE thread_id = ? AND is_active = 1 LIMIT 1 OFFSET ?`, p.ThreadID, limit); merr == nil && len(moreRows.Values) > 0 {
+								hasMore = true
+							}
+							res = protocol.MessageListResult{
+								HasMore:   hasMore,
+								HighSeq:   globalMaxSeq,
+								Unchanged: true,
+							}
+							return nil
+						}
+					}
+				}
+			}
+		}
+
 		var beforeCreated, beforeRow int64
 		hasBefore := false
 		if p.BeforeID != "" {
@@ -2288,12 +2326,6 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		}
 		attachReplyActions(messages, replyActions)
 
-		var highSeq int64
-		seqRows, err := reader.Query(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`)
-		if err == nil && len(seqRows.Values) > 0 {
-			highSeq = asInt64(seqRows.Values[0][0])
-		}
-
 		res = protocol.MessageListResult{
 			Messages:     messages,
 			TurnItems:    turnItems,
@@ -2301,7 +2333,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			Queue:        queue,
 			ReplyActions: replyActions,
 			HasMore:      hasMore,
-			HighSeq:      highSeq,
+			HighSeq:      globalMaxSeq,
 		}
 		return nil
 	})

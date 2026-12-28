@@ -827,9 +827,11 @@ type ThreadPromptSuggestionResult struct {
 // --- message.* ---
 
 type MessageListParams struct {
-	ThreadID string `json:"threadId"`
-	BeforeID string `json:"beforeId,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	ThreadID  string `json:"threadId"`
+	BeforeID  string `json:"beforeId,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	CacheOnly bool   `json:"cacheOnly,omitempty"`
+	SinceSeq  int64  `json:"sinceSeq,omitempty"`
 }
 
 type MessageListResult struct {
@@ -842,6 +844,8 @@ type MessageListResult struct {
 	ReplyActions []ReplyAction `json:"replyActions,omitempty"`
 	HasMore      bool          `json:"hasMore"`
 	HighSeq      int64         `json:"highSeq"`
+	Cached       bool          `json:"cached,omitempty"`
+	Unchanged    bool          `json:"unchanged,omitempty"`
 }
 
 type MessageSendParams struct {

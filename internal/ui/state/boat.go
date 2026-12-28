@@ -139,7 +139,7 @@ func boatStatus(vm string, h *protocol.Host) BoatStatus {
 	case vm == "stopping":
 		return BoatStatus{Label: "Going to sleep", Detail: "Sending a message will wake this machine after it finishes archiving.", Tone: theme.ToneWarning, DeferReads: true}
 	case sleeping:
-		return BoatStatus{Label: "Sleeping", Detail: "Send a message to wake this machine, or choose Wake to load the conversation first.", Tone: theme.ToneNeutral, CanWake: true, DeferReads: true}
+		return BoatStatus{Label: "Sleeping", Detail: "Send a message to wake this machine, or choose Wake to reconnect.", Tone: theme.ToneNeutral, CanWake: true, DeferReads: true}
 	case conn == protocol.HostStatusConnecting || conn == protocol.HostStatusProvisioning:
 		return BoatStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
 	case conn == protocol.HostStatusOffline && vm == "running":

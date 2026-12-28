@@ -1,0 +1,702 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/protocol"
+)
+
+const (
+	// ClientCacheFileName is the filename for the client-side SQLite cache
+	// stored under the client data directory (mobile and remote desktop hubs).
+	// It caches per-hub workspace snapshots and normalized thread histories
+	// locally for instant Frame-1 startup, incremental sync, and offline reading.
+	ClientCacheFileName = "client-cache.sqlite"
+
+	clientWorkspaceCacheVersion = 1
+	maxClientCachedMessages     = 2000
+)
+
+// ShouldUseClientCache reports whether hubKey should use the client-side SQLite
+// cache. Mobile hubs and remote VPS hubs return true; the local Mac hub ("local"
+// or empty) returns false because local novad already reads directly from local
+// nova.sqlite on 127.0.0.1.
+func ShouldUseClientCache(hubKey string) bool {
+	k := strings.TrimSpace(hubKey)
+	return k != "" && !strings.EqualFold(k, LocalHubID)
+}
+
+// IsTransportOrUnavailableError reports whether err is a transport, timeout, or
+// peer-unavailability error eligible for serving cached/replicated history.
+// Canceled requests, malformed JSON decode errors, and semantic RPC errors
+// (not_found, forbidden, unsupported, etc.) return false so they propagate.
+func IsTransportOrUnavailableError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Code == protocol.ErrCodeUnavailable || rpcErr.Code == protocol.ErrCodeTimeout
+	}
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrNotConnected) ||
+		errors.Is(err, ErrClientClosed) ||
+		errors.Is(err, ErrConnectionLost) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+// ClientWorkspaceCache holds the lightweight per-hub workspace snapshot cached
+// on the client device (mobile or desktop connected to a remote hub) so Frame 1
+// renders projects, threads, hosts, and sandboxes immediately before network
+// hydration completes.
+type ClientWorkspaceCache struct {
+	Version          int                            `json:"version"`
+	UpdatedAt        time.Time                      `json:"updatedAt"`
+	Projects         []protocol.Project             `json:"projects,omitempty"`
+	Worktrees        []protocol.Worktree            `json:"worktrees,omitempty"`
+	Threads          []protocol.Thread              `json:"threads,omitempty"`
+	Subagents        []protocol.Thread              `json:"subagents,omitempty"`
+	Folders          []protocol.Folder              `json:"folders,omitempty"`
+	Tags             []protocol.Tag                 `json:"tags,omitempty"`
+	Captains         []protocol.Thread              `json:"captains,omitempty"`
+	Hosts            []protocol.Host                `json:"hosts,omitempty"`
+	Sandboxes        []protocol.SandboxInstance     `json:"sandboxes,omitempty"`
+	SandboxProviders []protocol.SandboxProviderInfo `json:"sandboxProviders,omitempty"`
+}
+
+// ClientCache is a lightweight, concurrency-safe normalized SQLite cache local
+// to a desktop or mobile client device (macOS, iOS, Android, Linux, Windows).
+type ClientCache struct {
+	path string
+
+	mu     sync.Mutex
+	db     *sqlite.DB
+	closed bool
+}
+
+// OpenClientCache opens (or creates) the client-side SQLite cache database at path.
+func OpenClientCache(ctx context.Context, path string) (*ClientCache, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("client: cache path is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("client: create cache dir: %w", err)
+	}
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
+	if err != nil {
+		return nil, fmt.Errorf("client: open sqlite cache %s: %w", path, err)
+	}
+	for _, stmt := range []string{
+		`PRAGMA journal_mode = WAL`,
+		`PRAGMA synchronous = NORMAL`,
+		`PRAGMA temp_store = MEMORY`,
+		// Drop any legacy blob table from earlier dev builds.
+		`DROP TABLE IF EXISTS client_thread_history_cache`,
+		`CREATE TABLE IF NOT EXISTS client_workspace_cache (
+			hub_key TEXT PRIMARY KEY,
+			workspace_json TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS client_thread_meta (
+			hub_key TEXT NOT NULL,
+			thread_id TEXT NOT NULL,
+			remote_has_more INTEGER NOT NULL DEFAULT 0,
+			high_seq INTEGER NOT NULL DEFAULT 0,
+			requests_json TEXT NOT NULL DEFAULT '[]',
+			queue_json TEXT NOT NULL DEFAULT '[]',
+			reply_actions_json TEXT NOT NULL DEFAULT '[]',
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (hub_key, thread_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_client_thread_meta_hub ON client_thread_meta(hub_key, updated_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS client_messages (
+			hub_key TEXT NOT NULL,
+			thread_id TEXT NOT NULL,
+			id TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			payload_json TEXT NOT NULL,
+			PRIMARY KEY (hub_key, thread_id, id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_client_messages_order ON client_messages(hub_key, thread_id, created_at DESC, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS client_turn_items (
+			hub_key TEXT NOT NULL,
+			thread_id TEXT NOT NULL,
+			id TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			payload_json TEXT NOT NULL,
+			PRIMARY KEY (hub_key, thread_id, id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_client_turn_items_order ON client_turn_items(hub_key, thread_id, created_at ASC, id ASC)`,
+	} {
+		if _, err := db.Execute(ctx, stmt); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("client: init sqlite cache schema: %w", err)
+		}
+	}
+	_ = os.Chmod(path, 0o600)
+	return &ClientCache{path: path, db: db}, nil
+}
+
+// Path returns the filesystem path of the client SQLite cache database.
+func (c *ClientCache) Path() string {
+	if c == nil {
+		return ""
+	}
+	return c.path
+}
+
+// Close closes the underlying SQLite connection.
+func (c *ClientCache) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.db == nil {
+		c.closed = true
+		return nil
+	}
+	c.closed = true
+	err := c.db.Close()
+	c.db = nil
+	return err
+}
+
+func (c *ClientCache) getDB() *sqlite.DB {
+	if c == nil || c.closed {
+		return nil
+	}
+	return c.db
+}
+
+// LoadWorkspace reads the cached workspace snapshot for hubKey.
+func (c *ClientCache) LoadWorkspace(ctx context.Context, hubKey string) (ClientWorkspaceCache, bool) {
+	if c == nil || !ShouldUseClientCache(hubKey) {
+		return ClientWorkspaceCache{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return ClientWorkspaceCache{}, false
+	}
+
+	key := normalizeProviderCacheHubKey(hubKey)
+	rows, err := db.Query(ctx, `SELECT workspace_json FROM client_workspace_cache WHERE hub_key = ?`, key)
+	if err != nil || len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return ClientWorkspaceCache{}, false
+	}
+	raw := clientCacheString(rows.Values[0][0])
+	if strings.TrimSpace(raw) == "" {
+		return ClientWorkspaceCache{}, false
+	}
+	var snap ClientWorkspaceCache
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return ClientWorkspaceCache{}, false
+	}
+	if snap.Version != clientWorkspaceCacheVersion {
+		return ClientWorkspaceCache{}, false
+	}
+	return snap, true
+}
+
+// SaveWorkspace upserts the cached workspace snapshot for hubKey.
+func (c *ClientCache) SaveWorkspace(ctx context.Context, hubKey string, snap ClientWorkspaceCache) error {
+	return c.UpdateWorkspace(ctx, hubKey, func(cur *ClientWorkspaceCache) {
+		*cur = snap
+	})
+}
+
+// UpdateWorkspace atomically loads, mutates, and saves the cached workspace
+// snapshot for hubKey under the cache mutex so concurrent Hydrate and CDC
+// refreshes cannot clobber each other's domains.
+func (c *ClientCache) UpdateWorkspace(ctx context.Context, hubKey string, mutate func(*ClientWorkspaceCache)) error {
+	if c == nil || mutate == nil || !ShouldUseClientCache(hubKey) {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return nil
+	}
+
+	key := normalizeProviderCacheHubKey(hubKey)
+	var snap ClientWorkspaceCache
+	rows, err := db.Query(ctx, `SELECT workspace_json FROM client_workspace_cache WHERE hub_key = ?`, key)
+	if err == nil && len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		raw := clientCacheString(rows.Values[0][0])
+		var existing ClientWorkspaceCache
+		if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &existing) == nil && existing.Version == clientWorkspaceCacheVersion {
+			snap = existing
+		}
+	}
+
+	mutate(&snap)
+
+	now := time.Now().UTC()
+	snap.Version = clientWorkspaceCacheVersion
+	snap.UpdatedAt = now
+	out, err := json.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("client: marshal workspace cache: %w", err)
+	}
+	_, err = db.Execute(ctx, `INSERT INTO client_workspace_cache (hub_key, workspace_json, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(hub_key) DO UPDATE SET
+			workspace_json = excluded.workspace_json,
+			updated_at = excluded.updated_at`,
+		key, string(out), now.UnixMilli(),
+	)
+	return err
+}
+
+// ThreadHighSeq returns the last synced HighSeq stored for (hubKey, threadID),
+// or 0 if no cached history exists.
+func (c *ClientCache) ThreadHighSeq(ctx context.Context, hubKey, threadID string) int64 {
+	if c == nil || !ShouldUseClientCache(hubKey) {
+		return 0
+	}
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return 0
+	}
+	rows, err := db.Query(ctx, `SELECT high_seq FROM client_thread_meta WHERE hub_key = ? AND thread_id = ?`,
+		normalizeProviderCacheHubKey(hubKey), threadID)
+	if err != nil || len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0
+	}
+	return clientCacheInt64(rows.Values[0][0])
+}
+
+// LoadThreadHistory reads a cached thread's history for hubKey using indexed
+// SQLite pagination (BeforeID / Limit). Returns (zero, false) on cache miss.
+func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	if c == nil || !ShouldUseClientCache(hubKey) {
+		return protocol.MessageListResult{}, false
+	}
+	threadID := strings.TrimSpace(p.ThreadID)
+	if threadID == "" {
+		return protocol.MessageListResult{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return protocol.MessageListResult{}, false
+	}
+
+	key := normalizeProviderCacheHubKey(hubKey)
+	metaRows, err := db.Query(ctx, `SELECT high_seq, remote_has_more, requests_json, queue_json, reply_actions_json
+		FROM client_thread_meta WHERE hub_key = ? AND thread_id = ?`, key, threadID)
+	if err != nil || len(metaRows.Values) == 0 || len(metaRows.Values[0]) < 5 {
+		return protocol.MessageListResult{}, false
+	}
+	mr := metaRows.Values[0]
+	highSeq := clientCacheInt64(mr[0])
+	remoteHasMore := clientCacheInt64(mr[1]) != 0
+
+	var (
+		beforeCreated int64
+		hasBefore     bool
+	)
+	if p.BeforeID != "" {
+		bRows, berr := db.Query(ctx, `SELECT created_at FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`,
+			key, threadID, p.BeforeID)
+		if berr != nil {
+			return protocol.MessageListResult{}, false
+		}
+		if len(bRows.Values) > 0 {
+			beforeCreated = clientCacheInt64(bRows.Values[0][0])
+			hasBefore = true
+		} else {
+			return protocol.MessageListResult{Messages: []protocol.Message{}, HighSeq: highSeq, Cached: true}, true
+		}
+	}
+
+	var msgRows sqlite.Rows
+	if hasBefore {
+		msgRows, err = db.Query(ctx, `SELECT payload_json FROM client_messages
+			WHERE hub_key = ? AND thread_id = ? AND (created_at < ? OR (created_at = ? AND id < ?))
+			ORDER BY created_at DESC, id DESC LIMIT ?`, key, threadID, beforeCreated, beforeCreated, p.BeforeID, limit+1)
+	} else {
+		msgRows, err = db.Query(ctx, `SELECT payload_json FROM client_messages
+			WHERE hub_key = ? AND thread_id = ?
+			ORDER BY created_at DESC, id DESC LIMIT ?`, key, threadID, limit+1)
+	}
+	if err != nil {
+		return protocol.MessageListResult{}, false
+	}
+
+	hasMore := len(msgRows.Values) > limit || remoteHasMore
+	rawMsgs := msgRows.Values
+	if len(rawMsgs) > limit {
+		rawMsgs = rawMsgs[:limit]
+	}
+	messages := make([]protocol.Message, 0, len(rawMsgs))
+	for i := len(rawMsgs) - 1; i >= 0; i-- {
+		var m protocol.Message
+		if jerr := json.Unmarshal([]byte(clientCacheString(rawMsgs[i][0])), &m); jerr == nil {
+			messages = append(messages, m)
+		}
+	}
+
+	itemRows, err := db.Query(ctx, `SELECT payload_json FROM client_turn_items
+		WHERE hub_key = ? AND thread_id = ? ORDER BY created_at ASC, id ASC`, key, threadID)
+	if err != nil {
+		return protocol.MessageListResult{}, false
+	}
+	turnItems := make([]protocol.TurnItem, 0, len(itemRows.Values))
+	for _, ir := range itemRows.Values {
+		var item protocol.TurnItem
+		if jerr := json.Unmarshal([]byte(clientCacheString(ir[0])), &item); jerr == nil {
+			turnItems = append(turnItems, item)
+		}
+	}
+
+	var (
+		requests     []protocol.RuntimeRequest
+		queue        []protocol.QueuedMessage
+		replyActions []protocol.ReplyAction
+	)
+	_ = json.Unmarshal([]byte(clientCacheString(mr[2])), &requests)
+	_ = json.Unmarshal([]byte(clientCacheString(mr[3])), &queue)
+	_ = json.Unmarshal([]byte(clientCacheString(mr[4])), &replyActions)
+
+	return protocol.MessageListResult{
+		Messages:     messages,
+		TurnItems:    turnItems,
+		Requests:     requests,
+		Queue:        queue,
+		ReplyActions: replyActions,
+		HasMore:      hasMore,
+		HighSeq:      highSeq,
+		Cached:       true,
+	}, true
+}
+
+// SaveThreadHistory upserts a thread's messages and turn items into the client's
+// normalized SQLite tables in a single atomic transaction. When res.Unchanged is
+// true, only high_seq and updated_at are touched.
+func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p protocol.MessageListParams, res protocol.MessageListResult) error {
+	if c == nil || !ShouldUseClientCache(hubKey) {
+		return nil
+	}
+	threadID := strings.TrimSpace(p.ThreadID)
+	if threadID == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return nil
+	}
+
+	key := normalizeProviderCacheHubKey(hubKey)
+	now := time.Now().UTC().UnixMilli()
+
+	if res.Unchanged {
+		if p.SinceSeq <= 0 {
+			return nil
+		}
+		_, err := db.Execute(ctx, `UPDATE client_thread_meta
+			SET high_seq = CASE WHEN ? > high_seq THEN ? ELSE high_seq END,
+			    updated_at = ?
+			WHERE hub_key = ? AND thread_id = ? AND high_seq = ?`,
+			res.HighSeq, res.HighSeq, now, key, threadID, p.SinceSeq,
+		)
+		return err
+	}
+
+	requests := res.Requests
+	if requests == nil {
+		requests = []protocol.RuntimeRequest{}
+	}
+	queue := res.Queue
+	if queue == nil {
+		queue = []protocol.QueuedMessage{}
+	}
+	replyActions := res.ReplyActions
+	if replyActions == nil {
+		replyActions = []protocol.ReplyAction{}
+	}
+	reqsJSON, err := json.Marshal(requests)
+	if err != nil {
+		return fmt.Errorf("client: marshal cached requests: %w", err)
+	}
+	queueJSON, err := json.Marshal(queue)
+	if err != nil {
+		return fmt.Errorf("client: marshal cached queue: %w", err)
+	}
+	actionsJSON, err := json.Marshal(replyActions)
+	if err != nil {
+		return fmt.Errorf("client: marshal cached reply actions: %w", err)
+	}
+
+	hasMoreInt := 0
+	if res.HasMore {
+		hasMoreInt = 1
+	}
+
+	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+6)
+
+	if p.BeforeID == "" {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO client_thread_meta
+				(hub_key, thread_id, remote_has_more, high_seq, requests_json, queue_json, reply_actions_json, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(hub_key, thread_id) DO UPDATE SET
+					remote_has_more = CASE WHEN excluded.remote_has_more = 0 THEN 0 ELSE client_thread_meta.remote_has_more END,
+					high_seq = CASE WHEN excluded.high_seq > 0 THEN excluded.high_seq ELSE client_thread_meta.high_seq END,
+					requests_json = excluded.requests_json,
+					queue_json = excluded.queue_json,
+					reply_actions_json = excluded.reply_actions_json,
+					updated_at = excluded.updated_at`,
+			Args: []any{key, threadID, hasMoreInt, res.HighSeq, string(reqsJSON), string(queueJSON), string(actionsJSON), now},
+		})
+	} else {
+		// Older-page load: NEVER advance the latest-page high_seq, because newer
+		// replies may have arrived since the latest page was cached.
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO client_thread_meta
+				(hub_key, thread_id, remote_has_more, high_seq, updated_at)
+				VALUES (?, ?, ?, 0, ?)
+				ON CONFLICT(hub_key, thread_id) DO UPDATE SET
+					remote_has_more = excluded.remote_has_more,
+					updated_at = excluded.updated_at`,
+			Args: []any{key, threadID, hasMoreInt, now},
+		})
+	}
+
+	if p.BeforeID == "" && !res.HasMore {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ?`,
+			Args: []any{key, threadID},
+		})
+	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
+		oldest := oldestClientMessageTime(res.Messages)
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at >= ?`,
+			Args: []any{key, threadID, oldest.UTC().UnixMilli()},
+		})
+	}
+
+	for _, m := range res.Messages {
+		if strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		payload, merr := json.Marshal(m)
+		if merr != nil {
+			return fmt.Errorf("client: marshal cached message %s: %w", m.ID, merr)
+		}
+		createdAt := m.CreatedAt.UTC().UnixMilli()
+		updatedAt := m.UpdatedAt.UTC().UnixMilli()
+		if m.UpdatedAt.IsZero() {
+			updatedAt = createdAt
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO client_messages (hub_key, thread_id, id, created_at, updated_at, payload_json)
+				VALUES (?, ?, ?, ?, ?, ?)
+				ON CONFLICT(hub_key, thread_id, id) DO UPDATE SET
+					created_at = excluded.created_at,
+					updated_at = excluded.updated_at,
+					payload_json = excluded.payload_json`,
+			Args: []any{key, threadID, m.ID, createdAt, updatedAt, string(payload)},
+		})
+	}
+
+	stmts = append(stmts, sqlite.Statement{
+		SQL: `DELETE FROM client_messages
+			WHERE hub_key = ? AND thread_id = ? AND id NOT IN (
+				SELECT id FROM client_messages
+				WHERE hub_key = ? AND thread_id = ?
+				ORDER BY created_at DESC, id DESC
+				LIMIT ?
+			)`,
+		Args: []any{key, threadID, key, threadID, maxClientCachedMessages},
+	})
+
+	if p.BeforeID == "" || len(res.TurnItems) > 0 {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`,
+			Args: []any{key, threadID},
+		})
+		for _, item := range res.TurnItems {
+			if strings.TrimSpace(item.ID) == "" {
+				continue
+			}
+			payload, ierr := json.Marshal(item)
+			if ierr != nil {
+				return fmt.Errorf("client: marshal cached turn item %s: %w", item.ID, ierr)
+			}
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `INSERT INTO client_turn_items (hub_key, thread_id, id, created_at, payload_json)
+					VALUES (?, ?, ?, ?, ?)
+					ON CONFLICT(hub_key, thread_id, id) DO UPDATE SET
+						created_at = excluded.created_at,
+						payload_json = excluded.payload_json`,
+				Args: []any{key, threadID, item.ID, item.CreatedAt.UTC().UnixMilli(), string(payload)},
+			})
+		}
+	}
+
+	_, err = db.Transaction(ctx, stmts)
+	return err
+}
+
+// DeleteThreadHistory removes a single thread's cached rows for hubKey.
+func (c *ClientCache) DeleteThreadHistory(ctx context.Context, hubKey, threadID string) error {
+	if c == nil || !ShouldUseClientCache(hubKey) {
+		return nil
+	}
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return nil
+	}
+	key := normalizeProviderCacheHubKey(hubKey)
+	_, err := db.Transaction(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ?`, Args: []any{key, threadID}},
+		{SQL: `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`, Args: []any{key, threadID}},
+		{SQL: `DELETE FROM client_thread_meta WHERE hub_key = ? AND thread_id = ?`, Args: []any{key, threadID}},
+	})
+	return err
+}
+
+// RemoveHub deletes all cached workspace and thread history rows for hubKey.
+func (c *ClientCache) RemoveHub(ctx context.Context, hubKey string) error {
+	if c == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	db := c.getDB()
+	if db == nil {
+		return nil
+	}
+	key := normalizeProviderCacheHubKey(hubKey)
+	_, err := db.Transaction(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM client_workspace_cache WHERE hub_key = ?`, Args: []any{key}},
+		{SQL: `DELETE FROM client_messages WHERE hub_key = ?`, Args: []any{key}},
+		{SQL: `DELETE FROM client_turn_items WHERE hub_key = ?`, Args: []any{key}},
+		{SQL: `DELETE FROM client_thread_meta WHERE hub_key = ?`, Args: []any{key}},
+	})
+	return err
+}
+
+// RemoveClientCacheForHub is a one-shot helper (e.g. for CLI `nova hub remove`)
+// that opens the client SQLite cache at path (if it exists), deletes hubKey's
+// cached rows, and closes the database.
+func RemoveClientCacheForHub(path, hubKey string) error {
+	path = strings.TrimSpace(path)
+	if path == "" || !ShouldUseClientCache(hubKey) {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := OpenClientCache(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	return c.RemoveHub(ctx, hubKey)
+}
+
+func clientCacheString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []byte:
+		return string(t)
+	default:
+		return ""
+	}
+}
+
+func clientCacheInt64(v any) int64 {
+	switch t := v.(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case float64:
+		return int64(t)
+	default:
+		return 0
+	}
+}
+
+func oldestClientMessageTime(msgs []protocol.Message) time.Time {
+	oldest := msgs[0].CreatedAt
+	for _, m := range msgs[1:] {
+		if m.CreatedAt.Before(oldest) {
+			oldest = m.CreatedAt
+		}
+	}
+	return oldest
+}

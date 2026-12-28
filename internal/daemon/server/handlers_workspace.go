@@ -710,8 +710,20 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
-			p.HostID = ""
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodSearchGlobal, p)
+			rp := p
+			rp.HostID = ""
+			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodSearchGlobal, rp)
+			if perr != nil && shouldFallbackToRemoteHistoryCache(perr) {
+				threads, terr := s.store.SearchRemoteThreadsReplicaForHost(ctx, hostID, p.Query, protocol.ThreadKindThread, p.Limit)
+				captains, cerr := s.store.SearchRemoteThreadsReplicaForHost(ctx, hostID, p.Query, protocol.ThreadKindCaptain, p.Limit)
+				if terr == nil && cerr == nil {
+					return protocol.SearchGlobalResult{
+						Threads:  threads,
+						Captains: captains,
+					}, nil
+				}
+			}
+			return res, perr
 		}
 		return s.store.SearchGlobal(ctx, p)
 	}

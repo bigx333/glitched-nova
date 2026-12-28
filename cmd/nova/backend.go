@@ -33,6 +33,8 @@ type clientBackend struct {
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
 	providerCachePath     string
+	clientCachePath       string
+	clientCache           *client.ClientCache
 	activeHubKey          string
 	// prefsClient is the client whose preferences have been applied to the
 	// UI state. UpdateSettings sends the whole AppPreferences, so it must not
@@ -57,7 +59,10 @@ type clientBackend struct {
 	askAgainAfter time.Duration
 }
 
-var _ state.Backend = (*clientBackend)(nil)
+var (
+	_ state.Backend           = (*clientBackend)(nil)
+	_ state.LocalHistoryCache = (*clientBackend)(nil)
+)
 
 // newClientBackend creates a state.Backend adapter backed by cli (which may be
 // nil during startup and attached later via SetClient).
@@ -196,6 +201,306 @@ func (b *clientBackend) SetActiveHubKey(hubKey string) {
 	b.mu.Lock()
 	b.activeHubKey = strings.TrimSpace(hubKey)
 	b.mu.Unlock()
+}
+
+// SetClientCachePath sets the client-side SQLite cache database path (desktop and mobile).
+func (b *clientBackend) SetClientCachePath(path string) {
+	path = strings.TrimSpace(path)
+	b.mu.Lock()
+	if b.clientCachePath == path {
+		b.mu.Unlock()
+		return
+	}
+	prev := b.clientCache
+	b.clientCache = nil
+	b.clientCachePath = path
+	b.mu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
+}
+
+// ClientCachePath returns the configured client-side SQLite cache database path.
+func (b *clientBackend) ClientCachePath() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.clientCachePath
+}
+
+// CloseClientCache closes the client-side SQLite cache connection cleanly.
+func (b *clientBackend) CloseClientCache() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	prev := b.clientCache
+	b.clientCache = nil
+	b.mu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
+}
+
+func (b *clientBackend) ensureClientCacheForHub(hubKey string) *client.ClientCache {
+	if b == nil || !client.ShouldUseClientCache(hubKey) {
+		return nil
+	}
+	b.mu.RLock()
+	cache := b.clientCache
+	path := b.clientCachePath
+	b.mu.RUnlock()
+	if cache != nil || path == "" {
+		return cache
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.clientCache != nil || b.clientCachePath == "" {
+		return b.clientCache
+	}
+	openCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	opened, err := client.OpenClientCache(openCtx, b.clientCachePath)
+	cancel()
+	if err != nil {
+		return nil
+	}
+	b.clientCache = opened
+	return opened
+}
+
+func (b *clientBackend) activeHubKeySnapshot() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.RLock()
+	hubKey := b.activeHubKey
+	b.mu.RUnlock()
+	return hubKey
+}
+
+func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
+	if b == nil {
+		return nil, "", state.ErrBackendUnavailable
+	}
+	b.mu.RLock()
+	cli := b.client
+	hubKey := b.activeHubKey
+	b.mu.RUnlock()
+	if cli == nil {
+		return nil, hubKey, state.ErrBackendUnavailable
+	}
+	return cli, hubKey, nil
+}
+
+func shouldFallbackToClientHistoryCache(err error) bool {
+	return errors.Is(err, state.ErrBackendUnavailable) || client.IsTransportOrUnavailableError(err)
+}
+
+func (b *clientBackend) cachedThreadHighSeqForHub(hubKey, threadID string) int64 {
+	cache := b.ensureClientCacheForHub(hubKey)
+	if cache == nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return cache.ThreadHighSeq(ctx, hubKey, threadID)
+}
+
+func (b *clientBackend) loadCachedMessagesForHub(hubKey string, p protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	cache := b.ensureClientCacheForHub(hubKey)
+	if cache == nil {
+		return protocol.MessageListResult{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return cache.LoadThreadHistory(ctx, hubKey, p)
+}
+
+func (b *clientBackend) saveCachedMessagesForHub(hubKey string, p protocol.MessageListParams, res protocol.MessageListResult) {
+	cache := b.ensureClientCacheForHub(hubKey)
+	if cache == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = cache.SaveThreadHistory(ctx, hubKey, p, res)
+}
+
+// LoadCachedMessages implements state.LocalHistoryCache, reading a thread's
+// cached history directly from the client's local SQLite database.
+func (b *clientBackend) LoadCachedMessages(p protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	return b.loadCachedMessagesForHub(b.activeHubKeySnapshot(), p)
+}
+
+// SaveCachedMessages persists a thread's message history in the client's local
+// SQLite database for the currently active hub.
+func (b *clientBackend) SaveCachedMessages(p protocol.MessageListParams, res protocol.MessageListResult) {
+	b.saveCachedMessagesForHub(b.activeHubKeySnapshot(), p, res)
+}
+
+// FetchHubCachedMessages implements state.LocalHistoryCache, asking the hub
+// for cached history (CacheOnly: true, zero VM wake) and storing any hit into
+// the client's local SQLite cache under the request's bound hub key.
+func (b *clientBackend) FetchHubCachedMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	cli, hubKey, err := b.readyWithHubKey()
+	if err != nil {
+		return protocol.MessageListResult{}, err
+	}
+	req := p
+	req.CacheOnly = true
+	res, err := cli.MessageList(ctx, req)
+	if err != nil || res == nil {
+		return protocol.MessageListResult{}, err
+	}
+	if res.Unchanged {
+		b.saveCachedMessagesForHub(hubKey, req, *res)
+	} else if len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0 {
+		b.saveCachedMessagesForHub(hubKey, p, *res)
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) deleteCachedThreadForHub(hubKey, threadID string) {
+	cache := b.ensureClientCacheForHub(hubKey)
+	if cache == nil || strings.TrimSpace(threadID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = cache.DeleteThreadHistory(ctx, hubKey, threadID)
+}
+
+// RemoveHubCache deletes all locally cached workspace and thread history rows
+// for hubKey from the client's SQLite cache.
+func (b *clientBackend) RemoveHubCache(hubKey string) {
+	if b == nil || !client.ShouldUseClientCache(hubKey) {
+		return
+	}
+	b.mu.RLock()
+	cache := b.clientCache
+	path := b.clientCachePath
+	b.mu.RUnlock()
+	if cache != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = cache.RemoveHub(ctx, hubKey)
+		cancel()
+		return
+	}
+	if path != "" {
+		_ = client.RemoveClientCacheForHub(path, hubKey)
+	}
+}
+
+// LoadCachedWorkspace reads the cached per-hub workspace snapshot from the
+// client's local SQLite database for synchronous Frame-1 hydration.
+func (b *clientBackend) LoadCachedWorkspace(hubKey string) (client.ClientWorkspaceCache, bool) {
+	if b == nil {
+		return client.ClientWorkspaceCache{}, false
+	}
+	b.mu.RLock()
+	activeKey := b.activeHubKey
+	b.mu.RUnlock()
+	if strings.TrimSpace(hubKey) == "" {
+		hubKey = activeKey
+	}
+	if !client.ShouldUseClientCache(hubKey) {
+		return client.ClientWorkspaceCache{}, false
+	}
+	cache := b.ensureClientCacheForHub(hubKey)
+	if cache == nil {
+		return client.ClientWorkspaceCache{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return cache.LoadWorkspace(ctx, hubKey)
+}
+
+// applyCachedWorkspaceOnUI populates st from a client-cached workspace snapshot
+// synchronously on the UI thread before network hydration completes.
+func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache) {
+	if st == nil {
+		return
+	}
+	if len(ws.Projects) > 0 {
+		st.Projects = ws.Projects
+	}
+	if len(ws.Worktrees) > 0 {
+		st.Worktrees = ws.Worktrees
+	}
+	if len(ws.Subagents) > 0 {
+		st.Subagents = ws.Subagents
+	}
+	if len(ws.Threads) > 0 {
+		st.Threads = ws.Threads
+		st.ThreadsSeq++
+		syncOpenTabTitles(st)
+	}
+	if len(ws.Folders) > 0 {
+		st.Folders = ws.Folders
+	}
+	if len(ws.Tags) > 0 {
+		st.Tags = ws.Tags
+	}
+	if len(ws.Captains) > 0 {
+		st.Captains = ws.Captains
+	}
+	if len(ws.Hosts) > 0 {
+		st.Hosts = ws.Hosts
+	}
+	if len(ws.Sandboxes) > 0 {
+		st.Sandboxes = ws.Sandboxes
+	}
+	if len(ws.SandboxProviders) > 0 {
+		st.SandboxProviders = ws.SandboxProviders
+	}
+	st.Touch(state.DomainData, state.DomainThreads)
+}
+
+func (b *clientBackend) saveWorkspaceCacheForHub(hubKey string, snap hydrateSnapshot) {
+	if b == nil || (!snap.hasProjects && !snap.hasWorktrees && !snap.hasThreads && !snap.hasSubagents && !snap.hasFolders && !snap.hasTags && !snap.hasCaptains && !snap.hasHosts && !snap.hasSandboxes && !snap.hasSandboxProviders) {
+		return
+	}
+	cache := b.ensureClientCacheForHub(hubKey)
+	if cache == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// Atomically load, merge, and save under cache.mu so concurrent Hydrate
+	// and CDC refreshes cannot overwrite each other's workspace domains.
+	_ = cache.UpdateWorkspace(ctx, hubKey, func(ws *client.ClientWorkspaceCache) {
+		if snap.hasProjects {
+			ws.Projects = snap.projects
+		}
+		if snap.hasWorktrees {
+			ws.Worktrees = snap.worktrees
+		}
+		if snap.hasThreads {
+			ws.Threads = snap.threads
+		}
+		if snap.hasSubagents {
+			ws.Subagents = snap.subagents
+		}
+		if snap.hasFolders {
+			ws.Folders = snap.folders
+		}
+		if snap.hasTags {
+			ws.Tags = snap.tags
+		}
+		if snap.hasCaptains {
+			ws.Captains = snap.captains
+		}
+		if snap.hasHosts {
+			ws.Hosts = snap.hosts
+		}
+		if snap.hasSandboxes {
+			ws.Sandboxes = snap.sandboxes
+		}
+		if snap.hasSandboxProviders {
+			ws.SandboxProviders = snap.sandboxProviders
+		}
+	})
 }
 
 // HydrateCachedProviders loads cached providers for hubKey (or the active hub
@@ -384,11 +689,14 @@ func (b *clientBackend) UpdateThread(ctx context.Context, p protocol.ThreadUpdat
 }
 
 func (b *clientBackend) DeleteThread(ctx context.Context, id string) error {
-	cli, err := b.ready()
+	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return err
 	}
 	_, err = cli.ThreadDelete(ctx, id)
+	if err == nil {
+		b.deleteCachedThreadForHub(hubKey, id)
+	}
 	return err
 }
 
@@ -438,13 +746,65 @@ func (b *clientBackend) StopThread(ctx context.Context, p protocol.ThreadStopPar
 }
 
 func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
-	cli, err := b.ready()
+	cli, hubKey, err := b.readyWithHubKey()
+	if p.CacheOnly {
+		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+			return cached, nil
+		}
+		if err != nil {
+			return protocol.MessageListResult{}, err
+		}
+		req := p
+		req.CacheOnly = true
+		res, ferr := cli.MessageList(ctx, req)
+		if ferr != nil || res == nil {
+			return protocol.MessageListResult{}, ferr
+		}
+		if res.Unchanged {
+			b.saveCachedMessagesForHub(hubKey, req, *res)
+		} else if len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0 {
+			b.saveCachedMessagesForHub(hubKey, p, *res)
+		}
+		return *res, nil
+	}
 	if err != nil {
+		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+			return cached, nil
+		}
 		return protocol.MessageListResult{}, err
 	}
-	res, err := cli.MessageList(ctx, p)
+	req := p
+	injectedSinceSeq := false
+	if req.BeforeID == "" && req.SinceSeq == 0 {
+		if seq := b.cachedThreadHighSeqForHub(hubKey, req.ThreadID); seq > 0 {
+			req.SinceSeq = seq
+			injectedSinceSeq = true
+		}
+	}
+	res, err := cli.MessageList(ctx, req)
 	if err != nil || res == nil {
+		if err != nil {
+			var rpcErr *protocol.RPCError
+			if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
+				b.deleteCachedThreadForHub(hubKey, p.ThreadID)
+			}
+			if shouldFallbackToClientHistoryCache(err) {
+				if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+					return cached, nil
+				}
+			}
+		}
 		return protocol.MessageListResult{}, err
+	}
+	b.saveCachedMessagesForHub(hubKey, req, *res)
+	if res.Unchanged && injectedSinceSeq {
+		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+			cached.HasMore = cached.HasMore || res.HasMore
+			cached.HighSeq = res.HighSeq
+			cached.Unchanged = true
+			cached.Cached = false
+			return cached, nil
+		}
 	}
 	return *res, nil
 }
@@ -896,7 +1256,7 @@ var subagentListParams = protocol.ThreadListParams{Kind: protocol.ThreadKindSuba
 var memoryListParams = protocol.MemoryListParams{IncludeForgotten: true}
 
 func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
-	cli, err := b.ready()
+	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return err
 	}
@@ -1263,6 +1623,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	if snap.hasProviders && len(snap.providers) > 0 {
 		b.saveProviderCache(snap.providers)
 	}
+	b.saveWorkspaceCacheForHub(hubKey, snap)
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
@@ -1581,7 +1942,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 			return err
 		}
 
-		cli, err := b.ready()
+		cli, streamHubKey, err := b.readyWithHubKey()
 		if err != nil {
 			if !sleepCtx(ctx, 200*time.Millisecond) {
 				return ctx.Err()
@@ -1670,6 +2031,9 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 			})
 
 			if ev.Type == protocol.RealtimeHint && ev.Hint != nil {
+				if ev.Hint.Table == protocol.TableThreads && ev.Hint.Op == protocol.HintDelete && strings.TrimSpace(ev.Hint.EntityID) != "" {
+					b.deleteCachedThreadForHub(streamHubKey, ev.Hint.EntityID)
+				}
 				refresher.enqueue(*ev.Hint)
 			} else if ev.Type == protocol.RealtimeDelta && ev.Delta != nil {
 				switch ev.Delta.Kind {
@@ -1962,7 +2326,7 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 // refreshTable reads what a hint is about and shows it. It returns what went
 // wrong; the part that did arrive is shown all the same.
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
-	cli, err := r.backend.ready()
+	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
 		return err
 	}
@@ -1987,20 +2351,27 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if got(err) && res != nil {
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.backend.dispatchUI(r.state, func() { r.state.Projects = res.Projects })
 		}
 
 	case protocol.TableWorktrees:
+		var wsSnap hydrateSnapshot
 		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); got(err) && res != nil {
+			wsSnap.worktrees, wsSnap.hasWorktrees = res.Worktrees, true
 			r.backend.dispatchUI(r.state, func() { r.state.Worktrees = res.Worktrees })
 		}
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
+			wsSnap.projects, wsSnap.hasProjects = pres.Projects, true
 			r.backend.dispatchUI(r.state, func() { r.state.Projects = pres.Projects })
 		}
+		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableThreads, protocol.TableRuns:
+		var wsSnap hydrateSnapshot
 		res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
 		if got(err) && res != nil {
+			wsSnap.threads, wsSnap.hasThreads = res.Threads, true
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Threads = res.Threads
 				r.state.ThreadsSeq++
@@ -2010,10 +2381,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
+			wsSnap.subagents, wsSnap.hasSubagents = subs.Threads, true
 			r.backend.dispatchUI(r.state, func() { r.state.Subagents = subs.Threads })
 		}
 		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); got(err) && caps != nil {
+			wsSnap.captains, wsSnap.hasCaptains = caps.Captains, true
 			// Copy what the sweep needs before the list reaches the UI.
 			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			r.backend.dispatchUI(r.state, func() {
@@ -2022,6 +2395,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.backend.syncTray()
 			})
 		}
+		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableLaunches:
 		asked := time.Now()
@@ -2037,8 +2411,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		if tid == "" {
 			return nil
 		}
-		res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: tid, Limit: 200})
+		params := protocol.MessageListParams{ThreadID: tid, Limit: 200}
+		res, err := cli.MessageList(ctx, params)
 		if got(err) && res != nil {
+			r.backend.saveCachedMessagesForHub(hubKey, params, *res)
 			r.backend.dispatchUI(r.state, func() {
 				r.state.ApplyMessageList(tid, *res)
 			})
@@ -2102,12 +2478,14 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableFolders, protocol.TableFolderItems:
 		res, err := cli.FolderList(ctx)
 		if got(err) && res != nil {
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{folders: res.Folders, hasFolders: true})
 			r.backend.dispatchUI(r.state, func() { r.state.Folders = res.Folders })
 		}
 
 	case protocol.TableTags, protocol.TableThreadTags:
 		res, err := cli.TagList(ctx)
 		if got(err) && res != nil {
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{tags: res.Tags, hasTags: true})
 			r.backend.dispatchUI(r.state, func() { r.state.Tags = res.Tags })
 		}
 
@@ -2213,19 +2591,25 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: res.Hosts, hasHosts: true})
 			r.backend.dispatchUI(r.state, func() { r.state.Hosts = res.Hosts })
 		}
 
 	case protocol.TableSandboxes:
+		var wsSnap hydrateSnapshot
 		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
+			wsSnap.sandboxes, wsSnap.hasSandboxes = res.Sandboxes, true
 			r.backend.dispatchUI(r.state, func() { r.state.Sandboxes = res.Sandboxes })
 		}
 		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
+			wsSnap.sandboxProviders, wsSnap.hasSandboxProviders = pres.Providers, true
 			r.backend.dispatchUI(r.state, func() { r.state.SandboxProviders = pres.Providers })
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
+			wsSnap.hosts, wsSnap.hasHosts = hres.Hosts, true
 			r.backend.dispatchUI(r.state, func() { r.state.Hosts = hres.Hosts })
 		}
+		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 	}
 	return errors.Join(errs...)
 }

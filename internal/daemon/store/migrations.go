@@ -1012,6 +1012,53 @@ var schemaMigrations = []Migration{
 				WHERE id IN (SELECT parent_thread_id FROM subagent_states)`,
 		},
 	},
+	{
+		Version: 16,
+		Name:    "remote_thread_replica",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS remote_threads_replica (
+				thread_id TEXT PRIMARY KEY,
+				host_id TEXT NOT NULL,
+				parent_thread_id TEXT NOT NULL DEFAULT '',
+				captain_id TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL DEFAULT 'thread',
+				title TEXT NOT NULL DEFAULT '',
+				thread_json TEXT NOT NULL DEFAULT '{}',
+				remote_has_more INTEGER NOT NULL DEFAULT 0,
+				high_seq INTEGER NOT NULL DEFAULT 0,
+				history_synced_at INTEGER NOT NULL DEFAULT 0,
+				requests_json TEXT NOT NULL DEFAULT '[]',
+				queue_json TEXT NOT NULL DEFAULT '[]',
+				reply_actions_json TEXT NOT NULL DEFAULT '[]',
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_threads_replica_host ON remote_threads_replica(host_id, updated_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_threads_replica_parent ON remote_threads_replica(parent_thread_id, updated_at DESC)`,
+			`CREATE TABLE IF NOT EXISTS remote_messages_replica (
+				thread_id TEXT NOT NULL,
+				id TEXT NOT NULL,
+				host_id TEXT NOT NULL,
+				role TEXT NOT NULL DEFAULT '',
+				text TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				payload_json TEXT NOT NULL,
+				PRIMARY KEY (thread_id, id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_messages_replica_order ON remote_messages_replica(thread_id, created_at DESC, id DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_messages_replica_host ON remote_messages_replica(host_id)`,
+			`CREATE TABLE IF NOT EXISTS remote_turn_items_replica (
+				thread_id TEXT NOT NULL,
+				id TEXT NOT NULL,
+				host_id TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				payload_json TEXT NOT NULL,
+				PRIMARY KEY (thread_id, id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_turn_items_replica_order ON remote_turn_items_replica(thread_id, created_at ASC, id ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_turn_items_replica_host ON remote_turn_items_replica(host_id)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -1132,7 +1132,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
 				s.rememberRemoteThreadInfo(remote.Threads[i], targetHost)
+				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, targetHost, remote.Threads[i])
 			}
+			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
 			return remote, nil
 		}
 		res, err := s.store.ListThreads(ctx, p)
@@ -1160,6 +1162,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					for i := range remote.Threads {
 						remote.Threads[i].HostID = h.ID
 						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
+						_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, remote.Threads[i])
 						if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
 							remote.Total--
 							continue
@@ -1167,6 +1170,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 						seen[remote.Threads[i].ID] = struct{}{}
 						res.Threads = append(res.Threads, remote.Threads[i])
 					}
+					s.scheduleRemoteHistoryWarm(h.ID, remote.Threads)
 					res.Total += remote.Total
 				}
 			}
@@ -1201,6 +1205,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, p, &remote); err != nil {
+				if shouldFallbackToRemoteHistoryCache(err) {
+					if rep, ok, rerr := s.store.GetRemoteThreadReplica(ctx, p.ID); rerr == nil && ok {
+						return rep, nil
+					}
+				}
 				return nil, err
 			}
 			if remote.Subagent != nil {
@@ -1210,6 +1219,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			remote.HostID = hostID
 			s.rememberRemoteThreadInfo(remote, hostID)
+			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote)
 			return remote, nil
 		}
 		th, err := s.store.GetThread(ctx, p.ID)
@@ -2042,11 +2052,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
 			var remote protocol.ThreadChildrenResult
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadChildren, p, &remote); err != nil {
+				if shouldFallbackToRemoteHistoryCache(err) {
+					if children, cerr := s.store.ListRemoteThreadChildrenReplica(ctx, p.ID); cerr == nil {
+						if _, ok, rerr := s.store.GetRemoteThreadReplica(ctx, p.ID); rerr == nil && (ok || len(children) > 0) {
+							return protocol.ThreadChildrenResult{Children: children}, nil
+						}
+					}
+				}
 				return nil, err
 			}
 			for i := range remote.Children {
 				remote.Children[i].HostID = hostID
 				s.rememberRemoteThreadInfo(remote.Children[i], hostID)
+				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote.Children[i])
 			}
 			return remote, nil
 		}
@@ -2076,7 +2094,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadCompact, p)
+			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadCompact, p)
+			if err == nil {
+				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, p.ThreadID)
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+			}
+			return res, err
 		}
 		if err := s.engine.CompactThread(ctx, req.CommandID, p); err != nil {
 			return nil, err
@@ -2104,7 +2127,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollback, p)
+			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollback, p)
+			if err == nil {
+				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, p.ThreadID)
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+			}
+			return res, err
 		}
 		if err := s.engine.RollbackThread(ctx, req.CommandID, p); err != nil {
 			return nil, err
@@ -2228,13 +2256,43 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		hostID := s.resolveThreadHost(ctx, p.ThreadID)
+		if hostID == "" {
+			if _, gerr := s.store.GetThread(ctx, p.ThreadID); gerr != nil {
+				if cachedHostID, ok, _ := s.store.LookupRemoteThreadHistoryCacheHost(ctx, p.ThreadID); ok {
+					hostID = cachedHostID
+				}
+			}
+		}
+		if hostID != "" {
+			if p.CacheOnly {
+				cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p)
+				if cerr != nil {
+					return nil, cerr
+				}
+				if !ok {
+					return protocol.MessageListResult{Messages: []protocol.Message{}, Cached: true}, nil
+				}
+				return cached, nil
+			}
+			remoteParams := p
+			remoteParams.CacheOnly = false
 			var remote protocol.MessageListResult
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, p, &remote); err != nil {
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
+				if shouldFallbackToRemoteHistoryCache(err) {
+					if cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p); cerr == nil && ok {
+						return cached, nil
+					}
+				}
 				return nil, err
 			}
 			for _, r := range remote.Requests {
 				s.rememberRemoteRequest(r.ID, hostID)
+			}
+			if !remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0 {
+				_ = s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, remoteParams, remote)
+			} else {
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			return remote, nil
 		}

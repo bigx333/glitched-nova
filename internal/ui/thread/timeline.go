@@ -82,10 +82,13 @@ type chatViewState struct {
 	MarkdownDark       bool
 	MarkdownColors     theme.Overrides
 	MarkdownRev        *ui.Signal[int]
-	NotifPreviews      state.PlainPreviewCache
-	HistoryLoaded      bool
-	HistoryLoading     bool
-	HistoryHasMore     *ui.Signal[bool]
+	NotifPreviews       state.PlainPreviewCache
+	HistoryLoaded       bool
+	HistoryLoading      bool
+	CacheHistoryLoaded  bool
+	HubCacheChecked     bool
+	HubCacheLoading     bool
+	HistoryHasMore      *ui.Signal[bool]
 	HistoryError       string
 	HistoryFailed      *ui.Signal[string] // why the messages can't be shown, once Nova gave up
 	HistoryStale       bool               // read them again once the reading under way is done
@@ -311,13 +314,69 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	maybeLoadHistory = func() {
 		if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
 			ts.HistoryLoaded = false
+			ts.HubCacheChecked = false
 			ts.HistoryError = ""
 			ts.HistoryFailures = 0
 			ts.HistoryRetryAfter = time.Time{}
 		}
 		ts.LastConn = st.Connection
-		if threadID == "" || isPending || st.Backend == nil || st.Connection != state.ConnConnected || st.ThreadBoatStatus(threadID).DeferReads ||
-			ts.HistoryLoaded || ts.HistoryLoading || ts.HistoryFailures >= 3 ||
+		if threadID == "" || isPending || st.Backend == nil {
+			return
+		}
+		cache, hasCache := st.Backend.(state.LocalHistoryCache)
+		var localCachedSeq int64
+		if hasCache && !ts.HistoryLoaded && !ts.CacheHistoryLoaded && len(st.ActiveMessages[threadID]) == 0 {
+			ts.CacheHistoryLoaded = true
+			if cached, ok := cache.LoadCachedMessages(protocol.MessageListParams{
+				ThreadID: threadID,
+				Limit:    200,
+			}); ok {
+				localCachedSeq = cached.HighSeq
+				if len(cached.Messages) > 0 || len(cached.TurnItems) > 0 || len(cached.Requests) > 0 || len(cached.Queue) > 0 || len(cached.ReplyActions) > 0 {
+					ts.HistoryHasMore.Set(cached.HasMore)
+					st.ApplyMessageList(threadID, cached)
+				}
+			}
+		}
+		if st.Connection != state.ConnConnected {
+			return
+		}
+		if st.ThreadBoatStatus(threadID).DeferReads {
+			if hasCache && !ts.HistoryLoaded && !ts.HubCacheChecked && !ts.HubCacheLoading {
+				ts.HubCacheLoading = true
+				tid := threadID
+				sinceSeq := localCachedSeq
+				var loaded protocol.MessageListResult
+				runBackend(st, func(ctx context.Context) error {
+					res, err := cache.FetchHubCachedMessages(ctx, protocol.MessageListParams{
+						ThreadID:  tid,
+						Limit:     200,
+						CacheOnly: true,
+						SinceSeq:  sinceSeq,
+					})
+					if err != nil {
+						return err
+					}
+					loaded = res
+					return nil
+				}, func(err error) {
+					ts.HubCacheLoading = false
+					ts.HubCacheChecked = true
+					if err == nil && !ts.HistoryLoaded {
+						if loaded.Unchanged && len(st.ActiveMessages[tid]) > 0 {
+							if loaded.HasMore && len(st.ActiveMessages[tid]) <= 200 {
+								ts.HistoryHasMore.Set(true)
+							}
+						} else if len(loaded.Messages) > 0 || len(loaded.TurnItems) > 0 || len(loaded.Requests) > 0 || len(loaded.Queue) > 0 || len(loaded.ReplyActions) > 0 {
+							ts.HistoryHasMore.Set(loaded.HasMore)
+							st.ApplyMessageList(tid, loaded)
+						}
+					}
+				})
+			}
+			return
+		}
+		if ts.HistoryLoaded || ts.HistoryLoading || ts.HistoryFailures >= 3 ||
 			(!ts.HistoryRetryAfter.IsZero() && time.Now().Before(ts.HistoryRetryAfter)) {
 			return
 		}
@@ -342,11 +401,17 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				ts.HistoryFailures = 0
 				ts.HistoryRetryAfter = time.Time{}
 				ts.HistoryFailed.Set("")
-				if msgs := st.ActiveMessages[tid]; !(loaded.HasMore && len(msgs) > 0 && len(loaded.Messages) > 0 && msgs[0].CreatedAt.Before(loaded.Messages[0].CreatedAt)) {
-					// Else older pages are here already, and know if there's more.
-					ts.HistoryHasMore.Set(loaded.HasMore)
+				if loaded.Unchanged && len(st.ActiveMessages[tid]) > 0 {
+					if loaded.HasMore && len(st.ActiveMessages[tid]) <= 200 {
+						ts.HistoryHasMore.Set(true)
+					}
+				} else {
+					if msgs := st.ActiveMessages[tid]; !(loaded.HasMore && len(msgs) > 0 && len(loaded.Messages) > 0 && msgs[0].CreatedAt.Before(loaded.Messages[0].CreatedAt)) {
+						// Else older pages are here already, and know if there's more.
+						ts.HistoryHasMore.Set(loaded.HasMore)
+					}
+					st.ApplyMessageList(tid, loaded)
 				}
-				st.ApplyMessageList(tid, loaded)
 				hydrateThreadVisualsAsync(st, tid)
 				if ts.HistoryStale {
 					reloadHistory()

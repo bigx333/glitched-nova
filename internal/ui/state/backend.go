@@ -96,6 +96,15 @@ type Backend interface {
 	SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error)
 }
 
+// LocalHistoryCache is an optional client-side interface implemented by desktop
+// and mobile backends to read/write thread history in the client's local SQLite
+// cache without network round-trips, and to fetch hub-cached history for
+// sleeping VMs without waking them.
+type LocalHistoryCache interface {
+	LoadCachedMessages(p protocol.MessageListParams) (protocol.MessageListResult, bool)
+	FetchHubCachedMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error)
+}
+
 // BaseBackend implements Backend with no-op stubs returning ErrBackendUnavailable.
 // Embed BaseBackend in test mocks or partial adapters to override only needed methods.
 type BaseBackend struct{}
