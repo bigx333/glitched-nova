@@ -151,8 +151,9 @@ type wsTicket struct {
 }
 
 type sandboxSleepInFlight struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	err     error
+	stopped bool
 }
 
 // Server is the standalone-and-embeddable Nova local daemon server.
@@ -267,9 +268,14 @@ type Server struct {
 	sandboxSleepMu sync.Mutex
 	sandboxSleeps  map[string]*sandboxSleepInFlight
 
-	sandboxActivityMu   sync.Mutex
-	sandboxLastActivity map[string]time.Time
-	sandboxLastBusy     map[string]time.Time
+	sandboxActivityMu     sync.Mutex
+	sandboxPrefMu         sync.Mutex
+	sandboxLastActivity   map[string]time.Time
+	sandboxLastBusy       map[string]time.Time
+	sandboxLastRenewed    map[string]sandboxRenewal
+	sandboxPrefRaisedAt   time.Time
+	sandboxPrefRaisedVer  uint64
+	beforeIdleStopForTest func(hostID string)
 
 	pairingMu        sync.Mutex
 	pairingExpiresAt *time.Time

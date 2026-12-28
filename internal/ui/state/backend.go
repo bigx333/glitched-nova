@@ -15,6 +15,20 @@ import (
 // ErrBackendUnavailable is returned by BaseBackend stubs when no daemon client is wired.
 var ErrBackendUnavailable = errors.New("backend unavailable")
 
+// PinCall returns a Call function bound to the backend's currently active hub
+// client so multi-step RPC flows cannot drift onto a newly switched hub.
+func PinCall(b Backend) func(context.Context, string, any, any) error {
+	if b == nil {
+		return func(context.Context, string, any, any) error { return ErrBackendUnavailable }
+	}
+	if p, ok := b.(interface {
+		PinCall() func(context.Context, string, any, any) error
+	}); ok {
+		return p.PinCall()
+	}
+	return b.Call
+}
+
 // Backend abstracts local novad RPC calls so UI packages compile and test
 // cleanly against either the real internal/client or an in-memory mock.
 type Backend interface {

@@ -138,6 +138,13 @@ type KeepAliver interface {
 	KeepAlive(ctx context.Context, creds map[string]string, id string, ttlSeconds int) error
 }
 
+// TTLStarter is an optional interface for providers whose start/resume
+// operation accepts an initial idle auto-stop TTL in seconds. ttlApplied
+// reports whether the provider actually accepted ttlSeconds.
+type TTLStarter interface {
+	StartWithTTL(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (inst protocol.SandboxInstance, ttlApplied bool, err error)
+}
+
 // FileUploader is an optional interface for providers supporting direct file upload.
 type FileUploader interface {
 	UploadFile(ctx context.Context, creds map[string]string, id, remotePath string, data []byte) error

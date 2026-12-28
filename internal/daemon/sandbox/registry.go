@@ -415,11 +415,25 @@ func (r *Registry) prepareBaseEnv(
 
 // Start starts or resumes a sandbox.
 func (r *Registry) Start(ctx context.Context, providerID protocol.SandboxProviderID, id string) (protocol.SandboxInstance, error) {
+	inst, _, err := r.StartWithTTL(ctx, providerID, id, 0)
+	return inst, err
+}
+
+// StartWithTTL starts or resumes a sandbox, passing ttlSeconds when the
+// provider implements TTLStarter and ttlSeconds > 0. ttlApplied reports whether
+// the provider accepted ttlSeconds directly.
+func (r *Registry) StartWithTTL(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) (protocol.SandboxInstance, bool, error) {
 	a, creds, err := r.adapterAndCreds(ctx, providerID)
 	if err != nil {
-		return protocol.SandboxInstance{}, err
+		return protocol.SandboxInstance{}, false, err
 	}
-	return a.Start(ctx, creds, id)
+	if ttlSeconds > 0 {
+		if ts, ok := a.(TTLStarter); ok {
+			return ts.StartWithTTL(ctx, creds, id, ttlSeconds)
+		}
+	}
+	inst, err := a.Start(ctx, creds, id)
+	return inst, false, err
 }
 
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.

@@ -26,11 +26,15 @@ func (a *SandboxAction) Timeout() time.Duration {
 }
 
 func (a *SandboxAction) Run(ctx context.Context, backend Backend) error {
+	return a.RunCall(ctx, PinCall(backend))
+}
+
+func (a *SandboxAction) RunCall(ctx context.Context, call func(context.Context, string, any, any) error) error {
 	sb := a.Sandbox
 	p := protocol.SandboxActionParams{ProviderID: sb.ProviderID, SandboxID: sb.ID, HostID: sb.HostID}
 	if a.Start {
 		var updated protocol.SandboxInstance
-		if err := backend.Call(ctx, protocol.MethodSandboxStart, p, &updated); err != nil {
+		if err := call(ctx, protocol.MethodSandboxStart, p, &updated); err != nil {
 			return err
 		}
 		if updated.ID != "" {
@@ -39,14 +43,14 @@ func (a *SandboxAction) Run(ctx context.Context, backend Backend) error {
 			a.Sandbox.State = "running"
 		}
 	} else {
-		if err := backend.Call(ctx, protocol.MethodSandboxStop, p, nil); err != nil {
+		if err := call(ctx, protocol.MethodSandboxStop, p, nil); err != nil {
 			return err
 		}
 		a.Sandbox.State = "stopped"
 	}
 	if sb.ProviderID == protocol.SandboxProviderBoat && sb.HostID != "" {
 		var h protocol.Host
-		if err := backend.Call(ctx, protocol.MethodHostGet, protocol.HostGetParams{ID: sb.HostID}, &h); err == nil && h.ID == sb.HostID && h.Sandbox != nil {
+		if err := call(ctx, protocol.MethodHostGet, protocol.HostGetParams{ID: sb.HostID}, &h); err == nil && h.ID == sb.HostID && h.Sandbox != nil {
 			a.host = h
 			if h.Sandbox.SandboxState != "" {
 				a.Sandbox.State = h.Sandbox.SandboxState

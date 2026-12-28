@@ -1183,6 +1183,32 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 		}
 	}
 
+	// Activity sidebar mode must also show live Boat VM sleep/wake badges on thread rows.
+	st.Sidebar.Mode = state.SidebarModeActivity
+	st.Touch(state.DomainSidebar, state.DomainData)
+	tt.Frame()
+	for _, step := range []struct {
+		vm    string
+		conn  protocol.HostStatus
+		label string
+	}{
+		{"stopped", protocol.HostStatusStopped, "Sleeping"},
+		{"stopping", protocol.HostStatusOffline, "Going to sleep"},
+		{"stopped", protocol.HostStatusConnecting, "Waking"},
+		{"running", protocol.HostStatusOnline, "Awake"},
+	} {
+		st.Hosts[1].Status = step.conn
+		st.Hosts[1].Sandbox.SandboxState = step.vm
+		st.Touch(state.DomainData)
+		tt.Frame()
+		if !tt.HasText(step.label) {
+			t.Fatalf("missing live Boat activity-sidebar status %q: %q", step.label, tt.Texts())
+		}
+	}
+	st.Sidebar.Mode = state.SidebarHybrid
+	st.Touch(state.DomainSidebar)
+	tt.Frame()
+
 	if err := tt.RightClick("Native shell foundation"); err != nil {
 		t.Fatalf("right-click sidebar thread failed: %v", err)
 	}

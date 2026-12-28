@@ -1433,7 +1433,8 @@ type AppPreferences struct {
 
 	// Local Machine
 	KeepAwake              bool   `json:"keepAwake"`
-	DockerAutoSleepMinutes *int   `json:"dockerAutoSleepMinutes,omitempty"`
+	SandboxAutoSleepMinutes *int   `json:"sandboxAutoSleepMinutes,omitempty"`
+	DockerAutoSleepMinutes  *int   `json:"dockerAutoSleepMinutes,omitempty"`
 	// SandboxGitCredentials passes the hub's GitHub login and git identity
 	// into managed sandboxes as process env. On unless set.
 	SandboxGitCredentials *bool  `json:"sandboxGitCredentials,omitempty"`
@@ -1584,31 +1585,51 @@ func (p AppPreferences) MessageDelivery() string {
 	return "auto"
 }
 
-// DefaultDockerAutoSleepMinutes is the default idle timeout (in minutes) before
-// managed Docker sandboxes automatically sleep.
-const DefaultDockerAutoSleepMinutes = 15
+// DefaultSandboxAutoSleepMinutes is the default idle timeout (in minutes)
+// before managed Docker and Boat sandboxes automatically sleep.
+const DefaultSandboxAutoSleepMinutes = 5
 
-// EffectiveDockerAutoSleepMinutes returns the configured idle sleep timeout in
-// minutes for managed Docker sandboxes, defaulting to DefaultDockerAutoSleepMinutes
-// when unset, or 0 when disabled (<= 0).
-func (p AppPreferences) EffectiveDockerAutoSleepMinutes() int {
-	if p.DockerAutoSleepMinutes == nil {
-		return DefaultDockerAutoSleepMinutes
+// DefaultDockerAutoSleepMinutes is a backwards-compatible alias for
+// DefaultSandboxAutoSleepMinutes.
+const DefaultDockerAutoSleepMinutes = DefaultSandboxAutoSleepMinutes
+
+// EffectiveSandboxAutoSleepMinutes returns the configured idle sleep timeout in
+// minutes for managed sandboxes (Docker and Boat), defaulting to
+// DefaultSandboxAutoSleepMinutes when unset, or 0 when disabled (<= 0).
+func (p AppPreferences) EffectiveSandboxAutoSleepMinutes() int {
+	v := p.SandboxAutoSleepMinutes
+	if v == nil {
+		v = p.DockerAutoSleepMinutes
 	}
-	if *p.DockerAutoSleepMinutes <= 0 {
+	if v == nil {
+		return DefaultSandboxAutoSleepMinutes
+	}
+	if *v <= 0 {
 		return 0
 	}
-	return *p.DockerAutoSleepMinutes
+	return *v
 }
 
-// EffectiveDockerAutoSleepIdleMs returns the effective Docker auto-sleep idle
+// EffectiveSandboxAutoSleepIdleMs returns the effective sandbox auto-sleep idle
 // threshold in milliseconds (0 when disabled).
-func (p AppPreferences) EffectiveDockerAutoSleepIdleMs() int64 {
-	mins := p.EffectiveDockerAutoSleepMinutes()
+func (p AppPreferences) EffectiveSandboxAutoSleepIdleMs() int64 {
+	mins := p.EffectiveSandboxAutoSleepMinutes()
 	if mins <= 0 {
 		return 0
 	}
 	return int64(mins) * 60 * 1000
+}
+
+// EffectiveDockerAutoSleepMinutes returns EffectiveSandboxAutoSleepMinutes for
+// legacy callers.
+func (p AppPreferences) EffectiveDockerAutoSleepMinutes() int {
+	return p.EffectiveSandboxAutoSleepMinutes()
+}
+
+// EffectiveDockerAutoSleepIdleMs returns EffectiveSandboxAutoSleepIdleMs for
+// legacy callers.
+func (p AppPreferences) EffectiveDockerAutoSleepIdleMs() int64 {
+	return p.EffectiveSandboxAutoSleepIdleMs()
 }
 
 // UsageBucket aggregates token/cost usage for a day, model, or project.
@@ -1712,7 +1733,8 @@ type HostSandboxMeta struct {
 	Image          string            `json:"image,omitempty"`
 	SnapshotID     string            `json:"snapshotId,omitempty"`
 	DesktopURL     string            `json:"desktopUrl,omitempty"`
-	AutoStopIdleMs int64             `json:"autoStopIdleMs,omitempty"`
+	AutoStopIdleMs       int64             `json:"autoStopIdleMs,omitempty"`
+	AutoStopIdleExplicit bool              `json:"autoStopIdleExplicit,omitempty"`
 	Ephemeral      bool              `json:"ephemeral,omitempty"`
 	CachedThreads  []Thread          `json:"cachedThreads,omitempty"`
 }

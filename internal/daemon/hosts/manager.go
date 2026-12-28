@@ -115,6 +115,7 @@ type Manager struct {
 	mu              sync.RWMutex
 	closed          bool
 	peers           map[string]*peerConn
+	activeRPCs      map[string]int
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
@@ -721,15 +722,23 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	return res, nil
 }
 
+type sandboxWakePolicy uint8
+
+const (
+	wakeAllSandboxes sandboxWakePolicy = iota
+	wakeNonBoatSandboxes
+	wakeNoSandboxes
+)
+
 // Connect establishes a live peer connection to hostID, transparently waking
 // stopped sandbox hosts via SandboxWaker, opening SSH tunnels for ssh hosts,
 // verifying /healthz identity before sending credentials, and starting realtime
 // event fan-in stamped with HostID into EventSink.
 func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, error) {
-	return m.connect(ctx, hostID, true)
+	return m.connect(ctx, hostID, wakeAllSandboxes)
 }
 
-func (m *Manager) connect(ctx context.Context, hostID string, allowBoatWake bool) (protocol.Host, error) {
+func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandboxWakePolicy) (protocol.Host, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -759,8 +768,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, allowBoatWake bool
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
 	}
 	// A stop can finish while a background read waits for this host lock.
-	if !allowBoatWake && BoatNeedsWake(host) {
+	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {
 		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
+	}
+	if wakePolicy == wakeNoSandboxes && isStoppedSandbox(host) {
+		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "sandbox host is stopped", true)
 	}
 	wake := isStoppedSandbox(host) || BoatNeedsWake(host)
 	m.mu.RLock()
@@ -1053,6 +1065,41 @@ func (m *Manager) DisconnectAndRun(ctx context.Context, hostID string, fn func()
 	return fn()
 }
 
+// DisconnectIfIdleAndRun acquires hostID's connect lock, runs check while still
+// connected, atomically checks that no active remote RPCs are in flight and
+// stillIdle holds before detaching the peer, and then runs fn. Returns (false, nil)
+// without disconnecting when check or stillIdle reports the host is no longer idle.
+func (m *Manager) DisconnectIfIdleAndRun(ctx context.Context, hostID string, check func(context.Context) bool, stillIdle func() bool, fn func() error) (bool, error) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || m.IsLocalHost(hostID) {
+		return false, nil
+	}
+	unlock := m.lockHost(hostID)
+	defer unlock()
+
+	if check != nil && !check(ctx) {
+		return false, nil
+	}
+
+	m.mu.Lock()
+	if m.activeRPCs[hostID] > 0 || (stillIdle != nil && !stillIdle()) {
+		m.mu.Unlock()
+		return false, nil
+	}
+	pc := m.peers[hostID]
+	delete(m.peers, hostID)
+	m.mu.Unlock()
+
+	if pc != nil {
+		m.stopPeer(pc)
+	}
+	_ = m.sshTunnels.Disconnect(hostID)
+	m.updatePersistedStatus(ctx, hostID, protocol.HostStatusOffline, "", 0, nil)
+	m.emitHostHint(protocol.HintUpdate, hostID)
+
+	return true, fn()
+}
+
 // WithHostLock acquires hostID's connect lock and invokes fn with a disconnect
 // helper that tears down any active peer while the lock is held. Callers can
 // verify state first, invoke disconnect(), and then persist the final host
@@ -1112,38 +1159,91 @@ func (m *Manager) Close() error {
 // stopped sandboxes or opening SSH tunnels) as needed. Returns (nil, nil) when hostID
 // refers to the local daemon ("" | "local" | LocalHostID).
 func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client, error) {
-	return m.peerClient(ctx, hostID, true)
+	return m.peerClient(ctx, hostID, wakeAllSandboxes)
 }
 
-func (m *Manager) peerClient(ctx context.Context, hostID string, allowBoatWake bool) (*client.Client, error) {
+// NoWakePeerClient returns a connected *client.Client for hostID without ever
+// waking a stopped or sleeping sandbox host.
+func (m *Manager) NoWakePeerClient(ctx context.Context, hostID string) (*client.Client, error) {
+	return m.peerClient(ctx, hostID, wakeNoSandboxes)
+}
+
+func (m *Manager) peerClient(ctx context.Context, hostID string, wakePolicy sandboxWakePolicy) (*client.Client, error) {
+	cli, release, err := m.acquirePeerClient(ctx, hostID, wakePolicy, false)
+	if release != nil {
+		release()
+	}
+	return cli, err
+}
+
+// acquirePeerClient returns a connected peer client for hostID. When trackActive
+// is true, it increments activeRPCs[id] atomically under m.mu while confirming
+// the peer is still attached so DisconnectIfIdleAndRun cannot detach or stop a
+// sandbox while an active RPC is being admitted or executed.
+func (m *Manager) acquirePeerClient(ctx context.Context, hostID string, wakePolicy sandboxWakePolicy, trackActive bool) (*client.Client, func(), error) {
 	if m.IsLocalHost(hostID) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	id := strings.TrimSpace(hostID)
 
-	m.mu.RLock()
+	m.mu.Lock()
 	if m.closed {
-		m.mu.RUnlock()
-		return nil, ErrManagerClosed
+		m.mu.Unlock()
+		return nil, nil, ErrManagerClosed
 	}
 	pc := m.peers[id]
-	m.mu.RUnlock()
-
 	if pc != nil && pc.client != nil && pc.client.State() == client.StateConnected {
-		return pc.client, nil
+		cli := pc.client
+		var release func()
+		if trackActive {
+			if m.activeRPCs == nil {
+				m.activeRPCs = make(map[string]int)
+			}
+			m.activeRPCs[id]++
+			release = func() {
+				m.mu.Lock()
+				if n := m.activeRPCs[id] - 1; n <= 0 {
+					delete(m.activeRPCs, id)
+				} else {
+					m.activeRPCs[id] = n
+				}
+				m.mu.Unlock()
+			}
+		}
+		m.mu.Unlock()
+		return cli, release, nil
+	}
+	m.mu.Unlock()
+
+	if _, err := m.connect(ctx, id, wakePolicy); err != nil {
+		return nil, nil, err
 	}
 
-	if _, err := m.connect(ctx, id, allowBoatWake); err != nil {
-		return nil, err
-	}
-
-	m.mu.RLock()
+	m.mu.Lock()
 	pc = m.peers[id]
-	m.mu.RUnlock()
 	if pc == nil || pc.client == nil {
-		return nil, fmt.Errorf("hosts: peer %s unavailable after connect", id)
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("hosts: peer %s unavailable after connect", id)
 	}
-	return pc.client, nil
+	cli := pc.client
+	var release func()
+	if trackActive {
+		if m.activeRPCs == nil {
+			m.activeRPCs = make(map[string]int)
+		}
+		m.activeRPCs[id]++
+		release = func() {
+			m.mu.Lock()
+			if n := m.activeRPCs[id] - 1; n <= 0 {
+				delete(m.activeRPCs, id)
+			} else {
+				m.activeRPCs[id] = n
+			}
+			m.mu.Unlock()
+		}
+	}
+	m.mu.Unlock()
+	return cli, release, nil
 }
 
 // ConnectedPeerClient returns the currently connected *client.Client for hostID
@@ -1251,29 +1351,64 @@ func IsPassiveRemoteMethod(method string) bool {
 	}
 	switch method {
 	case protocol.MethodThreadList,
+		protocol.MethodThreadGet,
 		protocol.MethodThreadChildren,
 		protocol.MethodArtifactList,
+		protocol.MethodArtifactGet,
 		protocol.MethodCaptainList,
 		protocol.MethodCaptainCrewList,
 		protocol.MethodMessageList,
 		protocol.MethodMessageQueueList,
+		protocol.MethodReplyActionList,
 		protocol.MethodThreadPromptSuggestion,
+		protocol.MethodThreadReadToolOutput,
+		protocol.MethodThreadContextPreview,
+		protocol.MethodVisualList,
+		protocol.MethodVisualGet,
 		protocol.MethodGitBranches,
 		protocol.MethodGitStatus,
+		protocol.MethodGitDiff,
+		protocol.MethodGitTurns,
+		protocol.MethodGitCheckpoints,
+		protocol.MethodGitLog,
+		protocol.MethodFSList,
+		protocol.MethodFSRead,
+		protocol.MethodFSStat,
+		protocol.MethodSearchFiles,
+		protocol.MethodSearchContent,
+		protocol.MethodSearchGlobal,
+		protocol.MethodPRAutopilotGet,
+		protocol.MethodPRAutopilotList,
+		protocol.MethodPRList,
+		protocol.MethodPRGet,
+		protocol.MethodPRDiff,
 		protocol.MethodDaemonInfo,
 		protocol.MethodDaemonHealth,
 		protocol.MethodProjectList,
+		protocol.MethodProjectGet,
+		protocol.MethodProjectSetupGet,
 		protocol.MethodWorktreeList,
 		protocol.MethodDriveVolumeList,
+		protocol.MethodDriveTree,
+		protocol.MethodDriveRead,
+		protocol.MethodDriveVersions,
 		protocol.MethodTerminalList,
 		protocol.MethodRequestList,
+		protocol.MethodRequestGet,
 		protocol.MethodProviderList,
 		protocol.MethodProviderModels,
 		protocol.MethodProviderCapabilities,
+		protocol.MethodProviderProbe,
+		protocol.MethodProviderPrewarm,
 		protocol.MethodProviderCheckUpdates,
 		protocol.MethodProviderRateLimits,
 		protocol.MethodPortsList,
+		protocol.MethodPortsProbe,
 		protocol.MethodSubscribeEvents,
+		protocol.MethodSubscribeThread,
+		protocol.MethodSubscribeCommandOutput,
+		protocol.MethodSubscribeGit,
+		protocol.MethodSubscribeFS,
 		string(protocol.EventCLIUpdatesAvailable):
 		return true
 	default:
@@ -1283,9 +1418,17 @@ func IsPassiveRemoteMethod(method string) bool {
 
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
-	cli, err := m.peerClient(ctx, hostID, !IsPassiveRemoteMethod(method))
+	passive := IsPassiveRemoteMethod(method)
+	wakePolicy := wakeAllSandboxes
+	if passive {
+		wakePolicy = wakeNonBoatSandboxes
+	}
+	cli, release, err := m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
 	if err != nil {
 		return nil, err
+	}
+	if release != nil {
+		defer release()
 	}
 	if cli == nil {
 		return nil, ErrLocalHost
@@ -1306,7 +1449,11 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 // ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,
 // subscribe.commandOutput) to the peer daemon identified by hostID.
 func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
-	cli, err := m.peerClient(ctx, hostID, !IsPassiveRemoteMethod(method))
+	wakePolicy := wakeAllSandboxes
+	if IsPassiveRemoteMethod(method) {
+		wakePolicy = wakeNonBoatSandboxes
+	}
+	cli, err := m.peerClient(ctx, hostID, wakePolicy)
 	if err != nil {
 		return nil, err
 	}

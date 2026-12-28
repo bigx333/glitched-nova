@@ -149,6 +149,7 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 			mode = s.effectivePermissionMode(ctx, target)
 			break
 		}
+		_, _ = s.hosts.Connect(ctx, hostID)
 		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: targetID}, &target); err != nil {
 			return held
 		}
@@ -376,6 +377,7 @@ func (s *Server) holdThreadCreate(ctx context.Context, req protocol.Request) (an
 	up := protocol.Thread{PermissionMode: protocol.PermissionSupervised}
 	if upID != "" {
 		if hostID := s.resolveThreadHost(ctx, upID); hostID != "" {
+			_, _ = s.hosts.Connect(ctx, hostID)
 			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: upID}, &up)
 		} else {
 			up, err = s.store.GetThread(ctx, upID)

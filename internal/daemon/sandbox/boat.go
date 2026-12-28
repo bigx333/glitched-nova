@@ -24,9 +24,9 @@ const (
 	// DefaultBoatBaseURL is the verified Boat Public API v1 server URL from boat-v1.yaml.
 	DefaultBoatBaseURL = "https://boat.dev/api/v1"
 
-	// DefaultBoatTTLSeconds is the default idle auto-stop TTL for Boat sandboxes (15 min).
+	// DefaultBoatTTLSeconds is the default idle auto-stop TTL for Boat sandboxes (5 min).
 	// Active sandboxes renew this via KeepAlive (PATCH /sandboxes/{id}).
-	DefaultBoatTTLSeconds = 900
+	DefaultBoatTTLSeconds = 300
 
 	boatInlineFileMaxBytes = 5 * 1024 * 1024 // 5 MiB cap on PUT /sandboxes/{id}/files
 	boatMaxCommandTimeout  = 600             // 1..600s cap on CommandRequest.timeoutSeconds
@@ -279,12 +279,26 @@ func (a *BoatAdapter) Get(ctx context.Context, creds map[string]string, id strin
 }
 
 func (a *BoatAdapter) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	inst, _, err := a.StartWithTTL(ctx, creds, id, DefaultBoatTTLSeconds)
+	return inst, err
+}
+
+// StartWithTTL implements TTLStarter, resuming or renewing the Boat VM with the
+// requested idle auto-stop TTL in seconds.
+func (a *BoatAdapter) StartWithTTL(ctx context.Context, creds map[string]string, id string, ttlSeconds int) (protocol.SandboxInstance, bool, error) {
 	if err := a.requireKey(creds); err != nil {
-		return protocol.SandboxInstance{}, err
+		return protocol.SandboxInstance{}, false, err
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return protocol.SandboxInstance{}, errors.New("sandbox ID is required")
+		return protocol.SandboxInstance{}, false, errors.New("sandbox ID is required")
+	}
+	ttl := ttlSeconds
+	if ttl <= 0 {
+		ttl = DefaultBoatTTLSeconds
+	}
+	if ttl > boatMaxTTLSeconds {
+		ttl = boatMaxTTLSeconds
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
 
@@ -292,31 +306,31 @@ func (a *BoatAdapter) Start(ctx context.Context, creds map[string]string, id str
 	// on a VM that is already running or starting (matches autopr startBoatSandbox).
 	cur, err := a.waitUntilNotArchiving(ctx, creds, id)
 	if err != nil {
-		return protocol.SandboxInstance{}, err
+		return protocol.SandboxInstance{}, false, err
 	}
 	switch cur.State {
 	case StateRunning:
-		_ = a.KeepAlive(ctx, creds, id, DefaultBoatTTLSeconds)
-		return cur, nil
+		kerr := a.KeepAlive(ctx, creds, id, ttl)
+		return cur, kerr == nil, nil
 	case StateStarting:
-		return cur, nil
+		return cur, false, nil
 	case StateDeleted:
-		return protocol.SandboxInstance{}, ErrSandboxNotFound
+		return protocol.SandboxInstance{}, false, ErrSandboxNotFound
 	}
 
-	ttl := DefaultBoatTTLSeconds
 	var resp boatSandboxActionResponse
 	_, _, err = doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/resume", a.headers(creds), boatResumeRequest{
 		TTLSeconds: &ttl,
 		NoEnv:      true,
 	}, &resp)
 	if err != nil {
-		return protocol.SandboxInstance{}, err
+		return protocol.SandboxInstance{}, false, err
 	}
 	if resp.Sandbox != nil {
-		return a.toInstance(*resp.Sandbox), nil
+		return a.toInstance(*resp.Sandbox), true, nil
 	}
-	return a.Get(ctx, creds, id)
+	inst, gerr := a.Get(ctx, creds, id)
+	return inst, gerr == nil, gerr
 }
 
 // KeepAlive implements KeepAliver via PATCH /sandboxes/{sandboxId} with ttlSeconds.

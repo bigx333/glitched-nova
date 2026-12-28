@@ -146,10 +146,11 @@ type diffsPaneState struct {
 	showSidebar *ui.Signal[bool]
 	sidebarW    *ui.Signal[float32]
 
-	loading *ui.Signal[bool]
-	loaded  *ui.Signal[bool]
-	errMsg  *ui.Signal[string]
-	dataRev *ui.Signal[uint64]
+	retryAfterLoad bool
+	loading        *ui.Signal[bool]
+	loaded         *ui.Signal[bool]
+	errMsg         *ui.Signal[string]
+	dataRev        *ui.Signal[uint64]
 
 	// One persistent *editor.DiffState per file path (non-transient).
 	fileDiffs map[string]*editor.DiffState
@@ -611,6 +612,7 @@ func (m *Manager) loadDiffs(c *ui.Context, st *state.AppState, ds *diffsPaneStat
 		return
 	}
 	ds.loading.Set(true)
+	ds.retryAfterLoad = false
 	ds.errMsg.Set("")
 	backend := st.Backend
 	target := diffGitTargetFor(st, threadID)
@@ -651,11 +653,20 @@ func (m *Manager) loadDiffs(c *ui.Context, st *state.AppState, ds *diffsPaneStat
 
 		m.postUICtx(c, st, func() {
 			ds.loading.Set(false)
-			ds.loaded.Set(true)
+			retry := ds.retryAfterLoad
+			ds.retryAfterLoad = false
 			if loadErr != nil {
+				if retry {
+					m.loadDiffs(c, st, ds, threadID)
+					return
+				}
+				if st == nil || !st.ThreadBoatStatus(threadID).DeferReads {
+					ds.loaded.Set(true)
+				}
 				ds.errMsg.Set(loadErr.Error())
 				return
 			}
+			ds.loaded.Set(true)
 			if len(turnsRes.Turns) > 0 {
 				ds.turns = turnsRes.Turns
 			}
@@ -898,13 +909,39 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 	key := paneKey(threadID, tab.ID)
 	ds := m.diffsStateFor(key)
 
-	if !ds.loaded.Peek() && !ds.loading.Peek() {
-		if st.Preferences.DiffLayout == "unified" {
-			ds.layout.Set(editor.DiffUnified)
-			ds.layoutSeg.Set(1)
-		}
-		m.loadDiffs(c, st, ds, threadID)
+	if !ds.loaded.Peek() && !ds.loading.Peek() && st.Preferences.DiffLayout == "unified" {
+		ds.layout.Set(editor.DiffUnified)
+		ds.layoutSeg.Set(1)
 	}
+	type diffsLoadKey struct {
+		deferred bool
+		rev      uint64
+	}
+	ui.Watch(func() diffsLoadKey {
+		rev := st.Track(state.DomainThreads, state.DomainData)
+		return diffsLoadKey{
+			deferred: st != nil && st.ThreadBoatStatus(threadID).DeferReads,
+			rev:      rev,
+		}
+	}, func(cur, prev diffsLoadKey) {
+		if cur.deferred {
+			if ds.errMsg.Peek() != "" {
+				ds.errMsg.Set("")
+				ds.loaded.Set(false)
+			}
+			return
+		}
+		wokeFromError := prev.deferred && ds.errMsg.Peek() != ""
+		if ds.loading.Peek() {
+			if prev.deferred {
+				ds.retryAfterLoad = true
+			}
+			return
+		}
+		if !ds.loaded.Peek() || wokeFromError {
+			m.loadDiffs(c, st, ds, threadID)
+		}
+	})
 
 	ui.Watch(ds.layoutSeg.Get, func(seg, _ int) {
 		layout := editor.DiffSplit

@@ -806,6 +806,23 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				case th.Status == protocol.ThreadStatusError:
 					theme.TonalChip(theme.ToneDanger, "Error")
 				}
+				if st.IsRemoteHost(th.HostID) {
+					hostID := th.HostID
+					ui.DynamicOn(func() state.BoatStatus {
+						st.Track(state.DomainData)
+						return st.SandboxStatus(hostID)
+					}, func(status state.BoatStatus) {
+						if status.Label == "" {
+							return
+						}
+						theme.Chip(theme.ChipSpec{
+							Kind:  theme.ChipTonal,
+							Tone:  status.Tone,
+							Icon:  status.Icon(),
+							Label: status.Label,
+						}).Tooltip(status.Detail)
+					})
+				}
 				if th.Pinned {
 					theme.Icon("pin", 12, s.Palette.TextMuted)
 				}

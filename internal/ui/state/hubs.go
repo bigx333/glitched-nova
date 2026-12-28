@@ -168,6 +168,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.resetLaunches()
 	s.ThreadErrors = make(map[string]string)
 	s.UnsentMessages = nil
+	s.boatWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
 	s.turnEndedMessages = nil
 	s.ActiveTurnItems = make(map[string][]protocol.TurnItem)
