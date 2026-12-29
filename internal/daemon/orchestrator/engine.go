@@ -3982,8 +3982,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	e.nameCall(ctx, as, &ev)
 
 	switch ev.Kind {
-	case provider.EventTextDelta, provider.EventReasoningDelta, provider.EventToolCallUpdate:
+	case provider.EventTextDelta, provider.EventReasoningDelta:
 		e.confirmRunAnswers(ctx, as)
+	case provider.EventToolCallUpdate:
+		// A provider that exits reports the calls still open as failed.
+		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed {
+			e.confirmRunAnswers(ctx, as)
+		}
 	}
 
 	switch ev.Kind {
@@ -4441,12 +4446,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			(provider.SaysSessionGone(said) || strings.Contains(strings.ToLower(said), "failed to resume session")) &&
 			e.tryResumeFallback(as, said) {
 			return
-		}
-		// A turn that failed or was stopped before it said anything may not
-		// have been read.
-		switch ev.TurnCompleted.Outcome {
-		case "settled", "completed", "":
-			e.confirmRunAnswers(ctx, as)
 		}
 		// The provider answers queued steers in a turn of its own after this
 		// one. After a clean end, keep them pending so the settle holds the run
