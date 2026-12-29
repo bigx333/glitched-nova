@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -3169,11 +3168,8 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		}
 		p.ThreadID = strings.TrimSpace(p.ThreadID)
 		existing, gerr := s.store.GetThread(ctx, p.ThreadID)
-		if hostID := cmp.Or(s.resolveThreadHost(ctx, p.ThreadID), p.HostID); s.isRemoteHost(hostID) && gerr != nil {
-			if p.HostID != "" && p.HostID != hostID {
-				return nil, refuse(protocol.ErrCodeConflict, "This thread is on %s now. Look at it again before you make it a Captain.", s.machineName(ctx, hostID))
-			}
-			return s.promoteElsewhere(ctx, hostID, p)
+		if known := s.resolveThreadHost(ctx, p.ThreadID); gerr != nil && (s.isRemoteHost(known) || s.isRemoteHost(p.HostID)) {
+			return s.promoteElsewhere(ctx, known, p)
 		}
 		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)

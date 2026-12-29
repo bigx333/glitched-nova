@@ -96,6 +96,31 @@ func startRosterHub(ctx context.Context, t *testing.T) (*server.Server, *clientB
 	return srv, backend, st
 }
 
+// The app knows which Captains the hub has no record of, from the first load and
+// from each change since.
+func TestUnrecordedCaptainsReachTheApp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	srv, backend, st := startRosterHub(ctx, t)
+	// A sandbox that sleeps, with a Captain in it.
+	if _, err := srv.Store().UpsertSandbox(ctx, protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "box", State: "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store().UpsertHost(ctx, protocol.Host{ID: "box", Name: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped, Sandbox: &protocol.HostSandboxMeta{
+		ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb", SandboxState: "stopped", CachedThreads: []protocol.Thread{{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	has := func() bool { return slices.Equal(st.UnrecordedCaptains, []string{"cap"}) }
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	waitUI(t, "the first load", has)
+	onUI(func() { st.UnrecordedCaptains = nil })
+	(&cdcRefresher{ctx: ctx, backend: backend, state: st}).refreshTable(protocol.HintEvent{Table: protocol.TableThreads})
+	waitUI(t, "a change", has)
+}
+
 // Subagent-kind crew never come back from thread.list, so the sidebar's crew
 // status depends on the roster fetched alongside the Captains: on hydrate
 // and again on every threads hint.

@@ -124,10 +124,12 @@ func TestMakeCaptainChecksWhoHasTheThread(t *testing.T) {
 		}
 		return h.Name
 	}
-	refused("seen on another machine", painter.HostID, protocol.ErrCodeConflict, "is on "+name(plain.HostID)+" now")
+	refused("seen on another machine", painter.HostID, protocol.ErrCodeNotFound, name(painter.HostID)+" doesn't have this thread")
+	_, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: painter.ID, HostID: plain.HostID})
+	wantRefusal(t, "crew seen on another machine", err, protocol.ErrCodeConflict, "is on "+name(painter.HostID)+" now")
 
 	f.claimOnOther(t, *plain, "mine")
-	refused("on two machines", plain.HostID, protocol.ErrCodeConflict, name(plain.HostID), name(painter.HostID))
+	refused("on two machines", plain.HostID, protocol.ErrCodeConflict, "is on "+name(plain.HostID), "also on "+name(painter.HostID))
 	refused("on two machines, for an older app", "", protocol.ErrCodeConflict, name(painter.HostID))
 	if _, err := f.app.ThreadList(ctx, protocol.ThreadListParams{}); err != nil {
 		t.Fatal(err)
@@ -136,7 +138,7 @@ func TestMakeCaptainChecksWhoHasTheThread(t *testing.T) {
 	if h, err := f.hub.Store().GetHost(ctx, painter.HostID); err != nil || h.Sandbox == nil || !slices.ContainsFunc(h.Sandbox.CachedThreads, func(th protocol.Thread) bool { return th.ID == plain.ID }) {
 		t.Fatalf("the hub forgot what the sleeping machine has: %+v, %v", h.Sandbox, err)
 	}
-	refused("also on a sleeping machine", plain.HostID, protocol.ErrCodeConflict, name(painter.HostID))
+	refused("also on a sleeping machine", plain.HostID, protocol.ErrCodeConflict, "also on "+name(painter.HostID))
 
 	f.stopVM(t, plain.HostID)
 	refused("on a sleeping machine", plain.HostID, protocol.ErrCodeUnavailable, "can't reach "+name(plain.HostID), "try again")
