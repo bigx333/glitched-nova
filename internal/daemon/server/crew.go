@@ -673,7 +673,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	c, t := *p.Crew, *p.Thread
 	hostID := t.HostID
 	var err error
-	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", t.AttachmentIDs); err != nil {
+	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
 		return protocol.Thread{}, err
 	}
 	captain, err := s.captain(ctx, c.CaptainID)

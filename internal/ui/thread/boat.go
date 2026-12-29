@@ -2,6 +2,8 @@ package thread
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -168,47 +170,43 @@ func renderBoatSleepBanner(st *state.AppState, threadID string, hasEntries func(
 	})
 }
 
-func restoreUnsentMessages(st *state.AppState, cs *composerState, threadID string) {
-	epoch := st.HubEpoch()
-	restored := false
-	ui.OnCleanup(func() {
-		if !restored || epoch != st.HubEpoch() {
-			return
-		}
-		text := protocol.ComposeMessageWithLinkedThreads(cs.Draft.Peek(), cs.LinkedThreads.Peek())
-		if text != "" || len(cs.Attachments.Peek()) > 0 {
-			_, atts := messageAttachments(threadID, cs.Attachments.Peek())
-			st.SaveUnsentMessage(threadID, text, atts)
-		}
-	})
-	ui.Watch(func() bool {
+// renderUnsentMessages lists the messages the hub didn't take, each to send
+// again or discard.
+func renderUnsentMessages(st *state.AppState, threadID string, sendAgain func(commandID string)) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		st.Track(state.DomainTheme)
+		return threadPaletteCtx(c, st)
+	}
+	unsent := func() []state.UnsentMessage {
 		st.TrackThreadMessages(threadID)
-		return (restored || len(st.UnsentMessages[threadID]) > 0) && cs.Draft.Get() == "" &&
-			len(cs.Attachments.Get()) == 0 && len(cs.LinkedThreads.Get()) == 0
-	}, func(restore, _ bool) {
-		if !restore {
-			return
-		}
-		pending := st.UnsentMessages[threadID]
-		restored = len(pending) > 0
-		if !restored {
-			return
-		}
-		msg := pending[0]
-		st.UnsentMessages[threadID] = pending[1:]
-		links, body := protocol.SplitMessageLinkedThreads(msg.Text)
-		cs.resetDraft(body)
-		cs.LinkedThreads.Set(links)
-		var attachments []composerAttachment
-		for _, a := range msg.Attachments {
-			att := composerAttachment{ID: a.ID, Filename: a.Filename, Path: a.LocalPath, MimeType: a.MimeType, Size: a.Size, SHA256: a.SHA256}
-			if isAnnotationAttachment(a) {
-				att.Card, _ = sentAnnotationCard(ui.Current(), st, a)
-			} else if isImageMIME(a.MimeType) {
-				att.Thumb = sentAttachmentThumb(st, a)
-			}
-			attachments = append(attachments, att)
-		}
-		cs.Attachments.Set(attachments)
+		return slices.Clone(st.UnsentMessages[threadID])
+	}
+	ui.Show(func() bool { return len(unsent()) > 0 }, func() {
+		theme.CardSurface(ui.Column().Key("msg-unsent-"+threadID), theme.Palette{}).
+			Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space4), style.NoShrink(true)).
+			Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
+					theme.Icon("exclamationmark.triangle", 12, style.Palette.TextMuted)
+					theme.SmallStrong.Apply(ui.Text(func() string {
+						msgs := unsent()
+						return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
+					})).Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true))
+				})
+				ui.For(unsent, func(m state.UnsentMessage) string { return m.CommandID }, func(m state.UnsentMessage) {
+					qm := protocol.QueuedMessage{ID: m.CommandID, ThreadID: threadID, Text: m.Text, Attachments: m.Attachments}
+					ui.Row().Key("urow-"+m.CommandID).
+						Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space4), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(theme.Space8)).
+						Children(func() {
+							theme.Body.Apply(ui.Text(queuedPreview(qm))).
+								Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							renderQueuedImages(c, st, threadID, qm, func() novaTokens { return novaStyle(pFn()) })
+							theme.Button("uagain-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Send again"}).
+								OnClick(func() { sendAgain(m.CommandID) })
+							theme.Button("udiscard-"+m.CommandID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Discard"}).
+								OnClick(func() { st.TakeUnsentMessage(threadID, m.CommandID) })
+						})
+				})
+			})
 	})
 }

@@ -2,11 +2,14 @@ package orchestrator
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -317,7 +320,7 @@ func TestEngine_DroppedSteerKeptWhenQueueFails(t *testing.T) {
 }
 
 // An image-only steer the session rejects with ErrUnsupported is queued with
-// its attachment and only then leaves the ledger.
+// its attachment and is no longer in the ledger by then.
 func TestEngine_UnsupportedImageOnlySteerQueued(t *testing.T) {
 	mock := provider.NewMockAdapter(longScript(nil))
 	steerAttachmentCaps(mock)
@@ -337,6 +340,112 @@ func TestEngine_UnsupportedImageOnlySteerQueued(t *testing.T) {
 	if pending := as.ctrl.PendingSteers(); len(pending) != 0 {
 		t.Fatalf("queued steer still in the ledger: %+v", pending)
 	}
+}
+
+// A session that ends while a steer it refused is being queued must not send
+// that steer as well.
+func TestEngine_RefusedSteerSentOnceWhenSessionEnds(t *testing.T) {
+	for name, refusal := range map[string]error{"unsupported": provider.ErrUnsupported, "stopped": provider.ErrTurnStopped} {
+		t.Run(name+", ends before it is queued", func(t *testing.T) {
+			mock := provider.NewMockAdapter(longScript(nil))
+			adapter := &refusingSteerAdapter{MockAdapter: mock, err: refusal}
+			eng, th, as := startSteerTurn(t, mock, adapter)
+			adapter.beforeRefusal = func() { endSession(t, as) }
+			var queued atomic.Bool
+			eng.enqueueMessage = func(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+				queued.Store(true)
+				return eng.store.EnqueueMessage(ctx, qm)
+			}
+			steerAndAwaitEffect(t, eng, th.ID)
+			if queued.Load() {
+				t.Error("the steer was queued although the session's end had sent it")
+			}
+			waitUntil(t, 2*time.Second, func() bool { return steerDeliveries(t, eng, mock, th.ID) == 1 }, "the steer was not sent once")
+		})
+		t.Run(name+", ends once it is queued", func(t *testing.T) {
+			mock := provider.NewMockAdapter(longScript(nil))
+			eng, th, as := startSteerTurn(t, mock, &refusingSteerAdapter{MockAdapter: mock, err: refusal})
+			eng.enqueueMessage = func(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+				qm, err := eng.store.EnqueueMessage(ctx, qm)
+				if pending := as.ctrl.PendingSteers(); len(pending) != 0 {
+					t.Errorf("the session's end would send the queued steer again: %+v", pending)
+				}
+				endSession(t, as)
+				return qm, err
+			}
+			steerAndAwaitEffect(t, eng, th.ID)
+			waitUntil(t, 2*time.Second, func() bool { return steerDeliveries(t, eng, mock, th.ID) == 1 }, "the steer was not sent once")
+		})
+	}
+}
+
+// refusingSteerAdapter wraps the mock so that steers fail with err.
+type refusingSteerAdapter struct {
+	*provider.MockAdapter
+	err           error
+	beforeRefusal func()
+}
+
+func (a *refusingSteerAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
+	if err != nil {
+		return nil, err
+	}
+	return refusingSteerSession{s, a}, nil
+}
+
+type refusingSteerSession struct {
+	provider.Session
+	adapter *refusingSteerAdapter
+}
+
+func (s refusingSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
+	if s.adapter.beforeRefusal != nil {
+		s.adapter.beforeRefusal()
+	}
+	return s.adapter.err
+}
+
+// endSession ends as and waits until its ledger is drained. Unlike
+// waitPumpDone it may run outside the test's goroutine.
+func endSession(t *testing.T, as *activeSession) {
+	_ = as.session.Close()
+	select {
+	case <-as.pumpDone:
+	case <-time.After(5 * time.Second):
+		t.Error("session event pump did not finish")
+	}
+}
+
+// steerAndAwaitEffect steers redispatchSteerText and waits until the engine
+// is done with it.
+func steerAndAwaitEffect(t *testing.T, eng *Engine, threadID string) {
+	t.Helper()
+	if _, err := eng.SteerMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: threadID, Text: redispatchSteerText}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	waitUntil(t, 10*time.Second, func() bool {
+		effects, err := eng.store.EventSink().ListOutboxEffects(context.Background(), threadID, store.OutboxStatusCompleted)
+		if err != nil {
+			t.Fatalf("ListOutboxEffects: %v", err)
+		}
+		return slices.ContainsFunc(effects, func(ef store.OutboxEffect) bool { return ef.Kind == EffectProviderTurnSteer })
+	}, "the steer effect did not complete")
+}
+
+// steerDeliveries counts the turns sent with redispatchSteerText and the
+// queued messages that will send it.
+func steerDeliveries(t *testing.T, eng *Engine, mock *provider.MockAdapter, threadID string) int {
+	t.Helper()
+	n := len(queuedSteerRedispatches(t, eng, threadID))
+	for _, s := range mock.Sessions() {
+		for _, turn := range s.SentTurns() {
+			if strings.Contains(turn.Text, redispatchSteerText) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // A dropped Captain notification steer is re-queued as an internal

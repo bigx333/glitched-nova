@@ -28,9 +28,12 @@ func (s *Server) attachmentData(att protocol.Attachment) ([]byte, error) {
 // while the host sleeps. An ID the hub doesn't know has to be the host's
 // already. Any attachment that can't get there is an error: the host would
 // drop it without a word, and the agent would answer a message missing it.
-func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string, ids []string) ([]string, error) {
+func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID, method string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return ids, nil
+	}
+	if err := s.enterSandbox(ctx, hostID, method); err != nil {
+		return nil, err
 	}
 	cli, err := s.hosts.PeerClient(ctx, hostID)
 	if err != nil {
@@ -76,11 +79,11 @@ func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string
 
 // proxyRemoteSend sends a message to a thread on hostID. An error that isn't
 // the host's own answer doesn't say that the message didn't arrive.
-func (s *Server) proxyRemoteSend(ctx context.Context, hostID, method string, p protocol.MessageSendParams) (any, error) {
-	res, err := s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, method, p, true)
+func (s *Server) proxyRemoteSend(ctx context.Context, hostID, method, commandID string, p protocol.MessageSendParams) (any, error) {
+	res, err := s.proxyRemoteThreadCommand(ctx, p.ThreadID, hostID, method, commandID, p, true)
 	var refused *protocol.RPCError
 	if err != nil && !errors.As(err, &refused) {
-		err = fmt.Errorf("%w. It may have arrived all the same, so look before you send it again.", err)
+		err = fmt.Errorf("%w. "+protocol.MayHaveArrived, err)
 	}
 	return res, err
 }

@@ -446,6 +446,47 @@ func TestNewMessagesDoNotMoveAReader(t *testing.T) {
 	inChat(t, tt, "following", "The very last")
 }
 
+// Sending goes to the end of the chat, however far up the user reads. A message
+// that waits for the turn to end shows above the composer.
+func TestSentMessageShowsToAReader(t *testing.T) {
+	for _, c := range []struct {
+		name, button            string
+		working, unsent, queued bool
+		last                    string
+	}{
+		{name: "sent", button: "Send message", last: "Mine"},
+		{name: "sent again", button: "Send again: Mine", unsent: true, last: "Mine"},
+		{name: "queued", button: "Send message", working: true, last: "Answer 59"},
+		{name: "sent now", button: "Send now: Mine", working: true, queued: true, last: "Mine"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, sh, tt := toolsChat(t, 390, 60, c.working)
+			changeChat(st, tt, func() {
+				switch {
+				case c.queued:
+					st.QueuedMessages = map[string][]protocol.QueuedMessage{toolsThread: {{ID: "q", ThreadID: toolsThread, Text: "Mine"}}}
+				case c.unsent:
+					st.Backend.(*mockMobileBackend).sendRes = &protocol.MessageSendResult{Message: &protocol.Message{ID: "hub", ThreadID: toolsThread}}
+					st.UnsentMessages = map[string][]state.UnsentMessage{toolsThread: {{CommandID: "c", Text: "Mine"}}}
+				default:
+					sh.DraftText = "Mine"
+					sh.draftTextSig.Set("Mine")
+				}
+			})
+			sh.ChatScroll.ScrollTo(0, 3000)
+			tt.Frame()
+			tt.Frame()
+			tapByLabel(t, tt, c.button)
+			tt.Frame()
+			tt.Frame()
+			if waits := len(st.QueuedMessages[toolsThread]) == 1; waits != (c.last != "Mine") {
+				t.Fatalf("queued: %v", st.QueuedMessages[toolsThread])
+			}
+			inChat(t, tt, c.name, c.last)
+		})
+	}
+}
+
 // Opening or closing a group, or a card, leaves what was tapped under the
 // finger, also at the end of the chat, which the chat follows.
 func TestOpeningAGroupDoesNotMoveIt(t *testing.T) {

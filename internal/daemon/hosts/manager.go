@@ -71,6 +71,8 @@ type Config struct {
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
+	// EnterHost is asked before anything but a passive call goes to a host.
+	EnterHost func(ctx context.Context, hostID, method string) error
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
@@ -1448,7 +1450,17 @@ func IsPassiveRemoteMethod(method string) bool {
 
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
+	return m.ProxyCommand(ctx, hostID, method, "", params)
+}
+
+// ProxyCommand is ProxyRPC for a request with a command ID.
+func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
 	passive := IsPassiveRemoteMethod(method)
+	if !passive && m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, err
+		}
+	}
 	wakePolicy := wakeAllSandboxes
 	if passive {
 		wakePolicy = wakeNonBoatSandboxes
@@ -1467,7 +1479,7 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 		m.cfg.OnProxyActivity(hostID, method)
 	}
 	var raw json.RawMessage
-	if err := cli.Call(ctx, method, params, &raw); err != nil {
+	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
 		return nil, err
 	}
 	if m.cfg.OnProxyActivity != nil {
@@ -1482,6 +1494,10 @@ func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params
 	wakePolicy := wakeAllSandboxes
 	if IsPassiveRemoteMethod(method) {
 		wakePolicy = wakeNonBoatSandboxes
+	} else if m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, err
+		}
 	}
 	cli, err := m.peerClient(ctx, hostID, wakePolicy)
 	if err != nil {

@@ -743,26 +743,24 @@ func TestMobileBoatChatWake(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Send message")
 	tt.Frame()
-	if be.timeout < 4*time.Minute || sh.DraftText != "Keep this message" || len(st.ActiveMessages[th.ID]) != 0 {
+	const kept = "Send again: Keep this message"
+	if _, ok := tt.Find(kept); !ok || be.timeout < 4*time.Minute || sh.DraftText != "" || len(st.ActiveMessages[th.ID]) != 0 {
 		t.Fatalf("timeout %v, draft %q, messages %v", be.timeout, sh.DraftText, st.ActiveMessages[th.ID])
 	}
 	tapByLabel(t, tt, "Back")
 	tapByLabel(t, tt, "Chat")
-	if sh.DraftText != "Keep this message" {
+	if _, ok := tt.Find(kept); !ok {
 		t.Fatal("failed message missing on Chat tab")
 	}
-	sh.DraftText = "Keep this edit"
-	sh.Sync()
-	tt.Frame()
 	tapByLabel(t, tt, "New thread")
 	sh.openThread(st, "cap-1")
 	tt.Frame()
-	if sh.DraftText != "" {
+	if _, ok := tt.Find(kept); ok || sh.DraftText != "" {
 		t.Fatal("failed message leaked into a different chat")
 	}
 	sh.openThread(st, th.ID)
 	tt.Frame()
-	if sh.DraftText != "Keep this edit" {
+	if _, ok := tt.Find(kept); !ok {
 		t.Fatal("failed message missing on return")
 	}
 	prevCalls := be.listMessagesCalls

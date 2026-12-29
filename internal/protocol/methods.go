@@ -873,7 +873,14 @@ type MessageListResult struct {
 	Unchanged    bool          `json:"unchanged,omitempty"`
 }
 
+// MayHaveArrived ends the error of a send that got no answer.
+const MayHaveArrived = "It may have arrived all the same, so look before you send it again."
+
 type MessageSendParams struct {
+	// CommandID goes with the request, not in its params. A message sent
+	// again under the same ID is stored once.
+	CommandID string `json:"-"`
+
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`

@@ -236,6 +236,39 @@ func TestRemoteImageOnlyMessageDuringATurn(t *testing.T) {
 	}
 }
 
+// An app that got no answer sends a message again under the same command ID.
+// The thread has it once, on the hub or on another host.
+func TestMessageSentAgainArrivesOnce(t *testing.T) {
+	t.Parallel()
+	e := newRemoteAttachmentEnv(t, provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
+	th := e.createThread(t, "long job")
+	waitUntil(t, "the agent to start", func() bool { return len(e.agentInputs()) == 1 })
+	img := upload(t, e.cli, th.ID, "a.png", "image/png", testPNG(t, 60))
+	for _, p := range []protocol.MessageSendParams{
+		{CommandID: "steered", ThreadID: th.ID, Text: "steer", Delivery: "auto", AttachmentIDs: []string{img.ID}},
+		{CommandID: "queued", ThreadID: th.ID, Text: "later", Delivery: "queue"},
+	} {
+		first, err := e.cli.MessageSend(t.Context(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := e.cli.MessageSend(t.Context(), p)
+		if err != nil {
+			t.Fatalf("%s again: %v", p.CommandID, err)
+		}
+		if first.Message != nil && (again.Message == nil || again.Message.ID != first.Message.ID) {
+			t.Errorf("%s again: %+v, first %+v", p.CommandID, again.Message, first.Message)
+		}
+	}
+	queue, err := e.cli.MessageQueueList(t.Context(), th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs := e.userMessages(t, th.ID); len(msgs) != 2 || len(queue.Items) != 1 || len(e.agentInputs()) != 2 {
+		t.Errorf("the thread has %d messages and %d queued, the agent got %d", len(msgs), len(queue.Items), len(e.agentInputs()))
+	}
+}
+
 // An image that can't get to the thread's host fails the send. The agent
 // never gets the message without it.
 func TestRemoteSendFailsWhenAnImageCannotBeCopied(t *testing.T) {

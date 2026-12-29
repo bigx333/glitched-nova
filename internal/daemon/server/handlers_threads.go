@@ -1344,7 +1344,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = ""
-			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", p.AttachmentIDs); err != nil {
+			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
 			// An older novad starts no turn for a first message of attachments
@@ -2188,8 +2188,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 		}
-		if s.launches.settingUp(strings.TrimSpace(p.TargetHostID)) {
-			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "this sandbox is still being set up, try again once its thread has started", true)
+		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
+			return nil, err
 		}
 		var res protocol.ThreadMoveHostResult
 		move := func(id string) (string, error) {
@@ -2381,10 +2381,10 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, req.CommandID, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2412,10 +2412,10 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, p)
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, req.CommandID, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 

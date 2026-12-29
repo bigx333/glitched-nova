@@ -34,7 +34,8 @@ func main() {
 	// The shell is read as the OS suspends the app (on the main thread), so
 	// what is saved is what the shell holds then.
 	var keptShell *mobile.Shell
-	mygo.App.OnSaveState(func() []byte { return encodeKeptMobileState(keptShell) })
+	var keptState *state.AppState
+	mygo.App.OnSaveState(func() []byte { return encodeKeptMobileState(keptShell, keptState) })
 
 	var (
 		appMu       sync.Mutex
@@ -78,8 +79,8 @@ func main() {
 
 		sh := mobile.NewShell()
 		sh.DataDir = dataDir
-		applyKeptMobileState(sh, decodeKeptMobileState(mygo.App.RestoredState()))
-		keptShell = sh
+		applyKeptMobileState(sh, st, decodeKeptMobileState(mygo.App.RestoredState()))
+		keptShell, keptState = sh, st
 
 		hubMgr := NewMobileHubManager(MobileHubManagerOptions{
 			DataDir:       dataDir,

@@ -44,6 +44,8 @@ type launchItem struct {
 	store.LaunchRecord
 	cancel context.CancelFunc // set until its work ends
 	hostID string             // sandbox made for it, likewise
+	block  *sandboxBlock      // of hostID, likewise
+	until  time.Time          // when the block ends even if this launch hangs
 }
 
 func newLaunchManager(s *Server) *launchManager {
@@ -200,7 +202,7 @@ func (m *launchManager) claimHost(id, hostID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if it, ok := m.items[id]; ok && it.cancel != nil {
-		it.hostID = hostID
+		it.hostID, it.block = hostID, m.s.sandboxGate.block(hostID, id, it.until)
 		if it.Params.Crew != nil {
 			it.Launch.MadeHostID = hostID
 			m.saveLocked(it)
@@ -370,35 +372,36 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 }
 
 // cleanUpCrewLocked deals with a crew launch that the previous process of the
-// hub didn't finish: its VM goes, and the Captain is told.
+// hub didn't finish: the Captain is told. Its VM stays, because nothing has kept
+// others off it since.
 func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 	m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
 	hostID, threadID := it.Launch.MadeHostID, it.Params.Crew.ThreadID
 	m.s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(m.s.bgCtx, time.Minute)
 		defer cancel()
-		if hostID == "" {
-			// If it runs there after all, the next collection finds it.
-			_ = m.s.store.CrewLinkStarted(ctx, threadID)
+		// If it runs there after all, the next collection finds it.
+		_ = m.s.store.CrewLinkStarted(ctx, threadID)
+		host, err := m.s.store.GetHost(ctx, hostID)
+		if err != nil || host.Sandbox == nil {
 			return
 		}
-		if host, err := m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
-			_ = m.s.destroyFailedSetup(ctx, host) // Listed with the error.
+		// The user may be deleting it, and it must not be listed again after that.
+		defer m.s.sandboxDeleteLocks.Lock(host.Sandbox.SandboxID)()
+		if host, err = m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
+			m.s.noteDeleteFailed(ctx, host, errSetupInterrupted)
 		}
 	})
 }
 
-// settingUp reports whether hostID is the sandbox of an unfinished launch,
-// which deletes it when it fails.
-func (m *launchManager) settingUp(hostID string) bool {
+// blockOf returns the block of the sandbox that the launch id makes.
+func (m *launchManager) blockOf(id string) *sandboxBlock {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, it := range m.items {
-		if hostID != "" && it.hostID == hostID {
-			return true
-		}
+	if it, ok := m.items[id]; ok {
+		return it.block
 	}
-	return false
+	return nil
 }
 
 // setStep records progress of the launch id. It reports whether the hub runs
@@ -430,8 +433,8 @@ func (m *launchManager) runLocked(it *launchItem) {
 	if _, ok := protocol.ParseCloudProviderHostID(it.Launch.HostID); ok {
 		timeout = sandboxLaunchTimeout
 	}
-	ctx, cancel := context.WithTimeout(m.s.bgCtx, timeout)
-	it.cancel = cancel
+	ctx, cancel := context.WithTimeout(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID), timeout)
+	it.cancel, it.until = cancel, time.Now().Add(timeout+sandboxCleanupLimit)
 	params := it.Params
 	m.s.goCleanup(func() {
 		defer cancel()
@@ -443,7 +446,8 @@ func (m *launchManager) runLocked(it *launchItem) {
 func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	it.cancel, it.hostID = nil, ""
+	it.block.end()
+	it.cancel, it.hostID, it.block = nil, "", nil
 	if it.Launch.Status != protocol.LaunchRunning { // dismissed
 		if c := it.Params.Crew; c != nil {
 			if _, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
@@ -571,7 +575,7 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		// Not sandbox.delete, which spares a sandbox with a Captain: when the
 		// reply to its creation got lost, the sandbox has this launch's own.
 		host := s.sandboxHost(cleanCtx, provider, sb.Sandbox.ID, sbHostID, sb.Sandbox.Name)
-		_ = s.destroyFailedSetup(cleanCtx, host) // Listed with the error.
+		_ = s.destroyFailedSetup(cleanCtx, host, s.launches.blockOf(p.ID)) // Listed with the error.
 	}
 	return th, err
 }
