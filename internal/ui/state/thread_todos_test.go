@@ -200,6 +200,27 @@ func TestTodoTheAgentTakesBackAtOnce(t *testing.T) {
 	}
 }
 
+// While one of several items with one ID and title is being removed, the list
+// may show any of the others as gone.
+func TestTodoTwinsWaitForARemoval(t *testing.T) {
+	twins := todoList("completed", "in_progress", "pending")
+	for i := range twins {
+		twins[i].ID, twins[i].Title = "a", "Do a"
+	}
+	hub := &todoHub{todos: slices.Clone(twins)}
+	s, answers := todoApp(hub)
+	remove := protocol.TodoChange{Op: protocol.TodoChangeRemove, Item: twins[0]}
+	s.ChangeThreadTodo("t", remove)
+	answer := <-answers
+	syncTodos(s, hub.todos)
+	s.ChangeThreadTodo("t", remove)
+	answer()
+	wantTodos(t, s, twins[1:])
+	if hub.calls != 1 || !slices.Equal(hub.todos, twins[1:]) {
+		t.Errorf("%d calls, the hub has %+v", hub.calls, hub.todos)
+	}
+}
+
 func TestTodoProgress(t *testing.T) {
 	if done, total := TodoProgress(todoList("completed", "pending", "canceled", "in_progress", "completed")); done != 2 || total != 4 {
 		t.Errorf("%d of %d, want 2 of 4", done, total)

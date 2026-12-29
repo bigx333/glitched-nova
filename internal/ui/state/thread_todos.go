@@ -86,12 +86,18 @@ func (s *AppState) ChangeThreadTodo(threadID string, change protocol.TodoChange)
 	if slices.Equal(shown, todos) {
 		return
 	}
+	f := s.todoEdits[threadID]
+	if f != nil && slices.ContainsFunc(f.waiting, func(w protocol.TodoChange) bool {
+		return w.Op == protocol.TodoChangeRemove && w.Item.ID == change.Item.ID && w.Item.Title == change.Item.Title
+	}) {
+		s.Touch(DomainThreads)
+		return // Which of its twins this is can't be told until the hub has answered.
+	}
 	delete(s.todoErrors, threadID)
 	if s.Backend == nil {
 		s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { t.Todos = slices.Clone(todos) })
 		return
 	}
-	f := s.todoEdits[threadID]
 	if f != nil {
 		f.waiting = append(f.waiting, change)
 		s.Touch(DomainThreads)
