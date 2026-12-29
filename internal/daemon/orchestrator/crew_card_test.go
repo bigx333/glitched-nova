@@ -1,30 +1,12 @@
 package orchestrator
 
 import (
-	"strings"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
-
-func TestMixedCrewBatchCardShowsOnlyFailuresButReportsAll(t *testing.T) {
-	items := []CrewCompletionSummary{
-		{CrewThreadID: "t-ok", Title: "Docs", Status: "completed", Summary: "Docs published"},
-		{CrewThreadID: "t-bad", Title: "Sign bundle", Status: "failed", Error: "Keystore rejected"},
-	}
-	p := buildCrewBatchNotificationParams("cap", true, items)
-	if p.Title != "Crew failed: Sign bundle" || p.FromThreadID != "t-bad" || strings.Contains(p.Preview+p.Summary, "Docs") {
-		t.Errorf("card must show only the failure: %+v", p)
-	}
-	if p.WakePrompt != formatCrewWakePrompt(items) || !strings.Contains(p.WakePrompt, "Docs published") {
-		t.Errorf("the Captain must still get the full report, got:\n%s", p.WakePrompt)
-	}
-	if sub := buildCrewBatchNotificationParams("th", false, items); sub.Title != "2 subagent runs finished (1 completed, 1 failed)" {
-		t.Errorf("subagent batches must not change, got %q", sub.Title)
-	}
-}
 
 // A successful crew run has no visible card, so it must not cut the reply
 // streaming at that moment in two.

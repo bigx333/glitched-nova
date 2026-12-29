@@ -87,10 +87,17 @@ type notificationJSONPayload struct {
 	} `json:"reports"`
 }
 
-// keepFailedCrewReports narrows the card of a mixed crew batch, as saved by
-// older daemons, to its failed runs.
+// keepFailedCrewReports narrows the card of a mixed crew batch to its failed
+// runs. The Captain is told about all of them.
 func keepFailedCrewReports(item *protocol.TurnItem, meta *notificationJSONPayload) {
-	if !strings.Contains(item.Title, " crew runs finished (") {
+	failed := 0
+	for _, r := range meta.Reports {
+		if r.Status == string(protocol.RunStatusFailed) {
+			failed++
+		}
+	}
+	total := len(meta.Reports)
+	if failed == 0 || item.Title != fmt.Sprintf("%d crew runs finished (%d completed, %d failed)", total, total-failed, failed) {
 		return
 	}
 	var lines []string
@@ -106,9 +113,6 @@ func keepFailedCrewReports(item *protocol.TurnItem, meta *notificationJSONPayloa
 		item.Title = "Crew failed: " + r.Title
 		meta.FromThreadID, meta.FromTitle, meta.Branch, meta.Error = r.CrewThreadID, r.Title, r.Branch, r.Error
 		meta.Summary = detail
-	}
-	if len(lines) == 0 {
-		return
 	}
 	if len(lines) > 1 {
 		item.Title = fmt.Sprintf("%d crew runs failed", len(lines))

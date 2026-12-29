@@ -7,8 +7,8 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// Older daemons saved one card for a mixed batch; it shows only the failures.
-func TestParseSavedMixedCrewBatchShowsOnlyFailures(t *testing.T) {
+// A mixed batch is saved as one card; it shows only the failures.
+func TestParseMixedCrewBatchShowsOnlyFailures(t *testing.T) {
 	ok := `{"crewThreadId":"t-ok","title":"Docs","status":"completed","summary":"All good"}`
 	bad := `{"crewThreadId":"t-bad","title":"Sign bundle","status":"failed","branch":"fix/sign","error":"Keystore rejected"}`
 	bad2 := `{"crewThreadId":"t-bad2","title":"Lint","status":"failed","error":"exit 1"}`

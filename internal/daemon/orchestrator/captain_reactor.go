@@ -1124,10 +1124,6 @@ func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []C
 	if isCaptain {
 		nounUpper, nounLower = "Crew", "crew"
 		wakePrompt = formatCrewWakePrompt(items)
-		// The Captain is told about every run; the card shows only failures.
-		if failed := failedCompletions(items); len(failed) > 0 {
-			items = failed
-		}
 	}
 
 	if len(items) == 1 {
@@ -1212,16 +1208,6 @@ func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []C
 		Error:          firstErr,
 		Reports:        items,
 	}
-}
-
-func failedCompletions(items []CrewCompletionSummary) []CrewCompletionSummary {
-	var failed []CrewCompletionSummary
-	for _, it := range items {
-		if it.Status == string(protocol.RunStatusFailed) {
-			failed = append(failed, it)
-		}
-	}
-	return failed
 }
 
 func formatCrewWakePrompt(items []CrewCompletionSummary) string {
