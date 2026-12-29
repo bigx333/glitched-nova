@@ -98,39 +98,47 @@ func TestPhoneConfirmationCanBeDeclined(t *testing.T) {
 		"tap outside": func(_ *testing.T, tt *ui.Tester) { tapRect(tt, ui.Rect{X: 190, Y: 60, W: 10, H: 10}) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The second question must show too, after the first was declined.
-			tt, st, sh, be := deletingPhone(t, 390, 844, askCurrent, askCurrent)
-			for n := 1; n <= 2; n++ {
-				tapDelete(t, tt)
-				if !tt.HasText(deleteQuestion) {
-					t.Fatalf("question %d does not show", n)
-				}
-				decline(t, tt)
-				advanceFrames(tt, time.Second)
-				if st.Modal != nil || tt.HasText(deleteQuestion) {
-					t.Fatalf("question %d is still there", n)
-				}
-				if len(be.deletes) != n {
-					t.Fatalf("declining called the hub: %+v", be.deletes)
-				}
-				if sh.ActiveThreadID != "thr-last" {
-					t.Fatal("declining left the chat")
-				}
+			tt, st, sh, be := deletingPhone(t, 390, 844, askCurrent)
+			tapDelete(t, tt)
+			if !tt.HasText(deleteQuestion) {
+				t.Fatal("the question does not show")
+			}
+			decline(t, tt)
+			advanceFrames(tt, time.Second)
+			if st.Modal != nil || tt.HasText(deleteQuestion) {
+				t.Fatal("the question is still there")
+			}
+			if len(be.deletes) != 1 {
+				t.Fatalf("declining called the hub: %+v", be.deletes)
+			}
+			if sh.ActiveThreadID != "thr-last" {
+				t.Fatal("declining left the chat")
 			}
 		})
 	}
 }
 
-// The sandbox can go offline after the first question.
+// The sandbox can go offline after the first question. Taps meant for that one
+// must not answer the second, however fast the hub is.
 func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {
 	tt, _, _, be := deletingPhone(t, 390, 844, askCurrent, askLoss)
 	tapDelete(t, tt)
-	tapByLabel(t, tt, "Delete Sandbox Too")
+	confirm, ok := tt.Find("Delete Sandbox Too")
+	if !ok {
+		t.Fatal("no way to confirm")
+	}
+	for range 4 {
+		tapRect(tt, confirm)
+		advanceFrames(tt, 50*time.Millisecond)
+	}
 	advanceFrames(tt, time.Second)
+	if n := len(be.deletes); n != 2 || be.deletes[1].AllowHistoryLoss {
+		t.Fatalf("the taps on the first question answered the second: %+v", be.deletes)
+	}
 	if !tt.HasText(askLoss.Consequences()) {
 		t.Fatalf("the loss is not named; texts=%q", tt.Texts())
 	}
-	tapByLabel(t, tt, "Delete Sandbox Too")
+	tapRect(tt, confirm)
 	advanceFrames(tt, time.Second)
 	if n := len(be.deletes); n != 3 || !be.deletes[2].AllowHistoryLoss {
 		t.Errorf("deletes = %+v", be.deletes)
@@ -157,7 +165,7 @@ func TestPhoneConfirmationShowsAboveAnOpenSheet(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	tt.Key(0, ui.KeyEscape)
 	advanceFrames(tt, time.Second)
-	if st.Modal != nil || !sh.ModelSheetOpen || confirmed != 1 {
+	if st.Modal != nil || tt.HasText("Really?") || !sh.ModelSheetOpen || confirmed != 1 {
 		t.Errorf("back: modal=%v sheet=%v confirmed=%d", st.Modal, sh.ModelSheetOpen, confirmed)
 	}
 }

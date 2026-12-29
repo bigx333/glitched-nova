@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -72,23 +74,46 @@ func renderConfirmSheet(st *state.AppState) {
 		})
 	})
 
-	// A tap outside, a drag down and back close the sheet: that is a no.
+	// A tap outside, a drag down and back close the sheet: that is a no to
+	// the question on it, not to one that waits.
 	ui.Watch(open.Get, func(isOpen, _ bool) {
-		if !isOpen && st.Modal != nil {
+		if m := asked.Peek(); !isOpen && m != nil && st.Modal == m {
 			st.Modal = nil
 			st.Touch(state.DomainModal)
 		}
 	})
+	var closed time.Time
+	stop := func() {}
+	ui.OnCleanup(func() { stop() })
 	ui.Watch(func() *state.ModalState {
 		_ = st.Track(state.DomainModal)
 		return st.Modal
-	}, func(m, _ *state.ModalState) {
-		if m != nil {
-			asked.Set(m)
+	}, func(m, prev *state.ModalState) {
+		stop()
+		if m == nil || prev != nil {
+			open.Set(false)
+			closed = c.Now()
 		}
-		open.Set(m != nil)
+		if m == nil {
+			return
+		}
+		show := func() {
+			asked.Set(m)
+			open.Set(true)
+		}
+		// A second tap on the last question must not answer this one, whose
+		// buttons are in the same place.
+		if wait := confirmGap - c.Now().Sub(closed); wait > 0 {
+			stop = c.After(wait, show)
+			return
+		}
+		show()
 	})
 }
+
+// confirmGap is the least time between two questions. The sheet of the first
+// is gone by then.
+const confirmGap = 500 * time.Millisecond
 
 // fadeMoreBelow fades the bottom edge of scroll while there is more below it,
 // so that text cut between two lines does not read as all there is.
