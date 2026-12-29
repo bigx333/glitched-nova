@@ -2,9 +2,11 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -57,7 +59,7 @@ func TestEventsReachClientsOnce(t *testing.T) {
 				}
 			}
 
-			streams := make([]chan protocol.RealtimeEvent, tc.hubs)
+			streams := make([]*client.Stream, tc.hubs)
 			for i, hub := range hubs {
 				cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 				stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{Tables: []string{protocol.TableTags}})
@@ -67,49 +69,31 @@ func TestEventsReachClientsOnce(t *testing.T) {
 				if _, err := cli.DaemonInfo(ctx); err != nil { // answered once subscribed
 					t.Fatal(err)
 				}
-				ch := make(chan protocol.RealtimeEvent, 1000)
-				streams[i] = ch
-				go func() {
-					for {
-						var ev protocol.RealtimeEvent
-						if ok, _ := stream.NextContext(ctx, &ev); !ok {
-							return
-						}
-						select {
-						case ch <- ev:
-						default:
-						}
-					}
-				}()
+				streams[i] = stream
 			}
 
-			// The last change shows when each client has all that it will get
-			// of the ones before it.
-			names := []string{"first", "second", "last"}
-			for from, hub := range hubs {
-				for _, name := range names {
-					hub.Engine().EmitHint(ctx, protocol.TableTags, protocol.HintInsert, hub.HostID()+name, protocol.HintScopes{})
-				}
-				for to, ch := range streams {
-					if !follows[to][from] {
-						continue
-					}
-					got := map[string]int{}
-					for got[hub.HostID()+"last"] == 0 {
-						select {
-						case ev := <-ch:
-							got[ev.Hint.EntityID]++
-						case <-ctx.Done():
-							t.Fatalf("hub %d didn't hear of hub %d: %v", to, from, got)
+			// Once a later change of a hub arrived, so has all that the hub
+			// passed on before it. A copy can take one round for each hub.
+			got := make([]map[string]int, tc.hubs)
+			for i := range got {
+				got[i] = map[string]int{}
+			}
+			for round := range tc.hubs + 1 {
+				for from, hub := range hubs {
+					id := fmt.Sprintf("round %d from hub %d", round, from)
+					hub.Engine().EmitHint(ctx, protocol.TableTags, protocol.HintInsert, id, protocol.HintScopes{})
+					for to, stream := range streams {
+						for follows[to][from] && got[to][id] == 0 {
+							var ev protocol.RealtimeEvent
+							if ok, err := stream.NextContext(ctx, &ev); !ok {
+								t.Fatalf("hub %d didn't hear of %s: %v", to, id, err)
+							}
+							got[to][ev.Hint.EntityID]++
+							if n := got[to][ev.Hint.EntityID]; n > 1 {
+								t.Fatalf("client of hub %d got %s %d times", to, ev.Hint.EntityID, n)
+							}
 						}
 					}
-				}
-			}
-			// Copies on a longer way come right behind.
-			time.Sleep(300 * time.Millisecond)
-			for to, ch := range streams {
-				if n := len(ch); n > 0 {
-					t.Errorf("client of hub %d got %d more events", to, n)
 				}
 			}
 		})
