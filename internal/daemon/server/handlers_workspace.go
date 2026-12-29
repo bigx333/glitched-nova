@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -1081,9 +1080,7 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 	filter := orchestrator.EventFilter{
 		HostID:    p.HostID,
 		ProjectID: p.ProjectID,
-		// Hubs ask for everything. Those of an older version look like apps of
-		// an older version.
-		MayRelay: !p.NoRelay && p.HostID == "" && p.ProjectID == "" && len(p.Tables) == 0,
+		ForHub:    p.ForHub,
 	}
 	if len(p.Tables) > 0 {
 		filter.Tables = make(map[string]bool, len(p.Tables))
@@ -1112,9 +1109,6 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 		case ev, ok := <-sub.Events():
 			if !ok {
 				return sub.Err()
-			}
-			if filter.MayRelay {
-				ev.Via = append(slices.Clone(ev.Via), s.hostID)
 			}
 			if err := emit(ev); err != nil {
 				return err

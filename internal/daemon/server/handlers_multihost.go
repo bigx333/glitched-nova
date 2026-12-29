@@ -3461,7 +3461,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			cancel()
 		}
 	}
-	s.engine.PublishRealtime(ev)
+	s.engine.Hub().PublishRelayed(ev)
 	if deletedHostID != "" && ev.Hint.NeverStarted && s.isRemoteHost(deletedHostID) {
 		if _, fresh := s.freshSandboxes.Load(deletedHostID); fresh {
 			s.goCleanup(func() {

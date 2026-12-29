@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -97,5 +98,45 @@ func TestEventsReachClientsOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Events that a hub sends again after a reconnect are known by their content.
+func TestReplayedEventIsKnown(t *testing.T) {
+	ctx := t.Context()
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	live := srv.Engine().Hub().Subscribe(orchestrator.EventFilter{})
+	defer live.Close()
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Replay", ProviderID: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[protocol.RealtimeEventKind]int{}
+	for ended := false; !ended; {
+		ev := <-live.Events()
+		ended = ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd
+	}
+	stored, _, err := srv.Store().EventSink().ListEventsAfter(ctx, "", 0, 1000, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := srv.Engine().Hub().Subscribe(orchestrator.EventFilter{})
+	defer again.Close()
+	for _, se := range stored {
+		if ev, ok := orchestrator.StoredEventToRealtime(se); ok {
+			kinds[ev.Type]++
+			srv.Engine().Hub().PublishRelayed(ev)
+		}
+	}
+	if kinds[protocol.RealtimeHint] == 0 || kinds[protocol.RealtimeDelta] == 0 {
+		t.Fatalf("stored events: %v", kinds)
+	}
+	srv.Engine().Hub().PublishHint(protocol.HintEvent{Table: "end"})
+	if ev := <-again.Events(); ev.Hint == nil || ev.Hint.Table != "end" {
+		t.Errorf("sent again: %+v %+v", ev.Hint, ev.Delta)
 	}
 }

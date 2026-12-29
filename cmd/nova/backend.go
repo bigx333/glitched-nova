@@ -2055,7 +2055,6 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 
 		stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
 			AfterSeq: lastSeq,
-			NoRelay:  true,
 		})
 		if err != nil {
 			if errors.Is(err, client.ErrClientClosed) {

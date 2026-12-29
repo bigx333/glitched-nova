@@ -1916,8 +1916,8 @@ type SubscribeEventsParams struct {
 	Tables    []string `json:"tables,omitempty"`
 	ProjectID string   `json:"projectId,omitempty"`
 	AfterSeq  int64    `json:"afterSeq,omitempty"`
-	// NoRelay says that the subscriber passes events on to nobody, unlike a hub.
-	NoRelay bool `json:"noRelay,omitempty"`
+	// ForHub says that the subscriber is another hub.
+	ForHub bool `json:"forHub,omitempty"`
 }
 
 type SubscribeThreadParams struct {
