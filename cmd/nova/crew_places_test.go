@@ -26,6 +26,7 @@ func seedCrewPlaces(st *state.AppState) {
 		{ID: "h-boat-asleep", Name: "boat-docs", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusStopped, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxState: "stopped"}},
 		{ID: "h-docker", Name: "nova-e2e", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: "running"}},
 	}
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "h-deleted", Name: "blue-box", ProviderID: protocol.SandboxProviderBoat}}
 	captain := protocol.Thread{
 		ID: placesCaptain, Kind: protocol.ThreadKindCaptain, ProjectID: "proj-nova", Title: "Launch Captain", Status: protocol.ThreadStatusIdle,
 		CaptainMeta: &protocol.CaptainMeta{Alias: "launch"}, ProviderID: "claude", ModelID: "claude-opus-4-6", UpdatedAt: ago(time.Minute),
@@ -42,6 +43,7 @@ func seedCrewPlaces(st *state.AppState) {
 		{"crew-asleep", "Refresh the onboarding docs", "h-boat-asleep", protocol.ThreadStatusIdle},
 		{"crew-docker", "Reproduce the installer crash", "h-docker", protocol.ThreadStatusWaiting},
 		{"crew-gone", "Audit dependency licenses", "h-removed", protocol.ThreadStatusIdle},
+		{"crew-deleted", "Profile the image cache", "h-deleted", protocol.ThreadStatusIdle},
 	} {
 		captain.CaptainMeta.CrewIDs = append(captain.CaptainMeta.CrewIDs, c.id)
 		th := protocol.Thread{
@@ -130,7 +132,7 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 			}
 			want := []string{"Paired machine · build-box-frankfurt-02.tailnet", "Cloud sandbox · boat-api"}
 			if tc.all {
-				want = append(want, "Cloud sandbox · boat-docs · Sleeping", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova")
+				want = append(want, "Cloud sandbox · boat-docs · Sleeping", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova", "Machine deleted · blue-box")
 			}
 			for _, w := range want {
 				if !accessContains(g.tt, w) {
