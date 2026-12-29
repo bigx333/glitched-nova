@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const overlayPluginManifest = `{"name":"glitched-nova","version":"1.0.0","description":"Skills Glitched Nova gives its agents"}`
