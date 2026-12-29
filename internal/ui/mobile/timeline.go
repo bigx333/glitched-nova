@@ -254,7 +254,7 @@ func (s *Shell) chatKeysFrom(threadID string, keysFn func() []string) (keys func
 	if slices.Equal(before.Peek(), ui.Untrack(keysFn)) {
 		before.Set(nil)
 	}
-	ui.Watch(keysFn, func(keys, _ []string) { s.chatKeys[threadID] = keys })
+	ui.Effect(func() { s.chatKeys[threadID] = keysFn() })
 	return func() []string {
 		if old := before.Get(); len(old) > 0 {
 			return old
