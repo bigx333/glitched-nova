@@ -223,6 +223,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.HostProviders = make(map[string][]protocol.ProviderInfo)
 	s.resetRateLimits()
 	s.resetRenames()
+	s.settingPicks = nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
 	s.ProvidersLoading = false

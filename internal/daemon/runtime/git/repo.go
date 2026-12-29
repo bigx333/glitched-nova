@@ -82,14 +82,14 @@ func (r *Runner) CheckoutIdentity(ctx context.Context, dir string) (protocol.Che
 	if err != nil {
 		return protocol.CheckoutInfo{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(string(out), "\n")
 	if len(lines) < 3 {
 		return protocol.CheckoutInfo{}, fmt.Errorf("git: unexpected rev-parse output: %q", string(out))
 	}
 
-	topLevel := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[0])))
-	gitDir := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[1])))
-	commonGitDir := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[2])))
+	topLevel := canonicalPath(resolveRelative(dir, lines[0]))
+	gitDir := canonicalPath(resolveRelative(dir, lines[1]))
+	commonGitDir := canonicalPath(resolveRelative(dir, lines[2]))
 	isWorktree := gitDir != commonGitDir
 
 	branch, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD")
@@ -183,16 +183,18 @@ func parseRepoFullName(remoteURL string) string {
 // Status returns branch, upstream, ahead/behind, staged/modified/untracked/conflicted
 // file lists, and working-tree DiffStat for dir.
 func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, error) {
-	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
+	topLevel, err := r.topLevel(ctx, dir)
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
-	topLevel = canonicalPath(resolveRelative(dir, topLevel))
-
-	out, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil,
+	outside, err := r.WithoutDataDir(ctx, topLevel)
+	if err != nil {
+		return protocol.GitStatus{}, err
+	}
+	out, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, append([]string{
 		"-c", "core.quotepath=false",
 		"status", "--porcelain=v2", "--branch", "-z",
-	)
+	}, outside...)...)
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
@@ -277,6 +279,7 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 		} else {
 			diffArgs = append(diffArgs, "--cached")
 		}
+		diffArgs = append(diffArgs, outside...)
 		if numOut, _, diffErr := r.Run(ctx, topLevel, PriorityInteractive, nil, diffArgs...); diffErr == nil {
 			stat := parseNumstatZ(numOut)
 			stat.FilesChanged += len(st.Untracked)
@@ -321,7 +324,11 @@ func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) 
 		_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "checkout", "-b", branch)
 		return err
 	}
-	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, "checkout", branch, "--")
+	args, err := r.checkoutArgs(ctx, dir, branch)
+	if err != nil {
+		return err
+	}
+	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, args...)
 	return err
 }
 
@@ -378,9 +385,9 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 	if err != nil {
 		return err
 	}
-	args := []string{"push"}
+	var flags []string
 	if setUpstream {
-		args = append(args, "-u")
+		flags = append(flags, "-u")
 		if strings.TrimSpace(branch) == "" && !strings.ContainsAny(branch, "\r\n\x00") {
 			// A new branch has no upstream yet, so git wouldn't know which to
 			// push. Without a branch checked out git says what to do.
@@ -389,15 +396,33 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 			}
 		}
 	}
-	args = append(args, "--", remote)
 	if strings.TrimSpace(branch) != "" || strings.ContainsAny(branch, "\r\n\x00") {
 		branch, err = validateGitRef("branch", branch)
 		if err != nil {
 			return err
 		}
-		args = append(args, branch)
+	} else {
+		branch = ""
 	}
-	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, args...)
+	return r.PushRef(ctx, dir, PriorityInteractive, remote, branch, flags...)
+}
+
+// PushRef pushes ref, or what git would push if it is "", without anything of
+// the data folder. Every push of Nova goes through it.
+func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote, ref string, flags ...string) error {
+	if err := r.RefusePush(ctx, dir, remote, ref); err != nil {
+		return err
+	}
+	args, err := r.pushSubmodules(ctx, dir)
+	if err != nil {
+		return err
+	}
+	args = append(append(args, "push"), flags...)
+	args = append(args, "--", remote)
+	if ref != "" {
+		args = append(args, ref)
+	}
+	_, _, err = r.Run(ctx, dir, prio, nil, args...)
 	return err
 }
 
@@ -444,15 +469,13 @@ func (r *Runner) DiffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 }
 
 func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter string) (protocol.GitDiffResult, error) {
-	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(topLevel) == "" {
+	topLevel, err := r.topLevel(ctx, dir)
+	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return protocol.GitDiffResult{}, ctx.Err()
 		}
 		return protocol.GitDiffResult{Scope: protocol.DiffScopeUncommitted}, nil
 	}
-	topLevel = canonicalPath(resolveRelative(dir, topLevel))
-
 	headSHA, err := r.ResolveRev(ctx, topLevel, base)
 	if err != nil {
 		if base != "HEAD" {
@@ -470,9 +493,15 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 		return protocol.GitDiffResult{}, fmt.Errorf("%w: pathFilter contains NUL byte", ErrInvalidGitArg)
 	}
 	pathFilter = strings.TrimSpace(pathFilter)
+	var paths []string
 	if pathFilter != "" {
-		args = append(args, "--", pathFilter)
+		paths = []string{pathFilter}
 	}
+	only, err := r.WithoutDataDir(ctx, topLevel, paths...)
+	if err != nil {
+		return protocol.GitDiffResult{}, err
+	}
+	args = append(args, only...)
 	rawPatch, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, args...)
 	if err != nil {
 		return protocol.GitDiffResult{}, err
@@ -490,9 +519,7 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 	}
 
 	lsArgs := []string{"-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"}
-	if pathFilter != "" {
-		lsArgs = append(lsArgs, "--", pathFilter)
-	}
+	lsArgs = append(lsArgs, only...)
 	if untrackedOut, _, lsErr := r.Run(ctx, topLevel, PriorityInteractive, nil, lsArgs...); lsErr == nil && len(untrackedOut) > 0 {
 		for _, rec := range bytes.Split(untrackedOut, []byte{0}) {
 			relPath := string(rec)

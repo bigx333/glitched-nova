@@ -432,7 +432,7 @@ func (c *Client) ReplyActionPress(ctx context.Context, p protocol.ReplyActionPre
 
 func (c *Client) MessageSend(ctx context.Context, p protocol.MessageSendParams) (*protocol.MessageSendResult, error) {
 	var out protocol.MessageSendResult
-	if err := c.Call(ctx, protocol.MethodMessageSend, p, &out); err != nil {
+	if err := c.CallWithCommandID(ctx, protocol.MethodMessageSend, p.CommandID, p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -440,7 +440,7 @@ func (c *Client) MessageSend(ctx context.Context, p protocol.MessageSendParams) 
 
 func (c *Client) MessageSteer(ctx context.Context, p protocol.MessageSendParams) (*protocol.MessageSendResult, error) {
 	var out protocol.MessageSendResult
-	if err := c.Call(ctx, protocol.MethodMessageSteer, p, &out); err != nil {
+	if err := c.CallWithCommandID(ctx, protocol.MethodMessageSteer, p.CommandID, p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

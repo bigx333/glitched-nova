@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"slices"
@@ -21,7 +22,6 @@ import (
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
-	"glitched-nova/internal/visual"
 )
 
 func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
@@ -66,7 +66,8 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		}
 		return
 	}
-	if force {
+	stream := st.ThreadStreamSeq(threadID)
+	if force || s.messagesStream[threadID] != stream {
 		delete(s.MessagesLoaded, threadID)
 		delete(s.MessagesFailures, threadID)
 		delete(s.MessagesRetryAfter, threadID)
@@ -81,6 +82,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			return
 		}
 	}
+	s.messagesStream[threadID] = stream
 	s.messageLoads++
 	load, epoch := s.messageLoads, st.HubEpoch()
 	s.MessagesLoading[threadID] = load
@@ -235,31 +237,6 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		}
 	})
 
-	msgRowKeys := ui.NewMemoFunc(func() []string {
-		_ = st.TrackThreadMessages(threadID)
-		msgs := st.MessagesFor(threadID)
-		keys := make([]string, len(msgs))
-		for i, m := range msgs {
-			if m.ID != "" {
-				keys[i] = m.ID
-			} else {
-				keys[i] = fmt.Sprintf("msg-%d", i)
-			}
-		}
-		return keys
-	}, slices.Equal)
-
-	hasTimelineContent := func() bool {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(threadID)
-		pl := st.PendingLaunch(threadID)
-		msgs := st.MessagesFor(threadID)
-		items := st.TurnItemsFor(threadID)
-		th, ok := chatThread(st, threadID)
-		isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-		return pl != nil || len(msgs) > 0 || len(items) > 0 || isWorking
-	}
-
 	ui.Box().Key("mobile-chat-root-"+threadID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainTheme, state.DomainData)
@@ -276,55 +253,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		})
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
-			// Scrollable conversation timeline
-			scroll := ui.ScrollView().Key("mobile-chat-scroll-"+threadID).
-				TrackScroll(s.ChatScroll).
-				Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill))
-
-			scroll.Children(func() {
-				ui.Column().
-					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin), mygostyle.Gap(16)).
-					Children(func() {
-						ui.Show(hasTimelineContent, func() {
-							ui.For(msgRowKeys, func(k string) string { return k }, func(k string) {
-								renderMessageItem(st, s, threadID, k)
-							})
-
-							// Reply actions whose reply isn't loaded still show.
-							renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
-								return st.UnattachedReplyActionsFor(threadID)
-							})
-
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								if pl := st.PendingLaunch(threadID); pl != nil {
-									renderMobileSetupProgressCard(st, s, theme.Current(), pl)
-								}
-							})
-
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainData)
-								_ = st.TrackThreadMessages(threadID)
-								_ = s.track()
-								if items := st.TurnItemsFor(threadID); len(items) > 0 {
-									renderToolActivityList(st, s, theme.Current(), threadID, items)
-								}
-							})
-
-							ui.Show(func() bool {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								pl := st.PendingLaunch(threadID)
-								th, ok := chatThread(st, threadID)
-								isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-								return isWorking && pl == nil
-							}, func() {
-								renderThinkingRow()
-							})
-						}, func() {
-							renderChatEmpty(st, s, threadID)
-						})
-					})
-			})
+			renderChatTimeline(st, s, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
@@ -794,7 +723,9 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			done := func() bool {
 				_ = st.TrackThreadMessages(threadID)
 				m, _ := findMessageByKey(st, threadID, key)
-				return m.Status != "streaming"
+				// What came before the row was made, as when it scrolls back
+				// into view, shows at once rather than word by word again.
+				return m.Status != "streaming" || m.Text == msg.Text
 			}
 			ui.Column().Key("a-"+key).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
@@ -851,6 +782,7 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 				}).OnClick(func() {
 					mygo.Haptics.Selection()
 					if s != nil {
+						s.holdChat()
 						s.ensureMaps()
 						s.ExpandedItems[stateKey] = !open
 						s.touch()
@@ -1102,158 +1034,6 @@ var (
 	mobileChevronDnSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 8 10.5 12.5 6"/></svg>`))
 )
 
-func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threadID string, items []protocol.TurnItem) {
-	itemKey := func(i int) string {
-		if items[i].ID != "" {
-			return items[i].ID
-		}
-		return fmt.Sprintf("ti-%d", i)
-	}
-	parseVisual := func(it protocol.TurnItem) (state.VisualTurnData, bool) {
-		liveOut := ""
-		if st != nil {
-			liveOut = st.CommandOutputs[it.ID]
-		}
-		return state.ParseVisualTurnItem(it, liveOut)
-	}
-
-	// Track latest index per non-empty visual ID for show_visual / html_render
-	// so v1 -> v2 updates render once without duplicate cards.
-	latestByVisualID := make(map[string]int)
-	for i, it := range items {
-		if vis, ok := parseVisual(it); ok && !vis.Failed && vis.ID != "" &&
-			it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning &&
-			(vis.VisualKind == visual.KindWidget || vis.VisualKind == visual.KindHTML) {
-			latestByVisualID[string(vis.VisualKind)+":"+vis.ID] = i
-		}
-	}
-
-	isStandalone := func(idx int) bool {
-		it := items[idx]
-		if it.Kind == protocol.TurnItemKindNotification {
-			return true
-		}
-		_, ok := parseVisual(it)
-		if !ok {
-			return false
-		}
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			return false
-		}
-		return true
-	}
-
-	ui.Column().Key("mobile-tool-items").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(12)).
-		Children(func() {
-			for i := 0; i < len(items); {
-				it := items[i]
-				if it.Kind == protocol.TurnItemKindNotification {
-					renderMobileNotificationCard(st, s, p, itemKey(i), it)
-					i++
-					continue
-				}
-				if vis, ok := parseVisual(it); ok && it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning {
-					if mobileVisualSuppressed(st, items, i, vis) {
-						i++
-						continue
-					}
-					if vis.Failed {
-						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText, nil)
-						i++
-						continue
-					}
-					if vis.VisualKind == visual.KindImage {
-						startKey := itemKey(i)
-						var group []state.VisualTurnData
-						for i < len(items) {
-							iv, okImg := parseVisual(items[i])
-							if !okImg || items[i].Phase == protocol.TurnPhaseForming || items[i].Phase == protocol.TurnPhaseRunning {
-								break
-							}
-							if mobileVisualSuppressed(st, items, i, iv) {
-								i++
-								continue
-							}
-							if iv.Failed || iv.VisualKind != visual.KindImage {
-								break
-							}
-							group = append(group, iv)
-							i++
-						}
-						if len(group) > 0 {
-							renderMobileImageVisualGroup(st, s, p, startKey, group)
-						}
-						continue
-					}
-					if vis.ID != "" {
-						if latest, exists := latestByVisualID[string(vis.VisualKind)+":"+vis.ID]; exists && latest != i {
-							i++
-							continue
-						}
-					}
-					switch vis.VisualKind {
-					case visual.KindWidget:
-						renderMobileWidgetVisual(st, s, p, threadID, itemKey(i), vis)
-					case visual.KindHTML:
-						renderMobileHTMLVisualCard(st, s, p, threadID, itemKey(i), vis)
-					}
-					i++
-					continue
-				}
-				// A run of tool calls shares one group.
-				end := i + 1
-				for end < len(items) && !isStandalone(end) {
-					end++
-				}
-				start := i
-				Group(func() {
-					for k := start; k < end; k++ {
-						renderToolActivityRow(p, itemKey(k), items[k])
-					}
-				})
-				i = end
-			}
-		})
-}
-
-// renderToolActivityRow is one tool call in its group: a status glyph, the
-// title, and the argument in mono on a second line.
-func renderToolActivityRow(p theme.Palette, key string, it protocol.TurnItem) {
-	title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
-	if state.IsVisualPreviewTool(it.ToolName) {
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			title = "Previewing visual"
-		} else {
-			title = "Previewed visual"
-		}
-	}
-	detail := nonEmpty(it.InputSummary, it.Error)
-	RowSeparator(ScreenMargin + IconRow + rowGap)
-	ui.Row().Key("ti-"+key).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
-		Children(func() {
-			switch it.Phase {
-			case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
-				StatusGlyph(StatusRunning)
-			case protocol.TurnPhaseDone:
-				StatusGlyph(StatusSettled)
-			case protocol.TurnPhaseFailed:
-				ui.Row().Style(mygostyle.Width(IconRow), mygostyle.Height(IconRow), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-					theme.Icon("xmark", 13, p.DangerInk)
-				})
-			default:
-				StatusGlyph(StatusIdle)
-			}
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-				Label(MetaStrong, title, p.Text).Style(mygostyle.SingleLine(true))
-				if detail != "" {
-					Label(Mono, detail, p.TextMuted).Style(mygostyle.SingleLine(true))
-				}
-			})
-		})
-}
-
 func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette, key string, it protocol.TurnItem) {
 	if s != nil {
 		s.ensureMaps()
@@ -1281,6 +1061,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				if s != nil {
+					s.holdChat()
 					s.ensureMaps()
 					s.ExpandedItems[key] = !expanded
 					s.touch()
@@ -2161,42 +1942,6 @@ func renderTouchComposer(
 ) {
 	_ = bottomBarVisible
 
-	epoch := st.HubEpoch()
-	// New clears the shared composer before this chat unmounts. Keep the
-	// latest edit to a recovered message while this thread still owns it.
-	var recovered string
-	ui.OnCleanup(func() {
-		if recovered != "" {
-			if epoch == st.HubEpoch() {
-				st.SaveUnsentMessage(threadID, recovered, nil)
-			}
-			s.DraftText = ""
-			s.draftTextSig.Set("")
-		}
-	})
-	type draftState struct {
-		text    string
-		pending bool
-	}
-	ui.Watch(func() draftState {
-		st.TrackThreadMessages(threadID)
-		return draftState{s.draftTextSig.Get(), len(st.UnsentMessages[threadID]) > 0}
-	}, func(draft, _ draftState) {
-		if threadID != s.currentChatThreadID(st) {
-			return
-		}
-		if recovered != "" {
-			recovered = draft.text
-		}
-		if draft.pending && draft.text == "" {
-			pending := st.UnsentMessages[threadID]
-			recovered = pending[0].Text
-			s.DraftText = recovered
-			s.draftTextSig.Set(s.DraftText)
-			st.UnsentMessages[threadID] = pending[1:]
-		}
-	})
-
 	configOf := func() (
 		provID, modelID string,
 		effort protocol.ReasoningEffort,
@@ -2221,6 +1966,28 @@ func renderTouchComposer(
 	send := func(busyDelivery string) {
 		provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
 		sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID, busyDelivery)
+	}
+	sendAgain := func(commandID string) {
+		provID, modelID, effort, speed, perm, hostID, _, _, _, isPending, isWorking := configOf()
+		if isPending {
+			return
+		}
+		msg, ok := st.TakeUnsentMessage(threadID, commandID)
+		if !ok {
+			return
+		}
+		s.postMessage(st, protocol.MessageSendParams{
+			CommandID:      msg.CommandID,
+			ThreadID:       threadID,
+			Text:           msg.Text,
+			AttachmentIDs:  msg.AttachmentIDs(),
+			Delivery:       st.BusyDelivery(st.CanSteer(threadID, provID, hostID)),
+			ProviderID:     provID,
+			ModelID:        modelID,
+			Effort:         effort,
+			Speed:          speed,
+			PermissionMode: perm,
+		}, msg.Attachments, isWorking)
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2249,7 +2016,8 @@ func renderTouchComposer(
 				}
 			})
 
-			renderMobileQueue(st, threadID)
+			renderMobileUnsent(st, threadID, sendAgain)
+			s.renderMobileQueue(st, threadID)
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
@@ -2510,34 +2278,77 @@ func renderComposerChips(
 }
 
 // renderMobileQueue lists the messages waiting for the turn to end, each to
-// send now or cancel. More than two scroll, with the third showing in part.
-func renderMobileQueue(st *state.AppState, threadID string) {
+// send now or cancel.
+func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 	queued := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
 		return st.QueuedFollowUps(threadID)
 	}
-	ui.Show(func() bool { return len(queued()) > 0 }, func() {
-		ui.Column().Key("mobile-queue").
+	renderWaitingMessages("mobile-queue", queued, func() string {
+		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
+	}, func(qm protocol.QueuedMessage) waitingMessage {
+		return waitingMessage{
+			id: qm.ID, text: qm.Text, icon: "clock",
+			send: "Send now", onSend: func() {
+				st.SendQueuedNow(threadID, qm)
+				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+			},
+			drop: "Cancel queued message", onDrop: func() { st.CancelQueued(threadID, qm.ID) },
+		}
+	})
+}
+
+// renderMobileUnsent lists the messages the hub didn't take, each to send
+// again or discard.
+func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(commandID string)) {
+	unsent := func() []state.UnsentMessage {
+		st.TrackThreadMessages(threadID)
+		return slices.Clone(st.UnsentMessages[threadID])
+	}
+	renderWaitingMessages("mobile-unsent", unsent, func() string {
+		msgs := unsent()
+		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
+	}, func(m state.UnsentMessage) waitingMessage {
+		return waitingMessage{
+			id: m.CommandID, text: m.Text, icon: "exclamationmark.triangle",
+			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
+			drop: "Discard", onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
+		}
+	})
+}
+
+// waitingMessage is a message above the composer with its two actions.
+type waitingMessage struct {
+	id, text, icon string
+	send, drop     string // what the buttons are called
+	onSend, onDrop func()
+}
+
+// renderWaitingMessages lists messages above the composer under a title. More
+// than two scroll, with the third showing in part.
+func renderWaitingMessages[T any](key string, items func() []T, title func() string, row func(T) waitingMessage) {
+	ui.Show(func() bool { return len(items()) > 0 }, func() {
+		ui.Column().Key(key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
 			Children(func() {
-				LabelBind(Meta, func() string { return fmt.Sprintf("Queued for after this turn (%d)", len(queued())) }, mygostyle.Palette.TextMuted).
-					Style(mygostyle.SingleLine(true))
-				ui.ScrollView().Key("mobile-queue-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
-					ui.For(queued, func(qm protocol.QueuedMessage) string { return qm.ID }, func(qm protocol.QueuedMessage) {
-						_, text := protocol.SplitMessageLinkedThreads(qm.Text)
+				LabelBind(Meta, title, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
+				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
+					ui.For(items, func(it T) string { return row(it).id }, func(it T) {
+						m := row(it)
+						_, text := protocol.SplitMessageLinkedThreads(m.text)
 						text = cmp.Or(strings.TrimSpace(text), "Attachments")
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-							theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 							Label(Meta, text, mygostyle.Color{}).
 								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-							Button("qsend-"+qm.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Send now", AccessLabel: "Send now: " + text}).OnClick(func() {
+							Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
 								mygo.Haptics.Light()
-								st.SendQueuedNow(threadID, qm)
+								m.onSend()
 							})
-							Button("qcancel-"+qm.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Cancel queued message: " + text}).OnClick(func() {
+							Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
 								mygo.Haptics.Selection()
-								st.CancelQueued(threadID, qm.ID)
+								m.onDrop()
 							})
 						})
 					})
@@ -2597,6 +2408,7 @@ func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, wor
 
 func renderSendCircle(st *state.AppState, key string, canSendFn func() bool, send func()) {
 	const size = CompactHeight
+	c := ui.Current()
 	pressed := ui.NewSignal(false)
 	btn := ui.ButtonBase().Key(key).
 		Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
@@ -2606,6 +2418,8 @@ func renderSendCircle(st *state.AppState, key string, canSendFn func() bool, sen
 		OnClick(func() {
 			if canSendFn() {
 				mygo.Haptics.Light()
+				// Without the focus, a keyboard's Enter can't press it again.
+				c.Blur()
 				send()
 			}
 		})
@@ -2732,7 +2546,7 @@ func sendMobileMessage(
 		return
 	}
 	th, ok := chatThread(st, threadID)
-	st.PostMessage(protocol.MessageSendParams{
+	s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
 		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
@@ -2741,7 +2555,14 @@ func sendMobileMessage(
 		Effort:         effort,
 		Speed:          speed,
 		PermissionMode: perm,
-	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), true)
+	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
+}
+
+// postMessage sends a message and goes to the end of the chat, as the desktop
+// does, so that it also shows to a user who scrolled up.
+func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
+	st.PostMessage(params, atts, isRunning, true)
+	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {
@@ -2801,14 +2622,8 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 					}, func(selIdx int) {
 						renderSegmentedControl("mobile-effort-seg", selIdx, []string{"Low", "Medium", "High", "Max"}, func(idx int) {
 							chosen := efforts[idx]
-							s.DraftEffort = chosen
 							_, _, _, _, _, th := configOf()
-							if th != nil {
-								th.Effort = chosen
-								persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
-							}
-							s.touch()
-							st.Touch(state.DomainThreads, state.DomainData)
+							changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Effort: &chosen})
 						})
 					})
 				})
@@ -2867,29 +2682,17 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 									Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
 								}).OnClick(func() {
 									mygo.Haptics.Selection()
-									s.DraftProviderID = mod.ProviderID
-									s.DraftModelID = mod.ID
 									nextSpeed := s.DraftSpeed
 									if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
 										nextSpeed = protocol.ModelSpeedStandard
-										s.DraftSpeed = nextSpeed
-									}
-									if th != nil {
-										th.ProviderID = mod.ProviderID
-										th.ModelID = mod.ID
-										th.Speed = nextSpeed
-										pID, mID, sp := mod.ProviderID, mod.ID, nextSpeed
-										persistThreadUpdate(st, protocol.ThreadUpdateParams{
-											ID:         th.ID,
-											ProviderID: &pID,
-											ModelID:    &mID,
-											Speed:      &sp,
-										})
 									}
 									s.ModelSheetOpen = false
 									s.modelSheetSig.Set(false)
-									s.touch()
-									st.Touch(state.DomainThreads, state.DomainData)
+									changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{
+										ProviderID: &mod.ProviderID,
+										ModelID:    &mod.ID,
+										Speed:      &nextSpeed,
+									})
 								})
 							}
 						})
@@ -2950,15 +2753,8 @@ func renderSpeedChoiceButton(
 		Checked(active).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.DraftSpeed = speed
 			s.SpeedChangedAt = ui.Current().Now()
-			if th != nil {
-				th.Speed = speed
-				sp := speed
-				persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Speed: &sp})
-			}
-			s.touch()
-			st.Touch(state.DomainThreads, state.DomainData)
+			changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Speed: &speed})
 		})
 }
 
@@ -3022,16 +2818,9 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 							})
 							row.OnClick(func() {
 								mygo.Haptics.Selection()
-								s.DraftPermission = o.mode
-								if th != nil {
-									th.PermissionMode = o.mode
-									pm := o.mode
-									persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
-								}
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
-								s.touch()
-								st.Touch(state.DomainThreads, state.DomainData)
+								changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &o.mode})
 							})
 						}
 					})
@@ -3109,7 +2898,10 @@ func fixedPlacement(st *state.AppState, threadID string) bool {
 
 // renderFixedPlacement shows where a managed subagent runs and that it stays.
 func renderFixedPlacement(st *state.AppState, s *Shell) {
-	type placement struct{ hostIcon, host, project string }
+	type placement struct {
+		place         state.HostPlace
+		host, project string
+	}
 	ui.DynamicOn(func() placement {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		_ = s.track()
@@ -3117,11 +2909,15 @@ func renderFixedPlacement(st *state.AppState, s *Shell) {
 		if !ok {
 			return placement{}
 		}
-		return placement{st.HostPlace(th.HostID).Icon, st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
+		return placement{st.HostPlace(th.HostID), st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
 	}, func(at placement) {
+		hostNote := "Host"
+		if at.place.Kind == state.HostPlaceDeleted {
+			hostNote += " · " + at.place.Title
+		}
 		sheetInset().Style(mygostyle.Gap(12)).Children(func() {
 			Group(func() {
-				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.hostIcon, nil) }, Title: at.host, Subtitle: "Host"})
+				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.place.Icon, nil) }, Title: at.host, Subtitle: hostNote})
 				GroupRow("fixed-project", GroupRowSpec{Static: true, Leading: func() { IconTile("folder", nil) }, Title: at.project, Subtitle: "Project"})
 			})
 			Label(Meta, "A subagent keeps the host and project it was started with, so they can't be changed here.", mygostyle.Color{}).Style(mygostyle.Padding(0, 4))
@@ -4150,42 +3946,14 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	if s == nil {
 		return
 	}
-	prevDraft := s.DraftProjectID
-	s.DraftProjectID = proj.ID
-	if th != nil && proj.ID != "" {
-		threadID, prev, id, epoch := th.ID, th.ProjectID, proj.ID, st.HubEpoch()
-		move := func(from, to string) {
-			st.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
-				if t.ProjectID == from {
-					t.ProjectID = to
-				}
-			})
-		}
-		move(prev, id)
-		runBackend(st, func(ctx context.Context) error {
-			_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: threadID, ProjectID: &id})
-			return err
-		}, func(err error) {
-			if err == nil || epoch != st.HubEpoch() {
-				return
-			}
-			// Unless another was chosen meanwhile.
-			move(id, prev)
-			if s.DraftProjectID == id {
-				s.DraftProjectID = prevDraft
-			}
-			s.touch()
-			st.PushToast(state.ToastError, "The project was not changed", err.Error())
-		})
-	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
-	s.touch()
-	if st != nil {
-		st.Touch(state.DomainThreads, state.DomainData)
+	if proj.ID == "" {
+		th = nil // Nothing to ask the hub for.
 	}
+	changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{ProjectID: &proj.ID})
 }
 
 func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project) {
@@ -4710,14 +4478,34 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	})
 }
 
-func persistThreadUpdate(st *state.AppState, params protocol.ThreadUpdateParams) {
-	if st == nil || st.Backend == nil || params.ID == "" {
-		return
+// changeThreadSettings changes settings of th, or those of the new chat when th
+// is nil, which the hub gets with its first message.
+func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
+	if st == nil || th == nil {
+		s.editDraftSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
+	} else {
+		p.ID = th.ID
+		st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
+			if !s.ComposingNew && (s.LastThreadID == p.ID || s.currentChatThreadID(st) == p.ID) {
+				s.editDraftSettings(edit)
+			}
+		})
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, params)
-		return err
-	}, nil)
+	if st != nil {
+		st.Touch(state.DomainThreads, state.DomainData)
+	}
+}
+
+// editDraftSettings edits the composer's settings as those of a thread.
+func (s *Shell) editDraftSettings(edit func(*protocol.Thread)) {
+	t := protocol.Thread{
+		ProviderID: s.DraftProviderID, ModelID: s.DraftModelID, Effort: s.DraftEffort,
+		Speed: s.DraftSpeed, PermissionMode: s.DraftPermission, ProjectID: s.DraftProjectID,
+	}
+	edit(&t)
+	s.DraftProviderID, s.DraftModelID, s.DraftEffort = t.ProviderID, t.ModelID, t.Effort
+	s.DraftSpeed, s.DraftPermission, s.DraftProjectID = t.Speed, t.PermissionMode, t.ProjectID
+	s.touch()
 }
 
 func (s *Shell) currentChatThreadID(st *state.AppState) string {

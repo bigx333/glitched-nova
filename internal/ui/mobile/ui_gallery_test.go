@@ -82,6 +82,8 @@ func openChat(id string) func(*mobileGallery) {
 func chatAt(prefix string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, galChat)
+		g.settle()
+		g.sh.ChatScroll.ScrollTo(0, 0)
 		g.scrollTo(g.sh.ChatScroll, prefix)
 	}
 }
@@ -159,6 +161,16 @@ func pendingLaunch(failed bool) func(*mobileGallery) {
 	}
 }
 
+// deleteQuestionScene asks on a chat what goes with its thread.
+func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		openChat(galChat)(g)
+		g.settle()
+		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(bool) {})
+	}
+}
+
 func mobileGalleryScenes() []mobileScene {
 	return []mobileScene{
 		// Onboarding (no hub).
@@ -211,6 +223,11 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
 		{name: "chat-working", setup: openChat(galWorking)},
+		{name: "chat-tools-open", setup: func(g *mobileGallery) {
+			openChat(galWorking)(g)
+			g.settle()
+			g.tap("6 tool actions · 1 failed · 1 running")
+		}},
 		{name: "chat-error", setup: openChat(galFailed)},
 		{name: "chat-setup-progress", setup: pendingLaunch(false)},
 		{name: "chat-setup-failed", setup: pendingLaunch(true)},
@@ -318,6 +335,12 @@ func mobileGalleryScenes() []mobileScene {
 			tapRect(g.tt, ui.Rect{X: r.X, Y: r.Y + r.H + LabelGap, W: 200, H: FieldHeight})
 		}},
 		{name: "kitchen-sink-sheet", view: kitchenSink(sinkSheet)},
+
+		// Questions.
+		{name: "confirm-sandbox", setup: deleteQuestionScene(galWidth, galHeight, askCurrent)},
+		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
+		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},
+		{name: "confirm-history-loss-320", setup: deleteQuestionScene(320, 568, askLoss)},
 	}
 }
 
@@ -564,6 +587,10 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 	// Machines data is already in the fixture; skip the fetch so an empty
 	// fixture stays empty.
 	sh.MachinesFetched = true
+	// The fixture is what the hub has: its empty answer must not clear it.
+	for id := range st.ActiveMessages {
+		sh.MessagesLoaded[id] = true
+	}
 
 	root := func() { RootView(st, sh) }
 	if view != nil {
@@ -608,23 +635,31 @@ func (g *mobileGallery) tap(label string) {
 }
 
 // scrollTo scrolls the first text starting with prefix to just under the top
-// bar. It works for any scroll view tracked by sc.
+// bar. It works for any scroll view tracked by sc. A list makes only the rows
+// in view, so it looks for the text a screen at a time.
 func (g *mobileGallery) scrollTo(sc *ui.ScrollState, prefix string) {
 	g.t.Helper()
 	g.settle()
-	for _, s := range g.tt.Texts() {
-		if !strings.HasPrefix(s, prefix) {
-			continue
+	for {
+		for _, s := range g.tt.Texts() {
+			if !strings.HasPrefix(s, prefix) {
+				continue
+			}
+			r, ok := g.tt.Find(s)
+			if !ok {
+				continue
+			}
+			const top = 47 + 56 // status bar inset + top bar
+			sc.ScrollTo(0, max(sc.Y()+r.Y-top-8, 0))
+			return
 		}
-		r, ok := g.tt.Find(s)
-		if !ok {
-			continue
+		y := sc.Y()
+		sc.ScrollTo(0, y+galHeight/2)
+		g.settle()
+		if sc.Y() <= y {
+			g.t.Fatalf("no text with prefix %q; texts=%q", prefix, g.tt.Texts())
 		}
-		const top = 47 + 56 // status bar inset + top bar
-		sc.ScrollTo(0, max(sc.Y()+r.Y-top-8, 0))
-		return
 	}
-	g.t.Fatalf("no text with prefix %q; texts=%q", prefix, g.tt.Texts())
 }
 
 func (g *mobileGallery) write(path string) {

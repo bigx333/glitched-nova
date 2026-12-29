@@ -1218,12 +1218,12 @@ func dropDeletedCaptain(st *state.AppState, captainID, title string) {
 		}
 		if !hasRemaining {
 			name := st.HostDisplayName(hostID)
+			st.MachineDeleted(hostID, name)
 			for _, sb := range slices.Clone(st.Sandboxes) {
 				if sb.HostID == hostID {
 					st.RemoveSandbox(sb.ID)
 				}
 			}
-			st.MachineDeleted(hostID, name)
 			prunedSandbox = true
 		}
 	}

@@ -28,7 +28,8 @@ const (
 	SandboxCopyCurrent SandboxCopyState = "current"
 	// SandboxCopyAsleep: the sandbox sleeps, so it was not asked for newer messages.
 	SandboxCopyAsleep SandboxCopyState = "asleep"
-	// SandboxCopyFailed: the sandbox could not be reached, or some chats not read.
+	// SandboxCopyFailed: the sandbox could not be reached, or some of the chats
+	// or their visuals not be copied.
 	SandboxCopyFailed SandboxCopyState = "failed"
 	// SandboxCopyGone: the provider has already deleted the sandbox.
 	SandboxCopyGone SandboxCopyState = "gone"
@@ -52,8 +53,8 @@ type SandboxDeletePreview struct {
 	WorkingThreads int `json:"workingThreads,omitempty"`
 }
 
-// MayLoseMessages reports whether the sandbox may hold messages that the hub
-// does not have.
+// MayLoseMessages reports whether the sandbox may hold messages, or images and
+// other visuals in them, that the hub does not have.
 func (p SandboxDeletePreview) MayLoseMessages() bool {
 	return p.Copy == SandboxCopyFailed || (p.Copy == SandboxCopyAsleep && p.KeptThreads > 0)
 }
@@ -83,7 +84,7 @@ func (p SandboxDeletePreview) Consequences() string {
 		if p.UncopiedThreads > 0 {
 			out = append(out, fmt.Sprintf("Nova could not copy all messages of %s%s. Those it lacks will be lost.", countChats(p.UncopiedThreads, "", ""), why))
 		} else {
-			out = append(out, fmt.Sprintf("Nova could not check the sandbox for newer messages%s. Any it has will be lost.", why))
+			out = append(out, fmt.Sprintf("Nova could not copy everything from the sandbox%s. What it lacks will be lost.", why))
 		}
 	}
 	if p.ShortenedThreads > 0 {

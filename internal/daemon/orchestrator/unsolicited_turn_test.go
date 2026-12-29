@@ -14,11 +14,12 @@ import (
 // settledFirstRun runs one turn to its end, including its queue drain, so
 // that drain cannot take input the test queues later. It returns the run's
 // ID. The mock provider then idles with its session live and, like Claude,
-// does not confirm steers.
-func settledFirstRun(t *testing.T) (context.Context, *store.Store, *Engine, *activeSession, protocol.Thread, string) {
+// does not confirm steers. more are the scripts of the turns after it; one
+// without a script answers and ends by itself.
+func settledFirstRun(t *testing.T, more ...provider.MockTurnScript) (context.Context, *store.Store, *Engine, *activeSession, protocol.Thread, string) {
 	t.Helper()
 	noAck := false
-	ctx, st, eng, th := newSteerSplitThread(t, provider.MockTurnScript{TextChunks: []string{"First."}, AckSteers: &noAck})
+	ctx, st, eng, th := newSteerSplitThread(t, provider.MockTurnScript{TextChunks: []string{"First."}, AckSteers: &noAck}, more...)
 	finished := make(chan struct{})
 	eng.afterRunFinish = sync.OnceFunc(func() { close(finished) })
 	if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start"}); err != nil {
@@ -168,7 +169,7 @@ func TestSendDuringProviderTurnStartSteers(t *testing.T) {
 // An interrupting send between the provider's turn start and its first output
 // waits for that turn's result, so the late result can't settle the new run.
 func TestInterruptDuringProviderTurnStartWaitsForResult(t *testing.T) {
-	ctx, st, eng, as, th, _ := settledFirstRun(t)
+	ctx, st, eng, as, th, _ := settledFirstRun(t, provider.MockTurnScript{WaitUntilStopped: true})
 	eng.handleProviderEvent(ctx, as, providerTurnStart())
 
 	sent := make(chan error, 1)

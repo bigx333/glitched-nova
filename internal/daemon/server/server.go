@@ -191,6 +191,8 @@ type Server struct {
 	sandboxes     *sandbox.Registry
 
 	hostID      string
+	lookupsMu   sync.Mutex
+	lookups     map[string]int // that run and don't say which hubs they passed
 	hostSecrets *hostSecretStore
 
 	engine    *orchestrator.Engine
@@ -281,8 +283,10 @@ type Server struct {
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
 	// freshSandboxes holds the hosts of sandboxes made for a launch since this
-	// hub started, until anything but that launch uses them.
+	// hub started, until anything but that launch uses them. The value is the
+	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
+	sandboxGate    sandboxGate
 
 	// deletedMachines holds the sandboxes that are gone but have chats kept here.
 	deletedMu       sync.RWMutex
@@ -377,6 +381,7 @@ func New(cfg Config) (*Server, error) {
 	if gitRunner == nil {
 		gitRunner = git.NewRunner()
 	}
+	gitRunner.SetDataDir(cfg.DataDir)
 	gitRunner.SetPerson(func() git.Person {
 		prefs, err := st.GetPreferences(context.Background())
 		if err != nil {
@@ -523,6 +528,7 @@ func New(cfg Config) (*Server, error) {
 		engine:                   engine,
 		scheduler:                sched,
 		autopilot:                autopilot,
+		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
 		remoteProjects:           make(map[string]string),
@@ -580,6 +586,7 @@ func New(cfg Config) (*Server, error) {
 			SandboxWaker:    s.wakeSandboxHost,
 			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
+			EnterHost:       s.enterSandbox,
 			LocalStatus:     s.localHostStatus,
 			PeerSession:     s.servePoolRelay,
 		})
@@ -2131,6 +2138,7 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
+	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
 	var res any
 	var err error
 	if c.scope != protocol.ScopeFull {
@@ -2139,6 +2147,7 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	if err == nil {
 		res, err = c.server.dispatchRPC(reqCtx, req)
 	}
+	looked()
 	if err != nil {
 		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
 		return
@@ -2176,6 +2185,7 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
+	streamCtx, _ = c.server.withRequestVia(streamCtx, req)
 	switch req.Method {
 	case protocol.MethodSubscribeEvents, protocol.MethodSubscribeThread, protocol.MethodSubscribeFS:
 		// Whatever the client asks next must not miss events after it.

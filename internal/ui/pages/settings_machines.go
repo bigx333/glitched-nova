@@ -1116,8 +1116,8 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 												st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
 												return
 											}
-											st.RemoveSandbox(sbID)
 											st.MachineDeleted(sbHostID, sbName)
+											st.RemoveSandbox(sbID)
 											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 											st.Touch(state.DomainData)
 											st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)

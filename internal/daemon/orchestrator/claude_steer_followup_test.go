@@ -20,9 +20,12 @@ func TestFakeClaudeCLI(t *testing.T) {
 	if os.Getenv("NOVA_FAKE_CLAUDE") != "1" {
 		return
 	}
-	if scenario := os.Getenv("NOVA_FAKE_CLAUDE_SCENARIO"); scenario == "blocks" {
+	switch scenario := os.Getenv("NOVA_FAKE_CLAUDE_SCENARIO"); scenario {
+	case "blocks":
 		runFakeClaudeBlocks()
-	} else {
+	case "answered", "stopped before the result", "stopped after the result":
+		runFakeClaudeLateResult(scenario)
+	default:
 		runFakeClaudeCLI(scenario)
 	}
 	os.Exit(0)
@@ -89,7 +92,7 @@ func runFakeClaudeCLI(scenario string) {
 			}
 		case "user":
 			cmdID, _ := msg["uuid"].(string)
-			if cmdID == "" { // the turn's prompt
+			if msg["steer_id"] == nil { // the turn's prompt
 				prompts++
 				text(fmt.Sprintf("msg_p%d", prompts), "Working on it.")
 				continue

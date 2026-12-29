@@ -185,9 +185,9 @@ func (f *fixture) sendOK(provider protocol.PoolProvider, body string, header map
 	f.t.Helper()
 	resp := f.post(provider, body, header)
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		f.t.Fatalf("status = %d body = %s", resp.StatusCode, raw)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		f.t.Fatalf("status = %d body = %s, %v", resp.StatusCode, raw, err)
 	}
 	var out struct {
 		Account string `json:"account"`
@@ -1005,13 +1005,16 @@ func TestLoadBalancePrefersFewerInFlightRequests(t *testing.T) {
 
 	slow := make(chan string, 1)
 	go func() {
-		resp := f.post(protocol.PoolProviderClaude, claudeTurn("claude-fable-5", "slow", ""), nil)
-		defer resp.Body.Close()
-		var out struct{ Account string }
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		slow <- out.Account
+		defer close(slow) // Also if the request fails.
+		// It reads the response to its end, which the hub only sends once the
+		// request isn't in flight any more. The JSON alone can come before that.
+		slow <- f.sendTurn(protocol.PoolProviderClaude, "slow", "")
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case got := <-slow:
+		t.Fatalf("slow ended before it reached an account, served by %q", got)
+	}
 	if got := f.sendTurn(protocol.PoolProviderClaude, "b", ""); got != "sk-second" {
 		t.Fatalf("b served by %s, want sk-second", got)
 	}

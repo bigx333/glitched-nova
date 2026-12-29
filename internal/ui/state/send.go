@@ -3,11 +3,12 @@ package state
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 )
@@ -162,9 +163,15 @@ func attachmentSendTime(atts []protocol.Attachment) time.Duration {
 
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
-// If the hub doesn't take it, giveBack returns it to the composer.
+// If the hub doesn't take it, giveBack keeps it with the thread's unsent
+// messages. One of those is sent again under its own params.CommandID, so that
+// the hub doesn't store it twice.
 func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
 	threadID, text := params.ThreadID, params.Text
+	again := params.CommandID != ""
+	if !again {
+		params.CommandID = uuid.NewString()
+	}
 	now := time.Now()
 	prevStatus := protocol.ThreadStatusIdle
 	if th, ok := s.FindThread(threadID); ok && th != nil {
@@ -235,7 +242,23 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 	}, func(err error) {
 		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		s.Touch(DomainData) // for StartingTurn
-		if s.HubEpoch() != epoch || err == nil {
+		if s.HubEpoch() != epoch {
+			return
+		}
+		if err == nil {
+			if again && res.Message == nil && res.Queued == nil {
+				// The hub had it, and it has been taken out of the queue since.
+				shown := cmp.Or(optimisticID, queuedID)
+				s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == shown })
+				s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == shown })
+				s.Touch(DomainMessages, DomainData)
+			}
+			// The hub had it already, and its turn is over: no event will say so.
+			if again && !steer && (res.Run == nil || res.Run.CompletedAt != nil) {
+				if cur, ok := s.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
+					s.SetThreadStatus(threadID, prevStatus)
+				}
+			}
 			return
 		}
 		if !steer {
@@ -257,14 +280,13 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 			s.Touch(DomainData)
 		}
 		if giveBack {
-			// The composer brings it back once it is empty.
-			s.SaveUnsentMessage(threadID, text, atts)
+			s.SaveUnsentMessage(threadID, UnsentMessage{
+				CommandID: params.CommandID, Text: text, Attachments: atts, MayHaveArrived: SendMayHaveArrived(err),
+			})
 		}
 		detail := err.Error()
-		var refused *protocol.RPCError
-		if giveBack && !errors.As(err, &refused) && !errors.Is(err, ErrBackendUnavailable) {
-			// The answer didn't come, which doesn't say that the message didn't arrive.
-			detail += ". It may have arrived all the same, so look before you send it again."
+		if giveBack && SendMayHaveArrived(err) && !strings.Contains(detail, protocol.MayHaveArrived) {
+			detail += ". " + protocol.MayHaveArrived
 		}
 		s.PushToast(ToastError, "Failed to send message", detail)
 	})

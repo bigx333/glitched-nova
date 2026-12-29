@@ -147,6 +147,12 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 	backend.mu.Unlock()
 	st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "thread"}})
 	awaitView(t, tt, "Open "+name, false)
+	// No hint comes for a file that was saved while the hub's event stream was down.
+	backend.mu.Lock()
+	backend.items = []protocol.ThreadArtifact{{ID: "missed", Kind: protocol.ArtifactFile, FileName: "missed.txt", SizeBytes: 1}}
+	backend.mu.Unlock()
+	st.NoteEventStreamStarted()
+	awaitView(t, tt, "missed.txt", true)
 	// Unrelated Notify() dispatches (e.g. streaming text deltas) must not refetch artifacts.
 	backend.mu.Lock()
 	callsBefore := backend.listCalls

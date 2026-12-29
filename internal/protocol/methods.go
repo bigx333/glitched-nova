@@ -864,7 +864,14 @@ type MessageListResult struct {
 	Unchanged    bool          `json:"unchanged,omitempty"`
 }
 
+// MayHaveArrived ends the error of a send that got no answer.
+const MayHaveArrived = "It may have arrived all the same, so look before you send it again."
+
 type MessageSendParams struct {
+	// CommandID goes with the request, not in its params. A message sent
+	// again under the same ID is stored once.
+	CommandID string `json:"-"`
+
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
@@ -1993,7 +2000,9 @@ type HostUpdateParams struct {
 type HostRemoveParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
-	// Confirm and AllowHistoryLoss go with DeleteSandbox; see SandboxDeleteParams.
+	// Confirm goes with DeleteSandbox; see SandboxDeleteParams. So does
+	// AllowHistoryLoss, which is also needed to remove a sandbox without deleting
+	// it while the hub has copies of its chats.
 	Confirm          bool `json:"confirm,omitempty"`
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
