@@ -149,6 +149,9 @@ func (s *SearchService) LiveIndexCount() int {
 }
 
 func (s *SearchService) resolveAllowedRoot(rootPath string) (string, error) {
+	if strings.TrimSpace(rootPath) == "" {
+		return "", ErrForbiddenPath
+	}
 	canon, err := resolveRoot(rootPath)
 	if err != nil {
 		return "", err
