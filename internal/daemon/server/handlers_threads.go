@@ -1341,7 +1341,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = ""
-			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", p.AttachmentIDs); err != nil {
+			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
 			// An older novad starts no turn for a first message of attachments
@@ -2339,7 +2339,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, req.CommandID, p)
@@ -2370,7 +2370,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, req.CommandID, p)

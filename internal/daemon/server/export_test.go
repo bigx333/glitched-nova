@@ -81,6 +81,16 @@ func (s *Server) EnterSandbox(ctx context.Context, hostID string) error {
 	return s.enterSandbox(ctx, hostID, protocol.MethodThreadCreate)
 }
 
+// SetSandboxCleanupLimit returns a function that restores the old limit.
+func SetSandboxCleanupLimit(d time.Duration) (restore func()) {
+	old := sandboxCleanupLimit
+	sandboxCleanupLimit = d
+	return func() { sandboxCleanupLimit = old }
+}
+
+// SandboxLaunchTimeout is how long the launch of a sandbox may take.
+const SandboxLaunchTimeout = sandboxLaunchTimeout
+
 // CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new
 // sandbox could not start.
 func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {

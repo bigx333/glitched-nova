@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -220,6 +221,63 @@ func TestAnotherLaunchIsOtherWork(t *testing.T) {
 	waitLaunch(t, cli, "second", protocol.LaunchDone)
 	if f.hub.SandboxIsFresh(gateBox) {
 		t.Error("a failed Captain would still delete this sandbox")
+	}
+}
+
+// The block ends on its own when the launch or the cleanup hangs.
+func TestSandboxOpensWhenItsCleanupHangs(t *testing.T) {
+	for name, limit := range map[string]time.Duration{
+		"launch":  time.Second - server.SandboxLaunchTimeout, // counts from its start
+		"cleanup": 200 * time.Millisecond,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLaunchFixture(t)
+			t.Cleanup(server.SetSandboxCleanupLimit(limit))
+			close(f.adapter.gate)
+			cli := f.client(t)
+			proj := f.project(t, cli)
+			deleting, release := make(chan struct{}), make(chan struct{})
+			f.adapter.onDelete = func() { close(deleting); <-release }
+			if name == "launch" {
+				_, fail := slowClone(t)
+				fail()
+				startLaunch(t, cli, captainLaunch(proj.ID))
+			} else {
+				startLaunch(t, cli, captainLaunch(proj.ID))
+				captain := waitLaunch(t, cli, "gate", protocol.LaunchDone).Thread
+				go f.hub.CleanUpAfterFailedCaptain(gateBox, captain.ID)
+			}
+			t.Cleanup(func() { close(release) })
+			select {
+			case <-deleting:
+			case <-time.After(20 * time.Second):
+				t.Fatal("no cleanup began")
+			}
+			if f.hub.EnterSandbox(context.Background(), gateBox) == nil {
+				t.Error("it was open from the start")
+			}
+			eventually(t, 10*time.Second, func() bool { return f.hub.EnterSandbox(context.Background(), gateBox) == nil }, "the sandbox never opened again")
+		})
+	}
+}
+
+// A launch that fails only after others could work on its sandbox leaves it.
+func TestLateLaunchLeavesItsSandbox(t *testing.T) {
+	f := newLaunchFixture(t)
+	t.Cleanup(server.SetSandboxCleanupLimit(-server.SandboxLaunchTimeout))
+	close(f.adapter.gate)
+	cli := f.client(t)
+	proj := f.project(t, cli)
+	_, fail := slowClone(t)
+	fail()
+	startLaunch(t, cli, captainLaunch(proj.ID))
+	waitLaunch(t, cli, "gate", protocol.LaunchFailed)
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Errorf("sandbox deletes = %d, want 0", n)
+	}
+	res, err := cli.SandboxList(t.Context(), protocol.SandboxListParams{})
+	if err != nil || len(res.Sandboxes) != 1 || !strings.Contains(res.Sandboxes[0].LastError, "others may work on it") {
+		t.Errorf("sandbox.list = %+v, %v", res, err)
 	}
 }
 

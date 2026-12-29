@@ -44,6 +44,7 @@ type launchItem struct {
 	store.LaunchRecord
 	cancel context.CancelFunc // set until its work ends
 	hostID string             // sandbox made for it, likewise
+	until  time.Time          // when hostID takes other work even if this launch hangs
 }
 
 func newLaunchManager(s *Server) *launchManager {
@@ -195,9 +196,8 @@ func (m *launchManager) dismissLocked(it *launchItem) {
 	m.saveLocked(it)
 }
 
-// claimHost notes that the sandbox hostID is made for the launch id. It reports
-// false if the hub doesn't run that launch.
-func (m *launchManager) claimHost(id, hostID string) bool {
+// claimHost notes that the sandbox hostID is made for the launch id.
+func (m *launchManager) claimHost(id, hostID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if it, ok := m.items[id]; ok && it.cancel != nil {
@@ -206,9 +206,7 @@ func (m *launchManager) claimHost(id, hostID string) bool {
 			it.Launch.MadeHostID = hostID
 			m.saveLocked(it)
 		}
-		return true
 	}
-	return false
 }
 
 // startCrew is start for a crew thread. It returns the ID the thread will have,
@@ -399,7 +397,7 @@ func (m *launchManager) settingUp(hostID, exceptID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, it := range m.items {
-		if hostID != "" && it.hostID == hostID && id != exceptID {
+		if hostID != "" && it.hostID == hostID && id != exceptID && time.Now().Before(it.until) {
 			return true
 		}
 	}
@@ -436,7 +434,7 @@ func (m *launchManager) runLocked(it *launchItem) {
 		timeout = sandboxLaunchTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID), timeout)
-	it.cancel = cancel
+	it.cancel, it.until = cancel, time.Now().Add(timeout+sandboxCleanupLimit)
 	params := it.Params
 	m.s.goCleanup(func() {
 		defer cancel()
@@ -573,6 +571,10 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		// Not sandbox.delete, which spares a sandbox with a Captain: when the
 		// reply to its creation got lost, the sandbox has this launch's own.
 		host := s.sandboxHost(cleanCtx, provider, sb.Sandbox.ID, sbHostID, sb.Sandbox.Name)
+		if !s.launches.settingUp(sbHostID, "") {
+			s.noteDeleteFailed(cleanCtx, host, errors.New("its setup took so long that others may work on it"))
+			return th, err
+		}
 		_ = s.destroyFailedSetup(cleanCtx, host) // Listed with the error.
 	}
 	return th, err

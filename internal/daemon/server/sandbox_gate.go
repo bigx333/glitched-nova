@@ -4,17 +4,23 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
 
 // sandboxGate keeps new work off sandboxes that Nova may delete with all that is
 // on them. One is closed while a launch sets it up, see launchManager.settingUp,
-// and while closeSandbox holds it.
+// and while closeSandbox holds it. Both end after a while whatever happens: a
+// sandbox that stays closed is worse than one that takes work too early.
 type sandboxGate struct {
 	mu     sync.Mutex
 	closed map[string]int
 }
+
+// sandboxCleanupLimit is more than a cleanup takes with all its own timeouts. One
+// that takes longer hangs. It is a variable for tests.
+var sandboxCleanupLimit = 3 * time.Minute
 
 type launchContextKey struct{} // the ID of the launch that a call belongs to
 
@@ -48,7 +54,8 @@ func (s *Server) enterSandbox(ctx context.Context, hostID, method string) error 
 	return nil
 }
 
-// closeSandbox refuses new work on a sandbox until reopen is called.
+// closeSandbox refuses new work on a sandbox until reopen is called, or until
+// sandboxCleanupLimit is over.
 func (s *Server) closeSandbox(hostID string) (reopen func()) {
 	g := &s.sandboxGate
 	g.mu.Lock()
@@ -57,11 +64,13 @@ func (s *Server) closeSandbox(hostID string) (reopen func()) {
 		g.closed = map[string]int{}
 	}
 	g.closed[hostID]++
-	return func() {
+	reopen = sync.OnceFunc(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.closed[hostID]--; g.closed[hostID] <= 0 {
 			delete(g.closed, hostID)
 		}
-	}
+	})
+	time.AfterFunc(sandboxCleanupLimit, reopen)
+	return reopen
 }

@@ -609,10 +609,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if strings.TrimSpace(inst.Name) == "" {
 			inst.Name = firstString(p.Name, fmt.Sprintf("%s-%s", inst.ProviderID, inst.ID))
 		}
-		launchID := "" // if this hub runs it
-		if s.launches.claimHost(p.LaunchID, inst.HostID) { // Before anyone can find it.
-			launchID = p.LaunchID
-		}
+		launchID, _ := ctx.Value(launchContextKey{}).(string) // p.LaunchID may be one that the app runs.
+		s.launches.claimHost(launchID, inst.HostID)           // Before anyone can find it.
 
 		autoStopIdleMs := p.AutoStopIdleMs
 
