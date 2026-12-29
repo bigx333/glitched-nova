@@ -3109,7 +3109,10 @@ func fixedPlacement(st *state.AppState, threadID string) bool {
 
 // renderFixedPlacement shows where a managed subagent runs and that it stays.
 func renderFixedPlacement(st *state.AppState, s *Shell) {
-	type placement struct{ hostIcon, host, project string }
+	type placement struct {
+		place         state.HostPlace
+		host, project string
+	}
 	ui.DynamicOn(func() placement {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		_ = s.track()
@@ -3117,11 +3120,15 @@ func renderFixedPlacement(st *state.AppState, s *Shell) {
 		if !ok {
 			return placement{}
 		}
-		return placement{st.HostPlace(th.HostID).Icon, st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
+		return placement{st.HostPlace(th.HostID), st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
 	}, func(at placement) {
+		hostNote := "Host"
+		if at.place.Kind == state.HostPlaceDeleted {
+			hostNote += " · " + at.place.Title
+		}
 		sheetInset().Style(mygostyle.Gap(12)).Children(func() {
 			Group(func() {
-				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.hostIcon, nil) }, Title: at.host, Subtitle: "Host"})
+				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.place.Icon, nil) }, Title: at.host, Subtitle: hostNote})
 				GroupRow("fixed-project", GroupRowSpec{Static: true, Leading: func() { IconTile("folder", nil) }, Title: at.project, Subtitle: "Project"})
 			})
 			Label(Meta, "A subagent keeps the host and project it was started with, so they can't be changed here.", mygostyle.Color{}).Style(mygostyle.Padding(0, 4))

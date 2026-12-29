@@ -27,12 +27,12 @@ func TestRowsShowWhereCrewRun(t *testing.T) {
 			seedGalPlaces(g.st)
 			open(g)
 			g.settle()
-			for _, want := range []string{"Nova VPS", "build-box-frankfurt-02.tailnet.example", "Cloud · boat-worker", "Docker on Nova VPS · nova-e2e", "Unknown host"} {
+			for _, want := range []string{"Nova VPS", "build-box-frankfurt-02.tailnet.example", "Cloud · boat-worker", "Docker on Nova VPS · nova-e2e", "Unknown host", "Machine deleted · blue-box"} {
 				if !g.tt.HasText(want) {
 					t.Errorf("missing visible %q; texts=%q", want, g.tt.Texts())
 				}
 			}
-			for _, want := range []string{"Remote hub · Nova VPS", "Paired machine · build-box", "Cloud sandbox · boat-worker", "Docker sandbox on Nova VPS · nova-e2e", "Unknown host · No longer in Nova"} {
+			for _, want := range []string{"Remote hub · Nova VPS", "Paired machine · build-box", "Cloud sandbox · boat-worker", "Docker sandbox on Nova VPS · nova-e2e", "Unknown host · No longer in Nova", "Machine deleted · blue-box"} {
 				if !contains(g.tt, want) {
 					t.Errorf("missing accessible %q", want)
 				}
