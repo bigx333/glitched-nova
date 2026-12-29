@@ -279,7 +279,7 @@ func (r *rosterSync) followUpLocked(id string) (rosterTarget, bool) {
 }
 
 func (r *rosterSync) apply(listed []protocol.Thread, fetched map[string][]protocol.Thread, gen, reqs uint64) {
-	r.b.dispatchUI(r.st, func() {
+	r.b.dispatchUIQuiet(r.st, func() {
 		r.st.ApplyCaptainRosters(listed, fetched, gen, reqs)
 	})
 }

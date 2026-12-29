@@ -196,7 +196,8 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		return ui.Element{}
 	}
 	pendingFn := func() []protocol.RuntimeRequest {
-		st.Track(state.DomainMessages, state.DomainThreads, state.DomainData)
+		st.Track(state.DomainThreads, state.DomainData)
+		st.TrackThreadMessages(threadID)
 		return st.PendingRequestsFor(threadID)
 	}
 
@@ -374,7 +375,7 @@ func takeoverBody(st *state.AppState, threadID, key string, body func()) {
 	size := ui.Current().Size()
 	ui.ScrollView().Key(key).
 		Style(s.Width(s.Fill), s.Gap(theme.Space8), s.MaxHeight(func() s.Length {
-			st.Track(state.DomainMessages)
+			st.TrackThreadMessages(threadID)
 			// Below the tabs and the header, and above the composer, with
 			// a line of the chat; each queued message takes a row.
 			room := size.Get().Height - 420 - 32*float32(min(len(st.QueuedMessages[threadID]), 3))

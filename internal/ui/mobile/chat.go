@@ -211,7 +211,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	})
 
 	msgRowKeys := ui.NewMemoFunc(func() []string {
-		_ = st.Track(state.DomainMessages)
+		_ = st.TrackThreadMessages(threadID)
 		msgs := st.MessagesFor(threadID)
 		keys := make([]string, len(msgs))
 		for i, m := range msgs {
@@ -225,7 +225,8 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	}, slices.Equal)
 
 	hasTimelineContent := func() bool {
-		_ = st.Track(state.DomainThreads, state.DomainMessages, state.DomainData)
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = st.TrackThreadMessages(threadID)
 		pl := st.PendingLaunch(threadID)
 		msgs := st.MessagesFor(threadID)
 		items := st.TurnItemsFor(threadID)
@@ -277,7 +278,8 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 							})
 
 							ui.Dynamic(func() {
-								_ = st.Track(state.DomainMessages, state.DomainData)
+								_ = st.Track(state.DomainData)
+								_ = st.TrackThreadMessages(threadID)
 								_ = s.track()
 								if items := st.TurnItemsFor(threadID); len(items) > 0 {
 									renderToolActivityList(st, s, theme.Current(), threadID, items)
@@ -722,7 +724,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 				).Children(func() {
 					s.markdownView(func(o *markdown.Options) {
 						markdown.View(func() string {
-							_ = st.Track(state.DomainMessages)
+							_ = st.TrackThreadMessages(threadID)
 							m, _ := findMessageByKey(st, threadID, key)
 							return s.UserMarkdown.Text(key, m.Text)
 						}, o).Key("u-md-" + key)
@@ -732,7 +734,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 
 	case protocol.RoleSystem:
 		ui.Show(func() bool {
-			_ = st.Track(state.DomainMessages)
+			_ = st.TrackThreadMessages(threadID)
 			m, _ := findMessageByKey(st, threadID, key)
 			return isMobileErrorMessage(m)
 		}, func() {
@@ -743,7 +745,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(2, 12)).
 				Children(func() {
 					LabelBind(Meta, func() string {
-						_ = st.Track(state.DomainMessages)
+						_ = st.TrackThreadMessages(threadID)
 						m, _ := findMessageByKey(st, threadID, key)
 						return m.Text
 					}, mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center))
@@ -752,7 +754,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 
 	default:
 		ui.Show(func() bool {
-			_ = st.Track(state.DomainMessages)
+			_ = st.TrackThreadMessages(threadID)
 			m, _ := findMessageByKey(st, threadID, key)
 			return isMobileErrorMessage(m)
 		}, func() {
@@ -760,12 +762,12 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			renderMobileErrorBubble(ui.Untrack(theme.Current), key, m)
 		}, func() {
 			src := func() string {
-				_ = st.Track(state.DomainMessages)
+				_ = st.TrackThreadMessages(threadID)
 				m, _ := findMessageByKey(st, threadID, key)
 				return m.Text
 			}
 			done := func() bool {
-				_ = st.Track(state.DomainMessages)
+				_ = st.TrackThreadMessages(threadID)
 				m, _ := findMessageByKey(st, threadID, key)
 				return m.Status != "streaming"
 			}
@@ -784,7 +786,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 						return st.ReplyActionsForMessage(threadID, m.ID)
 					})
 					ui.Show(func() bool {
-						_ = st.Track(state.DomainMessages)
+						_ = st.TrackThreadMessages(threadID)
 						m, _ := findMessageByKey(st, threadID, key)
 						return m.Status == "aborted"
 					}, func() {
@@ -2149,7 +2151,7 @@ func renderTouchComposer(
 		pending bool
 	}
 	ui.Watch(func() draftState {
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		return draftState{s.draftTextSig.Get(), len(st.UnsentMessages[threadID]) > 0}
 	}, func(draft, _ draftState) {
 		if threadID != s.currentChatThreadID(st) {

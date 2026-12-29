@@ -958,7 +958,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 		return threadPaletteCtx(c, st)
 	}
 	queuedItems := func() []protocol.QueuedMessage {
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		rawQueued := st.QueuedMessages[threadID]
 		queued := make([]protocol.QueuedMessage, 0, len(rawQueued))
 		for _, qm := range rawQueued {
@@ -1229,7 +1229,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 	ui.Watch(func() sugSyncKey {
 		var ver uint64
 		if st != nil {
-			ver = st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+			ver = st.Track(state.DomainData, state.DomainThreads) + st.TrackThreadMessages(opts.ThreadID)
 		}
 		return sugSyncKey{ver: ver, running: opts.isRunning(), disabled: opts.disabled()}
 	}, func(_, _ sugSyncKey) {
@@ -1270,7 +1270,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 
 	offeredSuggestionFn := func() string {
 		if st != nil {
-			st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+			st.Track(state.DomainData, state.DomainThreads)
+			st.TrackThreadMessages(opts.ThreadID)
 		}
 		return activeComposerPromptSuggestion(st, cs, opts)
 	}

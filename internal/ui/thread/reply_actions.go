@@ -17,7 +17,8 @@ func renderReplyActions(st *state.AppState, key, threadID string, actionsFn func
 		return
 	}
 	ui.Dynamic(func() {
-		st.Track(state.DomainMessages, state.DomainThreads, state.DomainTheme)
+		st.Track(state.DomainThreads, state.DomainTheme)
+		st.TrackThreadMessages(threadID)
 		actions := actionsFn()
 		if len(actions) == 0 {
 			return
@@ -49,7 +50,8 @@ func inlineReplyActions(st *state.AppState, threadID string) func(dest, text str
 		}
 		return func() {
 			ui.Dynamic(func() {
-				st.Track(state.DomainMessages, state.DomainThreads, state.DomainTheme)
+				st.Track(state.DomainThreads, state.DomainTheme)
+				st.TrackThreadMessages(threadID)
 				if a, found := st.ReplyAction(threadID, actionID); found {
 					replyActionPill(st, threadID, a)
 					return

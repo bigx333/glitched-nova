@@ -261,7 +261,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 	c.Post(applyRequestedComposerFocus)
 	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData, state.DomainNav, state.DomainMessages)
+		return st.Track(state.DomainData, state.DomainNav) + st.TrackThreadMessages(threadID)
 	}, func(_, _ uint64) {
 		if applyChatQuotes(st, cs, threadID) && cs.Editor.Valid() {
 			ui.Flush()
@@ -440,7 +440,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	// again, so once events flow, or a piece turns out to be missing, the
 	// messages are read again. The hub stores text a moment after it sends it.
 	ui.Watch(func() [2]uint64 {
-		st.Track(state.DomainMessages, state.DomainConnection)
+		st.Track(state.DomainConnection)
+		st.TrackThreadMessages(threadID)
 		return [2]uint64{st.TextGaps(threadID), st.EventStreamSeq}
 	}, func(now, before [2]uint64) {
 		if isPending || now == before {
@@ -454,15 +455,42 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		th, ok := st.FindThread(threadID)
 		return ok && th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 	}
-	entriesFn := func() []timelineEntry {
-		st.Track(state.DomainMessages, state.DomainThreads, state.DomainData)
+	type timelineThreadMeta struct {
+		status        protocol.ThreadStatus
+		activeRunID   string
+		providerID    string
+		modelID       string
+		modelName     string
+		pendingLaunch bool
+	}
+	threadMetaMemo := ui.NewMemo(func() timelineThreadMeta {
+		st.Track(state.DomainThreads, state.DomainData)
+		th, _ := st.FindThread(threadID)
+		m := timelineThreadMeta{
+			pendingLaunch: st.PendingLaunch(threadID) != nil,
+		}
+		if th != nil {
+			m.status = th.Status
+			m.activeRunID = th.ActiveRunID
+			m.providerID = th.ProviderID
+			m.modelID = th.ModelID
+			if th.Status == protocol.ThreadStatusWorking {
+				m.modelName = modelDisplayName(st, th.ProviderID, th.ModelID)
+			}
+		}
+		return m
+	})
+	entriesMemo := ui.NewMemoFunc(func() []timelineEntry {
+		st.TrackThreadMessages(threadID)
+		_ = threadMetaMemo.Get()
 		th, _ := st.FindThread(threadID)
 		entries := buildTimelineEntries(st, threadID, th)
 		if ts.HistoryHasMore.Get() && len(entries) > 0 {
 			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
 		}
 		return entries
-	}
+	}, nil)
+	entriesFn := entriesMemo.Get
 
 	stopActiveRun := func() {
 		runID, status := "", protocol.ThreadStatus("")
@@ -606,7 +634,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
 					ui.Effect(func() {
-						st.Track(state.DomainNav, state.DomainMessages)
+						st.Track(state.DomainNav)
+						st.TrackThreadMessages(threadID)
 						jumpID := st.PendingMessageJumpFor(threadID)
 						if jumpID == "" {
 							return
@@ -723,14 +752,15 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(theme.ReadingWidth), mygostyle.Gap(theme.Space8)).
 				Children(func() {
 					ui.Show(func() bool {
-						st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+						st.Track(state.DomainData, state.DomainThreads)
+						st.TrackThreadMessages(threadID)
 						th, ok := st.FindThread(threadID)
 						return ok && th != nil && th.Status == protocol.ThreadStatusError && st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderThreadErrorBanner(st, cs, threadID)
 					})
 					ui.Show(func() bool {
-						st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+						st.Track(state.DomainData, state.DomainThreads)
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderRateLimitBanner(st, threadID)
@@ -743,16 +773,16 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						ThreadID:  threadID,
 						IsHome:    false,
 						IsRunningFn: func() bool {
-							st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+							st.Track(state.DomainData, state.DomainThreads)
 							return isRunningFn() && st.PendingLaunch(threadID) == nil
 						},
 						DisabledFn: func() bool {
-							st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+							st.Track(state.DomainData, state.DomainThreads)
 							return st.PendingLaunch(threadID) != nil
 						},
 						SubmitLabel: "Send",
 						PlaceholderFn: func() string {
-							st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+							st.Track(state.DomainData, state.DomainThreads)
 							pl := st.PendingLaunch(threadID)
 							if pl == nil {
 								return ""
@@ -820,7 +850,8 @@ func renderThreadActionHeader(
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
 				if st != nil {
 					ui.DynamicOn(func() protocol.ThreadStatus {
-						st.Track(state.DomainThreads, state.DomainMessages)
+						st.Track(state.DomainThreads)
+						st.TrackThreadMessages(threadID)
 						th, ok := st.FindThread(threadID)
 						if !ok {
 							return ""
@@ -1236,7 +1267,7 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 	}
 
 	entries := make([]timelineEntry, 0, len(msgs)+len(items)+2)
-	suppressedRetries := buildSuppressedVisualRetries(st, items)
+	parsedVisuals, suppressedRetries := analyzeVisualTurnItems(st, items)
 
 	appendItemsEntries := func(keySuffix string, group []protocol.TurnItem) {
 		if len(group) == 0 {
@@ -1306,51 +1337,50 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 				})
 				continue
 			}
-			liveOut := ""
-			if st != nil {
-				liveOut = st.CommandOutputs[it.ID]
-			}
-			if vis, isVisual := state.ParseVisualTurnItem(it, liveOut); isVisual {
-				if suppressedRetries[turnItemSuppressKey(it)] || isGroupRetrySuppressed(st, group, idx, vis) {
-					continue
-				}
-				if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-					flushImages()
-					clusterBuf = append(clusterBuf, it)
-					continue
-				}
-				itemKey := it.ID
-				if itemKey == "" {
-					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
-				}
-				if vis.Failed {
+			if len(parsedVisuals) > 0 {
+				itemSuppressKey := turnItemSuppressKey(it)
+				if vis, isVisual := parsedVisuals[itemSuppressKey]; isVisual {
+					if suppressedRetries[itemSuppressKey] || isGroupRetrySuppressed(parsedVisuals, group, idx, vis) {
+						continue
+					}
+					if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+						flushImages()
+						clusterBuf = append(clusterBuf, it)
+						continue
+					}
+					itemKey := it.ID
+					if itemKey == "" {
+						itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
+					}
+					if vis.Failed {
+						flushCluster()
+						flushImages()
+						entries = append(entries, timelineEntry{
+							Key:        "viserr-" + itemKey,
+							Kind:       entryVisualError,
+							MessageIdx: -1,
+							Items:      []protocol.TurnItem{it},
+							Visual:     vis,
+						})
+						continue
+					}
+					if vis.VisualKind == visual.KindImage {
+						flushCluster()
+						imageBuf = append(imageBuf, it)
+						imageVisBuf = append(imageVisBuf, vis)
+						continue
+					}
 					flushCluster()
 					flushImages()
 					entries = append(entries, timelineEntry{
-						Key:        "viserr-" + itemKey,
-						Kind:       entryVisualError,
+						Key:        "visual-" + itemKey,
+						Kind:       entryVisual,
 						MessageIdx: -1,
 						Items:      []protocol.TurnItem{it},
 						Visual:     vis,
 					})
 					continue
 				}
-				if vis.VisualKind == visual.KindImage {
-					flushCluster()
-					imageBuf = append(imageBuf, it)
-					imageVisBuf = append(imageVisBuf, vis)
-					continue
-				}
-				flushCluster()
-				flushImages()
-				entries = append(entries, timelineEntry{
-					Key:        "visual-" + itemKey,
-					Kind:       entryVisual,
-					MessageIdx: -1,
-					Items:      []protocol.TurnItem{it},
-					Visual:     vis,
-				})
-				continue
 			}
 			flushImages()
 			clusterBuf = append(clusterBuf, it)
@@ -1651,7 +1681,8 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 	}
 	c := ui.Current()
 	plFn := func() *state.PendingLaunch {
-		st.Track(state.DomainData, state.DomainThreads, state.DomainMessages)
+		st.Track(state.DomainData, state.DomainThreads)
+		st.TrackThreadMessages(threadID)
 		return st.PendingLaunch(threadID)
 	}
 	pFn := func() theme.Palette {
@@ -1839,7 +1870,7 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 		if st == nil {
 			return nil
 		}
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		msgs := st.MessagesFor(threadID)
 		if msgIdx < 0 || msgIdx >= len(msgs) {
 			return nil
@@ -1953,7 +1984,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 		if st == nil {
 			return nil
 		}
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		msgs := st.MessagesFor(threadID)
 		if msgIdx < 0 || msgIdx >= len(msgs) {
 			return nil
@@ -2557,7 +2588,7 @@ func renderAgentMessage(
 		if st == nil {
 			return nil
 		}
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		msgs := st.MessagesFor(threadID)
 		if msgIdx < 0 || msgIdx >= len(msgs) {
 			return nil
@@ -3041,6 +3072,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	liveOutFn := func() string {
 		if st != nil {
 			st.Track(state.DomainData)
+			st.TrackThreadMessages(threadID)
 			if s := st.CommandOutputs[item.ID]; s != "" {
 				return s
 			}
@@ -3676,7 +3708,7 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 		if st == nil || msgIdx < 0 {
 			return ""
 		}
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		msgs := st.MessagesFor(threadID)
 		if msgIdx >= len(msgs) {
 			return ""

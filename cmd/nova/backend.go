@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -49,6 +51,8 @@ type clientBackend struct {
 	rosters           *rosterSync
 	// refresher is the running event stream's refresher, if any.
 	refresher *cdcRefresher
+	// evBatcher is the running event stream's realtime UI batcher, if any.
+	evBatcher *uiEventBatcher
 	// missed are the tables a hydration didn't get while no refresher ran.
 	missed []protocol.HintEvent
 	// requestsClient is the client whose open requests the UI state has. What
@@ -562,6 +566,31 @@ func (b *clientBackend) dispatchUI(st *state.AppState, fn func()) {
 		return
 	}
 	fn()
+}
+
+func (b *clientBackend) dispatchUIQuiet(st *state.AppState, fn func()) {
+	if fn == nil {
+		return
+	}
+	b.mu.RLock()
+	custom := b.dispatch
+	b.mu.RUnlock()
+	if custom != nil {
+		custom(fn)
+		return
+	}
+	if st != nil {
+		st.DispatchQuiet(fn)
+		return
+	}
+	fn()
+}
+
+func (b *clientBackend) hasCustomDispatcher() bool {
+	b.mu.RLock()
+	custom := b.dispatch
+	b.mu.RUnlock()
+	return custom != nil
 }
 
 func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
@@ -1913,8 +1942,11 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 
 	refresher := newCDCRefresher(ctx, b, st)
 	defer refresher.stop()
+	evBatcher := newUIEventBatcher(ctx, b, st, soundPlayer)
+	defer evBatcher.stop()
 	b.mu.Lock()
 	b.refresher = refresher
+	b.evBatcher = evBatcher
 	missed := b.missed
 	b.missed = nil
 	b.mu.Unlock()
@@ -1925,6 +1957,9 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		b.mu.Lock()
 		if b.refresher == refresher {
 			b.refresher = nil
+		}
+		if b.evBatcher == evBatcher {
+			b.evBatcher = nil
 		}
 		b.mu.Unlock()
 	}()
@@ -2024,11 +2059,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 				lastSeq = ev.Delta.Seq
 			}
 
-			evCopy := ev
-			b.dispatchUI(st, func() {
-				st.ApplyRealtimeEvent(evCopy)
-				b.handleSideEffectsOnUI(st, evCopy, soundPlayer)
-			})
+			evBatcher.push(ev)
 
 			if ev.Type == protocol.RealtimeHint && ev.Hint != nil {
 				if ev.Hint.Table == protocol.TableThreads && ev.Hint.Op == protocol.HintDelete && strings.TrimSpace(ev.Hint.EntityID) != "" {
@@ -2183,6 +2214,640 @@ func (b *clientBackend) runInitialCLIUpdateCheck(ctx context.Context, st *state.
 	})
 }
 
+// --- Realtime UI Event Batcher ---
+
+const (
+	// realtimeBatchInterval paces live-window event stream flushes to ~60fps so
+	// high-volume crew streaming yields to AppKit between frames.
+	realtimeBatchInterval = 16 * time.Millisecond
+	// maxRealtimeEventsPerDrain caps events applied in one live-window UI callback
+	// so draining a burst never blocks the OS run loop.
+	maxRealtimeEventsPerDrain = 128
+	// maxPendingRealtimeEvents bounds the queued backlog if events outpace the UI.
+	maxPendingRealtimeEvents = 4096
+	// maxPendingRealtimeBytes bounds total buffered streaming text/output bytes.
+	maxPendingRealtimeBytes = 4 * 1024 * 1024
+	// maxCoalescedCommandChunk bounds accumulated command output per pending item.
+	maxCoalescedCommandChunk = 256 * 1024
+	// maxCDCKeysPerDrain caps CDC table callbacks applied in one live-window tick.
+	maxCDCKeysPerDrain = 4
+	// maxPendingCDCMessageKeys caps distinct queued thread message snapshots.
+	maxPendingCDCMessageKeys = 16
+)
+
+func (b *clientBackend) markRealtimeBarrier(threadID string) uint64 {
+	if b == nil || threadID == "" {
+		return 0
+	}
+	b.mu.RLock()
+	eb := b.evBatcher
+	b.mu.RUnlock()
+	if eb == nil {
+		return 0
+	}
+	return eb.markBarrier(threadID)
+}
+
+func (b *clientBackend) realtimeDrainedTo(watermark uint64) bool {
+	if b == nil || watermark == 0 {
+		return true
+	}
+	b.mu.RLock()
+	eb := b.evBatcher
+	b.mu.RUnlock()
+	if eb == nil {
+		return true
+	}
+	return eb.drainedTo(watermark)
+}
+
+type eventCoalesceKey struct {
+	evType   protocol.RealtimeEventKind
+	kind     protocol.DeltaKind
+	threadID string
+	id       string
+}
+
+type queuedRealtimeEvent struct {
+	gen uint64
+	ev  protocol.RealtimeEvent
+}
+
+const maxInvalidatedCmdItems = 512
+
+type uiEventBatcher struct {
+	ctx         context.Context
+	backend     *clientBackend
+	state       *state.AppState
+	soundPlayer *theme.SoundPlayer
+	// forcePace overrides shouldPace in tests.
+	forcePace bool
+
+	mu                  sync.Mutex
+	pending             []queuedRealtimeEvent
+	pendingBytes        int
+	nextGen             uint64
+	appliedGen          uint64
+	coalesce            map[eventCoalesceKey]int
+	evictedCmdItems     map[string]string            // itemID -> threadID to clear stale partial output on next drain
+	invalidatedCmdItems map[string]struct{}          // itemIDs whose live tail was evicted; ignore append-only chunks until replace
+	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
+	notFull             chan struct{}
+	scheduled           bool
+	closed              bool
+	lastDrain           time.Time
+	timer               *time.Timer
+}
+
+func realtimeEventBytes(ev protocol.RealtimeEvent) int {
+	if ev.Type != protocol.RealtimeDelta || ev.Delta == nil {
+		return 0
+	}
+	d := ev.Delta
+	n := len(d.Payload)
+	if d.Text != nil {
+		n += len(d.Text.Delta)
+	}
+	if d.Reasoning != nil {
+		n += len(d.Reasoning.Delta)
+	}
+	if d.CommandOutput != nil {
+		n += len(d.CommandOutput.Chunk)
+	}
+	if d.ToolActivity != nil {
+		n += len(d.ToolActivity.Input) + len(d.ToolActivity.Preview) + len(d.ToolActivity.Error)
+	}
+	return n
+}
+
+func newUIEventBatcher(ctx context.Context, b *clientBackend, st *state.AppState, soundPlayer *theme.SoundPlayer) *uiEventBatcher {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &uiEventBatcher{
+		ctx:         ctx,
+		backend:     b,
+		state:       st,
+		soundPlayer: soundPlayer,
+		notFull:     make(chan struct{}, 1),
+	}
+}
+
+func (eb *uiEventBatcher) signalNotFull() {
+	if eb.notFull == nil {
+		return
+	}
+	select {
+	case eb.notFull <- struct{}{}:
+	default:
+	}
+}
+
+func (eb *uiEventBatcher) shouldPace() bool {
+	if eb.forcePace {
+		return true
+	}
+	return eb.state != nil && eb.state.Window() != nil && !eb.backend.hasCustomDispatcher()
+}
+
+// markBarrier returns a local enqueue watermark and clears coalescing entries
+// for threadID so post-snapshot deltas never coalesce into pre-snapshot ones.
+func (eb *uiEventBatcher) markBarrier(threadID string) uint64 {
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+	for k := range eb.coalesce {
+		if k.evType == protocol.RealtimeDelta && k.threadID == threadID {
+			delete(eb.coalesce, k)
+		}
+	}
+	return eb.nextGen
+}
+
+func (eb *uiEventBatcher) drainedTo(watermark uint64) bool {
+	eb.mu.Lock()
+	defer eb.mu.Unlock()
+	return eb.closed || eb.appliedGen >= watermark
+}
+
+// tryCoalesceLocked folds compatible streaming deltas and identical CDC hints
+// into an existing pending entry so bursts stay small and memory stays bounded.
+func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
+	switch ev.Type {
+	case protocol.RealtimeHint:
+		if ev.Hint == nil {
+			return false
+		}
+		h := *ev.Hint
+		key := eventCoalesceKey{
+			evType:   protocol.RealtimeHint,
+			threadID: h.Scopes.ThreadID,
+			id:       h.Table + "\x00" + string(h.Op) + "\x00" + h.EntityID,
+		}
+		if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
+			prev := eb.pending[idx].ev.Hint
+			if prev != nil && h.Seq >= prev.Seq {
+				eb.pending[idx].ev.Hint = &h
+			}
+			return true
+		}
+		if eb.coalesce == nil {
+			eb.coalesce = make(map[eventCoalesceKey]int)
+		}
+		eb.coalesce[key] = len(eb.pending)
+		return false
+
+	case protocol.RealtimeDelta:
+		if ev.Delta == nil {
+			return false
+		}
+		d := ev.Delta
+		switch d.Kind {
+		case protocol.DeltaTextDelta:
+			if d.Text == nil {
+				return false
+			}
+			key := eventCoalesceKey{evType: protocol.RealtimeDelta, kind: d.Kind, threadID: d.ThreadID, id: d.RunID + "\x00" + d.Text.MessageID}
+			if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
+				// ID-less deltas only coalesce with the immediate tail so text
+				// completion never jumps ahead of intervening reasoning chunks.
+				if d.Text.MessageID == "" && idx != len(eb.pending)-1 {
+					eb.coalesce[key] = len(eb.pending)
+					return false
+				}
+				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.Text != nil && !prev.Text.Done {
+					if (prev.Text.Offset == nil && d.Text.Offset == nil) || (prev.Text.Offset != nil && d.Text.Offset != nil && *prev.Text.Offset+len(prev.Text.Delta) == *d.Text.Offset) {
+						cp := *prev
+						tcp := *prev.Text
+						tcp.Delta += d.Text.Delta
+						tcp.Done = d.Text.Done
+						cp.Text = &tcp
+						if d.Seq > cp.Seq {
+							cp.Seq = d.Seq
+						}
+						if !d.Timestamp.IsZero() {
+							cp.Timestamp = d.Timestamp
+						}
+						eb.pending[idx].ev.Delta = &cp
+						eb.pendingBytes += len(d.Text.Delta)
+						return true
+					}
+				}
+			}
+			if eb.coalesce == nil {
+				eb.coalesce = make(map[eventCoalesceKey]int)
+			}
+			eb.coalesce[key] = len(eb.pending)
+			return false
+
+		case protocol.DeltaReasoningDelta:
+			if d.Reasoning == nil {
+				return false
+			}
+			key := eventCoalesceKey{evType: protocol.RealtimeDelta, kind: d.Kind, threadID: d.ThreadID, id: d.RunID + "\x00" + d.Reasoning.MessageID}
+			if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
+				if d.Reasoning.MessageID == "" && idx != len(eb.pending)-1 {
+					eb.coalesce[key] = len(eb.pending)
+					return false
+				}
+				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.Reasoning != nil {
+					if (prev.Reasoning.Offset == nil && d.Reasoning.Offset == nil) || (prev.Reasoning.Offset != nil && d.Reasoning.Offset != nil && *prev.Reasoning.Offset+len(prev.Reasoning.Delta) == *d.Reasoning.Offset) {
+						cp := *prev
+						rcp := *prev.Reasoning
+						rcp.Delta += d.Reasoning.Delta
+						cp.Reasoning = &rcp
+						if d.Seq > cp.Seq {
+							cp.Seq = d.Seq
+						}
+						if !d.Timestamp.IsZero() {
+							cp.Timestamp = d.Timestamp
+						}
+						eb.pending[idx].ev.Delta = &cp
+						eb.pendingBytes += len(d.Reasoning.Delta)
+						return true
+					}
+				}
+			}
+			if eb.coalesce == nil {
+				eb.coalesce = make(map[eventCoalesceKey]int)
+			}
+			eb.coalesce[key] = len(eb.pending)
+			return false
+
+		case protocol.DeltaCommandOutput:
+			if d.CommandOutput == nil {
+				return false
+			}
+			itemID := d.CommandOutput.ItemID
+			if _, invalid := eb.invalidatedCmdItems[itemID]; invalid {
+				if !d.CommandOutput.Replace {
+					// Live tail was evicted; ignore append-only suffixes until a
+					// replacement arrives so partial text never masks OutputPreview.
+					return true
+				}
+				delete(eb.invalidatedCmdItems, itemID)
+			}
+			key := eventCoalesceKey{evType: protocol.RealtimeDelta, kind: d.Kind, threadID: d.ThreadID, id: itemID}
+			if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
+				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.CommandOutput != nil {
+					prevBytes := len(prev.CommandOutput.Chunk)
+					cp := *prev
+					ccp := *prev.CommandOutput
+					if d.CommandOutput.Replace || len(d.CommandOutput.Chunk) >= maxCoalescedCommandChunk {
+						chunk := d.CommandOutput.Chunk
+						if len(chunk) > maxCoalescedCommandChunk {
+							chunk = strings.Clone(chunk[len(chunk)-maxCoalescedCommandChunk:])
+						}
+						ccp.Chunk = chunk
+						ccp.Replace = true
+					} else if len(d.CommandOutput.Chunk) == 0 {
+						if len(ccp.Chunk) > maxCoalescedCommandChunk {
+							ccp.Chunk = strings.Clone(ccp.Chunk[len(ccp.Chunk)-maxCoalescedCommandChunk:])
+							ccp.Replace = true
+						}
+					} else {
+						keep := maxCoalescedCommandChunk - len(d.CommandOutput.Chunk)
+						if len(ccp.Chunk) > keep {
+							ccp.Chunk = ccp.Chunk[len(ccp.Chunk)-keep:]
+							ccp.Replace = true
+						}
+						ccp.Chunk += d.CommandOutput.Chunk
+					}
+					cp.CommandOutput = &ccp
+					if d.Seq > cp.Seq {
+						cp.Seq = d.Seq
+					}
+					eb.pending[idx].ev.Delta = &cp
+					eb.pendingBytes += len(ccp.Chunk) - prevBytes
+					return true
+				}
+			}
+			if eb.coalesce == nil {
+				eb.coalesce = make(map[eventCoalesceKey]int)
+			}
+			eb.coalesce[key] = len(eb.pending)
+			return false
+
+		case protocol.DeltaToolActivity:
+			if d.ToolActivity == nil {
+				return false
+			}
+			key := eventCoalesceKey{evType: protocol.RealtimeDelta, kind: d.Kind, threadID: d.ThreadID, id: d.ToolActivity.ItemID}
+			if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
+				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.ToolActivity != nil {
+					prevBytes := realtimeEventBytes(eb.pending[idx].ev)
+					cp := *prev
+					tacp := *prev.ToolActivity
+					ta := d.ToolActivity
+					tacp.Phase = ta.Phase
+					if ta.Title != "" {
+						tacp.Title = ta.Title
+					}
+					if ta.ToolName != "" {
+						tacp.ToolName = ta.ToolName
+					}
+					if ta.Input != "" {
+						tacp.Input = ta.Input
+					}
+					if ta.Preview != "" {
+						tacp.Preview = ta.Preview
+					}
+					if ta.Error != "" {
+						tacp.Error = ta.Error
+					}
+					if ta.DurationMs > 0 {
+						tacp.DurationMs = ta.DurationMs
+					}
+					if len(ta.TouchedPath) > 0 {
+						tacp.TouchedPath = ta.TouchedPath
+					}
+					cp.ToolActivity = &tacp
+					if d.Seq > cp.Seq {
+						cp.Seq = d.Seq
+					}
+					eb.pending[idx].ev.Delta = &cp
+					eb.pendingBytes += realtimeEventBytes(eb.pending[idx].ev) - prevBytes
+					return true
+				}
+			}
+			if eb.coalesce == nil {
+				eb.coalesce = make(map[eventCoalesceKey]int)
+			}
+			eb.coalesce[key] = len(eb.pending)
+			return false
+
+		default:
+			// Lifecycle events establish an ordering barrier for this thread.
+			for k := range eb.coalesce {
+				if k.evType == protocol.RealtimeDelta && k.threadID == d.ThreadID {
+					delete(eb.coalesce, k)
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+func isDroppableStreamingEvent(ev protocol.RealtimeEvent) bool {
+	if ev.Type == protocol.RealtimeHint {
+		// Never drop deletion hints: refreshThreads() alone doesn't replay
+		// immediate client-side removals for deleted entities.
+		return ev.Hint != nil && ev.Hint.Op != protocol.HintDelete
+	}
+	if ev.Type != protocol.RealtimeDelta || ev.Delta == nil {
+		return false
+	}
+	switch ev.Delta.Kind {
+	case protocol.DeltaTextDelta, protocol.DeltaReasoningDelta, protocol.DeltaCommandOutput, protocol.DeltaToolActivity:
+		return true
+	default:
+		return false
+	}
+}
+
+func overflowRecoveryHint(ev protocol.RealtimeEvent) (protocol.HintEvent, bool) {
+	if ev.Type == protocol.RealtimeHint && ev.Hint != nil {
+		return *ev.Hint, true
+	}
+	if ev.Type == protocol.RealtimeDelta && ev.Delta != nil && ev.Delta.ThreadID != "" {
+		return protocol.HintEvent{
+			Table:  protocol.TableMessages,
+			Op:     protocol.HintUpdate,
+			Scopes: protocol.HintScopes{ThreadID: ev.Delta.ThreadID},
+		}, true
+	}
+	return protocol.HintEvent{}, false
+}
+
+func (eb *uiEventBatcher) evictOverflowLocked(recoveryHints *[]protocol.HintEvent) {
+	for len(eb.pending) > maxPendingRealtimeEvents || eb.pendingBytes > maxPendingRealtimeBytes {
+		dropIdx := -1
+		for i, cand := range eb.pending {
+			if isDroppableStreamingEvent(cand.ev) {
+				dropIdx = i
+				break
+			}
+		}
+		if dropIdx < 0 {
+			// Only lifecycle/deletion events remain; never drop them.
+			return
+		}
+		dropped := eb.pending[dropIdx]
+		eb.pendingBytes -= realtimeEventBytes(dropped.ev)
+		if eb.pendingBytes < 0 {
+			eb.pendingBytes = 0
+		}
+		if dropped.ev.Type == protocol.RealtimeHint && dropped.ev.Hint != nil {
+			h := *dropped.ev.Hint
+			if eb.evictedHints == nil {
+				eb.evictedHints = make(map[string]protocol.HintEvent)
+			}
+			if prev, exists := eb.evictedHints[h.Table]; !exists || h.Seq >= prev.Seq {
+				eb.evictedHints[h.Table] = h
+			}
+		}
+		if dropped.ev.Type == protocol.RealtimeDelta && dropped.ev.Delta != nil && dropped.ev.Delta.Kind == protocol.DeltaCommandOutput && dropped.ev.Delta.CommandOutput != nil {
+			itemID := dropped.ev.Delta.CommandOutput.ItemID
+			if eb.evictedCmdItems == nil {
+				eb.evictedCmdItems = make(map[string]string)
+			}
+			eb.evictedCmdItems[itemID] = dropped.ev.Delta.ThreadID
+			if eb.invalidatedCmdItems == nil {
+				eb.invalidatedCmdItems = make(map[string]struct{})
+			}
+			if len(eb.invalidatedCmdItems) >= maxInvalidatedCmdItems {
+				clear(eb.invalidatedCmdItems)
+			}
+			eb.invalidatedCmdItems[itemID] = struct{}{}
+		}
+		if h, ok := overflowRecoveryHint(dropped.ev); ok {
+			*recoveryHints = append(*recoveryHints, h)
+		}
+		copy(eb.pending[dropIdx:], eb.pending[dropIdx+1:])
+		eb.pending[len(eb.pending)-1] = queuedRealtimeEvent{}
+		eb.pending = eb.pending[:len(eb.pending)-1]
+		eb.coalesce = nil
+	}
+}
+
+func (eb *uiEventBatcher) push(ev protocol.RealtimeEvent) {
+	var recoveryHints []protocol.HintEvent
+	for {
+		eb.mu.Lock()
+		if eb.closed {
+			eb.mu.Unlock()
+			return
+		}
+		// Apply backpressure on the event stream goroutine if the queue is full
+		// of non-evictable lifecycle/deletion events.
+		if eb.shouldPace() && !isDroppableStreamingEvent(ev) && len(eb.pending) >= maxPendingRealtimeEvents {
+			eb.evictOverflowLocked(&recoveryHints)
+			if len(eb.pending) >= maxPendingRealtimeEvents {
+				ch := eb.notFull
+				ctx := eb.ctx
+				eb.mu.Unlock()
+				if len(recoveryHints) > 0 {
+					eb.backend.askFor(recoveryHints...)
+					recoveryHints = nil
+				}
+				if ctx == nil || ch == nil {
+					return
+				}
+				select {
+				case <-ch:
+					continue
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		if !eb.tryCoalesceLocked(ev) {
+			eb.nextGen++
+			eb.pending = append(eb.pending, queuedRealtimeEvent{gen: eb.nextGen, ev: ev})
+			eb.pendingBytes += realtimeEventBytes(ev)
+		}
+		if len(eb.pending) > maxPendingRealtimeEvents || eb.pendingBytes > maxPendingRealtimeBytes {
+			eb.evictOverflowLocked(&recoveryHints)
+		}
+		break
+	}
+	if eb.scheduled {
+		eb.mu.Unlock()
+		if len(recoveryHints) > 0 {
+			eb.backend.askFor(recoveryHints...)
+		}
+		return
+	}
+	eb.scheduled = true
+	if eb.shouldPace() {
+		if since := time.Since(eb.lastDrain); since < realtimeBatchInterval {
+			delay := realtimeBatchInterval - since
+			if eb.timer != nil {
+				eb.timer.Stop()
+			}
+			eb.timer = time.AfterFunc(delay, eb.postDrain)
+			eb.mu.Unlock()
+			if len(recoveryHints) > 0 {
+				eb.backend.askFor(recoveryHints...)
+			}
+			return
+		}
+	}
+	eb.mu.Unlock()
+	if len(recoveryHints) > 0 {
+		eb.backend.askFor(recoveryHints...)
+	}
+	eb.postDrain()
+}
+
+func (eb *uiEventBatcher) postDrain() {
+	eb.mu.Lock()
+	if eb.closed {
+		eb.scheduled = false
+		eb.mu.Unlock()
+		return
+	}
+	eb.mu.Unlock()
+	eb.backend.dispatchUIQuiet(eb.state, eb.drain)
+}
+
+func (eb *uiEventBatcher) drain() {
+	pace := eb.shouldPace()
+	eb.mu.Lock()
+	evictedCmds := eb.evictedCmdItems
+	eb.evictedCmdItems = nil
+	evictedHints := eb.evictedHints
+	eb.evictedHints = nil
+	var (
+		evs     []queuedRealtimeEvent
+		nextApp uint64
+	)
+	if pace && len(eb.pending) > maxRealtimeEventsPerDrain {
+		evs = make([]queuedRealtimeEvent, maxRealtimeEventsPerDrain)
+		copy(evs, eb.pending[:maxRealtimeEventsPerDrain])
+		for _, q := range evs {
+			eb.pendingBytes -= realtimeEventBytes(q.ev)
+		}
+		if eb.pendingBytes < 0 {
+			eb.pendingBytes = 0
+		}
+		rem := len(eb.pending) - maxRealtimeEventsPerDrain
+		copy(eb.pending[:rem], eb.pending[maxRealtimeEventsPerDrain:])
+		clear(eb.pending[rem:])
+		eb.pending = eb.pending[:rem]
+		eb.coalesce = nil
+		nextApp = evs[len(evs)-1].gen
+	} else {
+		evs = eb.pending
+		eb.pending = nil
+		eb.pendingBytes = 0
+		eb.coalesce = nil
+		nextApp = eb.nextGen
+	}
+	eb.mu.Unlock()
+	eb.signalNotFull()
+
+	for itemID, tid := range evictedCmds {
+		// Drop stale partial live output so the row falls back to the hub's
+		// OutputPreview and on-demand full journal reader.
+		delete(eb.state.CommandOutputs, itemID)
+		eb.state.TouchThreadMessages(tid)
+	}
+	for _, h := range evictedHints {
+		eb.state.ApplyHint(h)
+	}
+	for _, q := range evs {
+		eb.state.ApplyRealtimeEvent(q.ev)
+		eb.backend.handleSideEffectsOnUI(eb.state, q.ev, eb.soundPlayer)
+	}
+
+	if pace {
+		// Finish reactive work before starting the yield timer so the timer
+		// measures idle headroom after MyGo's flush, not time spent flushing.
+		ui.Flush()
+	}
+
+	eb.mu.Lock()
+	if nextApp > eb.appliedGen {
+		eb.appliedGen = nextApp
+	}
+	eb.lastDrain = time.Now()
+	if len(eb.pending) == 0 || eb.closed {
+		eb.scheduled = false
+		eb.mu.Unlock()
+		return
+	}
+	if pace {
+		// Yield back to the OS run loop before applying the next batch so
+		// MyGo's mainLoop.drain() never starves input or rendering.
+		if eb.timer != nil {
+			eb.timer.Stop()
+		}
+		eb.timer = time.AfterFunc(realtimeBatchInterval, eb.postDrain)
+		eb.mu.Unlock()
+		return
+	}
+	eb.mu.Unlock()
+	eb.postDrain()
+}
+
+func (eb *uiEventBatcher) stop() {
+	eb.mu.Lock()
+	eb.closed = true
+	if eb.timer != nil {
+		eb.timer.Stop()
+		eb.timer = nil
+	}
+	eb.pending = nil
+	eb.pendingBytes = 0
+	eb.coalesce = nil
+	eb.evictedCmdItems = nil
+	eb.invalidatedCmdItems = nil
+	eb.evictedHints = nil
+	eb.mu.Unlock()
+	eb.signalNotFull()
+}
+
 // --- Debounced CDC Refresher ---
 
 type cdcRefresher struct {
@@ -2196,6 +2861,17 @@ type cdcRefresher struct {
 	records []*hintRecord // see recordHints
 	wakeCh  chan struct{}
 	wg      sync.WaitGroup
+
+	// uiMu coalesces pending CDC UI updates by key (latest-wins) so a slow UI
+	// thread never accumulates stale multi-MB snapshots in MyGo's mainLoop.
+	uiMu        sync.Mutex
+	uiPending   map[string]func()
+	uiOrder     []string
+	uiScheduled bool
+	uiClosed    bool
+	uiTimer     *time.Timer
+	// forceCoalesceUI enables latest-wins UI coalescing in headless tests.
+	forceCoalesceUI bool
 
 	// attempts counts per table how often a busy hub was asked again.
 	attempts map[string]int
@@ -2240,6 +2916,171 @@ func (b *clientBackend) refreshThreads() {
 func (r *cdcRefresher) stop() {
 	r.cancel()
 	r.wg.Wait()
+	r.uiMu.Lock()
+	r.uiClosed = true
+	if r.uiTimer != nil {
+		r.uiTimer.Stop()
+		r.uiTimer = nil
+	}
+	r.uiPending = nil
+	r.uiOrder = nil
+	r.uiMu.Unlock()
+}
+
+// dispatchCDC schedules fn on the UI thread using latest-wins coalescing per
+// key on a live window, or directly via dispatchUIQuiet in headless/test mode.
+func (r *cdcRefresher) dispatchCDC(key string, fn func()) {
+	if fn == nil {
+		return
+	}
+	if !r.forceCoalesceUI && (r.state == nil || r.state.Window() == nil || r.backend.hasCustomDispatcher()) {
+		r.backend.dispatchUIQuiet(r.state, fn)
+		return
+	}
+	r.uiMu.Lock()
+	if r.uiClosed {
+		r.uiMu.Unlock()
+		return
+	}
+	if r.uiPending == nil {
+		r.uiPending = make(map[string]func())
+	}
+	if _, exists := r.uiPending[key]; exists {
+		// Preserve enqueue order so a newer update for key runs after older
+		// updates to other keys that may overlap.
+		if idx := slices.Index(r.uiOrder, key); idx >= 0 {
+			r.uiOrder = slices.Delete(r.uiOrder, idx, idx+1)
+		}
+	}
+	r.uiOrder = append(r.uiOrder, key)
+	r.uiPending[key] = fn
+	// Cap distinct pending per-thread message snapshots so background crew
+	// refreshes cannot accumulate unboundedly across many threads.
+	var reenqueue []protocol.HintEvent
+	const msgPrefix = protocol.TableMessages + ":"
+	if strings.HasPrefix(key, msgPrefix) {
+		msgCount := 0
+		for k := range r.uiPending {
+			if strings.HasPrefix(k, msgPrefix) {
+				msgCount++
+			}
+		}
+		for msgCount > maxPendingCDCMessageKeys {
+			evictIdx := slices.IndexFunc(r.uiOrder, func(k string) bool {
+				return k != key && strings.HasPrefix(k, msgPrefix)
+			})
+			if evictIdx < 0 {
+				break
+			}
+			evictedKey := r.uiOrder[evictIdx]
+			r.uiOrder = slices.Delete(r.uiOrder, evictIdx, evictIdx+1)
+			delete(r.uiPending, evictedKey)
+			msgCount--
+			reenqueue = append(reenqueue, protocol.HintEvent{
+				Table:  protocol.TableMessages,
+				Op:     protocol.HintUpdate,
+				Scopes: protocol.HintScopes{ThreadID: strings.TrimPrefix(evictedKey, msgPrefix)},
+			})
+		}
+	}
+	if r.uiScheduled {
+		r.uiMu.Unlock()
+		for _, h := range reenqueue {
+			r.enqueue(h)
+		}
+		return
+	}
+	r.uiScheduled = true
+	r.uiMu.Unlock()
+	for _, h := range reenqueue {
+		r.enqueue(h)
+	}
+	r.backend.dispatchUIQuiet(r.state, r.drainUI)
+}
+
+// deferCDC re-queues key for the next paced drain tick unless a newer snapshot
+// for key is already queued.
+func (r *cdcRefresher) deferCDC(key string, fn func()) {
+	if fn == nil {
+		return
+	}
+	if !r.forceCoalesceUI && (r.state == nil || r.state.Window() == nil || r.backend.hasCustomDispatcher()) {
+		r.backend.dispatchUIQuiet(r.state, fn)
+		return
+	}
+	r.uiMu.Lock()
+	if r.uiClosed {
+		r.uiMu.Unlock()
+		return
+	}
+	if r.uiPending == nil {
+		r.uiPending = make(map[string]func())
+	}
+	if _, newer := r.uiPending[key]; !newer {
+		r.uiPending[key] = fn
+		r.uiOrder = append(r.uiOrder, key)
+	}
+	r.uiMu.Unlock()
+}
+
+func (r *cdcRefresher) drainUI() {
+	pace := r.state != nil && r.state.Window() != nil && !r.backend.hasCustomDispatcher()
+	r.uiMu.Lock()
+	var (
+		batchKeys []string
+		batchFns  []func()
+	)
+	limit := len(r.uiOrder)
+	if (pace || r.forceCoalesceUI) && limit > maxCDCKeysPerDrain {
+		limit = maxCDCKeysPerDrain
+	}
+	if limit > 0 {
+		batchKeys = append([]string(nil), r.uiOrder[:limit]...)
+		batchFns = make([]func(), 0, limit)
+		for _, key := range batchKeys {
+			batchFns = append(batchFns, r.uiPending[key])
+			delete(r.uiPending, key)
+		}
+		rem := len(r.uiOrder) - limit
+		copy(r.uiOrder[:rem], r.uiOrder[limit:])
+		clear(r.uiOrder[rem:])
+		r.uiOrder = r.uiOrder[:rem]
+	}
+	r.uiMu.Unlock()
+
+	for _, fn := range batchFns {
+		if fn != nil {
+			fn()
+		}
+	}
+
+	if pace {
+		ui.Flush()
+	}
+
+	r.uiMu.Lock()
+	if len(r.uiOrder) == 0 || r.uiClosed {
+		r.uiScheduled = false
+		r.uiMu.Unlock()
+		return
+	}
+	if pace {
+		if r.uiTimer != nil {
+			r.uiTimer.Stop()
+		}
+		r.uiTimer = time.AfterFunc(realtimeBatchInterval, func() {
+			r.uiMu.Lock()
+			closed := r.uiClosed
+			r.uiMu.Unlock()
+			if !closed {
+				r.backend.dispatchUIQuiet(r.state, r.drainUI)
+			}
+		})
+		r.uiMu.Unlock()
+		return
+	}
+	r.uiMu.Unlock()
+	r.backend.dispatchUIQuiet(r.state, r.drainUI)
 }
 
 func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
@@ -2255,6 +3096,9 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 		key = h.Table + ":" + h.Scopes.ThreadID
 	}
 	r.mu.Lock()
+	if r.pending == nil {
+		r.pending = make(map[string]protocol.HintEvent)
+	}
 	r.pending[key] = h
 	for _, rec := range r.records {
 		rec.hints[key] = h
@@ -2345,52 +3189,74 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case tableDaemonInfo:
 		if res, err := cli.DaemonInfo(ctx); got(err) && res != nil {
 			info := *res
-			r.backend.dispatchUI(r.state, func() { r.state.DaemonInfo = &info })
+			r.dispatchCDC(tableDaemonInfo, func() {
+				r.state.DaemonInfo = &info
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
-			r.backend.dispatchUI(r.state, func() { r.state.Projects = res.Projects })
+			r.dispatchCDC(protocol.TableProjects, func() {
+				r.state.Projects = res.Projects
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableWorktrees:
 		var wsSnap hydrateSnapshot
 		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); got(err) && res != nil {
 			wsSnap.worktrees, wsSnap.hasWorktrees = res.Worktrees, true
-			r.backend.dispatchUI(r.state, func() { r.state.Worktrees = res.Worktrees })
+			worktrees := res.Worktrees
+			r.dispatchCDC(protocol.TableWorktrees, func() {
+				r.state.Worktrees = worktrees
+				r.state.Touch(state.DomainData)
+			})
 		}
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
 			wsSnap.projects, wsSnap.hasProjects = pres.Projects, true
-			r.backend.dispatchUI(r.state, func() { r.state.Projects = pres.Projects })
+			projects := pres.Projects
+			r.dispatchCDC(protocol.TableProjects, func() {
+				r.state.Projects = projects
+				r.state.Touch(state.DomainData)
+			})
 		}
 		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableThreads, protocol.TableRuns:
 		var wsSnap hydrateSnapshot
-		res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
-		if got(err) && res != nil {
+		if res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500}); got(err) && res != nil {
 			wsSnap.threads, wsSnap.hasThreads = res.Threads, true
-			r.backend.dispatchUI(r.state, func() {
-				r.state.Threads = res.Threads
+			threads := res.Threads
+			r.dispatchCDC(protocol.TableThreads, func() {
+				r.state.Threads = threads
 				r.state.ThreadsSeq++
+				tabChanged := syncOpenTabTitles(r.state)
 				r.state.SyncPendingThreadFlags()
-				syncOpenTabTitles(r.state)
 				r.backend.syncTray()
+				if tabChanged {
+					r.state.Touch(state.DomainThreads, state.DomainNav)
+				}
 			})
 		}
 		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
 			wsSnap.subagents, wsSnap.hasSubagents = subs.Threads, true
-			r.backend.dispatchUI(r.state, func() { r.state.Subagents = subs.Threads })
+			subagents := subs.Threads
+			r.dispatchCDC("subagents", func() {
+				r.state.Subagents = subagents
+				r.state.Touch(state.DomainThreads)
+			})
 		}
 		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); got(err) && caps != nil {
 			wsSnap.captains, wsSnap.hasCaptains = caps.Captains, true
 			// Copy what the sweep needs before the list reaches the UI.
 			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
-			r.backend.dispatchUI(r.state, func() {
-				r.state.Captains = caps.Captains
+			captains := caps.Captains
+			r.dispatchCDC("captains", func() {
+				r.state.Captains = captains
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})
@@ -2401,7 +3267,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		asked := time.Now()
 		var res protocol.LaunchListResult
 		if err := cli.Call(ctx, protocol.MethodLaunchList, nil, &res); got(err) {
-			r.backend.dispatchUI(r.state, func() { r.state.ApplyLaunches(res.Launches, asked) })
+			r.dispatchCDC(protocol.TableLaunches, func() { r.state.ApplyLaunches(res.Launches, asked) })
 			// Launches finished meanwhile carry their threads as created.
 			r.backend.refreshThreads()
 		}
@@ -2411,13 +3277,25 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		if tid == "" {
 			return nil
 		}
+		watermark := r.backend.markRealtimeBarrier(tid)
 		params := protocol.MessageListParams{ThreadID: tid, Limit: 200}
 		res, err := cli.MessageList(ctx, params)
 		if got(err) && res != nil {
 			r.backend.saveCachedMessagesForHub(hubKey, params, *res)
-			r.backend.dispatchUI(r.state, func() {
-				r.state.ApplyMessageList(tid, *res)
-			})
+			msgKey := protocol.TableMessages + ":" + tid
+			snapshot := *res
+			var applyFn func()
+			applyFn = func() {
+				if watermark > 0 && !r.backend.realtimeDrainedTo(watermark) {
+					// Wait for pre-snapshot realtime deltas to finish draining
+					// through paced callbacks so older offset-less hubs never
+					// append duplicate text after this snapshot lands.
+					r.deferCDC(msgKey, applyFn)
+					return
+				}
+				r.state.ApplyMessageList(tid, snapshot)
+			}
+			r.dispatchCDC(msgKey, applyFn)
 		}
 
 	case protocol.TableRuntimeRequests:
@@ -2425,7 +3303,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		asked := r.state.RequestsSeq()
 		res, err := cli.RequestList(ctx, protocol.RequestListParams{ThreadID: tid})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() {
+			r.dispatchCDC(protocol.TableRuntimeRequests+":"+tid, func() {
 				if tid != "" {
 					r.state.ReconcileRuntimeRequests(tid, res.Requests, r.state.RequestsChangedSince(tid, asked))
 				} else {
@@ -2448,8 +3326,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 		res, err := cli.MessageQueueList(ctx, tid)
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() {
+			r.dispatchCDC(protocol.TableQueuedMessages+":"+tid, func() {
 				r.state.QueuedMessages[tid] = res.Items
+				r.state.TouchThreadMessages(tid)
 			})
 		}
 
@@ -2461,7 +3340,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			res, err := cli.VisualList(ctx, protocol.VisualListParams{ThreadID: tid})
 			if got(err) && res != nil {
 				visuals := res.Visuals
-				r.backend.dispatchUI(r.state, func() {
+				r.dispatchCDC(protocol.TableVisualArtifacts+":"+tid, func() {
 					r.state.ApplyVisualArtifacts(tid, visuals)
 				})
 			}
@@ -2469,7 +3348,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			res, err := cli.VisualGet(ctx, protocol.VisualGetParams{ID: id})
 			if got(err) && res != nil && res.Artifact.ID != "" {
 				art := res.Artifact
-				r.backend.dispatchUI(r.state, func() {
+				r.dispatchCDC(protocol.TableVisualArtifacts+":id:"+id, func() {
 					r.state.ApplyVisualArtifacts(art.ThreadID, []protocol.VisualArtifact{art})
 				})
 			}
@@ -2479,62 +3358,92 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.FolderList(ctx)
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{folders: res.Folders, hasFolders: true})
-			r.backend.dispatchUI(r.state, func() { r.state.Folders = res.Folders })
+			r.dispatchCDC(protocol.TableFolders, func() {
+				r.state.Folders = res.Folders
+				r.state.Touch(state.DomainData, state.DomainSidebar)
+			})
 		}
 
 	case protocol.TableTags, protocol.TableThreadTags:
 		res, err := cli.TagList(ctx)
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{tags: res.Tags, hasTags: true})
-			r.backend.dispatchUI(r.state, func() { r.state.Tags = res.Tags })
+			r.dispatchCDC(protocol.TableTags, func() {
+				r.state.Tags = res.Tags
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations:
 		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.Issues = res.Issues })
+			r.dispatchCDC(protocol.TableIssues, func() {
+				r.state.Issues = res.Issues
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableIssueStates:
 		res, err := cli.IssueStateList(ctx)
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.IssueStates = res.States })
+			r.dispatchCDC(protocol.TableIssueStates, func() {
+				r.state.IssueStates = res.States
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableIssueLabels:
 		res, err := cli.IssueLabelList(ctx)
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.IssueLabels = res.Labels })
+			r.dispatchCDC(protocol.TableIssueLabels, func() {
+				r.state.IssueLabels = res.Labels
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableAutomations, protocol.TableAutomationRuns:
 		res, err := cli.AutomationList(ctx, protocol.AutomationListParams{})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.Automations = res.Automations })
+			r.dispatchCDC(protocol.TableAutomations, func() {
+				r.state.Automations = res.Automations
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableDriveVolumes, protocol.TableDriveEntries, protocol.TableDriveVersions:
 		res, err := cli.DriveVolumeList(ctx, protocol.DriveVolumeListParams{})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.DriveVolumes = res.Volumes })
+			r.dispatchCDC(protocol.TableDriveVolumes, func() {
+				r.state.DriveVolumes = res.Volumes
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableMemoryTopics:
 		res, err := cli.MemoryList(ctx, memoryListParams)
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.MemoryTopics = res.Topics })
+			r.dispatchCDC(protocol.TableMemoryTopics, func() {
+				r.state.MemoryTopics = res.Topics
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableSkills:
 		res, err := cli.SkillList(ctx, protocol.SkillListParams{})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.Skills = res.Skills })
+			r.dispatchCDC(protocol.TableSkills, func() {
+				r.state.Skills = res.Skills
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableMCPServers:
 		res, err := cli.MCPList(ctx, protocol.MCPListParams{})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.MCPServers = res.Servers })
+			r.dispatchCDC(protocol.TableMCPServers, func() {
+				r.state.MCPServers = res.Servers
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableProviders:
@@ -2543,28 +3452,30 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			if len(res.Providers) > 0 {
 				r.backend.saveProviderCache(res.Providers)
 			}
-			r.backend.dispatchUI(r.state, func() { r.state.SetProviders(res.Providers) })
+			r.dispatchCDC(protocol.TableProviders, func() { r.state.SetProviders(res.Providers) })
 		}
 
 	case protocol.TablePreferences, protocol.TableCustomThemes:
 		themesRes, themesErr := cli.SettingsThemeList(ctx)
 		got(themesErr)
+		if themesErr == nil && themesRes != nil {
+			themes := themesRes.Themes
+			r.dispatchCDC(protocol.TableCustomThemes, func() {
+				r.state.CustomThemes = themes
+				r.state.Touch(state.DomainTheme, state.DomainData)
+			})
+		}
 		asked := r.state.PreferencesSeq()
 		res, err := cli.SettingsGet(ctx)
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() {
-				if themesErr == nil && themesRes != nil {
-					r.state.CustomThemes = themesRes.Themes
-				}
-				if !r.state.ApplyHubPreferences(*res, asked) {
+			prefs := *res
+			r.dispatchCDC(protocol.TablePreferences, func() {
+				if !r.state.ApplyHubPreferences(prefs, asked) {
 					// Saved meanwhile: this may be from before.
 					time.AfterFunc(300*time.Millisecond, func() { r.enqueue(h) })
 				}
 				r.backend.markPrefsLoaded(cli)
-			})
-		} else if themesErr == nil && themesRes != nil {
-			r.backend.dispatchUI(r.state, func() {
-				r.state.CustomThemes = themesRes.Themes
+				r.state.Touch(state.DomainTheme, state.DomainSidebar, state.DomainData)
 			})
 		}
 
@@ -2574,54 +3485,75 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.UsageSummary(ctx, protocol.UsageSummaryParams{From: &from, To: &to})
 		if got(err) && res != nil {
 			u := *res
-			r.backend.dispatchUI(r.state, func() { r.state.Usage = &u })
+			r.dispatchCDC(protocol.TableUsage, func() {
+				r.state.Usage = &u
+				r.state.Touch(state.DomainData)
+			})
 		}
 
 	case protocol.TableAccountPool:
 		if res, err := cli.PoolStatus(ctx); got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.SetPoolStatus(res) })
+			r.dispatchCDC(protocol.TableAccountPool, func() { r.state.SetPoolStatus(res) })
 		}
 
 	case protocol.TableNotifications:
 		res, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{Limit: 100})
 		if got(err) && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.SyncNotifications(res.Notifications, true) })
+			r.dispatchCDC(protocol.TableNotifications, func() { r.state.SyncNotifications(res.Notifications, true) })
 		}
 
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: res.Hosts, hasHosts: true})
-			r.backend.dispatchUI(r.state, func() { r.state.Hosts = res.Hosts })
+			r.dispatchCDC(protocol.TableHosts, func() {
+				r.state.Hosts = res.Hosts
+				r.state.Touch(state.DomainData, state.DomainThreads)
+			})
 		}
 
 	case protocol.TableSandboxes:
 		var wsSnap hydrateSnapshot
 		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
 			wsSnap.sandboxes, wsSnap.hasSandboxes = res.Sandboxes, true
-			r.backend.dispatchUI(r.state, func() { r.state.Sandboxes = res.Sandboxes })
+			sandboxes := res.Sandboxes
+			r.dispatchCDC(protocol.TableSandboxes, func() {
+				r.state.Sandboxes = sandboxes
+				r.state.Touch(state.DomainData, state.DomainThreads)
+			})
 		}
 		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
 			wsSnap.sandboxProviders, wsSnap.hasSandboxProviders = pres.Providers, true
-			r.backend.dispatchUI(r.state, func() { r.state.SandboxProviders = pres.Providers })
+			providers := pres.Providers
+			r.dispatchCDC("sandbox_providers", func() {
+				r.state.SandboxProviders = providers
+				r.state.Touch(state.DomainData)
+			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
 			wsSnap.hosts, wsSnap.hasHosts = hres.Hosts, true
-			r.backend.dispatchUI(r.state, func() { r.state.Hosts = hres.Hosts })
+			hosts := hres.Hosts
+			r.dispatchCDC(protocol.TableHosts, func() {
+				r.state.Hosts = hosts
+				r.state.Touch(state.DomainData, state.DomainThreads)
+			})
 		}
 		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 	}
 	return errors.Join(errs...)
 }
 
-func syncOpenTabTitles(st *state.AppState) {
+func syncOpenTabTitles(st *state.AppState) bool {
+	changed := false
 	for i := range st.Tabs {
 		if st.Tabs[i].Route.Kind == state.RouteThread && st.Tabs[i].Route.ID != "" {
-			if th, ok := st.FindThread(st.Tabs[i].Route.ID); ok && strings.TrimSpace(th.Title) != "" {
+			if th, ok := st.FindThread(st.Tabs[i].Route.ID); ok && strings.TrimSpace(th.Title) != "" && st.Tabs[i].Title != th.Title {
 				st.Tabs[i].Title = th.Title
+				changed = true
 			}
 		}
 	}
+	return changed
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

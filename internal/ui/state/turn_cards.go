@@ -383,18 +383,38 @@ type visualTurnJSONPayload struct {
 	Spec         json.RawMessage `json:"spec"`
 }
 
+func hasSuffixASCIIFold(s, suffix string) bool {
+	if len(s) < len(suffix) {
+		return false
+	}
+	off := len(s) - len(suffix)
+	for i := 0; i < len(suffix); i++ {
+		c := s[off+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != suffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func canonicalVisualTool(toolName string) string {
-	lower := strings.ToLower(strings.TrimSpace(toolName))
-	if lower == "" {
+	trimmed := strings.TrimSpace(toolName)
+	if trimmed == "" {
 		return ""
 	}
-	for _, target := range []string{"show_visual", "html_render", "show_image", "html_preview"} {
-		if lower == target ||
-			strings.HasSuffix(lower, "__"+target) ||
-			strings.HasSuffix(lower, "_"+target) ||
-			strings.HasSuffix(lower, "."+target) ||
-			strings.HasSuffix(lower, ":"+target) ||
-			strings.HasSuffix(lower, "/"+target) {
+	for _, target := range [...]string{"show_visual", "html_render", "show_image", "html_preview"} {
+		if !hasSuffixASCIIFold(trimmed, target) {
+			continue
+		}
+		prefixLen := len(trimmed) - len(target)
+		if prefixLen == 0 {
+			return target
+		}
+		switch trimmed[prefixLen-1] {
+		case '_', '.', ':', '/':
 			return target
 		}
 	}
@@ -454,55 +474,130 @@ func payloadLooksLikeVisual(p visualTurnJSONPayload) bool {
 	return p.FileURL != "" || p.ArtifactPath != "" || p.APIURL != "" || len(p.Spec) > 0
 }
 
-func decodeVisualTurnJSONObject(raw []byte) (payload visualTurnJSONPayload, wrappedTool string, ok bool) {
+const maxCutVisualDepth = 4
+
+// containsASCIIFold reports whether s contains the lowercase ASCII needle
+// without allocating.
+func containsASCIIFold(s, needle string) bool {
+	n := len(needle)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := needle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// containsVisualToolMarker reports whether s mentions one of the canonical
+// visual tool names.
+func containsVisualToolMarker(s string) bool {
+	return containsASCIIFold(s, "show_visual") ||
+		containsASCIIFold(s, "html_render") ||
+		containsASCIIFold(s, "show_image") ||
+		containsASCIIFold(s, "html_preview")
+}
+
+// containsVisualPayloadMarker reports whether s contains any JSON object brace
+// and at least one visual tool name or display payload kind marker required for
+// a non-visual tool item to parse as a visual.
+func containsVisualPayloadMarker(s string) bool {
+	if strings.IndexByte(s, '{') < 0 {
+		return false
+	}
+	return containsVisualToolMarker(s) ||
+		containsASCIIFold(s, "widget_visual") ||
+		containsASCIIFold(s, "html_visual") ||
+		containsASCIIFold(s, "image_visual") ||
+		containsASCIIFold(s, "visualkind") ||
+		strings.Contains(s, `\u`)
+}
+
+func decodeVisualTurnJSONObject(raw []byte) (payload visualTurnJSONPayload, wrappedTool string, ok bool, validJSON bool) {
 	var wrapped struct {
 		Tool   string          `json:"tool"`
 		Result json.RawMessage `json:"result"`
 		// The hub's tool_call puts the start of a long result here.
 		TruncatedResult string `json:"truncatedResult"`
 	}
-	if err := json.Unmarshal(raw, &wrapped); err == nil && (strings.TrimSpace(wrapped.Tool) != "" || len(wrapped.Result) > 0) {
-		wt := canonicalVisualTool(wrapped.Tool)
-		if wt == "html_preview" {
-			return visualTurnJSONPayload{}, wt, true
-		}
-		if wt != "" && len(wrapped.Result) == 0 && wrapped.TruncatedResult != "" {
-			payload, _, _ := decodeCutVisual(wrapped.TruncatedResult)
-			return payload, wt, true
-		}
-		if len(wrapped.Result) > 0 {
-			var inner visualTurnJSONPayload
-			if err := json.Unmarshal(wrapped.Result, &inner); err == nil && (payloadLooksLikeVisual(inner) || wt != "") {
-				return inner, wt, true
+	if err := json.Unmarshal(raw, &wrapped); err == nil {
+		validJSON = true
+		if strings.TrimSpace(wrapped.Tool) != "" || len(wrapped.Result) > 0 {
+			wt := canonicalVisualTool(wrapped.Tool)
+			if wt == "html_preview" {
+				return visualTurnJSONPayload{}, wt, true, true
 			}
-		}
-		if wt != "" {
-			return visualTurnJSONPayload{}, wt, true
+			if wt != "" && len(wrapped.Result) == 0 && wrapped.TruncatedResult != "" {
+				payload, _, _ := decodeCutVisual(wrapped.TruncatedResult, 0)
+				return payload, wt, true, true
+			}
+			if len(wrapped.Result) > 0 {
+				var inner visualTurnJSONPayload
+				if err := json.Unmarshal(wrapped.Result, &inner); err == nil && (payloadLooksLikeVisual(inner) || wt != "") {
+					return inner, wt, true, true
+				}
+			}
+			if wt != "" {
+				return visualTurnJSONPayload{}, wt, true, true
+			}
 		}
 	}
 
 	var out visualTurnJSONPayload
-	if err := json.Unmarshal(raw, &out); err == nil && payloadLooksLikeVisual(out) {
-		return out, "", true
+	if err := json.Unmarshal(raw, &out); err == nil {
+		validJSON = true
+		if payloadLooksLikeVisual(out) {
+			return out, "", true, true
+		}
 	}
-	return visualTurnJSONPayload{}, "", false
+	return visualTurnJSONPayload{}, "", false, validJSON
 }
 
 func decodeVisualTurnJSON(raw string) (visualTurnJSONPayload, string, bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if s == "" || strings.IndexByte(s, '{') < 0 {
 		return visualTurnJSONPayload{}, "", false
 	}
-	if out, wt, ok := decodeVisualTurnJSONObject([]byte(s)); ok {
+	if out, wt, ok, valid := decodeVisualTurnJSONObject([]byte(s)); ok {
 		return out, wt, true
+	} else if valid {
+		return visualTurnJSONPayload{}, "", false
 	}
 	if start := strings.IndexByte(s, '{'); start >= 0 {
-		if end := strings.LastIndexByte(s, '}'); end > start {
-			if out, wt, ok := decodeVisualTurnJSONObject([]byte(s[start : end+1])); ok {
+		if end := strings.LastIndexByte(s, '}'); end > start && !(start == 0 && end == len(s)-1) {
+			if out, wt, ok, valid := decodeVisualTurnJSONObject([]byte(s[start : end+1])); ok {
 				return out, wt, true
+			} else if valid {
+				return visualTurnJSONPayload{}, "", false
 			}
 		}
-		return decodeCutVisual(s[start:])
+		return decodeCutVisual(s[start:], 0)
 	}
 	return visualTurnJSONPayload{}, "", false
 }
@@ -510,10 +605,15 @@ func decodeVisualTurnJSON(raw string) (visualTurnJSONPayload, string, bool) {
 // decodeCutVisual reads a visual's answer that was cut off: the daemon keeps
 // only the start of a tool's output. What came whole counts, above all the
 // ID the hub has the visual under.
-func decodeCutVisual(raw string) (payload visualTurnJSONPayload, wrappedTool string, ok bool) {
+func decodeCutVisual(raw string, depth int) (payload visualTurnJSONPayload, wrappedTool string, ok bool) {
+	if depth >= maxCutVisualDepth {
+		return visualTurnJSONPayload{}, "", false
+	}
 	whole, lastKey, rest := wholeMembers(raw)
 	var tool string
-	_ = json.Unmarshal(whole["tool"], &tool)
+	if rawTool := whole["tool"]; len(rawTool) > 0 {
+		_ = json.Unmarshal(rawTool, &tool)
+	}
 	wrappedTool = canonicalVisualTool(tool)
 	inner := ""
 	switch {
@@ -527,11 +627,14 @@ func decodeCutVisual(raw string) (payload visualTurnJSONPayload, wrappedTool str
 		inner = cutString(rest)
 	}
 	if inner != "" {
-		payload, _, ok = decodeCutVisual(inner)
+		payload, _, ok = decodeCutVisual(inner, depth+1)
 		return payload, wrappedTool, ok || wrappedTool != ""
 	}
 	if wrappedTool != "" {
 		return payload, wrappedTool, true
+	}
+	if len(whole) == 0 {
+		return visualTurnJSONPayload{}, "", false
 	}
 	members, err := json.Marshal(whole)
 	if err != nil || json.Unmarshal(members, &payload) != nil || !payloadLooksLikeVisual(payload) {
@@ -658,12 +761,30 @@ func ParseVisualTurnItem(item protocol.TurnItem, liveOutput string) (VisualTurnD
 		return VisualTurnData{}, false
 	}
 
+	var inTitle, inDesc, inTool string
+	parsedInput := false
+	if toolKey == "" && (containsVisualToolMarker(item.InputSummary) ||
+		(strings.Contains(item.InputSummary, `\u`) && strings.HasPrefix(strings.TrimSpace(item.InputSummary), "{"))) {
+		inTitle, inDesc, inTool = extractVisualInputMeta(item.InputSummary)
+		parsedInput = true
+	}
+	knownDisplayTool := toolKey != "" || (inTool != "" && inTool != "html_preview")
+
 	var (
 		payload     visualTurnJSONPayload
 		wrappedTool string
 		hasPayload  bool
 	)
 	for _, candidate := range []string{liveOutput, item.OutputPreview, string(item.Meta)} {
+		if candidate == "" {
+			continue
+		}
+		// Non-visual tools without a display tool in their input envelope can
+		// only parse as a visual if the candidate carries a visual tool name
+		// or explicit display payload kind marker.
+		if !knownDisplayTool && !containsVisualPayloadMarker(candidate) {
+			continue
+		}
 		if p, wt, ok := decodeVisualTurnJSON(candidate); ok {
 			payload = p
 			wrappedTool = wt
@@ -675,7 +796,13 @@ func ParseVisualTurnItem(item protocol.TurnItem, liveOutput string) (VisualTurnD
 		return VisualTurnData{}, false
 	}
 
-	inTitle, inDesc, inTool := extractVisualInputMeta(item.InputSummary)
+	if !knownDisplayTool && wrappedTool == "" && !hasPayload {
+		return VisualTurnData{}, false
+	}
+
+	if !parsedInput {
+		inTitle, inDesc, inTool = extractVisualInputMeta(item.InputSummary)
+	}
 	if inTool == "html_preview" && toolKey == "" && wrappedTool == "" {
 		return VisualTurnData{}, false
 	}

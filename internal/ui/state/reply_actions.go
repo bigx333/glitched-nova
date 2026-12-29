@@ -47,7 +47,7 @@ func (s *AppState) ApplyReplyActionDelta(action protocol.ReplyAction) {
 	if i := replyActionHost(msgs, action); i >= 0 {
 		msgs[i].Actions = protocol.MergeReplyActions(msgs[i].Actions, incoming)
 	}
-	s.Touch(DomainMessages)
+	s.TouchThreadMessages(tid)
 }
 
 // ReplyActionsForMessage returns the reply actions shown in the row under

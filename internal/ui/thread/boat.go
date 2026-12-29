@@ -182,7 +182,7 @@ func restoreUnsentMessages(st *state.AppState, cs *composerState, threadID strin
 		}
 	})
 	ui.Watch(func() bool {
-		st.Track(state.DomainMessages)
+		st.TrackThreadMessages(threadID)
 		return (restored || len(st.UnsentMessages[threadID]) > 0) && cs.Draft.Get() == "" &&
 			len(cs.Attachments.Get()) == 0 && len(cs.LinkedThreads.Get()) == 0
 	}, func(restore, _ bool) {
