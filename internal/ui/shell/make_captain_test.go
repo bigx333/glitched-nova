@@ -105,7 +105,7 @@ func TestMakeCaptainInTheMenu(t *testing.T) {
 			if menu("Kirk") {
 				t.Error("a Captain on record can be made one again")
 			}
-			tt.Key(ui.KeyEscape)
+			tt.Key(0, ui.KeyEscape)
 			tt.Frame()
 			if menu("Homebody") {
 				t.Error("one that isn't in a sandbox can be made a Captain")
