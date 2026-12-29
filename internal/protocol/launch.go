@@ -67,7 +67,9 @@ type Launch struct {
 	Prompt       string       `json:"prompt,omitempty"`
 	Steps        []LaunchStep `json:"steps,omitempty"`
 	Error        string       `json:"error,omitempty"`
-	Thread       *Thread      `json:"thread,omitempty"` // as created; set once done
+	CaptainID    string       `json:"captainId,omitempty"`  // of a crew thread
+	MadeHostID   string       `json:"madeHostId,omitempty"` // the sandbox made for it
+	Thread       *Thread      `json:"thread,omitempty"`     // as created; set once done
 	StartedAt    time.Time    `json:"startedAt"`
 	UpdatedAt    time.Time    `json:"updatedAt"`
 }
@@ -82,6 +84,7 @@ type LaunchStartParams struct {
 	ProjectName string               `json:"projectName,omitempty"` // shown while setting up
 	Thread      *ThreadCreateParams  `json:"thread,omitempty"`
 	Captain     *CaptainCreateParams `json:"captain,omitempty"`
+	Crew        *LaunchCrew          `json:"crew,omitempty"` // with Thread; set only by the hub
 }
 
 type LaunchListResult struct {
@@ -104,6 +107,9 @@ func NewLaunch(p LaunchStartParams, now time.Time) Launch {
 		}
 		l.HostID, l.ProjectID, l.WorktreeMode, l.Branch = t.HostID, t.ProjectID, t.WorktreeMode, t.BaseBranch
 		l.ProviderID, l.ModelID, l.Prompt = t.ProviderID, t.ModelID, t.InitialPrompt
+	}
+	if p.Crew != nil {
+		l.CaptainID = p.Crew.CaptainID
 	}
 	if l.Title == "" {
 		l.Title = "New thread"

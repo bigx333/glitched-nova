@@ -22,11 +22,11 @@ func (s *Store) SaveDeletedMachine(ctx context.Context, m protocol.DeletedMachin
 
 // ListDeletedMachines returns the machines that are gone, newest first, with
 // the number of chats kept from each. Subagents are not counted: they show
-// under their parent.
+// under their parent. Crew are, though they are of the same kind.
 func (s *Store) ListDeletedMachines(ctx context.Context) ([]protocol.DeletedMachine, error) {
 	rows, err := s.readQuery(ctx, `SELECT m.host_id, m.name, m.provider_id, m.sandbox_id, m.deleted_at,
 			(SELECT COUNT(*) FROM remote_threads_replica rt
-				WHERE rt.host_id = m.host_id AND rt.thread_json <> '{}' AND rt.kind <> ?)
+				WHERE rt.host_id = m.host_id AND rt.thread_json <> '{}' AND (rt.kind <> ? OR COALESCE(json_extract(rt.thread_json, '$.captainId'), '') <> ''))
 		FROM deleted_machines m ORDER BY m.deleted_at DESC, m.host_id`, string(protocol.ThreadKindSubagent))
 	if err != nil {
 		return nil, err

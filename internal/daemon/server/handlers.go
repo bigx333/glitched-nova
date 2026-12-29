@@ -91,6 +91,12 @@ func mapRPCError(err error) *protocol.RPCError {
 		errors.Is(err, hosts.ErrManagerClosed) {
 		return protocol.NewRPCError(protocol.ErrCodeUnavailable, err.Error(), false)
 	}
+	var apiErr *sandbox.APIError
+	if errors.As(err, &apiErr) {
+		if text, retry := apiErr.Explain(); text != "" {
+			return protocol.NewRPCError(protocol.ErrCodeUnavailable, text, retry)
+		}
+	}
 	var gitErr *git.GitError
 	if errors.As(err, &gitErr) {
 		return protocol.NewRPCError(protocol.ErrCodeGitError, err.Error(), false)
@@ -166,6 +172,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
+	case methodCrewPeer, methodCrewCollect:
+		return s.handleCrewPeer(ctx, req)
 	case methodSubagentPeer:
 		return s.handleSubagentPeer(ctx, req)
 	case protocol.MethodSubagentDraft, protocol.MethodSubagentStart, protocol.MethodSubagentMessage,
@@ -252,6 +260,7 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodCaptainPromoteThread,
 		protocol.MethodCaptainDemote,
 		protocol.MethodCaptainCrewList,
+		protocol.MethodCaptainCrewStart,
 		protocol.MethodCaptainCrewAdd,
 		protocol.MethodCaptainCrewRemove,
 		protocol.MethodCaptainCrewMove:

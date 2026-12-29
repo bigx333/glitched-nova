@@ -23,6 +23,7 @@ type gatedSandboxAdapter struct {
 	creating chan struct{}
 	gate     chan struct{}
 	onDelete func() // optional
+	refusal  error  // of Create, optional
 }
 
 func (a *gatedSandboxAdapter) Delete(ctx context.Context, creds map[string]string, id string) error {
@@ -36,6 +37,9 @@ func (a *gatedSandboxAdapter) Create(ctx context.Context, creds map[string]strin
 	a.creating <- struct{}{}
 	select {
 	case <-a.gate:
+		if a.refusal != nil {
+			return protocol.SandboxInstance{}, a.refusal
+		}
 		return a.mockSandboxAdapter.Create(ctx, creds, p)
 	case <-ctx.Done():
 		return protocol.SandboxInstance{}, ctx.Err()

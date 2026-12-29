@@ -387,6 +387,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodCaptainCreate:     true,
 	MethodCaptainCrewList:   true,
 	MethodCaptainCrewAdd:    true,
+	MethodCaptainCrewStart:  true,
 	MethodCaptainCrewRemove: true,
 	MethodMemoryList:        true,
 	MethodMemoryGet:         true,

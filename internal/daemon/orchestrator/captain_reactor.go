@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -929,9 +930,17 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if crew.Subagent != nil {
 		return
 	} // Managed completions are read from SQLite.
-	parent, isCaptainWake, ok := r.resolveCaptainThread(ctx, crew)
-	if !ok {
-		return
+	captain, err := r.store.CrewCaptain(ctx, crew.ID)
+	elsewhere := err == nil
+	var (
+		parent        protocol.Thread
+		isCaptainWake bool
+	)
+	if !elsewhere {
+		var ok bool
+		if parent, isCaptainWake, ok = r.resolveCaptainThread(ctx, crew); !ok {
+			return
+		}
 	}
 
 	// Atomically deduplicate by run end before scheduling a wake. A run a
@@ -958,6 +967,16 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	r.mu.Unlock()
 
 	summary := r.engine.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
+	if elsewhere {
+		id := ""
+		if dedupKey != "" {
+			id = "run:" + dedupKey
+		}
+		if _, err := r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, captain.CaptainID, CrewReportPayload{Run: &summary}); err != nil {
+			log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
+		}
+		return
+	}
 	r.enqueueForCaptain(parent.ID, isCaptainWake, summary)
 }
 

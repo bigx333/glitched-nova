@@ -116,6 +116,29 @@ func (kl *KeyedLock) Lock(key string) func() {
 	}
 }
 
+// TryLock is Lock, but reports false instead of waiting when key is locked.
+func (kl *KeyedLock) TryLock(key string) (unlock func(), ok bool) {
+	kl.mu.Lock()
+	_, busy := kl.locks[key]
+	if busy {
+		kl.mu.Unlock()
+		return nil, false
+	}
+	km := &keyedMutex{refs: 1}
+	km.mu.Lock()
+	kl.locks[key] = km
+	kl.mu.Unlock()
+	return func() {
+		km.mu.Unlock()
+		kl.mu.Lock()
+		km.refs--
+		if km.refs <= 0 {
+			delete(kl.locks, key)
+		}
+		kl.mu.Unlock()
+	}, true
+}
+
 // Engine owns per-thread serialized command execution, atomic EventSink commits,
 // durable EffectWorker lanes, provider session lifecycles, crash recovery, and
 // realtime publication to EventPubSub and CommandOutputHub.
@@ -6355,6 +6378,13 @@ var captainDriveDocs = []struct {
 }
 
 func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protocol.Thread) (sections []string, previewFiles []string) {
+	if captain, err := e.store.CrewCaptain(ctx, thread.ID); err == nil {
+		// The hub sends the rules along.
+		if captain.Rules == "" {
+			return nil, nil
+		}
+		return []string{captainDriveSection("Captain Crew Rules (Drive CREW.md)", captain.Rules)}, []string{"captain-drive/CREW.md"}
+	}
 	if e.drive == nil {
 		return nil, nil
 	}
@@ -6411,13 +6441,17 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 			if body == "" {
 				continue
 			}
-			if len(body) > maxInstructionFileBytes {
-				body = strings.TrimSpace(body[:maxInstructionFileBytes]) + "\n...(truncated)"
-			}
-			sections = append(sections, fmt.Sprintf("## %s\n%s", doc.label, body))
+			sections = append(sections, captainDriveSection(doc.label, body))
 		}
 	}
 	return sections, previewFiles
+}
+
+func captainDriveSection(label, body string) string {
+	if len(body) > maxInstructionFileBytes {
+		body = strings.TrimSpace(body[:maxInstructionFileBytes]) + "\n...(truncated)"
+	}
+	return fmt.Sprintf("## %s\n%s", label, body)
 }
 
 func (e *Engine) loadInstructionFiles(ctx context.Context, thread protocol.Thread, cwd string) (sections []string, previewFiles []string) {
@@ -6593,9 +6627,11 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	switch {
 	case isCaptain:
-		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` makes a new VM for each crew thread by default, so don't create one for it. Let threads share a VM with `share_with`, or name a connected machine with `host_id`.")
 	case canSpawnSubagents:
 		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_draft` or `subagent_create` to delegate work across machines or cloud/Docker sandboxes).")
+	case isCrew:
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. To start crew beside you, such as a reviewer of your uncommitted files, call `crew_spawn` with `share_with` set to your own thread ID and `worktree: \"checkout\"`.")
 	default:
 		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`.")
 	}
@@ -6664,6 +6700,9 @@ func (e *Engine) formatSystemPrompt(
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
 			parts = append(parts, formatCrewRolePrompt(&capThread, prefs))
+		} else if c, err := e.store.CrewCaptain(ctx, thread.ID); err == nil {
+			captain := protocol.Thread{ID: c.CaptainID, Title: c.Title, CaptainMeta: &protocol.CaptainMeta{Alias: c.Alias}}
+			parts = append(parts, formatCrewRolePrompt(&captain, prefs), captainElsewhereNote)
 		}
 	}
 

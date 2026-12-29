@@ -13,14 +13,14 @@ import (
 // The coordinator owns the path, permission ceiling and report budget. Only
 // the executing peer owns the workspace, provider session and messages.
 func (s *Store) CreateOutboundDraft(ctx context.Context, p protocol.ThreadCreateParams, project string) (protocol.Thread, error) {
-	return s.createThread(ctx, p, &SubagentState{ParentThreadID: p.ParentThreadID, Prompt: p.InitialPrompt, Remote: true, RemoteProjectID: project})
+	return s.createThread(ctx, p, &SubagentState{ParentThreadID: p.ParentThreadID, Prompt: p.InitialPrompt, Remote: true, RemoteProjectID: project}, nil)
 }
 
 // The external parent has no local threads row, so its ID lives only in
 // subagent_states. Hydration restores the edge for clients.
 func (s *Store) ImportSubagentDraft(ctx context.Context, t protocol.Thread) (protocol.Thread, error) {
 	return s.createThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: t.Title, ProjectID: t.ProjectID, ProviderID: t.ProviderID, ModelID: t.ModelID, Effort: t.Effort, Speed: t.Speed, PermissionMode: t.PermissionMode},
-		&SubagentState{ThreadID: t.ID, ParentThreadID: t.ParentThreadID, Prompt: t.Subagent.Prompt, Path: t.Subagent.Path})
+		&SubagentState{ThreadID: t.ID, ParentThreadID: t.ParentThreadID, Prompt: t.Subagent.Prompt, Path: t.Subagent.Path}, nil)
 }
 
 // A failed placement leaves the editable draft on the coordinator only.
