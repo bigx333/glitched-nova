@@ -71,6 +71,16 @@ func TestCrewOfCaptainElsewhere(t *testing.T) {
 	if _, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Stray", CaptainID: "thr_unknown"}); err == nil {
 		t.Error("a thread could join a Captain that nobody knows")
 	}
+	// What a thread still has to say goes along to its next Captain.
+	if err := s.SendCrewReport(ctx, CrewReport{ID: "r", ThreadID: mate.ID, TargetID: "thr_captain", Payload: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.JoinCrew(ctx, mate.ID, CrewCaptain{CaptainID: "thr_next"}); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.UnsentCrewReports(ctx); err != nil || len(left) != 1 || left[0].TargetID != "thr_next" {
+		t.Fatalf("reports after a move = %+v, %v", left, err)
+	}
 	if err := s.RemoveCaptainCrew(ctx, "thr_captain", th.ID); err != nil {
 		t.Fatal(err)
 	}

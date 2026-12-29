@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -2012,6 +2013,12 @@ func (s *Server) reconcileCachedCaptainsForHost(hostID string, active []protocol
 	s.remoteIndexMu.Unlock()
 }
 
+// goesWithParent reports whether th is a subagent that ends with its parent.
+// Crew threads are of the same kind and don't.
+func goesWithParent(th protocol.Thread) bool {
+	return th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == ""
+}
+
 func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) int {
 	var list protocol.ThreadListResult
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
@@ -2022,8 +2029,8 @@ func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThre
 	if err == nil {
 		count := 0
 		for _, th := range list.Threads {
-			if th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == "" {
-				continue // goes with its parent
+			if goesWithParent(th) {
+				continue
 			}
 			if th.ID != "" && th.ID != deletedThreadID {
 				count++
@@ -2044,8 +2051,8 @@ func (s *Server) remainingIndependentThreadsOnHost(ctx context.Context, hostID, 
 	if err == nil {
 		count := 0
 		for _, th := range list.Threads {
-			if th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == "" {
-				continue // goes with its parent
+			if goesWithParent(th) {
+				continue
 			}
 			if th.ID == "" || th.ID == deletedThreadID || th.Archived {
 				continue
@@ -2146,10 +2153,11 @@ func (s *Server) maybeStopIdleEphemeralSandbox(ctx context.Context, hostID strin
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: false,
+		IncludeSubagent: true,
 	}, &list); err != nil {
 		return
 	}
-	if len(list.Threads) == 0 && !s.otherCrewOn(ctx, hostID, "", false) {
+	if !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return !goesWithParent(th) }) && !s.otherCrewOn(ctx, hostID, "", false) {
 		s.stopEphemeralSandboxHost(ctx, host)
 	}
 }

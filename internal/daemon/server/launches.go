@@ -80,7 +80,7 @@ func (m *launchManager) pruneLocked(now time.Time) {
 		age := now.Sub(it.Launch.UpdatedAt)
 		if (it.Launch.Status == protocol.LaunchDone && age > keepDoneLaunch) ||
 			(it.Launch.Status == protocol.LaunchFailed && age > keepFailedLaunch) ||
-			(it.Launch.Status == protocol.LaunchDismissed && age > keepDismissedLaunch) {
+			(it.Launch.Status == protocol.LaunchDismissed && age > keepDismissedLaunch && (it.Params.Crew == nil || !it.Params.Crew.Stopped || age > keepFailedLaunch)) {
 			delete(m.items, id)
 			_ = m.s.store.DeleteLaunch(context.Background(), id)
 		}
@@ -183,6 +183,11 @@ func (m *launchManager) dismiss(id string) {
 }
 
 func (m *launchManager) dismissLocked(it *launchItem) {
+	if c := it.Params.Crew; c != nil && (it.Launch.Status == protocol.LaunchRunning || it.Launch.Status == protocol.LaunchFailed) {
+		stopped := *c
+		stopped.Stopped = true
+		it.Params.Crew = &stopped
+	}
 	if it.cancel != nil {
 		it.cancel()
 	}
@@ -286,6 +291,19 @@ func (m *launchManager) dismissCrew(threadID string) bool {
 	return true
 }
 
+// stoppedCrew reports whether the start of a crew thread was stopped. A thread
+// that turns up all the same, once its machine is back, has to go.
+func (m *launchManager) stoppedCrew(threadID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range m.items {
+		if c := it.Params.Crew; c != nil && c.Stopped && c.ThreadID == threadID {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *launchManager) dismissCrewOf(captainID string) {
 	for _, th := range m.crewOf(captainID) {
 		m.dismissCrew(th.ID)
@@ -300,10 +318,8 @@ func (m *launchManager) wake(ctx context.Context, hostID string) (done func(), e
 	if !m.s.isHostStoppedSandbox(ctx, hostID) {
 		return func() {}, nil
 	}
-	if m.waking[hostID] == 0 {
-		if err := m.checkCrewLimitLocked(ctx, hostID); err != nil {
-			return nil, err
-		}
+	if err := m.checkCrewLimitLocked(ctx, hostID); err != nil {
+		return nil, err
 	}
 	m.waking[hostID]++
 	return func() {
@@ -346,6 +362,9 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 			counted[host] = true
 			settingUp = append(settingUp, m.s.machineName(ctx, host)+" (waking)")
 		}
+	}
+	if counted[hostID] {
+		return nil // It has its place already.
 	}
 	return m.s.checkCrewLimit(ctx, settingUp, counted)
 }
@@ -429,8 +448,10 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	defer m.mu.Unlock()
 	it.cancel, it.hostID = nil, ""
 	if it.Launch.Status != protocol.LaunchRunning { // dismissed
-		if it.Params.Crew != nil {
-			m.s.dropStoppedCrew(it.Params.Crew.ThreadID)
+		if c := it.Params.Crew; c != nil {
+			if _, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
+				m.s.dropStoppedCrew(c.ThreadID)
+			}
 		}
 		return
 	}

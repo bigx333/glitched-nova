@@ -336,9 +336,9 @@ func (s *Server) collectCrew(ctx context.Context, hostID string) {
 		return
 	}
 	// A machine speaks only for the crew that the hub has there, and only to
-	// those they work for.
+	// those they work for. Those that leave may finish what they had to say.
 	mayReport := func(l store.CrewLink, known bool, target string) bool {
-		return known && !l.Leaving && target != "" && (target == l.CaptainID || target == l.ParentThreadID)
+		return known && target != "" && (target == l.CaptainID || target == l.ParentThreadID)
 	}
 	var allowed []store.CrewReport
 	var ids []string
@@ -391,6 +391,8 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []sto
 		there[t.ThreadID] = true
 		l, known := links[t.ThreadID]
 		switch {
+		case s.launches.stoppedCrew(t.ThreadID):
+			s.dropStoppedCrew(t.ThreadID)
 		case known && l.Leaving, !known && !captains[t.CaptainID]:
 			s.tellCrewToLeave(ctx, hostID, t)
 		case known && l.CaptainID != t.CaptainID:
@@ -400,7 +402,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []sto
 		case known:
 			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {
 				l.Title, l.Archived = t.Title, t.Archived
-				if err := s.store.SaveCrewLink(ctx, l); err != nil {
+				if err := s.store.DescribeCrewLink(ctx, l.ThreadID, l.Title, l.Archived); err != nil {
 					return nil, err
 				}
 				links[t.ThreadID], changed[l.CaptainID] = l, true
@@ -423,7 +425,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []sto
 	}
 	for id, l := range links {
 		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
-			if err := s.store.DeleteCrewLink(ctx, id); err != nil {
+			if err := s.store.DropCrewLink(ctx, l); err != nil {
 				return nil, err
 			}
 			delete(links, id)

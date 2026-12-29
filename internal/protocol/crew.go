@@ -75,4 +75,5 @@ type LaunchCrew struct {
 	ParentThreadID string `json:"parentThreadId,omitempty"`
 	ShareWith      string `json:"shareWith,omitempty"`
 	OwnProject     bool   `json:"ownProject,omitempty"` // the project was named, so not simply that of ShareWith
+	Stopped        bool   `json:"stopped,omitempty"`    // its start was stopped, so the thread must not run
 }

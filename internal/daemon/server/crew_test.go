@@ -181,6 +181,11 @@ func TestCrewGetVMsOfTheirOwn(t *testing.T) {
 		t.Errorf("the Captain's crew = %+v, %v", list, err)
 	}
 
+	// The app puts away the launch of a thread that runs. The thread stays.
+	if err := f.app.Call(t.Context(), protocol.MethodLaunchDismiss, protocol.IDParams{ID: p.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	// The Captain hears of each run once, also after the hub restarted.
 	f.waitTold(t, "Painter")
 	f.waitTold(t, "Builder")
@@ -749,6 +754,10 @@ func TestLeavingCrewReachesASleepingVM(t *testing.T) {
 	if _, err := f.app.SandboxStop(ctx, box); err != nil {
 		t.Fatal(err)
 	}
+	last := store.CrewReport{ID: "last", ThreadID: painter.ID, TargetID: f.captain.ID, Payload: json.RawMessage(`{"message":{"summary":"My last words"}}`)}
+	if err := f.vms[0].Store().SendCrewReport(ctx, last); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -763,6 +772,7 @@ func TestLeavingCrewReachesASleepingVM(t *testing.T) {
 		links, lerr := f.hub.Store().AllCrewLinks(ctx)
 		return errors.Is(err, store.ErrNotFound) && lerr == nil && len(links) == 0
 	}, "the VM never learned that the thread left")
+	f.waitTold(t, "My last words")
 }
 
 // The app can start crew with nothing but an attachment.

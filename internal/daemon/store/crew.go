@@ -133,6 +133,24 @@ func (s *Store) DeleteCrewLink(ctx context.Context, threadID string) error {
 	return err
 }
 
+// DropCrewLink deletes l, unless it has changed whose crew the thread is since
+// l was read.
+func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `DELETE FROM crew_links WHERE thread_id = ? AND host_id = ? AND captain_id = ? AND leaving = ? AND starting = 0`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, boolToInt(l.Leaving)},
+	}})
+	return err
+}
+
+// DescribeCrewLink stores the title of a crew thread and whether it is archived.
+func (s *Store) DescribeCrewLink(ctx context.Context, threadID, title string, archived bool) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE crew_links SET title = ?, archived = ? WHERE thread_id = ?`, Args: []any{title, boolToInt(archived), threadID},
+	}})
+	return err
+}
+
 func (s *Store) DeleteCrewLinksOn(ctx context.Context, hostID string) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_links WHERE host_id = ?`, Args: []any{hostID}}})
 	return err
@@ -259,13 +277,18 @@ func dropCrewCaptain(threadID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `DELETE FROM crew_captains WHERE thread_id = ?`, Args: []any{threadID}}
 }
 
-// JoinCrew gives a thread a Captain on another machine.
+// JoinCrew gives a thread a Captain on another machine. Reports to the one that
+// it had there, and that the hub doesn't have yet, go to the new one.
 func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) error {
 	if threadID == "" || c.CaptainID == "" {
 		return ErrInvalidInput
 	}
 	res, err := s.WriteTx(ctx, []sqlite.Statement{
 		{SQL: `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), threadID}},
+		{
+			SQL:  `UPDATE crew_outbox SET target_id = ?1 WHERE thread_id = ?2 AND target_id = (SELECT captain_id FROM crew_captains WHERE thread_id = ?2)`,
+			Args: []any{c.CaptainID, threadID},
+		},
 		setCrewCaptain(threadID, c),
 	})
 	if err == nil && res[0].Changes == 0 {

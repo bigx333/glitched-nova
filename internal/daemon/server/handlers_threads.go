@@ -1926,8 +1926,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			remote.HostID = hostID
 			s.rememberRemoteThreadInfo(remote, hostID)
 			if link, err := s.store.CrewLink(ctx, p.ID); err == nil {
-				link.Archived = p.Value
-				if err := s.store.SaveCrewLink(ctx, link); err != nil {
+				if err := s.store.DescribeCrewLink(ctx, p.ID, link.Title, p.Value); err != nil {
 					return nil, err
 				}
 			}
@@ -2278,6 +2277,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+				awake, err := s.wakeCrewVM(ctx, hostID)
+				if err != nil {
+					return nil, err
+				}
+				defer awake()
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
 		}
 		if res, ok, err := s.notifyElsewhere(ctx, p); ok {

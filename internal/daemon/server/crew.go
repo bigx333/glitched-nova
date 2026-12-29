@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -431,7 +432,7 @@ func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) string {
 	if r := []rune(name); len(r) > 60 {
 		name = string(r[:60])
 	}
-	return name + "-" + id[max(0, len(id)-8):]
+	return fmt.Sprintf("%s-%x", name, sha256.Sum256([]byte(id)))[:len(name)+9]
 }
 
 // createCrewRow creates a thread on this machine and starts it. The same
@@ -615,6 +616,10 @@ func (s *Server) otherCrewOn(ctx context.Context, hostID, threadID string, archi
 func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) (protocol.Thread, error) {
 	c, t := *p.Crew, *p.Thread
 	hostID := t.HostID
+	var err error
+	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", t.AttachmentIDs); err != nil {
+		return protocol.Thread{}, err
+	}
 	captain, err := s.store.GetThread(ctx, c.CaptainID)
 	if err != nil {
 		return protocol.Thread{}, fmt.Errorf("the Captain: %w", err)
@@ -628,9 +633,6 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		t.PermissionMode = ceiling
 	}
 	t.PermissionMode = lowerPermissionMode(ceiling, t.PermissionMode)
-	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", t.AttachmentIDs); err != nil {
-		return protocol.Thread{}, err
-	}
 	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith, Machine: s.machineName(ctx, hostID)}
 	create.Params.HostID, create.Params.CaptainID, create.Params.ParentThreadID, create.Params.LaunchID = "", "", "", p.ID
 	if project, err := s.store.GetProject(ctx, t.ProjectID); err == nil {
@@ -679,9 +681,6 @@ func (s *Server) dropStoppedCrew(threadID string) {
 	s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
-		if _, err := s.store.CrewLink(ctx, threadID); err != nil {
-			return
-		}
 		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil); err != nil {
 			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
 		}
