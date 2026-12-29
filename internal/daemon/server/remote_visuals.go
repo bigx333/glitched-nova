@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -45,9 +46,17 @@ func (s *Server) rememberRemoteVisual(id, threadID, hostID string) {
 	s.remoteIndexMu.Unlock()
 }
 
-// noteRemoteVisualHint learns from a host's change hint which visuals it has.
+// noteRemoteVisualHint learns from a host's change hint which visuals it has,
+// and copies them.
 func (s *Server) noteRemoteVisualHint(h protocol.HintEvent) {
-	if h.Table != protocol.TableVisualArtifacts {
+	switch {
+	case h.Table == protocol.TableHosts && h.Op == protocol.HintUpdate && h.EntityID == h.Scopes.HostID:
+		s.queueVisualCopy(h.EntityID, "") // connected, or changed
+		return
+	case h.Table == protocol.TableThreads && h.EntityID == "":
+		s.queueVisualCopy(h.Scopes.HostID, "") // its events were interrupted
+		return
+	case h.Table != protocol.TableVisualArtifacts:
 		return
 	}
 	if h.Op == protocol.HintDelete {
@@ -59,6 +68,9 @@ func (s *Server) noteRemoteVisualHint(h protocol.HintEvent) {
 		return
 	}
 	s.rememberRemoteVisual(h.EntityID, h.Scopes.ThreadID, h.Scopes.HostID)
+	if h.EntityID != "" {
+		s.queueVisualCopy(h.Scopes.HostID, h.EntityID)
+	}
 }
 
 // visualThreadHost returns the remote host of a thread, "" for one of this
@@ -97,8 +109,9 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 	owner, known := s.remoteVisuals[id]
 	s.remoteIndexMu.RUnlock()
 	hostIDs := []string{owner.hostID}
-	if !known {
-		var err error
+	if c, err := s.store.GetRemoteVisual(ctx, id); !known && err == nil {
+		hostIDs[0] = c.HostID
+	} else if !known {
 		if hostIDs, err = s.store.RemoteHostsMentioningVisual(ctx, id); err != nil {
 			return remoteVisual{}, err
 		}
@@ -139,52 +152,102 @@ func hubVisual(a protocol.VisualArtifact) protocol.VisualArtifact {
 	return a
 }
 
-// remoteVisualList lists the visuals of a thread on hostID.
+// remoteVisualList lists the visuals of a thread on hostID, from the hub's
+// copies when the host isn't there to ask.
 func (s *Server) remoteVisualList(ctx context.Context, hostID, threadID string) (protocol.VisualListResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
+	copies, err := s.withCopiedVisuals(ctx, threadID, []protocol.VisualArtifact{})
+	if err != nil {
+		return protocol.VisualListResult{}, err
+	}
+	if len(copies) > 0 && s.connectedVisualPeer(hostID) == nil {
+		return protocol.VisualListResult{Visuals: copies}, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
 	defer cancel()
-	out := protocol.VisualListResult{Visuals: []protocol.VisualArtifact{}}
 	var res *protocol.VisualListResult
-	peer, err := s.visualPeer(ctx, hostID)
+	peer, err := s.visualPeer(callCtx, hostID)
 	if err == nil {
-		res, err = peer.VisualList(ctx, protocol.VisualListParams{ThreadID: threadID})
+		res, err = peer.VisualList(callCtx, protocol.VisualListParams{ThreadID: threadID})
+	}
+	if err != nil && len(copies) > 0 {
+		return protocol.VisualListResult{Visuals: copies}, nil
 	}
 	if err != nil {
-		return out, s.visualHostError(ctx, hostID, err)
+		return protocol.VisualListResult{}, s.visualHostError(ctx, hostID, err)
 	}
+	list := []protocol.VisualArtifact{}
 	for _, a := range res.Visuals {
 		if a.ThreadID == threadID {
 			s.rememberRemoteVisual(a.ID, threadID, hostID)
-			out.Visuals = append(out.Visuals, hubVisual(a))
+			list = append(list, hubVisual(a))
 		}
 	}
-	return out, nil
+	list, err = s.withCopiedVisuals(ctx, threadID, list)
+	return protocol.VisualListResult{Visuals: list}, err
 }
 
 func (s *Server) remoteVisualGet(ctx context.Context, p protocol.VisualGetParams) (protocol.VisualGetResult, error) {
-	found, err := s.findRemoteVisualInTime(ctx, p.ID)
-	if err != nil {
+	c, err := s.store.GetRemoteVisual(ctx, p.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return protocol.VisualGetResult{}, err
 	}
-	res := protocol.VisualGetResult{Artifact: found.VisualArtifact}
-	if p.IncludeContent {
-		data, _, err := s.remoteVisualContent(ctx, found)
+	var found remoteVisual
+	if c == nil || s.connectedVisualPeer(c.HostID) != nil {
+		found, err = s.findRemoteVisualInTime(ctx, p.ID)
+		if err != nil && c == nil {
+			return protocol.VisualGetResult{}, err
+		}
+	}
+	var res protocol.VisualGetResult
+	if found.peer == nil {
+		res.Artifact = s.copiedVisual(*c)
+	} else {
+		res.Artifact = found.VisualArtifact
+	}
+	if !p.IncludeContent {
+		return res, nil
+	}
+	var data []byte
+	err = os.ErrNotExist
+	if c != nil && c.SHA256 == res.Artifact.SHA256 {
+		data, _, err = s.readVisualCopy(*c)
+	}
+	if err != nil && found.peer == nil {
+		found, err = s.findRemoteVisualInTime(ctx, p.ID)
 		if err != nil {
 			return protocol.VisualGetResult{}, err
 		}
-		res.ContentBase64 = base64.StdEncoding.EncodeToString(data)
+		res.Artifact = found.VisualArtifact
+		err = os.ErrNotExist
 	}
+	if err != nil {
+		if data, _, err = s.remoteVisualContent(ctx, found); err != nil {
+			return protocol.VisualGetResult{}, err
+		}
+	}
+	res.ContentBase64 = base64.StdEncoding.EncodeToString(data)
 	return res, nil
 }
 
 func (s *Server) remoteVisualUpdateState(ctx context.Context, p protocol.VisualUpdateStateParams) (protocol.VisualUpdateStateResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
 	defer cancel()
-	found, err := s.findRemoteVisual(ctx, p.ID)
+	found, err := s.findRemoteVisual(callCtx, p.ID)
 	if err != nil {
+		// With the machine gone, the copy is the only one left to change.
+		if c, cerr := s.store.GetRemoteVisual(ctx, p.ID); cerr == nil {
+			if _, herr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: c.HostID}); errors.Is(herr, hosts.ErrHostNotFound) {
+				at, err := s.store.UpdateRemoteVisualUIState(ctx, c.ThreadID, c.ID, p.UIStateJSON)
+				if err != nil {
+					return protocol.VisualUpdateStateResult{}, err
+				}
+				s.engine.EmitHint(ctx, protocol.TableVisualArtifacts, protocol.HintUpdate, c.ID, protocol.HintScopes{ThreadID: c.ThreadID})
+				return protocol.VisualUpdateStateResult{OK: true, UpdatedAt: at}, nil
+			}
+		}
 		return protocol.VisualUpdateStateResult{}, err
 	}
-	res, err := found.peer.VisualUpdateState(ctx, p)
+	res, err := found.peer.VisualUpdateState(callCtx, p)
 	if err != nil {
 		return protocol.VisualUpdateStateResult{}, s.visualHostError(ctx, found.hostID, err)
 	}
@@ -199,10 +262,11 @@ func (s *Server) findRemoteVisualInTime(ctx context.Context, id string) (remoteV
 	return s.findRemoteVisual(ctx, id)
 }
 
-// remoteVisualContent loads a visual from its host and holds it to the rules
-// for publishing one here. The content type follows from its kind and bytes,
-// not from what the host says.
+// remoteVisualContent loads a visual from its host, holds it to the rules for
+// publishing one here, and keeps a copy. The content type follows from its kind
+// and bytes, not from what the host says.
 func (s *Server) remoteVisualContent(ctx context.Context, v remoteVisual) ([]byte, string, error) {
+	s.rememberRemoteThread(v.ThreadID, v.hostID)
 	data, _, err := v.peer.VisualDownload(ctx, v.ID, v.Version)
 	if err != nil {
 		return nil, "", s.visualHostError(ctx, v.hostID, err)
@@ -211,6 +275,9 @@ func (s *Server) remoteVisualContent(ctx context.Context, v remoteVisual) ([]byt
 	if err != nil {
 		slog.Warn("remote visual refused", "visual", v.ID, "host", v.hostID, "error", err)
 		return nil, "", protocol.NewRPCError(protocol.ErrCodeInternal, "This visual arrived damaged from "+s.hostLabel(ctx, v.hostID)+". Try again.", true)
+	}
+	if err := s.saveVisualCopy(ctx, v.hostID, v.VisualArtifact, data, contentType); err != nil {
+		slog.Warn("remote visual not copied", "host", v.hostID, "visual", v.ID, "error", err)
 	}
 	return data, contentType, nil
 }
@@ -275,8 +342,21 @@ func (s *Server) visualHostError(ctx context.Context, hostID string, err error) 
 	return protocol.NewRPCError(protocol.ErrCodeUnavailable, message, true)
 }
 
-// serveRemoteVisual answers a download of a visual this machine doesn't have.
+// serveRemoteVisual answers a download of a visual published on another host,
+// from the hub's copy or else from that host.
 func (s *Server) serveRemoteVisual(w http.ResponseWriter, r *http.Request, id string, version int) {
+	if c, err := s.store.GetRemoteVisual(r.Context(), id); err == nil {
+		if version > 0 && version < c.Version {
+			http.Error(w, "visual version not found", http.StatusNotFound)
+			return
+		}
+		if version <= 0 || version == c.Version {
+			if data, contentType, err := s.readVisualCopy(*c); err == nil {
+				writeVisual(w, c.Kind, contentType, c.SHA256, version > 0, data)
+				return
+			}
+		}
+	}
 	found, err := s.findRemoteVisualInTime(r.Context(), id)
 	if err == nil && version > 0 && version != found.Version {
 		http.Error(w, "visual version not found", http.StatusNotFound)

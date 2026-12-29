@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -628,7 +629,7 @@ func (s *Store) SearchRemoteThreadsReplicaForHost(ctx context.Context, hostID, q
 }
 
 // DeleteRemoteThreadHistoryCache removes a single remote thread's replicated
-// metadata, messages, and turn items from the hub store.
+// metadata, messages, turn items, and visuals from the hub store.
 func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID string) error {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" {
@@ -636,12 +637,23 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writer.Transaction(ctx, []sqlite.Statement{
+	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return err
+	}
+	_, err = s.writer.Transaction(ctx, []sqlite.Statement{
 		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ?`, Args: []any{threadID}},
 		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`, Args: []any{threadID}},
 		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ?`, Args: []any{threadID}},
+		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ?`, Args: []any{threadID}},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	for _, row := range visuals.Values {
+		_ = os.Remove(asString(row[0]))
+	}
+	return nil
 }
 
 // ClearRemoteThreadHistoryMessages clears only the replicated messages/turn items

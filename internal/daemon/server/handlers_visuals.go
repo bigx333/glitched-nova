@@ -240,7 +240,9 @@ func (s *Server) handleVisualList(ctx context.Context, req protocol.Request) (an
 	for _, rec := range recs {
 		out = append(out, s.visualRecordToProtocol(rec))
 	}
-	return protocol.VisualListResult{Visuals: out}, nil
+	// The thread may have been on a machine that no longer exists.
+	out, err = s.withCopiedVisuals(ctx, threadID, out)
+	return protocol.VisualListResult{Visuals: out}, err
 }
 
 func (s *Server) handleVisualUpdateState(ctx context.Context, req protocol.Request) (any, error) {

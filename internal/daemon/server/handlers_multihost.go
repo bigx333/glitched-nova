@@ -3171,11 +3171,6 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteArtifacts, id)
 		}
 	}
-	for id, owner := range s.remoteVisuals {
-		if owner.hostID == hostID {
-			delete(s.remoteVisuals, id)
-		}
-	}
 	s.remoteIndexMu.Unlock()
 	s.forgetSandboxActivity(hostID)
 	if s.store != nil {
