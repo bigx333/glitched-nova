@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/diffpatch"
@@ -28,6 +29,57 @@ type diffCommentItem struct {
 	// FileLines are the file lines the view lines show, one range per hunk.
 	FileLines []fileLineRange
 	Body      string
+	// Sent is the message it went out with, if the hub didn't take that.
+	Sent *sentReview
+}
+
+// sentReview is a message of review comments. They are sent again as the same
+// message, in case the hub has it.
+type sentReview struct {
+	commandID, text string
+	comments        int
+}
+
+// sendReview sends comments as one message with text, and queues them again
+// if the hub doesn't take it. sent and done are as
+// in Manager.sendMessage.
+func (ds *diffsPaneState) sendReview(m *Manager, st *state.AppState, threadID, text string, comments []diffCommentItem, sent, done func()) {
+	review := comments[0].Sent
+	if review == nil {
+		review = &sentReview{commandID: uuid.NewString(), text: text, comments: len(comments)}
+	}
+	comments = slices.Clone(comments)
+	for i := range comments {
+		comments[i].Sent = review
+	}
+	m.sendMessage(st, threadID, state.UnsentMessage{CommandID: review.commandID, Text: review.text}, func() { ds.requeue(comments) }, sent, done)
+}
+
+// reviewMessages splits queued comments into messages: those that were sent
+// together again as they were, and the others in one.
+func reviewMessages(queued []diffCommentItem) [][]diffCommentItem {
+	var messages [][]diffCommentItem
+	var fresh []diffCommentItem
+	again := make(map[*sentReview][]diffCommentItem)
+	for _, cm := range queued {
+		if cm.Sent != nil {
+			again[cm.Sent] = append(again[cm.Sent], cm)
+		}
+	}
+	for _, cm := range queued {
+		together := again[cm.Sent]
+		switch {
+		case cm.Sent == nil || len(together) != cm.Sent.comments:
+			cm.Sent = nil // Without the removed ones it is another message.
+			fresh = append(fresh, cm)
+		case together[0].ID == cm.ID:
+			messages = append(messages, together)
+		}
+	}
+	if len(fresh) > 0 {
+		messages = append(messages, fresh)
+	}
+	return messages
 }
 
 // fileLines is FileLines, or the view lines for an item made without them.
@@ -171,6 +223,11 @@ type diffsPaneState struct {
 	bodyWidth      *ui.Signal[float32]
 	commentInput   ui.Element
 	queuedComments []diffCommentItem
+	// outbox has the messages of a review still to send, and sending the hub
+	// epoch of the run that sends them, or nil. Its end never comes when the
+	// user changes hubs.
+	outbox  [][]diffCommentItem
+	sending *uint64
 	postedComments []diffCommentItem
 	commentsRev    *ui.Signal[uint64]
 	nextCommentSeq int
@@ -537,6 +594,28 @@ func (ds *diffsPaneState) requeue(comments []diffCommentItem) {
 	ds.queuedComments = append(slices.Clone(comments), ds.queuedComments...)
 	ds.syncAnnotations(ds.selectedPath.Peek())
 	ds.bumpComments()
+}
+
+// takeQueued moves the comments of a message from the queue to the posted
+// ones. The user may have removed some of them: the rest is a new message.
+func (ds *diffsPaneState) takeQueued(message []diffCommentItem) []diffCommentItem {
+	in := func(items []diffCommentItem) func(diffCommentItem) bool {
+		return func(c diffCommentItem) bool {
+			return slices.ContainsFunc(items, func(i diffCommentItem) bool { return i.ID == c.ID })
+		}
+	}
+	queued := in(ds.queuedComments)
+	taken := slices.DeleteFunc(slices.Clone(message), func(c diffCommentItem) bool { return !queued(c) })
+	if len(taken) != len(message) {
+		for i := range taken {
+			taken[i].Sent = nil
+		}
+	}
+	ds.queuedComments = slices.DeleteFunc(slices.Clone(ds.queuedComments), in(taken))
+	ds.postedComments = append(ds.postedComments, taken...)
+	ds.syncAnnotations(ds.selectedPath.Peek())
+	ds.bumpComments()
+	return taken
 }
 
 func (ds *diffsPaneState) nextCommentID(prefix string) string {
@@ -1188,19 +1267,34 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					if len(ds.queuedComments) == 0 {
 						return
 					}
-					sent := ds.queuedComments
-					formatted := formatBatchReviewComments(sent)
-					ds.postedComments = append(ds.postedComments, sent...)
-					ds.queuedComments = nil
-					ds.syncAnnotations(ds.selectedPath.Peek())
-					ds.bumpComments()
-					m.sendReviewComment(st, threadID, formatted, func() { ds.requeue(sent) }, func() {
-						toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
-						if len(sent) == 1 {
-							toastBody = "1 inline comment sent to agent"
+					// One after another, so they arrive in this order. Each stays
+					// queued until its turn, in case that never comes.
+					ds.outbox = reviewMessages(ds.queuedComments)
+					epoch := st.HubEpoch()
+					if ds.sending != nil && *ds.sending == epoch {
+						return // The run that sends them goes on with these.
+					}
+					ds.sending = &epoch
+					var next func()
+					next = func() {
+						var sent []diffCommentItem
+						for len(sent) == 0 {
+							if len(ds.outbox) == 0 {
+								ds.sending = nil
+								return
+							}
+							sent = ds.takeQueued(ds.outbox[0])
+							ds.outbox = ds.outbox[1:]
 						}
-						st.PushToast(state.ToastSuccess, "Review sent", toastBody)
-					})
+						ds.sendReview(m, st, threadID, formatBatchReviewComments(sent), sent, func() {
+							toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
+							if len(sent) == 1 {
+								toastBody = "1 inline comment sent to agent"
+							}
+							st.PushToast(state.ToastSuccess, "Review sent", toastBody)
+						}, next)
+					}
+					next()
 				})
 		})
 	theme.Divider()
@@ -1615,7 +1709,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 								ds.commenting.Set(false)
 								ds.syncAnnotations(filePath)
 								ds.bumpComments()
-								m.sendReviewComment(st, threadID, formatted, func() { ds.requeue([]diffCommentItem{item}) }, nil)
+								ds.sendReview(m, st, threadID, formatted, []diffCommentItem{item}, nil, nil)
 							}
 							inp := theme.Field(ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 								Placeholder("Write a review comment for the agent...").

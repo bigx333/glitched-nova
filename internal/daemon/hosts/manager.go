@@ -71,6 +71,8 @@ type Config struct {
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
+	// EnterHost is asked before anything but a passive call goes to a host.
+	EnterHost func(ctx context.Context, hostID, method string) error
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
@@ -120,6 +122,7 @@ type Manager struct {
 	mu              sync.RWMutex
 	closed          bool
 	peers           map[string]*peerConn
+	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
@@ -170,6 +173,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
 		peers:           make(map[string]*peerConn),
+		followed:        make(map[string]bool),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
 		unpinnedAutoIDs: make(map[string]bool),
@@ -1040,9 +1044,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, ErrManagerClosed
 	}
 	m.peers[host.ID] = pc
+	again := m.followed[host.ID]
+	m.followed[host.ID] = true
 	m.mu.Unlock()
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
+	if again {
+		m.emitThreadsHint(host.ID)
+	}
 	return m.enrichHost(saved), nil
 }
 
@@ -1441,7 +1450,17 @@ func IsPassiveRemoteMethod(method string) bool {
 
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
+	return m.ProxyCommand(ctx, hostID, method, "", params)
+}
+
+// ProxyCommand is ProxyRPC for a request with a command ID.
+func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
 	passive := IsPassiveRemoteMethod(method)
+	if !passive && m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, err
+		}
+	}
 	wakePolicy := wakeAllSandboxes
 	if passive {
 		wakePolicy = wakeNonBoatSandboxes
@@ -1460,7 +1479,7 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 		m.cfg.OnProxyActivity(hostID, method)
 	}
 	var raw json.RawMessage
-	if err := cli.Call(ctx, method, params, &raw); err != nil {
+	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
 		return nil, err
 	}
 	if m.cfg.OnProxyActivity != nil {
@@ -1475,6 +1494,10 @@ func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params
 	wakePolicy := wakeAllSandboxes
 	if IsPassiveRemoteMethod(method) {
 		wakePolicy = wakeNonBoatSandboxes
+	} else if m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, err
+		}
 	}
 	cli, err := m.peerClient(ctx, hostID, wakePolicy)
 	if err != nil {
@@ -1696,17 +1719,7 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq, ForHub: true})
 		if err == nil {
 			cur = nextStream
-			// The peer replays only a bounded number of missed events, so have
-			// clients read its threads again as well.
-			m.emitEvent(protocol.RealtimeEvent{
-				Type: protocol.RealtimeHint,
-				Hint: &protocol.HintEvent{
-					Table:     protocol.TableThreads,
-					Op:        protocol.HintUpdate,
-					Scopes:    protocol.HintScopes{HostID: pc.hostID},
-					Timestamp: time.Now().UTC(),
-				},
-			})
+			m.emitThreadsHint(pc.hostID)
 			if missed && m.cfg.EventsMissed != nil {
 				m.cfg.EventsMissed(pc.hostID)
 			}
@@ -1979,6 +1992,21 @@ func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
 	if m.cfg.EventSink != nil {
 		m.cfg.EventSink(ev)
 	}
+}
+
+// emitThreadsHint has clients read the threads of hostID and their open chats
+// again: a host that is back replays only some of the events since, or none.
+func (m *Manager) emitThreadsHint(hostID string) {
+	m.emitEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeHint,
+		Hint: &protocol.HintEvent{
+			Table:      protocol.TableThreads,
+			Op:         protocol.HintUpdate,
+			Scopes:     protocol.HintScopes{HostID: hostID},
+			HostIsBack: true,
+			Timestamp:  time.Now().UTC(),
+		},
+	})
 }
 
 func (m *Manager) emitHostHint(op protocol.HintOp, hostID string) {

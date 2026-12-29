@@ -11,7 +11,7 @@ import (
 // Captain. Captains that already run elsewhere are left alone.
 func (s *Server) mayStartCaptain(ctx context.Context, hostID, except string) error {
 	if !s.isRemoteHost(hostID) {
-		if s.cfg.SandboxGitHub != nil {
+		if s.onManagedSandbox() {
 			return nil // The hub that made this sandbox has decided.
 		}
 	} else if s.managesSandbox(ctx, hostID) {

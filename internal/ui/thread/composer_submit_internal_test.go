@@ -337,6 +337,7 @@ func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
 
 func TestPlanCommandInCaptain(t *testing.T) {
 	st, cs, _, _ := composerSubmitFixture(t)
+	st.Backend = &pickyHub{refuse: func(int) bool { return false }}
 	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess})
 	st.Preferences.DefaultPermissions = protocol.PermissionFullAccess
 	opts := composerOptions{ThreadID: "cap"}

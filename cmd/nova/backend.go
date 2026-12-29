@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -852,6 +853,9 @@ func (b *clientBackend) SendMessage(ctx context.Context, p protocol.MessageSendP
 	cli, err := b.ready()
 	if err != nil {
 		return protocol.MessageSendResult{}, err
+	}
+	if p.CommandID == "" {
+		p.CommandID = uuid.NewString()
 	}
 	res, err := cli.MessageSend(ctx, p)
 	if err != nil || res == nil {
@@ -2624,6 +2628,9 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 			return false
 		}
 		h := *ev.Hint
+		if h.HostIsBack {
+			return false // each host counts
+		}
 		key := eventCoalesceKey{
 			evType:   protocol.RealtimeHint,
 			threadID: h.Scopes.ThreadID,
@@ -2837,8 +2844,9 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 func isDroppableStreamingEvent(ev protocol.RealtimeEvent) bool {
 	if ev.Type == protocol.RealtimeHint {
 		// Never drop deletion hints: refreshThreads() alone doesn't replay
-		// immediate client-side removals for deleted entities.
-		return ev.Hint != nil && ev.Hint.Op != protocol.HintDelete
+		// immediate client-side removals for deleted entities. Nor those that
+		// have open chats reload.
+		return ev.Hint != nil && ev.Hint.Op != protocol.HintDelete && !ev.Hint.HostIsBack
 	}
 	if ev.Type != protocol.RealtimeDelta || ev.Delta == nil {
 		return false

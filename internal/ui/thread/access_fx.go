@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"context"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -398,7 +397,6 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 	})
 
 	selectMode := func(next protocol.PermissionMode) {
-		prev := cs.PermissionMode.Peek()
 		if normalizePermissionMode(cs.PermissionMode.Peek()) != next {
 			cs.AccessChangedAt.Set(c.Now())
 			cs.AccessChangedMode.Set(next)
@@ -407,27 +405,9 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 			}
 		}
 		cs.UserPickedPerm = true
-		cs.PermissionMode.Set(next)
 		cs.ShowAccessPop.Set(false)
-
-		if st != nil && threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
-				th.PermissionMode = next
-				st.Touch(state.DomainThreads)
-			}
-			modeCopy := next
-			runBackend(st, func(ctx context.Context) error {
-				_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-					ID:             threadID,
-					PermissionMode: &modeCopy,
-				})
-				return err
-			}, func(err error) {
-				if err != nil {
-					takeBackMode(st, cs, threadID, prev, modeCopy, err)
-				}
-			})
-		} else if st != nil && !cs.SkipPersistDefaultPerm {
+		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{PermissionMode: &next})
+		if st != nil && threadID == "" && !cs.SkipPersistDefaultPerm {
 			st.Preferences.DefaultPermissions = next
 			st.Touch(state.DomainData)
 			st.SavePreferences(st.Preferences)

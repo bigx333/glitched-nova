@@ -3,6 +3,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -63,15 +64,22 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	sh.DraftText = "half-written prompt"
 	sh.DraftPermission = protocol.PermissionFullAccess
 
+	st, restoredState := state.NewAppState(nil), state.NewAppState(nil)
+	unsent := state.UnsentMessage{CommandID: "c1", Text: "the hub never answered", MayHaveArrived: true}
+	st.SaveUnsentMessage("th-42", unsent)
+
 	restored := mobile.NewShell()
-	applyKeptMobileState(restored, decodeKeptMobileState(encodeKeptMobileState(sh)))
+	applyKeptMobileState(restored, restoredState, decodeKeptMobileState(encodeKeptMobileState(sh, st)))
+	if got := restoredState.UnsentMessages["th-42"]; len(got) != 1 || !reflect.DeepEqual(got[0], unsent) {
+		t.Fatalf("restored unsent messages = %+v", got)
+	}
 	if restored.ActiveTab != mobile.TabMachines || restored.ActiveThreadID != "th-42" ||
 		restored.DraftText != "half-written prompt" || restored.DraftPermission != protocol.PermissionFullAccess {
 		t.Fatalf("restored shell = tab %d thread %q draft %q permission %q",
 			restored.ActiveTab, restored.ActiveThreadID, restored.DraftText, restored.DraftPermission)
 	}
 
-	if encodeKeptMobileState(nil) != nil {
+	if encodeKeptMobileState(nil, nil) != nil {
 		t.Fatal("expected nothing saved before the shell exists")
 	}
 	if decodeKeptMobileState([]byte("not json")) != nil {

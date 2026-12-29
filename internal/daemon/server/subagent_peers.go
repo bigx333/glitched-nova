@@ -467,6 +467,10 @@ func (s *Server) resolveRemoteSubagentOwner(ctx context.Context, threadID, hostI
 }
 
 func (s *Server) proxyRemoteThreadRPC(ctx context.Context, threadID, hostID, method string, params any, watchSubagent bool) (any, error) {
+	return s.proxyRemoteThreadCommand(ctx, threadID, hostID, method, "", params, watchSubagent)
+}
+
+func (s *Server) proxyRemoteThreadCommand(ctx context.Context, threadID, hostID, method, commandID string, params any, watchSubagent bool) (any, error) {
 	if watchSubagent {
 		ownerID, err := s.resolveRemoteSubagentOwner(ctx, threadID, hostID)
 		if err != nil {
@@ -480,7 +484,7 @@ func (s *Server) proxyRemoteThreadRPC(ctx context.Context, threadID, hostID, met
 			}
 		}
 	}
-	return s.hosts.ProxyRPC(ctx, hostID, method, params)
+	return s.hosts.ProxyCommand(ctx, hostID, method, commandID, params)
 }
 
 func isDefinitivePeerRejection(err error) bool {

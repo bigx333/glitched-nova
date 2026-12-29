@@ -163,10 +163,18 @@ func (r PRReviewAgent) Review(ctx context.Context, th protocol.Thread, repo stri
 			defer cancel()
 			_, _ = run(cleanup, "worktree", "remove", "--force", dir)
 		}()
-		if _, err = run(ctx, "-c", "core.hooksPath="+os.DevNull, "worktree", "add", "--detach", dir, o.HeadSHA); err != nil {
+		if err = r.Runner.AddDetachedWorktree(ctx, repo, dir, o.HeadSHA); err != nil {
 			return "", err
 		}
-		return r.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "diff", "--no-ext-diff", "--no-textconv", o.BaseSHA+"...HEAD", "--")
+		// The PR can also delete files of Nova's data folder.
+		paths, err := r.Runner.WithoutDataDir(ctx, dir)
+		if err != nil {
+			return "", err
+		}
+		if len(paths) == 0 {
+			paths = []string{"--"}
+		}
+		return r.Runner.RunText(ctx, dir, git.PriorityBackground, nil, append([]string{"diff", "--no-ext-diff", "--no-textconv", "--submodule=short", o.BaseSHA + "...HEAD"}, paths...)...)
 	}()
 	if err != nil {
 		return empty, err

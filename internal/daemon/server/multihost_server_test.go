@@ -1783,24 +1783,17 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadCreate crew1: %v", err)
 	}
-	// ThreadCreate with CaptainID and empty HostID also resolves to the Captain's remote host.
-	crew2, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
-		CaptainID:    cap1.ID,
-		Title:        "Remote Crew 2",
-		WorktreeMode: "scratch",
-	})
-	if err != nil {
-		t.Fatalf("ThreadCreate crew2 via CaptainID: %v", err)
+	// New crew can't run on their Captain's sandbox, but crew from before that
+	// rule still can.
+	_, err = cli.ThreadCreate(ctx, protocol.ThreadCreateParams{CaptainID: cap1.ID, Title: "Remote Crew 2", WorktreeMode: "scratch"})
+	wantRefusal(t, "ThreadCreate crew2 via CaptainID", err, protocol.ErrCodeForbidden, "Captain's own VM")
+	if _, err := peer.Store().CreateThread(ctx, protocol.ThreadCreateParams{CaptainID: cap1.ID, Title: "Remote Crew 2", WorktreeMode: "scratch"}); err != nil {
+		t.Fatalf("CreateThread crew2: %v", err)
 	}
-	if crew2.HostID != sbHostID {
-		t.Fatalf("expected crew2.HostID=%s, got %q", sbHostID, crew2.HostID)
-	}
-
-	if _, err := cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{
-		CaptainID: cap1.ID,
-		ThreadID:  crew1.ID,
-	}); err != nil {
-		t.Fatalf("CaptainCrewAdd remote: %v", err)
+	_, err = cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: cap1.ID, ThreadID: crew1.ID})
+	wantRefusal(t, "CaptainCrewAdd remote", err, protocol.ErrCodeForbidden, "Captain's own VM")
+	if err := peer.Store().AddCaptainCrew(ctx, cap1.ID, crew1.ID); err != nil {
+		t.Fatalf("AddCaptainCrew: %v", err)
 	}
 
 	crewList, err := cli.CaptainCrewList(ctx, cap1.ID)
@@ -1837,12 +1830,11 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 		t.Fatalf("unexpected remote CaptainPromoteThread result: %+v", cap2)
 	}
 
-	if _, err := cli.CaptainCrewMove(ctx, protocol.CaptainCrewMoveParams{
-		FromCaptainID: cap1.ID,
-		ToCaptainID:   cap2.ID,
-		ThreadID:      crew1.ID,
-	}); err != nil {
-		t.Fatalf("CaptainCrewMove remote: %v", err)
+	move := protocol.CaptainCrewMoveParams{FromCaptainID: cap1.ID, ToCaptainID: cap2.ID, ThreadID: crew1.ID}
+	_, err = cli.CaptainCrewMove(ctx, move)
+	wantRefusal(t, "CaptainCrewMove remote", err, protocol.ErrCodeForbidden, "Captain's own VM")
+	if err := peer.Store().MoveCaptainCrew(ctx, move); err != nil {
+		t.Fatalf("MoveCaptainCrew: %v", err)
 	}
 	cap2Crew, err := cli.CaptainCrewList(ctx, cap2.ID)
 	if err != nil {
@@ -2356,13 +2348,10 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate cap1: %v", err)
 	}
-	crew1, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
-		CaptainID:    cap1.ID,
-		Title:        "Atlas Crew Worker",
-		WorktreeMode: "scratch",
-	})
+	// Crew from before they had to run elsewhere.
+	crew1, err := peer.Store().CreateThread(ctx, protocol.ThreadCreateParams{CaptainID: cap1.ID, Title: "Atlas Crew Worker", WorktreeMode: "scratch"})
 	if err != nil {
-		t.Fatalf("ThreadCreate crew1: %v", err)
+		t.Fatalf("CreateThread crew1: %v", err)
 	}
 	crew2, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		HostID:         sbHostID,

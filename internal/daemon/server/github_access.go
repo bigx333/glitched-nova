@@ -250,6 +250,7 @@ func (s *Server) wireGitHubAccess() {
 		}
 		s.github.serve(w, r, hostID)
 	})
+	s.pool.SetRelayHandler(hubRPCPrefix, s.serveHubRPC)
 	s.engine.SetExtraRedactions(s.githubTokens.values)
 }
 

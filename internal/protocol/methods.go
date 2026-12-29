@@ -687,6 +687,8 @@ type ThreadListResult struct {
 }
 
 type ThreadCreateParams struct {
+	// ID is chosen by the hub for a Captain on another machine. Agents can't.
+	ID             string          `json:"id,omitempty"`
 	HostID         string          `json:"hostId,omitempty"`
 	Kind           ThreadKind      `json:"kind,omitempty"`
 	ProjectID      string          `json:"projectId,omitempty"`
@@ -807,6 +809,13 @@ type ThreadMoveHostParams struct {
 	ForceStop         bool   `json:"forceStop,omitempty"`
 	ProviderID        string `json:"providerId,omitempty"`
 	ModelID           string `json:"modelId,omitempty"`
+
+	// What the hub has on record for a Captain, never the caller's to say: the ID
+	// for it on the other machine, its mode, and the only machine to read it from.
+	// Other machines may say that they have it too.
+	CaptainID    string         `json:"-"`
+	CaptainMode  PermissionMode `json:"-"`
+	SourceHostID string         `json:"-"`
 }
 
 type ThreadMoveHostResult struct {
@@ -864,7 +873,14 @@ type MessageListResult struct {
 	Unchanged    bool          `json:"unchanged,omitempty"`
 }
 
+// MayHaveArrived ends the error of a send that got no answer.
+const MayHaveArrived = "It may have arrived all the same, so look before you send it again."
+
 type MessageSendParams struct {
+	// CommandID goes with the request, not in its params. A message sent
+	// again under the same ID is stored once.
+	CommandID string `json:"-"`
+
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
@@ -1044,6 +1060,8 @@ type CaptainListResult struct {
 }
 
 type CaptainCreateParams struct {
+	// ID is chosen by the hub for a Captain on another machine. Agents can't.
+	ID             string          `json:"id,omitempty"`
 	Title          string          `json:"title,omitempty"`
 	HostID         string          `json:"hostId,omitempty"`
 	ProjectID      string          `json:"projectId,omitempty"`

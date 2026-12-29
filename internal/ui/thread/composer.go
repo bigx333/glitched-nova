@@ -604,26 +604,39 @@ type threadRunsWith struct {
 	ModelID    string
 	Effort     protocol.ReasoningEffort
 	Speed      protocol.ModelSpeed
+	Access     protocol.PermissionMode
 }
 
 // follow takes over what changed on the thread since it was last looked at:
 // a model chosen in another window or on the phone. What is picked here
 // changes the thread too, so the thread's newest change is the newest pick.
-func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread) {
-	now := threadRunsWith{th.ProviderID, th.ModelID, th.Effort, th.Speed}
+// What the thread no longer sets is as in a composer opened now, if the old
+// value still shows.
+func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread, opened func() composerDefaultsSnapshot) {
+	now := threadRunsWith{th.ProviderID, th.ModelID, th.Effort, th.Speed, th.PermissionMode}
 	if now == cur.Seen {
 		return
 	}
-	if now.ModelID != "" && (now.ModelID != cur.Seen.ModelID || now.ProviderID != cur.Seen.ProviderID) {
+	was := cur.Seen
+	dropped := now.ModelID == "" && was.ProviderID+was.ModelID != "" && (now.ProviderID != was.ProviderID || was.ModelID != "")
+	if dropped && cur.ModelID == was.ModelID && (was.ProviderID == "" || cur.ProviderID == was.ProviderID) {
+		o := opened()
+		cur.ProviderID, cur.ModelID, cur.UserPickedModel = o.ProviderID, o.ModelID, false
+	} else if now.ModelID != "" && (now.ModelID != cur.Seen.ModelID || now.ProviderID != cur.Seen.ProviderID) {
 		cur.ModelID = now.ModelID
 		if now.ProviderID != "" {
 			cur.ProviderID = now.ProviderID
 		}
-	} else if now.ModelID == "" && now.ProviderID != "" && (now.ProviderID != cur.ProviderID || cur.Seen.ModelID != "") {
+	} else if now.ModelID == "" && now.ProviderID != "" && now.ProviderID != cur.ProviderID {
 		cur.ProviderID, cur.ModelID = now.ProviderID, ""
 	}
 	if now.Effort != "" && now.Effort != cur.Seen.Effort {
 		cur.Effort = now.Effort
+	} else if now.Effort == "" && cur.Seen.Effort != "" && cur.Effort == cur.Seen.Effort {
+		cur.Effort = opened().Effort
+	}
+	if now.Access == "" && cur.Seen.Access != "" && cur.PermissionMode == cur.Seen.Access {
+		cur.PermissionMode = opened().PermissionMode
 	}
 	if now.Speed != cur.Seen.Speed {
 		cur.Speed = now.Speed
@@ -711,7 +724,9 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 			if th.PermissionMode != "" {
 				cur.PermissionMode = th.PermissionMode
 			}
-			cur.follow(th)
+			cur.follow(th, func() composerDefaultsSnapshot {
+				return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)
+			})
 		}
 	} else if !cur.UserPickedPerm && st != nil {
 		if st.Preferences.DefaultPermissions != "" {
@@ -1110,19 +1125,30 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	}
 }
 
-// takeBackMode returns to the access a thread had when the hub didn't take
-// the new one, unless another was chosen meanwhile.
-func takeBackMode(st *state.AppState, cs *composerState, threadID string, prev, tried protocol.PermissionMode, err error) {
-	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-		if th.PermissionMode == tried {
-			th.PermissionMode = prev
-		}
-	})
-	if cs.PermissionMode.Peek() == tried {
-		cs.PermissionMode.Set(prev)
+// changeSettings changes settings of the thread, or those of the new chat when
+// threadID is empty, which the hub gets with its first message.
+func (cs *composerState) changeSettings(st *state.AppState, threadID string, p protocol.ThreadUpdateParams) {
+	if st == nil || threadID == "" {
+		cs.editSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
+		return
 	}
-	st.Touch(state.DomainThreads)
-	st.PushToast(state.ToastError, "The access was not changed", err.Error())
+	p.ID = threadID
+	st.ChangeThreadSettings(p, cs.editSettings)
+}
+
+// editSettings edits the composer's settings as those of a thread.
+func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
+	t := protocol.Thread{
+		ProviderID: cs.ProviderID.Peek(), ModelID: cs.ModelID.Peek(), Effort: cs.Effort.Peek(),
+		Speed: cs.Speed.Peek(), PermissionMode: cs.PermissionMode.Peek(),
+	}
+	edit(&t)
+	// The speed goes last: a model without it clears it.
+	cs.ProviderID.Set(t.ProviderID)
+	cs.ModelID.Set(t.ModelID)
+	cs.Effort.Set(t.Effort)
+	cs.PermissionMode.Set(t.PermissionMode)
+	cs.Speed.Set(t.Speed)
 }
 
 // renderComposer builds the composer card shared by HomeView and ChatView.
@@ -3072,31 +3098,11 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			toastTitle = "Plan mode disabled"
 			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
 		}
-		cs.UserPickedPerm = true
-		prevMode := cs.PermissionMode.Peek()
-		cs.PermissionMode.Set(nextMode)
-		if st != nil {
-			if opts.ThreadID != "" {
-				if th, ok := st.FindThread(opts.ThreadID); ok {
-					th.PermissionMode = nextMode
-					st.Touch(state.DomainThreads)
-				}
-				modeCopy := nextMode
-				tid := opts.ThreadID
-				runBackend(st, func(ctx context.Context) error {
-					_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-						ID:             tid,
-						PermissionMode: &modeCopy,
-					})
-					return err
-				}, func(err error) {
-					if err != nil {
-						takeBackMode(st, cs, tid, prevMode, modeCopy, err)
-					}
-				})
-			}
+		if st != nil && opts.ThreadID == "" { // The hub can still refuse it for a thread.
 			st.PushToast(state.ToastInfo, toastTitle, toastBody)
 		}
+		cs.UserPickedPerm = true
+		cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &nextMode})
 		return true
 	case "/fork":
 		if opts.OnFork != nil {

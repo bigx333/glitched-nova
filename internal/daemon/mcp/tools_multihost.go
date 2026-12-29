@@ -100,6 +100,7 @@ type hostSandboxSummary struct {
 	Size         string                     `json:"size,omitempty"`
 	Image        string                     `json:"image,omitempty"`
 	Ephemeral    bool                       `json:"ephemeral,omitempty"`
+	SettingUp    bool                       `json:"settingUp,omitempty"` // takes no other work yet
 }
 
 type hostSummary struct {
@@ -205,6 +206,7 @@ func summarizeHost(h protocol.Host) hostSummary {
 			Size:         h.Sandbox.Size,
 			Image:        h.Sandbox.Image,
 			Ephemeral:    h.Sandbox.Ephemeral,
+			SettingUp:    h.Sandbox.SettingUp,
 		}
 	}
 

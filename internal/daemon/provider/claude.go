@@ -1155,6 +1155,15 @@ type claudeSession struct {
 	// steer look queued, and one that never ends a queued command holds only
 	// the next result.
 	queuedCommands map[string]bool
+	// turnCommand is the CLI command of the turn sent last, until the CLI
+	// reports it started or dropped. A result before that is of another turn,
+	// one the CLI began by itself or was still stopping.
+	turnCommand string
+	// resultSkipped is set once a result has come before turnCommand started.
+	resultSkipped bool
+	// turnsReported is set once the CLI has reported a turn's command. One
+	// that doesn't, as older ones, has all its results taken as the turn's.
+	turnsReported bool
 	// controlWaiters receive the body of the control_response answering a
 	// control_request this session sent (get_usage); nil on error.
 	controlWaiters    map[string]chan json.RawMessage
@@ -1343,6 +1352,8 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
 	s.turnActive = true
+	commandID := uuid.NewString()
+	s.turnCommand, s.resultSkipped = commandID, false
 	s.blocks = make(map[int]*claudeBlockState)
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
@@ -1357,6 +1368,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 
 	payload := map[string]any{
 		"type": "user",
+		"uuid": commandID,
 		"message": map[string]any{
 			"role":    "user",
 			"content": content,
@@ -1364,6 +1376,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	if err := s.writeJSON(payload); err != nil {
 		s.stateMu.Lock()
+		s.turnCommand = ""
 		s.activeRunID = ""
 		s.activeTurnID = ""
 		s.turnActive = false
@@ -2033,7 +2046,8 @@ func (s *claudeSession) handleLine(line []byte) {
 	}
 }
 
-// handleCommandLifecycle follows a steer's CLI command. "started" (dequeued
+// handleCommandLifecycle notes when the turn's own CLI command leaves the
+// CLI's queue (see turnCommand) and follows a steer's. "started" (dequeued
 // into the conversation) acks it; "queued" only means the CLI read stdin and
 // holds it, which a result then reports in QueuedSteerIDs. A
 // "cancelled", "discarded" or "refused" while the steer is still unacked means
@@ -2046,6 +2060,26 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 		State     string `json:"state"`
 	}
 	if err := json.Unmarshal(rawLine, &frame); err != nil {
+		return
+	}
+	s.stateMu.Lock()
+	ofTurn := frame.CommandID != "" && frame.CommandID == s.turnCommand
+	dropped := false
+	if ofTurn {
+		s.turnsReported = true
+		if frame.State != "queued" {
+			s.turnCommand = ""
+			dropped = frame.State != "started" && frame.State != "completed"
+		}
+	}
+	skipped := s.resultSkipped
+	s.stateMu.Unlock()
+	if ofTurn {
+		// Without a skipped result, that of the turn before is still to come
+		// and ends this one.
+		if dropped && skipped {
+			s.endDroppedTurn(rawLine)
+		}
 		return
 	}
 	delivered := false
@@ -2095,6 +2129,25 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 		Raw:          append(json.RawMessage(nil), rawLine...),
 		SteerDropped: &SteerDroppedEvent{Steer: steer, State: frame.State},
 	})
+}
+
+// endDroppedTurn ends a turn that the CLI dropped before it began, and for
+// which no result comes.
+func (s *claudeSession) endDroppedTurn(rawLine []byte) {
+	s.stateMu.Lock()
+	turnID, msgID := s.activeTurnID, s.activeMessageID
+	s.activeRunID = ""
+	s.activeTurnID = ""
+	s.turnActive = false
+	s.lastSettledOutcome, s.lastSettledRunID = "interrupted", ""
+	s.openTools = make(map[string]*claudeOpenTool) // The engine settles them.
+	s.stateMu.Unlock()
+	s.emit(AgentEvent{
+		Kind:          EventTurnCompleted,
+		Raw:           append(json.RawMessage(nil), rawLine...),
+		TurnCompleted: &TurnCompletedEvent{TurnID: turnID, MessageID: msgID, Outcome: "interrupted"},
+	})
+	s.ctrl.EndTurn()
 }
 
 func (s *claudeSession) handlePromptSuggestion(line []byte) {
@@ -3055,6 +3108,12 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 
 	s.stateMu.Lock()
+	if s.turnCommand != "" && s.turnsReported {
+		s.resultSkipped = true
+		s.stateMu.Unlock()
+		s.setOpenBlock("")
+		return // Of another turn; ours has not started.
+	}
 	runID := s.activeRunID
 	turnID := s.activeTurnID
 	msgID := s.activeMessageID
