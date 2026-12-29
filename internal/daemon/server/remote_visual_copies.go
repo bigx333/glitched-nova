@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
-	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -104,9 +103,7 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 		}
 		return s.copyVisual(ctx, job.hostID, peer, res.Artifact)
 	}
-	threads, err := peer.ThreadList(callCtx, protocol.ThreadListParams{
-		HostID: hosts.LocalHostIDAlias, IncludeArchived: true, IncludeSubagent: true,
-	})
+	threads, err := peer.ThreadList(callCtx, hostOwnThreads)
 	if err != nil {
 		return err
 	}
@@ -206,10 +203,11 @@ func (s *Server) saveVisualCopy(ctx context.Context, hostID string, a protocol.V
 		Bytes: len(data), SHA256: a.SHA256, StoragePath: path, UIStateJSON: a.UIStateJSON,
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}}); err != nil {
-		if path != oldPath {
+		deleted := errors.Is(err, store.ErrNotFound)
+		if deleted || path != oldPath {
 			_ = os.Remove(path)
 		}
-		if errors.Is(err, store.ErrNotFound) {
+		if deleted {
 			return nil
 		}
 		return err

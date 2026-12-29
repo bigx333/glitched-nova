@@ -25,6 +25,10 @@ import (
 // what is wrong before the app stops waiting (10 seconds).
 const remoteVisualTimeout = 8 * time.Second
 
+// hostOwnThreads asks a host for the threads it runs itself, which it answers
+// without asking hosts of its own.
+var hostOwnThreads = protocol.ThreadListParams{HostID: hosts.LocalHostIDAlias, IncludeArchived: true, IncludeSubagent: true}
+
 // remoteVisualOwner is the thread that published a visual, and its host.
 type remoteVisualOwner struct {
 	threadID, hostID string
@@ -93,8 +97,17 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 		return hostID
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		if peer := s.connectedVisualPeer(h.ID); peer != nil {
-			if th, err := peer.ThreadGet(ctx, threadID); err == nil && th != nil {
+		peer := s.connectedVisualPeer(h.ID)
+		if peer == nil {
+			continue
+		}
+		own, err := peer.ThreadList(ctx, hostOwnThreads)
+		if err != nil {
+			continue
+		}
+		for _, th := range own.Threads {
+			if th.ID == threadID {
+				s.rememberRemoteThread(threadID, h.ID)
 				return h.ID
 			}
 		}
