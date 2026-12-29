@@ -1145,7 +1145,6 @@ type claudeSession struct {
 	granted     bool   // The user allowed something that only the CLI knows.
 	grantedMode string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
-	openBlock         atomic.Value // The ID (string) of the agent's own block of text that streams.
 	blockSeq          int
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
@@ -1183,6 +1182,12 @@ type claudeSession struct {
 	liveSegments        []protocol.ContextSegment
 	lastEmittedSegments []protocol.ContextSegment
 
+	// Text of a subagent in the background must not cut the agent's own: the
+	// words would run apart, and a secret in pieces would not be recognized.
+	blockMu    sync.Mutex
+	openBlock  string       // The ID of the agent's own block of text that streams.
+	afterBlock []AgentEvent // Text and reasoning of subagents that waits for its end.
+
 	emitMu       sync.RWMutex
 	eventsClosed bool
 	events       chan AgentEvent
@@ -1216,6 +1221,21 @@ func (s *claudeSession) SetPromptSuggestionsEnabled(enabled bool) {
 	})
 }
 
+// setOpenBlock names the block of the agent's own text that streams from now
+// on. Once none does, the text of subagents that came meanwhile follows.
+func (s *claudeSession) setOpenBlock(id string) {
+	s.blockMu.Lock()
+	s.openBlock = id
+	var after []AgentEvent
+	if id == "" {
+		after, s.afterBlock = s.afterBlock, nil
+	}
+	s.blockMu.Unlock()
+	for _, ev := range after {
+		s.emit(ev)
+	}
+}
+
 func (s *claudeSession) emit(ev AgentEvent) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -1226,16 +1246,30 @@ func (s *claudeSession) emit(ev AgentEvent) {
 	if ev.RunID == "" {
 		ev.RunID = s.req.RunID
 	}
-	if open, _ := s.openBlock.Load().(string); open != "" {
+	if ev.Kind == EventTurnCompleted {
+		s.setOpenBlock("") // An interrupted block never stops.
+	}
+	s.blockMu.Lock()
+	if open := s.openBlock; open != "" {
 		switch ev.Kind {
-		case EventTextDelta:
-			ev.MidBlock = ev.TextDelta.BlockID != open
-		case EventReasoningDelta:
-			ev.MidBlock = ev.ReasoningDelta.BlockID != open
+		case EventTextDelta, EventReasoningDelta:
+			if ev.TextDelta != nil && ev.TextDelta.BlockID != open || ev.ReasoningDelta != nil && ev.ReasoningDelta.BlockID != open {
+				// Once shown, its message ID would look like the agent's next
+				// message, which answers a pending steer.
+				if ev.TextDelta != nil {
+					ev.TextDelta.MessageID = ""
+				} else {
+					ev.ReasoningDelta.MessageID = ""
+				}
+				s.afterBlock = append(s.afterBlock, ev)
+				s.blockMu.Unlock()
+				return
+			}
 		case EventToolCallUpdate:
 			ev.MidBlock = true
 		}
 	}
+	s.blockMu.Unlock()
 
 	s.emitMu.RLock()
 	defer s.emitMu.RUnlock()
@@ -1307,12 +1341,12 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeMessageID = msgID
 	s.turnActive = true
 	s.blocks = make(map[int]*claudeBlockState)
-	s.openBlock.Store("")
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
 	s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
 	s.cost.next()
 	s.stateMu.Unlock()
+	s.setOpenBlock("")
 
 	s.ctrl.BeginTurn(turnID)
 
@@ -1810,6 +1844,7 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 			}
 		}
 		if err != nil {
+			s.setOpenBlock("") // Before an error settles the run.
 			if !errors.Is(err, io.EOF) {
 				s.emit(AgentEvent{
 					Kind: EventError,
@@ -2308,7 +2343,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 	switch ev.Type {
 	case "message_start":
 		if !subagent {
-			s.openBlock.Store("") // An interrupted block never stops.
+			s.setOpenBlock("") // An interrupted block never stops.
 		}
 		if ev.Message.ID != "" {
 			s.stateMu.Lock()
@@ -2332,7 +2367,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		s.blocks[block] = blk
 		s.stateMu.Unlock()
 		if !subagent && (blk.BlockType == "text" || blk.BlockType == "thinking") {
-			s.openBlock.Store(blk.ID)
+			s.setOpenBlock(blk.ID)
 		}
 		if blk.BlockType == "tool_use" {
 			itemID := blk.ToolID
@@ -2435,7 +2470,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		delete(s.blocks, block)
 		s.stateMu.Unlock()
 		if !subagent {
-			s.openBlock.Store("")
+			s.setOpenBlock("")
 		}
 		if blk != nil && blk.BlockType == "tool_use" && blk.ToolID != "" {
 			rawInput := blk.InputBuf.String()
