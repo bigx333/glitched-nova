@@ -549,17 +549,6 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 				}
 			})
 		},
-		OnReconnect: func() {
-			if connCtx.Err() != nil || m.backend == nil || m.state == nil {
-				return
-			}
-			go func() {
-				if connCtx.Err() != nil {
-					return
-				}
-				_ = m.backend.Hydrate(connCtx, m.state)
-			}()
-		},
 	})
 	if err != nil {
 		connCancel()
