@@ -310,6 +310,32 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 		t.Errorf("a very short list needs no controls; texts=%q", l.tt.Texts())
 	}
 	l.wantTexts("1 working")
+	// The filter does not push rows down under the pointer. Once there it stays.
+	if err := l.tt.Hover("two"); err != nil {
+		t.Fatal(err)
+	}
+	l.settle()
+	l.crew = append(l.crew, mixedCrew()...)
+	l.sync()
+	l.tt.Frame()
+	if l.tt.HasText("Idle 4") {
+		t.Error("the filter came while the pointer was over the rows")
+	}
+	l.tt.MoveTo(ui.Point{})
+	l.settle()
+	l.click("Idle 4")
+	l.crew = l.crew[:2]
+	l.sync()
+	l.visible.Set(false)
+	l.settle()
+	l.visible.Set(true)
+	l.settle()
+	l.wantRows("filter kept", "two")
+	l.crew = nil
+	l.sync()
+	l.settle()
+	l.click("All 0")
+	l.wantTexts("No current crew.")
 
 	var crew []protocol.Thread
 	for i := range 10 {

@@ -45,7 +45,7 @@ type crewListState struct {
 	// while the pointer is over them.
 	shown    []protocol.Thread
 	shownFor crewPage
-	filtered bool // the filter has shown since the card was opened, so it stays
+	filtered bool // the filter has shown, so it stays
 
 	// archived is the Captain's archived crew, which no roster carries.
 	// archivedFor is the membership it was fetched for since the card was
@@ -216,7 +216,7 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 			v.counts[state.CrewDone]++
 		}
 	}
-	l.filtered = l.filtered || len(all) >= crewFilterMin
+	l.filtered = l.filtered || !hold && len(all) >= crewFilterMin
 	v.showFilter = l.filtered
 	if v.showFilter {
 		v.filter = state.CrewGroup(l.filter.Get())
@@ -284,7 +284,7 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 		v.rows[i] = crewRow{th: rows[i], needsYou: needsYou(&rows[i])}
 	}
 	v.expanded = page.extra > 0 && len(rows)+v.left > crewFirstRows+crewSlackRows
-	v.noMatch = page.filter != state.CrewAll && v.counts[page.filter] == 0
+	v.noMatch = v.showFilter && v.counts[page.filter] == 0
 	if page.filter == state.CrewDone {
 		v.archivedErr = l.archivedErr
 	}
@@ -295,8 +295,7 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 	c := ui.Current()
 	list := &os.crewList
 	list.shownFor = crewPage{filter: -1} // shown again: start the order anew
-	list.filtered = false
-	list.archivedFor = "" // crew may have come and gone meanwhile
+	list.archivedFor = ""                // crew may have come and gone meanwhile
 	hovered := ui.NewSignal(false)
 
 	view := ui.NewMemoFunc(func() crewView {
@@ -486,6 +485,8 @@ func (m *Manager) renderCrewFoot(c *ui.Context, st *state.AppState, threadID str
 		})
 	case f.empty:
 		note("No crew threads assigned to this Captain yet.")
+	case f.noMatch && f.filter == state.CrewAll:
+		note("No current crew.")
 	case f.noMatch:
 		note("No " + strings.ToLower(f.filter.String()) + " crew.")
 	}
