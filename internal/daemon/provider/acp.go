@@ -3,6 +3,7 @@ package provider
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1152,6 +1154,9 @@ type acpSession struct {
 	granted           bool // "Always" was chosen, which only the agent knows.
 	serverRequests    map[string]*acpPendingRequest
 	openItems         map[string]*acpOpenItem
+	blockSeq          int
+	textBlock         acpTextBlock
+	thoughtBlock      acpTextBlock
 	availableCommands []string
 	commandsKnown     bool
 	commandsCh        chan struct{}
@@ -2507,6 +2512,39 @@ func (s *acpSession) offersCommand(name string) (offered bool, known bool) {
 	return false, true
 }
 
+// acpTextBlock is a run of message or thought chunks. Agents that send a
+// messageId tell with it where one ends; from others, a tool call or the other
+// kind of chunk ends it.
+type acpTextBlock struct {
+	id        string
+	messageID string
+	ended     bool
+}
+
+// chunkBlockLocked names the block that a chunk belongs to. cur is the block of
+// the chunk's kind, and other that of the other kind.
+func (s *acpSession) chunkBlockLocked(cur, other *acpTextBlock, update json.RawMessage) string {
+	var p struct {
+		MessageID string `json:"messageId"`
+	}
+	_ = json.Unmarshal(update, &p)
+	other.ended = true
+	starts := cur.id == "" || cur.ended
+	if p.MessageID != "" && cur.messageID != "" {
+		starts = p.MessageID != cur.messageID
+	}
+	if starts {
+		*cur = acpTextBlock{id: s.nextBlockIDLocked()}
+	}
+	cur.messageID, cur.ended = cmp.Or(p.MessageID, cur.messageID), false
+	return cur.id
+}
+
+func (s *acpSession) nextBlockIDLocked() string {
+	s.blockSeq++
+	return "block_" + strconv.Itoa(s.blockSeq)
+}
+
 func (s *acpSession) handleNotification(method string, params json.RawMessage, rawLine []byte) {
 	if method != "session/update" {
 		return
@@ -2554,12 +2592,14 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		}
 		s.stateMu.Lock()
 		msgID := s.activeMessageID
+		blockID := s.chunkBlockLocked(&s.textBlock, &s.thoughtBlock, env.Update)
 		s.stateMu.Unlock()
 		s.emit(AgentEvent{
 			Kind: EventTextDelta,
 			Raw:  append(json.RawMessage(nil), rawLine...),
 			TextDelta: &TextDeltaEvent{
 				MessageID: msgID,
+				BlockID:   blockID,
 				Delta:     text,
 			},
 		})
@@ -2571,12 +2611,14 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		}
 		s.stateMu.Lock()
 		msgID := s.activeMessageID
+		blockID := s.chunkBlockLocked(&s.thoughtBlock, &s.textBlock, env.Update)
 		s.stateMu.Unlock()
 		s.emit(AgentEvent{
 			Kind: EventReasoningDelta,
 			Raw:  append(json.RawMessage(nil), rawLine...),
 			ReasoningDelta: &ReasoningDeltaEvent{
 				MessageID: msgID,
+				BlockID:   blockID,
 				Delta:     text,
 			},
 		})
@@ -2719,6 +2761,9 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 			StartedAt: time.Now(),
 		}
 		s.openItems[callID] = existing
+		if isInitial {
+			s.textBlock.ended, s.thoughtBlock.ended = true, true
+		}
 	}
 
 	if p.Title != "" {
@@ -2935,6 +2980,8 @@ func (s *acpSession) handlePlanUpdate(rawUpdate, rawLine []byte) {
 
 	s.stateMu.Lock()
 	msgID := s.activeMessageID
+	blockID := s.nextBlockIDLocked()
+	s.thoughtBlock = acpTextBlock{} // The plan stands between the thoughts.
 	s.stateMu.Unlock()
 
 	s.emit(AgentEvent{
@@ -2942,6 +2989,7 @@ func (s *acpSession) handlePlanUpdate(rawUpdate, rawLine []byte) {
 		Raw:  append(json.RawMessage(nil), rawLine...),
 		ReasoningDelta: &ReasoningDeltaEvent{
 			MessageID: msgID,
+			BlockID:   blockID,
 			Delta:     summary,
 		},
 	})

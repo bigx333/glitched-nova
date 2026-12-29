@@ -850,6 +850,8 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 	newID := "thr_" + uuid.NewString()
+	// The copy has no journal to find them in.
+	breaks := s.missingBreaks(ctx, p.ThreadID)
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, p.ThreadID)
@@ -922,6 +924,8 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 
 		var prevNewMsgID string
 		for idx, r := range toCopy {
+			b := breaks[asString(r[0])]
+			text, reasoning := s.joined.apart(asString(r[4]), b.text), s.joined.apart(asString(r[5]), b.reasoning)
 			clonedMsgID := "msg_" + uuid.NewString()
 			ts := nowNS + int64(idx)
 			stmts = append(stmts, sqlite.Statement{
@@ -931,7 +935,7 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 					model_id, usage_json, created_at, updated_at
 				) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 1, 1, 'main', ?, ?, ?, ?)`,
 				Args: []any{
-					clonedMsgID, newID, asString(r[2]), asString(r[3]), asString(r[4]), asString(r[5]),
+					clonedMsgID, newID, asString(r[2]), asString(r[3]), text, reasoning,
 					r[6], r[7], prevNewMsgID, clonedMsgID, asString(r[8]), r[9], ts, ts,
 				},
 			})
@@ -1844,6 +1848,11 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 		msg, groupID = scanMessage(rows.Values[0])
 		return hydrateMessageVersionsConn(ctx, reader, &msg, groupID)
 	})
+	if err == nil {
+		one := []protocol.Message{msg}
+		s.separateBlocks(ctx, msg.ThreadID, one)
+		msg = one[0]
+	}
 	return msg, err
 }
 
@@ -2215,6 +2224,12 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		limit = 200
 	}
 
+	// A caller's copy from before the messages got their breaks is out of date,
+	// though nothing has happened in the thread since.
+	if p.SinceSeq > 0 && p.SinceSeq <= s.joined.seq && len(s.missingBreaks(ctx, p.ThreadID)) > 0 {
+		p.SinceSeq = 0
+	}
+
 	var res protocol.MessageListResult
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
 		// Read globalMaxSeq BEFORE querying messages/turn items/requests/queue so
@@ -2337,6 +2352,9 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		}
 		return nil
 	})
+	if err == nil {
+		s.separateBlocks(ctx, p.ThreadID, res.Messages)
+	}
 	return res, err
 }
 

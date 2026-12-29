@@ -1060,6 +1060,12 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		// Changes nothing: messages from before the time it is applied may
+		// miss the breaks between blocks of text; see joined_text.go.
+		Version: joinedTextMigration,
+		Name:    "text_block_breaks",
+	},
+	{
 		// Where the answer to a card is on its way to the agent, see
 		// card_answers.go. Cards from before owe nothing.
 		Version: 18,
