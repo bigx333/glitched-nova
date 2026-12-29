@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
@@ -8,14 +9,15 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
 const (
-	remoteHistoryCacheDefaultLimit  = 200
-	remoteHistoryMaxBackfillMsgs    = 2000
-	remoteHistorySyncDebounce       = 150 * time.Millisecond
-	remoteHistoryFetchConcurrency   = 4
+	remoteHistoryCacheDefaultLimit = 200
+	remoteHistoryMaxBackfillMsgs   = 2000
+	remoteHistorySyncDebounce      = 150 * time.Millisecond
+	remoteHistoryFetchConcurrency  = 4
 )
 
 type remoteHistorySyncState struct {
@@ -89,6 +91,11 @@ snapLoop:
 	wg.Wait()
 }
 
+// historyCopied reports whether the hub has all of a chat that it keeps.
+func historyCopied(st store.RemoteThreadHistorySyncState) bool {
+	return !st.RemoteHasMore || st.MessageCount >= remoteHistoryMaxBackfillMsgs && st.GapMsgID == ""
+}
+
 func (s *Server) fetchAndCacheRemoteThreadHistory(ctx context.Context, hostID string, cli *client.Client, threadID string, backfillOlder bool) {
 	if s.store == nil || cli == nil || hostID == "" || threadID == "" || ctx.Err() != nil {
 		return
@@ -108,15 +115,16 @@ func (s *Server) fetchAndCacheRemoteThreadHistory(ctx context.Context, hostID st
 		return
 	}
 	// Backfill older pages while connected until the thread's full history
-	// (up to remoteHistoryMaxBackfillMsgs) is replicated on the hub.
+	// (up to remoteHistoryMaxBackfillMsgs) is replicated on the hub, gaps first.
 	for ctx.Err() == nil {
 		syncSt := s.store.GetRemoteThreadHistorySyncState(ctx, threadID)
-		if !syncSt.RemoteHasMore || syncSt.OldestMsgID == "" || syncSt.MessageCount >= remoteHistoryMaxBackfillMsgs {
+		from := cmp.Or(syncSt.GapMsgID, syncSt.OldestMsgID)
+		if historyCopied(syncSt) || from == "" {
 			return
 		}
 		pageParams := protocol.MessageListParams{
 			ThreadID: threadID,
-			BeforeID: syncSt.OldestMsgID,
+			BeforeID: from,
 			Limit:    remoteHistoryCacheDefaultLimit,
 		}
 		older, oerr := cli.MessageList(ctx, pageParams)
@@ -127,7 +135,7 @@ func (s *Server) fetchAndCacheRemoteThreadHistory(ctx context.Context, hostID st
 		if !older.HasMore || len(older.Messages) == 0 {
 			return
 		}
-		if s.store.GetRemoteThreadHistorySyncState(ctx, threadID).OldestMsgID == syncSt.OldestMsgID {
+		if now := s.store.GetRemoteThreadHistorySyncState(ctx, threadID); now.GapMsgID == syncSt.GapMsgID && now.OldestMsgID == syncSt.OldestMsgID {
 			return // A newer read came first, so this page was not stored. The next sync goes on.
 		}
 	}
@@ -244,8 +252,7 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 				continue
 			}
 			if prev, ok := statusByID[tid]; ok {
-				complete := !prev.RemoteHasMore || prev.MessageCount >= remoteHistoryMaxBackfillMsgs
-				if complete && !th.UpdatedAt.After(prev.SyncedAt) {
+				if historyCopied(prev) && !th.UpdatedAt.After(prev.SyncedAt) {
 					continue
 				}
 			}
