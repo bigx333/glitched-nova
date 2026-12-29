@@ -82,23 +82,56 @@ func TestStopWhileTheSessionStarts(t *testing.T) {
 	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "next"}, 2)
 }
 
-// The late half of a stop must leave alone the run of a message sent after it
-// whose turn has yet to reach the session.
-func TestLateStopKeepsTheNextMessage(t *testing.T) {
+// idleSession runs one turn and returns the session once it is done with it.
+func idleSession(t *testing.T, eng *Engine, st *store.Store, th protocol.Thread) *activeSession {
+	t.Helper()
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "one"}, 1)
+	eng.sessionsMu.Lock()
+	as := eng.sessions[th.ID]
+	eng.sessionsMu.Unlock()
+	waitUntil(t, 5*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.activeRunID == "" && !as.settling
+	}, "the session is still busy")
+	return as
+}
+
+// The late half of a stop ends the run that was stopped, also one that moves
+// between sessions, but not that of the next message.
+func TestLateStopOnlyEndsTheStoppedRun(t *testing.T) {
 	ctx := context.Background()
 	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"ok"}}))
-	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "one"}, 1)
-	run, err := st.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusStarting, StartedAt: time.Now()})
-	if err != nil {
+	idleSession(t, eng, st, th)
+	epoch := eng.bumpThreadStopEpoch(th.ID)
+	for stopped, want := range map[string]string{"old-run": "new-run", "new-run": ""} {
+		if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, "new-run", false); err != nil {
+			t.Fatal(err)
+		}
+		eng.stopLateSession(ctx, turnInterruptEffectPayload{ThreadID: th.ID, StopEpoch: epoch, RunID: stopped})
+		if got, err := st.GetThread(ctx, th.ID); err != nil || got.ActiveRunID != want {
+			t.Errorf("after the stop of %s, the thread's run is %q, want %q (%v)", stopped, got.ActiveRunID, want, err)
+		}
+	}
+}
+
+// A message sent while a stopped turn still ends gets a turn of its own.
+func TestMessageWhileAStoppedTurnEnds(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"ok"}}))
+	as := idleSession(t, eng, st, th)
+	settling := func(v bool) {
+		as.mu.Lock()
+		as.settling = v
+		as.mu.Unlock()
+	}
+	settling(true)
+	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, "stopped-run", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, run.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	eng.stopLateSession(ctx, turnInterruptEffectPayload{ThreadID: th.ID, StopEpoch: eng.bumpThreadStopEpoch(th.ID)})
-	if got, err := st.GetThread(ctx, th.ID); err != nil || got.ActiveRunID != run.ID {
-		t.Fatalf("the stop took the next message's run away: %q, %v", got.ActiveRunID, err)
-	}
+	eng.bumpThreadStopEpoch(th.ID)
+	time.AfterFunc(50*time.Millisecond, func() { settling(false) })
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "two"}, 2)
 }
 
 // A stop in the moment in which a turn moves from a session that couldn't
