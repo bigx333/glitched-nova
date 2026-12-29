@@ -143,20 +143,17 @@ func TestRemovedSandboxKeepsItsChatsUntilItIsBack(t *testing.T) {
 
 func TestDeletingARemovedSandbox(t *testing.T) {
 	t.Parallel()
-	for _, byProvider := range []bool{false, true} {
-		name := "in Nova"
-		if byProvider {
-			name = "by its provider"
-		}
+	for _, name := range []string{"in Nova", "by its provider", "by its provider once it is listed"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
 			th := h.thread("Chat", 5)
 			h.remove()
-			if byProvider {
-				// Its record is back when it goes.
-				if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
-					t.Fatal(err)
+			if name != "in Nova" {
+				if name == "by its provider once it is listed" {
+					if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				h.adapter.vanish(h.sbID)
 				if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
@@ -288,6 +285,10 @@ func TestRemovedCrewSandboxComesBack(t *testing.T) {
 	before := f.places(t, f.captain.ID)
 	if len(before) != 1 {
 		t.Fatalf("crew after the removal = %v", before)
+	}
+	// Removing the copies doesn't take them from their Captain either.
+	if _, err := f.app.ThreadDelete(t.Context(), crew.ID); err != nil {
+		t.Fatal(err)
 	}
 	link, err := f.hub.Store().CrewLink(t.Context(), crew.ID)
 	if err != nil || link.CaptainID != f.captain.ID {

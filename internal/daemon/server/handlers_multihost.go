@@ -555,6 +555,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						} else {
 							s.checkSandboxGone(ctx, h)
 						}
+					} else if m, kept := s.deletedMachine(sb.HostID); kept && m.Removed {
+						s.checkSandboxGone(ctx, s.sandboxHost(ctx, sb.ProviderID, sb.ID, sb.HostID, sb.Name))
 					}
 				}
 				if refreshed, rerr := s.store.ListSandboxes(ctx, p.ProviderID); rerr == nil {
