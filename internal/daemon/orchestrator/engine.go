@@ -2623,7 +2623,7 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 
 	// Restore files from the isolated snapshot tree if worktree & git runner exist.
 	if e.git != nil && worktreePath != "" && cp.TreeSHA != "" {
-		if !e.git.SnapshotUsable(cp.StorePath) {
+		if !e.git.SnapshotUsable(ctx, worktreePath, cp.StorePath, cp.TreeSHA) {
 			return fmt.Errorf("%w: this older snapshot may have files of it, so no file was changed", git.ErrDataDir)
 		}
 		extraEnv := map[string]string{}
@@ -5718,7 +5718,7 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	}
 	if len(prevCPs) > 0 {
 		prev := prevCPs[len(prevCPs)-1]
-		usable := e.git == nil || e.git.SnapshotUsable(prev.StorePath)
+		usable := e.git == nil || e.git.SnapshotUsable(ctx, p.WorktreePath, prev.StorePath, prev.TreeSHA)
 		if prev.TreeSHA != "" && usable {
 			fromSHA = prev.TreeSHA
 		}

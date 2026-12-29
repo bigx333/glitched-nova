@@ -198,7 +198,7 @@ func (r *Runner) RefusePatch(ctx context.Context, dir, patch string) error {
 	}
 	top, err := r.topLevel(ctx, dir)
 	if IsNotRepo(err) {
-		return nil // Such as a scratch folder.
+		top = canonicalPath(dir) // Such as a scratch folder.
 	} else if err != nil {
 		return err
 	}
@@ -352,6 +352,27 @@ func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]str
 	})
 }
 
+// refuseWorktree refuses a new worktree of rev if that would put files of the
+// data folder in it that somebody committed.
+func (r *Runner) refuseWorktree(ctx context.Context, dir, rev string) error {
+	top, rel, err := r.dataDirOfRepo(ctx, dir)
+	if err != nil || rel == "" {
+		return err
+	}
+	sha, err := r.commitOf(ctx, dir, rev)
+	if err != nil {
+		return err
+	}
+	found, err := r.dataDirInTree(ctx, nil, top, rel, sha)
+	if err != nil {
+		return err
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("%w: %s has files of it in %s; remove them from the branch first, with \"git rm -r --cached\"", ErrDataDir, rev, rel)
+	}
+	return nil
+}
+
 // checkoutArgs returns the arguments that switch dir to branch. It refuses if
 // that would change files in the data folder.
 func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string, error) {
@@ -367,23 +388,26 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 		return []string{"checkout", branch, "--"}, err
 	}
 	// The data folder could be in a submodule.
-	args := []string{"-c", "submodule.recurse=false", "checkout", branch, "--"}
-	var targets []string
-	for _, rev := range []string{"refs/heads/" + branch, branch} { // As git looks for it.
-		if sha, err := r.commitOf(ctx, dir, rev); err == nil {
-			targets = []string{sha}
-			break
-		}
+	args := []string{"-c", "submodule.recurse=false", "checkout", "--no-guess", branch, "--"}
+	target, err := r.commitOf(ctx, dir, "refs/heads/"+branch) // As git looks for it.
+	if err != nil {
+		target, err = r.commitOf(ctx, dir, branch)
 	}
-	if targets == nil {
-		out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(objectname)", "refs/remotes/*/"+branch)
+	if err != nil {
+		// git would guess the branch of a remote, by settings of its own.
+		out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(refname)", "refs/remotes/*/"+branch)
 		if err != nil {
 			return nil, err
 		}
-		if targets = strings.Fields(out); len(targets) == 0 {
-			// Not from a place that wasn't looked at.
-			return []string{"-c", "submodule.recurse=false", "checkout", "--no-guess", branch, "--"}, nil
+		if refs := strings.Fields(out); len(refs) == 1 {
+			if target, err = r.commitOf(ctx, dir, refs[0]); err != nil {
+				return nil, err
+			}
+			args = []string{"-c", "submodule.recurse=false", "checkout", "-b", branch, "--track", refs[0], "--"}
 		}
+	}
+	if target == "" {
+		return args, nil // git says that there is no such branch.
 	}
 	var now []string
 	if head, err := r.ResolveRev(ctx, dir, "HEAD^{commit}"); err == nil {
@@ -391,14 +415,12 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 			return nil, err
 		}
 	}
-	for _, target := range targets {
-		then, err := r.dataDirInTree(ctx, nil, top, rel, target)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Equal(now, then) { // git leaves alone what is the same in both.
-			return nil, fmt.Errorf("%w: %s has other files in it, so switching would change them", ErrDataDir, branch)
-		}
+	then, err := r.dataDirInTree(ctx, nil, top, rel, target)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(now, then) { // git leaves alone what is the same in both.
+		return nil, fmt.Errorf("%w: %s has other files in it, so switching would change them", ErrDataDir, branch)
 	}
 	return args, nil
 }
@@ -414,7 +436,11 @@ func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, erro
 		return nil, err
 	}
 	for _, key := range []string{"push.recurseSubmodules", "submodule.recurse"} {
-		if v, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", key); err == nil && !slices.Contains([]string{"no", "false", "off", "0"}, strings.ToLower(v)) {
+		v, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", key)
+		if err == nil && strings.EqualFold(v, "only") {
+			return nil, fmt.Errorf("%w: it is in this repository, so its submodules can't be pushed from here", ErrDataDir)
+		}
+		if err == nil && !slices.Contains([]string{"no", "false", "off", "0"}, strings.ToLower(v)) {
 			return []string{"-c", "push.recurseSubmodules=check"}, nil
 		}
 	}
@@ -443,13 +469,35 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			src = "--all"
 		}
 	}
-	args := []string{"rev-list", "--full-history", "--max-count=1", src}
-	from, ferr := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--all", remote)
-	to, terr := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--all", remote)
-	if ferr == nil && terr == nil && from == to {
-		args = append(args, "--not", "--remotes="+remote) // It has these already.
+	list := func(has string) (string, error) {
+		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, nil, strings.NewReader(has),
+			"rev-list", "--full-history", "--max-count=1", "--ignore-missing", "--stdin", src, "--", onlyDataDir(rel))
+		return strings.TrimSpace(string(out)), err
 	}
-	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, append(args, "--", onlyDataDir(rel))...)
+	out, err := list("")
+	if err != nil || out == "" {
+		return err
+	}
+	// Unless each place that it goes to has them already.
+	places := remote
+	if urls, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--all", remote); err == nil {
+		places = urls
+	}
+	for _, place := range strings.Split(places, "\n") {
+		refs, err := r.RunText(ctx, dir, PriorityInteractive, nil, "ls-remote", "--", place)
+		if err != nil {
+			return err
+		}
+		var has strings.Builder
+		for _, line := range strings.Split(refs, "\n") {
+			if sha, _, ok := strings.Cut(line, "\t"); ok {
+				has.WriteString("^" + sha + "\n")
+			}
+		}
+		if out, err = list(has.String()); err != nil || out != "" {
+			break
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -497,15 +545,39 @@ func (r *Runner) commitOf(ctx context.Context, dir, rev string) (string, error) 
 // the data folder.
 const withoutDataDirFile = "without-data-folder"
 
-// SnapshotUsable reports whether the snapshot with that store may be shown or
-// gone back to. Older ones could have the data folder, at a place that depends
-// on the checkout they were made of, which isn't known.
-func (r *Runner) SnapshotUsable(storePath string) bool {
-	if storePath == "" || !r.dataDirInCheckout() {
+// dataDirNames are files that Nova keeps at the top of its data folder.
+var dataDirNames = []string{"nova.sqlite", "nova.sqlite-wal", "ipc-token", "cli-updates.json", "provider-models-cache.json", "provider-rate-limits.json"}
+
+func nameDataDir(paths []string) bool {
+	return slices.ContainsFunc(paths, func(p string) bool { return slices.Contains(dataDirNames, strings.ToLower(path.Base(p))) })
+}
+
+// SnapshotUsable reports whether the snapshot tree with that store, read from
+// the checkout dir, may be shown or gone back to. Older ones could have the data
+// folder, at a place that depends on the checkout they were made of, which isn't
+// known.
+func (r *Runner) SnapshotUsable(ctx context.Context, dir, storePath, tree string) bool {
+	if storePath == "" || r.DataDir() == "" {
 		return true
 	}
-	_, err := os.Lstat(filepath.Join(filepath.Dir(storePath), withoutDataDirFile))
-	return err == nil
+	marker := filepath.Join(filepath.Dir(storePath), withoutDataDirFile)
+	if _, err := os.Lstat(marker); err == nil {
+		return true
+	}
+	if r.dataDirInCheckout() {
+		return false
+	}
+	if _, err := os.Lstat(storePath); errors.Is(err, os.ErrNotExist) {
+		return true // There is nothing to show.
+	}
+	// The data folder isn't in a checkout, but could have been.
+	out, _, err := r.Run(ctx, dir, PriorityInteractive, map[string]string{"GIT_ALTERNATE_OBJECT_DIRECTORIES": storePath},
+		"ls-tree", "--full-tree", "-r", "--name-only", "-z", tree)
+	if err != nil || nameDataDir(strings.Split(string(out), "\x00")) {
+		return false
+	}
+	_ = os.WriteFile(marker, nil, 0o600) // It needs no other look.
+	return true
 }
 
 // dataDirInCheckout reports whether any folder above the data folder is one of
@@ -529,13 +601,18 @@ func (r *Runner) dataDirInCheckout() bool {
 // ChangedPaths returns the files that a turn changed, without those of the data
 // folder. They are left out if it can't be told which those are.
 func (r *Runner) ChangedPaths(ctx context.Context, dir, storePath string, paths []string) []string {
-	if !r.dataDirInCheckout() {
+	if r.DataDir() == "" {
 		return paths
 	}
-	if storePath == "" || !r.SnapshotUsable(storePath) {
+	if storePath != "" {
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(storePath), withoutDataDirFile)); err == nil {
+			return r.OutsideDataDir(ctx, dir, paths)
+		}
+	}
+	if r.dataDirInCheckout() || nameDataDir(paths) {
 		return nil
 	}
-	return r.OutsideDataDir(ctx, dir, paths)
+	return paths
 }
 
 func (r *Runner) topLevel(ctx context.Context, dir string) (string, error) {

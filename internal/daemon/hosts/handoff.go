@@ -796,6 +796,14 @@ func applyDirtySnapshotLocal(ctx context.Context, localGit *git.Runner, targetDi
 	var warnings []string
 	hadFailure := false
 	appliedAny := false
+	dataDir := ""
+	if localGit != nil {
+		dataDir = localGit.DataDir()
+	}
+	files := workspace.NewFS(workspace.WithDataDir(dataDir))
+	if _, err := files.ResolvePath(targetDir, "", false); err != nil {
+		return false, []string{fmt.Sprintf("the changes were not applied: %v", err)}
+	}
 
 	if strings.TrimSpace(snap.RawPatch) != "" {
 		if localGit == nil {
@@ -823,11 +831,6 @@ func applyDirtySnapshotLocal(ctx context.Context, localGit *git.Runner, targetDi
 		}
 	}
 
-	dataDir := ""
-	if localGit != nil {
-		dataDir = localGit.DataDir()
-	}
-	files := workspace.NewFS(workspace.WithDataDir(dataDir))
 	for _, uf := range snap.Untracked {
 		cleanRel := filepath.Clean(filepath.FromSlash(uf.RelPath))
 		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {

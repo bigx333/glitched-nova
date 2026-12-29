@@ -79,6 +79,10 @@ func TestHandoffLeavesDataDirAlone(t *testing.T) {
 		RawPatch: "diff --git a/nova/data/more b/nova/data/more\nnew file mode 100644\n--- /dev/null\n+++ b/nova/data/more\n@@ -0,0 +1 @@\n+bad\n",
 	})
 	check("a patch", ok, warnings)
+	ok, warnings = applyDirtySnapshotLocal(ctx, run, filepath.Join(top, "nova", "data"), &dirtySnapshot{
+		RawPatch: "diff --git a/more b/more\nnew file mode 100644\n--- /dev/null\n+++ b/more\n@@ -0,0 +1 @@\n+bad\n",
+	})
+	check("a patch for the folder itself", ok, warnings)
 
 	ok, warnings = applyDirtySnapshotLocal(ctx, run, top, &dirtySnapshot{
 		RawPatch:  "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n",

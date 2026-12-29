@@ -349,7 +349,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				cps, _ := s.store.ListCheckpoints(ctx, p.ThreadID)
 				seen := make(map[string]bool)
 				for _, cp := range cps {
-					if !s.git.SnapshotUsable(cp.StorePath) {
+					if !s.git.SnapshotUsable(ctx, dir, cp.StorePath, cp.TreeSHA) {
 						continue
 					}
 					if cp.StorePath == "" {

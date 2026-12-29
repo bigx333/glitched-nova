@@ -311,16 +311,19 @@ func TestDataDirSnapshotUsable(t *testing.T) {
 	ctx := context.Background()
 	d := newDataDirRepo(t)
 	d.write("a.txt", "two\n")
+	trees := map[string]string{}
 	capture := func(r *Runner) string {
 		t.Helper()
 		snap, err := NewSnapshotManager(r, d.data).Capture(ctx, CaptureParams{ThreadID: "t", WorktreePath: d.top})
 		if err != nil || snap.Checkpoint.StorePath == "" {
 			t.Fatalf("%+v, %v", snap, err)
 		}
+		trees[snap.Checkpoint.StorePath] = snap.Checkpoint.TreeSHA
 		return snap.Checkpoint.StorePath
 	}
 	old, now := capture(NewRunner()), capture(d.run)
-	if d.run.SnapshotUsable(old) || !d.run.SnapshotUsable(now) || !d.run.SnapshotUsable("") {
+	usable := func(store string) bool { return d.run.SnapshotUsable(ctx, d.top, store, trees[store]) }
+	if usable(old) || !usable(now) || !usable("") {
 		t.Error("only the old snapshot is one that may have the data folder")
 	}
 	paths := []string{"a.txt", "nova/data/nova.db"}
@@ -330,9 +333,15 @@ func TestDataDirSnapshotUsable(t *testing.T) {
 	if got := d.run.ChangedPaths(ctx, d.top, now, paths); !slices.Equal(got, paths[:1]) {
 		t.Errorf("files of the new one = %q", got)
 	}
+	// The folder can have been in a checkout before.
 	d.run.SetDataDir(t.TempDir())
-	if !d.run.SnapshotUsable(old) || !slices.Equal(d.run.ChangedPaths(ctx, d.top, old, paths), paths) {
+	if !usable(old) || !slices.Equal(d.run.ChangedPaths(ctx, d.top, old, paths), paths) {
 		t.Error("with the data folder outside all checkouts, an old snapshot is refused")
+	}
+	d.write("nova/data/ipc-token", secretText)
+	paths = append(paths, "nova/data/ipc-token")
+	if old = capture(NewRunner()); usable(old) || d.run.ChangedPaths(ctx, d.top, old, paths) != nil {
+		t.Error("an old snapshot with a data folder is used")
 	}
 }
 
@@ -384,6 +393,14 @@ func TestDataDirIsNotCheckedOut(t *testing.T) {
 	d.git("config", "remote.origin.url", d.top)
 	d.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
 	d.wantRefused("switching to a branch of the remote", d.run.Checkout(ctx, d.top, "far", false))
+	d.git("update-ref", "-d", "refs/remotes/origin/far")
+	d.git("update-ref", "refs/elsewhere/far", "with")
+	d.git("config", "remote.origin.fetch", "+refs/heads/*:refs/elsewhere/*")
+	if err := d.run.Checkout(ctx, d.top, "far", false); err == nil {
+		t.Error("switched to a branch that wasn't looked at")
+	}
+	d.want("nova/data/nova.db", "live\n")
+	d.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
 	d.git("update-ref", "refs/remotes/origin/fine", "main")
 	for _, branch := range []string{"fine", "main"} {
 		if err := d.run.Checkout(ctx, d.top, branch, false); err != nil || d.git("symbolic-ref", "--short", "HEAD") != branch {
@@ -433,6 +450,11 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
 		t.Error(err)
 	}
+	d.git("update-ref", "-d", "refs/remotes/origin/main") // The remote is asked.
+	if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
+		t.Error(err)
+	}
+	d.git("update-ref", "refs/remotes/origin/main", "main")
 	second := t.TempDir()
 	d.git("init", "-q", "--bare", second)
 	d.git("config", "remote.origin.pushurl", second)
@@ -475,6 +497,10 @@ func TestDataDirInSubmodule(t *testing.T) {
 	if args, err := d.run.checkoutArgs(ctx, outer.top, "HEAD"); err != nil || !slices.Contains(args, "submodule.recurse=false") {
 		t.Errorf("switching = git %q, %v", args, err)
 	}
+	outer.git("config", "push.recurseSubmodules", "only")
+	_, err := d.run.pushSubmodules(Asked(ctx), outer.top)
+	d.wantRefused("push of submodules only", err)
+	outer.git("config", "--unset", "push.recurseSubmodules")
 	if args, err := d.run.pushSubmodules(Asked(ctx), outer.top); err != nil || !slices.Contains(args, "push.recurseSubmodules=check") {
 		t.Errorf("push = git %q, %v", args, err)
 	}
@@ -560,10 +586,51 @@ func TestDataDirIsNotPatched(t *testing.T) {
 	if err := d.run.RefusePatch(ctx, d.top, patch(func() { d.git("mv", "a.txt", "nova/b.txt") })); err != nil {
 		t.Errorf("a patch beside the folder: %v", err)
 	}
-	if err := d.run.RefusePatch(ctx, t.TempDir(), "x"); err != nil {
+	plain := &dataDirRepo{t: t, top: canonicalPath(t.TempDir()), run: NewRunner()}
+	plain.write("nova/data/nova.db", "live\n")
+	plain.write("nova/data/secrets/env", "KEY="+secretText+"\n")
+	plain.run.SetDataDir(filepath.Join(plain.top, "nova", "data"))
+	add := func(p string) string {
+		return "diff --git a/" + p + " b/" + p + "\nnew file mode 100644\n--- /dev/null\n+++ b/" + p + "\n@@ -0,0 +1 @@\n+x\n"
+	}
+	if err := plain.run.RefusePatch(ctx, plain.top, add("b.txt")); err != nil {
 		t.Errorf("a patch for a folder without git: %v", err)
 	}
+	plain.wantRefused("a patch for a folder without git", plain.run.RefusePatch(ctx, plain.top, add("nova/data/more")))
 	if got := d.run.OutsideDataDir(ctx, filepath.Join(d.top, "nova"), []string{"a.txt", "nova/data/nova.db", "nova/data", "nova/database"}); !slices.Equal(got, []string{"a.txt", "nova/database"}) {
 		t.Errorf("outside = %q", got)
+	}
+}
+
+// A worktree is a place where clients read files.
+func TestDataDirIsNotInNewWorktrees(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	bin := filepath.Join(t.TempDir(), "rift")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho used >> \"$0.log\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWorktreeManager(d.run, d.data, "")
+	m.SetRiftBinary(bin)
+	m.SetUseRift(true)
+	wt, err := m.Ensure(ctx, EnsureWorktreeParams{RepoPath: d.top, Name: "fine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "nova", "readme.txt")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, "nova", "data")); err == nil {
+		t.Error("the worktree has the data folder")
+	}
+	if _, err := os.Stat(bin + ".log"); err == nil {
+		t.Error("Rift was asked to copy the checkout")
+	}
+	d.git("add", "nova/data/secrets/env", "nova/data/nova.db")
+	d.git("commit", "-q", "-m", "secrets")
+	d.git("branch", "with")
+	for _, p := range []EnsureWorktreeParams{{RepoPath: d.top, Name: "a"}, {RepoPath: d.top, Name: "b", Branch: "with"}, {RepoPath: wt.Path, Name: "c", BaseBranch: "with"}} {
+		_, err := m.Ensure(ctx, p)
+		d.wantRefused("a worktree "+p.Name, err)
 	}
 }
