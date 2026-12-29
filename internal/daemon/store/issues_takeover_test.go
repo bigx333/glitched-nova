@@ -14,7 +14,7 @@ func TestTakeOverIssuesLimits(t *testing.T) {
 	ctx := t.Context()
 	there := IssueExport{}
 	add := func(iss protocol.Issue) { there.Issues = append(there.Issues, iss) }
-	add(protocol.Issue{ID: "iss_big", Code: "CAP-7", Number: 7, Title: strings.Repeat("é", maxIssueName), Description: strings.Repeat("x", MaxIssueText+5), StateID: "state_unknown", Priority: 99, CaptainID: "thr_unknown", LabelIDs: []string{"lbl_unknown"}})
+	add(protocol.Issue{ID: "iss_big", Code: "CAP-7", Number: 7, Title: strings.Repeat("é", MaxIssueName), Description: strings.Repeat("x", MaxIssueText+5), StateID: "state_unknown", Priority: 99, CaptainID: "thr_unknown", LabelIDs: []string{"lbl_unknown"}})
 	add(protocol.Issue{ID: "iss_huge", Code: "CAP-9000000000", Number: 9_000_000_000, Title: "Huge"})
 	add(protocol.Issue{ID: "iss_odd", Code: "a b\n-3", Number: 3, Title: "Odd"})
 	add(protocol.Issue{ID: "iss_lie", Code: "CAP-4", Number: 5, Title: "Lie"})
@@ -31,7 +31,7 @@ func TestTakeOverIssuesLimits(t *testing.T) {
 		t.Fatalf("took %q, %v", taken, err)
 	}
 	big, err := s.GetIssue(ctx, "iss_big")
-	if err != nil || big.Code != "CAP-7" || len(big.Title) != maxIssueName || len(big.Description) != MaxIssueText || big.Priority != 4 || big.CaptainID != "" || len(big.LabelIDs)+len(big.Relations) != 0 {
+	if err != nil || big.Code != "CAP-7" || len(big.Title) != MaxIssueName || len(big.Description) != MaxIssueText || big.Priority != 4 || big.CaptainID != "" || len(big.LabelIDs)+len(big.Relations) != 0 {
 		t.Errorf("the big one became %s, %d, %d, %d, %q, %v, %v, %v", big.Code, len(big.Title), len(big.Description), big.Priority, big.CaptainID, big.LabelIDs, big.Relations, err)
 	}
 	if st, err := s.ListIssueStates(ctx); err != nil || len(st) != 6 {

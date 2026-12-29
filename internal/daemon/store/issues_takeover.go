@@ -34,7 +34,7 @@ const (
 	MaxRelationsTaken = 20_000
 	MaxIssueRows      = 500 // comments, links, relations and labels of one issue, each, and all labels
 	MaxIssueText      = 1 << 20
-	maxIssueName      = 1000
+	MaxIssueName      = 1000
 	maxIssueNumber    = 1_000_000
 )
 
@@ -108,14 +108,14 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 			if i < 0 {
 				return ""
 			}
-			name := cut(strings.TrimSpace(there.Labels[i].Name), maxIssueName)
+			name := Cut(strings.TrimSpace(there.Labels[i].Name), MaxIssueName)
 			if j := slices.IndexFunc(labels, func(l protocol.IssueLabel) bool { return l.Name == name }); j >= 0 {
 				return labels[j].ID
 			}
 			if name == "" || len(labels) >= MaxIssueRows {
 				return ""
 			}
-			l := protocol.IssueLabel{ID: "lbl_" + uuid.NewString(), Name: name, Color: cut(there.Labels[i].Color, 32)}
+			l := protocol.IssueLabel{ID: "lbl_" + uuid.NewString(), Name: name, Color: Cut(there.Labels[i].Color, 32)}
 			labels = append(labels, l)
 			add(`INSERT INTO issue_labels (id, name, color) VALUES (?, ?, ?)`, l.ID, l.Name, l.Color)
 			return l.ID
@@ -129,18 +129,18 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 				prefix = "CAP"
 			}
 			code := fmt.Sprintf("%s-%d", prefix, iss.Number)
-			text := cut(iss.Description, MaxIssueText)
+			text := Cut(iss.Description, MaxIssueText)
 			if code != iss.Code || iss.Number < 1 || iss.Number > maxIssueNumber || codes[code] {
 				next++
 				iss.Number, code = next, fmt.Sprintf("%s-%d", prefix, next)
-				text = strings.TrimSpace(text + fmt.Sprintf("\n\nWas %s on %s.", cut(iss.Code, 64), hostName))
+				text = strings.TrimSpace(text + fmt.Sprintf("\n\nWas %s on %s.", Cut(iss.Code, 64), hostName))
 			}
 			codes[code] = true
 			state := stateHere(iss.StateID)
 			add(`INSERT INTO issues (id, code, number, project_id, remote_captain_id, captain_id, from_host_id, title, description, state_id, priority, assignee, position, due_date, unread, archived_at, created_at, updated_at)
 				VALUES (?, ?, ?, ?, COALESCE((SELECT captain_id FROM remote_captains WHERE captain_id = ?), ''), (SELECT id FROM threads WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				iss.ID, code, iss.Number, nullString(iss.ProjectID), iss.CaptainID, iss.CaptainID, hostID, cut(iss.Title, maxIssueName), text, state,
-				min(max(int(iss.Priority), 0), 4), cut(iss.Assignee, maxIssueName), positions[state], nullTime(iss.DueDate), boolToInt(iss.Unread), nullTime(iss.ArchivedAt),
+				iss.ID, code, iss.Number, nullString(iss.ProjectID), iss.CaptainID, iss.CaptainID, hostID, Cut(iss.Title, MaxIssueName), text, state,
+				min(max(int(iss.Priority), 0), 4), Cut(iss.Assignee, MaxIssueName), positions[state], nullTime(iss.DueDate), boolToInt(iss.Unread), nullTime(iss.ArchivedAt),
 				timeToInt64(iss.CreatedAt), timeToInt64(iss.UpdatedAt))
 			positions[state]++
 			add(`INSERT INTO issue_takeovers (issue_id, host_id, taken_at) VALUES (?, ?, ?)`, iss.ID, hostID, now)
@@ -151,7 +151,7 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 			}
 			for kind, targets := range map[string][]string{issueLinkKindThread: iss.LinkedThreadIDs, issueLinkKindPRURL: iss.LinkedPRURLs} {
 				for i, target := range firstOf(targets) {
-					add(`INSERT OR IGNORE INTO issue_links (id, issue_id, kind, target, created_at) VALUES (?, ?, ?, ?, ?)`, "lnk_"+uuid.NewString(), iss.ID, kind, cut(target, maxIssueName), timeToInt64(iss.CreatedAt)+int64(i))
+					add(`INSERT OR IGNORE INTO issue_links (id, issue_id, kind, target, created_at) VALUES (?, ?, ?, ?, ?)`, "lnk_"+uuid.NewString(), iss.ID, kind, Cut(target, MaxIssueName), timeToInt64(iss.CreatedAt)+int64(i))
 				}
 			}
 			taken = append(taken, iss.ID)
@@ -165,7 +165,7 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 		count := map[string]int{}
 		for _, c := range there.Comments {
 			if count[c.IssueID]++; fresh[c.IssueID] && count[c.IssueID] <= MaxIssueRows {
-				add(`INSERT INTO issue_comments (id, issue_id, author, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, "icm_"+uuid.NewString(), c.IssueID, cut(c.Author, maxIssueName), cut(c.Body, MaxIssueText), timeToInt64(c.CreatedAt), timeToInt64(c.UpdatedAt))
+				add(`INSERT INTO issue_comments (id, issue_id, author, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, "icm_"+uuid.NewString(), c.IssueID, Cut(c.Author, MaxIssueName), Cut(c.Body, MaxIssueText), timeToInt64(c.CreatedAt), timeToInt64(c.UpdatedAt))
 			}
 		}
 		if len(stmts) == 0 {
@@ -186,7 +186,8 @@ var relationKinds = []protocol.IssueRelationKind{protocol.IssueRelationBlocks, p
 
 func firstOf[T any](list []T) []T { return list[:min(len(list), MaxIssueRows)] }
 
-func cut(s string, n int) string {
+// Cut shortens s to at most n bytes.
+func Cut(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}

@@ -86,6 +86,15 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 	all := list.Issues
 	out := store.IssueExport{IssueListResult: list, Projects: map[string]protocol.LaunchProject{}}
 	out.Issues = nil
+	// Nothing goes out that the hub would cut off anyway.
+	out.States = out.States[:min(len(out.States), store.MaxIssueRows)]
+	for i := range out.States {
+		out.States[i].Name = store.Cut(out.States[i].Name, store.MaxIssueName)
+	}
+	out.Labels = out.Labels[:min(len(out.Labels), store.MaxIssueRows)]
+	for i := range out.Labels {
+		out.Labels[i].Name = store.Cut(out.Labels[i].Name, store.MaxIssueName)
+	}
 	for _, iss := range all {
 		out.MaxNumber = max(out.MaxNumber, iss.Number)
 		for _, r := range iss.Relations {
@@ -98,11 +107,16 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 	size, i := 0, max(skip, 0)
 	for ; i < len(all) && len(out.Issues) < store.MaxIssuesTaken && size < enough; i++ {
 		iss := all[i]
-		iss.Description = iss.Description[:min(len(iss.Description), store.MaxIssueText)]
+		iss.Description = store.Cut(iss.Description, store.MaxIssueText)
 		iss.Relations = nil
-		iss.Title = iss.Title[:min(len(iss.Title), store.MaxIssueText)]
+		iss.Title = store.Cut(iss.Title, store.MaxIssueName)
 		iss.LinkedPRURLs = iss.LinkedPRURLs[:min(len(iss.LinkedPRURLs), store.MaxIssueRows)]
 		iss.LinkedThreadIDs = iss.LinkedThreadIDs[:min(len(iss.LinkedThreadIDs), store.MaxIssueRows)]
+		for _, links := range [][]string{iss.LinkedPRURLs, iss.LinkedThreadIDs} {
+			for i := range links {
+				links[i] = store.Cut(links[i], store.MaxIssueName)
+			}
+		}
 		raw, _ := json.Marshal(iss)
 		size += len(raw)
 		out.Issues = append(out.Issues, iss)
@@ -120,7 +134,10 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 			out.Comments = append(out.Comments, c)
 		}
 		if p, err := s.store.GetProject(ctx, iss.ProjectID); err == nil {
-			out.Projects[p.ID] = *launchProject(p)
+			if there := launchProject(p); len(there.RepoIdentity)+len(there.CloneURL) <= 2*store.MaxIssueName {
+				there.Name = "" // The hub goes by the repo.
+				out.Projects[p.ID] = *there
+			}
 		}
 	}
 	if i < len(all) {
