@@ -18,7 +18,7 @@ import (
 )
 
 // The user's answer to a card (clarify_questions, request_credentials) reaches
-// the agent that posted it exactly once:
+// the agent that posted it once:
 //
 //   - A tool call that waits for the answer collects it (CollectRequest).
 //   - Otherwise it is a user message: steered into the running turn if the
@@ -27,8 +27,10 @@ import (
 //     with the next.
 //
 // The answer is owed from the moment it is stored until the provider shows
-// that it has it, so neither a turn that fails nor a restart loses it. See
-// store.AnswerState. All of this happens under the thread's lock.
+// that it has it, so neither a turn that fails nor a restart loses it. If the
+// daemon or the turn ends after the provider got the answer but before it said
+// anything, nobody knows, and the answer is sent again rather than lost. A tool
+// call has its answer once the daemon has replied to it. See store.AnswerState.
 //
 // Questions that the agent's own process asks are answered there instead, see
 // deliverRequestResolution.
@@ -45,6 +47,12 @@ const (
 	answerWaits                            // Leave the turn alone.
 	answerInterrupts                       // End the turn first.
 )
+
+// answerSteer is a steer with an answer, and the thread's stops until then.
+type answerSteer struct {
+	threadID  string
+	stopEpoch uint64
+}
 
 func isDismissDecision(decision string) bool {
 	switch strings.ToLower(strings.TrimSpace(decision)) {
@@ -226,7 +234,7 @@ func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, 
 		// Before the commit, as in steerLocked.
 		e.trackSteerMessage(steerID, steerMessage{threadID: thread.ID, messageID: msg.ID, text: text})
 	}
-	e.answerSteers.Store(steerID, thread.ID)
+	e.answerSteers.Store(steerID, answerSteer{thread.ID, e.threadStopEpoch(thread.ID)})
 	payload, _ := json.Marshal(turnSteerEffectPayload{ThreadID: thread.ID, SteerID: steerID, Text: text, Notification: quiet})
 	now := e.nowFn()
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
@@ -292,7 +300,9 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 			}
 		}
 		texts = append(texts, cardAnswerText(req))
-		sent = append(sent, store.AnswerSentProjection(req.ID, p.RunID))
+		sent = append(sent, store.AnswerSentProjection(req.ID, p.RunID),
+			// A message from an earlier try is this run's now, not history.
+			sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
 	}
 	if len(sent) > 0 {
 		if _, err := e.store.WriteTx(ctx, sent); err != nil {
@@ -335,14 +345,23 @@ func (e *Engine) isAnswerSteer(steerID string) bool {
 // takeBackAnswer has a steered answer that the provider didn't take delivered
 // another way. After a stop it waits for the next turn instead of starting one.
 func (e *Engine) takeBackAnswer(ctx context.Context, steerID string, stopped bool) {
-	if _, ok := e.answerSteers.LoadAndDelete(steerID); !ok {
+	v, ok := e.answerSteers.LoadAndDelete(steerID)
+	if !ok {
 		return
 	}
-	state := store.AnswerOwed
-	if stopped {
+	state, steer := store.AnswerOwed, v.(answerSteer)
+	if stopped || e.threadStopEpoch(steer.threadID) != steer.stopEpoch {
 		state = store.AnswerCarry
 	}
 	e.settleAnswer(ctx, steerID, state)
+}
+
+// returnAnswer takes back a steer that found no session and delivers its
+// answer anew. The lock has a stop that is under way finish first.
+func (e *Engine) returnAnswer(ctx context.Context, threadID, steerID string) {
+	defer e.threadLocks.Lock(threadID)()
+	e.takeBackAnswer(ctx, steerID, false)
+	_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
 }
 
 func (e *Engine) settleAnswer(ctx context.Context, via string, state store.AnswerState) {

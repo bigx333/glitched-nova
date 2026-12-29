@@ -2568,15 +2568,14 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveRequestHost(ctx, p.ID); hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestCollect, p)
+		// Only the agent that asked may take the answer. It runs on the machine
+		// that has the card.
+		card, err := s.store.GetRuntimeRequest(ctx, p.ID)
+		if err != nil {
+			return nil, err
 		}
-		if own := agentThreadFromContext(ctx); own != "" {
-			if card, err := s.store.GetRuntimeRequest(ctx, p.ID); err != nil {
-				return nil, err
-			} else if card.ThreadID != own {
-				return nil, forbidden("this card is another thread's")
-			}
+		if card.ThreadID != agentThreadFromContext(ctx) {
+			return nil, forbidden("only the agent that posted this card can collect its answer")
 		}
 		return s.engine.CollectRequest(ctx, p)
 	}

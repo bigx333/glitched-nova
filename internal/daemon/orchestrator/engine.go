@@ -1998,7 +1998,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
-	e.cardAnsweredLocked(ctx, updated, answerState)
+	thread, _ = e.store.GetThread(ctx, updated.ThreadID)
 	remaining, rerr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
 		ThreadID: updated.ThreadID,
 		Status:   protocol.RequestStatusPending,
@@ -2013,6 +2013,8 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 			e.scheduleSubagentWake(ctx, updated.ThreadID)
 		}
 	}
+	// After the update above, which would undo the start of a turn.
+	e.cardAnsweredLocked(ctx, updated, answerState)
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
 		Note:     "dismissed by user",
@@ -4419,8 +4421,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.tryResumeFallback(as, said) {
 			return
 		}
-		// An aborted turn is one whose process is gone, maybe before it read it.
-		if ev.TurnCompleted.Outcome != "aborted" {
+		// A turn that failed or was stopped before it said anything may not
+		// have been read.
+		switch ev.TurnCompleted.Outcome {
+		case "settled", "completed", "":
 			e.confirmRunAnswers(ctx, as)
 		}
 		// The provider answers queued steers in a turn of its own after this
@@ -4971,6 +4975,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if dequeued != nil {
 		dequeued()
 	}
+	if drain && (runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted) {
+		go e.deliverAnswers(context.Background(), as.threadID, answerSteers)
+	}
 	e.runFinished()
 }
 
@@ -5074,8 +5081,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 
 	if as == nil {
 		if e.isAnswerSteer(p.SteerID) {
-			e.takeBackAnswer(ctx, p.SteerID, false)
-			e.deliverAnswers(ctx, p.ThreadID, answerSteers)
+			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
 			return nil
 		}
 		// Session already exited before steer ran; dispatch as a fresh turn.
@@ -5091,8 +5097,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 
 	if closed || sess == nil {
 		if e.isAnswerSteer(p.SteerID) {
-			e.takeBackAnswer(ctx, p.SteerID, false)
-			e.deliverAnswers(ctx, p.ThreadID, answerSteers)
+			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
 			return nil
 		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
@@ -5117,21 +5122,24 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		steerText = e.appendLinkedThreadContext(ctx, p.ThreadID, p.Text)
 	}
 	if err := sess.Steer(ctx, p.SteerID, steerText, turnAtts); err != nil {
+		if e.isAnswerSteer(p.SteerID) {
+			// Refused, as when the turn just ended. It is owed again before a
+			// held run's drain looks, and isn't steered a second time.
+			if ctrl != nil {
+				ctrl.AckSteer(p.SteerID)
+			}
+			as.takeLedgerNotification(p.SteerID)
+			e.takeBackAnswer(ctx, p.SteerID, false)
+			<-e.disarmSteer(as, p.SteerID)
+			e.deliverAnswers(ctx, p.ThreadID, answerWaits)
+			return nil
+		}
 		// Queue the steer only behind what a held run's drain takes, so the
 		// drain cannot send it.
 		<-e.disarmSteer(as, p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
-			if e.isAnswerSteer(p.SteerID) {
-				if ctrl != nil {
-					ctrl.AckSteer(p.SteerID)
-				}
-				as.takeLedgerNotification(p.SteerID)
-				e.takeBackAnswer(ctx, p.SteerID, false)
-				e.deliverAnswers(ctx, p.ThreadID, answerWaits)
-				return nil
-			}
 			// Ack only once queued; on failure the ledger keeps it for the
 			// session-end drain.
 			if qerr := e.enqueueUnsupportedSteer(ctx, p, runID); qerr != nil {
@@ -5710,6 +5718,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
 
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusFailed, errMsg)
+	go e.deliverAnswers(context.Background(), thread.ID, answerSteers)
 }
 
 // endUnsentRun ends a run whose turn was never sent, since the thread was

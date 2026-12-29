@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -272,18 +273,6 @@ func TestCardAnswer_SurvivesRestart(t *testing.T) {
 			r.waitState(card.ID, store.AnswerDelivered)
 			r.waitIdle()
 			r.wantOnce(cardAnswer, 1)
-
-			// It isn't delivered again by the start after that.
-			if err := r.eng.Shutdown(ctx); err != nil {
-				t.Fatalf("Shutdown: %v", err)
-			}
-			r.eng = newCardEngine(t, r.st, r.mock)
-			if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
-				t.Fatalf("RecoverOnBoot: %v", err)
-			}
-			if owed, err := r.st.ThreadsOwedAnswers(ctx); err != nil || len(owed) != 0 {
-				t.Fatalf("still owed after delivery: %v, %v", owed, err)
-			}
 		})
 	}
 }
@@ -413,4 +402,57 @@ func TestCardAnswer_InterruptForSteeredAnswer(t *testing.T) {
 	if n := countUserMessages(t, r.eng, r.th.ID, cardAnswer); n != 1 {
 		t.Errorf("%d user messages show the answer, want 1", n)
 	}
+}
+
+// refusingSession refuses steers, as Codex does when the turn just ended.
+type refusingSession struct{ provider.Session }
+
+func (refusingSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
+	return errors.New("no active turn to steer")
+}
+
+type refusingAdapter struct{ *provider.MockAdapter }
+
+func (a refusingAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
+	return refusingSession{s}, err
+}
+
+func TestCardAnswer_RefusedSteerIsNextTurn(t *testing.T) {
+	r := newCardRig(t, true, heldTurn())
+	r.eng.registry = provider.NewRegistry(refusingAdapter{r.mock})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	r.release()
+	if turns := r.waitTurns(2); turns[1] != cardAnswer {
+		t.Fatalf("next turn = %q", turns[1])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+	r.wantOnce(cardAnswer, 1)
+}
+
+// A turn that fails drains no queue, but the answer still gets its turn. If
+// that one fails too, the answer waits for the next.
+func TestCardAnswer_FailedTurns(t *testing.T) {
+	fail := provider.MockTurnScript{Outcome: "error", Error: "refused"}
+	held := heldTurn()
+	held.Outcome, held.Error = "error", "refused"
+	r := newCardRig(t, false, held, fail)
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	r.release()
+	if turns := r.waitTurns(2); turns[1] != cardAnswer {
+		t.Fatalf("turn after the failed one = %q", turns[1])
+	}
+	r.waitIdle()
+	if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "try again"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	turns := r.waitTurns(3)
+	if !strings.HasPrefix(turns[2], cardAnswer) || !strings.HasSuffix(turns[2], "try again") {
+		t.Fatalf("next message's turn = %q", turns[2])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
 }

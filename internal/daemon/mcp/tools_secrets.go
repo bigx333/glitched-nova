@@ -276,7 +276,6 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		}
 		latest = updated
 	}
-	collected := false
 	if timedOut {
 		s.stopAwaiting(created.ID)
 	} else {
@@ -284,7 +283,10 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		if err != nil {
 			return nil, err
 		}
-		latest, collected = got.Request, got.Collected
+		latest = got.Request
+		if !got.Collected {
+			return credentialsResponse{Status: string(latest.Status), RequestID: latest.ID, Scope: scope, Note: answerComesAsMessage}, nil
+		}
 	}
 
 	effectiveScope := scope
@@ -352,9 +354,6 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 	}
 
 	resp.Note = credentialsNote(resp)
-	if !timedOut && !collected {
-		resp.Note += " The user's answer also reaches you as a message."
-	}
 	return resp, nil
 }
 
