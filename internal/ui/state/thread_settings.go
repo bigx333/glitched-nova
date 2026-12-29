@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -61,6 +62,14 @@ type settingPicks struct {
 	waiting []settingPick
 	// thread and view have the last settings the hub accepted.
 	thread, view protocol.Thread
+	// known has every value these changes started from or picked. A sync can
+	// bring an old one back; any other value is somebody else's change.
+	known map[knownSetting]bool
+}
+
+type knownSetting struct {
+	setting int // index in threadSettings
+	value   string
 }
 
 type settingPick struct {
@@ -80,9 +89,9 @@ func (f *settingPicks) last(set threadSetting) (string, bool) {
 
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
 // thread and in view, and sends them to the hub. Changes of a thread are sent
-// one after another, so the last one accepted is what the hub has. A refused
-// setting goes back to that, with an error toast, unless another was picked or
-// synced meanwhile.
+// one after another, so the last one accepted is what the hub has. Each answer
+// makes that show, unless another was picked or synced meanwhile; a refusal
+// adds an error toast.
 func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view ThreadSettingsView) {
 	if p.ID == "" {
 		return
@@ -90,9 +99,9 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 	copies := func(edit func(*protocol.Thread)) { s.UpdateThreadCopies(p.ID, edit) }
 	f, isNew := s.settingPicks[p.ID], false
 	if f == nil {
-		f, isNew = &settingPicks{}, true
+		f, isNew = &settingPicks{known: make(map[knownSetting]bool)}, true
 	}
-	// A value that is not the last pick came from the hub.
+	// While changes wait, only a value they don't know is news from the hub.
 	note := func(place ThreadSettingsView, accepted *protocol.Thread) {
 		first := true
 		place(func(t *protocol.Thread) {
@@ -100,9 +109,14 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 				return
 			}
 			first = false
-			for _, set := range threadSettings {
-				if v, ok := f.last(set); !ok || set.get(t) != v {
-					set.set(accepted, set.get(t))
+			for i, set := range threadSettings {
+				shown := set.get(t)
+				if _, waits := f.last(set); !waits || !f.known[knownSetting{i, shown}] {
+					set.set(accepted, shown)
+					f.known[knownSetting{i, shown}] = true
+				}
+				if v, ok := set.picked(p); ok {
+					f.known[knownSetting{i, v}] = true
 				}
 			}
 		})
@@ -143,10 +157,13 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 			ApplyThreadSettings(&f.thread, pick.params)
 			ApplyThreadSettings(&f.view, pick.params)
 		} else {
-			s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { f.takeBack(pick.params, t, &f.thread) })
-			pick.view(func(t *protocol.Thread) { f.takeBack(pick.params, t, &f.view) })
+			if pick.params.ModelID != nil {
+				f.dropSpeeds()
+			}
 			s.PushToast(ToastError, "The "+settingName(pick.params)+" was not changed", err.Error())
 		}
+		s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { f.settle(pick.params, t, &f.thread) })
+		pick.view(func(t *protocol.Thread) { f.settle(pick.params, t, &f.view) })
 		if len(f.waiting) == 0 {
 			delete(s.settingPicks, threadID)
 			return
@@ -155,15 +172,26 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 	})
 }
 
-// takeBack puts the accepted settings back into t where it still has those of
-// the refused change p.
-func (f *settingPicks) takeBack(p protocol.ThreadUpdateParams, t, accepted *protocol.Thread) {
-	for _, set := range threadSettings {
-		v, ok := set.picked(p)
-		if _, again := f.last(set); ok && !again && set.get(t) == v {
+// settle shows the accepted value of what p changed, which the hub answered,
+// unless a later change waits or t has somebody else's.
+func (f *settingPicks) settle(p protocol.ThreadUpdateParams, t, accepted *protocol.Thread) {
+	for i, set := range threadSettings {
+		_, ok := set.picked(p)
+		if _, again := f.last(set); ok && !again && f.known[knownSetting{i, set.get(t)}] {
 			set.set(t, set.get(accepted))
 		}
 	}
+}
+
+// dropSpeeds drops the speeds picked for a model that was refused: the model
+// the thread keeps may not have them.
+func (f *settingPicks) dropSpeeds() {
+	next := slices.IndexFunc(f.waiting, func(w settingPick) bool { return w.params.ModelID != nil })
+	if next < 0 {
+		next = len(f.waiting)
+	}
+	kept := slices.DeleteFunc(slices.Clone(f.waiting[:next]), func(w settingPick) bool { return w.params.Speed != nil })
+	f.waiting = append(kept, f.waiting[next:]...)
 }
 
 func settingName(p protocol.ThreadUpdateParams) string {

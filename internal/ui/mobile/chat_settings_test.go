@@ -136,6 +136,9 @@ func TestPhoneSettingsTheHubRefuses(t *testing.T) {
 			{"first refused", true, func(n int) bool { return n == 0 }, 1, true},
 			{"both accepted", true, func(int) bool { return false }, 1, false},
 		} {
+			if set.name == "project" && tc.name == "refused" {
+				continue // TestPhoneProjectChangeTheHubRefuses
+			}
 			t.Run(set.name+"/"+tc.name, func(t *testing.T) {
 				hub, st, sh, tt := settingsPhone(t)
 				hub.refuse = tc.refuse
@@ -235,16 +238,16 @@ func TestPhoneSettingsOfANewChat(t *testing.T) {
 	}
 }
 
-// A model without the thread's speed takes Standard along. When the hub
-// refuses it, a speed picked meanwhile stays.
-func TestPhoneSpeedPickedWhileAModelIsRefused(t *testing.T) {
+// A speed picked for a model goes when the hub refuses that model: the one the
+// thread keeps may not have it.
+func TestPhoneSpeedPickedForARefusedModel(t *testing.T) {
 	hub, st, sh, tt := settingsPhone(t)
 	settings := phoneSettings()
 	hub.refuse = func(n int) bool { return n == 0 }
 	hub.meanwhile = func() { settings[2].pick(t, st, sh, tt, true) }
 	settings[0].pick(t, st, sh, tt, true)
-	if got, want := settings[0].thread(st.Threads[0]), "claude/a/"+string(protocol.ModelSpeedUltrafast); got != want {
-		t.Errorf("the thread has %q, want %q", got, want)
+	if got, want := settings[0].thread(st.Threads[0]), "claude/a/fast"; got != want || settings[0].draft(sh) != want || hub.n != 1 {
+		t.Errorf("the thread has %q, the composer %q, want %q; %d changes sent", got, settings[0].draft(sh), want, hub.n)
 	}
 }
 
@@ -262,5 +265,36 @@ func TestPhoneSettingsSyncedWhileTheHubDecides(t *testing.T) {
 	set.pick(t, st, sh, tt, false)
 	if got := set.thread(st.Threads[0]); got != "medium" {
 		t.Errorf("the thread has %q, want medium", got)
+	}
+}
+
+// A list the hub read before it took the last pick doesn't undo that pick.
+func TestPhoneOldThreadListDoesNotUndoAPick(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		old  protocol.ReasoningEffort
+		last bool // the hub takes the second pick
+		want string
+	}{
+		{"first pick, then accepted", protocol.EffortHigh, true, "max"},
+		{"from before both, then accepted", protocol.EffortLow, true, "max"},
+		{"from before both, then refused", protocol.EffortLow, false, "high"},
+		{"another device's change", protocol.EffortMedium, true, "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, st, sh, tt := settingsPhone(t)
+			set := phoneSettings()[1]
+			hub.meanwhile = func() { set.pick(t, st, sh, tt, true) }
+			hub.refuse = func(n int) bool {
+				if n == 1 {
+					st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.Effort = tc.old })
+				}
+				return n == 1 && !tc.last
+			}
+			set.pick(t, st, sh, tt, false)
+			if got := set.thread(st.Threads[0]); got != tc.want {
+				t.Errorf("the thread has %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
