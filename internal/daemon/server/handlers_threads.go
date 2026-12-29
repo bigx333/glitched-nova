@@ -2156,7 +2156,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if s.hosts == nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
-		if th, err := s.threadAnywhere(ctx, p.ThreadID); err != nil {
+		if th, err := s.threadAnywhere(ctx, p.ThreadID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		} else if th.Kind == protocol.ThreadKindCaptain {
 			if err := s.mayStartCaptain(ctx, strings.TrimSpace(p.TargetHostID), ""); err != nil {

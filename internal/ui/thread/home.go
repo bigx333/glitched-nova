@@ -362,7 +362,7 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 		return
 	}
 	cs.initSignals()
-	norm := st.NormalizeLaunchHostID(hostID)
+	norm := cs.launchHost(st, hostID)
 	cs.HostID.Set(norm)
 	if len(cs.LinkedThreads.Peek()) > 0 {
 		cs.LinkedThreads.Update(func(prev []protocol.LinkedThreadRef) []protocol.LinkedThreadRef {
@@ -648,7 +648,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 		}
 		selectedWT := selectedHomeWorktree(st, cs)
 		branchState := resolveHomeBranchState(st, cs, activeProject, selectedWT, fetchedBranches, hasFetched)
-		showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(hostID) || st.IsRemoteHub()
+		showHostSelector := cs.Captain || len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(hostID) || st.IsRemoteHub()
 		return homeBarSnap{
 			hostID:           hostID,
 			hostProjects:     hostProjects,
@@ -717,7 +717,9 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 				hostIconKeyFn := func() string {
 					s := snapFn()
 					hostIcon := "laptopcomputer"
-					if pid, ok := state.ParseCloudProviderHostID(s.hostID); ok {
+					if cs.Captain && s.hostID == "" {
+						hostIcon = "cloud"
+					} else if pid, ok := state.ParseCloudProviderHostID(s.hostID); ok {
 						hostIcon = state.SandboxProviderIcon(pid)
 					} else if h, ok := st.HostByID(s.hostID); ok && h.Kind == protocol.HostKindSandbox {
 						if h.Sandbox != nil {
@@ -730,25 +732,34 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 					}
 					return hostIcon
 				}
+				hostLabel := func() string {
+					id := snapFn().hostID
+					if cs.Captain && id == "" {
+						return "Select sandbox…"
+					}
+					return st.HostDisplayName(id)
+				}
 				ui.DynamicOn(hostIconKeyFn, func(hostIcon string) {
 					hostBtn := envControl(
 						keyPrefix+"-host-btn",
 						hostIcon,
-						func() string { return truncateLabel(st.HostDisplayName(snapFn().hostID), 18) },
-						func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
-						func() string { return "Host: " + st.HostDisplayName(snapFn().hostID) },
+						func() string { return truncateLabel(hostLabel(), 18) },
+						func() string { return "Host: " + hostLabel() },
+						func() string { return "Host: " + hostLabel() },
 						true,
 					)
 					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
 						curHost := cs.HostID.Peek()
-						localName := st.HostDisplayName("")
-						localSub := "This computer"
-						if st.IsRemoteHub() {
-							localSub = "Active VPS hub"
+						if !cs.Captain {
+							localName := st.HostDisplayName("")
+							localSub := "This computer"
+							if st.IsRemoteHub() {
+								localSub = "Active VPS hub"
+							}
+							m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
+								selectHomeHost(st, cs, "")
+							})
 						}
-						m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
-							selectHomeHost(st, cs, "")
-						})
 
 						configured := st.ConfiguredSandboxProviders()
 						var localSandboxes, cloudSandboxes []protocol.SandboxProviderInfo
@@ -772,7 +783,9 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 								selectHomeHost(st, cs, cloudID)
 							})
 						} else if len(cloudSandboxes) > 1 {
-							m.Separator()
+							if !cs.Captain || len(localSandboxes) > 0 {
+								m.Separator()
+							}
 							m.Item("Cloud").Disabled(true)
 							for _, sp := range cloudSandboxes {
 								cloudID := state.CloudProviderHostID(sp.ID)
@@ -783,16 +796,27 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 						}
 
 						var machines []protocol.Host
+						machinesTitle := "Remote machines"
+						if cs.Captain {
+							machinesTitle = "Existing sandboxes"
+							for _, id := range st.CaptainSandboxes() {
+								if h, ok := st.HostByID(id); ok {
+									machines = append(machines, *h)
+								}
+							}
+						}
 						for _, h := range st.Hosts {
-							if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+							if cs.Captain || h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
 								continue
 							}
 							machines = append(machines, h)
 						}
 
 						if len(machines) > 0 {
-							m.Separator()
-							m.Item("Remote machines").Disabled(true)
+							if !cs.Captain || len(configured) > 0 {
+								m.Separator()
+							}
+							m.Item(machinesTitle).Disabled(true)
 							for _, h := range machines {
 								host := h
 								name := host.Name
@@ -805,7 +829,9 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 							}
 						}
 
-						m.Separator()
+						if !cs.Captain || curHost != "" {
+							m.Separator()
+						}
 						m.Item("Manage Sandboxes").OnClick(func() {
 							st.CloseNewCaptainModal()
 							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
