@@ -372,7 +372,7 @@ func TestMessageMeetsTheTurnAfterBackgroundWork(t *testing.T) {
 	c.cue("begin suite")
 	waitUntil(t, 10*time.Second, func() bool { return c.run(first).Status == protocol.RunStatusRunning }, "Claude didn't go on")
 	th := c.thread()
-	if err := c.eng.runProviderTurnStart(ctx, turnStartEffectPayload{ThreadID: c.id, RunID: second.ID, RunOrdinal: second.Ordinal, ProviderID: th.ProviderID, ModelID: th.ModelID, Text: "Hello"}); err != nil {
+	if err := c.eng.runProviderTurnStart(ctx, turnStartEffectPayload{ThreadID: c.id, RunID: second.ID, RunOrdinal: second.Ordinal, ProviderID: th.ProviderID, ModelID: th.ModelID, Effort: string(th.Effort), Speed: string(th.Speed), Permission: string(th.PermissionMode), Text: "Hello"}); err != nil {
 		t.Fatal(err)
 	}
 	got := c.awaitReports(1)[0]
