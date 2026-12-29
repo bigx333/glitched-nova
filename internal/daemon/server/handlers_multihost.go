@@ -195,7 +195,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		if err := s.changeKept(ctx, p.ID, func() error { return s.forgetDeletedMachine(ctx, p.ID) }); err != nil {
+		if err := s.changeKept(ctx, p.ID, func(m protocol.DeletedMachine) error { return s.forgetDeletedMachine(ctx, m) }); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil
@@ -543,9 +543,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
 					}
 					if m, _ := s.deletedMachine(inst.HostID); m.Removed && inst.State == sandbox.StateDeleted {
-						if err := s.keepDeletedMachine(ctx, s.sandboxHost(ctx, inst.ProviderID, inst.ID, inst.HostID, inst.Name)); err != nil {
-							slog.Error("keep the chats of a deleted sandbox", "err", err)
-						}
+						s.noteSandboxGone(ctx, s.sandboxHost(ctx, inst.ProviderID, inst.ID, inst.HostID, inst.Name))
 					}
 				}
 				// Providers can omit deleted machines from the list. Confirm each

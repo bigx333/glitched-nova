@@ -245,15 +245,27 @@ func (s *Server) unmarkMachine(hostID string, onlyRemoved bool, record func() er
 	return true, nil
 }
 
-// changeKept runs change, which deletes something kept from hostID if that is
-// still a kept machine. A removed one can't come back meanwhile.
-func (s *Server) changeKept(ctx context.Context, hostID string, change func() error) error {
-	if s.machineGone(hostID) {
-		return change()
-	}
+// changeKept runs change with the machine that hostID still is, if only its
+// chats are left. A removed one can't come back meanwhile. A deleted one can't
+// anyway, and change may need its host lock.
+func (s *Server) changeKept(ctx context.Context, hostID string, change func(protocol.DeletedMachine) error) error {
 	var err error
-	s.hosts.WithHostLock(ctx, hostID, func(func()) { err = change() })
-	return err
+	done := false
+	if m, _ := s.deletedMachine(hostID); m.Removed {
+		s.hosts.WithHostLock(ctx, hostID, func(func()) {
+			if m, _ := s.deletedMachine(hostID); m.Removed {
+				done, err = true, change(m)
+			}
+		})
+	}
+	if done {
+		return err
+	}
+	m, kept := s.deletedMachine(hostID)
+	if !kept {
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("no deleted or removed machine %q", hostID), false)
+	}
+	return change(m)
 }
 
 // noteSandboxGone records what the provider said: the sandbox does not exist.
@@ -448,7 +460,7 @@ func (s *Server) keptThreadRPC(ctx context.Context, req protocol.Request, id, ho
 		})
 
 	case protocol.MethodThreadDelete:
-		return protocol.OKResult{OK: true}, s.changeKept(ctx, hostID, func() error { return s.deleteKeptThread(ctx, id, hostID) })
+		return protocol.OKResult{OK: true}, s.changeKept(ctx, hostID, func(m protocol.DeletedMachine) error { return s.deleteKeptThread(ctx, id, m) })
 
 	case protocol.MethodThreadPromptSuggestion:
 		return protocol.ThreadPromptSuggestionResult{}, nil
@@ -525,11 +537,8 @@ func (s *Server) changeKeptThread(ctx context.Context, id, hostID string, change
 
 // deleteKeptThread deletes a thread of a deleted machine for good, with what
 // goes with it on a live one: a Captain's crew, or a thread's subagents.
-func (s *Server) deleteKeptThread(ctx context.Context, id, hostID string) error {
-	m, kept := s.deletedMachine(hostID)
-	if !kept {
-		return protocol.NewRPCError(protocol.ErrCodeConflict, "The machine is connected again. Nothing was deleted.", true)
-	}
+func (s *Server) deleteKeptThread(ctx context.Context, id string, m protocol.DeletedMachine) error {
+	hostID := m.HostID
 	if m.Removed {
 		if _, err := s.store.GetThread(ctx, id); err == nil {
 			return keptForReading(m) // The hub's own record of a subagent that still exists.
@@ -608,11 +617,7 @@ func (s *Server) dropEmptyDeletedMachine(ctx context.Context, hostID string) {
 
 // forgetDeletedMachine removes everything kept from a deleted machine, because
 // the user asked for it.
-func (s *Server) forgetDeletedMachine(ctx context.Context, hostID string) error {
-	m, gone := s.deletedMachine(hostID)
-	if !gone {
-		return protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("no deleted machine %q", hostID), false)
-	}
+func (s *Server) forgetDeletedMachine(ctx context.Context, m protocol.DeletedMachine) error {
 	list, err := s.store.ListRemoteThreadReplicas(ctx, m.HostID)
 	if err != nil {
 		return err
