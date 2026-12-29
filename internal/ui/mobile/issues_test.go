@@ -1,0 +1,307 @@
+package mobile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// phoneIssueHub keeps issues and their comments, as the hub does.
+type phoneIssueHub struct {
+	*mockMobileBackend
+	issues   []protocol.Issue
+	comments map[string][]protocol.IssueComment
+	updates  []protocol.IssueUpdateParams
+	fail     error
+}
+
+func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
+	if h.fail != nil && strings.HasPrefix(method, "issue.") {
+		return h.fail
+	}
+	find := func(id string) *protocol.Issue {
+		return &h.issues[slices.IndexFunc(h.issues, func(iss protocol.Issue) bool { return iss.ID == id })]
+	}
+	switch p := params.(type) {
+	case protocol.IssueListParams:
+		return copyJSON(protocol.IssueListResult{Issues: h.issues, States: phoneIssueStates()}, result)
+	case protocol.IssueMoveParams:
+		find(p.ID).StateID = p.StateID
+		return nil
+	case protocol.IssueUpdateParams:
+		h.updates = append(h.updates, p)
+		iss := find(p.ID)
+		if p.Title != nil {
+			iss.Title = *p.Title
+		}
+		if p.Description != nil {
+			iss.Description = *p.Description
+		}
+		return copyJSON(*iss, result)
+	case protocol.IssueCreateParams:
+		iss := protocol.Issue{
+			ID: "new", Code: "CAP-99", Title: p.Title, Description: p.Description,
+			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID,
+		}
+		h.issues = append(h.issues, iss)
+		return copyJSON(iss, result)
+	case protocol.IssueAddCommentParams:
+		cm := protocol.IssueComment{ID: fmt.Sprint("c", len(h.comments[p.IssueID])+1), IssueID: p.IssueID, Author: p.Author, Body: p.Body, CreatedAt: time.Now()}
+		h.comments[p.IssueID] = append(h.comments[p.IssueID], cm)
+		return copyJSON(cm, result)
+	}
+	if method == protocol.MethodIssueComments {
+		return copyJSON(protocol.IssueCommentsResult{Comments: h.comments[params.(protocol.IDParams).ID]}, result)
+	}
+	return h.mockMobileBackend.Call(ctx, method, params, result)
+}
+
+func phoneIssueStates() []protocol.IssueState {
+	return []protocol.IssueState{
+		{ID: "done", Name: "Done", Category: protocol.IssueCategoryCompleted, Position: 3},
+		{ID: "doing", Name: "In progress", Category: protocol.IssueCategoryStarted, Position: 2},
+		{ID: "todo", Name: "Todo", Category: protocol.IssueCategoryUnstarted, Position: 1, IsDefault: true},
+	}
+}
+
+func phoneIssues() []protocol.Issue {
+	return []protocol.Issue{
+		{ID: "i1", Code: "CAP-1", Title: "Show the issues on the phone", Description: "The phone has no **Issues** page.", StateID: "doing", Priority: protocol.IssuePriorityHigh, ProjectID: "p1", LinkedThreadIDs: []string{"th-1", "th-gone"}, LinkedPRURLs: []string{"https://github.com/acme/nova/pull/12"}},
+		{ID: "i2", Code: "CAP-2", Title: "Keep the draft of a comment", StateID: "todo", ProjectID: "p2"},
+		{ID: "i3", Code: "CAP-3", Title: "Old and finished", StateID: "done", ProjectID: "p1"},
+	}
+}
+
+// issuePhone is a narrow phone on the Issues tab.
+func issuePhone(t *testing.T) (*phoneIssueHub, *state.AppState, *Shell, *ui.Tester) {
+	t.Helper()
+	hub := &phoneIssueHub{mockMobileBackend: &mockMobileBackend{}, issues: phoneIssues(), comments: map[string][]protocol.IssueComment{
+		"i1": {{ID: "c1", IssueID: "i1", Author: "agent", Body: "Looking into it."}},
+	}}
+	st := seededAppState(hub.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = hub
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Nova"}, {ID: "p2", Name: "Site"}, {ID: "p3", Name: "Unused"}}
+	st.Issues, st.IssueStates = phoneIssues(), phoneIssueStates()
+	sh := NewShell()
+	sh.ActiveTab = TabIssues
+	tt := newPhoneTester(st, sh)
+	tt.Resize(320, 640)
+	advanceFrames(tt, 100*time.Millisecond)
+	return hub, st, sh, tt
+}
+
+func wantTexts(t *testing.T, tt *ui.Tester, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !tt.HasText(w) {
+			t.Errorf("no %q; texts=%q", w, tt.Texts())
+		}
+	}
+}
+
+func wantNoTexts(t *testing.T, tt *ui.Tester, not ...string) {
+	t.Helper()
+	for _, w := range not {
+		if tt.HasText(w) {
+			t.Errorf("shows %q; texts=%q", w, tt.Texts())
+		}
+	}
+}
+
+const phoneIssueRow = "CAP-1 Show the issues on the phone, In progress, High priority"
+
+func TestPhoneIssuesList(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	wantTexts(t, tt, "Todo", "In progress", "Done", "CAP-1 · High · Nova", "Show the issues on the phone", "CAP-2 · Site")
+	wantNoTexts(t, tt, "Old and finished") // Closed issues wait for a tap.
+	tapByLabel(t, tt, "Show done, 1")
+	wantTexts(t, tt, "Old and finished")
+
+	if _, ok := tt.Find("Show Unused"); ok {
+		t.Error("the filter has a project without issues")
+	}
+	tapByLabel(t, tt, "Show Site")
+	wantTexts(t, tt, "Keep the draft of a comment", "CAP-2")
+	wantNoTexts(t, tt, "Show the issues on the phone", "Old and finished")
+
+	sh.issues.search.Set("phone")
+	tt.Frame()
+	wantTexts(t, tt, "No issues match")
+	tapByLabel(t, tt, "Show all issues")
+	wantTexts(t, tt, "Show the issues on the phone", "Keep the draft of a comment")
+
+	// It is live.
+	st.Issues = append([]protocol.Issue{{ID: "i4", Code: "CAP-4", Title: "Filed by an agent", StateID: "todo"}}, st.Issues...)
+	st.Issues[1].StateID = "todo"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, "Filed by an agent")
+	wantNoTexts(t, tt, "In progress")
+}
+
+func TestPhoneIssuesStates(t *testing.T) {
+	_, st, _, tt := issuePhone(t)
+	set := func(issues []protocol.Issue, states []protocol.IssueState, conn state.ConnectionStatus) {
+		st.Issues, st.IssueStates, st.Connection = issues, states, conn
+		st.Touch(state.DomainData, state.DomainConnection)
+		tt.Frame()
+	}
+	set(nil, nil, state.ConnConnected)
+	wantTexts(t, tt, "Loading issues…")
+	set(nil, nil, state.ConnDisconnected)
+	wantTexts(t, tt, "Not connected to the hub")
+	set(nil, phoneIssueStates(), state.ConnConnected)
+	wantTexts(t, tt, "No issues yet")
+	set(phoneIssues(), phoneIssueStates(), state.ConnReconnecting)
+	wantTexts(t, tt, "Not connected to the hub. This list may be out of date.", "Show the issues on the phone")
+
+	var many []protocol.Issue
+	for i := range 90 {
+		many = append(many, protocol.Issue{ID: fmt.Sprint("m", i), Code: fmt.Sprint("CAP-", i), Title: fmt.Sprintf("Issue %02d", i), StateID: "todo"})
+	}
+	set(many, phoneIssueStates(), state.ConnConnected)
+	wantTexts(t, tt, "Issue 29", "60 left")
+	wantNoTexts(t, tt, "Issue 30")
+}
+
+func TestPhoneIssueScreen(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	tapByLabel(t, tt, phoneIssueRow)
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "CAP-1", "High", "Nova", "nova#12", "agent", "Not in the thread list any more")
+
+	tapByLabel(t, tt, "State: In progress")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Done")
+	advanceFrames(tt, 600*time.Millisecond)
+	if hub.issues[0].StateID != "done" || st.Issues[0].StateID != "done" {
+		t.Errorf("the hub has %q, the app %q", hub.issues[0].StateID, st.Issues[0].StateID)
+	}
+
+	hub.fail = errors.New("the hub is read-only")
+	st.MoveIssue("i1", "todo")
+	tt.Frame()
+	if st.Issues[0].StateID != "done" {
+		t.Errorf("a refused change stays: %q", st.Issues[0].StateID)
+	}
+	wantTexts(t, tt, "the hub is read-only")
+
+	// A comment that is refused stays written.
+	draft := sh.issues.talk.Drafts("i1").Comment
+	draft.Set("Done now.")
+	tt.Frame()
+	tapByLabel(t, tt, "Send comment")
+	if draft.Peek() != "Done now." {
+		t.Errorf("the draft is %q", draft.Peek())
+	}
+	hub.fail = nil
+	tapByLabel(t, tt, "Send comment")
+	advanceFrames(tt, 100*time.Millisecond)
+	if got := hub.comments["i1"]; len(got) != 2 || got[1].Body != "Done now." || draft.Peek() != "" {
+		t.Errorf("the hub has %+v, the draft is %q", got, draft.Peek())
+	}
+
+	// Comments of others come as the hub tells of them.
+	hub.comments["i1"] = append(hub.comments["i1"], protocol.IssueComment{ID: "c9", Author: "Sol", Body: "Thanks"})
+	st.ApplyHint(protocol.HintEvent{Seq: 5, Table: protocol.TableIssueComments})
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "Sol")
+
+	// A thread opens from the issue, and Back leads to the issue and the list.
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	wantNoTexts(t, tt, "nova#12")
+	tapByLabel(t, tt, "Back")
+	wantTexts(t, tt, "nova#12")
+	tapByLabel(t, tt, "Back")
+	if sh.ActiveTab != TabIssues {
+		t.Errorf("Back led to tab %d", sh.ActiveTab)
+	}
+	wantTexts(t, tt, "Keep the draft of a comment")
+
+	sh.issues.open.Set("i1")
+	st.Issues = st.Issues[1:]
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, "This issue is gone")
+}
+
+func TestPhoneIssueForm(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	open := func(label string) *issueForm {
+		t.Helper()
+		tapByLabel(t, tt, label)
+		advanceFrames(tt, 600*time.Millisecond)
+		return is.forms[is.formFor.Peek()]
+	}
+	f := open("New issue")
+	tapByLabel(t, tt, "Create issue") // off: it has no title
+	if len(hub.issues) != 3 {
+		t.Fatal("made an issue without a title")
+	}
+	f.title.Set("Broken on the phone")
+	f.desc.Set("Steps:\n1. Open it")
+	tapByLabel(t, tt, "Project Site")
+	tapByLabel(t, tt, "Priority Urgent")
+	hub.fail = errors.New("no room")
+	tapByLabel(t, tt, "Create issue")
+	wantTexts(t, tt, "Not saved. no room")
+	hub.fail = nil
+	tapByLabel(t, tt, "Create issue")
+	advanceFrames(tt, 600*time.Millisecond)
+	if got := st.Issues[0]; got.Title != "Broken on the phone" || got.ProjectID != "p2" || got.Priority != protocol.IssuePriorityUrgent || got.Description != "Steps:\n1. Open it" {
+		t.Errorf("made %+v", got)
+	}
+	if is.open.Peek() != "new" || is.formSheet.Peek() || len(is.forms) != 0 {
+		t.Errorf("open %q, form %v, %d forms", is.open.Peek(), is.formSheet.Peek(), len(is.forms))
+	}
+
+	// What is half written stays, and only that is sent.
+	is.open.Set("i1")
+	tt.Frame()
+	f = open("Edit issue")
+	f.desc.Set("Better words.")
+	is.formSheet.Set(false)
+	advanceFrames(tt, 600*time.Millisecond)
+	st.FindIssue("i1").Description = "An agent wrote this."
+	st.Touch(state.DomainData)
+	f = open("Edit issue")
+	if f.desc.Peek() != "Better words." {
+		t.Fatalf("the draft is %q", f.desc.Peek())
+	}
+	wantTexts(t, tt, "This issue changed while you were editing. Saving replaces the newer text.")
+	tapByLabel(t, tt, "Save")
+	advanceFrames(tt, 600*time.Millisecond)
+	if len(hub.updates) != 1 || hub.updates[0].Title != nil || hub.updates[0].Priority != nil || *hub.updates[0].Description != "Better words." {
+		t.Errorf("sent %+v", hub.updates)
+	}
+	if got := st.FindIssue("i1").Description; got != "Better words." {
+		t.Errorf("shows %q", got)
+	}
+}
+
+// Another hub has other issues: nothing of the last one stays open.
+func TestPhoneIssuesOfAnotherHub(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	is.open.Set("i1")
+	is.project.Set("p1")
+	advanceFrames(tt, 100*time.Millisecond)
+	is.formSheet.Set(true)
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if is.open.Peek() != "" || is.project.Peek() != "" || is.formSheet.Peek() || len(is.talk.Comments) != 0 {
+		t.Errorf("open %q, project %q, form %v, comments %v", is.open.Peek(), is.project.Peek(), is.formSheet.Peek(), is.talk.Comments)
+	}
+}

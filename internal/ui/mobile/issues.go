@@ -751,7 +751,7 @@ type issueChoiceOf[T comparable] struct {
 type issueChoice = issueChoiceOf[string]
 
 func renderIssueChips[T comparable](title string, value *ui.Signal[T], choices func() []issueChoiceOf[T], st *state.AppState) {
-	ui.Column().Key("mobile-issue-form-" + title).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+	ui.Column().Key("mobile-issue-form-"+title).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 		sheetInset().Children(func() { SectionLabel(theme.SectionLabelSpec{Title: title}) })
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainData)
