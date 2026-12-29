@@ -105,8 +105,11 @@ func (w RateLimitWindow) ShortLabel() string {
 // means none has been seen. Stale marks values restored from disk that no
 // turn or probe has confirmed since the hub started.
 type ProviderRateLimits struct {
-	ProviderID string            `json:"providerId"`
-	HostID     string            `json:"hostId,omitempty"`
+	ProviderID string `json:"providerId"`
+	HostID     string `json:"hostId,omitempty"`
+	// AccountKey is the same for the same provider account on every host. It
+	// is a hash, and empty when the account is unknown.
+	AccountKey string            `json:"accountKey,omitempty"`
 	PlanLabel  string            `json:"planLabel,omitempty"`
 	Windows    []RateLimitWindow `json:"windows,omitempty"`
 	UpdatedAt  *time.Time        `json:"updatedAt,omitempty"`

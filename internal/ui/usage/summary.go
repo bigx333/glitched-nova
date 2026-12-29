@@ -51,13 +51,10 @@ func LimitHitText(w protocol.RateLimitWindow, now time.Time) string {
 
 // ProviderSummary renders one provider account's usage: its name and plan,
 // the account-wide window refusing requests if any, a bar per window and how
-// current the values are. A remote host's account names the host.
+// current the values are. An account on another machine names it.
 func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
 	live := isLivePalette(p)
-	title := ProviderName(rl.ProviderID) + " usage"
-	if st != nil && st.IsRemoteHost(rl.HostID) {
-		title += " · " + st.HostDisplayName(rl.HostID)
-	}
+	title := ProviderName(rl.ProviderID) + " usage" + onMachine(st, rl.HostID)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 		styledText(theme.BodyStrong, title, p, live, func(pal theme.Palette) s.Color { return pal.Text }, s.SingleLine(true))
 		if plan := planLabel(st, rl); plan != "" {
@@ -73,7 +70,8 @@ func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protoco
 
 // Reporting returns every provider account with at least one usage window,
 // local accounts first, then by host and provider. As in Settings → Usage,
-// a remote account shows only while its host is still listed.
+// a remote account shows only while its host is still listed. An account that
+// several hosts use is listed once, see OnePerAccount.
 func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 	if st == nil {
 		return nil
@@ -100,6 +98,35 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 		}
 		return a.ProviderID < b.ProviderID
 	})
+	return OnePerAccount(out)
+}
+
+// OnePerAccount merges the entries of hosts that use the same provider
+// account. The first keeps its place and host, and takes the usage of the one
+// updated last. Entries whose account is unknown are never merged.
+func OnePerAccount(list []protocol.ProviderRateLimits) []protocol.ProviderRateLimits {
+	var out []protocol.ProviderRateLimits
+	at := make(map[string]int)
+	for _, rl := range list {
+		if rl.AccountKey == "" {
+			out = append(out, rl)
+			continue
+		}
+		key := rl.ProviderID + "|" + rl.AccountKey
+		i, seen := at[key]
+		if !seen {
+			at[key] = len(out)
+			out = append(out, rl)
+			continue
+		}
+		if cur := out[i]; rl.UpdatedAt != nil && (cur.UpdatedAt == nil || rl.UpdatedAt.After(*cur.UpdatedAt)) {
+			rl.HostID = cur.HostID
+			if rl.PlanLabel == "" {
+				rl.PlanLabel = cur.PlanLabel
+			}
+			out[i] = rl
+		}
+	}
 	return out
 }
 
@@ -111,11 +138,7 @@ func Highest(st *state.AppState, accounts []protocol.ProviderRateLimits, now tim
 	tip = "Usage limits"
 	best, reached := -1.0, false
 	describe := func(rl protocol.ProviderRateLimits, parts ...string) string {
-		name := ProviderName(rl.ProviderID)
-		if st.IsRemoteHost(rl.HostID) {
-			name += " · " + st.HostDisplayName(rl.HostID)
-		}
-		words := []string{"Usage:", name}
+		words := []string{"Usage:", AccountName(st, rl)}
 		for _, part := range parts {
 			if part != "" {
 				words = append(words, part)

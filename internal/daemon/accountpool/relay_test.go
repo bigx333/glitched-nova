@@ -2,6 +2,7 @@ package accountpool
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
@@ -228,5 +229,71 @@ func TestRelayIsolateModeKeepsChildOnItsOwnAccounts(t *testing.T) {
 	child.addAccounts(protocol.PoolProviderClaude, "sk-child")
 	if got := child.sendOK(protocol.PoolProviderClaude, claudeBody("s"), nil); got != "sk-child" {
 		t.Fatalf("served by %q", got)
+	}
+}
+
+// The CLI session on a borrowing daemon and the owner's own login must be
+// recognized as one account, and another pooled account must not.
+func TestRelayNamesTheAccountThatServedASession(t *testing.T) {
+	owner := newFixture(t, echoAccount, nil)
+	child := newRelayChild(t)
+	add := func(token, email string) {
+		t.Helper()
+		if _, err := owner.svc.insertAccount(owner.ctx, protocol.PoolAccount{
+			Provider: protocol.PoolProviderCodex, Kind: protocol.PoolAccountKindOAuth, Label: email, Email: email, CodexAccountID: "workspace-1",
+		}, AccountSecret{Kind: protocol.PoolAccountKindOAuth, AccessToken: token, RefreshToken: "r", ExpiresAt: i64(owner.now.Load() + 24*60*60*1000)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("first", "Dev@example.com")
+	add("second", "other@example.com")
+	owner.setRoutingMode(protocol.PoolRoutingLoadBalance)
+	connectRelay(t, owner, child)
+
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"dev@example.com"}`))
+	login := map[string]string{
+		"first":  CodexLoginKey([]byte(`{"tokens":{"account_id":"workspace-1","id_token":"h.` + claims + `.s"}}`)),
+		"second": codexAccountKey("workspace-1", "other@example.com"),
+	}
+	if login["first"] == "" || login["first"] == login["second"] {
+		t.Fatalf("login keys = %v", login)
+	}
+	served := map[string]bool{}
+	for _, session := range []string{"one", "two"} {
+		by := child.sendTurn(protocol.PoolProviderCodex, session, "")
+		served[by] = true
+		if got := child.svc.ServedAccountKey("codex", session); got != login[by] {
+			t.Errorf("session %s was served by %s, but its account is %q, want %q", session, by, got, login[by])
+		}
+		// The owner's own sessions go through the same hub.
+		by = owner.sendTurn(protocol.PoolProviderCodex, session, "")
+		served[by] = true
+		if got := owner.svc.ServedAccountKey("codex", session); got != login[by] {
+			t.Errorf("owner session %s was served by %s, but its account is %q, want %q", session, by, got, login[by])
+		}
+	}
+	if len(served) != 2 {
+		t.Fatalf("load balancing should use both accounts, used %v", served)
+	}
+	if got := child.svc.ServedAccountKey("codex", "unseen"); got != "" {
+		t.Errorf("an unseen session has account %q", got)
+	}
+}
+
+func TestClaudeAccountKeys(t *testing.T) {
+	login := ClaudeLoginKey([]byte(`{"oauthAccount":{"accountUuid":"u-1","organizationUuid":"o-1"}}`))
+	a := protocol.PoolAccount{ID: "p-1", Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth, AccountUUID: "u-1"}
+	org := func(id string) http.Header { return http.Header{"Anthropic-Organization-Id": {id}} }
+	if login == "" || pooledAccountKey(a, org("o-1")) != login {
+		t.Error("the pooled account and the login are the same account")
+	}
+	if pooledAccountKey(a, org("o-2")) == login {
+		t.Error("another organization has its own limits")
+	}
+	if got := pooledAccountKey(a, http.Header{}); got == "" || got == login {
+		t.Errorf("without an organization the pooled account keeps a key of its own, got %q", got)
+	}
+	if ClaudeLoginKey([]byte(`{}`)) != "" || CodexLoginKey([]byte(`{}`)) != "" {
+		t.Error("no login has no key")
 	}
 }

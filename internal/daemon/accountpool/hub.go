@@ -172,6 +172,9 @@ type Hub struct {
 	lastUsageRefresh map[string]int64
 	pickSeq          uint64
 	lastPicked       map[string]uint64
+	// served maps a provider and conversation to the key of the account that
+	// last answered it.
+	served map[string]string
 }
 
 func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolProvider]providerAdapter, client *http.Client, now func() int64) *Hub {
@@ -188,7 +191,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 		rejections: map[string]refreshRejection{}, outages: map[protocol.PoolProvider]providerOutage{},
 		pacing: map[string]*pacingFlight{}, affinity: map[string]*list.Element{}, affinityOrder: list.New(),
 		active: map[protocol.PoolProvider]*activeAccount{}, usageRefreshes: map[string]chan struct{}{},
-		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{},
+		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{}, served: map[string]string{},
 	}
 }
 
@@ -506,6 +509,7 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 		writeAdapterError(w, adapter, failure{status: http.StatusBadGateway, message: message})
 		return
 	}
+	h.noteServed(adapter.provider(), up.resp.Header)
 	writeUpstream(w, up)
 }
 
@@ -857,6 +861,9 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 			if ok {
 				sel.accept()
 			}
+			resp.Header.Set(accountKeyHeader, pooledAccountKey(sel.account, resp.Header))
+			resp.Header.Set(accountSessionHeader, parsed.AffinityID)
+			h.noteServed(provider, resp.Header)
 			writeUpstream(w, up)
 			return
 		}

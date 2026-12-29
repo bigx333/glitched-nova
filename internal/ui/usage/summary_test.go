@@ -1,6 +1,8 @@
 package usage_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,6 +66,48 @@ func TestReportingFiltersAndSorts(t *testing.T) {
 	}
 	if usage.Reporting(newState(nil)) != nil {
 		t.Fatal("no accounts reports nothing")
+	}
+}
+
+func TestReportingListsEachAccountOnce(t *testing.T) {
+	account := func(key string, age time.Duration) func(*protocol.ProviderRateLimits) {
+		return func(rl *protocol.ProviderRateLimits) {
+			seen := now.Add(-age)
+			rl.AccountKey, rl.UpdatedAt = key, &seen
+		}
+	}
+	vps2 := protocol.Host{ID: "vps-2", Name: "Second", Kind: protocol.HostKindMachine}
+	for _, tc := range []struct {
+		name string
+		list []protocol.ProviderRateLimits
+		want []string // host|provider|session %
+	}{
+		{"same account, remote is newer", []protocol.ProviderRateLimits{
+			limits("local", "codex", 10, 1, account("a", time.Hour)), limits("vps-1", "codex", 77, 1, account("a", time.Minute)),
+		}, []string{"local|codex|77"}},
+		{"same account, local is newer", []protocol.ProviderRateLimits{
+			limits("local", "claude", 10, 1, account("a", time.Minute)), limits("vps-1", "claude", 77, 1, account("a", time.Hour)),
+		}, []string{"local|claude|10"}},
+		{"same account on two remotes", []protocol.ProviderRateLimits{
+			limits("vps-1", "codex", 10, 1, account("a", time.Hour)), limits("vps-2", "codex", 77, 1, account("a", time.Minute)),
+		}, []string{"vps-1|codex|77"}},
+		{"different accounts", []protocol.ProviderRateLimits{
+			limits("local", "codex", 10, 1, account("a", time.Hour)), limits("vps-1", "codex", 77, 1, account("b", time.Minute)),
+		}, []string{"local|codex|10", "vps-1|codex|77"}},
+		{"unknown accounts are not guessed", []protocol.ProviderRateLimits{
+			limits("local", "codex", 10, 1), limits("vps-1", "codex", 10, 1),
+		}, []string{"local|codex|10", "vps-1|codex|10"}},
+		{"removed host does not count", []protocol.ProviderRateLimits{
+			limits("local", "codex", 10, 1, account("a", time.Hour)), limits("gone", "codex", 77, 1, account("a", time.Minute)),
+		}, []string{"local|codex|10"}},
+	} {
+		var got []string
+		for _, rl := range usage.Reporting(newState([]protocol.Host{vps, vps2}, tc.list...)) {
+			got = append(got, fmt.Sprintf("%s|%s|%.0f", rl.HostID, rl.ProviderID, *rl.Windows[0].UsedPercent))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Reporting = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

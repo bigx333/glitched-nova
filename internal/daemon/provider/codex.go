@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -500,7 +501,9 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitU
 		}
 		// Same app-server, no extra spawn: read subscription usage.
 		if raw, err := call("account/rateLimits/read", nil); err == nil {
-			a.rateLimits.apply(parseCodexRateLimitsRead(raw))
+			u := parseCodexRateLimitsRead(raw)
+			u.AccountKey = a.loginAccountKey()
+			a.rateLimits.apply(u)
 		} else {
 			a.rateLimits.apply(codexUsageFailed())
 		}
@@ -2432,6 +2435,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 
 	case "account/rateLimits/updated":
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
+			u.AccountKey = s.accountKey()
 			s.adapter.rateLimits.apply(u)
 		}
 
@@ -3060,7 +3064,30 @@ func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, er
 		}
 		return RateLimitUpdate{}, err
 	}
-	return parseCodexRateLimitsRead(raw), nil
+	// Codex reads usage with its own login, even in a pooled session.
+	u := parseCodexRateLimitsRead(raw)
+	u.AccountKey = s.adapter.loginAccountKey()
+	return u, nil
+}
+
+// loginAccountKey identifies the account the CLI is signed in to.
+func (a *CodexAdapter) loginAccountKey() string {
+	raw, err := os.ReadFile(filepath.Join(a.codexHomeDir(), "auth.json"))
+	if err != nil {
+		return ""
+	}
+	return accountpool.CodexLoginKey(raw)
+}
+
+// accountKey identifies the account that answers this session's turns.
+func (s *codexSession) accountKey() string {
+	if s.req.Env[accountpool.ParentURLEnv] == "" {
+		return s.adapter.loginAccountKey()
+	}
+	s.stateMu.Lock()
+	id := s.providerSessionID
+	s.stateMu.Unlock()
+	return s.adapter.rateLimits.store().pooledAccount(CodexDriverID, id)
 }
 
 // codexSkillArgs has Codex leave skills out that it finds by itself.

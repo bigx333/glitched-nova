@@ -606,6 +606,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("init account pool: %w", err)
 	}
 	engine.SetAccountPoolRouter(poolRouter{s})
+	if s.registry != nil {
+		s.registry.RateLimits().SetPooledAccounts(s.pool.ServedAccountKey)
+	}
 	if sbReg != nil && sbReg.BoatOAuth() != nil {
 		sbReg.BoatOAuth().SetOnChange(func() {
 			if s.engine != nil && !s.shutting.Load() {
