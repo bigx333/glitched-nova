@@ -65,6 +65,10 @@ func (b *longChatBackend) LoadCachedMessages(protocol.MessageListParams) (protoc
 }
 
 func (b *longChatBackend) FetchHubCachedMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if p.BeforeID != "" && b.asked != nil {
+		b.asked <- ctx
+		<-b.release
+	}
 	res := protocol.MessageListResult{Messages: b.msgs[:b.copied]}
 	if p.BeforeID == "" {
 		res, _ = b.ListMessages(ctx, p)
@@ -221,6 +225,37 @@ func TestPhoneCopyWithoutEarlierMessages(t *testing.T) {
 	settle(tt)
 	if !tt.HasText(state.ErrOlderMessagesAsleep.Error()) || !st.HasEarlierMessages(toolsThread) {
 		t.Errorf("earlier ones: %v, shown: %q", st.HasEarlierMessages(toolsThread), tt.Texts())
+	}
+}
+
+// A page of the copy that comes once the machine is awake would hide what the
+// copy misses.
+func TestPhoneCopyThatComesTooLate(t *testing.T) {
+	b := newLongChat(40)
+	b.copied = 5
+	box := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
+	st, tt := openLongChat(t, b, &box)
+	b.asked, b.release = make(chan context.Context, 1), make(chan struct{})
+	st.AttachWindow(&mygo.Window{}) // load in the background
+	toTop(tt)
+	var load context.Context
+	select {
+	case load = <-b.asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing loads")
+	}
+	st.AttachWindow(nil) // from here on, results apply at once
+	changeChat(st, tt, func() {
+		box.Status, box.Sandbox = protocol.HostStatusOnline, &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "running"}
+		st.UpsertHost(box)
+	})
+	close(b.release)
+	<-load.Done() // canceled once the result is handled
+	b.asked = nil
+	settle(tt)
+	if got := st.MessagesFor(toolsThread); len(got) != 24 || got[0].ID != b.msgs[16].ID {
+		t.Errorf("%d messages from %s, want the machine's page before the latest one", len(got), got[0].ID)
 	}
 }
 
