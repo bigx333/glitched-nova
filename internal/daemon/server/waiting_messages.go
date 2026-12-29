@@ -38,7 +38,7 @@ type waitingDelivery struct {
 	// running has the machines that messages are being delivered to. The value
 	// says that there may be more than the delivery has seen.
 	running map[string]bool
-	sending map[string]bool // message IDs
+	sending map[string]string // the message on its way to each
 }
 
 // sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
@@ -138,7 +138,7 @@ func (s *Server) deliverWaiting(hostID string) {
 		return
 	}
 	if w.running == nil {
-		w.running, w.sending = map[string]bool{}, map[string]bool{}
+		w.running, w.sending = map[string]bool{}, map[string]string{}
 	}
 	w.running[hostID] = false
 	s.goCleanup(func() {
@@ -157,17 +157,29 @@ func (s *Server) deliverWaiting(hostID string) {
 }
 
 func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) {
+	defer s.waitingSent(hostID)
 	for tries := 1; ; {
-		m := s.takeWaiting(ctx, hostID)
-		if m == nil || ctx.Err() != nil {
+		if m, err := s.store.NextWaitingMessage(ctx, hostID); m == nil {
+			if err != nil && ctx.Err() == nil {
+				slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+			}
 			return
 		}
-		threadID, id := m.Params.ThreadID, m.Params.CommandID
-		awake, err := s.deliverMessage(ctx, m)
+		err := s.wakeForWaiting(ctx, hostID)
+		var m *store.WaitingMessage
+		if err == nil {
+			// Another one, if the user cancelled the first meanwhile.
+			if m = s.takeWaiting(ctx, hostID); m == nil {
+				return
+			}
+			sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
+			_, err = s.sendToHost(sendCtx, hostID, m.Params)
+			cancel()
+		}
 		if ctx.Err() != nil {
 			return // The hub stops. It goes on after the restart.
 		}
-		if awake && s.unreachable(ctx, err) && tries < waitingSendTries {
+		if m != nil && tries < waitingSendTries && s.unreachable(ctx, err) {
 			tries++
 			select {
 			case <-ctx.Done():
@@ -176,36 +188,32 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) {
 			continue
 		}
 		tries = 1
-		if err == nil {
-			err = s.store.DeleteWaitingMessage(ctx, id)
-		} else {
-			failed := threadID
-			if !awake {
-				failed = "" // None of them can get there.
+		switch {
+		case m == nil: // None of them can get there.
+			err = s.markWaiting(ctx, hostID, "", err.Error())
+		case err != nil:
+			err = s.markWaiting(ctx, hostID, m.Params.ThreadID, err.Error())
+		default:
+			if err = s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err == nil {
+				s.waitingChanged(ctx, hostID, m.Params.ThreadID)
 			}
-			err = s.markWaiting(ctx, hostID, failed, err.Error())
 		}
-		s.waitingSent(id)
-		s.waitingChanged(ctx, hostID, threadID)
 		if err != nil {
 			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 			return
 		}
+		s.waitingSent(hostID)
 	}
 }
 
-// deliverMessage wakes the machine if it has to, and reports whether it is awake.
-func (s *Server) deliverMessage(ctx context.Context, m *store.WaitingMessage) (awake bool, err error) {
+func (s *Server) wakeForWaiting(ctx context.Context, hostID string) error {
 	ctx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
 	defer cancel()
-	if err := s.prepareMessageHost(ctx, m.HostID); err != nil {
-		return false, err
+	if err := s.prepareMessageHost(ctx, hostID); err != nil {
+		return err
 	}
-	if _, err := s.hosts.Connect(ctx, m.HostID); err != nil {
-		return false, err
-	}
-	_, err = s.sendToHost(ctx, m.HostID, m.Params)
-	return true, err
+	_, err := s.hosts.Connect(ctx, hostID)
+	return err
 }
 
 // takeWaiting returns the next message for a machine. It can't be cancelled
@@ -218,15 +226,15 @@ func (s *Server) takeWaiting(ctx context.Context, hostID string) *store.WaitingM
 		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 	}
 	if m != nil {
-		s.waiting.sending[m.Params.CommandID] = true
+		s.waiting.sending[hostID] = m.Params.CommandID
 	}
 	return m
 }
 
-func (s *Server) waitingSent(id string) {
+func (s *Server) waitingSent(hostID string) {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	delete(s.waiting.sending, id)
+	delete(s.waiting.sending, hostID)
 }
 
 // markWaiting notes why the messages for a machine, or those of one thread
@@ -269,7 +277,8 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 		s.waiting.mu.Unlock()
 		return nil, err != nil, err
 	}
-	m, sending := list[i], s.waiting.sending[p.ItemID]
+	m := list[i]
+	sending := s.waiting.sending[m.HostID] == p.ItemID
 	if req.Method == protocol.MethodMessageQueueCancel && !sending {
 		err = s.store.DeleteWaitingMessage(ctx, p.ItemID)
 	}

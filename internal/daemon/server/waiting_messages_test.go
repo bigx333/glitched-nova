@@ -187,10 +187,9 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			if q := h.waiting(); len(q) != 2 || q[0].Text != "first" || q[1].Text != "second" || q[0].Error+q[1].Error != "" {
 				t.Fatalf("waiting: %+v", q)
 			}
-			if providerID == protocol.SandboxProviderBoat { // Reading a chat wakes Docker.
-				if q := h.list().Queue; len(q) != 2 {
-					t.Fatalf("the chat has the queue %+v", q)
-				}
+			// The app shows the hub's copy of the chat until the machine is awake.
+			if res, err := h.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: h.thread, CacheOnly: true}); err != nil || len(res.Queue) != 2 {
+				t.Fatalf("the hub's copy: %+v %v", res, err)
 			}
 
 			// The hub restarts while the machine wakes.
