@@ -97,9 +97,10 @@ func NewCaptainDialog(st *state.AppState) {
 			Key("cap-new-title").
 			Label("Captain name")
 
-		// Exact reused New Thread Model, Host, Project, Run on, and Branch pickers (Captains always run with Full access and require a project)
+		// Exact reused New Thread Model, Host, Project, Run on, and Branch pickers (Captains always run in a sandbox with Full access and require a project)
 		ms.Launch.HidePermissionPicker = true
 		ms.Launch.RequireProject = true
+		ms.Launch.Captain = true
 		lastHost := ms.Launch.HostID
 		lastProj := ms.Launch.ProjectID
 		pickersWrap := ui.Column().Style(s.Width(s.Fill))
@@ -121,14 +122,18 @@ func NewCaptainDialog(st *state.AppState) {
 			_ = pickerRev.Get()
 			return strings.TrimSpace(ms.Launch.ProjectID) == ""
 		})
-		isLocalHost := ui.NewMemo(func() bool {
+		noSandbox := ui.NewMemo(func() bool {
 			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainModal)
 			_ = pickerRev.Get()
-			return isLocalCaptainHost(st, ms.Launch.HostID)
+			return ms.Launch.HostID == ""
+		})
+		needsSetup := ui.NewMemo(func() bool {
+			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainModal)
+			return st.NeedsSandboxSetup()
 		})
 
-		ui.Show(isLocalHost, func() {
-			ui.Row().Key("cap-local-sandbox-note").
+		ui.Show(needsSetup, func() {
+			ui.Row().Key("cap-setup-note").
 				Style(
 					s.Width(s.Fill),
 					s.Padding(theme.Space8, 10),
@@ -138,9 +143,15 @@ func NewCaptainDialog(st *state.AppState) {
 					s.Gap(theme.Space8),
 				).
 				Children(func() {
-					theme.Icon("shield", theme.IconControl, s.Palette.Warning).Style(s.NoShrink(true))
-					theme.Label(theme.Small, "Captains run with full autonomous access. We recommend a sandbox.", s.Palette.Text).
-						Style(s.Grow(1))
+					theme.Icon("cloud", theme.IconControl, s.Palette.Warning).Style(s.NoShrink(true))
+					theme.Label(theme.Small, "Captains run in a cloud or Docker sandbox, and none is set up yet.", s.Palette.Text).
+						Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
+					theme.Button("cap-setup-sandbox", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Set up a sandbox"}).
+						Style(s.NoShrink(true)).
+						OnClick(func() {
+							st.CloseNewCaptainModal()
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+						})
 				})
 		})
 
@@ -157,7 +168,7 @@ func NewCaptainDialog(st *state.AppState) {
 				if isLaunching {
 					launchLbl = "Launching…"
 				}
-				isDisabled := func() bool { return launching.Get() || missingProject.Get() }
+				isDisabled := func() bool { return launching.Get() || noSandbox.Get() || missingProject.Get() }
 				launchBtn := theme.Button("cap-mod-submit", theme.ButtonSpec{
 					Variant:  theme.ButtonPrimary,
 					Icon:     "sparkles",
@@ -167,6 +178,9 @@ func NewCaptainDialog(st *state.AppState) {
 				}).
 					Disabled(isDisabled).
 					Tooltip(func() string {
+						if noSandbox.Get() {
+							return "Choose a sandbox to launch a Captain"
+						}
 						if missingProject.Get() {
 							return "Select or add a project to launch a Captain"
 						}
@@ -188,22 +202,6 @@ func NewCaptainDialog(st *state.AppState) {
 			})
 		})
 	})
-}
-
-func isLocalCaptainHost(st *state.AppState, hostID string) bool {
-	trimmed := strings.TrimSpace(hostID)
-	if trimmed == "" || trimmed == "local" {
-		return true
-	}
-	if st != nil && st.IsCloudProviderHost(trimmed) {
-		return false
-	}
-	if st != nil {
-		if h, ok := st.HostByID(trimmed); ok && h != nil {
-			return h.IsLocal || h.Kind == protocol.HostKindLocal
-		}
-	}
-	return false
 }
 
 func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.Signal[bool]) {

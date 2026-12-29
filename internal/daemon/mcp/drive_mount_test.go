@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
@@ -18,10 +19,7 @@ func TestMCPDriveMountCaptainFlushAndCrewReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProjectID: project.ID, WorktreeMode: "checkout", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cap := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{Title: "Captain", ProjectID: project.ID, WorktreeMode: "checkout", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	res, err := cli.DriveSyncMount(ctx, protocol.DriveSyncMountParams{ThreadID: cap.ID, Action: "mount"})
 	if err != nil || !res.Mounted {
 		t.Fatal(res, err)

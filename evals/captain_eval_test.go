@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
@@ -53,7 +54,7 @@ func pickFirstAuthenticatedProvider(t *testing.T, env *evalEnv, order ...string)
 }
 
 func TestEval_LocalCaptainBootstrap(t *testing.T) {
-	env := startEvalEnv(t)
+	env := startEvalEnvIn(t, captaintest.InSandbox(t))
 	prov, modelID := pickFirstAuthenticatedProvider(
 		t,
 		env,

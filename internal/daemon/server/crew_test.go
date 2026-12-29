@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -38,7 +39,7 @@ func newCrewFixture(t *testing.T, vms int) *crewFixture {
 	for i := range vms {
 		vm := f.peer
 		if i > 0 {
-			vm = startTestServer(t)
+			vm = startTestSandbox(t)
 		}
 		f.vms = append(f.vms, vm)
 	}
@@ -51,13 +52,9 @@ func newCrewFixture(t *testing.T, vms int) *crewFixture {
 
 func (f *crewFixture) newCaptain(t *testing.T, title string) *protocol.Thread {
 	t.Helper()
-	th, err := f.app.CaptainCreate(t.Context(), protocol.CaptainCreateParams{
+	return captaintest.OnHub(t, f.hub.Store(), protocol.CaptainCreateParams{
 		Title: title, ProjectID: f.project.ID, WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionAutoEdit,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return th
 }
 
 // agent connects as the agent of a thread on the hub.

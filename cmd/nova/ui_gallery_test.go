@@ -96,6 +96,26 @@ func galleryDeleteMachine(g *gallery) {
 	g.st.Touch(state.DomainData, state.DomainThreads)
 }
 
+// galleryNewCaptain opens New Captain, with sandboxes set up or not.
+func galleryNewCaptain(ready bool) func(*gallery) {
+	return func(g *gallery) {
+		st := g.st
+		st.SandboxProviders = nil
+		for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+			st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{ID: id, Credentials: protocol.SandboxCredentialStatus{Configured: ready}})
+		}
+		if ready {
+			st.Hosts = append(st.Hosts,
+				protocol.Host{ID: "vps", Name: "build-server", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true},
+				protocol.Host{ID: "sbx_boat_atlas", Name: "atlas-box", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Enabled: true, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "atlas"}})
+			st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "atlas", ProviderID: protocol.SandboxProviderBoat, HostID: "sbx_boat_atlas", State: "running"})
+			st.Projects = append(st.Projects, protocol.Project{ID: "atlas-app", HostID: "sbx_boat_atlas", Name: "atlas-app", RootPath: "/workspace/atlas-app", DefaultBranch: "main"})
+		}
+		st.Navigate(state.Route{Kind: state.RouteNew})
+		st.OpenNewCaptainModal()
+	}
+}
+
 func galleryScenes() []galleryScene {
 	return []galleryScene{
 		{name: "home-empty", empty: true, setup: nav(state.Route{Kind: state.RouteNew})},
@@ -144,9 +164,26 @@ func galleryScenes() []galleryScene {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
 			g.st.OpenAddProjectModal("", "", nil)
 		}},
-		{name: "new-captain", setup: func(g *gallery) {
-			g.st.Navigate(state.Route{Kind: state.RouteNew})
-			g.st.OpenNewCaptainModal()
+		{name: "new-captain", setup: galleryNewCaptain(true)},
+		{name: "new-captain-hosts", setup: func(g *gallery) {
+			galleryNewCaptain(true)(g)
+			g.settle()
+			g.clickAccessPrefix("Host: ")
+		}},
+		{name: "new-captain-no-sandbox", setup: galleryNewCaptain(false)},
+		// still: the menu closes when its row is built again.
+		{name: "captain-access", still: true, setup: func(g *gallery) {
+			g.st.OpenOrFocusThread("cap-release")
+			g.settle()
+			g.settle()
+			if err := g.tt.RightClick("@release"); err != nil {
+				g.t.Fatal(err)
+			}
+			if err := g.tt.Hover("Access: Full access"); err != nil {
+				g.t.Fatal(err)
+			}
+			g.tt.Advance(250 * time.Millisecond)
+			g.tt.Frame()
 		}},
 		{name: "chat-diffs-pane", setup: openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")},
 		{name: "chat-files-pane", setup: openThreadWithPane(galleryChatThread, state.PaneFiles, "Files")},

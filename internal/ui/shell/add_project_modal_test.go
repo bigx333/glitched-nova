@@ -768,16 +768,17 @@ func TestAddProjectModalURLTabCommandPaletteSidebarAndCaptainLayering(t *testing
 	if !st.ShowNewCaptainModal || !st.AddProjectModal.Open {
 		t.Fatalf("expected both NewCaptainModal and AddProjectModal open (layered), captain=%v addProj=%v", st.ShowNewCaptainModal, st.AddProjectModal.Open)
 	}
-	if !tt.HasText("Choose Folder…") {
-		t.Fatalf("expected AddProjectDialog rendered on top of NewCaptainDialog; texts=%q", tt.Texts())
+	if err := tt.Click("Git URL"); err != nil {
+		t.Fatalf("expected AddProjectDialog rendered on top of NewCaptainDialog: %v; texts=%q", err, tt.Texts())
 	}
-	if err := tt.Click("Folder path"); err != nil {
-		t.Fatalf("focus Folder path inside layered AddProjectDialog: %v", err)
-	}
-	tt.Type("/Users/dev/layered-repo")
 	tt.Frame()
-	if err := tt.Click("Confirm Add Project"); err != nil {
-		t.Fatalf("click Confirm Add Project inside layered AddProjectDialog: %v", err)
+	if err := tt.Click("Git URL or owner/repo"); err != nil {
+		t.Fatalf("focus Git URL inside layered AddProjectDialog: %v", err)
+	}
+	tt.Type("https://github.com/acme/layered-repo.git")
+	tt.Frame()
+	if err := tt.Click("Add for Cloud"); err != nil {
+		t.Fatalf("click Add for Cloud inside layered AddProjectDialog: %v", err)
 	}
 	tt.Frame()
 	if st.AddProjectModal.Open {

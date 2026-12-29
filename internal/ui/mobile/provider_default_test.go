@@ -111,6 +111,7 @@ func TestPhoneCaptainOnCodexWithoutModelList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			be, st, sh := newEmptyCodexPhone()
+			st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
 			if !tc.pick {
 				st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID = "codex", tc.prefModel
 			}

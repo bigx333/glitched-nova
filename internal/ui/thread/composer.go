@@ -101,6 +101,7 @@ type composerState struct {
 	UserPickedBranch        bool // Branch is an explicit base-branch pick, not a resolved default
 	SkipProjectSetup        *ui.Signal[bool]
 	RequireProject          *ui.Signal[bool]
+	Captain                 bool // picks for a new Captain, which only runs in sandboxes
 	ShowCustomWorktreeInput *ui.Signal[bool]
 
 	// Live Markdown styling of Draft, cached by text.
@@ -3788,7 +3789,11 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 								updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
 							})
 						})
-						if targets := moveTargetHosts(st, curHostID); len(targets) > 0 {
+						targets := moveTargetHosts(st, curHostID)
+						if th != nil && th.Kind == protocol.ThreadKindCaptain {
+							targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })
+						}
+						if len(targets) > 0 {
 							m.Separator()
 							m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
 								for _, target := range targets {

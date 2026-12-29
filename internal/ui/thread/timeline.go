@@ -1058,6 +1058,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 			})
 		el.PopoverMenu(func(m *ui.Menu) {
 			m.Item("Rename…").OnClick(rename)
+			CaptainAccessMenu(m, st, threadID)
 		})
 		el.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
