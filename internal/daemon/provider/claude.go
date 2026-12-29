@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -511,6 +512,7 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 						u := claudeUsageFailed()
 						if frame.Response.Subtype != "error" && json.Unmarshal(trimmed, &body) == nil {
 							u = parseClaudeUsageResponse(body.Response.Response)
+							u.AccountKey = a.loginAccountKey(nil)
 						}
 						a.rateLimits.apply(u)
 						return
@@ -2096,6 +2098,7 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 		s.adapter.rateLimited.Store(true)
 	}
 	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
+		u.AccountKey = s.accountKey()
 		s.adapter.rateLimits.apply(u)
 	}
 }
@@ -3760,7 +3763,9 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		if body == nil {
 			return claudeUsageFailed(), nil
 		}
-		return parseClaudeUsageResponse(body), nil
+		u := parseClaudeUsageResponse(body)
+		u.AccountKey = s.accountKey()
+		return u, nil
 	case <-ctx.Done():
 		drop()
 		return RateLimitUpdate{}, ctx.Err()
@@ -3768,6 +3773,33 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		drop()
 		return RateLimitUpdate{}, ErrSessionClosed
 	}
+}
+
+// loginAccountKey identifies the account the CLI is signed in to. It is
+// unknown when the environment supplies other credentials.
+func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
+	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		if strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, sessionEnv)) != "" {
+			return ""
+		}
+	}
+	path, _ := claudeConfigPaths(func(key string) string { return lookupEnvLayer(key, a.cfg.Env, sessionEnv) })
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return accountpool.ClaudeLoginKey(raw)
+}
+
+// accountKey identifies the account that answers this session's turns.
+func (s *claudeSession) accountKey() string {
+	if s.req.Env[accountpool.ParentURLEnv] == "" {
+		return s.adapter.loginAccountKey(s.req.Env)
+	}
+	s.stateMu.Lock()
+	id := s.providerSessionID
+	s.stateMu.Unlock()
+	return s.adapter.rateLimits.store().pooledAccount(ClaudeDriverID, id)
 }
 
 func (s *claudeSession) failControlWaiters() {

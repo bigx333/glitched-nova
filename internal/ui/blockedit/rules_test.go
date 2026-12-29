@@ -224,13 +224,14 @@ func TestArrowDownInsideDraftAddsNothing(t *testing.T) {
 }
 
 // Ctrl+Enter and Alt+Enter in code are neither code's keys nor the app's:
-// they leave the code as it is.
+// they leave the code as it is. Where Ctrl is the platform's Cmd, Ctrl+Enter
+// sends.
 func TestCtrlAltEnterInCodeDoNothing(t *testing.T) {
 	for _, m := range []ui.Modifiers{ui.Ctrl, ui.Alt, ui.Ctrl | ui.Shift} {
 		d, tt, sent := rulesFixture(t, "```go\n  x\n```")
 		tt.Key(m, ui.KeyEnter)
 		expect(t, d, "```go\n  x\n```")
-		if len(*sent) != 0 {
+		if (len(*sent) != 0) != (m == ui.Cmd) {
 			t.Fatalf("mods %v sent %q", m, *sent)
 		}
 	}
