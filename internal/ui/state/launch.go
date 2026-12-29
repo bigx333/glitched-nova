@@ -35,10 +35,11 @@ const (
 
 // StartLaunch asks the hub to set up a thread or Captain and opens its
 // placeholder at once. It returns the placeholder's ID, which LaunchedThread
-// maps to the thread once the hub has made it.
-func (s *AppState) StartLaunch(p protocol.LaunchStartParams) string {
+// maps to the thread once the hub has made it. The placeholder shows
+// attachments, those of the thread's first message.
+func (s *AppState) StartLaunch(p protocol.LaunchStartParams, attachments ...protocol.Attachment) string {
 	p.ID = s.NextPendingLaunchID()
-	pl := &PendingLaunch{request: &p, startedHere: true}
+	pl := &PendingLaunch{request: &p, startedHere: true, Attachments: attachments}
 	s.fillPendingLaunch(pl, protocol.NewLaunch(p, time.Now()))
 	s.StartPendingLaunch(pl)
 	s.deliverLaunch(pl)
@@ -305,13 +306,14 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 		s.ThreadErrors[pl.ID] = pl.Error
 	}
 	s.UpsertThread(th)
-	if prompt := strings.TrimSpace(pl.InitialPrompt); prompt != "" && len(s.ActiveMessages[pl.ID]) == 0 {
+	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(s.ActiveMessages[pl.ID]) == 0 {
 		s.ActiveMessages[pl.ID] = []protocol.Message{{
 			ID:            "msg-init-" + pl.ID,
 			ThreadID:      pl.ID,
 			Role:          protocol.RoleUser,
 			Status:        "complete",
 			Text:          prompt,
+			Attachments:   pl.Attachments,
 			ActiveVersion: 1,
 			VersionCount:  1,
 			CreatedAt:     pl.StartedAt,
