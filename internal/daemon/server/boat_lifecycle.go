@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
@@ -112,7 +113,20 @@ func updateBoatDetails(stored *protocol.SandboxInstance, live protocol.SandboxIn
 // A websocket may still look connected after Boat starts archiving. Confirm
 // the state before the first remote RPC, never replay a possibly delivered turn.
 func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
+	return s.prepareHost(ctx, hostID, true)
+}
+
+// prepareAwakeHost is prepareMessageHost for a machine that is awake. It wakes
+// none, and returns errMachineAsleep.
+func (s *Server) prepareAwakeHost(ctx context.Context, hostID string) error {
+	return s.prepareHost(ctx, hostID, false)
+}
+
+func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) error {
 	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err == nil && !wake && h.Enabled && hosts.NeedsWake(h) {
+		return errMachineAsleep
+	}
 	if err != nil || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat || !h.Enabled {
 		return err
 	}
@@ -125,6 +139,9 @@ func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, "Boat machine was deleted. This message was not sent.", false)
 	case sandbox.StateError:
 		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
+	}
+	if !wake && state != sandbox.StateRunning && state != "" {
+		return errMachineAsleep
 	}
 	// Connect serializes concurrent wake requests and verifies novad identity
 	// and readiness before any permission check or message is forwarded.
@@ -159,6 +176,9 @@ func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
 				case sandbox.StateError:
 					return protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat reported a machine error. Check Machines & sandboxes before retrying.", true)
 				case sandbox.StateStopping, sandbox.StateStopped, sandbox.StateStarting:
+					if !wake {
+						return errMachineAsleep
+					}
 					_, err = s.hosts.Connect(ctx, hostID)
 					return err
 				default:
