@@ -1786,6 +1786,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
+	s.textBlock.ended, s.thoughtBlock.ended = true, true
 	s.activePromptRPCID = rpcID
 	s.firstTurnSent = true
 	s.cost.next()
@@ -2806,6 +2807,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	}
 
 	itemSnap := *existing
+	midBlock := s.textBlock.id != "" && !s.textBlock.ended
 	s.stateMu.Unlock()
 
 	errText := strings.TrimSpace(p.Error)
@@ -2818,8 +2820,9 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	}
 
 	s.emit(AgentEvent{
-		Kind: EventToolCallUpdate,
-		Raw:  append(json.RawMessage(nil), rawLine...),
+		Kind:     EventToolCallUpdate,
+		Raw:      append(json.RawMessage(nil), rawLine...),
+		MidBlock: midBlock,
 		ToolCallUpdate: &ToolCallUpdateEvent{
 			ItemID:        callID,
 			ToolCallID:    callID,
