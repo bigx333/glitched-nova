@@ -252,7 +252,7 @@ func attachmentScenes() []mobileScene {
 	notes := DraftFile{Attachment: protocol.Attachment{ID: "att-notes", Filename: "release-notes-2026.pdf", MimeType: "application/pdf"}}
 	uploading, waiting, failed := photo("harbor.png"), photo("market.png"), photo("panorama.png")
 	uploading.Attachment.ID, waiting.Attachment.ID, waiting.thumb, failed.Attachment.ID = "", "", nil, ""
-	uploading.Path, waiting.Path = "harbor.png", "market.png"
+	uploading.Path, waiting.Path, failed.Path = "harbor.png", "market.png", "panorama.png"
 	failed.Err = "it is larger than 16 MB"
 	var out []mobileScene
 	for _, w := range []float32{320, galWidth} {
