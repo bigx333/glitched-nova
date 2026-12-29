@@ -355,8 +355,11 @@ func (s *Server) keptMessages(ctx context.Context, p protocol.MessageListParams)
 	if !ok {
 		return protocol.MessageListResult{Messages: []protocol.Message{}, Cached: true}, nil
 	}
-	// Nothing is left that could take an answer or a click.
-	res.Requests, res.ReplyActions = nil, nil
+	for i := range res.Requests { // Nothing is left that could take an answer.
+		if res.Requests[i].Status == protocol.RequestStatusPending {
+			res.Requests[i].Status = protocol.RequestStatusCanceled
+		}
+	}
 	for i := range res.Messages {
 		if res.Messages[i].Status == "streaming" {
 			res.Messages[i].Status = "aborted"

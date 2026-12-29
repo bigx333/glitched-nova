@@ -118,6 +118,18 @@ func TestThreadsOfADeletedMachineAreMarked(t *testing.T) {
 	if name := st.HostDisplayName("h"); name != "blue-box" {
 		t.Errorf("name = %q", name)
 	}
+	for _, id := range []string{"kept", "local"} {
+		st.ActiveReplyActions[id] = []protocol.ReplyAction{
+			{ID: "a", ThreadID: id, Label: "Try it", State: protocol.ReplyActionStateReady},
+			{ID: "b", ThreadID: id, Label: "Open it", State: protocol.ReplyActionStateStarted, StartedThreadID: "other"},
+		}
+	}
+	if got := st.UnattachedReplyActionsFor("kept"); len(got) != 1 || got[0].ID != "b" {
+		t.Errorf("buttons in a kept chat = %+v, want only the one that opens a thread", got)
+	}
+	if got := st.UnattachedReplyActionsFor("local"); len(got) != 2 {
+		t.Errorf("buttons in another chat = %+v", got)
+	}
 	if got := st.ThreadSandboxStatus("local"); got.Label != "" {
 		t.Errorf("local thread status = %+v", got)
 	}

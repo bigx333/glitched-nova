@@ -58,7 +58,7 @@ func (s *AppState) ReplyActionsForMessage(threadID, msgID string) []protocol.Rep
 	var out []protocol.ReplyAction
 	host := -1
 	for _, a := range s.ActiveReplyActions[threadID] {
-		if i := replyActionHost(msgs, a); i >= 0 && msgs[i].ID == msgID {
+		if i := replyActionHost(msgs, a); i >= 0 && msgs[i].ID == msgID && s.replyActionWorks(threadID, a) {
 			out, host = append(out, a), i
 		}
 	}
@@ -75,7 +75,7 @@ func (s *AppState) UnattachedReplyActionsFor(threadID string) []protocol.ReplyAc
 	msgs := s.ActiveMessages[threadID]
 	var out []protocol.ReplyAction
 	for _, a := range s.ActiveReplyActions[threadID] {
-		if replyActionHost(msgs, a) < 0 {
+		if replyActionHost(msgs, a) < 0 && s.replyActionWorks(threadID, a) {
 			out = append(out, a)
 		}
 	}
@@ -83,6 +83,17 @@ func (s *AppState) UnattachedReplyActionsFor(threadID string) []protocol.ReplyAc
 		return out
 	}
 	return withoutInline(out, msgs)
+}
+
+// replyActionWorks reports whether a button can still do something: on a deleted
+// machine, only one that opens the thread it has started.
+func (s *AppState) replyActionWorks(threadID string, a protocol.ReplyAction) bool {
+	th, ok := s.FindThread(threadID)
+	if !ok {
+		return true
+	}
+	_, gone := s.DeletedMachine(th.HostID)
+	return !gone || a.State == protocol.ReplyActionStateStarted && a.StartedThreadID != ""
 }
 
 // withoutInline drops the actions that the text of msgs places inline.
