@@ -473,8 +473,7 @@ func TestCardAnswer_DroppedSteerIsNextTurn(t *testing.T) {
 	r.start()
 	card := r.card(protocol.RequestKindClarify, false)
 	r.answer(card.ID)
-	r.waitState(card.ID, store.AnswerOwed)
-	r.release()
+	r.release() // The mock drops it only now.
 	if turns := r.waitTurns(2); turns[1] != cardAnswer {
 		t.Fatalf("next turn = %q", turns[1])
 	}
