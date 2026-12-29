@@ -96,7 +96,9 @@ type Shell struct {
 	MessagesFailures        map[string]int
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
-	ChatScroll              *ui.ScrollState
+	ChatScroll              *ui.ScrollState // the open chat's, one of chatScrolls
+	chatScrolls             map[string]*ui.ScrollState
+	chatKeys                map[string][]string // the rows each chat last showed
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -2069,7 +2071,20 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	}
 }
 
+// showChatScroll makes ChatScroll that of threadID, so that every chat keeps
+// its own place.
+func (s *Shell) showChatScroll(threadID string) {
+	if s.chatScrolls == nil {
+		s.chatScrolls = map[string]*ui.ScrollState{}
+	}
+	if s.chatScrolls[threadID] == nil {
+		s.chatScrolls[threadID] = ui.NewScrollState()
+	}
+	s.ChatScroll = s.chatScrolls[threadID]
+}
+
 func (s *Shell) openThread(st *state.AppState, threadID string) {
+	s.showChatScroll(threadID)
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
