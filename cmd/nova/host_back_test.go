@@ -111,7 +111,11 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 			streamDone := make(chan struct{})
 			go func() { defer close(streamDone); _ = backend.RunEventStream(streamCtx, st, st.Sound) }()
 			t.Cleanup(func() { stopStream(); <-streamDone })
-			queue.Drain()
+			// The start of the app's own stream has open chats reload too.
+			for st.EventStreamSeq == 0 && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
+				queue.Drain()
+			}
 
 			var tt *ui.Tester
 			if tc.phone {
@@ -139,10 +143,6 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 			}
 			eventually("first reply", func() bool { return tt.HasText("First reply") })
 			if tc.heard {
-				if _, err := onVM.TagCreate(ctx, protocol.TagCreateParams{Name: "seen"}); err != nil {
-					t.Fatal(err)
-				}
-				// Anything the app shows of the host's events will do.
 				if _, err := onVM.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: new("Renamed")}); err != nil {
 					t.Fatal(err)
 				}
