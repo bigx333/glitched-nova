@@ -1018,6 +1018,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 			theme.Icon("chevron.left", IconNav, style.Palette.Text)
 		}).OnClick(goBack)
 	}, func() {
+		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads, state.DomainData)
@@ -1100,6 +1101,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		})
 	}, func() {
 		ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
+			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
 		})

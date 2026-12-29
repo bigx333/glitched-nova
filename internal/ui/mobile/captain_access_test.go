@@ -1,0 +1,54 @@
+package mobile
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// The header of a Captain's chat shows and changes its access, both in a chat
+// opened from a list and on the Chat tab.
+func TestPhoneCaptainAccess(t *testing.T) {
+	const autoEdit = "Approve for me, Edit files automatically; ask before shell commands"
+	for _, onTab := range []bool{false, true} {
+		hub, st, sh, tt := settingsPhone(t)
+		if _, ok := tt.Find("Captain access: Ask for approval"); ok {
+			t.Fatal("a plain chat has the button of a Captain")
+		}
+		st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", PermissionMode: protocol.PermissionFullAccess, Status: protocol.ThreadStatusIdle})
+		sh.openThread(st, "cap-1")
+		if onTab {
+			sh.ActiveThreadID, sh.ActiveTab = "", TabChat
+			sh.Sync()
+			sh.touch()
+		}
+		advanceFrames(tt, 600*time.Millisecond)
+		has := func() protocol.PermissionMode { th, _ := st.FindThread("cap-1"); return th.PermissionMode }
+
+		tapByLabel(t, tt, "Captain access: Full access")
+		advanceFrames(tt, 600*time.Millisecond)
+		tapByLabel(t, tt, autoEdit)
+		advanceFrames(tt, 600*time.Millisecond)
+		if has() != protocol.PermissionAutoEdit || hub.n != 1 {
+			t.Fatalf("on the Chat tab %v: access = %s after %d calls", onTab, has(), hub.n)
+		}
+
+		hub.refuse = func(int) bool { return true }
+		tapByLabel(t, tt, "Captain access: Approve for me")
+		advanceFrames(tt, 600*time.Millisecond)
+		tapByLabel(t, tt, "Full access, Run commands and edit files without asking")
+		advanceFrames(tt, 600*time.Millisecond)
+		if _, ok := tt.Find("Captain access: Approve for me"); !ok || has() != protocol.PermissionAutoEdit || hub.n != 2 {
+			t.Fatalf("on the Chat tab %v: after a refusal access = %s after %d calls", onTab, has(), hub.n)
+		}
+		if !slices.ContainsFunc(st.Toasts, func(n state.Toast) bool {
+			return n.Title == "The access was not changed" && strings.Contains(n.Body, "not here")
+		}) {
+			t.Errorf("no reason shown: %+v", st.Toasts)
+		}
+	}
+}

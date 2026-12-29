@@ -1599,7 +1599,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
-				if err := s.store.SetRemoteCaptainMode(ctx, p.ID, *p.PermissionMode); err != nil {
+				// Its machine has the change now, so record it even if the caller has gone.
+				if err := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.ID, *p.PermissionMode); err != nil {
 					return nil, err
 				}
 			}

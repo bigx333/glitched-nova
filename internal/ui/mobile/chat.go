@@ -2256,7 +2256,7 @@ func renderComposerChips(
 		}
 	}).OnClick(openModel)
 
-	// Access: strictly 3 levels; hidden for Captains, which keep what they were made with.
+	// Access: strictly 3 levels. A Captain's is in the header.
 	if !isCaptain {
 		accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
 		if perm != protocol.PermissionAutoEdit && perm != protocol.PermissionFullAccess {
@@ -2801,6 +2801,9 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 						}
 					}
 					_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
+					if th != nil && th.Kind == protocol.ThreadKindCaptain {
+						curPerm = st.CaptainAccess(th)
+					}
 
 					Group(func() {
 						for _, opt := range options {
@@ -2826,6 +2829,42 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					})
 				})
 			})
+		})
+	})
+}
+
+// renderCaptainAccessButton shows the access of the Captain whose chat is open,
+// and opens the sheet to change it.
+func renderCaptainAccessButton(st *state.AppState, s *Shell) {
+	ui.DynamicOn(func() protocol.PermissionMode {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		id := s.currentChatThreadID(st)
+		if th, ok := chatThread(st, id); ok && th.Kind == protocol.ThreadKindCaptain && !state.IsPendingLaunchID(id) {
+			return st.CaptainAccess(th)
+		}
+		return ""
+	}, func(mode protocol.PermissionMode) {
+		if mode == "" {
+			return
+		}
+		label, icon, _, _ := accessModeVisuals(ui.Untrack(theme.Current), mode)
+		if mode == protocol.PermissionPlan {
+			label = "Plan"
+		}
+		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
+			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color {
+				p := theme.Current()
+				if mode == protocol.PermissionFullAccess {
+					return p.Tone(theme.ToneDanger).Ink
+				}
+				return p.TextSecondary
+			}))
+		}).OnClick(func() {
+			mygo.Haptics.Selection()
+			s.AccessSheetOpen = true
+			s.accessSheetSig.Set(true)
+			s.touch()
 		})
 	})
 }

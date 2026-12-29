@@ -148,6 +148,21 @@ func galleryScenes() []galleryScene {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
 			g.st.OpenNewCaptainModal()
 		}},
+		{name: "captain-access", setup: func(g *gallery) {
+			g.st.OpenOrFocusThread("cap-release")
+			g.settle()
+			if err := g.tt.RightClick("Release Captain"); err != nil {
+				g.t.Fatal(err)
+			}
+			g.settle()
+			for _, s := range g.tt.Texts() {
+				if strings.HasPrefix(s, "Access: ") {
+					if err := g.tt.Hover(s); err != nil {
+						g.t.Fatal(err)
+					}
+				}
+			}
+		}},
 		{name: "chat-diffs-pane", setup: openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")},
 		{name: "chat-files-pane", setup: openThreadWithPane(galleryChatThread, state.PaneFiles, "Files")},
 		{name: "chat-overview-pane", setup: openThreadWithPane(galleryStreamThread, state.PaneOverview, "Overview")},
