@@ -175,3 +175,20 @@ func TestSandboxProviderSettingsStay(t *testing.T) {
 		t.Fatal("the organization is gone")
 	}
 }
+
+// The limit on crew VMs starts at 20 and changes with a click.
+func TestCrewVMLimitIsSaved(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	openSettings(st, "devices")
+	frames(tt)
+	if !tt.HasText("Crew VM limit") || st.Preferences.EffectiveCrewVMLimit() != 20 {
+		t.Fatalf("limit %d, texts %q", st.Preferences.EffectiveCrewVMLimit(), tt.Texts())
+	}
+	if err := tt.Click("40"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.Preferences.CrewVMLimit != 40 {
+		t.Fatalf("limit = %d after a click on 40", st.Preferences.CrewVMLimit)
+	}
+}
