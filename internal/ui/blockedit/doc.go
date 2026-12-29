@@ -56,6 +56,8 @@ type Doc struct {
 	// block from its start, -1 else: the edit the editor makes of it next
 	// leaves prose there (unwrapCleared).
 	cleared int
+	// closerScans counts the lines parse read looking for a closing fence.
+	closerScans int
 	// composing says an input method composes in the editor (noteSpans).
 	composing bool
 }
@@ -208,6 +210,7 @@ func (d *Doc) parse(markdown string) (richtext.Text, []string) {
 		fence, lang, ok := parseOpeningFence(lines[j])
 		if ok && !(unclosed[fence[0]] > 0 && len(fence) >= unclosed[fence[0]]) {
 			for k := j + 1; k < len(lines); k++ {
+				d.closerScans++
 				if isClosingFence(lines[k], fence) {
 					end = k
 					break

@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/protocol"
 )
 
@@ -295,7 +296,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			base := firstNonEmpty(
 				expandHomePath(p.BaseDir, homePath),
 				expandHomePath(prefs.CloneFolder, homePath),
-				filepath.Join(s.cfg.DataDir, "clones"),
+				filepath.Join(s.cfg.DataDir, workspace.ClonesDirName),
 			)
 			trimmed := strings.TrimRight(remoteURL, "/")
 			if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
