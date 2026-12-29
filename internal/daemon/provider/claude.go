@@ -1143,6 +1143,7 @@ type claudeSession struct {
 	granted     bool   // The user allowed something that only the CLI knows.
 	grantedMode string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
+	openBlock         atomic.Value // The ID (string) of the agent's own block of text that streams.
 	blockSeq          int
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
@@ -1223,6 +1224,16 @@ func (s *claudeSession) emit(ev AgentEvent) {
 	if ev.RunID == "" {
 		ev.RunID = s.req.RunID
 	}
+	if open, _ := s.openBlock.Load().(string); open != "" {
+		switch ev.Kind {
+		case EventTextDelta:
+			ev.MidBlock = ev.TextDelta.BlockID != open
+		case EventReasoningDelta:
+			ev.MidBlock = ev.ReasoningDelta.BlockID != open
+		case EventToolCallUpdate:
+			ev.MidBlock = true
+		}
+	}
 
 	s.emitMu.RLock()
 	defer s.emitMu.RUnlock()
@@ -1294,6 +1305,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeMessageID = msgID
 	s.turnActive = true
 	s.blocks = make(map[int]*claudeBlockState)
+	s.openBlock.Store("")
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
 	s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
@@ -2292,6 +2304,9 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 
 	switch ev.Type {
 	case "message_start":
+		if !subagent {
+			s.openBlock.Store("") // An interrupted block never stops.
+		}
 		if ev.Message.ID != "" {
 			s.stateMu.Lock()
 			s.activeMessageID = ev.Message.ID
@@ -2313,6 +2328,9 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		blk.ID = s.nextBlockIDLocked()
 		s.blocks[block] = blk
 		s.stateMu.Unlock()
+		if !subagent && (blk.BlockType == "text" || blk.BlockType == "thinking") {
+			s.openBlock.Store(blk.ID)
+		}
 		if blk.BlockType == "tool_use" {
 			itemID := blk.ToolID
 			if itemID == "" {
@@ -2413,6 +2431,9 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		blk := s.blocks[block]
 		delete(s.blocks, block)
 		s.stateMu.Unlock()
+		if !subagent {
+			s.openBlock.Store("")
+		}
 		if blk != nil && blk.BlockType == "tool_use" && blk.ToolID != "" {
 			rawInput := blk.InputBuf.String()
 			var parsed map[string]any

@@ -65,7 +65,14 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 	} {
 		s.handleLine([]byte(line))
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three.", "Four."}, []string{"Hm."})
+	evs := drainEvents(s.events)
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three.", "Four."}, []string{"Hm."})
+	// Only the subagent's call came in the middle of the agent's text.
+	for _, ev := range evs {
+		if sub := ev.ToolCallUpdate != nil; ev.MidBlock != sub {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
 }
 
 func TestCodexNamesTextBlocks(t *testing.T) {
