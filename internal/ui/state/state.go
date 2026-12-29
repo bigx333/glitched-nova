@@ -339,7 +339,7 @@ type AppState struct {
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread
-	boatWaking      map[string]bool                     // Boat host IDs with an in-flight manual wake/connect
+	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
