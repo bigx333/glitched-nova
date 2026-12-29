@@ -1098,89 +1098,15 @@ func queuedPreview(qm protocol.QueuedMessage) string {
 }
 
 func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedMessage) {
-	if st == nil {
-		return
+	if st != nil {
+		st.SendQueuedNow(threadID, qm)
 	}
-	st.QueuedMessages[threadID] = slices.DeleteFunc(st.QueuedMessages[threadID], func(x protocol.QueuedMessage) bool {
-		return x.ID == qm.ID
-	})
-	// Append steered message optimistically to timeline.
-	now := time.Now()
-	st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
-		ID:          "msg-steer-" + qm.ID,
-		ThreadID:    threadID,
-		Role:        protocol.RoleUser,
-		Status:      "complete",
-		Text:        qm.Text,
-		Attachments: slices.Clone(qm.Attachments),
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	})
-	st.Touch(state.DomainMessages)
-	epoch := st.HubEpoch()
-	backend := st.Backend
-	var queue protocol.MessageQueueListResult
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
-			ThreadID: threadID,
-			ItemID:   qm.ID,
-		}, nil)
-		// QueueSendNow may have removed the item before dispatch failed.
-		if err != nil {
-			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
-		}
-		return err
-	}, func(err error) {
-		if err == nil || epoch != st.HubEpoch() {
-			return
-		}
-		st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == "msg-steer-"+qm.ID })
-		same := func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }
-		if i := slices.IndexFunc(queue.Items, same); i >= 0 && !slices.ContainsFunc(st.QueuedMessages[threadID], same) {
-			st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], queue.Items[i])
-		}
-		st.Touch(state.DomainMessages, state.DomainData)
-		st.PushToast(state.ToastError, "Could not send queued message", err.Error())
-	})
 }
 
 func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
-	if st == nil {
-		return
+	if st != nil {
+		st.CancelQueued(threadID, itemID)
 	}
-	queue := st.QueuedMessages[threadID]
-	at := slices.IndexFunc(queue, func(x protocol.QueuedMessage) bool { return x.ID == itemID })
-	if at < 0 {
-		return
-	}
-	item := queue[at]
-	st.QueuedMessages[threadID] = slices.Delete(slices.Clone(queue), at, at+1)
-	st.Touch(state.DomainMessages)
-	epoch, backend := st.HubEpoch(), st.Backend
-	var left protocol.MessageQueueListResult
-	var listErr error
-	runBackend(st, func(ctx context.Context) error {
-		err := backend.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{
-			ThreadID: threadID,
-			ItemID:   itemID,
-		}, nil)
-		if err != nil {
-			listErr = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &left)
-		}
-		return err
-	}, func(err error) {
-		if err == nil || epoch != st.HubEpoch() {
-			return
-		}
-		// The message still waits, unless the hub says it was sent already.
-		same := func(x protocol.QueuedMessage) bool { return x.ID == itemID }
-		now := st.QueuedMessages[threadID]
-		if (listErr != nil || slices.ContainsFunc(left.Items, same)) && !slices.ContainsFunc(now, same) {
-			st.QueuedMessages[threadID] = slices.Insert(slices.Clone(now), min(at, len(now)), item)
-		}
-		st.Touch(state.DomainMessages, state.DomainData)
-		st.PushToast(state.ToastError, "Could not cancel the queued message", err.Error())
-	})
 }
 
 // takeBackMode returns to the access a thread had when the hub didn't take
