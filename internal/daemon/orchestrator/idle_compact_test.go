@@ -467,6 +467,68 @@ func TestCompactLoopSilentExecutionToggleAndPreemption(t *testing.T) {
 	close(ad.compactBlock)
 }
 
+// While a message is being sent, no other compaction may begin after the one
+// that was called off for it: it would find the thread still idle, and close
+// the session of the message.
+func TestNoCompactionBeginsWhileAMessageIsSent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	st, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID, compactEnter: make(chan struct{}, 1), compactBlock: make(chan struct{})}
+	reg := provider.NewRegistry()
+	reg.Register(ad)
+	now := time.Date(2026, 11, 30, 12, 54, 10, 0, time.UTC)
+	eng, err := NewEngine(Config{Store: st, Registry: reg, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := seedCompletedClaudeThread(t, st, now.Add(-54*time.Minute-10*time.Second), now.Add(5*time.Minute+50*time.Second))
+	eng.SetIdleCompaction(true)
+	eng.StartEffectWorkers(ctx)
+	defer eng.Shutdown(context.Background())
+	select {
+	case <-ad.compactEnter:
+	case <-ctx.Done():
+		t.Fatal("no compaction began")
+	}
+
+	unlock := eng.threadLocks.Lock(th.ID)
+	eng.preemptIdleCompaction(th.ID) // as whoever sends a message does first
+	compactions := func() int {
+		ad.mu.Lock()
+		defer ad.mu.Unlock()
+		return len(ad.compactCalls)
+	}
+	waiting := func() bool {
+		eng.threadLocks.mu.Lock()
+		defer eng.threadLocks.mu.Unlock()
+		return eng.threadLocks.locks[th.ID].refs > 1
+	}
+	for !waiting() { // The thread is still idle, so the next one is due at once.
+		if compactions() > 1 {
+			t.Error("another compaction began while the message was being sent")
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("the next compaction neither began nor waits")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_, err = eng.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "urgent"}, nil)
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitThreadIdle(t, st, th.ID)
+	if n := compactions(); n != 1 {
+		t.Errorf("%d compactions, want only the one before the message", n)
+	}
+}
+
 // A thread whose provider started a turn of its own (armed follow-up, no run
 // yet) is busy: idle compaction must neither run nor evict its session.
 func TestIdleCompactionWaitsForProviderTurnStart(t *testing.T) {
