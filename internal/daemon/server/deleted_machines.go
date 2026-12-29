@@ -62,6 +62,12 @@ func (s *Server) storeSeenThreads(ctx context.Context, h protocol.Host) {
 	}
 }
 
+// knowsOtherThreads reports whether the hub has seen another thread on a host.
+func (s *Server) knowsOtherThreads(ctx context.Context, hostID, threadID string) bool {
+	stored, err := s.store.ListRemoteThreadReplicas(ctx, hostID)
+	return err != nil || slices.ContainsFunc(append(stored, s.remoteThreadsOf(hostID)...), func(th protocol.Thread) bool { return th.ID != threadID })
+}
+
 // remoteThreadsOf lists the threads of a host that this run of the hub has seen.
 func (s *Server) remoteThreadsOf(hostID string) []protocol.Thread {
 	s.remoteIndexMu.RLock()
@@ -125,7 +131,7 @@ func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) {
 	}
 	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil {
 		sb.State = sandbox.StateDeleted
-		if saved, err := s.store.UpsertSandbox(ctx, sb); err == nil {
+		if saved, err := s.saveSandbox(ctx, sb); err == nil {
 			s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, nil)
 		}
 	}

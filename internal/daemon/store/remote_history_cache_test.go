@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"path/filepath"
 	"testing"
 	"time"
@@ -113,8 +114,21 @@ func TestRemoteThreadHistoryCacheCRUDAndPagination(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Upsert late older page: %v", err)
 	}
+	// Two older pages can also end in the wrong order, after the latest page.
+	newer, older := m2, m2
+	newer.UpdatedAt, older.UpdatedAt = m2.CreatedAt.Add(2*time.Second), m2.CreatedAt.Add(time.Second)
+	older.Text = "stale"
+	for _, late := range []protocol.MessageListResult{
+		{Messages: []protocol.Message{newer}, HighSeq: 47},
+		{Messages: []protocol.Message{older}, TurnItems: []protocol.TurnItem{{ID: "stale", ThreadID: "th-remote"}}, HighSeq: 46},
+	} {
+		if err := st.UpsertRemoteThreadHistoryCache(ctx, "host-boat", protocol.MessageListParams{ThreadID: "th-remote", BeforeID: "m3", Limit: 2}, late); err != nil {
+			t.Fatalf("Upsert older page: %v", err)
+		}
+	}
 	gotAll, ok, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th-remote", Limit: 10})
-	if err != nil || !ok || len(gotAll.Messages) != 4 || gotAll.Messages[3].Text != "fourth-edited" || gotAll.Messages[2].Text != m3.Text {
+	if err != nil || !ok || len(gotAll.Messages) != 4 || gotAll.Messages[3].Text != "fourth-edited" || gotAll.Messages[2].Text != m3.Text || gotAll.Messages[1].Text != m2.Text ||
+		slices.ContainsFunc(gotAll.TurnItems, func(it protocol.TurnItem) bool { return it.ID == "stale" }) {
 		t.Fatalf("expected all 4 messages preserved with edit, got (%+v, %v, %v)", gotAll.Messages, ok, err)
 	}
 

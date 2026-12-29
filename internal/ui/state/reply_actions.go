@@ -113,10 +113,11 @@ func withoutInline(actions []protocol.ReplyAction, msgs []protocol.Message) []pr
 	return slices.DeleteFunc(actions, func(a protocol.ReplyAction) bool { return inline[a.ID] })
 }
 
-// ReplyAction returns the latest cached snapshot of actionID in threadID.
+// ReplyAction returns the latest cached snapshot of actionID in threadID, if
+// it can still do something.
 func (s *AppState) ReplyAction(threadID, actionID string) (protocol.ReplyAction, bool) {
 	i := slices.IndexFunc(s.ActiveReplyActions[threadID], func(a protocol.ReplyAction) bool { return a.ID == actionID })
-	if i < 0 {
+	if i < 0 || !s.replyActionWorks(threadID, s.ActiveReplyActions[threadID][i]) {
 		return protocol.ReplyAction{}, false
 	}
 	return s.ActiveReplyActions[threadID][i], true

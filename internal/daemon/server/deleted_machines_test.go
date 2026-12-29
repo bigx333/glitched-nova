@@ -621,3 +621,53 @@ func TestCopyReportsPagesItCouldNotStore(t *testing.T) {
 	}
 	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "kept changing", "lost")
 }
+
+// A chat that starts on a new sandbox while the hub cleans up after its first
+// Captain is not part of the failed setup.
+func TestCleanupLeavesASandboxWithANewChat(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	// The hub knows of it, but the list that it got from the sandbox is older.
+	th := protocol.Thread{ID: "new-chat", Title: "New"}
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.CleanUpAfterFailedCaptain(h.hostID, "captain")
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		t.Fatalf("the sandbox was deleted %d times", n)
+	}
+	if left, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(left) != 1 {
+		t.Errorf("threads of the sandbox = %+v, %v", left, err)
+	}
+
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(h.ctx, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.CleanUpAfterFailedCaptain(h.hostID, "captain")
+	if n := h.adapter.deleteCalls.Load(); n != 1 {
+		t.Errorf("an empty sandbox was deleted %d times, want 1", n)
+	}
+}
+
+func TestDeleteErrorOutlivesStateChanges(t *testing.T) {
+	t.Parallel()
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(providerID), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, providerID, false)
+			h.adapter.failDelete.Store(true)
+			if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err == nil {
+				t.Fatal("the delete did not fail")
+			}
+			// It goes to sleep on its own, and the hub hears of it.
+			if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+				t.Fatal(err)
+			}
+			res, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true})
+			if err != nil || len(res.Sandboxes) != 1 || res.Sandboxes[0].State != sandbox.StateStopped {
+				t.Fatalf("sandbox.list = %+v, %v", res, err)
+			}
+			wantListed(t, h.cli, h.adapter, h.sbID)
+		})
+	}
+}

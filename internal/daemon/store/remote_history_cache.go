@@ -261,8 +261,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 					text = excluded.text,
 					created_at = excluded.created_at,
 					updated_at = excluded.updated_at,
-					payload_json = excluded.payload_json`,
-			Args: []any{threadID, m.ID, hostID, string(m.Role), m.Text, createdAt, updatedAt, string(payload)},
+					payload_json = excluded.payload_json
+				WHERE ? = '' OR excluded.updated_at >= remote_messages_replica.updated_at`,
+			Args: []any{threadID, m.ID, hostID, string(m.Role), m.Text, createdAt, updatedAt, string(payload), p.BeforeID},
 		})
 	}
 
@@ -278,8 +279,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		Args: []any{threadID, threadID, maxReplicatedRemoteMessages},
 	})
 
-	// Turn items: ListMessages always returns the complete shown turn-item list for the thread.
-	if p.BeforeID == "" || len(res.TurnItems) > 0 {
+	// Turn items: ListMessages always returns the complete shown turn-item list
+	// for the thread. Only the latest page, whose age is known, may replace it.
+	if p.BeforeID == "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`,
 			Args: []any{threadID},

@@ -47,3 +47,9 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 	_, fresh := s.freshSandboxes.Load(hostID)
 	return fresh
 }
+
+// CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new
+// sandbox could not start.
+func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
+	s.maybeTeardownEmptyEphemeralSandbox(hostID, captainID)
+}

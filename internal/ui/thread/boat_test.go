@@ -299,6 +299,10 @@ func TestChatOnDeletedMachineIsMarkedAndReadable(t *testing.T) {
 	st.UpsertThread(protocol.Thread{ID: "chat", Title: "Build", HostID: "gone", Status: protocol.ThreadStatusIdle})
 	st.ApplyMessageList("chat", protocol.MessageListResult{Messages: []protocol.Message{
 		{ID: "m1", ThreadID: "chat", Role: protocol.RoleUser, Text: "Remember this"},
+		{ID: "m2", ThreadID: "chat", Role: protocol.RoleAssistant, Status: "complete", Text: "[Try it](action:a) or [Open it](action:b)"},
+	}, ReplyActions: []protocol.ReplyAction{
+		{ID: "a", ThreadID: "chat", MessageID: "m2", Label: "Try it", State: protocol.ReplyActionStateReady},
+		{ID: "b", ThreadID: "chat", MessageID: "m2", Label: "Open it", State: protocol.ReplyActionStateStarted, StartedThreadID: "other"},
 	}})
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: "chat"})
 	mgr := panes.NewManager()
@@ -310,6 +314,9 @@ func TestChatOnDeletedMachineIsMarkedAndReadable(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Machine deleted") || !tt.HasText("Remember this") {
 		t.Errorf("texts = %q", tt.Texts())
+	}
+	if countButtons(tt, "Try it") != 0 || countButtons(tt, "Open it") != 1 {
+		t.Errorf("only the button that opens a thread still works; texts = %q", tt.Texts())
 	}
 	for _, offer := range []string{"Wake", "Wake machine", "Connect", "Reconnect"} {
 		if tt.HasText(offer) {

@@ -263,6 +263,17 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	return nil
 }
 
+const deleteFailedPrefix = "Could not delete this sandbox: "
+
+// saveSandbox stores a sandbox. The error of a failed delete stays, whatever
+// the sandbox does since, until the sandbox is gone.
+func (s *Server) saveSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
+	if prev, err := s.store.GetSandbox(ctx, sb.ID); err == nil && sb.State != sandbox.StateDeleted && strings.HasPrefix(prev.LastError, deleteFailedPrefix) {
+		sb.LastError = prev.LastError
+	}
+	return s.store.UpsertSandbox(ctx, sb)
+}
+
 // noteDeleteFailed lists a sandbox that could not be deleted with the error, so
 // that the user sees that it still runs and can try again.
 func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause error) {
@@ -274,7 +285,7 @@ func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause er
 			Size:  h.Sandbox.Size, Image: h.Sandbox.Image,
 		}
 	}
-	sb.LastError = "Could not delete this sandbox: " + cause.Error()
+	sb.LastError = deleteFailedPrefix + cause.Error()
 	saved, err := s.store.UpsertSandbox(ctx, sb)
 	if err != nil {
 		slog.Error("record a failed sandbox delete", "sandbox", sb.ID, "err", err)

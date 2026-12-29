@@ -516,14 +516,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						if inst.Name == "" {
 							inst.Name = prev.Name
 						}
-						if inst.LastError == "" && inst.State == prev.State {
-							inst.LastError = prev.LastError
-						}
 					}
 					if inst.HostID == "" {
 						inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
 					}
-					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
+					if saved, uerr := s.saveSandbox(ctx, inst); uerr == nil {
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
 					}
 				}
@@ -600,7 +597,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					sb.WSURL = ep.WSURL
 				}
 			}
-			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			savedSB, uerr := s.saveSandbox(persistCtx, sb)
 			if uerr != nil {
 				return sb, nil, uerr
 			}
@@ -775,7 +772,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					sb.WSURL = ep.WSURL
 				}
 			}
-			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			savedSB, uerr := s.saveSandbox(persistCtx, sb)
 			if uerr != nil {
 				return sb, uerr
 			}
@@ -934,7 +931,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.State = sandbox.StateStopped
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := s.saveSandbox(ctx, inst)
 		if err != nil {
 			return nil, err
 		}
@@ -1079,7 +1076,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := s.saveSandbox(ctx, inst)
 		if err != nil {
 			return nil, err
 		}
@@ -1828,7 +1825,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if ep.WSURL != "" {
 		inst.WSURL = ep.WSURL
 	}
-	if _, err := s.store.UpsertSandbox(ctx, inst); err != nil {
+	if _, err := s.saveSandbox(ctx, inst); err != nil {
 		return protocol.Host{}, err
 	}
 
@@ -2036,9 +2033,14 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	if err != nil || !isEphemeralSandboxHost(host) {
 		return
 	}
+	// The sandbox is asked once, right before the delete. What the hub has heard
+	// of since then counts too.
 	left, err := s.remainingThreadsOnHost(ctx, hostID, deletedThreadID)
-	if _, fresh := s.freshSandboxes.Load(hostID); err == nil && left == 0 && fresh {
-		_ = s.destroyFailedSetup(ctx, host) // Listed with the error.
+	if _, fresh := s.freshSandboxes.Load(hostID); err != nil || left > 0 || !fresh || s.knowsOtherThreads(ctx, hostID, deletedThreadID) {
+		return
+	}
+	if err := s.destroySandbox(ctx, host, nil); err != nil { // Listed with the error.
+		slog.Warn("delete a sandbox whose Captain did not start", "sandbox", host.Sandbox.SandboxID, "err", err)
 	}
 }
 
@@ -2167,7 +2169,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 			inst.State = sandbox.StateStopped
 		}
 
-		savedSB, err = s.store.UpsertSandbox(stopCtx, inst)
+		savedSB, err = s.saveSandbox(stopCtx, inst)
 		if err != nil {
 			return err
 		}
