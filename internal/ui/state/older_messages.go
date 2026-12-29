@@ -39,7 +39,7 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 		switch {
 		case s.HubEpoch() != epoch || len(now) == 0 || now[0].ID != params.BeforeID:
 			done(nil, nil) // The chat has caught up, and no longer goes back that far.
-		case page.Cached && !copyOnly() && (params.CacheOnly || s.ThreadStreamSeq(threadID) != stream):
+		case !copyOnly() && (params.CacheOnly || page.Cached && s.ThreadStreamSeq(threadID) != stream):
 			done(nil, nil) // The machine is back meanwhile, and has all of the chat.
 		case err != nil:
 			done(nil, err)
