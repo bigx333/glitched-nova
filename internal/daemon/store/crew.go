@@ -220,8 +220,8 @@ func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]Cre
 // crew thread can be started and steered with it while that sandbox sleeps.
 type RemoteCaptain struct {
 	HostID string
-	// PermissionMode is what the user last chose through the hub. The Captain's
-	// machine can't raise it.
+	// PermissionMode is what the user last chose through the hub, and empty before
+	// that. The Captain's machine can't change it.
 	PermissionMode protocol.PermissionMode
 	CaptainCard
 }
@@ -233,7 +233,7 @@ type CaptainCard struct {
 }
 
 // SaveRemoteCaptain stores what is new about a Captain, but not the permission
-// mode of one that is known. An empty one is a choice too: the hub's default.
+// mode of one that is known.
 func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	if c.Thread.ID == "" || c.HostID == "" {
 		return ErrInvalidInput

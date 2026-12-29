@@ -476,60 +476,87 @@ func TestCaptainOnAVMCantRaiseCrewByMessage(t *testing.T) {
 	wantRefusal(t, "a message with more rights than the crew thread", err, protocol.ErrCodeForbidden, "exceeds ceiling")
 }
 
-// Until the user chooses through the hub what a Captain may do, its crew get the
-// hub's default. Neither its VM nor a message changes that: the app sends along
-// what the VM says that the Captain has.
+// Until the user chooses through the hub what a Captain may do, its crew start
+// with "Approve for me", whatever the hub's default for other threads is. Neither
+// its VM nor a message changes that: the app sends along what the VM says that
+// the Captain has.
 func TestOnlyTheUserGivesACaptainRights(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
-	ctx := t.Context()
-	full := protocol.PermissionFullAccess
-	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
-	}
-	// As if it was promoted on its VM, or is from before the hub kept a record.
-	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
-	p := crewParams("Painter")
-	p.PermissionMode = full
-	refused := func(when string) {
-		t.Helper()
-		_, err := f.agent.CaptainCrewStart(ctx, p)
-		wantRefusal(t, when, err, protocol.ErrCodeForbidden, "no access of its own on record", "supervised", "home screen")
-	}
-	refused("on the VM's word")
-	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
-		t.Fatal(err)
-	}
-	refused("after a message")
-	if _, err := f.app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
-		t.Fatal(err)
-	}
-	refused("after a steering message")
-	// None asked for: they start with the default, and the Captain can say why.
-	text, failed := f.tool(t, "crew_spawn", map[string]any{"title": "Mate", "prompt": "Help"})
-	if failed || !strings.Contains(text, "no access of its own on record") {
-		t.Fatalf("crew_spawn = %v, %s", failed, text)
-	}
-	mateID := f.crewID(t, "Mate")
-	eventually(t, 20*time.Second, func() bool {
-		mate, err := f.agent.ThreadGet(ctx, mateID)
-		return err == nil && mate.HostID != "" && mate.PermissionMode == protocol.PermissionSupervised
-	}, "the mate never ran with the default")
-	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
-	}
-	p.ShareWith = mateID
-	if painter := f.start(t, p); painter.PermissionMode != full {
-		t.Errorf("after the user's choice crew may do %s", painter.PermissionMode)
-	}
-	text, failed = f.tool(t, "crew_spawn", map[string]any{"title": "Cook", "prompt": "Help", "share_with": mateID, "worktree": "scratch"})
-	if failed || strings.Contains(text, "on record") {
-		t.Errorf("after the user's choice crew_spawn = %v, %s", failed, text)
+	const why = "Nobody has chosen on the hub what this Captain may do"
+	for _, general := range []protocol.PermissionMode{protocol.PermissionSupervised, protocol.PermissionFullAccess} {
+		t.Run("general default "+string(general), func(t *testing.T) {
+			f := newVMCaptainFixture(t, 1)
+			ctx := t.Context()
+			if _, err := f.app.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"defaultPermissions":"` + string(general) + `"}`)}); err != nil {
+				t.Fatal(err)
+			}
+			full := protocol.PermissionFullAccess
+			if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+				t.Fatal(err)
+			}
+			// As if it was promoted on its VM, or is from before the hub kept a record.
+			if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+				t.Fatal(err)
+			}
+			f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
+			p := crewParams("Painter")
+			p.PermissionMode = full
+			refused := func(when string) {
+				t.Helper()
+				_, err := f.agent.CaptainCrewStart(ctx, p)
+				wantRefusal(t, when, err, protocol.ErrCodeForbidden, why, "Approve for me", "access picker")
+			}
+			refused("on the VM's word")
+			if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
+				t.Fatal(err)
+			}
+			refused("after a message")
+			if _, err := f.app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
+				t.Fatal(err)
+			}
+			refused("after a steering message")
+
+			// None asked for: they start with that, and the Captain can say why.
+			text, failed := f.tool(t, "crew_spawn", map[string]any{"title": "Mate", "prompt": "Help"})
+			if failed || !strings.Contains(text, why) {
+				t.Fatalf("crew_spawn = %v, %s", failed, text)
+			}
+			mateID := f.crewID(t, "Mate")
+			eventually(t, 20*time.Second, func() bool {
+				mate, err := f.agent.ThreadGet(ctx, mateID)
+				return err == nil && mate.HostID != "" && mate.PermissionMode == protocol.PermissionAutoEdit
+			}, "the mate never ran with \"Approve for me\"")
+			// The user can give it more, as the message says.
+			if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: mateID, PermissionMode: &full}); err != nil {
+				t.Fatal(err)
+			}
+			if mate, err := f.agent.ThreadGet(ctx, mateID); err != nil || mate.PermissionMode != full {
+				t.Errorf("after the user gave it more the mate = %+v, %v", mate, err)
+			}
+
+			if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+				t.Fatal(err)
+			}
+			p.ShareWith = mateID
+			if painter := f.start(t, p); painter.PermissionMode != full {
+				t.Errorf("after the user's choice crew may do %s", painter.PermissionMode)
+			}
+			text, failed = f.tool(t, "crew_spawn", map[string]any{"title": "Cook", "prompt": "Help", "share_with": mateID, "worktree": "scratch"})
+			if failed || strings.Contains(text, why) {
+				t.Errorf("after the user's choice crew_spawn = %v, %s", failed, text)
+			}
+			// Less than "Approve for me" is a choice as well.
+			low := protocol.PermissionSupervised
+			if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
+				t.Fatal(err)
+			}
+			p = crewParams("Guard")
+			p.ShareWith, p.PermissionMode = mateID, protocol.PermissionAutoEdit
+			_, err := f.agent.CaptainCrewStart(ctx, p)
+			wantRefusal(t, "more than the user chose", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+		})
 	}
 }
 
@@ -563,6 +590,16 @@ func TestVMCantRaiseANewCaptain(t *testing.T) {
 	if known, err := f.hub.Store().RemoteCaptain(ctx, spock.ID); err != nil || spock.PermissionMode != protocol.PermissionFullAccess || known.PermissionMode != protocol.PermissionSupervised {
 		t.Errorf("the VM says %q and the hub has %q, %v", spock.PermissionMode, known.PermissionMode, err)
 	}
+
+	// While the hub has no answer to such a request, a Captain there gets no more
+	// than was asked for.
+	if err := f.hub.Store().DeleteRemoteCaptain(ctx, spock.ID); err != nil {
+		t.Fatal(err)
+	}
+	p := crewParams("Early")
+	p.PermissionMode = protocol.PermissionAutoEdit
+	_, err = newAgentClient(t, f.vms[0], spock.ID).CaptainCrewStart(ctx, p)
+	wantRefusal(t, "more than was asked for the Captain", err, protocol.ErrCodeForbidden, "Ask for approval")
 
 	uhura, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: f.kirk.HostID, Kind: protocol.ThreadKindCaptain, Title: "Uhura", WorktreeMode: "scratch",
 		ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})

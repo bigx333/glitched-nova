@@ -287,8 +287,7 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 	if call.Captain == nil || call.Captain.Thread.ID != call.ThreadID || call.Captain.Thread.Kind != protocol.ThreadKindCaptain || call.Captain.Thread.Archived {
 		return "", held
 	}
-	// What its machine says that it may do is never recorded. Until the user has
-	// chosen through the hub, it has the hub's default.
+	// What its machine says that it may do is never recorded: see unchosenMode.
 	if isNew || call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
@@ -343,10 +342,10 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if call.Project == nil {
 			p.ProjectID = ""
 		}
-		most := s.effectivePermissionMode(ctx, captain)
 		note := ""
-		if _, err := enforceServerPermissionCeiling(most, cmp.Or(p.PermissionMode, call.Mode)); err != nil && isUnsetMode(captain.PermissionMode) {
-			note = fmt.Sprintf("The hub has no access of its own on record for this Captain, so its crew get at most the hub's default, %q. The user can change that default with the access picker on Nova's home screen.", most)
+		known, _ := s.store.RemoteCaptain(ctx, captainID)
+		if _, err := enforceServerPermissionCeiling(captain.PermissionMode, cmp.Or(p.PermissionMode, call.Mode)); err != nil && known.HostID != "" && isUnsetMode(known.PermissionMode) {
+			note = fmt.Sprintf("Nobody has chosen on the hub what this Captain may do, so its crew start with at most %s (%s). The user can give a crew thread more with the access picker in its chat. Crew of a new Captain made in the app get full access.", accessName(captain.PermissionMode), captain.PermissionMode)
 			if !isUnsetMode(p.PermissionMode) {
 				return nil, forbidden("%s", note)
 			}
@@ -433,6 +432,17 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	return nil, forbidden("%s isn't available to sandboxes", call.Method)
 }
 
+// accessName is what the app calls a permission mode.
+func accessName(mode protocol.PermissionMode) string {
+	switch mode {
+	case protocol.PermissionAutoEdit:
+		return "\"Approve for me\""
+	case protocol.PermissionPlan:
+		return "plan mode"
+	}
+	return "\"Ask for approval\""
+}
+
 func (s *Server) wakeCrewOf(ctx context.Context, threadID string, mayReach func(string) error) (func(), error) {
 	if err := mayReach(threadID); err != nil {
 		return nil, err
@@ -456,12 +466,38 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 		return th, err
 	}
 	c.Thread.HostID, c.Thread.PermissionMode = c.HostID, c.PermissionMode
+	if isUnsetMode(c.PermissionMode) {
+		c.Thread.PermissionMode = s.unchosenMode(c.HostID)
+	}
 	return c.Thread, nil
 }
 
+// unchosenMode is what a Captain on a sandbox has while nobody has chosen that
+// through the hub: "Approve for me". It is less if a Captain was asked for there
+// with less, as this may be that one, before its machine has answered.
+func (s *Server) unchosenMode(hostID string) protocol.PermissionMode {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	return lowerPermissionMode(protocol.PermissionAutoEdit, cmp.Or(s.askedCaptainModes[hostID], protocol.PermissionAutoEdit))
+}
+
+// askCaptainMode notes that a Captain with mode is about to be made on hostID.
+func (s *Server) askCaptainMode(ctx context.Context, hostID string, mode protocol.PermissionMode) {
+	if isUnsetMode(mode) {
+		mode = s.defaultPermissionMode(ctx)
+	}
+	s.remoteIndexMu.Lock()
+	defer s.remoteIndexMu.Unlock()
+	s.askedCaptainModes[hostID] = lowerPermissionMode(cmp.Or(s.askedCaptainModes[hostID], mode), mode)
+}
+
 // keepCaptainMode stores the mode that was chosen through the hub for a thread on
-// another machine, if that is a Captain on a sandbox.
+// another machine, if that is a Captain on a sandbox. None is a choice too: the
+// hub's default.
 func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID string, mode protocol.PermissionMode) error {
+	if isUnsetMode(mode) {
+		mode = s.defaultPermissionMode(ctx)
+	}
 	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain && s.managesSandbox(ctx, hostID) {
 		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode, CaptainCard: store.CaptainCard{Thread: th}}); err != nil {
 			return err

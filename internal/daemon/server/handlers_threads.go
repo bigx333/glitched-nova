@@ -1351,6 +1351,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				firstMessage, rp.AttachmentIDs = rp.AttachmentIDs, nil
 			}
 			var remote protocol.Thread
+			if p.Kind == protocol.ThreadKindCaptain {
+				s.askCaptainMode(ctx, targetHost, p.PermissionMode)
+			}
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote); err != nil {
 				return nil, err
 			}
@@ -2923,6 +2926,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			rp := p
 			rp.HostID = ""
 			var remote protocol.Thread
+			s.askCaptainMode(ctx, targetHost, p.PermissionMode)
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote); err != nil {
 				return nil, err
 			}
