@@ -105,3 +105,31 @@ func TestUpdatesDontPutACaptainOnRecord(t *testing.T) {
 		t.Errorf("the update brought it back: %v", err)
 	}
 }
+
+// A thread that the hub made somewhere stays one, until another machine has it.
+func TestCrewLinksRememberWhoMadeTheThread(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, step := range []struct {
+		name string
+		link CrewLink
+		want bool
+	}{
+		{"made by the hub", CrewLink{HostID: "vm", CaptainID: "thr_kirk", ByHub: true}, true},
+		{"moved to another Captain", CrewLink{HostID: "vm", CaptainID: "thr_spock"}, true},
+		{"claimed by another machine", CrewLink{HostID: "other", CaptainID: "thr_spock"}, false},
+		{"and back", CrewLink{HostID: "vm", CaptainID: "thr_spock"}, false},
+	} {
+		step.link.ThreadID = "thr_painter"
+		if err := s.SaveCrewLink(ctx, step.link); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := s.CrewLink(ctx, "thr_painter"); err != nil || l.ByHub != step.want || l.HostID != step.link.HostID {
+			t.Errorf("%s: %+v, %v", step.name, l, err)
+		}
+	}
+}
