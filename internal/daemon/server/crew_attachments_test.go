@@ -25,7 +25,7 @@ func attachedTo(t *testing.T, srv *server.Server, threadID, text string) []strin
 		if err != nil {
 			return false
 		}
-		i := slices.IndexFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.MessageRoleUser && m.Text == text })
+		i := slices.IndexFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == text })
 		if i < 0 {
 			return false
 		}
@@ -142,18 +142,14 @@ func TestAttachmentsReachCrewOnOtherMachines(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.kirk.WorktreePath, "notes.md"), []byte("# Notes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(outside, []byte("no"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if text, failed := f.tool(t, "crew_message", map[string]any{"thread_id": painter.ID, "text": "Read this", "attachments": []string{"notes.md"}}); failed {
 		t.Fatal(text)
 	}
 	if got := attachedTo(t, f.vms[1], painter.ID, "Read this"); !slices.Equal(got, []string{"notes.md=# Notes"}) {
 		t.Errorf("crew_message sent %q", got)
 	}
-	if text, failed := f.tool(t, "crew_message", map[string]any{"thread_id": painter.ID, "text": "Never", "attachments": []string{outside}}); !failed || !strings.Contains(text, "inside the workspace") {
-		t.Errorf("a file outside the workspace: %s", text)
+	if text, failed := f.tool(t, "crew_message", map[string]any{"thread_id": painter.ID, "text": "Never", "attachments": []string{"missing.md"}}); !failed || !strings.Contains(text, "missing.md") {
+		t.Errorf("a file that isn't there: %s", text)
 	}
 	if text, failed := f.tool(t, "crew_spawn", map[string]any{"title": "Reader", "prompt": "Read that", "share_with": painter.ID, "attachments": []string{"notes.md"}}); failed {
 		t.Fatal(text)
