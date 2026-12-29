@@ -89,8 +89,9 @@ type Shell struct {
 	CacheMessagesLoaded     map[string]bool
 	HubCacheChecked         map[string]bool
 	HubCacheLoading         map[string]bool
-	eventStreamSeq          uint64 // st.EventStreamSeq that MessagesLoaded belongs to
-	MessagesLoading         map[string]bool
+	eventStreamSeq          uint64            // st.EventStreamSeq that MessagesLoaded belongs to
+	MessagesLoading         map[string]uint64 // the number of the load whose result counts
+	messageLoads            uint64
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
 	PromptSuggestionLoaded  map[string]bool
@@ -291,7 +292,7 @@ func NewShell() *Shell {
 		CacheMessagesLoaded:     make(map[string]bool),
 		HubCacheChecked:         make(map[string]bool),
 		HubCacheLoading:         make(map[string]bool),
-		MessagesLoading:         make(map[string]bool),
+		MessagesLoading:         make(map[string]uint64),
 		MessagesRetryAfter:      make(map[string]time.Time),
 		MessagesFailures:        make(map[string]int),
 		PromptSuggestionLoaded:  make(map[string]bool),
@@ -343,7 +344,7 @@ func (s *Shell) ensureMaps() {
 		s.HubCacheLoading = make(map[string]bool)
 	}
 	if s.MessagesLoading == nil {
-		s.MessagesLoading = make(map[string]bool)
+		s.MessagesLoading = make(map[string]uint64)
 	}
 	if s.MessagesRetryAfter == nil {
 		s.MessagesRetryAfter = make(map[string]time.Time)
@@ -918,6 +919,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		}
 		s.eventStreamSeq = cur
 		s.MessagesLoaded = make(map[string]bool)
+		s.MessagesLoading = make(map[string]uint64)
 		s.HubCacheChecked = make(map[string]bool)
 		s.MessagesFailures = make(map[string]int)
 		s.MessagesRetryAfter = make(map[string]time.Time)
