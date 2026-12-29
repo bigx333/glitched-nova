@@ -130,6 +130,17 @@ func TestPhoneAsksAgainAfterADecline(t *testing.T) {
 	}
 }
 
+func TestPhoneTakesAFastFirstAnswer(t *testing.T) {
+	tt, st, _, _ := deletingPhone(t, 390, 844)
+	confirmed := 0
+	st.Confirm("Really?", "", "Do It", func() { confirmed++ })
+	advanceFrames(tt, 100*time.Millisecond)
+	tapByLabel(t, tt, "Do It")
+	if confirmed != 1 {
+		t.Fatalf("confirmed %d times", confirmed)
+	}
+}
+
 // The sandbox can go offline after the first question. Taps meant for that one
 // must not answer the second, however fast the hub is.
 func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {

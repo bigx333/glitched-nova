@@ -19,7 +19,9 @@ func renderConfirmSheet(st *state.AppState) {
 	// asked stays while the sheet goes down.
 	asked := ui.NewSignal[*state.ModalState](nil)
 	height := ui.NewSignal[float32](0)
-	var guarded time.Time // the question takes no yes for confirmGuard from here
+	// ready is false while the question takes no yes yet.
+	ready := ui.NewSignal(true)
+	var yes time.Time // when the last question got its yes
 
 	Sheet(open, SheetSpec{
 		DetentsFunc: func() []float32 {
@@ -33,19 +35,14 @@ func renderConfirmSheet(st *state.AppState) {
 				return
 			}
 			// answer closes the question, unless it has been answered already.
-			// More taps on the last question must not say yes to this one,
-			// whose buttons are in the same place.
 			answer := func(then func()) {
 				if st.Modal != m {
-					return
-				}
-				if now := c.Now(); then != nil && now.Sub(guarded) < confirmGuard {
-					guarded = now
 					return
 				}
 				st.Modal = nil
 				st.Touch(state.DomainModal)
 				if then != nil {
+					yes = c.Now()
 					then()
 				}
 			}
@@ -67,12 +64,14 @@ func renderConfirmSheet(st *state.AppState) {
 				if m.Danger {
 					variant = ButtonDangerFilled
 				}
-				Button("mobile-confirm-ok", ButtonSpec{Variant: variant, Label: nonEmpty(m.ConfirmLabel, "Confirm")}).
-					Style(style.Width(style.Fill)).OnClick(func() { answer(m.OnConfirm) })
-				if m.AltLabel != "" {
-					Button("mobile-confirm-alt", ButtonSpec{Variant: ButtonTonal, Label: m.AltLabel}).
-						Style(style.Width(style.Fill)).OnClick(func() { answer(m.OnAlt) })
-				}
+				ui.DynamicOn(ready.Get, func(ready bool) {
+					Button("mobile-confirm-ok", ButtonSpec{Variant: variant, Label: nonEmpty(m.ConfirmLabel, "Confirm"), Disabled: !ready}).
+						Style(style.Width(style.Fill)).OnClick(func() { answer(m.OnConfirm) })
+					if m.AltLabel != "" {
+						Button("mobile-confirm-alt", ButtonSpec{Variant: ButtonTonal, Label: m.AltLabel, Disabled: !ready}).
+							Style(style.Width(style.Fill)).OnClick(func() { answer(m.OnAlt) })
+					}
+				})
 				Button("mobile-confirm-cancel", ButtonSpec{Variant: ButtonGhost, Label: nonEmpty(m.CancelLabel, "Cancel")}).
 					Style(style.Width(style.Fill)).OnClick(func() { answer(nil) })
 			})
@@ -89,21 +88,29 @@ func renderConfirmSheet(st *state.AppState) {
 			st.Touch(state.DomainModal)
 		}
 	})
+	stop := func() {}
+	ui.OnCleanup(func() { stop() })
 	ui.Watch(func() *state.ModalState {
 		_ = st.Track(state.DomainModal)
 		return st.Modal
 	}, func(m, _ *state.ModalState) {
 		if m != nil {
-			guarded = c.Now()
+			stop()
+			// More taps on the last question must not say yes to one that
+			// follows it, whose buttons are in the same place.
+			follows := c.Now().Sub(yes) < confirmGuard
+			ready.Set(!follows)
+			if follows {
+				stop = c.After(confirmGuard, func() { ready.Set(true) })
+			}
 			asked.Set(m)
 		}
 		open.Set(m != nil)
 	})
 }
 
-// confirmGuard is how long a new question takes no yes, counted again from
-// each tap it ignores.
-const confirmGuard = 500 * time.Millisecond
+// confirmGuard is how long a question that follows a yes takes none itself.
+const confirmGuard = time.Second
 
 // fadeMoreBelow fades the bottom edge of scroll while there is more below it,
 // so that text cut between two lines does not read as all there is.
