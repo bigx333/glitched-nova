@@ -112,11 +112,10 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 		if s.connectedVisualPeer(job.hostID) == nil {
 			return errVisualHostAway
 		}
-		if owner, known := s.knownThreadHost(ctx, th.ID); !known {
-			s.rememberRemoteThreadInfo(th, job.hostID)
-		} else if owner != job.hostID {
+		if owner, known := s.knownThreadHost(ctx, th.ID); known && owner != job.hostID {
 			continue
 		}
+		s.rememberRemoteThreadInfo(th, job.hostID)
 		listCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
 		list, err := peer.VisualList(listCtx, protocol.VisualListParams{ThreadID: th.ID})
 		cancel()
