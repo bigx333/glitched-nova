@@ -1216,7 +1216,7 @@ func resolveBinary(configured, defaultName string) (string, error) {
 }
 
 // ResolveTool locates the command-line tool name, also in the usual install
-// directories and the login shell's PATH, which an app started from the desktop
+// directories and the login shell's PATH, which a daemon started by a desktop app
 // does not inherit.
 func ResolveTool(name string) (string, error) { return resolveBinary("", name) }
 

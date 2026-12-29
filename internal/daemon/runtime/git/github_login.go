@@ -60,7 +60,7 @@ type githubUser struct {
 }
 
 // WithToolLookup finds gh with resolve when it is not on the process PATH, as
-// in an app started from the desktop. gh then runs with the PATH of path.
+// in a daemon that a desktop app started. gh then runs with the PATH of path.
 func WithToolLookup(resolve func(name string) (string, error), path func() string) PullsOption {
 	return func(c *PullsClient) { c.resolveTool, c.toolPath = resolve, path }
 }
@@ -84,7 +84,7 @@ func (c *PullsClient) findGH() (bin, path string, err error) {
 	return bin, path, nil
 }
 
-// GitHubLogin returns the github.com login of this computer: the one of gh, or
+// GitHubLogin returns the github.com login of this machine: the one of gh, or
 // GH_TOKEN or GITHUB_TOKEN. It asks gh each time, so a changed login counts at
 // once. Without a login the error is a *GitHubLoginError.
 func (c *PullsClient) GitHubLogin(ctx context.Context) (GitHubLogin, error) {
@@ -96,8 +96,8 @@ func (c *PullsClient) GitHubLogin(ctx context.Context) (GitHubLogin, error) {
 	if u.rejected {
 		return GitHubLogin{}, &GitHubLoginError{
 			State:   protocol.GitHubAccessRejected,
-			Message: "GitHub refused the login of " + thisComputer() + ": it has expired or was revoked.",
-			Fix:     `Run "gh auth login" in a terminal there to sign in again.`,
+			Message: "GitHub refused the login of " + hubMachine() + ": it has expired or was revoked.",
+			Fix:     `Run "gh auth login" in a terminal on ` + hubName() + ` to sign in again.`,
 		}
 	}
 	return GitHubLogin{Token: tok, Account: u.account, Name: u.name, Email: u.email}, nil
@@ -125,11 +125,19 @@ func GHConfigDir() string {
 	return filepath.Join(home, ".config", "gh")
 }
 
-func thisComputer() string {
+// hubName is the name of this machine, the hub. The app may run on another.
+func hubName() string {
 	if name, err := os.Hostname(); err == nil && name != "" {
 		return name
 	}
-	return "the computer that runs Nova"
+	return "the hub"
+}
+
+func hubMachine() string {
+	if name := hubName(); name != "the hub" {
+		return "the hub (" + name + ")"
+	}
+	return "the hub"
 }
 
 func (c *PullsClient) githubToken(ctx context.Context) (string, error) {
@@ -149,31 +157,31 @@ func (c *PullsClient) githubToken(ctx context.Context) (string, error) {
 	case errors.Is(err, ErrGHNotFound):
 		return "", &GitHubLoginError{
 			State:   protocol.GitHubAccessNoCLI,
-			Message: "GitHub CLI (gh) was not found on " + thisComputer() + ".",
-			Fix:     `Install it from https://cli.github.com, then run "gh auth login" in a terminal there. If it is installed already, quit and reopen Nova.`,
+			Message: "GitHub CLI (gh) was not found on " + hubMachine() + ".",
+			Fix:     `Install it from https://cli.github.com, then run "gh auth login" in a terminal on ` + hubName() + `. If it is installed already, restart Nova there.`,
 		}
 	case ctx.Err() != nil:
 		return "", &GitHubLoginError{
 			State:   protocol.GitHubAccessTimeout,
-			Message: "GitHub CLI (gh) did not answer on " + thisComputer() + ".",
-			Fix:     `Unlock the keychain and allow gh to use it if it asks, or run "gh auth token" in a terminal there to see what it waits for.`,
+			Message: "GitHub CLI (gh) did not answer on " + hubMachine() + ".",
+			Fix:     `Unlock the keychain and allow gh to use it if it asks, or run "gh auth token" in a terminal on ` + hubName() + ` to see what it waits for.`,
 		}
 	case err == nil, errors.Is(err, ErrGHNotAuthenticated), errors.As(err, &failed) && failed.ExitCode > 0:
 		return "", &GitHubLoginError{
 			State:   protocol.GitHubAccessSignedOut,
-			Message: "GitHub CLI (gh) isn't signed in to github.com on " + thisComputer() + ".",
-			Fix:     `Run "gh auth login" in a terminal there.`,
+			Message: "GitHub CLI (gh) isn't signed in to github.com on " + hubMachine() + ".",
+			Fix:     `Run "gh auth login" in a terminal on ` + hubName() + `.`,
 		}
 	}
 	return "", &GitHubLoginError{
 		State:   protocol.GitHubAccessError,
-		Message: "GitHub CLI (gh) could not be started on " + thisComputer() + ".",
-		Fix:     `Check that "gh auth status" works in a terminal there.`,
+		Message: "GitHub CLI (gh) could not be started on " + hubMachine() + ".",
+		Fix:     `Check that "gh auth status" works in a terminal on ` + hubName() + `.`,
 	}
 }
 
 // githubUser returns the account and commit identity of tok, falling back to
-// the git config of this computer for the identity.
+// the git config of this machine for the identity.
 func (c *PullsClient) githubUser(ctx context.Context, tok string) githubUser {
 	hash := sha256.Sum256([]byte(tok))
 	c.githubUserMu.Lock()

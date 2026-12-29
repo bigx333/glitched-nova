@@ -31,7 +31,7 @@ func (s *Server) registerSecretsTools() {
 		"request_credentials",
 		"Ask the user for secrets (API keys, tokens, passwords) via a private masked takeover card instead of asking in chat. "+
 			"Batch every value you know you need into one call. The call waits until the user answers. "+
-			"Don't use it for GitHub access: git and gh use the user's own login, and missing access is a setup problem to report. "+
+			"Don't use it for GitHub access: in a managed sandbox git and gh use the hub's gh login, and missing access is a setup problem to report. "+
 			"You never see raw secret values: each is saved in a private file and exported by an env script (plus an optional git-ignored dotenv file). "+
 			"Never put a secret value in a command line, a file you write, a log, or a reply, and never print the secret files or the environment.",
 		objSchema(map[string]any{

@@ -108,7 +108,7 @@ func (g *githubAccess) ask(ctx context.Context) sandboxgithub.Reply {
 	}
 	// The text of an unknown error could hold anything.
 	return sandboxgithub.Reply{Access: protocol.SandboxGitHubAccess{
-		State: protocol.GitHubAccessError, Message: "The GitHub login could not be read.", Fix: `Check that "gh auth status" works on the computer that runs Nova.`,
+		State: protocol.GitHubAccessError, Message: "The GitHub login could not be read.", Fix: `Check that "gh auth status" works in a terminal on the hub, the machine where the main Nova daemon runs.`,
 	}}
 }
 

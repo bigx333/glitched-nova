@@ -85,7 +85,7 @@ func (s Setup) Prepare() error {
 	if err := os.MkdirAll(s.binDir(), 0o755); err != nil {
 		return err
 	}
-	wrapper := "#!/bin/sh\n# Written by Nova: runs gh with the GitHub login of the Nova app.\nexec " +
+	wrapper := "#!/bin/sh\n# Written by Nova: runs gh with the GitHub login of the Nova hub.\nexec " +
 		s.command(ghCommand) + ` -- "$@"` + "\n"
 	if err := writeFile(s.ghPath(), wrapper, 0o755); err != nil {
 		return err

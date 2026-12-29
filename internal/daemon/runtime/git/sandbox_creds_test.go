@@ -193,7 +193,7 @@ func TestGitHubLoginSaysWhatIsWrong(t *testing.T) {
 			defer cancel()
 			got, err := NewPullsClient(noGit, WithGHBinary(stubScript(t, "gh", tc.script))).GitHubLogin(ctx)
 			var known *GitHubLoginError
-			if got.Token != "" || !errors.As(err, &known) || known.State != tc.state || known.Message == "" || !strings.Contains(known.Fix, tc.fix) {
+			if got.Token != "" || !errors.As(err, &known) || known.State != tc.state || known.Message == "" || !strings.Contains(known.Fix, tc.fix) || !strings.Contains(known.Fix, hubName()) {
 				t.Errorf("login = %v, err = %+v", got, err)
 			}
 			if err != nil && strings.Contains(err.Error(), "gho_") {
