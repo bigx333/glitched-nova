@@ -38,11 +38,16 @@ func (r ThreadRenameState) Editing(threadID, surface string) bool {
 }
 
 // renameFlight is the in-flight renames of one thread and the last title the
-// hub confirmed, which a failed rename restores.
+// hub confirmed, which a failed rename restores. Replies can come in another
+// order than the renames.
 type renameFlight struct {
 	pending int
 	title   string
 	custom  bool
+	// sent counts the renames; confirmed is the number of title's.
+	sent, confirmed int
+	// restored says that title shows because the latest rename failed.
+	restored bool
 }
 
 // trimTitle trims spaces and invisible format characters (zero-width space,
@@ -122,7 +127,8 @@ func (s *AppState) CommitThreadRename() {
 // RenameThread sets threadID's title optimistically and persists it with
 // thread.update (titleCustom=true so auto-titling keeps it). If the latest
 // rename fails while its title still shows, the last title the hub confirmed
-// comes back, with an error toast. It reports whether a rename was sent.
+// comes back, with an error toast; if an earlier rename succeeds after that,
+// its title shows. It reports whether a rename was sent.
 func (s *AppState) RenameThread(threadID, title string) bool {
 	title = NormalizeThreadTitle(title)
 	th, ok := s.FindThread(threadID)
@@ -138,6 +144,9 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 		s.renames[threadID] = flight
 	}
 	flight.pending++
+	flight.sent++
+	flight.restored = false
+	nr := flight.sent
 	isCaptain := th.Kind == protocol.ThreadKindCaptain
 	s.setThreadTitle(threadID, title, true)
 
@@ -152,12 +161,20 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 		if flight.pending == 0 {
 			delete(s.renames, threadID)
 		}
+		cur, ok := s.FindThread(threadID)
 		if err == nil {
-			flight.title, flight.custom = title, true
+			if nr < flight.confirmed {
+				return
+			}
+			if ok && flight.restored && cur.Title == flight.title {
+				s.setThreadTitle(threadID, title, true)
+			}
+			flight.title, flight.custom, flight.confirmed = title, true, nr
 			return
 		}
-		if cur, ok := s.FindThread(threadID); ok && cur.Title == title {
+		if ok && cur.Title == title {
 			s.setThreadTitle(threadID, flight.title, flight.custom)
+			flight.restored = true
 		}
 		what := "thread"
 		if isCaptain {
