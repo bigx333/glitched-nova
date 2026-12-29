@@ -466,6 +466,7 @@ func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Str
 		Params: rawParams,
 	}
 	if err := c.sendRequest(ctx, req); err != nil {
+		close(op.cancelCh) // An item may be waiting for it.
 		return nil, err
 	}
 
@@ -851,18 +852,21 @@ func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig)
 		return errCh
 	}
 	c.conn = conn
-	c.outbox = &outbox{conn: conn, ctx: connCtx, stall: c.opts.WriteStallTimeout}
+	c.outbox = &outbox{conn: conn, ctx: connCtx, cancel: connCancel, stall: c.opts.WriteStallTimeout}
 	c.connCancel = connCancel
 	c.bootstrap = cfg
-	oldCh := c.connectedCh
+	changed := c.state != StateConnected
+	c.state = StateConnected
+	close(c.connectedCh) // Under the same lock as the state, which waiters look at.
 	c.connectedCh = make(chan struct{})
 	c.connMu.Unlock()
 
 	errCh := make(chan error, 1)
 	c.wg.Add(1)
 	go c.readLoop(conn, connCtx, errCh)
-	c.setState(StateConnected)
-	close(oldCh) // After the state, which those who wait for it look at.
+	if cb := c.opts.OnStateChange; changed && cb != nil {
+		cb(StateConnected)
+	}
 	return errCh
 }
 

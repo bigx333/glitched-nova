@@ -12,15 +12,16 @@ import (
 
 // writeChunk is how much of a large message is sent at a time. Each part that
 // goes out shows that the connection still works.
-const writeChunk = 64 << 10
+const writeChunk = 16 << 10
 
 // outbox sends a connection's messages, whole and in order. Its callers can
 // stop waiting without cutting a message short, which would break the
 // connection for everyone.
 type outbox struct {
-	conn  *websocket.Conn
-	ctx   context.Context // ends with the connection
-	stall time.Duration
+	conn   *websocket.Conn
+	ctx    context.Context    // the connection's
+	cancel context.CancelFunc // closes the connection, so that the supervisor reconnects
+	stall  time.Duration
 
 	mu      sync.Mutex
 	queue   []*outMessage
@@ -73,7 +74,7 @@ func (o *outbox) run() {
 		err := o.write(m.payload)
 		if err != nil {
 			err = fmt.Errorf("%w: %v", ErrConnectionLost, err)
-			_ = o.conn.CloseNow() // The supervisor reconnects.
+			o.cancel()
 		}
 		m.sent <- err
 	}
@@ -82,7 +83,7 @@ func (o *outbox) run() {
 // write sends one message, and closes the connection when nothing goes out for
 // the stall time. A slow connection takes as long as it needs.
 func (o *outbox) write(payload []byte) error {
-	stalled := time.AfterFunc(o.stall, func() { _ = o.conn.CloseNow() })
+	stalled := time.AfterFunc(o.stall, o.cancel)
 	defer stalled.Stop()
 	if len(payload) <= writeChunk {
 		return o.conn.Write(o.ctx, websocket.MessageText, payload)

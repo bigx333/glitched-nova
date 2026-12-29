@@ -123,13 +123,19 @@ func TestCallersLeaveAStuckWriteWithoutCuttingIt(t *testing.T) {
 	// Large, so that a cut would leave part of it on the connection.
 	go func() { stuck <- c.Call(ctx, "test.slow", strings.Repeat("x", 3*writeChunk), nil) }()
 	<-line.waiting
-	short, cancelShort := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancelShort()
-	for what, f := range map[string]func() error{
-		"a call behind it":         func() error { return c.Call(short, "test.slow", nil, nil) },
-		"a subscription behind it": func() error { _, err := c.Subscribe(short, protocol.MethodSubscribeThread, nil); return err },
+	for what, f := range map[string]func(context.Context) error{
+		"a call behind it": func(ctx context.Context) error { return c.Call(ctx, "test.slow", nil, nil) },
+		"a subscription behind it": func(ctx context.Context) error {
+			_, err := c.Subscribe(ctx, protocol.MethodSubscribeThread, nil)
+			return err
+		},
 	} {
-		if err := within(t, what, f); !errors.Is(err, context.DeadlineExceeded) {
+		err := within(t, what, func() error {
+			short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+			return f(short)
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s returned %v", what, err)
 		}
 	}
@@ -184,7 +190,7 @@ func TestLargeMessageOverASlowLinkGoesThrough(t *testing.T) {
 	c := connectOver(t, srv, &testLine{perWrite: 4 * time.Millisecond}, stall)
 
 	start := time.Now()
-	if err := c.Call(t.Context(), "test.large", strings.Repeat("x", 20*writeChunk), nil); err != nil {
+	if err := c.Call(t.Context(), "test.large", strings.Repeat("x", 80*writeChunk), nil); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took < stall {
