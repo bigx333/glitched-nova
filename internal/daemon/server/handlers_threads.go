@@ -1321,12 +1321,29 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", p.AttachmentIDs); err != nil {
 				return nil, err
 			}
+			// An older novad starts no turn for a first message of attachments
+			// only, so that one is sent on its own.
+			var firstMessage []string
+			if strings.TrimSpace(rp.InitialPrompt) == "" {
+				firstMessage, rp.AttachmentIDs = rp.AttachmentIDs, nil
+			}
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote); err != nil {
 				return nil, err
 			}
 			remote.HostID = targetHost
 			s.rememberRemoteThreadInfo(remote, targetHost)
+			if len(firstMessage) > 0 {
+				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage}, nil); err != nil {
+					// Trying again makes the thread anew, so don't leave this one.
+					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					defer cancel()
+					if derr := s.proxyTypedRPC(dctx, targetHost, protocol.MethodThreadDelete, protocol.IDParams{ID: remote.ID}, nil); derr == nil {
+						s.forgetRemoteThread(remote.ID)
+					}
+					return nil, fmt.Errorf("send the first message: %w", err)
+				}
+			}
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}

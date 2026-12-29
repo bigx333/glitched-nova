@@ -1,11 +1,13 @@
 package thread_test
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -92,6 +94,62 @@ func TestNewThreadShowsFirstMessageAttachments(t *testing.T) {
 		id := st.StartLaunch(protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{InitialPrompt: prompt, AttachmentIDs: []string{att.ID}}}, att)
 		if msgs := st.ActiveMessages[st.LaunchedThread(id)]; len(msgs) != 1 || len(msgs[0].Attachments) != 1 || msgs[0].Attachments[0].ID != att.ID {
 			t.Errorf("prompt %q: the new thread shows %+v", prompt, msgs)
+		}
+	}
+}
+
+type refusingBackend struct {
+	mockUploadBackend
+	sent []protocol.MessageSendParams
+}
+
+func (b *refusingBackend) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.sent = append(b.sent, p)
+	return protocol.MessageSendResult{}, protocol.NewRPCError(protocol.ErrCodeInternal, "copy attachment to the thread's host: disk full", false)
+}
+
+// When an image can't be copied to the thread's host, the user is told and
+// has text and image back in the composer, whether or not a turn runs.
+func TestFailedSendGivesTextAndImageBack(t *testing.T) {
+	for _, status := range []protocol.ThreadStatus{protocol.ThreadStatusIdle, protocol.ThreadStatusWorking} {
+		for _, text := range []string{"look", ""} {
+			t.Run(string(status)+"/"+text, func(t *testing.T) {
+				st, _, tt, dir := imageComposerFixture(t, true)
+				b := &refusingBackend{}
+				st.Backend = b
+				shot, _ := writeTestPNG(t, dir, "keep.png")
+				dropOnComposer(t, tt, shot)
+				tt.Frame()
+				st.SetThreadStatus("th-img-1", status)
+				tt.Frame()
+				placeholder := "Ask anything, / for commands, @ for context"
+				if status == protocol.ThreadStatusWorking {
+					placeholder = "Queue a follow-up message... (/ for commands, @ for context)"
+				}
+				if err := tt.Click(placeholder); err != nil {
+					t.Fatal(err)
+				}
+				if text != "" {
+					tt.Type(text)
+				}
+				tt.Key(0, ui.KeyEnter)
+				waitTexts(t, tt, "the image back in the composer", func() bool {
+					_, ok := tt.Find("Preview of keep.png")
+					return ok && len(b.sent) == 1
+				})
+				if len(b.sent[0].AttachmentIDs) != 1 || b.sent[0].Text != text {
+					t.Fatalf("sent %+v", b.sent)
+				}
+				if draft, _ := tt.AccessNamed(placeholder); draft.Value != text {
+					t.Errorf("the composer has %q back, want %q", draft.Value, text)
+				}
+				if len(st.ActiveMessages["th-img-1"]) != 0 || len(st.QueuedMessages["th-img-1"]) != 0 {
+					t.Error("the chat still shows the message that failed")
+				}
+				if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Kind != state.ToastError {
+					t.Errorf("no error shown: %+v", st.Toasts)
+				}
+			})
 		}
 	}
 }

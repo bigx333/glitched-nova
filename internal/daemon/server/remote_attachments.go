@@ -25,7 +25,9 @@ func (s *Server) attachmentData(att protocol.Attachment) ([]byte, error) {
 // knows neither their IDs nor their files, and returns the IDs they have
 // there. The hub also records its own copy under each new ID: the message
 // comes back with those, and clients load its previews from the hub, even
-// while the host sleeps. IDs the hub doesn't know are the host's already.
+// while the host sleeps. An ID the hub doesn't know has to be the host's
+// already. Any attachment that can't get there is an error: the host would
+// drop it without a word, and the agent would answer a message missing it.
 func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return ids, nil
@@ -41,6 +43,11 @@ func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string
 	for _, id := range ids {
 		att, err := s.store.GetAttachment(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
+			body, _, err := cli.DownloadAttachment(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("attachment %s is neither here nor on the thread's host: %w", id, err)
+			}
+			_ = body.Close()
 			out = append(out, id)
 			continue
 		}

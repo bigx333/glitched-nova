@@ -9,9 +9,12 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
@@ -208,6 +211,185 @@ func TestRemoteQueuedAndSteeredMessagesKeepAttachments(t *testing.T) {
 		t.Fatalf("queue: %+v %v", res, err)
 	}
 	e.checkShown(t, protocol.Message{Text: "queued", Attachments: res.Queued.Attachments}, [][]byte{img})
+}
+
+// With a turn running, a message of only an image reaches the agent too:
+// steered into the turn, or queued and sent once it ends.
+func TestRemoteImageOnlyMessageDuringATurn(t *testing.T) {
+	t.Parallel()
+	for _, delivery := range []string{"auto", "queue"} {
+		t.Run(delivery, func(t *testing.T) {
+			t.Parallel()
+			e := newRemoteAttachmentEnv(t, provider.MockTurnScript{TextChunks: []string{"a", "b", "c", "d"}, StepDelay: 400 * time.Millisecond})
+			img := testPNG(t, 90)
+			th := e.createThread(t, "long job")
+			waitUntil(t, "the agent to start", func() bool { return len(e.agentInputs()) == 1 })
+			att := upload(t, e.cli, th.ID, "only.png", "image/png", img)
+			res, err := e.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Delivery: delivery, AttachmentIDs: []string{att.ID}})
+			if err != nil || (res.Queued != nil) != (delivery == "queue") {
+				t.Fatalf("send: %+v %v", res, err)
+			}
+			e.checkAgentGot(t, 1, []string{"only.png"}, [][]byte{img})
+			waitUntil(t, "the message", func() bool { return len(e.userMessages(t, th.ID)) == 2 })
+			e.checkShown(t, e.userMessages(t, th.ID)[1], [][]byte{img})
+		})
+	}
+}
+
+// An image that can't get to the thread's host fails the send. The agent
+// never gets the message without it.
+func TestRemoteSendFailsWhenAnImageCannotBeCopied(t *testing.T) {
+	t.Parallel()
+	e := newRemoteAttachmentEnv(t)
+	th := e.createThread(t, "")
+	send := func(id string) error {
+		_, err := e.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "look", AttachmentIDs: []string{id}})
+		return err
+	}
+	if err := send("att_unknown"); err == nil {
+		t.Error("an attachment nobody has was dropped without an error")
+	}
+
+	att := upload(t, e.cli, th.ID, "a.png", "image/png", testPNG(t, 5))
+	blobs := filepath.Join(e.peer.Store().DataDir(), "blobs")
+	if err := os.RemoveAll(blobs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blobs, nil, 0o600); err != nil { // the host can't store files
+		t.Fatal(err)
+	}
+	if err := send(att.ID); err == nil {
+		t.Error("the send succeeded without its image")
+	}
+	if _, err := e.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: e.hostID, WorktreeMode: "scratch", Title: "New", InitialPrompt: "look", AttachmentIDs: []string{att.ID}}); err == nil {
+		t.Error("a new thread started without its image")
+	}
+	if msgs, inputs := e.userMessages(t, th.ID), e.agentInputs(); len(msgs) != 0 || len(inputs) != 0 {
+		t.Errorf("the host took the message without its image: %+v, agent %+v", msgs, inputs)
+	}
+
+	// The upload is still on the hub, so sending again works once it can.
+	if err := os.Remove(blobs); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(att.ID); err != nil {
+		t.Fatalf("sending again: %v", err)
+	}
+	e.checkAgentGot(t, 0, []string{"a.png"}, [][]byte{testPNG(t, 5)})
+}
+
+// Trying again after some of the images were copied, or after a new thread
+// failed, sends the message once, with all of them.
+func TestRemoteRetryAfterAFailedCopySendsOnce(t *testing.T) {
+	t.Parallel()
+	one, two := testPNG(t, 20), testPNG(t, 30)
+	// lose takes an uploaded file from the hub until the returned func.
+	lose := func(t *testing.T, e *remoteAttachmentEnv, att *protocol.Attachment) func() {
+		t.Helper()
+		if err := os.Rename(att.LocalPath, att.LocalPath+".lost"); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := os.Rename(att.LocalPath+".lost", att.LocalPath); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(t *testing.T, e *remoteAttachmentEnv, threadID string) {
+		t.Helper()
+		e.checkAgentGot(t, 0, []string{"a.png", "b.png"}, [][]byte{one, two})
+		waitUntil(t, "the turn to end", func() bool { return e.peer.Engine().ActiveRunCount() == 0 })
+		msgs := e.userMessages(t, threadID)
+		if len(msgs) != 1 || len(e.agentInputs()) != 1 {
+			t.Fatalf("sent %d messages, the agent got %d, want one", len(msgs), len(e.agentInputs()))
+		}
+		e.checkShown(t, msgs[0], [][]byte{one, two})
+	}
+	threads := func(t *testing.T, e *remoteAttachmentEnv) int {
+		t.Helper()
+		res, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{IncludeArchived: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(res.Threads)
+	}
+
+	t.Run("message", func(t *testing.T) {
+		t.Parallel()
+		e := newRemoteAttachmentEnv(t)
+		th := e.createThread(t, "")
+		a, b := upload(t, e.cli, th.ID, "a.png", "image/png", one), upload(t, e.cli, th.ID, "b.png", "image/png", two)
+		p := protocol.MessageSendParams{ThreadID: th.ID, Text: "look", AttachmentIDs: []string{a.ID, b.ID}}
+		restore := lose(t, e, b)
+		if _, err := e.cli.MessageSend(t.Context(), p); err == nil {
+			t.Fatal("the send succeeded with one of two images")
+		}
+		restore()
+		if _, err := e.cli.MessageSend(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		check(t, e, th.ID)
+	})
+
+	t.Run("new thread", func(t *testing.T) {
+		t.Parallel()
+		e := newRemoteAttachmentEnv(t)
+		a, b := upload(t, e.cli, "", "a.png", "image/png", one), upload(t, e.cli, "", "b.png", "image/png", two)
+		restore := lose(t, e, b)
+		startLaunch(t, e.cli, protocol.LaunchStartParams{ID: "l1", Thread: &protocol.ThreadCreateParams{
+			HostID: e.hostID, WorktreeMode: "scratch", InitialPrompt: "look", AttachmentIDs: []string{a.ID, b.ID}}})
+		waitUntil(t, "the launch to fail", func() bool { return launchByID(t, e.cli, "l1").Status == protocol.LaunchFailed })
+		if n := threads(t, e); n != 0 {
+			t.Fatalf("the failed launch left %d threads", n)
+		}
+		restore()
+		var l protocol.Launch
+		if err := e.cli.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: "l1"}, &l); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "the agent", func() bool { return len(e.agentInputs()) > 0 })
+		res, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{IncludeArchived: true})
+		if err != nil || len(res.Threads) != 1 {
+			t.Fatalf("threads: %+v %v", res, err)
+		}
+		check(t, e, res.Threads[0].ID)
+	})
+
+	// An image-only first message is sent after its thread is made. When only
+	// that fails, the thread goes too, and a repeat of the command sends it.
+	t.Run("image only", func(t *testing.T) {
+		t.Parallel()
+		e := newRemoteAttachmentEnv(t)
+		a, b := upload(t, e.cli, "", "a.png", "image/png", one), upload(t, e.cli, "", "b.png", "image/png", two)
+		db, err := sqlite.Open(t.Context(), e.peer.Store().DBPath(), sqlite.OpenOptions{BusyTimeout: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Execute(t.Context(), `CREATE TRIGGER no_messages BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+			t.Fatal(err)
+		}
+		p := protocol.ThreadCreateParams{HostID: e.hostID, WorktreeMode: "scratch", AttachmentIDs: []string{a.ID, b.ID}}
+		var th protocol.Thread
+		if err := e.cli.CallWithCommandID(t.Context(), protocol.MethodThreadCreate, "cmd-1", p, &th); err == nil {
+			t.Fatal("the create succeeded without its message")
+		}
+		if n := threads(t, e); n != 0 {
+			t.Errorf("the failed create left %d threads", n)
+		}
+		if _, err := db.Execute(t.Context(), `DROP TRIGGER no_messages`); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // the second repeat is answered with the same thread
+			if err := e.cli.CallWithCommandID(t.Context(), protocol.MethodThreadCreate, "cmd-1", p, &th); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(t, e, th.ID)
+		if n := threads(t, e); n != 1 {
+			t.Errorf("%d threads, want one", n)
+		}
+	})
 }
 
 // An annotated page capture is a screenshot and a JSON that names it.
