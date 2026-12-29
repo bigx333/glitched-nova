@@ -1,0 +1,213 @@
+package state
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+// CanSteer reports whether threadID's provider can take a message into its
+// running turn (ProviderCapabilities.SteerInFlight). While a turn is running
+// the hub steers into that turn's provider, so the composer's own picks,
+// providerID and hostID, only fill in what the thread doesn't say.
+func (s *AppState) CanSteer(threadID, providerID, hostID string) bool {
+	if th, ok := s.FindThread(threadID); ok && th != nil {
+		if th.Subagent != nil {
+			return false
+		}
+		if th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+			providerID = cmp.Or(th.ProviderID, providerID)
+		}
+		providerID = cmp.Or(providerID, th.ProviderID)
+		hostID = cmp.Or(th.HostID, hostID)
+	}
+	if providerID == "" {
+		return false
+	}
+	provs := s.ProvidersForHost(hostID)
+	if len(provs) == 0 && s.IsRemoteHost(hostID) {
+		provs = s.ProvidersForHost("")
+	}
+	i := slices.IndexFunc(provs, func(p protocol.ProviderInfo) bool { return p.ID == providerID })
+	return i >= 0 && provs[i].Capabilities.SteerInFlight
+}
+
+// BusyDelivery is how a message sent while the agent works reaches it: "steer"
+// if the provider can and the user didn't choose Queue, otherwise "queue".
+func (s *AppState) BusyDelivery(canSteer bool) string {
+	if !canSteer || s.Preferences.QueueWhileBusy() {
+		return "queue"
+	}
+	return "steer"
+}
+
+// StartingTurn reports whether threadID's turn is still to be confirmed by the
+// hub, which can take minutes while a sandbox wakes.
+func (s *AppState) StartingTurn(threadID string) bool {
+	if th, ok := s.FindThread(threadID); ok && th.ActiveRunID != "" {
+		return false
+	}
+	return slices.ContainsFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool {
+		saved, sending := s.sendingMessages[m.ID]
+		return sending && saved == nil
+	})
+}
+
+// QueuedFollowUps lists the user's messages waiting for threadID's turn to end.
+func (s *AppState) QueuedFollowUps(threadID string) []protocol.QueuedMessage {
+	return slices.DeleteFunc(slices.Clone(s.QueuedMessages[threadID]), func(qm protocol.QueuedMessage) bool {
+		return strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification)
+	})
+}
+
+// attachmentSendTime is what copying atts to a thread's host may add to a
+// send: a second for each 64 kB, as the client allows an upload.
+func attachmentSendTime(atts []protocol.Attachment) time.Duration {
+	var size int64
+	for _, a := range atts {
+		size += a.Size
+	}
+	return time.Duration(size/(64<<10)) * time.Second
+}
+
+// PostMessage shows a message at once, as sent or as queued, and sends it.
+// params.Delivery, "steer" or "queue", says how it reaches a running turn.
+// If the hub doesn't take it, giveBack returns it to the composer.
+func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
+	threadID, text := params.ThreadID, params.Text
+	now := time.Now()
+	prevStatus := protocol.ThreadStatusIdle
+	if th, ok := s.FindThread(threadID); ok && th != nil {
+		prevStatus = th.Status
+	}
+
+	steer := isRunning && params.Delivery == "steer"
+	params.Delivery = "auto"
+	var optimisticID, queuedID string
+	if isRunning && !steer {
+		params.Delivery = "queue"
+		qm := protocol.QueuedMessage{
+			ID:          fmt.Sprintf("qm-%d", now.UnixNano()),
+			ThreadID:    threadID,
+			Text:        text,
+			Attachments: atts,
+			Mode:        "queue",
+			Position:    len(s.QueuedMessages[threadID]),
+			CreatedAt:   now,
+		}
+		queuedID = qm.ID
+		if s.QueuedMessages == nil {
+			s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
+		}
+		s.QueuedMessages[threadID] = append(s.QueuedMessages[threadID], qm)
+		s.TrackSendingMessage(qm.ID)
+		s.Touch(DomainData)
+	} else {
+		msg := protocol.Message{
+			ID:            fmt.Sprintf("msg-user-%d", now.UnixNano()),
+			ThreadID:      threadID,
+			Role:          protocol.RoleUser,
+			Status:        "complete",
+			Text:          text,
+			Attachments:   atts,
+			ActiveVersion: 1,
+			VersionCount:  1,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if s.ActiveMessages == nil {
+			s.ActiveMessages = make(map[string][]protocol.Message)
+		}
+		s.ActiveMessages[threadID] = append(s.ActiveMessages[threadID], msg)
+		s.Touch(DomainMessages)
+		optimisticID = msg.ID
+		s.TrackSendingMessage(msg.ID)
+		if !steer {
+			delete(s.ThreadErrors, threadID)
+			s.Touch(DomainData)
+			s.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
+		}
+	}
+
+	if th, ok := s.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+		// The composer doesn't show a Captain's access, so a message must not
+		// change it: the hub goes by what the Captain has.
+		params.PermissionMode = ""
+	}
+
+	epoch := s.HubEpoch()
+	// The hub answers once the thread's host has the attachments.
+	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
+	var res protocol.MessageSendResult
+	s.RunBackend(timeout, func(ctx context.Context) (err error) {
+		res, err = s.Backend.SendMessage(ctx, params)
+		return err
+	}, func(err error) {
+		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
+		s.Touch(DomainData) // for StartingTurn
+		if s.HubEpoch() != epoch || err == nil {
+			return
+		}
+		if !steer {
+			if cur, ok := s.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
+				s.SetThreadStatus(threadID, prevStatus)
+			}
+			if s.ThreadErrors == nil {
+				s.ThreadErrors = make(map[string]string)
+			}
+			s.ThreadErrors[threadID] = err.Error()
+			s.Touch(DomainData)
+		}
+		if optimisticID != "" {
+			s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == optimisticID })
+			s.Touch(DomainMessages)
+		}
+		if queuedID != "" {
+			s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
+			s.Touch(DomainData)
+		}
+		if giveBack {
+			// The composer brings it back once it is empty.
+			s.SaveUnsentMessage(threadID, text, atts)
+		}
+		detail := err.Error()
+		var refused *protocol.RPCError
+		if giveBack && !errors.As(err, &refused) && !errors.Is(err, ErrBackendUnavailable) {
+			// The answer didn't come, which doesn't say that the message didn't arrive.
+			detail += ". It may have arrived all the same, so look before you send it again."
+		}
+		s.PushToast(ToastError, "Failed to send message", detail)
+	})
+}
+
+// RunBackend runs work off the UI thread, then apply on it.
+func (s *AppState) RunBackend(timeout time.Duration, work func(ctx context.Context) error, apply func(err error)) {
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	if s.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		err := work(ctx)
+		if apply != nil {
+			apply(err)
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		err := work(ctx)
+		if apply != nil {
+			s.Dispatch(func() {
+				apply(err)
+			})
+		}
+	}()
+}

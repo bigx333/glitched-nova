@@ -2431,6 +2431,11 @@ func (s *AppState) SendingMessageAnswered(threadID, id string, res protocol.Mess
 		if i := slices.IndexFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == id }); i >= 0 && res.Queued != nil {
 			queue[i], id = *res.Queued, saved.ID // Cancel and Send now need the hub's ID
 			s.Touch(DomainData)
+		} else if i := slices.IndexFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == id }); i >= 0 && res.Queued != nil {
+			// Shown as sent, but it waits.
+			s.ActiveMessages[threadID] = slices.Delete(slices.Clone(s.ActiveMessages[threadID]), i, i+1)
+			s.QueuedMessages[threadID], id = append(queue, *res.Queued), saved.ID
+			s.Touch(DomainMessages, DomainData)
 		}
 		s.sendingMessages[id] = saved
 		return
