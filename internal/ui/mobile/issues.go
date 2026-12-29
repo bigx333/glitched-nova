@@ -205,7 +205,9 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	// Whether some issues are of no project, or of one that is not known.
 	others := ui.NewMemo(func() bool {
 		_ = st.Track(state.DomainData)
-		return slices.ContainsFunc(st.Issues, func(iss protocol.Issue) bool { return iss.ArchivedAt == nil && projectNameByID(st, iss.ProjectID) == "" })
+		return slices.ContainsFunc(st.Issues, func(iss protocol.Issue) bool {
+			return iss.ArchivedAt == nil && projectNameByID(st, iss.ProjectID) == ""
+		})
 	})
 	choices := ui.NewMemoFunc(func() []choice {
 		_ = st.Track(state.DomainData)
