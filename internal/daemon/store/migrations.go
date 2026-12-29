@@ -1060,6 +1060,12 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		// Changes nothing: messages from before the time it is applied may
+		// miss the breaks between blocks of text; see joined_text.go.
+		Version: joinedTextMigration,
+		Name:    "text_block_breaks",
+	},
+	{
 		Version: 19,
 		Name:    "remote_visuals_replica",
 		// The hub's own copies of visuals published on other hosts. Unlike

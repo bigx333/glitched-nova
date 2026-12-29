@@ -104,6 +104,7 @@ type Store struct {
 
 	sink    *EventSink
 	journal *RunJournal
+	joined  joinedText
 }
 
 // Open initializes the SQLite database (WAL mode + mandatory pragmas), applies
@@ -166,6 +167,9 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 
 	if err := s.migrate(ctx); err != nil {
 		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+	if err := s.loadJoinedText(ctx); err != nil {
+		return nil, fmt.Errorf("store: joined text: %w", err)
 	}
 
 	readers := make([]*sqlite.DB, 0, readerCount)
