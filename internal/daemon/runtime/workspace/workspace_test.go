@@ -443,6 +443,9 @@ func TestManagedCloneOpensNothingElseInDataDir(t *testing.T) {
 	// From a root above the data directory, which would span the clones.
 	above, inData := filepath.Dir(dataDir), filepath.Base(dataDir)+"/"
 	refused(above, inData+"clones/repo/main.go", ErrForbiddenPath)
+	write(filepath.Join(dataDir, "scratch", "one", "x"))
+	link(filepath.Join(dataDir, "scratch", "one"), filepath.Join(clone, "to-scratch"))
+	refused(above, inData+"clones/repo/to-scratch/x", ErrForbiddenPath)
 	if err := wfs.Rename(ctx, above, inData+"clones/repo/main.go", inData+"clones/other/main.go"); !errors.Is(err, ErrForbiddenPath) {
 		t.Errorf("Rename between clones = %v, want ErrForbiddenPath", err)
 	}

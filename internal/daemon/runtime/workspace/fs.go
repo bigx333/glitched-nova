@@ -169,8 +169,11 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 	}
 	// A clone opens only as the project itself. From a root above the data
 	// directory, one request could span several of them.
-	if f.dataDir != "" && isContained(canonRoot, f.dataDir) && isContained(filepath.Join(f.dataDir, ClonesDirName), resolved) {
-		return "", ErrForbiddenPath
+	if f.dataDir != "" && isContained(canonRoot, f.dataDir) {
+		clones := filepath.Join(f.dataDir, ClonesDirName)
+		if isContained(clones, joined) || isContained(clones, resolved) {
+			return "", ErrForbiddenPath
+		}
 	}
 	return resolved, nil
 }
