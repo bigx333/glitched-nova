@@ -581,3 +581,96 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 		t.Fatalf("reaper must abort stop when a message arrived after idle snapshot (before=%d, after=%d)", stopsBefore, got)
 	}
 }
+
+// A thread that waits for its background work keeps its sandbox awake, until
+// that work has run for so long that it may never end.
+func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // only a hang guard
+	defer cancel()
+	left := func(age time.Duration) provider.MockTurnScript {
+		return provider.MockTurnScript{TextChunks: []string{"ok"}, Background: []provider.BackgroundWork{{Name: "suite", Started: time.Now().Add(-age)}}}
+	}
+	peer, err := server.New(server.Config{
+		DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true, DisableCLIUpdateChecker: true,
+		Registry: provider.NewRegistry(provider.NewMockAdapter(left(0), left(3*time.Hour))),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
+	boat := &gatedBoat{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		starting:           make(chan struct{}, 4),
+		finish:             make(chan error, 4),
+	}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_background_work")
+	hub, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "background"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("create: %+v %v", created, err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID: created.Host.ID, WorktreeMode: "scratch", Title: "suite", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionSupervised,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(want protocol.ThreadStatus) {
+		t.Helper()
+		if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "go", ProviderID: "mock", ModelID: "mock-model"}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			got, err := cli.ThreadGet(ctx, th.ID)
+			if err != nil {
+				t.Fatalf("waiting for status %q: %v", want, err)
+			}
+			if got.Status == want && got.ActiveRunID == "" {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		awaitPeerEvents(t, ctx, cli, peer, created.Host.ID)
+	}
+	at := time.Now().UTC()
+	renewals := func(passes int) int32 {
+		before := boat.keepAlives.Load()
+		for range passes {
+			at = at.Add(30 * time.Second)
+			hub.ReapIdleSandboxesOnceForTest(ctx, at)
+		}
+		return boat.keepAlives.Load() - before
+	}
+
+	send(protocol.ThreadStatusBackground)
+	if got := renewals(4); got != 4 {
+		t.Errorf("%d of 4 passes renewed the sandbox while the work runs", got)
+	}
+	at = at.Add(time.Hour)
+	if renewals(1); boat.stopCalls.Load() != 0 {
+		t.Error("the sandbox was put to sleep while the work runs")
+	}
+	send(protocol.ThreadStatusIdle)
+	renewals(1) // for the message
+	if got := renewals(4); got != 0 {
+		t.Errorf("%d of 4 passes renewed the sandbox for work past its limit", got)
+	}
+}

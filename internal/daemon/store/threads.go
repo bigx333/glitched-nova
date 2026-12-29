@@ -1772,7 +1772,7 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 			Args: []any{string(protocol.TurnPhaseFailed), reason, nowNS, string(protocol.TurnPhaseForming), string(protocol.TurnPhaseRunning)},
 		},
 		{
-			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting') AND id NOT IN (SELECT thread_id FROM subagent_peers)`,
+			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting', 'background') AND id NOT IN (SELECT thread_id FROM subagent_peers)`,
 			Args: []any{string(protocol.ThreadStatusIdle), nowNS},
 		},
 	})

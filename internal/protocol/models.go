@@ -221,7 +221,16 @@ const (
 	ThreadStatusWorking ThreadStatus = "working"
 	ThreadStatusWaiting ThreadStatus = "waiting" // Waiting on user takeover / approval / clarify
 	ThreadStatusError   ThreadStatus = "error"
+	// ThreadStatusBackground is a thread whose agent has ended its turn until
+	// work that it started in the background is over. It takes messages.
+	ThreadStatusBackground ThreadStatus = "background"
 )
+
+
+// AtWork reports whether the thread's agent works, or waits for work of its own.
+func (t Thread) AtWork() bool {
+	return t.Status == ThreadStatusWorking || t.Status == ThreadStatusBackground || t.ActiveRunID != ""
+}
 
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string

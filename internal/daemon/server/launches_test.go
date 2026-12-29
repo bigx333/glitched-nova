@@ -75,7 +75,7 @@ func (f *launchFixture) start(t *testing.T) {
 	f.hub = hub
 }
 
-func newLaunchFixture(t *testing.T) *launchFixture {
+func newLaunchFixture(t *testing.T, agents ...provider.ProviderAdapter) *launchFixture {
 	t.Helper()
 	base := t.TempDir()
 	f := &launchFixture{dir: t.TempDir(), repo: filepath.Join(base, "app"), remote: filepath.Join(base, "remote.git")}
@@ -95,7 +95,7 @@ func newLaunchFixture(t *testing.T) *launchFixture {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("NOVA_LINUX_NOVAD_BIN", stubNovadBinary(t))
-	f.peer = startTestSandbox(t)
+	f.peer = startTestSandbox(t, agents...)
 	f.adapter = &gatedSandboxAdapter{
 		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, f.peer),
 		creating:           make(chan struct{}, 8), gate: make(chan struct{}),

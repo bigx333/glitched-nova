@@ -195,9 +195,9 @@ func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
 	return nil, false
 }
 
-func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
-	c := ui.Current()
-	s.ensureMarkdownLinks(st)
+// bindMarkdownTheme keeps the markdown of the screen being built in the app's
+// colors.
+func (s *Shell) bindMarkdownTheme(st *state.AppState) {
 	s.MarkdownOpts.CodeBlock = mobileCodeBlock
 
 	// Markdown views take their theme as they mount. Rebuild options and
@@ -226,6 +226,12 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			s.markdownRev.Set(s.markdownRev.Peek() + 1)
 		}
 	})
+}
+
+func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
+	c := ui.Current()
+	s.ensureMarkdownLinks(st)
+	s.bindMarkdownTheme(st)
 
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
@@ -679,22 +685,29 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			renderMobileCaptainBootstrap(s, key, msg)
 			return
 		}
-		ui.Row().Key("u-"+key).
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).
+		msgFn := func() protocol.Message {
+			_ = st.TrackThreadMessages(threadID)
+			m, _ := findMessageByKey(st, threadID, key)
+			return m
+		}
+		ui.Column().Key("u-"+key).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
 			Children(func() {
-				bubble := ui.Column().
-					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
-				CardFill(bubble, p).Style(
-					mygostyle.Background(func() mygostyle.Color { p := theme.Current(); return p.Card.Mix(p.Accent, 0.094) }),
-					mygostyle.BorderWidth(theme.HairlineWidth),
-					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
-				).Children(func() {
-					s.markdownView(func(o *markdown.Options) {
-						markdown.View(func() string {
-							_ = st.TrackThreadMessages(threadID)
-							m, _ := findMessageByKey(st, threadID, key)
-							return s.UserMarkdown.Text(key, m.Text)
-						}, o).Key("u-md-" + key)
+				renderSentAttachments(st, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
+				ui.Show(func() bool {
+					m := msgFn()
+					return strings.TrimSpace(m.Text) != "" || len(m.Attachments) == 0
+				}, func() {
+					bubble := ui.Column().
+						Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
+					CardFill(bubble, p).Style(
+						mygostyle.Background(func() mygostyle.Color { p := theme.Current(); return p.Card.Mix(p.Accent, 0.094) }),
+						mygostyle.BorderWidth(theme.HairlineWidth),
+						mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
+					).Children(func() {
+						s.markdownView(func(o *markdown.Options) {
+							markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
+						})
 					})
 				})
 			})
@@ -1226,6 +1239,18 @@ func renderThinkingRow() {
 			}, func() {
 				theme.ShimmerText("Thinking…", typeScale[Meta].Size, mygostyle.Color{}, mygostyle.Color{})
 			})
+		})
+}
+
+// renderBackgroundRow says that the agent waits for its work in the
+// background. The composer sends as in an idle thread, so the stop is here.
+func renderBackgroundRow(stop func()) {
+	ui.Row().Key("mobile-background").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
+		Children(func() {
+			theme.Activity(16, false)
+			Label(Meta, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
 }
 
@@ -2058,6 +2083,8 @@ func renderTouchComposer(
 				renderComposerSurface(card)
 				theme.ContourGlow(workingFn, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
 
+				renderDraftFiles(st, s)
+
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					if pl := st.PendingLaunch(threadID); pl != nil {
@@ -2091,13 +2118,14 @@ func renderTouchComposer(
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
 
-				// Control row: model, speed and access chips in one row that
-				// scrolls sideways, up to the notch. While the agent works, Stop
-				// covers its end, for which the row always has room, so that no
-				// chip moves as Stop comes and goes.
+				// Control row: the attach button, then the model, speed and
+				// access chips in one row that scrolls sideways, up to the notch.
+				// While the agent works, Stop covers its end, for which the row
+				// always has room, so that no chip moves as Stop comes and goes.
 				ui.Row().Key("mobile-composer-controls").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {
+						renderAttachButton(st, s, threadID)
 						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
 						edgeScrollUnder(chips, 0, 6, HitMin, workingFn, func() {
 							ui.Dynamic(func() {
@@ -2398,7 +2426,8 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
-		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && strings.TrimSpace(s.draftTextSig.Get()) != ""
+		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) &&
+			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.files().Get()) > 0)
 	}
 	submit := func(delivery string) {
 		if ui.Untrack(canSendFn) {
@@ -2584,7 +2613,7 @@ func sendMobileMessage(
 	if text == "" {
 		text = strings.TrimSpace(s.DraftText)
 	}
-	if text == "" || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+	if text == "" && len(s.files().Peek()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	launchHostID := st.NormalizeLaunchHostID(hostID)
@@ -2594,8 +2623,11 @@ func sendMobileMessage(
 		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
 		return
 	}
-	s.DraftText = ""
-	s.draftTextSig.Set("")
+	if s.sendBlocked(st, providerID, hostID) {
+		return
+	}
+	atts := s.draftAttachments()
+	s.clearDraft()
 	s.touch()
 
 	if threadID == "" {
@@ -2603,6 +2635,9 @@ func sendMobileMessage(
 		title := text
 		if len(title) > 56 {
 			title = title[:56] + "…"
+		}
+		if title == "" {
+			title = "New thread"
 		}
 		params := protocol.ThreadCreateParams{
 			HostID:         launchHostID,
@@ -2613,21 +2648,23 @@ func sendMobileMessage(
 			Speed:          speed,
 			PermissionMode: perm,
 			InitialPrompt:  text,
+			AttachmentIDs:  attachmentIDs(atts),
 		}
-		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}))
+		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
 	th, ok := chatThread(st, threadID)
 	s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
+		AttachmentIDs:  attachmentIDs(atts),
 		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
 		ProviderID:     providerID,
 		ModelID:        modelID,
 		Effort:         effort,
 		Speed:          speed,
 		PermissionMode: perm,
-	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
+	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
 }
 
 // postMessage sends a message and goes to the end of the chat, as the desktop

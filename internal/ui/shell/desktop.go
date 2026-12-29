@@ -233,7 +233,7 @@ func collectNonArchivedThreads(st *state.AppState) []protocol.Thread {
 }
 
 func threadHasActiveRun(th protocol.Thread) bool {
-	return th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+	return th.AtWork()
 }
 
 func threadNeedsAttention(st *state.AppState, th protocol.Thread) bool {
@@ -550,6 +550,11 @@ func BuildTrayMenu(
 				item.Badge = "Needs you"
 				item.BadgeShape = mygo.BadgeShapePill
 				item.BadgeColor = "#F59E0B"
+				item.BadgeTextColor = "#FFFFFF"
+			case th.Status == protocol.ThreadStatusBackground:
+				item.Badge = state.BackgroundLabel
+				item.BadgeShape = mygo.BadgeShapePill
+				item.BadgeColor = "#2563EB"
 				item.BadgeTextColor = "#FFFFFF"
 			case threadHasActiveRun(th):
 				item.Badge = "Active"

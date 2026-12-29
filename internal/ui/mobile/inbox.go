@@ -368,6 +368,8 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
 	if needsYou {
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
+	} else if th.Status == protocol.ThreadStatusBackground {
+		meta, metaCol = state.BackgroundLabel, p.InfoInk
 	}
 	titleCol := p.TextSecondary
 	if needsYou || th.UnreadCount > 0 {
@@ -761,7 +763,7 @@ func threadNeedsYou(st *state.AppState, th protocol.Thread) bool {
 }
 
 func threadRunning(th protocol.Thread) bool {
-	return th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+	return th.AtWork()
 }
 
 // threadStatus is what the leading glyph of a thread row shows.
@@ -769,6 +771,8 @@ func threadStatus(st *state.AppState, th protocol.Thread) Status {
 	switch {
 	case threadNeedsYou(st, th):
 		return StatusNeedsYou
+	case th.Status == protocol.ThreadStatusBackground:
+		return StatusBackground
 	case threadRunning(th):
 		return StatusRunning
 	case th.Status == protocol.ThreadStatusError:
