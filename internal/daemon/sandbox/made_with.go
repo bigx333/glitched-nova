@@ -95,6 +95,9 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 		return answer
 	}
 	access := inst.ProviderMeta["access"]
+	if access == "" && inst.ProviderMeta["teamId"] == "" {
+		access = "owner" // Nobody else sees one that no organization pays for.
+	}
 	made, madeName, err := r.Logins.SandboxLogin(ctx, id)
 	switch {
 	case err != nil && answer != nil:
@@ -103,12 +106,29 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 		return answer
 	case answer != nil:
 		return otherLogin(madeName)
-	case access == "owner" || made == "" && access == "":
-		if err := r.Logins.SetSandboxLogin(context.WithoutCancel(ctx), id, account, name); err != nil {
-			slog.Error("record the login of a sandbox", "sandbox", id, "err", err)
-		}
+	case access == "owner":
+		r.setLogin(ctx, id, account, name)
 	}
 	return nil
+}
+
+func (r *Registry) setLogin(ctx context.Context, id, account, name string) {
+	if err := r.Logins.SetSandboxLogin(context.WithoutCancel(ctx), id, account, name); err != nil {
+		slog.Error("record the login of a sandbox", "sandbox", id, "err", err)
+	}
+}
+
+// makeWithLogin records the login of the sandbox that create makes.
+func (r *Registry) makeWithLogin(ctx context.Context, a Adapter, creds map[string]string, create func() (protocol.SandboxInstance, error)) (protocol.SandboxInstance, error) {
+	account, name, err := r.login(ctx, a, creds)
+	if err != nil {
+		return protocol.SandboxInstance{}, err
+	}
+	inst, err := create()
+	if err == nil && account != "" {
+		r.setLogin(ctx, inst.ID, account, name)
+	}
+	return inst, err
 }
 
 // recordLogins gives Nova's sandboxes that have no login yet the one that listed them.

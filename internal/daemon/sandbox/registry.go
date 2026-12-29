@@ -364,11 +364,9 @@ func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreatePara
 		return protocol.SandboxInstance{}, err
 	}
 	params = r.prepareBaseEnv(ctx, a, creds, params)
-	inst, err := a.Create(ctx, creds, params)
-	if err == nil {
-		err = r.checkLogin(ctx, a, creds, inst.ID, inst, nil) // Records it.
-	}
-	return inst, err
+	return r.makeWithLogin(ctx, a, creds, func() (protocol.SandboxInstance, error) {
+		return a.Create(ctx, creds, params)
+	})
 }
 
 func (r *Registry) prepareBaseEnv(
@@ -443,11 +441,17 @@ func (r *Registry) StartWithTTL(ctx context.Context, providerID protocol.Sandbox
 	if ttlSeconds > 0 {
 		if ts, ok := a.(TTLStarter); ok {
 			inst, applied, err := ts.StartWithTTL(ctx, creds, id, ttlSeconds)
-			return inst, applied, r.checkLogin(ctx, a, creds, id, inst, err)
+			if err != nil {
+				err = r.checkLogin(ctx, a, creds, id, inst, err)
+			}
+			return inst, applied, err
 		}
 	}
 	inst, err := a.Start(ctx, creds, id)
-	return inst, false, r.checkLogin(ctx, a, creds, id, inst, err)
+	if err != nil {
+		err = r.checkLogin(ctx, a, creds, id, inst, err)
+	}
+	return inst, false, err
 }
 
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.
@@ -494,11 +498,9 @@ func (r *Registry) Fork(ctx context.Context, providerID protocol.SandboxProvider
 	if !ok {
 		return protocol.SandboxInstance{}, fmt.Errorf("%w: %s does not support fork", ErrNotSupported, providerID)
 	}
-	inst, err := forker.Fork(ctx, creds, id, name)
-	if err == nil {
-		err = r.checkLogin(ctx, a, creds, inst.ID, inst, nil) // Records it.
-	}
-	return inst, err
+	return r.makeWithLogin(ctx, a, creds, func() (protocol.SandboxInstance, error) {
+		return forker.Fork(ctx, creds, id, name)
+	})
 }
 
 // CreateSnapshot saves a named snapshot when the provider implements Snapshotter.

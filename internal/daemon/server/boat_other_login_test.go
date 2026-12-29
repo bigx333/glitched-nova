@@ -297,6 +297,16 @@ func TestSharedBoatSandboxesWorkForOtherLogins(t *testing.T) {
 	if account, _, _ := h.hub.Store().SandboxLogin(h.ctx, h.sbID); account != "id-ann" {
 		t.Errorf("login = %q, want ann's", account)
 	}
+	if err := h.hub.Store().DeleteSetting(h.ctx, "sandbox.login."+h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	h.lifecycle() // The answers to these don't say whose it is.
+	if account, _, _ := h.hub.Store().SandboxLogin(h.ctx, h.sbID); account != "" {
+		t.Errorf("login = %q, of one that only uses it", account)
+	}
+	if err := h.hub.Store().SetSandboxLogin(h.ctx, h.sbID, "id-ann", "ann"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
 		t.Errorf("the sandbox is gone from Nova: %v", err)
 	}
