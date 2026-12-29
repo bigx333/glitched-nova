@@ -233,6 +233,7 @@ type Engine struct {
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
+	promptSugEpochs          map[string]uint64 // raised by outdatePromptSuggestions
 
 	// steerMsgs maps a user steer still waiting for the provider to its user
 	// message; see steer_pending.go.
@@ -248,6 +249,7 @@ type Engine struct {
 type activeSession struct {
 	mu sync.Mutex
 
+	promptSugEpoch    uint64 // of the thread, as the session began
 	threadID          string
 	providerID        string
 	modelID           string
@@ -434,6 +436,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		promptSugOrder:     list.New(),
 		promptSugByThread:  make(map[string]*list.Element),
 		promptSugFallbacks: make(map[string]*promptSugFallback),
+		promptSugEpochs:    make(map[string]uint64),
 	}
 	eng.AddOnThreadRunEnd(eng.subagentRunEnded)
 	eng.enqueueMessage = cfg.Store.EnqueueMessage
@@ -2185,6 +2188,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 
 	// Preempt any in-flight silent idle compaction, and take its place.
 	e.preemptIdleCompaction(p.ThreadID)
+	e.outdatePromptSuggestions(p.ThreadID)
 	compactCtx, cancel := context.WithTimeout(ctx, askedCompactionTimeout)
 	defer cancel()
 	active := &activeIdleCompaction{cancel: cancel, done: make(chan struct{})}
@@ -2204,8 +2208,6 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	idle := e.sessions[thread.ID]
 	delete(e.sessions, thread.ID)
 	e.sessionsMu.Unlock()
-	// Not before: a session that is gone stores no suggestion anymore.
-	e.ClearPromptSuggestion(p.ThreadID)
 	if idle != nil {
 		// The user asked for it, so whatever runs ends; what they allowed stays.
 		e.keepRights(idle)
@@ -2584,10 +2586,10 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 		return fmt.Errorf("%w: checkpoint does not belong to thread", store.ErrInvalidInput)
 	}
 
+	// Not earlier: if the rollback is refused, the session goes on and may suggest.
+	e.outdatePromptSuggestions(p.ThreadID)
 	// Stop any active run before touching the filesystem.
 	e.stopActiveSessionLocked(ctx, thread.ID, true)
-	// Not before: a session that is gone stores no suggestion anymore.
-	e.ClearPromptSuggestion(p.ThreadID)
 
 	worktreePath := thread.WorktreePath
 	if worktreePath == "" && thread.ProjectID != "" {
@@ -3662,6 +3664,10 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 	e.sessionsMu.Lock()
+	// Read as the session becomes the thread's: outdatePromptSuggestions comes
+	// before the old session is removed, so this one is either removed as well
+	// or has the new epoch.
+	as.promptSugEpoch = e.promptSuggestionEpoch(thread.ID)
 	e.sessions[thread.ID] = as
 	e.sessionsMu.Unlock()
 
@@ -5110,7 +5116,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 			}
 			if !drained && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
 				if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
-					e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
+					e.predictPromptSuggestionFallback(as, thread, runID)
 				}
 			}
 			e.runFinished()

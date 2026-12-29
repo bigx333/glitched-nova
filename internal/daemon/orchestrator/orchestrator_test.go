@@ -2416,7 +2416,7 @@ func TestEngine_LateSuggestionDoesNotOutliveItsConversation(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			eng, st, _ := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"ok"}, PromptSuggestion: "Run the tests"})
+			eng, st, mock := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"ok"}, PromptSuggestion: "Run the tests"})
 			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "A", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 			if err != nil {
 				t.Fatal(err)
@@ -2443,6 +2443,18 @@ func TestEngine_LateSuggestionDoesNotOutliveItsConversation(t *testing.T) {
 			}
 			if got := eng.GetPromptSuggestion(th.ID); got != nil {
 				t.Fatalf("the suggestion %q is still there", got.Text)
+			}
+
+			// For an agent without suggestions, the daemon asks for one itself.
+			caps := mock.Capabilities()
+			caps.PromptSuggestions = false
+			mock.SetCapabilities(caps)
+			eng.predictPromptSuggestionFallback(as, th, res.Run.ID)
+			eng.promptSugMu.Lock()
+			asked := len(eng.promptSugFallbacks)
+			eng.promptSugMu.Unlock()
+			if asked != 0 {
+				t.Fatal("the daemon still asks for a suggestion")
 			}
 		})
 	}

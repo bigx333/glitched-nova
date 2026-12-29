@@ -139,8 +139,8 @@ func (e *Engine) SetPromptSuggestion(threadID, runID, text string) {
 }
 
 // setPromptSuggestionIf is SetPromptSuggestion for a suggestion that came some
-// time after its turn: current is asked with the cache locked, so what made the
-// suggestion outdated and then cleared the cache isn't undone.
+// time after its turn: current is asked with the cache locked, so a clear that
+// made the suggestion outdated isn't undone.
 func (e *Engine) setPromptSuggestionIf(current func() bool, threadID, runID, text string) {
 	tid := strings.TrimSpace(threadID)
 	cleaned := provider.SanitizePromptSuggestion(text)
@@ -210,6 +210,21 @@ func (e *Engine) ClearPromptSuggestion(threadID string) {
 		delete(e.promptSugByThread, tid)
 		e.publishPromptSuggestionDelta(tid, "", "", e.nowFn())
 	}
+}
+
+// outdatePromptSuggestions clears the suggestion of a thread whose conversation
+// is taken back or compacted. What its sessions so far still suggest is dropped.
+func (e *Engine) outdatePromptSuggestions(threadID string) {
+	e.promptSugMu.Lock()
+	e.promptSugEpochs[threadID]++
+	e.promptSugMu.Unlock()
+	e.ClearPromptSuggestion(threadID)
+}
+
+func (e *Engine) promptSuggestionEpoch(threadID string) uint64 {
+	e.promptSugMu.Lock()
+	defer e.promptSugMu.Unlock()
+	return e.promptSugEpochs[threadID]
 }
 
 func (e *Engine) cancelAllPromptSuggestionFallbacks() {
@@ -294,17 +309,15 @@ func (e *Engine) handleProviderPromptSuggestion(ctx context.Context, as *activeS
 		e.beforeLateSuggestionSet()
 	}
 	e.setPromptSuggestionIf(func() bool {
-		e.sessionsMu.Lock()
-		defer e.sessionsMu.Unlock()
-		return e.sessions[as.threadID] == as
+		return e.promptSugEpochs[as.threadID] == as.promptSugEpoch
 	}, as.threadID, matchedRunID, text)
 }
 
-func (e *Engine) predictPromptSuggestionFallback(thread protocol.Thread, runID, providerID, modelID, cwd string) {
+func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread protocol.Thread, runID string) {
 	if e.closed.Load() || !e.promptSuggestionsEnabled.Load() || !isPromptSuggestionEligible(thread) {
 		return
 	}
-	adapter, err := e.registry.Get(providerID)
+	adapter, err := e.registry.Get(as.providerID)
 	if err != nil || adapter == nil || adapter.Capabilities().PromptSuggestions {
 		return
 	}
@@ -321,6 +334,11 @@ func (e *Engine) predictPromptSuggestionFallback(thread protocol.Thread, runID, 
 	entry := &promptSugFallback{id: fbID, cancel: cancel}
 
 	e.promptSugMu.Lock()
+	if e.promptSugEpochs[thread.ID] != as.promptSugEpoch {
+		e.promptSugMu.Unlock()
+		cancel()
+		return
+	}
 	if e.promptSugFallbacks == nil {
 		e.promptSugFallbacks = make(map[string]*promptSugFallback)
 	}
@@ -345,7 +363,7 @@ func (e *Engine) predictPromptSuggestionFallback(thread protocol.Thread, runID, 
 			e.promptSugMu.Unlock()
 		}()
 
-		e.runPromptSuggestionFallback(fbCtx, adapter, thread, runID, modelID, cwd)
+		e.runPromptSuggestionFallback(fbCtx, adapter, thread, runID, as.modelID, as.cwd)
 	}()
 }
 
