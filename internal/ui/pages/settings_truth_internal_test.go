@@ -157,6 +157,7 @@ func TestSandboxProviderSettingsStay(t *testing.T) {
 		return errNo
 	}}
 	st, pg, tt := newHookEnv(t, bk)
+	tt.Resize(1440, 1400) // the providers are far down the page
 	docker := defaultSandboxProviderMeta(protocol.SandboxProviderDocker)
 	boat := defaultSandboxProviderMeta(protocol.SandboxProviderBoat)
 	boat.Credentials = protocol.SandboxCredentialStatus{Configured: true, AuthMethod: "oauth", Org: "acme"}
