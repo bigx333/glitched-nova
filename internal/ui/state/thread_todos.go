@@ -46,9 +46,12 @@ type todoEdit func([]protocol.TodoItem) []protocol.TodoItem
 
 // todoEdits are the changes of one thread's to-dos that the hub has not
 // answered. The copies of the thread keep the hub's list meanwhile, and
-// ThreadTodos lays the changes over it. They are sent as a whole list, one
-// after another, so that no older one stays on the hub.
+// ThreadTodos lays the changes over it. The hub takes only whole lists, so they
+// are sent one after another, each made from the list the hub has just then.
 type todoEdits struct {
+	// call and epoch are of the hub the first change was made on.
+	call    func(context.Context, string, any, any) error
+	epoch   uint64
 	waiting []todoEdit
 	onHub   []protocol.TodoItem // the newest list known to be on the hub
 	// seen has the hub's lists that led to onHub. A sync read earlier can bring
@@ -66,8 +69,12 @@ func (f *todoEdits) setHub(todos []protocol.TodoItem) {
 
 // over returns todos with the waiting changes.
 func (f *todoEdits) over(todos []protocol.TodoItem) []protocol.TodoItem {
+	return editTodos(todos, f.waiting)
+}
+
+func editTodos(todos []protocol.TodoItem, edits []todoEdit) []protocol.TodoItem {
 	todos = append([]protocol.TodoItem{}, todos...)
-	for _, edit := range f.waiting {
+	for _, edit := range edits {
 		todos = edit(todos)
 	}
 	return todos
@@ -127,7 +134,7 @@ func findTodo(todos []protocol.TodoItem, i int, td protocol.TodoItem) int {
 func (s *AppState) EditThreadTodos(threadID string, edit func([]protocol.TodoItem) []protocol.TodoItem) {
 	f, sending := s.todoEdits[threadID]
 	if !sending {
-		f = &todoEdits{}
+		f = &todoEdits{call: PinCall(s.Backend), epoch: s.HubEpoch()}
 		s.updateThreadCopies(threadID, func(t *protocol.Thread) {
 			if f.seen == nil {
 				f.onHub = t.Todos // the copy that is shown
@@ -171,15 +178,15 @@ func (s *AppState) noteTodos(threadID string, f *todoEdits) (news bool) {
 	return news
 }
 
-// sendTodos saves the newest list with all waiting changes.
+// sendTodos saves the hub's list with all waiting changes.
 func (s *AppState) sendTodos(threadID string, f *todoEdits) {
 	s.noteTodos(threadID, f)
-	list, sent, call, epoch := f.over(f.onHub), len(f.waiting), PinCall(s.Backend), s.HubEpoch()
-	f.seen = append(f.seen, list) // A sync can bring it before the answer.
+	base, edits, sent := f.onHub, slices.Clone(f.waiting), len(f.waiting)
+	var list []protocol.TodoItem
 	var onHub protocol.Thread
 	read := func(ctx context.Context) error {
 		onHub = protocol.Thread{}
-		return call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &onHub)
+		return f.call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &onHub)
 	}
 	// settle ends the sent changes once onHub, if it was read, is what the hub
 	// has. If somebody else's list came meanwhile, either can be the newer one:
@@ -189,7 +196,7 @@ func (s *AppState) sendTodos(threadID string, f *todoEdits) {
 		if news := s.noteTodos(threadID, f); onHub.ID != "" {
 			if news {
 				s.runAsync(threadTodosTimeout, read, func(err error) {
-					if epoch != s.HubEpoch() {
+					if f.epoch != s.HubEpoch() {
 						return
 					}
 					if err != nil {
@@ -211,15 +218,26 @@ func (s *AppState) sendTodos(threadID string, f *todoEdits) {
 		s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { t.Todos = slices.Clone(f.onHub) })
 	}
 	s.runAsync(threadTodosTimeout, func(ctx context.Context) error {
-		err := call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: list}, &onHub)
+		// The agent may have changed its list since the app last got it.
+		fresh := read(ctx) == nil && onHub.ID != ""
+		if fresh {
+			base = onHub.Todos
+		}
+		list = editTodos(base, edits)
+		if fresh && slices.Equal(list, base) {
+			return nil
+		}
+		onHub = protocol.Thread{}
+		err := f.call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: list}, &onHub)
 		if err != nil && read(ctx) != nil {
 			onHub.ID = ""
 		}
 		return err
 	}, func(err error) {
-		if epoch != s.HubEpoch() {
+		if f.epoch != s.HubEpoch() {
 			return
 		}
+		f.seen = append(f.seen, base, list)
 		if err == nil && onHub.ID == "" {
 			onHub = protocol.Thread{ID: threadID, Todos: list}
 		}

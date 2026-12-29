@@ -203,6 +203,50 @@ func TestTodosTheAgentChangesMeanwhile(t *testing.T) {
 	}
 }
 
+// The agent takes back the user's tick, which makes the list what it was. That
+// is not an old list, so the next tick keeps it.
+func TestTodoTheAgentTakesBack(t *testing.T) {
+	was := todoList("pending", "pending")
+	hub := &todoHub{todos: slices.Clone(was)}
+	s, answers := todoApp(hub)
+	hub.after = func() { hub.todos = slices.Clone(was) }
+	s.SetThreadTodoDone("t", 0, was[0], true)
+	first := <-answers
+	s.SetThreadTodoDone("t", 1, was[1], true)
+	syncTodos(s, hub.todos)
+	first()
+	(<-answers)()
+	want := todoList("pending", "completed")
+	wantTodos(t, s, want)
+	if !slices.Equal(hub.todos, want) {
+		t.Errorf("the hub has %+v, want %+v", hub.todos, want)
+	}
+}
+
+// A tick is made in the list the hub has, not in the one on screen, which can
+// be old.
+func TestTodoTickedInAnOldList(t *testing.T) {
+	hub := &todoHub{todos: todoList("completed", "in_progress", "pending")}
+	s, answers := todoApp(hub)
+	old := todoList("pending", "pending")
+	syncTodos(s, old)
+	s.SetThreadTodoDone("t", 1, old[1], true)
+	(<-answers)()
+	want := todoList("completed", "completed", "pending")
+	wantTodos(t, s, want)
+	if !slices.Equal(hub.todos, want) {
+		t.Errorf("the hub has %+v, want %+v", hub.todos, want)
+	}
+
+	hub.todos, hub.sent = todoList("pending"), nil // the item is gone
+	s.SetThreadTodoDone("t", 2, want[2], true)
+	(<-answers)()
+	wantTodos(t, s, hub.todos)
+	if len(hub.sent) != 0 {
+		t.Errorf("sent %+v for an item that is gone", hub.sent)
+	}
+}
+
 // A list that the agent clears, or writes anew, right after a change is what
 // shows in the end, whatever the answer to the change has.
 func TestTodosTheAgentWritesLast(t *testing.T) {
@@ -241,20 +285,20 @@ type pinnedHub struct {
 
 func (p *pinnedHub) PinCall() func(context.Context, string, any, any) error { return p.active.Call }
 
-// A change goes to the hub it was made on, also when it is sent after a switch.
-func TestTodoChangeStaysOnItsHub(t *testing.T) {
-	hub, other := &todoHub{todos: todoList("pending")}, &todoHub{todos: todoList("pending")}
-	s, _ := todoApp(hub)
+// Changes go to the hub they were made on, also those sent after a switch that
+// the app has yet to notice.
+func TestTodoChangesStayOnTheirHub(t *testing.T) {
+	was := todoList("pending", "pending")
+	hub, other := &todoHub{todos: slices.Clone(was)}, &todoHub{todos: slices.Clone(was)}
+	s, answers := todoApp(hub)
 	backend := &pinnedHub{active: hub}
 	s.Backend = backend
-	var answer func()
-	done := make(chan struct{})
-	s.asyncDispatch = func(fn func()) { answer = fn; close(done) }
-	s.SetThreadTodoDone("t", 0, hub.todos[0], true)
+	s.SetThreadTodoDone("t", 0, was[0], true)
+	s.SetThreadTodoDone("t", 1, was[1], true)
 	backend.active = other
-	<-done
-	answer()
-	if len(hub.sent) != 1 || len(other.sent) != 0 {
-		t.Errorf("sent %+v to its hub and %+v to the other", hub.sent, other.sent)
+	(<-answers)()
+	(<-answers)()
+	if len(hub.sent) != 2 || len(other.sent) != 0 {
+		t.Errorf("sent %+v to their hub and %+v to the other", hub.sent, other.sent)
 	}
 }
