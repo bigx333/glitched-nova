@@ -313,6 +313,7 @@ type activeSession struct {
 	unconfirmedAnswers string
 	activeRunID      string
 	activeMessageID  string
+	sentTurnID         string // the last turn that Nova sent, not one the agent began
 	activeTurnID     string
 	isolatedWorktree bool
 	managedSubagent  bool
@@ -3010,8 +3011,7 @@ func (e *Engine) dispatchTurnToSession(
 	// publish the end of the run that was still waiting for one. Neither
 	// drains the queue, which would race this turn.
 	as.mu.Lock()
-	supersededRun := as.activeRunID
-	superseded := supersededRun != "" && supersededRun != p.RunID
+	superseded := as.activeRunID != "" && as.activeRunID != p.RunID
 	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
 	unlockThread()
@@ -3019,7 +3019,6 @@ func (e *Engine) dispatchTurnToSession(
 		fu.finish(false)
 	}
 	if superseded {
-		e.carryRun(thread.ID, supersededRun)
 		e.settleTurn(ctx, as, "settled", "", nil, false)
 		e.finishFollowUp(as, false)
 	}
@@ -3056,7 +3055,7 @@ func (e *Engine) dispatchTurnToSession(
 		as.unconfirmedAnswers = p.RunID
 	}
 	as.activeMessageID = assistantMsgID
-	as.activeTurnID = turnID
+	as.activeTurnID, as.sentTurnID = turnID, turnID
 	as.runStopEpoch = e.noteTurnBegins(thread.ID)
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
@@ -4644,6 +4643,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TurnCompleted == nil {
 			return
 		}
+		as.mu.Lock()
+		others := ev.TurnCompleted.TurnID == "" && ev.TurnCompleted.Outcome == "settled" && as.activeTurnID != "" && as.activeTurnID == as.sentTurnID
+		as.mu.Unlock()
+		if others {
+			return // Of a turn the agent began by itself just before ours is sent.
+		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
 		if said := ev.TurnCompleted.Error; ev.TurnCompleted.Outcome == "error" &&
@@ -4981,6 +4986,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		e.flushTurnDrive(ctx, thread, runID)
 	}
 	superseded := thread.ActiveRunID != "" && thread.ActiveRunID != runID
+	if superseded && runStatus == protocol.RunStatusCompleted {
+		e.carryRun(as.threadID, runID)
+	}
 	if !superseded && (thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil) {
 		open := protocol.DispositionOpen
 		if updated, uerr := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{

@@ -77,13 +77,13 @@ func (e *Engine) holdRun(as *activeSession, w *waitingRun) {
 		e.endWait(as, w, protocol.RunStatusCompleted, "", true)
 		return
 	}
+	dequeued := w.dequeued
+	w.dequeued = nil // It is ours, whoever ends the wait from now on.
 	as.waiting = w
 	e.timeWaitLocked(as, w)
 	as.mu.Unlock()
 	e.syncKeepAwake()
 	// What was queued during the turn doesn't wait for the work.
-	dequeued := w.dequeued
-	w.dequeued = nil
 	e.drainNextQueued(as.threadID, w.thread.ProjectID, "", w.stopEpoch, w.managedSubagent, func(bool) {
 		if dequeued != nil {
 			dequeued()
@@ -150,12 +150,12 @@ func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) 
 	fu.wait = w
 	fu.finish = func(drain bool) { // It ended without output.
 		as.mu.Lock()
-		left := e.workLeftLocked(as)
+		more := as.wakeDue || e.workLeftLocked(as) > 0
 		if dequeued := fu.dequeued; dequeued != nil {
 			w.dequeued = func() { close(dequeued) }
 		}
 		as.mu.Unlock()
-		if drain && left > 0 {
+		if drain && more {
 			e.holdRun(as, w)
 			return
 		}
@@ -204,6 +204,9 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 		return
 	}
 	ctx, now := context.Background(), e.nowFn()
+	if th, err := e.store.GetThread(ctx, as.threadID); err == nil && status == protocol.RunStatusCompleted && th.ActiveRunID != "" && th.ActiveRunID != w.runID {
+		carried = true // A message has been accepted since.
+	}
 	e.syncKeepAwake()
 	_ = e.store.UpdateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
 	pending, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
