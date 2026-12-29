@@ -144,6 +144,12 @@ func TestCaptainOnAVMUsesConnectedMachines(t *testing.T) {
 			if _, err := f.app.CaptainCrewMove(ctx, protocol.CaptainCrewMoveParams{ThreadID: beside.ID, FromCaptainID: f.kirk.ID, ToCaptainID: f.captain.ID}); err != nil {
 				t.Errorf("move to a Captain on the hub: %v", err)
 			}
+			if list, err := f.app.CaptainCrewList(ctx, f.captain.ID); err != nil || len(list.Threads) != 1 || list.Threads[0].ID != beside.ID {
+				t.Errorf("the crew of the Captain on the hub are %+v, %v", list, err)
+			}
+			if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{ThreadID: beside.ID, CaptainID: f.captain.ID}); err != nil {
+				t.Errorf("take it out of the crew: %v", err)
+			}
 			p = crewParams("Careless " + c.title)
 			p.HostID, p.WorktreeMode = c.machine, "checkout"
 			_, err = f.agent.CaptainCrewStart(ctx, p)
@@ -189,6 +195,9 @@ func TestCaptainOnAVMUsesConnectedMachines(t *testing.T) {
 	p.HostID = "workshop"
 	_, err = f.agent.CaptainCrewStart(ctx, p)
 	wantRefusal(t, "a machine that is away", err, protocol.ErrCodeUnavailable, "workshop isn't connected to the hub")
+	if text, failed := f.tool(t, "crew_spawn", map[string]any{"title": "Late", "host_id": "workshop"}); !failed || !strings.Contains(text, "workshop isn't connected to the hub") {
+		t.Errorf("crew_spawn on a machine that is away says %s", text)
+	}
 	if f.adapter.nextSeq != made {
 		t.Error("a VM was made instead")
 	}

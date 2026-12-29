@@ -347,9 +347,11 @@ func (s *Server) crewMachine(ctx context.Context, ref string, captain protocol.T
 	if _, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: ref}); err == nil {
 		return ref, nil
 	}
-	machines, err := s.crewMachines(ctx, captain)
-	if !s.isRemoteHost(captain.HostID) {
-		// It may know the others, and is told why it can't use one.
+	var machines []protocol.Host
+	var err error
+	if s.isRemoteHost(captain.HostID) {
+		machines, err = s.crewMachines(ctx, captain)
+	} else { // It may know the others, and is told why it can't use one.
 		machines, err = s.hosts.ListHosts(ctx, protocol.HostListParams{})
 	}
 	if err != nil {
@@ -682,7 +684,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		}
 	}
 	for _, l := range links {
-		if l.Archived {
+		if l.Archived || slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == l.ThreadID }) {
 			continue
 		}
 		th, ok := byID[l.ThreadID]

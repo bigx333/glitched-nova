@@ -228,12 +228,15 @@ func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) e
 	if err == nil || errors.As(err, &answer) || !s.isRemoteHost(hostID) {
 		return err
 	}
-	code := mapRPCError(err).Code
-	if code != protocol.ErrCodeInternal && code != protocol.ErrCodeTimeout && code != protocol.ErrCodeCanceled {
-		return err
+	switch mapRPCError(err).Code {
+	case protocol.ErrCodeNotFound, protocol.ErrCodeInvalidRequest, protocol.ErrCodeAlreadyExists, protocol.ErrCodeConflict:
+		return err // Not about the connection.
 	}
 	log.Printf("crew on %s: %v", hostID, err)
 	text := s.machineName(ctx, hostID) + " can't be reached from the hub."
+	if errors.Is(err, hosts.ErrTLSDowngrade) {
+		text += " It redirects to an unencrypted connection, which the hub refuses."
+	}
 	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
 		text += " " + protocol.MayHaveArrived
 	}

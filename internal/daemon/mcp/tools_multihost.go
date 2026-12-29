@@ -541,7 +541,18 @@ func (s *Server) handleSandboxStop(ctx context.Context, raw json.RawMessage) (an
 // host display name / "local" alias) via host.list and ensures the host is
 // enabled and reachable.
 func (s *Server) resolveTargetHost(ctx context.Context, ref string) (*protocol.Host, error) {
-	return s.findHost(ctx, ref, false)
+	host, err := s.findHost(ctx, ref, false)
+	if err != nil || host == nil {
+		return nil, err
+	}
+	return host, checkReachable(*host)
+}
+
+func checkReachable(h protocol.Host) error {
+	if !isHostReachable(h) {
+		return fmt.Errorf("host %q (%s) is not reachable (status: %s)", h.Name, h.ID, h.Status)
+	}
+	return nil
 }
 
 // findHost finds a machine by ID or unique name. With forCrew, a thread on a
@@ -616,9 +627,6 @@ func (s *Server) findHost(ctx context.Context, ref string, forCrew bool) (*proto
 	}
 	if !matched.Enabled && !matched.IsLocal {
 		return nil, fmt.Errorf("host %q (%s) is disabled", matched.Name, matched.ID)
-	}
-	if !isHostReachable(*matched) {
-		return nil, fmt.Errorf("host %q (%s) is not reachable (status: %s)", matched.Name, matched.ID, matched.Status)
 	}
 	return matched, nil
 }

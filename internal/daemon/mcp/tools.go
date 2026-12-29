@@ -1383,6 +1383,12 @@ type crewSpawnResponse struct {
 }
 
 func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any, error) {
+	return s.spawnCrew(ctx, raw, false)
+}
+
+// spawnCrew starts a thread. With needOnline it refuses a machine that is
+// away. Otherwise the hub tries to connect to it when it is for crew.
+func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline bool) (any, error) {
 	args, err := decodeToolArgs[struct {
 		Title          string `json:"title"`
 		Prompt         string `json:"prompt"`
@@ -1462,6 +1468,11 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		machine, err := s.findHost(ctx, requestedHost, captainID != "")
 		if err != nil {
 			return nil, err
+		}
+		if needOnline || captainID == "" {
+			if err := checkReachable(*machine); err != nil {
+				return nil, err
+			}
 		}
 		requestedHost = machine.ID
 	}
