@@ -272,6 +272,55 @@ func TestCardAnswer_StoppedRunLeavesItsAnswer(t *testing.T) {
 	}
 }
 
+// A stop before the tool call collects the answer holds it back too.
+func TestCardAnswer_StopBeforeCollect(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false, provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng.answerCollectGrace = 100 * time.Millisecond
+	r.start()
+	card := r.card(protocol.RequestKindClarify, true)
+	r.answer(card.ID)
+	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitIdle()
+	time.Sleep(3 * r.eng.answerCollectGrace)
+	if turns, _ := r.received(); len(turns) != 1 {
+		t.Fatalf("the stopped thread went on by itself: %q", turns)
+	}
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+	if turns := r.waitTurns(2); turns[1] != cardAnswer+"\n\n---\n\ngo on" {
+		t.Fatalf("next turn = %q, want the answer and the message", turns[1])
+	}
+}
+
+// A steer from before a stop that finds no session waits for the user's next
+// message instead of starting the thread again.
+func TestSteerFromBeforeAStopWaits(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true)
+	r.start()
+	r.waitIdle()
+	steer := turnSteerEffectPayload{ThreadID: r.th.ID, SteerID: "steer_late", Text: "late steer", StopEpoch: r.eng.threadStopEpoch(r.th.ID)}
+	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID, Teardown: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.runProviderTurnSteer(ctx, steer); err != nil {
+		t.Fatal(err)
+	}
+	if runs := runStatuses(r.st, r.th.ID); len(runs) != 1 {
+		t.Fatalf("the stopped thread went on by itself: runs are %v", runs)
+	}
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+	if turns := r.waitTurns(3); !slices.Equal(turns[1:], []string{"go on", "late steer"}) {
+		t.Fatalf("turns after the stop = %q, want the message and then the steer", turns[1:])
+	}
+}
+
 // Around a stop whose turn is still ending, the user's answer and message reach
 // the agent in the order they were given, and none is lost.
 func TestCardAnswer_AndMessageAroundStop(t *testing.T) {

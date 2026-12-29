@@ -963,6 +963,7 @@ type turnSteerEffectPayload struct {
 	Text          string   `json:"text"`
 	AttachmentIDs []string `json:"attachmentIds,omitempty"`
 	Notification  bool     `json:"notification,omitempty"`
+	StopEpoch     uint64   `json:"stopEpoch,omitempty"` // The thread's stops when it was sent.
 }
 
 type turnInterruptEffectPayload struct {
@@ -1316,6 +1317,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		SteerID:       steerID,
 		Text:          p.Text,
 		AttachmentIDs: attIDs,
+		StopEpoch:     e.threadStopEpoch(thread.ID),
 	})
 
 	hint := protocol.HintEvent{
@@ -3776,6 +3778,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	as.mu.Lock()
 	as.closed = true
 	stillActive := as.activeRunID != ""
+	stopEpoch := as.runStopEpoch
 	as.mu.Unlock()
 
 	if stillActive && e.tryResumeFallback(as, "") {
@@ -3822,7 +3825,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 					if text == "" && len(attIDs) == 0 {
 						continue
 					}
-					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification))
+					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification), stopEpoch)
 				}
 			}(as.threadID)
 		}
@@ -5199,7 +5202,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			return nil
 		}
 		// Session already exited before steer ran; dispatch as a fresh turn.
-		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
+		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
 
 	as.mu.Lock()
@@ -5214,7 +5217,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
 			return nil
 		}
-		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
+		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
 
 	if v, ok := e.answerSteers.Load(p.SteerID); ok && e.stoppedSince(v.(answerSteer)) {
@@ -5345,8 +5348,20 @@ func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 // message (if any) was already persisted by steerLocked, so it goes through the
 // notification path, which starts, steers or queues a turn without inserting
 // another user message.
-func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string) error {
-	_, err := e.sendWithoutUserMessage(ctx, threadID, text, attachmentIDs, "auto", mode)
+//
+// After a stop, which stopEpoch from before it tells, the steer waits in the
+// queue instead: it must not start the thread again.
+func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string, stopEpoch uint64) error {
+	defer e.threadLocks.Lock(threadID)() // Has a stop that is under way finish.
+	if e.threadStopEpoch(threadID) != stopEpoch {
+		thread, err := e.store.GetThread(ctx, threadID)
+		if err != nil || thread.Archived || thread.ArchivedAt != nil {
+			return err
+		}
+		_, err = e.enqueueNotificationLocked(ctx, thread, text, attachmentIDs, mode)
+		return err
+	}
+	_, err := e.sendWithoutUserMessageLocked(ctx, threadID, strings.TrimSpace(text), attachmentIDs, "auto", mode)
 	return err
 }
 
