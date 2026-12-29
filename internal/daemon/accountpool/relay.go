@@ -3,6 +3,7 @@ package accountpool
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -116,17 +117,19 @@ func (s *Service) ServeRelay(ctx context.Context, conn net.Conn, hostID string, 
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 
 	pool := s.Handler()
-	s.relayExtraMu.RLock()
-	extraPrefix, extra := s.relayExtraPrefix, s.relayExtra
-	s.relayExtraMu.RUnlock()
+	s.relayHandlersMu.RLock()
+	handlers := maps.Clone(s.relayHandlers)
+	s.relayHandlersMu.RUnlock()
 	var once sync.Once
 	srv := &http.Server{
 		Protocols: relayProtocols(),
 		HTTP2:     relayHTTP2(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if extra != nil && strings.HasPrefix(r.URL.Path, extraPrefix) {
-				extra(w, r, hostID)
-				return
+			for prefix, h := range handlers {
+				if strings.HasPrefix(r.URL.Path, prefix) {
+					h(w, r, hostID)
+					return
+				}
 			}
 			if attached != nil {
 				once.Do(attached)
@@ -274,13 +277,19 @@ const RelayBaseURL = "http://nova-hub.relay"
 // ErrRelayDetached reports that the pool owner is not connected.
 var ErrRelayDetached = errRelayDetached
 
+type relayHandler = func(w http.ResponseWriter, r *http.Request, hostID string)
+
 // SetRelayHandler also serves paths that start with prefix to the remote
-// daemons of ServeRelay. h gets the host that asks. A pool owner without h
-// answers such paths with 404.
-func (s *Service) SetRelayHandler(prefix string, h func(w http.ResponseWriter, r *http.Request, hostID string)) {
-	s.relayExtraMu.Lock()
-	defer s.relayExtraMu.Unlock()
-	s.relayExtraPrefix, s.relayExtra = prefix, h
+// daemons of ServeRelay that connect from now on. h gets the host that asks,
+// and has to check what that host may do. Each prefix has one handler, and no
+// prefix may start with another. Paths without a handler are answered with 404.
+func (s *Service) SetRelayHandler(prefix string, h relayHandler) {
+	s.relayHandlersMu.Lock()
+	defer s.relayHandlersMu.Unlock()
+	if s.relayHandlers == nil {
+		s.relayHandlers = map[string]relayHandler{}
+	}
+	s.relayHandlers[prefix] = h
 }
 
 type relayTransport struct {
