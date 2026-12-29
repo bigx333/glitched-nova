@@ -2,7 +2,6 @@ package server_test
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +156,18 @@ func TestCaptainsFromBeforeGoOn(t *testing.T) {
 		wantRefusal(t, "a move from a machine to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
 	}
 
+	answers := func(id string) (n int) {
+		msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: id, Limit: 200})
+		if err != nil {
+			return 0
+		}
+		for _, m := range msgs.Messages {
+			if m.Role == "assistant" && m.Status == "complete" {
+				n++
+			}
+		}
+		return n
+	}
 	goesOn := func(when string) {
 		t.Helper()
 		for where, id := range map[string]string{"on the hub": f.captain.ID, "on a machine": there.ID} {
@@ -164,18 +175,16 @@ func TestCaptainsFromBeforeGoOn(t *testing.T) {
 			if th, err := f.app.CaptainUpdate(ctx, protocol.CaptainUpdateParams{ID: id, Title: &title}); err != nil || th.Title != title {
 				t.Errorf("%s, renaming one %s: %+v, %v", when, where, th, err)
 			}
+			had := answers(id)
 			if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Go on " + when}); err != nil {
 				t.Errorf("%s, a message to one %s: %v", when, where, err)
 			}
 			eventually(t, 10*time.Second, func() bool {
 				th, err := f.app.ThreadGet(ctx, id)
-				msgs, merr := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: id})
-				return err == nil && merr == nil && th.Kind == protocol.ThreadKindCaptain && slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == "assistant" && m.Status == "complete" })
+				return err == nil && th.Kind == protocol.ThreadKindCaptain && answers(id) > had
 			}, when+", no answer from one "+where)
 		}
-		p := crewParams("Mate " + when)
-		p.ShareWith, p.WorktreeMode = "", "checkout"
-		if _, err := newAgentClient(t, machine, there.ID).CaptainCrewStart(ctx, p); err != nil {
+		if _, err := newAgentClient(t, machine, there.ID).CaptainCrewStart(ctx, crewParams("Mate "+when)); err != nil {
 			t.Errorf("%s, crew of one on a machine: %v", when, err)
 		}
 	}
