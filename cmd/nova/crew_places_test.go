@@ -95,7 +95,10 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		{"sidebar activity", func(g *gallery) {
 			g.st.Sidebar.Mode = state.SidebarModeActivity
 		}, true},
-		{"overview crew", overview(placesCaptain), true},
+		{"overview crew", func(g *gallery) {
+			delete(g.st.ActiveTurnItems, placesCaptain) // its cards mark them too
+			overview(placesCaptain)(g)
+		}, true},
 		{"overview subagents", overview("crew-local"), true},
 		{"threads page", func(g *gallery) {
 			g.st.Sidebar.Open = false
@@ -113,6 +116,9 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		{"timeline cards", func(g *gallery) {
 			g.st.Sidebar.Open = false
 			g.st.OpenOrFocusThread(placesCaptain)
+			if l := g.st.LayoutForThread(placesCaptain); l.Root.LeafCount() > 1 {
+				g.st.ToggleRightPane(placesCaptain) // the Overview marks them too
+			}
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,7 +244,7 @@ func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
 	g.st.Hosts[2].Name = "boat-renamed"
 	g.st.Touch(state.DomainData)
 	g.tt.Frame()
-	if !accessContains(g.tt, "Cloud sandbox · boat-renamed") {
+	if !accessContains(g.tt, "Cloud sandbox · boat-renamed") || accessContains(g.tt, "Cloud sandbox · boat-api") {
 		t.Error("the marks no longer follow their hosts")
 	}
 }
