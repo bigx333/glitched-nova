@@ -2019,6 +2019,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		}
 
 		if cli.State() != client.StateConnected {
+			needsRehydrate = true
 			if !sleepCtx(ctx, 200*time.Millisecond) {
 				return ctx.Err()
 			}
@@ -2032,11 +2033,6 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 				defer bgWG.Done()
 				b.runInitialCLIUpdateCheck(ctx, st)
 			}()
-		}
-
-		if needsRehydrate {
-			_ = b.Hydrate(ctx, st)
-			needsRehydrate = false
 		}
 
 		stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
@@ -2056,6 +2052,17 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		if listening != nil {
 			close(listening)
 			listening = nil
+		}
+
+		// Only now, as in startSession: the hub replays few changes, or none, so
+		// one made between reading and listening would be missed.
+		if needsRehydrate {
+			needsRehydrate = false
+			bgWG.Add(1)
+			go func() {
+				defer bgWG.Done()
+				_ = b.Hydrate(ctx, st)
+			}()
 		}
 
 		// AfterSeq replays only the hub's own events. Threads on sandboxes and
