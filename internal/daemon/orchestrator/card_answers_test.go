@@ -521,7 +521,7 @@ func TestCardAnswer_AwaitedPastTheEndOfItsTurn(t *testing.T) {
 			r.waitHeld()
 			card := r.card(protocol.RequestKindClarify, true)
 			r.release()
-			waitUntil(t, 5*time.Second, func() bool { return !r.eng.HasActiveRun(r.th.ID) }, "the turn did not end")
+			r.waitIdle()
 			if busy {
 				if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "more work"}); err != nil {
 					t.Fatal(err)
