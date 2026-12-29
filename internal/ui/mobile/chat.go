@@ -265,6 +265,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		})
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
+			renderTodoStrip(st, s, threadID)
 			renderChatTimeline(st, s, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.

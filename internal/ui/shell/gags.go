@@ -73,6 +73,7 @@ type sidebarActivityState struct {
 	rowFx       map[string]rowGagFx
 	snoozeFor   *ui.Signal[string]
 	version     *ui.Signal[uint64]
+	pressed     *ui.Signal[bool] // See holdRowsForPress.
 	timerCancel func()
 }
 
@@ -81,6 +82,7 @@ func newSidebarActivityState() *sidebarActivityState {
 		rowFx:     make(map[string]rowGagFx),
 		snoozeFor: ui.NewSignal(""),
 		version:   ui.NewSignal(uint64(0)),
+		pressed:   ui.NewSignal(false),
 	}
 }
 
