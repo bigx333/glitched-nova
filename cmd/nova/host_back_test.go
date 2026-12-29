@@ -37,7 +37,6 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 		{"phone, first event missed", true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 			defer cancel()
 			hub := startMockDaemon(t)
