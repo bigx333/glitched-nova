@@ -58,7 +58,7 @@ func TestNeedsYouUpdateWakesTheCaptainNotTheUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	crew, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCrew, CaptainID: captain.ID, Title: "Docs", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	crew, err := st.CreateThread(ctx, protocol.ThreadCreateParams{CaptainID: captain.ID, Title: "Docs", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
