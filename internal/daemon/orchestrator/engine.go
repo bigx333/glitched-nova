@@ -2211,6 +2211,9 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 
 	// Preempt any in-flight silent idle compaction, and take its place.
 	e.preemptIdleCompaction(p.ThreadID)
+	if e.compacting(p.ThreadID) {
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "The compaction before this one is still being called off. Try again in a moment.", true)
+	}
 	e.outdatePromptSuggestions(p.ThreadID)
 	compactCtx, cancel := context.WithTimeout(ctx, askedCompactionTimeout)
 	defer cancel()
@@ -2225,6 +2228,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 		}
 		e.compactMu.Unlock()
 		close(active.done)
+		e.NotifyThreadChanged(thread.ID)
 	})
 	defer ended()
 	e.sessionsMu.Lock()
@@ -5327,7 +5331,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		// Queue the steer only behind what a held run's drain takes, so the
 		// drain cannot send it.
 		<-e.disarmSteer(as, p.SteerID)
-		if errors.Is(err, provider.ErrTurnStopped) {
+		// The provider did not take the steer, so it waits in the queue. It
+		// leaves the ledger first: a session that ends meanwhile would
+		// otherwise send it a second time.
+		if errors.Is(err, provider.ErrTurnStopped) || errors.Is(err, provider.ErrUnsupported) {
 			st, ok := ctrl.AckSteer(p.SteerID)
 			if !ok {
 				return nil // The session's end has seen to it.
@@ -5340,27 +5347,13 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			}
 			as.mu.Unlock()
 			if restore {
+				log.Printf("orchestrator: queue refused steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
 				return qerr
 			}
 			as.takeLedgerNotification(p.SteerID)
 			if qerr != nil { // That was meanwhile.
 				return resend()
 			}
-			return nil
-		}
-		// If adapter doesn't support in-flight steering, leave it in steer ledger
-		// or queue it for the next turn.
-		if errors.Is(err, provider.ErrUnsupported) {
-			// Ack only once queued; on failure the ledger keeps it for the
-			// session-end drain.
-			if qerr := e.enqueueUnsupportedSteer(ctx, p, runID); qerr != nil {
-				log.Printf("orchestrator: queue unsupported steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
-				return qerr
-			}
-			if ctrl != nil {
-				ctrl.AckSteer(p.SteerID)
-			}
-			as.takeLedgerNotification(p.SteerID)
 			return nil
 		}
 		return err
@@ -5480,8 +5473,8 @@ func (e *Engine) enqueueSteerRedispatch(ctx context.Context, threadID, steerID, 
 }
 
 // enqueueUnsupportedSteer queues a steer the provider rejected with
-// ErrUnsupported. Only the enqueue is retried, never the steer itself, so the
-// provider can't receive it twice.
+// ErrUnsupported or ErrTurnStopped. Only the enqueue is retried, never the
+// steer itself, so the provider can't receive it twice.
 //
 // A failed attempt may still have committed, and the turn may settle and
 // dequeue that row before the retry. Retries therefore use a deterministic ID

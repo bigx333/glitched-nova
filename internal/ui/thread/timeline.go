@@ -232,7 +232,6 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 	cs := newComposerStateFor(st, threadID)
-	restoreUnsentMessages(st, cs, threadID)
 	attachThreadDropTarget(root, st, cs, threadID, func() bool { return st.PendingLaunch(threadID) != nil })
 	// Drain initial "Add to chat" quotes into Draft before TextArea mounts.
 	if quotes := st.TakeChatQuotes(threadID); len(quotes) > 0 {
@@ -439,9 +438,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	// again, so once events flow, or a piece turns out to be missing, the
 	// messages are read again. The hub stores text a moment after it sends it.
 	ui.Watch(func() [2]uint64 {
-		st.Track(state.DomainConnection)
+		st.Track(state.DomainConnection, state.DomainThreads)
 		st.TrackThreadMessages(threadID)
-		return [2]uint64{st.TextGaps(threadID), st.EventStreamSeq}
+		return [2]uint64{st.TextGaps(threadID), st.ThreadStreamSeq(threadID)}
 	}, func(now, before [2]uint64) {
 		if isPending || now == before {
 			return
@@ -766,6 +765,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						renderSandboxGitHubBanner(st, threadID)
 					})
 					renderTakeoverStack(st, threadID, cs.typing, func(ts *takeoverUIState) { cs.takeovers = ts })
+					renderUnsentMessages(st, threadID, func(commandID string) {
+						if st.PendingLaunch(threadID) == nil {
+							sendUnsentAgain(st, cs, threadID, commandID, ui.Untrack(isRunningFn))
+						}
+					})
 					renderMessageQueue(st, threadID)
 
 					submitAs := func(text, delivery string) {
@@ -3387,7 +3391,7 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 // sendThreadMessage sends text with attachments, using cs for the model,
 // permission and delivery settings. busyDelivery, "steer" or "queue", says how
 // it reaches a running turn; "" goes by the setting. If the hub doesn't take
-// it, the composer gets it back.
+// it, it waits with the thread's unsent messages.
 func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool, busyDelivery string) {
 	postThreadMessage(st, cs, threadID, text, attachments, isRunning, true, busyDelivery)
 }
@@ -3396,12 +3400,30 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	if st == nil || threadID == "" {
 		return
 	}
-	attIDs, atts := messageAttachments(threadID, attachments)
+	params := threadSendParams(st, cs, threadID, busyDelivery)
+	params.Text = text
+	var atts []protocol.Attachment
+	params.AttachmentIDs, atts = messageAttachments(threadID, attachments)
+	st.PostMessage(params, atts, isRunning, giveBack)
+}
+
+// sendUnsentAgain sends an unsent message once more, with what cs has now for
+// the model, permission and delivery.
+func sendUnsentAgain(st *state.AppState, cs *composerState, threadID, commandID string, isRunning bool) {
+	msg, ok := st.TakeUnsentMessage(threadID, commandID)
+	if !ok {
+		return
+	}
+	params := threadSendParams(st, cs, threadID, "")
+	params.CommandID, params.Text, params.AttachmentIDs = msg.CommandID, msg.Text, msg.AttachmentIDs()
+	st.PostMessage(params, msg.Attachments, isRunning, true)
+}
+
+// threadSendParams is a message to threadID with cs's settings, still empty.
+func threadSendParams(st *state.AppState, cs *composerState, threadID, busyDelivery string) protocol.MessageSendParams {
 	params := protocol.MessageSendParams{
-		ThreadID:      threadID,
-		Text:          text,
-		AttachmentIDs: attIDs,
-		Delivery:      cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)),
+		ThreadID: threadID,
+		Delivery: cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)),
 	}
 	if cs != nil {
 		params.PermissionMode = cs.PermissionMode.Peek()
@@ -3410,7 +3432,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		params.Effort = cs.Effort.Peek()
 		params.Speed = cs.Speed.Peek()
 	}
-	st.PostMessage(params, atts, isRunning, giveBack)
+	return params
 }
 
 // pendingSteerNote is shown under a steered message the agent has not taken

@@ -76,11 +76,11 @@ func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string
 
 // proxyRemoteSend sends a message to a thread on hostID. An error that isn't
 // the host's own answer doesn't say that the message didn't arrive.
-func (s *Server) proxyRemoteSend(ctx context.Context, hostID, method string, p protocol.MessageSendParams) (any, error) {
-	res, err := s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, method, p, true)
+func (s *Server) proxyRemoteSend(ctx context.Context, hostID, method, commandID string, p protocol.MessageSendParams) (any, error) {
+	res, err := s.proxyRemoteThreadCommand(ctx, p.ThreadID, hostID, method, commandID, p, true)
 	var refused *protocol.RPCError
 	if err != nil && !errors.As(err, &refused) {
-		err = fmt.Errorf("%w. It may have arrived all the same, so look before you send it again.", err)
+		err = fmt.Errorf("%w. "+protocol.MayHaveArrived, err)
 	}
 	return res, err
 }
