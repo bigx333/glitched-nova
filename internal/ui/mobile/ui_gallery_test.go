@@ -187,6 +187,9 @@ func composerScenes() []mobileScene {
 		} {
 			out = append(out, mobileScene{name: fmt.Sprintf("composer-%s-%.0f", sc.name, w), setup: func(g *mobileGallery) {
 				g.tt.Resize(w, 640)
+				for i := range g.st.Providers {
+					g.st.Providers[i].Capabilities.SteerInFlight = true
+				}
 				openChat(sc.chat)(g)
 				g.sh.DraftText = sc.draft
 				g.settle()
