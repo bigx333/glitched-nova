@@ -35,8 +35,10 @@ type chatRows struct {
 }
 
 // buildChatRows returns the rows of a thread's chat. The desktop's cards of
-// changed files are left out: the phone has nowhere to open them.
-func buildChatRows(st *state.AppState, threadID string) chatRows {
+// changed files are left out: the phone has nowhere to open them. A group with
+// a call in opened is open, and its new calls join opened, so it stays open
+// also when its first call leaves it to show as a visual.
+func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) chatRows {
 	rows := chatRows{byKey: map[string]chatRow{}}
 	add := func(key string, row chatRow) {
 		if _, dup := rows.byKey[key]; dup {
@@ -57,7 +59,15 @@ func buildChatRows(st *state.AppState, threadID string) chatRows {
 			// One key for a message whatever it shows, so that one that ends
 			// in an error stays the same row.
 			add("m-"+key, chatRow{msgKey: key})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindVisual, timeline.KindImageGallery, timeline.KindVisualError:
+		case timeline.KindActivityCluster:
+			if clusterOpen(opened, e.Items) {
+				setClusterOpen(opened, e.Items, true)
+			}
+			add(e.Key, chatRow{entry: e})
+		case timeline.KindVisual:
+			// A widget and a page may have the same ID.
+			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
+		case timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent; rowThinking stands for the agent itself
@@ -77,13 +87,34 @@ func buildChatRows(st *state.AppState, threadID string) chatRows {
 	return rows
 }
 
+// callStateKey is the key of a tool call's group in Shell.ExpandedItems.
+func callStateKey(it protocol.TurnItem) string {
+	return "tool-group/" + it.ThreadID + "/" + nonEmpty(it.ID, it.Title)
+}
+
+func clusterOpen(opened map[string]bool, items []protocol.TurnItem) bool {
+	return slices.ContainsFunc(items, func(it protocol.TurnItem) bool { return opened[callStateKey(it)] })
+}
+
+func setClusterOpen(opened map[string]bool, items []protocol.TurnItem, open bool) {
+	for _, it := range items {
+		if open {
+			opened[callStateKey(it)] = true
+		} else {
+			delete(opened, callStateKey(it))
+		}
+	}
+}
+
 // renderChatTimeline is the conversation. It makes only the rows in view, and
 // the row at the top stays where it is as rows above it change.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
+	s.ensureMaps()
+	s.showChatScroll(threadID)
 	rows := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = st.TrackThreadMessages(threadID)
-		return buildChatRows(st, threadID)
+		return buildChatRows(st, s.ExpandedItems, threadID)
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal)
 
@@ -114,7 +145,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			}
 			entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
 			if row.entry.Kind == timeline.KindActivityCluster {
-				renderActivityCluster(s, threadID, k, func() []protocol.TurnItem { return entry().Items })
+				renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
 				return
 			}
 			same := ui.NewMemoFunc(entry, func(a, b timeline.Entry) bool { return reflect.DeepEqual(a, b) })
@@ -167,12 +198,10 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 
 // renderActivityCluster is a run of tool calls: one line, which a tap opens to
 // a row for each call.
-func renderActivityCluster(s *Shell, threadID, key string, itemsFn func() []protocol.TurnItem) {
-	s.ensureMaps()
-	stateKey := threadID + "/" + key
+func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnItem) {
 	isOpen := func() bool {
 		_ = s.track()
-		return s.ExpandedItems[stateKey]
+		return clusterOpen(s.ExpandedItems, itemsFn())
 	}
 	statsFn := ui.NewMemo(func() timeline.ClusterStats { return timeline.Stats(itemsFn()) }).Get
 
@@ -185,7 +214,8 @@ func renderActivityCluster(s *Shell, threadID, key string, itemsFn func() []prot
 			Expanded(isOpen).
 			OnClick(func() {
 				mygo.Haptics.Selection()
-				s.ExpandedItems[stateKey] = !s.ExpandedItems[stateKey]
+				items := itemsFn()
+				setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
 				s.touch()
 			})
 		PressFill(head, theme.Palette{}).Children(func() {

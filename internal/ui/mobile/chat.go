@@ -720,7 +720,9 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			done := func() bool {
 				_ = st.TrackThreadMessages(threadID)
 				m, _ := findMessageByKey(st, threadID, key)
-				return m.Status != "streaming"
+				// What came before the row was made, as when it scrolls back
+				// into view, shows at once rather than word by word again.
+				return m.Status != "streaming" || m.Text == msg.Text
 			}
 			ui.Column().Key("a-"+key).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).

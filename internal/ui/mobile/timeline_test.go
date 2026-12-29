@@ -211,3 +211,111 @@ func TestLongChatMakesOnlyTheRowsInView(t *testing.T) {
 		t.Errorf("untracked reads %v, owned writes %v", u, w)
 	}
 }
+
+// A group stays open when the call at its head leaves it to show as a visual.
+func TestOpenToolGroupOutlivesItsFirstCall(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 0, true)
+	changeChat(st, tt, func() {
+		page := toolItem("page", "run-live", time.Now(), protocol.TurnPhaseRunning)
+		page.Kind, page.ToolName = protocol.TurnItemMCPTool, "html_render"
+		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{page}
+	})
+	tapByLabel(t, tt, "1 tool action · 1 running")
+	changeChat(st, tt, func() {
+		st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem("test", "run-live", time.Now(), protocol.TurnPhaseRunning))
+	})
+	changeChat(st, tt, func() {
+		page := &st.ActiveTurnItems[toolsThread][0]
+		page.Phase, page.OutputPreview = protocol.TurnPhaseDone, `{"id":"v","version":1,"kind":"html_visual","visualKind":"html","title":"Build sizes"}`
+	})
+	for _, want := range []string{"Build sizes", "1 tool action · 1 running", "Step test"} {
+		if !tt.HasText(want) {
+			t.Errorf("%q does not show; texts=%q", want, tt.Texts())
+		}
+	}
+}
+
+// A widget and a page with the same ID both show.
+func TestVisualsOfTwoKindsShareAnID(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 0, false)
+	changeChat(st, tt, func() {
+		for i, out := range []string{
+			`{"id":"v","version":1,"kind":"widget_visual","visualKind":"widget","title":"Crew load","spec":{"root":{"type":"text","text":"Four at work"}}}`,
+			`{"id":"v","version":2,"kind":"html_visual","visualKind":"html","title":"Build sizes"}`,
+		} {
+			it := toolItem(fmt.Sprintf("v%d", i), "", time.Now(), protocol.TurnPhaseDone)
+			it.Kind, it.ToolName, it.OutputPreview = protocol.TurnItemMCPTool, []string{"show_visual", "html_render"}[i], out
+			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], it)
+		}
+	})
+	if rows := buildChatRows(st, map[string]bool{}, toolsThread); len(rows.keys) != 2 {
+		t.Errorf("rows %q, want the widget and the page", rows.keys)
+	}
+	if !tt.HasText("Build sizes") {
+		t.Errorf("the page does not show; texts=%q", tt.Texts())
+	}
+}
+
+// Every chat keeps its place while another one is read.
+func TestChatsKeepTheirOwnPlace(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 60, false)
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{ID: "th-other", Title: "Other", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, UpdatedAt: now})
+	st.ActiveMessages["th-other"] = []protocol.Message{{ID: "o", ThreadID: "th-other", Role: protocol.RoleAssistant, Status: "complete", Text: strings.Repeat("A long reply.\n\n", 80), CreatedAt: now}}
+	sh.MessagesLoaded["th-other"] = true
+	sh.ChatScroll.ScrollTo(0, 4000)
+	tt.Frame()
+	tt.Frame()
+	seen := func() string {
+		for _, s := range tt.Texts() {
+			if strings.HasPrefix(s, "Answer ") {
+				return s
+			}
+		}
+		return ""
+	}
+	before := seen()
+	if before == "" || before == "Answer 0" {
+		t.Fatalf("the chat is not scrolled: %q shows first", before)
+	}
+	for _, id := range []string{"th-other", toolsThread} {
+		st.Dispatch(func() { sh.openThread(st, id) })
+		tt.Frame()
+		tt.Frame()
+	}
+	if after := seen(); after != before {
+		t.Errorf("back in the chat %q shows first, want %q", after, before)
+	}
+}
+
+// A reply that scrolls out of view while it is written shows what was already
+// read at once when it scrolls back.
+func TestStreamingReplyDoesNotReplay(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 40, true)
+	changeChat(st, tt, func() {
+		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], protocol.Message{
+			ID: "live", ThreadID: toolsThread, RunID: "run-live", Role: protocol.RoleAssistant, Status: "streaming", Text: "The reply so far is long enough to come in slowly", CreatedAt: time.Now(),
+		})
+	})
+	end := func() {
+		sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
+		tt.Frame()
+		tt.Frame()
+	}
+	end()
+	tt.Advance(3 * time.Second)
+	const text = "The reply so far is long enough to come in slowly"
+	if !tt.HasText(text) {
+		t.Fatalf("the reply did not come in; texts=%q", tt.Texts())
+	}
+	sh.ChatScroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText(text) {
+		t.Fatal("the reply is still made out of view")
+	}
+	end()
+	if !tt.HasText(text) {
+		t.Errorf("the reply comes in again; texts=%q", tt.Texts())
+	}
+}
