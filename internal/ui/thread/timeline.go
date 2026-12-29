@@ -441,7 +441,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	ui.Watch(func() [2]uint64 {
 		st.Track(state.DomainConnection)
 		st.TrackThreadMessages(threadID)
-		return [2]uint64{st.TextGaps(threadID), st.EventStreamSeq}
+		return [2]uint64{st.TextGaps(threadID), st.ThreadStreamSeq(threadID)}
 	}, func(now, before [2]uint64) {
 		if isPending || now == before {
 			return

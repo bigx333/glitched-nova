@@ -98,6 +98,12 @@ type HintEvent struct {
 	Timestamp      time.Time  `json:"timestamp"`
 }
 
+// HostIsBack says that events of the host in Scopes arrive again, after some
+// may have been missed.
+func (h HintEvent) HostIsBack() bool {
+	return h.Table == TableThreads && h.Op == HintUpdate && h.EntityID == "" && h.Scopes.ThreadID == "" && h.Scopes.HostID != ""
+}
+
 // DeltaKind discriminates live streaming DeltaEvent payloads.
 type DeltaKind string
 

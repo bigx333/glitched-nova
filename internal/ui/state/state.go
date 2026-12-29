@@ -321,11 +321,11 @@ type AppState struct {
 	// kind=subagent and absent from Threads) know when to refetch.
 	ThreadsSeq uint64
 
-	// EventStreamSeq increments every time the hub's event stream starts, or
-	// that of a host the hub follows starts again.
+	// EventStreamSeq increments every time the hub's event stream starts.
 	// Events of threads on other hosts are not replayed, so messages loaded
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
+	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
 	heldText       map[string][]textPiece // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
@@ -3296,8 +3296,12 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveThread(delID)
 		}
 	}
-	if h.Table == protocol.TableThreads && h.Op == protocol.HintUpdate && h.Scopes.HostID != "" && h.EntityID == "" && h.Scopes.ThreadID == "" {
-		s.NoteEventStreamStarted() // that of a host, see hosts.Manager
+	if h.HostIsBack() {
+		if s.hostStreamSeq == nil {
+			s.hostStreamSeq = make(map[string]uint64)
+		}
+		s.hostStreamSeq[h.Scopes.HostID]++
+		s.Touch(DomainConnection)
 	}
 	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
 		if delID := strings.TrimSpace(h.EntityID); delID != "" {
@@ -3363,6 +3367,13 @@ func (s *AppState) TableRev(tables ...string) TableRev {
 		rev.seq = max(rev.seq, s.DirtyTables[t])
 	}
 	return rev
+}
+
+// ThreadStreamSeq changes when messages of threadID that were loaded before may
+// be missing some: the event stream of the hub or of the thread's host started
+// again. It goes with DomainConnection.
+func (s *AppState) ThreadStreamSeq(threadID string) uint64 {
+	return s.EventStreamSeq + s.hostStreamSeq[s.threadHostID(threadID)]
 }
 
 // NoteEventStreamStarted records that the hub's event stream (re)started.

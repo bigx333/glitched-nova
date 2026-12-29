@@ -253,3 +253,31 @@ func TestCDCRefresherCoalescesOverlappingFieldsInOrder(t *testing.T) {
 		t.Fatalf("expected worktrees wt1 preserved, got %+v", st.Worktrees)
 	}
 }
+
+// However busy the app is, it learns of each host that is back, and only the
+// chats of that host are read again.
+func TestHostsThatAreBackSurviveABusyApp(t *testing.T) {
+	st := state.NewAppState(nil)
+	var drain func()
+	backend := newClientBackend(nil)
+	backend.SetDispatcher(func(fn func()) { drain = fn })
+	batcher := newUIEventBatcher(t.Context(), backend, st, nil)
+	defer batcher.stop()
+	hint := func(entity, host string) {
+		batcher.push(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{
+			Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: entity, Scopes: protocol.HintScopes{HostID: host},
+		}})
+	}
+	for _, host := range []string{"a", "b", "c"} {
+		st.UpsertThread(protocol.Thread{ID: "on " + host, HostID: host})
+	}
+	hint("", "a")
+	hint("", "b")
+	for i := range maxPendingRealtimeEvents + 10 {
+		hint(fmt.Sprint(i), "a")
+	}
+	drain()
+	if a, b, c := st.ThreadStreamSeq("on a"), st.ThreadStreamSeq("on b"), st.ThreadStreamSeq("on c"); a != 1 || b != 1 || c != 0 {
+		t.Fatalf("reloads of the chats on a, b and c: %d %d %d, want 1 1 0", a, b, c)
+	}
+}

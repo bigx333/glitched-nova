@@ -102,7 +102,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 			connected: st.Connection == state.ConnConnected,
 			online:    st.ThreadHostOnline(id),
 			asleep:    st.ThreadBoatStatus(id).DeferReads,
-			stream:    st.EventStreamSeq,
+			stream:    st.ThreadStreamSeq(id),
 		}
 	}
 	h.reload = func() { load(ui.Untrack(current)) }
