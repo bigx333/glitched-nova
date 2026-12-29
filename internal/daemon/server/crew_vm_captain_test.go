@@ -111,6 +111,8 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 	if err != nil || link.HostID == painter.HostID || link.HostID == f.kirk.HostID || link.CaptainID != f.kirk.ID || link.ParentThreadID != painter.ID {
 		t.Errorf("crew of crew = %+v, %v", link, err)
 	}
+	f.waitKirkTold(t, "Mate")
+	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Mate") == 1 }, "the painter wasn't told of the crew it started on another VM")
 	p := crewParams("Reviewer")
 	p.ShareWith, p.WorktreeMode = painter.ID, "checkout"
 	if reviewer := f.start(t, p); reviewer.HostID != painter.HostID || reviewer.WorktreePath != painter.WorktreePath {

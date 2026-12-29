@@ -56,7 +56,11 @@ func (e *Engine) DeliverCrewReports(ctx context.Context, targetID string, report
 		}
 	}
 	if len(runs) > 0 {
-		deliver(buildCrewBatchNotificationParams(targetID, true, runs), runIDs...)
+		params := buildCrewBatchNotificationParams(targetID, true, runs)
+		if target, err := e.store.GetThread(ctx, targetID); err == nil {
+			forStarter(&params, target)
+		}
+		deliver(params, runIDs...)
 	}
 	for i, r := range reports {
 		if m := payloads[i].Message; m != nil && !slices.Contains(done, r.ID) {

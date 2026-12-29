@@ -319,6 +319,7 @@ func TestCrewShareAVM(t *testing.T) {
 	}
 	eventually(t, 10*time.Second, func() bool { return f.places(t, f.captain.ID)["Mate"] != "" }, "the hub never learned of crew that crew started")
 	f.waitTold(t, "Mate")
+	eventually(t, 10*time.Second, func() bool { return told(t, f.app, painter.ID, "Mate") == 1 }, "the painter wasn't told of the crew it started")
 	if th, err := f.app.ThreadGet(t.Context(), res.Thread.ID); err != nil || th.CaptainID != f.captain.ID || th.ParentThreadID != painter.ID {
 		t.Errorf("crew of crew = %+v, %v", th, err)
 	}

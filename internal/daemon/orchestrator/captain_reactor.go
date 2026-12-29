@@ -941,9 +941,10 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		parent        protocol.Thread
 		isCaptainWake bool
 	)
+	starterID := crewStarter(crew, captain)
 	if !elsewhere {
 		var ok bool
-		if parent, isCaptainWake, ok = r.resolveCaptainThread(ctx, crew); !ok {
+		if parent, isCaptainWake, ok = r.resolveCaptainThread(ctx, crew); !ok && starterID == "" {
 			return
 		}
 	}
@@ -972,17 +973,37 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	r.mu.Unlock()
 
 	summary := r.engine.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
-	if elsewhere {
-		id := ""
-		if dedupKey != "" {
-			id = "run:" + dedupKey
+	report := func(targetID, id string) {
+		if dedupKey == "" {
+			id = ""
 		}
-		if _, err := r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, captain.CaptainID, CrewReportPayload{Run: &summary}); err != nil {
-			log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
+		if _, err := r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, targetID, CrewReportPayload{Run: &summary}); err != nil {
+			log.Printf("crew thread %s: report to %s: %v", crew.ID, targetID, err)
 		}
-		return
 	}
-	r.enqueueForCaptain(parent.ID, isCaptainWake, summary)
+	if starterID != "" {
+		if _, err := r.store.GetThread(ctx, starterID); err == nil {
+			r.enqueueForCaptain(starterID, true, summary)
+		} else if elsewhere {
+			report(starterID, "run:"+dedupKey+":starter")
+		}
+	}
+	if elsewhere {
+		report(captain.CaptainID, "run:"+dedupKey)
+	} else if parent.ID != "" {
+		r.enqueueForCaptain(parent.ID, isCaptainWake, summary)
+	}
+}
+
+// crewStarter returns the crew thread that started this one, such as a reviewer,
+// or "". It waits for the result, so it is told as well as the Captain. A fork
+// or side thread of a crew thread has a parent too, but is the user's.
+func crewStarter(crew protocol.Thread, captain store.CrewCaptain) string {
+	id := firstNonEmpty(captain.ParentThreadID, crew.ParentThreadID)
+	if crew.Kind != protocol.ThreadKindSubagent || crew.CaptainID == "" || id == crew.CaptainID || id == crew.ID {
+		return ""
+	}
+	return id
 }
 
 func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool, bool) {
@@ -1164,6 +1185,7 @@ func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatc
 
 	isCaptain := isCaptainWake || parent.Kind == protocol.ThreadKindCaptain
 	params := buildCrewBatchNotificationParams(parentID, isCaptain, items)
+	forStarter(&params, parent)
 	_, _ = r.engine.DeliverAgentNotification(ctx, params)
 }
 
@@ -1268,8 +1290,20 @@ func formatCrewWakePrompt(items []CrewCompletionSummary) string {
 		fmt.Fprintf(&b, "%d crew threads finished their runs:\n", len(items))
 	}
 	writeCompletionItemDetails(&b, "Crew", items)
-	b.WriteString("\nVerify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps.")
+	b.WriteString("\n" + captainsNextStep)
 	return b.String()
+}
+
+const (
+	captainsNextStep = "Verify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps."
+	startersNextStep = "You started this crew thread. Use `crew_read` if the summary isn't enough, then go on with the work that waited for it."
+)
+
+// forStarter rewords a crew notice for a crew thread, which has no NOTES.md.
+func forStarter(p *AgentNotificationParams, target protocol.Thread) {
+	if target.Kind != protocol.ThreadKindCaptain {
+		p.WakePrompt = strings.Replace(p.WakePrompt, captainsNextStep, startersNextStep, 1)
+	}
 }
 
 func formatSubagentWakePrompt(items []CrewCompletionSummary) string {
