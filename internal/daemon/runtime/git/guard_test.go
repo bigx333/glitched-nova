@@ -76,6 +76,11 @@ func isolateGitConfig(t *testing.T) string {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", path)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// These win over core.sshCommand, and `go test` can set the first.
+	for _, k := range []string{"GIT_SSH_COMMAND", "GIT_SSH"} {
+		t.Setenv(k, "") // Puts the old value back after the test.
+		_ = os.Unsetenv(k)
+	}
 	return path
 }
 

@@ -163,7 +163,7 @@ func TestWhatToolsStartedKeepsTheProcess(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	// In doubt it stays: a list that can't be read says so.
-	for _, list := range []string{"", "1 2 3\n", "7 1 7 Fri Foo 25 14:59:33 2026\n"} {
+	for _, list := range []string{"", "1 2 3\n", "7 1 7 S Fri Foo 25 14:59:33 2026\n"} {
 		if _, err := leftRunning([]byte(list), 7, 7, first); err == nil {
 			t.Errorf("%q is taken for a list", list)
 		}
