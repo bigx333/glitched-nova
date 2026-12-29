@@ -118,6 +118,18 @@ func TestPhoneConfirmationCanBeDeclined(t *testing.T) {
 	}
 }
 
+func TestPhoneAsksAgainAfterADecline(t *testing.T) {
+	tt, _, _, be := deletingPhone(t, 390, 844, askCurrent, askCurrent)
+	for n := 1; n <= 2; n++ {
+		tapDelete(t, tt)
+		if len(be.deletes) != n || !tt.HasText(deleteQuestion) {
+			t.Fatalf("time %d: deletes=%+v texts=%q", n, be.deletes, tt.Texts())
+		}
+		tapByLabel(t, tt, "Cancel")
+		advanceFrames(tt, time.Second)
+	}
+}
+
 // The sandbox can go offline after the first question. Taps meant for that one
 // must not answer the second, however fast the hub is.
 func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {
@@ -138,7 +150,10 @@ func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {
 	if !tt.HasText(askLoss.Consequences()) {
 		t.Fatalf("the loss is not named; texts=%q", tt.Texts())
 	}
-	tapRect(tt, confirm)
+	if tt.HasText("Access mode") {
+		t.Fatal("a tap went through to the chat")
+	}
+	tapByLabel(t, tt, "Delete Sandbox Too")
 	advanceFrames(tt, time.Second)
 	if n := len(be.deletes); n != 3 || !be.deletes[2].AllowHistoryLoss {
 		t.Errorf("deletes = %+v", be.deletes)

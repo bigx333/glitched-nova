@@ -19,6 +19,7 @@ func renderConfirmSheet(st *state.AppState) {
 	// asked stays while the sheet goes down.
 	asked := ui.NewSignal[*state.ModalState](nil)
 	height := ui.NewSignal[float32](0)
+	var askedAt time.Time
 
 	Sheet(open, SheetSpec{
 		DetentsFunc: func() []float32 {
@@ -32,8 +33,10 @@ func renderConfirmSheet(st *state.AppState) {
 				return
 			}
 			// answer closes the question, unless it has been answered already.
+			// A second tap on the last question must not say yes to this one,
+			// whose buttons are in the same place.
 			answer := func(then func()) {
-				if st.Modal != m {
+				if st.Modal != m || then != nil && c.Now().Sub(askedAt) < confirmGuard {
 					return
 				}
 				st.Modal = nil
@@ -82,38 +85,20 @@ func renderConfirmSheet(st *state.AppState) {
 			st.Touch(state.DomainModal)
 		}
 	})
-	var closed time.Time
-	stop := func() {}
-	ui.OnCleanup(func() { stop() })
 	ui.Watch(func() *state.ModalState {
 		_ = st.Track(state.DomainModal)
 		return st.Modal
-	}, func(m, prev *state.ModalState) {
-		stop()
-		if m == nil || prev != nil {
-			open.Set(false)
-			closed = c.Now()
-		}
-		if m == nil {
-			return
-		}
-		show := func() {
+	}, func(m, _ *state.ModalState) {
+		if m != nil {
+			askedAt = c.Now()
 			asked.Set(m)
-			open.Set(true)
 		}
-		// A second tap on the last question must not answer this one, whose
-		// buttons are in the same place.
-		if wait := confirmGap - c.Now().Sub(closed); wait > 0 {
-			stop = c.After(wait, show)
-			return
-		}
-		show()
+		open.Set(m != nil)
 	})
 }
 
-// confirmGap is the least time between two questions. The sheet of the first
-// is gone by then.
-const confirmGap = 500 * time.Millisecond
+// confirmGuard is how long a new question takes no yes.
+const confirmGuard = 500 * time.Millisecond
 
 // fadeMoreBelow fades the bottom edge of scroll while there is more below it,
 // so that text cut between two lines does not read as all there is.
