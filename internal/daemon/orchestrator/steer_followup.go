@@ -302,7 +302,8 @@ func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeS
 // streaming when the provider consumed a steer and streams the rest of the run
 // into a new message. A message nothing has streamed into yet is moved below
 // the steer instead. While a block streams, the split is left to
-// splitAfterInterleavedItem, which lets the block finish. Turn items keep the message ID they were opened with.
+// splitAfterInterleavedItem, which lets the block finish. Turn items keep the
+// message ID they were opened with.
 func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSession, steerID string, redactVals map[string]string) {
 	now := e.nowFn()
 	as.mu.Lock()
