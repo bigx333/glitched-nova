@@ -653,6 +653,14 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 						Tooltip: "Zoom in",
 					}).Label("Zoom in").OnClick(st.ZoomIn)
 				})
+				ui.Show(func() bool { return st.Mode.Get() == LightboxImageGallery }, func() {
+					theme.Button("visual-lightbox-actual-size", theme.ButtonSpec{
+						Variant: theme.ButtonGhost,
+						Size:    theme.SizeCompact,
+						Label:   "1:1",
+						Tooltip: "Actual size (1)",
+					}).Label("Actual size").OnClick(st.ActualSize)
+				})
 				ui.Show(func() bool {
 					item, ok := st.image()
 					return ok && item.Reloads
@@ -665,14 +673,6 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 					}).Label("Reload image").OnClick(func() {
 						cache.Reload(ui.Untrack(func() ImageItem { item, _ := st.image(); return item }))
 					})
-				})
-				ui.Show(func() bool { return st.Mode.Get() == LightboxImageGallery }, func() {
-					theme.Button("visual-lightbox-actual-size", theme.ButtonSpec{
-						Variant: theme.ButtonGhost,
-						Size:    theme.SizeCompact,
-						Label:   "1:1",
-						Tooltip: "Actual size (1)",
-					}).Label("Actual size").OnClick(st.ActualSize)
 				})
 
 				theme.Button("visual-lightbox-close", theme.ButtonSpec{
