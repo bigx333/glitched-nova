@@ -585,10 +585,25 @@ func TestAskedCompactionRunsAlone(t *testing.T) {
 			}
 
 			th := seedCompletedClaudeThread(t, st, now.Add(-54*time.Minute-10*time.Second), now.Add(5*time.Minute+50*time.Second))
+			last, ok := eng.loadIdleCompactLastTurn(ctx, th)
+			if !ok {
+				t.Fatal("no last turn")
+			}
 			eng.SetIdleCompaction(true)
-			eng.StartEffectWorkers(ctx)
 			defer eng.Shutdown(context.Background())
 			defer cancel() // Shutdown waits for compactions that still run.
+			// The loop begins later, so that nothing else starts one here.
+			begin := func() *atomic.Bool {
+				var over atomic.Bool
+				eng.workersWG.Add(1)
+				go func() {
+					eng.runSilentIdleCompaction(ctx, th, last)
+					over.Store(true)
+				}()
+				return &over
+			}
+
+			first := begin()
 			until("one runs in the background", func() bool { n, _ := began(th); return n == 1 })
 			askedCtx, giveUp := context.WithCancel(ctx)
 			defer giveUp()
@@ -596,20 +611,24 @@ func TestAskedCompactionRunsAlone(t *testing.T) {
 			go func() { asked <- eng.CompactThread(askedCtx, "", protocol.ThreadCompactParams{ThreadID: th.ID}) }()
 			until("the one asked for runs", func() bool { _, n := began(th); return n == 1 })
 
-			// The loop may start another one now, or have done so just before.
-			last, ok := eng.loadIdleCompactLastTurn(ctx, th)
-			if !ok {
-				t.Fatal("no last turn")
-			}
-			var over atomic.Bool
-			eng.workersWG.Add(1)
-			go func() {
-				eng.runSilentIdleCompaction(ctx, th, last)
-				over.Store(true)
-			}()
-			until("another one begins or stays out", func() bool { n, _ := began(th); return n > 1 || over.Load() })
+			until("the first one is over", first.Load)
+
+			second := begin()
+			until("another one begins or stays out", func() bool { n, _ := began(th); return n > 1 || second.Load() })
 			if n, _ := began(th); n != 1 {
 				t.Fatal("one began in the background beside the one asked for")
+			}
+
+			// Once the loop has dealt with both that are over, only the end of
+			// the one asked for can make it look at the thread again.
+			eng.StartEffectWorkers(ctx)
+			until("the loop has heard of both", func() bool { return len(eng.compactDone) == 0 })
+			for range 3 { // There is room for one, so the loop has gone round when the last fits.
+				select {
+				case eng.compactRescan <- struct{}{}:
+				case <-ctx.Done():
+					t.Fatal("the loop doesn't go round")
+				}
 			}
 
 			if finishes {
