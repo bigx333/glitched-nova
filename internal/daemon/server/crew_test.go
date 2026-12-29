@@ -328,6 +328,15 @@ func TestCrewShareAVM(t *testing.T) {
 	if n := f.adapter.nextSeq; n != 1 {
 		t.Errorf("%d VMs were made, want 1", n)
 	}
+
+	// Once the painter is archived, the Captain hears of its crew.
+	if _, err := f.app.ThreadArchive(t.Context(), protocol.ThreadToggleParams{ID: painter.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Finish it"}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitTold(t, "A crew thread finished its run", "Mate")
 }
 
 // Without a sandbox account on the hub, crew run on the Captain's machine. For a

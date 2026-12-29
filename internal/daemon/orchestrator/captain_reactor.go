@@ -1284,7 +1284,7 @@ func formatCrewWakePrompt(items []CrewCompletionSummary, starter bool) string {
 	}
 	writeCompletionItemDetails(&b, "Crew", items)
 	if starter {
-		return b.String() + startersNote + "Use `crew_read` if the summary isn't enough, then go on with your work."
+		return b.String() + startersNote
 	}
 	b.WriteString("\nVerify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps.")
 	return b.String()

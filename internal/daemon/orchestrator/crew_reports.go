@@ -16,9 +16,10 @@ import (
 
 // CrewReportPayload is what a store.CrewReport carries. One of the two is set.
 type CrewReportPayload struct {
-	Run       *CrewCompletionSummary       `json:"run,omitempty"`
-	Message   *protocol.ThreadNotifyParams `json:"message,omitempty"`
-	CaptainID string                       `json:"captainId,omitempty"` // Set by the hub, for when the target can't take it.
+	Run        *CrewCompletionSummary       `json:"run,omitempty"`
+	Message    *protocol.ThreadNotifyParams `json:"message,omitempty"`
+	CaptainID  string                       `json:"captainId,omitempty"`  // Set by the hub, for when the target can't take it.
+	WakePrompt string                       `json:"wakePrompt,omitempty"` // All of a Message that is too long for a summary.
 }
 
 // ReportToCaptainElsewhere keeps a report for a Captain on another machine until
@@ -72,17 +73,16 @@ func (e *Engine) DeliverCrewReports(ctx context.Context, targetID string, report
 	for i, r := range reports {
 		if m := payloads[i].Message; m != nil && !slices.Contains(done, r.ID) {
 			deliver(AgentNotificationParams{TargetThreadID: targetID, FromThreadID: r.ThreadID, FromTitle: m.FromTitle,
-				State: m.State, Status: m.Status, Summary: m.Summary, Delivery: m.Delivery}, r.ID)
+				State: m.State, Status: m.Status, Summary: m.Summary, Delivery: m.Delivery, WakePrompt: payloads[i].WakePrompt}, r.ID)
 		}
 	}
 	return done
 }
 
-const crewNotice, startersNote = "[Crew completion notification]\n", "\nYou started this crew thread, so its result comes to you and not to your Captain. "
+const crewNotice, startersNote = "[Crew completion notification]\n", "\nYou started this crew thread, so its result comes to you and not to your Captain. Use `crew_read` if the summary isn't enough, then go on with your work."
 
-// startedCrew says whether a thread that is told of crew is crew itself.
 func startedCrew(t protocol.Thread) bool {
-	return t.Kind != protocol.ThreadKindCaptain && t.CaptainID != ""
+	return t.Kind != protocol.ThreadKindCaptain && t.CaptainID != "" // One that is told of crew, and is crew itself.
 }
 
 // deliverCrewRuns tells target of finished crew, or its Captain if target started them but is archived or was stopped.
@@ -102,10 +102,7 @@ func (e *Engine) deliverCrewRuns(ctx context.Context, target protocol.Thread, is
 // passUp gives the Captain a notice that a crew thread isn't there to take.
 func (e *Engine) passUp(ctx context.Context, starter protocol.Thread, text string) error {
 	if _, err := e.store.CrewCaptain(ctx, starter.ID); err == nil {
-		for part := range slices.Chunk([]rune(text), maxToolPreviewBytes) { // A longer message is cut.
-			_, serr := e.ReportToCaptainElsewhere(ctx, "", starter.ID, starter.CaptainID, CrewReportPayload{Message: &protocol.ThreadNotifyParams{FromTitle: starter.Title, State: "final", Summary: string(part)}})
-			err = errors.Join(err, serr)
-		}
+		_, err = e.ReportToCaptainElsewhere(ctx, "", starter.ID, starter.CaptainID, CrewReportPayload{WakePrompt: text, Message: &protocol.ThreadNotifyParams{FromTitle: starter.Title, State: "final", Summary: text}})
 		return err
 	}
 	_, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: starter.CaptainID, FromThreadID: starter.ID, FromTitle: starter.Title, State: "final", Summary: text, WakePrompt: text})
@@ -123,7 +120,7 @@ func (e *Engine) passUpQueued(threadID string) {
 		return
 	}
 	for _, q := range queued {
-		text, _, _ := strings.Cut(q.Text, startersNote)
+		text := strings.TrimSuffix(q.Text, startersNote)
 		if q.Mode == queuedMessageModeNotification && strings.HasPrefix(text, crewNotice) && e.passUp(ctx, th, text) == nil && e.store.DeleteQueuedMessage(ctx, threadID, q.ID) == nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, q.ID, protocol.HintScopes{ThreadID: threadID})
 		}
