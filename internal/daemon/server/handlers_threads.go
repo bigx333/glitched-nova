@@ -2161,9 +2161,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 		}
-		if s.launches.settingUp(strings.TrimSpace(p.TargetHostID)) {
-			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "this sandbox is still being set up, try again once its thread has started", true)
+		leave, err := s.enterSandbox(ctx, p.TargetHostID)
+		if err != nil {
+			return nil, err
 		}
+		defer leave()
 		res, err := hosts.MoveThreadToHost(ctx, s.store, s.git, s.hosts, s.engine, p)
 		if err != nil {
 			return nil, err

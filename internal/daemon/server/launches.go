@@ -374,7 +374,9 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 	m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
 	hostID, threadID := it.Launch.MadeHostID, it.Params.Crew.ThreadID
+	reopen := m.s.closeSandbox(hostID)
 	m.s.goCleanup(func() {
+		defer reopen()
 		ctx, cancel := context.WithTimeout(m.s.bgCtx, time.Minute)
 		defer cancel()
 		if hostID == "" {
@@ -388,13 +390,13 @@ func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 	})
 }
 
-// settingUp reports whether hostID is the sandbox of an unfinished launch,
-// which deletes it when it fails.
-func (m *launchManager) settingUp(hostID string) bool {
+// settingUp reports whether hostID is the sandbox of an unfinished launch other
+// than exceptID. The launch deletes it when it fails.
+func (m *launchManager) settingUp(hostID, exceptID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, it := range m.items {
-		if hostID != "" && it.hostID == hostID {
+	for id, it := range m.items {
+		if hostID != "" && it.hostID == hostID && id != exceptID {
 			return true
 		}
 	}
@@ -430,7 +432,7 @@ func (m *launchManager) runLocked(it *launchItem) {
 	if _, ok := protocol.ParseCloudProviderHostID(it.Launch.HostID); ok {
 		timeout = sandboxLaunchTimeout
 	}
-	ctx, cancel := context.WithTimeout(m.s.bgCtx, timeout)
+	ctx, cancel := context.WithTimeout(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID), timeout)
 	it.cancel = cancel
 	params := it.Params
 	m.s.goCleanup(func() {
