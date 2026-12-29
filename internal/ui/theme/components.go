@@ -35,6 +35,8 @@ func initFallbacks() {
 			"pin":                                parse(`<path d="M5.5 3h5l-1 4 2 2H4.5l2-2-1-4z"/><line x1="8" y1="9" x2="8" y2="13.5"/>`),
 			"bubble.left.and.bubble.right":       parse(`<rect x="2" y="3" width="8" height="6.5" rx="1.5"/><path d="M6 11h6.5a1.5 1.5 0 0 0 1.5-1.5V6"/>`),
 			"folder":                             parse(`<path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"/>`),
+			"paperclip":                          parse(`<path d="M12.2 7.2L6.8 12.6a3 3 0 0 1-4.2-4.2l6.1-6.1a2 2 0 0 1 2.8 2.8L5.4 11.2a1 1 0 0 1-1.4-1.4l5.4-5.4"/>`),
+			"photo":                              parse(`<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1"/><path d="M2.5 11.5l3.5-3 2 1.5 3-3 2.5 2.5"/>`),
 			"doc.text":                           parse(`<path d="M4 2.5h5.5L13 6v7.5H4z"/><line x1="6" y1="8" x2="11" y2="8"/><line x1="6" y1="10.5" x2="9.5" y2="10.5"/>`),
 			"terminal":                           parse(`<rect x="2" y="3" width="12" height="10" rx="2"/><polyline points="4.5 6.5 7 8.5 4.5 10.5"/><line x1="8.5" y1="10.5" x2="11.5" y2="10.5"/>`),
 			"gearshape":                          parse(`<circle cx="8" cy="8" r="2.5"/><circle cx="8" cy="8" r="5.5"/>`),
