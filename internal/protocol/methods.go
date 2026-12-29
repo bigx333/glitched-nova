@@ -883,6 +883,9 @@ type MessageSendParams struct {
 	// CommandID goes with the request, not in its params. A message sent
 	// again under the same ID is stored once.
 	CommandID string `json:"-"`
+	// FromQueue says that the message waited in the thread's queue, so its
+	// settings are for its own turn and don't become the thread's.
+	FromQueue bool `json:"-"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
@@ -897,6 +900,9 @@ type MessageSendParams struct {
 	// if it may not send this by itself. The refusal's details are a
 	// SendNeedsUser then.
 	MayAskUser bool `json:"mayAskUser,omitempty"`
+	// FromAgent is set by the daemon that took the message from an agent. It
+	// never gets more access than the thread has when it runs.
+	FromAgent bool `json:"fromAgent,omitempty"`
 }
 
 // SendNeedsUser is in the details of a refused message.send for which the user

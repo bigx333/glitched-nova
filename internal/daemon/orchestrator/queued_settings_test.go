@@ -174,3 +174,56 @@ func TestSendNowKeepsAMessagesOwnSettings(t *testing.T) {
 		t.Errorf("%d steers", n)
 	}
 }
+
+// A turn that began before the queue was drained doesn't take the message with
+// other settings, which stays the next one.
+func TestQueuedMessageWithOtherSettingsWaitsForItsOwnTurn(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), runsOn)
+	e.start()
+	e.queue(ownFast)
+	e.queue(ownSlow)
+	drained := make(chan bool, 1)
+	e.eng.drainNextQueued(e.thread, "", "", e.eng.threadStopEpoch(e.thread), false, func(d bool) { drained <- d })
+	if !<-drained {
+		t.Fatal("nothing was drained")
+	}
+	defer e.eng.threadLocks.Lock(e.thread)() // The drain is over.
+	left, err := e.st.ListQueuedMessages(t.Context(), e.thread)
+	if err != nil || len(left) != 2 || left[0].Text != "fast" || left[0].Settings == nil || left[0].Settings.ModelID != "model-1" || left[0].Settings.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the queue is %+v, %v", left, err)
+	}
+	if n := len(e.adapter.Sessions()[0].RecordedSteers()); n != 0 {
+		t.Errorf("%d steers", n)
+	}
+}
+
+func TestQueuedAgentMessageKeepsToTheThreadsAccess(t *testing.T) {
+	for _, sendNow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sendNow=%v", sendNow), func(t *testing.T) {
+			script := endsSoon
+			if sendNow {
+				script = runsOn
+			}
+			e := newQueueEnv(t, openTestStore(t), script)
+			e.start()
+			full := protocol.MessageSendParams{Text: "agent", PermissionMode: protocol.PermissionFullAccess, FromAgent: true}
+			first := e.queue(full)
+			full.Text, full.FromAgent = "user", false
+			second := e.queue(full)
+			supervised := protocol.PermissionSupervised
+			if _, err := e.st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: e.thread, PermissionMode: &supervised}); err != nil {
+				t.Fatal(err)
+			}
+			agentTurn, userTurn := "agent model-0 low  supervised", "user model-0 low  full_access"
+			if sendNow {
+				e.sendNow(first)
+				e.waitFor(firstTurn, agentTurn)
+				e.sendNow(second)
+			}
+			e.waitFor(firstTurn, agentTurn, userTurn)
+			if got := e.settings(); got != "model-0 low  supervised" {
+				t.Errorf("the thread has %s", got)
+			}
+		})
+	}
+}

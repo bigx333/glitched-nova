@@ -687,6 +687,21 @@ type QueuedMessage struct {
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
+
+	// Settings is nil for a message that was sent without its own.
+	Settings *QueuedSettings `json:"-"`
+}
+
+// QueuedSettings are those that a queued message was sent with. ProviderID,
+// ModelID, Effort and Speed go together: without a ProviderID the message
+// takes the thread's, and without a PermissionMode the thread's access.
+type QueuedSettings struct {
+	ProviderID     string          `json:"providerId,omitempty"`
+	ModelID        string          `json:"modelId,omitempty"`
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	Speed          ModelSpeed      `json:"speed,omitempty"`
+	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	FromAgent      bool            `json:"fromAgent,omitempty"`
 }
 
 // --- Folders & Tags ---
