@@ -629,15 +629,20 @@ const QueuedMessageModeNotification = "notification"
 // the next turn. Its user message already exists, so sending it persists none.
 const QueuedMessageModeSteerRedispatch = "steer-redispatch"
 
+// QueuedMessageModeWaiting identifies a message that the hub keeps until the
+// thread's machine is awake.
+const QueuedMessageModeWaiting = "waiting"
+
 // QueuedMessage is a follow-up message queued while an agent run is active.
 type QueuedMessage struct {
 	ID          string       `json:"id"`
 	ThreadID    string       `json:"threadId"`
 	Text        string       `json:"text"`
 	Attachments []Attachment `json:"attachments,omitempty"`
-	Mode        string       `json:"mode,omitempty"` // "queue" | "steer" | "notification"
+	Mode        string       `json:"mode,omitempty"` // "queue" | "steer" | "notification" | "waiting"
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
+	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
 }
 
 // --- Folders & Tags ---

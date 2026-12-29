@@ -2290,6 +2290,24 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 // --- 5. message.* ---
 
 func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if out, waits, err := s.handleWaitingMessageRPC(ctx, req); waits {
+		return out, err
+	}
+	res, err := s.handleThreadMessageRPC(ctx, req)
+	switch r := res.(type) {
+	case protocol.MessageListResult:
+		p, _ := decodeParams[protocol.MessageListParams](req.Params)
+		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
+		return r, err
+	case protocol.MessageQueueListResult:
+		p, _ := decodeParams[protocol.IDParams](req.Params)
+		r.Items = s.withWaiting(ctx, p.ID, r.Items)
+		return r, err
+	}
+	return res, err
+}
+
+func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if out, kept, err := s.handleKeptThreadRPC(ctx, req); kept {
 		return out, err
 	}
@@ -2359,18 +2377,18 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is still starting. Send the message once it runs.", true)
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if isAgent {
-				awake, err := s.wakeCrewVM(ctx, hostID)
-				if err != nil {
-					return nil, err
-				}
-				defer awake()
+			if !isAgent {
+				return s.sendOrKeep(ctx, hostID, req.CommandID, p)
 			}
+			awake, err := s.wakeCrewVM(ctx, hostID)
+			if err != nil {
+				return nil, err
+			}
+			defer awake()
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			s.sendCrewRules(ctx, p.ThreadID, hostID)
-			if isAgent && strings.TrimSpace(string(p.PermissionMode)) != "" {
+			if strings.TrimSpace(string(p.PermissionMode)) != "" {
 				var cur protocol.Thread
 				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); gerr != nil {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)
@@ -2381,10 +2399,8 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, req.Method, p.AttachmentIDs); err != nil {
-				return nil, err
-			}
-			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, req.CommandID, p)
+			p.CommandID = req.CommandID
+			return s.sendToHost(ctx, hostID, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2409,13 +2425,8 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
-				return nil, err
-			}
-			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, req.Method, p.AttachmentIDs); err != nil {
-				return nil, err
-			}
-			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, req.CommandID, p)
+			p.Delivery = "steer"
+			return s.sendOrKeep(ctx, hostID, req.CommandID, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2461,7 +2472,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageQueueList, p)
+			return s.remoteQueue(ctx, hostID, p)
 		}
 		items, err := s.store.ListQueuedMessages(ctx, p.ID)
 		if err != nil {

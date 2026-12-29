@@ -1,0 +1,313 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// A message for a sandbox that sleeps waits on the hub, which wakes the
+// machine and delivers it. The app needs no connection meanwhile, and a restart
+// of the hub loses nothing: a message goes only once the machine has it, and
+// its command ID keeps the machine from taking it twice.
+
+const (
+	waitingDeliverTimeout = 10 * time.Minute // for the wake or one message
+	waitingSendTries      = 3
+	waitingSendRetry      = 2 * time.Second
+)
+
+// errMachineAsleep is what prepareAwakeHost says instead of waking a machine.
+var errMachineAsleep = errors.New("the machine is asleep")
+
+type waitingDelivery struct {
+	mu sync.Mutex
+	// running has the machines that messages are being delivered to. The value
+	// says that there may be more than the delivery has seen.
+	running map[string]bool
+	sending map[string]bool // message IDs
+}
+
+// sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
+// is a sandbox that sleeps or can't be reached.
+func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams) (any, error) {
+	p.CommandID = commandID
+	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil || h.Kind != protocol.HostKindSandbox {
+		if err != nil {
+			return nil, err
+		}
+		return s.sendToHost(ctx, hostID, p)
+	}
+	if strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
+		return nil, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)
+	}
+	// One after another, so that they arrive in the order sent.
+	defer s.subagentPeerLocks.Lock("send:" + p.ThreadID)()
+	waiting, err := s.store.WaitingMessages(ctx, p.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	if len(waiting) > 0 {
+		return s.keepMessage(ctx, hostID, p)
+	}
+	if err := s.prepareAwakeHost(ctx, hostID); err != nil {
+		var refused *protocol.RPCError
+		if errors.As(err, &refused) || ctx.Err() != nil {
+			return nil, err
+		}
+		return s.keepMessage(ctx, hostID, p)
+	}
+	res, err := s.sendToHost(ctx, hostID, p)
+	if commandID != "" && s.unreachable(ctx, err) {
+		// It may have arrived all the same, which the command ID takes care of.
+		return s.keepMessage(ctx, hostID, p)
+	}
+	if err == nil {
+		// The machine is there, so what failed before may work now.
+		if err := s.markWaiting(ctx, hostID, "", ""); err == nil {
+			s.deliverWaiting(hostID)
+		}
+	}
+	return res, err
+}
+
+// unreachable reports whether err says that a machine gave no answer. What the
+// hub or the machine itself refuses is an answer.
+func (s *Server) unreachable(ctx context.Context, err error) bool {
+	var refused *protocol.RPCError
+	return ctx.Err() == nil && !errors.As(err, &refused) && client.IsTransportOrUnavailableError(err)
+}
+
+// sendToHost sends a message to a thread on hostID, which has to be awake.
+func (s *Server) sendToHost(ctx context.Context, hostID string, p protocol.MessageSendParams) (_ any, err error) {
+	s.sendCrewRules(ctx, p.ThreadID, hostID)
+	if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, protocol.MethodMessageSend, p.AttachmentIDs); err != nil {
+		return nil, err
+	}
+	return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p.CommandID, p)
+}
+
+func (s *Server) keepMessage(ctx context.Context, hostID string, p protocol.MessageSendParams) (*protocol.MessageSendResult, error) {
+	ctx = context.WithoutCancel(ctx)
+	p.CommandID = cmp.Or(p.CommandID, uuid.NewString())
+	qm := protocol.QueuedMessage{
+		ID: p.CommandID, ThreadID: p.ThreadID, Text: p.Text, Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
+	}
+	for _, id := range p.AttachmentIDs {
+		if att, err := s.store.GetAttachment(ctx, id); err == nil {
+			qm.Attachments = append(qm.Attachments, att)
+		}
+	}
+	if err := s.store.AddWaitingMessage(ctx, store.WaitingMessage{HostID: hostID, Params: p, Shown: qm}); err != nil {
+		return nil, err
+	}
+	s.waitingChanged(ctx, hostID, p.ThreadID)
+	s.deliverWaiting(hostID)
+	return &protocol.MessageSendResult{Queued: &qm}, nil
+}
+
+// waitingChanged has the apps read a thread's queue again, and its status,
+// which they showed as working when they sent the message.
+func (s *Server) waitingChanged(ctx context.Context, hostID, threadID string) {
+	scope := protocol.HintScopes{HostID: hostID, ThreadID: threadID}
+	s.engine.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintUpdate, threadID, scope)
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, threadID, scope)
+}
+
+// deliverWaiting wakes hostID and delivers what waits for it, one after
+// another, in the background.
+func (s *Server) deliverWaiting(hostID string) {
+	w := &s.waiting
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, on := w.running[hostID]; on {
+		w.running[hostID] = true
+		return
+	}
+	if w.running == nil {
+		w.running, w.sending = map[string]bool{}, map[string]bool{}
+	}
+	w.running[hostID] = false
+	s.goCleanup(func() {
+		for {
+			s.deliverWaitingTo(s.bgCtx, hostID)
+			w.mu.Lock()
+			if !w.running[hostID] || s.bgCtx.Err() != nil {
+				delete(w.running, hostID)
+				w.mu.Unlock()
+				return
+			}
+			w.running[hostID] = false
+			w.mu.Unlock()
+		}
+	})
+}
+
+func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) {
+	for tries := 1; ; {
+		m := s.takeWaiting(ctx, hostID)
+		if m == nil || ctx.Err() != nil {
+			return
+		}
+		threadID, id := m.Params.ThreadID, m.Params.CommandID
+		awake, err := s.deliverMessage(ctx, m)
+		if ctx.Err() != nil {
+			return // The hub stops. It goes on after the restart.
+		}
+		if awake && s.unreachable(ctx, err) && tries < waitingSendTries {
+			tries++
+			select {
+			case <-ctx.Done():
+			case <-time.After(waitingSendRetry):
+			}
+			continue
+		}
+		tries = 1
+		if err == nil {
+			err = s.store.DeleteWaitingMessage(ctx, id)
+		} else {
+			failed := threadID
+			if !awake {
+				failed = "" // None of them can get there.
+			}
+			err = s.markWaiting(ctx, hostID, failed, err.Error())
+		}
+		s.waitingSent(id)
+		s.waitingChanged(ctx, hostID, threadID)
+		if err != nil {
+			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+			return
+		}
+	}
+}
+
+// deliverMessage wakes the machine if it has to, and reports whether it is awake.
+func (s *Server) deliverMessage(ctx context.Context, m *store.WaitingMessage) (awake bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
+	defer cancel()
+	if err := s.prepareMessageHost(ctx, m.HostID); err != nil {
+		return false, err
+	}
+	if _, err := s.hosts.Connect(ctx, m.HostID); err != nil {
+		return false, err
+	}
+	_, err = s.sendToHost(ctx, m.HostID, m.Params)
+	return true, err
+}
+
+// takeWaiting returns the next message for a machine. It can't be cancelled
+// until waitingSent.
+func (s *Server) takeWaiting(ctx context.Context, hostID string) *store.WaitingMessage {
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
+	m, err := s.store.NextWaitingMessage(ctx, hostID)
+	if err != nil {
+		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+	}
+	if m != nil {
+		s.waiting.sending[m.Params.CommandID] = true
+	}
+	return m
+}
+
+func (s *Server) waitingSent(id string) {
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
+	delete(s.waiting.sending, id)
+}
+
+// markWaiting notes why the messages for a machine, or those of one thread
+// there, could not be delivered. They stay until the user retries, discards
+// them, or sends another to that machine. "" has them wait again.
+func (s *Server) markWaiting(ctx context.Context, hostID, threadID, reason string) error {
+	threads, err := s.store.SetWaitingMessagesError(ctx, hostID, threadID, reason)
+	for _, id := range threads {
+		s.waitingChanged(ctx, hostID, id)
+	}
+	return err
+}
+
+// handleWaitingMessageRPC cancels or retries a message that waits here. It
+// reports false for any other call.
+func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Request) (any, bool, error) {
+	if req.Method != protocol.MethodMessageQueueCancel && req.Method != protocol.MethodMessageQueueNow {
+		return nil, false, nil
+	}
+	p, err := decodeParams[protocol.MessageQueueItemParams](req.Params)
+	if err != nil {
+		return nil, false, nil // The handler reports it.
+	}
+	s.waiting.mu.Lock()
+	list, err := s.store.WaitingMessages(ctx, p.ThreadID)
+	i := slices.IndexFunc(list, func(m store.WaitingMessage) bool { return m.Shown.ID == p.ItemID })
+	if i < 0 {
+		s.waiting.mu.Unlock()
+		return nil, err != nil, err
+	}
+	m, sending := list[i], s.waiting.sending[p.ItemID]
+	if req.Method == protocol.MethodMessageQueueCancel && !sending {
+		err = s.store.DeleteWaitingMessage(ctx, p.ItemID)
+	}
+	s.waiting.mu.Unlock()
+	if req.Method == protocol.MethodMessageQueueCancel {
+		if sending {
+			return nil, true, refuse(protocol.ErrCodeConflict, "This message is being delivered now.")
+		}
+		s.waitingChanged(ctx, m.HostID, p.ThreadID)
+		return protocol.OKResult{OK: true}, true, err
+	}
+	if err := s.errIfMachineDeleted(m.HostID); err != nil {
+		return nil, true, err
+	}
+	if err := s.markWaiting(ctx, m.HostID, "", ""); err != nil {
+		return nil, true, err
+	}
+	s.deliverWaiting(m.HostID)
+	m.Shown.Error = ""
+	return protocol.MessageSendResult{Queued: &m.Shown}, true, nil
+}
+
+// remoteQueue returns the queue of a thread on hostID. A machine that sleeps
+// stays asleep: the hub's copy of the queue has to do.
+func (s *Server) remoteQueue(ctx context.Context, hostID string, p protocol.IDParams) (protocol.MessageQueueListResult, error) {
+	var res protocol.MessageQueueListResult
+	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err != nil {
+		return res, err
+	}
+	if !hosts.NeedsWake(h) {
+		if err = s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageQueueList, p, &res); !shouldFallbackToRemoteHistoryCache(err) {
+			return res, err
+		}
+	}
+	cached, _, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ID, Limit: 1})
+	return protocol.MessageQueueListResult{Items: cached.Queue}, cerr
+}
+
+// withWaiting adds the messages that wait here to a queue that came from the
+// thread's machine, or from the hub's copy of it.
+func (s *Server) withWaiting(ctx context.Context, threadID string, queue []protocol.QueuedMessage) []protocol.QueuedMessage {
+	list, err := s.store.WaitingMessages(ctx, threadID)
+	if err != nil {
+		slog.Error("messages waiting for a machine", "thread", threadID, "err", err)
+	}
+	queue = slices.Clip(queue)
+	for _, m := range list {
+		m.Shown.Position = len(queue)
+		queue = append(queue, m.Shown)
+	}
+	return queue
+}
