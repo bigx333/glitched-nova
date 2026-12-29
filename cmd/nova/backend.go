@@ -2033,18 +2033,25 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 	defer r.wg.Done()
 	b := r.backend
 	grace := cmp.Or(b.runEndGrace, defaultRunEndGrace)
-	for range maxAskAgain {
-		waited := sleepCtx(r.ctx, grace)
+	var waitedFor time.Time
+	for failed := 0; ; {
 		b.mu.Lock()
-		if !waited || b.client != cli || !e.missed() {
+		if r.ctx.Err() != nil || b.client != cli || !e.missed() || failed == maxAskAgain {
 			e.asking = false
 			b.mu.Unlock()
 			return
 		}
 		end := e.listed
 		b.mu.Unlock()
-		status, err := howRunEnded(r.ctx, cli, threadID, end)
+		if !end.Equal(waitedFor) {
+			waitedFor = end
+			sleepCtx(r.ctx, grace)
+			continue
+		}
+		waitedFor = time.Time{} // Whatever comes next is given time again.
+		status, errText, err := howRunEnded(r.ctx, cli, threadID, end)
 		if err != nil {
+			failed++
 			continue
 		}
 		if status == "" {
@@ -2054,35 +2061,35 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 			continue
 		}
 		b.dispatchUI(r.state, func() {
-			if b.Client() != cli || !b.noteRunEnd(threadID, end) {
-				return
+			if b.Client() == cli && b.noteRunEnd(threadID, end) {
+				b.tellOfRunEnd(r.state, threadID, status, errText)
 			}
-			var errText string
-			if th, ok := r.state.FindThread(threadID); ok {
-				errText = th.LastError
-			}
-			b.tellOfRunEnd(r.state, threadID, status, errText)
 		})
 	}
-	b.mu.Lock()
-	e.asking = false
-	b.mu.Unlock()
 }
 
-// howRunEnded tells by its last message how the run ended that ended at end. It
-// returns "" if that run goes on after all. The messages come from the host
-// that has the thread, while a hub knows only runs of its own.
-func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (protocol.RunStatus, error) {
+// howRunEnded tells by its last message how the run ended that ended a thread's
+// last turn at end. It returns "" if that run goes on after all, and an error
+// if another one ended since. It asks for what the host with the thread knows,
+// while a hub has only runs of its own.
+func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (status protocol.RunStatus, errText string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if res.Cached {
-		return "", errors.New("the thread's host is not reachable")
+		return "", "", errors.New("the thread's host is not reachable")
 	}
-	running := make(map[string]bool)
+	th, err := cli.ThreadGet(ctx, threadID)
+	if err != nil {
+		return "", "", err
+	}
+	if th.LastTurnEndedAt == nil || !th.LastTurnEndedAt.Equal(end) {
+		return "", "", errors.New("another turn ended")
+	}
+	running := map[string]bool{th.ActiveRunID: true}
 	for _, m := range slices.Backward(res.Messages) {
 		if m.Role != protocol.RoleAssistant || running[m.RunID] {
 			continue
@@ -2096,14 +2103,14 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 		}
 		switch m.Status {
 		case "complete":
-			return protocol.RunStatusCompleted, nil
+			return protocol.RunStatusCompleted, "", nil
 		case "error":
-			return protocol.RunStatusFailed, nil
+			return protocol.RunStatusFailed, th.LastError, nil
 		default:
-			return protocol.RunStatusAborted, nil
+			return protocol.RunStatusAborted, "", nil
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {

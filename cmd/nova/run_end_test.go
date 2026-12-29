@@ -45,6 +45,8 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 					return protocol.ThreadListResult{Threads: []protocol.Thread{th}}, nil
 				case protocol.MethodSettingsGet:
 					return protocol.AppPreferences{SystemNotifications: true}, nil
+				case protocol.MethodThreadGet:
+					return th, nil
 				case protocol.MethodMessageList:
 					return protocol.MessageListResult{Messages: []protocol.Message{
 						{ID: "m1", ThreadID: "th", RunID: "r1", Role: protocol.RoleAssistant, Status: "complete", UpdatedAt: before},
@@ -156,7 +158,7 @@ func TestHowARunOnAnotherHostEnded(t *testing.T) {
 		i := slices.IndexFunc(list.Threads, func(x protocol.Thread) bool { return x.ID == th.ID })
 		if i >= 0 && list.Threads[i].LastTurnEndedAt != nil && list.Threads[i].Status == protocol.ThreadStatusIdle {
 			end := *list.Threads[i].LastTurnEndedAt
-			if status, err := howRunEnded(ctx, cli, th.ID, end); err != nil || status != protocol.RunStatusCompleted {
+			if status, _, err := howRunEnded(ctx, cli, th.ID, end); err != nil || status != protocol.RunStatusCompleted {
 				t.Errorf("the run ended as %q, %v", status, err)
 			}
 			return
