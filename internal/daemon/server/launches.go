@@ -379,10 +379,7 @@ func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 		defer cancel()
 		if hostID == "" {
 			// If it runs there after all, the next collection finds it.
-			if link, err := m.s.store.CrewLink(ctx, threadID); err == nil && link.Starting {
-				link.Starting = false
-				_ = m.s.store.SaveCrewLink(ctx, link)
-			}
+			_ = m.s.store.CrewLinkStarted(ctx, threadID)
 			return
 		}
 		if host, err := m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {

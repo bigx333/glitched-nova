@@ -662,8 +662,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		}
 		// It may run there all the same. The next collection finds out.
 	}
-	link.Starting = false
-	if serr := s.store.SaveCrewLink(bg, link); serr != nil && err == nil {
+	if serr := s.store.CrewLinkStarted(bg, c.ThreadID); serr != nil && err == nil {
 		err = serr
 	}
 	if err != nil {

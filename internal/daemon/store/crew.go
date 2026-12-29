@@ -133,6 +133,12 @@ func (s *Store) DeleteCrewLink(ctx context.Context, threadID string) error {
 	return err
 }
 
+// CrewLinkStarted notes that a crew thread's start is over, one way or another.
+func (s *Store) CrewLinkStarted(ctx context.Context, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET starting = 0 WHERE thread_id = ?`, Args: []any{threadID}}})
+	return err
+}
+
 // DropCrewLink deletes l, unless it has changed whose crew the thread is since
 // l was read.
 func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {

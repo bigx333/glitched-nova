@@ -331,7 +331,7 @@ func (s *Server) collectCrew(ctx context.Context, hostID string) {
 	if err := s.proxyTypedRPC(ctx, hostID, methodCrewCollect, crewCollectRequest{}, &res); err != nil {
 		return
 	}
-	links, err := s.syncCrewLinks(ctx, hostID, res.Threads, before)
+	links, err := s.syncCrewLinks(ctx, hostID, res, before)
 	if err != nil || len(res.Reports) == 0 {
 		return
 	}
@@ -350,7 +350,9 @@ func (s *Server) collectCrew(ctx context.Context, hostID string) {
 			// Machines can't answer for each other's reports either.
 			r.ID = hostID + "/" + id
 			allowed = append(allowed, r)
-		} else if !has && slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool { return t.ThreadID == r.ThreadID }) {
+		} else if slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool {
+			return t.ThreadID == r.ThreadID && (!has || is.CaptainID != t.CaptainID)
+		}) {
 			continue // The next collection settles whose crew it is.
 		}
 		ids = append(ids, id)
@@ -375,7 +377,7 @@ func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[stri
 // there, and returns them. The hub decides whose crew a thread is. before are
 // the links from before the machine was asked: what changed since then says
 // nothing about its answer.
-func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []store.CrewLink, before map[string]store.CrewLink) (map[string]store.CrewLink, error) {
+func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewCollectResponse, before map[string]store.CrewLink) (map[string]store.CrewLink, error) {
 	links, err := s.crewLinksByThread(ctx, hostID)
 	if err != nil {
 		return nil, err
@@ -387,7 +389,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []sto
 		}
 	}
 	changed, there := map[string]bool{}, map[string]bool{}
-	for _, t := range threads {
+	for _, t := range res.Threads {
 		there[t.ThreadID] = true
 		l, known := links[t.ThreadID]
 		switch {
@@ -424,6 +426,9 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []sto
 		}
 	}
 	for id, l := range links {
+		if len(res.Reports) > 0 {
+			break // Its last reports have to be stored first.
+		}
 		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
 			if err := s.store.DropCrewLink(ctx, l); err != nil {
 				return nil, err
