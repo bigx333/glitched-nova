@@ -1029,7 +1029,7 @@ func (e *Engine) stoppedTurnEnds(thread protocol.Thread) bool {
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return as.followUp != nil && e.wasStopped(thread.ID, as.followUp.runID)
+	return e.wasStopped(thread.ID, as.activeRunID) || as.followUp != nil && e.wasStopped(thread.ID, as.followUp.runID)
 }
 
 // runMayBegin reports whether runID, which has no turn yet, is still what the
