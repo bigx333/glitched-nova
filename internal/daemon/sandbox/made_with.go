@@ -94,10 +94,6 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 	if account == "" {
 		return answer
 	}
-	access := inst.ProviderMeta["access"]
-	if access == "" && inst.ProviderMeta["teamId"] == "" {
-		access = "owner" // Nobody else sees one that no organization pays for.
-	}
 	made, madeName, err := r.Logins.SandboxLogin(ctx, id)
 	switch {
 	case err != nil && answer != nil:
@@ -106,7 +102,7 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 		return answer
 	case answer != nil:
 		return otherLogin(madeName)
-	case access == "owner":
+	case inst.ProviderMeta["access"] == "owner":
 		r.setLogin(ctx, id, account, name)
 	}
 	return nil
