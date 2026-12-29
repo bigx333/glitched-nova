@@ -65,6 +65,8 @@ type Config struct {
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	// HostDeleted returns an error for a machine that no longer exists.
+	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
@@ -765,6 +767,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	defer unlock()
 
+	if m.cfg.HostDeleted != nil {
+		if err := m.cfg.HostDeleted(hostID); err != nil {
+			return protocol.Host{}, err
+		}
+	}
 	host, err := m.loadHost(ctx, hostID)
 	if err != nil {
 		return protocol.Host{}, err

@@ -1028,48 +1028,45 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	if th != nil {
 		title = th.Title
 	}
-	isPending := state.IsPendingLaunchID(threadID)
-	if isPending {
-		st.DismissPendingLaunch(threadID)
-	} else {
+	gone := func() {
 		st.RemoveThread(threadID)
+		if s != nil {
+			if s.LastThreadID == threadID {
+				s.LastThreadID = ""
+			}
+			if s.ActiveThreadID == threadID {
+				s.ActiveThreadID = ""
+				s.ComposingNew = false
+				tab := TabInbox
+				if isCaptain {
+					tab = TabAgents
+				}
+				s.ActiveTab = tab
+				s.activeTabSig.Set(tab)
+			}
+			s.touch()
+		}
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
-	if s != nil {
-		if s.ActiveThreadID == threadID {
-			s.ActiveThreadID = ""
-		}
-		if s.LastThreadID == threadID {
-			s.LastThreadID = ""
-		}
-		s.ComposingNew = false
-		if isCaptain {
-			s.ActiveTab = TabAgents
-			s.activeTabSig.Set(TabAgents)
-		} else {
-			s.ActiveTab = TabInbox
-			s.activeTabSig.Set(TabInbox)
-		}
-		s.touch()
-	}
-	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
-	if isPending {
+	if state.IsPendingLaunchID(threadID) {
+		st.DismissPendingLaunch(threadID)
+		gone()
 		return
 	}
 	toastTitle := "Thread deleted"
 	if isCaptain {
 		toastTitle = "Captain deleted"
 	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
-	runBackend(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, threadID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, threadID, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
+			return
 		}
+		gone()
+		st.PushToast(state.ToastInfo, toastTitle, title)
 	})
 }
 

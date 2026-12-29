@@ -2185,7 +2185,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SetProviders(provRes.Providers)
 		}
 		if gotHosts {
-			st.Hosts = hostsRes.Hosts
+			st.SetHosts(hostsRes)
 		}
 		if gotSBProv {
 			st.SandboxProviders = sbProvRes.Providers

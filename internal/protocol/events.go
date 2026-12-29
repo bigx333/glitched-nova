@@ -93,6 +93,8 @@ type HintEvent struct {
 	EntityID       string     `json:"entityId,omitempty"`
 	Scopes         HintScopes `json:"scopes,omitempty"`
 	ChangedColumns []string   `json:"changedColumns,omitempty"`
+	// NeverStarted is set when a new Captain was deleted because its first turn failed.
+	NeverStarted   bool       `json:"neverStarted,omitempty"`
 	Timestamp      time.Time  `json:"timestamp"`
 }
 
