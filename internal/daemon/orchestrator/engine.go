@@ -1017,6 +1017,21 @@ func (e *Engine) wasStopped(threadID, runID string) bool {
 	return runID != "" && e.stoppedRuns[threadID] == runID
 }
 
+// stoppedTurnEnds reports whether what keeps the thread busy was stopped: its
+// run, or the turn that is to follow that for a steer.
+func (e *Engine) stoppedTurnEnds(thread protocol.Thread) bool {
+	if e.wasStopped(thread.ID, thread.ActiveRunID) {
+		return true
+	}
+	as := e.liveSession(thread.ID)
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.followUp != nil && e.wasStopped(thread.ID, as.followUp.runID)
+}
+
 // runMayBegin reports whether runID, which has no turn yet, is still what the
 // thread works on: neither stopped nor followed by a newer message. The caller
 // holds the thread's lock.
@@ -1154,7 +1169,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		if thread.Subagent != nil && delivery != "interrupt" {
 			delivery = "queue"
 		}
-		if e.wasStopped(thread.ID, thread.ActiveRunID) {
+		if e.stoppedTurnEnds(thread) {
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
 		}
@@ -2932,7 +2947,12 @@ func (e *Engine) dispatchTurnToSession(
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
 	unlockThread = e.threadLocks.Lock(thread.ID)
-	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) || !e.runMayBegin(ctx, thread.ID, p.RunID) {
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+		unlockThread()
+		e.abortAssistantMessage(ctx, assistantMsgID)
+		return
+	}
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		unlockThread()
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return

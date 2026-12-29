@@ -54,7 +54,7 @@ func TestCardAnswersFromBeforeUpgradeStayQuiet(t *testing.T) {
 	if threads, err := s.ThreadsOwedAnswers(ctx); err != nil || len(threads) != 0 {
 		t.Errorf("old answers would start turns in %v (%v)", threads, err)
 	}
-	if left, err := s.UndeliveredAnswers(ctx, th.ID); err != nil || len(left) != 0 {
+	if left, err := s.UndeliveredAnswers(ctx, th.ID, ""); err != nil || len(left) != 0 {
 		t.Errorf("the next turn would bring %d old answers (%v)", len(left), err)
 	}
 	if all, err := s.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: th.ID}); err != nil || len(all) != 6 {

@@ -246,6 +246,32 @@ func TestCardAnswer_StoppedThreadGetsItWithNextTurn(t *testing.T) {
 	r.wantOnce(cardAnswer, 1)
 }
 
+// A stopped run whose end isn't noted yet, as while it tries to resume, leaves
+// the answer it was to bring to the next message.
+func TestCardAnswer_StoppedRunLeavesItsAnswer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	old, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(card.ID, old.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+	if turns := r.waitTurns(2); turns[1] != cardAnswer+"\n\n---\n\ngo on" {
+		t.Fatalf("next turn = %q, want the answer and the message", turns[1])
+	}
+}
+
 // Around a stop whose turn is still ending, the user's answer and message reach
 // the agent in the order they were given, and none is lost.
 func TestCardAnswer_AndMessageAroundStop(t *testing.T) {

@@ -153,6 +153,15 @@ func TestMessageWhileAStoppedTurnEnds(t *testing.T) {
 			runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "two", Delivery: delivery}, 2)
 		})
 	}
+	t.Run("follow-up", func(t *testing.T) {
+		eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"ok"}}))
+		as := idleSession(t, eng, st, th)
+		eng.noteStoppedRun(th.ID, "stopped-run")
+		as.mu.Lock()
+		as.followUp = &followUpTurn{runID: "stopped-run", steerID: "steer"}
+		as.mu.Unlock()
+		runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "two", Delivery: "queue"}, 2)
+	})
 }
 
 // A stopped turn that was to try again in another session leaves the one of
