@@ -8,9 +8,9 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// A successful crew run has no visible card, so it must not cut the reply
-// streaming at that moment in two.
-func TestSuccessfulCrewRunDoesNotSplitStreamingReply(t *testing.T) {
+// Reports without a visible card must not cut the reply streaming at that
+// moment in two.
+func TestQuietReportsDoNotSplitStreamingReply(t *testing.T) {
 	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{
 		TextChunks: []string{"Before,", " still before,", " after."},
 		StepDelay:  120 * time.Millisecond,
@@ -23,6 +23,11 @@ func TestSuccessfulCrewRunDoesNotSplitStreamingReply(t *testing.T) {
 	params := buildCrewBatchNotificationParams(th.ID, true, []CrewCompletionSummary{{CrewThreadID: "t-ok", Title: "Docs", Status: "completed", Summary: "done"}})
 	params.SkipWake = true
 	if _, err := eng.DeliverAgentNotification(ctx, params); err != nil {
+		t.Fatalf("DeliverAgentNotification: %v", err)
+	}
+	if _, err := eng.DeliverAgentNotification(ctx, AgentNotificationParams{
+		TargetThreadID: th.ID, FromTitle: "Docs", State: "working", Summary: "halfway", SkipWake: true,
+	}); err != nil {
 		t.Fatalf("DeliverAgentNotification: %v", err)
 	}
 

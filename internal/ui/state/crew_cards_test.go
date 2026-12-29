@@ -34,3 +34,31 @@ func TestParseMixedCrewBatchShowsOnlyFailures(t *testing.T) {
 		}
 	}
 }
+
+// A live update names its sender only in its payload. What the Captain sends a
+// crew thread must show there, and what the crew reports back must not.
+func TestLiveAgentUpdatesShowOnlyInstructions(t *testing.T) {
+	st := NewAppState(nil)
+	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain})
+	st.UpsertThread(protocol.Thread{ID: "crew", CaptainID: "cap"})
+	send := func(from, to string) {
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaToolActivity, ThreadID: to,
+			ToolActivity: &protocol.ToolActivityDelta{
+				ItemID: from + to, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+				Title: "Agent update (working): " + from, Input: `{"fromThreadId":"` + from + `","state":"working"}`,
+			},
+		}})
+	}
+	send("cap", "crew")
+	send("crew", "cap")
+	if n := len(st.TurnItemsFor("crew")); n != 1 {
+		t.Errorf("crew thread shows %d cards, want the Captain's message", n)
+	}
+	if n := len(st.TurnItemsFor("cap")); n != 0 {
+		t.Errorf("Captain chat shows %d cards, want none", n)
+	}
+	if n := len(st.ActiveTurnItems["cap"]); n != 1 {
+		t.Errorf("Captain chat keeps %d saved items, want 1", n)
+	}
+}

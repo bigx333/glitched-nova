@@ -2147,13 +2147,16 @@ func (s *AppState) MessagesFor(threadID string) []protocol.Message {
 }
 
 // TurnItemsFor returns cached tool/activity items for threadID, without the
-// cards for successful crew runs.
+// cards the user is not shown (protocol.IsQuietNotification).
 func (s *AppState) TurnItemsFor(threadID string) []protocol.TurnItem {
 	items := s.ActiveTurnItems[threadID]
-	if !slices.ContainsFunc(items, protocol.IsCrewSuccessNotification) {
+	quiet := func(it protocol.TurnItem) bool {
+		return protocol.IsQuietNotification(it, threadID, s.FindThread)
+	}
+	if !slices.ContainsFunc(items, quiet) {
 		return items
 	}
-	return slices.DeleteFunc(slices.Clone(items), protocol.IsCrewSuccessNotification)
+	return slices.DeleteFunc(slices.Clone(items), quiet)
 }
 
 // PendingRequestsFor returns pending runtime takeover requests for threadID.
@@ -3485,8 +3488,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
+			from := ""
+			if ta.Kind == protocol.TurnItemKindNotification {
+				from = ParseNotificationTurnItem(protocol.TurnItem{InputSummary: ta.Input}).FromThreadID
+			}
 			s.ActiveTurnItems[tid] = append(items, protocol.TurnItem{
 				ID:            ta.ItemID,
+				SubThreadID:   from,
 				ThreadID:      tid,
 				RunID:         d.RunID,
 				Ordinal:       len(items),

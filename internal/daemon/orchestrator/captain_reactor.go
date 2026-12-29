@@ -412,7 +412,14 @@ func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protoco
 
 func (e *Engine) publishNotificationTurnItem(ctx context.Context, target protocol.Thread, saved protocol.TurnItem) {
 	// A card the user never sees must not split the reply streaming around it.
-	if !protocol.IsCrewSuccessNotification(saved) {
+	find := func(id string) (*protocol.Thread, bool) {
+		if id == target.ID {
+			return &target, true
+		}
+		th, err := e.store.GetThread(ctx, id)
+		return &th, err == nil
+	}
+	if !protocol.IsQuietNotification(saved, target.ID, find) {
 		e.markItemInterleaved(target.ID, saved.RunID, saved.CreatedAt)
 	}
 	now := e.nowFn()
