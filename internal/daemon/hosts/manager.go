@@ -1448,6 +1448,11 @@ func IsPassiveRemoteMethod(method string) bool {
 
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
+	return m.ProxyCommand(ctx, hostID, method, "", params)
+}
+
+// ProxyCommand is ProxyRPC for a request with a command ID.
+func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
 	passive := IsPassiveRemoteMethod(method)
 	wakePolicy := wakeAllSandboxes
 	if passive {
@@ -1467,7 +1472,7 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 		m.cfg.OnProxyActivity(hostID, method)
 	}
 	var raw json.RawMessage
-	if err := cli.Call(ctx, method, params, &raw); err != nil {
+	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
 		return nil, err
 	}
 	if m.cfg.OnProxyActivity != nil {

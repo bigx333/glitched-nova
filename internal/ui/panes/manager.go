@@ -7,6 +7,7 @@
 package panes
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/browsermcp"
@@ -641,19 +643,25 @@ func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath stri
 // reviewCommentSendTimeout bounds a review comment's SendMessage call.
 const reviewCommentSendTimeout = 15 * time.Second
 
-// sendReviewComment routes a diff or file review comment to OnSendReviewComment
-// or directly into the thread via Backend.SendMessage. giveBack puts the words
-// back where they were written if the hub doesn't take them. sent, if not nil,
-// says that they arrived in place of the usual notice.
-func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string, giveBack, sent func()) {
-	comment = strings.TrimSpace(comment)
-	if comment == "" {
+// sendMessage routes a diff review or a message to a nested thread to
+// OnSendReviewComment or directly into the thread via Backend.SendMessage. One
+// sent before has its command ID. giveBack puts the words back where they were
+// written if the hub doesn't take them; without it they wait with the thread's
+// unsent messages. sent, if not nil, says that they arrived in place of the
+// usual notice. done, if not nil, runs once the hub has answered or failed to,
+// unless the user has changed hubs.
+func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, giveBack, sent, done func()) {
+	comment := strings.TrimSpace(msg.Text)
+	if comment == "" && len(msg.Attachments) == 0 {
 		return
 	}
 	if m.OnSendReviewComment != nil {
 		m.OnSendReviewComment(threadID, comment)
 		if sent != nil {
 			sent()
+		}
+		if done != nil {
+			done()
 		}
 		return
 	}
@@ -662,23 +670,35 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 		delivery := st.Preferences.MessageDelivery()
 		epoch := st.HubEpoch()
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
+		commandID := cmp.Or(msg.CommandID, uuid.NewString())
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
-				ThreadID: threadID,
-				Text:     comment,
-				Delivery: delivery,
+				CommandID:     commandID,
+				ThreadID:      threadID,
+				Text:          comment,
+				AttachmentIDs: msg.AttachmentIDs(),
+				Delivery:      delivery,
 			})
 			m.postUI(st, func() {
 				if epoch != st.HubEpoch() {
+					if err != nil && giveBack != nil {
+						giveBack()
+					}
 					return
+				}
+				if done != nil {
+					defer done()
 				}
 				switch {
 				case err != nil:
-					if st.ThreadBoatStatus(threadID).Label != "" {
-						st.SaveUnsentMessage(threadID, comment, nil)
-					} else if giveBack != nil {
+					if giveBack == nil || st.ThreadBoatStatus(threadID).Label != "" {
+						st.SaveUnsentMessage(threadID, state.UnsentMessage{
+							CommandID: commandID, Text: comment, Attachments: msg.Attachments,
+							MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
+						})
+					} else {
 						giveBack()
 					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())
@@ -693,6 +713,9 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 		}()
 	} else {
 		st.PushToast(state.ToastInfo, "Review comment queued", comment)
+		if done != nil {
+			done()
+		}
 	}
 }
 
