@@ -1021,24 +1021,24 @@ const captainsGroupKey = "captains"
 
 // sidebarRows makes rows with build, anew after each update, but not while a
 // menu is open: a row made anew closes the menu opened from it. The rows catch
-// up as the menu closes. Only new colors reach them at once.
+// up as the menu closes. Only new colors, which build reads, reach them at once.
 func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
-	type rows struct {
-		rev uint64
-		pal theme.Palette
-	}
 	c := ui.Current()
 	var made uint64
-	ui.DynamicOn(func() rows {
-		rev := st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+	rev := ui.NewMemo(func() uint64 {
+		now := st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
 		if act != nil {
-			rev += act.version.Get()
+			now += act.version.Get()
 		}
 		if !c.PopoverMenuOpen() {
-			made = rev
+			made = now
 		}
-		return rows{made, theme.PaletteFromContext(c)}
-	}, func(rows) { build() })
+		return made
+	})
+	ui.Dynamic(func() {
+		rev.Get()
+		build()
+	})
 }
 
 // menuThread returns the thread that a sidebar menu is of, for the menu to

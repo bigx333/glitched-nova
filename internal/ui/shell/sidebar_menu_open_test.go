@@ -201,7 +201,7 @@ func TestSidebarFollowsAppearanceWithAMenuOpen(t *testing.T) {
 // still does what it does without a menu.
 func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 	for _, mode := range []state.SidebarMode{state.SidebarHybrid, state.SidebarModeActivity} {
-		for _, row := range []struct{ id, title, item string }{{"cap-1", "Release Captain", "Demote to Thread"}, {"th-2", "Approve database migration", "Move to Project"}} {
+		for _, row := range []struct{ id, title, item string }{{"cap-1", "Release Captain", "Demote to Thread"}, {"th-2", "Approve database migration", "Unpin Thread"}} {
 			for _, what := range []string{"click", "right-click"} {
 				t.Run(string(mode)+" "+row.id+" "+what, func(t *testing.T) {
 					st := seedTestState()
@@ -210,10 +210,10 @@ func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 					if err := tt.RightClick("Nightly test sweep"); err != nil {
 						t.Fatal(err)
 					}
-					st.UpdateThreadCopies(row.id, func(th *protocol.Thread) { th.UnreadCount++ })
+					st.UpdateThreadCopies(row.id, func(th *protocol.Thread) { th.UnreadCount++; th.Pinned = true })
 					tt.Frame()
 					at, ok := tt.Find(row.title)
-					if !ok || !tt.HasText("Snooze") {
+					if !ok || !tt.HasText("Pin Thread") {
 						t.Fatalf("no row or no menu; texts=%q", tt.Texts())
 					}
 					p := ui.Point{X: at.X + 20, Y: at.Y + at.H/2}
@@ -226,7 +226,7 @@ func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 						tt.RightClickAt(p)
 					}
 					tt.Frame()
-					if r := st.ActiveRoute(); what == "click" && (r.ID != row.id || tt.HasText("Snooze")) {
+					if r := st.ActiveRoute(); what == "click" && (r.ID != row.id || tt.HasText("Pin Thread")) {
 						t.Errorf("the click did not open the thread: %+v", r)
 					}
 					if what == "right-click" && !tt.HasText(row.item) {
