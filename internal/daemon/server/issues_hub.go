@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -165,8 +166,9 @@ func (s *Server) issueCaptains(ctx context.Context, hostID string) ([]string, er
 
 // answerIssues does what a sandbox asks for, with the issues it may see.
 func (s *Server) answerIssues(ctx context.Context, hostID string, call hubIssueCall) (any, error) {
-	if err := s.takeOverIssues(ctx, hostID); err != nil {
-		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub couldn't take over the issues that are on this VM yet: "+err.Error()+". Try again.", true)
+	select {
+	case <-s.takeOverIssues(hostID):
+	case <-time.After(issueTakeoverWait): // The rest of the issues work without it.
 	}
 	captains, err := s.issueCaptains(ctx, hostID)
 	if err != nil {
@@ -313,32 +315,61 @@ func (s *Server) issueProject(ctx context.Context, id string, there *protocol.La
 
 // issueTakeover is the takeover of a sandbox's issues over one connection.
 type issueTakeover struct {
-	mu   sync.Mutex
-	done bool
+	mu      sync.Mutex
+	running chan struct{} // closed when the last try has ended
+	done    bool
 }
+
+// issueTakeoverWait is how long an issue call waits for a takeover.
+const issueTakeoverWait = 5 * time.Second
 
 // greetIssuesOf takes over the issues of a sandbox that has connected.
 func (s *Server) greetIssuesOf(ctx context.Context, hostID string) {
-	if !s.managesSandbox(ctx, hostID) {
-		return
-	}
-	if err := s.takeOverIssues(ctx, hostID); err != nil && ctx.Err() == nil {
-		// One with an older novad has no such call.
-		slog.Info("the issues of a sandbox stay there for now", "host", hostID, "err", err)
+	if s.managesSandbox(ctx, hostID) {
+		s.takeOverIssues(hostID)
 	}
 }
 
-// takeOverIssues copies the issues that are only on a sandbox to the hub, once
-// for each connection. The hub remembers each one that it took, so this can stop
-// anywhere and run again.
-func (s *Server) takeOverIssues(ctx context.Context, hostID string) error {
+// takeOverIssues has the issues that are only on a sandbox copied to the hub,
+// once for each connection, and returns what closes when that has ended. After a
+// failure the next call tries again.
+func (s *Server) takeOverIssues(hostID string) <-chan struct{} {
 	v, _ := s.issueTakeovers.LoadOrStore(hostID, &issueTakeover{})
 	t := v.(*issueTakeover)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.done {
-		return nil
+	if t.running != nil {
+		select {
+		case <-t.running:
+			if t.done {
+				return t.running
+			}
+		default:
+			return t.running
+		}
 	}
+	running := make(chan struct{})
+	t.running = running
+	s.goCleanup(func() {
+		ctx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
+		defer cancel()
+		err := s.copyIssues(ctx, hostID)
+		if err != nil && ctx.Err() == nil {
+			// One with an older novad has no such call.
+			slog.Info("the issues of a sandbox stay there for now", "name", s.machineName(ctx, hostID), "host", hostID, "err", err)
+		}
+		t.mu.Lock()
+		t.done = err == nil
+		t.mu.Unlock()
+		close(running)
+	})
+	return running
+}
+
+// copyIssues copies the issues that are only on a sandbox to the hub, page by
+// page. The hub remembers each one that it took, so this can stop anywhere and
+// run again.
+func (s *Server) copyIssues(ctx context.Context, hostID string) error {
 	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
 	if err != nil {
 		return err
@@ -361,10 +392,9 @@ func (s *Server) takeOverIssues(ctx context.Context, hostID string) error {
 			break
 		}
 		if skip = there.Next; page == maxPages-1 {
-			slog.Warn("a sandbox has more issues than the hub takes over", "host", hostID, "taken", skip)
+			slog.Warn("a sandbox has more issues than the hub takes over", "name", s.machineName(ctx, hostID), "host", hostID, "taken", skip)
 		}
 	}
-	t.done = true
 	return nil
 }
 

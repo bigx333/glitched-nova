@@ -179,7 +179,7 @@ func TestIssuesOnAVMAreTakenOverOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// It fails halfway, so the hub has none of it and says so.
+	// It fails halfway, so the hub has none of it. The tools still work.
 	sql := func(s string) {
 		t.Helper()
 		if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: s}}); err != nil {
@@ -188,14 +188,23 @@ func TestIssuesOnAVMAreTakenOverOnce(t *testing.T) {
 	}
 	sql(`CREATE TRIGGER no_comments BEFORE INSERT ON issue_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
 	f.reconnect(t, f.kirk.HostID)
+	var meanwhile *protocol.Issue
 	eventually(t, 10*time.Second, func() bool {
-		_, err := f.agent.IssueList(ctx, protocol.IssueListParams{})
-		return err != nil && strings.Contains(err.Error(), "disk full")
-	}, "the failure never showed")
-	wantTitles(t, "after the failure", titles(t, f.app, protocol.IssueListParams{}), "The user's")
+		meanwhile, err = f.agent.IssueCreate(ctx, protocol.IssueCreateParams{Title: "Meanwhile"})
+		return err == nil
+	}, "the failure keeps the VM from making issues")
+	wantTitles(t, "Kirk, after the failure", titles(t, f.agent, protocol.IssueListParams{}), "Meanwhile")
+	wantTitles(t, "the app, after the failure", titles(t, f.app, protocol.IssueListParams{}), "Meanwhile", "The user's")
+	if _, err := f.app.IssueDelete(ctx, meanwhile.ID); err != nil {
+		t.Fatal(err)
+	}
 	sql(`DROP TRIGGER no_comments`)
 
 	// It runs again, and any number of times.
+	eventually(t, 10*time.Second, func() bool {
+		res, err := f.agent.IssueList(ctx, protocol.IssueListParams{})
+		return err == nil && len(res.Issues) == 2
+	}, "it never ran again")
 	wantTitles(t, "Kirk", titles(t, f.agent, protocol.IssueListParams{}), "Leak", "Paint")
 	f.reconnect(t, f.kirk.HostID)
 	eventually(t, 10*time.Second, func() bool {
