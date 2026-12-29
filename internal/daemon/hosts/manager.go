@@ -89,6 +89,7 @@ type storedSecret struct {
 
 type peerConn struct {
 	hostID      string
+	daemonID    string // the host ID of its daemon, which can differ from hostID
 	client      *client.Client
 	httpURL     string
 	wsURL       string
@@ -116,6 +117,7 @@ type Manager struct {
 	sshTunnels    *SSHTunnelManager
 	ownsTunnels   bool
 	probeTimeout  time.Duration
+	routes        *eventRoutes
 
 	mu              sync.RWMutex
 	closed          bool
@@ -169,6 +171,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		sshTunnels:      tunnels,
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
+		routes:          newEventRoutes(localID),
 		peers:           make(map[string]*peerConn),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
@@ -899,6 +902,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	peerCtx, peerCancel := context.WithCancel(context.Background())
 	pc := &peerConn{
 		hostID:      host.ID,
+		daemonID:    firstNonEmpty(health.HostID, host.ID),
 		httpURL:     httpURL,
 		wsURL:       wsURL,
 		cancel:      peerCancel,
@@ -966,7 +970,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// 5. Subscribe to peer's realtime event stream synchronously before returning
 	// so callers immediately observe events from Peer B without startup races.
-	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{ForHub: true})
+	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{})
 	if subErr != nil {
 		peerCancel()
 		_ = cli.Close()
@@ -1643,14 +1647,17 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 	cur := stream
 	var lastSeq int64
 	missed := false
+	defer m.routes.setDirect(pc.daemonID, false)
 	for {
 		if cur != nil {
+			m.routes.setDirect(pc.daemonID, true)
 			for {
 				var ev protocol.RealtimeEvent
 				ok, err := cur.NextContext(ctx, &ev)
 				if !ok {
 					_ = cur.Cancel()
 					cur = nil
+					m.routes.setDirect(pc.daemonID, false)
 					if ctx.Err() != nil {
 						return
 					}
@@ -1665,6 +1672,9 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 				}
 				if ev.Delta != nil {
 					lastSeq = max(lastSeq, ev.Delta.Seq)
+				}
+				if !m.routes.take(pc.daemonID, &ev, time.Now()) {
+					continue
 				}
 				stampRealtimeEvent(&ev, pc.hostID)
 				m.emitEvent(ev)
@@ -1688,7 +1698,7 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		if pc.client.State() != client.StateConnected {
 			continue
 		}
-		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq, ForHub: true})
+		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq})
 		if err == nil {
 			cur = nextStream
 			// The peer replays only a bounded number of missed events, so have

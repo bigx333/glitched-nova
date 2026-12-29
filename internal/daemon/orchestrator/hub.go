@@ -41,11 +41,14 @@ type EventFilter struct {
 	Kinds      map[protocol.DeltaKind]bool
 	HintsOnly  bool
 	DeltasOnly bool
-	ForHub     bool // the subscriber is another hub; matches like any other
+	MayRelay   bool // the subscriber may be another hub
 }
 
 // Matches returns true when ev satisfies all configured filter predicates.
 func (f EventFilter) Matches(ev protocol.RealtimeEvent) bool {
+	if ev.NoRelay && f.MayRelay {
+		return false
+	}
 	switch ev.Type {
 	case protocol.RealtimeHint:
 		if f.DeltasOnly || ev.Hint == nil {
@@ -226,7 +229,7 @@ func (h *EventPubSub) HostEventsMissed(hostID string) {
 	var targets []*EventSubscription
 	for _, sub := range h.subs {
 		f := sub.filter
-		if (f.HostID == "" || f.HostID == hostID) && f.ThreadID == "" && !f.DeltasOnly && !f.ForHub {
+		if (f.HostID == "" || f.HostID == hostID) && f.ThreadID == "" && !f.DeltasOnly && !f.MayRelay {
 			targets = append(targets, sub)
 		}
 	}
