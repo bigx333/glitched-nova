@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -546,7 +547,46 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			return refused
 		}
 	}
+	// A place that has the commits may lack what Git LFS keeps elsewhere, and
+	// the push would send that.
+	if lfs, err := r.lfsInDataDir(ctx, dir, rel, src); err != nil {
+		return err
+	} else if lfs {
+		return fmt.Errorf("%w: commit %.10s has files in it that are stored with Git LFS, so nothing was pushed", ErrDataDir, out)
+	}
 	return nil
+}
+
+// lfsInDataDir reports whether the history of src has files of the data folder
+// that Git LFS stores. In git, such a file is a small text with its hash.
+func (r *Runner) lfsInDataDir(ctx context.Context, dir, rel, src string) (bool, error) {
+	run := func(stdin string, args ...string) (string, error) {
+		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, nil, strings.NewReader(stdin), args...)
+		return string(out), err
+	}
+	objects, err := run("", "rev-list", "--full-history", "--objects", "--no-object-names", src, "--", onlyDataDir(rel))
+	if err != nil {
+		return false, err
+	}
+	infos, err := run(objects, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)")
+	if err != nil {
+		return false, err
+	}
+	var small strings.Builder
+	for _, line := range strings.Split(infos, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != "blob" {
+			continue
+		}
+		if size, err := strconv.Atoi(f[1]); err == nil && size < 1024 { // Git LFS reads no more.
+			small.WriteString(f[2] + "\n")
+		}
+	}
+	if small.Len() == 0 {
+		return false, nil
+	}
+	texts, err := run(small.String(), "cat-file", "--batch")
+	return strings.Contains(texts, "oid sha256:"), err
 }
 
 // ClientRevs returns a check for revisions that a client names to see what they

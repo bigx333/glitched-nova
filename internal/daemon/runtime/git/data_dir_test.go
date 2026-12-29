@@ -3,7 +3,9 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -481,6 +483,99 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.git("init", "-q", "--bare", second)
 	d.git("config", "remote.origin.pushurl", second)
 	d.wantRefused("push to a place that hasn't got it", d.run.Push(ctx, d.top, "", "main", false))
+}
+
+// Where the remote has the commits, Git LFS could still send the files.
+func TestDataDirIsNotPushedByLFS(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	remote := t.TempDir()
+	d.git("init", "-q", "--bare", remote)
+	d.git("remote", "add", "origin", remote)
+	commit := func(text string) {
+		d.write("nova/data/secrets/env", text)
+		d.git("add", "-f", "nova/data/secrets/env")
+		d.git("commit", "-q", "-m", "data")
+		d.git("rm", "-q", "--cached", "nova/data/secrets/env")
+		d.git("commit", "-q", "-m", "without again")
+		d.git("push", "-q", "origin", "main")
+		d.git("commit", "-q", "--allow-empty", "-m", "more")
+		d.write("nova/data/secrets/env", "KEY="+secretText+"\n")
+	}
+	commit("KEY=" + secretText + "\n")
+	if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
+		t.Errorf("without Git LFS: %v", err)
+	}
+	commit("version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 11\n")
+	d.wantRefused("push", d.run.Push(Asked(ctx), d.top, "", "main", false))
+	d.wantRefused("push of all branches", d.run.Push(Asked(ctx), d.top, "", ":", false))
+	d.wantRefused("before PushLFS", d.run.RefusePush(ctx, d.top, "origin", "HEAD"))
+}
+
+// The same with Git LFS itself, which has the files in a folder of the remote.
+func TestDataDirIsNotSentToLFS(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("needs git-lfs")
+	}
+	for name, push := range map[string]func(ctx context.Context, d *dataDirRepo) error{
+		"by the user's hook": func(ctx context.Context, d *dataDirRepo) error {
+			return d.run.Push(Asked(ctx), d.top, "origin", "main", false)
+		},
+		"by the user's hook, to a new branch": func(ctx context.Context, d *dataDirRepo) error {
+			d.git("checkout", "-q", "-b", "new")
+			return d.run.Push(Asked(ctx), d.top, "origin", "new", true)
+		},
+		"by Nova": func(ctx context.Context, d *dataDirRepo) error {
+			if err := d.run.RefusePush(ctx, d.top, "origin", "HEAD"); err != nil {
+				return err
+			}
+			return d.run.PushLFS(ctx, d.top, "HEAD")
+		},
+	} {
+		for _, fetched := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, fetched %v", name, fetched), func(t *testing.T) {
+				isolateGitConfig(t)
+				ctx := context.Background()
+				d := newDataDirRepo(t)
+				remote := canonicalPath(t.TempDir())
+				d.git("init", "-q", "--bare", remote)
+				d.git("remote", "add", "origin", "file://"+remote)
+				install := exec.Command("git", "lfs", "install", "--local") // The guard would keep the hook out.
+				install.Dir = d.top
+				if out, err := install.CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+				d.write(".gitattributes", "nova/data/** filter=lfs\n")
+				d.git("add", "-A")
+				d.git("commit", "-q", "-m", "data")
+				d.git("rm", "-r", "-q", "--cached", "nova/data")
+				d.git("commit", "-q", "-m", "without again")
+				d.git("push", "-q", "origin", "main") // Without hooks, so only the commits.
+				d.git("commit", "-q", "--allow-empty", "-m", "more")
+				if !fetched {
+					d.git("update-ref", "-d", "refs/remotes/origin/main")
+				}
+				stored := func() (files []string) {
+					_ = filepath.WalkDir(filepath.Join(remote, "lfs"), func(p string, e os.DirEntry, err error) error {
+						if err == nil && e.Type().IsRegular() {
+							files = append(files, p)
+						}
+						return nil
+					})
+					return files
+				}
+				if got := stored(); len(got) > 0 {
+					t.Fatalf("sent before: %q", got)
+				}
+				err := push(ctx, d)
+				for _, p := range stored() {
+					raw, _ := os.ReadFile(p)
+					t.Errorf("sent %q", raw)
+				}
+				d.wantRefused("push", err)
+			})
+		}
+	}
 }
 
 func TestDataDirInFolderWithSpace(t *testing.T) {
