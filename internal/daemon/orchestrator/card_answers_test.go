@@ -204,10 +204,13 @@ func TestCardAnswer_GoesBeforeQueuedNotifications(t *testing.T) {
 // A steer that the provider never confirms before its process ends is given
 // to the next one.
 func TestCardAnswer_SurvivesProviderCrash(t *testing.T) {
-	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true, CrashAfterSteer: true})
+	noAck := false
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck}, provider.MockTurnScript{TextChunks: []string{"ok"}})
 	r.start()
 	card := r.card(protocol.RequestKindClarify, false)
 	r.answer(card.ID)
+	waitUntil(t, 5*time.Second, func() bool { _, s := r.received(); return len(s) == 1 }, "the answer was not steered")
+	_ = r.mock.Sessions()[0].Close()
 	if turns := r.waitTurns(2); turns[1] != cardAnswer {
 		t.Fatalf("turn after the crash = %q", turns[1])
 	}
