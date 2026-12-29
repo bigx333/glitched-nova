@@ -86,11 +86,12 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	refused("captain.create for a machine's project", create("", workshop), "workshop")
 	refused("captain.create on a posing machine", create(posing.ID, workshop), "posing")
 	// Nor does starting a sandbox under a machine's ID, which agents may do.
-	stored := protocol.SandboxInstance{ID: "sbx-stored", ProviderID: protocol.SandboxProviderBoat, HostID: host.ID, State: sandbox.StateStopped}
-	if _, err := f.hub.Store().UpsertSandbox(ctx, stored); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"sbx-found", stored.ID} {
+	for _, id := range []string{"sbx-found", "sbx-stored"} {
+		if id == "sbx-stored" {
+			if _, err := f.hub.Store().UpsertSandbox(ctx, protocol.SandboxInstance{ID: id, ProviderID: protocol.SandboxProviderBoat, HostID: host.ID, State: sandbox.StateStopped}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		f.adapter.mu.Lock()
 		f.adapter.sandboxes[id] = protocol.SandboxInstance{ID: id, ProviderID: protocol.SandboxProviderBoat, State: sandbox.StateStopped}
 		f.adapter.mu.Unlock()
