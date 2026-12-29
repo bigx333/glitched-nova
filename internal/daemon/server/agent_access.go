@@ -131,6 +131,10 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	if targetID == "" || targetID == own.ID {
 		return nil
 	}
+	// The hub knows its Captains' crew without waking their machines.
+	if link, err := s.store.CrewLink(ctx, targetID); err == nil && own.ID != "" && (link.CaptainID == own.ID || link.CaptainID == own.CaptainID) {
+		return nil
+	}
 	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
 	target, err := s.store.GetThread(ctx, targetID)
 	mode := protocol.PermissionMode("")

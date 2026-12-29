@@ -1,0 +1,200 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+func TestCrewReportsAreStoredOnce(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := time.Now()
+	later := CrewReport{ID: "vm/2", ThreadID: "thr_crew", TargetID: "thr_captain", Payload: json.RawMessage(`{"n":2}`), CreatedAt: at.Add(time.Second)}
+	first := CrewReport{ID: "vm/1", ThreadID: "thr_crew", TargetID: "thr_captain", Payload: json.RawMessage(`{"n":1}`), CreatedAt: at}
+	ids := func() (out []string) {
+		t.Helper()
+		reports, err := s.UndeliveredCrewReports(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range reports {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	for range 2 { // the confirmation got lost
+		if err := s.ReceiveCrewReports(ctx, []CrewReport{later, first}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ids(); len(got) != 2 || got[0] != "vm/1" {
+		t.Fatalf("undelivered = %v, want both, oldest first", got)
+	}
+	if err := s.MarkCrewReportsDelivered(ctx, []string{"vm/1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReceiveCrewReports(ctx, []CrewReport{first}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 1 || got[0] != "vm/2" {
+		t.Fatalf("undelivered = %v, want only the second", got)
+	}
+}
+
+func TestCrewOfCaptainElsewhere(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	captain := CrewCaptain{CaptainID: "thr_captain", ParentThreadID: "thr_captain", Title: "Apollo"}
+	th, err := s.CreateCrewThread(ctx, "thr_crew", protocol.ThreadCreateParams{Title: "Painter"}, captain)
+	if err != nil || th.ID != "thr_crew" || th.CaptainID != "thr_captain" || th.ParentThreadID != "thr_captain" {
+		t.Fatalf("crew thread = %+v, %v", th, err)
+	}
+	// Crew of its own are crew of the same Captain.
+	mate, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Mate", ParentThreadID: th.ID, CaptainID: "thr_captain"})
+	if err != nil || mate.CaptainID != "thr_captain" || mate.ParentThreadID != th.ID {
+		t.Fatalf("crew of crew = %+v, %v", mate, err)
+	}
+	if crew, err := s.ListCaptainCrew(ctx, "thr_captain"); err != nil || len(crew) != 2 {
+		t.Fatalf("crew = %+v, %v", crew, err)
+	}
+	if _, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Stray", CaptainID: "thr_unknown"}); err == nil {
+		t.Error("a thread could join a Captain that nobody knows")
+	}
+	// What a thread still has to say goes along to its next Captain.
+	if err := s.SendCrewReport(ctx, CrewReport{ID: "r", ThreadID: mate.ID, TargetID: "thr_captain", Payload: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.JoinCrew(ctx, mate.ID, CrewCaptain{CaptainID: "thr_next"}); err != nil {
+		t.Fatal(err)
+	}
+	// So does what was on its way during the move.
+	if err := s.SendCrewReport(ctx, CrewReport{ID: "late", ThreadID: mate.ID, TargetID: "thr_captain", Payload: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.UnsentCrewReports(ctx); err != nil || len(left) != 2 || left[0].TargetID != "thr_next" || left[1].TargetID != "thr_next" {
+		t.Fatalf("reports after a move = %+v, %v", left, err)
+	}
+	if err := s.RemoveCaptainCrew(ctx, "thr_captain", th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if th, err = s.GetThread(ctx, th.ID); err != nil || th.CaptainID != "" {
+		t.Fatalf("after leaving = %+v, %v", th, err)
+	}
+	if _, err := s.CrewCaptain(ctx, mate.ID); err != nil {
+		t.Errorf("the other one lost its Captain too: %v", err)
+	}
+}
+
+func TestLeavingACaptainAfterAMove(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	link := CrewLink{ThreadID: "thr_crew", HostID: "vm", CaptainID: "thr_next"}
+	if err := s.SaveCrewLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LeaveCrewLink(ctx, link.ThreadID, "thr_captain"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("leaving the Captain from before the move: %v", err)
+	}
+	if got, err := s.CrewLink(ctx, link.ThreadID); err != nil || got.Leaving {
+		t.Errorf("the link to the new Captain = %+v, %v", got, err)
+	}
+	if err := s.LeaveCrewLink(ctx, link.ThreadID, link.CaptainID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CrewLink(ctx, link.ThreadID); err == nil && !got.Leaving {
+		t.Errorf("the link after leaving = %+v", got)
+	}
+}
+
+// A report that is to a Captain comes with the thread as crew of that Captain,
+// whatever happens to the thread meanwhile. The hub refuses it otherwise.
+func TestCrewNewsFitTogether(t *testing.T) {
+	const n = 60 // one answer takes up to 100 reports
+	id := func(i int) string { return fmt.Sprintf("thr_%d", i) }
+	a, b := CrewCaptain{CaptainID: "thr_a"}, CrewCaptain{CaptainID: "thr_b"}
+	report := func(s *Store, i int, to string) error {
+		return s.SendCrewReport(t.Context(), CrewReport{ID: id(i), ThreadID: id(i), TargetID: to, Payload: json.RawMessage(`{}`)})
+	}
+	thread := protocol.ThreadCreateParams{Title: "Crew"}
+	for name, c := range map[string]struct {
+		before, meanwhile func(*Store, int) error
+	}{
+		"moved": {func(s *Store, i int) error {
+			_, err := s.CreateCrewThread(t.Context(), id(i), thread, a)
+			return errors.Join(err, report(s, i, "thr_a"))
+		}, func(s *Store, i int) error { return s.JoinCrew(t.Context(), id(i), b) }},
+		"added": {func(s *Store, i int) error {
+			_, err := s.CreateCrewThread(t.Context(), id(i), thread, a)
+			return errors.Join(err, report(s, i, "thr_a"), s.RemoveCaptainCrew(t.Context(), "thr_a", id(i)))
+		}, func(s *Store, i int) error { return s.JoinCrew(t.Context(), id(i), b) }},
+		"created": {func(*Store, int) error { return nil }, func(s *Store, i int) error {
+			_, err := s.CreateCrewThread(t.Context(), id(i), thread, b)
+			return errors.Join(err, report(s, i, "thr_b"))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(t.Context(), Options{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			for i := range n {
+				if err := c.before(s, i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				for i := 0; i < n && err == nil; i++ {
+					err = c.meanwhile(s, i)
+				}
+				done <- err
+			}()
+			for running := true; running; {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+					running = false
+				default:
+				}
+				threads, reports, err := s.CrewNews(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				captain := map[string]string{}
+				for _, th := range threads {
+					captain[th.ThreadID] = th.CaptainID
+				}
+				for _, r := range reports {
+					// What it said to a Captain it has left is not at stake.
+					if got := captain[r.ThreadID]; got != r.TargetID && (got != "" || r.TargetID != "thr_a") {
+						t.Fatalf("%s reports to %s and is crew of %q", r.ThreadID, r.TargetID, got)
+					}
+				}
+				if !running && len(reports) != n {
+					t.Fatalf("%d reports are left, want %d", len(reports), n)
+				}
+			}
+		})
+	}
+}

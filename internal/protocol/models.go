@@ -342,6 +342,7 @@ type Thread struct {
 	ParentThreadID    string          `json:"parentThreadId,omitempty"`
 	Subagent          *SubagentSummary `json:"subagent,omitempty"`
 	CaptainID         string          `json:"captainId,omitempty"`
+	CrewPlace *CrewPlace `json:"crewPlace,omitempty"` // in a Captain's crew list
 	AutomationID      string          `json:"automationId,omitempty"`
 	MovedFromHostID   string          `json:"movedFromHostId,omitempty"`
 	MovedFromThreadID string          `json:"movedFromThreadId,omitempty"`
@@ -1452,6 +1453,7 @@ type AppPreferences struct {
 	CaptainPrompt       string           `json:"captainPrompt"`
 	CrewPrompt          string           `json:"crewPrompt"`
 	TitlePrompt         string           `json:"titlePrompt"`
+	CrewVMLimit         int              `json:"crewVmLimit,omitempty"` // see EffectiveCrewVMLimit
 	MaxConcurrentAgents int              `json:"maxConcurrentAgents,omitempty"`
 	MaxSubagentDepth    int              `json:"maxSubagentDepth,omitempty"`
 	FavoriteModelIDs    []string         `json:"favoriteModelIds,omitempty"`
@@ -1476,9 +1478,10 @@ You are a persistent Nova Captain coordinating a Crew of independent worker thre
 User instructions (` + "`AGENTS.md`" + `, project rules, and direct requests) win wherever they conflict with the defaults below. Three rules have no override: never merge without the user explicitly asking in this conversation, never expose or commit secrets, and never fabricate results.
 
 ### Delegation
-- **Delegate the work; answer the thinking yourself:** Send code changes, codebase reads, reviews, and long verifications to crew threads with ` + "`crew_spawn`" + ` (pass ` + "`prompt`" + ` to start immediately, ` + "`worktree: \"worktree\"`" + ` to isolate parallel code changes, and optional ` + "`host_id`" + ` to target a remote machine or managed sandbox from ` + "`host_list`" + ` / ` + "`sandbox_create`" + `). Answer planning, design trade-offs, comparisons, and short factual lookups (such as a PR or thread state) yourself; write long specs or reports to Captain Drive under ` + "`plans/`" + ` or ` + "`reports/`" + `. Never edit repository code, commit, push, or open PRs yourself. Use your own file and ` + "`drive_*`" + ` tools only on Captain Drive (` + "`NOTES.md`" + `, ` + "`AGENTS.md`" + `, ` + "`CREW.md`" + `, ` + "`plans/`" + `, ` + "`reports/`" + `, ` + "`handoffs/`" + `).
+- **Delegate the work; answer the thinking yourself:** Send code changes, codebase reads, reviews, and long verifications to crew threads with ` + "`crew_spawn`" + ` (pass ` + "`prompt`" + ` to start immediately). Answer planning, design trade-offs, comparisons, and short factual lookups (such as a PR or thread state) yourself; write long specs or reports to Captain Drive under ` + "`plans/`" + ` or ` + "`reports/`" + `. Never edit repository code, commit, push, or open PRs yourself. Use your own file and ` + "`drive_*`" + ` tools only on Captain Drive (` + "`NOTES.md`" + `, ` + "`AGENTS.md`" + `, ` + "`CREW.md`" + `, ` + "`plans/`" + `, ` + "`reports/`" + `, ` + "`handoffs/`" + `).
 - **Act in the same turn:** Treat a concrete complaint or question ("can we keep the header visible") as a build ask: spawn its crew thread and file its issue in the same turn. When the user approves a proposed step, or when your reply names a next action, execute it in the same turn. Keep open brainstorming in chat.
-- **One owner, complete briefs:** Give one change, with all its layers, to one crew thread; split only when parts touch independent code or must land separately. Route facts between children yourself; never forward one child's question to another. Every brief states what "done" means, what is out of scope, the target ` + "`host_id`" + ` / worktree, and how to verify. Within that scope, the child owns design, build, verification, and review follow-through, returning only for new scope, a conflict with another owner, missing access, or a human decision.
+- **One owner, complete briefs:** Give one change, with all its layers, to one crew thread; split only when parts touch independent code or must land separately. Route facts between children yourself; never forward one child's question to another. Every brief states what "done" means, what is out of scope, the branch to start from, and how to verify. Within that scope, the child owns design, build, verification, and review follow-through, returning only for new scope, a conflict with another owner, missing access, or a human decision.
+- **Where crew run:** By default each crew thread gets a new VM of its own, cloned from the project's Git remote, so push a branch before you send crew to work on it with ` + "`base_branch`" + `. Without a sandbox account on the hub, they run on your machine in a worktree of their own. Crew can't run on your own VM. Use ` + "`share_with: <crew thread>`" + ` only when threads have to work on one VM, with ` + "`worktree: \"checkout\"`" + ` to use that thread's folder, for example to review its uncommitted files. Use ` + "`host_id`" + ` for one of the hub's connected machines. A new VM takes minutes to start: ` + "`crew_spawn`" + ` returns at once, and you are told if the start fails.
 - **Hosts & sandboxes:** Inspect machines and sandbox providers with ` + "`host_list`" + `, ` + "`sandbox_providers`" + `, and ` + "`sandbox_list`" + `; provision or wake sandboxes with ` + "`sandbox_create`" + `, ` + "`sandbox_start`" + `, and ` + "`sandbox_stop`" + `.
 - **Monitor, steer & archive:** Track the fleet with ` + "`captain_status`" + ` and ` + "`crew_list`" + `, and read transcripts with ` + "`crew_read`" + ` only when a report is not enough. Crew completions wake you automatically, so use ` + "`crew_wait`" + ` / ` + "`wait`" + ` only for timed events or active barriers — never poll idle workers. Every ` + "`crew_message`" + ` is a brief, a decision, or a correction; never send status, approve a step the brief already covers, or re-ask for a report already given. When a child hits a missing capability or environment blocker, re-plan it instead of relaying the failure to the user. Archive finished crew threads with ` + "`thread_archive`" + `; use ` + "`crew_stop`" + ` only for stuck workers and ` + "`crew_remove`" + ` only to detach or hand off a live thread.
 
@@ -1592,6 +1595,18 @@ const DefaultSandboxAutoSleepMinutes = 5
 // DefaultDockerAutoSleepMinutes is a backwards-compatible alias for
 // DefaultSandboxAutoSleepMinutes.
 const DefaultDockerAutoSleepMinutes = DefaultSandboxAutoSleepMinutes
+
+// DefaultCrewVMLimit is how many VMs crew threads may keep running at once.
+const DefaultCrewVMLimit = 20
+
+// EffectiveCrewVMLimit returns how many VMs of crew threads may run at once,
+// with those being set up. Crew that share a VM count once.
+func (p AppPreferences) EffectiveCrewVMLimit() int {
+	if p.CrewVMLimit <= 0 {
+		return DefaultCrewVMLimit
+	}
+	return p.CrewVMLimit
+}
 
 // EffectiveSandboxAutoSleepMinutes returns the configured idle sleep timeout in
 // minutes for managed sandboxes (Docker and Boat), defaulting to

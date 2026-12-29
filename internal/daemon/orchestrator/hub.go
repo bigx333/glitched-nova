@@ -5,6 +5,7 @@ package orchestrator
 
 import (
 	"context"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,7 @@ type EventFilter struct {
 	Kinds      map[protocol.DeltaKind]bool
 	HintsOnly  bool
 	DeltasOnly bool
+	ForHub     bool // the subscriber is another hub; matches like any other
 }
 
 // Matches returns true when ev satisfies all configured filter predicates.
@@ -121,11 +123,46 @@ type EventSubscription struct {
 
 	closeOnce sync.Once
 	closed    atomic.Bool
+
+	sendMu sync.Mutex
+	err    error // see Err; when set, rawCh is closed
 }
 
 // Events returns the read-only channel of delivered RealtimeEvents.
 func (s *EventSubscription) Events() <-chan protocol.RealtimeEvent {
 	return s.outCh
+}
+
+// Err returns why Events ended: an events_missed error when the subscriber
+// didn't get all events, or nil.
+func (s *EventSubscription) Err() error {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	return s.err
+}
+
+func (s *EventSubscription) send(ev protocol.RealtimeEvent) {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.err != nil {
+		return
+	}
+	select {
+	case s.rawCh <- ev:
+	default:
+		s.endLocked("it is too far behind")
+	}
+}
+
+// endLocked ends Events once the subscriber has read what is queued. Clients
+// then subscribe again and reload.
+func (s *EventSubscription) endLocked(why string) {
+	if s.err != nil {
+		return
+	}
+	s.err = protocol.NewRPCError(protocol.ErrCodeEventsMissed, "some events were missed: subscribe again and reload", true)
+	close(s.rawCh)
+	log.Printf("orchestrator: ending the events of subscriber %d, so that it reloads: %s", s.id, why)
 }
 
 // Close unsubscribes from the hub and terminates the coalescer goroutine.
@@ -161,7 +198,7 @@ func NewEventPubSub(coalesceWindow time.Duration) *EventPubSub {
 }
 
 // Publish broadcasts a RealtimeEvent to every matching subscriber without
-// blocking slow consumers.
+// blocking on slow consumers: one whose queue is full is cut off, see Err.
 func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
 	h.mu.RLock()
 	if h.closed {
@@ -177,25 +214,27 @@ func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
 	h.mu.RUnlock()
 
 	for _, sub := range targets {
-		if sub.closed.Load() {
-			continue
+		sub.send(ev)
+	}
+}
+
+// HostEventsMissed has the subscribers that follow hostID reload, because this
+// daemon missed events of that host itself. It leaves out other hubs: two that
+// follow each other would keep passing it on.
+func (h *EventPubSub) HostEventsMissed(hostID string) {
+	h.mu.RLock()
+	var targets []*EventSubscription
+	for _, sub := range h.subs {
+		f := sub.filter
+		if (f.HostID == "" || f.HostID == hostID) && f.ThreadID == "" && !f.DeltasOnly && !f.ForHub {
+			targets = append(targets, sub)
 		}
-		select {
-		case sub.rawCh <- ev:
-		case <-sub.doneCh:
-		default:
-			// Drop oldest coalescible event on overflow or drop non-critical delta
-			// to prevent one stalled subscriber from stalling the daemon.
-			select {
-			case <-sub.rawCh:
-			default:
-			}
-			select {
-			case sub.rawCh <- ev:
-			case <-sub.doneCh:
-			default:
-			}
-		}
+	}
+	h.mu.RUnlock()
+	for _, sub := range targets {
+		sub.sendMu.Lock()
+		sub.endLocked("events of host " + hostID + " were missed")
+		sub.sendMu.Unlock()
 	}
 }
 
@@ -512,7 +551,11 @@ func (s *EventSubscription) runCoalescer(highWaterSeq int64, replay []protocol.R
 				return
 			}
 
-		case ev := <-s.rawCh:
+		case ev, ok := <-s.rawCh:
+			if !ok {
+				flush()
+				return
+			}
 			// Deduplicate persisted events already covered by the SQLite snapshot.
 			if seq := eventSeq(ev); seq > 0 && seq <= highWaterSeq {
 				continue

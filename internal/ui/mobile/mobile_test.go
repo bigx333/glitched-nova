@@ -2387,7 +2387,7 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 		ThreadID:     capThread.ID,
 		Kind:         protocol.TurnItemKindNotification,
 		Phase:        protocol.TurnPhaseDone,
-		Title:        "Agent update (needs_you): Docs Worker",
+		Title:        "Subagent completed: Docs Worker",
 		InputSummary: `{"fromThreadId":"thr-mob-docs","status":"completed","summary":"Moved ` + "`docs/`" + ` to **site**:\n\n- first page\n- second page"}`,
 		CreatedAt:    now,
 	}, {
@@ -2403,6 +2403,13 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 		Kind:      protocol.TurnItemKindNotification,
 		Phase:     protocol.TurnPhaseDone,
 		Title:     "Agent update (working): Quiet Worker",
+		CreatedAt: now,
+	}, {
+		ID:        "ntf-mob-asks-captain",
+		ThreadID:  capThread.ID,
+		Kind:      protocol.TurnItemKindNotification,
+		Phase:     protocol.TurnPhaseDone,
+		Title:     "Agent update (needs_you): Quiet Worker",
 		CreatedAt: now,
 	}}
 
@@ -2425,12 +2432,12 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 	if !tt.HasText("Moved docs/ to site: first page second page") {
 		t.Fatalf("expected plain-text collapsed mobile preview; texts=%q", tt.Texts())
 	}
-	if tt.HasText("Crew completed: Quiet Worker") || tt.HasText("Agent update (working): Quiet Worker") {
-		t.Fatalf("routine crew reports must show no card; texts=%q", tt.Texts())
+	if tt.HasText("Crew completed: Quiet Worker") || tt.HasText("Agent update (working): Quiet Worker") || tt.HasText("Agent update (needs_you): Quiet Worker") {
+		t.Fatalf("crew reports to the Captain must show no card; texts=%q", tt.Texts())
 	}
 	noMarkers("collapsed")
 
-	tapByLabel(t, tt, "Agent update (needs_you): Docs Worker")
+	tapByLabel(t, tt, "Subagent completed: Docs Worker")
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, want := range []string{"docs/", "site", "first page", "second page", "Open crew thread"} {
 		if !strings.Contains(joined, want) {

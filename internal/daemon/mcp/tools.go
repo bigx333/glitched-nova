@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -288,7 +290,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_spawn",
-		"Create a crew/child thread under the current Captain/thread, attach it via captain.crewAdd, and immediately start it via message.send when prompt is provided. Returns `thread.link` (`nova://thread/<thread_id>`) for clickable Markdown `[Title](nova://thread/<thread_id>)` references.",
+		"Start a crew thread. By default it gets a new VM of its own, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),
@@ -296,7 +298,9 @@ func (s *Server) registerDefaultTools() {
 			"kind":            enumSchema("string", "Spawned thread kind. Defaults to 'subagent'.", "subagent", "thread", "side_thread"),
 			"project_id":      strSchema("Project ID. Defaults to the current thread's project."),
 			"projectId":       strSchema("Alias for project_id."),
-			"host_id":         strSchema("Optional target host ID or unique host name (e.g. 'local', a paired machine, or a managed sandbox host)."),
+			"share_with":      strSchema("ID of a crew thread of the same Captain, to run on its machine instead of a new VM. With worktree 'checkout' the new thread works in that thread's folder, for example to review uncommitted files. Crew may name themselves."),
+			"shareWith":       strSchema("Alias for share_with."),
+			"host_id":         strSchema("ID or unique name of a machine connected to the hub ('local' is the hub's own), or 'cloud:boat' / 'cloud:docker' for a new VM of that provider. Not together with share_with."),
 			"hostId":          strSchema("Alias for host_id."),
 			"provider_id":     strSchema("Optional provider ID override (e.g. 'claude', 'codex')."),
 			"providerId":      strSchema("Alias for provider_id."),
@@ -305,9 +309,9 @@ func (s *Server) registerDefaultTools() {
 			"effort":          strSchema("Optional reasoning effort override."),
 			"permission_mode": enumSchema("string", "Optional permission mode override.", "supervised", "auto_edit", "full_access", "plan"),
 			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
-			"worktree":        enumSchema("string", "Workspace isolation mode.", "worktree", "checkout", "scratch"),
+			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, 'checkout' the clone on a new VM or the folder of the share_with thread, 'scratch' an empty folder. The default is the clone on a new VM and a worktree elsewhere.", "worktree", "checkout", "scratch"),
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
-			"base_branch":     strSchema("Base git branch when worktree is 'worktree'."),
+			"base_branch":     strSchema("Git branch to start from. For another machine it has to be on the Git remote."),
 			"baseBranch":      strSchema("Alias for base_branch."),
 		}, "title"),
 		s.handleCrewSpawn,
@@ -1154,6 +1158,8 @@ type crewThreadSummary struct {
 	Branch         string                `json:"branch,omitempty"`
 	WorktreePath   string                `json:"worktreePath,omitempty"`
 	WorktreeMode   string                `json:"worktreeMode,omitempty"`
+	Place          string                `json:"place,omitempty"`
+	LastError      string                `json:"lastError,omitempty"`
 	UnreadCount    int                   `json:"unreadCount"`
 	NeedsAttention bool                  `json:"needsAttention"`
 	Settled        bool                  `json:"settled"`
@@ -1169,6 +1175,10 @@ func threadDeepLink(threadID string) string {
 }
 
 func summarizeCrewThread(th protocol.Thread) crewThreadSummary {
+	place := ""
+	if th.CrewPlace != nil {
+		place = th.CrewPlace.String()
+	}
 	return crewThreadSummary{
 		ID:             th.ID,
 		Link:           threadDeepLink(th.ID),
@@ -1186,6 +1196,8 @@ func summarizeCrewThread(th protocol.Thread) crewThreadSummary {
 		Branch:         th.Branch,
 		WorktreePath:   th.WorktreePath,
 		WorktreeMode:   th.WorktreeMode,
+		Place:          place,
+		LastError:      th.LastError,
 		UnreadCount:    th.UnreadCount,
 		NeedsAttention: th.NeedsAttention,
 		Settled:        th.Settled,
@@ -1340,6 +1352,9 @@ type crewSpawnResponse struct {
 	Thread  crewThreadSummary `json:"thread"`
 	Started bool              `json:"started"`
 	RunID   string            `json:"runId,omitempty"`
+	// Where the thread runs, and whether it is still being set up there.
+	Place    string `json:"place,omitempty"`
+	Starting bool   `json:"starting,omitempty"`
 }
 
 func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1352,6 +1367,8 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		ProjectID      string `json:"projectId"`
 		HostIDSnake    string `json:"host_id"`
 		HostID         string `json:"hostId"`
+		ShareWithSnake string `json:"share_with"`
+		ShareWith      string `json:"shareWith"`
 		ProviderSnake  string `json:"provider_id"`
 		ProviderID     string `json:"providerId"`
 		ModelSnake     string `json:"model_id"`
@@ -1414,29 +1431,64 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 
-	targetHostID := current.HostID
-	sameHost := true
-	if requestedHost := firstNonEmptyStr(args.HostIDSnake, args.HostID); requestedHost != "" {
+	requestedHost := firstNonEmptyStr(args.HostIDSnake, args.HostID)
+	if _, isNew := protocol.ParseCloudProviderHostID(requestedHost); requestedHost != "" && !isNew {
 		resolvedHost, err := s.resolveTargetHost(ctx, requestedHost)
 		if err != nil {
 			return nil, err
 		}
-		targetHostID = resolvedHost.ID
-		sameHost = isSameHost(current.HostID, *resolvedHost)
+		requestedHost = resolvedHost.ID
 	}
-
-	captainID := s.currentCaptainID(current)
-	if captainID == "" && kind == protocol.ThreadKindSubagent {
-		return s.subagentHandler("create")(ctx, raw)
-	}
-	projectID := s.effectiveProjectID(firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID))
-	if projectID == "" {
-		projectID = current.ProjectID
-	}
+	prompt := firstNonEmptyStr(args.Prompt, args.InitialPrompt)
 	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)
 	modelID := firstNonEmptyStr(args.ModelSnake, args.ModelID)
 	if modelID == "" && providerID == current.ProviderID {
 		modelID = current.ModelID
+	}
+
+	captainID := s.currentCaptainID(current)
+	if captainID != "" {
+		s.flushCaptainDrive(ctx, current)
+		res, err := s.client.CaptainCrewStart(ctx, protocol.CrewStartParams{
+			ID:             "crew_" + uuid.NewString(),
+			CaptainID:      captainID,
+			ParentThreadID: current.ID,
+			Kind:           kind,
+			Title:          title,
+			Prompt:         prompt,
+			ProjectID:      firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID),
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         protocol.ReasoningEffort(firstNonEmptyStr(args.Effort, string(current.Effort))),
+			PermissionMode: protocol.PermissionMode(firstNonEmptyStr(string(permMode), string(current.PermissionMode))),
+			WorktreeMode:   worktreeMode,
+			BaseBranch:     firstNonEmptyStr(args.BaseBranchSnk, args.BaseBranch),
+			ShareWith:      firstNonEmptyStr(args.ShareWithSnake, args.ShareWith),
+			HostID:         requestedHost,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return crewSpawnResponse{
+			Thread:   summarizeCrewThread(res.Thread),
+			Started:  prompt != "" && !res.Starting,
+			RunID:    res.RunID,
+			Place:    res.Place.String(),
+			Starting: res.Starting,
+		}, nil
+	}
+	if kind == protocol.ThreadKindSubagent {
+		return s.subagentHandler("create")(ctx, raw)
+	}
+	// A thread without a Captain starts one beside it.
+	targetHostID, sameHost := current.HostID, true
+	if requestedHost != "" {
+		targetHostID = requestedHost
+		sameHost = isSameHost(current.HostID, protocol.Host{ID: requestedHost})
+	}
+	projectID := s.effectiveProjectID(firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID))
+	if projectID == "" {
+		projectID = current.ProjectID
 	}
 	effort := protocol.ReasoningEffort(firstNonEmptyStr(args.Effort, string(current.Effort)))
 	if permMode == "" {
@@ -1448,7 +1500,6 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		Kind:           kind,
 		ProjectID:      projectID,
 		ParentThreadID: current.ID,
-		CaptainID:      captainID,
 		Title:          title,
 		ProviderID:     providerID,
 		ModelID:        modelID,
@@ -1467,16 +1518,6 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
-	if captainID != "" && created != nil && created.ID != "" {
-		if _, err := s.client.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{
-			CaptainID: captainID,
-			ThreadID:  created.ID,
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	prompt := firstNonEmptyStr(args.Prompt, args.InitialPrompt)
 	started := false
 	runID := ""
 	if prompt != "" && created != nil && created.ID != "" {

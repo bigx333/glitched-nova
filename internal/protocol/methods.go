@@ -387,6 +387,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodCaptainCreate:     true,
 	MethodCaptainCrewList:   true,
 	MethodCaptainCrewAdd:    true,
+	MethodCaptainCrewStart:  true,
 	MethodCaptainCrewRemove: true,
 	MethodMemoryList:        true,
 	MethodMemoryGet:         true,
@@ -1915,6 +1916,8 @@ type SubscribeEventsParams struct {
 	Tables    []string `json:"tables,omitempty"`
 	ProjectID string   `json:"projectId,omitempty"`
 	AfterSeq  int64    `json:"afterSeq,omitempty"`
+	// ForHub says that the subscriber is another hub.
+	ForHub bool `json:"forHub,omitempty"`
 }
 
 type SubscribeThreadParams struct {
