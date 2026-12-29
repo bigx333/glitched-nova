@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -606,6 +607,64 @@ func TestFsWatchHubDebouncedHeadlessNotifications(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for FSChangeDelta on sub2")
+	}
+}
+
+// What Nova writes itself is reported even before the first scan has seen it.
+func TestFsWatchHubReportsNotifyBeforeFirstScan(t *testing.T) {
+	root := t.TempDir()
+	hub := NewFsWatchHub(WithWatchDebounce(time.Millisecond))
+	defer hub.Close()
+	sub, err := hub.Subscribe(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	hub.Notify(root, "early.txt")
+	select {
+	case delta := <-sub.Events():
+		if !slices.Equal(delta.Paths, []string{"early.txt"}) {
+			t.Fatalf("paths = %q", delta.Paths)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write before the scan is not reported")
+	}
+}
+
+// Watching a folder above the data directory must not tell what is in it.
+func TestFsWatchHubHidesDataDirBelowRoot(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(filepath.Join(dataDir, "secrets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hub := NewFsWatchHub(WithWatchDataDir(dataDir), WithWatchDebounce(time.Millisecond), WithWatchScanInterval(5*time.Millisecond))
+	defer hub.Close()
+	sub, err := hub.Watch(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	// The visible file comes last, so a scan that finds it finds the others.
+	for _, name := range []string{"data/secrets/env", "data/nova.db", "visible.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for timeout := time.After(30 * time.Second); ; {
+		select {
+		case delta := <-sub.Events():
+			for _, p := range delta.Paths {
+				if strings.HasPrefix(p, "data") {
+					t.Fatalf("paths = %q", delta.Paths)
+				}
+			}
+			if slices.Contains(delta.Paths, "visible.txt") {
+				return
+			}
+		case <-timeout:
+			t.Fatal("visible.txt is not reported")
+		}
 	}
 }
 
