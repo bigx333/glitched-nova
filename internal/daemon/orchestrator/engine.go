@@ -5365,8 +5365,11 @@ func (e *Engine) stopLateSession(ctx context.Context, p turnInterruptEffectPaylo
 	}
 	as.mu.Lock()
 	newer := as.runStopEpoch >= p.StopEpoch
+	// Without a turn here, the thread's run is one that came after the stop
+	// and is about to begin.
+	hasTurn := as.activeRunID != "" || as.settling || as.followUp != nil
 	as.mu.Unlock()
-	if !newer {
+	if !newer && (hasTurn || p.Teardown) {
 		e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	}
 }

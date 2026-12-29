@@ -82,6 +82,25 @@ func TestStopWhileTheSessionStarts(t *testing.T) {
 	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "next"}, 2)
 }
 
+// The late half of a stop must leave alone the run of a message sent after it
+// whose turn has yet to reach the session.
+func TestLateStopKeepsTheNextMessage(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"ok"}}))
+	runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "one"}, 1)
+	run, err := st.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusStarting, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	eng.stopLateSession(ctx, turnInterruptEffectPayload{ThreadID: th.ID, StopEpoch: eng.bumpThreadStopEpoch(th.ID)})
+	if got, err := st.GetThread(ctx, th.ID); err != nil || got.ActiveRunID != run.ID {
+		t.Fatalf("the stop took the next message's run away: %q, %v", got.ActiveRunID, err)
+	}
+}
+
 // A stop in the moment in which a turn moves from a session that couldn't
 // resume to another one.
 func TestStopWhileATurnMovesToAnotherSession(t *testing.T) {
