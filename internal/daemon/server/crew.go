@@ -106,8 +106,8 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if parent, err := s.store.GetThread(ctx, p.ParentThreadID); err == nil {
 		p.ProjectID = cmp.Or(p.ProjectID, parent.ProjectID)
 	}
-	if s.isRemoteHost(captain.HostID) {
-		p.ProjectID = "" // Its projects are those of its own machine.
+	if project != nil || s.isRemoteHost(captain.HostID) {
+		p.ProjectID = "" // The ID is one of the machine that asks.
 	} else {
 		p.ProjectID = cmp.Or(p.ProjectID, captain.ProjectID)
 	}
@@ -158,7 +158,10 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	}
 	th, starting := s.launches.crewThread(threadID)
 	if !starting {
-		// A repeated request, or a very fast start.
+		// A repeated request, or a very fast start. It may have left since.
+		if link, err := s.store.CrewLink(ctx, threadID); err != nil || link.CaptainID != captain.ID || link.Leaving {
+			return nil, refuse(protocol.ErrCodeConflict, "The crew thread that launch %q started is no longer in this crew.", p.ID)
+		}
 		if th, err = s.threadAnywhere(ctx, threadID); err != nil {
 			return nil, err
 		}

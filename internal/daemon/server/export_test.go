@@ -94,3 +94,12 @@ func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
 
 // TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
 var TakeOffSandbox = takeOffSandbox
+
+// CheckCaptains looks for Captains that are gone from their machines, as the
+// hub does now and then.
+func (s *Server) CheckCaptains(ctx context.Context) { s.checkCaptains(ctx) }
+
+// RememberThread caches where a thread is, as a machine's own list may claim.
+func (s *Server) RememberThread(th protocol.Thread, hostID string) {
+	s.rememberRemoteThreadInfo(th, hostID)
+}

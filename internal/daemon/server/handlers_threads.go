@@ -1585,7 +1585,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
-				if err := s.keepCaptainMode(ctx, p.ID, hostID, *p.PermissionMode); err != nil {
+				if err := s.keepCaptainMode(ctx, protocol.Thread{ID: p.ID, Kind: remote.Kind, Title: remote.Title, PermissionMode: *p.PermissionMode}, hostID, *p.PermissionMode); err != nil {
 					return nil, err
 				}
 			}
@@ -2360,7 +2360,11 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			}
 			res, err := s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
 			if err == nil && !isUnsetMode(p.PermissionMode) && !isAgent {
-				err = s.keepCaptainMode(ctx, p.ThreadID, hostID, p.PermissionMode)
+				th := protocol.Thread{ID: p.ThreadID, PermissionMode: p.PermissionMode}
+				if s.isRemoteCaptainCached(p.ThreadID) {
+					th.Kind = protocol.ThreadKindCaptain
+				}
+				err = s.keepCaptainMode(ctx, th, hostID, p.PermissionMode)
 			}
 			return res, err
 		}

@@ -28,6 +28,7 @@ const (
 	hubCallWait      = 5 * time.Second
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
+	captainCheckWait = 15 * time.Second
 )
 
 // hubCall is an agent's call that its sandbox passes on to the hub.
@@ -146,9 +147,6 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 	captainHere := cerr == nil
 	switch req.Method {
 	case protocol.MethodCaptainCrewStart:
-		if share, err := s.store.GetThread(ctx, start.ShareWith); err == nil && share.CaptainID == mine && !captainHere {
-			return nil, false, nil // Beside crew that are here. That needs no hub.
-		}
 	case protocol.MethodCaptainCrewList:
 		if target != mine {
 			return nil, false, nil
@@ -338,6 +336,9 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			return nil, err
 		}
 		p.CaptainID, p.ParentThreadID = captainID, call.ThreadID
+		if call.Project == nil {
+			p.ProjectID = ""
+		}
 		return s.startCrew(ctx, p, captain, ceiling, call.Project)
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
@@ -452,16 +453,13 @@ func (s *Server) knowCaptain(ctx context.Context, captain protocol.Thread, hostI
 	}
 }
 
-// keepCaptainMode stores the mode that the user chose for a Captain on a sandbox.
-func (s *Server) keepCaptainMode(ctx context.Context, threadID, hostID string, mode protocol.PermissionMode) error {
-	err := s.store.SetRemoteCaptainMode(ctx, threadID, mode)
-	if !errors.Is(err, store.ErrNotFound) {
-		return err
+// keepCaptainMode stores the mode that the user chose for a thread on another
+// machine, if that is a Captain on a sandbox.
+func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID string, mode protocol.PermissionMode) error {
+	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain {
+		s.knowCaptain(ctx, th, hostID)
 	}
-	if s.isRemoteCaptainCached(threadID) {
-		s.knowCaptain(ctx, protocol.Thread{ID: threadID, PermissionMode: mode}, hostID)
-	}
-	return nil
+	return s.store.SetRemoteCaptainMode(ctx, th.ID, mode)
 }
 
 // forgetCaptain lets go of the crew of a Captain on a sandbox that is no more.
@@ -485,7 +483,6 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		defer cancel()
 		err := s.prepareMessageHost(ctx, hostID)
 		if err == nil {
-			s.checkCaptain(ctx, target, hostID)
 			err = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Deliver: reports}, nil)
 		}
 		var ids []string
@@ -504,15 +501,27 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 	})
 }
 
-// checkCaptain forgets a Captain that was deleted or demoted on its own machine.
-func (s *Server) checkCaptain(ctx context.Context, id, hostID string) {
-	if _, err := s.store.RemoteCaptain(ctx, id); err != nil {
-		return
-	}
-	var th protocol.Thread
-	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
-	if isNotFound(err) || (err == nil && th.Kind != protocol.ThreadKindCaptain) {
-		s.forgetCaptain(ctx, id)
+// checkCaptains forgets Captains that were deleted or demoted on their own
+// machine. It wakes none.
+func (s *Server) checkCaptains(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		ids, _ := s.store.RemoteCaptainsOn(ctx, h.ID)
+		if len(ids) == 0 {
+			continue
+		}
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
+		if err != nil || cli == nil {
+			continue
+		}
+		for _, id := range ids {
+			var th protocol.Thread
+			err := cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
+			if isNotFound(err) || (err == nil && th.Kind != protocol.ThreadKindCaptain) {
+				s.forgetCaptain(ctx, id)
+			}
+		}
 	}
 }
 

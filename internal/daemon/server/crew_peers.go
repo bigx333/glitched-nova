@@ -324,11 +324,16 @@ func (s *Server) watchCrew(ctx context.Context) {
 	defer s.serveWG.Done()
 	tick := time.NewTicker(crewCollectInterval)
 	defer tick.Stop()
+	checked := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		}
+		if time.Since(checked) >= captainCheckWait {
+			s.checkCaptains(ctx)
+			checked = time.Now()
 		}
 		if links, err := s.store.AllCrewLinks(ctx); err == nil && len(links) > 0 {
 			online := map[string]bool{}

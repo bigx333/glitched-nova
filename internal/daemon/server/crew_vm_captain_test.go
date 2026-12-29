@@ -484,6 +484,8 @@ func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
 	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
 		t.Fatal(err)
 	}
+	// As if it was promoted on its VM, so the hub hasn't heard of its kind.
+	f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
 	low, full := protocol.PermissionSupervised, protocol.PermissionFullAccess
 	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
 		t.Fatal(err)
@@ -519,10 +521,87 @@ func TestDemotingACaptainOnItsVMFreesItsCrew(t *testing.T) {
 	if _, err := f.vms[0].Store().DemoteCaptain(ctx, f.kirk.ID); err != nil {
 		t.Fatal(err)
 	}
+	f.hub.CheckCaptains(ctx)
+	f.wantFreed(t, painter.ID)
+}
+
+func TestDeletingACaptainOnItsVMFreesItsCrew(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	f.hub.CheckCaptains(ctx)
+	if _, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatalf("the hub forgot a Captain that is there: %v", err)
+	}
+	if err := f.vms[0].Store().DeleteThread(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.CheckCaptains(ctx)
+	f.wantFreed(t, painter.ID)
+}
+
+// A machine that lists a Captain of another as its own gets none of its reports.
+func TestReportsIgnoreWhatOtherMachinesClaim(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	f.hub.RememberThread(*f.kirk, painter.HostID)
 	if _, err := newAgentClient(t, f.vms[1], painter.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, State: "final", Summary: "All done"}); err != nil {
 		t.Fatal(err)
 	}
-	f.wantFreed(t, painter.ID)
+	f.waitKirkTold(t, "All done")
+}
+
+func TestRepeatedStartOfCrewThatLeft(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	if again := f.start(t, crewParams("Painter")); again.ID != painter.ID {
+		t.Errorf("a repeated start gave %s, not %s", again.ID, painter.ID)
+	}
+	if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: painter.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.agent.CaptainCrewStart(ctx, crewParams("Painter"))
+	wantRefusal(t, "the start of a thread that left", err, protocol.ErrCodeConflict, "no longer in this crew")
+}
+
+// Crew that start more beside them are held to what their Captain may do now.
+func TestCrewBesideCrewHaveTheCaptainsRights(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	low := protocol.PermissionSupervised
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
+		t.Fatal(err)
+	}
+	p := crewParams("Mate")
+	p.ShareWith, p.PermissionMode = painter.ID, painter.PermissionMode
+	_, err := newAgentClient(t, f.vms[1], painter.ID).CaptainCrewStart(ctx, p)
+	wantRefusal(t, "more rights than the Captain has now", err, protocol.ErrCodeForbidden)
+}
+
+// Crew of the hub's Captain may name a project of their own machine.
+func TestCrewOfAHubCaptainNamesAProjectOfItsVM(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	there, err := f.vms[0].Store().GetThread(ctx, painter.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := crewParams("Mate")
+	p.ShareWith, p.ProjectID = painter.ID, there.ProjectID
+	if _, err := newAgentClient(t, f.vms[0], painter.ID).CaptainCrewStart(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+	if mate, err := f.vms[0].Store().GetThread(ctx, l.Thread.ID); err != nil || mate.ProjectID != there.ProjectID {
+		t.Errorf("the mate = %+v, %v", mate, err)
+	}
 }
 
 // The hub's own record of where a Captain is does, when nothing else knows.
