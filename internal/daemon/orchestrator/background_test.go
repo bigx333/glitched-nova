@@ -281,6 +281,13 @@ func (c *backgroundCrew) awaitStatus(want protocol.ThreadStatus) {
 	waitUntil(c.T, 10*time.Second, func() bool { return c.thread().Status == want }, "the thread did not get "+string(want))
 }
 
+// awaitNoActivity waits for the turn that a report starts in the Captain, after
+// which nothing may count as active.
+func (c *backgroundCrew) awaitNoActivity() {
+	c.Helper()
+	waitUntil(c.T, 10*time.Second, func() bool { return c.eng.ActiveRunCount() == 0 }, "something still counts as active")
+}
+
 // A message to a waiting thread starts a turn at once, whoever sends it. The
 // work goes on, and the Captain hears of both runs once, at the end.
 func TestBackgroundThreadTakesMessages(t *testing.T) {
@@ -361,9 +368,10 @@ func TestStopWhileBackgroundWorkRuns(t *testing.T) {
 	second := c.send("hello")
 	c.awaitTurnEnd(second)
 	got := c.awaitReports(1)[0]
-	if got.RunID != second || c.run(second).Status != protocol.RunStatusCompleted || c.eng.ActiveRunCount() != 0 {
-		t.Errorf("report = %+v, run %q, %d active; the old command holds the new run", got, c.run(second).Status, c.eng.ActiveRunCount())
+	if got.RunID != second || c.run(second).Status != protocol.RunStatusCompleted {
+		t.Errorf("report = %+v, run %q; the old command holds the new run", got, c.run(second).Status)
 	}
+	c.awaitNoActivity()
 	if !strings.Contains(got.Summary, "Still running in the background: full suite") {
 		t.Errorf("summary = %q, want it to name the suite", got.Summary)
 	}
@@ -382,8 +390,9 @@ func TestBackgroundWorkThatNeverEnds(t *testing.T) {
 			if got := c.awaitReports(1)[0]; got.RunID != run || got.Status != "completed" || !strings.Contains(got.Summary, "Still running in the background: "+name) {
 				t.Errorf("report = %+v, want it completed and to name the %s", got, name)
 			}
-			if n := c.eng.ActiveRunCount(); n != 0 || c.thread().Status != protocol.ThreadStatusIdle {
-				t.Errorf("%d active runs and thread %q afterwards, want 0 and idle", n, c.thread().Status)
+			c.awaitNoActivity()
+			if s := c.thread().Status; s != protocol.ThreadStatusIdle {
+				t.Errorf("the thread is %q afterwards, want idle", s)
 			}
 		})
 	}

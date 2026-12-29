@@ -41,8 +41,8 @@ type followUpTurn struct {
 	// already finished before the steer was written.
 	finish func(drain bool)
 	// wait is the run held for background work that this turn goes on with.
-	wait *waitingRun
-	timer  *time.Timer
+	wait  *waitingRun
+	timer *time.Timer
 	// opening is set while openFollowUpTurn writes the reopened message: the
 	// follow-up stays armed (the thread stays busy) but can no longer expire.
 	opening bool
