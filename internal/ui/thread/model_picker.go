@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -316,79 +315,25 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 
 	persistSelection := func(provID, modID string) {
 		cs.UserPickedModel = true
-		cs.ProviderID.Set(provID)
-		cs.ModelID.Set(modID)
+		p := protocol.ThreadUpdateParams{ProviderID: &provID, ModelID: &modID}
 		s := ui.Untrack(snapFn)
-		nextSpeeds := supportedSpeedsForModel(s.groups, provID, modID)
-		speedCleared := false
-		if cs.Speed.Peek() != protocol.ModelSpeedStandard && !slices.Contains(nextSpeeds, cs.Speed.Peek()) {
-			cs.Speed.Set(protocol.ModelSpeedStandard)
-			speedCleared = true
+		if speed := cs.Speed.Peek(); speed != protocol.ModelSpeedStandard && !slices.Contains(supportedSpeedsForModel(s.groups, provID, modID), speed) {
+			cleared := protocol.ModelSpeedStandard
+			p.Speed = &cleared
 		}
-		if st != nil && threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
-				th.ProviderID = provID
-				th.ModelID = modID
-				if speedCleared {
-					th.Speed = protocol.ModelSpeedStandard
-				}
-				st.Touch(state.DomainThreads)
-			}
-			pid, mid := provID, modID
-			params := protocol.ThreadUpdateParams{
-				ID:         threadID,
-				ProviderID: &pid,
-				ModelID:    &mid,
-			}
-			if speedCleared {
-				cleared := protocol.ModelSpeedStandard
-				params.Speed = &cleared
-			}
-			runBackend(st, func(ctx context.Context) error {
-				_, err := st.Backend.UpdateThread(ctx, params)
-				return err
-			}, nil)
-		}
+		cs.changeSettings(st, threadID, p)
 	}
 
 	persistEffort := func(eff protocol.ReasoningEffort) {
-		cs.Effort.Set(eff)
-		if st != nil && threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
-				th.Effort = eff
-				st.Touch(state.DomainThreads)
-			}
-			ev := eff
-			runBackend(st, func(ctx context.Context) error {
-				_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-					ID:     threadID,
-					Effort: &ev,
-				})
-				return err
-			}, nil)
-		}
+		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{Effort: &eff})
 	}
 
 	persistSpeed := func(next protocol.ModelSpeed) {
 		cs.UserPickedSpeed = true
-		cs.Speed.Set(next)
 		if next == protocol.ModelSpeedFast || next == protocol.ModelSpeedUltrafast {
 			cs.SpeedChangedAt.Set(c.Now())
 		}
-		if st != nil && threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
-				th.Speed = next
-				st.Touch(state.DomainThreads)
-			}
-			sp := next
-			runBackend(st, func(ctx context.Context) error {
-				_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-					ID:    threadID,
-					Speed: &sp,
-				})
-				return err
-			}, nil)
-		}
+		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{Speed: &next})
 	}
 
 	ui.PopoverBase(btn, cs.ShowModelPop, func(panel ui.Element) {

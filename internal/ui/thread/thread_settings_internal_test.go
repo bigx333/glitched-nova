@@ -111,14 +111,16 @@ func desktopSettings() []desktopSetting {
 				t.Helper()
 				cs.ShowModelPop.Set(true)
 				tt.Frame()
-				if err := tt.Focus("Effort"); err != nil {
-					t.Fatal(err)
+				track, ok := tt.AccessByRole(ui.RoleSlider, "Effort")
+				if !ok {
+					t.Fatal("no effort slider")
 				}
-				key := ui.KeyRight
+				stop := float32(1)
 				if second {
-					key = ui.KeyEnd
+					stop = 3
 				}
-				tt.Key(0, key)
+				b := track.Bounds
+				tt.ClickAt(ui.Point{X: b.X + effortStopInset + (b.W-2*effortStopInset)*stop/3, Y: b.Y + b.H/2})
 				tt.Frame()
 			},
 			func(th protocol.Thread) string { return string(th.Effort) },

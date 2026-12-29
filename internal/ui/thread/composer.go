@@ -1109,19 +1109,37 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	}
 }
 
-// takeBackMode returns to the access a thread had when the hub didn't take
-// the new one, unless another was chosen meanwhile.
-func takeBackMode(st *state.AppState, cs *composerState, threadID string, prev, tried protocol.PermissionMode, err error) {
-	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-		if th.PermissionMode == tried {
-			th.PermissionMode = prev
+// changeSettings changes settings of the thread, or those of the new chat when
+// threadID is empty, which the hub gets with its first message.
+func (cs *composerState) changeSettings(st *state.AppState, threadID string, p protocol.ThreadUpdateParams) {
+	if st == nil || threadID == "" {
+		cs.editSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
+		return
+	}
+	p.ID = threadID
+	st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
+		cs.editSettings(edit)
+		// A thread back without a model of its own leaves the composer the one
+		// it had.
+		if th, ok := st.FindThread(threadID); ok && th.ModelID == "" && (th.ProviderID == "" || th.ProviderID == cs.ProviderID.Peek()) {
+			cs.threadSeen.ProviderID, cs.threadSeen.ModelID = th.ProviderID, ""
 		}
 	})
-	if cs.PermissionMode.Peek() == tried {
-		cs.PermissionMode.Set(prev)
+}
+
+// editSettings edits the composer's settings as those of a thread.
+func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
+	t := protocol.Thread{
+		ProviderID: cs.ProviderID.Peek(), ModelID: cs.ModelID.Peek(), Effort: cs.Effort.Peek(),
+		Speed: cs.Speed.Peek(), PermissionMode: cs.PermissionMode.Peek(),
 	}
-	st.Touch(state.DomainThreads)
-	st.PushToast(state.ToastError, "The access was not changed", err.Error())
+	edit(&t)
+	// The speed goes last: a model without it clears it.
+	cs.ProviderID.Set(t.ProviderID)
+	cs.ModelID.Set(t.ModelID)
+	cs.Effort.Set(t.Effort)
+	cs.PermissionMode.Set(t.PermissionMode)
+	cs.Speed.Set(t.Speed)
 }
 
 // renderComposer builds the composer card shared by HomeView and ChatView.
@@ -3071,31 +3089,11 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			toastTitle = "Plan mode disabled"
 			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
 		}
-		cs.UserPickedPerm = true
-		prevMode := cs.PermissionMode.Peek()
-		cs.PermissionMode.Set(nextMode)
 		if st != nil {
-			if opts.ThreadID != "" {
-				if th, ok := st.FindThread(opts.ThreadID); ok {
-					th.PermissionMode = nextMode
-					st.Touch(state.DomainThreads)
-				}
-				modeCopy := nextMode
-				tid := opts.ThreadID
-				runBackend(st, func(ctx context.Context) error {
-					_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-						ID:             tid,
-						PermissionMode: &modeCopy,
-					})
-					return err
-				}, func(err error) {
-					if err != nil {
-						takeBackMode(st, cs, tid, prevMode, modeCopy, err)
-					}
-				})
-			}
 			st.PushToast(state.ToastInfo, toastTitle, toastBody)
 		}
+		cs.UserPickedPerm = true
+		cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &nextMode})
 		return true
 	case "/fork":
 		if opts.OnFork != nil {
