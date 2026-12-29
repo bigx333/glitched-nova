@@ -894,12 +894,11 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 }
 
 func moveIssueToState(st *state.AppState, issueID, targetStateID, targetStateName string) {
-	iss := st.FindIssue(issueID)
-	if iss == nil || iss.StateID == targetStateID {
-		return
+	if st.MoveIssue(issueID, targetStateID) {
+		if iss := st.FindIssue(issueID); iss != nil && iss.StateID == targetStateID {
+			st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", iss.Code, targetStateName))
+		}
 	}
-	st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", iss.Code, targetStateName))
-	st.MoveIssue(issueID, targetStateID)
 }
 
 func setIssuePriority(st *state.AppState, id string, priority protocol.IssuePriority) {
@@ -1385,10 +1384,14 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 					Assignee:    strings.TrimSpace(is.NewAssignee.Peek()),
 				}
 				var created protocol.Issue
+				call, epoch := state.PinCall(st.Backend), st.HubEpoch()
 				is.sending.run(st, "create", func(ctx context.Context) (err error) {
-					created, err = state.CreateIssue(ctx, st.Backend.Call, params)
+					created, err = state.CreateIssue(ctx, call, params)
 					return err
 				}, func(err error) {
+					if epoch != st.HubEpoch() {
+						return
+					}
 					if err != nil {
 						st.PushToast(state.ToastError, "Create issue failed", err.Error())
 						return

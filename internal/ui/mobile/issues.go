@@ -202,6 +202,11 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 // issues, and shows only if there is something to choose.
 func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	type choice struct{ id, name string }
+	// Whether some issues are of no project, or of one that is not known.
+	others := ui.NewMemo(func() bool {
+		_ = st.Track(state.DomainData)
+		return slices.ContainsFunc(st.Issues, func(iss protocol.Issue) bool { return iss.ArchivedAt == nil && projectNameByID(st, iss.ProjectID) == "" })
+	})
 	choices := ui.NewMemoFunc(func() []choice {
 		_ = st.Track(state.DomainData)
 		var out []choice
@@ -222,7 +227,7 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	})
 	ui.Dynamic(func() {
 		all, cur := choices.Get(), is.project.Get()
-		if len(all) < 2 && cur == "" {
+		if len(all) == 0 || len(all) == 1 && !others.Get() && cur == "" {
 			return
 		}
 		scroll := ui.ScrollView().Key("mobile-issues-projects").Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill))
@@ -321,6 +326,11 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		return
 	}
 	var res protocol.IssueListResult
+	// If the hub tells of a change meanwhile, the live update is the newer one.
+	rev := func() state.TableRev {
+		return st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations, protocol.TableIssueStates, protocol.TableIssueLabels)
+	}
+	asked := rev()
 	call, epoch := state.PinCall(st.Backend), st.HubEpoch()
 	runBackend(st, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueList, protocol.IssueListParams{}, &res)
@@ -331,6 +341,9 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		is.refreshing.Set(false)
 		if err != nil {
 			st.PushToast(state.ToastError, "Issues not refreshed", err.Error())
+			return
+		}
+		if rev() != asked {
 			return
 		}
 		st.Issues = res.Issues
@@ -367,7 +380,6 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		_ = st.Track(state.DomainData, state.DomainConnection)
 		return st.TableRev(protocol.TableIssueComments)
 	}, func(_, _ state.TableRev) { is.talk.Fetch(st, id, true) })
-	ui.Current().Post(func() { is.talk.Fetch(st, id, false) })
 
 	navBar("mobile-issue-header", func() string {
 		if iss := issue(); iss != nil {
@@ -473,12 +485,11 @@ func renderIssueLinks(st *state.AppState, s *Shell, iss *protocol.Issue) {
 	groupSection("mobile-issue-links", "Threads & pull requests", strconv.Itoa(n), func() {
 		for _, id := range iss.LinkedThreadIDs {
 			leading := func() { IconTile("bubble.left.and.bubble.right", nil) }
-			th, ok := chatThread(st, id)
-			if !ok {
-				GroupRow("issue-thread-"+id, GroupRowSpec{Leading: leading, Title: "Thread", Subtitle: "Not in the thread list any more", Static: true})
-				continue
+			title := id // The app keeps only the newest threads.
+			if th, ok := chatThread(st, id); ok {
+				title = threadDisplayTitle(*th)
 			}
-			GroupRow("issue-thread-"+id, GroupRowSpec{Leading: leading, Title: threadDisplayTitle(*th), Chevron: true}).OnClick(func() {
+			GroupRow("issue-thread-"+id, GroupRowSpec{Leading: leading, Title: title, Chevron: true}).OnClick(func() {
 				mygo.Haptics.Selection()
 				s.openThread(st, id)
 			})
@@ -692,9 +703,11 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 		})
 	})
 	ui.Show(func() bool { return f.problem.Get() != "" }, func() {
-		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() { Notice(theme.ToneDanger, "Not saved. "+f.problem.Get()) })
+		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() {
+			ui.DynamicOn(f.problem.Get, func(why string) { Notice(theme.ToneDanger, "Not saved. "+why) })
+		})
 	})
-	ui.ScrollView().Key("mobile-issue-form-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+	ui.ScrollView().Key("mobile-issue-form-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Disabled(f.busy.Get).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(4, 0, 16, 0)).Children(func() {
 			sheetInset().Style(style.Gap(16)).Children(func() {
 				Field("mobile-issue-title", f.title, FieldSpec{Label: "Title"}).Placeholder("What needs to be done?")
@@ -705,8 +718,8 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
 					cur := st.FindIssue(id)
-					if cur != nil && (cur.Description != f.was.Description && f.desc.Get() != f.was.Description || cur.Title != f.was.Title && f.title.Get() != f.was.Title) {
-						Notice(theme.ToneWarning, "This issue changed while you were editing. Saving replaces the newer text.")
+					if cur != nil && (cur.Description != f.was.Description && f.desc.Get() != f.was.Description || cur.Title != f.was.Title && f.title.Get() != f.was.Title || cur.Priority != f.was.Priority && f.priority.Get() != f.was.Priority) {
+						Notice(theme.ToneWarning, "This issue changed while you were editing. Saving replaces what is newer.")
 					}
 				})
 			})
@@ -787,9 +800,9 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 	}
 	call, epoch := state.PinCall(st.Backend), st.HubEpoch()
 	var got protocol.Issue
+	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: priority, ProjectID: f.project.Peek(), StateID: f.state.Peek()}
 	work := func(ctx context.Context) (err error) {
-		p := protocol.IssueCreateParams{Title: title, Description: desc, Priority: priority, ProjectID: f.project.Peek(), StateID: f.state.Peek()}
-		got, err = state.CreateIssue(ctx, call, p)
+		got, err = state.CreateIssue(ctx, call, made)
 		return err
 	}
 	if id != "" {

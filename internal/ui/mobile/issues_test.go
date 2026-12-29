@@ -177,7 +177,7 @@ func TestPhoneIssueScreen(t *testing.T) {
 	hub, st, sh, tt := issuePhone(t)
 	tapByLabel(t, tt, phoneIssueRow)
 	advanceFrames(tt, 100*time.Millisecond)
-	wantTexts(t, tt, "CAP-1", "High", "Nova", "nova#12", "agent", "Not in the thread list any more")
+	wantTexts(t, tt, "CAP-1", "High", "Nova", "nova#12", "agent", "th-gone")
 
 	tapByLabel(t, tt, "State: In progress")
 	advanceFrames(tt, 600*time.Millisecond)
@@ -280,7 +280,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	if f.desc.Peek() != "Better words." {
 		t.Fatalf("the draft is %q", f.desc.Peek())
 	}
-	wantTexts(t, tt, "This issue changed while you were editing. Saving replaces the newer text.")
+	wantTexts(t, tt, "This issue changed while you were editing. Saving replaces what is newer.")
 	tapByLabel(t, tt, "Save issue")
 	advanceFrames(tt, 600*time.Millisecond)
 	if len(hub.updates) != 1 || hub.updates[0].Title != nil || hub.updates[0].Priority != nil || *hub.updates[0].Description != "Better words." {

@@ -146,6 +146,10 @@ func MatchesQuery(query string, fields ...string) bool {
 // When the hub refuses, a toast says why and undo takes back what still
 // stands as tried.
 func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any) {
+	s.changeIssue(id, change, undo, method, params, func() {})
+}
+
+func (s *AppState) changeIssue(id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any, answered func()) {
 	cur := s.FindIssue(id)
 	if cur == nil {
 		return
@@ -161,7 +165,11 @@ func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo fun
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
 		return call(ctx, method, params, nil)
 	}, func(err error) {
-		if err == nil || epoch != s.HubEpoch() {
+		if epoch != s.HubEpoch() {
+			return
+		}
+		answered()
+		if err == nil {
 			return
 		}
 		if cur := s.FindIssue(id); cur != nil {
@@ -172,13 +180,26 @@ func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo fun
 	})
 }
 
-// MoveIssue gives an issue another state.
-func (s *AppState) MoveIssue(id, stateID string) {
-	s.ChangeIssue(id, func(cur *protocol.Issue) {
+// MoveIssue gives an issue another state. It does nothing, and returns false,
+// if the issue has it, or while the hub has not answered to the last move: the
+// state to go back to is not known then.
+func (s *AppState) MoveIssue(id, stateID string) bool {
+	iss := s.FindIssue(id)
+	if iss == nil || iss.StateID == stateID || s.issueMoves[id] {
+		return false
+	}
+	if s.Backend != nil {
+		if s.issueMoves == nil {
+			s.issueMoves = make(map[string]bool)
+		}
+		s.issueMoves[id] = true
+	}
+	s.changeIssue(id, func(cur *protocol.Issue) {
 		cur.StateID, cur.UpdatedAt = stateID, time.Now()
 	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
 		Back(&cur.StateID, tried.StateID, was.StateID)
-	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: id, StateID: stateID})
+	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: id, StateID: stateID}, func() { delete(s.issueMoves, id) })
+	return true
 }
 
 // CreateIssue has the hub make an issue. Show it with ShowIssue.
@@ -343,12 +364,13 @@ func (t *IssueTalk) Post(s *AppState, id string) {
 		if err == nil && strings.TrimSpace(draft.Peek()) == body {
 			draft.Set("")
 		}
-		if epoch == s.HubEpoch() {
-			if err == nil && !slices.ContainsFunc(t.Comments[id], func(c protocol.IssueComment) bool { return c.ID == made.ID }) {
-				t.Comments[id] = append(slices.Clone(t.Comments[id]), made)
-			}
-			t.touch()
+		if epoch != s.HubEpoch() {
+			return
 		}
+		if err == nil && !slices.ContainsFunc(t.Comments[id], func(c protocol.IssueComment) bool { return c.ID == made.ID }) {
+			t.Comments[id] = append(slices.Clone(t.Comments[id]), made)
+		}
+		t.touch()
 		if err != nil {
 			s.PushToast(ToastError, "Comment failed", err.Error())
 		}
