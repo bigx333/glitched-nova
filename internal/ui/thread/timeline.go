@@ -2676,11 +2676,11 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 		if st != nil {
 			st.Track(state.DomainData)
 			st.TrackThreadMessages(threadID)
-			// An app that connected while the command ran has only the output
-			// from then on. Once it ends, the hub's preview shows more.
-			ended := item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed
-			loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
-			if s := st.CommandOutputs[item.ID]; s != "" && (loaded || !ended || len(s) >= len(item.OutputPreview)) {
+			// An app that wasn't connected all the time a command ran has only
+			// a part of its output. The hub's preview shows more if it starts or
+			// ends with that part; it may also be cut and lack the last lines.
+			s, part := st.CommandOutputs[item.ID], strings.TrimSpace(st.CommandOutputs[item.ID])
+			if s != "" && !strings.HasPrefix(item.OutputPreview, part) && !strings.HasSuffix(item.OutputPreview, part) {
 				return s
 			}
 		}

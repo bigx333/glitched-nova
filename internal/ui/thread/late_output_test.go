@@ -12,10 +12,23 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-// An app that connects while a command runs gets only the rest of its output.
-// It must not hide the start, which the hub's preview has once the command ends.
-func TestOutputOfCommandThatRanBeforeConnecting(t *testing.T) {
-	const tid, rest, whole = "thr-late", "second half", "first half, second half"
+// An app that wasn't connected all the time a command ran has only a part of
+// its output. That must not hide the hub's preview, which has all of a short
+// output, nor may a preview that is cut hide the last lines.
+func TestOutputOfCommandThatRanWhileDisconnected(t *testing.T) {
+	const cut = "first line, then many more..."
+	for name, tc := range map[string]struct{ live, preview, want string }{
+		"connected late":         {"second half\n", "first half, second half", "first half, second half"},
+		"lost before the end":    {"first half, ", "first half, second half", "first half, second half"},
+		"late, and preview cut":  {"last line", cut, "last line"},
+		"connected all the time": {"first line, then many more lines", cut, "first line, then many more lines"},
+	} {
+		t.Run(name, func(t *testing.T) { testPartialOutput(t, tc.live, tc.preview, tc.want) })
+	}
+}
+
+func testPartialOutput(t *testing.T, live, preview, want string) {
+	const tid = "thr-late"
 	st := state.NewAppState(nil)
 	now := time.Now()
 	st.ActiveMessages[tid] = []protocol.Message{
@@ -29,7 +42,7 @@ func TestOutputOfCommandThatRanBeforeConnecting(t *testing.T) {
 		d.ThreadID, d.RunID, d.Timestamp = tid, "r1", now
 		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
 	}
-	send(protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, CommandOutput: &protocol.CommandOutputDelta{ItemID: "cmd", Stream: "stdout", Chunk: rest, Offset: 12}})
+	send(protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, CommandOutput: &protocol.CommandOutputDelta{ItemID: "cmd", Stream: "stdout", Chunk: live}})
 
 	tt := ui.NewTester(func() {
 		theme.ApplySystemTheme(theme.Overrides{})
@@ -43,13 +56,13 @@ func TestOutputOfCommandThatRanBeforeConnecting(t *testing.T) {
 	if err := tt.Click("Output make all"); err != nil {
 		t.Fatalf("open the output: %v; texts=%q", err, tt.Texts())
 	}
-	if !tt.HasText(rest) {
+	if !tt.HasText(live) {
 		t.Errorf("the output so far isn't shown while the command runs; texts=%q", tt.Texts())
 	}
 
-	send(protocol.DeltaEvent{Kind: protocol.DeltaToolActivity, ToolActivity: &protocol.ToolActivityDelta{ItemID: "cmd", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Preview: whole}})
+	send(protocol.DeltaEvent{Kind: protocol.DeltaToolActivity, ToolActivity: &protocol.ToolActivityDelta{ItemID: "cmd", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Preview: preview}})
 	tt.Frame()
-	if !tt.HasText(whole) {
-		t.Errorf("the start of the output is missing after the command ended; texts=%q", tt.Texts())
+	if !tt.HasText(want) {
+		t.Errorf("%q isn't shown after the command ended; texts=%q", want, tt.Texts())
 	}
 }
