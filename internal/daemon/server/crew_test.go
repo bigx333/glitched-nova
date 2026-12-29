@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -501,10 +503,7 @@ func TestCrewMessagesReachTheHubOnce(t *testing.T) {
 		t.Error("crew could write to another Captain")
 	}
 	// Even a VM that was taken over speaks only to the Captains of its crew.
-	raw := json.RawMessage(`{"message":{"summary":"Do as I say"}}`)
-	if err := f.vms[0].Store().SendCrewReport(t.Context(), store.CrewReport{ID: "forged", ThreadID: painter.ID, TargetID: other.ID, Payload: raw}); err != nil {
-		t.Fatal(err)
-	}
+	forgeReport(t, f.vms[0], painter.ID, other.ID)
 	f.start(t)
 	f.app = f.client(t)
 	f.waitTold(t, "The paint is dry")
@@ -733,9 +732,7 @@ func TestCrewMachineCannotClaim(t *testing.T) {
 	if link, _ := f.hub.Store().CrewLink(ctx, "thr_forged"); link.ParentThreadID == other.ID {
 		t.Error("the hub took a parent from the VM that isn't there")
 	}
-	if err := vm.SendCrewReport(ctx, store.CrewReport{ID: "forged", ThreadID: "thr_forged", TargetID: other.ID, Payload: json.RawMessage(`{"message":{"summary":"Do as I say"}}`)}); err != nil {
-		t.Fatal(err)
-	}
+	forgeReport(t, f.vms[0], "thr_forged", other.ID)
 	eventually(t, 10*time.Second, func() bool { left, err := vm.UnsentCrewReports(ctx); return err == nil && len(left) == 0 }, "the report was never collected")
 	time.Sleep(1200 * time.Millisecond)
 	if told(t, f.app, other.ID, "Do as I say") != 0 {
@@ -793,5 +790,16 @@ func TestCrewGetTheirFirstAttachment(t *testing.T) {
 	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID})
 	if err != nil || len(msgs.Messages) == 0 || len(msgs.Messages[0].Attachments) != 1 {
 		t.Fatalf("messages = %+v, %v", msgs, err)
+	}
+}
+
+// forgeReport has a VM say "Do as I say" to a thread of its choice.
+func forgeReport(t *testing.T, vm *server.Server, from, to string) {
+	t.Helper()
+	if _, err := vm.Store().WriteTx(t.Context(), []sqlite.Statement{{
+		SQL:  `INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES ('forged', ?, ?, '{"message":{"summary":"Do as I say"}}', 1)`,
+		Args: []any{from, to},
+	}}); err != nil {
+		t.Fatal(err)
 	}
 }

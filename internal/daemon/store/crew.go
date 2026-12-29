@@ -283,8 +283,8 @@ func dropCrewCaptain(threadID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `DELETE FROM crew_captains WHERE thread_id = ?`, Args: []any{threadID}}
 }
 
-// JoinCrew gives a thread a Captain on another machine. Reports to the one that
-// it had there, and that the hub doesn't have yet, go to the new one.
+// JoinCrew gives a thread a Captain on another machine. Its reports that the hub
+// doesn't have yet go to that one.
 func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) error {
 	if threadID == "" || c.CaptainID == "" {
 		return ErrInvalidInput
@@ -292,7 +292,7 @@ func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) er
 	res, err := s.WriteTx(ctx, []sqlite.Statement{
 		{SQL: `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), threadID}},
 		{
-			SQL:  `UPDATE crew_outbox SET target_id = ?1 WHERE thread_id = ?2 AND target_id = (SELECT captain_id FROM crew_captains WHERE thread_id = ?2)`,
+			SQL:  `UPDATE crew_outbox SET target_id = ? WHERE thread_id = ?`,
 			Args: []any{c.CaptainID, threadID},
 		},
 		setCrewCaptain(threadID, c),
@@ -326,10 +326,12 @@ func (s *Store) CrewElsewhere(ctx context.Context) ([]CrewLink, error) {
 	return out, nil
 }
 
-// SendCrewReport keeps a report until the hub has stored it.
+// SendCrewReport keeps a report until the hub has stored it. If the thread got
+// another Captain in the meantime, the report is for that one.
 func (s *Store) SendCrewReport(ctx context.Context, r CrewReport) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL:  `INSERT OR IGNORE INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+		SQL: `INSERT OR IGNORE INTO crew_outbox (id, thread_id, target_id, payload_json, created_at)
+			VALUES (?1, ?2, COALESCE((SELECT captain_id FROM crew_captains WHERE thread_id = ?2 AND ?3 NOT IN (captain_id, parent_thread_id)), ?3), ?4, ?5)`,
 		Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), nowUTC().UnixNano()},
 	}})
 	return err

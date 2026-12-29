@@ -78,7 +78,11 @@ func TestCrewOfCaptainElsewhere(t *testing.T) {
 	if err := s.JoinCrew(ctx, mate.ID, CrewCaptain{CaptainID: "thr_next"}); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := s.UnsentCrewReports(ctx); err != nil || len(left) != 1 || left[0].TargetID != "thr_next" {
+	// So does what was on its way during the move.
+	if err := s.SendCrewReport(ctx, CrewReport{ID: "late", ThreadID: mate.ID, TargetID: "thr_captain", Payload: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.UnsentCrewReports(ctx); err != nil || len(left) != 2 || left[0].TargetID != "thr_next" || left[1].TargetID != "thr_next" {
 		t.Fatalf("reports after a move = %+v, %v", left, err)
 	}
 	if err := s.RemoveCaptainCrew(ctx, "thr_captain", th.ID); err != nil {
