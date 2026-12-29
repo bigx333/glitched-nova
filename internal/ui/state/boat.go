@@ -235,15 +235,3 @@ func (s *AppState) MessageTimeout(threadID string, fallback time.Duration) time.
 	}
 	return fallback
 }
-
-// SaveUnsentMessage keeps a failed turn on its original thread even if the
-// user has navigated away or started typing while the machine was waking.
-func (s *AppState) SaveUnsentMessage(threadID, text string, attachments []protocol.Attachment) {
-	if s.UnsentMessages == nil {
-		s.UnsentMessages = make(map[string][]protocol.QueuedMessage)
-	}
-	s.UnsentMessages[threadID] = append(s.UnsentMessages[threadID], protocol.QueuedMessage{
-		ThreadID: threadID, Text: text, Attachments: attachments,
-	})
-	s.Touch(DomainMessages)
-}

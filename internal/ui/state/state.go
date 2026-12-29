@@ -325,6 +325,7 @@ type AppState struct {
 	// Events of threads on other hosts are not replayed, so messages loaded
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
+	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
 	heldText       map[string][]textPiece // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
@@ -338,8 +339,8 @@ type AppState struct {
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
-	UnsentMessages  map[string][]protocol.QueuedMessage // failed sends awaiting an empty composer
-	boatWaking      map[string]bool                     // Boat host IDs with an in-flight manual wake/connect
+	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread
+	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
@@ -3295,6 +3296,14 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveThread(delID)
 		}
 	}
+	if h.HostIsBack {
+		if s.hostStreamSeq == nil {
+			s.hostStreamSeq = make(map[string]uint64)
+		}
+		s.hostStreamSeq[h.Scopes.HostID]++
+		s.hostStreamSeq[""]++ // for threads whose host isn't known yet
+		s.Touch(DomainConnection)
+	}
 	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
 		if delID := strings.TrimSpace(h.EntityID); delID != "" {
 			s.RemoveProject(delID)
@@ -3359,6 +3368,13 @@ func (s *AppState) TableRev(tables ...string) TableRev {
 		rev.seq = max(rev.seq, s.DirtyTables[t])
 	}
 	return rev
+}
+
+// ThreadStreamSeq changes when messages of threadID that were loaded before may
+// be missing some: the event stream of the hub or of the thread's host started
+// again. It goes with DomainConnection and DomainThreads.
+func (s *AppState) ThreadStreamSeq(threadID string) uint64 {
+	return s.EventStreamSeq + s.hostStreamSeq[s.threadHostID(threadID)]
 }
 
 // NoteEventStreamStarted records that the hub's event stream (re)started.
@@ -3571,10 +3587,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID, d.Timestamp)
+		// A late copy of text it has doesn't change how a turn ended.
+		late := s.turnEndedMessages[tid][msg.ID] && msg.Status != "streaming" &&
+			d.Text.Offset != nil && *d.Text.Offset+len(d.Text.Delta) <= len(msg.Text)
 		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
-		if d.Text.Done {
+		if d.Text.Done && !late {
 			msg.Status = "complete"
-		} else {
+		} else if !late {
 			msg.Status = "streaming"
 		}
 		msg.UpdatedAt = time.Now()

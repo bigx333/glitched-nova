@@ -3,6 +3,7 @@ package thread_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,7 +110,7 @@ func (b *refusingBackend) SendMessage(_ context.Context, p protocol.MessageSendP
 }
 
 // When an image can't be copied to the thread's host, the user is told and
-// has text and image back in the composer, whether or not a turn runs.
+// can send text and image again, whether or not a turn runs.
 func TestFailedSendGivesTextAndImageBack(t *testing.T) {
 	for _, status := range []protocol.ThreadStatus{protocol.ThreadStatusIdle, protocol.ThreadStatusWorking} {
 		for _, text := range []string{"look", ""} {
@@ -133,21 +134,28 @@ func TestFailedSendGivesTextAndImageBack(t *testing.T) {
 					tt.Type(text)
 				}
 				tt.Key(0, ui.KeyEnter)
-				waitTexts(t, tt, "the image back in the composer", func() bool {
-					_, ok := tt.Find("Preview of keep.png")
+				waitTexts(t, tt, "the image in the unsent message", func() bool {
+					_, ok := tt.Find("Open keep.png")
 					return ok && len(b.sent) == 1
 				})
 				if len(b.sent[0].AttachmentIDs) != 1 || b.sent[0].Text != text {
 					t.Fatalf("sent %+v", b.sent)
 				}
-				if draft, _ := tt.AccessNamed(placeholder); draft.Value != text {
-					t.Errorf("the composer has %q back, want %q", draft.Value, text)
+				if draft, _ := tt.AccessNamed(placeholder); draft.Value != "" {
+					t.Errorf("the composer has %q back", draft.Value)
 				}
 				if len(st.ActiveMessages["th-img-1"]) != 0 || len(st.QueuedMessages["th-img-1"]) != 0 {
 					t.Error("the chat still shows the message that failed")
 				}
 				if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Kind != state.ToastError {
 					t.Errorf("no error shown: %+v", st.Toasts)
+				}
+				if err := tt.Click("Send again"); err != nil {
+					t.Fatal(err)
+				}
+				waitTexts(t, tt, "the second send", func() bool { return len(b.sent) == 2 })
+				if first, again := b.sent[0], b.sent[1]; again.CommandID != first.CommandID || again.Text != text || !slices.Equal(again.AttachmentIDs, first.AttachmentIDs) {
+					t.Errorf("sent again as %+v, first as %+v", again, first)
 				}
 			})
 		}

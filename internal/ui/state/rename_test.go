@@ -215,16 +215,21 @@ func TestCancelThreadRenameForOnlyCancelsThatField(t *testing.T) {
 	}
 }
 
-// blockingRenameBackend holds each UpdateThread until its result is sent.
+// blockingRenameBackend holds each UpdateThread until its own call is answered.
 type blockingRenameBackend struct {
 	state.BaseBackend
-	started chan protocol.ThreadUpdateParams
-	results chan error
+	started chan renameCall
+}
+
+type renameCall struct {
+	protocol.ThreadUpdateParams
+	answer chan<- error
 }
 
 func (b *blockingRenameBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
-	b.started <- p
-	if err := <-b.results; err != nil {
+	answer := make(chan error)
+	b.started <- renameCall{p, answer}
+	if err := <-answer; err != nil {
 		return protocol.Thread{}, err
 	}
 	return protocol.Thread{ID: p.ID, Title: *p.Title, TitleCustom: true}, nil
@@ -232,7 +237,7 @@ func (b *blockingRenameBackend) UpdateThread(_ context.Context, p protocol.Threa
 
 func asyncRenameState(t *testing.T) (*state.AppState, *blockingRenameBackend, chan func()) {
 	t.Helper()
-	be := &blockingRenameBackend{started: make(chan protocol.ThreadUpdateParams, 4), results: make(chan error)}
+	be := &blockingRenameBackend{started: make(chan renameCall, 4)}
 	st := renameState(be)
 	ui := make(chan func(), 4)
 	st.SetAsyncDispatchForTest(func(fn func()) { ui <- fn })
@@ -247,13 +252,13 @@ func title(st *state.AppState) string {
 func TestRenameThreadAsyncRollbackSkipsNewerTitle(t *testing.T) {
 	st, be, ui := asyncRenameState(t)
 	st.RenameThread("cap-1", "Release Captain")
-	<-be.started
+	call := <-be.started
 	if title(st) != "Release Captain" {
 		t.Fatalf("expected optimistic title while in flight, got %q", title(st))
 	}
 	// The hub reports a newer rename before the failure lands.
 	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Newer Name", TitleCustom: true})
-	be.results <- errors.New("hub offline")
+	call.answer <- errors.New("hub offline")
 	(<-ui)()
 	if title(st) != "Newer Name" {
 		t.Fatalf("rollback must not clobber a newer title, got %q", title(st))
@@ -266,10 +271,11 @@ func TestRenameThreadAsyncRollbackSkipsNewerTitle(t *testing.T) {
 func TestRenameThreadAsyncSuccessKeepsTitle(t *testing.T) {
 	st, be, ui := asyncRenameState(t)
 	st.RenameThread("cap-1", "Release Captain")
-	if p := <-be.started; *p.Title != "Release Captain" || !*p.TitleCustom {
-		t.Fatalf("unexpected params %+v", p)
+	call := <-be.started
+	if *call.Title != "Release Captain" || !*call.TitleCustom {
+		t.Fatalf("unexpected params %+v", call.ThreadUpdateParams)
 	}
-	be.results <- nil
+	call.answer <- nil
 	(<-ui)()
 	if title(st) != "Release Captain" || len(st.Toasts) != 0 {
 		t.Fatalf("expected kept title and no toast, title=%q toasts=%+v", title(st), st.Toasts)
@@ -279,15 +285,15 @@ func TestRenameThreadAsyncSuccessKeepsTitle(t *testing.T) {
 func TestRenameThreadTwoFailuresRestoreConfirmedTitle(t *testing.T) {
 	st, be, ui := asyncRenameState(t)
 	st.RenameThread("cap-1", "First Try")
-	<-be.started
+	first := <-be.started
 	st.RenameThread("cap-1", "Second Try")
-	<-be.started
-	be.results <- errors.New("offline")
+	second := <-be.started
+	first.answer <- errors.New("offline")
 	(<-ui)()
 	if title(st) != "Second Try" {
 		t.Fatalf("first failure must not clobber the second rename, got %q", title(st))
 	}
-	be.results <- errors.New("offline")
+	second.answer <- errors.New("offline")
 	(<-ui)()
 	if title(st) != "Old Captain" {
 		t.Fatalf("expected last confirmed title restored, got %q", title(st))
@@ -300,15 +306,71 @@ func TestRenameThreadTwoFailuresRestoreConfirmedTitle(t *testing.T) {
 func TestRenameThreadSuccessThenFailureRestoresConfirmed(t *testing.T) {
 	st, be, ui := asyncRenameState(t)
 	st.RenameThread("cap-1", "First Try")
-	<-be.started
+	first := <-be.started
 	st.RenameThread("cap-1", "Second Try")
-	<-be.started
-	be.results <- nil
+	second := <-be.started
+	first.answer <- nil
 	(<-ui)()
-	be.results <- errors.New("offline")
+	second.answer <- errors.New("offline")
 	(<-ui)()
 	if title(st) != "First Try" {
 		t.Fatalf("expected confirmed First Try restored, got %q", title(st))
+	}
+}
+
+// The hub works on renames at the same time, so their replies come in any
+// order. What shows in the end is the last title it took.
+func TestRenameThreadRepliesInAnyOrder(t *testing.T) {
+	type reply struct {
+		nr int
+		ok bool
+	}
+	abc := []string{"A", "B", "C"}
+	for name, tc := range map[string]struct {
+		titles  []string
+		replies []reply
+		refresh string // a title the hub's thread list brings before the replies
+		want    string
+	}{
+		"refused, then the one before it taken":     {abc[:2], []reply{{1, false}, {0, true}}, "", "A"},
+		"refused, then the one before it too":       {abc[:2], []reply{{1, false}, {0, false}}, "", "Old Captain"},
+		"taken, then the one before it":             {abc[:2], []reply{{1, true}, {0, true}}, "", "B"},
+		"taken, then the one before it refused":     {abc[:2], []reply{{1, true}, {0, false}}, "", "B"},
+		"last refused, others taken in reverse":     {abc, []reply{{2, false}, {1, true}, {0, true}}, "", "B"},
+		"others taken in reverse, last refused":     {abc, []reply{{1, true}, {0, true}, {2, false}}, "", "B"},
+		"same title again, first refused":           {[]string{"A", "B", "A"}, []reply{{0, false}, {1, true}, {2, true}}, "", "A"},
+		"back to the old title":                     {[]string{"A", "Old Captain"}, []reply{{0, true}, {1, true}}, "", "Old Captain"},
+		"old title listed, last refused":            {abc[:2], []reply{{1, false}, {0, true}}, "Old Captain", "A"},
+		"other client's title listed, last refused": {abc[:2], []reply{{1, false}, {0, true}}, "Newer", "Newer"},
+		"other client's undo listed, both taken":    {abc[:2], []reply{{1, true}, {0, true}}, "Old Captain", "Old Captain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, be, ui := asyncRenameState(t)
+			var calls []renameCall
+			for _, title := range tc.titles {
+				st.RenameThread("cap-1", title)
+				calls = append(calls, <-be.started)
+			}
+			shown := tc.titles[len(tc.titles)-1]
+			if tc.refresh != "" {
+				shown = tc.refresh
+				st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: shown})
+			}
+			for i, r := range tc.replies {
+				if got := title(st); got != shown {
+					t.Fatalf("before reply %d: title = %q, want %q", i, got, shown)
+				}
+				var err error
+				if !r.ok {
+					err = errors.New("refused")
+				}
+				calls[r.nr].answer <- err
+				(<-ui)()
+			}
+			if th, captain, tab := titlesOf(t, st, "cap-1"); th != tc.want || captain != tc.want || tab != tc.want {
+				t.Errorf("thread=%q captain=%q tab=%q, want %q", th, captain, tab, tc.want)
+			}
+		})
 	}
 }
 
@@ -351,7 +413,7 @@ func TestResetForHubSwitchClearsRenameAndDropsStaleCallbacks(t *testing.T) {
 	}
 	st.Rename.Draft = "Hub A Rename"
 	st.CommitThreadRename()
-	<-be.started
+	call := <-be.started
 
 	st.BeginThreadRename("cap-1", state.RenameSurfaceHeader)
 	if !st.Rename.Editing("cap-1", state.RenameSurfaceHeader) {
@@ -367,7 +429,7 @@ func TestResetForHubSwitchClearsRenameAndDropsStaleCallbacks(t *testing.T) {
 	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Hub B Captain"})
 
 	// Hub A's in-flight rename fails after switching to Hub B.
-	be.results <- errors.New("hub A closed")
+	call.answer <- errors.New("hub A closed")
 	(<-ui)()
 
 	if got := title(st); got != "Hub B Captain" {
