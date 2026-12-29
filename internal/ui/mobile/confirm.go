@@ -20,7 +20,7 @@ func renderConfirmSheet(st *state.AppState) {
 
 	Sheet(open, SheetSpec{
 		DetentsFunc: func() []float32 {
-			h := max(window.Get().H, 1)
+			h := max(window.Get().Height, 1)
 			return []float32{min(max((sheetGrabberHeight+height.Get()+safe.Get().Bottom)/h, 0.1), 0.9)}
 		},
 		Label: "Confirm",
@@ -65,7 +65,8 @@ func renderConfirmSheet(st *state.AppState) {
 				Button("mobile-confirm-cancel", ButtonSpec{Variant: ButtonGhost, Label: nonEmpty(m.CancelLabel, "Cancel")}).
 					Style(style.Width(style.Fill)).OnClick(func() { answer(nil) })
 			})
-			ui.Watch(func() float32 { return text.LayoutBounds().H + buttons.LayoutBounds().H }, func(h, _ float32) { height.Set(h) })
+			textSize, buttonsSize := text.Size(), buttons.Size()
+			ui.Watch(func() float32 { return textSize.Get().Height + buttonsSize.Get().Height }, func(h, _ float32) { height.Set(h) })
 		})
 	})
 
