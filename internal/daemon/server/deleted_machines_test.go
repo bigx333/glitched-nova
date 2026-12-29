@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -583,7 +582,7 @@ func TestUsedSandboxIsNoLongerFresh(t *testing.T) {
 	t.Parallel()
 	for name, use := range map[string]func(h *sandboxHub, dir string) error{
 		"file": func(h *sandboxHub, dir string) error {
-			return h.cli.Call(h.ctx, protocol.MethodFSWrite, protocol.FSWriteParams{HostID: h.hostID, Path: filepath.Join(dir, "a.txt"), Content: "work"}, nil)
+			return h.cli.Call(h.ctx, protocol.MethodFSWrite, protocol.FSWriteParams{HostID: h.hostID, RootPath: dir, RelPath: "a.txt", Content: "work"}, nil)
 		},
 		"terminal": func(h *sandboxHub, dir string) error {
 			return h.cli.Call(h.ctx, protocol.MethodTerminalCreate, protocol.TerminalCreateParams{HostID: h.hostID, Cwd: dir}, nil)
