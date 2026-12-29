@@ -715,6 +715,172 @@ func TestDeletingACrewVMKeepsItsLastReports(t *testing.T) {
 	}
 }
 
+// A VM stays while other crew are on it, also crew that the hub hasn't heard of
+// yet. Deleting the VM itself says what happens to each of them.
+func TestDeletingCrewBesideCrewTheHubDoesNotKnow(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	p := crewParams("Archived")
+	p.ShareWith = painter.ID
+	archived := f.spawn(t, p)
+	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: archived.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	vm := f.vms[0].Store()
+	// The hub hears of nothing new while this is held.
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	defer func() { unlock() }()
+	// The painter has just started it.
+	mate, err := vm.CreateCrewThread(ctx, "thr_mate", protocol.ThreadCreateParams{Title: "Mate", ProviderID: "mock"}, store.CrewCaptain{CaptainID: f.captain.ID, ParentThreadID: painter.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.UpdateThreadRuntimeState(ctx, mate.ID, protocol.ThreadStatusWorking, "run_mate", false); err != nil {
+		t.Fatal(err)
+	}
+	// Without the archived one's link, only the VM can tell that others are there.
+	link, err := f.hub.Store().CrewLink(ctx, archived.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.hub.Store().DeleteCrewLink(ctx, archived.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.Store().CrewLink(ctx, mate.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the hub already knows the new thread: %v", err)
+	}
+	if _, err := f.app.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: painter.ID, DeleteSandbox: true, AllowHistoryLoss: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Fatal("the VM went with one crew thread while others are on it")
+	}
+	for _, id := range []string{mate.ID, archived.ID} {
+		if _, err := vm.GetThread(ctx, id); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	if err := f.hub.Store().SaveCrewLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	unlock = func() {}
+
+	box := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}
+	_, err = f.app.SandboxDelete(ctx, box)
+	wantRefusal(t, "deleting the VM", err, protocol.ErrCodeConflict, "1 chat is still working and will be stopped", "2 chats stay in Nova for reading")
+	box.Confirm = true
+	if _, err := f.app.SandboxDelete(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := f.hub.Store().ListDeletedMachines(ctx)
+	if err != nil || len(gone) != 1 || gone[0].Threads != 2 {
+		t.Errorf("deleted machines = %+v, %v; want one with 2 chats", gone, err)
+	}
+	if _, err := f.app.ThreadGet(ctx, painter.ID); err == nil {
+		t.Error("the deleted crew thread is still there")
+	}
+}
+
+// Nova can't ask a sleeping VM for newer messages of its crew.
+func TestDeletingASleepingCrewVMWarns(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	id := strings.TrimPrefix(painter.HostID, "sbx_boat_")
+	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id}); err != nil {
+		t.Fatal(err)
+	}
+	box := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, Confirm: true}
+	_, err := f.app.SandboxDelete(ctx, box)
+	wantRefusal(t, "deleting a sleeping VM", err, protocol.ErrCodeConflict, "1 chat stays", "asleep", "allowHistoryLoss")
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Fatal("the VM was deleted all the same")
+	}
+	box.AllowHistoryLoss = true
+	if _, err := f.app.SandboxDelete(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One collection takes 100 reports. Those of crew that leave count too.
+func TestDeletingACrewVMCollectsEveryReport(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	defer func() { unlock() }()
+	const reports = 250
+	for i := range reports {
+		r := store.CrewReport{ID: fmt.Sprintf("r%d", i), ThreadID: painter.ID, TargetID: f.captain.ID, Payload: json.RawMessage(`{"message":{"summary":"More"}}`)}
+		if err := f.vms[0].Store().SendCrewReport(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.hub.Store().LeaveCrewLink(ctx, painter.ID, f.captain.ID); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	unlock = func() {}
+	if err := f.hub.CollectLastNews(ctx, painter.HostID); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := f.vms[0].Store().UnsentCrewReports(ctx); err != nil || len(left) != 0 {
+		t.Errorf("%d reports are still on the VM, %v", len(left), err)
+	}
+	rows, err := f.hub.Store().ReadQuery(ctx, `SELECT COUNT(*) FROM crew_inbox WHERE id LIKE '%/r%'`)
+	if err != nil || fmt.Sprint(rows.Values[0][0]) != fmt.Sprint(reports) {
+		t.Errorf("the hub has %v reports, %v; want %d", rows, err, reports)
+	}
+}
+
+// When the last reports can't be collected, the user has to accept their loss.
+func TestDeletingACrewVMSaysWhenReportsStay(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER no_reports BEFORE INSERT ON crew_inbox BEGIN SELECT RAISE(ABORT, 'disk full'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	last := store.CrewReport{ID: "last", ThreadID: painter.ID, TargetID: f.captain.ID, Payload: json.RawMessage(`{"message":{"summary":"My last words"}}`)}
+	if err := f.vms[0].Store().SendCrewReport(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	box := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_"), Confirm: true}
+	_, err := f.app.SandboxDelete(ctx, box)
+	wantRefusal(t, "deleting a VM with reports left", err, protocol.ErrCodeConflict, "last reports of its crew", "allowHistoryLoss")
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Fatal("the VM was deleted all the same")
+	}
+}
+
+// Deleting a stopped sandbox of any provider doesn't start it first.
+func TestDeletingAStoppedCrewSandboxDoesNotWakeIt(t *testing.T) {
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	th := h.thread("Crew", 1)
+	if err := h.hub.Store().SaveCrewLink(h.ctx, store.CrewLink{ThreadID: th.ID, HostID: h.hostID, CaptainID: "thr_captain", Title: "Crew"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxStop(h.ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderDocker, SandboxID: h.sbID}); err != nil {
+		t.Fatal(err)
+	}
+	before := h.adapter.startCalls.Load()
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.adapter.startCalls.Load() - before; n != 0 {
+		t.Errorf("the sandbox was started %d times to be deleted", n)
+	}
+}
+
 // What changes while a VM is made still counts.
 func TestCrewStartFollowsTheCaptain(t *testing.T) {
 	f := newCrewFixture(t, 2)

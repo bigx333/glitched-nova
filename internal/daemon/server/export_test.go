@@ -45,6 +45,11 @@ func (s *Server) WatchedRootCountForTest() int { return s.watchHub.WatchedRootCo
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
+// CollectLastNews collects all from a machine, as before its deletion.
+func (s *Server) CollectLastNews(ctx context.Context, hostID string) error {
+	return s.collectLastNews(ctx, hostID)
+}
+
 // LockCrewOn holds up collections from a machine, as a joining thread does.
 func (s *Server) LockCrewOn(hostID string) (unlock func()) {
 	return s.subagentPeerLocks.Lock("crew:" + hostID)
