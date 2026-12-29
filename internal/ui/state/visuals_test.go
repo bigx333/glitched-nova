@@ -309,3 +309,145 @@ func TestVisualFileOpensOnlyFromThreadsFolders(t *testing.T) {
 		t.Error("a web address no longer opens")
 	}
 }
+
+func TestParseVisualTurnItemNonVisualFastPath(t *testing.T) {
+	largeJSON := `{"status":"ok","result":{"threads":[` + strings.Repeat(`{"id":"t","title":"crew member","status":"working"},`, 200) + `{"id":"end"}]}}`
+	truncatedCode := "func main() {\n" + strings.Repeat("\tfmt.Println(map[string]any{\"k\": \"v\"})\n", 200)
+
+	for _, item := range []protocol.TurnItem{
+		{ID: "bash-1", ToolName: "Bash", Phase: protocol.TurnPhaseDone, OutputPreview: truncatedCode, InputSummary: `{"command":"go test ./..."}`},
+		{ID: "crew-1", ToolName: "mcp__nova__delegate_task", Phase: protocol.TurnPhaseDone, OutputPreview: largeJSON, InputSummary: `{"task":"check"}`},
+		{ID: "wrap-1", ToolName: "tool_call", Phase: protocol.TurnPhaseDone, OutputPreview: `{"tool":"delegate_task","result":` + largeJSON + `}`},
+	} {
+		if _, ok := state.ParseVisualTurnItem(item, largeJSON); ok {
+			t.Fatalf("ParseVisualTurnItem(%s) = true, want false", item.ID)
+		}
+	}
+
+	// Legacy tool_call wrapping html_render in InputSummary (including \u escapes) with only fileUrl in output.
+	for _, in := range []string{`{"tool":"html_render","title":"Legacy Input Wrap"}`, `{"tool":"html\u005frender","title":"Escaped Wrap"}`} {
+		legacyHTML, ok := state.ParseVisualTurnItem(protocol.TurnItem{
+			ID:            "ti-legacy-input-wrap",
+			ToolName:      "tool_call",
+			Phase:         protocol.TurnPhaseDone,
+			InputSummary:  in,
+			OutputPreview: `{"fileUrl":"file:///tmp/input-wrap.html"}`,
+		}, "")
+		if !ok || legacyHTML.VisualKind != visual.KindHTML || legacyHTML.FileURL != "file:///tmp/input-wrap.html" {
+			t.Fatalf("expected legacy input-wrapped html_render (%s) to retain fileUrl, got ok=%v vis=%+v", in, ok, legacyHTML)
+		}
+	}
+
+	// Escaped output wrapper with no tool name in InputSummary.
+	escapedOut, ok := state.ParseVisualTurnItem(protocol.TurnItem{
+		ID:            "ti-escaped-out-wrap",
+		ToolName:      "tool_call",
+		Phase:         protocol.TurnPhaseDone,
+		OutputPreview: `{"tool":"html\u005frender","result":{"fileUrl":"file:///tmp/view.html"}}`,
+	}, "")
+	if !ok || escapedOut.VisualKind != visual.KindHTML || escapedOut.FileURL != "file:///tmp/view.html" {
+		t.Fatalf("expected escaped output wrapper to parse, got ok=%v vis=%+v", ok, escapedOut)
+	}
+
+	// Ensure non-visual tool calls allocate nothing on the fast path.
+	item := protocol.TurnItem{
+		ID:            "bash-alloc",
+		ToolName:      "Bash",
+		Phase:         protocol.TurnPhaseDone,
+		OutputPreview: truncatedCode,
+		InputSummary:  `{"command":"go test ./..."}`,
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		if _, ok := state.ParseVisualTurnItem(item, largeJSON); ok {
+			t.Fatal("unexpected visual match")
+		}
+	}); allocs > 0 {
+		t.Fatalf("ParseVisualTurnItem non-visual fast path allocated %.1f times, want 0", allocs)
+	}
+}
+
+func TestTrackThreadMessagesIsolatesBackgroundCrewStreaming(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Title: "Captain", Kind: protocol.ThreadKindCaptain, Status: protocol.ThreadStatusIdle})
+	st.UpsertThread(protocol.Thread{ID: "crew-1", Title: "Crew 1", Kind: protocol.ThreadKindSubagent, CaptainID: "cap-1", Status: protocol.ThreadStatusWorking})
+
+	capBefore := st.TrackThreadMessages("cap-1")
+	crewBefore := st.TrackThreadMessages("crew-1")
+	threadsBefore := st.Track(state.DomainThreads)
+
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      1,
+			ThreadID: "crew-1",
+			RunID:    "run-1",
+			Kind:     protocol.DeltaTextDelta,
+			Text:     &protocol.TextDelta{MessageID: "m-1", Delta: "hello from crew"},
+		},
+	})
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      2,
+			ThreadID: "crew-1",
+			RunID:    "run-1",
+			Kind:     protocol.DeltaToolActivity,
+			ToolActivity: &protocol.ToolActivityDelta{
+				ItemID:   "ti-1",
+				ToolName: "Bash",
+				Phase:    protocol.TurnPhaseRunning,
+				Preview:  `{"ok":true}`,
+			},
+		},
+	})
+
+	if got := st.TrackThreadMessages("cap-1"); got != capBefore {
+		t.Fatalf("captain thread message signal changed from %d to %d on crew streaming delta", capBefore, got)
+	}
+	if got := st.Track(state.DomainThreads); got != threadsBefore {
+		t.Fatalf("DomainThreads changed from %d to %d on streaming text/tool delta", threadsBefore, got)
+	}
+	if got := st.TrackThreadMessages("crew-1"); got == crewBefore {
+		t.Fatalf("crew thread message signal did not advance from %d", crewBefore)
+	}
+
+	// CDC message.list reload for the crew thread (which calls ReconcileRuntimeRequests)
+	// must also leave the Captain thread and DomainThreads untouched when requests don't change.
+	crewAfterDelta := st.TrackThreadMessages("crew-1")
+	st.ApplyMessageList("crew-1", protocol.MessageListResult{
+		Messages:  []protocol.Message{{ID: "m-1", ThreadID: "crew-1", Role: protocol.RoleAssistant, Text: "hello from crew"}},
+		TurnItems: []protocol.TurnItem{{ID: "ti-1", ThreadID: "crew-1", ToolName: "Bash", Phase: protocol.TurnPhaseDone}},
+	})
+	if got := st.TrackThreadMessages("cap-1"); got != capBefore {
+		t.Fatalf("captain thread message signal changed from %d to %d on crew ApplyMessageList", capBefore, got)
+	}
+	if got := st.Track(state.DomainThreads); got != threadsBefore {
+		t.Fatalf("DomainThreads changed from %d to %d on crew ApplyMessageList with unchanged requests", threadsBefore, got)
+	}
+	if got := st.TrackThreadMessages("crew-1"); got == crewAfterDelta {
+		t.Fatalf("crew thread message signal did not advance on ApplyMessageList")
+	}
+
+	// Reply-action delta for the crew thread must not wake the Captain thread.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      3,
+			ThreadID: "crew-1",
+			Kind:     protocol.DeltaReplyAction,
+			ReplyAction: &protocol.ReplyActionDelta{
+				Action: protocol.ReplyAction{ID: "act-1", ThreadID: "crew-1", Label: "Open"},
+			},
+		},
+	})
+	if got := st.TrackThreadMessages("cap-1"); got != capBefore {
+		t.Fatalf("captain thread message signal changed from %d to %d on crew reply action delta", capBefore, got)
+	}
+
+	// Global Touch(DomainMessages) and Notify() still wake per-thread subscribers.
+	st.Touch(state.DomainMessages)
+	if got := st.TrackThreadMessages("cap-1"); got == capBefore {
+		t.Fatalf("Touch(DomainMessages) did not wake captain thread message signal")
+	}
+}

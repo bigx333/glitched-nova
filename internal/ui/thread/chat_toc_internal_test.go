@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 func tocTestTimeline(n int) ([]timelineEntry, []protocol.Message) {
@@ -164,5 +167,60 @@ func TestTocActiveAndTabDefault(t *testing.T) {
 	userOnly := tocItemsByRole(items, tocRoleUser)
 	if tab := tocPanelTab(tocTabAgent, userOnly, 0); tab != tocRoleUser {
 		t.Fatal("agent tab needs agent messages")
+	}
+}
+
+func TestRenderChatTOCMemoizesEntriesAcrossTicksAndCrewStreaming(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "cap-toc-1"
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Captain", Kind: protocol.ThreadKindCaptain, Status: protocol.ThreadStatusIdle})
+	st.UpsertThread(protocol.Thread{ID: "crew-toc-1", Title: "Crew 1", Kind: protocol.ThreadKindSubagent, CaptainID: tid, Status: protocol.ThreadStatusWorking})
+
+	entries, msgs := tocTestTimeline(30) // 15 user + 15 agent => caps at 20 ticks
+	st.ActiveMessages[tid] = msgs
+
+	ts := newChatViewState()
+
+	var calls int
+	tt := ui.NewTester(func() {
+		entriesMemo := ui.NewMemoFunc(func() []timelineEntry {
+			st.TrackThreadMessages(tid)
+			calls++
+			return entries
+		}, nil)
+		renderChatTOC(st, ts, tid, entriesMemo.Get, func() float32 { return 900 })
+	}, 900, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	if calls != 1 {
+		t.Fatalf("initial mount with 20 TOC ticks invoked entries builder %d times, want 1", calls)
+	}
+
+	// Crew streaming deltas on another thread must not re-run the Captain's TOC entries builder.
+	calls = 0
+	for i := 1; i <= 25; i++ {
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+			Type: protocol.RealtimeDelta,
+			Delta: &protocol.DeltaEvent{
+				Seq:      int64(i),
+				ThreadID: "crew-toc-1",
+				RunID:    "run-1",
+				Kind:     protocol.DeltaTextDelta,
+				Text:     &protocol.TextDelta{MessageID: "cm-1", Delta: "tok"},
+			},
+		})
+	}
+	tt.Frame()
+	if calls != 0 {
+		t.Fatalf("crew streaming on another thread invoked Captain TOC entries builder %d times, want 0", calls)
+	}
+
+	// An actual update to this thread must invoke the entries builder once (not 80+ times across 20 ticks).
+	st.TouchThreadMessages(tid)
+	tt.Frame()
+	if calls != 1 {
+		t.Fatalf("thread message update invoked entries builder %d times across 20 TOC ticks, want 1", calls)
 	}
 }

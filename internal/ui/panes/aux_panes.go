@@ -370,8 +370,9 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(10)).
 				Children(func() {
 					ui.Dynamic(func() {
-						_ = st.Track(state.DomainThreads, state.DomainMessages)
+						_ = st.Track(state.DomainThreads)
 						targetID, _, title := resolveTarget()
+						_ = st.TrackThreadMessages(targetID)
 						msgs := st.MessagesFor(targetID)
 						items := st.TurnItemsFor(targetID)
 						if len(msgs) == 0 && len(items) == 0 {

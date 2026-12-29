@@ -29,17 +29,20 @@ type cachedWidgetSpec struct {
 	loading bool
 }
 
-// buildSuppressedVisualRetries returns the set of TurnItem indices (in allItems)
-// that are failed display visual calls superseded by a later successful call to
-// the same canonical display tool within the same RunID.
-func buildSuppressedVisualRetries(st *state.AppState, allItems []protocol.TurnItem) map[string]bool {
+// analyzeVisualTurnItems parses each TurnItem in allItems once, returning the
+// parsed visual payloads (keyed by turnItemSuppressKey) and the set of failed
+// display visual calls superseded by a later successful call to the same
+// canonical display tool within the same RunID.
+func analyzeVisualTurnItems(st *state.AppState, allItems []protocol.TurnItem) (map[string]state.VisualTurnData, map[string]bool) {
 	type parsedInfo struct {
+		key     string
 		vis     state.VisualTurnData
 		isVis   bool
 		running bool
 		success bool
 	}
 	parsed := make([]parsedInfo, len(allItems))
+	var parsedByKey map[string]state.VisualTurnData
 	for i, it := range allItems {
 		liveOut := ""
 		if st != nil {
@@ -49,8 +52,14 @@ func buildSuppressedVisualRetries(st *state.AppState, allItems []protocol.TurnIt
 		if !ok {
 			continue
 		}
+		key := turnItemSuppressKey(it)
+		if parsedByKey == nil {
+			parsedByKey = make(map[string]state.VisualTurnData)
+		}
+		parsedByKey[key] = vis
 		running := it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning
 		parsed[i] = parsedInfo{
+			key:     key,
 			vis:     vis,
 			isVis:   true,
 			running: running,
@@ -58,21 +67,26 @@ func buildSuppressedVisualRetries(st *state.AppState, allItems []protocol.TurnIt
 		}
 	}
 
-	suppressed := make(map[string]bool)
-	for i, it := range allItems {
-		info := parsed[i]
-		if !info.isVis || !info.vis.Failed || it.RunID == "" || info.vis.ToolKey == "" {
-			continue
-		}
-		for j := i + 1; j < len(allItems); j++ {
-			later := parsed[j]
-			if later.isVis && later.success && allItems[j].RunID == it.RunID && later.vis.ToolKey == info.vis.ToolKey {
-				suppressed[turnItemSuppressKey(it)] = true
-				break
+	var suppressed map[string]bool
+	if len(parsedByKey) > 0 {
+		for i, it := range allItems {
+			info := parsed[i]
+			if !info.isVis || !info.vis.Failed || it.RunID == "" || info.vis.ToolKey == "" {
+				continue
+			}
+			for j := i + 1; j < len(allItems); j++ {
+				later := parsed[j]
+				if later.isVis && later.success && allItems[j].RunID == it.RunID && later.vis.ToolKey == info.vis.ToolKey {
+					if suppressed == nil {
+						suppressed = make(map[string]bool)
+					}
+					suppressed[info.key] = true
+					break
+				}
 			}
 		}
 	}
-	return suppressed
+	return parsedByKey, suppressed
 }
 
 func turnItemSuppressKey(it protocol.TurnItem) string {
@@ -85,7 +99,7 @@ func turnItemSuppressKey(it protocol.TurnItem) string {
 // isGroupRetrySuppressed checks adjacent retry suppression for items whose RunID
 // is empty: a failed display tool call is suppressed if a later adjacent call
 // (allowing only retries of the same tool or html_preview in between) succeeds.
-func isGroupRetrySuppressed(st *state.AppState, group []protocol.TurnItem, idx int, vis state.VisualTurnData) bool {
+func isGroupRetrySuppressed(parsedByKey map[string]state.VisualTurnData, group []protocol.TurnItem, idx int, vis state.VisualTurnData) bool {
 	if !vis.Failed || vis.ToolKey == "" {
 		return false
 	}
@@ -100,11 +114,7 @@ func isGroupRetrySuppressed(st *state.AppState, group []protocol.TurnItem, idx i
 		if state.IsVisualPreviewTool(next.ToolName) {
 			continue
 		}
-		liveOut := ""
-		if st != nil {
-			liveOut = st.CommandOutputs[next.ID]
-		}
-		nextVis, ok := state.ParseVisualTurnItem(next, liveOut)
+		nextVis, ok := parsedByKey[turnItemSuppressKey(next)]
 		if !ok || nextVis.ToolKey != vis.ToolKey {
 			break
 		}
@@ -458,6 +468,7 @@ func renderVisualEntry(
 			liveOut := ""
 			if st != nil {
 				st.Track(state.DomainData)
+				st.TrackThreadMessages(threadID)
 				if len(entry.Items) > 0 {
 					liveOut = st.CommandOutputs[entry.Items[0].ID]
 				}

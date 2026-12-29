@@ -59,6 +59,57 @@ func (s *AppState) ensureWindWakeSig() *ui.Signal[uint64] {
 	return sig
 }
 
+func (s *AppState) ensureThreadMsgSig(threadID string) *ui.Signal[uint64] {
+	s.sigMu.Lock()
+	if s.threadMsgSigs == nil {
+		s.threadMsgSigs = make(map[string]*ui.Signal[uint64])
+	}
+	sig := s.threadMsgSigs[threadID]
+	if sig == nil {
+		sig = ui.NewSignal(uint64(0))
+		s.threadMsgSigs[threadID] = sig
+	}
+	s.sigMu.Unlock()
+	return sig
+}
+
+// TrackThreadMessages subscribes the active MyGo reactive scope to message,
+// turn-item, command-output, queue, and reply-action updates for threadID only,
+// so streaming deltas in background crew threads do not wake this view.
+// Calls to Touch(DomainMessages) and Notify() still wake every thread signal.
+func (s *AppState) TrackThreadMessages(threadID string) uint64 {
+	if s == nil {
+		return 0
+	}
+	if threadID == "" {
+		return s.Track(DomainMessages)
+	}
+	return s.ensureThreadMsgSig(threadID).Get()
+}
+
+// TouchThreadMessages bumps subscribers watching threadID's messages (plus any
+// TrackAll listeners) without waking views of unrelated threads.
+func (s *AppState) TouchThreadMessages(threadID string) {
+	if s == nil {
+		return
+	}
+	if threadID == "" {
+		s.Touch(DomainMessages)
+		return
+	}
+	s.sigMu.Lock()
+	rev := s.revSig
+	sig := s.threadMsgSigs[threadID]
+	s.sigMu.Unlock()
+
+	if sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+	if rev != nil {
+		rev.Set(rev.Peek() + 1)
+	}
+}
+
 // TrackWindWake subscribes the active MyGo reactive scope to WakeWind and
 // returns WindWakeSeq.
 func (s *AppState) TrackWindWake() uint64 {
@@ -104,7 +155,11 @@ func (s *AppState) Touch(domains ...Domain) {
 	rev := s.revSig
 	var targets [domainCount]*ui.Signal[uint64]
 	n := 0
+	touchAllThreadMsgs := false
 	for _, d := range domains {
+		if d == DomainMessages {
+			touchAllThreadMsgs = true
+		}
 		if int(d) < int(domainCount) {
 			if sig := s.domainSigs[d]; sig != nil {
 				targets[n] = sig
@@ -112,10 +167,20 @@ func (s *AppState) Touch(domains ...Domain) {
 			}
 		}
 	}
+	var threadSigs []*ui.Signal[uint64]
+	if touchAllThreadMsgs && len(s.threadMsgSigs) > 0 {
+		threadSigs = make([]*ui.Signal[uint64], 0, len(s.threadMsgSigs))
+		for _, sig := range s.threadMsgSigs {
+			threadSigs = append(threadSigs, sig)
+		}
+	}
 	s.sigMu.Unlock()
 
 	for i := range n {
 		targets[i].Set(targets[i].Peek() + 1)
+	}
+	for _, sig := range threadSigs {
+		sig.Set(sig.Peek() + 1)
 	}
 	if rev != nil {
 		rev.Set(rev.Peek() + 1)
@@ -131,12 +196,22 @@ func (s *AppState) Notify() {
 	s.sigMu.Lock()
 	rev := s.revSig
 	sigs := s.domainSigs
+	var threadSigs []*ui.Signal[uint64]
+	if len(s.threadMsgSigs) > 0 {
+		threadSigs = make([]*ui.Signal[uint64], 0, len(s.threadMsgSigs))
+		for _, sig := range s.threadMsgSigs {
+			threadSigs = append(threadSigs, sig)
+		}
+	}
 	s.sigMu.Unlock()
 
 	for _, sig := range sigs {
 		if sig != nil {
 			sig.Set(sig.Peek() + 1)
 		}
+	}
+	for _, sig := range threadSigs {
+		sig.Set(sig.Peek() + 1)
 	}
 	if rev != nil {
 		rev.Set(rev.Peek() + 1)

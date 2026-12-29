@@ -18,7 +18,8 @@ func renderMobileReplyActions(st *state.AppState, s *Shell, key, threadID string
 		return
 	}
 	ui.Dynamic(func() {
-		_ = st.Track(state.DomainMessages, state.DomainThreads, state.DomainTheme)
+		_ = st.Track(state.DomainThreads, state.DomainTheme)
+		_ = st.TrackThreadMessages(threadID)
 		actions := actionsFn()
 		if len(actions) == 0 {
 			return
@@ -61,7 +62,8 @@ func (s *Shell) inlineReplyActions(st *state.AppState) func(dest, text string) (
 		}
 		return func() {
 			ui.Dynamic(func() {
-				_ = st.Track(state.DomainMessages, state.DomainThreads, state.DomainTheme)
+				_ = st.Track(state.DomainThreads, state.DomainTheme)
+				_ = st.TrackThreadMessages(threadID)
 				if a, found := st.ReplyAction(threadID, actionID); found {
 					mobileReplyActionPill(st, s, threadID, a)
 					return

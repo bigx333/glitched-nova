@@ -223,10 +223,11 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 
-	sigMu       sync.Mutex
-	revSig      *ui.Signal[uint64]
-	domainSigs  [domainCount]*ui.Signal[uint64]
-	windWakeSig *ui.Signal[uint64]
+	sigMu         sync.Mutex
+	revSig        *ui.Signal[uint64]
+	domainSigs    [domainCount]*ui.Signal[uint64]
+	threadMsgSigs map[string]*ui.Signal[uint64]
+	windWakeSig   *ui.Signal[uint64]
 
 	idSeq atomic.Int64
 
@@ -578,6 +579,24 @@ func (s *AppState) Dispatch(fn func()) {
 	}
 	fn()
 	s.Notify()
+}
+
+// DispatchQuiet executes fn on the UI thread via win.Update when attached to a
+// live MyGo window, or executes fn directly when headless, WITHOUT calling
+// Notify(). Callers must wake only the specific domains or thread signals they
+// mutated via Touch / TouchThreadMessages.
+func (s *AppState) DispatchQuiet(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.winMu.RLock()
+	win := s.win
+	s.winMu.RUnlock()
+	if win != nil {
+		win.Update(fn)
+		return
+	}
+	fn()
 }
 
 func (s *AppState) nextID(prefix string) string {
@@ -1611,6 +1630,9 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.pendingChatQuotes, id)
 	s.clearPendingShellCommandsForThread(id)
 	s.forgetThreadUsage(id)
+	s.sigMu.Lock()
+	delete(s.threadMsgSigs, id)
+	s.sigMu.Unlock()
 	if s.OnThreadGone != nil {
 		s.OnThreadGone(id)
 	}
@@ -2361,7 +2383,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	queue := make([]protocol.QueuedMessage, len(res.Queue))
 	copy(queue, res.Queue)
 	s.QueuedMessages[threadID] = queue
-	s.Touch(DomainMessages, DomainThreads)
+	s.TouchThreadMessages(threadID)
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)
@@ -2433,12 +2455,16 @@ func (s *AppState) reconcileRuntimeRequests(threadID string, incoming []protocol
 		}
 	}
 
+	prevPending := len(s.PendingRequestsFor(threadID))
 	s.ActiveRequests[threadID] = merged
 	if markChange {
 		s.noteRequestsChanged(threadID)
 	}
-	s.syncThreadAttention(threadID)
-	s.Touch(DomainMessages, DomainThreads)
+	attentionChanged := s.syncThreadAttention(threadID)
+	s.TouchThreadMessages(threadID)
+	if attentionChanged || len(s.PendingRequestsFor(threadID)) != prevPending {
+		s.Touch(DomainThreads)
+	}
 }
 
 // SyncPendingThreadFlags ensures every cached thread with pending ActiveRequests
@@ -2454,10 +2480,12 @@ func (s *AppState) SyncPendingThreadFlags() {
 	s.Touch(DomainThreads)
 }
 
-func (s *AppState) syncThreadAttention(threadID string) {
+func (s *AppState) syncThreadAttention(threadID string) bool {
 	hasPending := len(s.PendingRequestsFor(threadID)) > 0
 	title := s.PendingRequestTitle(threadID)
-	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+	changed := false
+	s.updateThreadCopies(threadID, func(th *protocol.Thread) {
+		prevNeeds, prevStatus, prevReason := th.NeedsAttention, th.Status, th.AttentionReason
 		// PR Autopilot flags a thread without a request, which then keeps it.
 		if !hasPending && th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting && th.AttentionReason == "" {
 			return
@@ -2468,17 +2496,21 @@ func (s *AppState) syncThreadAttention(threadID string) {
 			if title != "" {
 				th.AttentionReason = title
 			}
-			return
-		}
-		th.AttentionReason = ""
-		if th.Status == protocol.ThreadStatusWaiting {
-			if th.ActiveRunID != "" {
-				th.Status = protocol.ThreadStatusWorking
-			} else {
-				th.Status = protocol.ThreadStatusIdle
+		} else {
+			th.AttentionReason = ""
+			if th.Status == protocol.ThreadStatusWaiting {
+				if th.ActiveRunID != "" {
+					th.Status = protocol.ThreadStatusWorking
+				} else {
+					th.Status = protocol.ThreadStatusIdle
+				}
 			}
 		}
+		if th.NeedsAttention != prevNeeds || th.Status != prevStatus || th.AttentionReason != prevReason {
+			changed = true
+		}
 	})
+	return changed
 }
 
 // UpdateThreadCopies applies fn to every cached copy of threadID: the thread
@@ -2486,6 +2518,14 @@ func (s *AppState) syncThreadAttention(threadID string) {
 // attention changes reach whichever copy a surface renders. It reports
 // whether any copy was found.
 func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
+	found := s.updateThreadCopies(threadID, fn)
+	if found {
+		s.Touch(DomainThreads)
+	}
+	return found
+}
+
+func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	if threadID == "" {
 		return false
 	}
@@ -2515,9 +2555,6 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 				found = true
 			}
 		}
-	}
-	if found {
-		s.Touch(DomainThreads)
 	}
 	return found
 }
@@ -3102,7 +3139,9 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 	if s.DirtyTables == nil {
 		s.DirtyTables = make(map[string]int64)
 	}
-	s.DirtyTables[h.Table] = h.Seq
+	if h.Seq >= s.DirtyTables[h.Table] {
+		s.DirtyTables[h.Table] = h.Seq
+	}
 	if h.Table == protocol.TablePRAutopilot {
 		if ap := s.prAutopilots[h.EntityID]; ap != nil {
 			s.refreshPRAutopilot(h.EntityID, ap)
@@ -3155,7 +3194,12 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 	if s.OnHint != nil {
 		s.OnHint(h)
 	}
-	s.Touch(DomainData, DomainThreads)
+	switch h.Table {
+	case protocol.TableThreads, protocol.TableRuns, protocol.TableRuntimeRequests, protocol.TablePullRequests:
+		s.Touch(DomainData, DomainThreads)
+	default:
+		s.Touch(DomainData)
+	}
 }
 
 // TableRev changes when the hub tells of a change in one of the tables, and
@@ -3201,7 +3245,30 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 			s.LastEventSeq = d.Seq
 		}
 		s.applyDelta(d)
-		s.Touch(DomainMessages, DomainThreads)
+		switch d.Kind {
+		case protocol.DeltaTextDelta, protocol.DeltaReasoningDelta, protocol.DeltaToolActivity, protocol.DeltaCommandOutput, protocol.DeltaReplyAction:
+			s.TouchThreadMessages(d.ThreadID)
+		case protocol.DeltaPromptSuggestion:
+			// SetPromptSuggestion already touches the target thread's messages.
+		case protocol.DeltaRunStart, protocol.DeltaRunEnd, protocol.DeltaTurnStart, protocol.DeltaTurnEnd:
+			s.TouchThreadMessages(d.ThreadID)
+			s.Touch(DomainThreads)
+		case protocol.DeltaRuntimeRequest:
+			reqTID := d.ThreadID
+			if d.RuntimeRequest != nil && d.RuntimeRequest.Request.ThreadID != "" {
+				reqTID = d.RuntimeRequest.Request.ThreadID
+			}
+			s.TouchThreadMessages(reqTID)
+			s.Touch(DomainThreads)
+		case protocol.DeltaGitChange:
+			s.Touch(DomainThreads, DomainData)
+		case protocol.DeltaTerminalData, protocol.DeltaTerminalExit, protocol.DeltaFSChange:
+			// Handled directly by registered pane callbacks.
+		case protocol.DeltaLaunch:
+			// ApplyLaunch already touches DomainThreads/DomainMessages/DomainData.
+		default:
+			s.Touch(DomainData)
+		}
 	}
 }
 
@@ -3438,11 +3505,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		if co.Replace {
-			s.CommandOutputs[co.ItemID] = co.Chunk
-		} else {
-			s.CommandOutputs[co.ItemID] += co.Chunk
-		}
+		s.CommandOutputs[co.ItemID] = appendLiveCommandOutput(s.CommandOutputs[co.ItemID], co.Chunk, co.Replace)
 		s.noteCommandOutput(tid, co.ItemID)
 
 	case protocol.DeltaRuntimeRequest:
@@ -3614,7 +3677,7 @@ func (s *AppState) SetPromptSuggestion(tid string, sug *protocol.PromptSuggestio
 	}
 	if sug == nil || strings.TrimSpace(sug.Text) == "" {
 		delete(s.PromptSuggestions, tid)
-		s.Touch(DomainMessages)
+		s.TouchThreadMessages(tid)
 		return
 	}
 	if s.PromptSuggestions == nil {
@@ -3623,7 +3686,7 @@ func (s *AppState) SetPromptSuggestion(tid string, sug *protocol.PromptSuggestio
 	cp := *sug
 	cp.ThreadID = tid
 	s.PromptSuggestions[tid] = cp
-	s.Touch(DomainMessages)
+	s.TouchThreadMessages(tid)
 }
 
 // DismissPromptSuggestion marks the current prompt suggestion for tid as
@@ -3644,7 +3707,7 @@ func (s *AppState) DismissPromptSuggestion(tid string) {
 	} else {
 		s.DismissedPromptSuggestions[tid] = "__any__"
 	}
-	s.Touch(DomainMessages)
+	s.TouchThreadMessages(tid)
 }
 
 // ActivePromptSuggestion returns the active predicted prompt for tid when

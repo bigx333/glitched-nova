@@ -296,7 +296,8 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 	}
 	snapFn := func() meterSnapshot {
 		if st != nil {
-			st.Track(state.DomainThreads, state.DomainMessages)
+			st.Track(state.DomainThreads)
+			st.TrackThreadMessages(threadID)
 		}
 		p := pFn()
 		var usage *protocol.ContextUsage

@@ -103,7 +103,7 @@ func (s *AppState) noteTextGap(threadID string) {
 		s.textGaps = make(map[string]uint64)
 	}
 	s.textGaps[threadID]++
-	s.Touch(DomainMessages)
+	s.TouchThreadMessages(threadID)
 }
 
 // TextGaps counts how often text of threadID turned out to be missing.

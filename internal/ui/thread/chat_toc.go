@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -272,15 +273,17 @@ func tocTickName(it tocItem) string {
 
 // renderChatTOC renders the right-edge message rail and its hover popover.
 func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entriesFn func() []timelineEntry, paneWidthFn func() float32) {
-	itemsFn := func() []tocItem {
+	itemsMemo := ui.NewMemoFunc(func() []tocItem {
 		if st != nil {
-			st.Track(state.DomainMessages)
+			st.TrackThreadMessages(threadID)
 		}
 		return tocItemsFromEntries(entriesFn(), st.ActiveMessages[threadID])
-	}
-	visibleFn := func() bool {
+	}, slices.Equal)
+	itemsFn := itemsMemo.Get
+	visibleMemo := ui.NewMemo(func() bool {
 		return tocRailVisible(itemsFn(), paneWidthFn())
-	}
+	})
+	visibleFn := visibleMemo.Get
 	ui.Watch(visibleFn, func(vis, _ bool) {
 		if !vis {
 			ts.TocOpen.Set(false)
@@ -297,7 +300,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 			}
 			return threadPaletteCtx(c, st)
 		}
-		activeFn := func() int {
+		activeMemo := ui.NewMemo(func() int {
 			items := itemsFn()
 			var visFirst, visLast int
 			atEnd := false
@@ -309,15 +312,17 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 				atEnd = list.AtEnd()
 			}
 			return tocActiveIndex(items, visFirst, visLast, atEnd)
-		}
-		activeIDFn := func() string {
+		})
+		activeFn := activeMemo.Get
+		activeIDMemo := ui.NewMemo(func() string {
 			items := itemsFn()
 			active := activeFn()
 			if active >= 0 && active < len(items) {
 				return items[active].MessageID
 			}
 			return ""
-		}
+		})
+		activeSel := ui.NewSelector(activeIDMemo)
 		jump := func(it tocItem) {
 			ts.FollowEnd.Set(false)
 			if list := ts.ListEl.Peek(); list != nil {
@@ -360,12 +365,12 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 						updateTocHover()
 					})
 
-				railItemsFn := func() []tocItem {
+				railItemsMemo := ui.NewMemoFunc(func() []tocItem {
 					return selectTocRailItems(itemsFn(), activeFn())
-				}
+				}, slices.Equal)
 				stack.Children(func() {
-					ui.For(railItemsFn, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
-						isActiveFn := func() bool { return it.MessageID == activeIDFn() }
+					ui.For(railItemsMemo.Get, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
+						isActiveFn := func() bool { return activeSel.Is(it.MessageID) }
 						slotHover := ui.NewSignal(false)
 						name := tocTickName(it)
 						slot := ui.ButtonBase().Key("chat-toc-tick-"+threadID+"-"+it.MessageID).
@@ -428,13 +433,15 @@ func renderTOCPanel(
 	pFn func() theme.Palette,
 	jump func(tocItem),
 ) {
-	panelTabFn := func() tocRole {
+	panelTabMemo := ui.NewMemo(func() tocRole {
 		return tocPanelTab(ts.TocTab.Get(), itemsFn(), activeFn())
-	}
-	shownFn := func() []tocItem {
+	})
+	panelTabFn := panelTabMemo.Get
+	shownMemo := ui.NewMemoFunc(func() []tocItem {
 		return tocItemsByRole(itemsFn(), panelTabFn())
-	}
-	activeRowIDFn := func() string {
+	}, slices.Equal)
+	shownFn := shownMemo.Get
+	activeRowIDMemo := ui.NewMemo(func() string {
 		items := itemsFn()
 		active := activeFn()
 		tab := panelTabFn()
@@ -453,8 +460,9 @@ func renderTOCPanel(
 			}
 		}
 		return activeID
-	}
-	hasAgentFn := func() bool {
+	})
+	activeRowSel := ui.NewSelector(activeRowIDMemo)
+	hasAgentMemo := ui.NewMemo(func() bool {
 		items := itemsFn()
 		for _, it := range items {
 			if it.Role == tocRoleAgent {
@@ -462,7 +470,8 @@ func renderTOCPanel(
 			}
 		}
 		return panelTabFn() == tocRoleAgent
-	}
+	})
+	hasAgentFn := hasAgentMemo.Get
 
 	card := ui.Column().Key("chat-toc-card-"+threadID).
 		Style(s.Width(s.Fill), s.Padding(theme.Space4))
@@ -555,7 +564,7 @@ func renderTOCPanel(
 					})
 
 					ui.For(shownFn, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
-						onFn := func() bool { return it.MessageID == activeRowIDFn() }
+						onFn := func() bool { return activeRowSel.Is(it.MessageID) }
 						row := ui.ButtonBase().Key("chat-toc-item-"+threadID+"-"+it.MessageID).
 							Style(
 								s.Width(s.Fill),
