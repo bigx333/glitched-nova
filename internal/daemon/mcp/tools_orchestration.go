@@ -87,7 +87,7 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Captain Management ---
 	s.registerTool(
 		"captain_create",
-		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads. New Captains only run in a cloud or Docker sandbox that Nova made: pass host_id, or a project_id of a project on one. It has the same access as you, or approval on when the Nova hub has no record of what you may do.",
+		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads. New Captains only run in a cloud or Docker sandbox that Nova manages: pass host_id, or a project_id of a project on one. It has the same access as you, or approval on when the Nova hub has no record of what you may do.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
 			"title":        strSchema("Alias for name."),

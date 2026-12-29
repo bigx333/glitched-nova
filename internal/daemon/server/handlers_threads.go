@@ -2190,19 +2190,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		p.ThreadID, p.TargetHostID = strings.TrimSpace(p.ThreadID), strings.TrimSpace(p.TargetHostID)
 		captain, cerr := s.captain(ctx, p.ThreadID)
 		isCaptain := cerr == nil && captain.Kind == protocol.ThreadKindCaptain
-		movesCaptain := isCaptain || s.isRemoteCaptainCached(p.ThreadID)
-		if !movesCaptain {
-			// One on another machine may not be on record here.
-			th, err := s.threadAnywhere(ctx, p.ThreadID)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			movesCaptain = th.Kind == protocol.ThreadKindCaptain
-		}
-		if movesCaptain {
-			if err := s.mayStartCaptain(ctx, p.TargetHostID, ""); err != nil {
-				return nil, err
-			}
+		p.NoCaptain = s.mayStartCaptain(ctx, p.TargetHostID, "")
+		if isCaptain && p.NoCaptain != nil {
+			return nil, p.NoCaptain
 		}
 		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
 			return nil, err
@@ -3166,7 +3156,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if !s.isRemoteCaptainCached(p.ThreadID) {
+			th, err := s.threadAnywhere(ctx, p.ThreadID)
+			if err != nil {
+				return nil, err
+			}
+			if th.Kind != protocol.ThreadKindCaptain {
 				if err := s.mayStartCaptain(ctx, hostID, p.ThreadID); err != nil {
 					return nil, err
 				}

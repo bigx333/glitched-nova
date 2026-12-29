@@ -10,7 +10,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// New Captains run only in sandboxes that the hub made. Those from before that
+// New Captains run only in sandboxes that the hub manages. Those from before that
 // go on where they are.
 func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	ctx := t.Context()
@@ -74,7 +74,7 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	}
 
 	workshop, inBox := project(host.ID), project(box.Host.ID)
-	const why = "sandbox that Nova made"
+	const why = "sandbox that Nova manages"
 	refused := func(what string, err error, says ...string) {
 		t.Helper()
 		wantRefusal(t, what, err, protocol.ErrCodeForbidden, append(says, why)...)
@@ -95,26 +95,17 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 		t.Errorf("launch on the hub = %+v", l)
 	}
 
-	if err := create(box.Host.ID, inBox); err != nil {
-		t.Errorf("captain.create on a sandbox: %v", err)
+	boxed, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: box.Host.ID, ProjectID: inBox, Title: "Kirk", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatalf("captain.create on a sandbox: %v", err)
 	}
+	refused("moving off a sandbox to the hub", move(boxed.ID, "local"))
 	if err := createThread("", inBox); err != nil {
 		t.Errorf("thread.create on a sandbox: %v", err)
 	}
 	if err := promote(thread(box.Host.ID, inBox)); err != nil {
 		t.Errorf("promoting on a sandbox: %v", err)
 	}
-	res, err := f.app.CaptainList(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range res.Captains {
-		if c.HostID == box.Host.ID {
-			refused("moving off a sandbox to the hub", move(c.ID, "local"))
-			break
-		}
-	}
-
 	// One from before still works, and can move into a sandbox.
 	title := "Apollo 2"
 	if th, err := f.app.CaptainUpdate(ctx, protocol.CaptainUpdateParams{ID: f.captain.ID, Title: &title}); err != nil || th.Title != title {
@@ -153,7 +144,7 @@ func TestCaptainsFromBeforeGoOn(t *testing.T) {
 	// The hub hasn't seen this one yet, and asks its machine what it is.
 	for _, id := range []string{there.ID, " " + there.ID + " "} {
 		_, err = f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: id, TargetHostID: "local", WorktreeMode: "scratch"})
-		wantRefusal(t, "a move from a machine to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
+		wantRefusal(t, "a move from a machine to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova manages")
 	}
 
 	answers := func(id string) (n int) {
@@ -203,6 +194,15 @@ func TestCaptainsFromBeforeGoOn(t *testing.T) {
 	if got := f.places(t, f.captain.ID); len(got) != 1 {
 		t.Errorf("after a restart the crew are %v", got)
 	}
+	if _, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: there.ID}); err != nil {
+		t.Errorf("one on a machine is promoted again: %v", err)
+	}
+	// Demoted behind the hub's back, it is no Captain any more.
+	if _, err := newConnectedClient(t, machine, machine.Tokens().Full, protocol.ScopeFull).CaptainDemote(ctx, there.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: there.ID})
+	wantRefusal(t, "promoting one that was demoted", err, protocol.ErrCodeForbidden, "workshop", "sandbox that Nova manages")
 	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.project.ID, Title: "New", WorktreeMode: "checkout"})
-	wantRefusal(t, "a new one", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
+	wantRefusal(t, "a new one", err, protocol.ErrCodeForbidden, "sandbox that Nova manages")
 }

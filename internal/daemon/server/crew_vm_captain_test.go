@@ -727,7 +727,7 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 		t.Errorf("a refused Captain is on record: %v, %v; before %v", after, err, before)
 	}
 	_, err = f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: "elsewhere", ProjectID: f.kirk.ProjectID, Title: "Away", WorktreeMode: "checkout"})
-	wantRefusal(t, "on a machine that the VM doesn't know", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
+	wantRefusal(t, "on a machine that the VM doesn't know", err, protocol.ErrCodeForbidden, "sandbox that Nova manages")
 	if after, err := f.hub.Store().RemoteCaptainsOn(ctx, f.kirk.HostID); err != nil || len(after) != len(before) {
 		t.Errorf("a Captain refused by its place is on record: %v, %v; before %v", after, err, before)
 	}
@@ -850,7 +850,7 @@ func TestMovedCaptains(t *testing.T) {
 		}
 	}
 	_, err := f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: f.kirk.ID, TargetHostID: "local", WorktreeMode: "scratch", ForceStop: true})
-	wantRefusal(t, "a move to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
+	wantRefusal(t, "a move to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova manages")
 
 	// Only its old machine calls this one a Captain.
 	claimed, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Claimed", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: full})
