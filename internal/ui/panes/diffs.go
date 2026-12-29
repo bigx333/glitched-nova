@@ -41,8 +41,9 @@ type sentReview struct {
 }
 
 // sendReview sends comments as one message with text, and queues them again
-// if the hub doesn't take it. sent is as in Manager.sendMessage.
-func (ds *diffsPaneState) sendReview(m *Manager, st *state.AppState, threadID, text string, comments []diffCommentItem, sent func()) {
+// if the hub doesn't take it. sent and done are as
+// in Manager.sendMessage.
+func (ds *diffsPaneState) sendReview(m *Manager, st *state.AppState, threadID, text string, comments []diffCommentItem, sent, done func()) {
 	review := comments[0].Sent
 	if review == nil {
 		review = &sentReview{commandID: uuid.NewString(), text: text, comments: len(comments)}
@@ -51,7 +52,7 @@ func (ds *diffsPaneState) sendReview(m *Manager, st *state.AppState, threadID, t
 	for i := range comments {
 		comments[i].Sent = review
 	}
-	m.sendMessage(st, threadID, state.UnsentMessage{CommandID: review.commandID, Text: review.text}, func() { ds.requeue(comments) }, sent)
+	m.sendMessage(st, threadID, state.UnsentMessage{CommandID: review.commandID, Text: review.text}, func() { ds.requeue(comments) }, sent, done)
 }
 
 // reviewMessages splits queued comments into messages: those that were sent
@@ -1244,15 +1245,23 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					ds.queuedComments = nil
 					ds.syncAnnotations(ds.selectedPath.Peek())
 					ds.bumpComments()
-					for _, sent := range messages {
+					// One after another, so they arrive in this order.
+					var next func()
+					next = func() {
+						if len(messages) == 0 {
+							return
+						}
+						sent := messages[0]
+						messages = messages[1:]
 						ds.sendReview(m, st, threadID, formatBatchReviewComments(sent), sent, func() {
 							toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
 							if len(sent) == 1 {
 								toastBody = "1 inline comment sent to agent"
 							}
 							st.PushToast(state.ToastSuccess, "Review sent", toastBody)
-						})
+						}, next)
 					}
+					next()
 				})
 		})
 	theme.Divider()
@@ -1667,7 +1676,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 								ds.commenting.Set(false)
 								ds.syncAnnotations(filePath)
 								ds.bumpComments()
-								ds.sendReview(m, st, threadID, formatted, []diffCommentItem{item}, nil)
+								ds.sendReview(m, st, threadID, formatted, []diffCommentItem{item}, nil, nil)
 							}
 							inp := theme.Field(ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 								Placeholder("Write a review comment for the agent...").

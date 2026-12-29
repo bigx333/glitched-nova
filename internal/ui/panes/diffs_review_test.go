@@ -948,16 +948,12 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 	first := sent(1)[0]
 	comment("Second.", "Queue")
 	click("Send Review (2)")
-	again := 0
-	for _, p := range sent(3)[1:] {
-		if p.CommandID == first.CommandID && p.Text == first.Text {
-			again++
-		} else if strings.Contains(p.Text, "First.") || !strings.Contains(p.Text, "Second.") {
-			t.Errorf("the new comment went out as %q", p.Text)
-		}
+	both := sent(3)[1:]
+	if both[0].CommandID != first.CommandID || both[0].Text != first.Text {
+		t.Errorf("sent again as %+v, first as %+v", both[0], first)
 	}
-	if again != 1 {
-		t.Errorf("the first message was sent again %d times: %+v", again, bk.sentMessages)
+	if strings.Contains(both[1].Text, "First.") || !strings.Contains(both[1].Text, "Second.") {
+		t.Errorf("the new comment went out as %q", both[1].Text)
 	}
 	click("Clear")
 	comment("First.", "Send")
