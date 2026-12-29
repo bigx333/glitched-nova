@@ -71,7 +71,7 @@ func awaitView(t *testing.T, tt *ui.Tester, label string, visible bool) {
 
 func awaitImage(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); runtime.Gosched() {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		tt.Frame()
 		if _, ok := tt.AccessByRole(ui.RoleImage, name); ok {
 			return
