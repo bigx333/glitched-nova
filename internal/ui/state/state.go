@@ -2146,9 +2146,16 @@ func (s *AppState) MessagesFor(threadID string) []protocol.Message {
 	return s.ActiveMessages[threadID]
 }
 
-// TurnItemsFor returns cached tool/activity items for threadID.
+// TurnItemsFor returns cached tool/activity items for threadID, without the
+// cards the user is not shown (protocol.IsQuietNotification).
 func (s *AppState) TurnItemsFor(threadID string) []protocol.TurnItem {
-	return s.ActiveTurnItems[threadID]
+	items := s.ActiveTurnItems[threadID]
+	th, _ := s.FindThread(threadID)
+	quiet := func(it protocol.TurnItem) bool { return protocol.IsQuietNotification(it, th) }
+	if !slices.ContainsFunc(items, quiet) {
+		return items
+	}
+	return slices.DeleteFunc(slices.Clone(items), quiet)
 }
 
 // PendingRequestsFor returns pending runtime takeover requests for threadID.
@@ -3480,8 +3487,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
+			from := ""
+			if ta.Kind == protocol.TurnItemKindNotification {
+				from = ParseNotificationTurnItem(protocol.TurnItem{InputSummary: ta.Input}).FromThreadID
+			}
 			s.ActiveTurnItems[tid] = append(items, protocol.TurnItem{
 				ID:            ta.ItemID,
+				SubThreadID:   from,
 				ThreadID:      tid,
 				RunID:         d.RunID,
 				Ordinal:       len(items),

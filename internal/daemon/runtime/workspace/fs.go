@@ -69,7 +69,7 @@ func WithDataDir(dir string) FSOption {
 	return func(f *FS) {
 		dir = strings.TrimSpace(dir)
 		if dir != "" {
-			f.dataDir = canonicalEval(dir)
+			f.dataDir = canonicalDataDir(dir)
 		}
 	}
 }
@@ -94,20 +94,11 @@ func NewFS(opts ...FSOption) *FS {
 // EvalSymlinks containment checks. It rejects path escapes, `.git` / `GIT~1`
 // metadata segments, UNC network paths, and the daemon data directory.
 func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (string, error) {
-	rootPath = strings.TrimSpace(rootPath)
-	if rootPath == "" {
-		return "", errors.New("workspace fs: rootPath is required")
-	}
-	if isUNCOrInvalid(rootPath) || isUNCOrInvalid(relPath) {
-		return "", ErrForbiddenPath
-	}
-
-	canonRoot, err := filepath.EvalSymlinks(rootPath)
+	canonRoot, err := resolveRoot(rootPath)
 	if err != nil {
-		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
+		return "", err
 	}
-	canonRoot = filepath.Clean(canonRoot)
-	if f.isInsideDataDir(canonRoot) {
+	if isUNCOrInvalid(relPath) || f.isInsideDataDir(canonRoot) {
 		return "", ErrForbiddenPath
 	}
 
@@ -176,6 +167,49 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 		}
 	}
 	return resolved, nil
+}
+
+// resolveRoot makes the root of a request absolute and follows its links, as the
+// data directory is, so that the guard compares like with like.
+func resolveRoot(rootPath string) (string, error) {
+	rootPath = strings.TrimSpace(rootPath)
+	if rootPath == "" {
+		return "", errors.New("workspace fs: rootPath is required")
+	}
+	if isUNCOrInvalid(rootPath) {
+		return "", ErrForbiddenPath
+	}
+	abs, err := fromWorkingDir(rootPath)
+	if err != nil {
+		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
+	}
+	canon, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
+	}
+	return canon, nil
+}
+
+// fromWorkingDir makes p absolute. Unlike filepath.Abs it keeps each "..",
+// which after a link leads to the parent of what it links to.
+func fromWorkingDir(p string) (string, error) {
+	if filepath.IsAbs(p) {
+		return p, nil
+	}
+	wd, err := os.Getwd()
+	return wd + string(filepath.Separator) + p, err
+}
+
+// canonicalDataDir makes the data directory absolute and follows its links,
+// also when it is not there yet.
+func canonicalDataDir(dir string) string {
+	if abs, err := fromWorkingDir(dir); err == nil {
+		dir = abs
+	}
+	if resolved, err := evalSymlinksAllowMissing(dir, true); err == nil {
+		dir = resolved
+	}
+	return filepath.Clean(dir)
 }
 
 func (f *FS) isInsideDataDir(absPath string) bool {
@@ -318,11 +352,10 @@ func (f *FS) ListEntries(ctx context.Context, rootPath, relPath string, depth in
 	if depth <= 0 {
 		depth = 1
 	}
-	canonRoot, err := filepath.EvalSymlinks(rootPath)
+	canonRoot, err := resolveRoot(rootPath)
 	if err != nil {
-		return nil, fmt.Errorf("workspace fs: resolve root: %w", err)
+		return nil, err
 	}
-	canonRoot = filepath.Clean(canonRoot)
 
 	startDir, err := f.ResolvePath(canonRoot, relPath, false)
 	if err != nil {
@@ -401,7 +434,10 @@ func (f *FS) Stat(ctx context.Context, rootPath, relPath string) (protocol.FileE
 	if ctx != nil && ctx.Err() != nil {
 		return protocol.FileEntry{}, ctx.Err()
 	}
-	canonRoot := canonicalEval(rootPath)
+	canonRoot, err := resolveRoot(rootPath)
+	if err != nil {
+		return protocol.FileEntry{}, err
+	}
 	abs, err := f.ResolvePath(canonRoot, relPath, false)
 	if err != nil {
 		return protocol.FileEntry{}, err
@@ -428,7 +464,10 @@ func (f *FS) ReadFile(ctx context.Context, rootPath, relPath string, maxBytes in
 	if ctx != nil && ctx.Err() != nil {
 		return protocol.FileContent{}, ctx.Err()
 	}
-	canonRoot := canonicalEval(rootPath)
+	canonRoot, err := resolveRoot(rootPath)
+	if err != nil {
+		return protocol.FileContent{}, err
+	}
 	abs, err := f.ResolvePath(canonRoot, relPath, false)
 	if err != nil {
 		return protocol.FileContent{}, err
@@ -670,7 +709,10 @@ func (f *FS) DeleteFile(ctx context.Context, rootPath, relPath string) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	canonRoot := canonicalEval(rootPath)
+	canonRoot, err := resolveRoot(rootPath)
+	if err != nil {
+		return err
+	}
 	abs, err := f.resolveEntry(canonRoot, relPath)
 	if err != nil {
 		return err
@@ -698,7 +740,10 @@ func (f *FS) Rename(ctx context.Context, rootPath, fromPath, toPath string) erro
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	canonRoot := canonicalEval(rootPath)
+	canonRoot, err := resolveRoot(rootPath)
+	if err != nil {
+		return err
+	}
 	src, err := f.resolveEntry(canonRoot, fromPath)
 	if err != nil {
 		return err
