@@ -50,20 +50,8 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.ID) == "" {
-		return nil, refuse(protocol.ErrCodeInvalidRequest, "a crew thread needs an id and a title")
-	}
-	switch p.Kind {
-	case "":
-		p.Kind = protocol.ThreadKindSubagent
-	case protocol.ThreadKindSubagent, protocol.ThreadKindThread, protocol.ThreadKindSideThread:
-	default:
-		return nil, refuse(protocol.ErrCodeInvalidRequest, "a crew thread can't be of kind %q", p.Kind)
-	}
-	switch p.WorktreeMode {
-	case "", "worktree", "checkout", "scratch":
-	default:
-		return nil, refuse(protocol.ErrCodeInvalidRequest, "unknown worktree mode %q", p.WorktreeMode)
+	if err := checkCrewStart(&p); err != nil {
+		return nil, err
 	}
 	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
 		own := s.agentSelf(ctx)
@@ -92,10 +80,19 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	if err != nil {
 		return nil, err
 	}
+	return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), nil)
+}
+
+// startCrew starts crew of a Captain on the hub, or on a sandbox of the hub,
+// with at most ceiling. project is the one to work on if the hub has none.
+func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, captain protocol.Thread, ceiling protocol.PermissionMode, project *protocol.LaunchProject) (_ any, err error) {
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return nil, refuse(protocol.ErrCodeInvalidRequest, "thread %q isn't an active Captain", p.CaptainID)
 	}
-	if p.PermissionMode, err = s.crewPermissionMode(ctx, p, s.effectivePermissionMode(ctx, captain)); err != nil {
+	if err := checkCrewStart(&p); err != nil {
+		return nil, err
+	}
+	if p.PermissionMode, err = s.crewPermissionMode(ctx, p, ceiling); err != nil {
 		return nil, err
 	}
 	inheritModel(&p, captain)
@@ -109,7 +106,11 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	if parent, err := s.store.GetThread(ctx, p.ParentThreadID); err == nil {
 		p.ProjectID = cmp.Or(p.ProjectID, parent.ProjectID)
 	}
-	p.ProjectID = cmp.Or(p.ProjectID, captain.ProjectID)
+	if project != nil || s.isRemoteHost(captain.HostID) {
+		p.ProjectID = "" // The ID is one of the machine that asks.
+	} else {
+		p.ProjectID = cmp.Or(p.ProjectID, captain.ProjectID)
+	}
 	if target.provider == "" && target.hostID == "" {
 		return s.startCrewHere(ctx, p, target.share)
 	}
@@ -120,7 +121,16 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 			HostID: target.hostID, Kind: p.Kind, ProjectID: p.ProjectID, Title: p.Title, ProviderID: p.ProviderID, ModelID: p.ModelID,
 			Effort: p.Effort, PermissionMode: p.PermissionMode, WorktreeMode: p.WorktreeMode, BaseBranch: p.BaseBranch, InitialPrompt: p.Prompt,
 		},
-		Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: p.ParentThreadID, ShareWith: target.share.ID, OwnProject: ownProject},
+		Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: p.ParentThreadID, ShareWith: target.share.ID, OwnProject: ownProject, Project: project},
+	}
+	noRemote := func(name string) error {
+		return refuse(protocol.ErrCodePrecondition, "Project %q has no Git remote, so a new VM can't clone it. Add a remote first, or start the thread with worktree \"scratch\".", name)
+	}
+	if project != nil {
+		params.ProjectName = project.Name
+		if target.provider != "" && p.WorktreeMode != "scratch" && project.CloneURL == "" {
+			return nil, noRemote(project.Name)
+		}
 	}
 	if p.ProjectID != "" {
 		var project protocol.Project
@@ -129,7 +139,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 		}
 		params.ProjectName = project.Name
 		if target.provider != "" && p.WorktreeMode != "scratch" && protocol.ProjectCloneURL(project) == "" {
-			return nil, refuse(protocol.ErrCodePrecondition, "Project %q has no Git remote, so a new VM can't clone it. Add a remote first, or start the thread with worktree \"scratch\".", project.Name)
+			return nil, noRemote(project.Name)
 		}
 	}
 	if target.provider != "" {
@@ -139,7 +149,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 		}
 		params.Thread.HostID = protocol.CloudProviderHostPrefix + string(target.provider)
 		if p.WorktreeMode == "scratch" {
-			params.Thread.ProjectID = ""
+			params.Thread.ProjectID, params.Crew.Project = "", nil
 		}
 	}
 	threadID, err := s.launches.startCrew(params)
@@ -148,7 +158,10 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	}
 	th, starting := s.launches.crewThread(threadID)
 	if !starting {
-		// A repeated request, or a very fast start.
+		// A repeated request, or a very fast start. It may have left since.
+		if link, err := s.store.CrewLink(ctx, threadID); err != nil || link.CaptainID != captain.ID || link.Leaving {
+			return nil, refuse(protocol.ErrCodeConflict, "The crew thread that launch %q started is no longer in this crew.", p.ID)
+		}
 		if th, err = s.threadAnywhere(ctx, threadID); err != nil {
 			return nil, err
 		}
@@ -159,6 +172,25 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	}
 	th.CrewPlace = &place
 	return protocol.CrewStartResult{Thread: th, Place: place, Starting: starting, LaunchID: p.ID}, nil
+}
+
+func checkCrewStart(p *protocol.CrewStartParams) error {
+	if strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.ID) == "" {
+		return refuse(protocol.ErrCodeInvalidRequest, "a crew thread needs an id and a title")
+	}
+	switch p.Kind {
+	case "":
+		p.Kind = protocol.ThreadKindSubagent
+	case protocol.ThreadKindSubagent, protocol.ThreadKindThread, protocol.ThreadKindSideThread:
+	default:
+		return refuse(protocol.ErrCodeInvalidRequest, "a crew thread can't be of kind %q", p.Kind)
+	}
+	switch p.WorktreeMode {
+	case "", "worktree", "checkout", "scratch":
+	default:
+		return refuse(protocol.ErrCodeInvalidRequest, "unknown worktree mode %q", p.WorktreeMode)
+	}
+	return nil
 }
 
 // inheritModel fills in the provider and the model of from. Another provider may
@@ -206,6 +238,9 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		if ok {
 			return crewTarget{provider: provider}, s.checkCheckout(p, "a new VM", true)
 		}
+		if s.isRemoteHost(captain.HostID) {
+			return crewTarget{}, refuse(protocol.ErrCodePrecondition, "The hub has no sandbox account, so it can't make a VM for this thread, and crew can't run on the Captain's own VM. Ask the user to add an account in Settings > Machines & sandboxes.")
+		}
 		// No sandbox account on the hub: the Captain's machine, which is this one.
 		hostID = hosts.LocalHostIDAlias
 	}
@@ -217,6 +252,9 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 			return crewTarget{}, err
 		}
 		return crewTarget{provider: provider}, nil
+	}
+	if s.isRemoteHost(captain.HostID) && !s.isSandboxHost(ctx, hostID) {
+		return crewTarget{}, refuse(protocol.ErrCodeUnsupported, "A Captain on a VM can start crew only on VMs for now. Leave out host_id for a new VM, or use share_with with a crew thread.")
 	}
 	if !s.isRemoteHost(hostID) {
 		return crewTarget{}, s.checkCheckout(p, s.machineName(ctx, ""), false)
@@ -319,6 +357,9 @@ func (s *Server) mayHostCrew(ctx context.Context, hostID string, captain protoco
 }
 
 func (s *Server) noCaptainOn(ctx context.Context, hostID, captainID string) error {
+	if known, err := s.store.RemoteCaptain(ctx, captainID); err == nil && known.HostID == hostID {
+		return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
+	}
 	for _, c := range s.activeCaptainsOnHost(ctx, hostID) {
 		if c.ID == captainID {
 			return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
@@ -509,9 +550,11 @@ func (s *Server) startCrewBeside(ctx context.Context, p protocol.CrewStartParams
 // listCrew returns the Captain's crew on all machines, with where they run. It
 // wakes no machine: for one that is away it returns what the hub knows.
 func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thread, error) {
-	crew, err := s.store.ListCaptainCrew(ctx, captainID)
-	if err != nil {
-		return nil, err
+	var crew []protocol.Thread
+	if _, err := s.store.RemoteCaptain(ctx, captainID); err != nil {
+		if crew, err = s.store.ListCaptainCrew(ctx, captainID); err != nil {
+			return nil, err
+		}
 	}
 	s.hydrateThreadsAttention(ctx, crew)
 	links := s.crewNames(ctx, captainID)
@@ -633,7 +676,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
 		return protocol.Thread{}, err
 	}
-	captain, err := s.store.GetThread(ctx, c.CaptainID)
+	captain, err := s.captain(ctx, c.CaptainID)
 	if err != nil {
 		return protocol.Thread{}, fmt.Errorf("the Captain: %w", err)
 	}
@@ -651,11 +694,18 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if project, err := s.store.GetProject(ctx, t.ProjectID); err == nil {
 		// The project of the hub. That machine has its own ID for it.
 		create.Params.ProjectID, create.ProjectName, create.RepoIdentity = "", project.Name, project.RepoIdentity
-		if c.ShareWith != "" && !c.OwnProject {
-			create.ProjectName = ""
-		}
+	} else if c.Project != nil && t.ProjectID == "" {
+		create.ProjectName, create.RepoIdentity = c.Project.Name, c.Project.RepoIdentity
 	}
-	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true}
+	if c.ShareWith != "" && !c.OwnProject {
+		create.ProjectName = ""
+	}
+	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true, ByHub: true}
+	if c.ShareWith != "" {
+		// Beside a thread that is only said to be there, this one is no better.
+		share, err := s.store.CrewLink(ctx, c.ShareWith)
+		link.ByHub = err == nil && share.ByHub
+	}
 	if err := s.store.SaveCrewLink(ctx, link); err != nil {
 		return protocol.Thread{}, err
 	}

@@ -307,6 +307,12 @@ func (s *Service) RelayClient(wait time.Duration) *http.Client {
 	return &http.Client{Transport: relayTransport{relay: s.relay, wait: wait}}
 }
 
+// RelayAttached reports whether a pool owner is connected now.
+func (s *Service) RelayAttached() bool {
+	conn, _, closed := s.relay.current()
+	return conn != nil && !closed
+}
+
 // WaitRelay blocks until a relay is attached or ctx ends.
 func (s *Service) WaitRelay(ctx context.Context) error {
 	for {

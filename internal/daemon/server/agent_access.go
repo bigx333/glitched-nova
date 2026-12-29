@@ -368,6 +368,7 @@ func (s *Server) holdThreadCreate(ctx context.Context, req protocol.Request) (an
 	if err != nil {
 		return nil, err
 	}
+	p.ID = ""
 	// A child reports to its parent and shares its Captain's crew, so naming a
 	// thread with more rights would be a way to have that one work.
 	for _, id := range []string{p.ParentThreadID, p.CaptainID} {
