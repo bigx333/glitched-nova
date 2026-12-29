@@ -2393,6 +2393,9 @@ func renderComposerChips(
 	// desktop, the chip itself carries the speed: an electric border and a
 	// bolt for Fast and Superfast, the effort border otherwise.
 	name := shortModelLabel(st, hostID, modelID)
+	if modelID == "" && provID != "" {
+		name = strings.TrimSpace(theme.LabName(provID) + " Default")
+	}
 	label := name
 	if effort != "" {
 		label += " · " + effortShortLabel(effort)
@@ -3822,19 +3825,7 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 		s.DraftHostID = hostID
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			found := false
-			for _, m := range models {
-				if m.ID == s.DraftModelID && (s.DraftProviderID == "" || m.ProviderID == s.DraftProviderID) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				s.DraftProviderID = models[0].ProviderID
-				s.DraftModelID = models[0].ID
-			}
-		}
+		s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
 		s.touch()
 	})
 }
@@ -4643,7 +4634,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 
 	if th != nil {
 		if th.ProviderID != "" {
-			provID = th.ProviderID
+			provID, modelID = th.ProviderID, ""
 		}
 		if th.ModelID != "" {
 			modelID = th.ModelID
@@ -4667,33 +4658,16 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		provID = st.Preferences.DefaultProviderID
 	}
-	if modelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+	_, noList := findMobileModelInfo(st, hostID, provID, "")
+	if modelID == "" && !noList && st != nil && provID == st.Preferences.DefaultProviderID {
 		modelID = st.Preferences.DefaultModelID
 	}
-	if th == nil && st != nil && st.IsCloudProviderHost(hostID) {
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			found := false
-			for _, m := range models {
-				if m.ID == modelID && (provID == "" || m.ProviderID == provID) {
-					if provID == "" {
-						provID = m.ProviderID
-					}
-					found = true
-					break
-				}
-			}
-			if !found {
-				provID = models[0].ProviderID
-				modelID = models[0].ID
-			}
-		}
-	}
-	if modelID == "" {
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			modelID = models[0].ID
-			if provID == "" {
-				provID = models[0].ProviderID
-			}
+	// A model that is not listed is kept, unless it is clearly another
+	// provider's, or a new thread has no list or a new sandbox to run it.
+	if modelID == "" || protocol.IsOtherProvidersModel(provID, modelID) || (th == nil && (noList || st.IsCloudProviderHost(hostID))) {
+		provID, modelID = listedMobileModel(st, hostID, provID, modelID)
+		if th != nil && th.ProviderID != "" && (provID != th.ProviderID || len(st.ModelsForHost(hostID)) == 0) {
+			provID, modelID = th.ProviderID, "" // A thread keeps its provider.
 		}
 	}
 	if provID == "" {
@@ -4725,10 +4699,44 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 	}
 }
 
+// listedMobileModel is the pair to run on hostID: the given one when it is
+// listed, else the provider's default, else the first model of any provider.
+// The model is empty for a provider that is signed in without a model list.
+func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (string, string) {
+	models := availableModels(st, hostID, "")
+	own := -1
+	for i, m := range models {
+		if provID != "" && m.ProviderID != provID {
+			continue
+		}
+		if m.ID == modelID && (modelID != "" || provID != "") {
+			return m.ProviderID, m.ID
+		}
+		if provID != "" && (own < 0 || isDefaultMobileModel(st, hostID, m)) {
+			own = i
+		}
+	}
+	if own < 0 {
+		own = 0
+	}
+	if len(models) == 0 {
+		return provID, modelID
+	}
+	return models[own].ProviderID, models[own].ID
+}
+
+// availableModels lists the models to choose from. A provider that is signed
+// in without a model list, as with accounts from the pool, has one entry
+// without an ID, which runs the provider's own default.
 func availableModels(st *state.AppState, hostID, providerFilter string) []protocol.ModelInfo {
 	var list []protocol.ModelInfo
 	if st != nil {
 		list = st.ModelsForHost(hostID)
+		for _, pr := range st.ProvidersForHost(hostID) {
+			if pr.Available && pr.Authenticated && !slices.ContainsFunc(list, func(m protocol.ModelInfo) bool { return m.ProviderID == pr.ID }) {
+				list = append(list, protocol.ModelInfo{ProviderID: pr.ID, Name: theme.LabName(pr.ID) + " Default", Enabled: true})
+			}
+		}
 	}
 	if len(list) == 0 {
 		list = []protocol.ModelInfo{
@@ -4758,7 +4766,7 @@ func findMobileModelInfo(st *state.AppState, hostID, provID, modelID string) (pr
 		}
 	}
 	for _, m := range models {
-		if m.ID == modelID {
+		if m.ID == modelID && modelID != "" {
 			return m, true
 		}
 	}

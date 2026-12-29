@@ -2069,7 +2069,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ComposingNew = false
 	if th, ok := st.FindThread(threadID); ok {
 		if th.ProviderID != "" {
-			s.DraftProviderID = th.ProviderID
+			s.DraftProviderID, s.DraftModelID = th.ProviderID, ""
 		}
 		if th.ModelID != "" {
 			s.DraftModelID = th.ModelID
@@ -2105,7 +2105,7 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		s.DraftProviderID = st.Preferences.DefaultProviderID
 	}
-	if s.DraftModelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+	if s.DraftModelID == "" && st != nil && s.DraftProviderID == st.Preferences.DefaultProviderID {
 		s.DraftModelID = st.Preferences.DefaultModelID
 	}
 	s.touch()

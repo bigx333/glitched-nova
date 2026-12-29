@@ -579,6 +579,10 @@ func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID s
 				if pid, mid, found := pickFrom(g); found {
 					return pid, mid, true
 				}
+				// Signed in without a model list: it runs its own default.
+				if g.Available && g.Authenticated {
+					return g.ProviderID, "", true
+				}
 			}
 		}
 	}
@@ -597,13 +601,6 @@ func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID s
 		}
 	}
 	// If an authenticated provider returned 0 models, select it provider-scoped.
-	if preferredProviderID != "" {
-		for _, g := range groups {
-			if g.ProviderID == preferredProviderID && g.Available && g.Authenticated {
-				return g.ProviderID, "", true
-			}
-		}
-	}
 	for _, g := range groups {
 		if g.Available && g.Authenticated {
 			return g.ProviderID, "", true
@@ -633,6 +630,8 @@ func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread) {
 		if now.ProviderID != "" {
 			cur.ProviderID = now.ProviderID
 		}
+	} else if now.ModelID == "" && now.ProviderID != "" && now.ProviderID != cur.ProviderID {
+		cur.ProviderID, cur.ModelID = now.ProviderID, ""
 	}
 	if now.Effort != "" && now.Effort != cur.Seen.Effort {
 		cur.Effort = now.Effort
@@ -685,8 +684,8 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 			}
 			if threadID != "" {
 				if th, ok := st.FindThread(threadID); ok {
-					if th.ProviderID != "" {
-						cur.ProviderID = th.ProviderID
+					if th.ProviderID != "" && th.ProviderID != cur.ProviderID {
+						cur.ProviderID, cur.ModelID = th.ProviderID, ""
 					}
 					if th.ModelID != "" {
 						cur.ModelID = th.ModelID
@@ -769,7 +768,7 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 		if cur.ProviderID == "" && st.Preferences.DefaultProviderID != "" {
 			cur.ProviderID = st.Preferences.DefaultProviderID
 		}
-		if cur.ModelID == "" && st.Preferences.DefaultModelID != "" {
+		if cur.ModelID == "" && cur.ProviderID == st.Preferences.DefaultProviderID {
 			cur.ModelID = st.Preferences.DefaultModelID
 		}
 	}
@@ -794,15 +793,22 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 
 	// Auto-select a real (ProviderID, ModelID) when unset, or when HomeView has
 	// a stale/legacy/host-incompatible model or provider ID.
+	// An existing thread keeps a model that is not listed, unless it is clearly
+	// another provider's.
+	listed := modelExistsInGroups(groups, cur.ProviderID, cur.ModelID)
 	hasAnyModels := slices.ContainsFunc(groups, func(g providerModelGroup) bool { return len(g.Models) > 0 })
 	providerMissing := cur.ProviderID != "" && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cur.ProviderID })
-	needsAutoPick := cur.ModelID == "" || (threadID == "" && ((hasAnyModels && !modelExistsInGroups(groups, cur.ProviderID, cur.ModelID)) || providerMissing))
+	needsAutoPick := cur.ModelID == "" || (!listed && protocol.IsOtherProvidersModel(cur.ProviderID, cur.ModelID)) ||
+		(threadID == "" && ((hasAnyModels && !listed) || providerMissing))
 	if needsAutoPick {
 		preferred := cur.ProviderID
 		if preferred == "" {
 			preferred = st.Preferences.DefaultProviderID
 		}
 		if pid, mid, ok := pickDefaultProviderModel(groups, preferred); ok {
+			if threadID != "" && cur.ProviderID != "" && pid != cur.ProviderID {
+				pid, mid = cur.ProviderID, "" // A thread keeps its provider.
+			}
 			cur.ProviderID = pid
 			cur.ModelID = mid
 		}

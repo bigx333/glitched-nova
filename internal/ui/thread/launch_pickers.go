@@ -216,7 +216,7 @@ func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm p
 			userPickedBranch = true
 		}
 		if prov := strings.TrimSpace(cfg.ProviderID); prov != "" {
-			snap.ProviderID = prov
+			snap.ProviderID, snap.ModelID = prov, ""
 			snap.UserPickedModel = true
 		}
 		if mod := strings.TrimSpace(cfg.ModelID); mod != "" {

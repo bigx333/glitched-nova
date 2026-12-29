@@ -817,6 +817,8 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 	}
 	now := time.Now()
 	edID := as.EditingID.Peek()
+	// An automation saved with another provider's model is saved without it.
+	as.DraftModel.Set(ownPageModel(st, as.DraftProvID.Peek(), as.DraftModel.Peek()))
 	sent := as.draft()
 	if edID == "new" {
 		params := protocol.AutomationCreateParams{
