@@ -588,6 +588,7 @@ func TestAskedCompactionRunsAlone(t *testing.T) {
 			eng.SetIdleCompaction(true)
 			eng.StartEffectWorkers(ctx)
 			defer eng.Shutdown(context.Background())
+			defer cancel() // Shutdown waits for compactions that still run.
 			until("one runs in the background", func() bool { n, _ := began(th); return n == 1 })
 			askedCtx, giveUp := context.WithCancel(ctx)
 			defer giveUp()
