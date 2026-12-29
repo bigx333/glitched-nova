@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
@@ -220,13 +221,11 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	if _, err := cli.TagCreate(ctx, protocol.TagCreateParams{Name: "e2e", Color: "#6E56CF"}); err != nil {
 		t.Fatalf("TagCreate: %v", err)
 	}
-	if _, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Integration Captain",
 		ProjectID: proj.ID,
 		Meta:      protocol.CaptainMeta{Alias: "cap", Description: "Verifies full-stack flows"},
-	}); err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
+	})
 	if _, err := cli.IssueCreate(ctx, protocol.IssueCreateParams{
 		ProjectID:   proj.ID,
 		Title:       "Verify full-stack Kanban rendering",

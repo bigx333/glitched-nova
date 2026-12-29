@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/provider"
@@ -765,16 +766,13 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:      "Fleet Captain",
 		ProjectID:  proj.ID,
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 		Meta:       protocol.CaptainMeta{Alias: "fleet"},
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 	vol, err := fullClient.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
 		Scope:   protocol.DriveScopeProject,
 		ScopeID: proj.ID,
@@ -2907,13 +2905,10 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	capThread := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Clarify Captain",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 
 	h := newServerHarness(t, mcp.Config{
 		DataDir:    dataDir,
@@ -3043,13 +3038,10 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Ops Captain",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 	crew, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		Title:          "Migration Worker",
 		ProjectID:      proj.ID,
@@ -3148,13 +3140,10 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}
 
 	// 1. drive_create_volume works with agent-scoped token and is discoverable under "drive".
-	cap1, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	cap1 := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Legacy Captain One",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate cap1: %v", err)
-	}
 	removeCaptainVolumes(cap1.ID)
 
 	h1 := newServerHarness(t, mcp.Config{
@@ -3200,13 +3189,10 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}
 
 	// 2. Older Captain with NO volume calling drive_write with placeholder "captain", "", and threadID.
-	cap2, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	cap2 := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Legacy Captain Two",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate cap2: %v", err)
-	}
 	removeCaptainVolumes(cap2.ID)
 
 	h2 := newServerHarness(t, mcp.Config{
@@ -3260,13 +3246,10 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}
 
 	// 3. Captain with NO volume passing a stale/missing volumeId triggers volume-not-found recovery and retry once.
-	cap3, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	cap3 := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Legacy Captain Three",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate cap3: %v", err)
-	}
 	removeCaptainVolumes(cap3.ID)
 
 	h3 := newServerHarness(t, mcp.Config{
@@ -3306,13 +3289,10 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	capThread := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Link Captain",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("create captain: %v", err)
-	}
 
 	h := newServerHarness(t, mcp.Config{
 		DataDir:    dataDir,

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
@@ -38,9 +39,6 @@ func TestCrewOnAnotherProviderGetsItsModel(t *testing.T) {
 		t.Errorf("a Codex Captain with a Claude model: %v", err)
 	}
 	captain, err := user.CaptainCreate(t.Context(), protocol.CaptainCreateParams{Title: "C", ProjectID: proj.ID, WorktreeMode: "checkout", ProviderID: "claude", ModelID: "claude-opus-5-6"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	h := newServerHarness(t, mcp.Config{Client: user, ThreadID: captain.ID, ProjectID: proj.ID, ThreadKind: protocol.ThreadKindCaptain})
 
 	type spawned struct {

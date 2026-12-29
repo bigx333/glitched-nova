@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
@@ -319,10 +320,7 @@ func TestAgentCannotDriveThreadWithMoreRights(t *testing.T) {
 	wantOK(t, "the user sends", send(e.user, free.ID))
 
 	// A crew works together in both directions.
-	captain, err := e.user.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionFullAccess, WorktreeMode: "checkout", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	captain := captaintest.OnHub(t, e.srv.Store(), protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionFullAccess, WorktreeMode: "checkout", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	mate := e.thread(t, protocol.PermissionSupervised)
 	if _, err := e.user.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: mate.ID}); err != nil {
 		t.Fatal(err)

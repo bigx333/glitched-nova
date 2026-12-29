@@ -24,12 +24,14 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 func initTempGitRepo(t *testing.T) string {
@@ -60,6 +62,17 @@ func initTempGitRepo(t *testing.T) string {
 
 func startTestServer(t *testing.T, adapters ...provider.ProviderAdapter) *server.Server {
 	t.Helper()
+	return startTestServerIn(t, nil, adapters...)
+}
+
+// startTestSandbox starts the novad of a sandbox that a hub made.
+func startTestSandbox(t *testing.T, adapters ...provider.ProviderAdapter) *server.Server {
+	t.Helper()
+	return startTestServerIn(t, captaintest.InSandbox(t), adapters...)
+}
+
+func startTestServerIn(t *testing.T, sandbox *sandboxgithub.Setup, adapters ...provider.ProviderAdapter) *server.Server {
+	t.Helper()
 	var reg *provider.Registry
 	if len(adapters) > 0 {
 		reg = provider.NewRegistry(adapters...)
@@ -72,6 +85,8 @@ func startTestServer(t *testing.T, adapters ...provider.ProviderAdapter) *server
 		Version:    "0.1.0-test",
 		BuildID:    "test-build-1",
 		Registry:   reg,
+
+		SandboxGitHub: sandbox,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -1020,7 +1035,7 @@ func TestServer_CreateRecordsOnDiskBranchOverStaleClientBranch(t *testing.T) {
 		}
 	}
 
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Repo", Code: "REP", RootPath: repoDir})
 	if err != nil {
@@ -1521,7 +1536,7 @@ func TestServerStart_FallbackToEphemeralLoopbackOnAddrInUse(t *testing.T) {
 func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
 	repoDir := initTempGitRepo(t)
@@ -1610,7 +1625,7 @@ func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 func TestServer_CaptainRequiresProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
 	projA, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
@@ -1847,7 +1862,7 @@ func TestServer_NewbornCaptainAutoStartFailureAutoCleansUp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
 	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
@@ -1966,7 +1981,7 @@ func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
 	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
@@ -2087,7 +2102,7 @@ func TestServer_SetupProgressEventsForThreadCaptainAndClone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
 	repoDir := initTempGitRepo(t)
@@ -2235,15 +2250,12 @@ func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	captain, err := fullCli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:      "Release Captain",
 		ProjectID:  proj.ID,
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 
 	// 1. RequestCreate sets NeedsAttention + AttentionReason on ThreadGet and CaptainList.
 	req1, err := agentCli.RequestCreate(ctx, protocol.RequestCreateParams{
@@ -3127,7 +3139,7 @@ func TestServer_PromptSuggestionRPCAndSettingsToggle(t *testing.T) {
 func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
@@ -3497,15 +3509,12 @@ func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
 		t.Fatalf("ThreadCreate(parent): %v", err)
 	}
 
-	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		ProjectID:      proj.ID,
 		Title:          "Full Access Captain",
 		PermissionMode: protocol.PermissionFullAccess,
 		WorktreeMode:   "checkout",
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 
 	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		ProjectID:      proj.ID,
@@ -3638,11 +3647,12 @@ func TestServerShutdownConcurrentWithRequestResolveAndCaptainCreate(t *testing.T
 	for iter := 0; iter < 12; iter++ {
 		ctx := context.Background()
 		srv, err := server.New(server.Config{
-			DataDir:    t.TempDir(),
-			ListenAddr: "127.0.0.1:0",
-			Version:    "0.1.0-test",
-			BuildID:    "test-build-race",
-			Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+			SandboxGitHub: captaintest.InSandbox(t),
+			DataDir:       t.TempDir(),
+			ListenAddr:    "127.0.0.1:0",
+			Version:       "0.1.0-test",
+			BuildID:       "test-build-race",
+			Registry:      provider.NewRegistry(provider.NewMockAdapter()),
 		})
 		if err != nil {
 			t.Fatalf("iter %d: server.New: %v", iter, err)
