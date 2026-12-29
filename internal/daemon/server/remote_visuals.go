@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -148,9 +147,8 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 	if c, err := s.store.GetRemoteVisual(ctx, id); err == nil {
 		candidates[c.HostID] = []string{c.ThreadID}
 	} else if known {
-		// A host speaks only for its own threads.
-		if s.visualThreadHost(ctx, owner.threadID) == owner.hostID {
-			candidates[owner.hostID] = []string{owner.threadID}
+		if hostID := s.visualThreadHost(ctx, owner.threadID); hostID != "" {
+			candidates[hostID] = []string{owner.threadID}
 		}
 	} else {
 		threads, err := s.store.RemoteThreadsMentioningVisual(ctx, id)
@@ -211,18 +209,36 @@ func (s *Server) askForVisual(ctx context.Context, hostID, id string, threads []
 	if !s.isRemoteHost(hostID) {
 		return remoteVisual{}, store.ErrNotFound
 	}
-	var res *protocol.VisualGetResult
 	peer, err := s.visualPeer(ctx, hostID)
-	if err == nil {
-		res, err = peer.VisualGet(ctx, protocol.VisualGetParams{ID: id})
-	}
 	if err != nil {
 		return remoteVisual{}, s.visualHostError(ctx, hostID, err)
 	}
-	if res.Artifact.ID != id || !slices.Contains(threads, res.Artifact.ThreadID) {
-		return remoteVisual{}, store.ErrNotFound
+	for _, threadID := range threads {
+		a, err := visualOfThread(ctx, peer, threadID, id)
+		if err == nil {
+			return remoteVisual{VisualArtifact: hubVisual(a), hostID: hostID, peer: peer}, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return remoteVisual{}, s.visualHostError(ctx, hostID, err)
+		}
 	}
-	return remoteVisual{VisualArtifact: hubVisual(res.Artifact), hostID: hostID, peer: peer}, nil
+	return remoteVisual{}, store.ErrNotFound
+}
+
+// visualOfThread gets a visual from the host that runs its thread. It lists the
+// thread, which a host answers itself: asked for just the ID, a host without it
+// would ask its own hosts, and two hubs paired with each other never finish.
+func visualOfThread(ctx context.Context, peer *client.Client, threadID, id string) (protocol.VisualArtifact, error) {
+	list, err := peer.VisualList(ctx, protocol.VisualListParams{ThreadID: threadID})
+	if err != nil {
+		return protocol.VisualArtifact{}, err
+	}
+	for _, a := range list.Visuals {
+		if a.ID == id && a.ThreadID == threadID {
+			return a, nil
+		}
+	}
+	return protocol.VisualArtifact{}, store.ErrNotFound
 }
 
 // hubVisual is a remote visual as the hub's clients see it. Its file is on the

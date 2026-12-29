@@ -94,14 +94,20 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 	callCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
 	defer cancel()
 	if job.id != "" {
-		res, err := peer.VisualGet(callCtx, protocol.VisualGetParams{ID: job.id})
-		if isRPCNotFound(err) {
+		s.remoteIndexMu.RLock()
+		threadID := s.remoteVisuals[job.id].threadID
+		s.remoteIndexMu.RUnlock()
+		if s.visualThreadHost(callCtx, threadID) != job.hostID {
+			return nil // it passed on another host's hint
+		}
+		a, err := visualOfThread(callCtx, peer, threadID, job.id)
+		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return s.copyVisual(ctx, job.hostID, peer, res.Artifact)
+		return s.copyVisual(ctx, job.hostID, peer, a)
 	}
 	threads, err := peer.ThreadList(callCtx, hostOwnThreads)
 	if err != nil {

@@ -600,7 +600,11 @@ func TestRemoteVisualLoadsWhileAnotherHostStops(t *testing.T) {
 		_, err := stopper.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: box.Sandbox.ID, HostID: box.Host.ID})
 		stopped <- err
 	}()
-	<-boat.stopping
+	select {
+	case <-boat.stopping:
+	case err := <-stopped:
+		t.Fatalf("SandboxStop returned early: %v", err)
+	}
 	start := time.Now()
 	got, _, err := cli.VisualDownload(ctx, art.ID, art.Version)
 	if err != nil || !bytes.Equal(got, picture) {
