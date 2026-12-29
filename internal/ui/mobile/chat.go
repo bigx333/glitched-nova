@@ -2431,21 +2431,18 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 
 	held := ui.NewSignal("") // the delivery that the sheet offers
 	open := ui.NewSignal(false)
-	hold := func() {
-		if other := ui.Untrack(otherFn); other != "" {
-			held.Set(other)
-			open.Set(true)
-			return
-		}
-		submit("") // The agent finished while the finger was down.
-	}
 	ui.Effect(func() {
+		other, down := otherFn(), pressed.Get()
 		switch {
-		case otherFn() != "":
-			btn.OnLongPress(hold)
-		case !pressed.Get():
+		case other != "":
+			btn.OnLongPress(func() {
+				held.Set(other)
+				open.Set(true)
+			})
+		case !down:
 			// A slow press is a press, sent as the finger lifts. A finger that
-			// is down keeps its hold, or MyGo would drop the press.
+			// is down as the agent finishes keeps its hold, or MyGo would drop
+			// the press.
 			btn.OnLongPress(nil)
 		}
 	})

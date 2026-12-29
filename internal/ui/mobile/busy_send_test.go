@@ -247,7 +247,7 @@ func TestPhoneOtherWayAfterTheAgentIsDone(t *testing.T) {
 	}
 }
 
-// The agent finishes while a finger is on Send: it sends all the same.
+// The agent finishes while a finger is on Send: the sheet opens all the same.
 func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
 	be, st, sh, tt := busyPhone(t, true, "")
 	sh.DraftText = "also run the tests"
@@ -261,6 +261,10 @@ func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	tt.FingerUp(at)
 	advanceFrames(tt, time.Second)
+	if len(be.sent) != 0 {
+		t.Fatalf("sent %+v before the user chose", be.sent)
+	}
+	tapByLabel(t, tt, "Queue the message, Send it after this turn")
 	if len(be.sent) != 1 || sh.DraftText != "" {
 		t.Fatalf("sent %+v, draft %q", be.sent, sh.DraftText)
 	}
