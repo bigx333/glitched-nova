@@ -408,6 +408,7 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	s.store.CloseReplicas(hostID, id)
 	s.freshSandboxes.Delete(hostID)
 	s.forgetRemoteThread(id)
+	_ = s.store.DeleteCrewLink(ctx, id)
 	if shadow, err := s.store.GetThread(ctx, id); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
 		if err := s.store.DeleteThread(ctx, id); err != nil {
 			return err

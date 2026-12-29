@@ -1,0 +1,528 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// The hub calls these two on the machine of a crew thread. Neither may be in
+// the agent allowlist: they create threads and name Captains without checks,
+// which the hub did before.
+const (
+	methodCrewPeer    = "crew.peer"
+	methodCrewCollect = hosts.MethodCrewCollect
+)
+
+const crewCollectInterval = time.Second
+
+// peerCrewRequest does one of these on a crew thread's machine.
+type peerCrewRequest struct {
+	Create  *peerCrewCreate    `json:"create,omitempty"`
+	Join    *peerCrewMember    `json:"join,omitempty"`    // give a thread there a Captain
+	Leave   *peerCrewMember    `json:"leave,omitempty"`   // take it away again
+	Captain *store.CrewCaptain `json:"captain,omitempty"` // what is true of it now
+}
+
+type peerCrewCreate struct {
+	ThreadID     string                      `json:"threadId"`
+	Captain      store.CrewCaptain           `json:"captain"`
+	Params       protocol.ThreadCreateParams `json:"params"`
+	ProjectName  string                      `json:"projectName,omitempty"` // with RepoIdentity: the project to find there
+	RepoIdentity string                      `json:"repoIdentity,omitempty"`
+	ShareWith    string                      `json:"shareWith,omitempty"`
+	Machine      string                      `json:"machine"` // what the hub calls this machine, for messages
+}
+
+type peerCrewMember struct {
+	ThreadID string            `json:"threadId"`
+	Captain  store.CrewCaptain `json:"captain"`
+}
+
+type peerCrewResponse struct {
+	Thread *protocol.Thread `json:"thread,omitempty"`
+}
+
+type crewCollectRequest struct {
+	Confirm []string `json:"confirm,omitempty"` // reports the hub has stored
+}
+
+type crewCollectResponse struct {
+	Threads []store.CrewLink   `json:"threads"`
+	Reports []store.CrewReport `json:"reports"`
+}
+
+type newCrewContextKey struct{}
+
+type newCrewThread struct {
+	id      string
+	captain store.CrewCaptain
+}
+
+// --- On the crew's machine ---
+
+func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any, error) {
+	if rpcScopeFromContext(ctx) != protocol.ScopeFull {
+		return nil, forbidden("peer authorization required")
+	}
+	if req.Method == methodCrewCollect {
+		p, err := decodeParams[crewCollectRequest](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.ConfirmCrewReports(ctx, p.Confirm); err != nil {
+			return nil, err
+		}
+		var res crewCollectResponse
+		res.Threads, res.Reports, err = s.store.CrewNews(ctx)
+		return res, err
+	}
+	p, err := decodeParams[peerCrewRequest](req.Params)
+	if err != nil {
+		return nil, err
+	}
+	changed := ""
+	switch {
+	case p.Create != nil:
+		th, err := s.createCrewFor(ctx, *p.Create)
+		if err != nil {
+			return nil, err
+		}
+		return peerCrewResponse{Thread: &th}, nil
+	case p.Join != nil:
+		changed, err = p.Join.ThreadID, s.store.JoinCrew(ctx, p.Join.ThreadID, p.Join.Captain)
+	case p.Leave != nil:
+		changed, err = p.Leave.ThreadID, s.store.RemoveCaptainCrew(ctx, p.Leave.Captain.CaptainID, p.Leave.ThreadID)
+	case p.Captain != nil:
+		err = s.store.UpdateCrewCaptain(ctx, *p.Captain)
+	default:
+		err = store.ErrInvalidInput
+	}
+	if err != nil {
+		return nil, err
+	}
+	if changed != "" {
+		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, changed, protocol.HintScopes{ThreadID: changed})
+	}
+	return peerCrewResponse{}, nil
+}
+
+func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.Thread, error) {
+	if !strings.HasPrefix(c.ThreadID, "thr_") || c.Captain.CaptainID == "" {
+		return protocol.Thread{}, store.ErrInvalidInput
+	}
+	if _, err := s.store.GetThread(ctx, c.Captain.CaptainID); !errors.Is(err, store.ErrNotFound) {
+		return protocol.Thread{}, fmt.Errorf("%w: the Captain is on this machine", store.ErrInvalidInput)
+	}
+	unlock := s.subagentPeerLocks.Lock(c.ThreadID)
+	defer unlock()
+	p := c.Params
+	if c.ShareWith != "" {
+		share, err := s.store.GetThread(ctx, c.ShareWith)
+		if err != nil {
+			return protocol.Thread{}, err
+		}
+		if share.CaptainID != c.Captain.CaptainID {
+			return protocol.Thread{}, store.ErrNotFound
+		}
+		if p.WorktreeMode == "checkout" {
+			useFolderOf(&p, share)
+		} else {
+			p.ProjectID = share.ProjectID
+		}
+	}
+	if c.ProjectName != "" && p.WorktreePath == "" && p.WorktreeMode != "scratch" {
+		id, err := s.projectOf(ctx, c.RepoIdentity)
+		if err != nil {
+			return protocol.Thread{}, err
+		}
+		if id == "" {
+			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s. Clone it there first.", c.ProjectName, c.Machine)
+		}
+		p.ProjectID = id
+	}
+	if p.WorktreeMode == "" && p.WorktreePath == "" {
+		p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
+	}
+	prompt := p.InitialPrompt
+	p.InitialPrompt = ""
+	ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: c.ThreadID, captain: c.Captain})
+	th, _, err := s.createCrewRow(ctx, "crew:"+c.ThreadID, p, prompt)
+	return th, err
+}
+
+func (s *Server) projectOf(ctx context.Context, repoIdentity string) (string, error) {
+	if repoIdentity == "" {
+		return "", nil
+	}
+	projects, err := s.store.ListProjects(ctx, false)
+	for _, p := range projects {
+		if p.RepoIdentity == repoIdentity {
+			return p.ID, nil
+		}
+	}
+	return "", err
+}
+
+// insertThread stores a new thread, with the ID and the Captain that the hub
+// gave it if it is crew of a Captain elsewhere.
+func (s *Server) insertThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	if c, ok := ctx.Value(newCrewContextKey{}).(newCrewThread); ok {
+		return s.store.CreateCrewThread(ctx, c.id, p, c.captain)
+	}
+	return s.store.CreateThread(ctx, p)
+}
+
+// notifyElsewhere keeps a crew thread's message to its Captain, or to the crew
+// thread that started it, until the hub collects it. It reports false when the
+// target isn't one of them.
+func (s *Server) notifyElsewhere(ctx context.Context, p protocol.ThreadNotifyParams) (protocol.ThreadNotifyResult, bool, error) {
+	var res protocol.ThreadNotifyResult
+	from := p.FromThreadID
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		from = s.agentSelf(ctx).ID
+	}
+	captain, err := s.store.CrewCaptain(ctx, from)
+	if err != nil || (p.ThreadID != captain.CaptainID && p.ThreadID != captain.ParentThreadID) {
+		return res, false, nil
+	}
+	p.FromThreadID = from
+	id, err := s.engine.ReportToCaptainElsewhere(ctx, "", from, p.ThreadID, orchestrator.CrewReportPayload{Message: &p})
+	res.Item = protocol.TurnItem{ID: id, ThreadID: p.ThreadID, Kind: protocol.TurnItemKindNotification, Title: "On its way to the Captain's machine", CreatedAt: time.Now().UTC()}
+	return res, true, err
+}
+
+// --- On the hub ---
+
+func (s *Server) crewCaptain(ctx context.Context, captain protocol.Thread, parentID string) store.CrewCaptain {
+	c := store.CrewCaptain{CaptainID: captain.ID, ParentThreadID: parentID, Title: captain.Title, Rules: s.engine.CrewRules(ctx, captain)}
+	if captain.CaptainMeta != nil {
+		c.Alias = captain.CaptainMeta.Alias
+	}
+	return c
+}
+
+// sendCrewRules brings the machine of a crew thread up to date about its
+// Captain, before a message goes there. Crew keep the older rules if it fails.
+func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
+	link, err := s.store.CrewLink(ctx, threadID)
+	if err != nil {
+		return
+	}
+	captain, err := s.store.GetThread(ctx, link.CaptainID)
+	if err != nil {
+		return
+	}
+	c := s.crewCaptain(ctx, captain, "")
+	if err := s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Captain: &c}, nil); err != nil {
+		log.Printf("crew thread %s: send the crew rules to %s: %v", threadID, hostID, err)
+	}
+}
+
+// joinCrewElsewhere makes a thread on another machine crew of a Captain here.
+func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string) error {
+	captain, err := s.store.GetThread(ctx, captainID)
+	if err != nil {
+		return err
+	}
+	if captain.Kind != protocol.ThreadKindCaptain {
+		return refuse(protocol.ErrCodeInvalidRequest, "thread %q isn't a Captain", captainID)
+	}
+	if host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
+		return err
+	} else if host.Kind == protocol.HostKindSandbox {
+		if err := s.noCaptainOn(ctx, hostID, captainID); err != nil {
+			return err
+		}
+	}
+	th, err := s.threadAnywhere(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	// A collection between the two would find crew that the hub doesn't know.
+	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
+	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
+	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s.proxyTypedRPC(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
+		return err
+	}
+	if err := s.store.SaveCrewLink(ctx, store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived}); err != nil {
+		return err
+	}
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, captainID, protocol.HintScopes{ThreadID: captainID})
+	return nil
+}
+
+// leaveCrewElsewhere undoes the link. Its machine is told now, or by the next
+// collection there.
+func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) error {
+	if err := s.store.LeaveCrewLink(ctx, link.ThreadID, link.CaptainID); err != nil {
+		return err
+	}
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, link.CaptainID, protocol.HintScopes{ThreadID: link.CaptainID})
+	if host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: link.HostID}); err == nil && host.Status == protocol.HostStatusOnline {
+		s.tellCrewToLeave(ctx, link.HostID, link)
+	}
+	return nil
+}
+
+func (s *Server) tellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
+	s.correctCrew(ctx, hostID, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}})
+}
+
+// correctCrew tells a machine whose crew a thread there is. It wakes no machine:
+// one that sleeps by now is told after a later collection.
+func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest) {
+	if cli, err := s.hosts.NoWakePeerClient(ctx, hostID); err == nil && cli != nil {
+		_ = cli.Call(ctx, methodCrewPeer, req, nil)
+	}
+}
+
+// releaseCrew lets go of all crew elsewhere of a Captain that is no more.
+func (s *Server) releaseCrew(ctx context.Context, captainID string) {
+	s.launches.dismissCrewOf(captainID)
+	for _, l := range s.crewNames(ctx, captainID) {
+		_ = s.leaveCrewElsewhere(ctx, l)
+	}
+}
+
+// watchCrew collects what crew on other machines have to tell and delivers it.
+// Reports wait on their machine until the hub has stored them, and on the hub
+// until the Captain has them, so neither a restart nor a lost connection loses
+// or repeats one.
+func (s *Server) watchCrew(ctx context.Context) {
+	defer s.serveWG.Done()
+	tick := time.NewTicker(crewCollectInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if links, err := s.store.AllCrewLinks(ctx); err == nil && len(links) > 0 {
+			online := map[string]bool{}
+			for _, h := range s.onlineRemoteHosts(ctx) {
+				online[h.ID] = true
+			}
+			var wg sync.WaitGroup
+			for _, l := range links {
+				if online[l.HostID] {
+					delete(online, l.HostID)
+					wg.Go(func() { s.collectCrew(ctx, l.HostID) })
+				}
+			}
+			wg.Wait()
+		}
+		s.deliverCrewReports(ctx)
+	}
+}
+
+func (s *Server) collectCrew(ctx context.Context, hostID string) {
+	unlock, ok := s.subagentPeerLocks.TryLock("crew:" + hostID)
+	if !ok {
+		return // A thread is joining there. The other machines don't wait for it.
+	}
+	defer unlock()
+	_, _, _ = s.collectCrewLocked(ctx, hostID) // The next one tries again.
+}
+
+// collectLastNews collects all that crew on a machine have to tell, because the
+// machine is about to be deleted. An error means that some of it is still there.
+func (s *Server) collectLastNews(ctx context.Context, hostID string) error {
+	links, err := s.crewLinksByThread(ctx, hostID)
+	if err != nil || len(links) == 0 {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for {
+		unlock, ok := s.subagentPeerLocks.TryLock("crew:" + hostID)
+		if ok {
+			defer unlock()
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("the machine is busy")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for stuck := 0; stuck < 3; {
+		found, settled, err := s.collectCrewLocked(ctx, hostID)
+		if err != nil || found == 0 {
+			return err
+		}
+		if settled > 0 {
+			stuck = 0
+		} else {
+			stuck++
+		}
+	}
+	return errors.New("it is unclear whose crew some of them are from")
+}
+
+// collectCrewLocked asks a machine once, without waking it. It returns how many
+// reports the machine had, and how many of those it needn't keep any longer.
+func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, settled int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	before, err := s.crewLinksByThread(ctx, hostID)
+	if err != nil {
+		return 0, 0, err
+	}
+	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cli == nil {
+		return 0, 0, hosts.ErrLocalHost
+	}
+	var res crewCollectResponse
+	if err := cli.Call(ctx, methodCrewCollect, crewCollectRequest{}, &res); err != nil {
+		return 0, 0, err
+	}
+	links, err := s.syncCrewLinks(ctx, hostID, res, before)
+	if err != nil || len(res.Reports) == 0 {
+		return 0, 0, err
+	}
+	// A machine speaks only for the crew that the hub has there, and only to
+	// those they work for. Those that leave may finish what they had to say.
+	mayReport := func(l store.CrewLink, known bool, target string) bool {
+		return known && target != "" && (target == l.CaptainID || target == l.ParentThreadID)
+	}
+	var allowed []store.CrewReport
+	var ids []string
+	for _, r := range res.Reports {
+		id := r.ID
+		was, had := before[r.ThreadID]
+		is, has := links[r.ThreadID]
+		if mayReport(was, had, r.TargetID) || mayReport(is, has, r.TargetID) {
+			// Machines can't answer for each other's reports either.
+			r.ID = hostID + "/" + id
+			allowed = append(allowed, r)
+		} else if slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool {
+			return t.ThreadID == r.ThreadID && (!has || is.CaptainID != t.CaptainID)
+		}) {
+			continue // The next collection settles whose crew it is.
+		}
+		ids = append(ids, id)
+	}
+	if err := s.store.ReceiveCrewReports(ctx, allowed); err != nil {
+		return len(res.Reports), 0, err
+	}
+	return len(res.Reports), len(ids), cli.Call(ctx, methodCrewCollect, crewCollectRequest{Confirm: ids}, nil)
+}
+
+func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {
+	links, err := s.store.AllCrewLinks(ctx)
+	out := map[string]store.CrewLink{}
+	for _, l := range links {
+		if l.HostID == hostID {
+			out[l.ThreadID] = l
+		}
+	}
+	return out, err
+}
+
+// syncCrewLinks brings the links of a machine in line with the threads that are
+// there, and returns them. The hub decides whose crew a thread is. before are
+// the links from before the machine was asked: what changed since then says
+// nothing about its answer.
+func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewCollectResponse, before map[string]store.CrewLink) (map[string]store.CrewLink, error) {
+	links, err := s.crewLinksByThread(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	captains := map[string]bool{}
+	for _, l := range links {
+		if !l.Leaving {
+			captains[l.CaptainID] = true
+		}
+	}
+	changed, there := map[string]bool{}, map[string]bool{}
+	for _, t := range res.Threads {
+		there[t.ThreadID] = true
+		l, known := links[t.ThreadID]
+		switch {
+		case s.launches.stoppedCrew(t.ThreadID):
+			s.dropStoppedCrew(t.ThreadID)
+		case known && l.Leaving, !known && !captains[t.CaptainID]:
+			s.tellCrewToLeave(ctx, hostID, t)
+		case known && l.CaptainID != t.CaptainID:
+			if captain, err := s.store.GetThread(ctx, l.CaptainID); err == nil {
+				s.correctCrew(ctx, hostID, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}})
+			}
+		case known:
+			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {
+				l.Title, l.Archived = t.Title, t.Archived
+				if err := s.store.DescribeCrewLink(ctx, l.ThreadID, l.Title, l.Archived); err != nil {
+					return nil, err
+				}
+				links[t.ThreadID], changed[l.CaptainID] = l, true
+			}
+		default:
+			// Crew there started more crew beside them. A machine can't claim a
+			// thread that is somewhere else, or a parent that isn't its own.
+			if owner := s.resolveThreadHost(ctx, t.ThreadID); owner != hostID {
+				continue
+			}
+			if parent, ok := links[t.ParentThreadID]; !ok || parent.Leaving || parent.CaptainID != t.CaptainID {
+				t.ParentThreadID = t.CaptainID
+			}
+			t.HostID = hostID
+			if err := s.store.AddCrewLink(ctx, t); err != nil {
+				return nil, err
+			}
+			links[t.ThreadID], changed[t.CaptainID] = t, true
+		}
+	}
+	for id, l := range links {
+		if len(res.Reports) > 0 {
+			break // Its last reports have to be stored first.
+		}
+		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
+			if err := s.store.DropCrewLink(ctx, l); err != nil {
+				return nil, err
+			}
+			delete(links, id)
+			changed[l.CaptainID] = true
+		}
+	}
+	for id := range changed {
+		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
+	}
+	return links, nil
+}
+
+func (s *Server) deliverCrewReports(ctx context.Context) {
+	reports, err := s.store.UndeliveredCrewReports(ctx)
+	if err != nil || len(reports) == 0 {
+		return
+	}
+	var order []string
+	byTarget := map[string][]store.CrewReport{}
+	for _, r := range reports {
+		if byTarget[r.TargetID] == nil {
+			order = append(order, r.TargetID)
+		}
+		byTarget[r.TargetID] = append(byTarget[r.TargetID], r)
+	}
+	for _, target := range order {
+		done := s.engine.DeliverCrewReports(ctx, target, byTarget[target])
+		if err := s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), done); err != nil {
+			log.Printf("crew reports to %s: %v", target, err)
+		}
+	}
+}

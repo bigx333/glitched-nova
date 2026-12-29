@@ -72,6 +72,11 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 		fail(err)
 	} else {
 		s.copyChatsFrom(ctx, cli, h.ID, skip, &p, fail)
+		if p.Copy == protocol.SandboxCopyCurrent {
+			if err := s.collectLastNews(ctx, h.ID); err != nil {
+				fail(fmt.Errorf("the last reports of its crew could not be collected: %v", err))
+			}
+		}
 	}
 	if p.Copy != protocol.SandboxCopyCurrent && s.checkSandboxGone(ctx, h) {
 		p.Copy, p.CopyError, p.UncopiedThreads, p.WorkingThreads = protocol.SandboxCopyGone, "", 0, 0
@@ -84,7 +89,7 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 	}
 	if kept, err := s.store.ListRemoteThreadReplicas(countCtx, h.ID); err == nil {
 		for _, th := range kept {
-			if !skip[th.ID] && th.Kind != protocol.ThreadKindSubagent {
+			if !skip[th.ID] && isChat(th) {
 				p.KeptThreads++
 			}
 		}
@@ -94,6 +99,12 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 		p.Copy, p.CopyError = protocol.SandboxCopyCurrent, ""
 	}
 	return p
+}
+
+// isChat reports whether the user knows th as a chat of its own. Subagents show
+// under their parent. Crew are of that kind too, but work on their own.
+func isChat(th protocol.Thread) bool {
+	return th.Kind != protocol.ThreadKindSubagent || th.CaptainID != ""
 }
 
 func (s *Server) sandboxIsAsleep(h protocol.Host) bool {
@@ -120,7 +131,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 			continue
 		}
 		todo = append(todo, th)
-		if th.Status == protocol.ThreadStatusWorking && th.Kind != protocol.ThreadKindSubagent {
+		if th.Status == protocol.ThreadStatusWorking && isChat(th) {
 			p.WorkingThreads++
 		}
 	}
@@ -235,6 +246,10 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	defer unlock()
 	// Once the provider has deleted it, the records must follow.
 	ctx = context.WithoutCancel(ctx)
+	// What its crew said since the user confirmed goes with it otherwise.
+	if err := s.collectLastNews(ctx, hostID); err != nil {
+		slog.Warn("collect the last reports from a sandbox", "sandbox", sandboxID, "err", err)
+	}
 	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := s.sandboxes.Delete(delCtx, h.Sandbox.ProviderID, sandboxID); err != nil && !isSandboxNotFound(err) {
@@ -344,14 +359,17 @@ func (s *Server) threadsOnHost(ctx context.Context, hostID string) []protocol.Th
 }
 
 // anyLeft reports whether a thread that keeps a sandbox in use stays when the
-// threads in leaving go.
+// threads in leaving go. Crew stay even when the thread that started them goes,
+// and archived crew may still have files there.
 func anyLeft(threads []protocol.Thread, leaving map[string]bool) bool {
 	for _, th := range threads {
-		if th.ID == "" || th.Archived || th.Kind == protocol.ThreadKindSubagent ||
-			leaving[th.ID] || leaving[th.CaptainID] || leaving[th.ParentThreadID] {
+		if th.ID == "" || leaving[th.ID] || leaving[th.CaptainID] {
 			continue
 		}
-		return true
+		// Crew can be of any kind.
+		if th.CaptainID != "" || (!th.Archived && th.Kind != protocol.ThreadKindSubagent && !leaving[th.ParentThreadID]) {
+			return true
+		}
 	}
 	return false
 }
@@ -385,7 +403,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		for _, id := range with {
 			leaving[id] = true
 		}
-		last = (isEphemeral || isCaptain) && !anyLeft(threads, leaving)
+		last = (isEphemeral || isCaptain) && !anyLeft(threads, leaving) && !s.otherCrewOn(ctx, hostID, p.ID, true)
 	}
 
 	remote := protocol.IDParams{ID: p.ID}
@@ -475,7 +493,7 @@ func (s *Server) confirmSubagentSandboxes(ctx context.Context, p protocol.Thread
 			continue
 		}
 		host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
-		if err != nil || !isEphemeralSandboxHost(host) || anyLeft(s.threadsOnHost(ctx, hostID), leaving[hostID]) {
+		if err != nil || !isEphemeralSandboxHost(host) || anyLeft(s.threadsOnHost(ctx, hostID), leaving[hostID]) || s.otherCrewOn(ctx, hostID, "", true) {
 			continue
 		}
 		ids := make([]string, 0, len(leaving[hostID]))

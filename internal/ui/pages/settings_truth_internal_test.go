@@ -159,6 +159,7 @@ func TestSandboxProviderSettingsStay(t *testing.T) {
 		return errNo
 	}}
 	st, pg, tt := newHookEnv(t, bk)
+	tt.Resize(1440, 1400) // the providers are far down the page
 	docker := defaultSandboxProviderMeta(protocol.SandboxProviderDocker)
 	boat := defaultSandboxProviderMeta(protocol.SandboxProviderBoat)
 	boat.Credentials = protocol.SandboxCredentialStatus{Configured: true, AuthMethod: "oauth", Org: "acme"}
@@ -177,5 +178,22 @@ func TestSandboxProviderSettingsStay(t *testing.T) {
 	}
 	if sandboxCredStatus(st, protocol.SandboxProviderBoat).Org != "acme" {
 		t.Fatal("the organization is gone")
+	}
+}
+
+// The limit on crew VMs starts at 20 and changes with a click.
+func TestCrewVMLimitIsSaved(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	openSettings(st, "devices")
+	frames(tt)
+	if !tt.HasText("Crew VM limit") || st.Preferences.EffectiveCrewVMLimit() != 20 {
+		t.Fatalf("limit %d, texts %q", st.Preferences.EffectiveCrewVMLimit(), tt.Texts())
+	}
+	if err := tt.Click("40"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.Preferences.CrewVMLimit != 40 {
+		t.Fatalf("limit = %d after a click on 40", st.Preferences.CrewVMLimit)
 	}
 }

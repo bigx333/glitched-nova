@@ -244,6 +244,19 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		return err == nil && terr == nil && got.ActiveRunID == "" && len(turns.Turns) > 0
 	}, "the first turn did not finish")
 
+	// A thread there that works for a Captain on the hub.
+	home := must[*protocol.Project](t, "ProjectCreate")(h.cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Mission control", RootPath: t.TempDir()}))
+	captain := must[*protocol.Thread](t, "CaptainCreate")(h.cli.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: home.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"}))
+	painter := must[*protocol.Thread](t, "ThreadCreate")(h.cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID: h.hostID, ProjectID: project.ID, WorktreeMode: "worktree", Title: "Painter", ProviderID: "mock", ModelID: "mock-sonnet",
+	}))
+	must[*protocol.OKResult](t, "CaptainCrewAdd")(h.cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: painter.ID}))
+	checks["crew"] = has(func(ctx context.Context, at place) (*protocol.ThreadListResult, error) {
+		return at.cli.CaptainCrewList(ctx, captain.ID)
+	}, func(r *protocol.ThreadListResult) bool {
+		return slices.ContainsFunc(r.Threads, func(x protocol.Thread) bool { return x.ID == painter.ID && x.Title == "Painter" })
+	})
+
 	// The app reads the hub's copy of a chat first.
 	messages := func(cacheOnly bool, found func(*protocol.MessageListResult) bool) check {
 		return has(func(ctx context.Context, at place) (*protocol.MessageListResult, error) {
