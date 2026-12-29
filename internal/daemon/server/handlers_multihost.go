@@ -2930,6 +2930,7 @@ func (s *Server) isRemoteHost(hostID string) bool {
 	return s.hosts != nil && !s.hosts.IsLocalHost(hostID)
 }
 
+// onlineRemoteHosts returns the hosts to ask for the request of ctx.
 func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	if s.hosts == nil {
 		return nil
@@ -2945,7 +2946,7 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 		}
 		out = append(out, h)
 	}
-	return out
+	return s.notAskedYet(ctx, out)
 }
 
 func (s *Server) rememberRemoteThread(threadID, hostID string) {
@@ -3137,10 +3138,7 @@ func (s *Server) resolveDriveVolumeHost(ctx context.Context, volumeID string) st
 			return ""
 		}
 	}
-	s.remoteIndexMu.RLock()
-	cached := s.remoteDriveVolumes[volumeID]
-	s.remoteIndexMu.RUnlock()
-	if cached != "" {
+	if cached := s.knownRoute(ctx, s.remoteDriveVolumes, volumeID); cached != "" {
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
@@ -3169,10 +3167,7 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 		}
 		return ""
 	}
-	s.remoteIndexMu.RLock()
-	cached := s.remoteThreads[threadID]
-	s.remoteIndexMu.RUnlock()
-	if cached != "" {
+	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
 		return cached
 	}
 	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
@@ -3211,10 +3206,7 @@ func (s *Server) resolveProjectHost(ctx context.Context, projectID string) strin
 	if _, err := s.store.GetProject(ctx, projectID); err == nil {
 		return ""
 	}
-	s.remoteIndexMu.RLock()
-	cached := s.remoteProjects[projectID]
-	s.remoteIndexMu.RUnlock()
-	if cached != "" {
+	if cached := s.knownRoute(ctx, s.remoteProjects, projectID); cached != "" {
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
@@ -3242,10 +3234,7 @@ func (s *Server) resolveTerminalHost(ctx context.Context, terminalID string) str
 			}
 		}
 	}
-	s.remoteIndexMu.RLock()
-	cached := s.remoteTerms[terminalID]
-	s.remoteIndexMu.RUnlock()
-	if cached != "" {
+	if cached := s.knownRoute(ctx, s.remoteTerms, terminalID); cached != "" {
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
@@ -3297,10 +3286,7 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 	if _, err := s.store.GetRuntimeRequest(ctx, requestID); err == nil {
 		return ""
 	}
-	s.remoteIndexMu.RLock()
-	cached := s.remoteReqs[requestID]
-	s.remoteIndexMu.RUnlock()
-	if cached != "" {
+	if cached := s.knownRoute(ctx, s.remoteReqs, requestID); cached != "" {
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {

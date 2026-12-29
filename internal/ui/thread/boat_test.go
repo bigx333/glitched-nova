@@ -80,7 +80,7 @@ func TestBoatChatWakeStatusAndDraft(t *testing.T) {
 		t.Fatalf("sends %v, timeout %v", b.sentMessages, b.timeout)
 	}
 	tt.Frame()
-	if field, _ := tt.AccessNamed(placeholder); field.Value != "Keep this draft" || len(st.ActiveMessages["chat"]) != 0 {
+	if field, _ := tt.AccessNamed(placeholder); field.Value != "" || !tt.HasText("Keep this draft") || !tt.HasText("Send again") || len(st.ActiveMessages["chat"]) != 0 {
 		t.Fatalf("failed send lost the draft or left a phantom message: %q, %v", field.Value, st.ActiveMessages["chat"])
 	}
 	open.Set(false)
@@ -106,8 +106,8 @@ func TestBoatChatWakeStatusAndDraft(t *testing.T) {
 	if b.listMessagesCalls != 1 || len(b.branchCalls) != 1 {
 		t.Fatalf("wake did not hydrate history and branches: %d and %d", b.listMessagesCalls, len(b.branchCalls))
 	}
-	if field, _ := tt.AccessNamed(placeholder); field.Value != "Keep this draft" {
-		t.Fatalf("status changes lost the draft: %q", field.Value)
+	if !tt.HasText("Keep this draft") || !tt.HasText("Send again") {
+		t.Fatalf("status changes lost the failed message: %q", tt.Texts())
 	}
 
 	h.Status, h.Sandbox.SandboxState = protocol.HostStatusStopped, "stopped"

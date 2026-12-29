@@ -5,10 +5,11 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
+	"glitched-nova/internal/ui/state"
 )
 
-// mobileKeepState holds only non-secret navigation and composer draft fields
-// persisted across mobile OS background suspension via mygo.App.OnSaveState.
+// mobileKeepState holds only non-secret navigation, composer draft fields and
+// unsent messages persisted across mobile OS background suspension via mygo.App.OnSaveState.
 // Sensitive form fields (HubToken, HubPairingCode, EnvDrafts) and runtime UI
 // handles/maps are intentionally excluded.
 type mobileKeepState struct {
@@ -23,12 +24,13 @@ type mobileKeepState struct {
 	DraftPermission protocol.PermissionMode
 	DraftHostID     string
 	DraftProjectID  string
+	Unsent          map[string][]state.UnsentMessage // by thread
 }
 
 // encodeKeptMobileState returns what sh holds now, for OnSaveState, which
 // calls it on the main thread as the app goes to the background.
-func encodeKeptMobileState(sh *mobile.Shell) []byte {
-	if sh == nil {
+func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
+	if sh == nil || st == nil {
 		return nil
 	}
 	data, err := json.Marshal(mobileKeepState{
@@ -43,6 +45,7 @@ func encodeKeptMobileState(sh *mobile.Shell) []byte {
 		DraftPermission: sh.DraftPermission,
 		DraftHostID:     sh.DraftHostID,
 		DraftProjectID:  sh.DraftProjectID,
+		Unsent:          st.UnsentMessages,
 	})
 	if err != nil {
 		return nil
@@ -62,7 +65,7 @@ func decodeKeptMobileState(data []byte) *mobileKeepState {
 	return &saved
 }
 
-func applyKeptMobileState(sh *mobile.Shell, saved *mobileKeepState) {
+func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKeepState) {
 	if sh == nil || saved == nil {
 		return
 	}
@@ -81,5 +84,6 @@ func applyKeptMobileState(sh *mobile.Shell, saved *mobileKeepState) {
 	}
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
+	st.UnsentMessages = saved.Unsent
 	sh.Sync()
 }

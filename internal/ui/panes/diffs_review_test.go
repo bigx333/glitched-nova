@@ -28,6 +28,7 @@ type diffReviewMockBackend struct {
 	diffCalls    []protocol.GitDiffParams
 
 	sendErr   error
+	onSend    func()
 	commitSHA string
 	commitErr error
 	pushErr   error
@@ -41,8 +42,11 @@ type diffReviewMockBackend struct {
 func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	b.mu.Lock()
 	b.sentMessages = append(b.sentMessages, params)
-	sendErr := b.sendErr
+	sendErr, onSend := b.sendErr, b.onSend
 	b.mu.Unlock()
+	if onSend != nil {
+		onSend()
+	}
 	if sendErr != nil {
 		return protocol.MessageSendResult{}, sendErr
 	}
@@ -889,8 +893,161 @@ func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
 				t.Errorf("%s: said to be sent: %+v", button, toast)
 			}
 		}
+		if err := tt.Click("Send Review (1)"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, tt, "the second refusal", func() bool { return len(st.Toasts) > 1 && tt.HasText("Send Review (1)") })
+		bk.mu.Lock()
+		first, again := bk.sentMessages[len(bk.sentMessages)-2], bk.sentMessages[len(bk.sentMessages)-1]
+		bk.mu.Unlock()
+		if first.CommandID == "" || first.Text != again.Text || first.CommandID != again.CommandID {
+			t.Errorf("%s: sent as %+v, then again as %+v", button, first, again)
+		}
 		if err := tt.Click("Clear"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Comments that may have arrived are sent again as the message they were,
+// apart from newer ones. Cleared and written anew, they are a new message.
+func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
+	bk := &diffReviewMockBackend{sendErr: context.DeadlineExceeded}
+	st := state.NewAppState(bk)
+	tid := "thread-again"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
+	}, 1200, 760)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	comment := func(text, button string) {
+		t.Helper()
+		mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 3, End: 4})
+		tt.Frame()
+		click("Review comment")
+		tt.Type(text)
+		click(button)
+	}
+	// sent waits for the answers up to message n, each of which shows a toast.
+	answers := 0
+	sent := func(n int) []protocol.MessageSendParams {
+		t.Helper()
+		waitUntil(t, tt, "the sends", func() bool {
+			bk.mu.Lock()
+			defer bk.mu.Unlock()
+			return len(bk.sentMessages) == n && len(st.Toasts) == n-answers
+		})
+		st.Toasts, answers = nil, n
+		return bk.sentMessages
+	}
+	comment("First.", "Send")
+	first := sent(1)[0]
+	comment("Second.", "Queue")
+	click("Send Review (2)")
+	both := sent(3)[1:]
+	if both[0].CommandID != first.CommandID || both[0].Text != first.Text {
+		t.Errorf("sent again as %+v, first as %+v", both[0], first)
+	}
+	if strings.Contains(both[1].Text, "First.") || !strings.Contains(both[1].Text, "Second.") {
+		t.Errorf("the new comment went out as %q", both[1].Text)
+	}
+	click("Clear")
+	comment("First.", "Send")
+	if last := sent(4)[3]; last.Text != first.Text || last.CommandID == first.CommandID {
+		t.Errorf("a new comment went out as %+v, the cleared one as %+v", last, first)
+	}
+
+	// Another click while a message is out doesn't send beside it.
+	hold := func(err error) chan struct{} {
+		release := make(chan struct{})
+		bk.mu.Lock()
+		defer bk.mu.Unlock()
+		bk.sendErr, bk.onSend = err, func() { <-release }
+		return release
+	}
+	comment("Third.", "Queue")
+	answered := hold(nil)
+	click("Send Review (2)")
+	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
+	comment("Fourth.", "Queue")
+	click("Send Review (2)")
+	time.Sleep(100 * time.Millisecond) // for a send that must not come
+	tt.Frame()
+	bk.mu.Lock()
+	out := len(bk.sentMessages)
+	bk.mu.Unlock()
+	if out != 5 || !tt.HasText("Send Review (2)") {
+		t.Errorf("%d messages were sent before the first was answered; texts=%q", out-4, tt.Texts())
+	}
+	close(answered)
+	if last := sent(6); !strings.Contains(last[4].Text, "First.") || !strings.Contains(last[5].Text, "Third.") || !strings.Contains(last[5].Text, "Fourth.") {
+		t.Errorf("sent %+v", last[4:])
+	}
+
+	// The user changes hubs while the first of two messages is out.
+	bk.mu.Lock()
+	bk.sendErr, bk.onSend = context.DeadlineExceeded, nil
+	bk.mu.Unlock()
+	comment("Fifth.", "Send")
+	sent(7)
+	comment("Sixth.", "Queue")
+	switched := hold(context.DeadlineExceeded)
+	click("Send Review (2)")
+	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
+	st.ResetForHubSwitch()
+	close(switched)
+	waitUntil(t, tt, "the first message back", func() bool { return tt.HasText("Send Review (2)") })
+	bk.mu.Lock()
+	defer bk.mu.Unlock()
+	if len(bk.sentMessages) != 8 {
+		t.Errorf("sent %+v after the hub changed", bk.sentMessages[8:])
+	}
+}
+
+func TestNestedChatKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
+	bk := &diffReviewMockBackend{sendErr: context.DeadlineExceeded}
+	st := state.NewAppState(bk)
+	st.UpsertThread(protocol.Thread{ID: "side-1", Title: "Explore", Kind: protocol.ThreadKindSideThread, ParentThreadID: "main", Status: protocol.ThreadStatusIdle})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "main", state.PaneTab{ID: "tab-side", Kind: state.PaneSideThread, Title: "Explore", ResourceID: "side-1"}, "side", true)
+	}, 420, 700)
+	tt.Frame()
+	if err := tt.Click("Message Explore..."); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("look at the parser")
+	tt.Key(0, ui.KeyEnter)
+	waitUntil(t, tt, "the unsent message", func() bool { return tt.HasText("Send again") })
+	tt.Key(0, ui.KeyEnter)
+	bk.mu.Lock()
+	bk.sendErr = nil
+	bk.mu.Unlock()
+	if err := tt.Click("Send again"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "the second send", func() bool {
+		bk.mu.Lock()
+		defer bk.mu.Unlock()
+		return len(bk.sentMessages) == 2
+	})
+	if first, again := bk.sentMessages[0], bk.sentMessages[1]; again.Text != "look at the parser" || again.CommandID == "" || again.CommandID != first.CommandID {
+		t.Errorf("sent %+v, then %+v", first, again)
+	}
+	if tt.HasText("Send again") {
+		t.Error("the message still waits")
 	}
 }

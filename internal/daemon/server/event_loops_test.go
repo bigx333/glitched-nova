@@ -13,6 +13,28 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// connectedHubs starts n hubs. The first hub of each pair has the second as a
+// host, at the address that wsURL gives.
+func connectedHubs(t *testing.T, ctx context.Context, n int, follows [][2]int, wsURL func(*server.Server) string) []*server.Server {
+	t.Helper()
+	hubs := make([]*server.Server, n)
+	for i := range hubs {
+		hubs[i] = startTestServer(t)
+	}
+	for _, f := range follows {
+		host := hubs[f[1]]
+		cli := newConnectedClient(t, hubs[f[0]], hubs[f[0]].Tokens().Full, protocol.ScopeFull)
+		h, err := cli.HostAdd(ctx, protocol.HostAddParams{ID: host.HostID(), Name: host.HostID(), Transport: protocol.HostTransportDirect, HTTPURL: host.URL(), WSURL: wsURL(host), Token: host.Tokens().Full})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cli.HostConnect(ctx, h.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return hubs
+}
+
 // However hubs are connected, a change on any of them reaches the clients of
 // each hub that follows it, directly or through others, exactly once.
 func TestEventsReachClientsOnce(t *testing.T) {
@@ -31,25 +53,13 @@ func TestEventsReachClientsOnce(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 			defer cancel()
-			hubs := make([]*server.Server, tc.hubs)
-			for i := range hubs {
-				hubs[i] = startTestServer(t)
-			}
+			hubs := connectedHubs(t, ctx, tc.hubs, tc.follows, (*server.Server).WSURL)
 			follows := make([]map[int]bool, tc.hubs)
 			for i := range follows {
 				follows[i] = map[int]bool{i: true}
 			}
 			for _, f := range tc.follows {
 				follows[f[0]][f[1]] = true
-				host := hubs[f[1]]
-				cli := newConnectedClient(t, hubs[f[0]], hubs[f[0]].Tokens().Full, protocol.ScopeFull)
-				h, err := cli.HostAdd(ctx, protocol.HostAddParams{ID: host.HostID(), Name: host.HostID(), Transport: protocol.HostTransportDirect, HTTPURL: host.URL(), WSURL: host.WSURL(), Token: host.Tokens().Full})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := cli.HostConnect(ctx, h.ID); err != nil {
-					t.Fatal(err)
-				}
 			}
 			for range hubs {
 				for _, set := range follows {
