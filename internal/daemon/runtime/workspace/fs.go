@@ -34,6 +34,10 @@ const (
 	MaxMediaReadBytes int64 = 8 << 20
 )
 
+// ClonesDirName is the folder of the daemon data directory where project.clone
+// puts each repository, as {dataDir}/clones/<repo>, unless told otherwise.
+const ClonesDirName = "clones"
+
 var (
 	ErrPathEscape     = errors.New("workspace fs: path escapes workspace root")
 	ErrForbiddenPath  = errors.New("workspace fs: access to forbidden internal path is denied")
@@ -180,6 +184,12 @@ func isBlockedDataDir(dataDir, absPath string) bool {
 	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
 	// Allow paths strictly inside a specific scratch workspace: {dataDir}/scratch/<slug>/...
 	if len(parts) >= 2 && parts[0] == "scratch" &&
+		parts[1] != "" && parts[1] != "." && parts[1] != ".." {
+		return false
+	}
+	// Allow paths strictly inside a specific cloned project: {dataDir}/clones/<repo>/...,
+	// a project's own checkout. The folder of clones itself stays blocked.
+	if len(parts) >= 2 && parts[0] == ClonesDirName &&
 		parts[1] != "" && parts[1] != "." && parts[1] != ".." {
 		return false
 	}
