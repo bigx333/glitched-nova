@@ -1134,6 +1134,13 @@ func (c *lruCache[V]) put(key string, val V) (evictedKey string, evicted bool) {
 	return evictedKey, evicted
 }
 
+func (c *lruCache[V]) remove(key string) {
+	if el, ok := c.items[key]; ok {
+		c.order.Remove(el)
+		delete(c.items, key)
+	}
+}
+
 func (c *lruCache[V]) evictOldest() (string, V, bool) {
 	back := c.order.Back()
 	if back == nil {

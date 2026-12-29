@@ -152,7 +152,6 @@ func metadata(a protocol.ThreadArtifact) string {
 
 func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func()) {
 	kind := map[protocol.ArtifactKind]string{protocol.ArtifactScreenshot: "Screenshot", protocol.ArtifactRecording: "Recording", protocol.ArtifactFile: "File"}[a.Kind]
-	preview := ui.NewSignal[ui.ImageSource](nil)
 	loading := ui.NewSignal(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	ui.OnCleanup(cancel)
@@ -160,13 +159,7 @@ func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func(
 		theme.ListRow(key+"-open", theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
 			Style(s.Width(0), s.Grow(1), s.MinWidth(0)).
 			Label("Open " + a.FileName).Tooltip(a.FileName).Disabled(loading).
-			OnClick(func() {
-				if preview.Peek() != nil {
-					preview.Set(nil)
-					return
-				}
-				open(ctx, st, a, preview, loading)
-			}).Children(func() {
+			OnClick(func() { open(ctx, st, a, loading) }).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
 				theme.BodyStrong.Apply(ui.Text(a.FileName)).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(s.Palette.Text))
 				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
@@ -178,42 +171,5 @@ func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func(
 		if remove != nil {
 			theme.Button(key+"-delete", theme.ButtonSpec{Size: theme.SizeCompact, Variant: theme.ButtonDanger, Icon: "trash", Tooltip: "Delete " + a.FileName}).OnClick(remove)
 		}
-	})
-	ui.Show(func() bool { return preview.Get() != nil }, func() {
-		image := func() ui.Element {
-			return ui.Image(preview.Get).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(theme.SidebarDefaultWidth), s.Radius(theme.CardRadius)).Label("Preview " + a.FileName)
-		}
-		if st.VisualRuntime == nil {
-			image()
-			return
-		}
-		ui.ButtonBase().Key(key+"-enlarge").Label("Enlarge "+a.FileName).Style(
-			s.Width(s.Fill),
-			s.Radius(theme.CardRadius),
-			s.Overflow(s.Clip),
-			s.BorderWidth(theme.HairlineWidth),
-			s.BorderColor(s.Palette.Border),
-			s.Hover(s.BorderColor(s.Palette.BorderStrong)),
-			s.Cursor(s.CursorZoomIn),
-		).OnClick(func() {
-			st.VisualRuntime.OpenImageLightbox("artifact-"+a.SHA256, preview.Peek(), a.FileName)
-		}).Children(func() {
-			image()
-			ui.Row().Style(
-				s.Position(s.Absolute),
-				s.Top(theme.Space8),
-				s.Right(theme.Space8),
-				s.Align(s.Center),
-				s.Gap(theme.Space4),
-				s.Padding(theme.Space4, theme.Space8),
-				s.Radius(theme.RowRadius),
-				s.Background(func() s.Color { return theme.Current().Popover }),
-				s.BorderWidth(theme.HairlineWidth),
-				s.BorderColor(func() s.Color { return theme.Current().Border }),
-			).Children(func() {
-				theme.Icon("arrow.up.left.and.arrow.down.right", theme.IconControl, s.Palette.Text)
-				theme.SmallStrong.Apply(ui.Text("Enlarge")).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
-			})
-		})
 	})
 }

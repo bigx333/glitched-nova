@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,7 @@ type Runtime struct {
 	lbHTMLToken string
 	lbHTMLURL   string
 	lbRev       *ui.Signal[uint64]
+	lbLoaded    []ImageItem // what OpenImages last opened; UI thread only
 }
 
 // NewRuntime constructs a Runtime with its protocol handler, WebView pool,
@@ -616,6 +618,26 @@ func (rt *Runtime) OpenImageLightbox(id string, img ui.ImageSource, title string
 	rt.Images.Put(id, 1, bmp)
 	w, h := bmp.Size()
 	rt.Lightbox.OpenImages([]ImageItem{{ID: id, Version: 1, Title: title, Width: w, Height: h}}, 0)
+}
+
+// OpenImages opens the fullscreen zoomable image lightbox at once on
+// items[index], loading each image as it shows. These are full-size images, so
+// only the last opened ones are kept.
+func (rt *Runtime) OpenImages(items []ImageItem, index int) {
+	if rt == nil || rt.Lightbox == nil || rt.Images == nil || len(items) == 0 {
+		return
+	}
+	rt.releaseLightboxHTML()
+	for _, old := range rt.lbLoaded {
+		if !slices.ContainsFunc(items, func(it ImageItem) bool { return it.ID == old.ID }) {
+			rt.Images.Forget(old)
+		}
+	}
+	for _, it := range items {
+		rt.Images.forgetFailed(it)
+	}
+	rt.lbLoaded = slices.Clone(items)
+	rt.Lightbox.OpenImages(items, index)
 }
 
 // OpenHTMLLightbox opens the fullscreen lightbox displaying an HTML visual in

@@ -171,7 +171,7 @@ func shownApart(a composerAttachment, cardImages map[string]bool) bool {
 
 // renderComposerAnnotations shows the composer's annotations as cards,
 // each removable with its screenshot and opening to its detail.
-func renderComposerAnnotations(cs *composerState, keyPrefix string, pFn func() theme.Palette) {
+func renderComposerAnnotations(st *state.AppState, cs *composerState, keyPrefix string, pFn func() theme.Palette) {
 	cardItems := func() []composerAttachment {
 		var out []composerAttachment
 		for _, a := range cs.Attachments.Get() {
@@ -195,8 +195,16 @@ func renderComposerAnnotations(cs *composerState, keyPrefix string, pFn func() t
 						}
 						return nil
 					}
+					openImage := func() {
+						for _, other := range cs.Attachments.Peek() {
+							if isCardImage(card, other.Filename) {
+								openComposerImage(st, cs, other.ID)
+								return
+							}
+						}
+					}
 					open := func() bool { return cs.OpenAnnotation.Get() == a.ID }
-					annotationCardView(keyPrefix+"-ann-"+a.ID, card, thumb, open, pFn,
+					annotationCardView(keyPrefix+"-ann-"+a.ID, card, thumb, openImage, open, pFn,
 						func() {
 							if cs.OpenAnnotation.Peek() == a.ID {
 								cs.OpenAnnotation.Set("")
@@ -235,8 +243,9 @@ func annotationWhere(card annotate.Card) string {
 
 // annotationCardView is a browser annotation as a card, in the composer
 // and on sent messages: its screenshot, comment and where it is, opening
-// to its page, URL and what it marks. onRemove nil shows no remove button.
-func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap, open func() bool, pFn func() theme.Palette, onToggle, onRemove func()) {
+// to its page, URL and what it marks. openImage opens the screenshot, and is
+// nil if the annotation has none. onRemove nil shows no remove button.
+func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap, openImage func(), open func() bool, pFn func() theme.Palette, onToggle, onRemove func()) {
 	tkFn := func() novaTokens { return novaStyle(pFn()) }
 	label := card.Label()
 	ui.Column().Key(key).
@@ -250,6 +259,22 @@ func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap,
 		).
 		Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.Padding(theme.Space4)).Children(func() {
+				picture := ui.Box()
+				if openImage != nil {
+					picture = ui.ButtonBase().Key(key + "-image").Label("Open screenshot of " + label).OnClick(openImage)
+				}
+				picture.
+					Style(s.Width(40), s.Height(40), s.NoShrink(true), s.Radius(theme.RowRadius), s.Overflow(s.Clip),
+						s.Background(func() s.Color { return pFn().Hover }), s.Align(s.Center), s.Justify(s.Center)).
+					Children(func() {
+						ui.Dynamic(func() {
+							if t := thumb(); t != nil {
+								ui.Image(t).Fit(ui.Cover).Style(s.Width(40), s.Height(40)).Label("Annotation screenshot")
+							} else {
+								theme.Icon("cursorarrow.rays", 16, ui.Untrack(pFn).TextMuted)
+							}
+						})
+					})
 				btn := ui.ButtonBase().Key(key+"-open").
 					Style(
 						s.Grow(1),
@@ -260,19 +285,7 @@ func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap,
 					Label("Open annotation " + label)
 				btn.OnClick(onToggle)
 				btn.Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						ui.Box().
-							Style(s.Width(40), s.Height(40), s.NoShrink(true), s.Radius(theme.RowRadius), s.Overflow(s.Clip),
-								s.Background(func() s.Color { return pFn().Hover }), s.Align(s.Center), s.Justify(s.Center)).
-							Children(func() {
-								ui.Dynamic(func() {
-									if t := thumb(); t != nil {
-										ui.Image(t).Fit(ui.Cover).Style(s.Width(40), s.Height(40)).Label("Annotation screenshot")
-									} else {
-										theme.Icon("cursorarrow.rays", 16, ui.Untrack(pFn).TextMuted)
-									}
-								})
-							})
+					ui.Row().Style(s.Height(40), s.Padding(0, theme.Space4), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(theme.Space2)).Children(func() {
 							theme.Label(theme.SmallStrong, label, ui.Untrack(pFn).Text).Style(s.SingleLine(true))
 							if where := annotationWhere(card); where != "" {

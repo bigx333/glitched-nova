@@ -1,0 +1,127 @@
+package panes
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync/atomic"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
+)
+
+// OpenAttachmentImages opens image attachments in the lightbox, at
+// atts[index]. readLocal says that their LocalPath is on this computer, and
+// not on a remote hub.
+func OpenAttachmentImages(st *state.AppState, atts []protocol.Attachment, index int, readLocal bool) {
+	backend := st.Backend
+	items := make([]visuals.ImageItem, len(atts))
+	for i, a := range atts {
+		tab := state.PaneTab{Kind: state.PaneAttachment, Title: a.Filename, ResourceID: a.ID, Path: a.LocalPath}
+		items[i] = visuals.ImageItem{
+			ID:    "attachment-" + a.ID,
+			Title: attachmentName(tab),
+			Load:  func() visuals.ImageLoader { return attachmentImageLoader(backend, tab, readLocal) },
+		}
+	}
+	st.VisualRuntime.OpenImages(items, index)
+}
+
+// openedFileImages numbers the files opened in the lightbox: a file can change
+// between two times it is opened, so each time reads it.
+var openedFileImages atomic.Uint64
+
+// OpenImageFile opens tab's workspace or drive file in the lightbox and
+// reports true if it is an image. It opens no pane tab.
+func OpenImageFile(st *state.AppState, threadID string, tab state.PaneTab) bool {
+	if st == nil || st.VisualRuntime == nil || !isImagePath(tab.Path) {
+		return false
+	}
+	st.VisualRuntime.OpenImages([]visuals.ImageItem{{
+		ID:    fmt.Sprintf("file-%d", openedFileImages.Add(1)),
+		Title: filepath.Base(tab.Path),
+		Load:  func() visuals.ImageLoader { return fileImageLoader(st, threadID, tab) },
+	}}, 0)
+	return true
+}
+
+func attachmentImageLoader(backend state.Backend, tab state.PaneTab, readLocal bool) visuals.ImageLoader {
+	return func(ctx context.Context) (visuals.LoadedImage, error) {
+		_, raw, err := loadAttachmentContent(ctx, backend, tab, readLocal)
+		if err != nil {
+			return visuals.LoadedImage{}, imageLoadError(err)
+		}
+		res := visuals.LoadedImage{Data: raw}
+		if readLocal && filepath.IsAbs(tab.Path) {
+			res.LocalPath = tab.Path
+		}
+		return res, nil
+	}
+}
+
+func fileImageLoader(st *state.AppState, threadID string, tab state.PaneTab) visuals.ImageLoader {
+	hostID, rootPath := resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
+	read := newPaneFileReader(st, threadID, tab, hostID, rootPath)
+	inWorkspace := tab.Kind == state.PaneFile
+	local := inWorkspace && !st.IsRemoteHost(hostID) && !st.IsRemoteHub()
+	machine := st.BoatHostStatus(hostID)
+	return func(ctx context.Context) (visuals.LoadedImage, error) {
+		var res visuals.LoadedImage
+		if inWorkspace && machine.DeferReads {
+			return res, errors.New(cmp.Or(machine.Detail, machine.Label))
+		}
+		file := read(ctx)
+		if file.err != nil {
+			return res, imageLoadError(file.err)
+		}
+		if local {
+			res.LocalPath = tab.Path
+			if !filepath.IsAbs(tab.Path) {
+				res.LocalPath = filepath.Join(file.root, filepath.FromSlash(tab.Path))
+			}
+		}
+		if file.fc.Truncated {
+			return res, errors.New(imageTooLarge)
+		}
+		res.Data = file.raw
+		if res.Data == nil {
+			res.Data, _ = base64.StdEncoding.DecodeString(file.fc.Base64)
+		}
+		if file.fc == (protocol.FileContent{}) {
+			return res, imageLoadError(state.ErrBackendUnavailable)
+		}
+		return res, nil
+	}
+}
+
+// OpenFileFromChat opens a workspace file that the chat names: an image in the
+// lightbox, and any other in a pane tab, at a 1-based line if not 0.
+func OpenFileFromChat(st *state.AppState, threadID, path string, line int) {
+	if parsed, ok := state.ParseFileLink(path); ok {
+		path = parsed
+	}
+	if !OpenImageFile(st, threadID, state.PaneTab{Kind: state.PaneFile, Path: path}) {
+		st.OpenWorkspaceFile(threadID, path, line)
+	}
+}
+
+const imageTooLarge = "The file is too large to show here."
+
+// imageLoadError says in the user's words why an image could not be read.
+func imageLoadError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return err
+	case errors.Is(err, protocol.ErrAttachmentTooLarge):
+		return errors.New(imageTooLarge)
+	case errors.Is(err, protocol.ErrAttachmentUnavailable):
+		return errors.New("The hub no longer has this file.")
+	case errors.Is(err, state.ErrBackendUnavailable):
+		return errors.New("Nova isn’t connected to the hub.")
+	}
+	return errors.New(fileErrText(err))
+}

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -827,13 +828,16 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 			)
 			canvas.Children(func() {
 				if !ok {
-					theme.Spinner(24, s.Palette.Accent)
+					ui.Column().Style(s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+						theme.Spinner(24, s.Palette.Accent)
+						theme.Small.Apply(ui.Text("Loading image…")).Style(
+							s.TextColor(func() s.Color { return theme.Current().TextSecondary }),
+						)
+					})
 					return
 				}
 				if !cached.Valid() {
-					theme.Small.Apply(ui.Text("Unable to load image")).Style(
-						s.TextColor(func() s.Color { return theme.Current().TextMuted }),
-					)
+					renderLightboxImageError(cache, item, cached)
 					return
 				}
 				label := item.Title
@@ -873,6 +877,40 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 					}
 				})
 			})
+		})
+	})
+}
+
+// renderLightboxImageError says why an image does not show.
+func renderLightboxImageError(cache *ImageCache, item ImageItem, cached CachedImage) {
+	ui.Column().Key("visual-lightbox-error").Style(
+		s.MaxWidth(440),
+		s.Padding(theme.Space16),
+		s.Align(s.Center),
+		s.Gap(theme.Space8),
+	).Children(func() {
+		theme.BodyStrong.Apply(ui.Text("Couldn’t load this image")).Style(
+			s.TextColor(func() s.Color { return theme.Current().Text }),
+		)
+		if cached.Err != "" {
+			theme.Small.Apply(ui.Text(cached.Err)).Style(
+				s.TextColor(func() s.Color { return theme.Current().TextSecondary }),
+				s.TextAlign(s.Center),
+			)
+		}
+		ui.Row().Style(s.Gap(theme.Space8), s.Padding(theme.Space4, 0, 0, 0)).Children(func() {
+			theme.Button("visual-lightbox-retry", theme.ButtonSpec{
+				Variant: theme.ButtonSecondary,
+				Icon:    "arrow.clockwise",
+				Label:   "Try again",
+			}).OnClick(func() { cache.Retry(item) })
+			if cached.LocalPath != "" {
+				theme.Button("visual-lightbox-reveal", theme.ButtonSpec{
+					Variant: theme.ButtonSecondary,
+					Icon:    "folder",
+					Label:   "Reveal in Finder",
+				}).OnClick(func() { mygo.Shell.ShowItemInFolder(cached.LocalPath) })
+			}
 		})
 	})
 }
