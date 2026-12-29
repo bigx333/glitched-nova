@@ -382,7 +382,13 @@ func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 		defer cancel()
 		// If it runs there after all, the next collection finds it.
 		_ = m.s.store.CrewLinkStarted(ctx, threadID)
-		if host, err := m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
+		host, err := m.s.store.GetHost(ctx, hostID)
+		if err != nil || host.Sandbox == nil {
+			return
+		}
+		// The user may be deleting it, and it must not be listed again after that.
+		defer m.s.sandboxDeleteLocks.Lock(host.Sandbox.SandboxID)()
+		if host, err = m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
 			m.s.noteDeleteFailed(ctx, host, errSetupInterrupted)
 		}
 	})

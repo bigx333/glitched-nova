@@ -150,9 +150,13 @@ func TestSandboxIsClosedDuringItsSetup(t *testing.T) {
 			// A provider may take other names for the sandbox than its ID.
 			f.adapter.mu.Lock()
 			f.adapter.sandboxes["its-name"] = f.adapter.sandboxes["sbx-1"]
+			f.adapter.sandboxes["docker-id"] = f.adapter.sandboxes["sbx-1"]
 			f.adapter.mu.Unlock()
+			if _, err := f.hub.Store().UpsertSandbox(t.Context(), protocol.SandboxInstance{ID: "docker-id", ProviderID: protocol.SandboxProviderDocker, Name: "other", State: "running"}); err != nil {
+				t.Fatal(err)
+			}
 			execs := f.adapter.execCalls.Load()
-			for name, why := range map[string]string{"its-name": gateSettingUp, "no-such-name": "not found"} {
+			for name, why := range map[string]string{"its-name": gateSettingUp, "docker-id": gateSettingUp, "no-such-name": "not found"} {
 				err := cli.Call(t.Context(), protocol.MethodSandboxExec, protocol.SandboxExecParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: name, Command: "make"}, nil)
 				if err == nil || !strings.Contains(err.Error(), why) {
 					t.Errorf("command on %s: %v, want %q", name, err, why)
