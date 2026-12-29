@@ -513,10 +513,10 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		defer db.Close()
 		return db.Query(ctx, query)
 	}
-	must[sqlite.Rows](t, "keep an issue")(sql(ctx, `INSERT INTO issue_outbox (id, thread_id, call_json) VALUES ('late', '', '{"method":"issue.create","params":{"title":"Late idea"}}') RETURNING id`))
+	must[sqlite.Rows](t, "keep an issue")(sql(ctx, `INSERT INTO issue_outbox (id, thread_id, call_json) VALUES ('8c3f0f2e-52a5-4c39-9d0c-0d6a3f1f7b11', '', '{"method":"issue.create","params":{"title":"Late idea"},"changeId":"8c3f0f2e-52a5-4c39-9d0c-0d6a3f1f7b11"}') RETURNING id`))
 	checks["waiting issue changes"] = func(ctx context.Context, at place) error {
 		if at.cli == vm {
-			rows, err := sql(ctx, `SELECT 1 FROM issue_outbox WHERE id = 'late'`)
+			rows, err := sql(ctx, `SELECT 1 FROM issue_outbox WHERE call_json LIKE '%Late idea%'`)
 			if err == nil && len(rows.Values) == 0 {
 				err = errMissing
 			}

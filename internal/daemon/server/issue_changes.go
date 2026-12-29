@@ -138,12 +138,13 @@ func (s *Server) sendKeptIssueChanges(ctx context.Context) error {
 		cancel()
 		var refused *protocol.RPCError
 		if errors.Is(err, errHubSilent) || (errors.As(err, &refused) && refused.Code == protocol.ErrCodeUnavailable) {
+			s.answerIssueWaiter(c.ID, issueAnswer{err: errHubSilent}) // Nobody waits for a second try.
 			return err
 		}
 		waited := s.answerIssueWaiter(c.ID, issueAnswer{res, err})
 		if !waited && err != nil {
-			if errors.Is(err, errNotManaged) || refused.Code == protocol.ErrCodeUnsupported {
-				return err // This hub can't take it, but its own or a newer one can.
+			if errors.Is(err, errNotManaged) {
+				return err // It is for the hub that made this machine.
 			}
 			s.tellIssueRefusal(ctx, *c, refused)
 		}
@@ -185,7 +186,7 @@ func (s *Server) answerIssueChange(ctx context.Context, hostID string, call hubI
 	made, lookErr := store.NewEventSink(s.store).GetReceipt(ctx, receipt)
 	switch {
 	case made != nil:
-		return protocol.OKResult{OK: true}, nil // Nobody waits for the result of a second try.
+		return protocol.OKResult{OK: true}, nil // The first try had the result.
 	case lookErr != nil || s.shutting.Load() || errors.Is(err, store.ErrClosed):
 		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "the hub is stopping", true)
 	}
