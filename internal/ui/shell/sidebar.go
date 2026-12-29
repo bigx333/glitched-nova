@@ -2797,7 +2797,7 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
 			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(style.SingleLine(true), style.Shrink(0))
 		} else {
-			theme.Spinner(11, activityTintWorking)
+			theme.Activity(14, true)
 		}
 	case th.UnreadCount > 0:
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))

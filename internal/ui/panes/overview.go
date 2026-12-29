@@ -596,8 +596,8 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 							if ch.Kind == protocol.ThreadKindSideThread {
 								icon = "bubble.left.and.bubble.right"
 							}
-							if isCrewActive(ch) {
-								theme.Spinner(theme.IconControl, style.Palette.Accent)
+							if state.CrewWorking(ch) {
+								theme.Activity(theme.IconControl, true)
 							} else {
 								theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
 							}
@@ -676,10 +676,6 @@ func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []prot
 // the machine it runs on gives way instead.
 const crewTitleMin float32 = 64
 
-func isCrewActive(t protocol.Thread) bool {
-	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting
-}
-
 func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
 	ui.Dynamic(func() {
 		_ = st.Track(state.DomainThreads)
@@ -746,7 +742,7 @@ func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *
 					})
 					row.Children(func() {
 						if state.CrewWorking(mb) {
-							theme.Spinner(theme.IconControl, style.Palette.Accent)
+							theme.Activity(theme.IconControl, true)
 						} else {
 							theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)
 						}
