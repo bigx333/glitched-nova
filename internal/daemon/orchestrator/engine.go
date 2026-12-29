@@ -5196,28 +5196,16 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
 
-	if as == nil {
+	resend := func() error {
 		if e.isAnswerSteer(p.SteerID) {
 			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
 			return nil
 		}
-		// Session already exited before steer ran; dispatch as a fresh turn.
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
-
-	as.mu.Lock()
-	sess := as.session
-	ctrl := as.ctrl
-	closed := as.closed
-	runID := as.activeRunID
-	as.mu.Unlock()
-
-	if closed || sess == nil {
-		if e.isAnswerSteer(p.SteerID) {
-			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
-			return nil
-		}
-		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
+	if as == nil {
+		// Session already exited before steer ran; dispatch as a fresh turn.
+		return resend()
 	}
 
 	if v, ok := e.answerSteers.Load(p.SteerID); ok && e.stoppedSince(v.(answerSteer)) {
@@ -5226,23 +5214,40 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	}
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
-	if ctrl != nil {
-		ctrl.RecordSteer(p.SteerID, p.Text, turnAtts)
-	}
-	if p.Notification {
-		as.mu.Lock()
-		if as.ledgerNotifications == nil {
-			as.ledgerNotifications = make(map[string]bool)
-		}
-		as.ledgerNotifications[p.SteerID] = true
-		as.mu.Unlock()
-	}
-	e.armSteer(as, p.SteerID, p.Notification)
 	// The ledger and the fallbacks keep p.Text; redelivery adds the context again.
 	steerText := p.Text
 	if !p.Notification {
 		steerText = e.appendLinkedThreadContext(ctx, p.ThreadID, p.Text)
 	}
+	if !e.isAnswerSteer(p.SteerID) {
+		unlock := e.threadLocks.Lock(p.ThreadID) // Has a stop that is under way finish.
+		stopped := e.threadStopEpoch(p.ThreadID) != p.StopEpoch
+		unlock()
+		if stopped { // The session would take it for a new turn.
+			return resend()
+		}
+	}
+
+	as.mu.Lock()
+	sess := as.session
+	ctrl := as.ctrl
+	runID := as.activeRunID
+	if as.closed || sess == nil {
+		as.mu.Unlock()
+		return resend()
+	}
+	// In the lock, so that the session's end finds it in the ledger.
+	if ctrl != nil {
+		ctrl.RecordSteer(p.SteerID, p.Text, turnAtts)
+	}
+	if p.Notification {
+		if as.ledgerNotifications == nil {
+			as.ledgerNotifications = make(map[string]bool)
+		}
+		as.ledgerNotifications[p.SteerID] = true
+	}
+	as.mu.Unlock()
+	e.armSteer(as, p.SteerID, p.Notification)
 	if err := sess.Steer(ctx, p.SteerID, steerText, turnAtts); err != nil {
 		if e.isAnswerSteer(p.SteerID) {
 			// Refused, as when the turn just ended. It is owed again before a
@@ -5350,10 +5355,18 @@ func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 // another user message.
 //
 // After a stop, which stopEpoch from before it tells, the steer waits in the
-// queue instead: it must not start the thread again.
+// queue instead: it must not start the thread again. Once a turn has begun
+// since, that may be over and have left the queue behind.
 func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string, stopEpoch uint64) error {
 	defer e.threadLocks.Lock(threadID)() // Has a stop that is under way finish.
-	if e.threadStopEpoch(threadID) != stopEpoch {
+	now := e.threadStopEpoch(threadID)
+	begun := false
+	if as := e.liveSession(threadID); as != nil {
+		as.mu.Lock()
+		begun = as.runStopEpoch == now
+		as.mu.Unlock()
+	}
+	if now != stopEpoch && !begun {
 		thread, err := e.store.GetThread(ctx, threadID)
 		if err != nil || thread.Archived || thread.ArchivedAt != nil {
 			return err

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -296,28 +297,41 @@ func TestCardAnswer_StopBeforeCollect(t *testing.T) {
 	}
 }
 
-// A steer from before a stop that finds no session waits for the user's next
-// message instead of starting the thread again.
+// A steer from before a stop waits for the user's next message instead of
+// starting the thread again, whether its session is still there or not.
 func TestSteerFromBeforeAStopWaits(t *testing.T) {
-	ctx := context.Background()
-	r := newCardRig(t, true)
-	r.start()
-	r.waitIdle()
-	steer := turnSteerEffectPayload{ThreadID: r.th.ID, SteerID: "steer_late", Text: "late steer", StopEpoch: r.eng.threadStopEpoch(r.th.ID)}
-	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID, Teardown: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.eng.runProviderTurnSteer(ctx, steer); err != nil {
-		t.Fatal(err)
-	}
-	if runs := runStatuses(r.st, r.th.ID); len(runs) != 1 {
-		t.Fatalf("the stopped thread went on by itself: runs are %v", runs)
-	}
-	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
-		t.Fatal(err)
-	}
-	if turns := r.waitTurns(3); !slices.Equal(turns[1:], []string{"go on", "late steer"}) {
-		t.Fatalf("turns after the stop = %q, want the message and then the steer", turns[1:])
+	for _, teardown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("teardown %v", teardown), func(t *testing.T) {
+			ctx := context.Background()
+			r := newCardRig(t, true)
+			r.start()
+			r.waitIdle()
+			steer := turnSteerEffectPayload{ThreadID: r.th.ID, SteerID: "steer_late", Text: "late steer", StopEpoch: r.eng.threadStopEpoch(r.th.ID)}
+			if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID, Teardown: teardown}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.eng.runProviderTurnSteer(ctx, steer); err != nil {
+				t.Fatal(err)
+			}
+			if _, steers := r.received(); len(steers) != 0 || len(runStatuses(r.st, r.th.ID)) != 1 {
+				t.Fatalf("the stopped thread went on by itself: steers %q, runs %v", steers, runStatuses(r.st, r.th.ID))
+			}
+			if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+				t.Fatal(err)
+			}
+			if turns := r.waitTurns(3); !slices.Equal(turns[1:], []string{"go on", "late steer"}) {
+				t.Fatalf("turns after the stop = %q, want the message and then the steer", turns[1:])
+			}
+			// One that comes only now isn't left in the queue.
+			r.waitIdle()
+			steer.SteerID, steer.Text = "steer_later", "later steer"
+			if err := r.eng.runProviderTurnSteer(ctx, steer); err != nil {
+				t.Fatal(err)
+			}
+			if turns := r.waitTurns(4); turns[3] != "later steer" {
+				t.Fatalf("turns after the stop = %q", turns[1:])
+			}
+		})
 	}
 }
 
