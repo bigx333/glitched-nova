@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -344,7 +345,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		if !isPeerNotFound(err) || !isSandbox {
 			return nil, err
 		}
-		res = protocol.OKResult{OK: true}
+		res = json.RawMessage(`{"ok":true}`)
 	}
 	return res, s.forgetThreadOf(ctx, hostID, p.ID)
 }
