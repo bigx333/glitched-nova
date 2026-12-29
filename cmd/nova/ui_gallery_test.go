@@ -151,7 +151,7 @@ func galleryScenes() []galleryScene {
 		{name: "captain-access", setup: func(g *gallery) {
 			g.st.OpenOrFocusThread("cap-release")
 			g.settle()
-			if err := g.tt.RightClick("Release Captain"); err != nil {
+			if err := g.tt.RightClick("@release"); err != nil {
 				g.t.Fatal(err)
 			}
 			g.settle()

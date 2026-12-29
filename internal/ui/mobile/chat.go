@@ -2853,13 +2853,7 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 			label = "Plan"
 		}
 		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
-			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color {
-				p := theme.Current()
-				if mode == protocol.PermissionFullAccess {
-					return p.Tone(theme.ToneDanger).Ink
-				}
-				return p.TextSecondary
-			}))
+			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
 		}).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.AccessSheetOpen = true
