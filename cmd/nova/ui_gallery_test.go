@@ -148,8 +148,7 @@ func galleryScenes() []galleryScene {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
 			g.st.OpenNewCaptainModal()
 		}},
-		// still: the menu closes when its row is built again.
-		{name: "captain-access", still: true, setup: func(g *gallery) {
+		{name: "captain-access", setup: func(g *gallery) {
 			g.st.OpenOrFocusThread("cap-release")
 			g.settle()
 			g.settle()
@@ -159,8 +158,6 @@ func galleryScenes() []galleryScene {
 			if err := g.tt.Hover("Access: Full access"); err != nil {
 				g.t.Fatal(err)
 			}
-			g.tt.Advance(250 * time.Millisecond)
-			g.tt.Frame()
 		}},
 		{name: "chat-diffs-pane", setup: openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")},
 		{name: "chat-files-pane", setup: openThreadWithPane(galleryChatThread, state.PaneFiles, "Files")},
