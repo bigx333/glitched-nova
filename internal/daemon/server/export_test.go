@@ -83,3 +83,5 @@ func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
 
 // TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
 var TakeOffSandbox = takeOffSandbox
+
+func (s *Server) RememberRemoteThread(threadID, hostID string) { s.rememberRemoteThread(threadID, hostID) }

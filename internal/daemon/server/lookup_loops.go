@@ -14,7 +14,7 @@ import (
 const maxSameLookups = 16
 
 // withRequestVia adds this hub to those that the request passed. The returned
-// function is called once the request is answered.
+// function is called when the request is done.
 func (s *Server) withRequestVia(ctx context.Context, req protocol.Request) (context.Context, func()) {
 	via, done := req.Via, func() {}
 	switch req.Method {
@@ -38,6 +38,18 @@ func (s *Server) withRequestVia(ctx context.Context, req protocol.Request) (cont
 		}
 	}
 	return client.WithVia(ctx, append(slices.Clone(via), s.hostID)), done
+}
+
+// knownRoute returns the host that has id, or that knows the way to it. Hubs
+// that search at the same time can each remember the other one, so a host that
+// the request passed is no way: the search then finds a better one.
+func (s *Server) knownRoute(ctx context.Context, routes map[string]string, id string) string {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	if hostID := routes[id]; !slices.Contains(client.Via(ctx), hostID) {
+		return hostID
+	}
+	return ""
 }
 
 // notAskedYet returns the hosts that the request didn't pass yet, and none if

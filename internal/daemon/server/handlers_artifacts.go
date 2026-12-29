@@ -45,14 +45,12 @@ func (s *Server) rememberRemoteArtifact(artifactID, hostID string) {
 	s.remoteIndexMu.Unlock()
 }
 
-func (s *Server) resolveArtifactHost(artifactID string) string {
+func (s *Server) resolveArtifactHost(ctx context.Context, artifactID string) string {
 	artifactID = strings.TrimSpace(artifactID)
 	if artifactID == "" {
 		return ""
 	}
-	s.remoteIndexMu.RLock()
-	hostID := s.remoteArtifacts[artifactID]
-	s.remoteIndexMu.RUnlock()
+	hostID := s.knownRoute(ctx, s.remoteArtifacts, artifactID)
 	if s.isRemoteHost(hostID) {
 		return hostID
 	}
@@ -127,7 +125,7 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveArtifactHost(p.ID); hostID != "" {
+		if hostID := s.resolveArtifactHost(ctx, p.ID); hostID != "" {
 			var remote protocol.ArtifactGetResult
 			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
 				return nil, err
@@ -207,7 +205,7 @@ func (s *Server) handleArtifactRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveArtifactHost(p.ID); hostID != "" {
+		if hostID := s.resolveArtifactHost(ctx, p.ID); hostID != "" {
 			var remote protocol.OKResult
 			if err := s.proxyTypedRPC(ctx, hostID, req.Method, p, &remote); err != nil {
 				return nil, err

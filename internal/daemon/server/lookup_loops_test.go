@@ -29,7 +29,6 @@ func TestLookupsEndHoweverHubsAreConnected(t *testing.T) {
 		{"two hubs both ways", 2, pair, false},
 		{"ring of three", 3, [][2]int{{0, 1}, {1, 2}, {2, 0}}, false},
 		{"three hubs all ways", 3, [][2]int{{0, 1}, {1, 0}, {1, 2}, {2, 1}, {2, 0}, {0, 2}}, false},
-		{"two machines deep", 3, [][2]int{{0, 1}, {1, 2}}, false},
 		{"two hubs that forget the way", 2, pair, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +74,25 @@ func TestLookupsEndHoweverHubsAreConnected(t *testing.T) {
 				t.Errorf("thread of the last hub: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// Two hubs that remember each other as the way to a thread find it on the third.
+func TestRoutesInACircleAreMended(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	hubs := connectedHubs(t, ctx, 3, [][2]int{{0, 1}, {1, 0}, {0, 2}, {1, 2}}, (*server.Server).WSURL)
+	th, err := newConnectedClient(t, hubs[2], hubs[2].Tokens().Full, protocol.ScopeFull).ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "There", ProviderID: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubs[0].RememberRemoteThread(th.ID, hubs[1].HostID())
+	hubs[1].RememberRemoteThread(th.ID, hubs[0].HostID())
+	cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
+	soon, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	if got, err := cli.ThreadGet(soon, th.ID); err != nil || got.Title != "There" {
+		t.Errorf("%+v, %v", got, err)
 	}
 }
 

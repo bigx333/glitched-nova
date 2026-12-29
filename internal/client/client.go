@@ -472,6 +472,7 @@ func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Str
 		ID:     id,
 		Method: method,
 		Params: rawParams,
+		Via:    Via(ctx),
 	}
 	if err := c.sendFrame(req); err != nil {
 		c.removePending(id)
