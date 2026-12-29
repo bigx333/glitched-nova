@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -26,6 +27,7 @@ import (
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/poolcli"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 var (
@@ -64,6 +66,12 @@ func main() {
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return runDaemon(nil, stdout, stderr)
+	}
+	if code, ok := sandboxgithub.Run(context.Background(), args[0], args[1:], sandboxgithub.IO{Stdin: stdin, Stdout: stdout, Stderr: stderr, Environ: os.Environ()}); ok {
+		if code != 0 {
+			return &cliExitError{code: code}
+		}
+		return nil
 	}
 	switch args[0] {
 	case "daemon":
@@ -242,7 +250,13 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	allowEphemeralFallback := !explicitListen && (df.port < 0 || df.port == defaultPort)
 	strictListenAddr := explicitListen || (df.port > 0 && df.port != defaultPort)
 
+	sandboxGitHub, err := setUpSandboxGitHub(paths.DataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "novad: GitHub access for this sandbox is off: %v\n", err)
+	}
+
 	srv, err := server.New(server.Config{
+		SandboxGitHub:          sandboxGitHub,
 		DataDir:                paths.DataDir,
 		ListenAddr:             listenAddr,
 		Version:                appVersion,
@@ -281,6 +295,30 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("shutdown daemon: %w", err)
 	}
 	return nil
+}
+
+// setUpSandboxGitHub gives git and gh the hub's GitHub login when a hub started
+// this daemon in a sandbox that it manages. It must run before anything that
+// inherits the environment.
+func setUpSandboxGitHub(dataDir string) (*sandboxgithub.Setup, error) {
+	if os.Getenv(sandboxgithub.EnvEnable) == "" {
+		return nil, nil
+	}
+	// A novad that someone starts inside the sandbox is not managed.
+	_ = os.Unsetenv(sandboxgithub.EnvEnable)
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	setup := &sandboxgithub.Setup{DataDir: dir, Novad: exe}
+	if err := setup.Install(); err != nil {
+		return nil, err
+	}
+	return setup, nil
 }
 
 type statusOutput struct {

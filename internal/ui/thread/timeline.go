@@ -765,6 +765,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderRateLimitBanner(st, threadID)
+						renderSandboxGitHubBanner(st, threadID)
 					})
 					renderTakeoverStack(st, threadID, cs.typing, func(ts *takeoverUIState) { cs.takeovers = ts })
 					renderMessageQueue(st, threadID)

@@ -2,245 +2,17 @@ package git
 
 import (
 	"context"
-	"encoding/base64"
-	"io/fs"
-	"net/http"
-	"net/http/cgi"
-	"net/http/httptest"
+	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
 )
-
-// runCredentialHelper invokes helper the way git runs a "!" helper.
-func runCredentialHelper(t *testing.T, helper, action, input, ghToken string) string {
-	t.Helper()
-	body := strings.TrimPrefix(helper, "!")
-	cmd := exec.Command("/bin/sh", "-c", body+` "$@"`, body, action)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=" + ghToken}
-	cmd.Stdin = strings.NewReader(input)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("credential helper %s: %v\n%s", action, err, out)
-	}
-	return string(out)
-}
-
-func TestGitHubCredentialHelperShell(t *testing.T) {
-	t.Parallel()
-	const want = "username=x-access-token\npassword=tok\n"
-	if got := runCredentialHelper(t, GitHubCredentialHelper, "get", "protocol=https\nhost=github.com\npath=o/r.git\n\n", "tok"); got != want {
-		t.Fatalf("get https github.com = %q, want %q", got, want)
-	}
-	for _, tc := range []struct{ name, action, input, token string }{
-		{"http", "get", "protocol=http\nhost=github.com\n\n", "tok"},
-		{"other host", "get", "protocol=https\nhost=evil.com\n\n", "tok"},
-		{"suffix host", "get", "protocol=https\nhost=github.com.evil.com\n\n", "tok"},
-		{"empty token", "get", "protocol=https\nhost=github.com\n\n", ""},
-		{"store", "store", "protocol=https\nhost=github.com\nusername=x\npassword=y\n\n", "tok"},
-		{"erase", "erase", "protocol=https\nhost=github.com\n\n", "tok"},
-	} {
-		if got := runCredentialHelper(t, GitHubCredentialHelper, tc.action, tc.input, tc.token); got != "" {
-			t.Errorf("%s: helper printed %q, want nothing", tc.name, got)
-		}
-	}
-}
-
-// isolatedGitEnv returns an env with no user or system git config plus extra.
-func isolatedGitEnv(t *testing.T, extra map[string]string) []string {
-	t.Helper()
-	home := t.TempDir()
-	empty := filepath.Join(home, "gitconfig")
-	if err := os.WriteFile(empty, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + home,
-		"GIT_CONFIG_GLOBAL=" + empty,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-	}
-	for k, v := range extra {
-		env = append(env, k+"="+v)
-	}
-	return env
-}
-
-func runGit(t *testing.T, env []string, dir string, stdin string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = env
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func identityEnv(extra map[string]string) map[string]string {
-	out := map[string]string{
-		"GIT_AUTHOR_NAME":     "octocat",
-		"GIT_AUTHOR_EMAIL":    "42+octocat@users.noreply.github.com",
-		"GIT_COMMITTER_NAME":  "octocat",
-		"GIT_COMMITTER_EMAIL": "42+octocat@users.noreply.github.com",
-	}
-	for k, v := range extra {
-		out[k] = v
-	}
-	return out
-}
-
-func TestSandboxGitHubConfigEnvRealGit(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	extra := identityEnv(SandboxGitHubConfigEnv())
-	extra["GH_TOKEN"] = "tok"
-	env := isolatedGitEnv(t, extra)
-
-	for in, want := range map[string]string{
-		"git@github.com:Ayvu-io/ayvu.git":       "https://github.com/Ayvu-io/ayvu.git",
-		"ssh://git@github.com/Ayvu-io/ayvu.git": "https://github.com/Ayvu-io/ayvu.git",
-		"git@internal.corp:app.git":             "git@internal.corp:app.git",
-	} {
-		if got := runGit(t, env, "", "", "ls-remote", "--get-url", in); got != want {
-			t.Errorf("ls-remote --get-url %s = %q, want %q", in, got, want)
-		}
-	}
-	if got := runGit(t, env, "", "", "config", "-z", "--get-all", "credential.https://github.com.helper"); got != "\x00"+GitHubCredentialHelper+"\x00" {
-		t.Errorf("credential.https://github.com.helper values = %q", got)
-	}
-	if got := runGit(t, env, "", "protocol=https\nhost=github.com\npath=o/r.git\n\n", "credential", "fill"); !strings.Contains(got, "username=x-access-token\npassword=tok") {
-		t.Errorf("git credential fill = %q, want x-access-token/tok", got)
-	}
-	// Existing credential helpers for non-GitHub hosts must stay intact.
-	otherHelperCfg := filepath.Join(t.TempDir(), "other-gitconfig")
-	if err := os.WriteFile(otherHelperCfg, []byte("[credential]\n\thelper = store\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	otherEnv := append([]string(nil), env...)
-	for i, kv := range otherEnv {
-		if strings.HasPrefix(kv, "GIT_CONFIG_GLOBAL=") {
-			otherEnv[i] = "GIT_CONFIG_GLOBAL=" + otherHelperCfg
-		}
-	}
-	if got := runGit(t, otherEnv, "", "", "config", "--get-urlmatch", "credential.helper", "https://gitlab.com/org/repo.git"); got != "store" {
-		t.Errorf("non-GitHub credential.helper = %q, want store", got)
-	}
-
-	repo := t.TempDir()
-	runGit(t, env, repo, "", "init", "-q")
-	runGit(t, env, repo, "", "commit", "-q", "--allow-empty", "-m", "sandbox commit")
-	want := "octocat <42+octocat@users.noreply.github.com>|octocat <42+octocat@users.noreply.github.com>"
-	if got := runGit(t, env, repo, "", "log", "-1", "--format=%an <%ae>|%cn <%ce>"); got != want {
-		t.Errorf("commit identity = %q, want %q", got, want)
-	}
-}
-
-// TestSandboxGitHubHelperCloneCommitPush drives clone, commit, and push
-// through git-http-backend behind Basic auth, with the credential helper
-// scoped to the test server, and checks no credential reaches the disk.
-func TestSandboxGitHubHelperCloneCommitPush(t *testing.T) {
-	t.Parallel()
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not installed")
-	}
-	execPath, err := exec.Command(gitPath, "--exec-path").Output()
-	if err != nil {
-		t.Skipf("git --exec-path: %v", err)
-	}
-	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
-	if _, err := os.Stat(backend); err != nil {
-		t.Skipf("git-http-backend unavailable: %v", err)
-	}
-
-	const token = "gho_e2e_sandbox_token"
-	setupEnv := isolatedGitEnv(t, identityEnv(nil))
-	root := t.TempDir()
-	seed := t.TempDir()
-	runGit(t, setupEnv, seed, "", "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("ayvu\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, setupEnv, seed, "", "add", ".")
-	runGit(t, setupEnv, seed, "", "commit", "-q", "-m", "init")
-	bare := filepath.Join(root, "ayvu.git")
-	runGit(t, setupEnv, "", "", "clone", "-q", "--bare", seed, bare)
-	runGit(t, setupEnv, bare, "", "config", "http.receivepack", "true")
-
-	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	var authed atomic.Int32
-	handler := &cgi.Handler{
-		Path: backend,
-		Env:  append([]string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}, setupEnv...),
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != wantAuth {
-			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		authed.Add(1)
-		handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	host := strings.TrimPrefix(srv.URL, "http://")
-
-	scoped := strings.Replace(GitHubCredentialHelper,
-		`test "$protocol" = https && test "$host" = github.com`,
-		`test "$protocol" = http && test "$host" = `+host, 1)
-	if scoped == GitHubCredentialHelper {
-		t.Fatal("could not scope credential helper to the test server")
-	}
-	cfg := SandboxGitHubConfigEnv()
-	cfg["GIT_CONFIG_KEY_0"] = "credential." + srv.URL + ".helper"
-	cfg["GIT_CONFIG_KEY_1"] = "credential." + srv.URL + ".helper"
-	cfg["GIT_CONFIG_VALUE_1"] = scoped
-	cfg["GH_TOKEN"] = token
-	env := isolatedGitEnv(t, identityEnv(cfg))
-
-	work := filepath.Join(t.TempDir(), "ayvu")
-	runGit(t, env, "", "", "clone", "-q", srv.URL+"/ayvu.git", work)
-	if err := os.WriteFile(filepath.Join(work, "CHANGE.md"), []byte("from sandbox\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, env, work, "", "add", ".")
-	runGit(t, env, work, "", "commit", "-q", "-m", "sandbox change")
-	runGit(t, env, work, "", "push", "-q", "origin", "HEAD:main")
-	runGit(t, env, work, "", "fetch", "-q", "origin")
-
-	if got := runGit(t, setupEnv, bare, "", "log", "-1", "--format=%s|%an <%ae>", "main"); got != "sandbox change|octocat <42+octocat@users.noreply.github.com>" {
-		t.Errorf("pushed head = %q", got)
-	}
-	if authed.Load() == 0 {
-		t.Error("git server never saw the x-access-token Basic auth")
-	}
-	for _, dir := range []string{work, strings.TrimPrefix(env[1], "HOME=")} {
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			if b, rerr := os.ReadFile(path); rerr == nil && strings.Contains(string(b), token) {
-				t.Errorf("credential written to disk in %s", path)
-			}
-			return nil
-		})
-	}
-	if b, err := os.ReadFile(filepath.Join(work, ".git", "config")); err != nil || strings.Contains(string(b), "credential") {
-		t.Errorf(".git/config holds credential settings (err=%v):\n%s", err, b)
-	}
-}
 
 func TestScrubSecrets(t *testing.T) {
 	t.Parallel()
@@ -316,7 +88,15 @@ func clearGitHubTokenEnv(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
 }
 
-func TestSandboxGitCredentials(t *testing.T) {
+func loginState(err error) protocol.GitHubAccessState {
+	var known *GitHubLoginError
+	if errors.As(err, &known) {
+		return known.State
+	}
+	return ""
+}
+
+func TestGitHubLogin(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	t.Setenv("GH_ENTERPRISE_TOKEN", "ent-must-not-reach-gh")
 	t.Setenv("GITHUB_ENTERPRISE_TOKEN", "ent-must-not-reach-gh-2")
@@ -324,37 +104,33 @@ func TestSandboxGitCredentials(t *testing.T) {
 
 	gh, calls := stubGH(t, "gho_tok", `{"login":"octocat","id":42,"email":null}`)
 	c := NewPullsClient(nil, WithGHBinary(gh))
-	got := c.SandboxGitCredentials(ctx)
-	want := identityEnv(SandboxGitHubConfigEnv())
-	want["GH_TOKEN"] = "gho_tok"
-	if len(got) != len(want) {
-		t.Fatalf("SandboxGitCredentials = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %q, want %q", k, got[k], v)
+	want := GitHubLogin{Token: "gho_tok", Account: "octocat", Name: "octocat", Email: "42+octocat@users.noreply.github.com"}
+	for range 2 {
+		if got, err := c.GitHubLogin(ctx); err != nil || got != want {
+			t.Fatalf("GitHubLogin = %v, %v", got, err)
 		}
 	}
-
-	got["GH_TOKEN"] = "mutated"
-	if again := c.SandboxGitCredentials(ctx); again["GH_TOKEN"] != "gho_tok" {
-		t.Errorf("cached map was mutated through a returned copy: %q", again["GH_TOKEN"])
+	// The token is asked for each time, the account of the same token once.
+	if n := ghCalls(calls); n != 3 {
+		t.Errorf("gh ran %d times over two lookups, want 3", n)
 	}
-	if n := ghCalls(calls); n != 2 {
-		t.Errorf("gh ran %d times over two lookups, want 2 (cached)", n)
+	for _, s := range []string{fmt.Sprint(want), fmt.Sprintf("%+v %#v", want, want), fmt.Sprintf("%v", &want)} {
+		if strings.Contains(s, "gho_tok") {
+			t.Errorf("formatting a login shows its token: %s", s)
+		}
 	}
 }
 
-func TestSandboxGitCredentialsPublicEmail(t *testing.T) {
+func TestGitHubLoginPublicEmail(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	gh, _ := stubGH(t, "gho_tok", `{"login":"octocat","id":42,"email":"octo@example.com"}`)
-	got := NewPullsClient(nil, WithGHBinary(gh)).SandboxGitCredentials(context.Background())
-	if got["GIT_AUTHOR_EMAIL"] != "octo@example.com" || got["GIT_COMMITTER_EMAIL"] != "octo@example.com" {
-		t.Errorf("public email not used: %v", got)
+	got, err := NewPullsClient(nil, WithGHBinary(gh)).GitHubLogin(context.Background())
+	if err != nil || got.Email != "octo@example.com" {
+		t.Errorf("public email not used: %v, %v", got.Email, err)
 	}
 }
 
-func TestSandboxGitCredentialsAPIFailureFallsBack(t *testing.T) {
+func TestGitHubLoginAPIFailureFallsBack(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	ctx := context.Background()
 	gh, _ := stubGH(t, "gho_tok", "")
@@ -365,52 +141,100 @@ func TestSandboxGitCredentialsAPIFailureFallsBack(t *testing.T) {
   *) exit 1 ;;
 esac
 `)
-	got := NewPullsClient(NewRunner(WithGitBinary(gitCfg)), WithGHBinary(gh)).SandboxGitCredentials(ctx)
-	if got["GH_TOKEN"] != "gho_tok" || got["GIT_AUTHOR_NAME"] != "Hub User" || got["GIT_COMMITTER_EMAIL"] != "hub@example.com" {
-		t.Errorf("git config identity fallback = %v", got)
+	got, err := NewPullsClient(NewRunner(WithGitBinary(gitCfg)), WithGHBinary(gh)).GitHubLogin(ctx)
+	if want := (GitHubLogin{Token: "gho_tok", Name: "Hub User", Email: "hub@example.com"}); err != nil || got != want {
+		t.Errorf("git config identity fallback = %+v, %v", got, err)
 	}
 
 	noGitCfg := stubScript(t, "git", "exit 1\n")
-	got = NewPullsClient(NewRunner(WithGitBinary(noGitCfg)), WithGHBinary(gh)).SandboxGitCredentials(ctx)
-	want := SandboxGitHubConfigEnv()
-	want["GH_TOKEN"] = "gho_tok"
-	if len(got) != len(want) {
-		t.Fatalf("without identity = %v, want GH_TOKEN + GIT_CONFIG_* only", got)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %q, want %q", k, got[k], v)
-		}
+	got, err = NewPullsClient(NewRunner(WithGitBinary(noGitCfg)), WithGHBinary(gh)).GitHubLogin(ctx)
+	if want := (GitHubLogin{Token: "gho_tok"}); err != nil || got != want {
+		t.Errorf("without identity = %+v, %v", got, err)
 	}
 }
 
-func TestSandboxGitCredentialsTokenFallbacks(t *testing.T) {
+func TestGitHubLoginTokenFallbacks(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	ctx := context.Background()
 	noGit := NewRunner(WithGitBinary(stubScript(t, "git", "exit 1\n")))
 
 	missing := filepath.Join(t.TempDir(), "no-gh")
-	if got := NewPullsClient(noGit, WithGHBinary(missing)).SandboxGitCredentials(ctx); got != nil {
-		t.Errorf("no token anywhere = %v, want nil", got)
+	if got, err := NewPullsClient(noGit, WithGHBinary(missing)).GitHubLogin(ctx); got.Token != "" || loginState(err) != protocol.GitHubAccessNoCLI {
+		t.Errorf("no gh and no token = %v, %v", got, err)
 	}
 
 	spaced, _ := stubGH(t, "gho bad", "")
 	t.Setenv("GITHUB_TOKEN", "env-github")
-	if got := NewPullsClient(noGit, WithGHBinary(spaced)).SandboxGitCredentials(ctx); got["GH_TOKEN"] != "env-github" {
-		t.Errorf("whitespace gh token must fall back to GITHUB_TOKEN, got %q", got["GH_TOKEN"])
+	if got, _ := NewPullsClient(noGit, WithGHBinary(spaced)).GitHubLogin(ctx); got.Token != "env-github" {
+		t.Errorf("whitespace gh token must fall back to GITHUB_TOKEN, got %q", got.Token)
 	}
 	t.Setenv("GH_TOKEN", "env-gh")
-	if got := NewPullsClient(noGit, WithGHBinary(missing)).SandboxGitCredentials(ctx); got["GH_TOKEN"] != "env-gh" {
-		t.Errorf("GH_TOKEN must win over GITHUB_TOKEN, got %q", got["GH_TOKEN"])
+	if got, _ := NewPullsClient(noGit, WithGHBinary(missing)).GitHubLogin(ctx); got.Token != "env-gh" {
+		t.Errorf("GH_TOKEN must win over GITHUB_TOKEN, got %q", got.Token)
 	}
+}
 
-	var nilClient *PullsClient
-	if got := nilClient.SandboxGitCredentials(ctx); got["GH_TOKEN"] != "env-gh" || got["GIT_CONFIG_COUNT"] != "4" {
-		t.Errorf("nil PullsClient = %v", got)
-	}
+func TestGitHubLoginSaysWhatIsWrong(t *testing.T) {
 	clearGitHubTokenEnv(t)
-	if got := nilClient.SandboxGitCredentials(ctx); got != nil {
-		t.Errorf("nil PullsClient without env token = %v, want nil", got)
+	noGit := NewRunner(WithGitBinary(stubScript(t, "git", "exit 1\n")))
+	for _, tc := range []struct {
+		name, script string
+		timeout      time.Duration
+		state        protocol.GitHubAccessState
+		fix          string
+	}{
+		{"signed out", "echo 'no oauth token found for github.com' >&2; exit 1\n", time.Minute, protocol.GitHubAccessSignedOut, "gh auth login"},
+		{"empty token", "exit 0\n", time.Minute, protocol.GitHubAccessSignedOut, "gh auth login"},
+		{"keychain waits", "exec sleep 30\n", 200 * time.Millisecond, protocol.GitHubAccessTimeout, "keychain"},
+		{"revoked", `[ "$1" = auth ] && echo gho_revoked && exit 0; echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1` + "\n", time.Minute, protocol.GitHubAccessRejected, "gh auth login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			got, err := NewPullsClient(noGit, WithGHBinary(stubScript(t, "gh", tc.script))).GitHubLogin(ctx)
+			var known *GitHubLoginError
+			if got.Token != "" || !errors.As(err, &known) || known.State != tc.state || known.Message == "" || !strings.Contains(known.Fix, tc.fix) {
+				t.Errorf("login = %v, err = %+v", got, err)
+			}
+			if err != nil && strings.Contains(err.Error(), "gho_") {
+				t.Errorf("the error shows the token: %v", err)
+			}
+		})
+	}
+}
+
+// An app started from the desktop has a PATH without gh.
+func TestGitHubLoginFindsGHOffPath(t *testing.T) {
+	clearGitHubTokenEnv(t)
+	brew := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in \"auth token\"*) case \"$PATH\" in *" + brew + "*) echo gho_brew; exit 0;; esac;; esac\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(brew, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noGit := NewRunner(WithGitBinary(stubScript(t, "git", "exit 1\n")))
+	t.Setenv("PATH", t.TempDir())
+	if _, err := NewPullsClient(noGit).GitHubLogin(context.Background()); loginState(err) != protocol.GitHubAccessNoCLI {
+		t.Fatalf("without a lookup err = %v", err)
+	}
+	c := NewPullsClient(noGit, WithToolLookup(
+		func(name string) (string, error) { return filepath.Join(brew, name), nil },
+		func() string { return os.Getenv("PATH") + ":" + brew },
+	))
+	if got, err := c.GitHubLogin(context.Background()); err != nil || got.Token != "gho_brew" {
+		t.Fatalf("GitHubLogin = %v, %v", got, err)
+	}
+}
+
+func TestGitHubLoginStampFollowsHostsFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GH_CONFIG_DIR", dir)
+	c := NewPullsClient(nil)
+	before := c.GitHubLoginStamp()
+	if err := os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte("github.com:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if after := c.GitHubLoginStamp(); after == before {
+		t.Errorf("stamp stayed %q after a login", after)
 	}
 }
 

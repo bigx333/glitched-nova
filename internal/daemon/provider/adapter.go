@@ -1071,6 +1071,7 @@ func commonBinDirs(home string) []string {
 			filepath.Join(home, ".claude", "local"),
 			filepath.Join(home, ".codex", "bin"),
 			filepath.Join(home, ".gemini", "antigravity", "bin"),
+			filepath.Join(home, ".nix-profile", "bin"),
 		)
 	}
 	dirs = append(dirs,
@@ -1082,6 +1083,11 @@ func commonBinDirs(home string) []string {
 		"/opt/homebrew/opt/node@20/bin",
 		"/usr/local/bin",
 		"/usr/local/sbin",
+		"/opt/local/bin",
+		"/home/linuxbrew/.linuxbrew/bin",
+		"/snap/bin",
+		"/nix/var/nix/profiles/default/bin",
+		"/run/current-system/sw/bin",
 	)
 	return dirs
 }
@@ -1208,6 +1214,14 @@ func resolveBinary(configured, defaultName string) (string, error) {
 	}
 	return "", fmt.Errorf("%w: %s not found in PATH", ErrNotAvailable, target)
 }
+
+// ResolveTool locates the command-line tool name, also in the usual install
+// directories and the login shell's PATH, which an app started from the desktop
+// does not inherit.
+func ResolveTool(name string) (string, error) { return resolveBinary("", name) }
+
+// ToolPATH is the process PATH with those directories after it.
+func ToolPATH() string { return enrichedPATH(os.Getenv("PATH"), "") }
 
 func commonBinaryPaths(name string) []string {
 	var paths []string
