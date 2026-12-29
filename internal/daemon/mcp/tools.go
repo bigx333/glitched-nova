@@ -1486,7 +1486,10 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		projectID = current.ProjectID
 	}
 	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)
-	modelID := firstNonEmptyStr(args.ModelSnake, args.ModelID, current.ModelID)
+	modelID := firstNonEmptyStr(args.ModelSnake, args.ModelID)
+	if modelID == "" && providerID == current.ProviderID {
+		modelID = current.ModelID
+	}
 	effort := protocol.ReasoningEffort(firstNonEmptyStr(args.Effort, string(current.Effort)))
 	if permMode == "" {
 		permMode = current.PermissionMode

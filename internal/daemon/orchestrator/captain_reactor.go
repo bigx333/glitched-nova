@@ -446,7 +446,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 ) (string, string, protocol.ReasoningEffort, protocol.ModelSpeed, protocol.PermissionMode, protocol.Thread) {
 	prefs, _ := e.store.GetPreferences(ctx)
 	providerID := firstNonEmpty(thread.ProviderID, prefs.DefaultProviderID, e.defaultProviderID())
-	modelID := firstNonEmpty(thread.ModelID, prefs.DefaultModelID, e.defaultModelID(ctx, providerID))
+	modelID := e.modelForThread(ctx, thread, prefs, providerID)
 	effort := thread.Effort
 	if effort == "" {
 		effort = prefs.DefaultEffort
