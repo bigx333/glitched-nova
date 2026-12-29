@@ -309,7 +309,12 @@ func TestDeleteCaptainDeletesItsCrewAndKeepsTheOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	crew := h.thread("Crew", 2, func(p *protocol.ThreadCreateParams) { p.HostID, p.CaptainID = "", captain.ID })
+	// Crew from before they had to run elsewhere.
+	crew, err := h.peer.Store().CreateThread(h.ctx, protocol.ThreadCreateParams{CaptainID: captain.ID, Title: "Crew", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.say(crew.ID, 0, 2)
 
 	h.wantRefused(h.delete(protocol.MethodThreadDelete, captain.ID), "blue-box")
 	if err := h.delete(protocol.MethodThreadDelete, captain.ID, "deleteSandbox"); err != nil {
