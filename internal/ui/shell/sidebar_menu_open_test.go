@@ -196,3 +196,40 @@ func TestSidebarFollowsAppearanceWithAMenuOpen(t *testing.T) {
 		t.Error("a Captain row keeps its old colors while a menu is open")
 	}
 }
+
+// A press on another row, which closes the menu and lets the rows catch up,
+// still does what it does without a menu.
+func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
+	for _, mode := range []state.SidebarMode{state.SidebarHybrid, state.SidebarModeActivity} {
+		for _, row := range []struct{ id, title, item string }{{"cap-1", "Release Captain", "Demote to Thread"}, {"th-2", "Approve database migration", "Move to Project"}} {
+			for button, what := range []string{"click", "right-click"} {
+				t.Run(string(mode)+" "+row.id+" "+what, func(t *testing.T) {
+					st := seedTestState()
+					st.Sidebar.Mode = mode
+					tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); shell.RootView(st, shell.RouteRenderer{}) }, 1280, 820)
+					if err := tt.RightClick("Nightly test sweep"); err != nil {
+						t.Fatal(err)
+					}
+					st.UpdateThreadCopies(row.id, func(th *protocol.Thread) { th.UnreadCount++ })
+					tt.Frame()
+					at, ok := tt.Find(row.title)
+					if !ok || !tt.HasText("Snooze") {
+						t.Fatalf("no row or no menu; texts=%q", tt.Texts())
+					}
+					p := ui.Point{X: at.X + 20, Y: at.Y + at.H/2}
+					tt.MoveTo(p)
+					tt.Press(p, button)
+					tt.Frame()
+					tt.Release(p)
+					tt.Frame()
+					if r := st.ActiveRoute(); what == "click" && (r.ID != row.id || tt.HasText("Snooze")) {
+						t.Errorf("the click did not open the thread: %+v", r)
+					}
+					if what == "right-click" && !tt.HasText(row.item) {
+						t.Errorf("the right-click opened no menu; texts=%q", tt.Texts())
+					}
+				})
+			}
+		}
+	}
+}
