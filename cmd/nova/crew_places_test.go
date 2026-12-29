@@ -67,6 +67,17 @@ func seedCrewPlaces(st *state.AppState) {
 	}
 }
 
+// newPlacesGallery opens the app with seedCrewPlaces on the Issues page. The
+// home page would draw its wave on the CPU in every frame, which takes seconds
+// under -race. These tests read text and labels, so the scale does not matter.
+func newPlacesGallery(t *testing.T) *gallery {
+	g := newGallery(t, galleryScene{start: state.Route{Kind: state.RouteIssues}}, true)
+	t.Cleanup(g.panes.Close)
+	g.tt.SetScale(1)
+	seedCrewPlaces(g.st)
+	return g
+}
+
 // Every desktop list of threads marks where crew run, unless that is here.
 func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 	overview := func(id string) func(*gallery) {
@@ -80,10 +91,9 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		setup func(*gallery)
 		all   bool // lists every crew thread, not only some
 	}{
-		{"sidebar", nav(state.Route{Kind: state.RouteIssues}), true},
+		{"sidebar", func(*gallery) {}, true},
 		{"sidebar activity", func(g *gallery) {
 			g.st.Sidebar.Mode = state.SidebarModeActivity
-			g.st.Navigate(state.Route{Kind: state.RouteIssues})
 		}, true},
 		{"overview crew", overview(placesCaptain), true},
 		{"overview subagents", overview("crew-local"), true},
@@ -106,12 +116,14 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := newGallery(t, galleryScene{}, true)
-			defer g.panes.Close()
-			seedCrewPlaces(g.st)
+			g := newPlacesGallery(t)
 			tc.setup(g)
 			g.st.Notify()
-			g.settle()
+			if g.st.ActiveRoute().Kind == state.RouteNew {
+				g.tt.Frame() // loads nothing, and every frame draws the wave
+			} else {
+				g.settle()
+			}
 			want := []string{"Paired machine · build-box-frankfurt-02.tailnet", "Cloud sandbox · boat-api"}
 			if tc.all {
 				want = append(want, "Cloud sandbox · boat-docs · Sleeping", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova")
@@ -131,9 +143,7 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 // The user's crew can run on a remote hub, whose daemon calls itself local.
 // From this app it is another machine.
 func TestCrewOnRemoteHubIsNotThisComputer(t *testing.T) {
-	g := newGallery(t, galleryScene{}, true)
-	defer g.panes.Close()
-	seedCrewPlaces(g.st)
+	g := newPlacesGallery(t)
 	g.st.Hosts[0].Name = "This Machine"
 	g.st.ApplyHubProfiles([]state.HubProfileView{
 		{ID: "local", Kind: "local", Name: "This Mac"},
@@ -154,9 +164,7 @@ func TestCrewOnRemoteHubIsNotThisComputer(t *testing.T) {
 
 // Crew listed outside the Overview are marked too, and follow their host.
 func TestCrewPlacesInMenusAndSearch(t *testing.T) {
-	g := newGallery(t, galleryScene{}, true)
-	defer g.panes.Close()
-	seedCrewPlaces(g.st)
+	g := newPlacesGallery(t)
 	for i := range g.st.Threads {
 		if g.st.Threads[i].ID == "crew-local" {
 			g.st.Threads[i].ProjectID, g.st.Threads[i].Branch = "", ""
@@ -197,9 +205,7 @@ func TestCrewPlacesInMenusAndSearch(t *testing.T) {
 
 // Text streaming in a crew thread must not rebuild the rows that mark it.
 func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
-	g := newGallery(t, galleryScene{}, true)
-	defer g.panes.Close()
-	seedCrewPlaces(g.st)
+	g := newPlacesGallery(t)
 	openThreadWithPane(placesCaptain, state.PaneOverview, "Overview")(g)
 	g.settle()
 
