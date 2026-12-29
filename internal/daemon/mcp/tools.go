@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -1221,6 +1222,55 @@ func (s *Server) currentCaptainID(current *protocol.Thread) string {
 	return current.CaptainID
 }
 
+// crewChildren returns the crew that current, a Captain or crew, has started:
+// those on its own machine, and those elsewhere, which only the crew list has.
+func (s *Server) crewChildren(ctx context.Context, current *protocol.Thread) (here, elsewhere []protocol.Thread, err error) {
+	children, err := s.client.ThreadChildren(ctx, current.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	crew, err := s.client.CaptainCrewList(ctx, s.currentCaptainID(current))
+	if err != nil {
+		return nil, nil, err
+	}
+	if children != nil {
+		here = children.Children
+	}
+	if crew != nil {
+		for _, th := range crew.Threads {
+			if th.ParentThreadID == current.ID && !slices.ContainsFunc(here, func(c protocol.Thread) bool { return c.ID == th.ID }) {
+				elsewhere = append(elsewhere, th)
+			}
+		}
+	}
+	return here, elsewhere, nil
+}
+
+// crewMachine finds a machine by the ID or the name that the crew list gives
+// it. A Captain on a VM knows the machines of its crew only from there.
+func (s *Server) crewMachine(ctx context.Context, current *protocol.Thread, ref string) string {
+	captainID := s.currentCaptainID(current)
+	if captainID == "" {
+		return ""
+	}
+	crew, err := s.client.CaptainCrewList(ctx, captainID)
+	if err != nil || crew == nil {
+		return ""
+	}
+	found := ""
+	for _, th := range crew.Threads {
+		p := th.CrewPlace
+		if p == nil || p.HostID == "" || p.New || (p.HostID != ref && !strings.EqualFold(p.Machine, ref)) {
+			continue
+		}
+		if found != "" && found != p.HostID {
+			return "" // Two machines have that name.
+		}
+		found = p.HostID
+	}
+	return found
+}
+
 func (s *Server) collectOwnedCrew(ctx context.Context) (*protocol.Thread, string, []protocol.Thread, error) {
 	threadID, err := s.requireThreadID()
 	if err != nil {
@@ -1433,11 +1483,11 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 
 	requestedHost := firstNonEmptyStr(args.HostIDSnake, args.HostID)
 	if _, isNew := protocol.ParseCloudProviderHostID(requestedHost); requestedHost != "" && !isNew {
-		resolvedHost, err := s.resolveTargetHost(ctx, requestedHost)
-		if err != nil {
+		if resolvedHost, err := s.resolveTargetHost(ctx, requestedHost); err == nil {
+			requestedHost = resolvedHost.ID
+		} else if requestedHost = s.crewMachine(ctx, current, requestedHost); requestedHost == "" {
 			return nil, err
 		}
-		requestedHost = resolvedHost.ID
 	}
 	prompt := firstNonEmptyStr(args.Prompt, args.InitialPrompt)
 	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)

@@ -1250,15 +1250,13 @@ func (s *Server) handleSubagentList(ctx context.Context, raw json.RawMessage) (a
 		args.ParentThreadID = threadID
 		return s.client.SubagentList(ctx, args)
 	}
-	res, err := s.client.ThreadChildren(ctx, threadID)
+	children, elsewhere, err := s.crewChildren(ctx, current)
 	if err != nil {
 		return nil, err
 	}
 	out := []crewThreadSummary{}
-	if res != nil {
-		for _, ch := range res.Children {
-			out = append(out, summarizeCrewThread(ch))
-		}
+	for _, ch := range append(children, elsewhere...) {
+		out = append(out, summarizeCrewThread(ch))
 	}
 	return subagentListResponse{
 		ParentThreadID: threadID,
@@ -1357,15 +1355,20 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 	if s.currentCaptainID(current) == "" {
 		return s.client.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: threadID, Refs: requested, All: args.All, Teardown: args.Teardown})
 	}
-	childrenRes, err := s.client.ThreadChildren(ctx, threadID)
+	children, elsewhere, err := s.crewChildren(ctx, current)
 	if err != nil {
 		return nil, err
 	}
 	childSet := make(map[string]bool)
 	var allChildIDs []string
-	if childrenRes != nil {
-		for _, ch := range childrenRes.Children {
-			childSet[ch.ID] = true
+	for _, ch := range children {
+		childSet[ch.ID] = true
+		allChildIDs = append(allChildIDs, ch.ID)
+	}
+	for _, ch := range elsewhere {
+		childSet[ch.ID] = true
+		// Stopping an idle one would only wake its machine.
+		if isCrewThreadRunning(&ch) {
 			allChildIDs = append(allChildIDs, ch.ID)
 		}
 	}

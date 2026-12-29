@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -238,15 +242,173 @@ func TestDeletingACaptainOnAVMFreesItsCrew(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
-	if _, err := f.app.ThreadDelete(ctx, f.kirk.ID); err != nil {
+	// Its VM goes with it, which the user has to confirm.
+	if _, err := f.app.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: f.kirk.ID, DeleteSandbox: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantFreed(t, painter.ID)
+	if _, err := f.app.ThreadGet(ctx, f.kirk.ID); err == nil {
+		t.Error("the deleted Captain is still there")
+	}
+}
+
+// When only the VM is deleted, the Captain's chat is kept. It can't lead crew.
+func TestDeletingACaptainsVMFreesItsCrew(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(f.kirk.HostID, "sbx_boat_"), Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantFreed(t, painter.ID)
+	if th, err := f.app.ThreadGet(ctx, f.kirk.ID); err != nil || th.HostID != f.kirk.HostID {
+		t.Errorf("the kept chat = %+v, %v", th, err)
+	}
+}
+
+// wantFreed waits until a crew thread of the Captain on the VM has none.
+func (f *vmCaptainFixture) wantFreed(t *testing.T, threadID string) {
+	t.Helper()
+	ctx := t.Context()
+	eventually(t, 10*time.Second, func() bool {
+		_, err := f.vms[1].Store().CrewCaptain(ctx, threadID)
+		_, kerr := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID)
+		return errors.Is(err, store.ErrNotFound) && errors.Is(kerr, store.ErrNotFound)
+	}, "the crew thread still has a Captain")
+	if th, err := f.app.ThreadGet(ctx, threadID); err != nil || th.CaptainID != "" {
+		t.Errorf("the crew thread = %+v, %v", th, err)
+	}
+}
+
+// tool calls an MCP tool as an agent does, on the machine of its thread.
+func (f *vmCaptainFixture) tool(t *testing.T, name string, args map[string]any) (text string, failed bool) {
+	t.Helper()
+	_, text, failed = callStdioMCPTool(t, t.Context(), mcp.Config{
+		DataDir: t.TempDir(), ThreadID: f.kirk.ID, ThreadKind: protocol.ThreadKindCaptain, Client: f.agent,
+	}, name, args)
+	return text, failed
+}
+
+// What the Captain's agent has are the tools. They know its VM first.
+func TestCrewToolsOnACaptainsVM(t *testing.T) {
+	f := newVMCaptainFixture(t, 2)
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	painterVM, err := f.hub.Store().GetHost(t.Context(), painter.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := func(name string, args map[string]any, want ...string) string {
+		t.Helper()
+		text, failed := f.tool(t, name, args)
+		if failed {
+			t.Fatalf("%s %v: %s", name, args, text)
+		}
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s %v doesn't say %q: %s", name, args, w, text)
+			}
+		}
+		return text
+	}
+	refused := func(name string, args map[string]any, want string) {
+		t.Helper()
+		if text, failed := f.tool(t, name, args); !failed || !strings.Contains(text, want) {
+			t.Errorf("%s %v = %v, %q; want a refusal with %q", name, args, failed, text, want)
+		}
+	}
+
+	use("crew_list", nil, painter.ID, painter.HostID)
+	use("captain_status", nil, painter.ID)
+	use("subagent_list", nil, painter.ID)
+	use("crew_message", map[string]any{"thread_id": painter.ID, "text": "Use more red"})
+	use("crew_wait", map[string]any{"thread_id": painter.ID, "timeout_seconds": 20}, painter.ID)
+	use("crew_stop", map[string]any{"thread_id": painter.ID}, painter.ID)
+	use("subagent_stop", map[string]any{"thread_id": painter.ID}, painter.ID)
+
+	// On the VM of other crew, named in either way.
+	for title, ref := range map[string]string{"By ID": painter.HostID, "By name": strings.ToUpper(painterVM.Name)} {
+		args := map[string]any{"title": title, "host_id": ref, "worktree": "scratch"}
+		use("crew_spawn", args, title)
+		eventually(t, 20*time.Second, func() bool {
+			links, err := f.hub.Store().CrewLinksOn(t.Context(), painter.HostID)
+			return err == nil && slices.ContainsFunc(links, func(l store.CrewLink) bool { return l.Title == title && l.CaptainID == f.kirk.ID })
+		}, title+": the thread isn't on the painter's VM")
+	}
+	// On one of its own.
+	args := map[string]any{"title": "Mate", "prompt": "Help"}
+	withHost := maps.Clone(args)
+	use("crew_spawn", args, "of its own")
+	withHost["host_id"] = "nowhere"
+	refused("crew_spawn", withHost, "not found")
+	withHost["host_id"] = f.kirk.HostID
+	refused("crew_spawn", withHost, "")
+}
+
+// The hub or the connection may go at any time. The Captain gets each report
+// once all the same.
+func TestCaptainOnAVMIsToldOnce(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	crewAgent := newAgentClient(t, f.vms[1], painter.ID)
+	say := func(text string) {
+		t.Helper()
+		if _, err := crewAgent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, State: "final", Summary: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	say("While the hub was away")
+	f.crewFixture.launchFixture.start(t)
+	f.app = f.client(t)
+	f.waitKirkTold(t, "While the hub was away")
+
+	for _, hostID := range []string{f.kirk.HostID, painter.HostID} {
+		if _, err := f.app.HostDisconnect(ctx, hostID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say("After a dropped connection")
+	for _, hostID := range []string{f.kirk.HostID, painter.HostID} {
+		if _, err := f.app.HostConnect(ctx, hostID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.waitKirkTold(t, "After a dropped connection")
+
+	// The hub hands over a report again when it never heard that it arrived.
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET delivered_at = NULL`}}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, 10*time.Second, func() bool {
-		_, err := f.vms[1].Store().CrewCaptain(ctx, painter.ID)
-		_, kerr := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID)
-		return errors.Is(err, store.ErrNotFound) && errors.Is(kerr, store.ErrNotFound)
-	}, "the painter still has a Captain")
-	if th, err := f.app.ThreadGet(ctx, painter.ID); err != nil || th.CaptainID != "" {
-		t.Errorf("the painter = %+v, %v", th, err)
+		left, err := f.hub.Store().UndeliveredCrewReports(ctx)
+		return err == nil && len(left) == 0
+	}, "the reports were not handed over again")
+	time.Sleep(1200 * time.Millisecond)
+	for _, text := range []string{"While the hub was away", "After a dropped connection"} {
+		if n := told(t, f.app, f.kirk.ID, text); n != 1 {
+			t.Errorf("the Captain was told %q %d times", text, n)
+		}
+	}
+}
+
+func TestCaptainOnAVMHearsOfAFailedStart(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	p := crewParams("Painter")
+	p.BaseBranch = "only-here"
+	res, err := f.agent.CaptainCrewStart(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	f.waitKirkTold(t, "Painter", "only-here")
+	th, err := f.agent.ThreadGet(t.Context(), res.Thread.ID)
+	if err != nil || !strings.Contains(th.LastError, "only-here") {
+		t.Errorf("the thread that didn't start = %+v, %v", th, err)
 	}
 }
