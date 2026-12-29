@@ -537,13 +537,13 @@ func TestCrewOnConnectedMachine(t *testing.T) {
 	if _, err := agent.CaptainCrewStart(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, `Project "app" isn't on`) {
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, `Project "app" isn't on workshop`) {
 		t.Fatalf("without the project there: %+v", l)
 	}
 
 	// The same project has another ID on that machine.
-	repo := initTempGitRepo(t)
-	vmGit(t, repo, "remote", "add", "origin", "https://example.com/acme/app.git")
+	repo := t.TempDir()
+	vmGit(t, repo, "clone", "-q", "https://example.com/acme/app.git", ".")
 	project, err := there.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "app there", RootPath: repo})
 	if err != nil {
 		t.Fatal(err)

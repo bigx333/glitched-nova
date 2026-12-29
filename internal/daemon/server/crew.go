@@ -589,7 +589,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if err != nil {
 		return protocol.Thread{}, fmt.Errorf("the Captain: %w", err)
 	}
-	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith}
+	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith, Machine: s.machineName(ctx, hostID)}
 	create.Params.HostID, create.Params.CaptainID, create.Params.ParentThreadID, create.Params.LaunchID = "", "", "", p.ID
 	if project, err := s.store.GetProject(ctx, t.ProjectID); err == nil {
 		// The project of the hub. That machine has its own ID for it.

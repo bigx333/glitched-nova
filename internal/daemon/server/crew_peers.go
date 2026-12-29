@@ -40,6 +40,7 @@ type peerCrewCreate struct {
 	ProjectName  string                      `json:"projectName,omitempty"` // with RepoIdentity: the project to find there
 	RepoIdentity string                      `json:"repoIdentity,omitempty"`
 	ShareWith    string                      `json:"shareWith,omitempty"`
+	Machine      string                      `json:"machine"` // what the hub calls this machine, for messages
 }
 
 type peerCrewMember struct {
@@ -148,7 +149,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 			return protocol.Thread{}, err
 		}
 		if id == "" {
-			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s. Clone it there first.", c.ProjectName, s.machineName(ctx, ""))
+			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s. Clone it there first.", c.ProjectName, c.Machine)
 		}
 		p.ProjectID = id
 	}
