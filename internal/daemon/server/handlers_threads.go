@@ -1319,12 +1319,32 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = ""
+			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", p.AttachmentIDs); err != nil {
+				return nil, err
+			}
+			// An older novad starts no turn for a first message of attachments
+			// only, so that one is sent on its own.
+			var firstMessage []string
+			if strings.TrimSpace(rp.InitialPrompt) == "" {
+				firstMessage, rp.AttachmentIDs = rp.AttachmentIDs, nil
+			}
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote); err != nil {
 				return nil, err
 			}
 			remote.HostID = targetHost
 			s.rememberRemoteThreadInfo(remote, targetHost)
+			if len(firstMessage) > 0 {
+				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage}, nil); err != nil {
+					// Trying again makes the thread anew, so don't leave this one.
+					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					defer cancel()
+					if derr := s.proxyTypedRPC(dctx, targetHost, protocol.MethodThreadDelete, protocol.IDParams{ID: remote.ID}, nil); derr == nil {
+						s.forgetRemoteThread(remote.ID)
+					}
+					return nil, fmt.Errorf("send the first message: %w", err)
+				}
+			}
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
@@ -1486,7 +1506,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			RootThreadID: th.ParentThreadID,
 		})
 
-		if strings.TrimSpace(p.InitialPrompt) != "" {
+		if strings.TrimSpace(p.InitialPrompt) != "" || len(p.AttachmentIDs) > 0 {
 			_, _ = s.engine.SendMessage(ctx, orchestrator.PromptCommandID(req.CommandID), protocol.MessageSendParams{
 				ThreadID:       th.ID,
 				Text:           p.InitialPrompt,
@@ -2325,7 +2345,10 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSend, p, true)
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+				return nil, err
+			}
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2353,7 +2376,10 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSteer, p, true)
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+				return nil, err
+			}
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 

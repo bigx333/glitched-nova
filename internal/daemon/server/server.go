@@ -1555,19 +1555,14 @@ func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	data, err := s.drive.GetBlob(att.SHA256)
+	data, err := s.attachmentData(att)
 	if err != nil {
-		if att.LocalPath != "" {
-			data, err = os.ReadFile(att.LocalPath)
-		}
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				http.Error(w, "attachment blob not found", http.StatusNotFound)
-				return
-			}
-			http.Error(w, "read attachment blob: "+err.Error(), http.StatusInternalServerError)
+		if errors.Is(err, os.ErrNotExist) {
+			http.Error(w, "attachment blob not found", http.StatusNotFound)
 			return
 		}
+		http.Error(w, "read attachment blob: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	ct := att.MimeType
@@ -2129,6 +2124,14 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 // it is registered.
 type onSubscribedContextKey struct{}
 
+// noteSubscribed lets the client's next request through, if startStream holds
+// it back for this stream.
+func noteSubscribed(ctx context.Context) {
+	if registered, ok := ctx.Value(onSubscribedContextKey{}).(func()); ok {
+		registered()
+	}
+}
+
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
 	var win *outputWindow
@@ -2142,7 +2145,7 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
-	if req.Method == protocol.MethodSubscribeEvents {
+	if req.Method == protocol.MethodSubscribeEvents || req.Method == protocol.MethodSubscribeThread {
 		// Whatever the client reads next must not miss events after it.
 		defer func() { <-subscribed }()
 	}

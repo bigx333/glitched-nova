@@ -1143,11 +1143,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	} else if wtMode == "" || wtMode == "scratch" {
 		wtMode = "worktree"
 	}
-	curAtts := cs.Attachments.Peek()
-	attIDs := make([]string, 0, len(curAtts))
-	for _, a := range curAtts {
-		attIDs = append(attIDs, a.ID)
-	}
+	attIDs, atts := messageAttachments("", cs.Attachments.Peek())
 	links, body := protocol.SplitMessageLinkedThreads(prompt)
 	title := strings.TrimSpace(body)
 	if len(title) > 56 {
@@ -1191,5 +1187,5 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	cs.Attachments.Set(nil)
 	cs.LinkedThreads.Set(nil)
 
-	st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projName, Thread: &params})
+	st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projName, Thread: &params}, atts...)
 }
