@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -396,7 +397,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		// Take them off the sandbox first: it may turn out that it can't be
 		// deleted. One that has just failed to answer is not asked again.
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil && preview.Copy == protocol.SandboxCopyCurrent {
-			takeOffSandbox(ctx, cli, append([]string{p.ID}, with...), 10*time.Second)
+			takeOffSandbox(ctx, cli, slices.Concat(with, []string{p.ID}), 10*time.Second)
 		}
 		if err := s.destroySandbox(ctx, host, append(with, p.ID)); err != nil {
 			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
