@@ -65,7 +65,8 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		}
 		return
 	}
-	if force {
+	stream := st.ThreadStreamSeq(threadID)
+	if force || s.messagesStream[threadID] != stream {
 		delete(s.MessagesLoaded, threadID)
 		delete(s.MessagesFailures, threadID)
 		delete(s.MessagesRetryAfter, threadID)
@@ -80,6 +81,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			return
 		}
 	}
+	s.messagesStream[threadID] = stream
 	s.messageLoads++
 	load, epoch := s.messageLoads, st.HubEpoch()
 	s.MessagesLoading[threadID] = load
@@ -779,6 +781,7 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 				}).OnClick(func() {
 					mygo.Haptics.Selection()
 					if s != nil {
+						s.holdChat()
 						s.ensureMaps()
 						s.ExpandedItems[stateKey] = !open
 						s.touch()
@@ -1057,6 +1060,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				if s != nil {
+					s.holdChat()
 					s.ensureMaps()
 					s.ExpandedItems[key] = !expanded
 					s.touch()

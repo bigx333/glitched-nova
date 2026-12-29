@@ -9,6 +9,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -90,15 +91,15 @@ type Shell struct {
 	HubCacheChecked         map[string]bool
 	HubCacheLoading         map[string]bool
 	eventStreamSeq          uint64            // st.EventStreamSeq that MessagesLoaded belongs to
+	messagesStream          map[string]uint64 // st.ThreadStreamSeq that each chat was last read under
 	MessagesLoading         map[string]uint64 // the number of the load whose result counts
 	messageLoads            uint64
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
-	ChatScroll              *ui.ScrollState // the open chat's, one of chatScrolls
-	chatScrolls             map[string]*ui.ScrollState
-	chatKeys                map[string][]string // the rows each chat last showed
+	ChatScroll              *ui.ScrollState // the open chat's
+	chatHold                func()          // see holdChat
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -335,6 +336,9 @@ func NewShell() *Shell {
 func (s *Shell) ensureMaps() {
 	if s.MessagesLoaded == nil {
 		s.MessagesLoaded = make(map[string]bool)
+	}
+	if s.messagesStream == nil {
+		s.messagesStream = make(map[string]uint64)
 	}
 	if s.CacheMessagesLoaded == nil {
 		s.CacheMessagesLoaded = make(map[string]bool)
@@ -926,6 +930,13 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		s.MessagesFailures = make(map[string]int)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		ensureThreadMessages(st, s, s.currentChatThreadID(st), true)
+	})
+	// The same for the chats of a host that is back.
+	ui.Watch(func() uint64 {
+		_ = st.Track(state.DomainConnection, state.DomainThreads)
+		return st.ThreadStreamSeq(s.currentChatThreadID(st))
+	}, func(_, _ uint64) {
+		ensureThreadMessages(st, s, s.currentChatThreadID(st), false)
 	})
 
 	c.Root().Style(style.Background(func() style.Color { return theme.Current().Canvas }))
@@ -2071,20 +2082,12 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	}
 }
 
-// showChatScroll makes ChatScroll that of threadID, so that every chat keeps
-// its own place.
-func (s *Shell) showChatScroll(threadID string) {
-	if s.chatScrolls == nil {
-		s.chatScrolls = map[string]*ui.ScrollState{}
-	}
-	if s.chatScrolls[threadID] == nil {
-		s.chatScrolls[threadID] = ui.NewScrollState()
-	}
-	s.ChatScroll = s.chatScrolls[threadID]
-}
-
 func (s *Shell) openThread(st *state.AppState, threadID string) {
-	s.showChatScroll(threadID)
+	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
+		// Shown already, as when its notification is tapped: a chat opens at
+		// its newest message.
+		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false

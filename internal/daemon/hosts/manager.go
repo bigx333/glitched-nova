@@ -120,6 +120,7 @@ type Manager struct {
 	mu              sync.RWMutex
 	closed          bool
 	peers           map[string]*peerConn
+	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
@@ -170,6 +171,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
 		peers:           make(map[string]*peerConn),
+		followed:        make(map[string]bool),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
 		unpinnedAutoIDs: make(map[string]bool),
@@ -1040,9 +1042,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, ErrManagerClosed
 	}
 	m.peers[host.ID] = pc
+	again := m.followed[host.ID]
+	m.followed[host.ID] = true
 	m.mu.Unlock()
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
+	if again {
+		m.emitThreadsHint(host.ID)
+	}
 	return m.enrichHost(saved), nil
 }
 
@@ -1696,17 +1703,7 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq, ForHub: true})
 		if err == nil {
 			cur = nextStream
-			// The peer replays only a bounded number of missed events, so have
-			// clients read its threads again as well.
-			m.emitEvent(protocol.RealtimeEvent{
-				Type: protocol.RealtimeHint,
-				Hint: &protocol.HintEvent{
-					Table:     protocol.TableThreads,
-					Op:        protocol.HintUpdate,
-					Scopes:    protocol.HintScopes{HostID: pc.hostID},
-					Timestamp: time.Now().UTC(),
-				},
-			})
+			m.emitThreadsHint(pc.hostID)
 			if missed && m.cfg.EventsMissed != nil {
 				m.cfg.EventsMissed(pc.hostID)
 			}
@@ -1979,6 +1976,21 @@ func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
 	if m.cfg.EventSink != nil {
 		m.cfg.EventSink(ev)
 	}
+}
+
+// emitThreadsHint has clients read the threads of hostID and their open chats
+// again: a host that is back replays only some of the events since, or none.
+func (m *Manager) emitThreadsHint(hostID string) {
+	m.emitEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeHint,
+		Hint: &protocol.HintEvent{
+			Table:      protocol.TableThreads,
+			Op:         protocol.HintUpdate,
+			Scopes:     protocol.HintScopes{HostID: hostID},
+			HostIsBack: true,
+			Timestamp:  time.Now().UTC(),
+		},
+	})
 }
 
 func (m *Manager) emitHostHint(op protocol.HintOp, hostID string) {
