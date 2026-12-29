@@ -2062,8 +2062,9 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 			b.mu.Unlock()
 			continue
 		}
+		at := end // The loop may go on to another end before the UI runs this.
 		b.dispatchUI(r.state, func() {
-			if b.Client() == cli && b.noteRunEnd(threadID, end) {
+			if b.Client() == cli && b.noteRunEnd(threadID, at) {
 				b.tellOfRunEnd(r.state, threadID, status, errText)
 			}
 		})
