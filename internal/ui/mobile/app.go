@@ -180,6 +180,7 @@ type Shell struct {
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
+	crewList        state.CrewList
 	MachinesScroll  *ui.ScrollState
 	MachinesFetched bool
 	MachinesLoading bool
@@ -300,6 +301,7 @@ func NewShell() *Shell {
 		ProjectBrowseScroll:     ui.NewScrollState(),
 		InboxScroll:             ui.NewScrollState(),
 		AgentsScroll:            ui.NewScrollState(),
+		crewList:                state.NewCrewList(),
 		MachinesScroll:          ui.NewScrollState(),
 		Refreshing:              ui.NewSignal(false),
 		ClarifySelected:         make(map[string]map[string]bool),
@@ -417,6 +419,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.AgentsScroll == nil {
 		s.AgentsScroll = ui.NewScrollState()
+	}
+	if s.crewList.Filter == nil {
+		s.crewList = state.NewCrewList()
 	}
 	if s.MachinesScroll == nil {
 		s.MachinesScroll = ui.NewScrollState()
@@ -2066,7 +2071,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
-	if th, ok := st.FindThread(threadID); ok {
+	if th, ok := st.CrewThread(threadID); ok {
 		if th.ProviderID != "" {
 			s.DraftProviderID = th.ProviderID
 		}

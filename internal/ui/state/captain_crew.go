@@ -105,6 +105,49 @@ func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread,
 	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
 }
 
+// AllCrew returns the crew of every Captain and all other threads that work
+// for one, as subagents, each once. Archived ones are left out. A thread's
+// data is taken from the cache before the rosters, as in ResolveCaptainCrew.
+func (s *AppState) AllCrew() []protocol.Thread {
+	member := make(map[string]bool) // by a Captain's list, not the thread's own data
+	seen := map[string]bool{"": true}
+	for i := range s.Captains {
+		seen[s.Captains[i].ID] = true
+		if meta := s.Captains[i].CaptainMeta; meta != nil {
+			for _, id := range meta.CrewIDs {
+				member[id] = true
+			}
+		}
+	}
+	for _, roster := range s.CaptainRosters {
+		for i := range roster {
+			member[roster[i].ID] = true
+		}
+	}
+	var crew []protocol.Thread
+	add := func(threads []protocol.Thread) {
+		for i := range threads {
+			t := &threads[i]
+			if seen[t.ID] {
+				continue
+			}
+			seen[t.ID] = true // an archived one too: no older copy brings it back
+			if t.Archived || t.ArchivedAt != nil || t.Kind == protocol.ThreadKindCaptain {
+				continue
+			}
+			if member[t.ID] || t.Kind == protocol.ThreadKindSubagent || t.ParentThreadID != "" || t.CaptainID != "" {
+				crew = append(crew, *t)
+			}
+		}
+	}
+	add(s.Threads)
+	add(s.Subagents)
+	for i := range s.Captains {
+		add(s.CaptainRosters[s.Captains[i].ID])
+	}
+	return crew
+}
+
 // ApplyCaptainRosters stores crew rosters fetched at generation gen
 // (NextRosterGen, taken before fetching). A Captain whose fetch failed
 // (absent from fetched) keeps its previous roster so crew status never blinks

@@ -1,0 +1,246 @@
+package mobile
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+type agentsTab struct {
+	t  *testing.T
+	st *state.AppState
+	sh *Shell
+	tt *ui.Tester
+}
+
+func openAgentsTab(t *testing.T, width float32, threads ...protocol.Thread) *agentsTab {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads = threads
+	st.Captains[0].CaptainMeta.CrewIDs = nil
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	a := &agentsTab{t: t, st: st, sh: sh, tt: ui.NewTester(func() { RootView(st, sh) }, width, 3000)}
+	t.Cleanup(a.tt.Close)
+	a.settle()
+	return a
+}
+
+func (a *agentsTab) settle() { advanceFrames(a.tt, 400*time.Millisecond) }
+
+func crewThread(id string, status protocol.ThreadStatus, minutes int) protocol.Thread {
+	return protocol.Thread{ID: id, Title: id, CaptainID: "cap-1", HostID: "local", Status: status, UpdatedAt: time.Now().Add(-time.Duration(minutes) * time.Minute)}
+}
+
+func (a *agentsTab) set(id string, change func(*protocol.Thread)) {
+	a.t.Helper()
+	i := slices.IndexFunc(a.st.Threads, func(t protocol.Thread) bool { return t.ID == id })
+	change(&a.st.Threads[i])
+	a.st.Touch(state.DomainThreads)
+	a.settle()
+}
+
+// rows returns the titles of the rows shown, top to bottom.
+func (a *agentsTab) rows() []string {
+	var rows []ui.AccessInfo
+	for _, r := range a.tt.AccessAll() {
+		if r.Role == ui.RoleButton && strings.Contains(r.Name, ", Remote hub") {
+			rows = append(rows, r)
+		}
+	}
+	slices.SortStableFunc(rows, func(x, y ui.AccessInfo) int { return int(x.Bounds.Y - y.Bounds.Y) })
+	var out []string
+	for _, r := range rows {
+		title, _, _ := strings.Cut(r.Name, ",")
+		out = append(out, title)
+	}
+	return out
+}
+
+func (a *agentsTab) wantRows(when, want string) {
+	a.t.Helper()
+	if got := strings.Join(a.rows(), " "); got != want {
+		a.t.Errorf("%s: rows %q, want %q", when, got, want)
+	}
+}
+
+func TestAgentsTabGroupsCrew(t *testing.T) {
+	const idle, working = protocol.ThreadStatusIdle, protocol.ThreadStatusWorking
+	done := crewThread("done", idle, 1)
+	done.Disposition = protocol.DispositionSettled
+	alone := crewThread("alone", working, 3)
+	alone.CaptainID = ""
+	quiet := crewThread("quiet", idle, 3)
+	quiet.CaptainID = ""
+	gone := crewThread("gone", working, 1)
+	gone.Archived = true
+	a := openAgentsTab(t, 393, crewThread("i-old", idle, 50), crewThread("w-old", working, 40), done, crewThread("i-new", idle, 5), crewThread("w-new", working, 2), crewThread("needs", protocol.ThreadStatusWaiting, 90), alone, quiet, gone)
+
+	// Subagents and crew known only from a roster count too, but only once.
+	sub := crewThread("sub", working, 60)
+	sub.Kind = protocol.ThreadKindSubagent
+	far, stale := crewThread("far", idle, 70), crewThread("gone", working, 1)
+	a.st.Subagents = []protocol.Thread{sub}
+	a.st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {far, sub, stale, crewThread("w-new", idle, 2)}}
+	a.st.UpsertThread(a.st.Captains[0]) // now in both lists
+	a.st.Touch(state.DomainThreads)
+	a.settle()
+
+	const above = "alone Release Captain "
+	a.wantRows("all", above+"needs w-new w-old sub i-new i-old far done")
+	for _, f := range []struct{ tab, want string }{
+		{"Working crew, 3", "needs w-new w-old sub"},
+		{"Idle crew, 4", "needs i-new i-old far"},
+		{"Done crew, 1", "needs done"},
+		{"All crew, 8", "needs w-new w-old sub i-new i-old far done"},
+	} {
+		tapByLabel(t, a.tt, f.tab)
+		a.settle()
+		a.wantRows(f.tab, above+f.want)
+	}
+
+	// The filter lasts while a thread is open and on other tabs.
+	tapByLabel(t, a.tt, "Done crew, 1")
+	a.settle()
+	a.sh.openThread(a.st, "far")
+	a.settle()
+	a.sh.ActiveThreadID = ""
+	a.sh.touch()
+	a.settle()
+	a.wantRows("back", above+"needs done")
+
+	a.set("needs", func(t *protocol.Thread) { t.Status = idle })
+	a.set("done", func(t *protocol.Thread) { t.Disposition = "" })
+	a.wantRows("none", "alone Release Captain")
+	if !a.tt.HasText("No done crew.") {
+		t.Errorf("an empty group does not say so; texts=%q", a.tt.Texts())
+	}
+}
+
+func TestAgentsTabPagesCrew(t *testing.T) {
+	var crew []protocol.Thread
+	for i := range 40 {
+		crew = append(crew, crewThread(fmt.Sprintf("c%02d", i), protocol.ThreadStatusIdle, i))
+	}
+	a := openAgentsTab(t, 320, crew...)
+	count := func(want int) {
+		t.Helper()
+		if got := len(a.rows()) - 1; got != want { // but for the Captain
+			t.Errorf("%d rows, want %d", got, want)
+		}
+	}
+	count(8)
+
+	// All that need the user show, on any page.
+	for i := 28; i < 40; i++ {
+		a.st.Threads[i].NeedsAttention = true
+	}
+	a.st.Touch(state.DomainThreads)
+	a.settle()
+	count(12)
+	for i := 28; i < 40; i++ {
+		if !slices.Contains(a.rows(), fmt.Sprintf("c%02d", i)) {
+			t.Errorf("c%02d needs the user but does not show", i)
+		}
+		a.st.Threads[i].NeedsAttention = false
+	}
+	a.st.Touch(state.DomainThreads)
+	a.settle()
+
+	tapByLabel(t, a.tt, "Show more (32 left)")
+	a.settle()
+	count(28)
+	tapByLabel(t, a.tt, "Show more (12 left)")
+	a.settle()
+	count(40)
+	tapByLabel(t, a.tt, "Show less")
+	a.settle()
+	count(8)
+}
+
+func TestAgentsTabUpdatesOnlyWhatChanged(t *testing.T) {
+	var crew []protocol.Thread
+	for i := range 100 {
+		crew = append(crew, crewThread(fmt.Sprintf("c%03d", i), protocol.ThreadStatusWorking, i))
+	}
+	a := openAgentsTab(t, 393, crew...)
+	made := func(change func()) int {
+		t.Helper()
+		sum := func() (n int) {
+			for _, r := range a.tt.Remakes() {
+				if strings.Contains(r.At, "mobile/agents.go") {
+					n += r.Count
+				}
+			}
+			return n
+		}
+		before := sum()
+		change()
+		return sum() - before
+	}
+	if n := made(func() {
+		for i := range 50 {
+			a.st.Threads[i].UpdatedAt = time.Now()
+			a.st.Touch(state.DomainThreads)
+			a.tt.Frame()
+		}
+		a.st.Hosts = append(a.st.Hosts, protocol.Host{ID: "other", Name: "other", Kind: protocol.HostKindMachine})
+		a.st.Touch(state.DomainData)
+		a.settle()
+	}); n != 0 {
+		t.Errorf("updates that show nowhere rebuilt parts of the tab %d times", n)
+	}
+	if n := made(func() { a.set("c001", func(t *protocol.Thread) { t.Title = "renamed" }) }); n > 1 {
+		t.Errorf("one row's title rebuilt %d parts of the tab", n)
+	}
+	if !a.tt.HasExactText("renamed") {
+		t.Error("a shown row no longer updates")
+	}
+	a.wantRows("order", "Release Captain c000 renamed c002 c003 c004 c005 c006 c007")
+}
+
+// Counts of three digits still fit the smallest phone, with 44-point targets.
+func TestAgentsTabFitsASmallPhone(t *testing.T) {
+	var crew []protocol.Thread
+	for i := range 480 {
+		th := crewThread(fmt.Sprintf("c%03d", i), protocol.ThreadStatusIdle, i)
+		if i%3 == 0 {
+			th.Status = protocol.ThreadStatusWorking
+		} else if i%3 == 1 {
+			th.Disposition = protocol.DispositionSettled
+		}
+		crew = append(crew, th)
+	}
+	a := openAgentsTab(t, 320, crew...)
+	tapByLabel(t, a.tt, "Show more (472 left)")
+	a.settle()
+
+	var end float32
+	for _, name := range []string{"All crew, 480", "Working crew, 160", "Idle crew, 160", "Done crew, 160"} {
+		tab, ok := a.tt.AccessByRole(ui.RoleTab, name)
+		if !ok {
+			t.Fatalf("no tab %q", name)
+		}
+		if tab.Bounds.W < HitMin || tab.Bounds.H < HitMin || tab.Bounds.X < end-0.5 || tab.Bounds.X+tab.Bounds.W > 320-ScreenMargin+0.5 {
+			t.Errorf("%s at %+v, after %v", name, tab.Bounds, end)
+		}
+		end = tab.Bounds.X + tab.Bounds.W
+		word, _, _ := strings.Cut(name, " ")
+		text, ok := a.tt.Find(word)
+		if !ok || text.X < tab.Bounds.X || text.X+text.W > end {
+			t.Errorf("%q at %+v leaves its tab %+v", word, text, tab.Bounds)
+		}
+	}
+	for _, name := range []string{"Show more (452 left)", "Show less"} {
+		b, ok := a.tt.AccessByRole(ui.RoleButton, name)
+		if !ok || b.Bounds.H < HitMin || b.Bounds.W < HitMin || b.Bounds.X+b.Bounds.W > 320-ScreenMargin+0.5 {
+			t.Errorf("%s: %+v", name, b.Bounds)
+		}
+	}
+}
