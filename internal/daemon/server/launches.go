@@ -195,8 +195,9 @@ func (m *launchManager) dismissLocked(it *launchItem) {
 	m.saveLocked(it)
 }
 
-// claimHost notes that the sandbox hostID is made for the launch id.
-func (m *launchManager) claimHost(id, hostID string) {
+// claimHost notes that the sandbox hostID is made for the launch id. It reports
+// false if the hub doesn't run that launch.
+func (m *launchManager) claimHost(id, hostID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if it, ok := m.items[id]; ok && it.cancel != nil {
@@ -205,7 +206,9 @@ func (m *launchManager) claimHost(id, hostID string) {
 			it.Launch.MadeHostID = hostID
 			m.saveLocked(it)
 		}
+		return true
 	}
+	return false
 }
 
 // startCrew is start for a crew thread. It returns the ID the thread will have,

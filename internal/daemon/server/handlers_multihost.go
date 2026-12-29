@@ -609,7 +609,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if strings.TrimSpace(inst.Name) == "" {
 			inst.Name = firstString(p.Name, fmt.Sprintf("%s-%s", inst.ProviderID, inst.ID))
 		}
-		s.launches.claimHost(p.LaunchID, inst.HostID) // Before anyone can find it.
+		byLaunch := s.launches.claimHost(p.LaunchID, inst.HostID) // Before anyone can find it.
 
 		autoStopIdleMs := p.AutoStopIdleMs
 
@@ -628,7 +628,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
 			if p.Ephemeral {
-				s.freshSandboxes.Store(savedSB.HostID, true)
+				s.freshSandboxes.Store(savedSB.HostID, byLaunch)
 			}
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
@@ -1321,16 +1321,14 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
-		hostID := firstString(existing.HostID, p.HostID, sandboxHostID(providerID, sandboxID))
-		leave, err := s.enterSandbox(ctx, hostID)
-		if err != nil {
+		hostID := sandboxHostID(providerID, sandboxID) // Of the sandbox that runs it, whatever p.HostID is.
+		if err := s.enterSandbox(ctx, hostID); err != nil {
 			return nil, err
 		}
-		defer leave()
 		s.freshSandboxes.Delete(hostID)
 		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
 	}
@@ -2065,11 +2063,9 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	if err != nil || !isEphemeralSandboxHost(host) {
 		return
 	}
-	// Nothing can start there from here on, and what did before is counted.
+	// Nothing can start there from here on. What did before is on the sandbox, or
+	// has made it no longer fresh.
 	defer s.closeSandbox(hostID)()
-	if !s.sandboxGate.quiet(ctx, hostID) {
-		return
-	}
 	left, err := s.remainingThreadsOnHost(ctx, hostID, deletedThreadID)
 	if _, fresh := s.freshSandboxes.Load(hostID); err != nil || left > 0 || !fresh || s.knowsOtherThreads(ctx, hostID, deletedThreadID) || s.otherCrewOn(ctx, hostID, deletedThreadID, true) {
 		return

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -84,8 +85,8 @@ func listedAsSettingUp(t *testing.T, cli *client.Client) bool {
 }
 
 // slowClone makes clones of the project's remote wait until release is called,
-// and then fail.
-func slowClone(t *testing.T) (cloning <-chan struct{}, release func()) {
+// and then fail. waitClone waits until one has begun.
+func slowClone(t *testing.T) (waitClone, release func()) {
 	t.Helper()
 	started, gate := make(chan struct{}, 16), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -104,7 +105,14 @@ func slowClone(t *testing.T) (cloning <-chan struct{}, release func()) {
 	if err := os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), []byte("[url \""+srv.URL+"/app.git\"]\n\tinsteadOf = https://example.com/acme/app.git\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return started, release
+	return func() {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(20 * time.Second):
+			t.Fatal("no clone began")
+		}
+	}, release
 }
 
 func captainLaunch(projectID string) protocol.LaunchStartParams {
@@ -129,9 +137,9 @@ func TestSandboxIsClosedDuringItsSetup(t *testing.T) {
 			close(f.adapter.gate)
 			cli := f.client(t)
 			proj := f.project(t, cli)
-			cloning, release := slowClone(t)
+			waitClone, release := slowClone(t)
 			startLaunch(t, cli, captainLaunch(proj.ID))
-			<-cloning
+			waitClone()
 			if !listedAsSettingUp(t, cli) {
 				t.Error("host.list doesn't say that it is being set up")
 			}
@@ -165,42 +173,36 @@ func TestSandboxIsClosedDuringTheCleanup(t *testing.T) {
 	f := newLaunchFixture(t)
 	close(f.adapter.gate)
 	cli := f.client(t)
-	if _, err := cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box", Ephemeral: true}); err != nil {
-		t.Fatal(err)
+	startLaunch(t, cli, captainLaunch(f.project(t, cli).ID))
+	captain := waitLaunch(t, cli, "gate", protocol.LaunchDone).Thread
+	if !f.hub.SandboxIsFresh(gateBox) {
+		t.Fatal("its own launch counted as other work")
 	}
 
 	f.adapter.failDelete.Store(true)
 	deletes := 0
 	f.adapter.onDelete = func() { deletes++; wantClosed(t, cli, gateDeleting) }
-	f.hub.CleanUpAfterFailedCaptain(gateBox, "captain")
+	f.hub.CleanUpAfterFailedCaptain(gateBox, captain.ID)
 	if deletes != 1 {
 		t.Fatalf("sandbox deletes = %d, want 1", deletes)
 	}
 
-	// A chat that was let in before the cleanup began arrives during it.
-	leave, err := f.hub.EnterSandbox(t.Context(), gateBox)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Someone else's clone that began before the cleanup is no thread that the
+	// sandbox could list.
+	waitClone, release := slowClone(t)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		f.hub.CleanUpAfterFailedCaptain(gateBox, "captain")
+		_ = cli.Call(context.Background(), protocol.MethodProjectClone, protocol.ProjectCloneParams{
+			HostID: gateBox, RemoteURL: "https://example.com/acme/app.git", TargetDir: filepath.Join(t.TempDir(), "app"),
+		}, nil)
 	}()
-	eventually(t, 10*time.Second, func() bool {
-		leave, err := f.hub.EnterSandbox(context.Background(), gateBox)
-		if err == nil {
-			leave()
-		}
-		return err != nil
-	}, "the cleanup never began")
-	if _, err := f.peer.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Early"}); err != nil {
-		t.Fatal(err)
-	}
-	leave()
+	waitClone()
+	f.hub.CleanUpAfterFailedCaptain(gateBox, captain.ID)
+	release()
 	<-done
 	if deletes != 1 {
-		t.Fatal("the sandbox was deleted with a chat on it")
+		t.Error("the sandbox was deleted under a running clone")
 	}
 	wantOpen(t, cli)
 }
@@ -231,11 +233,7 @@ func TestSandboxIsClosedDuringTheCleanupAfterARestart(t *testing.T) {
 	f.adapter.onDelete = nil
 	close(release)
 	eventually(t, 20*time.Second, func() bool {
-		leave, err := f.hub.EnterSandbox(context.Background(), gateBox)
-		if err == nil {
-			leave()
-		}
-		return err == nil
+		return f.hub.EnterSandbox(context.Background(), gateBox) == nil
 	}, "the sandbox never opened again")
 	wantOpen(t, cli)
 }

@@ -76,7 +76,7 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 }
 
 // EnterSandbox lets work into a sandbox, as every call that starts some does.
-func (s *Server) EnterSandbox(ctx context.Context, hostID string) (leave func(), err error) {
+func (s *Server) EnterSandbox(ctx context.Context, hostID string) error {
 	return s.enterSandbox(ctx, hostID)
 }
 

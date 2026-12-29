@@ -281,7 +281,8 @@ type Server struct {
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
 	// freshSandboxes holds the hosts of sandboxes made for a launch since this
-	// hub started, until anything but that launch uses them.
+	// hub started, until anything but that launch uses them. The value is false
+	// if a client runs the launch: its calls look like anyone's.
 	freshSandboxes sync.Map
 	sandboxGate    sandboxGate
 
