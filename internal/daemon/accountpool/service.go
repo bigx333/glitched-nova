@@ -83,6 +83,9 @@ type Service struct {
 	pollMu     sync.Mutex
 	pollCancel context.CancelFunc
 	pollDone   chan struct{}
+
+	relayHandlersMu sync.RWMutex
+	relayHandlers   map[string]relayHandler // By path prefix, see SetRelayHandler.
 }
 
 func defaultNow() int64 { return time.Now().UnixMilli() }

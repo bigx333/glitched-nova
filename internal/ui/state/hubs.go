@@ -239,6 +239,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Hosts = nil
 	s.SandboxProviders = nil
 	s.Sandboxes = nil
+	s.sandboxGitHub = sandboxGitHub{}
 	s.Usage = nil
 	s.Notifications = nil
 	s.toastedNotifIDs = make(map[string]bool)

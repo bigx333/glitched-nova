@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -511,6 +512,7 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 						u := claudeUsageFailed()
 						if frame.Response.Subtype != "error" && json.Unmarshal(trimmed, &body) == nil {
 							u = parseClaudeUsageResponse(body.Response.Response)
+							u.AccountKey = a.loginAccountKey(nil)
 						}
 						a.rateLimits.apply(u)
 						return
@@ -1180,6 +1182,12 @@ type claudeSession struct {
 	liveSegments        []protocol.ContextSegment
 	lastEmittedSegments []protocol.ContextSegment
 
+	// Text of a subagent in the background must not cut the agent's own: the
+	// words would run apart, and a secret in pieces would not be recognized.
+	blockMu    sync.Mutex
+	openBlock  string       // The ID of the agent's own block of text that streams.
+	afterBlock []AgentEvent // Text and reasoning of subagents that waits for its end.
+
 	emitMu       sync.RWMutex
 	eventsClosed bool
 	events       chan AgentEvent
@@ -1213,6 +1221,21 @@ func (s *claudeSession) SetPromptSuggestionsEnabled(enabled bool) {
 	})
 }
 
+// setOpenBlock names the block of the agent's own text that streams from now
+// on. Once none does, the text of subagents that came meanwhile follows.
+func (s *claudeSession) setOpenBlock(id string) {
+	s.blockMu.Lock()
+	s.openBlock = id
+	var after []AgentEvent
+	if id == "" {
+		after, s.afterBlock = s.afterBlock, nil
+	}
+	s.blockMu.Unlock()
+	for _, ev := range after {
+		s.emit(ev)
+	}
+}
+
 func (s *claudeSession) emit(ev AgentEvent) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -1223,6 +1246,30 @@ func (s *claudeSession) emit(ev AgentEvent) {
 	if ev.RunID == "" {
 		ev.RunID = s.req.RunID
 	}
+	if ev.Kind == EventTurnCompleted {
+		s.setOpenBlock("") // An interrupted block never stops.
+	}
+	s.blockMu.Lock()
+	if open := s.openBlock; open != "" {
+		switch ev.Kind {
+		case EventTextDelta, EventReasoningDelta:
+			if ev.TextDelta != nil && ev.TextDelta.BlockID != open || ev.ReasoningDelta != nil && ev.ReasoningDelta.BlockID != open {
+				// Once shown, its message ID would look like the agent's next
+				// message, which answers a pending steer.
+				if ev.TextDelta != nil {
+					ev.TextDelta.MessageID = ""
+				} else {
+					ev.ReasoningDelta.MessageID = ""
+				}
+				s.afterBlock = append(s.afterBlock, ev)
+				s.blockMu.Unlock()
+				return
+			}
+		case EventToolCallUpdate:
+			ev.MidBlock = true
+		}
+	}
+	s.blockMu.Unlock()
 
 	s.emitMu.RLock()
 	defer s.emitMu.RUnlock()
@@ -1299,6 +1346,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
 	s.cost.next()
 	s.stateMu.Unlock()
+	s.setOpenBlock("")
 
 	s.ctrl.BeginTurn(turnID)
 
@@ -1796,6 +1844,7 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 			}
 		}
 		if err != nil {
+			s.setOpenBlock("") // Before an error settles the run.
 			if !errors.Is(err, io.EOF) {
 				s.emit(AgentEvent{
 					Kind: EventError,
@@ -2096,6 +2145,7 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 		s.adapter.rateLimited.Store(true)
 	}
 	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
+		u.AccountKey = s.accountKey()
 		s.adapter.rateLimits.apply(u)
 	}
 }
@@ -2292,6 +2342,9 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 
 	switch ev.Type {
 	case "message_start":
+		if !subagent {
+			s.setOpenBlock("") // An interrupted block never stops.
+		}
 		if ev.Message.ID != "" {
 			s.stateMu.Lock()
 			s.activeMessageID = ev.Message.ID
@@ -2313,6 +2366,9 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		blk.ID = s.nextBlockIDLocked()
 		s.blocks[block] = blk
 		s.stateMu.Unlock()
+		if !subagent && (blk.BlockType == "text" || blk.BlockType == "thinking") {
+			s.setOpenBlock(blk.ID)
+		}
 		if blk.BlockType == "tool_use" {
 			itemID := blk.ToolID
 			if itemID == "" {
@@ -2413,6 +2469,9 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		blk := s.blocks[block]
 		delete(s.blocks, block)
 		s.stateMu.Unlock()
+		if !subagent {
+			s.setOpenBlock("")
+		}
 		if blk != nil && blk.BlockType == "tool_use" && blk.ToolID != "" {
 			rawInput := blk.InputBuf.String()
 			var parsed map[string]any
@@ -3760,7 +3819,9 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		if body == nil {
 			return claudeUsageFailed(), nil
 		}
-		return parseClaudeUsageResponse(body), nil
+		u := parseClaudeUsageResponse(body)
+		u.AccountKey = s.accountKey()
+		return u, nil
 	case <-ctx.Done():
 		drop()
 		return RateLimitUpdate{}, ctx.Err()
@@ -3768,6 +3829,33 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		drop()
 		return RateLimitUpdate{}, ErrSessionClosed
 	}
+}
+
+// loginAccountKey identifies the account the CLI is signed in to. It is
+// unknown when the environment supplies other credentials.
+func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
+	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		if strings.TrimSpace(lookupEnvLayer(key, a.cfg.Env, sessionEnv)) != "" {
+			return ""
+		}
+	}
+	path, _ := claudeConfigPaths(func(key string) string { return lookupEnvLayer(key, a.cfg.Env, sessionEnv) })
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return accountpool.ClaudeLoginKey(raw)
+}
+
+// accountKey identifies the account that answers this session's turns.
+func (s *claudeSession) accountKey() string {
+	if s.req.Env[accountpool.ParentURLEnv] == "" {
+		return s.adapter.loginAccountKey(s.req.Env)
+	}
+	s.stateMu.Lock()
+	id := s.providerSessionID
+	s.stateMu.Unlock()
+	return s.adapter.rateLimits.store().pooledAccount(ClaudeDriverID, id)
 }
 
 func (s *claudeSession) failControlWaiters() {

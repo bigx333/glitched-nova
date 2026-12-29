@@ -106,6 +106,7 @@ const (
 	MethodSandboxOAuthStatus       = "sandbox.oauthStatus"
 	MethodSandboxOAuthDisconnect   = "sandbox.oauthDisconnect"
 	MethodSandboxExec              = "sandbox.exec"
+	MethodSandboxGitHubAccess      = "sandbox.githubAccess"
 
 	// launch.*
 	MethodLaunchStart   = "launch.start"
@@ -140,6 +141,7 @@ const (
 	MethodRequestCreate  = "request.create"
 	MethodRequestResolve = "request.resolve"
 	MethodRequestDismiss = "request.dismiss"
+	MethodRequestCollect = "request.collect"
 
 	// folder.*
 	MethodFolderList       = "folder.list"
@@ -378,6 +380,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodRequestList:       true,
 	MethodRequestGet:        true,
 	MethodRequestCreate:     true,
+	MethodRequestCollect:    true,
 	MethodCaptainList:       true,
 	MethodCaptainCreate:     true,
 	MethodCaptainCrewList:   true,
@@ -945,6 +948,23 @@ type RequestCreateParams struct {
 	Questions   []ClarifyQuestion  `json:"questions,omitempty"`
 	EnvFields   []EnvRequestField  `json:"envFields,omitempty"`
 	Payload     json.RawMessage    `json:"payload,omitempty"`
+	// Awaited says that a tool call waits and takes the answer with
+	// request.collect. Otherwise the answer comes as a message.
+	Awaited bool `json:"awaited,omitempty"`
+}
+
+// RequestCollectParams takes the answer to an awaited card. With Release the
+// tool call stops waiting instead, and an answer comes as a message.
+type RequestCollectParams struct {
+	ID      string `json:"id"`
+	Release bool   `json:"release,omitempty"`
+}
+
+// RequestCollectResult has the card. Collected is false if it isn't answered
+// yet, or if the answer reaches the agent as a message.
+type RequestCollectResult struct {
+	Request   RuntimeRequest `json:"request"`
+	Collected bool           `json:"collected"`
 }
 
 type RequestResolveParams struct {

@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 const (
@@ -473,6 +474,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return st, nil
 
+	case protocol.MethodSandboxGitHubAccess:
+		p, err := decodeParams[protocol.SandboxGitHubAccessParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.github.status(ctx, p.Refresh), nil
+
 	case protocol.MethodSandboxList:
 		p, err := decodeParams[protocol.SandboxListParams](req.Params)
 		if err != nil {
@@ -657,7 +665,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", terr.Error())
 				return handleCreateFailure(inst, terr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr))
 			}
-			bootEP, berr := sandbox.BootstrapNovadWithEnv(progressCtx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv(progressCtx))
+			bootEP, berr := sandbox.BootstrapNovadWithEnv(progressCtx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 			if berr != nil {
 				return handleCreateFailure(inst, berr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr))
 			}
@@ -837,7 +845,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr), true)
 				}
-				bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv(ctx))
+				bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 				if berr != nil {
 					inst.LastError = berr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -1032,7 +1040,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				deleteFailedFork()
 				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to generate host token: %v", inst.ID, terr), true)
 			}
-			bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv(ctx))
+			bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 			if berr != nil {
 				deleteFailedFork()
 				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to bootstrap novad: %v", inst.ID, berr), true)
@@ -1303,15 +1311,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
-// sandboxBootstrapEnv returns the GitHub git env to export into a managed
-// sandbox's novad, or nil when the user turned SandboxGitCredentials off.
-func (s *Server) sandboxBootstrapEnv(ctx context.Context) map[string]string {
-	if s.store != nil {
-		if prefs, err := s.store.GetPreferences(ctx); err == nil && !prefs.SandboxGitCredentialsEnabled() {
-			return nil
-		}
-	}
-	return s.pulls.SandboxGitCredentials(ctx)
+// sandboxBootstrapEnv tells the novad of a managed sandbox to ask this hub for
+// the GitHub login when git or gh needs it. The login itself is not passed: it
+// would outlive a sign-out, and the preference being turned off.
+func (s *Server) sandboxBootstrapEnv() map[string]string {
+	return map[string]string{sandboxgithub.EnvEnable: "1"}
 }
 
 func boatOAuthStatusResult(providerID protocol.SandboxProviderID, st sandbox.BoatOAuthStatus) protocol.SandboxOAuthStatusResult {
@@ -1785,7 +1789,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 			}
 			remoteTok = generated
 		}
-		bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv(ctx))
+		bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 		if berr != nil {
 			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, berr)
 		}
@@ -3043,6 +3047,11 @@ func (s *Server) forgetRemoteThread(threadID string) {
 	s.remoteIndexMu.Lock()
 	delete(s.remoteThreads, threadID)
 	delete(s.remoteThreadMeta, threadID)
+	for id, owner := range s.remoteVisuals {
+		if owner.threadID == threadID {
+			delete(s.remoteVisuals, id)
+		}
+	}
 	s.remoteIndexMu.Unlock()
 	if s.store != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -3537,6 +3546,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		cp := *ev.Hint
 		cp.Seq = 0
 		ev.Hint = &cp
+		s.noteRemoteVisualHint(cp)
 		if cp.Table == protocol.TableThreads && cp.Op == protocol.HintDelete {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)

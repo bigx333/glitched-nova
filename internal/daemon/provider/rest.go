@@ -180,7 +180,7 @@ func (tc *TurnControl) LeftRunning(ctx context.Context, since time.Time) (bool, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,pgid=,lstart=")
+	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart=")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
@@ -202,7 +202,7 @@ func leftRunning(list []byte, pid, pgid int, since time.Time) (bool, error) {
 		if len(f) == 0 {
 			continue
 		}
-		if len(f) != 8 {
+		if len(f) != 9 {
 			return false, fmt.Errorf("list processes: unknown line %q", lines.Text())
 		}
 		var n [3]int
@@ -213,12 +213,15 @@ func leftRunning(list []byte, pid, pgid int, since time.Time) (bool, error) {
 			}
 			n[i] = v
 		}
-		began, err := time.ParseInLocation("Jan 2 15:04:05 2006", strings.Join(f[4:], " "), time.Local)
+		began, err := time.ParseInLocation("Jan 2 15:04:05 2006", strings.Join(f[5:], " "), time.Local)
 		if err != nil {
 			return false, fmt.Errorf("list processes: %w", err)
 		}
 		p := process{pid: n[0], pgid: n[2], began: began}
 		found = found || p.pid == pid
+		if strings.HasPrefix(f[3], "Z") {
+			continue // It has ended. Linux lists it until its parent asks how.
+		}
 		below[n[1]] = append(below[n[1]], p)
 		if p.pgid == pgid {
 			group = append(group, p)

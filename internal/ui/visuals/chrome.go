@@ -663,7 +663,7 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 						Icon:    "arrow.clockwise",
 						Tooltip: "Reload image",
 					}).Label("Reload image").OnClick(func() {
-						cache.Retry(ui.Untrack(func() ImageItem { item, _ := st.image(); return item }))
+						cache.Reload(ui.Untrack(func() ImageItem { item, _ := st.image(); return item }))
 					})
 				})
 				ui.Show(func() bool { return st.Mode.Get() == LightboxImageGallery }, func() {

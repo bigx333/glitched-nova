@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -111,7 +112,8 @@ func (a *CodexAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel
 
 func (a *CodexAdapter) observeSessionModel(modelID string) {
 	modelID = normalizeWireModel(modelID)
-	if modelID == "" {
+	// Codex repeats the model it was asked for, also one it does not have.
+	if owner := modelOwner(modelID); modelID == "" || (owner != "" && owner != CodexDriverID) {
 		return
 	}
 	a.mu.Lock()
@@ -225,23 +227,26 @@ func (a *CodexAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error)
 	return info, nil
 }
 
-func (a *CodexAdapter) codexHomeDir() string {
-	if dir := strings.TrimSpace(lookupEnvLayer("CODEX_HOME", a.cfg.Env)); dir != "" {
+// codexHomeDir is Codex's home, in a session with sessionEnv if given.
+func (a *CodexAdapter) codexHomeDir(sessionEnv ...map[string]string) string {
+	layers := append([]map[string]string{a.cfg.Env}, sessionEnv...)
+	if dir := strings.TrimSpace(lookupEnvLayer("CODEX_HOME", layers...)); dir != "" {
 		if strings.HasPrefix(dir, "~/") {
-			if home := a.userHomeDir(); home != "" {
+			if home := a.userHomeDir(sessionEnv...); home != "" {
 				return filepath.Join(home, dir[2:])
 			}
 		}
 		return dir
 	}
-	if home := a.userHomeDir(); home != "" {
+	if home := a.userHomeDir(sessionEnv...); home != "" {
 		return filepath.Join(home, ".codex")
 	}
 	return ""
 }
 
-func (a *CodexAdapter) userHomeDir() string {
-	if h := strings.TrimSpace(lookupEnvLayer("HOME", a.cfg.Env)); h != "" {
+func (a *CodexAdapter) userHomeDir(sessionEnv ...map[string]string) string {
+	layers := append([]map[string]string{a.cfg.Env}, sessionEnv...)
+	if h := strings.TrimSpace(lookupEnvLayer("HOME", layers...)); h != "" {
 		return h
 	}
 	h, _ := os.UserHomeDir()
@@ -500,7 +505,9 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitU
 		}
 		// Same app-server, no extra spawn: read subscription usage.
 		if raw, err := call("account/rateLimits/read", nil); err == nil {
-			a.rateLimits.apply(parseCodexRateLimitsRead(raw))
+			u := parseCodexRateLimitsRead(raw)
+			u.AccountKey = a.loginAccountKey()
+			a.rateLimits.apply(u)
 		} else {
 			a.rateLimits.apply(codexUsageFailed())
 		}
@@ -1037,6 +1044,7 @@ type codexSession struct {
 	serverRequests    map[string]*codexPendingRequest
 	openItems         map[string]*codexOpenItem
 	streamedTextItems map[string]bool
+	openText          atomic.Bool // A message item streams.
 	cmdOffsets        map[string]int64
 
 	emitMu       sync.RWMutex
@@ -1086,6 +1094,9 @@ func (s *codexSession) emit(ev AgentEvent) {
 	}
 	if ev.RunID == "" {
 		ev.RunID = s.req.RunID
+	}
+	if ev.Kind == EventToolCallUpdate {
+		ev.MidBlock = s.openText.Load()
 	}
 
 	s.emitMu.RLock()
@@ -2277,6 +2288,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if tid == "" {
 			tid = p.TurnID
 		}
+		s.openText.Store(false) // An interrupted message never completes.
 		s.stateMu.Lock()
 		if tid == "" {
 			tid = s.activeTurnID
@@ -2319,6 +2331,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if p.ItemID != "" {
 			s.streamedTextItems[p.ItemID] = true
 		}
+		s.openText.Store(p.ItemID != "")
 		s.stateMu.Unlock()
 		s.emit(AgentEvent{
 			Kind: EventTextDelta,
@@ -2432,6 +2445,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 
 	case "account/rateLimits/updated":
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
+			u.AccountKey = s.accountKey()
 			s.adapter.rateLimits.apply(u)
 		}
 
@@ -2563,6 +2577,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 	}
 
 	if it.Type == "agentMessage" {
+		s.openText.Store(false)
 		s.stateMu.Lock()
 		alreadyStreamed := s.streamedTextItems[it.ID]
 		msgID := s.activeMessageID
@@ -3060,7 +3075,30 @@ func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, er
 		}
 		return RateLimitUpdate{}, err
 	}
-	return parseCodexRateLimitsRead(raw), nil
+	// Codex reads usage with its own login, even in a pooled session.
+	u := parseCodexRateLimitsRead(raw)
+	u.AccountKey = s.adapter.loginAccountKey(s.req.Env)
+	return u, nil
+}
+
+// loginAccountKey identifies the account the CLI is signed in to.
+func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
+	raw, err := os.ReadFile(filepath.Join(a.codexHomeDir(sessionEnv...), "auth.json"))
+	if err != nil {
+		return ""
+	}
+	return accountpool.CodexLoginKey(raw)
+}
+
+// accountKey identifies the account that answers this session's turns.
+func (s *codexSession) accountKey() string {
+	if s.req.Env[accountpool.ParentURLEnv] == "" {
+		return s.adapter.loginAccountKey(s.req.Env)
+	}
+	s.stateMu.Lock()
+	id := s.providerSessionID
+	s.stateMu.Unlock()
+	return s.adapter.rateLimits.store().pooledAccount(CodexDriverID, id)
 }
 
 // codexSkillArgs has Codex leave skills out that it finds by itself.

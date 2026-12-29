@@ -1137,7 +1137,7 @@ func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threa
 						continue
 					}
 					if vis.Failed {
-						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText)
+						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText, nil)
 						i++
 						continue
 					}
@@ -1287,13 +1287,16 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 
 		bodyInset := float32(14 + leadingSlot + rowGap)
 		if !expanded {
-			if data.Preview != "" {
+			if data.Preview != "" || data.FromThreadID != "" {
 				var previews *state.PlainPreviewCache
 				if s != nil {
 					previews = &s.NotifPreviews
 				}
-				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 14, 12, bodyInset)).Children(func() {
-					Label(Meta, previews.Text(key, data.Preview), p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 14, 12, bodyInset), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+					if data.Preview != "" {
+						Label(Meta, previews.Text(key, data.Preview), p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					}
+					crewPlaceMark(st, data.FromThreadID)
 				})
 			}
 			return
@@ -1304,14 +1307,17 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			})
 			if data.FromThreadID != "" {
 				targetID := data.FromThreadID
-				Button("m-ntf-open-"+key, ButtonSpec{
-					Variant: ButtonTonal,
-					Compact: true,
-					Icon:    "bubble.left.and.bubble.right",
-					Label:   "Open crew thread",
-				}).Style(mygostyle.AlignSelf(mygostyle.Start)).OnClick(func() {
-					mygo.Haptics.Selection()
-					s.openThread(st, targetID)
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center)).Children(func() {
+					Button("m-ntf-open-"+key, ButtonSpec{
+						Variant: ButtonTonal,
+						Compact: true,
+						Icon:    "bubble.left.and.bubble.right",
+						Label:   "Open crew thread",
+					}).OnClick(func() {
+						mygo.Haptics.Selection()
+						s.openThread(st, targetID)
+					})
+					crewPlaceMark(st, targetID)
 				})
 			}
 		})

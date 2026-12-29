@@ -399,6 +399,16 @@ func (ts *chatViewState) ensureWidgetSpec(st *state.AppState, vis state.VisualTu
 	return visual.WidgetSpec{}, false, ""
 }
 
+// retryWidgetSpec asks again for a widget that couldn't be loaded.
+func (ts *chatViewState) retryWidgetSpec(st *state.AppState, id string, version int) {
+	if st != nil && st.VisualRuntime != nil && st.VisualRuntime.Fetcher != nil {
+		st.VisualRuntime.RetryContent(id, version)
+		return
+	}
+	delete(ts.VisualSpecs, fmt.Sprintf("%s@v%d", id, version))
+	ts.VisualSpecRev.Set(ts.VisualSpecRev.Peek() + 1)
+}
+
 type localFallbackImageFetcher struct {
 	backend state.Backend
 }
@@ -525,7 +535,7 @@ func renderWidgetVisual(
 				Title:     vis.Title,
 				ErrorText: errText,
 				Failed:    true,
-			})
+			}, func() { ts.retryWidgetSpec(st, vis.ID, vis.Version) })
 			return
 		}
 		ui.Row().Key(entryKey+"-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(theme.Space8, 0)).Children(func() {
@@ -773,8 +783,9 @@ func renderImageGalleryEntry(
 }
 
 // renderVisualErrorRow displays a quiet single-line muted row when a display
-// visual tool failed and no later retry in the run succeeded.
-func renderVisualErrorRow(st *state.AppState, key string, vis state.VisualTurnData) {
+// visual tool failed and no later retry in the run succeeded. With onRetry it
+// is about a visual that couldn't be loaded: its text wraps, to say what to do.
+func renderVisualErrorRow(st *state.AppState, key string, vis state.VisualTurnData, onRetry func()) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
 		if st != nil {
@@ -811,11 +822,18 @@ func renderVisualErrorRow(st *state.AppState, key string, vis state.VisualTurnDa
 			)
 			theme.Small.Apply(ui.Text("· "+errText)).Style(
 				mygostyle.TextColor(func() mygostyle.Color { return pFn().TextFaint }),
-				mygostyle.SingleLine(true),
+				mygostyle.SingleLine(onRetry == nil),
 				mygostyle.Grow(1),
 				mygostyle.MinWidth(0),
 			)
 		})
+		if onRetry != nil {
+			theme.Button(key+"-retry", theme.ButtonSpec{
+				Variant: theme.ButtonGhost,
+				Size:    theme.SizeCompact,
+				Label:   "Try again",
+			}).OnClick(onRetry)
+		}
 		theme.Button(key+"-copy-err", theme.ButtonSpec{
 			Variant: theme.ButtonGhost,
 			Size:    theme.SizeCompact,

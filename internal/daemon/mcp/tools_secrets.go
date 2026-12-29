@@ -31,6 +31,7 @@ func (s *Server) registerSecretsTools() {
 		"request_credentials",
 		"Ask the user for secrets (API keys, tokens, passwords) via a private masked takeover card instead of asking in chat. "+
 			"Batch every value you know you need into one call. The call waits until the user answers. "+
+			"Don't use it for GitHub access: in a managed sandbox git and gh use the hub's gh login, and missing access is a setup problem to report. "+
 			"You never see raw secret values: each is saved in a private file and exported by an env script (plus an optional git-ignored dotenv file). "+
 			"Never put a secret value in a command line, a file you write, a log, or a reply, and never print the secret files or the environment.",
 		objSchema(map[string]any{
@@ -240,6 +241,7 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		EnvFile:     envFile,
 		EnvFields:   envFields,
 		Payload:     payloadRaw,
+		Awaited:     true,
 	}
 
 	var created protocol.RuntimeRequest
@@ -264,6 +266,7 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			s.stopAwaiting(created.ID)
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -273,6 +276,19 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 			return nil, err
 		}
 		latest = updated
+	}
+	if timedOut {
+		s.stopAwaiting(created.ID)
+	} else {
+		got, err := s.client.RequestCollect(ctx, protocol.RequestCollectParams{ID: created.ID})
+		if err != nil {
+			s.stopAwaiting(created.ID) // It may have been collected, but not come back.
+		} else {
+			latest = got.Request
+		}
+		if err != nil || !got.Collected {
+			return credentialsResponse{Status: string(latest.Status), RequestID: latest.ID, Scope: scope, Note: answerComesAsMessage}, nil
+		}
 	}
 
 	effectiveScope := scope
@@ -480,6 +496,6 @@ func credentialsNote(resp credentialsResponse) string {
 	case string(protocol.RequestStatusCanceled):
 		return "The credentials request was canceled before the user responded."
 	default:
-		return "The user did not respond before the timeout. Ask again only if you still need these credentials."
+		return "The user did not respond before the timeout. The card stays open, and the answer will reach you as a message. Don't ask again."
 	}
 }

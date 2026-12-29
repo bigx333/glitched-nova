@@ -88,9 +88,12 @@ type Store struct {
 	// writeMu serializes all read-then-Transaction commits on writer so
 	// check-then-act (e.g. command_receipts idempotence, outbox claiming,
 	// version branching) is atomic without SELECT inside sqlite.DB.Transaction.
-	writeMu    sync.Mutex
-	artifactMu sync.Mutex
-	writer     *sqlite.DB
+	writeMu sync.Mutex
+	// deletedRemote are remote threads deleted since the start, guarded by
+	// writeMu, so that a copy still being made doesn't come back.
+	deletedRemote map[string]bool
+	artifactMu    sync.Mutex
+	writer        *sqlite.DB
 
 	// readerMu guards reader lifecycle; readerPool holds idle ReadOnly connections.
 	readerMu   sync.RWMutex
@@ -448,17 +451,27 @@ func queryPragmaInt64(ctx context.Context, db *sqlite.DB, pragma string) (int64,
 	return asInt64(rows.Values[0][0]), nil
 }
 
+// lockWriter takes writeMu for a write on s.writer, or returns ErrClosed, as
+// Close takes the writer away. The caller unlocks writeMu.
+func (s *Store) lockWriter() error {
+	s.writeMu.Lock()
+	if s.closed.Load() || s.writer == nil {
+		s.writeMu.Unlock()
+		return ErrClosed
+	}
+	return nil
+}
+
 // WriteTx executes a batch of write statements atomically under the writer mutex
 // and SQLite BEGIN IMMEDIATE transaction.
 func (s *Store) WriteTx(ctx context.Context, stmts []sqlite.Statement) ([]sqlite.Result, error) {
 	if s.closed.Load() {
 		return nil, ErrClosed
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.closed.Load() || s.writer == nil {
-		return nil, ErrClosed
+	if err := s.lockWriter(); err != nil {
+		return nil, err
 	}
+	defer s.writeMu.Unlock()
 	results, err := s.writer.Transaction(ctx, stmts)
 	if err != nil {
 		return nil, mapSQLiteError(err)
@@ -472,11 +485,10 @@ func (s *Store) WithWriteLock(ctx context.Context, fn func(writer *sqlite.DB) er
 	if s.closed.Load() {
 		return ErrClosed
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.closed.Load() || s.writer == nil {
-		return ErrClosed
+	if err := s.lockWriter(); err != nil {
+		return err
 	}
+	defer s.writeMu.Unlock()
 	return mapSQLiteError(fn(s.writer))
 }
 

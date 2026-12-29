@@ -592,7 +592,7 @@ func TestFourTabNavigation(t *testing.T) {
 	if sh.ActiveTab != TabAgents {
 		t.Fatalf("expected TabAgents after tapping Agents, got %d", sh.ActiveTab)
 	}
-	if _, ok := tt.Find("Release Captain, Coordinates nightly builds · 1 crew · Prod VPS"); !ok {
+	if _, ok := tt.Find("Release Captain, Coordinates nightly builds · 1 crew, Remote hub · Prod VPS"); !ok {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 
@@ -2020,7 +2020,7 @@ func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
 	}
 
 	// 2. Opening the errored Captain renders actionable error banner with Retry and Delete Captain.
-	tapByLabel(t, tt, "Cloud Captain, Error · boat sandbox healthz unreachable")
+	tapByLabel(t, tt, "Cloud Captain, Error · boat sandbox healthz unreachable, Remote hub · Prod VPS")
 	tt.Frame()
 	if sh.ActiveThreadID != capID {
 		t.Fatalf("expected tapping errored Captain row to open %s, got %q", capID, sh.ActiveThreadID)

@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
@@ -24,12 +27,58 @@ type backendVisualFetcher struct {
 	backend        state.Backend
 	allowLocalFile bool
 	localRoots     []string
+	catchUp        *visualCatchUp
+}
+
+// visualCatchUp reads the visuals of a thread again when one of them turns out
+// to be replaced, or loads after its machine was away: the app knows the
+// versions of before that.
+type visualCatchUp struct {
+	backend state.Backend
+	apply   func(threadID string, list []protocol.VisualArtifact)
+
+	mu     sync.Mutex
+	failed map[string]bool
+}
+
+// loaded takes note of how loading the visual id went.
+func (u *visualCatchUp) loaded(id string, err error) {
+	if u == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	u.mu.Lock()
+	wasFailed := u.failed[id]
+	if err != nil {
+		u.failed[id] = true
+	} else {
+		delete(u.failed, id)
+	}
+	u.mu.Unlock()
+	var httpErr *client.HubHTTPError
+	gone := errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound
+	if gone || err == nil && wasFailed {
+		go u.refresh(id)
+	}
+}
+
+func (u *visualCatchUp) refresh(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got, err := u.backend.VisualGet(ctx, protocol.VisualGetParams{ID: id})
+	if err != nil || got == nil {
+		return
+	}
+	threadID := got.Artifact.ThreadID
+	if res, err := u.backend.VisualList(ctx, protocol.VisualListParams{ThreadID: threadID}); err == nil && res != nil {
+		u.apply(threadID, res.Visuals)
+	}
 }
 
 func (f backendVisualFetcher) FetchContent(ctx context.Context, id string, version int, fallbackPath string) ([]byte, string, error) {
 	var dlErr error
 	if f.backend != nil && strings.TrimSpace(id) != "" {
 		data, ct, err := f.backend.VisualDownload(ctx, id, version)
+		f.catchUp.loaded(id, err)
 		if err == nil {
 			return data, ct, nil
 		}
@@ -164,6 +213,11 @@ func newVisualRuntime(
 		backend:        backend,
 		allowLocalFile: allowLocalFile,
 		localRoots:     localRoots,
+	}
+	if st != nil && backend != nil {
+		fetcher.catchUp = &visualCatchUp{backend: backend, failed: make(map[string]bool), apply: func(threadID string, list []protocol.VisualArtifact) {
+			st.Dispatch(func() { st.ApplyVisualArtifacts(threadID, list) })
+		}}
 	}
 	actions := visuals.HostActions{
 		SendPrompt: func(threadID, prompt string) {

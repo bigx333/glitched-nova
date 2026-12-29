@@ -1435,8 +1435,8 @@ type AppPreferences struct {
 	KeepAwake              bool   `json:"keepAwake"`
 	SandboxAutoSleepMinutes *int   `json:"sandboxAutoSleepMinutes,omitempty"`
 	DockerAutoSleepMinutes  *int   `json:"dockerAutoSleepMinutes,omitempty"`
-	// SandboxGitCredentials passes the hub's GitHub login and git identity
-	// into managed sandboxes as process env. On unless set.
+	// SandboxGitCredentials lends the hub's GitHub login and git identity to
+	// managed sandboxes while they are connected. On unless set.
 	SandboxGitCredentials *bool  `json:"sandboxGitCredentials,omitempty"`
 	CloneFolder            string `json:"cloneFolder"`
 	WorktreeFolder         string `json:"worktreeFolder"`

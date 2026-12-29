@@ -30,6 +30,15 @@ func TestNovaBasePromptExplainsReplyActionTargets(t *testing.T) {
 	}
 }
 
+func TestNovaBasePromptTreatsMissingGitHubAccessAsSetup(t *testing.T) {
+	prompt := formatNovaBasePrompt(protocol.Thread{ID: "thr_1"})
+	for _, want := range []string{"that is a setup problem", "Never ask the user for a GitHub token"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("base prompt missing %q", want)
+		}
+	}
+}
+
 func TestActiveTurnContextReportsInFlightTurn(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

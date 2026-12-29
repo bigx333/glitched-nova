@@ -41,6 +41,7 @@ import (
 	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 const (
@@ -98,6 +99,9 @@ type Config struct {
 	KeepAwake     *orchestrator.KeepAwakeController
 	Hosts         *hosts.Manager
 	Sandboxes     *sandbox.Registry
+	// SandboxGitHub is set in a managed sandbox, whose git and gh use the
+	// login of the hub.
+	SandboxGitHub *sandboxgithub.Setup
 
 	// Optional background skill auto-update timing overrides (defaults: 30s initial, 6h periodic).
 	SkillAutoUpdateInitialDelay time.Duration
@@ -158,6 +162,9 @@ type sandboxSleepInFlight struct {
 
 // Server is the standalone-and-embeddable Nova local daemon server.
 type Server struct {
+	github       *githubAccess // Lends the hub's GitHub login to sandboxes.
+	githubTokens issuedTokens  // Logins this sandbox got from its hub.
+
 	cfg Config
 
 	ownsStore     bool
@@ -200,6 +207,7 @@ type Server struct {
 	remoteReqs         map[string]string
 	remoteDriveVolumes   map[string]string
 	remoteArtifacts      map[string]string
+	remoteVisuals        map[string]remoteVisualOwner
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
@@ -246,6 +254,11 @@ type Server struct {
 
 	// Serializes visual artifact versioning, atomic disk writes, and DB commits.
 	visualMu sync.Mutex
+
+	// visualCopies are the running copies of remote visuals; true asks for one
+	// more run.
+	visualCopyMu sync.Mutex
+	visualCopies map[visualCopyJob]bool
 
 	// CLI update checker and per-provider update serialization.
 	cliChecker   *cliupdate.Checker
@@ -375,7 +388,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	pullsClient := cfg.Pulls
 	if pullsClient == nil {
-		pullsClient = git.NewPullsClient(gitRunner)
+		pullsClient = git.NewPullsClient(gitRunner, git.WithToolLookup(provider.ResolveTool, provider.ToolPATH))
 	}
 	fsSvc := cfg.FS
 	if fsSvc == nil {
@@ -510,6 +523,8 @@ func New(cfg Config) (*Server, error) {
 		remoteReqs:               make(map[string]string),
 		remoteDriveVolumes:       make(map[string]string),
 		remoteArtifacts:          make(map[string]string),
+		remoteVisuals:            make(map[string]remoteVisualOwner),
+		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
 		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
@@ -606,6 +621,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("init account pool: %w", err)
 	}
 	engine.SetAccountPoolRouter(poolRouter{s})
+	s.wireGitHubAccess()
+	if s.registry != nil {
+		s.registry.RateLimits().SetPooledAccounts(s.pool.ServedAccountKey)
+	}
 	if sbReg != nil && sbReg.BoatOAuth() != nil {
 		sbReg.BoatOAuth().SetOnChange(func() {
 			if s.engine != nil && !s.shutting.Load() {
@@ -771,6 +790,9 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
 	mux.Handle(accountpool.RoutePrefix+"/", s.pool.Handler())
 	mux.HandleFunc("GET "+accountpool.RelayPath, s.handlePoolRelay)
+	if s.cfg.SandboxGitHub != nil {
+		mux.HandleFunc("GET "+sandboxgithub.LocalLoginPath, s.handleSandboxGitHubLogin)
+	}
 	mux.HandleFunc("GET /api/ports/{port}", s.handlePortCarry)
 	mux.HandleFunc("GET /api/ports/{port}/{host...}", s.handlePortCarry)
 
@@ -881,6 +903,10 @@ func (s *Server) Start(ctx context.Context) error {
 	// Background idle sandbox auto-sleep reaper (default 30s tick).
 	s.serveWG.Add(1)
 	go s.sandboxIdleReaperLoop(bgCtx)
+	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	if s.cfg.SandboxGitHub != nil {
+		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
+	}
 
 	// Advertise non-loopback novad hubs via local mDNS (including Tailscale DNS/IP)
 	// so nearby mobile clients automatically discover and pair over Tailscale.
@@ -1154,7 +1180,11 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	return []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox"}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox"}
+	if s.cfg.SandboxGitHub != nil {
+		caps = append(caps, protocol.CapabilitySandboxGitHub)
+	}
+	return caps
 }
 
 func (s *Server) localHostStatus() (activeRuns int, activeTerminals int, capabilities []string) {

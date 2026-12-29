@@ -37,7 +37,6 @@ var lostWithSandbox = map[string]string{
 	"linked pull requests": "CAP-12", "secrets": "CAP-12", "provider accounts": "CAP-12",
 
 	// Made by threads and never sent to the hub.
-	"visuals":   "CAP-6",
 	"artifacts": "CAP-12", "attachments": "CAP-12", "runs": "CAP-12", "usage": "CAP-12", "tool output": "CAP-12", "diffs": "CAP-12",
 	// The hub copies these only when an app asks for them, and hides its copy
 	// once the machine is deleted.
@@ -325,6 +324,11 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		ID: "vis_rocket", ThreadID: th.ID, Kind: protocol.VisualKindImage, Title: "Rocket", ContentType: "image/png", ContentBase64: base64.StdEncoding.EncodeToString(picture),
 	}))
 	checks["visuals"] = func(ctx context.Context, at place) error {
+		// Asking the hub for it would make it fetch and keep a copy.
+		files, _ := filepath.Glob(filepath.Join(at.dataDir, "visuals", "*", "vis_rocket.*"))
+		if len(files) == 0 {
+			return errMissing
+		}
 		data, _, err := at.cli.VisualDownload(ctx, "vis_rocket", 1)
 		if err == nil && string(data) != string(picture) {
 			err = errMissing
@@ -453,6 +457,11 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	// A question with a secret as its answer, buttons, and a queued message, all
 	// on the thread while it works. The steer comes last: the hub copies a chat
 	// when a message changes, not when only one of the others does.
+	must[*protocol.MessageSendResult](t, "MessageSend")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Now paint it", ProviderID: "busy", ModelID: "mock-sonnet"}))
+	eventually(t, vmPatience, func() bool {
+		r, err := vm.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 100})
+		return err == nil && slices.ContainsFunc(r.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, "Still at it.") })
+	}, "the second turn did not start")
 	ask := must[*protocol.RuntimeRequest](t, "RequestCreate")(vm.RequestCreate(ctx, protocol.RequestCreateParams{
 		ThreadID: th.ID, Kind: protocol.RequestKindEnvRequest, Title: "Launch code", EnvFields: []protocol.EnvRequestField{{Key: "LAUNCH_CODE", Secret: true, Required: true}},
 	}))
@@ -466,11 +475,6 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	checks["secrets"] = func(_ context.Context, at place) error {
 		return findInFiles(filepath.Join(at.dataDir, "secrets"), "four-eight-fifteen")
 	}
-	must[*protocol.MessageSendResult](t, "MessageSend")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Now paint it", ProviderID: "busy", ModelID: "mock-sonnet"}))
-	eventually(t, vmPatience, func() bool {
-		r, err := vm.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 100})
-		return err == nil && slices.ContainsFunc(r.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, "Still at it.") })
-	}, "the second turn did not start")
 	must[*protocol.ReplyActionCreateResult](t, "ReplyActionCreate")(vm.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 		ThreadID: th.ID, Actions: []protocol.ReplyActionInput{{Label: "Launch", Prompt: "Launch it", Target: protocol.ReplyActionTargetThread}},
 	}))

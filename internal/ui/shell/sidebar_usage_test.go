@@ -634,3 +634,61 @@ func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
 		t.Fatal("the reconnect's load must show the icon")
 	}
 }
+
+func TestSidebarUsageOneIconPerAccount(t *testing.T) {
+	const remoteIcon = "Codex · VPS usage limits"
+	local, remote := usageLimits("codex", 10, 5), remoteLimits("codex", 77, 17)
+	older := usageNow.Add(-time.Hour)
+	local.UpdatedAt = &older
+
+	// The sandbox runs on the hub's account.
+	local.AccountKey, remote.AccountKey = "a", "a"
+	st, tt, _, _ := usageFooterSized(t, 800, usageHosts, state.NavBottom, local, remote)
+	if tip, _ := mustUsageIcon(t, tt, codexIcon); tip != "Codex · 5h 23% left · 7d 83% left" {
+		t.Errorf("tooltip %q, want the most recent usage", tip)
+	}
+	if _, _, ok := usageIcon(tt, remoteIcon); ok {
+		t.Error("the same account has a second icon")
+	}
+
+	// It switches to another account.
+	remote.AccountKey = "b"
+	st.UpsertRateLimits(remote)
+	settleFrame(tt)
+	if tip, _ := mustUsageIcon(t, tt, codexIcon); tip != "Codex · 5h 90% left · 7d 95% left" {
+		t.Errorf("tooltip %q, want the hub's account", tip)
+	}
+	mustUsageIcon(t, tt, remoteIcon)
+}
+
+// The hub can run on another machine than the app. Its account is then named
+// after the hub, and a sandbox using that account still adds no icon.
+func TestSidebarUsageOnRemoteHubNamesTheHub(t *testing.T) {
+	const hubIcon = "Codex · prod-hub usage limits"
+	hub, sandbox := usageLimits("codex", 10, 5), remoteLimits("codex", 77, 17)
+	hub.AccountKey, sandbox.AccountKey = "a", "a"
+	older := usageNow.Add(-time.Hour)
+	hub.UpdatedAt = &older
+	hosts := append([]protocol.Host{{ID: "local", Name: "ip-10-0-0-1", Kind: protocol.HostKindLocal, IsLocal: true}}, usageHosts...)
+	st, tt, _, _ := usageFooterSized(t, 800, hosts, state.NavBottom, hub, sandbox)
+	st.ActiveHub = state.HubProfileView{ID: "hub-1", Name: "prod-hub", Kind: "remote"}
+	st.Touch(state.DomainData)
+
+	// Live updates of the hub's own usage must land on the same entry.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits, RateLimits: &hub}})
+	settleFrame(tt)
+	if tip, _ := mustUsageIcon(t, tt, hubIcon); tip != "Codex · prod-hub · 5h 23% left · 7d 83% left" {
+		t.Errorf("tooltip %q, want the hub's name and the latest usage", tip)
+	}
+	for _, label := range []string{codexIcon, "Codex · VPS usage limits"} {
+		if _, _, ok := usageIcon(tt, label); ok {
+			t.Errorf("extra icon %q", label)
+		}
+	}
+
+	sandbox.AccountKey = "b"
+	st.UpsertRateLimits(sandbox)
+	settleFrame(tt)
+	mustUsageIcon(t, tt, hubIcon)
+	mustUsageIcon(t, tt, "Codex · VPS usage limits")
+}

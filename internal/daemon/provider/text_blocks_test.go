@@ -49,6 +49,7 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"One wo"}}}`,
 		// A subagent in the background says something in the middle of a word.
 		`{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"tool_use","id":"toolu_sub","name":"Read","input":{}}]}}`,
+		`{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"thinking","thinking":"Sub thinks."},{"type":"text","text":"Sub says."}]}}`,
 		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"content_block_start","index":0,"content_block":{"type":"text"}}}`,
 		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"content_block_stop","index":0}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"rd."}}}`,
@@ -65,7 +66,37 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 	} {
 		s.handleLine([]byte(line))
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three.", "Four."}, []string{"Hm."})
+	evs := drainEvents(s.events)
+	checkBlocks(t, evs, []string{"One word.", "Sub says.", "Two.", "Three.", "Four."}, []string{"Sub thinks.", "Hm."})
+	// Only the subagent's call came in the middle of the agent's text.
+	for _, ev := range evs {
+		if sub := ev.ToolCallUpdate != nil; ev.MidBlock != sub {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+		if d := ev.TextDelta; d != nil && d.Delta == "Sub says." && d.MessageID != "" {
+			t.Errorf("the subagent's text would answer a steer as message %q", d.MessageID)
+		}
+	}
+}
+
+// A block that is interrupted never stops. What waits for its end must still
+// come before the end of the turn.
+func TestClaudeShowsSubagentTextOfInterruptedTurn(t *testing.T) {
+	s := newContextTestClaudeSession(SessionRequest{})
+	for _, line := range []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"One wo"}}}`,
+		`{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"text","text":"Sub says."}]}}`,
+		`{"type":"result","subtype":"error_during_execution","is_error":true}`,
+	} {
+		s.handleLine([]byte(line))
+	}
+	evs := drainEvents(s.events)
+	checkBlocks(t, evs, []string{"One wo", "Sub says."}, nil)
+	if last := evs[len(evs)-1]; last.Kind != EventTurnCompleted {
+		t.Errorf("%s came after the end of the turn", last.Kind)
+	}
 }
 
 func TestCodexNamesTextBlocks(t *testing.T) {
@@ -81,11 +112,20 @@ func TestCodexNamesTextBlocks(t *testing.T) {
 		`{"method":"item/started","params":{"threadId":"own","item":{"id":"c1","type":"commandExecution","command":"ls"}}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"own","itemId":"a1","delta":"rd."}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"own","itemId":"a2","delta":"Two."}}`,
+		`{"method":"item/completed","params":{"threadId":"own","item":{"id":"a2","type":"agentMessage","text":"Two."}}}`,
+		`{"method":"item/started","params":{"threadId":"own","item":{"id":"c2","type":"commandExecution","command":"ls"}}}`,
 		`{"method":"item/completed","params":{"threadId":"own","item":{"id":"a3","type":"agentMessage","text":"Three."}}}`,
 	} {
 		s.handleMessage([]byte(line))
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three."}, []string{"Plan.", "Next part.", "Raw.", "Raw 2.", "Sum 2."})
+	evs := drainEvents(s.events)
+	// Only the first command came in the middle of a message.
+	for _, ev := range evs {
+		if mid := ev.ToolCallUpdate != nil && ev.ToolCallUpdate.ItemID == "c1"; ev.MidBlock != mid {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three."}, []string{"Plan.", "Next part.", "Raw.", "Raw 2.", "Sum 2."})
 }
 
 func TestACPNamesTextBlocks(t *testing.T) {
@@ -113,7 +153,14 @@ func TestACPNamesTextBlocks(t *testing.T) {
 		params, _ := json.Marshal(map[string]any{"sessionId": "s", "update": json.RawMessage(update)})
 		s.handleNotification("session/update", params, params)
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three.", "Four."},
+	evs := drainEvents(s.events)
+	// Only the call that already ran reported in the middle of the text.
+	for _, ev := range evs {
+		if mid := ev.ToolCallUpdate != nil && ev.ToolCallUpdate.ItemID == "before"; ev.MidBlock != mid {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three.", "Four."},
 		[]string{"Plan.", "Plan:\n- [ ] Step\n", "Hm."})
 }
 

@@ -568,6 +568,23 @@ func (rt *Runtime) LookupContent(visualID string, version int, fallbackPath stri
 	return nil, "", "", false
 }
 
+// RetryContent asks again for content that couldn't be loaded.
+func (rt *Runtime) RetryContent(visualID string, version int) {
+	if rt == nil {
+		return
+	}
+	key := visualVersionKey(visualID, max(version, 1))
+	rt.mu.Lock()
+	if entry, ok := rt.sourceLRU.get(key); ok && entry.err != "" {
+		rt.sourceLRU.remove(key)
+	}
+	onUI := rt.onUI
+	rt.mu.Unlock()
+	dispatchUI(onUI, func() {
+		rt.sourceRev.Set(rt.sourceRev.Peek() + 1)
+	})
+}
+
 // OpenWidgetLightbox opens the fullscreen lightbox displaying a native widget.
 func (rt *Runtime) OpenWidgetLightbox(threadID, title, description string, spec visual.WidgetSpec, ws *WidgetState) {
 	if rt == nil || rt.Lightbox == nil {
