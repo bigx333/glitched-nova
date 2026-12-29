@@ -327,7 +327,7 @@ func TestLabHelpersAndGlitchedSVGs(t *testing.T) {
 	}{
 		{"claude", "Anthropic", "Claude", s.Hex("#d97757")},
 		{"codex", "OpenAI", "Codex", s.Hex("#10a37f")},
-		{"antigravity", "Google", "Antigravity", s.Hex("#1a73e8")},
+		{"antigravity", "Antigravity", "Antigravity", s.Hex("#1a73e8")},
 		{"gemini", "Google", "Gemini", s.Hex("#4f7cf7")},
 		{"grok", "xAI", "Grok", s.Hex("#2c2c31")},
 		{"custom", "Custom", "Custom", s.Hex("#6b7280")},

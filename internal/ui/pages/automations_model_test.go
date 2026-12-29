@@ -68,7 +68,7 @@ func saveAutomationAndLastUpdate(t *testing.T, bk *recordingBackend, tt *ui.Test
 func assertNoOtherProviderModel(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	for _, txt := range tt.Texts() {
-		if strings.Contains(txt, "Google ·") || strings.Contains(txt, "Claude Sonnet 4.5") {
+		if strings.Contains(txt, "Antigravity ·") || strings.Contains(txt, "Claude Sonnet 4.5") {
 			t.Fatalf("expected no model from another provider, found %q", txt)
 		}
 	}
@@ -107,9 +107,9 @@ func TestAutomationEditorModelPickSavesProviderAndModel(t *testing.T) {
 func TestAutomationEditorProviderDefaultDoesNotLeakOtherModel(t *testing.T) {
 	bk, st, tt := openExistingAutomation(t)
 
-	pickAutomationModel(t, tt, "Anthropic · Claude Sonnet 4.5", "Google Default")
-	if !tt.HasText("Model: Google Default") {
-		t.Fatalf("expected Model: Google Default; texts=%q", tt.Texts())
+	pickAutomationModel(t, tt, "Anthropic · Claude Sonnet 4.5", "Antigravity Default")
+	if !tt.HasText("Model: Antigravity Default") {
+		t.Fatalf("expected Model: Antigravity Default; texts=%q", tt.Texts())
 	}
 	assertNoOtherProviderModel(t, tt)
 
@@ -134,8 +134,8 @@ func TestNewAutomationUsesZeroModelDefaultProvider(t *testing.T) {
 	}
 	tt.Frame()
 
-	if !tt.HasText("Model: Google Default") {
-		t.Fatalf("expected new draft to show Model: Google Default; texts=%q", tt.Texts())
+	if !tt.HasText("Model: Antigravity Default") {
+		t.Fatalf("expected new draft to show Model: Antigravity Default; texts=%q", tt.Texts())
 	}
 	assertNoOtherProviderModel(t, tt)
 }

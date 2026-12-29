@@ -2271,15 +2271,15 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		t.Fatalf("expected trigger button with Claude Opus 4.6 and Medium pill; texts=%q", tt.Texts())
 	}
 
-	// 2. Open two-pane popover: all 3 live lab families appear in the left rail (Anthropic, OpenAI, Google).
+	// 2. Open two-pane popover: all 3 live lab families appear in the left rail (Anthropic, OpenAI, Antigravity).
 	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
 		t.Fatalf("open two-pane model picker failed: %v", err)
 	}
-	if !tt.HasText("Anthropic") || !tt.HasText("OpenAI") || !tt.HasText("Google") {
-		t.Fatalf("expected all 3 lab families (Anthropic, OpenAI, Google) in left pane; texts=%q", tt.Texts())
+	if !tt.HasText("Anthropic") || !tt.HasText("OpenAI") || !tt.HasText("Antigravity") {
+		t.Fatalf("expected all 3 lab families (Anthropic, OpenAI, Antigravity) in left pane; texts=%q", tt.Texts())
 	}
-	if tt.HasText("Claude Code") || tt.HasText("Antigravity") {
-		t.Fatalf("expected legacy provider names replaced by real lab names; texts=%q", tt.Texts())
+	if tt.HasText("Claude Code") || tt.HasText("Google") {
+		t.Fatalf("expected provider display names, not the CLI or parent company name; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Claude Haiku 4.5") {
 		t.Fatalf("expected Anthropic models in right pane initially; texts=%q", tt.Texts())
@@ -2314,12 +2314,12 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		t.Fatalf("expected hovering OpenAI family to show GPT-5.3 Codex; texts=%q", tt.Texts())
 	}
 
-	// 4. Clicking Google switches to Google models; clicking High stop on the Effort slider persists via UpdateThread.
-	if err := tt.Click("Google"); err != nil {
-		t.Fatalf("click Google family failed: %v", err)
+	// 4. Clicking Antigravity switches to Antigravity models; clicking High stop on the Effort slider persists via UpdateThread.
+	if err := tt.Click("Antigravity"); err != nil {
+		t.Fatalf("click Antigravity family failed: %v", err)
 	}
 	if !tt.HasText("Gemini 3 Pro") || !tt.HasText("Gemini 3 Flash") {
-		t.Fatalf("expected Google models in right column; texts=%q", tt.Texts())
+		t.Fatalf("expected Antigravity models in right column; texts=%q", tt.Texts())
 	}
 	sliderInfo, okSlider := tt.AccessByRole(ui.RoleSlider, "Effort")
 	if !okSlider {
@@ -2351,18 +2351,18 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	if !tt.HasText("Gemini 3 Pro") || !tt.HasText("Effort") {
 		t.Fatalf("expected two-pane popover to stay open after model selection; texts=%q", tt.Texts())
 	}
-	googleDefaults := 0
+	antigravityDefaults := 0
 	for _, txt := range tt.Texts() {
 		if txt == "Default" {
-			googleDefaults++
+			antigravityDefaults++
 		}
 	}
-	if googleDefaults != 1 {
-		t.Fatalf("expected only default Google model (Gemini 3 Pro) to show 'Default', got %d; texts=%q", googleDefaults, tt.Texts())
+	if antigravityDefaults != 1 {
+		t.Fatalf("expected only default Antigravity model (Gemini 3 Pro) to show 'Default', got %d; texts=%q", antigravityDefaults, tt.Texts())
 	}
 	for _, forbidden := range []string{"gemini-3-pro", "gemini-3-flash", "1.0M context"} {
 		if tt.HasText(forbidden) {
-			t.Fatalf("expected subtitle codename/slug %q removed from Google model rows; texts=%q", forbidden, tt.Texts())
+			t.Fatalf("expected subtitle codename/slug %q removed from Antigravity model rows; texts=%q", forbidden, tt.Texts())
 		}
 	}
 	// Clicking the trigger pill again toggles the popover closed cleanly.
@@ -2634,7 +2634,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 		t.Fatalf("open Home model picker: %v", err)
 	}
 	// Verify all 4 real lab names appear in the left rail.
-	for _, lab := range []string{"Anthropic", "OpenAI", "Google", "xAI"} {
+	for _, lab := range []string{"Anthropic", "OpenAI", "Antigravity", "xAI"} {
 		if !ht.HasText(lab) {
 			t.Fatalf("expected lab name %q in model picker; texts=%q", lab, ht.Texts())
 		}
@@ -2729,10 +2729,10 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 	ct.Frame()
 	assertValidRGBA(t, ct.Image())
 
-	// Switch to Google -> Gemini 3 Pro (no speeds): Speed must auto-clear to Standard and hide speed toggles
+	// Switch to Antigravity -> Gemini 3 Pro (no speeds): Speed must auto-clear to Standard and hide speed toggles
 	// immediately while the popover stays open.
-	if err := ct.Click("Google"); err != nil {
-		t.Fatalf("click Google lab: %v", err)
+	if err := ct.Click("Antigravity"); err != nil {
+		t.Fatalf("click Antigravity lab: %v", err)
 	}
 	if err := ct.Click("Gemini 3 Pro"); err != nil {
 		t.Fatalf("click Gemini 3 Pro: %v", err)
@@ -3507,14 +3507,14 @@ func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 		t.Fatalf("expected Docker HomeView to keep Gemini 3 Pro selectable; texts=%q", tt.Texts())
 	}
 
-	// Open Model Picker on Docker sandbox -> Anthropic, OpenAI, AND Google (Gemini) are all selectable,
+	// Open Model Picker on Docker sandbox -> Anthropic, OpenAI, AND Antigravity (Gemini) are all selectable,
 	// with no "Local Mac only" blocking wall.
 	if err := tt.Click("Model: Gemini 3 Pro"); err != nil {
 		t.Fatalf("open Model picker: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Google") || !tt.HasText("Anthropic") || !tt.HasText("OpenAI") {
-		t.Fatalf("expected Google, Anthropic, and OpenAI in Docker sandbox model picker; texts=%q", tt.Texts())
+	if !tt.HasText("Antigravity") || !tt.HasText("Anthropic") || !tt.HasText("OpenAI") {
+		t.Fatalf("expected Antigravity, Anthropic, and OpenAI in Docker sandbox model picker; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Local Mac only") || tt.HasText("Gemini runs on Local Mac") {
 		t.Fatalf("expected no Local Mac only blocking wall on Docker sandbox; texts=%q", tt.Texts())
@@ -3533,8 +3533,8 @@ func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	if !tt.HasText("Claude Opus 4.6") {
 		t.Fatalf("expected Claude Opus 4.6 selectable under Anthropic on Docker; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Google"); err != nil {
-		t.Fatalf("click Google family: %v", err)
+	if err := tt.Click("Antigravity"); err != nil {
+		t.Fatalf("click Antigravity family: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("Gemini 3 Pro"); err != nil {
@@ -3606,14 +3606,14 @@ func TestModelPickerSandboxAntigravityUnauthenticatedHint(t *testing.T) {
 		t.Fatalf("open Model picker: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Google") || !tt.HasText("Sign in required") {
-		t.Fatalf("expected Google with 'Sign in required' subtitle on unauthenticated sandbox host; texts=%q", tt.Texts())
+	if !tt.HasText("Antigravity") || !tt.HasText("Sign in required") {
+		t.Fatalf("expected Antigravity with 'Sign in required' subtitle on unauthenticated sandbox host; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Local Mac only") || tt.HasText("Gemini runs on Local Mac") {
 		t.Fatalf("expected no Local Mac only wall for unauthenticated sandbox antigravity; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Google"); err != nil {
-		t.Fatalf("click Google family: %v", err)
+	if err := tt.Click("Antigravity"); err != nil {
+		t.Fatalf("click Antigravity family: %v", err)
 	}
 	tt.Frame()
 	const wantHint = "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."

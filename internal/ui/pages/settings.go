@@ -450,7 +450,7 @@ func settingsSectionSubtitle(section string) string {
 	case "shortcuts":
 		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
-		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, and favorites."
+		return "Local Anthropic, OpenAI, and Antigravity CLI provider status, defaults, and favorites."
 	case "accounts":
 		return "Pool several Claude and Codex accounts, order their failover, and route sequentially, by weekly reset, or by load."
 	case "projects":
@@ -831,8 +831,8 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-cli-updates",
 			"Check for CLI updates",
-			"Check connected servers periodically for newer Anthropic, OpenAI, and Google CLI releases.",
-			"cli updates version check claude codex antigravity",
+			"Check connected servers periodically for newer Anthropic, OpenAI, and Antigravity CLI releases.",
+			"cli updates version check claude codex antigravity google",
 			q,
 			pal,
 			func() {
@@ -2196,7 +2196,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 	// Local CLI providers, probed live.
 	setGroupTitle("Providers", nil)
 	setBox("prov-cli-card").Children(func() {
-		setBoxHeader("Local CLI Providers", "Live probe of Anthropic, OpenAI, and Google CLIs, login state, versions, and supported models.", func() {
+		setBoxHeader("Local CLI Providers", "Live probe of Anthropic, OpenAI, and Antigravity CLIs, login state, versions, and supported models.", func() {
 			setButton("prov-reprobe", "arrow.clockwise", "Re-probe CLIs", false, func() {
 				ss.ProbingProviders.Set(true)
 				refreshProvidersAndModels(st, func(err error) {
@@ -2307,7 +2307,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 
 	setGroupTitle("Defaults", nil)
 	setCard("set-mod-defaults-card", func() {
-		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex", q, pal, func() {
+		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex antigravity", q, pal, func() {
 			ui.DynamicOn(func() string {
 				ep, em := resolveEffectiveDefaultSelection(st)
 				return pageModelControlLabel(st, ep, em)
