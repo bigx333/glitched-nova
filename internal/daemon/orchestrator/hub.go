@@ -41,6 +41,7 @@ type EventFilter struct {
 	Kinds      map[protocol.DeltaKind]bool
 	HintsOnly  bool
 	DeltasOnly bool
+	ForHub     bool // the subscriber is another hub; matches like any other
 }
 
 // Matches returns true when ev satisfies all configured filter predicates.
@@ -124,8 +125,7 @@ type EventSubscription struct {
 	closed    atomic.Bool
 
 	sendMu sync.Mutex
-	ended  bool  // rawCh is closed
-	err    error // see Err
+	err    error // see Err; when set, rawCh is closed
 }
 
 // Events returns the read-only channel of delivered RealtimeEvents.
@@ -133,8 +133,8 @@ func (s *EventSubscription) Events() <-chan protocol.RealtimeEvent {
 	return s.outCh
 }
 
-// Err returns an events_missed error when Events ended because the subscriber
-// was too far behind to get all events.
+// Err returns why Events ended: an events_missed error when the subscriber
+// didn't get all events, or nil.
 func (s *EventSubscription) Err() error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
@@ -144,13 +144,12 @@ func (s *EventSubscription) Err() error {
 func (s *EventSubscription) send(ev protocol.RealtimeEvent) {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	if s.ended {
+	if s.err != nil {
 		return
 	}
 	select {
 	case s.rawCh <- ev:
 	default:
-		s.err = protocol.NewRPCError(protocol.ErrCodeEventsMissed, "some events were missed: subscribe again and reload", true)
 		s.endLocked("it is too far behind")
 	}
 }
@@ -158,10 +157,10 @@ func (s *EventSubscription) send(ev protocol.RealtimeEvent) {
 // endLocked ends Events once the subscriber has read what is queued. Clients
 // then subscribe again and reload.
 func (s *EventSubscription) endLocked(why string) {
-	if s.ended {
+	if s.err != nil {
 		return
 	}
-	s.ended = true
+	s.err = protocol.NewRPCError(protocol.ErrCodeEventsMissed, "some events were missed: subscribe again and reload", true)
 	close(s.rawCh)
 	log.Printf("orchestrator: ending the events of subscriber %d, so that it reloads: %s", s.id, why)
 }
@@ -220,14 +219,14 @@ func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
 }
 
 // HostEventsMissed has the subscribers that follow hostID reload, because this
-// daemon missed events of that host itself. They get no events_missed error:
-// two hubs that follow each other would keep passing it on.
+// daemon missed events of that host itself. It leaves out other hubs: two that
+// follow each other would keep passing it on.
 func (h *EventPubSub) HostEventsMissed(hostID string) {
 	h.mu.RLock()
 	var targets []*EventSubscription
 	for _, sub := range h.subs {
 		f := sub.filter
-		if (f.HostID == "" || f.HostID == hostID) && f.ThreadID == "" && !f.DeltasOnly {
+		if (f.HostID == "" || f.HostID == hostID) && f.ThreadID == "" && !f.DeltasOnly && !f.ForHub {
 			targets = append(targets, sub)
 		}
 	}
