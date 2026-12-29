@@ -117,9 +117,6 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 					set.set(accepted, shown.value)
 					f.known[shown] = true
 				}
-				if v, ok := set.picked(p); ok {
-					f.known[knownSetting{i, v}] = true
-				}
 			}
 		})
 	}
@@ -128,6 +125,11 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 		f.view = f.thread // In case the view opens the thread later.
 	}
 	note(view, &f.view)
+	for i, set := range threadSettings { // After both: one can already show what p picks.
+		if v, ok := set.picked(p); ok {
+			f.known[knownSetting{i, v}] = true
+		}
+	}
 	pick := settingPick{params: p, view: view}
 	apply := func(t *protocol.Thread) {
 		ApplyThreadSettings(t, p)
