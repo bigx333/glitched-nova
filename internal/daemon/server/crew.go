@@ -115,14 +115,8 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range p.AttachmentIDs {
-		att, err := s.store.GetAttachment(ctx, id)
-		if err == nil {
-			_, err = s.attachmentData(att)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("attachment %s: %w", cmp.Or(att.Filename, id), err)
-		}
+	if err := s.haveAttachments(ctx, p.AttachmentIDs); err != nil {
+		return nil, err
 	}
 	ownProject := p.ProjectID != ""
 	if parent, err := s.store.GetThread(ctx, p.ParentThreadID); err == nil {
@@ -614,6 +608,9 @@ func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) string {
 // createCrewRow creates a thread on this machine and starts it. The same
 // command ID gives the same thread. One that can't start doesn't stay.
 func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol.ThreadCreateParams, prompt string) (th protocol.Thread, runID string, err error) {
+	if err := s.haveAttachments(ctx, c.AttachmentIDs); err != nil {
+		return th, "", err
+	}
 	attachments := c.AttachmentIDs
 	c.AttachmentIDs = nil
 	// Threads of the same title share a worktree, and crew don't.

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,21 @@ func (s *Server) attachmentData(att protocol.Attachment) ([]byte, error) {
 		return os.ReadFile(att.LocalPath)
 	}
 	return data, err
+}
+
+// haveAttachments fails unless all of the attachments can be read here. The
+// agent would get a message without those that can't.
+func (s *Server) haveAttachments(ctx context.Context, ids []string) error {
+	for _, id := range ids {
+		att, err := s.store.GetAttachment(ctx, id)
+		if err == nil {
+			_, err = s.attachmentData(att)
+		}
+		if err != nil {
+			return fmt.Errorf("attachment %s: %w", cmp.Or(att.Filename, id), err)
+		}
+	}
+	return nil
 }
 
 // forwardAttachments copies attachments uploaded to this hub to hostID, which
