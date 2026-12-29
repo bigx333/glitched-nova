@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -2183,7 +2184,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 										continue // still loading: no chip flashing first
 									}
 								}
-								if thumb := sentAttachmentThumbCtx(c, st, att); thumb != nil {
+								if thumb := sentAttachmentThumbCtx(c, st, att); thumb != nil || sentThumbLoading(att) {
 									thumbs[att.ID] = thumb
 								} else {
 									chips = append(chips, att)
@@ -2192,7 +2193,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							if len(thumbs) > 0 {
 								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
 									for _, att := range m.Attachments {
-										if thumb := thumbs[att.ID]; thumb != nil {
+										if thumb, ok := thumbs[att.ID]; ok {
 											renderSentAttachmentThumb(st, threadID, "umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn)
 										}
 									}
@@ -3745,8 +3746,8 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 	var atts []protocol.Attachment
 	for _, a := range attachments {
 		attIDs = append(attIDs, a.ID)
-		cacheSentThumb(a.ID, a.Thumb)
-		cacheSentCard(a.ID, a.Card)
+		cacheSentThumb(a.ID, a.SHA256, a.Thumb)
+		cacheSentCard(a.ID, a.SHA256, a.Card)
 		atts = append(atts, protocol.Attachment{
 			ID:        a.ID,
 			ThreadID:  threadID,
@@ -3754,11 +3755,22 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 			LocalPath: a.Path,
 			MimeType:  a.MimeType,
 			Size:      a.Size,
+			SHA256:    a.SHA256,
 			CreatedAt: now,
 		})
 	}
 
 	return attIDs, atts
+}
+
+// attachmentSendTime is what copying atts to a thread's host may add to a
+// send: a second for each 64 kB, as the client allows an upload.
+func attachmentSendTime(atts []protocol.Attachment) time.Duration {
+	var size int64
+	for _, a := range atts {
+		size += a.Size
+	}
+	return time.Duration(size/(64<<10)) * time.Second
 }
 
 // sendThreadMessage sends text with attachments, using cs for the model,
@@ -3798,6 +3810,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			st.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 		}
 		st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], qm)
+		st.TrackSendingMessage(qm.ID)
 		st.Touch(state.DomainData)
 	} else {
 		msg := protocol.Message{
@@ -3818,6 +3831,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
 		st.Touch(state.DomainMessages)
 		optimisticID = msg.ID
+		st.TrackSendingMessage(msg.ID)
 		if !steer {
 			delete(st.ThreadErrors, threadID)
 			st.Touch(state.DomainData)
@@ -3854,10 +3868,14 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		PermissionMode: perm,
 	}
 	epoch := st.HubEpoch()
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
+	// The hub answers once the thread's host has the attachments.
+	timeout := st.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
+	var res protocol.MessageSendResult
+	runBackendWithTimeout(st, timeout, func(ctx context.Context) (err error) {
+		res, err = st.Backend.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
+		st.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		if st.HubEpoch() != epoch || err == nil {
 			return
 		}

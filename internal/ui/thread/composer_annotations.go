@@ -343,13 +343,20 @@ var errNotACard = errors.New("not a browser annotation")
 
 // cacheSentCard records the card the composer already read, so the sent
 // message shows it without reading the file again.
-func cacheSentCard(attachmentID string, card *annotate.Card) {
+func cacheSentCard(attachmentID, sha256 string, card *annotate.Card) {
 	if attachmentID == "" || card == nil {
 		return
 	}
 	sentCards.Lock()
-	sentCards.m[attachmentID] = sentCard{card: card}
+	storeSentCardLocked(attachmentID, sha256, card)
 	sentCards.Unlock()
+}
+
+func storeSentCardLocked(attachmentID, sha256 string, card *annotate.Card) {
+	sentCards.m[attachmentID] = sentCard{card: card}
+	if key := attachmentContentKey(sha256); key != "" {
+		sentCards.m[key] = sentCard{card: card}
+	}
 }
 
 // isAnnotationAttachment reports whether a is a browser annotation's JSON.
@@ -369,6 +376,10 @@ func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment
 	}
 	sentCards.Lock()
 	entry := sentCards.m[a.ID]
+	if same := sentCards.m[attachmentContentKey(a.SHA256)]; entry.card == nil && same.card != nil {
+		entry = same
+		sentCards.m[a.ID] = same
+	}
 	if entry.card != nil || entry.loading || !entry.retryDue(time.Now()) {
 		sentCards.Unlock()
 		return entry.card, entry.failed()
@@ -415,7 +426,7 @@ func sentAnnotationCard(c *ui.Context, st *state.AppState, a protocol.Attachment
 				permanent: errors.Is(err, errNotACard) || sentThumbLoadPermanent(err),
 			}}
 		} else {
-			sentCards.m[a.ID] = sentCard{card: read}
+			storeSentCardLocked(a.ID, a.SHA256, read)
 		}
 		sentCards.Unlock()
 		notify := func() { sentCardsRev.Set(sentCardsRev.Peek() + 1) }

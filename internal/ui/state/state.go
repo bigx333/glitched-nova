@@ -198,6 +198,7 @@ type PendingLaunch struct {
 	ProviderID    string
 	ModelID       string
 	InitialPrompt string
+	Attachments   []protocol.Attachment // of the first message; only where the launch started
 	StartedAt     time.Time
 	Steps         []LaunchStep
 	Error         string
@@ -344,6 +345,7 @@ type AppState struct {
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.
 	turnEndedMessages          map[string]map[string]bool
+	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2150,9 +2152,16 @@ func (s *AppState) MessagesFor(threadID string) []protocol.Message {
 	return s.ActiveMessages[threadID]
 }
 
-// TurnItemsFor returns cached tool/activity items for threadID.
+// TurnItemsFor returns cached tool/activity items for threadID, without the
+// cards the user is not shown (protocol.IsQuietNotification).
 func (s *AppState) TurnItemsFor(threadID string) []protocol.TurnItem {
-	return s.ActiveTurnItems[threadID]
+	items := s.ActiveTurnItems[threadID]
+	th, _ := s.FindThread(threadID)
+	quiet := func(it protocol.TurnItem) bool { return protocol.IsQuietNotification(it, th) }
+	if !slices.ContainsFunc(items, quiet) {
+		return items
+	}
+	return slices.DeleteFunc(slices.Clone(items), quiet)
 }
 
 // PendingRequestsFor returns pending runtime takeover requests for threadID.
@@ -2329,6 +2338,8 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	sortMessagesByCreatedAt(merged)
+	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
+	merged = append(merged, sending...)
 	incomingActions := slices.Clone(res.ReplyActions)
 	for _, m := range res.Messages {
 		incomingActions = append(incomingActions, m.Actions...)
@@ -2384,10 +2395,122 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 
 	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
 
-	queue := make([]protocol.QueuedMessage, len(res.Queue))
-	copy(queue, res.Queue)
+	queue := slices.Concat(res.Queue, sendingQueue)
 	s.QueuedMessages[threadID] = queue
 	s.TouchThreadMessages(threadID)
+}
+
+// TrackSendingMessage notes that the user message or queued message id is
+// shown before the hub has it, so a message list read in the meantime doesn't
+// take it away.
+func (s *AppState) TrackSendingMessage(id string) {
+	if s.sendingMessages == nil {
+		s.sendingMessages = make(map[string]*protocol.Message)
+	}
+	s.sendingMessages[id] = nil
+}
+
+// SendingMessageAnswered notes that the hub answered the send of id with res,
+// empty if it failed. id stays until a list has what the hub saved, as one
+// read before the answer may still come. The hub may have queued what was
+// shown as sent, or sent what was shown as queued.
+func (s *AppState) SendingMessageAnswered(threadID, id string, res protocol.MessageSendResult) {
+	if _, sending := s.sendingMessages[id]; !sending {
+		return // another hub's
+	}
+	delete(s.sendingMessages, id)
+	saved := res.Message
+	if q := res.Queued; q != nil {
+		saved = &protocol.Message{ID: q.ID, CreatedAt: q.CreatedAt}
+	}
+	if saved == nil {
+		return
+	}
+	if queue := s.QueuedMessages[threadID]; !listHas(s.ActiveMessages[threadID], queue, saved) {
+		if i := slices.IndexFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == id }); i >= 0 && res.Queued != nil {
+			queue[i], id = *res.Queued, saved.ID // Cancel and Send now need the hub's ID
+			s.Touch(DomainData)
+		}
+		s.sendingMessages[id] = saved
+		return
+	}
+	s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == id })
+	s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(q protocol.QueuedMessage) bool { return q.ID == id })
+	s.Touch(DomainMessages, DomainData)
+}
+
+func listHas(messages []protocol.Message, queue []protocol.QueuedMessage, saved *protocol.Message) bool {
+	return slices.ContainsFunc(messages, func(m protocol.Message) bool { return m.ID == saved.ID }) ||
+		slices.ContainsFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == saved.ID })
+}
+
+// listIsAfter reports whether a message list was read after saved was.
+func listIsAfter(res protocol.MessageListResult, saved *protocol.Message) bool {
+	return listHas(res.Messages, res.Queue, saved) ||
+		slices.ContainsFunc(res.Messages, func(m protocol.Message) bool { return m.CreatedAt.After(saved.CreatedAt) })
+}
+
+// sentContent tells messages being sent apart before the hub's ID is known.
+func sentContent(text string, atts []protocol.Attachment) string {
+	for _, a := range atts {
+		text += "\x00" + a.SHA256
+	}
+	return text
+}
+
+// stillSending returns the messages and queued messages shown that the
+// message list res doesn't have yet under the hub's ID.
+func (s *AppState) stillSending(shown []protocol.Message, shownQueue []protocol.QueuedMessage, res protocol.MessageListResult) (messages []protocol.Message, queue []protocol.QueuedMessage) {
+	if len(s.sendingMessages) == 0 {
+		return nil, nil
+	}
+	known := make(map[string]bool, len(shown)+len(shownQueue))
+	know := func(id string) {
+		known[id] = true
+		if saved := s.sendingMessages[id]; saved != nil {
+			known[saved.ID] = true
+		}
+	}
+	for _, m := range shown {
+		know(m.ID)
+	}
+	for _, q := range shownQueue {
+		know(q.ID)
+	}
+	arrived := make(map[string]int)
+	for _, m := range res.Messages {
+		if m.Role == protocol.RoleUser && !known[m.ID] {
+			arrived[sentContent(m.Text, m.Attachments)]++
+		}
+	}
+	for _, q := range res.Queue {
+		if !known[q.ID] {
+			arrived[sentContent(q.Text, q.Attachments)]++
+		}
+	}
+	missing := func(id, content string) bool {
+		saved, sending := s.sendingMessages[id]
+		if saved != nil && listIsAfter(res, saved) {
+			delete(s.sendingMessages, id)
+			return false
+		}
+		if sending && saved == nil && arrived[content] > 0 {
+			arrived[content]--
+			return false
+		}
+		return sending
+	}
+	for _, m := range shown {
+		if missing(m.ID, sentContent(m.Text, m.Attachments)) {
+			messages = append(messages, m)
+		}
+	}
+	for _, q := range shownQueue {
+		if missing(q.ID, sentContent(q.Text, q.Attachments)) {
+			queue = append(queue, q)
+		}
+	}
+	return messages, queue
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)
@@ -3484,8 +3607,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
+			from := ""
+			if ta.Kind == protocol.TurnItemKindNotification {
+				from = ParseNotificationTurnItem(protocol.TurnItem{InputSummary: ta.Input}).FromThreadID
+			}
 			s.ActiveTurnItems[tid] = append(items, protocol.TurnItem{
 				ID:            ta.ItemID,
+				SubThreadID:   from,
 				ThreadID:      tid,
 				RunID:         d.RunID,
 				Ordinal:       len(items),

@@ -411,7 +411,10 @@ func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protoco
 }
 
 func (e *Engine) publishNotificationTurnItem(ctx context.Context, target protocol.Thread, saved protocol.TurnItem) {
-	e.markItemInterleaved(target.ID, saved.RunID, saved.CreatedAt)
+	// A card the user never sees must not split the reply streaming around it.
+	if !protocol.IsQuietNotification(saved, &target) {
+		e.markItemInterleaved(target.ID, saved.RunID, saved.CreatedAt)
+	}
 	now := e.nowFn()
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaToolActivity,
