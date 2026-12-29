@@ -110,10 +110,11 @@ func TestNestedPaneRetriesHistory(t *testing.T) {
 	st.Touch(state.DomainConnection)
 	waitText(t, tt, "Couldn't load the latest messages: hub is busy")
 	be.broken.Store(false)
+	be.more.Store(true)
 	if err := tt.Click("Retry"); err != nil {
 		t.Fatal(err)
 	}
-	pump(tt, func() bool { return !tt.HasText("Couldn't load") })
+	waitText(t, tt, "Open as Tab to see earlier ones")
 	if tt.HasText("Couldn't load") || !tt.HasText("Saved text of a-1") {
 		t.Errorf("after Retry: texts=%q", tt.Texts())
 	}

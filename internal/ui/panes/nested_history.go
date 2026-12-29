@@ -35,6 +35,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 		stream    uint64
 	}
 	var gen int
+	ui.OnCleanup(func() { gen++ }) // a late reply must not replace newer messages
 	load := func(src source) {
 		gen++
 		mine := gen
@@ -96,15 +97,10 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 	current := func() source {
 		st.Track(state.DomainThreads, state.DomainConnection, state.DomainData)
 		id := target()
-		online := false
-		if th, ok := st.FindThread(id); ok {
-			host, known := st.HostByID(th.HostID)
-			online = known && host.Status == protocol.HostStatusOnline
-		}
 		return source{
 			threadID:  id,
 			connected: st.Connection == state.ConnConnected,
-			online:    online,
+			online:    st.ThreadHostOnline(id),
 			asleep:    st.ThreadBoatStatus(id).DeferReads,
 			stream:    st.EventStreamSeq,
 		}
