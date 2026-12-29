@@ -545,6 +545,15 @@ func modelExistsInGroups(groups []providerModelGroup, providerID, modelID string
 	return false
 }
 
+// canRunModel reports whether a new thread can keep the pair: the model is
+// listed, or it is providerID's own and that is signed in without a list.
+func canRunModel(groups []providerModelGroup, providerID, modelID string) bool {
+	return modelExistsInGroups(groups, providerID, modelID) ||
+		(modelID != "" && protocol.ModelOwner(modelID) == providerID && slices.ContainsFunc(groups, func(g providerModelGroup) bool {
+			return g.ProviderID == providerID && g.Available && g.Authenticated && len(g.Models) == 0
+		}))
+}
+
 func providerForModel(groups []providerModelGroup, modelID string) string {
 	if modelID == "" {
 		return ""
@@ -795,11 +804,11 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	// a stale/legacy/host-incompatible model or provider ID.
 	// An existing thread keeps a model that is not listed, unless it is clearly
 	// another provider's.
-	listed := modelExistsInGroups(groups, cur.ProviderID, cur.ModelID)
+	keep := canRunModel(groups, cur.ProviderID, cur.ModelID)
 	hasAnyModels := slices.ContainsFunc(groups, func(g providerModelGroup) bool { return len(g.Models) > 0 })
 	providerMissing := cur.ProviderID != "" && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cur.ProviderID })
-	needsAutoPick := cur.ModelID == "" || (!listed && protocol.IsOtherProvidersModel(cur.ProviderID, cur.ModelID)) ||
-		(threadID == "" && ((hasAnyModels && !listed) || providerMissing))
+	needsAutoPick := cur.ModelID == "" || (!keep && protocol.IsOtherProvidersModel(cur.ProviderID, cur.ModelID)) ||
+		(threadID == "" && ((hasAnyModels && !keep) || providerMissing))
 	if needsAutoPick {
 		preferred := cur.ProviderID
 		if preferred == "" {

@@ -4658,13 +4658,12 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		provID = st.Preferences.DefaultProviderID
 	}
-	_, noList := findMobileModelInfo(st, hostID, provID, "")
-	if modelID == "" && !noList && st != nil && provID == st.Preferences.DefaultProviderID {
+	if modelID == "" && st != nil && provID == st.Preferences.DefaultProviderID {
 		modelID = st.Preferences.DefaultModelID
 	}
 	// A model that is not listed is kept, unless it is clearly another
-	// provider's, or a new thread has no list or a new sandbox to run it.
-	if modelID == "" || protocol.IsOtherProvidersModel(provID, modelID) || (th == nil && (noList || st.IsCloudProviderHost(hostID))) {
+	// provider's or a new thread gets a new sandbox.
+	if modelID == "" || protocol.IsOtherProvidersModel(provID, modelID) || (th == nil && st.IsCloudProviderHost(hostID)) {
 		provID, modelID = listedMobileModel(st, hostID, provID, modelID)
 		if th != nil && th.ProviderID != "" && (provID != th.ProviderID || len(st.ModelsForHost(hostID)) == 0) {
 			provID, modelID = th.ProviderID, "" // A thread keeps its provider.
@@ -4701,7 +4700,8 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 
 // listedMobileModel is the pair to run on hostID: the given one when it is
 // listed, else the provider's default, else the first model of any provider.
-// The model is empty for a provider that is signed in without a model list.
+// A provider that is signed in without a model list keeps a model of its own,
+// and else has none.
 func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (string, string) {
 	models := availableModels(st, hostID, "") // Never empty.
 	own := -1
@@ -4718,6 +4718,8 @@ func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (stri
 	}
 	if own < 0 {
 		own = 0
+	} else if models[own].ID == "" && protocol.ModelOwner(modelID) == provID {
+		return provID, modelID
 	}
 	return models[own].ProviderID, models[own].ID
 }

@@ -102,16 +102,17 @@ func TestPhoneThreadKeepsProviderAndModelTogether(t *testing.T) {
 
 func TestPhoneCaptainOnCodexWithoutModelList(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		pick bool
+		name, prefModel, want string
+		pick                  bool
 	}{
-		{"picked over Claude", true},
-		{"saved with a Claude model", false},
+		{"picked over Claude", "claude-opus-5-6", "", true},
+		{"saved with a Claude model", "claude-opus-5-6", "", false},
+		{"saved with its own model", "gpt-6.2-sol", "gpt-6.2-sol", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			be, st, sh := newEmptyCodexPhone()
 			if !tc.pick {
-				st.Preferences.DefaultProviderID = "codex"
+				st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID = "codex", tc.prefModel
 			}
 			sh.ActiveTab = TabAgents
 			tt := newPhoneTester(st, sh)
@@ -128,8 +129,8 @@ func TestPhoneCaptainOnCodexWithoutModelList(t *testing.T) {
 			defer be.mu.Unlock()
 			for _, call := range be.rpcCalls {
 				if p, ok := call.Params.(protocol.LaunchStartParams); ok && p.Captain != nil {
-					if p.Captain.ProviderID != "codex" || p.Captain.ModelID != "" {
-						t.Fatalf("started %s/%q, want codex without a model", p.Captain.ProviderID, p.Captain.ModelID)
+					if p.Captain.ProviderID != "codex" || p.Captain.ModelID != tc.want {
+						t.Fatalf("started %s/%q, want codex/%q", p.Captain.ProviderID, p.Captain.ModelID, tc.want)
 					}
 					return
 				}

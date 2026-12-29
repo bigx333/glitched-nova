@@ -34,11 +34,13 @@ func TestHomeStartsCodexWithoutModelList(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefProvider, prefModel string
 		pick                          bool
+		want, shown                   string
 	}{
-		{"picked over Claude", "claude", "claude-opus-5-6", true},
-		{"saved as the default", "codex", "", false},
-		{"saved with a Claude model", "codex", "claude-opus-5-6", false},
-		{"saved with a Claude model no longer listed", "codex", "claude-opus-4-1", false},
+		{"picked over Claude", "claude", "claude-opus-5-6", true, "", "OpenAI Default"},
+		{"saved as the default", "codex", "", false, "", "OpenAI Default"},
+		{"saved with a Claude model", "codex", "claude-opus-5-6", false, "", "OpenAI Default"},
+		{"saved with a Claude model no longer listed", "codex", "claude-opus-4-1", false, "", "OpenAI Default"},
+		{"saved with its own model", "codex", "gpt-6.2-sol", false, "gpt-6.2-sol", "gpt-6.2-sol"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mb, st := newEmptyCodexState(tc.prefProvider, tc.prefModel)
@@ -55,8 +57,8 @@ func TestHomeStartsCodexWithoutModelList(t *testing.T) {
 				tt.Key(0, ui.KeyEscape)
 				tt.Frame()
 			}
-			if !tt.HasText("OpenAI Default") {
-				t.Errorf("expected the picker to show OpenAI Default; texts=%q", tt.Texts())
+			if !tt.HasText(tc.shown) {
+				t.Errorf("expected the picker to show %s; texts=%q", tc.shown, tt.Texts())
 			}
 			if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 				t.Fatalf("focus composer: %v", err)
@@ -68,8 +70,8 @@ func TestHomeStartsCodexWithoutModelList(t *testing.T) {
 			if len(mb.createdThreads) != 1 {
 				t.Fatalf("expected one thread, got %+v", mb.createdThreads)
 			}
-			if got := mb.createdThreads[0]; got.ProviderID != "codex" || got.ModelID != "" {
-				t.Fatalf("started %s/%q, want codex without a model", got.ProviderID, got.ModelID)
+			if got := mb.createdThreads[0]; got.ProviderID != "codex" || got.ModelID != tc.want {
+				t.Fatalf("started %s/%q, want codex/%q", got.ProviderID, got.ModelID, tc.want)
 			}
 		})
 	}

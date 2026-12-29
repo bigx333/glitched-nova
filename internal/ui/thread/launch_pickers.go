@@ -263,7 +263,7 @@ func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm p
 
 	// Align model/speed with host providers when host was overridden in cfg.
 	groups := groupedProvidersForHost(st, snap.HostID)
-	if len(groups) > 0 && !modelExistsInGroups(groups, snap.ProviderID, snap.ModelID) {
+	if len(groups) > 0 && !canRunModel(groups, snap.ProviderID, snap.ModelID) {
 		snap.UserPickedModel = false
 		if pid, mid, ok := pickDefaultProviderModel(groups, snap.ProviderID); ok {
 			snap.ProviderID = pid
