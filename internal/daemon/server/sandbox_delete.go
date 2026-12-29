@@ -445,8 +445,8 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 			return nil, confirmThreadDelete(preview)
 		}
 		// Take them off the sandbox first: it may turn out that it can't be
-		// deleted. One that has just failed to answer is not asked again.
-		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil && preview.Copy == protocol.SandboxCopyCurrent {
+		// deleted. That is worth a try also if not everything could be copied.
+		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
 			takeOffSandbox(ctx, cli, slices.Concat(with, []string{p.ID}), 10*time.Second)
 		}
 		if err := s.destroySandbox(ctx, host, append(with, p.ID)); err != nil {

@@ -822,6 +822,30 @@ func TestSandboxDeleteSaysWhichVisualsAreLost(t *testing.T) {
 	}
 }
 
+// An image that can't be saved doesn't keep the thread that the user deletes on
+// a sandbox that then can't be deleted.
+func TestThreadLeavesTheSandboxDespiteUnsavedVisuals(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	old := h.thread("Old", 1)
+	if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	last := h.thread("Last", 1)
+	h.visualsThrough(func(w http.ResponseWriter, _ *http.Request) bool {
+		http.Error(w, "busy", http.StatusInternalServerError)
+		return true
+	})
+	publishVisual(t, h.ctx, h.peer, old.ID, "vis_broken", protocol.VisualKindImage, testImage(t))
+	h.adapter.failDelete.Store(true)
+	if err := h.delete(protocol.MethodThreadDelete, last.ID, "deleteSandbox", "allowHistoryLoss"); err == nil {
+		t.Fatal("the sandbox that could not be deleted was reported deleted")
+	}
+	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err == nil {
+		t.Error("the thread is still on the sandbox")
+	}
+}
+
 // stallConn is a connection whose writes wait while the other side does not read.
 type stallConn struct {
 	net.Conn
