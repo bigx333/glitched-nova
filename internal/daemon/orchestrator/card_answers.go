@@ -30,7 +30,8 @@ import (
 // that it has it, so neither a turn that fails nor a restart loses it. If the
 // daemon or the turn ends after the provider got the answer but before it said
 // anything, nobody knows, and the answer is sent again rather than lost. That
-// goes for what a tool call collected too. See store.AnswerState.
+// goes for what a tool call collected too, unless its reply is lost just as
+// another tool of the turn reports something. See store.AnswerState.
 //
 // Questions that the agent's own process asks are answered there instead, see
 // deliverRequestResolution.

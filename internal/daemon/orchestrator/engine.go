@@ -5143,7 +5143,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 				ctrl.AckSteer(p.SteerID)
 			}
 			as.takeLedgerNotification(p.SteerID)
+			// A stop that is under way may be why, so let it finish.
+			unlock := e.threadLocks.Lock(p.ThreadID)
 			e.takeBackAnswer(ctx, p.SteerID, false)
+			unlock()
 			<-e.disarmSteer(as, p.SteerID)
 			e.deliverAnswers(ctx, p.ThreadID, answerWaits)
 			return nil
