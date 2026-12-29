@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,7 +158,7 @@ func TestCredentialHelperAnswersOnlyGitHub(t *testing.T) {
 	f := newFakeNovad(t, ready)
 	helper := func(action, input string) string {
 		var out strings.Builder
-		if code := runCredential(t.Context(), f.DataDir, action, IO{Stdin: strings.NewReader(input), Stdout: &out, Stderr: io.Discard}); code != 0 {
+		if code := runCredential(t.Context(), f.DataDir, action, IO{Stdin: strings.NewReader(input), Stdout: &out, Stderr: io.Discard, Environ: isolatedGitEnv(t, nil)}, true); code != 0 {
 			t.Fatalf("%s: exit %d", action, code)
 		}
 		return out.String()
@@ -225,16 +224,34 @@ func TestGitConfigWithRealGit(t *testing.T) {
 	if out, errs, _ := run(t, env, "", helperInput, "git", "-c", "credential.helper=store --file="+store, "credential", "fill"); strings.Contains(out+errs, testToken) || !strings.Contains(errs, "Another credential helper") {
 		t.Errorf("with a later helper: %q, stderr %q", out, errs)
 	}
-	gh := f.ghPath() + " auth git-credential"
-	for _, helpers := range [][]string{{"store"}, {"store", "!" + gh}, {"", "!" + gh, "store"}} {
-		var environ []string
-		for i, h := range helpers {
-			environ = append(environ, "GIT_CONFIG_KEY_"+strconv.Itoa(i+1)+"=credential.helper", "GIT_CONFIG_VALUE_"+strconv.Itoa(i+1)+"="+h)
+	// gh's own helper follows the same rules.
+	env = append(env, "PATH="+installFakeGH(t)+":"+os.Getenv("PATH"))
+	gh := "!'" + strings.ReplaceAll(f.ghPath(), "'", `'\''`) + "' auth git-credential"
+	fill := func(host string, config ...string) string {
+		var args []string
+		for _, c := range config {
+			args = append(args, "-c", c)
 		}
-		environ = append(append(slices.Clone(env), environ...), "GIT_CONFIG_COUNT="+strconv.Itoa(1+len(helpers)), "PATH="+installFakeGH(t)+":"+os.Getenv("PATH"))
-		if out, _, code := run(t, environ, "", helperInput, f.ghPath(), "auth", "git-credential", "get"); code != 1 || strings.Contains(out, testToken) {
-			t.Errorf("gh with helpers %q: %q, exit %d", helpers, out, code)
+		out, _, _ := run(t, env, "", "protocol=https\nhost="+host+"\n\n", "git", append(args, "credential", "fill")...)
+		return out
+	}
+	if out := fill("github.com", "credential.helper=", "credential.helper="+gh); !strings.Contains(out, "password="+testToken) {
+		t.Errorf("gh auth git-credential: %q", out)
+	}
+	if out := fill("acme.ghe.com", "credential.helper=", "credential.helper="+gh); strings.Contains(out, testToken) {
+		t.Errorf("gh auth git-credential for another host: %q", out)
+	}
+	for _, config := range [][]string{
+		{"credential.helper=" + gh, "credential.helper=store"},
+		{"credential.helper=", "credential.helper=store", "credential.helper=" + gh},
+		{"credential.helper=store", "credential.https://gitlab.com.helper="},
+	} {
+		if out := fill("github.com", config...); strings.Contains(out, testToken) {
+			t.Errorf("with %q: %q", config, out)
 		}
+	}
+	if out := fill("github.com", "credential.https://gitlab.com.helper=store"); !strings.Contains(out, "password="+testToken) {
+		t.Errorf("with a helper for another host: %q", out)
 	}
 	if got := runGit(t, env, "", "", "config", "--get-urlmatch", "credential.helper", "https://gitlab.com/org/repo.git"); !strings.HasPrefix(got, "store") {
 		t.Errorf("non-GitHub credential.helper = %q, want store", got)

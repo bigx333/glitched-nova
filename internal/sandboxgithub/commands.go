@@ -74,7 +74,7 @@ func Run(ctx context.Context, name string, args []string, c IO) (code int, ok bo
 	if name == ghCommand {
 		return runGH(ctx, *dataDir, fs.Args(), c), true
 	}
-	return runCredential(ctx, *dataDir, fs.Arg(0), c), true
+	return runCredential(ctx, *dataDir, fs.Arg(0), c, true), true
 }
 
 // fetch asks the sandbox's novad for the hub's login. Any failure is a state.
@@ -117,8 +117,9 @@ func explain(w io.Writer, a protocol.SandboxGitHubAccess) {
 	fmt.Fprintf(w, "nova: GitHub access isn't available in this sandbox. %s\nnova: %s\n", strings.TrimSpace(a.Message+" "+a.Fix), setupProblem)
 }
 
-// runCredential is git's credential helper for https://github.com.
-func runCredential(ctx context.Context, dataDir, action string, c IO) int {
+// runCredential is git's credential helper for https://github.com. Without a
+// login of the hub it asks the sandbox's other helpers, if fallback is set.
+func runCredential(ctx context.Context, dataDir, action string, c IO, fallback bool) int {
 	if action != "get" {
 		return 0 // Nothing is ever stored.
 	}
@@ -135,14 +136,16 @@ func runCredential(ctx context.Context, dataDir, action string, c IO) int {
 	token := c.ownToken()
 	if token == "" {
 		if sharedWithHelper(ctx, c.Environ) {
-			fmt.Fprintln(c.Stderr, sharedProblem)
+			fmt.Fprintln(c.Stderr, "nova: Another credential helper is set for this command and could store the login, so Nova doesn't lend it. Leave out that helper to use Nova's.")
 			return 0
 		}
 		r := fetch(ctx, dataDir)
 		if token = r.Token; token == "" {
-			if own := otherHelpers(ctx, dataDir, input.String(), c.Environ); own != "" {
-				fmt.Fprint(c.Stdout, own)
-				return 0
+			if fallback {
+				if own := otherHelpers(ctx, dataDir, input.String(), c.Environ); own != "" {
+					fmt.Fprint(c.Stdout, own)
+					return 0
+				}
 			}
 			explain(c.Stderr, r.Access)
 			if r.Access.State != protocol.GitHubAccessOff {
@@ -156,8 +159,6 @@ func runCredential(ctx context.Context, dataDir, action string, c IO) int {
 	return 0
 }
 
-const sharedProblem = "nova: Another credential helper is set for this command and could store the login, so Nova doesn't lend it. Leave out that helper to use Nova's."
-
 // isOwnHelper recognizes Nova's helper in git's config.
 func isOwnHelper(value string) bool {
 	return strings.Contains(value, " "+credentialCommand+" --data-dir ")
@@ -169,19 +170,22 @@ func sharedWithHelper(ctx context.Context, environ []string) bool {
 	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-regexp", `^credential\.(.*\.)?helper$`)
 	cmd.Env = append([]string{}, environ...)
 	out, _ := cmd.Output()
-	lends, other := false, false
+	shared := false
 	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
-		_, value, _ := strings.Cut(entry, "\n")
+		key, value, _ := strings.Cut(entry, "\n")
+		scope := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(key, "helper"), "credential."), ".")
 		switch {
 		case value == "": // Clears the helpers before it.
-			lends, other = false, false
-		case isOwnHelper(value) || strings.HasSuffix(value, "gh auth git-credential"):
-			lends = true
-		default:
-			other = true
+			if scope == "" || scope == "https://github.com" {
+				shared = false
+			}
+		case scope != "" && !strings.Contains(scope, "*") && !strings.Contains(strings.ToLower(scope), "github.com"):
+			// For another host.
+		case !isOwnHelper(value) && !strings.HasSuffix(value, " auth git-credential"):
+			shared = true
 		}
 	}
-	return lends && other
+	return shared
 }
 
 // otherHelpers asks the credential helpers that the sandbox's own git config
@@ -231,14 +235,16 @@ func runGH(ctx context.Context, dataDir string, args []string, c IO) int {
 	}
 	env := c.Environ
 	hosts := ghFile(c, "hosts.yml")
-	if len(args) > 1 && args[0] == "auth" && args[1] == "token" && c.ownToken() == "" && hosts == "" {
-		fmt.Fprintln(c.Stderr, "nova: The login that Nova lends to this sandbox isn't shown. git and gh use it by themselves.")
+	if len(args) > 1 && args[0] == "auth" && c.ownToken() == "" && hosts == "" {
+		switch args[1] {
+		case "git-credential":
+			// Git names the host on stdin, which gh would not check.
+			return runCredential(ctx, dataDir, args[len(args)-1], c, false)
+		case "token":
+			fmt.Fprintln(c.Stderr, "nova: The login that Nova lends to this sandbox isn't shown. git and gh use it by themselves.")
+		}
 	}
 	if c.ownToken() == "" && usesLogin(args) && !otherHost(append(slices.Clone(args), c.getenv("GH_REPO")), c.getenv("GH_HOST"), hosts+ghFile(c, "config.yml")) {
-		if args[0] == "auth" && args[1] == "git-credential" && sharedWithHelper(ctx, c.Environ) {
-			fmt.Fprintln(c.Stderr, sharedProblem)
-			return 1
-		}
 		r := fetch(ctx, dataDir)
 		switch {
 		case r.Token != "":
@@ -302,9 +308,9 @@ func usesLogin(args []string) bool {
 		return false
 	case "auth":
 		// "token" and "status --show-token" would print the login.
-		return len(args) > 1 && (args[1] == "git-credential" || args[1] == "status" && !slices.ContainsFunc(args[2:], func(a string) bool {
+		return len(args) > 1 && args[1] == "status" && !slices.ContainsFunc(args[2:], func(a string) bool {
 			return strings.HasPrefix(a, "--show-token") || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "t")
-		}))
+		})
 	}
 	return true
 }
