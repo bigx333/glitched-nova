@@ -1386,7 +1386,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 				}
 				var created protocol.Issue
 				is.sending.run(st, "create", func(ctx context.Context) (err error) {
-					created, err = state.CreateIssue(ctx, st.Backend, params)
+					created, err = state.CreateIssue(ctx, st.Backend.Call, params)
 					return err
 				}, func(err error) {
 					if err != nil {

@@ -12,7 +12,6 @@ package pages
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/permissionflow"

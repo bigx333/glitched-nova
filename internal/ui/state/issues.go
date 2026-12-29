@@ -182,9 +182,9 @@ func (s *AppState) MoveIssue(id, stateID string) {
 }
 
 // CreateIssue has the hub make an issue. Show it with ShowIssue.
-func CreateIssue(ctx context.Context, b Backend, p protocol.IssueCreateParams) (protocol.Issue, error) {
+func CreateIssue(ctx context.Context, call func(context.Context, string, any, any) error, p protocol.IssueCreateParams) (protocol.Issue, error) {
 	var made protocol.Issue
-	if err := b.Call(ctx, protocol.MethodIssueCreate, p, &made); err != nil {
+	if err := call(ctx, protocol.MethodIssueCreate, p, &made); err != nil {
 		return made, err
 	}
 	if made.ID == "" {

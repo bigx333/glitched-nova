@@ -32,7 +32,8 @@ const (
 	TabInbox    = 0
 	TabChat     = 1
 	TabAgents   = 2
-	TabMachines = 3
+	TabIssues   = 3
+	TabMachines = 4
 )
 
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
@@ -181,6 +182,8 @@ type Shell struct {
 	SnoozeTargetThreadID string
 	InboxScroll          *ui.ScrollState
 	Refreshing           *ui.Signal[bool]
+
+	issues *issuesUI
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -452,6 +455,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		return
 	}
 	s.ensureMaps()
+	if s.issues == nil {
+		s.issues = newIssuesUI()
+	}
 	if s.revSig == nil {
 		s.revSig = ui.NewSignal(uint64(0))
 	}
@@ -857,7 +863,7 @@ type themeWatchKey struct {
 }
 
 // RootView renders the complete Glitched Nova mobile experience: either the
-// first-launch Hub pairing onboarding flow or the 4-tab navigation shell with
+// first-launch Hub pairing onboarding flow or the 5-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
 func RootView(st *state.AppState, s *Shell) ui.Element {
 	c := ui.Current()
@@ -870,6 +876,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	s.ensureSignals(st)
 	s.ensureMarkdownLinks(st)
 	s.bindSignalSync(st)
+	s.watchIssuesHub(st)
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)
@@ -959,7 +966,13 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			ui.Show(pushedChat, func() {
 				renderPushedThreadScreen(st, s)
 			}, func() {
-				renderTopLevelShell(st, s)
+				ui.DynamicOn(s.issues.open.Get, func(id string) {
+					if id != "" {
+						renderIssueScreen(st, s, id)
+					} else {
+						renderTopLevelShell(st, s)
+					}
+				})
 			})
 		}, func() {
 			renderOnboarding(st, s)
@@ -980,6 +993,8 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	if st.VisualRuntime != nil {
 		st.VisualRuntime.RenderLightbox()
 	}
+	renderIssueStateSheet(st, s)
+	renderIssueFormSheet(st, s)
 	renderConfirmSheet(st)
 
 	return root
@@ -1055,7 +1070,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 }
 
 func renderTopLevelShell(st *state.AppState, s *Shell) {
-	tabTitles := []string{"Inbox", "Chat", "Agents", "Machines"}
+	tabTitles := []string{"Inbox", "Chat", "Agents", "Issues", "Machines"}
 	titleFn := func() string {
 		tab := s.activeTabSig.Get()
 		if tab < 0 || tab >= len(tabTitles) {
@@ -1122,6 +1137,8 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 					})
 				case TabAgents:
 					renderAgentsTab(st, s)
+				case TabIssues:
+					renderIssuesTab(st, s)
 				case TabMachines:
 					renderMachinesTab(st, s)
 				default:
@@ -1527,6 +1544,16 @@ func tabItems(st *state.AppState) []tabItem {
 			}),
 		},
 		{
+			label: "Issues",
+			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+				// A list with its marks
+				for _, y := range []float32{6, 12, 18} {
+					path.MoveTo(r.X+4, r.Y+y).LineTo(r.X+5, r.Y+y)
+					path.MoveTo(r.X+10, r.Y+y).LineTo(r.X+20, r.Y+y)
+				}
+			}),
+		},
+		{
 			label: "Machines",
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Stacked server rack
@@ -1904,9 +1931,9 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat:
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues:
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -2046,7 +2073,8 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
-		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen
+		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

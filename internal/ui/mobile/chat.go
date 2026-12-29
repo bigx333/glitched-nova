@@ -183,9 +183,9 @@ func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
 	return nil, false
 }
 
-func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
-	c := ui.Current()
-	s.ensureMarkdownLinks(st)
+// bindMarkdownTheme keeps the markdown of the screen being built in the app's
+// colors.
+func (s *Shell) bindMarkdownTheme(st *state.AppState) {
 	s.MarkdownOpts.CodeBlock = mobileCodeBlock
 
 	// Markdown views take their theme as they mount. Rebuild options and
@@ -214,6 +214,12 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			s.markdownRev.Set(s.markdownRev.Peek() + 1)
 		}
 	})
+}
+
+func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
+	c := ui.Current()
+	s.ensureMarkdownLinks(st)
+	s.bindMarkdownTheme(st)
 
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
