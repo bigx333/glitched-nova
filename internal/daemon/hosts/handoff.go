@@ -168,6 +168,17 @@ func MoveThreadToHost(
 		}
 	}
 
+	providerID := firstNonEmpty(strings.TrimSpace(params.ProviderID), srcThread.ProviderID)
+	modelID := strings.TrimSpace(params.ModelID)
+	if modelID == "" && providerID == srcThread.ProviderID {
+		modelID = srcThread.ModelID
+	}
+	if targetIsLocal { // Another machine checks for itself.
+		if err := runs.CheckThreadModel(ctx, providerID, modelID); err != nil {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: %w", err)
+		}
+	}
+
 	// Now that the move can be done, end the turn and take what it leaves.
 	if busy {
 		if err := stopAndSettle(ctx, localStore, runs, srcClient, srcThread.ID); err != nil {
@@ -188,8 +199,6 @@ func MoveThreadToHost(
 
 	// Its own, not one that an earlier thread of this title left there.
 	worktreeName := uuid.NewString()[:8] + "-" + srcThread.Title
-	providerID := firstNonEmpty(strings.TrimSpace(params.ProviderID), srcThread.ProviderID)
-	modelID := firstNonEmpty(strings.TrimSpace(params.ModelID), srcThread.ModelID)
 
 	// 6. Create destination thread, transfer todos, apply dirty patch, and transfer messages/preamble.
 	var (
@@ -378,6 +387,7 @@ func MoveThreadToHost(
 type LocalRuns interface {
 	StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error
 	HasActiveRun(threadID string) bool
+	CheckThreadModel(ctx context.Context, providerID, modelID string) error
 }
 
 // How long a turn gets to end before a move: first by itself, then after its

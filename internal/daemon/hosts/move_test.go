@@ -146,3 +146,29 @@ func TestMoveStopsTheTurnFirst(t *testing.T) {
 		t.Fatalf("what the agent said last didn't go along: %+v (%v)", msgs.Messages, err)
 	}
 }
+
+func TestMoveToAnotherProviderLeavesTheModelBehind(t *testing.T) {
+	e := newMoveEnv(t)
+	res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID, ProviderID: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th := res.TargetThread; th.ProviderID != "codex" || th.ModelID != "" {
+		t.Errorf("moved to %s with %q", th.ProviderID, th.ModelID)
+	}
+
+	away, err := e.peer.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Away", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local", ProviderID: "codex", ModelID: "claude-opus-5-6"}); err == nil || !strings.Contains(err.Error(), `belongs to provider "claude"`) {
+		t.Errorf("moved here on Codex with a Claude model: %v", err)
+	}
+}
+
+func (e *moveEnv) hubMove(t *testing.T, p protocol.ThreadMoveHostParams) (protocol.ThreadMoveHostResult, error) {
+	t.Helper()
+	var res protocol.ThreadMoveHostResult
+	err := e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, p, &res)
+	return res, err
+}

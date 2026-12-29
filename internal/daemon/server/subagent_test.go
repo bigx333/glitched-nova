@@ -47,7 +47,14 @@ func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
 	if _, err := peer.Store().GetThread(ctx, d.Thread.ID); err == nil {
 		t.Fatal("failed start left a stale peer draft")
 	}
-	if _, err := agent.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Ref: "1", Prompt: "inspect revised task"}); err != nil {
+	// The peer checks the model, against its own providers.
+	if _, err := agent.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Ref: "1", ProviderID: "codex", ModelID: "claude-opus-5-6"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: "1", Placement: protocol.SubagentPlacementShared}); err == nil || !strings.Contains(err.Error(), `belongs to provider "claude"`) {
+		t.Fatalf("the peer started Codex with a Claude model: %v", err)
+	}
+	if _, err := agent.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Ref: "1", Prompt: "inspect revised task", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := agent.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: "1", Placement: protocol.SubagentPlacementShared})
