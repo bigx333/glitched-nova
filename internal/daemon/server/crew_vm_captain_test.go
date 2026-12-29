@@ -479,24 +479,37 @@ func TestCaptainOnAVMCantRaiseCrewByMessage(t *testing.T) {
 // The user's choice holds from the start, not only once the Captain has asked
 // the hub for something.
 func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
-	ctx := t.Context()
-	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
-		t.Fatal(err)
-	}
-	// As if it was promoted on its VM, so the hub hasn't heard of its kind.
-	f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
 	low, full := protocol.PermissionSupervised, protocol.PermissionFullAccess
-	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
-		t.Fatal(err)
+	for how, choose := range map[string]func(*vmCaptainFixture) error{
+		"in its settings": func(f *vmCaptainFixture) error {
+			_, err := f.app.ThreadUpdate(t.Context(), protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low})
+			return err
+		},
+		"with a message": func(f *vmCaptainFixture) error {
+			_, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: low})
+			return err
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			f := newVMCaptainFixture(t, 1)
+			ctx := t.Context()
+			if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+				t.Fatal(err)
+			}
+			// As if it was promoted on its VM, so the hub hasn't heard of its kind.
+			f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
+			if err := choose(f); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+				t.Fatal(err)
+			}
+			p := crewParams("Painter")
+			p.PermissionMode = full
+			_, err := f.agent.CaptainCrewStart(ctx, p)
+			wantRefusal(t, "more rights than the user gave", err, protocol.ErrCodeForbidden)
+		})
 	}
-	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
-	}
-	p := crewParams("Painter")
-	p.PermissionMode = full
-	_, err := f.agent.CaptainCrewStart(ctx, p)
-	wantRefusal(t, "more rights than the user gave", err, protocol.ErrCodeForbidden)
 }
 
 func TestCrewListWhileTheCaptainsVMSleeps(t *testing.T) {

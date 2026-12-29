@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/accountpool"
@@ -504,23 +505,27 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 // checkCaptains forgets Captains that were deleted or demoted on their own
 // machine. It wakes none.
 func (s *Server) checkCaptains(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		if ids, _ := s.store.RemoteCaptainsOn(ctx, h.ID); len(ids) > 0 {
+			wg.Go(func() { s.checkCaptainsOn(ctx, h.ID, ids) })
+		}
+	}
+	wg.Wait()
+}
+
+func (s *Server) checkCaptainsOn(ctx context.Context, hostID string, ids []string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	for _, h := range s.onlineRemoteHosts(ctx) {
-		ids, _ := s.store.RemoteCaptainsOn(ctx, h.ID)
-		if len(ids) == 0 {
-			continue
-		}
-		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
-		if err != nil || cli == nil {
-			continue
-		}
-		for _, id := range ids {
-			var th protocol.Thread
-			err := cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
-			if isNotFound(err) || (err == nil && th.Kind != protocol.ThreadKindCaptain) {
-				s.forgetCaptain(ctx, id)
-			}
+	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+	if err != nil || cli == nil {
+		return
+	}
+	for _, id := range ids {
+		var th protocol.Thread
+		err := cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
+		if isNotFound(err) || (err == nil && th.Kind != protocol.ThreadKindCaptain) {
+			s.forgetCaptain(ctx, id)
 		}
 	}
 }

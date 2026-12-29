@@ -332,8 +332,8 @@ func (s *Server) watchCrew(ctx context.Context) {
 		case <-tick.C:
 		}
 		if time.Since(checked) >= captainCheckWait {
-			s.checkCaptains(ctx)
 			checked = time.Now()
+			s.goCleanup(func() { s.checkCaptains(ctx) })
 		}
 		if links, err := s.store.AllCrewLinks(ctx); err == nil && len(links) > 0 {
 			online := map[string]bool{}

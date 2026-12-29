@@ -2355,15 +2355,19 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
+			th := protocol.Thread{ID: p.ThreadID}
+			if _, kerr := s.store.RemoteCaptain(ctx, p.ThreadID); kerr != nil && !isAgent && !isUnsetMode(p.PermissionMode) && s.managesSandbox(ctx, hostID) {
+				// It may be a Captain that the hub doesn't know yet.
+				if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &th); err != nil {
+					return nil, err
+				}
+			}
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
 			res, err := s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
 			if err == nil && !isUnsetMode(p.PermissionMode) && !isAgent {
-				th := protocol.Thread{ID: p.ThreadID, PermissionMode: p.PermissionMode}
-				if s.isRemoteCaptainCached(p.ThreadID) {
-					th.Kind = protocol.ThreadKindCaptain
-				}
+				th.PermissionMode = p.PermissionMode
 				err = s.keepCaptainMode(ctx, th, hostID, p.PermissionMode)
 			}
 			return res, err
