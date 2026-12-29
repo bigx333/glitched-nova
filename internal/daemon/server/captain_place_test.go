@@ -104,6 +104,7 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 		}
 		f.adapter.mu.Lock()
 		f.adapter.sandboxes[id] = protocol.SandboxInstance{ID: id, ProviderID: protocol.SandboxProviderBoat, State: sandbox.StateStopped}
+		f.adapter.sandboxTargets[id] = f.vms[1] // Not the daemon of the bridge.
 		f.adapter.mu.Unlock()
 		_, serr := f.agent(t, f.captain.ID).SandboxStart(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, HostID: host.ID})
 		if h, err := f.hub.Store().GetHost(ctx, host.ID); err != nil || h.Kind != protocol.HostKindMachine || h.Sandbox != nil {
