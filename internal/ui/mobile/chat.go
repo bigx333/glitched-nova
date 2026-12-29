@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"slices"
@@ -1975,7 +1976,7 @@ func renderTouchComposer(
 		if !ok {
 			return
 		}
-		st.PostMessage(protocol.MessageSendParams{
+		s.postMessage(st, protocol.MessageSendParams{
 			CommandID:      msg.CommandID,
 			ThreadID:       threadID,
 			Text:           msg.Text,
@@ -2542,7 +2543,7 @@ func sendMobileMessage(
 		return
 	}
 	th, ok := chatThread(st, threadID)
-	st.PostMessage(protocol.MessageSendParams{
+	s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
 		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
@@ -2552,6 +2553,16 @@ func sendMobileMessage(
 		Speed:          speed,
 		PermissionMode: perm,
 	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), true)
+}
+
+// postMessage sends a message and shows it, also to a user who scrolled up. One
+// that waits shows above the composer, so the chat stays where it is.
+func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
+	shown := len(st.ActiveMessages[params.ThreadID])
+	st.PostMessage(params, atts, isRunning, giveBack)
+	if len(st.ActiveMessages[params.ThreadID]) > shown {
+		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+	}
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {

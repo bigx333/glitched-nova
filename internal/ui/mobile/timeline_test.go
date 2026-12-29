@@ -446,6 +446,46 @@ func TestNewMessagesDoNotMoveAReader(t *testing.T) {
 	inChat(t, tt, "following", "The very last")
 }
 
+// What the user sends shows, however far up they read. A message that waits for
+// the turn to end shows above the composer and leaves the chat where it is.
+func TestSentMessageShowsToAReader(t *testing.T) {
+	for _, c := range []struct {
+		name, button string
+		working      bool
+		unsent, ends bool
+	}{
+		{name: "sent", button: "Send message", ends: true},
+		{name: "sent again", button: "Send again: Mine", unsent: true, ends: true},
+		{name: "queued", button: "Queue message", working: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, sh, tt := toolsChat(t, 390, 60, c.working)
+			changeChat(st, tt, func() {
+				if c.unsent {
+					st.UnsentMessages = map[string][]state.UnsentMessage{toolsThread: {{CommandID: "c", Text: "Mine"}}}
+				} else {
+					sh.DraftText = "Mine"
+					sh.draftTextSig.Set("Mine")
+				}
+			})
+			sh.ChatScroll.ScrollTo(0, 3000)
+			tt.Frame()
+			tt.Frame()
+			before := sh.ChatScroll.Y()
+			tapByLabel(t, tt, c.button)
+			tt.Frame()
+			tt.Frame()
+			if !c.ends {
+				if len(st.QueuedMessages[toolsThread]) != 1 || sh.ChatScroll.Y() != before {
+					t.Fatalf("queued %v, moved from %v to %v", st.QueuedMessages[toolsThread], before, sh.ChatScroll.Y())
+				}
+				return
+			}
+			inChat(t, tt, c.name, "Mine")
+		})
+	}
+}
+
 // Opening or closing a group, or a card, leaves what was tapped under the
 // finger, also at the end of the chat, which the chat follows.
 func TestOpeningAGroupDoesNotMoveIt(t *testing.T) {
