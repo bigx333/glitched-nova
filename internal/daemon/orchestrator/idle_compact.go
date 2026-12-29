@@ -435,10 +435,6 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 		}
 	}()
 
-	compactCtx, cancel := context.WithCancel(parentCtx)
-	doneCh := make(chan struct{})
-	active := &activeIdleCompaction{cancel: cancel, done: doneCh}
-
 	// Whoever sends a message holds the thread's lock from calling compactions
 	// off until the thread is busy. Without it, one that begins in between
 	// would still find the thread idle, and take the message's session.
@@ -448,6 +444,11 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	if e.compacting(thread.ID) {
 		return // The user has asked for one, which is as good.
 	}
+
+	compactCtx, cancel := context.WithCancel(parentCtx)
+	doneCh := make(chan struct{})
+	active := &activeIdleCompaction{cancel: cancel, done: doneCh}
+
 	e.compactMu.Lock()
 	e.activeCompactions[thread.ID] = active
 	e.compactMu.Unlock()

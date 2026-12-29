@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -559,66 +560,101 @@ func TestAskedCompactionRunsAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			due := func() protocol.Thread {
-				return seedCompletedClaudeThread(t, st, now.Add(-54*time.Minute-10*time.Second), now.Add(5*time.Minute+50*time.Second))
+			// began counts the thread's compactions: those in the background,
+			// and those asked for.
+			began := func(th protocol.Thread) (background, asked int) {
+				ad.mu.Lock()
+				defer ad.mu.Unlock()
+				for _, c := range ad.compactCalls {
+					if c.ThreadID == th.ID && c.CompactAsked {
+						asked++
+					} else if c.ThreadID == th.ID {
+						background++
+					}
+				}
+				return background, asked
 			}
-			// began waits until the agent has been asked n times to compact th.
-			began := func(th protocol.Thread, n int) {
+			until := func(what string, done func() bool) {
 				t.Helper()
-				for {
-					ad.mu.Lock()
-					got := 0
-					for _, c := range ad.compactCalls {
-						if c.ThreadID == th.ID {
-							got++
-						}
-					}
-					ad.mu.Unlock()
-					if got > n {
-						t.Fatalf("%d compactions of the thread began, want %d", got, n)
-					}
-					if got == n {
-						return
-					}
+				for !done() {
 					if ctx.Err() != nil {
-						t.Fatalf("%d compactions of the thread began, want %d", got, n)
+						t.Fatal("waited in vain until " + what)
 					}
 					time.Sleep(time.Millisecond)
 				}
 			}
 
-			th := due()
+			th := seedCompletedClaudeThread(t, st, now.Add(-54*time.Minute-10*time.Second), now.Add(5*time.Minute+50*time.Second))
 			eng.SetIdleCompaction(true)
 			eng.StartEffectWorkers(ctx)
 			defer eng.Shutdown(context.Background())
-			began(th, 1)
+			until("one runs in the background", func() bool { n, _ := began(th); return n == 1 })
 			askedCtx, giveUp := context.WithCancel(ctx)
 			defer giveUp()
 			asked := make(chan error, 1)
 			go func() { asked <- eng.CompactThread(askedCtx, "", protocol.ThreadCompactParams{ThreadID: th.ID}) }()
-			began(th, 2)
+			until("the one asked for runs", func() bool { _, n := began(th); return n == 1 })
 
-			// The loop has looked at the thread again once it is done with another.
-			eng.NotifyThreadChanged(th.ID)
-			other := due()
-			eng.NotifyThreadChanged(other.ID)
-			began(other, 1)
-			began(th, 2)
+			// The loop may start another one now, or have done so just before.
+			last, ok := eng.loadIdleCompactLastTurn(ctx, th)
+			if !ok {
+				t.Fatal("no last turn")
+			}
+			var over atomic.Bool
+			eng.workersWG.Add(1)
+			go func() {
+				eng.runSilentIdleCompaction(ctx, th, last)
+				over.Store(true)
+			}()
+			until("another one begins or stays out", func() bool { n, _ := began(th); return n > 1 || over.Load() })
+			if n, _ := began(th); n != 1 {
+				t.Fatal("one began in the background beside the one asked for")
+			}
 
 			if finishes {
 				close(ad.compactBlock)
 				if err := <-asked; err != nil {
 					t.Error(err)
 				}
-				began(th, 2)
 				return
 			}
 			giveUp()
 			if err := <-asked; err == nil {
 				t.Error("a compaction that was given up succeeded")
 			}
-			began(th, 3) // Now the one in the background has its turn.
+			until("the background has its turn", func() bool { n, _ := began(th); return n == 2 })
 		})
+	}
+}
+
+// One that takes long to end after it was called off still has the
+// conversation, so the next one can't have it yet.
+func TestAskedCompactionWaitsForTheOneBefore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID}
+	reg := provider.NewRegistry()
+	reg.Register(ad)
+	eng, err := NewEngine(Config{Store: st, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Shutdown(context.Background())
+	th := seedCompletedClaudeThread(t, st, time.Now(), time.Now().Add(time.Hour))
+	before := &activeIdleCompaction{cancel: func() {}, done: make(chan struct{})}
+	eng.activeCompactions[th.ID] = before
+	err = eng.CompactThread(ctx, "", protocol.ThreadCompactParams{ThreadID: th.ID})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeUnavailable || !rpcErr.Retryable {
+		t.Errorf("beside one that is still ending: %v", err)
+	}
+	if len(ad.compactCalls) != 0 || eng.activeCompactions[th.ID] != before {
+		t.Error("it took the place of the one that is still ending")
 	}
 }
 

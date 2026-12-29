@@ -2211,6 +2211,9 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 
 	// Preempt any in-flight silent idle compaction, and take its place.
 	e.preemptIdleCompaction(p.ThreadID)
+	if e.compacting(p.ThreadID) {
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "The compaction before this one is still being called off. Try again in a moment.", true)
+	}
 	e.outdatePromptSuggestions(p.ThreadID)
 	compactCtx, cancel := context.WithTimeout(ctx, askedCompactionTimeout)
 	defer cancel()
