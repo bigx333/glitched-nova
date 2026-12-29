@@ -135,12 +135,16 @@ func (e *Engine) GetPromptSuggestion(threadID string) *protocol.PromptSuggestion
 // SetPromptSuggestion stores a sanitized ephemeral prompt suggestion in the
 // bounded in-memory LRU cache and emits DeltaPromptSuggestion to subscribers.
 func (e *Engine) SetPromptSuggestion(threadID, runID, text string) {
+	e.setPromptSuggestionIf(func() bool { return true }, threadID, runID, text)
+}
+
+// setPromptSuggestionIf is SetPromptSuggestion for a suggestion that came some
+// time after its turn: current is asked with the cache locked, so what made the
+// suggestion outdated and then cleared the cache isn't undone.
+func (e *Engine) setPromptSuggestionIf(current func() bool, threadID, runID, text string) {
 	tid := strings.TrimSpace(threadID)
 	cleaned := provider.SanitizePromptSuggestion(text)
 	if tid == "" || cleaned == "" {
-		return
-	}
-	if !e.promptSuggestionsEnabled.Load() {
 		return
 	}
 	delta := protocol.PromptSuggestionDelta{
@@ -150,6 +154,10 @@ func (e *Engine) SetPromptSuggestion(threadID, runID, text string) {
 	}
 
 	e.promptSugMu.Lock()
+	defer e.promptSugMu.Unlock()
+	if !e.promptSuggestionsEnabled.Load() || !current() {
+		return
+	}
 	if e.promptSugOrder == nil {
 		e.promptSugOrder = list.New()
 	}
@@ -176,8 +184,7 @@ func (e *Engine) SetPromptSuggestion(threadID, runID, text string) {
 			delete(e.promptSugByThread, evicted.threadID)
 		}
 	}
-	e.promptSugMu.Unlock()
-
+	// Still locked, so that no client gets it after the event that clears it.
 	e.publishPromptSuggestionDelta(delta.ThreadID, delta.RunID, delta.Text, e.nowFn())
 }
 
@@ -190,25 +197,17 @@ func (e *Engine) ClearPromptSuggestion(threadID string) {
 		return
 	}
 
-	var cancel context.CancelFunc
-	existed := false
-
 	e.promptSugMu.Lock()
+	defer e.promptSugMu.Unlock()
 	if fb, ok := e.promptSugFallbacks[tid]; ok {
-		cancel = fb.cancel
+		if fb != nil && fb.cancel != nil {
+			fb.cancel()
+		}
 		delete(e.promptSugFallbacks, tid)
 	}
 	if elem, ok := e.promptSugByThread[tid]; ok {
 		e.promptSugOrder.Remove(elem)
 		delete(e.promptSugByThread, tid)
-		existed = true
-	}
-	e.promptSugMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if existed {
 		e.publishPromptSuggestionDelta(tid, "", "", e.nowFn())
 	}
 }
@@ -291,7 +290,14 @@ func (e *Engine) handleProviderPromptSuggestion(ctx context.Context, as *activeS
 	if !ok {
 		return
 	}
-	e.SetPromptSuggestion(as.threadID, matchedRunID, text)
+	if e.beforeLateSuggestionSet != nil {
+		e.beforeLateSuggestionSet()
+	}
+	e.setPromptSuggestionIf(func() bool {
+		e.sessionsMu.Lock()
+		defer e.sessionsMu.Unlock()
+		return e.sessions[as.threadID] == as
+	}, as.threadID, matchedRunID, text)
 }
 
 func (e *Engine) predictPromptSuggestionFallback(thread protocol.Thread, runID, providerID, modelID, cwd string) {
@@ -471,7 +477,7 @@ loop:
 	if !ok {
 		return
 	}
-	e.SetPromptSuggestion(thread.ID, matchedRunID, cleaned)
+	e.setPromptSuggestionIf(func() bool { return ctx.Err() == nil }, thread.ID, matchedRunID, cleaned)
 }
 
 func pickFastPredictionModel(ctx context.Context, adapter provider.ProviderAdapter, fallback string) string {

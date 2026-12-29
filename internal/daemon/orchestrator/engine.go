@@ -152,6 +152,10 @@ type Engine struct {
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
 	beforeFollowUpFinishSet func()
+
+	// beforeLateSuggestionSet, when set (tests only), runs just before a
+	// provider's prompt suggestion is stored.
+	beforeLateSuggestionSet func()
 	// afterRunFinish, when set (tests only), runs once a settled run's end
 	// work, including its queue drain, is done.
 	afterRunFinish func()
@@ -2181,7 +2185,6 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 
 	// Preempt any in-flight silent idle compaction, and take its place.
 	e.preemptIdleCompaction(p.ThreadID)
-	e.ClearPromptSuggestion(p.ThreadID)
 	compactCtx, cancel := context.WithTimeout(ctx, askedCompactionTimeout)
 	defer cancel()
 	active := &activeIdleCompaction{cancel: cancel, done: make(chan struct{})}
@@ -2201,6 +2204,8 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	idle := e.sessions[thread.ID]
 	delete(e.sessions, thread.ID)
 	e.sessionsMu.Unlock()
+	// Not before: a session that is gone stores no suggestion anymore.
+	e.ClearPromptSuggestion(p.ThreadID)
 	if idle != nil {
 		// The user asked for it, so whatever runs ends; what they allowed stays.
 		e.keepRights(idle)
@@ -2565,7 +2570,6 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
-	e.ClearPromptSuggestion(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
@@ -2582,6 +2586,8 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 
 	// Stop any active run before touching the filesystem.
 	e.stopActiveSessionLocked(ctx, thread.ID, true)
+	// Not before: a session that is gone stores no suggestion anymore.
+	e.ClearPromptSuggestion(p.ThreadID)
 
 	worktreePath := thread.WorktreePath
 	if worktreePath == "" && thread.ProjectID != "" {
