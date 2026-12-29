@@ -265,7 +265,7 @@ func TestHostsThatAreBackSurviveABusyApp(t *testing.T) {
 	defer batcher.stop()
 	hint := func(entity, host string) {
 		batcher.push(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{
-			Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: entity, Scopes: protocol.HintScopes{HostID: host},
+			Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: entity, Scopes: protocol.HintScopes{HostID: host}, HostIsBack: entity == "",
 		}})
 	}
 	for _, host := range []string{"a", "b", "c"} {
@@ -277,7 +277,9 @@ func TestHostsThatAreBackSurviveABusyApp(t *testing.T) {
 		hint(fmt.Sprint(i), "a")
 	}
 	drain()
-	if a, b, c := st.ThreadStreamSeq("on a"), st.ThreadStreamSeq("on b"), st.ThreadStreamSeq("on c"); a != 1 || b != 1 || c != 0 {
-		t.Fatalf("reloads of the chats on a, b and c: %d %d %d, want 1 1 0", a, b, c)
+	for id, want := range map[string]uint64{"on a": 1, "on b": 1, "on c": 0, "not known yet": 2} {
+		if got := st.ThreadStreamSeq(id); got != want {
+			t.Errorf("reloads of the chat %s: %d, want %d", id, got, want)
+		}
 	}
 }

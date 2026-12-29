@@ -1979,16 +1979,16 @@ func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
 }
 
 // emitThreadsHint has clients read the threads of hostID and their open chats
-// again, see HintEvent.HostIsBack: a host replays only some of the events since
-// its stream ended, or none.
+// again: a host that is back replays only some of the events since, or none.
 func (m *Manager) emitThreadsHint(hostID string) {
 	m.emitEvent(protocol.RealtimeEvent{
 		Type: protocol.RealtimeHint,
 		Hint: &protocol.HintEvent{
-			Table:     protocol.TableThreads,
-			Op:        protocol.HintUpdate,
-			Scopes:    protocol.HintScopes{HostID: hostID},
-			Timestamp: time.Now().UTC(),
+			Table:      protocol.TableThreads,
+			Op:         protocol.HintUpdate,
+			Scopes:     protocol.HintScopes{HostID: hostID},
+			HostIsBack: true,
+			Timestamp:  time.Now().UTC(),
 		},
 	})
 }

@@ -933,7 +933,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	})
 	// The same for the chats of a host that is back.
 	ui.Watch(func() uint64 {
-		_ = st.Track(state.DomainConnection)
+		_ = st.Track(state.DomainConnection, state.DomainThreads)
 		return st.ThreadStreamSeq(s.currentChatThreadID(st))
 	}, func(_, _ uint64) {
 		ensureThreadMessages(st, s, s.currentChatThreadID(st), false)

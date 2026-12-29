@@ -95,13 +95,10 @@ type HintEvent struct {
 	ChangedColumns []string   `json:"changedColumns,omitempty"`
 	// NeverStarted is set when a new Captain was deleted because its first turn failed.
 	NeverStarted   bool       `json:"neverStarted,omitempty"`
+	// HostIsBack is set when events of the host in Scopes arrive again, after
+	// some may have been missed: chats on it that were read before may lack them.
+	HostIsBack     bool       `json:"hostIsBack,omitempty"`
 	Timestamp      time.Time  `json:"timestamp"`
-}
-
-// HostIsBack says that events of the host in Scopes arrive again, after some
-// may have been missed.
-func (h HintEvent) HostIsBack() bool {
-	return h.Table == TableThreads && h.Op == HintUpdate && h.EntityID == "" && h.Scopes.ThreadID == "" && h.Scopes.HostID != ""
 }
 
 // DeltaKind discriminates live streaming DeltaEvent payloads.

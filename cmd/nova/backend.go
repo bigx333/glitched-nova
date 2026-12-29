@@ -2435,7 +2435,7 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 			return false
 		}
 		h := *ev.Hint
-		if h.HostIsBack() {
+		if h.HostIsBack {
 			return false // each host counts
 		}
 		key := eventCoalesceKey{
@@ -2653,7 +2653,7 @@ func isDroppableStreamingEvent(ev protocol.RealtimeEvent) bool {
 		// Never drop deletion hints: refreshThreads() alone doesn't replay
 		// immediate client-side removals for deleted entities. Nor those that
 		// have open chats reload.
-		return ev.Hint != nil && ev.Hint.Op != protocol.HintDelete && !ev.Hint.HostIsBack()
+		return ev.Hint != nil && ev.Hint.Op != protocol.HintDelete && !ev.Hint.HostIsBack
 	}
 	if ev.Type != protocol.RealtimeDelta || ev.Delta == nil {
 		return false

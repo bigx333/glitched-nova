@@ -3296,11 +3296,12 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveThread(delID)
 		}
 	}
-	if h.HostIsBack() {
+	if h.HostIsBack {
 		if s.hostStreamSeq == nil {
 			s.hostStreamSeq = make(map[string]uint64)
 		}
 		s.hostStreamSeq[h.Scopes.HostID]++
+		s.hostStreamSeq[""]++ // for threads whose host isn't known yet
 		s.Touch(DomainConnection)
 	}
 	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
@@ -3371,7 +3372,7 @@ func (s *AppState) TableRev(tables ...string) TableRev {
 
 // ThreadStreamSeq changes when messages of threadID that were loaded before may
 // be missing some: the event stream of the hub or of the thread's host started
-// again. It goes with DomainConnection.
+// again. It goes with DomainConnection and DomainThreads.
 func (s *AppState) ThreadStreamSeq(threadID string) uint64 {
 	return s.EventStreamSeq + s.hostStreamSeq[s.threadHostID(threadID)]
 }
