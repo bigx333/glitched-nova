@@ -114,7 +114,7 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	a.settle()
 	a.sh.openThread(a.st, "far")
 	a.settle()
-	if _, ok := a.tt.AccessByRole(ui.RoleButton, "Stop"); !ok || !a.tt.HasExactText("far") {
+	if _, ok := a.tt.AccessByRole(ui.RoleButton, "Stop run"); !ok || !a.tt.HasExactText("far") {
 		t.Errorf("the chat of crew known only from a roster lacks its title or Stop; texts=%q", a.tt.Texts())
 	}
 	a.sh.ActiveThreadID = ""

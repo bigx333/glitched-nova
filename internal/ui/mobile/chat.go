@@ -157,14 +157,20 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 	})
 }
 
-// chatThread returns the thread with id for its chat. Crew known only from a
-// Captain's roster come as a copy.
+// chatThread returns the thread with id for its chat, from the cache or else
+// from the crew rosters, which hold crew that never reach the cache.
 func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
 	if th, ok := st.FindThread(id); ok {
 		return th, true
 	}
-	th, ok := st.CrewThread(id)
-	return &th, ok
+	for _, roster := range st.CaptainRosters {
+		for i := range roster {
+			if roster[i].ID == id {
+				return &roster[i], true
+			}
+		}
+	}
+	return nil, false
 }
 
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
@@ -2728,10 +2734,10 @@ func stopMobileThread(st *state.AppState, threadID string) {
 			st.PushToast(state.ToastError, "Stop failed", err.Error())
 			return
 		}
-		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		if th, ok := chatThread(st, threadID); ok {
 			th.Status = protocol.ThreadStatusIdle
 			th.ActiveRunID = ""
-		})
+		}
 		st.Touch(state.DomainThreads, state.DomainData)
 	})
 }
