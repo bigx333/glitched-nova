@@ -94,11 +94,10 @@ type Request struct {
 }
 
 // SearchesHosts says whether a hub that gets a request of method asks its hosts
-// too, for what it doesn't have itself.
+// in turn, and those theirs.
 func SearchesHosts(method string) bool {
 	switch method {
-	case MethodThreadGet, MethodProjectGet, MethodRequestGet, MethodArtifactGet,
-		MethodDriveVolumeList, MethodTerminalList, MethodWorktreeList:
+	case MethodThreadGet, MethodProjectGet, MethodRequestGet, MethodArtifactGet, MethodDriveVolumeList:
 		return true
 	}
 	return false

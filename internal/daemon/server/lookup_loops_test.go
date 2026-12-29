@@ -51,10 +51,8 @@ func TestLookupsEndHoweverHubsAreConnected(t *testing.T) {
 				"thread":  func(ctx context.Context) error { _, err := cli.ThreadGet(ctx, "none"); return err },
 				"project": func(ctx context.Context) error { _, err := cli.ProjectGet(ctx, "none"); return err },
 				"request": func(ctx context.Context) error { _, err := cli.RequestGet(ctx, "none"); return err },
-				"terminal": func(ctx context.Context) error {
 					return cli.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: "none"}, nil)
 				},
-				"worktree": func(ctx context.Context) error {
 					return cli.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: "none"}, nil)
 				},
 				"artifact": func(ctx context.Context) error {

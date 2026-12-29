@@ -42,18 +42,21 @@ func (s *Server) withRequestVia(ctx context.Context, req protocol.Request) (cont
 }
 
 // knownRoute returns the host that has id, or that knows the way to it. Hubs
-// that search at the same time can each remember the other one, so a host that
-// the request passed is no way: the search then finds a better one.
+// that search at the same time can each remember the other one, so for a host
+// that the request passed the search is left to find a better way. It doesn't
+// connect to hosts, so one that isn't connected is used as it is.
 func (s *Server) knownRoute(ctx context.Context, routes map[string]string, id string) string {
 	if s.searchedBefore(ctx) {
 		return ""
 	}
 	s.remoteIndexMu.RLock()
-	defer s.remoteIndexMu.RUnlock()
-	if hostID := routes[id]; !slices.Contains(client.RouteOf(ctx).Passed, hostID) {
-		return hostID
+	hostID := routes[id]
+	s.remoteIndexMu.RUnlock()
+	r := client.RouteOf(ctx)
+	if slices.Contains(r.Passed, hostID) && (r.Search || s.hosts.ConnectedPeerClient(hostID) != nil) {
+		return ""
 	}
-	return ""
+	return hostID
 }
 
 // searchedBefore says whether a search was at this hub before, which is still
