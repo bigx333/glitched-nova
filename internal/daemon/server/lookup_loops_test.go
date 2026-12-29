@@ -1,0 +1,116 @@
+package server_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+// Hubs that are connected in circles answer soon that they don't have
+// something, and still find what one of them has.
+func TestLookupsEndHoweverHubsAreConnected(t *testing.T) {
+	pair := [][2]int{{0, 1}, {1, 0}}
+	for _, tc := range []struct {
+		name    string
+		hubs    int
+		follows [][2]int
+		old     bool // what tells the hubs of a loop gets lost, as in older ones
+	}{
+		{"two hubs both ways", 2, pair, false},
+		{"ring of three", 3, [][2]int{{0, 1}, {1, 2}, {2, 0}}, false},
+		{"three hubs all ways", 3, [][2]int{{0, 1}, {1, 0}, {1, 2}, {2, 1}, {2, 0}, {0, 2}}, false},
+		{"two machines deep", 3, [][2]int{{0, 1}, {1, 2}}, false},
+		{"two hubs that forget the way", 2, pair, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			defer cancel()
+			wsURL := (*server.Server).WSURL
+			if tc.old {
+				wsURL = func(s *server.Server) string { return forgetfulLink(t, s) }
+			}
+			hubs := connectedHubs(t, ctx, tc.hubs, tc.follows, wsURL)
+			last := hubs[len(hubs)-1]
+			th, err := newConnectedClient(t, last, last.Tokens().Full, protocol.ScopeFull).ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "There", ProviderID: "mock"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
+			for name, look := range map[string]func(context.Context) error{
+				"thread":  func(ctx context.Context) error { _, err := cli.ThreadGet(ctx, "none"); return err },
+				"project": func(ctx context.Context) error { _, err := cli.ProjectGet(ctx, "none"); return err },
+				"request": func(ctx context.Context) error { _, err := cli.RequestGet(ctx, "none"); return err },
+				"artifact": func(ctx context.Context) error {
+					return cli.Call(ctx, protocol.MethodArtifactGet, protocol.ArtifactGetParams{ID: "none"}, nil)
+				},
+			} {
+				soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := look(soon)
+				cancel()
+				var rpcErr *protocol.RPCError
+				if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeNotFound {
+					t.Errorf("%s that no hub has: %v", name, err)
+				}
+			}
+			if !tc.old {
+				soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if _, err := cli.DriveVolumeList(soon, protocol.DriveVolumeListParams{}); err != nil {
+					t.Errorf("Drive volumes: %v", err)
+				}
+			}
+			if got, err := cli.ThreadGet(ctx, th.ID); err != nil || got.Title != "There" {
+				t.Errorf("thread of the last hub: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// forgetfulLink returns an address of s that drops the hubs a request passed.
+func forgetfulLink(t *testing.T, s *server.Server) string {
+	via := regexp.MustCompile(`,"via":\[[^\]]*\]`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out, _, err := websocket.Dial(r.Context(), s.WSURL(), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": r.Header["Authorization"]}})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer out.CloseNow()
+		in, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer in.CloseNow()
+		in.SetReadLimit(-1)
+		out.SetReadLimit(-1)
+		go func() {
+			defer in.CloseNow()
+			for {
+				typ, data, err := out.Read(r.Context())
+				if err != nil || in.Write(r.Context(), typ, data) != nil {
+					return
+				}
+			}
+		}()
+		for {
+			typ, data, err := in.Read(r.Context())
+			if err != nil || out.Write(r.Context(), typ, via.ReplaceAll(data, nil)) != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return strings.Replace(srv.URL, "http", "ws", 1)
+}
