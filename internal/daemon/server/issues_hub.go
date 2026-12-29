@@ -88,12 +88,17 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 	out.Issues = nil
 	for _, iss := range all {
 		out.MaxNumber = max(out.MaxNumber, iss.Number)
+		if skip == 0 && len(out.Relations) < store.MaxRelationsTaken {
+			out.Relations = append(out.Relations, iss.Relations...)
+		}
 	}
 	size, i := 0, max(skip, 0)
 	for ; i < len(all) && len(out.Issues) < store.MaxIssuesTaken && size < enough; i++ {
 		iss := all[i]
 		iss.Description = iss.Description[:min(len(iss.Description), store.MaxIssueText)]
-		size += len(iss.Title) + len(iss.Description)
+		iss.Relations = nil
+		raw, _ := json.Marshal(iss)
+		size += len(raw)
 		out.Issues = append(out.Issues, iss)
 		comments, err := s.store.ListIssueComments(ctx, iss.ID)
 		if err != nil {
@@ -101,10 +106,11 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 		}
 		ofThis := 0
 		for _, c := range comments {
-			if ofThis += len(c.Body); ofThis > enough {
+			raw, _ := json.Marshal(c)
+			if ofThis += len(raw); ofThis > enough {
 				break
 			}
-			size += len(c.Body)
+			size += len(raw)
 			out.Comments = append(out.Comments, c)
 		}
 		if p, err := s.store.GetProject(ctx, iss.ProjectID); err == nil {
@@ -315,19 +321,25 @@ func (s *Server) takeOverIssues(ctx context.Context, hostID string) error {
 		return err
 	}
 	const maxPages = 100
-	var relations []protocol.IssueRelation // also those to issues on a later page
+	var relations []protocol.IssueRelation // the first page has all of them
 	for page, skip := 0, 0; page < maxPages; page++ {
 		var there store.IssueExport
 		if err := cli.Call(ctx, methodIssueExport, issueExportParams{Skip: skip}, &there); err != nil {
 			return err
 		}
-		if err := s.takeOverPage(ctx, hostID, &there, &relations); err != nil {
+		if page == 0 {
+			relations = there.Relations[:min(len(there.Relations), store.MaxRelationsTaken)]
+		}
+		there.Relations = relations
+		if err := s.takeOverPage(ctx, hostID, &there); err != nil {
 			return err
 		}
 		if there.Next <= skip {
 			break
 		}
-		skip = there.Next
+		if skip = there.Next; page == maxPages-1 {
+			slog.Warn("a sandbox has more issues than the hub takes over", "host", hostID, "taken", skip)
+		}
 	}
 	t.done = true
 	return nil
@@ -337,7 +349,7 @@ type issueExportParams struct {
 	Skip int `json:"skip"`
 }
 
-func (s *Server) takeOverPage(ctx context.Context, hostID string, there *store.IssueExport, relations *[]protocol.IssueRelation) error {
+func (s *Server) takeOverPage(ctx context.Context, hostID string, there *store.IssueExport) error {
 	captains, err := s.issueCaptains(ctx, hostID)
 	if err != nil {
 		return err
@@ -361,12 +373,7 @@ func (s *Server) takeOverPage(ctx context.Context, hostID string, there *store.I
 		}
 		links := iss.LinkedThreadIDs[:min(len(iss.LinkedThreadIDs), store.MaxIssueRows)]
 		iss.LinkedThreadIDs = slices.DeleteFunc(links, func(id string) bool { return !s.mayLinkThread(ctx, hostID, captains, id) })
-		for _, r := range iss.Relations[:min(len(iss.Relations), store.MaxIssueRows)] {
-			r.IssueID = iss.ID
-			*relations = append(*relations, r)
-		}
 	}
-	there.Relations = *relations
 	taken, err := s.store.TakeOverIssues(ctx, hostID, s.machineName(ctx, hostID), *there)
 	for _, id := range taken {
 		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintInsert, id, protocol.HintScopes{IssueID: id})

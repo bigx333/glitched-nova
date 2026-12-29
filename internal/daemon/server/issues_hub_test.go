@@ -227,23 +227,31 @@ func TestIssuesOnAVMAreTakenOverOnce(t *testing.T) {
 	if _, err := f.app.IssueDelete(ctx, second.ID); err != nil {
 		t.Fatal(err)
 	}
-	// They fill more than one page, and one on the last page blocks one from before.
+	// They fill more than one page. An issue that the hub already has is on the
+	// second one, and is related to one on each.
 	for range store.MaxIssuesTaken {
 		putIssue(t, vm, protocol.IssueCreateParams{Title: "Many"})
 	}
+	early := putIssue(t, vm, protocol.IssueCreateParams{Title: "Early", StateID: "state_backlog"})
 	late := putIssue(t, vm, protocol.IssueCreateParams{Title: "Late", StateID: "state_canceled"})
-	if _, err := vm.AddIssueRelation(ctx, protocol.IssueRelationAddParams{IssueID: first.ID, TargetIssueID: late.ID, Kind: protocol.IssueRelationBlockedBy}); err != nil {
+	done := "state_done"
+	if _, err := vm.UpdateIssue(ctx, protocol.IssueUpdateParams{ID: first.ID, StateID: &done}); err != nil {
 		t.Fatal(err)
+	}
+	for _, next := range []protocol.Issue{early, late} {
+		if _, err := vm.AddIssueRelation(ctx, protocol.IssueRelationAddParams{IssueID: first.ID, TargetIssueID: next.ID, Kind: protocol.IssueRelationBlockedBy}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.reconnect(t, f.kirk.HostID)
 	eventually(t, 10*time.Second, func() bool {
 		res, err := f.app.IssueList(ctx, protocol.IssueListParams{Query: "Late"})
 		return err == nil && len(res.Issues) == 1
 	}, "the later issue never came over")
-	if got := slices.Compact(titles(t, f.app, protocol.IssueListParams{})); !slices.Equal(got, []string{"Late", "Leak", "Many", "The user's"}) {
+	if got := slices.Compact(titles(t, f.app, protocol.IssueListParams{})); !slices.Equal(got, []string{"Early", "Late", "Leak", "Many", "The user's"}) {
 		t.Errorf("the hub has %q", got)
 	}
-	if got := must[*protocol.Issue](t, "get")(f.app.IssueGet(ctx, first.ID)); len(got.Relations) != 1 || got.Relations[0].TargetIssueID != late.ID {
+	if got := must[*protocol.Issue](t, "get")(f.app.IssueGet(ctx, first.ID)); len(got.Relations) != 2 {
 		t.Errorf("the relations are %+v", got.Relations)
 	}
 }

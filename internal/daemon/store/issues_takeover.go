@@ -23,17 +23,19 @@ type IssueExport struct {
 	MaxNumber int `json:"maxNumber"`      // of all the issues there
 	Next      int `json:"next,omitempty"` // how many to skip for the next page
 
-	// Relations are those of this page and of the pages before it.
-	Relations []protocol.IssueRelation `json:"-"`
+	// Relations are those of all the issues there. Only the first page has them,
+	// and each one is stored with the later of its two issues.
+	Relations []protocol.IssueRelation `json:"relations,omitempty"`
 }
 
 // What one machine can hand over at once.
 const (
-	MaxIssuesTaken = 500
-	MaxIssueRows   = 500 // comments, links, relations and labels of one issue, each, and all labels
-	MaxIssueText   = 1 << 20
-	maxIssueName   = 1000
-	maxIssueNumber = 1_000_000
+	MaxIssuesTaken    = 500
+	MaxRelationsTaken = 20_000
+	MaxIssueRows      = 500 // comments, links, relations and labels of one issue, each, and all labels
+	MaxIssueText      = 1 << 20
+	maxIssueName      = 1000
+	maxIssueNumber    = 1_000_000
 )
 
 // TakeOverIssues stores a page of the issues of another machine that this one never took
