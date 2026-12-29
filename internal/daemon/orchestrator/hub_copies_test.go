@@ -127,3 +127,22 @@ func TestFollowerOfOneHostGetsItsCopy(t *testing.T) {
 		}
 	}
 }
+
+// The same hint sent twice on purpose is two events: their times differ.
+func TestSameHintSentTwiceArrivesTwice(t *testing.T) {
+	hub := NewEventPubSub(time.Millisecond)
+	defer hub.Close()
+	client := hub.Subscribe(EventFilter{})
+	first := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: "t", Timestamp: time.Now()}
+	second := first
+	second.Timestamp = first.Timestamp.Add(time.Nanosecond)
+	end := protocol.HintEvent{Table: "end", Timestamp: first.Timestamp}
+	for _, hint := range []protocol.HintEvent{first, second, first, second, end} {
+		hub.PublishRelayed(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &hint})
+	}
+	for _, want := range []protocol.HintEvent{first, second, end} {
+		if got := <-client.Events(); got.Hint.Table != want.Table || !got.Hint.Timestamp.Equal(want.Timestamp) {
+			t.Fatalf("got %+v, want %+v", got.Hint, want)
+		}
+	}
+}
