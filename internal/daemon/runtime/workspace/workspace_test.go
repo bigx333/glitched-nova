@@ -659,6 +659,51 @@ func TestFsWatchHubNotifyFindsRootByOtherNames(t *testing.T) {
 	}
 }
 
+// A write in the data directory is reported only where clients may open it.
+func TestFsWatchHubNotifyHidesBlockedDataDir(t *testing.T) {
+	root := t.TempDir()
+	hub := NewFsWatchHub(WithWatchDataDir(filepath.Join(root, "data")), WithWatchDebounce(time.Millisecond))
+	defer hub.Close()
+	sub, err := hub.Subscribe(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	hub.Notify(root, "data/secrets/env", "data/scratch/note/a.txt")
+	select {
+	case delta := <-sub.Events():
+		if !slices.Equal(delta.Paths, []string{"data/scratch/note/a.txt"}) {
+			t.Fatalf("paths = %q", delta.Paths)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write in the scratch folder is not reported")
+	}
+}
+
+// A first scan that nobody waits for anymore must not walk on.
+func TestFsWatchHubScanEndsWithLastSubscriber(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, leave := range map[string]func(*FsWatchHub, *WatchSubscription){
+		"subscription closed": func(_ *FsWatchHub, s *WatchSubscription) { s.Close() },
+		"hub closed":          func(h *FsWatchHub, _ *WatchSubscription) { h.Close() },
+	} {
+		hub := NewFsWatchHub()
+		defer hub.Close()
+		sub, err := hub.Subscribe(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leave(hub, sub)
+		sub.Scan()
+		if len(sub.root.snapshot) != 0 {
+			t.Errorf("%s: the scan went on and found %v", name, sub.root.snapshot)
+		}
+	}
+}
+
 // Watching a folder above the data directory must not tell what is in it.
 func TestFsWatchHubHidesDataDirBelowRoot(t *testing.T) {
 	root := t.TempDir()

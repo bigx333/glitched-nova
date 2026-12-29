@@ -98,6 +98,7 @@ type watchRoot struct {
 	lastRepair time.Time
 	firstScan  sync.Once
 	scanned    bool // snapshot holds the first scan
+	gone       chan struct{} // closed when nobody watches the root anymore
 
 	pending    map[string]struct{}
 	firstEvent time.Time
@@ -242,6 +243,7 @@ func (h *FsWatchHub) Subscribe(rootPath string) (*WatchSubscription, error) {
 			rootPath: canon,
 			subs:     make(map[*WatchSubscription]struct{}),
 			pending:  make(map[string]struct{}),
+			gone:     make(chan struct{}),
 		}
 		h.roots[canon] = wr
 	}
@@ -252,14 +254,15 @@ func (h *FsWatchHub) Subscribe(rootPath string) (*WatchSubscription, error) {
 }
 
 // Scan takes the first snapshot of the root, which later scans are compared
-// with, or waits for the subscriber that is taking it.
+// with, or waits for the subscriber that is taking it. It ends early when the
+// last subscriber leaves.
 func (s *WatchSubscription) Scan() {
 	h, wr := s.hub, s.root
 	if wr == nil {
 		return
 	}
 	wr.firstScan.Do(func() {
-		snap, dirs, overflow := scanTree(wr.rootPath, h.dataDir, h.maxDirs)
+		snap, dirs, overflow := scanTree(wr.rootPath, h.dataDir, h.maxDirs, wr.gone)
 		h.mu.Lock()
 		wr.snapshot, wr.dirCount, wr.overflow = snap, dirs, overflow
 		wr.lastRepair, wr.scanned = time.Now(), true
@@ -269,8 +272,8 @@ func (s *WatchSubscription) Scan() {
 
 // Notify injects known changed relative paths (e.g. from internal daemon writes
 // or tests) into the hub's debounce/burst coalescer immediately. Unlike a scan
-// it also reports paths in the data directory: a daemon write has passed the
-// guard, which allows the project folders there and nothing else.
+// it also reports paths in the project folders of the data directory, as far as
+// clients may open them.
 func (h *FsWatchHub) Notify(rootPath string, relPaths ...string) {
 	canon, err := resolveRoot(rootPath)
 	if err != nil {
@@ -286,7 +289,7 @@ func (h *FsWatchHub) Notify(rootPath string, relPaths ...string) {
 		wr.lastEvent = now
 		for _, p := range relPaths {
 			p = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(p), "/"))
-			if p != "" {
+			if p != "" && !isBlockedDataDir(h.dataDir, filepath.Join(canon, filepath.FromSlash(p))) {
 				wr.pending[p] = struct{}{}
 			}
 		}
@@ -310,6 +313,7 @@ func (h *FsWatchHub) unwatch(sub *WatchSubscription) {
 		delete(wr.subs, sub)
 		if len(wr.subs) == 0 {
 			delete(h.roots, sub.rootPath)
+			close(wr.gone)
 		}
 	}
 	h.mu.Unlock()
@@ -326,6 +330,7 @@ func (h *FsWatchHub) Close() {
 	h.closed = true
 	var subs []*WatchSubscription
 	for _, wr := range h.roots {
+		close(wr.gone)
 		for s := range wr.subs {
 			subs = append(subs, s)
 		}
@@ -390,7 +395,7 @@ func (h *FsWatchHub) tick(now time.Time) {
 		if task.overflow && now.Sub(task.lastRepair) < h.repairInterval {
 			continue
 		}
-		snap, dirs, overflow := scanTree(task.root.rootPath, h.dataDir, h.maxDirs)
+		snap, dirs, overflow := scanTree(task.root.rootPath, h.dataDir, h.maxDirs, task.root.gone)
 
 		h.mu.Lock()
 		wr := task.root
@@ -471,7 +476,7 @@ func (h *FsWatchHub) flushDue(now time.Time) {
 	}
 }
 
-func scanTree(root, dataDir string, maxDirs int) (map[string]fileSig, int, bool) {
+func scanTree(root, dataDir string, maxDirs int, gone <-chan struct{}) (map[string]fileSig, int, bool) {
 	snap := make(map[string]fileSig, 128)
 	dirs := 0
 	overflow := false
@@ -483,6 +488,11 @@ func scanTree(root, dataDir string, maxDirs int) (map[string]fileSig, int, bool)
 	aboveDataDir := dataDir != "" && isContained(root, dataDir)
 
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		select {
+		case <-gone:
+			return fs.SkipAll
+		default:
+		}
 		if err != nil {
 			return nil
 		}
