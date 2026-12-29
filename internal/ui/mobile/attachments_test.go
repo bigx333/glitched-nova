@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,7 +136,6 @@ func TestPhoneSendsPickedFiles(t *testing.T) {
 	if photos {
 		t.Fatal("Files opened the picker of photos")
 	}
-	gone(t, paths...)
 	for _, name := range []string{"beach.png", "notes.txt", "blurry.png"} {
 		if _, ok := tt.Find(name); !ok {
 			t.Errorf("%s doesn't show in the composer", name)
@@ -161,6 +161,7 @@ func TestPhoneSendsPickedFiles(t *testing.T) {
 	if _, ok := tt.Find("Remove beach.png"); ok || len(sh.DraftFiles()) != 0 {
 		t.Fatal("the composer keeps what was sent")
 	}
+	gone(t, paths...)
 	if r := findRect(t, tt, "Open beach.png"); r.H < HitMin || r.X+r.W > 320 {
 		t.Errorf("the sent photo is at %+v", r)
 	}
@@ -249,17 +250,17 @@ func TestPhoneFailedUploadKeepsTheDraft(t *testing.T) {
 	if err := os.Truncate(paths[1], 100); err != nil {
 		t.Fatal(err)
 	}
-	be.err = errors.New("the network is down")
+	be.err = &url.Error{Op: "Post", URL: "http://hub/api/attachments", Err: errors.New("the network is down")}
 	tapByLabel(t, tt, "Try the upload again")
 	tt.Frame()
-	if got := reason(); !strings.Contains(got, "the network is down") {
+	if got := reason(); !strings.Contains(got, "video.mp4 isn't uploaded: the hub can't be reached: the network is down") {
 		t.Fatalf("the reason is %q", got)
 	}
 	be.err = nil
 	tapByLabel(t, tt, "Try the upload again")
 	tt.Frame()
-	gone(t, paths...)
 	tapByLabel(t, tt, "Send message")
+	gone(t, paths...)
 	if len(be.sent) != 1 || be.sent[0].Text != "Look at these" || len(be.sent[0].AttachmentIDs) != 3 {
 		t.Fatalf("sent %+v", be.sent)
 	}
@@ -284,6 +285,28 @@ func TestPhoneSendWaitsForUploads(t *testing.T) {
 	if len(be.uploads) != 1 || be.uploads[0].Filename != "notes.txt" {
 		t.Fatalf("uploaded %+v", be.uploads)
 	}
+	gone(t, paths[0])
+}
+
+// Android shows the app again while it still copies what the user picked.
+// Send waits for that too, and removing it leaves the files out.
+func TestPhoneSendWaitsForThePicker(t *testing.T) {
+	be, st, sh, tt, paths := pickPhone(t, "th-1", "beach.png")
+	pick := sh.pickFiles
+	sh.pickFiles = func(photos bool) ([]string, error) {
+		sh.DraftText = "Look"
+		sh.Sync()
+		sendMobileMessage(st, sh, "th-1", "claude", "", "", "", "", "", "", "")
+		if len(be.sent) != 0 || sh.DraftText != "Look" {
+			t.Errorf("sent %+v", be.sent)
+		}
+		sh.clearDraft()
+		return pick(photos)
+	}
+	pickFrom(t, tt, "Photos")
+	if len(be.uploads) != 0 || len(sh.DraftFiles()) != 0 {
+		t.Fatalf("uploaded %+v, draft %+v", be.uploads, sh.DraftFiles())
+	}
 	gone(t, paths...)
 }
 
@@ -307,7 +330,7 @@ func TestPhoneDraftFilesStayWithTheirHub(t *testing.T) {
 	back := NewShell()
 	back.ActiveThreadID, back.LastThreadID = "th-1", "th-1"
 	back.MessagesLoaded["th-1"] = true
-	back.RestoreDraftFiles(append(sh.DraftFiles(), DraftFile{Attachment: protocol.Attachment{Filename: "late.txt"}, HubID: st.ActiveHub.ID}))
+	back.RestoreDraftFiles(append(sh.DraftFiles(), DraftFile{Attachment: protocol.Attachment{Filename: "late.txt"}, Path: "late.txt", HubID: st.ActiveHub.ID}))
 	tt = newPhoneTester(st, back)
 	if _, ok := tt.Find("beach.png"); !ok || !tt.HasText("late.txt isn't uploaded: The upload was interrupted.") {
 		t.Fatalf("the files didn't come back; texts=%q", tt.Texts())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +32,7 @@ type attachmentUploader interface {
 // has given it an ID.
 type DraftFile struct {
 	Attachment protocol.Attachment
-	Path       string // the picker's copy, gone once uploaded
+	Path       string // the picker's copy, "" while the user picks; there until the file leaves the draft
 	HubID      string // the hub it is for
 	Err        string // why it isn't uploaded
 
@@ -65,7 +66,7 @@ func (s *Shell) DraftFiles() []DraftFile { return s.files().Peek() }
 
 // RestoreDraftFiles puts back what DraftFiles gave before the app was closed.
 func (s *Shell) RestoreDraftFiles(files []DraftFile) {
-	files = slices.Clone(files)
+	files = slices.DeleteFunc(slices.Clone(files), func(f DraftFile) bool { return f.Path == "" && !f.uploaded() })
 	for i := range files {
 		s.draftFileKey++
 		files[i].key = s.draftFileKey
@@ -97,12 +98,21 @@ func (s *Shell) keepDraftFiles(keep func(DraftFile) bool) {
 		}
 		if f.uploading {
 			s.cancelUpload()
-		} else if f.Path != "" {
-			_ = os.Remove(f.Path)
+		} else {
+			removeCopies(f.Path)
 		}
 	}
 	if len(left) != len(all) {
 		s.files().Set(left)
+	}
+}
+
+// removeCopies deletes copies that a picker made.
+func removeCopies(paths ...string) {
+	for _, path := range paths {
+		if path != "" {
+			_ = os.Remove(path)
+		}
 	}
 }
 
@@ -118,8 +128,15 @@ func (s *Shell) changeDraftFile(key int, change func(*DraftFile)) (found bool) {
 }
 
 // attachPicked has the user pick files and uploads them for the next message.
+// Until the system has copied them, a tile holds their place, so that no
+// message goes without them. Removing it leaves them out.
 func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
-	hubID := st.ActiveHub.ID
+	s.draftFileKey++
+	place := DraftFile{
+		Attachment: protocol.Attachment{ThreadID: threadID, Filename: "Preparing…"},
+		HubID:      st.ActiveHub.ID, key: s.draftFileKey,
+	}
+	s.files().Set(append(slices.Clone(s.files().Peek()), place))
 	pick := func() {
 		paths, err := s.pickFiles(photos)
 		st.Dispatch(func() {
@@ -127,15 +144,19 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 				st.PushToast(state.ToastError, "Could not attach files", err.Error())
 			}
 			files := slices.Clone(s.files().Peek())
-			for _, path := range paths {
-				s.draftFileKey++
-				files = append(files, DraftFile{
-					Attachment: protocol.Attachment{ThreadID: threadID, Filename: filepath.Base(path)},
-					Path:       path, HubID: hubID, key: s.draftFileKey,
-				})
+			at := slices.IndexFunc(files, func(f DraftFile) bool { return f.key == place.key })
+			if at < 0 {
+				removeCopies(paths...)
+				return
 			}
-			s.files().Set(files)
-			s.dropOtherHubsFiles(st)
+			var picked []DraftFile
+			for _, path := range paths {
+				f := place
+				s.draftFileKey++
+				f.key, f.Path, f.Attachment.Filename = s.draftFileKey, path, filepath.Base(path)
+				picked = append(picked, f)
+			}
+			s.files().Set(slices.Replace(files, at, at+1, picked...))
 			s.uploadNext(st)
 		})
 	}
@@ -158,7 +179,7 @@ func (s *Shell) dropOtherHubsFiles(st *state.AppState) {
 // only one file in memory.
 func (s *Shell) uploadNext(st *state.AppState) {
 	files := s.files().Peek()
-	i := slices.IndexFunc(files, DraftFile.waiting)
+	i := slices.IndexFunc(files, func(f DraftFile) bool { return f.waiting() && f.Path != "" })
 	if i < 0 || s.cancelUpload != nil {
 		return
 	}
@@ -203,13 +224,16 @@ func (s *Shell) uploadNext(st *state.AppState) {
 			f.uploading = false
 			if err != nil {
 				f.Err = err.Error()
+				if noAnswer := (*url.Error)(nil); errors.As(err, &noAnswer) {
+					f.Err = "the hub can't be reached: " + noAnswer.Err.Error()
+				}
 				return
 			}
-			f.Attachment, f.Path = att, ""
+			f.Attachment = att
 			thread.CacheAttachmentThumb(att, f.thumb)
 		})
-		if err == nil || !there {
-			_ = os.Remove(f.Path)
+		if !there {
+			removeCopies(f.Path)
 		}
 		s.uploadNext(st)
 	})
@@ -297,12 +321,7 @@ func renderDraftFiles(st *state.AppState, s *Shell) {
 			Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true))
 		edgeScroll(strip, 6, 8, func() {
 			ui.For(s.files().Get, func(f DraftFile) int { return f.key }, func(f DraftFile) {
-				ui.Dynamic(func() {
-					files := s.files().Get()
-					if i := slices.IndexFunc(files, func(x DraftFile) bool { return x.key == f.key }); i >= 0 {
-						renderDraftFile(c, st, s, files[i])
-					}
-				})
+				ui.Dynamic(func() { renderDraftFile(c, st, s, f) })
 			})
 		})
 
@@ -426,7 +445,7 @@ func renderSentAttachments(st *state.AppState, threadID, key string, atts func()
 					ui.Dynamic(func() {
 						const size float32 = 72
 						thumb, loading := thread.AttachmentThumb(c, st, a)
-						if thumb == nil && !loading {
+						if !thread.IsImageAttachment(a) {
 							attachmentTile(ui.Box().Label(a.Filename), a.Filename, nil, HitMin, 0, nil)
 							return
 						}
@@ -438,7 +457,7 @@ func renderSentAttachments(st *state.AppState, threadID, key string, atts func()
 								panes.OpenAttachmentImages(st, threadID, images, at, false)
 							}
 						})
-						if thumb == nil {
+						if loading {
 							tile.Style(mygostyle.Width(size))
 						}
 						attachmentTile(tile, a.Filename, thumb, size, 0, nil)
