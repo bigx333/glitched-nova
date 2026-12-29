@@ -51,10 +51,6 @@ func TestLookupsEndHoweverHubsAreConnected(t *testing.T) {
 				"thread":  func(ctx context.Context) error { _, err := cli.ThreadGet(ctx, "none"); return err },
 				"project": func(ctx context.Context) error { _, err := cli.ProjectGet(ctx, "none"); return err },
 				"request": func(ctx context.Context) error { _, err := cli.RequestGet(ctx, "none"); return err },
-					return cli.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: "none"}, nil)
-				},
-					return cli.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: "none"}, nil)
-				},
 				"artifact": func(ctx context.Context) error {
 					return cli.Call(ctx, protocol.MethodArtifactGet, protocol.ArtifactGetParams{ID: "none"}, nil)
 				},
@@ -100,27 +96,38 @@ func TestRoutesInACircleAreMended(t *testing.T) {
 	}
 }
 
-// A hub that is asked by another one can need something that this one has.
+// A hub that is asked by another one can need something that this one has, and
+// connects to it again if it has to.
 func TestCrewIsAddedThroughItsOwnHub(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-	defer cancel()
-	hubs := connectedHubs(t, ctx, 2, [][2]int{{0, 1}, {1, 0}}, (*server.Server).WSURL)
-	cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
-	other := newConnectedClient(t, hubs[1], hubs[1].Tokens().Full, protocol.ScopeFull)
-	project, err := other.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "App", RootPath: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	captain, err := other.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock", ProjectID: project.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Crew", ProviderID: "mock"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: th.ID}); err != nil {
-		t.Error(err)
+	for name, connected := range map[string]bool{"connected": true, "connected again": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			defer cancel()
+			hubs := connectedHubs(t, ctx, 2, [][2]int{{0, 1}, {1, 0}}, (*server.Server).WSURL)
+			cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
+			other := newConnectedClient(t, hubs[1], hubs[1].Tokens().Full, protocol.ScopeFull)
+			project, err := other.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "App", RootPath: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			captain, err := other.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock", ProjectID: project.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Crew", ProviderID: "mock"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !connected {
+				hubs[1].RememberRemoteThread(th.ID, hubs[0].HostID())
+				if _, err := other.HostDisconnect(ctx, hubs[0].HostID()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: th.ID}); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
