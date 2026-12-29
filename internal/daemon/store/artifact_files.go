@@ -94,7 +94,7 @@ func OpenWorkspaceArtifacts(worktree, threadID string) (*os.Root, error) {
 		}
 	}
 	if string(rule) != "*\n" {
-		if err := writeArtifactAtomic(dir, ignore, []byte("*\n")); err != nil {
+		if err := WriteIgnoreRule(dir); err != nil {
 			return nil, err
 		}
 	}
