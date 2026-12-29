@@ -368,7 +368,7 @@ func TestCrewStartFails(t *testing.T) {
 	}
 
 	// Archiving a failed one is the end of it.
-	if _, err := f.app.ThreadArchive(t.Context(), protocol.ThreadArchiveParams{ID: res.Thread.ID, Value: true}); err != nil {
+	if _, err := f.app.ThreadArchive(t.Context(), protocol.ThreadToggleParams{ID: res.Thread.ID, Value: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.places(t, f.captain.ID); len(got) != 0 {
