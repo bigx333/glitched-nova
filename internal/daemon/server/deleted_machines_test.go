@@ -1,11 +1,15 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -721,6 +725,97 @@ func TestDeletingAKeptChatRemovesItsVisuals(t *testing.T) {
 				t.Errorf("the file of the visual is still there: %v", err)
 			}
 		})
+	}
+}
+
+// visualsThrough puts a proxy in front of the sandbox, which passes downloads of
+// visuals to serve first. That reports whether it has answered.
+func (h *sandboxHub) visualsThrough(serve func(w http.ResponseWriter, r *http.Request) bool) {
+	h.t.Helper()
+	target, err := url.Parse(h.peer.URL())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/visuals/") || !serve(w, r) {
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	h.t.Cleanup(front.Close)
+	addr, ws := front.URL, strings.Replace(h.peer.WSURL(), target.Host, strings.TrimPrefix(front.URL, "http://"), 1)
+	if _, err := h.cli.HostUpdate(h.ctx, protocol.HostUpdateParams{ID: h.hostID, Address: &addr, HTTPURL: &addr, WSURL: &ws}); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestSandboxDeleteWaitsForVisuals(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 1)
+	started, release := make(chan struct{}, 100), make(chan struct{})
+	h.visualsThrough(func(_ http.ResponseWriter, r *http.Request) bool {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		return false
+	})
+	vis := publishVisual(t, h.ctx, h.peer, th.ID, "vis_late", protocol.VisualKindImage, testImage(t))
+	select {
+	case <-started: // The hub is copying it.
+	case <-h.ctx.Done():
+		t.Fatal("the hub never copied the visual")
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm") }()
+	select {
+	case err := <-deleted:
+		t.Fatalf("the delete didn't wait for the visual: %v", err)
+	case <-time.After(700 * time.Millisecond):
+	}
+	close(release)
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: th.ID}); err != nil || len(list.Visuals) != 1 {
+		t.Fatalf("visuals of the kept chat = %+v, %v", list, err)
+	}
+	if data, _, err := h.cli.VisualDownload(h.ctx, vis.ID, vis.Version); err != nil || !bytes.Equal(data, testImage(t)) {
+		t.Fatalf("the kept visual = %d bytes, %v", len(data), err)
+	}
+}
+
+func TestSandboxDeleteSaysWhichVisualsAreLost(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th, other := h.thread("Chat", 1), h.thread("Other", 1)
+	h.visualsThrough(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "vis_broken") {
+			return false
+		}
+		http.Error(w, "busy", http.StatusInternalServerError)
+		return true
+	})
+	publishVisual(t, h.ctx, h.peer, th.ID, "vis_broken", protocol.VisualKindImage, testImage(t))
+	publishVisual(t, h.ctx, h.peer, th.ID, "vis_fine", protocol.VisualKindImage, testImage(t))
+	publishVisual(t, h.ctx, h.peer, other.ID, "vis_other", protocol.VisualKindImage, testImage(t))
+
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not save all images and other visuals of 1 chat.", "allowHistoryLoss")
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{th.ID: "vis_fine", other.ID: "vis_other"} {
+		if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: id}); err != nil || len(list.Visuals) != 1 || list.Visuals[0].ID != want {
+			t.Errorf("visuals = %+v, %v; want %s", list, err, want)
+		}
 	}
 }
 

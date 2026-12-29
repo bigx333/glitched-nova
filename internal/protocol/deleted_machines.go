@@ -46,16 +46,19 @@ type SandboxDeletePreview struct {
 	KeptThreads int `json:"keptThreads"`
 	// UncopiedThreads counts the chats of which some messages could not be copied.
 	UncopiedThreads int `json:"uncopiedThreads,omitempty"`
+	// UnsavedVisualThreads counts the chats of which some images or other visuals
+	// could not be copied.
+	UnsavedVisualThreads int `json:"unsavedVisualThreads,omitempty"`
 	// ShortenedThreads counts the chats of which the hub keeps only the newest part.
 	ShortenedThreads int `json:"shortenedThreads,omitempty"`
 	// WorkingThreads counts the chats with a turn running now.
 	WorkingThreads int `json:"workingThreads,omitempty"`
 }
 
-// MayLoseMessages reports whether the sandbox may hold messages that the hub
-// does not have.
+// MayLoseMessages reports whether the sandbox may hold messages, or images and
+// other visuals in them, that the hub does not have.
 func (p SandboxDeletePreview) MayLoseMessages() bool {
-	return p.Copy == SandboxCopyFailed || (p.Copy == SandboxCopyAsleep && p.KeptThreads > 0)
+	return p.UnsavedVisualThreads > 0 || p.Copy == SandboxCopyFailed || (p.Copy == SandboxCopyAsleep && p.KeptThreads > 0)
 }
 
 // Consequences says in plain sentences what deleting the sandbox does.
@@ -85,6 +88,9 @@ func (p SandboxDeletePreview) Consequences() string {
 		} else {
 			out = append(out, fmt.Sprintf("Nova could not check the sandbox for newer messages%s. Any it has will be lost.", why))
 		}
+	}
+	if p.UnsavedVisualThreads > 0 {
+		out = append(out, fmt.Sprintf("Nova could not save all images and other visuals of %s. Those it lacks will be lost. Try again in a moment to save them.", countChats(p.UnsavedVisualThreads, "", "")))
 	}
 	if p.ShortenedThreads > 0 {
 		out = append(out, fmt.Sprintf("Of %s, only the newest messages are kept.", countChats(p.ShortenedThreads, "", "")))
