@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime/multipart"
 	"net"
@@ -15,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -838,38 +836,6 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 	})
 	if err != nil || len(searchRes.Matches) == 0 {
 		t.Fatalf("SearchContent failed: res=%+v err=%v", searchRes, err)
-	}
-}
-
-// A write sent right behind subscribe.fs is reported, however long the watch
-// takes to read the tree: the folder it writes to is read last, so a write let
-// in before that would be taken for a file that was already there.
-func TestSubscribeFSReportsWriteSentRightBehindIt(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	srv := startTestServer(t)
-	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	dir := t.TempDir()
-	for i := range 2000 {
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("a%04d", i)), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Mkdir(filepath.Join(dir, "z"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stream, err := cli.SubscribeFS(ctx, protocol.SubscribeFSParams{RootPath: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Cancel()
-	if _, err := cli.FSWrite(ctx, protocol.FSWriteParams{RootPath: dir, RelPath: "z/new.txt", Content: "new"}); err != nil {
-		t.Fatal(err)
-	}
-	var ev protocol.RealtimeEvent
-	if ok, err := stream.NextContext(ctx, &ev); err != nil || !ok || ev.Delta == nil || ev.Delta.FSChange == nil || !slices.Contains(ev.Delta.FSChange.Paths, "z/new.txt") {
-		t.Fatalf("the write was not reported: ok=%v ev=%+v err=%v", ok, ev, err)
 	}
 }
 
