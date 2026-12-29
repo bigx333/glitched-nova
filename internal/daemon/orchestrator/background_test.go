@@ -527,3 +527,15 @@ func TestBackgroundWorkIsLost(t *testing.T) {
 		}
 	})
 }
+
+// A report removes the runs that it was about, not one that was handed over
+// while it was sent.
+func TestReportKeepsRunsCarriedMeanwhile(t *testing.T) {
+	e := &Engine{}
+	e.carryRun("t", "told")
+	e.AddOnThreadRunEnd(func(string, string, protocol.RunStatus, string) { e.carryRun("t", "new") })
+	e.notifyThreadRunEnd("t", "run", protocol.RunStatusCompleted, "")
+	if got := e.carriedBy("t"); len(got) != 1 || got[0] != "new" {
+		t.Errorf("carried = %v, want only the new one", got)
+	}
+}

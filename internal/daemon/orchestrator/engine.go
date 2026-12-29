@@ -171,7 +171,8 @@ type Engine struct {
 	beforeHold func() // Tests only.
 	// carriedRuns has, by thread, the runs that ended because another one
 	// began, until that one is reported.
-	carriedRuns sync.Map
+	carriedRuns map[string][]string
+	carriedMu   sync.Mutex
 	// turnStartWatch bounds how long a provider turn start may wait for
 	// its first output, see armProviderTurnLocked.
 	turnStartWatch time.Duration
@@ -640,14 +641,15 @@ func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunS
 	}
 	e.onThreadRunEndMu.RUnlock()
 
+	carried := e.carriedBy(threadID)
 	if hook != nil {
 		hook(threadID, status, errMsg)
 	}
 	for _, fn := range hooks {
 		fn(threadID, runID, status, errMsg)
 	}
-	if (status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed) && !slices.Contains(e.carriedBy(threadID), runID) {
-		e.carriedRuns.Delete(threadID)
+	if (status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed) && !slices.Contains(carried, runID) {
+		e.dropCarried(threadID, carried...) // They are in the report.
 	}
 }
 

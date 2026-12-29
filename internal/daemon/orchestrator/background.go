@@ -207,12 +207,11 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	}
 	ctx, now := context.Background(), e.nowFn()
 	if status == protocol.RunStatusCompleted {
-		before := e.carriedBy(as.threadID)
 		e.carryRun(as.threadID, w.runID)
 		if th, err := e.store.GetThread(ctx, as.threadID); err == nil && th.ActiveRunID != "" && th.ActiveRunID != w.runID {
 			drain = false
 		} else {
-			e.carriedRuns.Store(as.threadID, before)
+			e.dropCarried(as.threadID, w.runID)
 		}
 	}
 	e.syncKeepAwake()
@@ -242,14 +241,29 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 
 // carryRun leaves it to the thread's next run to report what runID said.
 func (e *Engine) carryRun(threadID, runID string) {
-	e.carriedRuns.Store(threadID, append(slices.Clone(e.carriedBy(threadID)), runID))
+	e.carriedMu.Lock()
+	defer e.carriedMu.Unlock()
+	if e.carriedRuns == nil {
+		e.carriedRuns = make(map[string][]string)
+	}
+	e.carriedRuns[threadID] = append(e.carriedRuns[threadID], runID)
+}
+
+func (e *Engine) dropCarried(threadID string, runIDs ...string) {
+	e.carriedMu.Lock()
+	defer e.carriedMu.Unlock()
+	if left := slices.DeleteFunc(e.carriedRuns[threadID], func(id string) bool { return slices.Contains(runIDs, id) }); len(left) > 0 {
+		e.carriedRuns[threadID] = left
+	} else {
+		delete(e.carriedRuns, threadID)
+	}
 }
 
 // carriedBy are the runs that the thread's next report is about as well.
 func (e *Engine) carriedBy(threadID string) []string {
-	ids, _ := e.carriedRuns.Load(threadID)
-	runs, _ := ids.([]string)
-	return runs
+	e.carriedMu.Lock()
+	defer e.carriedMu.Unlock()
+	return slices.Clone(e.carriedRuns[threadID])
 }
 
 // RestingStatus is the status of a thread that has no turn and needs nobody.

@@ -1028,7 +1028,7 @@ func (r *Engine) buildCrewCompletionSummary(
 ) CrewCompletionSummary {
 	title := firstNonEmpty(strings.TrimSpace(crew.Title), strings.TrimSpace(crew.Code), crew.ID)
 	left := r.stillRunning(crew.ID)
-	summaryText := r.latestAssistantSnippet(ctx, crew.ID, append(slices.Clone(r.carriedBy(crew.ID)), runID), maxCrewSummaryChars-utf8.RuneCountInString(left))
+	summaryText := r.latestAssistantSnippet(ctx, crew.ID, append(r.carriedBy(crew.ID), runID), maxCrewSummaryChars-utf8.RuneCountInString(left))
 	if left != "" {
 		summaryText = strings.TrimSpace(summaryText + "\n" + left)
 	}
