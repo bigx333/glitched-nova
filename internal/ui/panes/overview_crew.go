@@ -25,7 +25,8 @@ const (
 	crewMoreRows  = 20
 	// crewSlackRows more than a page are shown rather than paged away.
 	crewSlackRows = 2
-	// crewFilterMin is the fewest crew worth filtering.
+	// crewFilterMin is the fewest crew worth filtering, unless some are
+	// archived: only the filter leads to those.
 	crewFilterMin = 6
 	// crewTitleMin is what a crew row's title keeps in a narrow pane; the name
 	// of the machine it runs on gives way instead.
@@ -217,7 +218,7 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 			v.counts[state.CrewDone]++
 		}
 	}
-	l.filtered = l.filtered || !hold && len(all) >= crewFilterMin
+	l.filtered = l.filtered || !hold && (len(all) >= crewFilterMin || len(all) > len(crew))
 	v.showFilter = l.filtered
 	if v.showFilter {
 		v.filter = state.CrewGroup(l.filter.Get())

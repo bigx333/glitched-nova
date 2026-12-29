@@ -336,8 +336,11 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.settle()
 	l.click("All 0")
 	l.wantTexts("No current crew.")
+	// However short the list, the filter leads to archived crew.
 	l = openCrewList(t, 720, &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3))}})
 	l.wantTexts("No current crew.")
+	l.click("Done 1")
+	l.wantRows("archived only", "a-1")
 
 	var crew []protocol.Thread
 	for i := range 10 {
