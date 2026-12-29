@@ -180,6 +180,40 @@ func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func(
 		}
 	})
 	ui.Show(func() bool { return preview.Get() != nil }, func() {
-		ui.Image(preview.Get).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(theme.SidebarDefaultWidth), s.Radius(theme.CardRadius)).Label("Preview " + a.FileName)
+		image := func() ui.Element {
+			return ui.Image(preview.Get).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(theme.SidebarDefaultWidth), s.Radius(theme.CardRadius)).Label("Preview " + a.FileName)
+		}
+		if st.VisualRuntime == nil {
+			image()
+			return
+		}
+		ui.ButtonBase().Key(key+"-enlarge").Label("Enlarge "+a.FileName).Style(
+			s.Width(s.Fill),
+			s.Radius(theme.CardRadius),
+			s.Overflow(s.Clip),
+			s.BorderWidth(theme.HairlineWidth),
+			s.BorderColor(s.Palette.Border),
+			s.Hover(s.BorderColor(s.Palette.BorderStrong)),
+			s.Cursor(s.CursorZoomIn),
+		).OnClick(func() {
+			st.VisualRuntime.OpenImageLightbox("artifact-"+a.SHA256, preview.Peek(), a.FileName)
+		}).Children(func() {
+			image()
+			ui.Row().Style(
+				s.Position(s.Absolute),
+				s.Top(theme.Space8),
+				s.Right(theme.Space8),
+				s.Align(s.Center),
+				s.Gap(theme.Space4),
+				s.Padding(theme.Space4, theme.Space8),
+				s.Radius(theme.RowRadius),
+				s.Background(func() s.Color { return theme.Current().Popover }),
+				s.BorderWidth(theme.HairlineWidth),
+				s.BorderColor(func() s.Color { return theme.Current().Border }),
+			).Children(func() {
+				theme.Icon("arrow.up.left.and.arrow.down.right", theme.IconControl, s.Palette.Text)
+				theme.SmallStrong.Apply(ui.Text("Enlarge")).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
+			})
+		})
 	})
 }

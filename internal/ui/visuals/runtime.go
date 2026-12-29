@@ -601,6 +601,23 @@ func (rt *Runtime) OpenSVGLightbox(svg *ui.SVG, title string) {
 	rt.Lightbox.OpenImages([]ImageItem{{ID: id, Version: 1, Title: title, Width: int(w), Height: int(h), ContentType: "image/svg+xml"}}, 0)
 }
 
+// OpenImageLightbox opens the fullscreen zoomable image lightbox on a decoded
+// image. The id names its content: the same id shows the same image.
+func (rt *Runtime) OpenImageLightbox(id string, img ui.ImageSource, title string) {
+	if svg, ok := img.(*ui.SVG); ok {
+		rt.OpenSVGLightbox(svg, title)
+		return
+	}
+	bmp, ok := img.(*ui.Bitmap)
+	if !ok || bmp == nil || rt == nil || rt.Lightbox == nil || rt.Images == nil {
+		return
+	}
+	rt.releaseLightboxHTML()
+	rt.Images.Put(id, 1, bmp)
+	w, h := bmp.Size()
+	rt.Lightbox.OpenImages([]ImageItem{{ID: id, Version: 1, Title: title, Width: w, Height: h}}, 0)
+}
+
 // OpenHTMLLightbox opens the fullscreen lightbox displaying an HTML visual in
 // a dedicated full-size sandboxed WebView.
 func (rt *Runtime) OpenHTMLLightbox(threadID, visualID string, version int, title, description, initialUIState, fallbackPath string) {
