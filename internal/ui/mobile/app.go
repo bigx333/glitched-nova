@@ -9,6 +9,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -96,7 +97,8 @@ type Shell struct {
 	MessagesFailures        map[string]int
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
-	ChatScroll              *ui.ScrollState
+	ChatScroll              *ui.ScrollState // the open chat's
+	chatHold                func()          // see holdChat
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -2070,6 +2072,11 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 }
 
 func (s *Shell) openThread(st *state.AppState, threadID string) {
+	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
+		// Shown already, as when its notification is tapped: a chat opens at
+		// its newest message.
+		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false

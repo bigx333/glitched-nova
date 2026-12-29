@@ -25,41 +25,29 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
+	"glitched-nova/internal/ui/timeline"
 	"glitched-nova/internal/ui/visuals"
-	"glitched-nova/internal/visual"
 )
 
-type timelineEntryKind uint8
+type timelineEntry = timeline.Entry
 
 const (
-	entryUserMessage timelineEntryKind = iota
-	entryCaptainBootstrap
-	entryAgentMessage
-	entryActivityCluster
-	entryNotificationCard
-	entryVisual
-	entryEarlier // the button that loads the messages before the first one here
-	entryImageGallery
-	entryVisualError
-	entryDiffCard
-	entryWaitingMarker
-	entrySummaryCard
-	entryErrorRow
-	entrySetupProgress
-	entryReplyActions
+	entryUserMessage      = timeline.KindUserMessage
+	entryCaptainBootstrap = timeline.KindCaptainBootstrap
+	entryAgentMessage     = timeline.KindAgentMessage
+	entryActivityCluster  = timeline.KindActivityCluster
+	entryNotificationCard = timeline.KindNotificationCard
+	entryVisualError      = timeline.KindVisualError
+	entryVisual           = timeline.KindVisual
+	entryEarlier          = timeline.KindEarlier
+	entryImageGallery     = timeline.KindImageGallery
+	entryDiffCard         = timeline.KindDiffCard
+	entryWaitingMarker    = timeline.KindWaitingMarker
+	entrySummaryCard      = timeline.KindSummaryCard
+	entryErrorRow         = timeline.KindErrorRow
+	entrySetupProgress    = timeline.KindSetupProgress
+	entryReplyActions     = timeline.KindReplyActions
 )
-
-type timelineEntry struct {
-	Key        string
-	Kind       timelineEntryKind
-	MessageIdx int                 // index into st.ActiveMessages[threadID], or -1
-	Items      []protocol.TurnItem // for entryActivityCluster / entryDiffCard / entryWaitingMarker / visuals
-	Visual     state.VisualTurnData
-	Visuals    []state.VisualTurnData
-	DiffPaths  []string
-	Title      string
-	Detail     string
-}
 
 // chatViewState stores persistent per-thread timeline state using retained signals.
 type chatViewState struct {
@@ -85,13 +73,13 @@ type chatViewState struct {
 	MarkdownDark       bool
 	MarkdownColors     theme.Overrides
 	MarkdownRev        *ui.Signal[int]
-	NotifPreviews       state.PlainPreviewCache
-	HistoryLoaded       bool
-	HistoryLoading      bool
-	CacheHistoryLoaded  bool
-	HubCacheChecked     bool
-	HubCacheLoading     bool
-	HistoryHasMore      *ui.Signal[bool]
+	NotifPreviews      state.PlainPreviewCache
+	HistoryLoaded      bool
+	HistoryLoading     bool
+	CacheHistoryLoaded bool
+	HubCacheChecked    bool
+	HubCacheLoading    bool
+	HistoryHasMore     *ui.Signal[bool]
 	HistoryError       string
 	HistoryFailed      *ui.Signal[string] // why the messages can't be shown, once Nova gave up
 	HistoryStale       bool               // read them again once the reading under way is done
@@ -1220,398 +1208,14 @@ func buildMarkdownOptions(
 	return opts
 }
 
-// belongsToLiveWork reports whether an item pointing at an unloaded message or
-// run plausibly belongs to current work rather than paginated-out history.
-func belongsToLiveWork(it protocol.TurnItem, th *protocol.Thread, oldestMsg time.Time) bool {
-	switch {
-	case it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning:
-		return true
-	case th != nil && th.ActiveRunID != "" && it.RunID == th.ActiveRunID:
-		return true
-	default:
-		return !it.CreatedAt.Before(oldestMsg)
-	}
-}
-
-// buildTimelineEntries merges messages, turn items (clustered + diff cards + waiting
-// subagents), compaction summaries, and error rows into a deterministic virtual list.
+// buildTimelineEntries returns the rows of the chat, with the model's name in
+// the row that shows it thinks.
 func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thread) []timelineEntry {
-	msgs := st.MessagesFor(threadID)
-	items := st.TurnItemsFor(threadID)
-
-	// Index turn items by MessageID and RunID so tool clusters attach next to their turn.
-	byMsg := make(map[string][]protocol.TurnItem)
-	byRun := make(map[string][]protocol.TurnItem)
-	// unlinkedItems carry no MessageID or RunID (e.g. a crew notification
-	// queued while the thread was busy). danglingItems point at a message or
-	// run that isn't loaded: history beyond the loaded page, or a live run
-	// whose assistant message hasn't arrived yet.
-	var unlinkedItems, danglingItems []protocol.TurnItem
-
-	msgIDSet := make(map[string]bool, len(msgs))
-	runLastMsg := make(map[string]string)
-	var oldestMsg time.Time
-	for _, m := range msgs {
-		msgIDSet[m.ID] = true
-		if oldestMsg.IsZero() || m.CreatedAt.Before(oldestMsg) {
-			oldestMsg = m.CreatedAt
-		}
-		if m.Role == protocol.RoleAssistant && m.RunID != "" {
-			runLastMsg[m.RunID] = m.ID
-		}
+	entries := timeline.Build(st, threadID, th)
+	if n := len(entries) - 1; n >= 0 && entries[n].Key == "wait-active-"+threadID {
+		entries[n].Detail = modelDisplayName(st, th.ProviderID, th.ModelID)
 	}
-
-	for _, it := range items {
-		switch {
-		case it.MessageID != "" && msgIDSet[it.MessageID]:
-			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
-		case it.Kind == protocol.TurnItemKindNotification && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
-			// A card steered into a run sits where it arrived; the hub starts
-			// a new assistant message for any output after it.
-			unlinkedItems = append(unlinkedItems, it)
-		case it.RunID != "" && runLastMsg[it.RunID] != "":
-			byRun[runLastMsg[it.RunID]] = append(byRun[runLastMsg[it.RunID]], it)
-		case it.MessageID == "" && it.RunID == "":
-			unlinkedItems = append(unlinkedItems, it)
-		case belongsToLiveWork(it, th, oldestMsg):
-			danglingItems = append(danglingItems, it)
-		}
-		// Other dangling items belong to history older than the loaded page;
-		// rendering them at the tail would pin stale cards below the latest message.
-	}
-
-	entries := make([]timelineEntry, 0, len(msgs)+len(items)+2)
-	parsedVisuals, suppressedRetries := analyzeVisualTurnItems(st, items)
-
-	appendItemsEntries := func(keySuffix string, group []protocol.TurnItem) {
-		if len(group) == 0 {
-			return
-		}
-		var clusterBuf []protocol.TurnItem
-		var imageBuf []protocol.TurnItem
-		var imageVisBuf []state.VisualTurnData
-		clusterSeq := 0
-		gallerySeq := 0
-		flushCluster := func() {
-			if len(clusterBuf) == 0 {
-				return
-			}
-			key := "cluster-" + keySuffix
-			if clusterSeq > 0 {
-				key = fmt.Sprintf("cluster-%s-%d", keySuffix, clusterSeq)
-			}
-			if clusterBuf[0].ID != "" {
-				key = "cluster-" + clusterBuf[0].ID
-			}
-			clusterSeq++
-			entries = append(entries, timelineEntry{
-				Key:        key,
-				Kind:       entryActivityCluster,
-				MessageIdx: -1,
-				Items:      clusterBuf,
-			})
-			clusterBuf = nil
-		}
-		flushImages := func() {
-			if len(imageBuf) == 0 {
-				return
-			}
-			key := "gallery-" + keySuffix
-			if gallerySeq > 0 {
-				key = fmt.Sprintf("gallery-%s-%d", keySuffix, gallerySeq)
-			}
-			if imageBuf[0].ID != "" {
-				key = "gallery-" + imageBuf[0].ID
-			}
-			gallerySeq++
-			entries = append(entries, timelineEntry{
-				Key:        key,
-				Kind:       entryImageGallery,
-				MessageIdx: -1,
-				Items:      imageBuf,
-				Visuals:    imageVisBuf,
-			})
-			imageBuf = nil
-			imageVisBuf = nil
-		}
-
-		for idx, it := range group {
-			if it.Kind == protocol.TurnItemKindNotification {
-				flushCluster()
-				flushImages()
-				itemKey := it.ID
-				if itemKey == "" {
-					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
-				}
-				entries = append(entries, timelineEntry{
-					Key:        "notif-" + itemKey,
-					Kind:       entryNotificationCard,
-					MessageIdx: -1,
-					Items:      []protocol.TurnItem{it},
-				})
-				continue
-			}
-			if len(parsedVisuals) > 0 {
-				itemSuppressKey := turnItemSuppressKey(it)
-				if vis, isVisual := parsedVisuals[itemSuppressKey]; isVisual {
-					if suppressedRetries[itemSuppressKey] || isGroupRetrySuppressed(parsedVisuals, group, idx, vis) {
-						continue
-					}
-					if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-						flushImages()
-						clusterBuf = append(clusterBuf, it)
-						continue
-					}
-					itemKey := it.ID
-					if itemKey == "" {
-						itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
-					}
-					if vis.Failed {
-						flushCluster()
-						flushImages()
-						entries = append(entries, timelineEntry{
-							Key:        "viserr-" + itemKey,
-							Kind:       entryVisualError,
-							MessageIdx: -1,
-							Items:      []protocol.TurnItem{it},
-							Visual:     vis,
-						})
-						continue
-					}
-					if vis.VisualKind == visual.KindImage {
-						flushCluster()
-						imageBuf = append(imageBuf, it)
-						imageVisBuf = append(imageVisBuf, vis)
-						continue
-					}
-					flushCluster()
-					flushImages()
-					entries = append(entries, timelineEntry{
-						Key:        "visual-" + itemKey,
-						Kind:       entryVisual,
-						MessageIdx: -1,
-						Items:      []protocol.TurnItem{it},
-						Visual:     vis,
-					})
-					continue
-				}
-			}
-			flushImages()
-			clusterBuf = append(clusterBuf, it)
-		}
-		flushCluster()
-		flushImages()
-
-		// Emit inline DiffCard when any item is a file_edit with touched paths.
-		var diffPaths []string
-		for _, it := range group {
-			if it.Kind == protocol.TurnItemFileEdit {
-				for _, tp := range it.TouchedPaths {
-					if tp != "" && !slices.Contains(diffPaths, tp) {
-						diffPaths = append(diffPaths, tp)
-					}
-				}
-				if len(it.TouchedPaths) == 0 && it.Title != "" {
-					diffPaths = append(diffPaths, it.Title)
-				}
-			}
-		}
-		if len(diffPaths) > 0 {
-			entries = append(entries, timelineEntry{
-				Key:        "diffcard-" + keySuffix,
-				Kind:       entryDiffCard,
-				MessageIdx: -1,
-				DiffPaths:  diffPaths,
-			})
-		}
-		// Emit WaitingMarker for active subagents.
-		for _, it := range group {
-			if it.Kind == protocol.TurnItemSubagent && (it.Phase == protocol.TurnPhaseRunning || it.Phase == protocol.TurnPhaseForming) {
-				title := it.Title
-				if title == "" {
-					title = "Subagent running"
-				}
-				entries = append(entries, timelineEntry{
-					Key:        "wait-" + it.ID,
-					Kind:       entryWaitingMarker,
-					MessageIdx: -1,
-					Items:      []protocol.TurnItem{it},
-					Title:      title,
-					Detail:     it.InputSummary,
-				})
-			}
-		}
-	}
-
-	// Unlinked items go where they happened in time, not after every message,
-	// so they don't pin themselves to the bottom of the chat. Items without a
-	// timestamp keep the old place at the end, as do dangling items: placing
-	// those by time would surface paginated-out history above the loaded chat.
-	slices.SortStableFunc(unlinkedItems, func(a, b protocol.TurnItem) int {
-		switch {
-		case a.CreatedAt.IsZero() && b.CreatedAt.IsZero():
-			return 0
-		case a.CreatedAt.IsZero():
-			return 1
-		case b.CreatedAt.IsZero():
-			return -1
-		}
-		return a.CreatedAt.Compare(b.CreatedAt)
-	})
-	nextOrphan := 0
-	placeOrphansBefore := func(m protocol.Message) {
-		start := nextOrphan
-		for nextOrphan < len(unlinkedItems) && !unlinkedItems[nextOrphan].CreatedAt.IsZero() && unlinkedItems[nextOrphan].CreatedAt.Before(m.CreatedAt) {
-			nextOrphan++
-		}
-		if nextOrphan > start {
-			appendItemsEntries("orphan-"+m.ID, unlinkedItems[start:nextOrphan])
-		}
-	}
-
-	hasStreamingAssistant := false
-	for i, m := range msgs {
-		if m.Role == protocol.RoleAssistant && m.Status == "streaming" {
-			hasStreamingAssistant = true
-		}
-		placeOrphansBefore(m)
-
-		// Attach tool items belonging to this assistant turn right before the response text.
-		attached := append(slices.Clone(byMsg[m.ID]), byRun[m.ID]...)
-		if len(attached) > 0 {
-			appendItemsEntries(m.ID, attached)
-		}
-
-		switch {
-		case isErrorMessage(m):
-			entries = append(entries, timelineEntry{
-				Key:        "err-" + m.ID,
-				Kind:       entryErrorRow,
-				MessageIdx: i,
-				Detail:     errorMessageDetail(m),
-			})
-		case isCompactionMessage(m):
-			entries = append(entries, timelineEntry{
-				Key:        "summary-" + m.ID,
-				Kind:       entrySummaryCard,
-				MessageIdx: i,
-				Title:      "Context compacted",
-				Detail:     m.Text,
-			})
-		case state.IsCaptainBootstrapMessage(m):
-			entries = append(entries, timelineEntry{
-				Key:        "bootstrap-" + m.ID,
-				Kind:       entryCaptainBootstrap,
-				MessageIdx: i,
-			})
-		case m.Role == protocol.RoleUser:
-			entries = append(entries, timelineEntry{
-				Key:        "user-" + m.ID,
-				Kind:       entryUserMessage,
-				MessageIdx: i,
-			})
-		default:
-			entries = append(entries, timelineEntry{
-				Key:        "agent-" + m.ID,
-				Kind:       entryAgentMessage,
-				MessageIdx: i,
-			})
-			// Inline DiffCard for explicit diff_ref content parts on assistant messages.
-			var partDiffs []string
-			for _, pt := range m.Parts {
-				if pt.Type == "diff_ref" && pt.Path != "" {
-					partDiffs = append(partDiffs, pt.Path)
-				}
-			}
-			if len(partDiffs) > 0 {
-				entries = append(entries, timelineEntry{
-					Key:        "partdiff-" + m.ID,
-					Kind:       entryDiffCard,
-					MessageIdx: i,
-					DiffPaths:  partDiffs,
-				})
-			}
-		}
-	}
-
-	if tail := slices.Concat(unlinkedItems[nextOrphan:], danglingItems); len(tail) > 0 {
-		appendItemsEntries("orphan", tail)
-	}
-	entries = dedupeVisualEntries(entries)
-
-	// Reply actions whose reply isn't loaded still show, at the end.
-	if st != nil && len(st.UnattachedReplyActionsFor(threadID)) > 0 {
-		entries = append(entries, timelineEntry{
-			Key:        "reply-actions-" + threadID,
-			Kind:       entryReplyActions,
-			MessageIdx: -1,
-		})
-	}
-
-	// Render the live Setup Progress Card right below the initial prompt while
-	// this thread or Captain is still provisioning its environment.
-	if st != nil && st.PendingLaunch(threadID) != nil {
-		entries = append(entries, timelineEntry{
-			Key:        "setup-progress-" + threadID,
-			Kind:       entrySetupProgress,
-			MessageIdx: -1,
-		})
-		return entries
-	}
-
-	// Show Glitched ShimmerText thinking row when thread is actively working without a streaming reply yet.
-	if th != nil && th.Status == protocol.ThreadStatusWorking && !hasStreamingAssistant {
-		entries = append(entries, timelineEntry{
-			Key:        "wait-active-" + threadID,
-			Kind:       entryWaitingMarker,
-			MessageIdx: -1,
-			Title:      "Thinking…",
-			Detail:     modelDisplayName(st, th.ProviderID, th.ModelID),
-		})
-	}
-
 	return entries
-}
-
-func isCompactionMessage(m protocol.Message) bool {
-	if m.Role == protocol.RoleSystem {
-		return true
-	}
-	for _, pt := range m.Parts {
-		if pt.Type == "compact" {
-			return true
-		}
-	}
-	return false
-}
-
-func isErrorMessage(m protocol.Message) bool {
-	if m.Status == "error" {
-		return true
-	}
-	for _, pt := range m.Parts {
-		if pt.Type == "error" {
-			return true
-		}
-	}
-	return false
-}
-
-func errorMessageDetail(m protocol.Message) string {
-	if text := strings.TrimSpace(m.Text); text != "" {
-		return text
-	}
-	for _, pt := range m.Parts {
-		if pt.Type == "error" && strings.TrimSpace(pt.Text) != "" {
-			return strings.TrimSpace(pt.Text)
-		}
-	}
-	for _, pt := range m.Parts {
-		if strings.TrimSpace(pt.Text) != "" {
-			return strings.TrimSpace(pt.Text)
-		}
-	}
-	return ""
 }
 
 func renderTimelineRow(
@@ -1843,7 +1447,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 
 								if s.Status == state.LaunchStepDone && !s.StartedAt.IsZero() && !s.EndedAt.IsZero() {
 									if ms := s.EndedAt.Sub(s.StartedAt).Milliseconds(); ms > 0 {
-										theme.Tabular(theme.Label(theme.Small, formatDurationMs(ms), p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+										theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(ms), p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 									}
 								}
 							})
@@ -2923,17 +2527,8 @@ func renderActivityCluster(
 		}
 		return threadPaletteCtx(c, st)
 	}
-	runningCount, failedCount := 0, 0
-	var totalMs int64
-	for _, it := range items {
-		totalMs += it.DurationMs
-		switch it.Phase {
-		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
-			runningCount++
-		case protocol.TurnPhaseFailed:
-			failedCount++
-		}
-	}
+	stats := timeline.Stats(items)
+	runningCount, failedCount, summary := stats.Running, stats.Failed, stats.Label()
 
 	// Default collapsed; expand only when explicitly toggled by the user.
 	var openSig *ui.Signal[bool]
@@ -2941,19 +2536,6 @@ func renderActivityCluster(
 		openSig = ts.clusterOpen(clusterKey)
 	}
 	isOpen := func() bool { return openSig != nil && openSig.Get() }
-
-	summary := fmt.Sprintf("%d tool action", len(items))
-	if len(items) != 1 {
-		summary += "s"
-	}
-	if runningCount > 0 {
-		summary += fmt.Sprintf(" · %d running", runningCount)
-	} else if failedCount > 0 {
-		summary += fmt.Sprintf(" · %d failed", failedCount)
-	}
-	if totalMs > 0 {
-		summary += fmt.Sprintf(" · %s", formatDurationMs(totalMs))
-	}
 
 	ui.Column().Key(clusterKey).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
@@ -3202,7 +2784,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 							theme.TonalChip(theme.ToneDanger, string(item.Phase))
 						}
 						if item.DurationMs > 0 {
-							theme.Tabular(theme.Label(theme.Small, formatDurationMs(item.DurationMs), p.TextMuted)).
+							theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
 								Style(mygostyle.TextAlign(mygostyle.End), mygostyle.MinWidth(44), mygostyle.SingleLine(true))
 						}
 						ui.Show(hasOutputFn, func() {
@@ -3876,11 +3458,4 @@ func setSteerPending(st *state.AppState, threadID, msgID string, pending bool) {
 		msgs[i].SteerPending = pending
 		st.Touch(state.DomainMessages)
 	}
-}
-
-func formatDurationMs(ms int64) string {
-	if ms < 1000 {
-		return fmt.Sprintf("%dms", ms)
-	}
-	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 }
