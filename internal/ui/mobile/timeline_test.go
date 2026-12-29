@@ -169,6 +169,9 @@ func TestGrowingToolGroupDoesNotMoveWhatIsRead(t *testing.T) {
 	})
 	tapByLabel(t, tt, "4 tool actions")
 	tt.Frame()
+	if !tt.HasText("Step live-3") {
+		t.Fatalf("the group did not open; texts=%q", tt.Texts())
+	}
 	r, ok := tt.Find("Read this line")
 	if !ok {
 		t.Fatalf("no reply; texts=%q", tt.Texts())
@@ -380,6 +383,18 @@ func TestChatOpensAtItsNewestMessage(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 		inChat(t, tt, "opened again", "From the hub 29")
+
+		// So it is when it is opened while it shows, as from a notification.
+		sh.ChatScroll.ScrollTo(0, 0)
+		tt.Frame()
+		tt.Frame()
+		if r, ok := tt.Find("From the hub 29"); ok {
+			t.Fatalf("the newest message still shows at %v", r)
+		}
+		st.Dispatch(func() { sh.openThread(st, toolsThread) })
+		tt.Frame()
+		tt.Frame()
+		inChat(t, tt, "opened while it shows", "From the hub 29")
 	}
 }
 
