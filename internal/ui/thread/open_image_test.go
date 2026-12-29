@@ -341,6 +341,7 @@ func TestLinkedImageIsReadFromTheThreadsHost(t *testing.T) {
 	moved.HostID = "far"
 	st.UpsertThread(moved)
 	setReply(st, protocol.Message{Text: "See [the shot](shot.png)."})
+	tt.Advance(time.Second) // the composer's footer takes its place
 	for range 2 {
 		tt.Frame()
 		if err := clickMarkdownLink(tt, "the shot"); err != nil {
