@@ -1,0 +1,186 @@
+package state_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// heldBackend answers thread.update when the test says so.
+type heldBackend struct {
+	state.BaseBackend
+	asked  chan protocol.ThreadUpdateParams
+	answer chan error
+}
+
+func (b *heldBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	b.asked <- p
+	return protocol.Thread{ID: p.ID}, <-b.answer
+}
+
+// Changes of a thread reach the hub one at a time, in the order they were
+// made, so no answer can overtake another.
+func TestThreadSettingsAreSentOneAtATime(t *testing.T) {
+	refused := errors.New("no such worktree")
+	for _, tc := range []struct {
+		name    string
+		answers [3]error
+		want    string
+		toasts  int
+	}{
+		{"all refused", [3]error{refused, refused, refused}, "p0", 3},
+		{"only the first accepted", [3]error{nil, refused, refused}, "p1", 2},
+		{"only the second accepted", [3]error{refused, nil, refused}, "p2", 2},
+		{"only the last accepted", [3]error{refused, refused, nil}, "p3", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be := &heldBackend{asked: make(chan protocol.ThreadUpdateParams, 3), answer: make(chan error)}
+			st := state.NewAppState(be)
+			applied := make(chan func(), 3)
+			st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+			st.UpsertThread(protocol.Thread{ID: "t", ProjectID: "p0"})
+			composer := protocol.Thread{ProjectID: "p0"}
+			for _, id := range []string{"p1", "p2", "p3"} {
+				st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", ProjectID: &id}, func(edit func(*protocol.Thread)) { edit(&composer) })
+				if th, _ := st.FindThread("t"); th.ProjectID != id || composer.ProjectID != id {
+					t.Fatalf("picked %s, shown %s and %s", id, th.ProjectID, composer.ProjectID)
+				}
+			}
+			for i, err := range tc.answers {
+				select {
+				case p := <-be.asked:
+					if want := []string{"p1", "p2", "p3"}[i]; *p.ProjectID != want {
+						t.Fatalf("change %d is %s, want %s", i, *p.ProjectID, want)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatalf("change %d was not sent", i)
+				}
+				if len(be.asked) != 0 {
+					t.Fatal("two changes are with the hub at once")
+				}
+				be.answer <- err
+				(<-applied)()
+			}
+			if th, _ := st.FindThread("t"); th.ProjectID != tc.want || composer.ProjectID != tc.want {
+				t.Errorf("shown %s and %s, want %s", th.ProjectID, composer.ProjectID, tc.want)
+			}
+			if len(st.Toasts) != tc.toasts {
+				t.Errorf("%d toasts, want %d", len(st.Toasts), tc.toasts)
+			}
+		})
+	}
+}
+
+// queuedHub answers thread.update at once; before runs ahead of answer n.
+type queuedHub struct {
+	state.BaseBackend
+	sent   []protocol.ThreadUpdateParams
+	before []func()
+	refuse map[int]bool
+}
+
+func (b *queuedHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	n := len(b.sent)
+	b.sent = append(b.sent, p)
+	if n < len(b.before) {
+		b.before[n]()
+	}
+	if b.refuse[n] {
+		return protocol.Thread{}, errors.New("refused")
+	}
+	return protocol.Thread{ID: p.ID}, nil
+}
+
+// An old list that comes while another setting waits is not what a later
+// refusal goes back to.
+func TestThreadSettingRefusedAfterAnOldList(t *testing.T) {
+	be := &queuedHub{refuse: map[int]bool{2: true}}
+	st := state.NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "t", Effort: protocol.EffortLow})
+	pick := func(p protocol.ThreadUpdateParams) {
+		p.ID = "t"
+		st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+	}
+	effort := func(e protocol.ReasoningEffort) func() {
+		return func() { pick(protocol.ThreadUpdateParams{Effort: &e}) }
+	}
+	project := "p1"
+	be.before = []func(){
+		func() { pick(protocol.ThreadUpdateParams{ProjectID: &project}) },
+		func() {
+			st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Effort = protocol.EffortLow })
+			effort(protocol.EffortMax)()
+		},
+	}
+	effort(protocol.EffortHigh)()
+	if th, _ := st.FindThread("t"); th.Effort != protocol.EffortHigh || len(be.sent) != 3 {
+		t.Errorf("effort %q after %d changes, want high as the hub has", th.Effort, len(be.sent))
+	}
+}
+
+// A speed belongs to the model shown when it was picked. It isn't sent when
+// the thread ends up with another one.
+func TestThreadSpeedFollowsItsModel(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		refused, synced bool // synced: a list shows the old model again before the speed is picked
+		sent            int
+		model, speed    string
+	}{
+		{"its model accepted", false, false, 2, "b", "fast"},
+		{"its model refused", true, false, 1, "a", "standard"},
+		{"the old model's, new one refused", true, true, 2, "a", "fast"},
+		{"the old model's, new one accepted", false, true, 1, "b", "standard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be := &queuedHub{refuse: map[int]bool{0: tc.refused}}
+			st := state.NewAppState(be)
+			st.UpsertThread(protocol.Thread{ID: "t", ModelID: "a", Speed: "standard"})
+			composer := protocol.Thread{ModelID: "a", Speed: "standard"}
+			pick := func(p protocol.ThreadUpdateParams) {
+				p.ID = "t"
+				st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) { edit(&composer) })
+			}
+			model, speed := "b", protocol.ModelSpeed("fast")
+			be.before = []func(){func() {
+				if tc.synced {
+					st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.ModelID = "a" })
+				}
+				pick(protocol.ThreadUpdateParams{Speed: &speed})
+			}}
+			pick(protocol.ThreadUpdateParams{ModelID: &model})
+			if th, _ := st.FindThread("t"); th.ModelID != tc.model || string(th.Speed) != tc.speed || len(be.sent) != tc.sent {
+				t.Errorf("%s at %s after %d changes, want %s at %s after %d", th.ModelID, th.Speed, len(be.sent), tc.model, tc.speed, tc.sent)
+			}
+			if composer.ModelID != tc.model || string(composer.Speed) != tc.speed {
+				t.Errorf("the composer has %s at %s, want %s at %s", composer.ModelID, composer.Speed, tc.model, tc.speed)
+			}
+		})
+	}
+}
+
+// The composer can still have another model than the thread. A speed picked for
+// that one isn't sent either.
+func TestThreadSpeedIgnoresTheComposersModel(t *testing.T) {
+	be := &queuedHub{refuse: map[int]bool{0: true}}
+	st := state.NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "t", ModelID: "a", Speed: "standard"})
+	composer := protocol.Thread{ModelID: "b", Speed: "standard"}
+	pick := func(p protocol.ThreadUpdateParams) {
+		p.ID = "t"
+		st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) { edit(&composer) })
+	}
+	model, speed := "c", protocol.ModelSpeed("fast")
+	be.before = []func(){func() {
+		st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.ModelID = "b" })
+		pick(protocol.ThreadUpdateParams{Speed: &speed})
+	}}
+	pick(protocol.ThreadUpdateParams{ModelID: &model})
+	if th, _ := st.FindThread("t"); len(be.sent) != 1 || th.Speed != "standard" {
+		t.Errorf("%d changes sent, the thread is at %s", len(be.sent), th.Speed)
+	}
+}

@@ -2622,14 +2622,8 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 					}, func(selIdx int) {
 						renderSegmentedControl("mobile-effort-seg", selIdx, []string{"Low", "Medium", "High", "Max"}, func(idx int) {
 							chosen := efforts[idx]
-							s.DraftEffort = chosen
 							_, _, _, _, _, th := configOf()
-							if th != nil {
-								th.Effort = chosen
-								persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
-							}
-							s.touch()
-							st.Touch(state.DomainThreads, state.DomainData)
+							changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Effort: &chosen})
 						})
 					})
 				})
@@ -2688,29 +2682,17 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 									Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
 								}).OnClick(func() {
 									mygo.Haptics.Selection()
-									s.DraftProviderID = mod.ProviderID
-									s.DraftModelID = mod.ID
 									nextSpeed := s.DraftSpeed
 									if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
 										nextSpeed = protocol.ModelSpeedStandard
-										s.DraftSpeed = nextSpeed
-									}
-									if th != nil {
-										th.ProviderID = mod.ProviderID
-										th.ModelID = mod.ID
-										th.Speed = nextSpeed
-										pID, mID, sp := mod.ProviderID, mod.ID, nextSpeed
-										persistThreadUpdate(st, protocol.ThreadUpdateParams{
-											ID:         th.ID,
-											ProviderID: &pID,
-											ModelID:    &mID,
-											Speed:      &sp,
-										})
 									}
 									s.ModelSheetOpen = false
 									s.modelSheetSig.Set(false)
-									s.touch()
-									st.Touch(state.DomainThreads, state.DomainData)
+									changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{
+										ProviderID: &mod.ProviderID,
+										ModelID:    &mod.ID,
+										Speed:      &nextSpeed,
+									})
 								})
 							}
 						})
@@ -2771,15 +2753,8 @@ func renderSpeedChoiceButton(
 		Checked(active).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.DraftSpeed = speed
 			s.SpeedChangedAt = ui.Current().Now()
-			if th != nil {
-				th.Speed = speed
-				sp := speed
-				persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Speed: &sp})
-			}
-			s.touch()
-			st.Touch(state.DomainThreads, state.DomainData)
+			changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Speed: &speed})
 		})
 }
 
@@ -2843,16 +2818,9 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 							})
 							row.OnClick(func() {
 								mygo.Haptics.Selection()
-								s.DraftPermission = o.mode
-								if th != nil {
-									th.PermissionMode = o.mode
-									pm := o.mode
-									persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
-								}
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
-								s.touch()
-								st.Touch(state.DomainThreads, state.DomainData)
+								changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &o.mode})
 							})
 						}
 					})
@@ -3978,42 +3946,14 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	if s == nil {
 		return
 	}
-	prevDraft := s.DraftProjectID
-	s.DraftProjectID = proj.ID
-	if th != nil && proj.ID != "" {
-		threadID, prev, id, epoch := th.ID, th.ProjectID, proj.ID, st.HubEpoch()
-		move := func(from, to string) {
-			st.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
-				if t.ProjectID == from {
-					t.ProjectID = to
-				}
-			})
-		}
-		move(prev, id)
-		runBackend(st, func(ctx context.Context) error {
-			_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: threadID, ProjectID: &id})
-			return err
-		}, func(err error) {
-			if err == nil || epoch != st.HubEpoch() {
-				return
-			}
-			// Unless another was chosen meanwhile.
-			move(id, prev)
-			if s.DraftProjectID == id {
-				s.DraftProjectID = prevDraft
-			}
-			s.touch()
-			st.PushToast(state.ToastError, "The project was not changed", err.Error())
-		})
-	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
-	s.touch()
-	if st != nil {
-		st.Touch(state.DomainThreads, state.DomainData)
+	if proj.ID == "" {
+		th = nil // Nothing to ask the hub for.
 	}
+	changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{ProjectID: &proj.ID})
 }
 
 func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project) {
@@ -4538,14 +4478,34 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	})
 }
 
-func persistThreadUpdate(st *state.AppState, params protocol.ThreadUpdateParams) {
-	if st == nil || st.Backend == nil || params.ID == "" {
-		return
+// changeThreadSettings changes settings of th, or those of the new chat when th
+// is nil, which the hub gets with its first message.
+func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
+	if st == nil || th == nil {
+		s.editDraftSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
+	} else {
+		p.ID = th.ID
+		st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
+			if !s.ComposingNew && (s.LastThreadID == p.ID || s.currentChatThreadID(st) == p.ID) {
+				s.editDraftSettings(edit)
+			}
+		})
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, params)
-		return err
-	}, nil)
+	if st != nil {
+		st.Touch(state.DomainThreads, state.DomainData)
+	}
+}
+
+// editDraftSettings edits the composer's settings as those of a thread.
+func (s *Shell) editDraftSettings(edit func(*protocol.Thread)) {
+	t := protocol.Thread{
+		ProviderID: s.DraftProviderID, ModelID: s.DraftModelID, Effort: s.DraftEffort,
+		Speed: s.DraftSpeed, PermissionMode: s.DraftPermission, ProjectID: s.DraftProjectID,
+	}
+	edit(&t)
+	s.DraftProviderID, s.DraftModelID, s.DraftEffort = t.ProviderID, t.ModelID, t.Effort
+	s.DraftSpeed, s.DraftPermission, s.DraftProjectID = t.Speed, t.PermissionMode, t.ProjectID
+	s.touch()
 }
 
 func (s *Shell) currentChatThreadID(st *state.AppState) string {
