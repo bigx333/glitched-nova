@@ -200,8 +200,8 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 				})
 			})
 		}).
-			Key("mobile-chat-scroll-"+threadID).
 			OnWidth(func(float32) { c.Post(shown) }).
+			Key("mobile-chat-scroll-"+threadID).
 			TrackScroll(s.ChatScroll).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
 	}, func() {
