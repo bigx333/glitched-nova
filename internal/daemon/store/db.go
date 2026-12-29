@@ -88,9 +88,12 @@ type Store struct {
 	// writeMu serializes all read-then-Transaction commits on writer so
 	// check-then-act (e.g. command_receipts idempotence, outbox claiming,
 	// version branching) is atomic without SELECT inside sqlite.DB.Transaction.
-	writeMu    sync.Mutex
-	artifactMu sync.Mutex
-	writer     *sqlite.DB
+	writeMu sync.Mutex
+	// deletedRemote are remote threads deleted since the start, guarded by
+	// writeMu, so that a copy still being made doesn't come back.
+	deletedRemote map[string]bool
+	artifactMu    sync.Mutex
+	writer        *sqlite.DB
 
 	// readerMu guards reader lifecycle; readerPool holds idle ReadOnly connections.
 	readerMu   sync.RWMutex
