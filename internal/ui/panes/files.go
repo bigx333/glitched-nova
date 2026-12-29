@@ -227,7 +227,7 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 				return
 			}
 			if loadErr != nil {
-				fs.errMsg.Set(loadErr.Error())
+				fs.errMsg.Set(fileErrText(loadErr))
 				return
 			}
 			fs.loaded.Set(true)
@@ -268,7 +268,7 @@ func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneSt
 				}
 				if err != nil {
 					delete(fs.asked, dir)
-					fs.errMsg.Set(err.Error())
+					fs.errMsg.Set(fileErrText(err))
 					return
 				}
 				all := slices.Collect(maps.Values(fs.entries))
@@ -548,7 +548,7 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 										st.PushToast(state.ToastInfo, "This file is there already", rel)
 									}
 									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
-										st.PushToast(state.ToastError, "Create file failed", err.Error())
+										st.PushToast(state.ToastError, "Create file failed", fileErrText(err))
 										return
 									}
 									fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
@@ -1183,7 +1183,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 				return
 			}
 			if loadErr != nil {
-				fs.errMsg.Set(loadErr.Error())
+				fs.errMsg.Set(fileErrText(loadErr))
 				return
 			}
 			fs.loaded.Set(true)
@@ -1268,8 +1268,8 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		m.postUICtx(c, st, func() {
 			fs.saving.Set(false)
 			if saveErr != nil {
-				fs.errMsg.Set(saveErr.Error())
-				st.PushToast(state.ToastError, "Save failed", saveErr.Error())
+				fs.errMsg.Set(fileErrText(saveErr))
+				st.PushToast(state.ToastError, "Save failed", fileErrText(saveErr))
 				return
 			}
 			if newSHA != "" {
@@ -1787,6 +1787,16 @@ func isLikelyBinary(data []byte) bool {
 func isNotFoundErr(err error) bool {
 	var rpcErr *protocol.RPCError
 	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound
+}
+
+// fileErrText is what the panes say about a failed file request. Paths that the
+// hub refuses to open get a plain sentence instead of its internal error.
+func fileErrText(err error) string {
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && (rpcErr.Code == protocol.ErrCodeForbidden || strings.Contains(rpcErr.Message, "path escapes workspace root")) {
+		return "Nova can’t open this location. It is outside the project, or holds private data of Nova or Git."
+	}
+	return err.Error()
 }
 
 // crewWorktree is a candidate root for files a crew member created.

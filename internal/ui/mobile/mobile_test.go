@@ -1092,8 +1092,8 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	tapByLabel(t, tt, "Model Claude Opus 4.6")
 	advanceFrames(tt, 600*time.Millisecond)
 
-	// Verify real lab names (Anthropic, OpenAI, Google) and Speed toggles.
-	for _, want := range []string{"Anthropic", "OpenAI", "Google", "Fast", "Superfast"} {
+	// Verify real lab names (Anthropic, OpenAI, Antigravity) and Speed toggles.
+	for _, want := range []string{"Anthropic", "OpenAI", "Antigravity", "Fast", "Superfast"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile model sheet; texts=%q", want, tt.Texts())
 		}
@@ -1340,7 +1340,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if !st.ShowCLIUpdatePopup || !sh.CLIUpdateSheetOpen {
 		t.Fatalf("expected mobile CLI update sheet open after tapping header icon, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
-	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Google", "Mac Studio", "Copy command"} {
+	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Antigravity", "Mac Studio", "Copy command"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile CLI update sheet; texts=%q", want, tt.Texts())
 		}
@@ -1428,7 +1428,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		"Model",
 		"Anthropic",
 		"OpenAI",
-		"Google",
+		"Antigravity",
 		localSandboxNote,
 		"Launch Captain",
 	} {
@@ -1918,7 +1918,7 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	}
 
 	// 2. Mobile Chat Project & Host sheet: tapping Docker preserves antigravity,
-	// and opening the Model sheet shows Google, Anthropic, and OpenAI with no local-only note.
+	// and opening the Model sheet shows Antigravity, Anthropic, and OpenAI with no local-only note.
 	shChat := NewShell()
 	shChat.ActiveTab = TabChat
 	shChat.ComposingNew = true
@@ -1940,7 +1940,7 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	shChat.ModelSheetOpen = true
 	shChat.Sync()
 	advanceFrames(ttChat, 600*time.Millisecond)
-	for _, wantText := range []string{"Google", "Anthropic", "OpenAI", "Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
+	for _, wantText := range []string{"Antigravity", "Anthropic", "OpenAI", "Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
 		if !ttChat.HasText(wantText) {
 			t.Fatalf("expected %q in Docker mobile Model sheet; texts=%q", wantText, ttChat.Texts())
 		}

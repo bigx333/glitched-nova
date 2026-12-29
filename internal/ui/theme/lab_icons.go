@@ -81,14 +81,17 @@ func normalizeProviderKey(providerID string) string {
 	}
 }
 
-// LabName returns the AI lab display name for providerID.
+// LabName returns the AI lab display name for providerID. Antigravity goes by
+// its product name, so its LabName and LabSubtitle match.
 func LabName(providerID string) string {
 	switch normalizeProviderKey(providerID) {
 	case "claude":
 		return "Anthropic"
 	case "codex":
 		return "OpenAI"
-	case "antigravity", "gemini":
+	case "antigravity":
+		return "Antigravity"
+	case "gemini":
 		return "Google"
 	case "grok":
 		return "xAI"

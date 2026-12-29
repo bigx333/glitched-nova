@@ -262,9 +262,10 @@ func TestFSScratchAndManagedWorktreeAllowedAndJailed(t *testing.T) {
 	scratchRoot := filepath.Join(dataDir, "scratch", "scratch-abc")
 	otherScratch := filepath.Join(dataDir, "scratch", "other")
 	worktreeRoot := filepath.Join(dataDir, "worktrees", "repo", "wt-1")
+	cloneRoot := filepath.Join(dataDir, "clones", "repo")
 	secretsDir := filepath.Join(dataDir, "secrets")
 
-	for _, d := range []string{scratchRoot, otherScratch, worktreeRoot, secretsDir} {
+	for _, d := range []string{scratchRoot, otherScratch, worktreeRoot, cloneRoot, secretsDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -289,13 +290,14 @@ func TestFSScratchAndManagedWorktreeAllowedAndJailed(t *testing.T) {
 	wfs := NewFS(WithDataDir(dataDir))
 	ctx := context.Background()
 
-	// Both {dataDir}/scratch/<slug> and {dataDir}/worktrees/<repo>/<slug> must allow full CRUD & tree listing.
+	// {dataDir}/scratch/<slug>, {dataDir}/worktrees/<repo>/<slug> and {dataDir}/clones/<repo> must allow full CRUD & tree listing.
 	for _, tc := range []struct {
 		name string
 		root string
 	}{
 		{"scratch", scratchRoot},
 		{"worktree", worktreeRoot},
+		{"clone", cloneRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := wfs.Mkdir(ctx, tc.root, "nested/dir"); err != nil {
@@ -344,6 +346,7 @@ func TestFSScratchAndManagedWorktreeAllowedAndJailed(t *testing.T) {
 		filepath.Join(dataDir, "scratch"),
 		filepath.Join(dataDir, "worktrees"),
 		filepath.Join(dataDir, "worktrees", "repo"),
+		filepath.Join(dataDir, "clones"),
 		secretsDir,
 	}
 	for _, badRoot := range forbiddenRoots {
@@ -353,6 +356,127 @@ func TestFSScratchAndManagedWorktreeAllowedAndJailed(t *testing.T) {
 	}
 	if _, err := wfs.ReadFile(ctx, filepath.Join(dataDir, "scratch"), "other/secret.txt", 0); !errors.Is(err, ErrForbiddenPath) {
 		t.Errorf("ReadFile(dataDir/scratch, other/secret.txt): expected ErrForbiddenPath, got %v", err)
+	}
+}
+
+// The guard protects the hub's secrets: opening one clone must open nothing
+// else in the data directory, by its path, through "..", or through a link.
+func TestManagedCloneOpensNothingElseInDataDir(t *testing.T) {
+	dataDir := t.TempDir()
+	clone := filepath.Join(dataDir, ClonesDirName, "repo")
+	const secret = "NOVA_SENTINEL"
+	// Paths in dataDir, each a file with the secret.
+	private := []string{
+		"remote-token",
+		"ipc-token",
+		"nova.sqlite",
+		"nova.sqlite-wal",
+		"nova.sqlite-shm",
+		"secrets/thr_1/env",
+		"visuals/vis_1/index.html",
+		"clones/other/private.txt",
+	}
+	write := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(secret), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, p string) {
+		t.Helper()
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range private {
+		write(filepath.Join(dataDir, filepath.FromSlash(rel)))
+	}
+	write(filepath.Join(clone, "main.go"))
+	write(filepath.Join(clone, ".git", "config"))
+	write(filepath.Join(clone, ".git", "hooks", "x"))
+
+	wfs := NewFS(WithDataDir(dataDir))
+	search := NewSearchService(WithSearchDataDir(dataDir))
+	ctx := context.Background()
+	// refused checks that no operation reaches root/rel.
+	refused := func(root, rel string, want error) {
+		t.Helper()
+		check := func(op string, err error) {
+			t.Helper()
+			if !errors.Is(err, want) {
+				t.Errorf("%s(%q, %q) = %v, want %v", op, root, rel, err, want)
+			}
+		}
+		_, err := wfs.ReadFile(ctx, root, rel, 0)
+		check("ReadFile", err)
+		_, err = wfs.ListEntries(ctx, root, rel, 1)
+		check("ListEntries", err)
+		_, err = wfs.Stat(ctx, root, rel)
+		check("Stat", err)
+		_, err = wfs.WriteFile(ctx, root, rel, "overwritten", "")
+		check("WriteFile", err)
+		check("Mkdir", wfs.Mkdir(ctx, root, rel))
+		check("DeleteFile", wfs.DeleteFile(ctx, root, rel))
+	}
+
+	if fc, err := wfs.ReadFile(ctx, clone, "main.go", 0); err != nil || fc.Content != secret {
+		t.Fatalf("ReadFile in the clone = %+v, %v", fc, err)
+	}
+
+	// As the root itself, or through a link among the clones.
+	link(filepath.Join(dataDir, "secrets"), filepath.Join(dataDir, ClonesDirName, "to-secrets"))
+	link(dataDir, filepath.Join(dataDir, ClonesDirName, "to-data"))
+	for _, root := range []string{"", ClonesDirName, "secrets", "secrets/thr_1", "visuals", "visuals/vis_1", "clones/to-secrets", "clones/to-data", "clones/repo/..", "clones/repo/../../secrets", "clones/repo/.git", "clones/repo/.git/hooks"} {
+		abs := dataDir + "/" + root // not joined, which would drop the ".."
+		refused(abs, "x", ErrForbiddenPath)
+		if _, err := wfs.ListEntries(ctx, abs, "", 4); !errors.Is(err, ErrForbiddenPath) {
+			t.Errorf("ListEntries(%q) = %v, want ErrForbiddenPath", abs, err)
+		}
+		if res, err := search.SearchContent(ctx, protocol.SearchContentParams{RootPath: abs, Query: secret}); !errors.Is(err, ErrForbiddenPath) {
+			t.Errorf("SearchContent(%q) = %+v, %v, want ErrForbiddenPath", abs, res.Matches, err)
+		}
+	}
+
+	// From a root above the data directory, which would span the clones.
+	above, inData := filepath.Dir(dataDir), filepath.Base(dataDir)+"/"
+	refused(above, inData+"clones/repo/main.go", ErrForbiddenPath)
+	write(filepath.Join(dataDir, "scratch", "one", "x"))
+	link(filepath.Join(dataDir, "scratch", "one"), filepath.Join(clone, "to-scratch"))
+	refused(above, inData+"clones/repo/to-scratch/x", ErrForbiddenPath)
+	if err := wfs.Rename(ctx, above, inData+"clones/repo/main.go", inData+"clones/other/main.go"); !errors.Is(err, ErrForbiddenPath) {
+		t.Errorf("Rename between clones = %v, want ErrForbiddenPath", err)
+	}
+
+	// From inside the clone.
+	for i, rel := range private {
+		refused(clone, "../../"+rel, ErrPathEscape)
+		file, dir := fmt.Sprintf("link-%d", i), fmt.Sprintf("dir-%d", i)
+		target := filepath.Join(dataDir, filepath.FromSlash(rel))
+		link(target, filepath.Join(clone, file))
+		link(filepath.Dir(target), filepath.Join(clone, dir))
+		refused(clone, file, ErrPathEscape)
+		refused(clone, dir+"/"+filepath.Base(target), ErrPathEscape)
+	}
+	for _, rel := range []string{".git", ".git/config", ".GIT/config", "GIT~1/config"} {
+		refused(clone, rel, ErrForbiddenPath)
+	}
+
+	// Neither the tree nor a search shows any of them.
+	entries, err := wfs.ListEntries(ctx, clone, "", 5)
+	if err != nil || len(entries) != 1 || entries[0].Path != "main.go" {
+		t.Errorf("ListEntries(clone) = %+v, %v, want main.go only", entries, err)
+	}
+	res, err := search.SearchContent(ctx, protocol.SearchContentParams{RootPath: clone, Query: secret, Globs: []string{"main.go", ".git/**"}})
+	if err != nil || len(res.Matches) != 1 || res.Matches[0].Path != "main.go" {
+		t.Errorf("SearchContent(clone) = %+v, %v, want main.go only", res.Matches, err)
+	}
+	for _, rel := range private {
+		if got, err := os.ReadFile(filepath.Join(dataDir, filepath.FromSlash(rel))); err != nil || string(got) != secret {
+			t.Errorf("%s was changed: %q, %v", rel, got, err)
+		}
 	}
 }
 
@@ -489,9 +613,10 @@ func TestSearchDataDirIsolation(t *testing.T) {
 	secretsDir := filepath.Join(dataDir, "secrets", "t1")
 	scratchRoot := filepath.Join(dataDir, "scratch", "demo")
 	worktreeRoot := filepath.Join(dataDir, "worktrees", "repo", "wt1")
+	cloneRoot := filepath.Join(dataDir, "clones", "repo")
 	workspaceDir := filepath.Join(parentDir, "workspace")
 
-	for _, dir := range []string{secretsDir, scratchRoot, worktreeRoot, workspaceDir} {
+	for _, dir := range []string{secretsDir, scratchRoot, worktreeRoot, cloneRoot, workspaceDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -508,6 +633,7 @@ func TestSearchDataDirIsolation(t *testing.T) {
 		filepath.Join(secretsDir, "env.sh"):        secretSentinel + "\n" + sharedSentinel + "\n",
 		filepath.Join(scratchRoot, "hello.txt"):    "hello from scratch demo\n",
 		filepath.Join(worktreeRoot, "main.go"):     "package main\n// worktree marker\n",
+		filepath.Join(cloneRoot, "cloned.go"):      "package cloned\n// clone marker\n",
 		filepath.Join(workspaceDir, "sibling.txt"): sharedSentinel + "\n",
 	}
 	for p, content := range files {
@@ -542,6 +668,7 @@ func TestSearchDataDirIsolation(t *testing.T) {
 				filepath.Join(dataDir, "scratch"),
 				filepath.Join(dataDir, "worktrees"),
 				filepath.Join(dataDir, "worktrees", "repo"),
+				filepath.Join(dataDir, "clones"),
 				"",
 				"//evil-host/share",
 			}
@@ -579,6 +706,15 @@ func TestSearchDataDirIsolation(t *testing.T) {
 			wc, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: worktreeRoot, Query: "worktree marker"})
 			if err != nil || len(wc.Matches) != 1 || wc.Matches[0].Path != "main.go" {
 				t.Fatalf("unexpected worktree SearchContent result: %+v err=%v", wc.Matches, err)
+			}
+
+			cf, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: cloneRoot, Query: "cloned"})
+			if err != nil || len(cf.Files) != 1 || cf.Files[0] != "cloned.go" {
+				t.Fatalf("unexpected clone SearchFiles result: %+v err=%v", cf.Files, err)
+			}
+			cc, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: cloneRoot, Query: "clone marker"})
+			if err != nil || len(cc.Matches) != 1 || cc.Matches[0].Path != "cloned.go" {
+				t.Fatalf("unexpected clone SearchContent result: %+v err=%v", cc.Matches, err)
 			}
 
 			pf, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: parentDir, Query: ""})

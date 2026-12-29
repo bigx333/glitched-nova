@@ -38,3 +38,6 @@ func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {
 
 // LimitResumePrompt is the message auto-resume sends.
 const LimitResumePrompt = limitResumePrompt
+
+// WatchedRootCountForTest is the number of folders whose watch has started.
+func (s *Server) WatchedRootCountForTest() int { return s.watchHub.WatchedRootCount() }
