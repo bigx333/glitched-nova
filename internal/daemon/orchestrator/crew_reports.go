@@ -17,6 +17,9 @@ import (
 type CrewReportPayload struct {
 	Run     *CrewCompletionSummary       `json:"run,omitempty"`
 	Message *protocol.ThreadNotifyParams `json:"message,omitempty"`
+	// CaptainID is set by the hub if the report is for the thread that started
+	// this one: it gets the report if that thread can't.
+	CaptainID string `json:"captainId,omitempty"`
 }
 
 // ReportToCaptainElsewhere keeps a report for a Captain on another machine until
@@ -83,16 +86,14 @@ func startedCrew(t protocol.Thread) bool {
 // deliverCrewRuns tells target of crew that finished. If it started them but is
 // archived or was stopped, its Captain is told instead.
 func (e *Engine) deliverCrewRuns(ctx context.Context, target protocol.Thread, isCaptain bool, runs []CrewCompletionSummary) error {
-	if startedCrew(target) {
-		past, err := e.store.ListRuns(ctx, target.ID)
-		stopped := err == nil && len(past) > 0 && past[len(past)-1].Status == protocol.RunStatusInterrupted
-		if target.Archived || (stopped && target.ActiveRunID == "") {
-			return e.passUp(ctx, target, formatCrewWakePrompt(runs, false))
-		}
-	}
-	res, err := e.DeliverAgentNotification(ctx, buildCrewBatchNotificationParams(target, isCaptain, runs))
+	params := buildCrewBatchNotificationParams(target, isCaptain, runs)
+	params.unlessStopped = startedCrew(target)
+	res, err := e.DeliverAgentNotification(ctx, params)
 	if res.Item.ID != "" {
 		return nil // With its card saved, trying again would show it twice.
+	}
+	if params.unlessStopped && errors.Is(err, store.ErrInvalidInput) {
+		return e.passUp(ctx, target, formatCrewWakePrompt(runs, false))
 	}
 	return err
 }
@@ -103,7 +104,7 @@ func (e *Engine) passUp(ctx context.Context, starter protocol.Thread, text strin
 		_, err = e.ReportToCaptainElsewhere(ctx, "", starter.ID, starter.CaptainID, CrewReportPayload{Message: &protocol.ThreadNotifyParams{FromTitle: starter.Title, State: "final", Summary: text}})
 		return err
 	}
-	_, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: starter.CaptainID, FromThreadID: starter.ID, FromTitle: starter.Title, State: "final", Summary: text})
+	_, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: starter.CaptainID, FromThreadID: starter.ID, FromTitle: starter.Title, State: "final", Summary: text, WakePrompt: text})
 	return err
 }
 
@@ -119,7 +120,7 @@ func (e *Engine) passUpQueued(threadID string) {
 		return
 	}
 	for _, q := range queued {
-		if strings.HasPrefix(q.Text, crewNotice) && e.passUp(ctx, th, q.Text) == nil && e.store.DeleteQueuedMessage(ctx, threadID, q.ID) == nil {
+		if q.Mode == queuedMessageModeNotification && strings.HasPrefix(q.Text, crewNotice) && e.passUp(ctx, th, q.Text) == nil && e.store.DeleteQueuedMessage(ctx, threadID, q.ID) == nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, q.ID, protocol.HintScopes{ThreadID: threadID})
 		}
 	}
