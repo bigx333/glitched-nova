@@ -1039,6 +1039,11 @@ func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 	_, err = f.app.ThreadCreate(ctx, crew)
 	wantRefusal(t, "crew on a machine that was looked up", err, protocol.ErrCodeInvalidRequest, "pass host_id")
 	crew.HostID = painter.HostID
+	_, err = f.app.ThreadCreate(ctx, crew)
+	wantRefusal(t, "crew beside those of another Captain", err, protocol.ErrCodeForbidden, "another Captain")
+	if _, err := f.app.CaptainCrewMove(ctx, protocol.CaptainCrewMoveParams{ThreadID: painter.ID, FromCaptainID: f.kirk.ID, ToCaptainID: f.captain.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.app.ThreadCreate(ctx, crew); err != nil {
 		t.Errorf("on a machine that was named: %v", err)
 	}
