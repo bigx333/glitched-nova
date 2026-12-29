@@ -1356,6 +1356,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			remote.HostID = targetHost
 			s.rememberRemoteThreadInfo(remote, targetHost)
+			if err := s.keepCaptainMode(ctx, remote, targetHost, p.PermissionMode); err != nil {
+				return nil, err
+			}
 			if len(firstMessage) > 0 {
 				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage}, nil); err != nil {
 					// Trying again makes the thread anew, so don't leave this one.

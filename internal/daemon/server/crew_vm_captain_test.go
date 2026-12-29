@@ -533,6 +533,15 @@ func TestVMCantRaiseANewCaptain(t *testing.T) {
 		t.Errorf("the VM says %q and the hub has %q, %v", spock.PermissionMode, known.PermissionMode, err)
 	}
 
+	uhura, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: f.kirk.HostID, Kind: protocol.ThreadKindCaptain, Title: "Uhura", WorktreeMode: "scratch",
+		ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known, err := f.hub.Store().RemoteCaptain(ctx, uhura.ID); err != nil || known.PermissionMode != protocol.PermissionSupervised {
+		t.Errorf("a Captain made as a thread has %q, %v", known.PermissionMode, err)
+	}
+
 	// The VM can also ask the hub for something before it answers.
 	hub := f.hub.Store()
 	if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER early BEFORE INSERT ON remote_captains WHEN NEW.permission_mode = 'supervised' BEGIN
