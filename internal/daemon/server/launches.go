@@ -216,10 +216,10 @@ func (m *launchManager) startCrew(p protocol.LaunchStartParams) (string, error) 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if it, ok := m.items[p.ID]; ok && it.Params.Crew != nil {
+	if it, ok := m.items[p.ID]; ok && it.Params.Crew != nil && it.Params.Crew.CaptainID == p.Crew.CaptainID && it.Params.Crew.ParentThreadID == p.Crew.ParentThreadID {
 		return it.Params.Crew.ThreadID, nil
 	}
-	return "", refuse(protocol.ErrCodeConflict, "launch %q isn't one of a crew thread", p.ID)
+	return "", refuse(protocol.ErrCodeConflict, "launch %q isn't one of a crew thread of yours", p.ID)
 }
 
 // crewThread returns what is known of a crew thread that is still being started

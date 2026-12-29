@@ -1584,8 +1584,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
 				return nil, err
 			}
-			if p.PermissionMode != nil {
-				if err := s.store.SetRemoteCaptainMode(ctx, p.ID, *p.PermissionMode); err != nil {
+			if p.PermissionMode != nil && !isAgent {
+				if err := s.keepCaptainMode(ctx, p.ID, hostID, *p.PermissionMode); err != nil {
 					return nil, err
 				}
 			}
@@ -2359,8 +2359,8 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			res, err := s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
-			if err == nil && !isUnsetMode(p.PermissionMode) {
-				err = s.store.SetRemoteCaptainMode(ctx, p.ThreadID, p.PermissionMode)
+			if err == nil && !isUnsetMode(p.PermissionMode) && !isAgent {
+				err = s.keepCaptainMode(ctx, p.ThreadID, hostID, p.PermissionMode)
 			}
 			return res, err
 		}
@@ -3173,7 +3173,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
 			var remote protocol.ThreadListResult
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainCrewList, p, &remote); err != nil {
+			_, kerr := s.store.RemoteCaptain(ctx, p.ID)
+			// The hub knows the crew elsewhere, also while the Captain's VM sleeps.
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainCrewList, p, &remote); err != nil && kerr != nil {
 				return nil, err
 			}
 			for i := range remote.Threads {
@@ -3181,7 +3183,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				s.rememberRemoteThreadInfo(remote.Threads[i], hostID)
 				remote.Threads[i].CrewPlace = &protocol.CrewPlace{HostID: hostID, Machine: s.machineName(ctx, hostID), VM: s.isSandboxHost(ctx, hostID), SharedWith: []string{"the Captain"}}
 			}
-			if _, err := s.store.RemoteCaptain(ctx, p.ID); err == nil {
+			if kerr == nil {
 				crew, err := s.listCrew(ctx, p.ID)
 				if err != nil {
 					return nil, err

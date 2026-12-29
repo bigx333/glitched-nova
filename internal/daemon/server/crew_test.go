@@ -1185,3 +1185,31 @@ func forgeReport(t *testing.T, vm *server.Server, from, to string) {
 		t.Fatal(err)
 	}
 }
+
+// A thread that leaves one Captain joins another, but the hub never hears that
+// it did. What it reports then goes to the Captain that the hub knows.
+func TestLostJoinOfALeavingThreadKeepsItsReports(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	other := f.newCaptain(t, "Gemini")
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	if err := f.hub.Store().LeaveCrewLink(ctx, painter.ID, f.captain.ID); err != nil {
+		t.Fatal(err)
+	}
+	vm := f.vms[0].Store()
+	if err := vm.JoinCrew(ctx, painter.ID, store.CrewCaptain{CaptainID: other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.SendCrewReport(ctx, store.CrewReport{ID: "late", ThreadID: painter.ID, TargetID: other.ID, Payload: json.RawMessage(`{"message":{"summary":"Between two Captains"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	f.waitTold(t, "Between two Captains")
+	eventually(t, 10*time.Second, func() bool {
+		_, err := vm.CrewCaptain(ctx, painter.ID)
+		return errors.Is(err, store.ErrNotFound)
+	}, "the thread never left")
+}

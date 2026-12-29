@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -436,5 +437,121 @@ func TestCaptainOnAVMHearsOfAFailedStart(t *testing.T) {
 	th, err := f.agent.ThreadGet(t.Context(), res.Thread.ID)
 	if err != nil || !strings.Contains(th.LastError, "only-here") {
 		t.Errorf("the thread that didn't start = %+v, %v", th, err)
+	}
+}
+
+// A VM can't get at another Captain's crew, or a second set of rights, by naming
+// threads and launches cleverly.
+func TestVMCantPassForAnother(t *testing.T) {
+	f := newVMCaptainFixture(t, 2)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.spawn(t, crewParams("Foreign")) // crew of the hub's own Captain
+
+	res, err := f.agent.CaptainCrewStart(ctx, crewParams("Foreign"))
+	wantRefusal(t, fmt.Sprintf("another Captain's launch gave %+v and", res), err, protocol.ErrCodeConflict, "crew thread of yours")
+	_, err = newAgentClient(t, f.vms[1], painter.ID).CaptainCrewStart(ctx, crewParams("Painter"))
+	wantRefusal(t, "the launch of its own Captain", err, protocol.ErrCodeConflict, "crew thread of yours")
+
+	if err := f.vms[0].ClaimThread(ctx, " "+f.kirk.ID); err == nil {
+		t.Error("an ID with a space is another Captain")
+	}
+	if err := f.vms[0].ClaimThread(ctx, f.kirk.ID); err != nil {
+		t.Errorf("the Captain itself: %v", err)
+	}
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET host_id = ?`, Args: []any{painter.HostID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.vms[0].ClaimThread(ctx, f.kirk.ID); err == nil {
+		t.Error("a VM can take over the Captain of another")
+	}
+}
+
+func TestCaptainOnAVMCantRaiseCrewByMessage(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	p := crewParams("Painter")
+	p.PermissionMode = protocol.PermissionSupervised
+	painter := f.start(t, p)
+	_, err := f.agent.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: painter.ID, Text: "Do more", PermissionMode: protocol.PermissionAutoEdit})
+	wantRefusal(t, "a message with more rights than the crew thread", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+}
+
+// The user's choice holds from the start, not only once the Captain has asked
+// the hub for something.
+func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	low, full := protocol.PermissionSupervised, protocol.PermissionFullAccess
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	p := crewParams("Painter")
+	p.PermissionMode = full
+	_, err := f.agent.CaptainCrewStart(ctx, p)
+	wantRefusal(t, "more rights than the user gave", err, protocol.ErrCodeForbidden)
+}
+
+func TestCrewListWhileTheCaptainsVMSleeps(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(f.kirk.HostID, "sbx_boat_")}); err != nil {
+		t.Fatal(err)
+	}
+	if crew, err := f.app.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 1 || crew.Threads[0].ID != painter.ID {
+		t.Errorf("crew = %+v, %v", crew, err)
+	}
+}
+
+// Someone with a full token may demote a Captain on its VM without the hub.
+func TestDemotingACaptainOnItsVMFreesItsCrew(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	if _, err := f.vms[0].Store().DemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newAgentClient(t, f.vms[1], painter.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, State: "final", Summary: "All done"}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantFreed(t, painter.ID)
+}
+
+// The hub's own record of where a Captain is does, when nothing else knows.
+func TestReportsFindACaptainOnlyTheHubKnows(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	hub := f.hub.Store()
+	lost := store.RemoteCaptain{HostID: f.kirk.HostID, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: "thr_lost", Kind: protocol.ThreadKindCaptain}}}
+	if err := hub.SaveRemoteCaptain(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.ReceiveCrewReports(ctx, []store.CrewReport{{ID: "r", ThreadID: "thr_crew", TargetID: "thr_lost", Payload: json.RawMessage(`{"message":{"summary":"Hi"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		rows, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = target_id WHERE target_id = 'thr_lost'`}})
+		return err == nil && rows[0].Changes == 1
+	}, "the report never went to the Captain's VM")
+}
+
+func TestCrewBesideOthersInANamedProject(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	painter := f.start(t, crewParams("Painter"))
+	p := crewParams("Mate")
+	p.ShareWith, p.WorktreeMode = painter.ID, "scratch"
+	mate := f.start(t, p)
+	p = crewParams("Reviewer")
+	p.ShareWith, p.ProjectID, p.WorktreeMode = mate.ID, f.kirk.ProjectID, ""
+	if reviewer := f.start(t, p); mate.ProjectID != "" || reviewer.ProjectID != painter.ProjectID {
+		t.Errorf("projects: painter %q, mate %q, reviewer %q", painter.ProjectID, mate.ProjectID, reviewer.ProjectID)
 	}
 }

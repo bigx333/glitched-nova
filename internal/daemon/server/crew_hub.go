@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -265,6 +264,9 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 // Captain's, or its own. Threads of other machines can't be named.
 func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCall) (string, error) {
 	held := forbidden("thread %q isn't a Captain or crew on this machine", call.ThreadID)
+	if call.ThreadID != strings.TrimSpace(call.ThreadID) {
+		return "", held // Some lookups would find another thread than others.
+	}
 	if link, err := s.store.CrewLink(ctx, call.ThreadID); err == nil {
 		if link.HostID != hostID || link.Leaving {
 			return "", held
@@ -279,10 +281,13 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 	if err != nil && !isNew {
 		return "", err
 	}
+	if !isNew && known.HostID != hostID {
+		return "", held
+	}
 	if call.Captain == nil || call.Captain.Thread.ID != call.ThreadID || call.Captain.Thread.Kind != protocol.ThreadKindCaptain || call.Captain.Thread.Archived {
 		return "", held
 	}
-	if isNew || call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title || known.HostID != hostID {
+	if isNew || call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
 		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: card.Thread.PermissionMode, CaptainCard: card}); err != nil {
@@ -332,7 +337,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		p.CaptainID, p.ParentThreadID, p.ProjectID = captainID, call.ThreadID, ""
+		p.CaptainID, p.ParentThreadID = captainID, call.ThreadID
 		return s.startCrew(ctx, p, captain, ceiling, call.Project)
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
@@ -392,11 +397,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
 		}
 		p.MayAskUser = false
-		done, err := s.wakeCrewOf(ctx, p.ThreadID, mayReach)
-		if err != nil {
-			return nil, err
-		}
-		defer done()
+		ctx = withRPCScope(ctx, protocol.ScopeAgent) // No more rights than the thread has.
 		return pass(p.ThreadID, p)
 	case protocol.MethodThreadNotify:
 		p, err := decodeParams[protocol.ThreadNotifyParams](call.Params)
@@ -451,6 +452,18 @@ func (s *Server) knowCaptain(ctx context.Context, captain protocol.Thread, hostI
 	}
 }
 
+// keepCaptainMode stores the mode that the user chose for a Captain on a sandbox.
+func (s *Server) keepCaptainMode(ctx context.Context, threadID, hostID string, mode protocol.PermissionMode) error {
+	err := s.store.SetRemoteCaptainMode(ctx, threadID, mode)
+	if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if s.isRemoteCaptainCached(threadID) {
+		s.knowCaptain(ctx, protocol.Thread{ID: threadID, PermissionMode: mode}, hostID)
+	}
+	return nil
+}
+
 // forgetCaptain lets go of the crew of a Captain on a sandbox that is no more.
 func (s *Server) forgetCaptain(ctx context.Context, captainID string) {
 	if _, err := s.store.RemoteCaptain(ctx, captainID); err == nil {
@@ -472,6 +485,7 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		defer cancel()
 		err := s.prepareMessageHost(ctx, hostID)
 		if err == nil {
+			s.checkCaptain(ctx, target, hostID)
 			err = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Deliver: reports}, nil)
 		}
 		var ids []string
@@ -490,6 +504,18 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 	})
 }
 
+// checkCaptain forgets a Captain that was deleted or demoted on its own machine.
+func (s *Server) checkCaptain(ctx context.Context, id, hostID string) {
+	if _, err := s.store.RemoteCaptain(ctx, id); err != nil {
+		return
+	}
+	var th protocol.Thread
+	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
+	if isNotFound(err) || (err == nil && th.Kind != protocol.ThreadKindCaptain) {
+		s.forgetCaptain(ctx, id)
+	}
+}
+
 func isNotFound(err error) bool {
 	var rpcErr *protocol.RPCError
 	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound && !strings.Contains(rpcErr.Message, "unknown RPC method")
@@ -497,7 +523,7 @@ func isNotFound(err error) bool {
 
 func (s *Server) forgetCaptainsOn(ctx context.Context, hostID string) {
 	ids, _ := s.store.RemoteCaptainsOn(ctx, hostID)
-	for _, id := range slices.Compact(ids) {
+	for _, id := range ids {
 		s.forgetCaptain(ctx, id)
 	}
 }

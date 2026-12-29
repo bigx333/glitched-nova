@@ -477,12 +477,15 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		switch {
 		case s.launches.stoppedCrew(t.ThreadID):
 			s.dropStoppedCrew(t.ThreadID)
-		case known && l.Leaving, !known && !captains[t.CaptainID]:
-			s.tellCrewToLeave(ctx, hostID, t)
 		case known && l.CaptainID != t.CaptainID:
+			// Also one that leaves: its reports go to the right Captain with it.
 			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
 				s.correctCrew(ctx, hostID, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}})
+			} else if l.Leaving {
+				s.tellCrewToLeave(ctx, hostID, t)
 			}
+		case known && l.Leaving, !known && !captains[t.CaptainID]:
+			s.tellCrewToLeave(ctx, hostID, t)
 		case known:
 			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {
 				l.Title, l.Archived = t.Title, t.Archived

@@ -253,7 +253,10 @@ func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 
 // SetRemoteCaptainMode stores the user's choice for a Captain that is known.
 func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
+	if err == nil && res[0].Changes == 0 {
+		err = ErrNotFound
+	}
 	return err
 }
 

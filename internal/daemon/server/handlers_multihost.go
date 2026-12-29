@@ -3174,6 +3174,9 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
 		return link.HostID
 	}
+	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
+		return captain.HostID
+	}
 	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
 		return hostID
 	}
