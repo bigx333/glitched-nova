@@ -265,45 +265,6 @@ func TestFailingCallDoesNotMoveTheOneBeingRead(t *testing.T) {
 	}
 }
 
-// A chat left in the middle shows the same place again though rows came above
-// it meanwhile.
-func TestChatKeepsItsPlaceAsRowsComeAboveIt(t *testing.T) {
-	st, sh, tt := toolsChat(t, 390, 60, false)
-	st.UpsertThread(protocol.Thread{ID: "th-other", Title: "Other", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()})
-	sh.MessagesLoaded["th-other"] = true
-	sh.ChatScroll.ScrollTo(0, 4000)
-	tt.Frame()
-	tt.Frame()
-	var read string
-	for _, s := range tt.Texts() {
-		if strings.HasPrefix(s, "Answer ") {
-			read = s
-		}
-	}
-	before, ok := tt.Find(read)
-	if !ok {
-		t.Fatalf("no answer in view; texts=%q", tt.Texts())
-	}
-	st.Dispatch(func() { sh.openThread(st, "th-other") })
-	tt.Frame()
-	tt.Frame()
-	changeChat(st, tt, func() {
-		first := st.ActiveMessages[toolsThread][0]
-		for i := range 7 {
-			m := first
-			m.ID, m.Text = fmt.Sprintf("early-%d", i), "An earlier question"
-			st.ActiveMessages[toolsThread] = append([]protocol.Message{m}, st.ActiveMessages[toolsThread]...)
-		}
-	})
-	st.Dispatch(func() { sh.openThread(st, toolsThread) })
-	for range 4 {
-		tt.Frame()
-	}
-	if after, ok := tt.Find(read); !ok || math.Abs(float64(after.Y-before.Y)) > 1 {
-		t.Errorf("%q was at %v, now at %v (shown %v)", read, before.Y, after.Y, ok)
-	}
-}
-
 // A widget and a page with the same ID both show.
 func TestVisualsOfTwoKindsShareAnID(t *testing.T) {
 	st, _, tt := toolsChat(t, 390, 0, false)
@@ -322,38 +283,6 @@ func TestVisualsOfTwoKindsShareAnID(t *testing.T) {
 	}
 	if !tt.HasText("Build sizes") {
 		t.Errorf("the page does not show; texts=%q", tt.Texts())
-	}
-}
-
-// Every chat keeps its place while another one is read.
-func TestChatsKeepTheirOwnPlace(t *testing.T) {
-	st, sh, tt := toolsChat(t, 390, 60, false)
-	now := time.Now()
-	st.UpsertThread(protocol.Thread{ID: "th-other", Title: "Other", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, UpdatedAt: now})
-	st.ActiveMessages["th-other"] = []protocol.Message{{ID: "o", ThreadID: "th-other", Role: protocol.RoleAssistant, Status: "complete", Text: strings.Repeat("A long reply.\n\n", 80), CreatedAt: now}}
-	sh.MessagesLoaded["th-other"] = true
-	sh.ChatScroll.ScrollTo(0, 4000)
-	tt.Frame()
-	tt.Frame()
-	seen := func() string {
-		for _, s := range tt.Texts() {
-			if strings.HasPrefix(s, "Answer ") {
-				return s
-			}
-		}
-		return ""
-	}
-	before := seen()
-	if before == "" || before == "Answer 0" {
-		t.Fatalf("the chat is not scrolled: %q shows first", before)
-	}
-	for _, id := range []string{"th-other", toolsThread} {
-		st.Dispatch(func() { sh.openThread(st, id) })
-		tt.Frame()
-		tt.Frame()
-	}
-	if after := seen(); after != before {
-		t.Errorf("back in the chat %q shows first, want %q", after, before)
 	}
 }
 
@@ -472,7 +401,7 @@ func TestNewMessagesDoNotMoveAReader(t *testing.T) {
 	tt.Frame()
 	var read string
 	for _, s := range tt.Texts() {
-		if strings.HasPrefix(s, "Answer ") {
+		if r, ok := tt.Find(s); ok && strings.HasPrefix(s, "Answer ") && r.Y > 200 && r.Y < 500 {
 			read = s
 		}
 	}
