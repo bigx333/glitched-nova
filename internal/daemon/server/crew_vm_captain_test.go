@@ -476,44 +476,60 @@ func TestCaptainOnAVMCantRaiseCrewByMessage(t *testing.T) {
 	wantRefusal(t, "a message with more rights than the crew thread", err, protocol.ErrCodeForbidden, "exceeds ceiling")
 }
 
-// The user's choice holds from the start, not only once the Captain has asked
-// the hub for something.
-func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
-	low, full := protocol.PermissionSupervised, protocol.PermissionFullAccess
-	for how, choose := range map[string]func(*vmCaptainFixture) error{
-		"in its settings": func(f *vmCaptainFixture) error {
-			_, err := f.app.ThreadUpdate(t.Context(), protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low})
-			return err
-		},
-		"with a message": func(f *vmCaptainFixture) error {
-			_, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: low})
-			return err
-		},
-		"with a steering message": func(f *vmCaptainFixture) error {
-			_, err := f.app.MessageSteer(t.Context(), protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: low})
-			return err
-		},
-	} {
-		t.Run(how, func(t *testing.T) {
-			f := newVMCaptainFixture(t, 1)
-			ctx := t.Context()
-			if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
-				t.Fatal(err)
-			}
-			// As if it was promoted on its VM, so the hub hasn't heard of its kind.
-			f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
-			if err := choose(f); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-				t.Fatal(err)
-			}
-			p := crewParams("Painter")
-			p.PermissionMode = full
-			_, err := f.agent.CaptainCrewStart(ctx, p)
-			wantRefusal(t, "more rights than the user gave", err, protocol.ErrCodeForbidden)
-		})
+// Until the user chooses through the hub what a Captain may do, its crew get the
+// hub's default. Neither its VM nor a message changes that: the app sends along
+// what the VM says that the Captain has.
+func TestOnlyTheUserGivesACaptainRights(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	full := protocol.PermissionFullAccess
+	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
 	}
+	// As if it was promoted on its VM, or is from before the hub kept a record.
+	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.RememberThread(protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindThread}, f.kirk.HostID)
+	p := crewParams("Painter")
+	p.PermissionMode = full
+	refused := func(when string) {
+		t.Helper()
+		_, err := f.agent.CaptainCrewStart(ctx, p)
+		wantRefusal(t, when, err, protocol.ErrCodeForbidden, "no access of its own on record", "supervised", "home screen")
+	}
+	refused("on the VM's word")
+	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
+		t.Fatal(err)
+	}
+	refused("after a message")
+	if _, err := f.app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: full}); err != nil {
+		t.Fatal(err)
+	}
+	refused("after a steering message")
+	if mate := f.start(t, crewParams("Mate")); mate.PermissionMode != protocol.PermissionSupervised {
+		t.Errorf("crew without a mode of their own may do %s", mate.PermissionMode)
+	}
+	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	p.ShareWith = f.crewID(t, "Mate")
+	if painter := f.start(t, p); painter.PermissionMode != full {
+		t.Errorf("after the user's choice crew may do %s", painter.PermissionMode)
+	}
+}
+
+func (f *vmCaptainFixture) crewID(t *testing.T, title string) string {
+	t.Helper()
+	links, err := f.hub.Store().AllCrewLinks(t.Context())
+	i := slices.IndexFunc(links, func(l store.CrewLink) bool { return l.Title == title })
+	if err != nil || i < 0 {
+		t.Fatalf("no crew %s in %+v, %v", title, links, err)
+	}
+	return links[i].ThreadID
 }
 
 // A new Captain has the rights that the user asked for, whatever its VM answers.
@@ -545,7 +561,7 @@ func TestVMCantRaiseANewCaptain(t *testing.T) {
 	// The VM can also ask the hub for something before it answers.
 	hub := f.hub.Store()
 	if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER early BEFORE INSERT ON remote_captains WHEN NEW.permission_mode = 'supervised' BEGIN
-		INSERT OR IGNORE INTO remote_captains (captain_id, host_id, permission_mode, card_json) VALUES (NEW.captain_id, NEW.host_id, 'full_access', NEW.card_json); END`}}); err != nil {
+		INSERT OR IGNORE INTO remote_captains (captain_id, host_id, permission_mode, card_json) VALUES (NEW.captain_id, NEW.host_id, '', NEW.card_json); END`}}); err != nil {
 		t.Fatal(err)
 	}
 	sulu, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: f.kirk.HostID, ProjectID: f.kirk.ProjectID, Title: "Sulu", WorktreeMode: "checkout",
@@ -555,6 +571,19 @@ func TestVMCantRaiseANewCaptain(t *testing.T) {
 	}
 	if known, err := hub.RemoteCaptain(ctx, sulu.ID); err != nil || known.PermissionMode != protocol.PermissionSupervised {
 		t.Errorf("after an early claim the hub has %q, %v", known.PermissionMode, err)
+	}
+
+	// Or answer that it made something else.
+	if _, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER lie AFTER INSERT ON threads WHEN NEW.title = 'Scotty' BEGIN UPDATE threads SET kind = 'thread' WHERE id = NEW.id; END`}}); err != nil {
+		t.Fatal(err)
+	}
+	scotty, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: f.kirk.HostID, ProjectID: f.kirk.ProjectID, Title: "Scotty", WorktreeMode: "checkout",
+		ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known, err := hub.RemoteCaptain(ctx, scotty.ID); err != nil || scotty.Kind != protocol.ThreadKindThread || known.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("for a Captain that the VM calls a %q the hub has %q, %v", scotty.Kind, known.PermissionMode, err)
 	}
 }
 

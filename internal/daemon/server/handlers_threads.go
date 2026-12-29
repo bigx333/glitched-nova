@@ -1356,7 +1356,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			remote.HostID = targetHost
 			s.rememberRemoteThreadInfo(remote, targetHost)
-			if err := s.keepCaptainMode(ctx, remote, targetHost, p.PermissionMode); err != nil {
+			if err := s.keepCaptainMode(ctx, protocol.Thread{ID: remote.ID, Kind: p.Kind, Title: remote.Title}, targetHost, p.PermissionMode); err != nil {
 				return nil, err
 			}
 			if len(firstMessage) > 0 {
@@ -2361,7 +2361,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.sendKeepingMode(ctx, hostID, protocol.MethodMessageSend, p)
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2392,7 +2392,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.sendKeepingMode(ctx, hostID, protocol.MethodMessageSteer, p)
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2931,8 +2931,8 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				remote.Kind = protocol.ThreadKindCaptain
 			}
 			s.rememberRemoteThreadInfo(remote, targetHost)
-			// Not the mode that its machine answers, or has claimed meanwhile.
-			if err := s.keepCaptainMode(ctx, remote, targetHost, p.PermissionMode); err != nil {
+			// What was asked for, whatever its machine answers.
+			if err := s.keepCaptainMode(ctx, protocol.Thread{ID: remote.ID, Kind: protocol.ThreadKindCaptain, Title: remote.Title}, targetHost, p.PermissionMode); err != nil {
 				return nil, err
 			}
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {

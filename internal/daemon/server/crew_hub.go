@@ -286,10 +286,12 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 	if call.Captain == nil || call.Captain.Thread.ID != call.ThreadID || call.Captain.Thread.Kind != protocol.ThreadKindCaptain || call.Captain.Thread.Archived {
 		return "", held
 	}
+	// What its machine says that it may do is never recorded. Until the user has
+	// chosen through the hub, it has the hub's default.
 	if isNew || call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
-		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: card.Thread.PermissionMode, CaptainCard: card}); err != nil {
+		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, CaptainCard: card}); err != nil {
 			return "", err
 		}
 	}
@@ -339,6 +341,10 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		p.CaptainID, p.ParentThreadID = captainID, call.ThreadID
 		if call.Project == nil {
 			p.ProjectID = ""
+		}
+		most := s.effectivePermissionMode(ctx, captain)
+		if _, err := enforceServerPermissionCeiling(most, p.PermissionMode); err != nil && isUnsetMode(captain.PermissionMode) && !isUnsetMode(p.PermissionMode) {
+			return nil, forbidden("The hub has no access of its own on record for this Captain, so its crew get at most the hub's default, %q. The user can change that default with the access picker on Nova's home screen.", most)
 		}
 		return s.startCrew(ctx, p, captain, ceiling, call.Project)
 	case protocol.MethodCaptainCrewList:
@@ -443,8 +449,8 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 	return c.Thread, nil
 }
 
-// keepCaptainMode stores the mode that the hub was given for a thread on another
-// machine, if that is a Captain on a sandbox.
+// keepCaptainMode stores the mode that was chosen through the hub for a thread on
+// another machine, if that is a Captain on a sandbox.
 func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID string, mode protocol.PermissionMode) error {
 	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain && s.managesSandbox(ctx, hostID) {
 		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode, CaptainCard: store.CaptainCard{Thread: th}}); err != nil {
@@ -452,24 +458,6 @@ func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID
 		}
 	}
 	return s.store.SetRemoteCaptainMode(ctx, th.ID, mode)
-}
-
-// sendKeepingMode sends a message to a thread on another machine. A mode that the
-// user gives with it is the thread's from then on.
-func (s *Server) sendKeepingMode(ctx context.Context, hostID, method string, p protocol.MessageSendParams) (any, error) {
-	keep := !isUnsetMode(p.PermissionMode) && rpcScopeFromContext(ctx) != protocol.ScopeAgent
-	th := protocol.Thread{ID: p.ThreadID}
-	if _, err := s.store.RemoteCaptain(ctx, p.ThreadID); keep && err != nil && s.managesSandbox(ctx, hostID) {
-		// It may be a Captain that the hub doesn't know yet.
-		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &th); err != nil {
-			return nil, err
-		}
-	}
-	res, err := s.proxyRemoteSend(ctx, hostID, method, p)
-	if err == nil && keep {
-		err = s.keepCaptainMode(ctx, th, hostID, p.PermissionMode)
-	}
-	return res, err
 }
 
 // forgetCaptain lets go of the crew of a Captain on a sandbox that is no more.
