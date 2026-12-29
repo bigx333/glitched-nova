@@ -9,7 +9,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-func textEvent(message, text string) protocol.DeltaEvent {
+func textPiece(message, text string) protocol.DeltaEvent {
 	return protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, ThreadID: "t", Text: &protocol.TextDelta{MessageID: message, Delta: text}}
 }
 
@@ -40,7 +40,7 @@ func TestTextThatComesInTwoWaysIsShownOnce(t *testing.T) {
 	for i := range 2000 {
 		piece := fmt.Sprintf("%d ", i)
 		want[i%2].WriteString(piece)
-		origin.PublishDelta(textEvent(fmt.Sprint(i%2), piece))
+		origin.PublishDelta(textPiece(fmt.Sprint(i%2), piece))
 		if i%20 == 0 {
 			time.Sleep(time.Millisecond) // let some of it be merged and sent
 		}
