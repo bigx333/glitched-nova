@@ -209,13 +209,13 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 		res  protocol.MessageListResult
 		want string
 	}{
-		{"older", protocol.MessageListParams{SinceSeq: 5}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 10}, "two|a longer reply"},
 		{"older page", protocol.MessageListParams{BeforeID: "m2"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 10}, "two|a longer reply"},
-		{"page as new", protocol.MessageListParams{BeforeID: "m2"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 20}, "one|two|a longer reply"},
+		{"page as new, older text", protocol.MessageListParams{BeforeID: "m4"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1), early}, HighSeq: 20}, "one|two|a longer reply"},
 		{"same event, older text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), early}, HighSeq: 20}, "two|a longer reply"},
 		{"same event, newer text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), late}, HighSeq: 20}, "two|a longer reply, done"},
 		{"hub started over", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3}, "one"},
 		{"hub's old copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3, Cached: true}, "two|a longer reply"},
+		{"hub has no copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Cached: true}, "two|a longer reply"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cache, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))

@@ -462,6 +462,10 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		return err
 	}
 
+	if res.Cached && res.HighSeq == 0 && len(res.Messages) == 0 {
+		return nil // the hub has no copy, which says nothing about the chat
+	}
+
 	// Two reads can end in the wrong order, and the older one must not win. A
 	// hub that started over is not older: it has less than it was asked from.
 	startedOver := !res.Cached && p.SinceSeq > res.HighSeq
@@ -575,8 +579,9 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 				ON CONFLICT(hub_key, thread_id, id) DO UPDATE SET
 					created_at = excluded.created_at,
 					updated_at = excluded.updated_at,
-					payload_json = excluded.payload_json`,
-			Args: []any{key, threadID, m.ID, createdAt, clientMessageUpdatedAt(m), string(payload)},
+					payload_json = excluded.payload_json
+				WHERE ? = '' OR excluded.updated_at >= client_messages.updated_at`,
+			Args: []any{key, threadID, m.ID, createdAt, clientMessageUpdatedAt(m), string(payload), p.BeforeID},
 		})
 	}
 
@@ -591,7 +596,9 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		Args: []any{key, threadID, key, threadID, maxClientCachedMessages},
 	})
 
-	if p.BeforeID == "" || len(res.TurnItems) > 0 {
+	// Every page has all turn items. Only the latest page, whose age is known,
+	// may replace them.
+	if p.BeforeID == "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`,
 			Args: []any{key, threadID},
