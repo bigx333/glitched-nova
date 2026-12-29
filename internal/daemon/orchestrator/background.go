@@ -55,9 +55,9 @@ func (e *Engine) workLeftLocked(as *activeSession) time.Duration {
 func (e *Engine) backgroundWorkChanged(as *activeSession, work []provider.BackgroundWork) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	as.wakeDue = as.wakeDue || slices.ContainsFunc(as.work, func(w provider.BackgroundWork) bool {
-		return as.mayHold(w) && !slices.Contains(work, w)
-	})
+	if slices.ContainsFunc(as.work, func(w provider.BackgroundWork) bool { return as.mayHold(w) && !slices.Contains(work, w) }) {
+		as.wakeBy = time.Now().Add(e.followUpWindow)
+	}
 	as.work = work
 	if as.waiting != nil {
 		e.timeWaitLocked(as, as.waiting)
@@ -74,7 +74,7 @@ func (e *Engine) holdRun(as *activeSession, w *waitingRun) {
 		return
 	case as.activeRunID != "":
 		as.mu.Unlock()
-		e.endWait(as, w, protocol.RunStatusCompleted, "", true)
+		e.endWait(as, w, protocol.RunStatusCompleted, "", false)
 		return
 	}
 	dequeued := w.dequeued
@@ -100,7 +100,7 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 	w.timed++
 	timed, wait := w.timed, e.workLeftLocked(as)
 	if wait <= 0 {
-		wait = e.followUpWindow
+		wait = time.Until(as.wakeBy)
 	}
 	w.timer = time.AfterFunc(wait, func() {
 		as.mu.Lock()
@@ -115,7 +115,7 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 		}
 		as.waiting = nil
 		as.mu.Unlock()
-		e.endWait(as, w, protocol.RunStatusCompleted, "", false)
+		e.endWait(as, w, protocol.RunStatusCompleted, "", true)
 	})
 }
 
@@ -150,7 +150,7 @@ func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) 
 	fu.wait = w
 	fu.finish = func(drain bool) { // It ended without output.
 		as.mu.Lock()
-		more := as.wakeDue || e.workLeftLocked(as) > 0
+		more := time.Now().Before(as.wakeBy) || e.workLeftLocked(as) > 0
 		if dequeued := fu.dequeued; dequeued != nil {
 			w.dequeued = func() { close(dequeued) }
 		}
@@ -159,7 +159,7 @@ func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) 
 			e.holdRun(as, w)
 			return
 		}
-		e.endWait(as, w, protocol.RunStatusCompleted, "", !drain)
+		e.endWait(as, w, protocol.RunStatusCompleted, "", drain)
 	}
 }
 
@@ -176,7 +176,7 @@ func (e *Engine) carryWait(as *activeSession) {
 	}
 	as.mu.Unlock()
 	if w != nil {
-		e.endWait(as, w, protocol.RunStatusCompleted, "", true)
+		e.endWait(as, w, protocol.RunStatusCompleted, "", false)
 	}
 }
 
@@ -195,8 +195,10 @@ func (e *Engine) stopWait(as *activeSession) {
 	}
 }
 
-// endWait ends a held run. A carried one is not reported to the Captain.
-func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, carried bool) {
+// endWait ends a held run and, with drain, sends what is queued. If another run
+// has the thread by now, that one reports for both. It is told so before the
+// look at the thread: should they meet, the Captain gets two reports, not none.
+func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, drain bool) {
 	if e.closed.Load() { // The next start aborts the run.
 		if w.dequeued != nil {
 			w.dequeued()
@@ -204,8 +206,14 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 		return
 	}
 	ctx, now := context.Background(), e.nowFn()
-	if th, err := e.store.GetThread(ctx, as.threadID); err == nil && status == protocol.RunStatusCompleted && th.ActiveRunID != "" && th.ActiveRunID != w.runID {
-		carried = true // A message has been accepted since.
+	if status == protocol.RunStatusCompleted {
+		before := e.carriedBy(as.threadID)
+		e.carryRun(as.threadID, w.runID)
+		if th, err := e.store.GetThread(ctx, as.threadID); err == nil && th.ActiveRunID != "" && th.ActiveRunID != w.runID {
+			drain = false
+		} else {
+			e.carriedRuns.Store(as.threadID, before)
+		}
 	}
 	e.syncKeepAwake()
 	_ = e.store.UpdateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
@@ -229,10 +237,6 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 		e.hub.PublishDelta(end)
 	})
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID})
-	if carried {
-		e.carryRun(as.threadID, w.runID)
-	}
-	drain := !carried && status != protocol.RunStatusInterrupted
 	e.finishSettledRun(ctx, as, w.thread, w.runID, status, errMsg, len(pending) > 0, drain, w.stopEpoch, w.managedSubagent, w.dequeued)
 }
 

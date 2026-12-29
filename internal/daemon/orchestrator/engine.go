@@ -313,7 +313,6 @@ type activeSession struct {
 	unconfirmedAnswers string
 	activeRunID      string
 	activeMessageID  string
-	sentTurnID         string // the last turn that Nova sent, not one the agent began
 	activeTurnID     string
 	isolatedWorktree bool
 	managedSubagent  bool
@@ -373,11 +372,11 @@ type activeSession struct {
 	// turnEnded is set once a run of this session has ended, see
 	// armProviderTurnLocked.
 	turnEnded bool
-	// work runs in the background, wakeDue tells that some of it ended and the
-	// agent may not know yet, and waiting is the run held for it, see
+	// work runs in the background. If some of it ended and the agent may not
+	// know yet, it goes on by wakeBy. waiting is the run held for it, see
 	// background.go. Work from before stoppedAt holds no run.
 	work      []provider.BackgroundWork
-	wakeDue   bool
+	wakeBy    time.Time
 	waiting   *waitingRun
 	stoppedAt time.Time
 	// idleSince is when its last run ended, and toolsSince when its first
@@ -3055,7 +3054,7 @@ func (e *Engine) dispatchTurnToSession(
 		as.unconfirmedAnswers = p.RunID
 	}
 	as.activeMessageID = assistantMsgID
-	as.activeTurnID, as.sentTurnID = turnID, turnID
+	as.activeTurnID = turnID
 	as.runStopEpoch = e.noteTurnBegins(thread.ID)
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
@@ -3886,7 +3885,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	held := takeWaitLocked(as)
 	as.mu.Unlock()
 	if held != nil {
-		e.endWait(as, held, protocol.RunStatusFailed, "the agent's process ended while its background work was running", false)
+		e.endWait(as, held, protocol.RunStatusFailed, "the agent's process ended while its background work was running", true)
 	}
 	// A session that exits between turns emits no turn end, so a run still
 	// waiting for a follow-up ends here. Unanswered steers are re-sent below.
@@ -4202,7 +4201,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if runID == "" && as.followUp == nil && as.turnEnded && !as.closed {
 			e.armProviderTurnLocked(as, now)
 		}
-		as.wakeDue = false // This turn tells it.
+		as.wakeBy = time.Time{} // This turn tells it.
 		as.mu.Unlock()
 		if runID != "" && !isolated {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
@@ -4383,7 +4382,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.toolsSince = cmp.Or(ev.Timestamp, now)
 		}
 		if tc.Phase == protocol.TurnPhaseDone {
-			as.wakeDue = false // It is told along with the tool's result.
+			as.wakeBy = time.Time{} // It is told along with the tool's result.
 		}
 		as.mu.Unlock()
 		if tc.Phase == protocol.TurnPhaseDone || tc.Phase == protocol.TurnPhaseFailed {
@@ -4643,12 +4642,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TurnCompleted == nil {
 			return
 		}
-		as.mu.Lock()
-		others := ev.TurnCompleted.TurnID == "" && ev.TurnCompleted.Outcome == "settled" && as.activeTurnID != "" && as.activeTurnID == as.sentTurnID
-		as.mu.Unlock()
-		if others {
-			return // Of a turn the agent began by itself just before ours is sent.
-		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
 		if said := ev.TurnCompleted.Error; ev.TurnCompleted.Outcome == "error" &&
@@ -4734,7 +4727,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		as.settling = true
 		as.mu.Unlock()
 		if fu.wait != nil && outcome == "error" {
-			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, false) }
+			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, true) }
 		}
 		// An interrupted follow-up turn was stopped for input that starts a
 		// turn of its own: draining the queue would steer into that turn.
@@ -4809,10 +4802,13 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 	// Work in the background holds it open too, see background.go.
 	var held *waitingRun
-	if drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (as.wakeDue || e.workLeftLocked(as) > 0) {
+	if drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (!as.wakeBy.IsZero() || e.workLeftLocked(as) > 0) {
 		held = &waitingRun{runID: runID, stopEpoch: runStopEpoch, managedSubagent: managedSubagent, since: time.Now()}
 	}
-	as.wakeDue = false
+	as.wakeBy = time.Time{}
+	if held != nil {
+		as.wakeBy = held.since.Add(e.followUpWindow)
+	}
 	clearPendingSteerLocked(as)
 	runUsage := addTokenUsage(as.reopenBaseUsage, usage)
 	as.reopenBaseUsage = nil

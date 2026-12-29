@@ -19,16 +19,11 @@ func TestSandboxStaysUpUntilTheCrewReports(t *testing.T) {
 	for _, together := range []bool{true, false} {
 		t.Run(map[bool]string{true: "on the Captain's sandbox", false: "on another sandbox"}[together], func(t *testing.T) {
 			ctx := t.Context()
-			crew := newCrewFixture(t, 1)
-			captains, crews := provider.NewMockAdapter(), provider.NewMockAdapter()
-			crew.vms = []*server.Server{startTestServer(t, captains)}
+			captains, crews, vms := provider.NewMockAdapter(), provider.NewMockAdapter(), 2
 			if together {
-				crews = captains
-			} else {
-				crew.vms = append(crew.vms, startTestServer(t, crews))
+				crews, vms = captains, 1
 			}
-			crew.adapter.targetServers = append([]*server.Server(nil), crew.vms...)
-			f := putCaptainOnVM(t, crew)
+			f := putCaptainOnVM(t, newCrewFixture(t, vms, captains, crews))
 			captainTurn := func(text string) bool {
 				for _, s := range captains.Sessions() {
 					for _, turn := range s.SentTurns() {

@@ -385,31 +385,6 @@ func TestMessageMeetsTheTurnAfterBackgroundWork(t *testing.T) {
 	}
 }
 
-// The end of a turn that Claude began by itself can come when the next one is
-// about to be sent. It doesn't end that one.
-func TestEndOfAnotherTurn(t *testing.T) {
-	ctx, mock := context.Background(), provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
-	eng, err := NewEngine(Config{Store: openTestStore(t), Registry: provider.NewRegistry(mock)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eng.StartEffectWorkers(ctx)
-	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
-	th, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Hello"}); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil(t, 10*time.Second, func() bool { return eng.ActiveRunCount() == 1 }, "no turn")
-	as := eng.session(th.ID)
-	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: "settled"}})
-	if eng.ActiveRunCount() != 1 {
-		t.Error("the end of another turn ended the run")
-	}
-}
-
 // A steer that the turn left unanswered doesn't end the wait for the work.
 func TestUnansweredSteerWhileBackgroundWorkRuns(t *testing.T) {
 	c := newBackgroundCrew(t, func(e *Engine) { e.followUpWindow = 300 * time.Millisecond })
@@ -435,11 +410,11 @@ func TestWorkLeftByAStopWakesNobody(t *testing.T) {
 	now := time.Now()
 	as := &activeSession{stoppedAt: now, work: []provider.BackgroundWork{{Name: "old", Started: now.Add(-time.Minute)}, {Name: "server", Started: now.Add(time.Minute), Endless: true}}}
 	e := &Engine{}
-	if e.backgroundWorkChanged(as, nil); as.wakeDue {
+	if e.backgroundWorkChanged(as, nil); !as.wakeBy.IsZero() {
 		t.Error("the end of old work is awaited")
 	}
 	as.work = []provider.BackgroundWork{{Name: "new", Started: now.Add(time.Minute)}}
-	if e.backgroundWorkChanged(as, nil); !as.wakeDue {
+	if e.backgroundWorkChanged(as, nil); as.wakeBy.IsZero() {
 		t.Error("the end of new work isn't awaited")
 	}
 }
