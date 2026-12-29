@@ -164,6 +164,13 @@ func TestLateCopyOfTextKeepsHowTheTurnEnded(t *testing.T) {
 	status("aborted")
 	text("done", 4, true)
 	status("aborted")
-	text(" and more", 8, false)
+	// The message goes on, with its pieces out of order.
+	text(" more", 12, false)
+	text(" and", 8, false)
 	status("streaming")
+	text("", 17, true)
+	status("complete")
+	if got := s.ActiveMessages["t"][0].Text; got != "All done and more" {
+		t.Fatalf("text %q", got)
+	}
 }
