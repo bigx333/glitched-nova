@@ -649,6 +649,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		}
 		th, ok := byID[l.ThreadID]
 		if !s.isRemoteHost(l.HostID) {
+			var err error
 			th, err = s.store.GetThread(ctx, l.ThreadID)
 			ok = err == nil
 		}
