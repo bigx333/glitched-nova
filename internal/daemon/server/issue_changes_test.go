@@ -176,7 +176,7 @@ func TestIssueChangesSurviveARestartOfTheVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	vm, err := server.New(server.Config{
-		DataDir: info.DataDir, ListenAddr: "127.0.0.1:0", Version: "0.1.0-test", SandboxGitHub: captaintest.InSandbox(t),
+		DataDir: info.DataDir, ListenAddr: strings.TrimPrefix(f.vms[0].URL(), "http://"), Version: "0.1.0-test", SandboxGitHub: captaintest.InSandbox(t),
 		Registry: provider.NewRegistry(provider.NewMockAdapter()),
 	})
 	if err != nil {
@@ -189,12 +189,6 @@ func TestIssueChangesSurviveARestartOfTheVM(t *testing.T) {
 	f.vms[0], f.agent = vm, newAgentClient(t, vm, f.kirk.ID)
 	title := "Leak in the tank"
 	must[*protocol.Issue](t, "update")(f.agent.IssueUpdate(ctx, protocol.IssueUpdateParams{ID: made.ID, Title: &title}))
-	id := strings.TrimPrefix(f.kirk.HostID, "sbx_boat_")
-	f.adapter.mu.Lock()
-	inst := f.adapter.sandboxes[id]
-	inst.HTTPURL, inst.WSURL = vm.URL(), vm.WSURL()
-	f.adapter.sandboxes[id], f.adapter.sandboxTargets[id] = inst, vm
-	f.adapter.mu.Unlock()
 
 	f.startHub(t)
 	f.allSent(t)

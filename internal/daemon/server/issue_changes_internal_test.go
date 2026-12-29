@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +37,7 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 
 	var mu sync.Mutex
 	var got []hubIssueCall
+	lost := true
 	hub.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, _ string) {
 		var call hubIssueCall
 		if r.URL.Path != hubIssueChangePath || json.NewDecoder(r.Body).Decode(&call) != nil {
@@ -46,9 +46,9 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 		}
 		mu.Lock()
 		got = append(got, call)
-		first := len(got) == 1
+		abort := lost
 		mu.Unlock()
-		if first {
+		if abort {
 			panic(http.ErrAbortHandler)
 		}
 		_, _ = w.Write([]byte(`{"result":{"id":"done"}}`))
@@ -75,21 +75,23 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 	if err != nil || !ok || iss.Title != "Leak" || !strings.Contains(iss.Notice, "Saved on this VM") {
 		t.Fatalf("without an answer the agent gets %+v, %v", res, err)
 	}
+	mu.Lock()
+	lost = false
+	mu.Unlock()
 	res, err = s.changeOnHub(ctx, hubIssueCall{Method: protocol.MethodIssueUpdate, Params: json.RawMessage(`{"id":"x"}`)})
 	if raw, _ := res.(json.RawMessage); err != nil || string(raw) != `{"id":"done"}` {
 		t.Errorf("the next change gets %+v, %v", res, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	var methods []string
-	for _, c := range got {
-		methods = append(methods, c.Method)
+	last := len(got) - 1
+	if last < 2 || got[last].Method != protocol.MethodIssueUpdate {
+		t.Fatalf("the hub got %+v", got)
 	}
-	if want := []string{protocol.MethodIssueCreate, protocol.MethodIssueCreate, protocol.MethodIssueUpdate}; !slices.Equal(methods, want) {
-		t.Fatalf("the hub got %q, want %q", methods, want)
-	}
-	if got[0].ChangeID != got[1].ChangeID || iss.ID != "iss_"+got[0].ChangeID {
-		t.Errorf("the tries have the IDs %q and %q, the issue %q", got[0].ChangeID, got[1].ChangeID, iss.ID)
+	for _, c := range got[:last] {
+		if c.Method != protocol.MethodIssueCreate || iss.ID != "iss_"+c.ChangeID {
+			t.Errorf("a try for the issue %s was %+v", iss.ID, c)
+		}
 	}
 	if c, err := st.NextIssueChange(t.Context()); err != nil || c != nil {
 		t.Errorf("the VM still keeps %+v, %v", c, err)
