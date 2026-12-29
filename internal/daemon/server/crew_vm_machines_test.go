@@ -118,8 +118,10 @@ func TestCaptainOnAVMUsesConnectedMachines(t *testing.T) {
 				return err == nil && slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Text == "Use more red" })
 			}, "the crew never got the message")
 			crewAgent := newAgentClient(t, c.srv, crew.ID)
-			if _, err := crewAgent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, Summary: c.title + " needs paint", State: "needs_you"}); err != nil {
+			if res, err := crewAgent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, Summary: c.title + " needs paint", State: "needs_you"}); err != nil {
 				t.Fatal(err)
+			} else if !strings.HasPrefix(res.Item.Title, "On its way") {
+				t.Errorf("the report doesn't wait for the Captain's VM: %+v", res.Item)
 			}
 			f.waitKirkTold(t, c.title+" needs paint")
 
@@ -138,6 +140,9 @@ func TestCaptainOnAVMUsesConnectedMachines(t *testing.T) {
 			beside := f.start(t, p)
 			if th, err := c.srv.Store().GetThread(ctx, beside.ID); err != nil || th.WorktreePath != row.WorktreePath {
 				t.Errorf("the thread that shares the folder is %+v, %v", th, err)
+			}
+			if _, err := f.app.CaptainCrewMove(ctx, protocol.CaptainCrewMoveParams{ThreadID: beside.ID, FromCaptainID: f.kirk.ID, ToCaptainID: f.captain.ID}); err != nil {
+				t.Errorf("move to a Captain on the hub: %v", err)
 			}
 			p = crewParams("Careless " + c.title)
 			p.HostID, p.WorktreeMode = c.machine, "checkout"
@@ -166,8 +171,16 @@ func TestCaptainOnAVMUsesConnectedMachines(t *testing.T) {
 	p.HostID = f.kirk.HostID
 	_, err = f.agent.CaptainCrewStart(ctx, p)
 	wantRefusal(t, "the Captain's own VM", err, protocol.ErrCodeForbidden, "own VM")
+	p = crewParams("Left behind")
+	p.HostID = workshop.ID
+	left := f.start(t, p)
 	if err := machine.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	_, err = f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: left.ID, Text: "Still there?"})
+	wantRefusal(t, "a message to a machine that is away", err, protocol.ErrCodeUnavailable, "workshop can't be reached")
+	if err != nil && strings.Contains(err.Error(), strings.TrimPrefix(machine.URL(), "http://")) {
+		t.Errorf("the VM learns the address: %v", err)
 	}
 	eventually(t, 20*time.Second, func() bool {
 		h, err := f.app.HostGet(ctx, protocol.HostGetParams{ID: workshop.ID})

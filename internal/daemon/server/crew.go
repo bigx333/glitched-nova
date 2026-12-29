@@ -740,10 +740,10 @@ func (s *Server) otherCrewOn(ctx context.Context, hostID, threadID string, archi
 
 // createCrewElsewhere creates the thread of a crew launch on another machine
 // that is ready for it.
-func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) (protocol.Thread, error) {
+func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) (_ protocol.Thread, err error) {
 	c, t := *p.Crew, *p.Thread
 	hostID := t.HostID
-	var err error
+	defer func() { err = s.withoutAddress(context.WithoutCancel(ctx), hostID, err) }()
 	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
 		return protocol.Thread{}, err
 	}

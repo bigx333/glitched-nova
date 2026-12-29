@@ -542,7 +542,8 @@ func (s *Server) resolveTargetHost(ctx context.Context, ref string) (*protocol.H
 }
 
 // findHost finds a machine by ID or unique name. With forCrew, a thread on a
-// VM looks among the hub's machines, where 'local' is the hub itself.
+// VM looks among the hub's machines, where 'local' is the hub itself, and the
+// hub decides whether the machine can be reached.
 func (s *Server) findHost(ctx context.Context, ref string, forCrew bool) (*protocol.Host, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -605,7 +606,7 @@ func (s *Server) findHost(ctx context.Context, ref string, forCrew bool) (*proto
 	if !matched.Enabled && !matched.IsLocal {
 		return nil, fmt.Errorf("host %q (%s) is disabled", matched.Name, matched.ID)
 	}
-	if !isHostReachable(*matched) {
+	if !forCrew && !isHostReachable(*matched) {
 		return nil, fmt.Errorf("host %q (%s) is not reachable (status: %s)", matched.Name, matched.ID, matched.Status)
 	}
 	return matched, nil

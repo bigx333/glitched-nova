@@ -390,7 +390,8 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		return s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
+		res, err := s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
+		return res, s.withoutAddress(ctx, s.resolveThreadHost(ctx, threadID), err)
 	}
 
 	switch call.Method {

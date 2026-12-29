@@ -2249,6 +2249,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if strings.TrimSpace(p.ThreadID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 		}
+		// Before its route: crew on the hub may have their Captain on a VM.
+		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
+			return res, err
+		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
 				awake, err := s.wakeCrewVM(ctx, hostID)
@@ -2258,9 +2262,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				defer awake()
 			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
-		}
-		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
-			return res, err
 		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
 			TargetThreadID: p.ThreadID,

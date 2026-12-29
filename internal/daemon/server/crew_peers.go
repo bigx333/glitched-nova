@@ -221,6 +221,25 @@ func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params
 	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
 }
 
+// withoutAddress is err for an agent on a VM. A failed connection says how the
+// hub reaches the machine, which only the hub's log may show.
+func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) error {
+	var answer *protocol.RPCError
+	if err == nil || errors.As(err, &answer) || !s.isRemoteHost(hostID) {
+		return err
+	}
+	code := mapRPCError(err).Code
+	if code != protocol.ErrCodeInternal && code != protocol.ErrCodeTimeout && code != protocol.ErrCodeCanceled {
+		return err
+	}
+	log.Printf("crew on %s: %v", hostID, err)
+	text := s.machineName(ctx, hostID) + " can't be reached from the hub."
+	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
+		text += " " + protocol.MayHaveArrived
+	}
+	return protocol.NewRPCError(protocol.ErrCodeUnavailable, text, true)
+}
+
 func (s *Server) crewCaptain(ctx context.Context, captain protocol.Thread, parentID string) store.CrewCaptain {
 	c := store.CrewCaptain{CaptainID: captain.ID, ParentThreadID: parentID, Title: captain.Title}
 	if there, err := s.store.RemoteCaptain(ctx, captain.ID); err == nil {
@@ -286,7 +305,7 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
 	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := s.proxyTypedRPC(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
+	if err := s.callCrewHost(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
 		return err
 	}
 	link.Leaving = false
