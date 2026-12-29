@@ -285,13 +285,17 @@ func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
 			t.Errorf("after the page to %d: %d messages, more: %v, want %d from %d, more: %v", step.res.HighSeq, len(got.Messages), got.HasMore, step.n, step.first, step.moreAfter)
 		}
 	}
-	// Messages of one time can be on both sides of where a page begins.
+	// Messages of one millisecond can be on both sides of where a page begins,
+	// and one after it can be gone.
 	twins := page(8, 14, true)
 	twins.Messages[1].CreatedAt = twins.Messages[0].CreatedAt
+	gone := twins.Messages[1]
+	gone.ID, gone.CreatedAt = "gone", gone.CreatedAt.Add(time.Microsecond)
+	twins.Messages = append(twins.Messages, gone)
 	if err := cache.SaveThreadHistory(ctx, "hub-a", p, twins); err != nil {
 		t.Fatal(err)
 	}
-	twins.Messages = twins.Messages[1:]
+	twins.Messages = twins.Messages[1:6]
 	if err := cache.SaveThreadHistory(ctx, "hub-a", p, twins); err != nil {
 		t.Fatal(err)
 	}

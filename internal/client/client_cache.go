@@ -583,12 +583,26 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 			Args: []any{key, threadID},
 		})
 	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
-		// Another message of the same time may come before the page.
 		oldest := oldestClientMessageTime(res.Messages)
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at > ?`,
 			Args: []any{key, threadID, oldest.UTC().UnixMilli()},
 		})
+		// A message of the same millisecond may come before the page.
+		same, err := db.Query(ctx, `SELECT id, payload_json FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at = ?`,
+			key, threadID, oldest.UTC().UnixMilli())
+		if err != nil {
+			return err
+		}
+		for _, row := range same.Values {
+			var m protocol.Message
+			if json.Unmarshal([]byte(clientCacheString(row[1])), &m) != nil || m.CreatedAt.After(oldest) {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`,
+					Args: []any{key, threadID, clientCacheString(row[0])},
+				})
+			}
+		}
 	}
 
 	for _, m := range res.Messages {
