@@ -16,18 +16,19 @@ import (
 // a client that missed events only sees the thread. Either way the user hears
 // of each end once.
 func TestRunEndIsToldOfOnce(t *testing.T) {
+	const early, late, never = 0, 1, 2 // The event comes before or after the app asks, or never.
 	for _, tc := range []struct {
-		name      string
-		status    protocol.RunStatus
-		published time.Duration // When the event comes, after the thread is seen idle. Negative: never.
-		grace     time.Duration
-		want      []string
+		name    string
+		message string // How the run left its last message.
+		status  protocol.RunStatus
+		event   int
+		want    []string
 	}{
-		{"the event comes after the thread is idle", protocol.RunStatusCompleted, 0, 300 * time.Millisecond, []string{"Turn completed"}},
-		{"the event never comes", protocol.RunStatusCompleted, -1, time.Millisecond, []string{"Turn completed"}},
-		{"the event comes after all", protocol.RunStatusCompleted, 300 * time.Millisecond, time.Millisecond, []string{"Turn completed"}},
-		{"a failed run, no event", protocol.RunStatusFailed, -1, time.Millisecond, []string{"Run failed"}},
-		{"a stopped run, no event", protocol.RunStatusInterrupted, -1, time.Millisecond, nil},
+		{"the event comes after the thread is idle", "complete", protocol.RunStatusCompleted, early, []string{"Turn completed"}},
+		{"the event never comes", "complete", protocol.RunStatusCompleted, never, []string{"Turn completed"}},
+		{"the event comes after all", "complete", protocol.RunStatusCompleted, late, []string{"Turn completed"}},
+		{"a failed run, no event", "error", protocol.RunStatusFailed, never, []string{"Run failed"}},
+		{"a stopped run, no event", "aborted", protocol.RunStatusInterrupted, never, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,16 +43,19 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 					return protocol.ThreadListResult{Threads: []protocol.Thread{th}}, nil
 				case protocol.MethodSettingsGet:
 					return protocol.AppPreferences{SystemNotifications: true}, nil
-				case protocol.MethodUsageThread:
-					return protocol.UsageThreadResult{ThreadID: "th", Runs: []protocol.Run{
-						{ID: "r1", Status: protocol.RunStatusCompleted, CompletedAt: &before},
-						{ID: "r2", Status: tc.status, CompletedAt: &ended},
+				case protocol.MethodMessageList:
+					return protocol.MessageListResult{Messages: []protocol.Message{
+						{ID: "m1", ThreadID: "th", RunID: "r1", Role: protocol.RoleAssistant, Status: "complete", UpdatedAt: before},
+						{ID: "m2", ThreadID: "th", RunID: "r2", Role: protocol.RoleAssistant, Status: tc.message, UpdatedAt: ended},
 					}}, nil
 				}
 				return nil, nil
 			})
 			b, st, ui := hub.dial(t)
-			b.runEndGrace = tc.grace
+			b.runEndGrace = time.Millisecond
+			if tc.event == early {
+				b.runEndGrace = 300 * time.Millisecond
+			}
 			var told []string
 			b.SetNotifyFunc(func(title, _, _, _ string) { told = append(told, title) })
 			ctx, cancel := context.WithCancel(t.Context())
@@ -79,15 +83,28 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 					t.Errorf("thread %+v, want it idle", x)
 				}
 			})
-			if tc.published >= 0 {
-				time.Sleep(tc.published)
+			heard := func() bool { return b.heardOf("th", ended) }
+			send := func(threadID string) {
 				hub.events(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
-					Kind: protocol.DeltaRunEnd, ThreadID: "th", RunID: "r2", Timestamp: ended,
+					Kind: protocol.DeltaRunEnd, ThreadID: threadID, RunID: "r2", Timestamp: ended,
 					RunEnd: &protocol.RunEndDelta{RunID: "r2", Status: tc.status},
 				}})
 			}
-			ui.eventually(t, "the end of the run", func() bool { return b.heardOf("th", ended) })
-			time.Sleep(500 * time.Millisecond) // A second notification would come now.
+			if tc.event == early {
+				send("th")
+			}
+			ui.eventually(t, "the end of the run", heard)
+			if tc.event == late {
+				send("th")
+				tc.want = append(tc.want, tc.want[0]) // For the next one, which shows that this one was handled.
+				send("other")
+				ui.eventually(t, "the late event", func() bool { return b.heardOf("other", ended) })
+			}
+			ui.eventually(t, "the app to stop asking", func() bool {
+				b.mu.RLock()
+				defer b.mu.RUnlock()
+				return !b.turnEnds["th"].asking
+			})
 			ui.run(func() {
 				if !slices.Equal(told, tc.want) {
 					t.Errorf("told %q, want %q", told, tc.want)
