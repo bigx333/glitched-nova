@@ -132,3 +132,37 @@ func TestPhoneSubagentPlacementIsFixed(t *testing.T) {
 		t.Errorf("on a deleted machine: texts=%q", tt.Texts())
 	}
 }
+
+func TestPhoneMessageWaitsForTheMachine(t *testing.T) {
+	be, st, _, tt := busyPhone(t, true, "")
+	set := func(reason string) {
+		st.QueuedMessages["th-1"] = []protocol.QueuedMessage{{ID: "w", ThreadID: "th-1", Text: "hello", Mode: protocol.QueuedMessageModeWaiting, Error: reason}}
+		st.Touch(state.DomainMessages, state.DomainData)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	set("")
+	if !tt.HasText("Waiting for the machine to wake (1)") || tt.HasText("Queued for after this turn (1)") || tt.HasText("Send now") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	findRect(t, tt, "Cancel message: hello")
+
+	const reason = "Boat could not resume the machine, because the account has no credits left for this month"
+	set(reason)
+	if !tt.HasText("Not delivered (1)") || !tt.HasText(reason) {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	retry, discard := findRect(t, tt, "Retry: hello"), findRect(t, tt, "Discard: hello")
+	if retry.X+retry.W > discard.X+0.5 || discard.X+discard.W > 320 {
+		t.Errorf("Retry at %+v, Discard at %+v", retry, discard)
+	}
+	tapByLabel(t, tt, "Retry: hello")
+	advanceFrames(tt, 200*time.Millisecond)
+	if !tt.HasText("Waiting for the machine to wake (1)") {
+		t.Errorf("after Retry: %q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Cancel message: hello")
+	advanceFrames(tt, 200*time.Millisecond)
+	if n := len(be.rpcCalls); len(st.QueuedMessages["th-1"]) != 0 || n < 2 || be.rpcCalls[n-2].Method != protocol.MethodMessageQueueNow || be.rpcCalls[n-1].Method != protocol.MethodMessageQueueCancel {
+		t.Errorf("queue %+v, calls %+v", st.QueuedMessages["th-1"], be.rpcCalls)
+	}
+}

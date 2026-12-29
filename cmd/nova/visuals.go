@@ -239,7 +239,7 @@ func newVisualRuntime(
 					case err != nil:
 						st.PushToast(state.ToastError, "Prompt failed", err.Error())
 					case res.Queued != nil:
-						st.PushToast(state.ToastInfo, "Prompt queued", "Will send when the current turn finishes.")
+						st.PushToast(state.ToastInfo, "Prompt queued", "Sends when the agent is free and its machine is awake.")
 						st.Touch(state.DomainMessages, state.DomainThreads)
 					default:
 						st.Touch(state.DomainMessages, state.DomainThreads)

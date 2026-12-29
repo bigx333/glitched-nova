@@ -2063,6 +2063,10 @@ func BoatNeedsWake(h protocol.Host) bool {
 		(isStoppedSandbox(h) || sb.NeedsBootstrap || sb.SandboxState == "stopping" || sb.SandboxState == "starting")
 }
 
+// NeedsWake reports whether a machine has to be woken or set up again before it
+// can be used.
+func NeedsWake(h protocol.Host) bool { return isStoppedSandbox(h) || BoatNeedsWake(h) }
+
 func isStoppedSandbox(h protocol.Host) bool {
 	if h.Kind != protocol.HostKindSandbox && h.Transport != protocol.HostTransportSandbox {
 		return false

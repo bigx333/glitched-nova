@@ -279,6 +279,8 @@ type Server struct {
 	subagentPeerLocks *orchestrator.KeyedLock
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
+	waiting           waitingDelivery
+	lastSends         sync.Map // thread ID to the end of the last send that came in
 
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock
@@ -925,6 +927,14 @@ func (s *Server) Start(ctx context.Context) error {
 	s.rehydrateCachedSandboxThreads(ctx)
 	if err := s.loadDeletedMachines(ctx); err != nil {
 		slog.Error("load deleted sandboxes", "err", err)
+	}
+
+	if waiting, err := s.store.WaitingMessageHosts(ctx); err != nil {
+		slog.Error("messages waiting for a machine", "err", err)
+	} else {
+		for _, hostID := range waiting {
+			s.deliverWaiting(hostID)
+		}
 	}
 
 	// Background idle sandbox auto-sleep reaper (default 30s tick).
@@ -2091,6 +2101,9 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	}
 
 	run := c.unary(req)
+	if c.scope != protocol.ScopeAgent && (req.Method == protocol.MethodMessageSend || req.Method == protocol.MethodMessageSteer) {
+		run = c.server.inSendOrder(req, run)
+	}
 
 	// Work a client asked for is finished even if the client disconnects.
 	if outlivesConnection(req.Method) {

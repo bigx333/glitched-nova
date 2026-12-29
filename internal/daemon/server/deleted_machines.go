@@ -116,6 +116,9 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error 
 	s.deletedMu.Lock()
 	s.deletedMachines[h.ID] = m
 	s.deletedMu.Unlock()
+	if err := s.markWaiting(ctx, h.ID, "", fmt.Sprintf("The machine %q was deleted. This message was not sent.", m.Name)); err != nil {
+		slog.Error("messages waiting for a deleted sandbox", "host", h.ID, "err", err)
+	}
 	s.releaseSubagentsOf(ctx, h.ID)
 	s.forgetCaptainsOn(ctx, h.ID)
 	scope := protocol.HintScopes{HostID: h.ID}
@@ -327,6 +330,7 @@ func (s *Server) keptThreadRPC(ctx context.Context, req protocol.Request, id, ho
 		if err != nil {
 			return nil, err
 		}
+		p.SinceSeq = s.sinceForWaiting(ctx, p)
 		return s.keptMessages(ctx, p)
 
 	case protocol.MethodMessageQueueList:
@@ -409,6 +413,9 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	s.store.CloseReplicas(hostID, id)
 	s.freshSandboxes.Delete(hostID)
 	s.forgetRemoteThread(id)
+	if err := s.store.DeleteWaitingMessagesOf(ctx, id); err != nil {
+		return err
+	}
 	if link, err := s.store.CrewLink(ctx, id); err == nil && link.HostID == hostID {
 		_ = s.store.DeleteCrewLink(ctx, id)
 	}
