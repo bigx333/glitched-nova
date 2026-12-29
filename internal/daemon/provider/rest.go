@@ -94,7 +94,7 @@ var (
 	// endlessCommand matches the last part of a command that serves or watches
 	// until it is ended.
 	endlessCommand = regexp.MustCompile(`^(?:\w+=\S*\s+|(?:npx|bunx|exec|nohup|sudo|uv run|poetry run|bundle exec|pnpm exec|python[\d.]* -m)\s+)*(?:` +
-		`(?:npm|pnpm|yarn|bun|deno)(?:\s+(?:run|task|-\S+))*\s+(?:(?:start:)?dev|start|serve|watch|preview)(?:\s|$)|` +
+		`(?:npm|pnpm|yarn|bun|deno)(?:\s+(?:run|task|-\S+(?:\s+\S+)?))*\s+(?:(?:start:)?dev|start|serve|watch|preview)(?:\s|$)|` +
 		`(?:next|nuxt|astro|remix|gatsby|expo|wrangler|hugo|jekyll|mkdocs|ng|webpack)\s+(?:dev|start|serve|server)\b|` +
 		`vite(?:\s+(?:dev|serve|preview|-.*))?\s*(?:[|>\d].*)?$|` +
 		`(?:http\.server|webpack-dev-server|http-server|live-server|nodemon|uvicorn|gunicorn|hypercorn|redis-server|flask\s+run|php\s+-S|rails\s+s(?:erver)?|cargo\s+watch)\b|` +
