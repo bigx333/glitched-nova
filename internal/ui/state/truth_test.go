@@ -142,3 +142,35 @@ func TestOldCommandOutputIsForgotten(t *testing.T) {
 		t.Fatal("kept the wrong ones")
 	}
 }
+
+func TestLateCopyOfTextKeepsHowTheTurnEnded(t *testing.T) {
+	s := NewAppState(nil)
+	apply := func(d protocol.DeltaEvent) {
+		d.ThreadID, d.RunID = "t", "r"
+		s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	}
+	text := func(delta string, offset int, done bool) {
+		apply(protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "m", Delta: delta, Offset: &offset, Done: done}})
+	}
+	status := func(want string) {
+		t.Helper()
+		if got := s.ActiveMessages["t"][0]; got.Status != want {
+			t.Fatalf("status %q with text %q, want %q", got.Status, got.Text, want)
+		}
+	}
+	text("All done", 0, false)
+	apply(protocol.DeltaEvent{Kind: protocol.DeltaTurnEnd, TurnEnd: &protocol.TurnEndDelta{MessageID: "m", Outcome: "aborted"}})
+	text("done", 4, false)
+	status("aborted")
+	text("done", 4, true)
+	status("aborted")
+	// The message goes on, with its pieces out of order.
+	text(" more", 12, false)
+	text(" and", 8, false)
+	status("streaming")
+	text("", 17, true)
+	status("complete")
+	if got := s.ActiveMessages["t"][0].Text; got != "All done and more" {
+		t.Fatalf("text %q", got)
+	}
+}
