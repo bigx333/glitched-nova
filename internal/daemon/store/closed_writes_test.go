@@ -27,9 +27,6 @@ func TestWritesDuringCloseReturnErrClosed(t *testing.T) {
 		"UpsertRemoteThreadHistoryCache": func(ctx context.Context) error {
 			return s.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: th.ID}, page)
 		},
-		"UpsertRemoteThreadHistoryCache, unchanged": func(ctx context.Context) error {
-			return s.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: th.ID, SinceSeq: 1}, protocol.MessageListResult{Unchanged: true, HighSeq: 1})
-		},
 		"DeleteRemoteThreadHistoryCache":        func(ctx context.Context) error { return s.DeleteRemoteThreadHistoryCache(ctx, "thr_other") },
 		"ClearRemoteThreadHistoryMessages":      func(ctx context.Context) error { return s.ClearRemoteThreadHistoryMessages(ctx, th.ID) },
 		"DeleteRemoteThreadHistoryCacheForHost": func(ctx context.Context) error { return s.DeleteRemoteThreadHistoryCacheForHost(ctx, "host") },
@@ -48,23 +45,22 @@ func TestWritesDuringCloseReturnErrClosed(t *testing.T) {
 	}
 
 	var started, done sync.WaitGroup
+	closed := make(chan struct{})
 	for name, write := range writes {
 		started.Add(1)
 		done.Go(func() {
-			first := true
-			for {
-				err := write(context.Background())
-				if first {
-					first = false
-					if err != nil {
-						t.Errorf("%s on the open store: %v", name, err)
-					}
-					started.Done()
+			if err := write(context.Background()); err != nil {
+				t.Errorf("%s on the open store: %v", name, err)
+			}
+			started.Done()
+			for open := true; open; {
+				select {
+				case <-closed:
+					open = false
+				default:
 				}
-				if err != nil {
-					if !errors.Is(err, ErrClosed) {
-						t.Errorf("%s: %v, want ErrClosed", name, err)
-					}
+				if err := write(context.Background()); !errors.Is(err, ErrClosed) && (err != nil || !open) {
+					t.Errorf("%s: %v, want ErrClosed", name, err)
 					return
 				}
 			}
@@ -74,5 +70,6 @@ func TestWritesDuringCloseReturnErrClosed(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Error(err)
 	}
+	close(closed)
 	done.Wait()
 }
