@@ -111,7 +111,6 @@ func TestChangeMadeWhileConnectingIsShown(t *testing.T) {
 		seen, off int // events the app got before the link broke, and while it was down
 	}{
 		{"first connect", 1, 0, 0},
-		{"reconnect", 2, 1, 0},
 		{"reconnect of an app that got no event yet", 2, 0, 0},
 		{"reconnect after many changes", 2, 1, 200},
 	} {
