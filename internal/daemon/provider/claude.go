@@ -1078,6 +1078,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 }
 
 type claudeBlockState struct {
+	ID        string // Unique in the session, unlike the block's index.
 	BlockType string
 	ToolID    string
 	ToolName  string
@@ -1142,6 +1143,7 @@ type claudeSession struct {
 	granted     bool   // The user allowed something that only the CLI knows.
 	grantedMode string // The mode an answer led to.
 	blocks            map[int]*claudeBlockState
+	blockSeq          int
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
 	steerCommands     map[string]string // CLI command uuid -> steer ID
@@ -2235,6 +2237,21 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 	}
 }
 
+func (s *claudeSession) nextBlockIDLocked() string {
+	s.blockSeq++
+	return "block_" + strconv.Itoa(s.blockSeq)
+}
+
+// streamedBlockIDLocked names the block that a delta belongs to by its start.
+// The message ID can't tell: a frame of a subagent that works in the
+// background changes activeMessageID while a block still streams.
+func (s *claudeSession) streamedBlockIDLocked(msgID string, index int) string {
+	if blk := s.blocks[index]; blk != nil {
+		return blk.ID
+	}
+	return msgID + "#" + strconv.Itoa(index)
+}
+
 func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent bool, rawLine []byte) {
 	if len(rawEvent) == 0 {
 		return
@@ -2288,6 +2305,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 			ToolName:  ev.ContentBlock.Name,
 		}
 		s.stateMu.Lock()
+		blk.ID = s.nextBlockIDLocked()
 		s.blocks[ev.Index] = blk
 		s.stateMu.Unlock()
 		if blk.BlockType == "tool_use" {
@@ -2326,12 +2344,14 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 				if msgID != "" {
 					s.streamedTextMsgs[msgID] = true
 				}
+				blockID := s.streamedBlockIDLocked(msgID, ev.Index)
 				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventTextDelta,
 					Raw:  append(json.RawMessage(nil), rawLine...),
 					TextDelta: &TextDeltaEvent{
 						MessageID: msgID,
+						BlockID:   blockID,
 						Index:     ev.Index,
 						Delta:     ev.Delta.Text,
 					},
@@ -2343,12 +2363,14 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 				if msgID != "" {
 					s.streamedThinkMsgs[msgID] = true
 				}
+				blockID := s.streamedBlockIDLocked(msgID, ev.Index)
 				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventReasoningDelta,
 					Raw:  append(json.RawMessage(nil), rawLine...),
 					ReasoningDelta: &ReasoningDeltaEvent{
 						MessageID: msgID,
+						BlockID:   blockID,
 						Index:     ev.Index,
 						Delta:     ev.Delta.Thinking,
 					},
@@ -2460,11 +2482,17 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 		switch blk.Type {
 		case "text":
 			if !alreadyStreamedText && blk.Text != "" {
+				// The CLI sends each block in a frame of its own, so the
+				// index is no name for it.
+				s.stateMu.Lock()
+				blockID := s.nextBlockIDLocked()
+				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventTextDelta,
 					Raw:  append(json.RawMessage(nil), rawLine...),
 					TextDelta: &TextDeltaEvent{
 						MessageID: msgID,
+						BlockID:   blockID,
 						Index:     idx,
 						Delta:     blk.Text,
 						Done:      true,
@@ -2473,11 +2501,17 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 			}
 		case "thinking":
 			if !alreadyStreamedThink && blk.Thinking != "" {
+				// The CLI sends each block in a frame of its own, so the
+				// index is no name for it.
+				s.stateMu.Lock()
+				blockID := s.nextBlockIDLocked()
+				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventReasoningDelta,
 					Raw:  append(json.RawMessage(nil), rawLine...),
 					ReasoningDelta: &ReasoningDeltaEvent{
 						MessageID: msgID,
+						BlockID:   blockID,
 						Index:     idx,
 						Delta:     blk.Thinking,
 						Done:      true,

@@ -20,7 +20,11 @@ func TestFakeClaudeCLI(t *testing.T) {
 	if os.Getenv("NOVA_FAKE_CLAUDE") != "1" {
 		return
 	}
-	runFakeClaudeCLI(os.Getenv("NOVA_FAKE_CLAUDE_SCENARIO"))
+	if scenario := os.Getenv("NOVA_FAKE_CLAUDE_SCENARIO"); scenario == "blocks" {
+		runFakeClaudeBlocks()
+	} else {
+		runFakeClaudeCLI(scenario)
+	}
 	os.Exit(0)
 }
 

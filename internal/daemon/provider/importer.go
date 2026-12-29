@@ -572,7 +572,16 @@ func parseClaudeAssistantMessage(raw json.RawMessage) (text, reasoning, model st
 			})
 		}
 	}
-	return strings.Join(textParts, "\n"), strings.Join(thinkParts, "\n"), model, usage, tools
+	return joinParagraphs(textParts), joinParagraphs(thinkParts), model, usage, tools
+}
+
+// joinParagraphs joins blocks of an agent's text as a live turn does.
+func joinParagraphs(blocks []string) string {
+	var text string
+	for _, b := range blocks {
+		text += protocol.ParagraphGap(text, b) + b
+	}
+	return text
 }
 
 func decodeClaudeProjectDir(dirName string) string {
@@ -743,10 +752,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 						case "reasoning":
 							for _, s := range item.Summary {
 								if s.Text != "" {
-									if pendingReason.Len() > 0 {
-										pendingReason.WriteByte('\n')
-									}
-									pendingReason.WriteString(s.Text)
+									pendingReason.WriteString(protocol.ParagraphGap(pendingReason.String(), s.Text) + s.Text)
 								}
 							}
 
@@ -835,10 +841,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 							}
 						case "agent_reasoning":
 							if strings.TrimSpace(body) != "" {
-								if pendingReason.Len() > 0 {
-									pendingReason.WriteByte('\n')
-								}
-								pendingReason.WriteString(body)
+								pendingReason.WriteString(protocol.ParagraphGap(pendingReason.String(), body) + body)
 							}
 						}
 					}

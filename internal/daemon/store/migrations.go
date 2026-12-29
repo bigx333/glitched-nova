@@ -1059,6 +1059,12 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_remote_turn_items_replica_host ON remote_turn_items_replica(host_id)`,
 		},
 	},
+	{
+		// Changes nothing: messages from before the time it is applied may
+		// miss the breaks between blocks of text; see joined_text.go.
+		Version: joinedTextMigration,
+		Name:    "text_block_breaks",
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
