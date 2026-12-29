@@ -2399,6 +2399,63 @@ func newMockEngine(t *testing.T, scripts ...provider.MockTurnScript) (*Engine, *
 	return eng, st, mock
 }
 
+// An agent suggests the next prompt after its turn. If the user takes the
+// thread back or has it compacted just then, the suggestion must not stay.
+func TestEngine_LateSuggestionDoesNotOutliveItsConversation(t *testing.T) {
+	ctx := context.Background()
+	for name, end := range map[string]func(*Engine, *store.Store, string, string) error{
+		"rollback": func(eng *Engine, st *store.Store, threadID, runID string) error {
+			cp, err := st.CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: threadID, RunID: runID, TurnIndex: 1, TreeSHA: "abc", BaseSHA: "def"})
+			if err != nil {
+				return err
+			}
+			return eng.RollbackThread(ctx, "", protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: cp.ID})
+		},
+		"compact": func(eng *Engine, _ *store.Store, threadID, _ string) error {
+			return eng.CompactThread(ctx, "", protocol.ThreadCompactParams{ThreadID: threadID})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng, st, mock := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"ok"}, PromptSuggestion: "Run the tests"})
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "A", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 10*time.Second, func() bool { return eng.GetPromptSuggestion(th.ID) != nil }, "no suggestion after the turn")
+
+			eng.sessionsMu.Lock()
+			as := eng.sessions[th.ID]
+			eng.sessionsMu.Unlock()
+			ended := false
+			eng.beforeLateSuggestionSet = func() {
+				ended = true
+				if err := end(eng, st, th.ID, res.Run.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			eng.handleProviderPromptSuggestion(ctx, as, provider.AgentEvent{RunID: res.Run.ID, PromptSuggestion: &provider.PromptSuggestionEvent{RunID: res.Run.ID, Text: "Commit it"}})
+			if !ended {
+				t.Fatal("the late suggestion was dropped too early for this test")
+			}
+			if got := eng.GetPromptSuggestion(th.ID); got != nil {
+				t.Fatalf("the suggestion %q is still there", got.Text)
+			}
+
+			// For an agent without suggestions, the daemon asks for one itself.
+			caps := mock.Capabilities()
+			caps.PromptSuggestions = false
+			mock.SetCapabilities(caps)
+			if eng.predictPromptSuggestionFallback(as, th, res.Run.ID) {
+				t.Fatal("the daemon still asks for a suggestion")
+			}
+		})
+	}
+}
+
 func runMockTurn(t *testing.T, eng *Engine, st *store.Store, p protocol.MessageSendParams, runs int) {
 	t.Helper()
 	if _, err := eng.SendMessage(context.Background(), "", p); err != nil {

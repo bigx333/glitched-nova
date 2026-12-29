@@ -1684,3 +1684,28 @@ func TestMemorySaveKeepsOtherTopicsAndNewerText(t *testing.T) {
 	}
 	_ = first
 }
+
+// A watcher that is too far behind learns that changes are missing.
+func TestWatcherFarBehindLearnsOfMissingChanges(t *testing.T) {
+	hub := NewFsWatchHub()
+	defer hub.Close()
+	sub, err := hub.Subscribe(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	room := cap(sub.ch)
+	for i := range room + 3 {
+		sub.deliver(protocol.FSChangeDelta{Paths: []string{fmt.Sprint(i)}})
+	}
+	for i := range room {
+		got := <-sub.Events()
+		if want := fmt.Sprint(i + 3); got.Paths[0] != want {
+			t.Fatalf("batch %d is %v, want %s", i, got.Paths, want)
+		}
+		if dropped := i >= room-3; got.Overflow != dropped {
+			t.Fatalf("batch %d: Overflow = %v", i, got.Overflow)
+		}
+	}
+}

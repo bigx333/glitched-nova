@@ -2740,6 +2740,12 @@ func (s *AppState) threadHostID(threadID string) string {
 	return ""
 }
 
+// ThreadHostOnline reports whether the known host of threadID is online.
+func (s *AppState) ThreadHostOnline(threadID string) bool {
+	h, ok := s.HostByID(s.threadHostID(threadID))
+	return ok && h.Status == protocol.HostStatusOnline
+}
+
 // hostUnreachable reports whether hostID is in failed or is a known remote
 // host that is not online.
 func (s *AppState) hostUnreachable(hostID string, failed []string) bool {

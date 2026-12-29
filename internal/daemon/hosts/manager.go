@@ -61,6 +61,9 @@ type Config struct {
 	LocalGit       *git.Runner
 	LocalWorktrees *git.WorktreeManager
 	EventSink      func(protocol.RealtimeEvent)
+	// EventsMissed is called when a host left out events of its stream, once
+	// new ones arrive again.
+	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
@@ -963,7 +966,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// 5. Subscribe to peer's realtime event stream synchronously before returning
 	// so callers immediately observe events from Peer B without startup races.
-	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{})
+	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{ForHub: true})
 	if subErr != nil {
 		peerCancel()
 		_ = cli.Close()
@@ -1644,6 +1647,7 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 	defer pc.wg.Done()
 	cur := stream
 	var lastSeq int64
+	missed := false
 	for {
 		if cur != nil {
 			for {
@@ -1655,7 +1659,10 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 					if ctx.Err() != nil {
 						return
 					}
-					_ = err
+					var rpcErr *protocol.RPCError
+					if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeEventsMissed {
+						missed = true
+					}
 					break
 				}
 				if ev.Hint != nil {
@@ -1686,7 +1693,7 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		if pc.client.State() != client.StateConnected {
 			continue
 		}
-		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq})
+		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq, ForHub: true})
 		if err == nil {
 			cur = nextStream
 			// The peer replays only a bounded number of missed events, so have
@@ -1700,6 +1707,10 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 					Timestamp: time.Now().UTC(),
 				},
 			})
+			if missed && m.cfg.EventsMissed != nil {
+				m.cfg.EventsMissed(pc.hostID)
+			}
+			missed = false
 		}
 	}
 }

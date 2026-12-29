@@ -1080,6 +1080,7 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 	filter := orchestrator.EventFilter{
 		HostID:    p.HostID,
 		ProjectID: p.ProjectID,
+		ForHub:    p.ForHub,
 	}
 	if len(p.Tables) > 0 {
 		filter.Tables = make(map[string]bool, len(p.Tables))
@@ -1107,7 +1108,7 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 			return ctx.Err()
 		case ev, ok := <-sub.Events():
 			if !ok {
-				return nil
+				return sub.Err()
 			}
 			if err := emit(ev); err != nil {
 				return err
@@ -1153,7 +1154,7 @@ func (s *Server) streamSubscribeThread(ctx context.Context, req protocol.Request
 			return ctx.Err()
 		case ev, ok := <-sub.Events():
 			if !ok {
-				return nil
+				return sub.Err()
 			}
 			if err := emit(ev); err != nil {
 				return err
@@ -1275,6 +1276,7 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 	})
 	defer gitSub.Close()
 
+	overflow := false // not reported yet
 	for {
 		select {
 		case <-ctx.Done():
@@ -1284,6 +1286,7 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 			if !ok {
 				return nil
 			}
+			overflow = overflow || fsEv.Overflow
 			status, serr := s.git.Status(ctx, p.WorktreePath)
 			if serr != nil {
 				if errors.Is(serr, context.Canceled) {
@@ -1308,8 +1311,10 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 					Cause:        "watch",
 					DiffStat:     &stat,
 					DirtyPaths:   dirty,
+					Overflow:     overflow,
 				},
 			}
+			overflow = false
 			if err := emit(protocol.RealtimeEvent{
 				Type:  protocol.RealtimeDelta,
 				Delta: &delta,
@@ -1319,7 +1324,7 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 
 		case rtEv, ok := <-gitSub.Events():
 			if !ok {
-				return nil
+				return gitSub.Err()
 			}
 			if rtEv.Delta != nil && rtEv.Delta.GitChange != nil && rtEv.Delta.GitChange.WorktreePath == p.WorktreePath {
 				if err := emit(rtEv); err != nil {
