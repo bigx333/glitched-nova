@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -214,7 +215,7 @@ func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
 			title := homeThreadTitle(th)
 			row := theme.ListRow("home-recent-"+th.ID, theme.ListRowSpec{Height: 36}).
 				Style(style.Gap(theme.Space12), style.Padding(0, theme.Space8)).
-				Label("Open " + title).
+				Label(hostplace.RowLabel(st, th, "Open "+title)).
 				Tooltip(title + "\n" + meta)
 			row.OnClick(func() { st.OpenOrFocusThread(th.ID) })
 			row.Children(func() {
@@ -227,6 +228,7 @@ func renderHomeJumpBackIn(st *state.AppState, threads []protocol.Thread) {
 					}
 					theme.Icon(icon, 12, style.Palette.TextMuted)
 					theme.Label(theme.Small, meta, style.Palette.TextMuted).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					hostplace.Mark(st, th)
 				})
 				ui.Row().Style(style.Width(82), style.Justify(style.End), style.Gap(theme.Space6), style.NoShrink(true), style.Overflow(style.Clip)).Children(func() {
 					if ds := th.DiffStat; ds != nil && (ds.Additions != 0 || ds.Deletions != 0) {

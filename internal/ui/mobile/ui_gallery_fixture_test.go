@@ -390,3 +390,25 @@ func galConnect(st *state.AppState, hubs *mockMobileHubs) {
 	st.Connection = state.ConnConnected
 	st.SetProviders(galProviders())
 }
+
+// seedGalPlaces replaces the threads with one crew thread per kind of host.
+func seedGalPlaces(st *state.AppState) {
+	st.Hosts = append(galHosts(),
+		protocol.Host{ID: "host-gal-long", Name: "build-box-frankfurt-02.tailnet.example", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "host-gal-docker", Name: "nova-e2e", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker}},
+	)
+	st.Threads = nil
+	for i, c := range []struct{ title, host string }{
+		{"Fix flaky scroll test", "local"},
+		{"Benchmark the relay", "host-gal-long"},
+		{"Migrate settings to SQLite", "host-gal-boat"},
+		{"Reproduce the installer crash", "host-gal-docker"},
+		{"Audit dependency licenses", "host-gal-removed"},
+	} {
+		st.Threads = append(st.Threads, protocol.Thread{
+			ID: "place-" + c.host, Title: c.title, HostID: c.host, ProjectID: "proj-nova", CaptainID: galCaptain,
+			ProviderID: "claude", ModelID: "claude-opus-4-6", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-" + c.host,
+			UpdatedAt: time.Now().Add(-time.Duration(i+1) * time.Minute),
+		})
+	}
+}
