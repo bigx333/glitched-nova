@@ -85,6 +85,16 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	refused("captain.create on a machine", create(host.ID, workshop), "workshop")
 	refused("captain.create for a machine's project", create("", workshop), "workshop")
 	refused("captain.create on a posing machine", create(posing.ID, workshop), "posing")
+	// A sandbox keeps its host when it is named another way, like Docker's short IDs.
+	f.adapter.mu.Lock()
+	f.adapter.sandboxes["short"] = f.adapter.sandboxes[box.Sandbox.ID]
+	f.adapter.mu.Unlock()
+	if sb, err := f.app.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: "short", HostID: box.Host.ID}); err != nil || sb.ID != box.Sandbox.ID || sb.HostID != box.Host.ID {
+		t.Errorf("started by another name: %+v, %v", sb, err)
+	}
+	f.adapter.mu.Lock()
+	delete(f.adapter.sandboxes, "short")
+	f.adapter.mu.Unlock()
 	// Nor does starting a sandbox under a machine's ID, which agents may do.
 	for _, id := range []string{"sbx-found", "sbx-stored"} {
 		if id == "sbx-stored" {

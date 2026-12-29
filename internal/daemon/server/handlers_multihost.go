@@ -1550,12 +1550,15 @@ func (s *Server) resolveSandboxTarget(
 		}
 	}
 	if hostID != "" {
-		if h, err := s.store.GetHost(ctx, hostID); err == nil && h.Sandbox != nil &&
-			(sandboxID == "" || sandboxID == h.Sandbox.SandboxID) && (providerID == "" || providerID == h.Sandbox.ProviderID) {
-			providerID = h.Sandbox.ProviderID
-			if sandboxID == "" {
-				sandboxID = h.Sandbox.SandboxID
-			}
+		h, err := s.store.GetHost(ctx, hostID)
+		ofHost := err == nil && h.Sandbox != nil && (providerID == "" || providerID == h.Sandbox.ProviderID)
+		if ofHost && sandboxID != "" && sandboxID != h.Sandbox.SandboxID {
+			// Docker takes a container's name or a short ID too.
+			inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, sandboxID)
+			ofHost = err == nil && inst.ID == h.Sandbox.SandboxID
+		}
+		if ofHost {
+			providerID, sandboxID = h.Sandbox.ProviderID, h.Sandbox.SandboxID
 			if sb, serr := s.store.GetSandbox(ctx, sandboxID); serr == nil {
 				return providerID, sb.ID, sb, nil
 			}
