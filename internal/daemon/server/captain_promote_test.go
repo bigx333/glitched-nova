@@ -102,10 +102,14 @@ func TestMakeCaptain(t *testing.T) {
 // A thread becomes a Captain only if the hub finds it on one machine, and that is
 // the one that the user saw.
 func TestMakeCaptainChecksWhoHasTheThread(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
+	f := newVMCaptainFixture(t, 2)
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	plain := f.plain(t, f.kirk.HostID, f.kirk.ProjectID)
+	bridge, err := f.app.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "bridge"})
+	if err != nil || bridge.Host == nil {
+		t.Fatalf("SandboxCreate: %+v, %v", bridge, err)
+	}
 	refused := func(what, hostID string, code protocol.ErrorCode, says ...string) {
 		t.Helper()
 		_, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: plain.ID, HostID: hostID})
@@ -124,8 +128,8 @@ func TestMakeCaptainChecksWhoHasTheThread(t *testing.T) {
 		}
 		return h.Name
 	}
-	refused("seen on another machine", painter.HostID, protocol.ErrCodeNotFound, name(painter.HostID)+" doesn't have this thread")
-	_, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: painter.ID, HostID: plain.HostID})
+	refused("seen on another machine", bridge.Host.ID, protocol.ErrCodeNotFound, "bridge doesn't have this thread")
+	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: painter.ID, HostID: plain.HostID})
 	wantRefusal(t, "crew seen on another machine", err, protocol.ErrCodeConflict, "is on "+name(painter.HostID)+" now")
 
 	f.claimOnOther(t, *plain, "mine")
