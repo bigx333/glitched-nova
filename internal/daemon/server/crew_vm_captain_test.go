@@ -972,8 +972,8 @@ func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 	if _, err := f.hub.Store().RemoteCaptain(ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a Captain whose machine nobody named is on record: %v", err)
 	}
-	// Nor is one whose machine is that of a Captain which isn't on record.
-	claimed, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Claimed", WorktreeMode: "scratch"})
+	// Nor is one whose machine was looked up by what it calls its Captain.
+	claimed, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Claimed", WorktreeMode: "scratch"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,7 +985,7 @@ func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 		t.Fatalf("the Captain isn't on that VM: %v", err)
 	}
 	if _, err := f.hub.Store().RemoteCaptain(ctx, beside.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("a Captain beside a claimed one is on record: %v", err)
+		t.Errorf("a Captain on a machine that was looked up is on record: %v", err)
 	}
 	there, err := f.vms[1].Store().GetThread(ctx, painter.ID)
 	if err != nil {
