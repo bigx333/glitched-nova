@@ -149,19 +149,10 @@ func (s *SearchService) LiveIndexCount() int {
 }
 
 func (s *SearchService) resolveAllowedRoot(rootPath string) (string, error) {
-	rootPath = strings.TrimSpace(rootPath)
-	if rootPath == "" || isUNCOrInvalid(rootPath) {
-		return "", ErrForbiddenPath
-	}
-	absRoot, err := filepath.Abs(rootPath)
+	canon, err := resolveRoot(rootPath)
 	if err != nil {
 		return "", err
 	}
-	canon, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", err
-	}
-	canon = filepath.Clean(canon)
 	if isBlockedDataDir(s.dataDir, canon) {
 		return "", ErrForbiddenPath
 	}

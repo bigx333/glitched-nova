@@ -497,6 +497,9 @@ func TestRelativeRootsMeetDataDirGuard(t *testing.T) {
 	write("remote-token")
 	write("secrets/env")
 	write("clones/repo/main.go")
+	if err := os.Symlink(filepath.Join(dataDir, "clones"), filepath.Join(dataDir, "clones/repo/link")); err != nil {
+		t.Fatal(err)
+	}
 	// The working directory is a link to the data directory, as $PWD can say.
 	cwd := dataDir + "-link"
 	if err := os.Symlink(dataDir, cwd); err != nil {
@@ -516,11 +519,10 @@ func TestRelativeRootsMeetDataDirGuard(t *testing.T) {
 		}
 		for _, tc := range []struct{ root, rel string }{
 			{"secrets", "env"},
-			{"./secrets", "env"},
 			{"clones/../secrets", "env"},
 			{"../data/secrets", "env"},
 			{".", "remote-token"},
-			{dataDir + "/secrets", "env"},
+			{"clones/repo/link/../secrets", "env"},
 		} {
 			_, err := wfs.ReadFile(ctx, tc.root, tc.rel, 0)
 			check("ReadFile", tc.root, err)

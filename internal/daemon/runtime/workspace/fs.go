@@ -179,23 +179,30 @@ func resolveRoot(rootPath string) (string, error) {
 	if isUNCOrInvalid(rootPath) {
 		return "", ErrForbiddenPath
 	}
-	abs, err := filepath.Abs(rootPath)
-	if err != nil {
-		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
-	}
-	canon, err := filepath.EvalSymlinks(abs)
+	canon, err := filepath.EvalSymlinks(fromWorkingDir(rootPath))
 	if err != nil {
 		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
 	}
 	return canon, nil
 }
 
+// fromWorkingDir makes p absolute. Unlike filepath.Abs it keeps each "..",
+// which after a link leads to the parent of what it links to.
+func fromWorkingDir(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return p
+	}
+	return wd + string(filepath.Separator) + p
+}
+
 // canonicalDataDir makes the data directory absolute and follows its links,
 // also when it is not there yet.
 func canonicalDataDir(dir string) string {
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
+	dir = fromWorkingDir(dir)
 	if resolved, err := evalSymlinksAllowMissing(dir, true); err == nil {
 		dir = resolved
 	}
