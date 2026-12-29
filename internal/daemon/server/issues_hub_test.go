@@ -102,7 +102,8 @@ func TestIssuesOfAVMAreOnTheHub(t *testing.T) {
 	wantRefusal(t, "read the comments on the user's issue", err, protocol.ErrCodeNotFound)
 	_, err = f.agent.IssueCreate(ctx, protocol.IssueCreateParams{Title: "x", CaptainID: f.captain.ID})
 	wantForbidden(t, "make an issue for another Captain", err)
-	wantForbidden(t, "delete an issue", onVM.IssueDelete(ctx, made.ID))
+	_, err = onVM.IssueDelete(ctx, made.ID)
+	wantForbidden(t, "delete an issue", err)
 	_, err = onVM.IssueStateUpsert(ctx, protocol.IssueState{Name: "x"})
 	wantForbidden(t, "change the board", err)
 	_, err = f.agent.IssueUpdate(ctx, protocol.IssueUpdateParams{ID: made.ID, LinkedThreadIDs: []string{f.captain.ID}})
@@ -223,7 +224,7 @@ func TestIssuesOnAVMAreTakenOverOnce(t *testing.T) {
 	}
 
 	// What the user deletes stays deleted, and a later one still comes over.
-	if err := f.app.IssueDelete(ctx, second.ID); err != nil {
+	if _, err := f.app.IssueDelete(ctx, second.ID); err != nil {
 		t.Fatal(err)
 	}
 	putIssue(t, vm, protocol.IssueCreateParams{Title: "Late"})
