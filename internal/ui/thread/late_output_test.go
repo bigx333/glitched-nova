@@ -22,6 +22,7 @@ func TestOutputOfCommandThatRanWhileDisconnected(t *testing.T) {
 		"lost before the end":    {"first half, ", "first half, second half", "first half, second half"},
 		"late, and preview cut":  {"last line", cut, "last line"},
 		"connected all the time": {"first line, then many more lines", cut, "first line, then many more lines"},
+		"indented":               {"    return 1\n", "return 1", "    return 1\n"},
 	} {
 		t.Run(name, func(t *testing.T) { testPartialOutput(t, tc.live, tc.preview, tc.want) })
 	}

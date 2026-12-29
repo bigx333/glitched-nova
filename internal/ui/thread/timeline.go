@@ -2679,8 +2679,12 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 			// An app that wasn't connected all the time a command ran has only
 			// a part of its output. The hub's preview shows more if it starts or
 			// ends with that part; it may also be cut and lack the last lines.
-			s, part := st.CommandOutputs[item.ID], strings.TrimSpace(st.CommandOutputs[item.ID])
-			if s != "" && !strings.HasPrefix(item.OutputPreview, part) && !strings.HasSuffix(item.OutputPreview, part) {
+			s := st.CommandOutputs[item.ID]
+			part, preview := strings.TrimSpace(s), item.OutputPreview
+			loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
+			showsMore := !loaded && part != "" && len(preview) > len(s) &&
+				(strings.HasPrefix(preview, part) || strings.HasSuffix(preview, part))
+			if s != "" && !showsMore {
 				return s
 			}
 		}
