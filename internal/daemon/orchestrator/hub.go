@@ -189,7 +189,7 @@ type EventPubSub struct {
 	subs           map[uint64]*EventSubscription
 	coalesceWindow time.Duration
 	closed         bool
-	forHubs        *EventSubscription // see startMergingForHubs
+	forHubs        *EventSubscription // see startMergingForHubsLocked
 
 	seen    seenEvents
 	relayMu sync.Mutex
@@ -210,33 +210,29 @@ func NewEventPubSub(coalesceWindow time.Duration) *EventPubSub {
 // Publish broadcasts a RealtimeEvent to every matching subscriber without
 // blocking on slow consumers: one whose queue is full is cut off, see Err.
 func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
-	h.seen.add(ev)
-	h.publish(ev, isLocalEvent(ev))
-}
-
-// publish leaves other hubs to startMergingForHubs if merge is set.
-func (h *EventPubSub) publish(ev protocol.RealtimeEvent, merge bool) {
-	for _, sub := range h.matching(ev) {
-		if !merge || !sub.filter.ForHub {
-			sub.send(ev)
-		}
+	h.seen.add(eventKeyOf(ev))
+	h.sendTo(ev, func(f EventFilter) bool { return !f.ForHub })
+	h.mu.RLock()
+	forHubs := h.forHubs
+	h.mu.RUnlock()
+	if forHubs != nil {
+		forHubs.send(ev)
 	}
 }
 
-func isLocalEvent(ev protocol.RealtimeEvent) bool {
-	return EventFilter{HostID: "local"}.Matches(ev)
-}
-
-func (h *EventPubSub) matching(ev protocol.RealtimeEvent) []*EventSubscription {
+func (h *EventPubSub) sendTo(ev protocol.RealtimeEvent, to func(EventFilter) bool) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	targets := make([]*EventSubscription, 0, len(h.subs))
 	for _, sub := range h.subs {
-		if sub.filter.Matches(ev) {
+		if sub.filter.Matches(ev) && to(sub.filter) {
 			targets = append(targets, sub)
 		}
 	}
-	return targets
+	h.mu.RUnlock()
+
+	for _, sub := range targets {
+		sub.send(ev)
+	}
 }
 
 // HostEventsMissed has the subscribers that follow hostID reload, because this
@@ -345,6 +341,9 @@ func (h *EventPubSub) Close() {
 	for _, s := range h.subs {
 		subs = append(subs, s)
 	}
+	if h.forHubs != nil {
+		subs = append(subs, h.forHubs)
+	}
 	h.subs = make(map[uint64]*EventSubscription)
 	h.mu.Unlock()
 
@@ -360,21 +359,10 @@ func (h *EventPubSub) registerSubscriber(filter EventFilter) *EventSubscription 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if filter.ForHub && !h.closed {
-		h.startMergingForHubs()
+		h.startMergingForHubsLocked()
 	}
-	return h.newSubscriberLocked(filter)
-}
-
-func (h *EventPubSub) newSubscriberLocked(filter EventFilter) *EventSubscription {
 	h.nextID++
-	sub := &EventSubscription{
-		id:     h.nextID,
-		hub:    h,
-		filter: filter,
-		rawCh:  make(chan protocol.RealtimeEvent, defaultSubBuffer),
-		outCh:  make(chan protocol.RealtimeEvent, defaultSubBuffer),
-		doneCh: make(chan struct{}),
-	}
+	sub := h.newSubscription(h.nextID, filter)
 	if h.closed {
 		sub.closeOnce.Do(func() {
 			sub.closed.Store(true)
@@ -385,6 +373,17 @@ func (h *EventPubSub) newSubscriberLocked(filter EventFilter) *EventSubscription
 	}
 	h.subs[sub.id] = sub
 	return sub
+}
+
+func (h *EventPubSub) newSubscription(id uint64, filter EventFilter) *EventSubscription {
+	return &EventSubscription{
+		id:     id,
+		hub:    h,
+		filter: filter,
+		rawCh:  make(chan protocol.RealtimeEvent, defaultSubBuffer),
+		outCh:  make(chan protocol.RealtimeEvent, defaultSubBuffer),
+		doneCh: make(chan struct{}),
+	}
 }
 
 func (h *EventPubSub) removeSubscriber(id uint64) {
@@ -454,6 +453,19 @@ func coalesceKeyFor(ev protocol.RealtimeEvent) (coalesceKey, bool) {
 	default:
 		return coalesceKey{}, false
 	}
+}
+
+// continues reports whether the text of next starts where that of ev ends.
+// Copies of the same text can arrive in different pieces from other hubs.
+func continues(ev, next protocol.RealtimeEvent) bool {
+	var text string
+	var from, to *int
+	if a, b := ev.Delta.Text, next.Delta.Text; a != nil && b != nil {
+		text, from, to = a.Delta, a.Offset, b.Offset
+	} else if a, b := ev.Delta.Reasoning, next.Delta.Reasoning; a != nil && b != nil {
+		text, from, to = a.Delta, a.Offset, b.Offset
+	}
+	return from == nil || to == nil || *from+len(text) == *to
 }
 
 func mergeCoalescedEvent(existing, incoming protocol.RealtimeEvent) protocol.RealtimeEvent {
@@ -588,7 +600,7 @@ func (s *EventSubscription) runCoalescer(highWaterSeq int64, replay []protocol.R
 			}
 
 			key, ok := coalesceKeyFor(ev)
-			if !ok || s.filter.ForHub { // for a hub, startMergingForHubs did it
+			if !ok || s.filter.ForHub { // for a hub, startMergingForHubsLocked did it
 				// Non-coalescible lifecycle event: flush pending coalesced deltas
 				// in insertion order immediately so ordering is strictly preserved.
 				if !flush() {
@@ -600,7 +612,14 @@ func (s *EventSubscription) runCoalescer(highWaterSeq int64, replay []protocol.R
 				continue
 			}
 
-			if existing, exists := pending[key]; exists {
+			existing, exists := pending[key]
+			if exists && !continues(existing, ev) {
+				if !flush() {
+					return
+				}
+				exists = false
+			}
+			if exists {
 				pending[key] = mergeCoalescedEvent(existing, ev)
 			} else {
 				order = append(order, key)

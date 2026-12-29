@@ -67,14 +67,65 @@ func TestFullRecordLetsOldCopiesThrough(t *testing.T) {
 		return protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{EntityID: fmt.Sprint(n)}}
 	}
 	for n := range maxSeenEvents + 1 {
-		if !seen.add(event(n)) {
+		if !seen.add(eventKeyOf(event(n))) {
 			t.Fatalf("event %d is new", n)
 		}
 	}
-	if seen.add(event(1)) || !seen.add(event(0)) {
+	if seen.add(eventKeyOf(event(1))) || !seen.add(eventKeyOf(event(0))) {
 		t.Error("want event 1 known and event 0 forgotten")
 	}
 	if len(seen.keys) != maxSeenEvents {
 		t.Errorf("%d events in the record", len(seen.keys))
+	}
+}
+
+// Older hubs merge text in their own way. Their copies stay separate pieces,
+// so that clients can tell by the offset what they have.
+func TestOverlappingTextIsNotMerged(t *testing.T) {
+	hub := NewEventPubSub(time.Millisecond)
+	defer hub.Close()
+	client := hub.Subscribe(EventFilter{})
+	for _, p := range []struct {
+		offset int
+		text   string
+	}{{0, "A"}, {1, "B"}, {1, "B"}, {2, "C"}} {
+		piece := textPiece("m", p.text)
+		piece.Text.Offset = &p.offset
+		hub.PublishDelta(piece)
+	}
+	hub.PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaTurnEnd})
+	text := ""
+	for ev := range client.Events() {
+		if ev.Delta.Kind == protocol.DeltaTurnEnd {
+			break
+		}
+		at := *ev.Delta.Text.Offset
+		if at > len(text) {
+			t.Fatalf("a gap before offset %d", at)
+		}
+		text = text[:at] + ev.Delta.Text.Delta
+	}
+	if text != "ABC" {
+		t.Errorf("text is %q", text)
+	}
+}
+
+// A client that follows one host gets that host's events, even if they came
+// through another one first.
+func TestFollowerOfOneHostGetsItsCopy(t *testing.T) {
+	hub := NewEventPubSub(time.Millisecond)
+	defer hub.Close()
+	client := hub.Subscribe(EventFilter{HostID: "c"})
+	hint := protocol.HintEvent{Table: protocol.TableTags, EntityID: "x"}
+	for _, host := range []string{"b", "c", "c", "b"} {
+		h := hint
+		h.Scopes.HostID = host
+		hub.PublishRelayed(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
+	}
+	hub.PublishHint(protocol.HintEvent{EntityID: "end", Scopes: protocol.HintScopes{HostID: "c"}})
+	for _, want := range []string{"x", "end"} {
+		if ev := <-client.Events(); ev.Hint.EntityID != want {
+			t.Fatalf("got %s, want %s", ev.Hint.EntityID, want)
+		}
 	}
 }

@@ -8,16 +8,16 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// maxSeenEvents bounds how many events are recognised as copies. A copy of an
-// older one is passed on once more.
-const maxSeenEvents = 16384
+// maxSeenEvents bounds how many events are recognised as copies; one that was
+// relayed counts twice. A copy of an older one is passed on once more.
+const maxSeenEvents = 32768
 
 type eventKey [sha256.Size]byte
 
 // eventKeyOf is the same for all copies of an event, whichever hubs it passed.
 // Its time, in nanoseconds, tells it from others that say the same. Hubs only
 // change Seq and HostID, and those of an older version would drop an ID.
-func eventKeyOf(ev protocol.RealtimeEvent) (eventKey, bool) {
+func eventKeyOf(ev protocol.RealtimeEvent) eventKey {
 	switch {
 	case ev.Hint != nil:
 		h := *ev.Hint
@@ -28,11 +28,11 @@ func eventKeyOf(ev protocol.RealtimeEvent) (eventKey, bool) {
 		d.Seq, d.HostID = 0, ""
 		ev.Delta = &d
 	}
-	raw, err := json.Marshal(ev)
-	return sha256.Sum256(raw), err == nil
+	raw, _ := json.Marshal(ev)
+	return sha256.Sum256(raw)
 }
 
-// seenEvents remembers the last maxSeenEvents events.
+// seenEvents remembers the last maxSeenEvents keys.
 type seenEvents struct {
 	mu   sync.Mutex
 	keys map[eventKey]struct{}
@@ -40,12 +40,8 @@ type seenEvents struct {
 	next int
 }
 
-// add reports whether ev is new.
-func (s *seenEvents) add(ev protocol.RealtimeEvent) bool {
-	key, ok := eventKeyOf(ev)
-	if !ok {
-		return true
-	}
+// add reports whether key is new.
+func (s *seenEvents) add(key eventKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, seen := s.keys[key]; seen {
@@ -68,36 +64,45 @@ func (s *seenEvents) add(ev protocol.RealtimeEvent) bool {
 // PublishRelayed publishes an event that came from another hub, unless it was
 // here before. Hubs can be connected in circles, or in more than one way.
 func (h *EventPubSub) PublishRelayed(ev protocol.RealtimeEvent) {
+	var hostID string
+	if ev.Hint != nil {
+		hostID = ev.Hint.Scopes.HostID
+	} else if ev.Delta != nil {
+		hostID = ev.Delta.HostID
+	}
+	key := eventKeyOf(ev)
 	// The first copies keep their order only if nothing gets in between.
 	h.relayMu.Lock()
 	defer h.relayMu.Unlock()
-	if h.seen.add(ev) {
-		h.publish(ev, false)
+	isNew := h.seen.add(key)
+	newFromHost := h.seen.add(sha256.Sum256(append(key[:], hostID...)))
+	switch {
+	case isNew:
+		h.sendTo(ev, func(EventFilter) bool { return true })
+	case newFromHost:
+		// Whoever follows only this host didn't get the copy of another one.
+		h.sendTo(ev, func(f EventFilter) bool { return f.HostID != "" })
 	}
 }
 
-// startMergingForHubs has this hub's own pieces of text merged once for all
-// other hubs, so that each gets the same events and can recognise copies.
-func (h *EventPubSub) startMergingForHubs() {
+// startMergingForHubsLocked has this hub's own pieces of text merged once for
+// all other hubs, so that each gets the same events in the same order and can
+// recognise copies.
+func (h *EventPubSub) startMergingForHubsLocked() {
 	if h.forHubs != nil {
 		return
 	}
-	merged := h.newSubscriberLocked(EventFilter{HostID: "local"})
+	merged := h.newSubscription(0, EventFilter{})
 	h.forHubs = merged
 	go merged.runCoalescer(0, nil, h.coalesceWindow)
 	go func() {
 		for ev := range merged.Events() {
-			h.seen.add(ev)
-			for _, sub := range h.matching(ev) {
-				if sub.filter.ForHub {
-					sub.send(ev)
-				}
-			}
+			h.seen.add(eventKeyOf(ev))
+			h.sendTo(ev, func(f EventFilter) bool { return f.ForHub })
 		}
 		if merged.Err() == nil {
-			return
+			return // the hub is closed
 		}
-		merged.Close()
 		h.mu.Lock()
 		h.forHubs = nil
 		var hubs []*EventSubscription
