@@ -17,7 +17,7 @@ import (
 func (s *Server) registerMultiHostTools() {
 	s.registerTool(
 		"host_list",
-		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries.",
+		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries. On a VM, `crewMachines` are the machines of the Nova hub that crew can be started on with crew_spawn and host_id; other tools can't use them.",
 		objSchema(map[string]any{
 			"kind": enumSchema("string", "Optional host kind filter.", "local", "machine", "sandbox"),
 		}),
@@ -123,6 +123,9 @@ type hostSummary struct {
 
 type hostListResponse struct {
 	Hosts []hostSummary `json:"hosts"`
+	// Of the hub, when that is another machine.
+	CrewMachines      []hostSummary `json:"crewMachines,omitempty"`
+	CrewMachinesError string        `json:"crewMachinesError,omitempty"`
 }
 
 type sandboxProviderSummary struct {
@@ -332,7 +335,15 @@ func (s *Server) handleHostList(ctx context.Context, raw json.RawMessage) (any, 
 			hosts = append(hosts, summarizeHost(h))
 		}
 	}
-	return hostListResponse{Hosts: hosts}, nil
+	out := hostListResponse{Hosts: hosts}
+	if crew, err := s.client.HostList(ctx, protocol.HostListParams{Kind: kind, ForCrew: true}); err != nil {
+		out.CrewMachinesError = err.Error()
+	} else if crew != nil {
+		for _, h := range crew.Hosts {
+			out.CrewMachines = append(out.CrewMachines, summarizeHost(h))
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) handleSandboxProviders(ctx context.Context, _ json.RawMessage) (any, error) {

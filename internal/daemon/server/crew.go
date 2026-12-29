@@ -69,6 +69,19 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 
 	captain, err := s.store.GetThread(ctx, p.CaptainID)
 	if errors.Is(err, store.ErrNotFound) {
+		// Crew that the hub started on itself for a Captain on one of its VMs.
+		if link, lerr := s.store.CrewLink(ctx, p.ParentThreadID); lerr == nil && link.ByHub && link.CaptainID == p.CaptainID {
+			if captain, err = s.captain(ctx, p.CaptainID); err != nil {
+				return nil, err
+			}
+			var project *protocol.LaunchProject
+			parent := s.agentSelf(ctx)
+			if known, perr := s.store.GetProject(ctx, firstString(p.ProjectID, parent.ProjectID)); perr == nil {
+				project = launchProject(known)
+			}
+			inheritModel(&p, parent)
+			return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), project)
+		}
 		// Crew of a Captain elsewhere: on this machine it can only share.
 		if _, cerr := s.store.CrewCaptain(ctx, p.ParentThreadID); cerr == nil {
 			return s.startCrewBeside(ctx, p)
@@ -229,6 +242,8 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		if s.isRemoteHost(share.HostID) {
 			target.hostID = share.HostID
 			err = s.mayHostCrew(ctx, share.HostID, captain)
+		} else if s.isRemoteHost(captain.HostID) {
+			target.hostID = hosts.LocalHostIDAlias
 		}
 		return target, err
 	}
@@ -253,11 +268,16 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		}
 		return crewTarget{provider: provider}, nil
 	}
-	if s.isRemoteHost(captain.HostID) && !s.isSandboxHost(ctx, hostID) {
-		return crewTarget{}, refuse(protocol.ErrCodeUnsupported, "A Captain on a VM can start crew only on VMs for now. Leave out host_id for a new VM, or use share_with with a crew thread.")
+	hostID, err := s.crewMachine(ctx, hostID, captain)
+	if err != nil {
+		return crewTarget{}, err
 	}
 	if !s.isRemoteHost(hostID) {
-		return crewTarget{}, s.checkCheckout(p, s.machineName(ctx, ""), false)
+		target := crewTarget{}
+		if s.isRemoteHost(captain.HostID) {
+			target.hostID = hosts.LocalHostIDAlias // Its Captain is elsewhere, as for crew on other machines.
+		}
+		return target, s.checkCheckout(p, s.machineName(ctx, ""), false)
 	}
 	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	if err != nil {
@@ -267,6 +287,49 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		return crewTarget{}, err
 	}
 	return crewTarget{hostID: hostID}, s.checkCheckout(p, s.machineName(ctx, hostID), host.Kind == protocol.HostKindSandbox)
+}
+
+// crewMachines returns the machines that a Captain can name. One on a VM doesn't
+// learn of the VMs that others use.
+func (s *Server) crewMachines(ctx context.Context, captain protocol.Thread) ([]protocol.Host, error) {
+	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	if err != nil || !s.isRemoteHost(captain.HostID) {
+		return all, err
+	}
+	own := map[string]bool{}
+	for _, l := range s.crewNames(ctx, captain.ID) {
+		own[l.HostID] = own[l.HostID] || !l.Archived
+	}
+	return slices.DeleteFunc(all, func(h protocol.Host) bool {
+		return !h.Enabled || (h.Kind == protocol.HostKindSandbox && !own[h.ID])
+	}), nil
+}
+
+// crewMachine finds a machine by its ID or its name.
+func (s *Server) crewMachine(ctx context.Context, ref string, captain protocol.Thread) (string, error) {
+	if !s.isRemoteHost(ref) {
+		return hosts.LocalHostIDAlias, nil
+	}
+	if _, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: ref}); err == nil {
+		return ref, nil
+	}
+	machines, err := s.crewMachines(ctx, captain)
+	if err != nil {
+		return "", err
+	}
+	var ids []string
+	for _, h := range machines {
+		if strings.EqualFold(strings.TrimSpace(h.Name), ref) || (h.IsLocal && strings.EqualFold(h.Hostname, ref)) {
+			ids = append(ids, h.ID)
+		}
+	}
+	switch len(ids) {
+	case 0:
+		return "", refuse(protocol.ErrCodeNotFound, "The hub has no machine %q that crew can run on. host_list shows them.", ref)
+	case 1:
+		return ids[0], nil
+	}
+	return "", refuse(protocol.ErrCodeInvalidRequest, "The hub has more than one machine called %q. Use the ID: %s.", ref, strings.Join(ids, ", "))
 }
 
 // checkCheckout keeps crew out of the project's own checkout on machines that
@@ -568,6 +631,9 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		if host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: l.HostID}); err != nil || host.Status != protocol.HostStatusOnline {
 			continue
 		}
+		if !s.isRemoteHost(l.HostID) {
+			continue // Read below.
+		}
 		var remote protocol.ThreadListResult
 		if s.proxyTypedRPC(ctx, l.HostID, protocol.MethodCaptainCrewList, protocol.IDParams{ID: captainID}, &remote) == nil {
 			for _, th := range remote.Threads {
@@ -582,6 +648,10 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 			continue
 		}
 		th, ok := byID[l.ThreadID]
+		if !s.isRemoteHost(l.HostID) {
+			th, err = s.store.GetThread(ctx, l.ThreadID)
+			ok = err == nil
+		}
 		if starting, is := s.launches.crewThread(l.ThreadID); is {
 			th, ok = starting, true
 		}
@@ -693,9 +763,9 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	create.Params.HostID, create.Params.CaptainID, create.Params.ParentThreadID, create.Params.LaunchID = "", "", "", p.ID
 	if project, err := s.store.GetProject(ctx, t.ProjectID); err == nil {
 		// The project of the hub. That machine has its own ID for it.
-		create.Params.ProjectID, create.ProjectName, create.RepoIdentity = "", project.Name, project.RepoIdentity
+		create.Params.ProjectID, create.ProjectName, create.RepoIdentity, create.CloneURL = "", project.Name, project.RepoIdentity, protocol.ProjectCloneURL(project)
 	} else if c.Project != nil && t.ProjectID == "" {
-		create.ProjectName, create.RepoIdentity = c.Project.Name, c.Project.RepoIdentity
+		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, c.Project.RepoIdentity, c.Project.CloneURL
 	}
 	if c.ShareWith != "" && !c.OwnProject {
 		create.ProjectName = ""
@@ -710,7 +780,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		return protocol.Thread{}, err
 	}
 	var res peerCrewResponse
-	err = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Create: &create}, &res)
+	err = s.callCrewHost(ctx, hostID, methodCrewPeer, peerCrewRequest{Create: &create}, &res)
 	if err == nil && (res.Thread == nil || res.Thread.ID != c.ThreadID) {
 		err = errors.New("the machine returned another thread")
 	}
@@ -731,8 +801,9 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	res.Thread.HostID = hostID
-	s.rememberRemoteThreadInfo(*res.Thread, hostID)
+	if res.Thread.HostID = hostID; s.isRemoteHost(hostID) {
+		s.rememberRemoteThreadInfo(*res.Thread, hostID)
+	}
 	s.engine.EmitHint(bg, protocol.TableThreads, protocol.HintUpdate, captain.ID, protocol.HintScopes{ThreadID: captain.ID, ProjectID: captain.ProjectID})
 	return *res.Thread, nil
 }

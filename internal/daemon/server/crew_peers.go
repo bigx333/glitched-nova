@@ -41,6 +41,7 @@ type peerCrewCreate struct {
 	Params       protocol.ThreadCreateParams `json:"params"`
 	ProjectName  string                      `json:"projectName,omitempty"` // with RepoIdentity: the project to find there
 	RepoIdentity string                      `json:"repoIdentity,omitempty"`
+	CloneURL     string                      `json:"cloneUrl,omitempty"`
 	ShareWith    string                      `json:"shareWith,omitempty"`
 	Machine      string                      `json:"machine"` // what the hub calls this machine, for messages
 }
@@ -145,7 +146,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 		}
 	}
 	if c.ProjectName != "" && p.WorktreePath == "" && p.WorktreeMode != "scratch" {
-		id, err := s.projectOf(ctx, c.RepoIdentity)
+		id, err := s.projectOf(ctx, protocol.LaunchProject{RepoIdentity: c.RepoIdentity, CloneURL: c.CloneURL})
 		if err != nil {
 			return protocol.Thread{}, err
 		}
@@ -164,13 +165,17 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 	return th, err
 }
 
-func (s *Server) projectOf(ctx context.Context, repoIdentity string) (string, error) {
-	if repoIdentity == "" {
-		return "", nil
-	}
+// sameRepo compares a project here with one of another machine. A machine that
+// only cloned the repo may have its URL as the identity.
+func sameRepo(p protocol.Project, there protocol.LaunchProject) bool {
+	url := protocol.ProjectCloneURL(p)
+	return (p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)) || (url != "" && strings.EqualFold(url, there.CloneURL))
+}
+
+func (s *Server) projectOf(ctx context.Context, there protocol.LaunchProject) (string, error) {
 	projects, err := s.store.ListProjects(ctx, false)
 	for _, p := range projects {
-		if p.RepoIdentity == repoIdentity {
+		if sameRepo(p, there) {
 			return p.ID, nil
 		}
 	}
@@ -207,6 +212,15 @@ func (s *Server) notifyElsewhere(ctx context.Context, p protocol.ThreadNotifyPar
 
 // --- On the hub ---
 
+// callCrewHost calls a machine that has crew. For a Captain on a VM that can be
+// the hub itself, which then does the same as any other machine.
+func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params, out any) error {
+	if s.isRemoteHost(hostID) {
+		return s.proxyTypedRPC(ctx, hostID, method, params, out)
+	}
+	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
+}
+
 func (s *Server) crewCaptain(ctx context.Context, captain protocol.Thread, parentID string) store.CrewCaptain {
 	c := store.CrewCaptain{CaptainID: captain.ID, ParentThreadID: parentID, Title: captain.Title}
 	if there, err := s.store.RemoteCaptain(ctx, captain.ID); err == nil {
@@ -232,7 +246,7 @@ func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
 		return
 	}
 	c := s.crewCaptain(ctx, captain, "")
-	if err := s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Captain: &c}, nil); err != nil {
+	if err := s.callCrewHost(ctx, hostID, methodCrewPeer, peerCrewRequest{Captain: &c}, nil); err != nil {
 		log.Printf("crew thread %s: send the crew rules to %s: %v", threadID, hostID, err)
 	}
 }
@@ -303,7 +317,9 @@ func (s *Server) tellCrewToLeave(ctx context.Context, hostID string, l store.Cre
 // correctCrew tells a machine whose crew a thread there is. It wakes no machine:
 // one that sleeps by now is told after a later collection.
 func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest) {
-	if cli, err := s.hosts.NoWakePeerClient(ctx, hostID); err == nil && cli != nil {
+	if !s.isRemoteHost(hostID) {
+		_ = s.callCrewHost(ctx, hostID, methodCrewPeer, req, nil)
+	} else if cli, err := s.hosts.NoWakePeerClient(ctx, hostID); err == nil && cli != nil {
 		_ = cli.Call(ctx, methodCrewPeer, req, nil)
 	}
 }
@@ -336,7 +352,7 @@ func (s *Server) watchCrew(ctx context.Context) {
 			s.goCleanup(func() { s.checkCaptains(ctx) })
 		}
 		if links, err := s.store.AllCrewLinks(ctx); err == nil && len(links) > 0 {
-			online := map[string]bool{}
+			online := map[string]bool{hosts.LocalHostIDAlias: true}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				online[h.ID] = true
 			}
@@ -406,15 +422,18 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 	if err != nil {
 		return 0, 0, err
 	}
-	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
-	if err != nil {
-		return 0, 0, err
+	call := func(p crewCollectRequest, out any) error {
+		return s.callCrewHost(ctx, hostID, methodCrewCollect, p, out)
 	}
-	if cli == nil {
-		return 0, 0, hosts.ErrLocalHost
+	if s.isRemoteHost(hostID) {
+		cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+		if err != nil {
+			return 0, 0, err
+		}
+		call = func(p crewCollectRequest, out any) error { return cli.Call(ctx, methodCrewCollect, p, out) }
 	}
 	var res crewCollectResponse
-	if err := cli.Call(ctx, methodCrewCollect, crewCollectRequest{}, &res); err != nil {
+	if err := call(crewCollectRequest{}, &res); err != nil {
 		return 0, 0, err
 	}
 	links, err := s.syncCrewLinks(ctx, hostID, res, before)
@@ -446,7 +465,7 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 	if err := s.store.ReceiveCrewReports(ctx, allowed); err != nil {
 		return len(res.Reports), 0, err
 	}
-	return len(res.Reports), len(ids), cli.Call(ctx, methodCrewCollect, crewCollectRequest{Confirm: ids}, nil)
+	return len(res.Reports), len(ids), call(crewCollectRequest{Confirm: ids}, nil)
 }
 
 func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {
@@ -502,7 +521,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		default:
 			// Crew there started more crew beside them. A machine can't claim a
 			// thread that is somewhere else, or a parent that isn't its own.
-			if owner := s.resolveThreadHost(ctx, t.ThreadID); owner != hostID {
+			if owner := s.resolveThreadHost(ctx, t.ThreadID); owner != hostID && (owner != "" || s.isRemoteHost(hostID)) {
 				continue
 			}
 			if parent, ok := links[t.ParentThreadID]; !ok || parent.Leaving || parent.CaptainID != t.CaptainID {

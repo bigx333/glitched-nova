@@ -307,9 +307,7 @@ func (s *Server) issueProject(ctx context.Context, id string, there *protocol.La
 		if there == nil {
 			return p.ID == id && id != ""
 		}
-		// A machine that only cloned the repo may have its URL as the identity.
-		url := protocol.ProjectCloneURL(p)
-		return (p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)) || (url != "" && strings.EqualFold(url, there.CloneURL))
+		return sameRepo(p, *there)
 	})
 	if i < 0 {
 		return ""

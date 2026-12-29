@@ -180,6 +180,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
+		if p.ForCrew {
+			return protocol.HostListResult{}, nil // viaHub has the others.
+		}
 		list, err := s.hosts.ListHosts(ctx, p)
 		if err != nil {
 			return nil, err
