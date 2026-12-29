@@ -773,6 +773,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		var hostMeta *protocol.HostSandboxMeta
 		if existing.HostID != "" {
 			if h, herr := s.store.GetHost(ctx, existing.HostID); herr == nil {
+				if h.Kind == protocol.HostKindMachine {
+					return nil, refuse(protocol.ErrCodeConflict, "%s is a machine of its own, not sandbox %s.", s.machineName(ctx, h.ID), sandboxID)
+				}
 				hostMeta = h.Sandbox
 			}
 		}
@@ -918,7 +921,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		hostID := firstString(existing.HostID, p.HostID, sandboxHostID(providerID, sandboxID))
+		hostID := firstString(existing.HostID, sandboxHostID(providerID, sandboxID))
 		if providerID == protocol.SandboxProviderBoat && s.hosts != nil {
 			if h, herr := s.store.GetHost(ctx, hostID); herr == nil && h.Sandbox != nil && h.Sandbox.SandboxID == sandboxID && h.Sandbox.ProviderID == providerID {
 				cached, ok := s.snapshotRemoteThreadsForHost(ctx, hostID)
@@ -1547,10 +1550,9 @@ func (s *Server) resolveSandboxTarget(
 		}
 	}
 	if hostID != "" {
-		if h, err := s.store.GetHost(ctx, hostID); err == nil && h.Sandbox != nil {
-			if providerID == "" {
-				providerID = h.Sandbox.ProviderID
-			}
+		if h, err := s.store.GetHost(ctx, hostID); err == nil && h.Sandbox != nil &&
+			(sandboxID == "" || sandboxID == h.Sandbox.SandboxID) && (providerID == "" || providerID == h.Sandbox.ProviderID) {
+			providerID = h.Sandbox.ProviderID
 			if sandboxID == "" {
 				sandboxID = h.Sandbox.SandboxID
 			}
@@ -1564,7 +1566,7 @@ func (s *Server) resolveSandboxTarget(
 				Name:       h.Name,
 			}, nil
 		}
-		if all, err := s.store.ListSandboxes(ctx, providerID); err == nil {
+		if all, err := s.store.ListSandboxes(ctx, providerID); err == nil && sandboxID == "" {
 			for _, sb := range all {
 				if sb.HostID == hostID {
 					return sb.ProviderID, sb.ID, sb, nil
@@ -1579,10 +1581,11 @@ func (s *Server) resolveSandboxTarget(
 			false,
 		)
 	}
+	// Not the caller's host ID, which could be another machine's.
 	return providerID, sandboxID, protocol.SandboxInstance{
 		ID:         sandboxID,
 		ProviderID: providerID,
-		HostID:     hostID,
+		HostID:     sandboxHostID(providerID, sandboxID),
 	}, nil
 }
 
@@ -1609,6 +1612,9 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	hostID := firstString(sb.HostID, sandboxHostID(sb.ProviderID, sb.ID))
 	existing, err := s.store.GetHost(ctx, hostID)
 	isNew := err != nil
+	if !isNew && existing.Kind == protocol.HostKindMachine {
+		return nil // Never make another machine a sandbox.
+	}
 
 	h := existing
 	if isNew {

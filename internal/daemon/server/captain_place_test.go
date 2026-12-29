@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/captaintest"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
 
@@ -84,6 +85,21 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	refused("captain.create on a machine", create(host.ID, workshop), "workshop")
 	refused("captain.create for a machine's project", create("", workshop), "workshop")
 	refused("captain.create on a posing machine", create(posing.ID, workshop), "posing")
+	// Nor does starting a sandbox under a machine's ID, which agents may do.
+	stored := protocol.SandboxInstance{ID: "sbx-stored", ProviderID: protocol.SandboxProviderBoat, HostID: host.ID, State: sandbox.StateStopped}
+	if _, err := f.hub.Store().UpsertSandbox(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"sbx-found", stored.ID} {
+		f.adapter.mu.Lock()
+		f.adapter.sandboxes[id] = protocol.SandboxInstance{ID: id, ProviderID: protocol.SandboxProviderBoat, State: sandbox.StateStopped}
+		f.adapter.mu.Unlock()
+		_, serr := f.agent(t, f.captain.ID).SandboxStart(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, HostID: host.ID})
+		if h, err := f.hub.Store().GetHost(ctx, host.ID); err != nil || h.Kind != protocol.HostKindMachine || h.Sandbox != nil {
+			t.Errorf("starting %s (%v) made the machine %+v, %v", id, serr, h, err)
+		}
+		refused("captain.create on a machine after starting "+id, create(host.ID, workshop), "workshop")
+	}
 	refused("thread.create on the hub", createThread("", f.project.ID))
 	refused("thread.create on a machine", createThread(host.ID, workshop), "workshop")
 	refused("promoting on the hub", promote(thread("", f.project.ID)))
