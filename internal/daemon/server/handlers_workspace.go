@@ -1090,10 +1090,13 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 	}
 
 	sub, err := s.engine.Hub().SubscribeBeforeSnapshot(ctx, filter, func(lctx context.Context) (int64, []protocol.RealtimeEvent, error) {
+		highWater, replay, err := s.decideThreadResume(lctx, "", p.AfterSeq, filter)
+		// Only now: events up to highWater are skipped, so a read let in before
+		// it is known could miss one committed in between.
 		if registered, ok := lctx.Value(onSubscribedContextKey{}).(func()); ok {
 			registered()
 		}
-		return s.decideThreadResume(lctx, "", p.AfterSeq, filter)
+		return highWater, replay, err
 	})
 	if err != nil {
 		return err

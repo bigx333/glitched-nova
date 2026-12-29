@@ -86,6 +86,11 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 		t.Fatalf("SubscribeEvents: %v", err)
 	}
 	defer sub.Cancel()
+	// The visuals are published on another connection, which doesn't wait for the
+	// subscription. This one answers only once it is registered.
+	if _, err := fullCli.DaemonInfo(ctx); err != nil {
+		t.Fatalf("DaemonInfo: %v", err)
+	}
 
 	waitHint := func(wantOp protocol.HintOp, wantID string) {
 		t.Helper()
