@@ -350,4 +350,13 @@ func TestRemoteThreadHistoryCacheKnowsItsGaps(t *testing.T) {
 	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "twins"}); err != nil || len(got.Messages) != 2 {
 		t.Errorf("%d messages of one time, want 2 (%v)", len(got.Messages), err)
 	}
+	// With a gap between them, those from before it don't show after it.
+	late := twin("c")
+	late.CreatedAt = start.Add(time.Second)
+	if err := st.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: "twins"}, protocol.MessageListResult{Messages: []protocol.Message{twin("0"), late}, HasMore: true, HighSeq: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "twins", Limit: 2}); err != nil || len(got.Messages) != 2 || got.Messages[0].ID != "0" || !got.HasMore {
+		t.Errorf("after a gap between messages of one time: %+v (%v)", got.Messages, err)
+	}
 }

@@ -269,11 +269,12 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		// Partial latest-page refresh: keep older cached messages strictly before
 		// the oldest message in this page, and replace the window from oldestIncoming onward
 		// so edits/deletions within the latest page stay exact. A message of exactly
-		// the same time may come before the page, so it stays.
+		// the same time may come before the page, so it stays, except after a gap,
+		// where it would show on the wrong side.
 		oldest := oldestMessageTime(res.Messages)
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ? AND created_at > ?`,
-			Args: []any{threadID, timeToInt64(oldest)},
+			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ? AND (created_at > ? OR ? AND created_at = ?)`,
+			Args: []any{threadID, timeToInt64(oldest), afterGap, timeToInt64(oldest)},
 		})
 	}
 
