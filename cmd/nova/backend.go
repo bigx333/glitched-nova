@@ -3398,7 +3398,8 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 }
 
 // refreshTable reads what a hint is about and shows it. It returns what went
-// wrong; the part that did arrive is shown all the same.
+// wrong; the part that did arrive is shown all the same. Lists are cached before
+// they are dispatched: from then on the UI thread owns them and changes them.
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
@@ -3436,9 +3437,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableWorktrees:
-		var wsSnap hydrateSnapshot
 		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); got(err) && res != nil {
-			wsSnap.worktrees, wsSnap.hasWorktrees = res.Worktrees, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{worktrees: res.Worktrees, hasWorktrees: true})
 			worktrees := res.Worktrees
 			r.dispatchCDC(protocol.TableWorktrees, func() {
 				r.state.Worktrees = worktrees
@@ -3446,19 +3446,17 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
-			wsSnap.projects, wsSnap.hasProjects = pres.Projects, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
 			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
 				r.state.Projects = projects
 				r.state.Touch(state.DomainData)
 			})
 		}
-		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableThreads, protocol.TableRuns:
-		var wsSnap hydrateSnapshot
 		if res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500}); got(err) && res != nil {
-			wsSnap.threads, wsSnap.hasThreads = res.Threads, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{threads: res.Threads, hasThreads: true})
 			threads := res.Threads
 			r.noteTurnEnds(cli, threads)
 			r.dispatchCDC(protocol.TableThreads, func() {
@@ -3473,7 +3471,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
-			wsSnap.subagents, wsSnap.hasSubagents = subs.Threads, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{subagents: subs.Threads, hasSubagents: true})
 			subagents := subs.Threads
 			r.noteTurnEnds(cli, subagents)
 			r.dispatchCDC("subagents", func() {
@@ -3483,7 +3481,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); got(err) && caps != nil {
-			wsSnap.captains, wsSnap.hasCaptains = caps.Captains, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{captains: caps.Captains, hasCaptains: true})
 			// Copy what the sweep needs before the list reaches the UI.
 			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			captains := caps.Captains
@@ -3494,7 +3492,6 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.backend.syncTray()
 			})
 		}
-		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableLaunches:
 		asked := time.Now()
@@ -3746,9 +3743,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableSandboxes:
-		var wsSnap hydrateSnapshot
 		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
-			wsSnap.sandboxes, wsSnap.hasSandboxes = res.Sandboxes, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxes: res.Sandboxes, hasSandboxes: true})
 			sandboxes := res.Sandboxes
 			r.dispatchCDC(protocol.TableSandboxes, func() {
 				r.state.Sandboxes = sandboxes
@@ -3756,7 +3752,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
-			wsSnap.sandboxProviders, wsSnap.hasSandboxProviders = pres.Providers, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxProviders: pres.Providers, hasSandboxProviders: true})
 			providers := pres.Providers
 			r.dispatchCDC("sandbox_providers", func() {
 				r.state.SandboxProviders = providers
@@ -3764,13 +3760,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			wsSnap.hosts, wsSnap.hasHosts = *hres, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *hres, hasHosts: true})
 			r.dispatchCDC(protocol.TableHosts, func() {
 				r.state.SetHosts(*hres)
 				r.state.Touch(state.DomainData, state.DomainThreads)
 			})
 		}
-		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 	}
 	return errors.Join(errs...)
 }
