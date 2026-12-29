@@ -84,9 +84,8 @@ type Service struct {
 	pollCancel context.CancelFunc
 	pollDone   chan struct{}
 
-	relayExtraMu     sync.RWMutex
-	relayExtraPrefix string
-	relayExtra       func(w http.ResponseWriter, r *http.Request, hostID string)
+	relayHandlersMu sync.RWMutex
+	relayHandlers   map[string]relayHandler // By path prefix, see SetRelayHandler.
 }
 
 func defaultNow() int64 { return time.Now().UnixMilli() }
