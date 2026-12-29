@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -228,7 +229,19 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 			now := time.Now()
 			setReply(st, protocol.Message{}, protocol.TurnItem{ID: "ti-made", ThreadID: tid, RunID: "run-1", MessageID: "m-asst", Kind: protocol.TurnItemFileEdit,
 				Phase: protocol.TurnPhaseRunning, ToolName: "edit_file", Title: "Draw a chart", TouchedPaths: []string{"shots/made.png"}, CreatedAt: now, UpdatedAt: now})
-		}, click("Open shots/made.png")},
+		}, func(t *testing.T, tt *ui.Tester) error {
+			tt.Frame()
+			if _, ok := tt.AccessByRole(ui.RoleButton, "Open shots/made.png"); !ok { // the tools are folded
+				i := slices.IndexFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "tool action") })
+				if i < 0 {
+					return fmt.Errorf("no tools")
+				}
+				if err := tt.Click(tt.Texts()[i]); err != nil {
+					return err
+				}
+			}
+			return click("Open shots/made.png")(t, tt)
+		}},
 		{"file of a reply", "part.png", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
 			setReply(st, protocol.Message{Text: "Done.", Parts: []protocol.ContentPart{{Type: "mention", Path: "shots/part.png"}}})
 		}, click("shots/part.png")},
