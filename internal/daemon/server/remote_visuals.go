@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -134,7 +135,8 @@ func (s *Server) visualPeer(ctx context.Context, hostID string) (*client.Client,
 }
 
 // findRemoteVisual finds a visual this machine doesn't have on the host of the
-// thread that published it. No other host is asked.
+// thread that published it. If that isn't known, it is one whose kept history
+// names the visual; no other host is asked.
 func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual, error) {
 	if s.hosts == nil || !isSafeVisualID(id) {
 		return remoteVisual{}, store.ErrNotFound
@@ -142,13 +144,13 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 	s.remoteIndexMu.RLock()
 	owner, known := s.remoteVisuals[id]
 	s.remoteIndexMu.RUnlock()
-	var owners []remoteVisualOwner
+	candidates := make(map[string][]string) // host to its threads
 	if c, err := s.store.GetRemoteVisual(ctx, id); err == nil {
-		owners = append(owners, remoteVisualOwner{threadID: c.ThreadID, hostID: c.HostID})
+		candidates[c.HostID] = []string{c.ThreadID}
 	} else if known {
 		// A host speaks only for its own threads.
 		if s.visualThreadHost(ctx, owner.threadID) == owner.hostID {
-			owners = append(owners, owner)
+			candidates[owner.hostID] = []string{owner.threadID}
 		}
 	} else {
 		threads, err := s.store.RemoteThreadsMentioningVisual(ctx, id)
@@ -156,39 +158,71 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 			return remoteVisual{}, err
 		}
 		for _, t := range threads {
-			owners = append(owners, remoteVisualOwner{threadID: t[0], hostID: t[1]})
+			candidates[t[1]] = append(candidates[t[1]], t[0])
 		}
 	}
+
+	// Ask them at once, so that one that is away or stopping doesn't hold up the
+	// one that has it. They aren't canceled when another answers: that would
+	// record a failure for a host that was still connecting.
+	type answer struct {
+		hostID string
+		found  remoteVisual
+		err    error
+	}
+	answers := make(chan answer, len(candidates))
+	for hostID, threads := range candidates {
+		s.goCleanup(func() {
+			callCtx, cancel := context.WithTimeout(s.backgroundContext(), remoteVisualTimeout)
+			defer cancel()
+			found, err := s.askForVisual(callCtx, hostID, id, threads)
+			answers <- answer{hostID, found, err}
+		})
+	}
 	var failed error
-	for _, owner := range owners {
-		hostID := owner.hostID
-		if !s.isRemoteHost(hostID) {
-			continue
-		}
-		// A host that is away must not use up the time of the others.
-		callCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout/time.Duration(len(owners)))
-		var res *protocol.VisualGetResult
-		peer, err := s.visualPeer(callCtx, hostID)
-		if err == nil {
-			res, err = peer.VisualGet(callCtx, protocol.VisualGetParams{ID: id})
-		}
-		cancel()
-		if err != nil {
-			if err = s.visualHostError(ctx, hostID, err); failed == nil && !isRPCNotFound(err) {
-				failed = err
+	for len(candidates) > 0 {
+		select {
+		case a := <-answers:
+			if a.err == nil {
+				s.rememberRemoteVisual(id, a.found.ThreadID, a.hostID)
+				return a.found, nil
 			}
-			continue
+			if failed == nil && !errors.Is(a.err, store.ErrNotFound) && !isRPCNotFound(a.err) {
+				failed = a.err
+			}
+			delete(candidates, a.hostID)
+		case <-ctx.Done():
+			for hostID := range candidates {
+				if failed == nil {
+					failed = s.visualHostError(ctx, hostID, ctx.Err())
+				}
+			}
+			return remoteVisual{}, failed
 		}
-		if res.Artifact.ID != id || res.Artifact.ThreadID != owner.threadID {
-			continue
-		}
-		s.rememberRemoteVisual(id, res.Artifact.ThreadID, hostID)
-		return remoteVisual{VisualArtifact: hubVisual(res.Artifact), hostID: hostID, peer: peer}, nil
 	}
 	if failed != nil {
 		return remoteVisual{}, failed
 	}
 	return remoteVisual{}, store.ErrNotFound
+}
+
+// askForVisual gets a visual of one of threads from their host.
+func (s *Server) askForVisual(ctx context.Context, hostID, id string, threads []string) (remoteVisual, error) {
+	if !s.isRemoteHost(hostID) {
+		return remoteVisual{}, store.ErrNotFound
+	}
+	var res *protocol.VisualGetResult
+	peer, err := s.visualPeer(ctx, hostID)
+	if err == nil {
+		res, err = peer.VisualGet(ctx, protocol.VisualGetParams{ID: id})
+	}
+	if err != nil {
+		return remoteVisual{}, s.visualHostError(ctx, hostID, err)
+	}
+	if res.Artifact.ID != id || !slices.Contains(threads, res.Artifact.ThreadID) {
+		return remoteVisual{}, store.ErrNotFound
+	}
+	return remoteVisual{VisualArtifact: hubVisual(res.Artifact), hostID: hostID, peer: peer}, nil
 }
 
 // hubVisual is a remote visual as the hub's clients see it. Its file is on the

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
@@ -513,5 +515,99 @@ func TestRemoteVisualDoesNotWakeSandbox(t *testing.T) {
 				t.Fatalf("woken: %d bytes, %v", len(got), err)
 			}
 		})
+	}
+}
+
+// stoppingBoat is a Boat provider whose machines take until finish to stop.
+type stoppingBoat struct {
+	*mockSandboxAdapter
+	stopping, finish chan struct{}
+}
+
+func (a *stoppingBoat) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	close(a.stopping)
+	select {
+	case <-a.finish:
+	case <-ctx.Done():
+	}
+	return a.mockSandboxAdapter.Stop(ctx, creds, id)
+}
+
+// After a restart the hub looks for a visual on the hosts whose threads mention
+// it. One that is just being stopped doesn't hold up the one that has it.
+func TestRemoteVisualLoadsWhileAnotherHostStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	owner, other := startTestServer(t), startTestServer(t)
+	boat := &stoppingBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, other), stopping: make(chan struct{}), finish: make(chan struct{})}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_stopping")
+	boxes := sandbox.NewRegistry(creds, boat)
+	hub, cli := visualHub(t, ctx, dir, boxes)
+
+	host, err := cli.HostAdd(ctx, protocol.HostAddParams{Name: "build-box", Transport: protocol.HostTransportDirect, Address: owner.URL(), Token: owner.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	box, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "sleepy"})
+	if err != nil || box.Host == nil {
+		t.Fatalf("SandboxCreate: %+v %v", box, err)
+	}
+	newThread := func(hostID string) string {
+		t.Helper()
+		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: hostID, WorktreeMode: "scratch", Title: "Remote", ProviderID: "mock", ModelID: "mock-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	published, mentions := newThread(host.ID), newThread(box.Host.ID)
+	picture := makeTestPNGBytes(t, 24, 16)
+	art := publishVisual(t, ctx, owner, published, "", protocol.VisualKindImage, picture)
+	if _, err := other.Store().UpsertTurnItem(ctx, protocol.TurnItem{
+		ID: "ti_mention", ThreadID: mentions, Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone,
+		ToolName: "thread_get", OutputPreview: `{"id":"` + art.ID + `"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitVisualCopy(t, ctx, hub, art)
+	for _, id := range []string{published, mentions} {
+		if _, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: id, Limit: 50}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Restart without the copy, as if it had not been made yet.
+	if _, err := hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM remote_visuals_replica`}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = cli.Close()
+	if err := hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hub, cli = visualHub(t, ctx, dir, boxes)
+	if found, err := hub.Store().RemoteThreadsMentioningVisual(ctx, art.ID); err != nil || len(found) != 2 || found[0][0] != mentions {
+		t.Fatalf("threads mentioning the visual: %v %v", found, err)
+	}
+	stopped := make(chan error, 1)
+	stopper := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	go func() {
+		_, err := stopper.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: box.Sandbox.ID, HostID: box.Host.ID})
+		stopped <- err
+	}()
+	<-boat.stopping
+	start := time.Now()
+	got, _, err := cli.VisualDownload(ctx, art.ID, art.Version)
+	if err != nil || !bytes.Equal(got, picture) {
+		t.Errorf("while another host stops: %d bytes, %v after %v", len(got), err, time.Since(start).Round(time.Millisecond))
+	}
+	close(boat.finish)
+	if err := <-stopped; err != nil {
+		t.Fatalf("SandboxStop: %v", err)
 	}
 }
