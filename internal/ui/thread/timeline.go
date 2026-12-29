@@ -3213,7 +3213,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					})
 				})
 
-				// Touched files, each opening in a file pane.
+				// Touched files, each opening in a file pane, or an image in the lightbox.
 				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
 						for i, tp := range item.TouchedPaths {

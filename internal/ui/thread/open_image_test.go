@@ -214,6 +214,11 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 		{"linked in a reply", "linked.png", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
 			setReply(st, protocol.Message{Text: "See [the shot](shots/linked.png)."})
 		}, func(t *testing.T, tt *ui.Tester) error { tt.Frame(); return clickMarkdownLink(tt, "the shot") }},
+		{"touched by a tool", "made.png", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
+			now := time.Now()
+			setReply(st, protocol.Message{}, protocol.TurnItem{ID: "ti-made", ThreadID: tid, RunID: "run-1", MessageID: "m-asst", Kind: protocol.TurnItemFileEdit,
+				Phase: protocol.TurnPhaseRunning, ToolName: "edit_file", Title: "Draw a chart", TouchedPaths: []string{"shots/made.png"}, CreatedAt: now, UpdatedAt: now})
+		}, click("Open shots/made.png")},
 		{"file of a reply", "part.png", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
 			setReply(st, protocol.Message{Text: "Done.", Parts: []protocol.ContentPart{{Type: "mention", Path: "shots/part.png"}}})
 		}, click("shots/part.png")},
@@ -224,7 +229,7 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			st, _, tt, dir := lightboxFixture(t)
 			db := &lightboxBackend{blobs: map[string][]byte{
-				"agent-shot": testPNG(t), "shots/linked.png": testPNG(t), "shots/part.png": testPNG(t), "vol:shots/drive.png": testPNG(t),
+				"agent-shot": testPNG(t), "shots/linked.png": testPNG(t), "shots/part.png": testPNG(t), "shots/made.png": testPNG(t), "vol:shots/drive.png": testPNG(t),
 				t.Name() + "json": []byte(annotationJSON),
 			}}
 			outer := "TestEveryImageInTheChatOpensInTheLightbox"
