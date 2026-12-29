@@ -1555,6 +1555,9 @@ func (s *Server) resolveSandboxTarget(
 		if ofHost && sandboxID != "" && sandboxID != h.Sandbox.SandboxID {
 			// Docker takes a container's name or a short ID too.
 			inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, sandboxID)
+			if err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
+				return "", "", protocol.SandboxInstance{}, err
+			}
 			ofHost = err == nil && inst.ID == h.Sandbox.SandboxID
 		}
 		if ofHost {
