@@ -420,6 +420,13 @@ func previousWindow(q protocol.PoolQuota, slot protocol.PoolLimitWindowSlot) *pr
 	return nil
 }
 
+// codexHasCredits reports whether credits pay for requests past the limits.
+func codexHasCredits(h http.Header) bool {
+	has, _ := headerValue(h, "x-codex-credits-has-credits")
+	unlimited, _ := headerValue(h, "x-codex-credits-unlimited")
+	return strings.EqualFold(has, "true") || strings.EqualFold(unlimited, "true")
+}
+
 func codexWindowFromHeaders(h http.Header, slot protocol.PoolLimitWindowSlot, prev *protocol.PoolLimitWindow, nowMS int64) (*protocol.PoolLimitWindow, bool) {
 	prefix := "x-codex-" + string(slot)
 	used := headerNumber(h, prefix+"-used-percent")
@@ -454,8 +461,11 @@ func codexWindowFromHeaders(h http.Header, slot protocol.PoolLimitWindowSlot, pr
 	w := &protocol.PoolLimitWindow{Slot: slot, WindowMinutes: winMin}
 	w.Utilization = util
 	w.ResetAt = next
-	if overLimit || (util != nil && *util >= 1) {
+	switch {
+	case overLimit && !codexHasCredits(h):
 		w.Status = "rejected"
+	case util != nil:
+		w.Status = "allowed"
 	}
 	w.ObservedAt = nowMS
 	w.Source = protocol.PoolQuotaSourceHeader
@@ -481,21 +491,81 @@ func withoutClaudeSlots(q protocol.PoolQuota) protocol.PoolQuota {
 }
 
 // QuotaFromCodexHeaders folds x-codex-{primary,secondary}-* headers into prev.
-func QuotaFromCodexHeaders(prev protocol.PoolQuota, h http.Header, nowMS int64) protocol.PoolQuota {
+// A full window alone is no refusal: credits may pay for more. refusal says
+// whether the provider did refuse this request.
+func QuotaFromCodexHeaders(prev protocol.PoolQuota, h http.Header, refusal quotaRefusal, nowMS int64) protocol.PoolQuota {
 	primary, pChanged := codexWindowFromHeaders(h, protocol.PoolSlotPrimary, previousWindow(prev, protocol.PoolSlotPrimary), nowMS)
 	secondary, sChanged := codexWindowFromHeaders(h, protocol.PoolSlotSecondary, previousWindow(prev, protocol.PoolSlotSecondary), nowMS)
 	if !pChanged && !sChanged {
+		if refusal.refused {
+			prev.HeldUntil = i64(refusal.until)
+		}
 		return prev
 	}
 	q := withoutClaudeSlots(prev)
 	q.LimitWindows = compactWindows(primary, secondary)
+	if refusal.refused {
+		rejectFullest(q.LimitWindows, refusal.until)
+	}
 	q.ObservedAt = i64(nowMS)
 	q.HeldUntil = nil
 	return q
 }
 
-// IsCodexQuotaRejection reports whether a 429 came from an exhausted window.
+// rejectFullest marks the full windows as refused. When Codex names no window
+// and none is full, the fullest is the best guess. until is when a refused
+// window without a known reset resets.
+func rejectFullest(ws []protocol.PoolLimitWindow, until int64) {
+	best, marked := -1, false
+	for i := range ws {
+		if u := ws[i].Utilization; u != nil {
+			if *u >= 1 {
+				ws[i].Status = "rejected"
+			}
+			if best < 0 || *u > *ws[best].Utilization {
+				best = i
+			}
+		}
+		marked = marked || ws[i].Status == "rejected"
+	}
+	if best >= 0 && !marked {
+		ws[best].Status = "rejected"
+	}
+	for i := range ws {
+		if ws[i].Status == "rejected" && ws[i].ResetAt == nil {
+			ws[i].ResetAt = i64(until)
+		}
+	}
+}
+
+// codexQuotaRefusal reports whether a 429 came from an exhausted window rather
+// than short-term pacing, and when the request may be sent again.
+func codexQuotaRefusal(h http.Header, body []byte, nowMS int64) quotaRefusal {
+	var p struct {
+		Error struct {
+			Type            string   `json:"type"`
+			ResetsAt        *float64 `json:"resets_at"`
+			ResetsInSeconds *float64 `json:"resets_in_seconds"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &p)
+	r := quotaRefusal{until: nowMS + RetryAfterMS(h.Get("Retry-After"), nowMS)}
+	switch {
+	case p.Error.ResetsAt != nil:
+		r.until = EpochMS(*p.Error.ResetsAt)
+	case p.Error.ResetsInSeconds != nil:
+		r.until = nowMS + int64(math.Round(*p.Error.ResetsInSeconds*1000))
+	}
+	r.refused = p.Error.Type == codexLimitErrorType || IsCodexQuotaRejection(h)
+	return r
+}
+
+// IsCodexQuotaRejection reports whether a 429's usage headers show an
+// exhausted window that credits don't cover.
 func IsCodexQuotaRejection(h http.Header) bool {
+	if codexHasCredits(h) {
+		return false
+	}
 	for _, slot := range []string{"primary", "secondary"} {
 		prefix := "x-codex-" + slot
 		if used := headerNumber(h, prefix+"-used-percent"); used != nil && *used >= 100 {
@@ -516,14 +586,27 @@ type codexUsageWindow struct {
 }
 
 type codexUsagePayload struct {
-	PlanType  json.RawMessage `json:"plan_type"`
+	PlanType json.RawMessage `json:"plan_type"`
+	Credits  *struct {
+		HasCredits bool `json:"has_credits"`
+		Unlimited  bool `json:"unlimited"`
+	} `json:"credits"`
 	RateLimit *struct {
+		Allowed   *bool             `json:"allowed"`
 		Primary   *codexUsageWindow `json:"primary_window"`
 		Secondary *codexUsageWindow `json:"secondary_window"`
 	} `json:"rate_limit"`
 }
 
-func codexWindowFromUsage(slot protocol.PoolLimitWindowSlot, w *codexUsageWindow, nowMS int64) *protocol.PoolLimitWindow {
+// accepts reports whether the provider takes requests past a full window.
+func (p codexUsagePayload) accepts() bool {
+	if p.Credits != nil && (p.Credits.HasCredits || p.Credits.Unlimited) {
+		return true
+	}
+	return p.RateLimit.Allowed != nil && *p.RateLimit.Allowed
+}
+
+func codexWindowFromUsage(slot protocol.PoolLimitWindowSlot, w *codexUsageWindow, accepts bool, nowMS int64) *protocol.PoolLimitWindow {
 	if w == nil || w.UsedPercent == nil {
 		return nil
 	}
@@ -542,7 +625,7 @@ func codexWindowFromUsage(slot protocol.PoolLimitWindowSlot, w *codexUsageWindow
 		out.ResetAt = i64(nowMS + int64(math.Round(*w.ResetAfterSeconds*1000)))
 	}
 	out.Status = "allowed"
-	if util >= 1 {
+	if util >= 1 && !accepts {
 		out.Status = "rejected"
 	}
 	out.ObservedAt = nowMS
@@ -565,8 +648,8 @@ func QuotaFromCodexUsage(prev protocol.PoolQuota, payload []byte, nowMS int64) (
 	}
 	q := withoutClaudeSlots(prev)
 	q.LimitWindows = compactWindows(
-		codexWindowFromUsage(protocol.PoolSlotPrimary, p.RateLimit.Primary, nowMS),
-		codexWindowFromUsage(protocol.PoolSlotSecondary, p.RateLimit.Secondary, nowMS),
+		codexWindowFromUsage(protocol.PoolSlotPrimary, p.RateLimit.Primary, p.accepts(), nowMS),
+		codexWindowFromUsage(protocol.PoolSlotSecondary, p.RateLimit.Secondary, p.accepts(), nowMS),
 	)
 	q.ObservedAt = i64(nowMS)
 	return q, plan, true
@@ -605,6 +688,14 @@ func quotaWindows(q protocol.PoolQuota, family protocol.PoolModelFamily) []proto
 // IsQuotaExhausted reports whether the provider refuses family.
 func IsQuotaExhausted(q protocol.PoolQuota, family protocol.PoolModelFamily, nowMS int64) bool {
 	return slices.ContainsFunc(quotaWindows(q, family), func(w protocol.PoolFamilyQuota) bool { return refusedWindow(w, nowMS) })
+}
+
+// usesCredits reports whether a Codex window is full, so that further requests
+// spend credits.
+func usesCredits(q protocol.PoolQuota, nowMS int64) bool {
+	return slices.ContainsFunc(q.LimitWindows, func(w protocol.PoolLimitWindow) bool {
+		return w.Utilization != nil && *w.Utilization >= 1 && (w.ResetAt == nil || *w.ResetAt > nowMS)
+	})
 }
 
 // IsPastThreshold reports whether other accounts should be preferred over

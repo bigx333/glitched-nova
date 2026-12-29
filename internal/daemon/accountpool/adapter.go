@@ -27,11 +27,20 @@ type providerAdapter interface {
 	parseRequest(body []byte, h http.Header) ParsedRequest
 	upstreamURL(cfg protocol.PoolConfig, routePath, rawQuery string) string
 	requestHeaders(inbound http.Header, account protocol.PoolAccount, secret AccountSecret) (http.Header, error)
-	quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, nowMS int64) protocol.PoolQuota
-	isQuotaRejection(h http.Header) bool
+	quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, refusal quotaRefusal, nowMS int64) protocol.PoolQuota
+	// quotaRefusal reports whether a 429 came from an exhausted window.
+	quotaRefusal(h http.Header, body func() []byte, nowMS int64) quotaRefusal
 	refreshSecret(ctx context.Context, secret AccountSecret, force bool) (next AccountSecret, refreshed bool, err error)
 	fetchUsage(ctx context.Context, account protocol.PoolAccount, secret AccountSecret) (usageUpdate, error)
-	errorBody(status int, message string) []byte
+	// errorBody returns the CLI's error format for f, and may add to header.
+	errorBody(f failure, header http.Header) []byte
+}
+
+// quotaRefusal says whether the provider refused a request for its quota, and
+// for Codex until when if the usage headers don't tell.
+type quotaRefusal struct {
+	refused bool
+	until   int64
 }
 
 type usageUpdate struct {
