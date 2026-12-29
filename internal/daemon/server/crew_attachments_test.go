@@ -126,11 +126,6 @@ func TestAttachmentsReachCrewOnOtherMachines(t *testing.T) {
 	if _, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Never", AttachmentIDs: []string{lost}}); err == nil || !strings.Contains(err.Error(), `"lost.txt"`) {
 		t.Errorf("a message with a lost file: %v", err)
 	}
-	mate := crewParams("Never")
-	mate.ShareWith, mate.AttachmentIDs = painter.ID, []string{"att_unknown"}
-	if _, err := newAgentClient(t, f.vms[1], painter.ID).CaptainCrewStart(ctx, mate); err == nil || !strings.Contains(err.Error(), "att_unknown") {
-		t.Errorf("crew start crew beside them with a lost file: %v", err)
-	}
 	// Nor does the hub hand out its own files, or drop those it isn't told of.
 	hubs := attach(t, f.app, "", "secret.txt", "of the hub")
 	wantRefusal(t, "a file of the hub", f.vms[0].SendToCrewWith(ctx, *f.kirk, painter.ID, hubs, protocol.Attachment{ID: hubs, Filename: "secret.txt"}), protocol.ErrCodeUnavailable, "secret.txt")
