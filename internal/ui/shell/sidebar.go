@@ -2500,7 +2500,6 @@ func renderSidebarActivity(st *state.AppState, act *sidebarActivityState, bucket
 }
 
 func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec activitySectionSpec, items []protocol.Thread) {
-	c := ui.Current()
 	p := theme.Current()
 	collapsed := activitySectionCollapsed(st, spec)
 
@@ -2536,25 +2535,7 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 		hdr.Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 				if spec.pulsingDot {
-					dotAttrs := []style.Attr{
-						style.Width(6),
-						style.Height(6),
-						style.Radius(3),
-						style.Background(spec.color),
-						style.NoShrink(true),
-					}
-					ui.Show(func() bool { return !c.Preferences().ReduceMotion }, func() {
-						op := ui.Keyframes([]ui.Keyframe{
-							{Value: 1},
-							{At: 900 * time.Millisecond, Value: 0.35, Ease: theme.EaseInOut},
-						}, ui.KeyframeOptions{
-							Repeat:    ui.RepeatForever,
-							Alternate: true,
-						})
-						ui.Box().Key("act-working-dot").Style(append(slices.Clone(dotAttrs), ui.LiveOpacity(op))...)
-					}, func() {
-						ui.Box().Key("act-working-dot").Style(dotAttrs...)
-					})
+					theme.PulseDot(spec.color).Key("act-working-dot")
 				} else if svg := theme.GlitchedSVG(spec.svgName); svg != nil {
 					ui.Icon(svg).Style(style.FontSize(12), style.TextColor(spec.color))
 				}

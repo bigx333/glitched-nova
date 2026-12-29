@@ -167,6 +167,33 @@ func TestSpinnerRests(t *testing.T) {
 	}
 }
 
+// Asked for less motion, a PulseDot is a Dot and asks for no frame; asked no
+// more, it fades.
+func TestPulseDotRests(t *testing.T) {
+	tt := spinnerTester(t, func() { PulseDot(spinnerInk) })
+	dot := spinnerTester(t, func() { Dot(spinnerInk) })
+	tt.SetReduceMotion(true)
+	for range 5 {
+		tt.Advance(300 * time.Millisecond)
+		if d := maxPixelDiff(tt.Image(), dot.Image()); d > 2 {
+			t.Fatalf("at rest, a pixel is %d off a Dot", d)
+		}
+	}
+	if tt.FrameRequested() {
+		t.Error("asked for less motion, the dot asks for frames")
+	}
+
+	tt.SetReduceMotion(false)
+	most := 0
+	for range 120 {
+		tt.Frame()
+		most = max(most, maxPixelDiff(tt.Image(), dot.Image()))
+	}
+	if most < 100 {
+		t.Errorf("the dot fades by %d at most, want about 165", most)
+	}
+}
+
 func maxPixelDiff(a, b *image.RGBA) int {
 	if a.Rect != b.Rect {
 		return 255

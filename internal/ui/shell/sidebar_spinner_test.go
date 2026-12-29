@@ -13,25 +13,30 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
+// openWorkingSidebar opens the app on the sidebar's activity list with one
+// working thread.
+func openWorkingSidebar(t *testing.T, w, h float32) (*state.AppState, *ui.Tester) {
+	t.Helper()
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.Sidebar.Mode = state.SidebarModeActivity
+	st.Threads = []protocol.Thread{{
+		ID: "th-busy", Kind: protocol.ThreadKindThread, Title: "Busy thread",
+		Status: protocol.ThreadStatusWorking, UpdatedAt: time.Unix(1_000_000, 0),
+	}}
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, w, h)
+	t.Cleanup(tt.Close)
+	tt.Advance(time.Second)
+	return st, tt
+}
+
 // A working thread's row swaps its spinner for quick actions while hovered and
 // is rebuilt by every thread update. The spinner that comes back turns on from
 // where it would have been: each window, disturbed or not, shows the same
 // pixels at the same time.
 func TestWorkingRowSpinnerSurvivesHoverAndUpdates(t *testing.T) {
 	const w, h = 1440, 900
-	open := func() (*state.AppState, *ui.Tester) {
-		st := state.NewAppState(nil)
-		st.Sound.SetMuted(true)
-		st.Sidebar.Mode = state.SidebarModeActivity
-		st.Threads = []protocol.Thread{{
-			ID: "th-busy", Kind: protocol.ThreadKindThread, Title: "Busy thread",
-			Status: protocol.ThreadStatusWorking, UpdatedAt: time.Unix(1_000_000, 0),
-		}}
-		tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, w, h)
-		t.Cleanup(tt.Close)
-		tt.Advance(time.Second)
-		return st, tt
-	}
+	open := func() (*state.AppState, *ui.Tester) { return openWorkingSidebar(t, w, h) }
 	_, still := open()
 	st, busy := open()
 
@@ -84,5 +89,41 @@ func TestWorkingRowSpinnerSurvivesHoverAndUpdates(t *testing.T) {
 		if n := differ(crop(still), crop(busy)); n > 0 {
 			t.Fatalf("update %d: %d pixels of the spinner differ from one never rebuilt", i, n)
 		}
+	}
+}
+
+// The dot of the "Working" header is rebuilt by every thread update too. It
+// goes on fading and coming back, as bright at any time as one never rebuilt.
+func TestWorkingDotKeepsPulsingAcrossUpdates(t *testing.T) {
+	_, still := openWorkingSidebar(t, 1440, 900)
+	st, busy := openWorkingSidebar(t, 1440, 900)
+	hdr, ok := still.Find("Working")
+	if !ok {
+		t.Fatalf("no header for the working threads; texts=%q", still.Texts())
+	}
+	// ink returns how strongly the blue dot, at the header's left end, shows.
+	ink := func(tt *ui.Tester) int {
+		img, most := tt.Image(), 0
+		for y := int(hdr.Y); y < int(hdr.Y+hdr.H); y++ {
+			for x := int(hdr.X); x < int(hdr.X)+18; x++ {
+				c := img.RGBAAt(x, y)
+				most = max(most, int(c.B)-int(c.R))
+			}
+		}
+		return most
+	}
+	low, high := 255, 0
+	for i := range 40 {
+		st.Touch(state.DomainThreads)
+		still.Advance(50 * time.Millisecond)
+		busy.Advance(50 * time.Millisecond)
+		want, got := ink(still), ink(busy)
+		if d := got - want; d < -2 || d > 2 {
+			t.Fatalf("update %d: the dot's strength is %d, want %d as in one never rebuilt", i, got, want)
+		}
+		low, high = min(low, want), max(high, want)
+	}
+	if low > high/2 {
+		t.Fatalf("the dot's strength stays within %d and %d: it does not pulse", low, high)
 	}
 }

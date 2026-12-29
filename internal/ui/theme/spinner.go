@@ -13,6 +13,10 @@ const (
 	spinnerTurn = 800 * time.Millisecond
 	// spinnerSweep is the angle the arc covers, in radians.
 	spinnerSweep = 1.8
+	// pulseTime is the time a PulseDot takes to fade and come back.
+	pulseTime = 1800 * time.Millisecond
+	// pulseLow is the opacity of a PulseDot at its faintest.
+	pulseLow = 0.35
 )
 
 // Spinner renders an arc turning at one speed for as long as it shows.
@@ -37,16 +41,38 @@ func Spinner(size float32, color s.Color) ui.Element {
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			angle := 0.0
 			if !p.ReduceMotion() {
-				angle = spinnerAngle(p.Now())
+				angle = framePhase(p.Now(), spinnerTurn) * 2 * math.Pi
 				p.AnimationFrame()
 			}
 			drawSpinner(p, r, &path, angle, color)
 		})
 }
 
-// spinnerAngle returns how far a Spinner has turned at now, in radians.
-func spinnerAngle(now time.Time) float64 {
-	return float64(now.UnixNano()%int64(spinnerTurn)) / float64(spinnerTurn) * 2 * math.Pi
+// PulseDot renders a Dot that fades and comes back for as long as it shows. Like
+// a Spinner, and for the same reason, it goes by the frame's time alone.
+func PulseDot(col s.Color) ui.Element {
+	return ui.Box().
+		BaseStyle(s.Width(dotSize), s.Height(dotSize), s.NoShrink(true)).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			opacity := float32(1)
+			if !p.ReduceMotion() {
+				opacity = pulseOpacity(p.Now())
+				p.AnimationFrame()
+			}
+			p.Fill(r, col.Alpha(opacity), dotSize/2)
+		})
+}
+
+// pulseOpacity returns the opacity of a PulseDot at now.
+func pulseOpacity(now time.Time) float32 {
+	faded := 1 - math.Abs(2*framePhase(now, pulseTime)-1)
+	return 1 - (1-pulseLow)*EaseInOut(float32(faded))
+}
+
+// framePhase returns how much of the current period has passed at now, from 0
+// up to 1.
+func framePhase(now time.Time, period time.Duration) float64 {
+	return float64(now.UnixNano()%int64(period)) / float64(period)
 }
 
 // drawSpinner strokes the arc in r, turned clockwise by angle. The path is the
