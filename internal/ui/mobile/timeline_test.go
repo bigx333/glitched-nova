@@ -446,18 +446,18 @@ func TestNewMessagesDoNotMoveAReader(t *testing.T) {
 	inChat(t, tt, "following", "The very last")
 }
 
-// What the user sends shows, however far up they read. A message that waits for
-// the turn to end shows above the composer and leaves the chat where it is.
+// Sending goes to the end of the chat, however far up the user reads. A message
+// that waits for the turn to end shows above the composer.
 func TestSentMessageShowsToAReader(t *testing.T) {
 	for _, c := range []struct {
-		name, button         string
-		working              bool
-		unsent, queued, ends bool
+		name, button            string
+		working, unsent, queued bool
+		last                    string
 	}{
-		{name: "sent", button: "Send message", ends: true},
-		{name: "sent again", button: "Send again: Mine", unsent: true, ends: true},
-		{name: "queued", button: "Send message", working: true},
-		{name: "sent now", button: "Send now: Mine", working: true, queued: true, ends: true},
+		{name: "sent", button: "Send message", last: "Mine"},
+		{name: "sent again", button: "Send again: Mine", unsent: true, last: "Mine"},
+		{name: "queued", button: "Send message", working: true, last: "Answer 59"},
+		{name: "sent now", button: "Send now: Mine", working: true, queued: true, last: "Mine"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			st, sh, tt := toolsChat(t, 390, 60, c.working)
@@ -476,17 +476,13 @@ func TestSentMessageShowsToAReader(t *testing.T) {
 			sh.ChatScroll.ScrollTo(0, 3000)
 			tt.Frame()
 			tt.Frame()
-			before := sh.ChatScroll.Y()
 			tapByLabel(t, tt, c.button)
 			tt.Frame()
 			tt.Frame()
-			if !c.ends {
-				if len(st.QueuedMessages[toolsThread]) != 1 || sh.ChatScroll.Y() != before {
-					t.Fatalf("queued %v, moved from %v to %v", st.QueuedMessages[toolsThread], before, sh.ChatScroll.Y())
-				}
-				return
+			if waits := len(st.QueuedMessages[toolsThread]) == 1; waits != (c.last != "Mine") {
+				t.Fatalf("queued: %v", st.QueuedMessages[toolsThread])
 			}
-			inChat(t, tt, c.name, "Mine")
+			inChat(t, tt, c.name, c.last)
 		})
 	}
 }

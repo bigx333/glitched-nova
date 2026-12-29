@@ -2558,14 +2558,11 @@ func sendMobileMessage(
 	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
 }
 
-// postMessage sends a message and shows it, also to a user who scrolled up. One
-// that waits shows above the composer, so the chat stays where it is.
+// postMessage sends a message and goes to the end of the chat, as the desktop
+// does, so that it also shows to a user who scrolled up.
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
-	shown := len(st.ActiveMessages[params.ThreadID])
 	st.PostMessage(params, atts, isRunning, true)
-	if len(st.ActiveMessages[params.ThreadID]) > shown {
-		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
-	}
+	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {
