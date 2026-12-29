@@ -594,18 +594,52 @@ func TestCrewOfAHubCaptainNamesAProjectOfItsVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.spawn(t, crewParams("Cook"))
+	other := f.spawn(t, crewParams("Cook"))
 	cook, err := f.vms[1].Store().ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true})
 	if err != nil || len(cook.Threads) != 1 {
 		t.Fatalf("threads beside the cook = %+v, %v", cook, err)
 	}
 	p := crewParams("Mate")
-	p.ShareWith, p.ProjectID = cook.Threads[0].ID, there.ProjectID
+	p.HostID, p.ProjectID = other.HostID, there.ProjectID
 	if _, err := newAgentClient(t, f.vms[0], painter.ID).CaptainCrewStart(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
 	if mate, err := f.vms[1].Store().GetThread(ctx, l.Thread.ID); err != nil || mate.ProjectID != cook.Threads[0].ProjectID || mate.ProjectID == there.ProjectID {
 		t.Errorf("the mate = %+v, %v", mate, err)
+	}
+}
+
+// The hub's own record of where a Captain is does, when nothing else knows.
+func TestReportsFindACaptainOnlyTheHubKnows(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	hub := f.hub.Store()
+	lost := store.RemoteCaptain{HostID: f.kirk.HostID, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: "thr_lost", Kind: protocol.ThreadKindCaptain}}}
+	if err := hub.SaveRemoteCaptain(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.ReceiveCrewReports(ctx, []store.CrewReport{{ID: "r", ThreadID: "thr_crew", TargetID: "thr_lost", Payload: json.RawMessage(`{"message":{"summary":"Hi"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		rows, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = target_id WHERE target_id = 'thr_lost'`}})
+		return err == nil && rows[0].Changes == 1
+	}, "the report never went to the Captain's VM")
+}
+
+// A project that the Captain names counts, also beside crew without one.
+func TestCrewBesideOthersInANamedProject(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	p := crewParams("Painter")
+	p.WorktreeMode = "scratch"
+	painter := f.start(t, p)
+	p = crewParams("Reviewer")
+	p.ShareWith, p.ProjectID = painter.ID, f.kirk.ProjectID
+	if _, err := f.agent.CaptainCrewStart(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, "Clone it there first") {
+		t.Errorf("the start failed with %q", l.Error)
 	}
 }
