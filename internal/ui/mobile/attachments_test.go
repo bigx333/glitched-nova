@@ -43,6 +43,10 @@ func (b *uploadBackend) UploadAttachment(ctx context.Context, threadID, filename
 	return a, nil
 }
 
+func (b *uploadBackend) DownloadAttachment(context.Context, string) ([]byte, error) {
+	return testPhoto(40, 30), nil
+}
+
 // testPhoto is a PNG with a sky and a field.
 func testPhoto(w, h int) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

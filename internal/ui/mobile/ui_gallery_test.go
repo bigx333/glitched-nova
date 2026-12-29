@@ -259,6 +259,7 @@ func attachmentScenes() []mobileScene {
 			files(photo("beach.png"), failed)(g)
 		})
 		scene("sent", galChat, "", func(g *mobileGallery) {
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
 			files(photo("beach.png"), photo("harbor.png"), photo("market.png"), photo("pier.png"), notes)(g)
 			for _, f := range g.sh.DraftFiles() {
 				thread.CacheAttachmentThumb(f.Attachment, f.thumb)
