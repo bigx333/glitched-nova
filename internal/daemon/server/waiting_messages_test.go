@@ -1,0 +1,310 @@
+package server_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+// sleepyHub is a hub with a thread on a sandbox, which wakes when the test
+// lets it (gatedBoat).
+type sleepyHub struct {
+	remoteAttachmentEnv
+	t        *testing.T
+	dir      string
+	provider protocol.SandboxProviderID
+	creds    *sandbox.SecretStore
+	box      *gatedBoat
+	boxID    string
+	thread   string
+}
+
+func newSleepyHub(t *testing.T, providerID protocol.SandboxProviderID) *sleepyHub {
+	t.Helper()
+	h := &sleepyHub{t: t, dir: t.TempDir(), provider: providerID}
+	h.agent = provider.NewMockAdapter()
+	h.peer = startTestServer(t, h.agent)
+	h.box = &gatedBoat{
+		mockSandboxAdapter: newMockSandboxAdapter(providerID, h.peer),
+		starting:           make(chan struct{}, 8), finish: make(chan error, 8),
+	}
+	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
+	if providerID == protocol.SandboxProviderBoat {
+		seedMockBoatOAuth(t, h.creds, "boat_waiting")
+	} else if err := h.creds.Set(providerID, map[string]string{sandbox.CredAPIKey: "key_1234"}); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	created, err := h.cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: providerID, Name: "sleepy"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("SandboxCreate: %+v %v", created, err)
+	}
+	h.hostID, h.boxID = created.Host.ID, created.Sandbox.ID
+	h.thread = h.createThread(t, "").ID
+	h.list()
+	return h
+}
+
+func (h *sleepyHub) start() {
+	h.t.Helper()
+	hub, err := server.New(server.Config{
+		DataDir: h.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(h.creds, h.box), NovadBinaryPath: stubNovadBinary(h.t),
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := hub.Start(h.t.Context()); err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	h.hub, h.cli = hub, newConnectedClient(h.t, hub, hub.Tokens().Full, protocol.ScopeFull)
+}
+
+func (h *sleepyHub) stopHub() {
+	h.t.Helper()
+	_ = h.cli.Close()
+	if err := h.hub.Shutdown(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *sleepyHub) sleep() {
+	h.t.Helper()
+	if _, err := h.cli.SandboxStop(h.t.Context(), protocol.SandboxActionParams{ProviderID: h.provider, SandboxID: h.boxID}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// send sends a message as the app does, with little time for the answer.
+func (h *sleepyHub) send(p protocol.MessageSendParams) *protocol.MessageSendResult {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(h.t.Context(), 5*time.Second)
+	defer cancel()
+	p.ThreadID = h.thread
+	res, err := h.cli.MessageSend(ctx, p)
+	if err != nil {
+		h.t.Fatalf("send %q: %v", p.Text, err)
+	}
+	return res
+}
+
+func (h *sleepyHub) awaitWake() {
+	h.t.Helper()
+	select {
+	case <-h.box.starting:
+	case <-time.After(10 * time.Second):
+		h.t.Fatal("the machine was not woken")
+	}
+}
+
+func (h *sleepyHub) list() *protocol.MessageListResult {
+	h.t.Helper()
+	res, err := h.cli.MessageList(h.t.Context(), protocol.MessageListParams{ThreadID: h.thread, Limit: 50})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return res
+}
+
+// waiting returns the queue as the app reads it after a hint.
+func (h *sleepyHub) waiting() []protocol.QueuedMessage {
+	h.t.Helper()
+	res, err := h.cli.MessageQueueList(h.t.Context(), h.thread)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return slices.DeleteFunc(res.Items, func(q protocol.QueuedMessage) bool { return q.Mode != protocol.QueuedMessageModeWaiting })
+}
+
+// arrived returns the texts that the agent on the machine got, in order.
+func (h *sleepyHub) arrived() (out []string) {
+	for _, s := range h.agent.Sessions() {
+		for _, turn := range s.SentTurns() {
+			out = append(out, turn.Text)
+		}
+	}
+	return out
+}
+
+func (h *sleepyHub) awaitArrived(texts ...string) {
+	h.t.Helper()
+	waitUntil(h.t, "the messages to arrive", func() bool { return len(h.arrived()) >= len(texts) && len(h.waiting()) == 0 })
+	got := h.arrived()
+	if !slices.EqualFunc(got, texts, strings.Contains) {
+		h.t.Fatalf("the agent got %q, want %q", got, texts)
+	}
+}
+
+// failWake sends a message whose machine can't be woken.
+func (h *sleepyHub) failWake(text string) protocol.QueuedMessage {
+	h.t.Helper()
+	h.send(protocol.MessageSendParams{Text: text})
+	h.awaitWake()
+	h.box.finish <- errors.New("out of credits")
+	waitUntil(h.t, "the reason", func() bool { q := h.waiting(); return len(q) > 0 && q[0].Error != "" })
+	q := h.waiting()
+	if len(q) != 1 || q[0].Text != text || !strings.Contains(q[0].Error, "out of credits") {
+		h.t.Fatalf("waiting: %+v", q)
+	}
+	return q[0]
+}
+
+func (h *sleepyHub) checkAsleep() {
+	h.t.Helper()
+	time.Sleep(300 * time.Millisecond)
+	if len(h.box.starting) != 0 {
+		h.t.Fatal("the machine was woken again")
+	}
+}
+
+func TestMessagesWaitForASleepingMachine(t *testing.T) {
+	t.Parallel()
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(providerID), func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, providerID)
+			img := testPNG(t, 7)
+			att := upload(t, h.cli, h.thread, "shot.png", "image/png", img)
+			h.sleep()
+
+			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, CommandID: "c1"})
+			if res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting || len(res.Queued.Attachments) != 1 {
+				t.Fatalf("answer %+v", res)
+			}
+			h.awaitWake()
+			h.send(protocol.MessageSendParams{Text: "second", Delivery: "queue"})
+			h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, CommandID: "c1"}) // sent again
+			if q := h.waiting(); len(q) != 2 || q[0].Text != "first" || q[1].Text != "second" || q[0].Error+q[1].Error != "" {
+				t.Fatalf("waiting: %+v", q)
+			}
+			if providerID == protocol.SandboxProviderBoat { // Reading a chat wakes Docker.
+				if q := h.list().Queue; len(q) != 2 {
+					t.Fatalf("the chat has the queue %+v", q)
+				}
+			}
+
+			// The hub restarts while the machine wakes.
+			h.stopHub()
+			h.start()
+			h.awaitWake()
+			h.box.finish <- nil
+			h.awaitArrived("first", "second")
+			h.checkAgentGot(t, 0, []string{"shot.png"}, [][]byte{img})
+			if turn := h.agent.Sessions()[0].SentTurns()[0]; turn.Model != "mock-opus" || turn.Effort != protocol.EffortHigh {
+				t.Errorf("delivered with %q, %q", turn.Model, turn.Effort)
+			}
+			if got := h.userMessages(t, h.thread); len(got) != 2 {
+				t.Errorf("the chat has %+v", got)
+			}
+		})
+	}
+}
+
+func TestMessageForAMachineThatDoesNotWake(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	h.failWake("hello")
+	h.checkAsleep()
+	h.stopHub()
+	h.start()
+	h.checkAsleep()
+	q := h.waiting()
+	if len(q) != 1 || q[0].Error == "" {
+		t.Fatalf("waiting after a restart: %+v", q)
+	}
+
+	retry := protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: q[0].ID}
+	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueNow, retry, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.awaitWake()
+	h.box.finish <- errors.New("still out of credits")
+	waitUntil(t, "the new reason", func() bool { return strings.Contains(h.waiting()[0].Error, "still") })
+	h.send(protocol.MessageSendParams{Text: "are you there?", Delivery: "queue"})
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello", "are you there?")
+}
+
+func TestCancelAMessageThatWaits(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	one := h.send(protocol.MessageSendParams{Text: "one"}).Queued
+	h.awaitWake()
+	two := h.send(protocol.MessageSendParams{Text: "two"}).Queued
+	cancel := func(id string) error {
+		return h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: id}, nil)
+	}
+	if err := cancel(two.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := cancel(one.ID); err != nil {
+		t.Errorf("cancel while the machine wakes: %v", err)
+	}
+	if q := h.waiting(); len(q) != 0 {
+		t.Fatalf("waiting: %+v", q)
+	}
+	h.box.finish <- nil
+	waitUntil(t, "the machine to wake", func() bool {
+		host, err := h.cli.HostGet(t.Context(), protocol.HostGetParams{ID: h.hostID})
+		return err == nil && host.Status == protocol.HostStatusOnline
+	})
+	h.send(protocol.MessageSendParams{Text: "three"})
+	h.awaitArrived("three")
+}
+
+func TestMessageForAMachineOutOfReach(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	if err := h.peer.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h.box.finish <- errors.New("no answer")
+	h.box.finish <- errors.New("no answer")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	res, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "hello", CommandID: "c1"})
+	if err != nil || res.Queued == nil || res.Queued.ID != "c1" {
+		t.Fatalf("answer %+v %v", res, err)
+	}
+	if q := h.waiting(); len(q) != 1 {
+		t.Fatalf("waiting: %+v", q)
+	}
+}
+
+func TestMessageWaitingForADeletedMachine(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	id := h.failWake("remember this").ID
+	h.box.vanish(h.boxID)
+	if _, err := h.cli.SandboxList(t.Context(), protocol.SandboxListParams{ProviderID: h.provider, Refresh: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.stopHub()
+	h.start()
+	for _, q := range [][]protocol.QueuedMessage{h.waiting(), h.list().Queue} {
+		if len(q) != 1 || q[0].Text != "remember this" || !strings.Contains(q[0].Error, "deleted") {
+			t.Fatalf("waiting: %+v", q)
+		}
+	}
+	item := protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: id}
+	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueNow, item, nil); err == nil || !strings.Contains(err.Error(), "deleted") {
+		t.Errorf("retry: %v", err)
+	}
+	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, item, nil); err != nil || len(h.waiting()) != 0 {
+		t.Errorf("discard: %v, left %+v", err, h.waiting())
+	}
+}

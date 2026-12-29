@@ -135,17 +135,26 @@ func TestBoatMessageWake(t *testing.T) {
 		}
 		return h
 	}
-	sent := make(chan error, 4)
+	// The hub answers at once and delivers the message when the machine is awake.
 	send := func(tid string) {
-		_, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: tid, Text: "hello " + tid, ProviderID: "mock", ModelID: "mock-model"})
-		sent <- err
+		t.Helper()
+		res, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: tid, Text: "hello " + tid, ProviderID: "mock", ModelID: "mock-model"})
+		if err != nil || res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting {
+			t.Fatalf("send to a sleeping machine: %+v %v", res, err)
+		}
+	}
+	waiting := func(tid string) []protocol.QueuedMessage {
+		t.Helper()
+		res, err := cli.MessageQueueList(ctx, tid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Items
 	}
 	awaitWake := func() {
 		t.Helper()
 		select {
 		case <-boat.starting:
-		case err := <-sent:
-			t.Fatalf("send completed before machine started: %v", err)
 		case <-ctx.Done():
 			t.Fatal("no wake attempt")
 		}
@@ -154,15 +163,19 @@ func TestBoatMessageWake(t *testing.T) {
 	// Boat started archiving before our next status check. Even an apparently
 	// live socket must not be used to send into the disappearing machine.
 	boat.setState(id, sandbox.StateStopping)
-	go send(one)
+	send(one)
 	awaitWake()
 	if h := host(); h.Status != protocol.HostStatusConnecting || h.Sandbox.SandboxState != sandbox.StateStopping {
 		t.Fatalf("expected wake in progress: %+v", h)
 	}
 	assertVisible()
 	boat.finish <- errors.New("resume refused")
-	if err := <-sent; err == nil || !strings.Contains(err.Error(), "resume refused") {
-		t.Fatalf("expected provider error, got %v", err)
+	waitUntil(t, "the provider error", func() bool { return waiting(one)[0].Error != "" })
+	if q := waiting(one); len(q) != 1 || !strings.Contains(q[0].Error, "resume refused") {
+		t.Fatalf("expected provider error, got %+v", q)
+	}
+	if err := cli.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: one, ItemID: waiting(one)[0].ID}, nil); err != nil {
+		t.Fatal(err)
 	}
 	if h := host(); h.Status != protocol.HostStatusError || !strings.Contains(h.LastError, "resume refused") {
 		t.Fatalf("wake error was lost: %+v", h)
@@ -196,21 +209,13 @@ func TestBoatMessageWake(t *testing.T) {
 	assertPassive(nil, cli.Call(readCtx, protocol.MethodGitDiff, protocol.GitDiffParams{HostID: hostID, Path: "/project"}, nil))
 	assertPassive(nil, cli.Call(readCtx, protocol.MethodFSList, protocol.FSListParams{HostID: hostID, RootPath: "/project"}, nil))
 	// Two independent messages share a single resume and bootstrap.
-	go send(one)
+	send(one)
 	awaitWake()
-	go send(two)
+	send(two)
 	boat.finish <- nil
-	for range 2 {
-		select {
-		case err := <-sent:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-boat.starting:
-			t.Fatal("duplicate resume")
-		case <-ctx.Done():
-			t.Fatal("send timed out")
-		}
+	waitUntil(t, "the messages to be delivered", func() bool { return len(waiting(one))+len(waiting(two)) == 0 })
+	if len(boat.starting) != 0 {
+		t.Fatal("duplicate resume")
 	}
 	if h := host(); h.Status != protocol.HostStatusOnline || h.Sandbox.SandboxState != sandbox.StateRunning || h.LastError != "" {
 		t.Fatalf("expected online: %+v", h)

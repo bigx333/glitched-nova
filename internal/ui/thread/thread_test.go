@@ -6172,3 +6172,40 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 		assertCleanHygiene(t, "ChatView with a permission card", tt)
 	})
 }
+
+func TestMessageWaitsForTheMachine(t *testing.T) {
+	st := state.NewAppState(&mockBackend{})
+	const tid = "th-asleep"
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Asleep", Status: protocol.ThreadStatusIdle, CreatedAt: time.Now()})
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		thread.ChatView(st, tid)
+	}, 720, 700)
+	set := func(reason string) {
+		st.QueuedMessages[tid] = []protocol.QueuedMessage{{ID: "w", ThreadID: tid, Text: "hello", Mode: protocol.QueuedMessageModeWaiting, Error: reason}}
+		st.Touch(state.DomainMessages, state.DomainData)
+		tt.Frame()
+	}
+	set("")
+	if !tt.HasText("Waiting for the machine to wake (1)") || tt.HasText("Queued follow-ups (1)") || tt.HasText("Send now") || tt.HasText("Retry") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	const reason = "Boat could not resume the machine, because the account has no credits left for this month"
+	set(reason)
+	if !tt.HasText("Not delivered (1)") || !tt.HasText(reason) || !tt.HasText("Discard") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Waiting for the machine to wake (1)") {
+		t.Errorf("after Retry: %q", tt.Texts())
+	}
+	if err := tt.Click("Cancel queued message"); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.QueuedMessages[tid]) != 0 {
+		t.Errorf("left %+v", st.QueuedMessages[tid])
+	}
+}

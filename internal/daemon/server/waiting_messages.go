@@ -77,8 +77,8 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 	}
 	if err == nil {
 		// The machine is there, so what failed before may work now.
-		if err := s.markWaiting(ctx, hostID, "", ""); err == nil {
-			s.deliverWaiting(hostID)
+		if err := s.retryWaiting(ctx, hostID); err != nil {
+			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 		}
 	}
 	return res, err
@@ -231,11 +231,23 @@ func (s *Server) waitingSent(id string) {
 
 // markWaiting notes why the messages for a machine, or those of one thread
 // there, could not be delivered. They stay until the user retries, discards
-// them, or sends another to that machine. "" has them wait again.
+// them, or sends another to that machine.
 func (s *Server) markWaiting(ctx context.Context, hostID, threadID, reason string) error {
 	threads, err := s.store.SetWaitingMessagesError(ctx, hostID, threadID, reason)
 	for _, id := range threads {
 		s.waitingChanged(ctx, hostID, id)
+	}
+	return err
+}
+
+// retryWaiting tries again to deliver what waits for a machine, if anything does.
+func (s *Server) retryWaiting(ctx context.Context, hostID string) error {
+	threads, err := s.store.SetWaitingMessagesError(ctx, hostID, "", "")
+	if len(threads) > 0 {
+		for _, id := range threads {
+			s.waitingChanged(ctx, hostID, id)
+		}
+		s.deliverWaiting(hostID)
 	}
 	return err
 }
@@ -272,10 +284,9 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	if err := s.errIfMachineDeleted(m.HostID); err != nil {
 		return nil, true, err
 	}
-	if err := s.markWaiting(ctx, m.HostID, "", ""); err != nil {
+	if err := s.retryWaiting(ctx, m.HostID); err != nil {
 		return nil, true, err
 	}
-	s.deliverWaiting(m.HostID)
 	m.Shown.Error = ""
 	return protocol.MessageSendResult{Queued: &m.Shown}, true, nil
 }

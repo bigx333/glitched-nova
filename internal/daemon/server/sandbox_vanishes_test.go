@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/ownership"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -497,6 +498,23 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		return slices.ContainsFunc(r.Queue, func(q protocol.QueuedMessage) bool { return q.Text == "Then clean up" })
 	})
 	must[*protocol.MessageSendResult](t, "steer")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "In red", Delivery: "steer"}))
+	// The hub keeps a message only while it can't deliver it, so this one is
+	// put there. The sandbox never has it.
+	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{
+		HostID: h.hostID, Params: protocol.MessageSendParams{ThreadID: th.ID, CommandID: "waits", Text: "Wake up"},
+		Shown: protocol.QueuedMessage{ID: "waits", ThreadID: th.ID, Text: "Wake up", Mode: protocol.QueuedMessageModeWaiting},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	onHub := chat(func(r *protocol.MessageListResult) bool {
+		return slices.ContainsFunc(r.Queue, func(q protocol.QueuedMessage) bool { return q.ID == "waits" })
+	})
+	checks["waiting messages"] = func(ctx context.Context, at place) error {
+		if at.cli == vm {
+			return nil
+		}
+		return onHub(ctx, at)
+	}
 	return checks
 }
 

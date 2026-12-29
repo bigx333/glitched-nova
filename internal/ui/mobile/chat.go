@@ -2297,7 +2297,7 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		_, reason := state.WaitingTitle(waiting())
 		return reason
 	}, func(qm protocol.QueuedMessage) waitingMessage {
-		m := waitingMessage{id: qm.ID, text: qm.Text, icon: "moon", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
+		m := waitingMessage{id: qm.ID, text: qm.Text, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
 		if qm.Error != "" {
 			m.icon, m.drop = "exclamationmark.triangle", "Discard"
 			m.send, m.onSend = "Retry", func() { st.RetryWaiting(threadID, qm.ID) }
