@@ -113,7 +113,7 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 			return errVisualHostAway
 		}
 		if owner, known := s.knownThreadHost(ctx, th.ID); !known {
-			s.rememberRemoteThread(th.ID, job.hostID)
+			s.rememberRemoteThreadInfo(th, job.hostID)
 		} else if owner != job.hostID {
 			continue
 		}

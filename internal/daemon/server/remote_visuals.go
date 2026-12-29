@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -159,10 +158,6 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 		for _, t := range threads {
 			owners = append(owners, remoteVisualOwner{threadID: t[0], hostID: t[1]})
 		}
-		// A host that is away must not use up the time of one that answers.
-		sort.SliceStable(owners, func(i, j int) bool {
-			return s.connectedVisualPeer(owners[i].hostID) != nil && s.connectedVisualPeer(owners[j].hostID) == nil
-		})
 	}
 	var failed error
 	for _, owner := range owners {
@@ -170,11 +165,14 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 		if !s.isRemoteHost(hostID) {
 			continue
 		}
+		// A host that is away must not use up the time of the others.
+		callCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout/time.Duration(len(owners)))
 		var res *protocol.VisualGetResult
-		peer, err := s.visualPeer(ctx, hostID)
+		peer, err := s.visualPeer(callCtx, hostID)
 		if err == nil {
-			res, err = peer.VisualGet(ctx, protocol.VisualGetParams{ID: id})
+			res, err = peer.VisualGet(callCtx, protocol.VisualGetParams{ID: id})
 		}
+		cancel()
 		if err != nil {
 			if err = s.visualHostError(ctx, hostID, err); failed == nil && !isRPCNotFound(err) {
 				failed = err
