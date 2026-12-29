@@ -261,7 +261,6 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 
 	errCh := c.installConn(conn, cfg)
-	c.setState(StateConnected)
 
 	c.wg.Add(1)
 	go c.supervisorLoop(errCh)
@@ -859,11 +858,11 @@ func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig)
 	c.connectedCh = make(chan struct{})
 	c.connMu.Unlock()
 
-	close(oldCh)
-
 	errCh := make(chan error, 1)
 	c.wg.Add(1)
 	go c.readLoop(conn, connCtx, errCh)
+	c.setState(StateConnected)
+	close(oldCh) // After the state, which those who wait for it look at.
 	return errCh
 }
 
@@ -1021,7 +1020,6 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 		}
 
 		errCh := c.installConn(conn, cfg)
-		c.setState(StateConnected)
 		if cb := c.opts.OnReconnect; cb != nil {
 			cb()
 		}
