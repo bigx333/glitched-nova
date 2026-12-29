@@ -246,3 +246,23 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 		})
 	}
 }
+
+// A message that waits on the hub can go without an event, so a copy of it
+// would stay after it was cancelled.
+func TestHistoryCacheLeavesOutWhatWaitsOnTheHub(t *testing.T) {
+	c, err := OpenClientCache(t.Context(), filepath.Join(t.TempDir(), "cache.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	p := protocol.MessageListParams{ThreadID: "th", Limit: 50}
+	if err := c.SaveThreadHistory(t.Context(), "https://hub.example", p, protocol.MessageListResult{
+		HighSeq: 5, Messages: []protocol.Message{{ID: "m", ThreadID: "th", Role: protocol.RoleUser, Text: "hi", CreatedAt: time.Now()}},
+		Queue: []protocol.QueuedMessage{{ID: "q", ThreadID: "th", Mode: "queue"}, {ID: "w", ThreadID: "th", Mode: protocol.QueuedMessageModeWaiting}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := c.LoadThreadHistory(t.Context(), "https://hub.example", p); !ok || len(res.Queue) != 1 || res.Queue[0].ID != "q" {
+		t.Errorf("cached %+v %v", res.Queue, ok)
+	}
+}

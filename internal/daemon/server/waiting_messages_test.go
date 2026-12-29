@@ -116,6 +116,16 @@ func (h *sleepyHub) list() *protocol.MessageListResult {
 	return res
 }
 
+// cached returns the hub's copy of the chat.
+func (h *sleepyHub) cached(since int64) *protocol.MessageListResult {
+	h.t.Helper()
+	res, err := h.cli.MessageList(h.t.Context(), protocol.MessageListParams{ThreadID: h.thread, CacheOnly: true, SinceSeq: since})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return res
+}
+
 // waiting returns the queue as the app reads it after a hint.
 func (h *sleepyHub) waiting() []protocol.QueuedMessage {
 	h.t.Helper()
@@ -188,8 +198,8 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 				t.Fatalf("waiting: %+v", q)
 			}
 			// The app shows the hub's copy of the chat until the machine is awake.
-			if res, err := h.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: h.thread, CacheOnly: true}); err != nil || len(res.Queue) != 2 {
-				t.Fatalf("the hub's copy: %+v %v", res, err)
+			if res := h.cached(0); len(res.Queue) != 2 {
+				t.Fatalf("the hub's copy: %+v", res)
 			}
 
 			// The hub restarts while the machine wakes.
@@ -249,6 +259,11 @@ func TestMessageForAMachineThatDoesNotWake(t *testing.T) {
 	if len(q) != 1 || q[0].Error == "" {
 		t.Fatalf("waiting after a restart: %+v", q)
 	}
+	// An app that has the chat already gets the message, too.
+	seq := h.cached(0).HighSeq
+	if res := h.cached(seq); seq == 0 || res.Unchanged || len(res.Queue) != 1 {
+		t.Errorf("since %d: %+v", seq, res)
+	}
 
 	retry := protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: q[0].ID}
 	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueNow, retry, nil); err != nil {
@@ -297,9 +312,8 @@ func TestMessageForAMachineOutOfReach(t *testing.T) {
 	if err := h.peer.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	h.box.finish <- errors.New("no answer")
-	h.box.finish <- errors.New("no answer")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	// Nothing answers, so the hub has to stop waiting before the app does.
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	res, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "hello", CommandID: "c1"})
 	if err != nil || res.Queued == nil || res.Queued.ID != "c1" {

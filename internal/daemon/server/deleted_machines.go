@@ -330,6 +330,7 @@ func (s *Server) keptThreadRPC(ctx context.Context, req protocol.Request, id, ho
 		if err != nil {
 			return nil, err
 		}
+		p.SinceSeq = s.sinceForWaiting(ctx, p)
 		return s.keptMessages(ctx, p)
 
 	case protocol.MethodMessageQueueList:

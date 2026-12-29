@@ -25,6 +25,9 @@ import (
 // its command ID keeps the machine from taking it twice.
 
 const (
+	// waitingAnswerTimeout is how long the app waits for a machine that looked
+	// awake before the hub keeps the message. The app gives up after 20 seconds.
+	waitingAnswerTimeout  = 10 * time.Second
 	waitingDeliverTimeout = 10 * time.Minute // for the wake or one message
 	waitingSendTries      = 3
 	waitingSendRetry      = 2 * time.Second
@@ -60,14 +63,20 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 	if len(waiting) > 0 {
 		return s.keepMessage(ctx, hostID, p)
 	}
-	if err := s.prepareAwakeHost(ctx, hostID); err != nil {
+	sendCtx := ctx
+	if commandID != "" {
+		var cancel context.CancelFunc
+		sendCtx, cancel = context.WithTimeout(ctx, waitingAnswerTimeout)
+		defer cancel()
+	}
+	if err := s.prepareAwakeHost(sendCtx, hostID); err != nil {
 		var refused *protocol.RPCError
 		if errors.As(err, &refused) || ctx.Err() != nil {
 			return nil, err
 		}
 		return s.keepMessage(ctx, hostID, p)
 	}
-	res, err := s.sendToHost(ctx, hostID, p)
+	res, err := s.sendToHost(sendCtx, hostID, p)
 	if commandID != "" && s.unreachable(ctx, err) {
 		// It may have arrived all the same, which the command ID takes care of.
 		return s.keepMessage(ctx, hostID, p)
@@ -286,6 +295,15 @@ func (s *Server) remoteQueue(ctx context.Context, hostID string, p protocol.IDPa
 	}
 	cached, _, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ID, Limit: 1})
 	return protocol.MessageQueueListResult{Items: cached.Queue}, cerr
+}
+
+// sinceForWaiting is the SinceSeq to read a chat with. An answer that nothing
+// changed would leave out the messages that wait here.
+func (s *Server) sinceForWaiting(ctx context.Context, p protocol.MessageListParams) int64 {
+	if list, err := s.store.WaitingMessages(ctx, p.ThreadID); err != nil || len(list) > 0 {
+		return 0
+	}
+	return p.SinceSeq
 }
 
 // withWaiting adds the messages that wait here to a queue that came from the

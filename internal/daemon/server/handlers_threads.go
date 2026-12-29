@@ -2335,6 +2335,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 		}
 		if hostID != "" {
+			p.SinceSeq = s.sinceForWaiting(ctx, p)
 			if p.CacheOnly {
 				cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p)
 				if cerr != nil {

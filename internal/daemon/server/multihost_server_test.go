@@ -2680,14 +2680,18 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 	if h, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); herr != nil || h.Status != protocol.HostStatusStopped {
 		t.Fatalf("expected host stopped after second auto-sleep, got %+v err=%v", h, herr)
 	}
-	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+	if res, err := cli.MessageSend(ctx, protocol.MessageSendParams{
 		ThreadID:   capThread.ID,
 		Text:       "Wake up and report status",
 		ProviderID: "mock",
 		ModelID:    "mock-model",
-	}); err != nil {
-		t.Fatalf("MessageSend to sleeping Captain: %v", err)
+	}); err != nil || res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting {
+		t.Fatalf("MessageSend to sleeping Captain: %+v %v", res, err)
 	}
+	waitUntil(t, "the message to be delivered", func() bool {
+		q, err := cli.MessageQueueList(ctx, capThread.ID)
+		return err == nil && len(q.Items) == 0
+	})
 	if adapter.startCalls.Load() != 2 {
 		t.Fatalf("expected transparent wake (startCalls=2) on message.send, got %d", adapter.startCalls.Load())
 	}

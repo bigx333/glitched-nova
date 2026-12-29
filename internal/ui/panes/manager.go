@@ -703,7 +703,7 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())
 				case res.Queued != nil:
-					st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent finishes its turn.")
+					st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent is free and its machine is awake.")
 				case sent != nil:
 					sent()
 				default:

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -497,7 +498,10 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	if requests == nil {
 		requests = []protocol.RuntimeRequest{}
 	}
-	queue := res.Queue
+	// What waits on the hub comes with every list, and goes without an event.
+	queue := slices.DeleteFunc(slices.Clone(res.Queue), func(q protocol.QueuedMessage) bool {
+		return q.Mode == protocol.QueuedMessageModeWaiting
+	})
 	if queue == nil {
 		queue = []protocol.QueuedMessage{}
 	}
