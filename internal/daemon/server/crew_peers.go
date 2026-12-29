@@ -84,12 +84,7 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		var res crewCollectResponse
-		// In this order: whatever a thread had to say before it left the list is
-		// among the reports.
-		if res.Threads, err = s.store.CrewElsewhere(ctx); err != nil {
-			return nil, err
-		}
-		res.Reports, err = s.store.UnsentCrewReports(ctx)
+		res.Threads, res.Reports, err = s.store.CrewNews(ctx)
 		return res, err
 	}
 	p, err := decodeParams[peerCrewRequest](req.Params)

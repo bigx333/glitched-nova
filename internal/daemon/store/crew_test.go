@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -93,5 +95,81 @@ func TestCrewOfCaptainElsewhere(t *testing.T) {
 	}
 	if _, err := s.CrewCaptain(ctx, mate.ID); err != nil {
 		t.Errorf("the other one lost its Captain too: %v", err)
+	}
+}
+
+// A report that is to a Captain comes with the thread as crew of that Captain,
+// whatever happens to the thread meanwhile. The hub refuses it otherwise.
+func TestCrewNewsFitTogether(t *testing.T) {
+	const n = 60 // one answer takes up to 100 reports
+	id := func(i int) string { return fmt.Sprintf("thr_%d", i) }
+	a, b := CrewCaptain{CaptainID: "thr_a"}, CrewCaptain{CaptainID: "thr_b"}
+	report := func(s *Store, i int, to string) error {
+		return s.SendCrewReport(t.Context(), CrewReport{ID: id(i), ThreadID: id(i), TargetID: to, Payload: json.RawMessage(`{}`)})
+	}
+	thread := protocol.ThreadCreateParams{Title: "Crew"}
+	for name, c := range map[string]struct {
+		before, meanwhile func(*Store, int) error
+	}{
+		"moved": {func(s *Store, i int) error {
+			_, err := s.CreateCrewThread(t.Context(), id(i), thread, a)
+			return errors.Join(err, report(s, i, "thr_a"))
+		}, func(s *Store, i int) error { return s.JoinCrew(t.Context(), id(i), b) }},
+		"added": {func(s *Store, i int) error {
+			_, err := s.CreateCrewThread(t.Context(), id(i), thread, a)
+			return errors.Join(err, report(s, i, "thr_a"), s.RemoveCaptainCrew(t.Context(), "thr_a", id(i)))
+		}, func(s *Store, i int) error { return s.JoinCrew(t.Context(), id(i), b) }},
+		"created": {func(*Store, int) error { return nil }, func(s *Store, i int) error {
+			_, err := s.CreateCrewThread(t.Context(), id(i), thread, b)
+			return errors.Join(err, report(s, i, "thr_b"))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(t.Context(), Options{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			for i := range n {
+				if err := c.before(s, i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				for i := 0; i < n && err == nil; i++ {
+					err = c.meanwhile(s, i)
+				}
+				done <- err
+			}()
+			for running := true; running; {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+					running = false
+				default:
+				}
+				threads, reports, err := s.CrewNews(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				captain := map[string]string{}
+				for _, th := range threads {
+					captain[th.ThreadID] = th.CaptainID
+				}
+				for _, r := range reports {
+					// What it said to a Captain it has left is not at stake.
+					if got := captain[r.ThreadID]; got != r.TargetID && (got != "" || r.TargetID != "thr_a") {
+						t.Fatalf("%s reports to %s and is crew of %q", r.ThreadID, r.TargetID, got)
+					}
+				}
+				if !running && len(reports) != n {
+					t.Fatalf("%d reports are left, want %d", len(reports), n)
+				}
+			}
+		})
 	}
 }
