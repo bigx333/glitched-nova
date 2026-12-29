@@ -5296,12 +5296,20 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 				return nil // The session's end has seen to it.
 			}
 			qerr := e.enqueueUnsupportedSteer(ctx, p, runID)
-			if qerr != nil { // For the session's end.
+			as.mu.Lock()
+			restore := qerr != nil && !as.closed
+			if restore { // For the session's end.
 				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
-			} else {
-				as.takeLedgerNotification(p.SteerID)
 			}
-			return qerr
+			as.mu.Unlock()
+			if restore {
+				return qerr
+			}
+			as.takeLedgerNotification(p.SteerID)
+			if qerr != nil { // That was meanwhile.
+				return resend()
+			}
+			return nil
 		}
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.

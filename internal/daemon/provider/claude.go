@@ -1510,6 +1510,13 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	// The CLI would begin a turn with a steer that comes after the interrupt,
+	// which is written only once the stop shows here.
+	if s.ctrl.StopRequested() {
+		return ErrTurnStopped
+	}
 	// Record in at-least-once steer ledger BEFORE writing to subprocess stdin.
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
@@ -1534,13 +1541,6 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 			"role":    "user",
 			"content": buildClaudeUserContent(TurnInput{Text: text, Attachments: entry.Attachments}),
 		},
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	// The CLI would begin a turn with a steer that comes after the interrupt,
-	// which is written only once the stop shows here.
-	if s.ctrl.StopRequested() {
-		return ErrTurnStopped
 	}
 	if err := s.writeJSONLocked(payload); err != nil {
 		return fmt.Errorf("claude steer: %w", err)
