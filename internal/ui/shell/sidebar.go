@@ -1358,6 +1358,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			})
 		}
 		if !isPending {
+			makeCaptainItem(m, st, captainID)
 			m.Item("Demote to Thread").OnClick(func() {
 				demoteCaptain(st, captainID)
 			})
@@ -2409,6 +2410,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 			m.Item("No projects").Disabled(true)
 		}
 	})
+	makeCaptainItem(m, st, threadID)
 	targets := sidebarMoveTargetHosts(st, th.HostID)
 	if th.Kind == protocol.ThreadKindCaptain {
 		targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })

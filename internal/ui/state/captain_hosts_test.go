@@ -66,3 +66,48 @@ func TestCaptainHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestCanMakeCaptain(t *testing.T) {
+	st := NewAppState(nil)
+	for _, id := range []string{"box", "crewed"} {
+		st.Hosts = append(st.Hosts, protocol.Host{ID: id, Kind: protocol.HostKindSandbox, Enabled: true})
+		st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "sb-" + id, HostID: id, State: "running"})
+	}
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "vps", Kind: protocol.HostKindMachine, Enabled: true})
+	st.Threads = []protocol.Thread{{ID: "crew", HostID: "crewed", CaptainID: "cap", ProjectID: "p"}}
+	st.UnrecordedCaptains = []string{"unrecorded"}
+	for name, tc := range map[string]struct {
+		th   protocol.Thread
+		want bool
+	}{
+		"in a sandbox":            {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p"}, true},
+		"on the hub":              {protocol.Thread{ID: "a", ProjectID: "p"}, false},
+		"on a machine":            {protocol.Thread{ID: "a", HostID: "vps", ProjectID: "p"}, false},
+		"beside crew":             {protocol.Thread{ID: "a", HostID: "crewed", ProjectID: "p"}, false},
+		"the only crew":           {st.Threads[0], true},
+		"beside its own crew":     {protocol.Thread{ID: "cap", HostID: "crewed", ProjectID: "p"}, true},
+		"without a project":       {protocol.Thread{ID: "a", HostID: "box"}, false},
+		"archived":                {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Archived: true}, false},
+		"a subagent":              {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindSubagent}, false},
+		"a Captain on record":     {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindCaptain}, false},
+		"a Captain not on record": {protocol.Thread{ID: "unrecorded", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindCaptain}, true},
+	} {
+		if got := st.CanMakeCaptain(tc.th); got != tc.want {
+			t.Errorf("%s = %v", name, got)
+		}
+	}
+}
+
+// Right after the app starts, the project list has none of a sleeping sandbox.
+func TestSleepingSandboxHasItsProjects(t *testing.T) {
+	st := NewAppState(nil)
+	st.Hosts = []protocol.Host{{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Sandbox: &protocol.HostSandboxMeta{CachedProjects: []protocol.Project{{ID: "old", HostID: "box", RootPath: "/p"}}}}}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb", HostID: "box", State: "stopped"}}
+	if got := st.CaptainHosts(); !slices.Equal(got, []string{"box"}) {
+		t.Errorf("hosts = %q", got)
+	}
+	st.Projects = []protocol.Project{{ID: "new", HostID: "box", RootPath: "/p"}}
+	if got := st.ProjectsForHost("box"); len(got) != 1 || got[0].ID != "new" {
+		t.Errorf("projects = %+v", got)
+	}
+}

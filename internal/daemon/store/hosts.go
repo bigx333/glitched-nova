@@ -187,6 +187,20 @@ func (s *Store) ListHosts(ctx context.Context, includeDisabled bool) ([]protocol
 	return out, nil
 }
 
+// SetSandboxProjects keeps the projects of a sandbox, and leaves the rest of its
+// record alone.
+func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects []protocol.Project) error {
+	raw, err := json.Marshal(projects)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.cachedProjects', json(?)) WHERE id = ? AND json_valid(sandbox_json)`,
+		Args: []any{string(raw), hostID},
+	}})
+	return err
+}
+
 // DeleteHost permanently removes a host record by ID.
 func (s *Store) DeleteHost(ctx context.Context, id string) error {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{

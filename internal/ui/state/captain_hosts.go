@@ -37,7 +37,22 @@ func (s *AppState) CaptainSandboxes() (ids []string) {
 
 // CaptainCanMoveTo reports whether hostID is a sandbox of the hub that no crew
 // runs in.
-func (s *AppState) CaptainCanMoveTo(hostID string) bool {
+func (s *AppState) CaptainCanMoveTo(hostID string) bool { return s.captainCanRunOn(hostID, "") }
+
+// CanMakeCaptain reports whether the user can make th a Captain, or put one on
+// the hub's record: in a sandbox of the hub that no other crew runs in.
+func (s *AppState) CanMakeCaptain(th protocol.Thread) bool {
+	switch {
+	case s == nil, th.ID == "", th.Archived, th.ProjectID == "", th.Subagent != nil, IsPendingLaunchID(th.ID):
+		return false
+	case th.Kind == protocol.ThreadKindSubagent, th.Kind == protocol.ThreadKindCaptain && !slices.Contains(s.UnrecordedCaptains, th.ID):
+		return false
+	}
+	return s.captainCanRunOn(th.HostID, th.ID)
+}
+
+// captainCanRunOn ignores the thread except and its crew.
+func (s *AppState) captainCanRunOn(hostID, except string) bool {
 	h, ok := s.HostByID(hostID)
 	if !ok || h.Kind != protocol.HostKindSandbox || !h.Enabled {
 		return false
@@ -50,7 +65,9 @@ func (s *AppState) CaptainCanMoveTo(hostID string) bool {
 	}) {
 		return false
 	}
-	return !slices.ContainsFunc(s.AllCrew(), func(t protocol.Thread) bool { return t.HostID == h.ID })
+	return !slices.ContainsFunc(s.AllCrew(), func(t protocol.Thread) bool {
+		return t.HostID == h.ID && (except == "" || t.ID != except && t.CaptainID != except)
+	})
 }
 
 // CaptainHost returns hostID if a new Captain can run there, otherwise the

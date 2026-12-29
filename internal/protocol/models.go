@@ -1753,6 +1753,7 @@ type HostSandboxMeta struct {
 	AutoStopIdleExplicit bool              `json:"autoStopIdleExplicit,omitempty"`
 	Ephemeral      bool              `json:"ephemeral,omitempty"`
 	CachedThreads  []Thread          `json:"cachedThreads,omitempty"`
+	CachedProjects []Project         `json:"cachedProjects,omitempty"` // for when it sleeps
 }
 
 // Host describes a local, remote machine, or sandbox novad daemon managed by the Hub.
