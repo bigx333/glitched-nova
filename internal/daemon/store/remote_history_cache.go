@@ -458,6 +458,23 @@ func (s *Store) LookupRemoteThreadHistoryCacheHost(ctx context.Context, threadID
 	return hostID, hostID != "", nil
 }
 
+// RemoteHostsMentioningVisual returns the hosts whose replicated turn items
+// name the visual id, most recent first. A tool's output is JSON inside the
+// item's JSON, so its quotes may be escaped.
+func (s *Store) RemoteHostsMentioningVisual(ctx context.Context, id string) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT host_id FROM remote_turn_items_replica
+		WHERE instr(payload_json, ?) > 0 OR instr(payload_json, ?) > 0
+		GROUP BY host_id ORDER BY MAX(created_at) DESC`, `"`+id+`"`, `"`+id+`\"`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		out = append(out, asString(row[0]))
+	}
+	return out, nil
+}
+
 // RemoteThreadHistorySyncState reports what history has been replicated for a
 // remote thread so background warmers can backfill missing or incomplete ranges.
 type RemoteThreadHistorySyncState struct {

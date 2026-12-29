@@ -197,6 +197,10 @@ func (s *Server) handleVisualGet(ctx context.Context, req protocol.Request) (any
 	}
 
 	rec, err := s.store.GetVisualArtifact(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		p.ID = id
+		return s.remoteVisualGet(ctx, p)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -224,6 +228,10 @@ func (s *Server) handleVisualList(ctx context.Context, req protocol.Request) (an
 		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 	}
 
+	if hostID := s.visualThreadHost(ctx, threadID); hostID != "" {
+		return s.remoteVisualList(ctx, hostID, threadID)
+	}
+
 	recs, err := s.store.ListVisualArtifacts(ctx, threadID)
 	if err != nil {
 		return nil, err
@@ -246,6 +254,10 @@ func (s *Server) handleVisualUpdateState(ctx context.Context, req protocol.Reque
 	}
 
 	rec, err := s.store.GetVisualArtifact(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		p.ID = id
+		return s.remoteVisualUpdateState(ctx, p)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +311,7 @@ func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 	rec, err := s.store.GetVisualArtifact(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "visual not found", http.StatusNotFound)
+			s.serveRemoteVisual(w, r, id, reqVer)
 			return
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -324,7 +336,11 @@ func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ct := strings.TrimSpace(rec.ContentType)
+	writeVisual(w, rec.Kind, strings.TrimSpace(rec.ContentType), rec.SHA256, hasVersion, data)
+}
+
+// writeVisual answers a download with a visual's content, sandboxed for its kind.
+func writeVisual(w http.ResponseWriter, kind protocol.VisualKind, ct, digest string, hasVersion bool, data []byte) {
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
@@ -334,11 +350,11 @@ func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "private, no-cache")
-		if rec.SHA256 != "" {
-			w.Header().Set("ETag", fmt.Sprintf("\"%s\"", rec.SHA256))
+		if digest != "" {
+			w.Header().Set("ETag", fmt.Sprintf("\"%s\"", digest))
 		}
 	}
-	if rec.Kind == protocol.VisualKindHTML {
+	if kind == protocol.VisualKindHTML {
 		w.Header().Set("Content-Security-Policy", visual.CSPHeader(false))
 	} else {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")

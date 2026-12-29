@@ -600,9 +600,18 @@ func renderLightboxGallery(st *LightboxState, cache *ImageCache) {
 							return
 						}
 						if !cached.Valid() {
-							theme.Small.Apply(ui.Text("Unable to load image")).Style(
+							errText := cached.Err
+							if errText == "" {
+								errText = "Unable to load image"
+							}
+							theme.Small.Apply(ui.Text(errText)).Style(
 								s.TextColor(func() s.Color { return theme.Current().TextMuted }),
 							)
+							theme.Button("visual-lightbox-retry", theme.ButtonSpec{
+								Variant: theme.ButtonSecondary,
+								Size:    theme.SizeCompact,
+								Label:   "Try again",
+							}).OnClick(func() { cache.Retry(item) })
 							return
 						}
 						iw, ih := cached.Width, cached.Height

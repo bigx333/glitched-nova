@@ -200,6 +200,7 @@ type Server struct {
 	remoteReqs         map[string]string
 	remoteDriveVolumes   map[string]string
 	remoteArtifacts      map[string]string
+	remoteVisuals        map[string]remoteVisualOwner
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
@@ -510,6 +511,7 @@ func New(cfg Config) (*Server, error) {
 		remoteReqs:               make(map[string]string),
 		remoteDriveVolumes:       make(map[string]string),
 		remoteArtifacts:          make(map[string]string),
+		remoteVisuals:            make(map[string]remoteVisualOwner),
 		remoteSubagentOwners:     make(map[string]string),
 		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
