@@ -1010,7 +1010,11 @@ func TestLoadBalancePrefersFewerInFlightRequests(t *testing.T) {
 		// request isn't in flight any more. The JSON alone can come before that.
 		slow <- f.sendTurn(protocol.PoolProviderClaude, "slow", "")
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case got := <-slow:
+		t.Fatalf("slow ended before it reached an account, served by %q", got)
+	}
 	if got := f.sendTurn(protocol.PoolProviderClaude, "b", ""); got != "sk-second" {
 		t.Fatalf("b served by %s, want sk-second", got)
 	}
