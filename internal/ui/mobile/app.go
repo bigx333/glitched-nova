@@ -89,7 +89,7 @@ type Shell struct {
 	CacheMessagesLoaded     map[string]bool
 	HubCacheChecked         map[string]bool
 	HubCacheLoading         map[string]bool
-	eventStreamSeq          uint64 // st.EventStreamSeq that MessagesLoaded belongs to
+	eventStreamSeq          uint64            // st.EventStreamSeq that MessagesLoaded belongs to
 	MessagesLoading         map[string]uint64 // the number of the load whose result counts
 	messageLoads            uint64
 	MessagesRetryAfter      map[string]time.Time
