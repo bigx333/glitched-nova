@@ -22,6 +22,7 @@ type phoneIssueHub struct {
 	comments map[string][]protocol.IssueComment
 	updates  []protocol.IssueUpdateParams
 	fail     error
+	onList   func() // Runs before the list is answered.
 }
 
 func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
@@ -33,6 +34,9 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 	}
 	switch p := params.(type) {
 	case protocol.IssueListParams:
+		if h.onList != nil {
+			h.onList()
+		}
 		return copyJSON(protocol.IssueListResult{Issues: h.issues, States: phoneIssueStates()}, result)
 	case protocol.IssueMoveParams:
 		find(p.ID).StateID = p.StateID
@@ -146,6 +150,35 @@ func TestPhoneIssuesList(t *testing.T) {
 	tt.Frame()
 	wantTexts(t, tt, "Filed by an agent")
 	wantNoTexts(t, tt, "In progress")
+}
+
+// A list asked for by hand never undoes a live update that came meanwhile.
+func TestPhoneIssuesRefresh(t *testing.T) {
+	hub, st, sh, _ := issuePhone(t)
+	hub.issues[0].Title = "Read anew"
+	refreshIssues(st, sh.issues)
+	if got := st.Issues[0].Title; got != "Read anew" {
+		t.Fatalf("title = %q after a refresh", got)
+	}
+
+	hub.issues[0].Title = "Older"
+	for name, live := range map[string]func(){
+		"issues": func() { st.Issues = slices.Clone(st.Issues) },
+		"states": func() {
+			st.IssueStates = slices.Clone(st.IssueStates)
+			st.IssueStates[0].Name = "Shipped"
+		},
+		"labels": func() { st.IssueLabels = []protocol.IssueLabel{{ID: "l1", Name: "New"}} },
+	} {
+		hub.onList = live
+		refreshIssues(st, sh.issues)
+		if got := st.Issues[0].Title; got != "Read anew" {
+			t.Errorf("%s changed meanwhile, but the older list was shown", name)
+		}
+	}
+	if st.IssueStates[0].Name != "Shipped" || len(st.IssueLabels) != 1 {
+		t.Errorf("live states or labels were undone: %v, %v", st.IssueStates, st.IssueLabels)
+	}
 }
 
 func TestPhoneIssuesStates(t *testing.T) {

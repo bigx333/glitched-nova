@@ -329,16 +329,18 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 	}
 	var res protocol.IssueListResult
 	// A live update that comes meanwhile, or is still to come, is newer.
-	list := func() *protocol.Issue {
-		if len(st.Issues) == 0 {
-			return nil
-		}
-		return &st.Issues[0]
+	type lists struct {
+		issues *protocol.Issue
+		states *protocol.IssueState
+		labels *protocol.IssueLabel
+	}
+	applied := func() lists {
+		return lists{firstOf(st.Issues), firstOf(st.IssueStates), firstOf(st.IssueLabels)}
 	}
 	rev := func() state.TableRev {
 		return st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations, protocol.TableIssueStates, protocol.TableIssueLabels)
 	}
-	asked, had := rev(), list()
+	asked, had := rev(), applied()
 	call, epoch := state.PinCall(st.Backend), st.HubEpoch()
 	runBackend(st, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueList, protocol.IssueListParams{}, &res)
@@ -351,7 +353,7 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 			st.PushToast(state.ToastError, "Issues not refreshed", err.Error())
 			return
 		}
-		if rev() != asked || list() != had {
+		if rev() != asked || applied() != had {
 			return
 		}
 		st.Issues = res.Issues
@@ -360,6 +362,15 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		}
 		st.Touch(state.DomainData)
 	})
+}
+
+// firstOf points at the first item, which tells one read of a list from
+// another.
+func firstOf[T any](items []T) *T {
+	if len(items) == 0 {
+		return nil
+	}
+	return &items[0]
 }
 
 // renderIssueScreen shows one issue over the tabs.
