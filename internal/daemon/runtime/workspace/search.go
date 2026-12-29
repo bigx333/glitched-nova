@@ -83,16 +83,8 @@ func WithRipgrepBinary(bin string) SearchOption {
 func WithSearchDataDir(dir string) SearchOption {
 	return func(s *SearchService) {
 		dir = strings.TrimSpace(dir)
-		if dir == "" {
-			return
-		}
-		if abs, err := filepath.Abs(dir); err == nil {
-			dir = abs
-		}
-		if resolved, err := evalSymlinksAllowMissing(dir, true); err == nil {
-			s.dataDir = filepath.Clean(resolved)
-		} else {
-			s.dataDir = filepath.Clean(dir)
+		if dir != "" {
+			s.dataDir = canonicalDataDir(dir)
 		}
 	}
 }
@@ -157,19 +149,13 @@ func (s *SearchService) LiveIndexCount() int {
 }
 
 func (s *SearchService) resolveAllowedRoot(rootPath string) (string, error) {
-	rootPath = strings.TrimSpace(rootPath)
-	if rootPath == "" || isUNCOrInvalid(rootPath) {
+	if strings.TrimSpace(rootPath) == "" {
 		return "", ErrForbiddenPath
 	}
-	absRoot, err := filepath.Abs(rootPath)
+	canon, err := resolveRoot(rootPath)
 	if err != nil {
 		return "", err
 	}
-	canon, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", err
-	}
-	canon = filepath.Clean(canon)
 	if isBlockedDataDir(s.dataDir, canon) {
 		return "", ErrForbiddenPath
 	}
