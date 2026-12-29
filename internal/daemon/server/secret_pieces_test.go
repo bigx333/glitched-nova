@@ -41,10 +41,7 @@ func TestSecretStaysHiddenInPiecesCutsAndRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := user.RequestResolve(ctx, protocol.RequestResolveParams{ID: ask.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "submit", EnvScope: protocol.EnvScopeThread, EnvValues: map[string]string{"API_KEY": secret}}}); err != nil {
-		t.Fatal(err)
-	}
-
+	// Before the credentials are saved: saving them starts the turn.
 	stream, err := user.SubscribeThread(ctx, protocol.SubscribeThreadParams{ThreadID: th.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +68,9 @@ func TestSecretStaysHiddenInPiecesCutsAndRequests(t *testing.T) {
 		}
 	}()
 
+	if _, err := user.RequestResolve(ctx, protocol.RequestResolveParams{ID: ask.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "submit", EnvScope: protocol.EnvScopeThread, EnvValues: map[string]string{"API_KEY": secret}}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
 		t.Fatal(err)
 	}
