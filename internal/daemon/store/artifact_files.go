@@ -73,11 +73,6 @@ func OpenWorkspaceArtifacts(worktree, threadID string) (*os.Root, error) {
 	if threadID == "" {
 		return nil, ErrInvalidInput
 	}
-	nova, err := openArtifactDir(worktree, ".nova")
-	if err != nil {
-		return nil, err
-	}
-	defer nova.Close()
 	dir, err := openArtifactDir(worktree, ".nova", "artifacts")
 	if err != nil {
 		return nil, err
@@ -99,7 +94,7 @@ func OpenWorkspaceArtifacts(worktree, threadID string) (*os.Root, error) {
 		}
 	}
 	if string(rule) != "*\n" {
-		if err := WriteIgnoreRule(nova, "artifacts"); err != nil {
+		if err := WriteIgnoreRule(dir); err != nil {
 			return nil, err
 		}
 	}

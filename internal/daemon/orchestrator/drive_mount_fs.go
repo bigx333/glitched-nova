@@ -96,7 +96,7 @@ func openDriveMount(cwd, id string, create, ensureIgnored bool) (*os.Root, error
 			return nil, err
 		}
 		if !bytes.Equal(data, []byte("*\n")) {
-			if err := store.WriteIgnoreRule(nova, "drive"); err != nil {
+			if err := store.WriteIgnoreRule(drive); err != nil {
 				return nil, err
 			}
 		}

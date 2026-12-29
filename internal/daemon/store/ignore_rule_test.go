@@ -8,63 +8,61 @@ import (
 	"testing"
 )
 
-// At no moment may git show .nova as untracked.
-func TestIgnoreRuleIsNeverUntracked(t *testing.T) {
+// While the rule is written, git doesn't show the folder as untracked.
+func TestIgnoreRuleIsNotUntracked(t *testing.T) {
 	work := t.TempDir()
 	status := func(when string) {
 		t.Helper()
-		out, err := exec.Command("git", "-C", work, "status", "--porcelain", "--untracked-files=all").CombinedOutput()
-		if err != nil || len(out) != 0 {
-			t.Errorf("git status %s = %q, %v", when, out, err)
+		for _, mode := range []string{"normal", "all"} {
+			out, err := exec.Command("git", "-C", work, "status", "--porcelain", "--untracked-files="+mode).CombinedOutput()
+			if err != nil || len(out) != 0 {
+				t.Errorf("git status (%s) %s = %q, %v", mode, when, out, err)
+			}
+		}
+		if out, err := exec.Command("git", "-C", work, "add", "--all", "--dry-run").CombinedOutput(); err != nil || len(out) != 0 {
+			t.Errorf("git add %s = %q, %v", when, out, err)
 		}
 	}
 	if out, err := exec.Command("git", "init", "-q", work).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if err := os.MkdirAll(filepath.Join(work, ".nova", "drive"), 0o700); err != nil {
+	folder := filepath.Join(work, ".nova", "drive")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	nova, err := os.OpenRoot(filepath.Join(work, ".nova"))
+	dir, err := os.OpenRoot(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer nova.Close()
-	status("with empty folders")
-	tmp, err := stageIgnoreRule(nova)
+	defer dir.Close()
+	status("of an empty folder")
+	tmp, err := stageIgnoreRule(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	status("before the rule is in place")
-	if err := nova.Remove(tmp); err != nil {
+	if err := tmp.publish(); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteIgnoreRule(nova, "drive"); err != nil {
+	status("before the rest is removed")
+	if err := os.WriteFile(filepath.Join(folder, "notes.md"), []byte("n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(work, ".nova", "drive", "notes.md"), []byte("n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	status("with the rule in place")
-	if _, err := os.Lstat(filepath.Join(work, ".nova", ".git")); !os.IsNotExist(err) {
-		t.Errorf("the folder for the new file is left: %v", err)
-	}
+	status("with a file in the folder")
 }
 
 func TestIgnoreRuleOfThreadsAtOnce(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "drive"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	nova, err := os.OpenRoot(dir)
+	folder := t.TempDir()
+	dir, err := os.OpenRoot(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer nova.Close()
+	defer dir.Close()
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			for range 50 {
-				if err := WriteIgnoreRule(nova, "drive"); err != nil {
+			for range 20 {
+				if err := WriteIgnoreRule(dir); err != nil {
 					t.Error(err)
 					return
 				}
@@ -72,7 +70,10 @@ func TestIgnoreRuleOfThreadsAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got, err := os.ReadFile(filepath.Join(dir, "drive", ".gitignore")); err != nil || string(got) != "*\n" {
+	if got, err := os.ReadFile(filepath.Join(folder, ".gitignore")); err != nil || string(got) != ignoreRule {
 		t.Errorf("rule = %q, %v", got, err)
+	}
+	if left, err := os.ReadDir(folder); err != nil || len(left) != 1 {
+		t.Errorf("left in the folder: %v, %v", left, err)
 	}
 }

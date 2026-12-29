@@ -2,53 +2,41 @@ package store
 
 import (
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path"
 
 	"github.com/google/uuid"
 )
 
-// WriteIgnoreRule has git ignore all that is in the folder dir of nova, which is
-// the .nova folder of a checkout. Git doesn't show anything of .nova meanwhile.
-func WriteIgnoreRule(nova *os.Root, dir string) error {
-	tmp, err := stageIgnoreRule(nova)
-	if err != nil {
-		return err
+const ignoreRule = "*\n"
+
+// WriteIgnoreRule has git ignore all that is in dir, a folder in a checkout that
+// has nothing in it yet or has a wrong rule. The new file isn't untracked itself
+// meanwhile.
+func WriteIgnoreRule(dir *os.Root) error {
+	tmp, err := stageIgnoreRule(dir)
+	if err == nil {
+		err = tmp.publish()
 	}
-	err = nova.Rename(tmp, path.Join(dir, ".gitignore"))
-	if err != nil {
-		_ = nova.Remove(tmp)
-	}
-	_ = nova.Remove(path.Dir(tmp)) // Fails if another thread uses it.
-	return err
+	return errors.Join(err, dir.RemoveAll(tmp.folder))
 }
 
-// stageIgnoreRule writes the rule to a new file, in a folder that git never
-// lists because of its name. Elsewhere, the new file itself would be untracked.
-func stageIgnoreRule(nova *os.Root) (string, error) {
-	const folder = ".git"
-	for try := 0; ; try++ {
-		if err := nova.Mkdir(folder, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return "", err
-		}
-		tmp := path.Join(folder, "nova-"+uuid.NewString())
-		f, err := nova.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if errors.Is(err, fs.ErrNotExist) && try < 100 {
-			continue // Another thread was done and removed the folder.
-		}
-		if err != nil {
-			return "", fmt.Errorf("write the ignore rule of .nova: %w", err)
-		}
-		_, err = f.WriteString("*\n")
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			_ = nova.Remove(tmp)
-			return "", err
-		}
-		return tmp, nil
-	}
+// stagedRule is a new rule file in a folder of its own.
+type stagedRule struct {
+	dir          *os.Root
+	folder, file string
 }
+
+// stageIgnoreRule writes the rule where git doesn't list it: git never lists
+// what is named .git, nor a folder that has nothing else. If the daemon stops
+// before that is removed, the rule hides it once there is one.
+func stageIgnoreRule(dir *os.Root) (stagedRule, error) {
+	s := stagedRule{dir: dir, folder: ".tmp-" + uuid.NewString()}
+	s.file = path.Join(s.folder, ".git", "rule")
+	if err := dir.MkdirAll(path.Dir(s.file), 0o700); err != nil {
+		return s, err
+	}
+	return s, dir.WriteFile(s.file, []byte(ignoreRule), 0o600)
+}
+
+func (s stagedRule) publish() error { return s.dir.Rename(s.file, ".gitignore") }
