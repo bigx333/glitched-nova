@@ -277,6 +277,8 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks  *orchestrator.KeyedLock
 	subagentPeerLocks *orchestrator.KeyedLock
+	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
+	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock

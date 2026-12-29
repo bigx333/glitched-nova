@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -46,13 +47,10 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if title == "" {
 		title = "New Thread"
 	}
-	id := "thr_" + uuid.NewString()
-	if draft != nil && draft.ThreadID != "" {
-		id = draft.ThreadID
+	if draft != nil {
+		p.ID = draft.ThreadID
 	}
-	if crew != nil {
-		id = crew.id
-	}
+	id := cmp.Or(p.ID, "thr_"+uuid.NewString())
 	captainMetaJSON, err := marshalOptionalJSON(p.CaptainMeta)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -1024,6 +1022,7 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 	}
 	meta := p.Meta
 	return s.CreateThread(ctx, protocol.ThreadCreateParams{
+		ID:             p.ID,
 		HostID:         p.HostID,
 		Kind:           protocol.ThreadKindCaptain,
 		Title:          title,

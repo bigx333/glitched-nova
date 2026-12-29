@@ -218,10 +218,10 @@ func (m *launchManager) startCrew(p protocol.LaunchStartParams) (string, error) 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if it, ok := m.items[p.ID]; ok && it.Params.Crew != nil {
+	if it, ok := m.items[p.ID]; ok && it.Params.Crew != nil && it.Params.Crew.CaptainID == p.Crew.CaptainID && it.Params.Crew.ParentThreadID == p.Crew.ParentThreadID {
 		return it.Params.Crew.ThreadID, nil
 	}
-	return "", refuse(protocol.ErrCodeConflict, "launch %q isn't one of a crew thread", p.ID)
+	return "", refuse(protocol.ErrCodeConflict, "launch %q isn't one of a crew thread of yours", p.ID)
 }
 
 // crewThread returns what is known of a crew thread that is still being started
@@ -546,6 +546,9 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 			return protocol.Thread{}, err
 		}
 		cloneURL = protocol.ProjectCloneURL(project)
+	}
+	if p.Crew != nil && p.Crew.Project != nil && projectID == "" {
+		project.Name, cloneURL = p.Crew.Project.Name, p.Crew.Project.CloneURL
 	}
 	if p.Captain != nil && cloneURL == "" {
 		return protocol.Thread{}, errors.New("selected project has no Git remote URL to clone into the sandbox")
