@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/store"
-	"glitched-nova/internal/protocol"
 )
 
 // SetSandboxWaitPollIntervalForTest overrides sandboxWaitPollInterval for tests
@@ -76,9 +75,11 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 	return fresh
 }
 
-// EnterSandbox lets work into a sandbox, as every call that starts some does.
-func (s *Server) EnterSandbox(ctx context.Context, hostID string) error {
-	return s.enterSandbox(ctx, hostID, protocol.MethodThreadCreate)
+// SandboxIsBlocked looks at the block without being work itself.
+func (s *Server) SandboxIsBlocked(hostID string) bool {
+	s.sandboxGate.mu.Lock()
+	defer s.sandboxGate.mu.Unlock()
+	return s.sandboxGate.blockedLocked(hostID, "") != nil
 }
 
 // SetSandboxCleanupLimit returns a function that restores the old limit.

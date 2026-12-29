@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -224,11 +225,25 @@ func TestAnotherLaunchIsOtherWork(t *testing.T) {
 	}
 }
 
-// The block ends on its own when the launch or the cleanup hangs.
-func TestSandboxOpensWhenItsCleanupHangs(t *testing.T) {
+// wantKept waits until Nova has given up deleting the first sandbox by itself.
+func wantKept(t *testing.T, f *launchFixture, cli *client.Client) {
+	t.Helper()
+	eventually(t, 20*time.Second, func() bool {
+		res, err := cli.SandboxList(context.Background(), protocol.SandboxListParams{})
+		return err == nil && len(res.Sandboxes) == 1 && strings.Contains(res.Sandboxes[0].LastError, "others may work on it")
+	}, "the sandbox isn't listed with the reason why it was kept")
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Errorf("sandbox deletes = %d, want 0", n)
+	}
+	eventually(t, 20*time.Second, func() bool { return !f.hub.SandboxIsBlocked(gateBox) }, "the sandbox never opened again")
+}
+
+// The block ends on its own when a cleanup hangs, which then may not delete the
+// sandbox any more.
+func TestCleanupThatHangsKeepsTheSandbox(t *testing.T) {
 	for name, limit := range map[string]time.Duration{
 		"launch":  time.Second - server.SandboxLaunchTimeout, // counts from its start
-		"cleanup": 200 * time.Millisecond,
+		"captain": 500 * time.Millisecond,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newLaunchFixture(t)
@@ -236,8 +251,18 @@ func TestSandboxOpensWhenItsCleanupHangs(t *testing.T) {
 			close(f.adapter.gate)
 			cli := f.client(t)
 			proj := f.project(t, cli)
-			deleting, release := make(chan struct{}), make(chan struct{})
-			f.adapter.onDelete = func() { close(deleting); <-release }
+			// Right before the delete, the cleanup collects news of crew, also of
+			// one that leaves. That waits here.
+			link := store.CrewLink{ThreadID: "thr_left", HostID: gateBox, CaptainID: "captain"}
+			if err := f.hub.Store().SaveCrewLink(t.Context(), link); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.hub.Store().LeaveCrewLink(t.Context(), link.ThreadID, link.CaptainID); err != nil {
+				t.Fatal(err)
+			}
+			resume := sync.OnceFunc(f.hub.LockCrewOn(gateBox))
+			t.Cleanup(resume)
+			blocked := func() bool { return f.hub.SandboxIsBlocked(gateBox) }
 			if name == "launch" {
 				_, fail := slowClone(t)
 				fail()
@@ -247,42 +272,31 @@ func TestSandboxOpensWhenItsCleanupHangs(t *testing.T) {
 				captain := waitLaunch(t, cli, "gate", protocol.LaunchDone).Thread
 				go f.hub.CleanUpAfterFailedCaptain(gateBox, captain.ID)
 			}
-			t.Cleanup(func() { close(release) })
-			select {
-			case <-deleting:
-			case <-time.After(20 * time.Second):
-				t.Fatal("no cleanup began")
-			}
-			if f.hub.EnterSandbox(context.Background(), gateBox) == nil {
-				t.Error("it was open from the start")
-			}
-			eventually(t, 10*time.Second, func() bool { return f.hub.EnterSandbox(context.Background(), gateBox) == nil }, "the sandbox never opened again")
+			eventually(t, 10*time.Second, blocked, "the sandbox was never closed")
+			eventually(t, 10*time.Second, func() bool { return !blocked() }, "the sandbox never opened again")
+			resume()
+			wantKept(t, f, cli)
 		})
 	}
 }
 
-// A launch that fails only after others could work on its sandbox leaves it.
-func TestLateLaunchLeavesItsSandbox(t *testing.T) {
+// The setup of the sandbox itself fails, but only after others could work on it.
+func TestLateBootstrapFailureKeepsTheSandbox(t *testing.T) {
 	f := newLaunchFixture(t)
 	t.Cleanup(server.SetSandboxCleanupLimit(-server.SandboxLaunchTimeout))
 	close(f.adapter.gate)
+	f.adapter.mu.Lock()
+	f.adapter.targetServer = nil // No novad can be reached.
+	f.adapter.mu.Unlock()
 	cli := f.client(t)
-	proj := f.project(t, cli)
-	_, fail := slowClone(t)
-	fail()
-	startLaunch(t, cli, captainLaunch(proj.ID))
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "gate", Thread: boatThread("", "")})
 	waitLaunch(t, cli, "gate", protocol.LaunchFailed)
-	if n := f.adapter.deleteCalls.Load(); n != 0 {
-		t.Errorf("sandbox deletes = %d, want 0", n)
-	}
-	res, err := cli.SandboxList(t.Context(), protocol.SandboxListParams{})
-	if err != nil || len(res.Sandboxes) != 1 || !strings.Contains(res.Sandboxes[0].LastError, "others may work on it") {
-		t.Errorf("sandbox.list = %+v, %v", res, err)
-	}
+	wantKept(t, f, cli)
 }
 
-// A hub that restarts during the setup for a crew thread deletes its sandbox.
-func TestSandboxIsClosedDuringTheCleanupAfterARestart(t *testing.T) {
+// Nothing kept others off the sandbox of a crew launch since the hub that ran it
+// ended.
+func TestRestartKeepsTheSandboxOfACrewLaunch(t *testing.T) {
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	if _, err := f.app.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box", Ephemeral: true}); err != nil {
@@ -297,17 +311,9 @@ func TestSandboxIsClosedDuringTheCleanupAfterARestart(t *testing.T) {
 	if err := f.hub.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	deleting, release := make(chan struct{}), make(chan struct{})
-	f.adapter.failDelete.Store(true)
-	f.adapter.onDelete = func() { close(deleting); <-release }
 	f.start(t)
-	<-deleting
-	cli := f.client(t)
-	wantClosed(t, cli, gateDeleting)
-	f.adapter.onDelete = nil
-	close(release)
-	eventually(t, 20*time.Second, func() bool {
-		return f.hub.EnterSandbox(context.Background(), gateBox) == nil
-	}, "the sandbox never opened again")
-	wantOpen(t, cli)
+	f.app = f.client(t)
+	wantKept(t, f.launchFixture, f.app)
+	wantOpen(t, f.app)
+	f.waitTold(t, "Painter", "restarted")
 }
