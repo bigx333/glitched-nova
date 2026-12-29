@@ -1323,6 +1323,9 @@ var memoryListParams = protocol.MemoryListParams{IncludeForgotten: true}
 func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	b.hydrateMu.Lock()
 	defer b.hydrateMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return err
