@@ -116,8 +116,12 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		return nil, err
 	}
 	for _, id := range p.AttachmentIDs {
-		if _, err := s.store.GetAttachment(ctx, id); err != nil {
-			return nil, fmt.Errorf("attachment %s: %w", id, err)
+		att, err := s.store.GetAttachment(ctx, id)
+		if err == nil {
+			_, err = s.attachmentData(att)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("attachment %s: %w", cmp.Or(att.Filename, id), err)
 		}
 	}
 	ownProject := p.ProjectID != ""
@@ -807,11 +811,6 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	c, t := *p.Crew, *p.Thread
 	hostID := t.HostID
 	defer func() { err = s.withoutAddress(context.WithoutCancel(ctx), hostID, err) }()
-	if s.isRemoteHost(hostID) {
-		if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
-			return protocol.Thread{}, err
-		}
-	}
 	captain, err := s.captain(ctx, c.CaptainID)
 	if err != nil {
 		return protocol.Thread{}, fmt.Errorf("the Captain: %w", err)
@@ -821,6 +820,9 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	}
 	if s.isRemoteHost(hostID) { // A Captain or other crew may have come since.
 		if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
+			return protocol.Thread{}, err
+		}
+		if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
 			return protocol.Thread{}, err
 		}
 	}

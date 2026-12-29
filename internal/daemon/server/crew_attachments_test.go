@@ -118,17 +118,18 @@ func TestAttachmentsReachCrewOnOtherMachines(t *testing.T) {
 	} else if err := os.Remove(att.LocalPath); err != nil {
 		t.Fatal(err)
 	}
-	hubs := attach(t, f.app, "", "secret.txt", "of the hub")
-	for what, id := range map[string]string{`"lost.txt"`: lost, hubs: hubs} {
-		p := crewParams("Never")
-		p.AttachmentIDs = []string{id}
-		if _, err := f.agent.CaptainCrewStart(ctx, p); err == nil || !strings.Contains(err.Error(), what) {
-			t.Errorf("a start with %s: %v", what, err)
-		}
-		if _, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Never", AttachmentIDs: []string{id}}); err == nil || !strings.Contains(err.Error(), what) {
-			t.Errorf("a message with %s: %v", what, err)
-		}
+	p := crewParams("Never")
+	p.AttachmentIDs = []string{lost}
+	if _, err := f.agent.CaptainCrewStart(ctx, p); err == nil || !strings.Contains(err.Error(), `"lost.txt"`) {
+		t.Errorf("a start with a lost file: %v", err)
 	}
+	if _, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Never", AttachmentIDs: []string{lost}}); err == nil || !strings.Contains(err.Error(), `"lost.txt"`) {
+		t.Errorf("a message with a lost file: %v", err)
+	}
+	// Nor does the hub hand out its own files, or drop those it isn't told of.
+	hubs := attach(t, f.app, "", "secret.txt", "of the hub")
+	wantRefusal(t, "a file of the hub", f.vms[0].SendToCrewWith(ctx, *f.kirk, painter.ID, hubs, protocol.Attachment{ID: hubs, Filename: "secret.txt"}), protocol.ErrCodeUnavailable, "secret.txt")
+	wantRefusal(t, "a file that only has an ID", f.vms[0].SendToCrewWith(ctx, *f.kirk, painter.ID, lost), protocol.ErrCodeUnsupported, "older version")
 	crew, err := f.agent.CaptainCrewList(ctx, f.kirk.ID)
 	if err != nil || slices.ContainsFunc(crew.Threads, func(th protocol.Thread) bool { return th.Title == "Never" }) {
 		t.Errorf("crew after the refusals = %+v, %v", crew, err)

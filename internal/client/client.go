@@ -655,10 +655,22 @@ func uploadTime(n int64) time.Duration {
 // DownloadAttachment streams an attachment body from GET /api/attachments/:id.
 // The caller must close the returned io.ReadCloser.
 func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (io.ReadCloser, string, error) {
+	return c.downloadAttachment(ctx, attachmentID, c.streamHTTPClient())
+}
+
+// DownloadOwnAttachment is DownloadAttachment from a daemon that isn't trusted
+// to name another place to read from: it follows no redirect.
+func (c *Client) DownloadOwnAttachment(ctx context.Context, attachmentID string) (io.ReadCloser, string, error) {
+	direct := c.streamHTTPClient()
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c.downloadAttachment(ctx, attachmentID, direct)
+}
+
+func (c *Client) downloadAttachment(ctx context.Context, attachmentID string, httpClient *http.Client) (io.ReadCloser, string, error) {
 	if strings.TrimSpace(attachmentID) == "" {
 		return nil, "", errors.New("attachmentID is required")
 	}
-	return c.downloadBlob(ctx, "/api/attachments/"+url.PathEscape(attachmentID), "download attachment "+attachmentID)
+	return c.downloadBlob(ctx, httpClient, "/api/attachments/"+url.PathEscape(attachmentID), "download attachment "+attachmentID)
 }
 
 // DownloadArtifact streams the authenticated blob without exposing a daemon
@@ -667,7 +679,7 @@ func (c *Client) DownloadArtifact(ctx context.Context, threadID, sha256 string) 
 	if threadID == "" || len(sha256) != 64 {
 		return nil, "", errors.New("threadID and SHA-256 are required")
 	}
-	return c.downloadBlob(ctx, "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256), "download artifact")
+	return c.downloadBlob(ctx, c.streamHTTPClient(), "/api/artifacts/"+url.PathEscape(threadID)+"/"+url.PathEscape(sha256), "download artifact")
 }
 
 // ProxyArtifactHTTP forwards an authenticated artifact GET request (including
@@ -720,7 +732,7 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 	return nil
 }
 
-func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadCloser, string, error) {
+func (c *Client) downloadBlob(ctx context.Context, httpClient *http.Client, path, op string) (io.ReadCloser, string, error) {
 	cfg, err := c.ensureHTTPBootstrap(ctx)
 	if err != nil {
 		return nil, "", err
@@ -739,7 +751,7 @@ func (c *Client) downloadBlob(ctx context.Context, path, op string) (io.ReadClos
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 
-	resp, err := c.streamHTTPClient().Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, "", err
 	}

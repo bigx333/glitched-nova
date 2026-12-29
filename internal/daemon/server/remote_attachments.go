@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
@@ -86,7 +87,10 @@ const maxFetchedAttachments = 20
 // fetchAttachments copies attachments from the sandbox that names them to this
 // hub, and returns the IDs they have here. The sandbox's own IDs are never
 // looked up here: they could be those of files it may not have.
-func (s *Server) fetchAttachments(ctx context.Context, hostID, threadID string, files []protocol.Attachment) ([]string, error) {
+func (s *Server) fetchAttachments(ctx context.Context, hostID, threadID string, ids []string, files []protocol.Attachment) ([]string, error) {
+	if !slices.EqualFunc(ids, files, func(id string, f protocol.Attachment) bool { return id == f.ID }) {
+		return nil, refuse(protocol.ErrCodeUnsupported, "This VM runs an older version of Nova that can't send attachments to other machines. Update it first. Nothing was sent.")
+	}
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -113,7 +117,7 @@ func (s *Server) fetchAttachments(ctx context.Context, hostID, threadID string, 
 }
 
 func (s *Server) fetchAttachment(ctx context.Context, cli *client.Client, threadID string, f protocol.Attachment) (string, error) {
-	body, _, err := cli.DownloadAttachment(ctx, f.ID)
+	body, _, err := cli.DownloadOwnAttachment(ctx, f.ID)
 	if err != nil {
 		return "", err
 	}

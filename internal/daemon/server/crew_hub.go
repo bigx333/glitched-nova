@@ -450,7 +450,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if call.Project == nil {
 			p.ProjectID = ""
 		}
-		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, "", call.Files); err != nil {
+		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, "", p.AttachmentIDs, call.Files); err != nil {
 			return nil, err
 		}
 		return s.startCrew(ctx, p, captain, ceiling, call.Project)
@@ -515,7 +515,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err := mayReach(p.ThreadID); err != nil {
 			return nil, err
 		}
-		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, p.ThreadID, call.Files); err != nil {
+		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs, call.Files); err != nil {
 			return nil, err
 		}
 		if !isUnsetMode(p.PermissionMode) {

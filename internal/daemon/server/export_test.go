@@ -143,3 +143,12 @@ func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
+
+// SendToCrewWith has this VM ask the hub to send crew a message with an
+// attachment, whether or not it has the file or says which one it is.
+func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, threadID, attachmentID string, files ...protocol.Attachment) error {
+	raw, _ := json.Marshal(protocol.MessageSendParams{ThreadID: threadID, Text: "Never", AttachmentIDs: []string{attachmentID}})
+	_, err := s.callHub(ctx, hubCall{Method: protocol.MethodMessageSend, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess,
+		Captain: &store.CaptainCard{Thread: captain}, Files: files})
+	return err
+}
