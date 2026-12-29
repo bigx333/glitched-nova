@@ -75,13 +75,21 @@ func TestOverviewCrewShowsWhereEachRuns(t *testing.T) {
 				}
 
 				// Title, place and status keep to their own space in the pane.
-				title, ok1 := tt.Find("Crew on machine")
-				chip, ok2 := tt.Find("Paired machine · " + longHostName)
-				if !ok1 || !ok2 {
-					t.Fatalf("row not found: title=%v chip=%v", ok1, ok2)
+				var ends []float32
+				for _, row := range [][2]string{{"Crew on machine", "Paired machine · " + longHostName}, {"Crew on deleted machine", "Machine deleted · blue-box"}} {
+					title, ok1 := tt.Find(row[0])
+					chip, ok2 := tt.Find(row[1])
+					if !ok1 || !ok2 {
+						t.Fatalf("row %q not found: title=%v chip=%v", row[0], ok1, ok2)
+					}
+					if title.W < 40 || title.X+title.W > chip.X || chip.X+chip.W > width-40 {
+						t.Errorf("row overlaps or clips at %v: title=%+v chip=%+v", width, title, chip)
+					}
+					ends = append(ends, chip.X+chip.W)
 				}
-				if title.W < 40 || title.X+title.W > chip.X || chip.X+chip.W > width-40 {
-					t.Errorf("row overlaps or clips at %v: title=%+v chip=%+v", width, title, chip)
+				// Both have the same status after it, so one that ends later runs out of the card.
+				if ends[1] > ends[0]+1 {
+					t.Errorf("the deleted machine's row is too wide at %v: place chips end at %v", width, ends)
 				}
 			})
 		}

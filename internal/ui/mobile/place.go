@@ -11,7 +11,7 @@ import (
 
 // placeLabelWidth is the widest a host's label gets on a meta line before it
 // ellipsizes.
-const placeLabelWidth float32 = 140
+const placeLabelWidth float32 = 180
 
 // placeMark shows where a thread runs: the icon of the host's kind and its
 // label. There are no tooltips here, so the label names sandboxes too.

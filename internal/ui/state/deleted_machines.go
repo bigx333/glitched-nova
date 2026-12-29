@@ -46,7 +46,9 @@ func (s *AppState) MachineDeleted(hostID, name string) {
 		return
 	}
 	if _, known := s.DeletedMachine(hostID); !known {
-		s.DeletedMachines = append(s.DeletedMachines, protocol.DeletedMachine{HostID: hostID, Name: name, DeletedAt: time.Now()})
+		h, _ := s.HostByID(hostID)
+		provider, _ := s.hostSandboxProvider(hostID, h)
+		s.DeletedMachines = append(s.DeletedMachines, protocol.DeletedMachine{HostID: hostID, Name: name, ProviderID: provider, DeletedAt: time.Now()})
 	}
 	s.RemoveHost(hostID)
 	s.Touch(DomainThreads)

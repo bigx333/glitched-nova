@@ -58,10 +58,10 @@ func (p HostPlace) Description() string {
 	return strings.Join(slices.DeleteFunc([]string{p.Title, p.Name, p.Status}, func(s string) bool { return s == "" }), " · ")
 }
 
-// LabelNamesMachine reports whether Label holds the name of a machine, which
-// can be long.
-func (p HostPlace) LabelNamesMachine() bool {
-	return p.Kind == HostPlaceMachine || p.Kind == HostPlaceDocker && p.Label != "Docker"
+// LongLabel reports whether Label can be long: it holds the name of a machine,
+// or says that the machine was deleted.
+func (p HostPlace) LongLabel() bool {
+	return p.Kind == HostPlaceDeleted || p.Kind == HostPlaceMachine || p.Kind == HostPlaceDocker && p.Label != "Docker"
 }
 
 // NamedLabel is Label with the name of a sandbox, for surfaces without
