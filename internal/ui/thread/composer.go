@@ -334,6 +334,7 @@ type composerOptions struct {
 	Placeholder       string
 	PlaceholderFn     func() string
 	OnSubmit          func(text string)
+	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
 	OnCompact         func()
 	OnFork            func()
@@ -1316,7 +1317,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return false
 	}
-	submit := func(raw string, clearInput func()) bool {
+	submitWith := func(opts composerOptions, raw string, clearInput func()) bool {
 		if opts.disabled() {
 			return false
 		}
@@ -1357,7 +1358,17 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return true
 	}
+	submit := func(raw string, clearInput func()) bool { return submitWith(opts, raw, clearInput) }
 	submitNow := func(raw string) { submit(raw, func() {}) }
+	submitAs := func(raw, delivery string) {
+		as := opts
+		as.OnSubmit = func(text string) {
+			if opts.OnSubmitAs != nil {
+				opts.OnSubmitAs(text, delivery)
+			}
+		}
+		submitWith(as, raw, func() {})
+	}
 
 	outer := ui.Column().Key(opts.KeyPrefix+"-composer-outer").
 		Style(style.Width(style.Fill), style.Gap(6), style.NoShrink(true))
@@ -1825,8 +1836,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					})
 				})
 
-				// Right controls: context meter (thread only), attach, queue
-				// pill. The send button sits beside them, in the card's notch.
+				// Right controls: context meter (thread only), attach, steer or
+				// queue. The send button sits beside them, in the card's notch.
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true), style.MinHeight(composerSendSize), style.Dynamic(func() style.Attr {
 					if stacked.Get() {
 						return style.Padding(0, composerNotchRoom, 0, theme.Space8)
@@ -1881,34 +1892,39 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						paperclipIcon(14, attachColorFn)
 					})
 
-					ui.Show(func() bool { return runningFn() && hasContentFn() }, func() {
+					// Enter follows Settings -> "Messages sent while the agent is
+					// working". This sends one message the other way, so there is
+					// none when the provider can only queue.
+					ui.Show(func() bool {
+						if st != nil {
+							st.Track(state.DomainData, state.DomainThreads)
+						}
+						return runningFn() && hasContentFn() && composerCanSteer(st, cs, opts.ThreadID)
+					}, func() {
 						ui.DynamicOn(func() string {
-							if st != nil {
-								st.Track(state.DomainData, state.DomainThreads)
+							st.Track(state.DomainData)
+							if busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
+								return "queue"
 							}
-							return busyDeliveryFor(st, cs, opts.ThreadID)
+							return "steer"
 						}, func(delivery string) {
-							// One send pill whose action follows Settings -> "Messages sent
-							// while the agent is working" (steer by default).
-							steer := delivery == "steer"
-							label, tip := "Queue", "Send after this turn"
-							if steer {
-								label, tip = "Steer", "Send into the running turn"
+							label, tip := "Queue", "Queue: send after this turn"
+							if delivery == "steer" {
+								label, tip = "Steer", "Steer: send into the current turn"
 							}
 							busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
-								Style(style.Height(composerSendSize), style.Radius(theme.PillRadius)).
+								Style(style.Width(theme.SizeDefault.Height()), style.Padding(0), style.Radius(theme.PillRadius)).
 								Tooltip(tip).
 								Label(label)
 							busyBtn.OnClick(func() {
-								submitNow(cs.Draft.Peek())
+								submitAs(cs.Draft.Peek(), delivery)
 							})
 							busyBtn.Children(func() {
-								if steer {
-									theme.Icon("bolt", 12, ui.Untrack(pFn).TextMuted)
+								if delivery == "steer" {
+									theme.Icon("bolt", 14, style.Palette.Text)
 								} else {
-									clockIcon(12, func() style.Color { return pFn().TextMuted })
+									clockIcon(14, func() style.Color { return pFn().Text })
 								}
-								ui.Text(label).Style(style.SingleLine(true))
 							})
 						})
 					})
