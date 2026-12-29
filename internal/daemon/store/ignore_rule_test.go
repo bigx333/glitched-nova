@@ -35,6 +35,17 @@ func TestIgnoreRuleIsNotUntracked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dir.Close()
+	// Settings of the machine don't hide the folder already.
+	plain := filepath.Join(folder, "plain")
+	if err := os.WriteFile(plain, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", work, "status", "--porcelain").CombinedOutput(); err != nil || string(out) != "?? .nova/\n" {
+		t.Fatalf("git status with a file and no rule = %q, %v", out, err)
+	}
+	if err := os.Remove(plain); err != nil {
+		t.Fatal(err)
+	}
 	status("of an empty folder")
 	tmp, err := stageIgnoreRule(dir)
 	if err != nil {
@@ -45,6 +56,7 @@ func TestIgnoreRuleIsNotUntracked(t *testing.T) {
 		t.Fatal(err)
 	}
 	status("before the rest is removed")
+	tmp.remove()
 	if err := os.WriteFile(filepath.Join(folder, "notes.md"), []byte("n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
