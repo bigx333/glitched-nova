@@ -41,12 +41,15 @@ func (s *AppState) DeletedMachine(hostID string) (protocol.DeletedMachine, bool)
 
 // MachineDeleted takes a sandbox that the hub has just deleted out of the
 // window. Its chats stay, marked as such until the hub's own list arrives.
+// Call it before RemoveSandbox, which can hold the only record of the provider.
 func (s *AppState) MachineDeleted(hostID, name string) {
 	if hostID == "" {
 		return
 	}
 	if _, known := s.DeletedMachine(hostID); !known {
-		s.DeletedMachines = append(s.DeletedMachines, protocol.DeletedMachine{HostID: hostID, Name: name, DeletedAt: time.Now()})
+		h, _ := s.HostByID(hostID)
+		provider, _ := s.hostSandboxProvider(hostID, h)
+		s.DeletedMachines = append(s.DeletedMachines, protocol.DeletedMachine{HostID: hostID, Name: name, ProviderID: provider, DeletedAt: time.Now()})
 	}
 	s.RemoveHost(hostID)
 	s.Touch(DomainThreads)

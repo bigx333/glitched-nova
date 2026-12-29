@@ -509,6 +509,35 @@ func TestCardAnswer_AwaitedButNotCollected(t *testing.T) {
 	}
 }
 
+// A tool call ends with its turn. An answer that comes after that must reach the
+// agent as a message, and not be left for the call to collect.
+func TestCardAnswer_AwaitedPastTheEndOfItsTurn(t *testing.T) {
+	ctx := context.Background()
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another turn runs %v", busy), func(t *testing.T) {
+			r := newCardRig(t, true, heldTurn(), provider.MockTurnScript{TextChunks: []string{"ok"}, WaitUntilStopped: busy})
+			r.eng.answerCollectGrace = time.Hour
+			r.start()
+			r.waitHeld()
+			card := r.card(protocol.RequestKindClarify, true)
+			r.release()
+			r.waitIdle()
+			if busy {
+				if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "more work"}); err != nil {
+					t.Fatal(err)
+				}
+				r.waitTurns(2)
+			}
+			r.answer(card.ID)
+			r.waitState(card.ID, store.AnswerDelivered)
+			if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID}); err != nil || res.Collected {
+				t.Fatalf("delivered and collected: %+v, %v", res, err)
+			}
+			r.wantOnce(cardAnswer, 1)
+		})
+	}
+}
+
 // Credentials come as names, never as values.
 func TestCardAnswer_CredentialsAfterToolCallGaveUp(t *testing.T) {
 	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})

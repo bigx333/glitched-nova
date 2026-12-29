@@ -21,7 +21,6 @@ import (
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
-	"glitched-nova/internal/visual"
 )
 
 func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
@@ -235,31 +234,6 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		}
 	})
 
-	msgRowKeys := ui.NewMemoFunc(func() []string {
-		_ = st.TrackThreadMessages(threadID)
-		msgs := st.MessagesFor(threadID)
-		keys := make([]string, len(msgs))
-		for i, m := range msgs {
-			if m.ID != "" {
-				keys[i] = m.ID
-			} else {
-				keys[i] = fmt.Sprintf("msg-%d", i)
-			}
-		}
-		return keys
-	}, slices.Equal)
-
-	hasTimelineContent := func() bool {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(threadID)
-		pl := st.PendingLaunch(threadID)
-		msgs := st.MessagesFor(threadID)
-		items := st.TurnItemsFor(threadID)
-		th, ok := chatThread(st, threadID)
-		isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-		return pl != nil || len(msgs) > 0 || len(items) > 0 || isWorking
-	}
-
 	ui.Box().Key("mobile-chat-root-"+threadID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainTheme, state.DomainData)
@@ -276,55 +250,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		})
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
-			// Scrollable conversation timeline
-			scroll := ui.ScrollView().Key("mobile-chat-scroll-"+threadID).
-				TrackScroll(s.ChatScroll).
-				Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill))
-
-			scroll.Children(func() {
-				ui.Column().
-					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin), mygostyle.Gap(16)).
-					Children(func() {
-						ui.Show(hasTimelineContent, func() {
-							ui.For(msgRowKeys, func(k string) string { return k }, func(k string) {
-								renderMessageItem(st, s, threadID, k)
-							})
-
-							// Reply actions whose reply isn't loaded still show.
-							renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
-								return st.UnattachedReplyActionsFor(threadID)
-							})
-
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								if pl := st.PendingLaunch(threadID); pl != nil {
-									renderMobileSetupProgressCard(st, s, theme.Current(), pl)
-								}
-							})
-
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainData)
-								_ = st.TrackThreadMessages(threadID)
-								_ = s.track()
-								if items := st.TurnItemsFor(threadID); len(items) > 0 {
-									renderToolActivityList(st, s, theme.Current(), threadID, items)
-								}
-							})
-
-							ui.Show(func() bool {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								pl := st.PendingLaunch(threadID)
-								th, ok := chatThread(st, threadID)
-								isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-								return isWorking && pl == nil
-							}, func() {
-								renderThinkingRow()
-							})
-						}, func() {
-							renderChatEmpty(st, s, threadID)
-						})
-					})
-			})
+			renderChatTimeline(st, s, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
@@ -794,7 +720,9 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 			done := func() bool {
 				_ = st.TrackThreadMessages(threadID)
 				m, _ := findMessageByKey(st, threadID, key)
-				return m.Status != "streaming"
+				// What came before the row was made, as when it scrolls back
+				// into view, shows at once rather than word by word again.
+				return m.Status != "streaming" || m.Text == msg.Text
 			}
 			ui.Column().Key("a-"+key).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
@@ -1101,158 +1029,6 @@ var (
 	mobileChevronUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 10 8 5.5 12.5 10"/></svg>`))
 	mobileChevronDnSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 8 10.5 12.5 6"/></svg>`))
 )
-
-func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threadID string, items []protocol.TurnItem) {
-	itemKey := func(i int) string {
-		if items[i].ID != "" {
-			return items[i].ID
-		}
-		return fmt.Sprintf("ti-%d", i)
-	}
-	parseVisual := func(it protocol.TurnItem) (state.VisualTurnData, bool) {
-		liveOut := ""
-		if st != nil {
-			liveOut = st.CommandOutputs[it.ID]
-		}
-		return state.ParseVisualTurnItem(it, liveOut)
-	}
-
-	// Track latest index per non-empty visual ID for show_visual / html_render
-	// so v1 -> v2 updates render once without duplicate cards.
-	latestByVisualID := make(map[string]int)
-	for i, it := range items {
-		if vis, ok := parseVisual(it); ok && !vis.Failed && vis.ID != "" &&
-			it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning &&
-			(vis.VisualKind == visual.KindWidget || vis.VisualKind == visual.KindHTML) {
-			latestByVisualID[string(vis.VisualKind)+":"+vis.ID] = i
-		}
-	}
-
-	isStandalone := func(idx int) bool {
-		it := items[idx]
-		if it.Kind == protocol.TurnItemKindNotification {
-			return true
-		}
-		_, ok := parseVisual(it)
-		if !ok {
-			return false
-		}
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			return false
-		}
-		return true
-	}
-
-	ui.Column().Key("mobile-tool-items").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(12)).
-		Children(func() {
-			for i := 0; i < len(items); {
-				it := items[i]
-				if it.Kind == protocol.TurnItemKindNotification {
-					renderMobileNotificationCard(st, s, p, itemKey(i), it)
-					i++
-					continue
-				}
-				if vis, ok := parseVisual(it); ok && it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning {
-					if mobileVisualSuppressed(st, items, i, vis) {
-						i++
-						continue
-					}
-					if vis.Failed {
-						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText, nil)
-						i++
-						continue
-					}
-					if vis.VisualKind == visual.KindImage {
-						startKey := itemKey(i)
-						var group []state.VisualTurnData
-						for i < len(items) {
-							iv, okImg := parseVisual(items[i])
-							if !okImg || items[i].Phase == protocol.TurnPhaseForming || items[i].Phase == protocol.TurnPhaseRunning {
-								break
-							}
-							if mobileVisualSuppressed(st, items, i, iv) {
-								i++
-								continue
-							}
-							if iv.Failed || iv.VisualKind != visual.KindImage {
-								break
-							}
-							group = append(group, iv)
-							i++
-						}
-						if len(group) > 0 {
-							renderMobileImageVisualGroup(st, s, p, startKey, group)
-						}
-						continue
-					}
-					if vis.ID != "" {
-						if latest, exists := latestByVisualID[string(vis.VisualKind)+":"+vis.ID]; exists && latest != i {
-							i++
-							continue
-						}
-					}
-					switch vis.VisualKind {
-					case visual.KindWidget:
-						renderMobileWidgetVisual(st, s, p, threadID, itemKey(i), vis)
-					case visual.KindHTML:
-						renderMobileHTMLVisualCard(st, s, p, threadID, itemKey(i), vis)
-					}
-					i++
-					continue
-				}
-				// A run of tool calls shares one group.
-				end := i + 1
-				for end < len(items) && !isStandalone(end) {
-					end++
-				}
-				start := i
-				Group(func() {
-					for k := start; k < end; k++ {
-						renderToolActivityRow(p, itemKey(k), items[k])
-					}
-				})
-				i = end
-			}
-		})
-}
-
-// renderToolActivityRow is one tool call in its group: a status glyph, the
-// title, and the argument in mono on a second line.
-func renderToolActivityRow(p theme.Palette, key string, it protocol.TurnItem) {
-	title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
-	if state.IsVisualPreviewTool(it.ToolName) {
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			title = "Previewing visual"
-		} else {
-			title = "Previewed visual"
-		}
-	}
-	detail := nonEmpty(it.InputSummary, it.Error)
-	RowSeparator(ScreenMargin + IconRow + rowGap)
-	ui.Row().Key("ti-"+key).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
-		Children(func() {
-			switch it.Phase {
-			case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
-				StatusGlyph(StatusRunning)
-			case protocol.TurnPhaseDone:
-				StatusGlyph(StatusSettled)
-			case protocol.TurnPhaseFailed:
-				ui.Row().Style(mygostyle.Width(IconRow), mygostyle.Height(IconRow), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-					theme.Icon("xmark", 13, p.DangerInk)
-				})
-			default:
-				StatusGlyph(StatusIdle)
-			}
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-				Label(MetaStrong, title, p.Text).Style(mygostyle.SingleLine(true))
-				if detail != "" {
-					Label(Mono, detail, p.TextMuted).Style(mygostyle.SingleLine(true))
-				}
-			})
-		})
-}
 
 func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette, key string, it protocol.TurnItem) {
 	if s != nil {
@@ -3109,7 +2885,10 @@ func fixedPlacement(st *state.AppState, threadID string) bool {
 
 // renderFixedPlacement shows where a managed subagent runs and that it stays.
 func renderFixedPlacement(st *state.AppState, s *Shell) {
-	type placement struct{ hostIcon, host, project string }
+	type placement struct {
+		place         state.HostPlace
+		host, project string
+	}
 	ui.DynamicOn(func() placement {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		_ = s.track()
@@ -3117,11 +2896,15 @@ func renderFixedPlacement(st *state.AppState, s *Shell) {
 		if !ok {
 			return placement{}
 		}
-		return placement{st.HostPlace(th.HostID).Icon, st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
+		return placement{st.HostPlace(th.HostID), st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
 	}, func(at placement) {
+		hostNote := "Host"
+		if at.place.Kind == state.HostPlaceDeleted {
+			hostNote += " · " + at.place.Title
+		}
 		sheetInset().Style(mygostyle.Gap(12)).Children(func() {
 			Group(func() {
-				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.hostIcon, nil) }, Title: at.host, Subtitle: "Host"})
+				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.place.Icon, nil) }, Title: at.host, Subtitle: hostNote})
 				GroupRow("fixed-project", GroupRowSpec{Static: true, Leading: func() { IconTile("folder", nil) }, Title: at.project, Subtitle: "Project"})
 			})
 			Label(Meta, "A subagent keeps the host and project it was started with, so they can't be changed here.", mygostyle.Color{}).Style(mygostyle.Padding(0, 4))
