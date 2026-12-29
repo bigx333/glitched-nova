@@ -740,7 +740,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				continue
 			}
 			tid := th.ID
-			sub := string(th.Status)
+			sub := state.StatusLabel(th.Status)
 			if th.Branch != "" {
 				sub = th.Branch + " · " + sub
 			}

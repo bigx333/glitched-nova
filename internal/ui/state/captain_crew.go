@@ -2,10 +2,24 @@ package state
 
 import "glitched-nova/internal/protocol"
 
+// What a thread says whose agent waits for its own work in the background.
+const (
+	BackgroundLabel = "In background"
+	BackgroundTitle = "Waiting for background work"
+)
+
+// StatusLabel is the word for a thread's status in a chip.
+func StatusLabel(s protocol.ThreadStatus) string {
+	if s == protocol.ThreadStatusBackground {
+		return "in background"
+	}
+	return string(s)
+}
+
 // CrewWorking reports whether a crew member counts as "working" in crew
 // summaries (sidebar Captain row, Overview "Captain crew" card).
 func CrewWorking(t protocol.Thread) bool {
-	return t.Status == protocol.ThreadStatusWorking
+	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusBackground
 }
 
 // CrewGroup sorts a Captain's crew for its filter. Each member is in exactly

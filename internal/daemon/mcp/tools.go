@@ -284,7 +284,7 @@ func (s *Server) registerDefaultTools() {
 	// --- Captains / Crew & Subagents ---
 	s.registerTool(
 		"crew_list",
-		"List all crew and child threads under the current Captain/thread with status, provider/model, branch/worktree, attention metadata, and clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
+		"List all crew and child threads under the current Captain/thread with status (`background`: the turn ended, but it still waits for work it started; not finished), provider/model, branch/worktree, attention metadata, and clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{}),
 		s.handleCrewList,
 	)
@@ -1354,7 +1354,7 @@ func isCrewThreadRunning(th *protocol.Thread) bool {
 		return false
 	}
 	switch th.Status {
-	case protocol.ThreadStatusWorking, protocol.ThreadStatus("running"), protocol.ThreadStatus("starting"):
+	case protocol.ThreadStatusWorking, protocol.ThreadStatusBackground, protocol.ThreadStatus("running"), protocol.ThreadStatus("starting"):
 		return true
 	case protocol.ThreadStatusIdle, protocol.ThreadStatusError:
 		return false

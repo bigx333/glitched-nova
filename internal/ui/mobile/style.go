@@ -857,12 +857,13 @@ func Field(key any, value *ui.Signal[string], spec FieldSpec) *ui.TextInputEleme
 type Status uint8
 
 const (
-	StatusIdle     Status = iota // read and at rest: a faint dot
-	StatusUnread                 // at rest with something new: a hollow dot
-	StatusRunning                // an agent is working: activity display
-	StatusNeedsYou               // waiting for the user: an amber dot
-	StatusSettled                // done: a check
-	StatusFailed                 // a danger dot
+	StatusIdle       Status = iota // read and at rest: a faint dot
+	StatusUnread                   // at rest with something new: a hollow dot
+	StatusRunning                  // an agent is working: activity display
+	StatusBackground               // its work in the background runs: the display stands still
+	StatusNeedsYou                 // waiting for the user: an amber dot
+	StatusSettled                  // done: a check
+	StatusFailed                   // a danger dot
 )
 
 // StatusGlyph builds the leading status of a thread or agent row in a fixed
@@ -872,6 +873,8 @@ func StatusGlyph(s Status) ui.Element {
 		switch s {
 		case StatusRunning:
 			theme.Activity(16, true)
+		case StatusBackground:
+			theme.Activity(16, false)
 		case StatusNeedsYou:
 			theme.Lamp(mygostyle.Palette.Warning)
 		case StatusSettled:

@@ -1242,6 +1242,18 @@ func renderThinkingRow() {
 		})
 }
 
+// renderBackgroundRow says that the agent waits for its work in the
+// background. The composer sends as in an idle thread, so the stop is here.
+func renderBackgroundRow(stop func()) {
+	ui.Row().Key("mobile-background").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
+		Children(func() {
+			theme.Activity(16, false)
+			Label(Meta, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
+		})
+}
+
 // --- Touch-Native Interactive Takeover Cards ---
 
 func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {

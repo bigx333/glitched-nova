@@ -402,6 +402,14 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
 		{name: "chat-working", setup: openChat(galWorking)},
+		{name: "chat-background", setup: func(g *mobileGallery) {
+			seedBackground(g)
+			openChat(galWorking)(g)
+		}},
+		{name: "inbox-background", setup: func(g *mobileGallery) {
+			seedBackground(g)
+			inboxBucket(bucketWorking)(g)
+		}},
 		{name: "chat-tools-open", setup: func(g *mobileGallery) {
 			openChat(galWorking)(g)
 			g.settle()

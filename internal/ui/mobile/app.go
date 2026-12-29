@@ -1482,7 +1482,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 	case TabAgents:
 		activeAgents := 0
 		for _, th := range st.Threads {
-			if !th.Archived && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") {
+			if !th.Archived && th.AtWork() {
 				activeAgents++
 			}
 		}
@@ -1510,7 +1510,7 @@ func tabItems(st *state.AppState) []tabItem {
 
 	activeAgents := 0
 	for _, th := range st.Threads {
-		if !th.Archived && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") {
+		if !th.Archived && th.AtWork() {
 			activeAgents++
 		}
 	}
