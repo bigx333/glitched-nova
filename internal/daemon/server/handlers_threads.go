@@ -3155,14 +3155,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			th, err := s.threadAnywhere(ctx, p.ThreadID)
-			if err != nil {
-				return nil, err
-			}
-			if th.Kind != protocol.ThreadKindCaptain {
-				if err := s.mayStartCaptain(ctx, hostID, p.ThreadID); err != nil {
-					return nil, err
+			if err := s.mayStartCaptain(ctx, hostID, p.ThreadID); err != nil {
+				if th, terr := s.threadAnywhere(ctx, p.ThreadID); terr == nil && th.Kind == protocol.ThreadKindCaptain {
+					return th, nil // Already one, from before.
 				}
+				return nil, err
 			}
 			if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil {
 				if err := s.leaveCrewElsewhere(ctx, link); err != nil {
@@ -3184,10 +3181,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)
 		}
-		if existing.Kind != protocol.ThreadKindCaptain {
-			if err := s.mayStartCaptain(ctx, "", p.ThreadID); err != nil {
-				return nil, err
+		if err := s.mayStartCaptain(ctx, "", p.ThreadID); err != nil {
+			if existing.Kind == protocol.ThreadKindCaptain {
+				return existing, nil // Already one, from before.
 			}
+			return nil, err
 		}
 		c, err := s.store.PromoteThreadToCaptain(ctx, p)
 		if err != nil {
