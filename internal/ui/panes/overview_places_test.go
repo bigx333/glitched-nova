@@ -23,9 +23,10 @@ func placesState() (*state.AppState, string) {
 		{ID: "h-boat", Name: "boat-api", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat}},
 		{ID: "h-docker", Name: "nova-e2e", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker}},
 	}
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "h-deleted", Name: "blue-box"}}
 	var crew []protocol.Thread
 	for _, c := range []struct{ id, host string }{
-		{"Crew here", ""}, {"Crew on machine", "h-vps"}, {"Crew in cloud", "h-boat"}, {"Crew in docker", "h-docker"}, {"Crew on removed host", "h-gone"},
+		{"Crew here", ""}, {"Crew on machine", "h-vps"}, {"Crew in cloud", "h-boat"}, {"Crew in docker", "h-docker"}, {"Crew on removed host", "h-gone"}, {"Crew on deleted machine", "h-deleted"},
 	} {
 		crew = append(crew, protocol.Thread{ID: c.id, Title: c.id, CaptainID: tid, HostID: c.host, Kind: protocol.ThreadKindSubagent, Status: protocol.ThreadStatusIdle})
 	}
@@ -59,12 +60,12 @@ func TestOverviewCrewShowsWhereEachRuns(t *testing.T) {
 				tt.SetDark(dark)
 				tt.Frame()
 
-				for _, want := range []string{"Cloud", "Docker", "Unknown host"} {
+				for _, want := range []string{"Cloud", "Docker", "Unknown host", "Machine deleted"} {
 					if !tt.HasExactText(want) {
 						t.Errorf("missing visible %q; texts=%q", want, tt.Texts())
 					}
 				}
-				for _, want := range []string{"Paired machine · " + longHostName, "Cloud sandbox · boat-api", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova"} {
+				for _, want := range []string{"Paired machine · " + longHostName, "Cloud sandbox · boat-api", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova", "Machine deleted · blue-box"} {
 					if !hasDescription(tt, want) {
 						t.Errorf("missing accessible %q; names=%q", want, descriptions(tt))
 					}

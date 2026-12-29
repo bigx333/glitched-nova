@@ -11,8 +11,8 @@ import (
 type HostPlaceKind uint8
 
 const (
-	// HostPlaceUnknown is a host Nova cannot tell the kind of, as one that
-	// was removed or has not loaded yet.
+	// HostPlaceUnknown is a host Nova cannot tell the kind of, as a machine
+	// that was removed or one that has not loaded yet.
 	HostPlaceUnknown HostPlaceKind = iota
 	// HostPlaceLocal is the computer the app runs on. The hub, which calls its
 	// own machine local, can be another one.
@@ -23,6 +23,8 @@ const (
 	HostPlaceCloud
 	// HostPlaceDocker is a Docker sandbox on the hub's machine.
 	HostPlaceDocker
+	// HostPlaceDeleted is a sandbox that no longer exists. Its chats are kept.
+	HostPlaceDeleted
 )
 
 // HostPlace says where a host is, for the surfaces that mark where a thread
@@ -94,6 +96,9 @@ func (s *AppState) HostPlace(hostID string) HostPlace {
 		// "This Machine", which is not true from here.
 		name := s.ActiveHubLabel()
 		return HostPlace{Kind: HostPlaceMachine, Icon: "server.rack", Label: name, Title: "Remote hub", Name: name, Hub: true}
+	}
+	if m, gone := s.DeletedMachine(id); gone {
+		return HostPlace{Kind: HostPlaceDeleted, Icon: SandboxProviderIcon(m.ProviderID), Label: machineDeletedLabel, Title: machineDeletedLabel, Name: strings.TrimSpace(m.Name)}
 	}
 	if hub, ok := s.thisComputerOnHub(id); ok {
 		if h, ok := s.HostByID(id); ok && strings.TrimSpace(h.Name) != "" {
