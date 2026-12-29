@@ -1,0 +1,59 @@
+package mobile
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// The rows of the Agents tab and the inbox, and the crew cards of a chat, say
+// where each thread runs.
+func TestRowsShowWhereCrewRun(t *testing.T) {
+	contains := func(tt *ui.Tester, want string) bool {
+		return slices.ContainsFunc(tt.AccessAll(), func(a ui.AccessInfo) bool { return strings.Contains(a.Name, want) })
+	}
+	for name, open := range map[string]func(*mobileGallery){
+		"agents": openTab(TabAgents),
+		"inbox":  inboxBucket(bucketWorking),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newMobileGallery(t, galFull, true, nil)
+			seedGalPlaces(g.st)
+			open(g)
+			g.settle()
+			for _, want := range []string{"Nova VPS", "build-box-frankfurt-02.tailnet.example", "Cloud · boat-worker", "Docker · nova-e2e", "Unknown host"} {
+				if !g.tt.HasText(want) {
+					t.Errorf("missing visible %q; texts=%q", want, g.tt.Texts())
+				}
+			}
+			for _, want := range []string{"Remote hub · Nova VPS", "Paired machine · build-box", "Cloud sandbox · boat-worker", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova"} {
+				if !contains(g.tt, want) {
+					t.Errorf("missing accessible %q", want)
+				}
+			}
+		})
+	}
+	t.Run("crew cards", func(t *testing.T) {
+		st := state.NewAppState(&mockMobileBackend{})
+		st.ActiveHub = galHub()
+		seedGalPlaces(st)
+		st.Sandboxes = galSandboxes()
+		card := protocol.TurnItem{
+			ID: "n", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone, Title: "Crew completed: Migrate settings",
+			InputSummary: `{"fromThreadId":"place-host-gal-boat","status":"completed","summary":"Done, and all of the checks pass on the pull request."}`,
+		}
+		tt := ui.NewTester(func() {
+			renderMobileNotificationCard(st, NewShell(), theme.Current(), "n", card)
+		}, galWidth, 200)
+		defer tt.Close()
+		if !tt.HasText("Cloud · boat-worker") || !contains(tt, "Cloud sandbox · boat-worker") {
+			t.Errorf("the card does not say where its crew ran; texts=%q", tt.Texts())
+		}
+	})
+}

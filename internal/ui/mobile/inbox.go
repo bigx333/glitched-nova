@@ -377,6 +377,8 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	if meta != "" {
 		label += ", " + meta
 	}
+	place := st.HostPlace(th.HostID)
+	label += ", " + place.Description()
 	row := ui.Column().Key("row-"+threadID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
@@ -403,9 +405,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 		}
 		metaLine := ui.Row().Style(metaAttrs...)
 		metaLine.Children(func() {
-			if meta != "" {
-				Label(Meta, meta, metaCol).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
-			}
+			metaWithPlace(meta, metaCol, place)
 			for _, a := range actions {
 				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
 			}
@@ -719,7 +719,8 @@ func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 }
 
 // threadMetaLine is the meta line of a thread row: the launch step while a
-// thread sets up, else, when it is snoozed, until when, then project and host.
+// thread sets up, else, when it is snoozed, until when, then its project. Where
+// the thread runs follows it (metaWithPlace).
 func threadMetaLine(st *state.AppState, th protocol.Thread) string {
 	if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" {
@@ -727,15 +728,12 @@ func threadMetaLine(st *state.AppState, th protocol.Thread) string {
 		}
 	}
 	var parts []string
-	// The wake time leads so that only project and host ellipsize.
+	// The wake time leads so that only the project ellipsizes.
 	if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && !th.SnoozedUntil.IsZero() {
 		parts = append(parts, "Until "+th.SnoozedUntil.Local().Format("Mon 3:04 PM"))
 	}
 	if proj := projectNameByID(st, th.ProjectID); proj != "" {
 		parts = append(parts, proj)
-	}
-	if host := st.HostDisplayName(th.HostID); host != "" {
-		parts = append(parts, host)
 	}
 	return strings.Join(parts, " · ")
 }

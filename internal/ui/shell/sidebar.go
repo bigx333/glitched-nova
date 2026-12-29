@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -1820,7 +1821,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 				return 1
 			}),
 		).
-		Label(title).
+		Label(hostplace.RowLabel(st, th, title)).
 		OnHover(func(in bool) { hovered.Set(in) })
 	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
 	attachSidebarReorderTarget(st, row, target)
@@ -1958,25 +1959,33 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	}
 }
 
+// sidebarHostLabelWidth keeps a long host name from pushing out the rest of
+// the row's meta line.
+const sidebarHostLabelWidth float32 = 88
+
+// sidebarHostBadge marks where th runs when that is not this computer: the
+// icon of the host's kind, and its label or the live state of its sandbox.
+// Captain rows show it only while their sandbox has a state to tell.
 func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
-	if !st.IsRemoteHost(th.HostID) {
-		return
+	type badge struct {
+		place  state.HostPlace
+		marked bool
+		status state.BoatStatus
 	}
-	ui.DynamicOn(func() state.BoatStatus {
-		st.Track(state.DomainData)
-		return st.SandboxStatus(th.HostID)
-	}, func(status state.BoatStatus) {
-		if captain && status.Label == "" {
+	ui.DynamicOn(func() badge {
+		st.Track(state.DomainData, state.DomainConnection)
+		place, marked := st.ThreadPlace(th)
+		return badge{place, marked, st.SandboxStatus(th.HostID)}
+	}, func(b badge) {
+		status := b.status
+		if !b.marked || (captain && status.Label == "") {
 			return
 		}
-		name := st.HostDisplayName(th.HostID)
-		label, tip, access, icon := name, name, name, ""
-		tone := theme.ToneNeutral
+		label, tip, tone := b.place.Label, b.place.Description(), theme.ToneNeutral
+		access := tip
 		if status.Label != "" {
 			label = status.Label
-			access = name + " · " + label
-			tip = access + "\n" + status.Detail
-			icon = status.Icon()
+			tip += "\n" + status.Detail
 			tone = status.Tone
 		}
 		iconColor := style.Palette.TextMuted
@@ -2006,10 +2015,8 @@ func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
 				style.NoShrink(true),
 			).
 			Children(func() {
-				if icon != "" {
-					theme.Icon(icon, 10, iconColor)
-				}
-				theme.Caption.Apply(ui.Text(label)).Style(style.SingleLine(true), style.TextColor(func() style.Color {
+				theme.Icon(b.place.Icon, 10, iconColor)
+				theme.Caption.Apply(ui.Text(label)).Style(style.SingleLine(true), style.MaxWidth(sidebarHostLabelWidth), style.TextColor(func() style.Color {
 					return theme.Current().Tone(tone).Ink
 				}))
 			})
@@ -2067,7 +2074,7 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 					style.Cursor(style.CursorPointer),
 					style.NoShrink(true),
 				).
-				Label(title).
+				Label(hostplace.RowLabel(st, sub, title)).
 				OnClick(func() { st.OpenOrFocusThread(subID) })
 			theme.StyleListRow(row, p, theme.ListRowSpec{Height: height, Selected: isSelected})
 			if needsAttention {
@@ -2082,6 +2089,7 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 						theme.Label(theme.Caption, metadata, p.TextMuted).Style(style.Width(style.Fill), style.SingleLine(true))
 					}
 				})
+				sidebarHostBadge(st, sub, false)
 			})
 		})
 
@@ -2664,7 +2672,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		// Left clickable body: tile + title (+ subtle project subtitle)
 		openBtn := ui.ButtonBase().Key("act-open-"+th.ID).
 			Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorPointer)).
-			Label(title)
+			Label(hostplace.RowLabel(st, th, title))
 		openBtn.OnClick(func() {
 			st.OpenOrFocusThread(threadID)
 		})
@@ -2702,7 +2710,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 					case st.IsRemoteHost(th.HostID):
 						subText = "Remote"
 					}
-					if subText != "" || st.IsRemoteHost(th.HostID) {
+					if _, marked := st.ThreadPlace(th); subText != "" || marked {
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
 							if subText != "" {
 								theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
