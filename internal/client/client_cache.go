@@ -466,29 +466,31 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		return nil // the hub has no copy, which says nothing about the chat
 	}
 
-	// Two reads can end in the wrong order, and the older one must not win. A
-	// hub that started over is not older: it has less than it was asked from.
-	startedOver := !res.Cached && p.SinceSeq > res.HighSeq
-	if res.HighSeq > 0 && !startedOver {
-		// Text can change without an event, so on a tie the last change counts.
-		// An older page has only older messages, which tells nothing.
-		latest := int64(math.MaxInt64)
-		if p.BeforeID == "" {
-			latest = 0
-			for _, m := range res.Messages {
-				latest = max(latest, clientMessageUpdatedAt(m))
-			}
+	// Two reads can end in the wrong order, and the older one must not win. Text
+	// can change without an event, so on a tie the last change counts. An older
+	// page has only older messages, which tells nothing.
+	latest := int64(math.MaxInt64)
+	if p.BeforeID == "" {
+		latest = 0
+		for _, m := range res.Messages {
+			latest = max(latest, clientMessageUpdatedAt(m))
 		}
-		rows, err := db.Query(ctx, `SELECT 1 FROM client_thread_meta
-			WHERE hub_key = ? AND thread_id = ? AND (high_seq > ? OR (high_seq = ? AND
-				(SELECT MAX(updated_at) FROM client_messages WHERE hub_key = ? AND thread_id = ?) > ?))`,
-			key, threadID, res.HighSeq, res.HighSeq, key, threadID, latest)
-		if err != nil {
-			return err
-		}
-		if len(rows.Values) > 0 {
-			return nil
-		}
+	}
+	// A hub that started over has less than it was asked from. That is not older,
+	// unless the cache has what came after the start already.
+	startedOver := int64(math.MaxInt64)
+	if !res.Cached && p.SinceSeq > res.HighSeq {
+		startedOver = p.SinceSeq
+	}
+	rows, err := db.Query(ctx, `SELECT 1 FROM client_thread_meta
+		WHERE hub_key = ? AND thread_id = ? AND high_seq < ? AND (high_seq > ? OR (high_seq = ? AND
+			(SELECT MAX(updated_at) FROM client_messages WHERE hub_key = ? AND thread_id = ?) > ?))`,
+		key, threadID, startedOver, res.HighSeq, res.HighSeq, key, threadID, latest)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) > 0 {
+		return nil
 	}
 
 	requests := res.Requests

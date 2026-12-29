@@ -215,6 +215,7 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 		{"same event, newer text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), late}, HighSeq: 20}, "two|a longer reply, done"},
 		{"hub started over", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3}, "one"},
 		{"hub started over without events", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}}, "one"},
+		{"hub started over, older of two", protocol.MessageListParams{SinceSeq: 30}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 19}, "two|a longer reply"},
 		{"hub's old copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3, Cached: true}, "two|a longer reply"},
 		{"hub has no copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Cached: true}, "two|a longer reply"},
 	} {
