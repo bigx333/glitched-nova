@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -852,6 +853,9 @@ func (b *clientBackend) SendMessage(ctx context.Context, p protocol.MessageSendP
 	cli, err := b.ready()
 	if err != nil {
 		return protocol.MessageSendResult{}, err
+	}
+	if p.CommandID == "" {
+		p.CommandID = uuid.NewString()
 	}
 	res, err := cli.MessageSend(ctx, p)
 	if err != nil || res == nil {
