@@ -866,8 +866,6 @@ func priorityCell(pr protocol.IssuePriority) {
 	})
 }
 
-// priorityGlyph returns the icon and its color for a priority. Urgent and
-// High carry a tone; the rest stay neutral.
 func priorityGlyph(pal theme.Palette, pr protocol.IssuePriority) (string, style.Color) {
 	switch pr {
 	case protocol.IssuePriorityUrgent:

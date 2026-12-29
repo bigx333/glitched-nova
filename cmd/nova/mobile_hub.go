@@ -836,6 +836,9 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 			if resetState {
 				m.state.ResetForHubSwitch()
 			}
+			if m.backend != nil {
+				m.backend.ShowHub(target.ID)
+			}
 			m.applyMobileHubViewsOnUI(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
 				m.state.SetProviders(cachedProviders)

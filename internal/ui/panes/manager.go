@@ -665,7 +665,7 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 		return
 	}
 	if st.Backend != nil {
-		backend := st.Backend
+		backend := state.PinHub(st.Backend)
 		delivery := st.Preferences.MessageDelivery()
 		epoch := st.HubEpoch()
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
@@ -684,6 +684,11 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				if epoch != st.HubEpoch() {
 					if err != nil && giveBack != nil {
 						giveBack()
+					} else if err != nil {
+						st.SaveUnsentMessage(threadID, state.UnsentMessage{
+							CommandID: commandID, Text: comment, Attachments: msg.Attachments,
+							MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
+						})
 					}
 					return
 				}

@@ -29,6 +29,18 @@ func PinCall(b Backend) func(context.Context, string, any, any) error {
 	return b.Call
 }
 
+// PinHub returns b bound to the hub that the user sees now. A call made after
+// a switch to another hub fails instead of going there.
+func PinHub(b Backend) Backend {
+	if b == nil {
+		return BaseBackend{}
+	}
+	if p, ok := b.(interface{ PinHub() Backend }); ok {
+		return p.PinHub()
+	}
+	return b
+}
+
 // Backend abstracts local novad RPC calls so UI packages compile and test
 // cleanly against either the real internal/client or an in-memory mock.
 type Backend interface {

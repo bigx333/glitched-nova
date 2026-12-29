@@ -2473,7 +2473,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 
 	var backend state.Backend
 	if st != nil {
-		backend = st.Backend
+		backend = state.PinHub(st.Backend)
 	}
 
 	hubEpoch := st.HubEpoch()

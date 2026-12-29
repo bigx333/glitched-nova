@@ -184,7 +184,7 @@ func (s *Shell) uploadNext(st *state.AppState) {
 		return
 	}
 	f := files[i]
-	uploader, ok := st.Backend.(attachmentUploader)
+	uploader, ok := state.PinHub(st.Backend).(attachmentUploader)
 	if !ok {
 		s.changeDraftFile(f.key, func(f *DraftFile) { f.Err = state.ErrBackendUnavailable.Error() })
 		s.uploadNext(st)

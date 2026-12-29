@@ -167,7 +167,6 @@ func (s *AppState) ResetForHubSwitch() {
 	s.PendingMessageJump = make(map[string]string)
 	s.resetLaunches()
 	s.ThreadErrors = make(map[string]string)
-	s.UnsentMessages = nil
 	s.boatWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
 	s.turnEndedMessages = nil

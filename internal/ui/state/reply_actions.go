@@ -149,12 +149,10 @@ func (s *AppState) TriggerReplyAction(threadID, actionID string, open func(threa
 	s.Touch(DomainMessages)
 
 	var res *protocol.ReplyActionPressResult
+	hub := PinHub(s.Backend)
 	s.runAsync(30*time.Second, func(ctx context.Context) error {
-		if s.Backend == nil {
-			return ErrBackendUnavailable
-		}
 		var err error
-		res, err = s.Backend.PressReplyAction(ctx, threadID, actionID)
+		res, err = hub.PressReplyAction(ctx, threadID, actionID)
 		return err
 	}, func(err error) {
 		delete(s.PressingReplyActions, actionID)

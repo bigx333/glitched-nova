@@ -1819,9 +1819,10 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				title := fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title)
 				baseBranch := cur.BaseBranch
 				var created protocol.Thread
+				hub := state.PinHub(st.Backend)
 				ps.sending.run(st, "thread-"+prID, func(ctx context.Context) error {
 					var err error
-					created, err = st.Backend.CreateThread(ctx, protocol.ThreadCreateParams{
+					created, err = hub.CreateThread(ctx, protocol.ThreadCreateParams{
 						ProjectID:     projID,
 						Title:         title,
 						BaseBranch:    baseBranch,

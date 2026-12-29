@@ -97,7 +97,7 @@ func (s *AppState) RetryWaiting(threadID, itemID string) {
 	}
 	s.QueuedMessages[threadID] = queue
 	s.Touch(DomainMessages, DomainData)
-	epoch, backend := s.HubEpoch(), s.Backend
+	epoch, backend := s.HubEpoch(), PinHub(s.Backend)
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
 		return backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
 	}, func(err error) {
@@ -136,7 +136,7 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 	})
 	s.Touch(DomainMessages)
 	epoch := s.HubEpoch()
-	backend := s.Backend
+	backend := PinHub(s.Backend)
 	var queue protocol.MessageQueueListResult
 	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
@@ -173,7 +173,7 @@ func (s *AppState) CancelQueued(threadID, itemID string) {
 	item := queue[at]
 	s.QueuedMessages[threadID] = slices.Delete(slices.Clone(queue), at, at+1)
 	s.Touch(DomainMessages)
-	epoch, backend := s.HubEpoch(), s.Backend
+	epoch, backend := s.HubEpoch(), PinHub(s.Backend)
 	var left protocol.MessageQueueListResult
 	var listErr error
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
@@ -296,17 +296,25 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		params.PermissionMode = ""
 	}
 
-	epoch := s.HubEpoch()
+	epoch, hub := s.HubEpoch(), PinHub(s.Backend)
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
 	s.RunBackend(timeout, func(ctx context.Context) (err error) {
-		res, err = s.Backend.SendMessage(ctx, params)
+		res, err = hub.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
 		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		s.Touch(DomainData) // for StartingTurn
+		if err != nil && giveBack {
+			s.SaveUnsentMessage(threadID, UnsentMessage{
+				CommandID: params.CommandID, Text: text, Attachments: atts, MayHaveArrived: SendMayHaveArrived(err),
+			})
+		}
 		if s.HubEpoch() != epoch {
+			if err != nil && giveBack {
+				s.PushToast(ToastError, "Failed to send message", "It waits in its thread on the hub you left.")
+			}
 			return
 		}
 		if err == nil {
@@ -344,11 +352,6 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		if queuedID != "" {
 			s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
 			s.Touch(DomainData)
-		}
-		if giveBack {
-			s.SaveUnsentMessage(threadID, UnsentMessage{
-				CommandID: params.CommandID, Text: text, Attachments: atts, MayHaveArrived: SendMayHaveArrived(err),
-			})
 		}
 		detail := err.Error()
 		if giveBack && SendMayHaveArrived(err) && !strings.Contains(detail, protocol.MayHaveArrived) {

@@ -1,9 +1,11 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +41,7 @@ const (
 // attachments, those of the thread's first message.
 func (s *AppState) StartLaunch(p protocol.LaunchStartParams, attachments ...protocol.Attachment) string {
 	p.ID = s.NextPendingLaunchID()
-	pl := &PendingLaunch{request: &p, startedHere: true, Attachments: attachments}
+	pl := &PendingLaunch{request: &p, hubID: s.ActiveHub.ID, startedHere: true, Attachments: attachments}
 	s.fillPendingLaunch(pl, protocol.NewLaunch(p, time.Now()))
 	s.StartPendingLaunch(pl)
 	s.deliverLaunch(pl)
@@ -49,7 +51,7 @@ func (s *AppState) StartLaunch(p protocol.LaunchStartParams, attachments ...prot
 // deliverLaunch sends pl's request until the hub answers. The hub starts an ID
 // only once, so sending again after a lost connection is safe.
 func (s *AppState) deliverLaunch(pl *PendingLaunch) {
-	backend, epoch, req := s.Backend, s.HubEpoch(), *pl.request
+	backend, epoch, req := PinHub(s.Backend), s.HubEpoch(), *pl.request
 	deliverCtx, cancel := context.WithCancel(context.Background())
 	pl.cancelDelivery = cancel
 	background := s.Window() != nil || s.asyncDispatch != nil
@@ -71,8 +73,17 @@ func (s *AppState) deliverLaunch(pl *PendingLaunch) {
 		}
 	}, func(err error) {
 		cancel()
-		if s.HubEpoch() != epoch || s.PendingLaunch(req.ID) != pl {
-			return // switched hub, dismissed, or already done
+		if s.HubEpoch() != epoch {
+			// It waits for the user to come back, unless its hub has it.
+			if err == nil {
+				s.leftLaunches = slices.DeleteFunc(s.leftLaunches, func(left *PendingLaunch) bool { return left == pl })
+			} else if slices.Contains(s.leftLaunches, pl) {
+				s.PushToast(ToastError, "Could not start "+pl.Title, "It waits on the hub you left.")
+			}
+			return
+		}
+		if s.PendingLaunch(req.ID) != pl {
+			return // dismissed, or already done
 		}
 		if err == nil {
 			s.ApplyLaunch(l)
@@ -114,7 +125,7 @@ func (s *AppState) RetryLaunch(id string) {
 		s.deliverLaunch(pl)
 		return
 	}
-	backend := s.Backend
+	backend := PinHub(s.Backend)
 	var l protocol.Launch
 	s.runAsync(launchCallTimeout, func(ctx context.Context) error {
 		return backend.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: id}, &l)
@@ -221,6 +232,17 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 			s.RemoveThread(id)
 		}
 	}
+	// Those started here just before the user left this hub.
+	s.leftLaunches = slices.DeleteFunc(s.leftLaunches, func(pl *PendingLaunch) bool {
+		if pl.hubID != s.ActiveHub.ID {
+			return false
+		}
+		if !listed[pl.ID] {
+			s.showPendingLaunch(pl)
+			s.FailPendingLaunch(pl.ID, cmp.Or(pl.Error, "You switched to another hub before this one answered."))
+		}
+		return true
+	})
 	s.launchesListed = true
 	s.Touch(DomainThreads, DomainData)
 }
@@ -244,6 +266,9 @@ func (s *AppState) resetLaunches() {
 	for _, pl := range s.PendingLaunches {
 		if pl.cancelDelivery != nil {
 			pl.cancelDelivery()
+		}
+		if pl.confirmedAt.IsZero() && pl.request != nil {
+			s.leftLaunches = append(s.leftLaunches, pl)
 		}
 	}
 	s.PendingLaunches = make(map[string]*PendingLaunch)
