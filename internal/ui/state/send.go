@@ -246,6 +246,13 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 			return
 		}
 		if err == nil {
+			if again && res.Message == nil && res.Queued == nil {
+				// The hub had it, and it has been taken out of the queue since.
+				shown := cmp.Or(optimisticID, queuedID)
+				s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == shown })
+				s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == shown })
+				s.Touch(DomainMessages, DomainData)
+			}
 			// The hub had it already, and its turn is over: no event will say so.
 			if again && !steer && (res.Run == nil || res.Run.CompletedAt != nil) {
 				if cur, ok := s.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {

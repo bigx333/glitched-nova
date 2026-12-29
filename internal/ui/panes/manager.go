@@ -48,7 +48,7 @@ type Manager struct {
 	// Optional runtime hooks wired by cmd/nova or tests.
 	TerminalOpener       TerminalOpener
 	OnSendReviewComment  func(threadID, comment string)
-	unanswered           map[string]string // command IDs of review comments that got no answer; UI thread only
+	failedComments       map[string]string // command IDs of review comments to send again; UI thread only
 	OnOpenExternalEditor func(path string)
 	browserOpener        browse.Opener
 	visualPreviewFn      func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
@@ -649,8 +649,15 @@ const reviewCommentSendTimeout = 15 * time.Second
 // back where they were written if the hub doesn't take them. sent, if not nil,
 // says that they arrived in place of the usual notice.
 func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string, giveBack, sent func()) {
-	comment = strings.TrimSpace(comment)
-	if comment == "" {
+	m.sendMessage(st, threadID, state.UnsentMessage{Text: comment}, giveBack, sent)
+}
+
+// sendMessage is sendReviewComment for a message that may have been sent
+// before. Without giveBack, one the hub doesn't take waits with the thread's
+// unsent messages.
+func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, giveBack, sent func()) {
+	comment := strings.TrimSpace(msg.Text)
+	if comment == "" && len(msg.Attachments) == 0 {
 		return
 	}
 	if m.OnSendReviewComment != nil {
@@ -665,34 +672,36 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 		delivery := st.Preferences.MessageDelivery()
 		epoch := st.HubEpoch()
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
-		// The same words after an answer that didn't come are the same comment.
+		// The same words after a failure are the same comment.
 		key := threadID + "\n" + comment
-		commandID := cmp.Or(m.unanswered[key], uuid.NewString())
+		commandID := cmp.Or(msg.CommandID, m.failedComments[key], uuid.NewString())
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
-				CommandID: commandID,
-				ThreadID:  threadID,
-				Text:      comment,
-				Delivery:  delivery,
+				CommandID:     commandID,
+				ThreadID:      threadID,
+				Text:          comment,
+				AttachmentIDs: msg.AttachmentIDs(),
+				Delivery:      delivery,
 			})
 			m.postUI(st, func() {
 				if epoch != st.HubEpoch() {
 					return
 				}
-				delete(m.unanswered, key)
+				delete(m.failedComments, key)
 				switch {
 				case err != nil:
-					if st.ThreadBoatStatus(threadID).Label != "" {
-						st.SaveUnsentMessage(threadID, state.UnsentMessage{CommandID: commandID, Text: comment, MayHaveArrived: state.SendMayHaveArrived(err)})
-					} else if giveBack != nil {
-						if state.SendMayHaveArrived(err) {
-							if m.unanswered == nil {
-								m.unanswered = make(map[string]string)
-							}
-							m.unanswered[key] = commandID
+					if giveBack == nil || st.ThreadBoatStatus(threadID).Label != "" {
+						st.SaveUnsentMessage(threadID, state.UnsentMessage{
+							CommandID: commandID, Text: comment, Attachments: msg.Attachments,
+							MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
+						})
+					} else {
+						if m.failedComments == nil {
+							m.failedComments = make(map[string]string)
 						}
+						m.failedComments[key] = commandID
 						giveBack()
 					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())

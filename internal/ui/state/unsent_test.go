@@ -55,6 +55,19 @@ func TestUnsentMessageKeepsItsCommandID(t *testing.T) {
 	}
 }
 
+// A queued message canceled elsewhere after its answer was lost isn't shown
+// again when the hub says that it had it.
+func TestUnsentMessageCanceledElsewhere(t *testing.T) {
+	st := NewAppState(&lossyBackend{})
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	for _, running := range []bool{false, true} {
+		st.PostMessage(protocol.MessageSendParams{CommandID: "c1", ThreadID: "th", Text: "later", Delivery: "queue"}, nil, running, true)
+		if len(st.ActiveMessages["th"]) != 0 || len(st.QueuedMessages["th"]) != 0 {
+			t.Errorf("running %v: the chat has %+v, the queue %+v", running, st.ActiveMessages["th"], st.QueuedMessages["th"])
+		}
+	}
+}
+
 func TestSendMayHaveArrived(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

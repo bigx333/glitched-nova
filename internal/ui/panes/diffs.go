@@ -28,6 +28,9 @@ type diffCommentItem struct {
 	// FileLines are the file lines the view lines show, one range per hunk.
 	FileLines []fileLineRange
 	Body      string
+	// SentAs is the message it was sent alone as. Sent again alone, it is the
+	// same message.
+	SentAs string
 }
 
 // fileLines is FileLines, or the view lines for an item made without them.
@@ -1190,6 +1193,9 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					}
 					sent := ds.queuedComments
 					formatted := formatBatchReviewComments(sent)
+					if len(sent) == 1 {
+						formatted = cmp.Or(sent[0].SentAs, formatted)
+					}
 					ds.postedComments = append(ds.postedComments, sent...)
 					ds.queuedComments = nil
 					ds.syncAnnotations(ds.selectedPath.Peek())
@@ -1610,6 +1616,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 									Body:      body,
 								}
 								formatted := fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), body)
+								item.SentAs = formatted
 								ds.postedComments = append(ds.postedComments, item)
 								ds.commentDraft.Set("")
 								ds.commenting.Set(false)

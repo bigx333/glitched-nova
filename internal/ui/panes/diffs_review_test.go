@@ -896,11 +896,48 @@ func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
 		bk.mu.Lock()
 		first, again := bk.sentMessages[len(bk.sentMessages)-2], bk.sentMessages[len(bk.sentMessages)-1]
 		bk.mu.Unlock()
-		if first.CommandID == "" || (first.Text == again.Text) != (first.CommandID == again.CommandID) {
-			t.Errorf("%s: sent as %q, then again as %q", button, first.CommandID, again.CommandID)
+		if first.CommandID == "" || first.Text != again.Text || first.CommandID != again.CommandID {
+			t.Errorf("%s: sent as %+v, then again as %+v", button, first, again)
 		}
 		if err := tt.Click("Clear"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestNestedChatKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
+	bk := &diffReviewMockBackend{sendErr: context.DeadlineExceeded}
+	st := state.NewAppState(bk)
+	st.UpsertThread(protocol.Thread{ID: "side-1", Title: "Explore", Kind: protocol.ThreadKindSideThread, ParentThreadID: "main", Status: protocol.ThreadStatusIdle})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "main", state.PaneTab{ID: "tab-side", Kind: state.PaneSideThread, Title: "Explore", ResourceID: "side-1"}, "side", true)
+	}, 420, 700)
+	tt.Frame()
+	if err := tt.Click("Message Explore..."); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("look at the parser")
+	tt.Key(0, ui.KeyEnter)
+	waitUntil(t, tt, "the unsent message", func() bool { return tt.HasText("Send again") })
+	tt.Key(0, ui.KeyEnter)
+	bk.mu.Lock()
+	bk.sendErr = nil
+	bk.mu.Unlock()
+	if err := tt.Click("Send again"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "the second send", func() bool {
+		bk.mu.Lock()
+		defer bk.mu.Unlock()
+		return len(bk.sentMessages) == 2
+	})
+	if first, again := bk.sentMessages[0], bk.sentMessages[1]; again.Text != "look at the parser" || again.CommandID == "" || again.CommandID != first.CommandID {
+		t.Errorf("sent %+v, then %+v", first, again)
+	}
+	if tt.HasText("Send again") {
+		t.Error("the message still waits")
 	}
 }
