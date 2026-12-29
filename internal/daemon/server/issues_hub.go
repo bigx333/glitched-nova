@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
-	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -57,7 +57,7 @@ func (s *Server) issuesOnHub(ctx context.Context, req protocol.Request) (any, er
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := s.askHub(ctx, hubIssuesPath, body)
+	status, raw, err := s.askHub(ctx, 0, hubIssuesPath, body)
 	var reply hubReply
 	switch {
 	case err == nil && status == http.StatusForbidden:
@@ -76,19 +76,46 @@ func launchProject(p protocol.Project) *protocol.LaunchProject {
 	return &protocol.LaunchProject{Name: p.Name, CloneURL: protocol.ProjectCloneURL(p), RepoIdentity: p.RepoIdentity}
 }
 
-// exportIssues returns the issues that are only on this machine.
-func (s *Server) exportIssues(ctx context.Context) (store.IssueExport, error) {
+// exportIssues returns a page of the issues that are only on this machine. It
+// stays well below what a client reads at once.
+func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport, error) {
 	list, err := s.store.ListIssues(ctx, protocol.IssueListParams{IncludeArchived: true})
+	if err != nil {
+		return store.IssueExport{}, err
+	}
+	const enough = 4 << 20
+	all := list.Issues
 	out := store.IssueExport{IssueListResult: list, Projects: map[string]protocol.LaunchProject{}}
-	for _, iss := range list.Issues {
-		comments, cerr := s.store.ListIssueComments(ctx, iss.ID)
-		err = errors.Join(err, cerr)
-		out.Comments = append(out.Comments, comments...)
-		if p, perr := s.store.GetProject(ctx, iss.ProjectID); perr == nil {
+	out.Issues = nil
+	for _, iss := range all {
+		out.MaxNumber = max(out.MaxNumber, iss.Number)
+	}
+	size, i := 0, max(skip, 0)
+	for ; i < len(all) && len(out.Issues) < store.MaxIssuesTaken && size < enough; i++ {
+		iss := all[i]
+		iss.Description = iss.Description[:min(len(iss.Description), store.MaxIssueText)]
+		size += len(iss.Title) + len(iss.Description)
+		out.Issues = append(out.Issues, iss)
+		comments, err := s.store.ListIssueComments(ctx, iss.ID)
+		if err != nil {
+			return out, err
+		}
+		ofThis := 0
+		for _, c := range comments {
+			if ofThis += len(c.Body); ofThis > enough {
+				break
+			}
+			size += len(c.Body)
+			out.Comments = append(out.Comments, c)
+		}
+		if p, err := s.store.GetProject(ctx, iss.ProjectID); err == nil {
 			out.Projects[p.ID] = *launchProject(p)
 		}
 	}
-	return out, err
+	if i < len(all) {
+		out.Next = i
+	}
+	return out, nil
 }
 
 // --- On the hub ---
@@ -149,9 +176,13 @@ func (s *Server) answerIssues(ctx context.Context, hostID string, call hubIssueC
 		if err != nil {
 			return nil, err
 		}
+		// Issues of a project that the hub doesn't have are stored without one.
+		inProject := p.ProjectID != ""
 		p.ProjectID = s.issueProject(ctx, p.ProjectID, call.Project)
 		res, err := s.store.ListIssues(ctx, p)
-		res.Issues = slices.DeleteFunc(res.Issues, func(iss protocol.Issue) bool { return !mayUse(iss) })
+		res.Issues = slices.DeleteFunc(res.Issues, func(iss protocol.Issue) bool {
+			return !mayUse(iss) || (inProject && iss.ProjectID != p.ProjectID)
+		})
 		for i := range res.Issues {
 			res.Issues[i] = show(res.Issues[i])
 		}
@@ -222,13 +253,19 @@ func (s *Server) mayLinkThread(ctx context.Context, hostID string, captains []st
 	if c, err := s.store.RemoteCaptain(ctx, id); err == nil {
 		return c.HostID == hostID
 	}
+	s.remoteIndexMu.RLock()
+	host := s.remoteThreads[id]
+	s.remoteIndexMu.RUnlock()
+	if host != "" {
+		return host == hostID
+	}
 	host, _, err := s.store.LookupRemoteThreadHistoryCacheHost(ctx, id)
 	return err == nil && (host == "" || host == hostID) // A thread that is new to the hub is no other machine's.
 }
 
-// issueProject returns the hub's project for one that a sandbox names.
+// issueProject returns the hub's project for one that a sandbox names, or "".
 func (s *Server) issueProject(ctx context.Context, id string, there *protocol.LaunchProject) string {
-	projects, err := s.store.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: string(protocol.HostKindLocal)})
+	projects, err := s.store.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: string(protocol.HostKindLocal), IncludeArchived: true})
 	if err != nil {
 		return ""
 	}
@@ -246,26 +283,62 @@ func (s *Server) issueProject(ctx context.Context, id string, there *protocol.La
 	return projects[i].ID
 }
 
-// takeOverIssues asks a sandbox once for the issues on it since it connected.
+// issueTakeover is the takeover of a sandbox's issues over one connection.
+type issueTakeover struct {
+	mu   sync.Mutex
+	done bool
+}
+
+// greetIssuesOf takes over the issues of a sandbox that has connected.
+func (s *Server) greetIssuesOf(ctx context.Context, hostID string) {
+	if !s.managesSandbox(ctx, hostID) {
+		return
+	}
+	if err := s.takeOverIssues(ctx, hostID); err != nil && ctx.Err() == nil {
+		// One with an older novad has no such call.
+		slog.Info("the issues of a sandbox stay there for now", "host", hostID, "err", err)
+	}
+}
+
+// takeOverIssues copies the issues that are only on a sandbox to the hub, once
+// for each connection. The hub remembers each one that it took, so this can stop
+// anywhere and run again.
 func (s *Server) takeOverIssues(ctx context.Context, hostID string) error {
-	defer s.sandboxDeleteLocks.Lock("issues:" + hostID)()
-	if _, done := s.issuesTaken.Load(hostID); done {
+	v, _ := s.issueTakeovers.LoadOrStore(hostID, &issueTakeover{})
+	t := v.(*issueTakeover)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done {
 		return nil
 	}
 	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
 	if err != nil {
 		return err
 	}
-	return s.takeOverIssuesFrom(ctx, hostID, cli)
+	const maxPages = 100
+	var relations []protocol.IssueRelation // also those to issues on a later page
+	for page, skip := 0, 0; page < maxPages; page++ {
+		var there store.IssueExport
+		if err := cli.Call(ctx, methodIssueExport, issueExportParams{Skip: skip}, &there); err != nil {
+			return err
+		}
+		if err := s.takeOverPage(ctx, hostID, &there, &relations); err != nil {
+			return err
+		}
+		if there.Next <= skip {
+			break
+		}
+		skip = there.Next
+	}
+	t.done = true
+	return nil
 }
 
-// takeOverIssuesFrom copies the issues that are only on a sandbox to the hub, all
-// or none. The hub remembers each one that it took, so this can run again.
-func (s *Server) takeOverIssuesFrom(ctx context.Context, hostID string, cli *client.Client) error {
-	var there store.IssueExport
-	if err := cli.Call(ctx, methodIssueExport, struct{}{}, &there); err != nil {
-		return err
-	}
+type issueExportParams struct {
+	Skip int `json:"skip"`
+}
+
+func (s *Server) takeOverPage(ctx context.Context, hostID string, there *store.IssueExport, relations *[]protocol.IssueRelation) error {
 	captains, err := s.issueCaptains(ctx, hostID)
 	if err != nil {
 		return err
@@ -274,6 +347,7 @@ func (s *Server) takeOverIssuesFrom(ctx context.Context, hostID string, cli *cli
 	if err != nil {
 		return err
 	}
+	there.Issues = there.Issues[:min(len(there.Issues), store.MaxIssuesTaken)]
 	for i := range there.Issues {
 		iss := &there.Issues[i]
 		if !slices.Contains(captains, iss.CaptainID) {
@@ -286,27 +360,20 @@ func (s *Server) takeOverIssuesFrom(ctx context.Context, hostID string, cli *cli
 		if iss.ProjectID = ""; ok {
 			iss.ProjectID = s.issueProject(ctx, "", &project)
 		}
-		iss.LinkedThreadIDs = slices.DeleteFunc(iss.LinkedThreadIDs, func(id string) bool { return !s.mayLinkThread(ctx, hostID, captains, id) })
+		links := iss.LinkedThreadIDs[:min(len(iss.LinkedThreadIDs), store.MaxIssueRows)]
+		iss.LinkedThreadIDs = slices.DeleteFunc(links, func(id string) bool { return !s.mayLinkThread(ctx, hostID, captains, id) })
+		for _, r := range iss.Relations[:min(len(iss.Relations), store.MaxIssueRows)] {
+			r.IssueID = iss.ID
+			*relations = append(*relations, r)
+		}
 	}
-	taken, err := s.store.TakeOverIssues(ctx, hostID, s.machineName(ctx, hostID), there)
-	if err != nil {
-		return err
-	}
+	there.Relations = *relations
+	taken, err := s.store.TakeOverIssues(ctx, hostID, s.machineName(ctx, hostID), *there)
 	for _, id := range taken {
 		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintInsert, id, protocol.HintScopes{IssueID: id})
 	}
-	s.issuesTaken.Store(hostID, true)
-	return nil
-}
-
-// greetIssuesOf takes over the issues of a sandbox that has connected.
-func (s *Server) greetIssuesOf(ctx context.Context, hostID string) {
-	s.issuesTaken.Delete(hostID)
-	if !s.managesSandbox(ctx, hostID) {
-		return
+	if len(taken) > 0 {
+		s.engine.EmitHint(ctx, protocol.TableIssueLabels, protocol.HintUpdate, "", protocol.HintScopes{})
 	}
-	if err := s.takeOverIssues(ctx, hostID); err != nil && ctx.Err() == nil {
-		// One with an older novad has no such call.
-		slog.Info("the issues of a sandbox stay there for now", "host", hostID, "err", err)
-	}
+	return err
 }

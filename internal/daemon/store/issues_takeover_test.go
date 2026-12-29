@@ -14,30 +14,30 @@ func TestTakeOverIssuesLimits(t *testing.T) {
 	ctx := t.Context()
 	there := IssueExport{}
 	add := func(iss protocol.Issue) { there.Issues = append(there.Issues, iss) }
-	add(protocol.Issue{ID: "iss_big", Code: "CAP-7", Number: 7, Title: strings.Repeat("é", maxIssueName), Description: strings.Repeat("x", maxIssueText+5), StateID: "state_unknown", Priority: 99, CaptainID: "thr_unknown", LabelIDs: []string{"lbl_unknown"}})
+	add(protocol.Issue{ID: "iss_big", Code: "CAP-7", Number: 7, Title: strings.Repeat("é", maxIssueName), Description: strings.Repeat("x", MaxIssueText+5), StateID: "state_unknown", Priority: 99, CaptainID: "thr_unknown", LabelIDs: []string{"lbl_unknown"}})
 	add(protocol.Issue{ID: "iss_huge", Code: "CAP-9000000000", Number: 9_000_000_000, Title: "Huge"})
 	add(protocol.Issue{ID: "iss_odd", Code: "a b\n-3", Number: 3, Title: "Odd"})
 	add(protocol.Issue{ID: "iss_lie", Code: "CAP-4", Number: 5, Title: "Lie"})
 	add(protocol.Issue{ID: "../etc", Code: "CAP-8", Number: 8, Title: "No issue ID"})
 	add(protocol.Issue{ID: "iss_big", Code: "CAP-9", Number: 9, Title: "Twice"})
-	for i := range maxIssueRows + 10 {
+	for i := range MaxIssueRows + 10 {
 		there.Comments = append(there.Comments, protocol.IssueComment{ID: "icm_same", IssueID: "iss_big", Body: fmt.Sprint(i)})
 	}
 	there.Comments = append(there.Comments, protocol.IssueComment{IssueID: "iss_elsewhere", Body: "x"})
-	there.Issues[0].Relations = []protocol.IssueRelation{{TargetIssueID: "iss_elsewhere", Kind: protocol.IssueRelationBlocks}, {TargetIssueID: "iss_huge", Kind: "owns"}}
+	there.Relations = []protocol.IssueRelation{{IssueID: "iss_big", TargetIssueID: "iss_elsewhere", Kind: protocol.IssueRelationBlocks}, {IssueID: "iss_big", TargetIssueID: "iss_huge", Kind: "owns"}}
 
 	taken, err := s.TakeOverIssues(ctx, "host", "vm", there)
 	if err != nil || len(taken) != 4 {
 		t.Fatalf("took %q, %v", taken, err)
 	}
 	big, err := s.GetIssue(ctx, "iss_big")
-	if err != nil || big.Code != "CAP-7" || len(big.Title) != maxIssueName || len(big.Description) != maxIssueText || big.Priority != 4 || big.CaptainID != "" || len(big.LabelIDs)+len(big.Relations) != 0 {
+	if err != nil || big.Code != "CAP-7" || len(big.Title) != maxIssueName || len(big.Description) != MaxIssueText || big.Priority != 4 || big.CaptainID != "" || len(big.LabelIDs)+len(big.Relations) != 0 {
 		t.Errorf("the big one became %s, %d, %d, %d, %q, %v, %v, %v", big.Code, len(big.Title), len(big.Description), big.Priority, big.CaptainID, big.LabelIDs, big.Relations, err)
 	}
 	if st, err := s.ListIssueStates(ctx); err != nil || len(st) != 6 {
 		t.Errorf("the states are %+v, %v", st, err)
 	}
-	if c, err := s.ListIssueComments(ctx, "iss_big"); err != nil || len(c) != maxIssueRows {
+	if c, err := s.ListIssueComments(ctx, "iss_big"); err != nil || len(c) != MaxIssueRows {
 		t.Errorf("it has %d comments, %v", len(c), err)
 	}
 	codes := map[string]string{}
@@ -52,14 +52,11 @@ func TestTakeOverIssuesLimits(t *testing.T) {
 		t.Errorf("the codes are %v", codes)
 	}
 
-	// More than fit at once come the next times, and none twice.
-	there = IssueExport{}
-	for i := range maxIssuesTaken + 5 {
-		add(protocol.Issue{ID: fmt.Sprintf("iss_%d", i), Code: fmt.Sprintf("CAP-%d", i+100), Number: i + 100, Title: "Many"})
+	// A code that the hub could have given is kept.
+	if taken, err := s.TakeOverIssues(ctx, "host", "vm", IssueExport{IssueListResult: protocol.IssueListResult{Issues: []protocol.Issue{{ID: "iss_eu", Code: "OPS-EU-3", Number: 3, Title: "EU"}}}}); err != nil || len(taken) != 1 {
+		t.Fatalf("took %q, %v", taken, err)
 	}
-	for _, want := range []int{maxIssuesTaken, 5, 0} {
-		if taken, err := s.TakeOverIssues(ctx, "host", "vm", there); err != nil || len(taken) != want {
-			t.Errorf("took %d, %v, want %d", len(taken), err, want)
-		}
+	if iss, err := s.GetIssue(ctx, "iss_eu"); err != nil || iss.Code != "OPS-EU-3" {
+		t.Errorf("OPS-EU-3 became %q, %v", iss.Code, err)
 	}
 }

@@ -81,7 +81,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		if err := s.pool.WaitRelay(ctx); err != nil {
 			return
 		}
-		status, _, err := s.askHub(ctx, hubHelloPath, nil)
+		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
 			return
@@ -93,12 +93,12 @@ func (s *Server) greetHub(ctx context.Context) {
 	}
 }
 
-func (s *Server) askHub(ctx context.Context, path string, body []byte) (int, []byte, error) {
+func (s *Server) askHub(ctx context.Context, wait time.Duration, path string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, accountpool.RelayBaseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
-	resp, err := s.pool.RelayClient(hubCallWait).Do(req)
+	resp, err := s.pool.RelayClient(wait).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -255,7 +255,7 @@ func (s *Server) callHub(ctx context.Context, call hubCall) (json.RawMessage, er
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := s.askHub(ctx, hubCallPath, body)
+	status, raw, err := s.askHub(ctx, hubCallWait, hubCallPath, body)
 	if err != nil {
 		return nil, hubAway()
 	}

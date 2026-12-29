@@ -14,24 +14,29 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// IssueExport is all that a machine knows about the issues on it.
+// IssueExport is a page of the issues on a machine.
 type IssueExport struct {
 	protocol.IssueListResult
 	Comments []protocol.IssueComment           `json:"comments"`
 	Projects map[string]protocol.LaunchProject `json:"projects"` // by the ID there
+
+	MaxNumber int `json:"maxNumber"`      // of all the issues there
+	Next      int `json:"next,omitempty"` // how many to skip for the next page
+
+	// Relations are those of this page and of the pages before it.
+	Relations []protocol.IssueRelation `json:"-"`
 }
 
-// What one machine can hand over at once. The rest comes the next time.
+// What one machine can hand over at once.
 const (
-	maxIssuesTaken  = 2000
-	maxIssueRows    = 500 // comments, links, relations and labels of one issue, each, and all labels
-	maxIssueText    = 1 << 20
-	maxIssueName    = 1000
-	maxIssueNumber  = 1_000_000
-	maxIssuesTaking = 32 << 20 // of text
+	MaxIssuesTaken = 500
+	MaxIssueRows   = 500 // comments, links, relations and labels of one issue, each, and all labels
+	MaxIssueText   = 1 << 20
+	maxIssueName   = 1000
+	maxIssueNumber = 1_000_000
 )
 
-// TakeOverIssues stores the issues of another machine that this one never took
+// TakeOverIssues stores a page of the issues of another machine that this one never took
 // before, all in one transaction, and returns their IDs. The caller has checked
 // their Captains, projects and links to threads. An issue whose code is in use
 // here gets the next number, and says what it was called.
@@ -39,30 +44,27 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 	var taken []string
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		known, codes, positions := map[string]bool{}, map[string]bool{}, map[string]int{}
-		next := 0
+		next, live, theirs := min(max(there.MaxNumber, 0), maxIssueNumber), map[string]bool{}, map[string]bool{}
 		rows, err := writer.Query(ctx, `SELECT id, code, number, state_id, position FROM issues`)
 		if err != nil {
 			return err
 		}
 		for _, r := range rows.Values {
-			known[asString(r[0])], codes[asString(r[1])] = true, true
+			known[asString(r[0])], live[asString(r[0])], codes[asString(r[1])] = true, true, true
 			next = max(next, asInt(r[2]))
 			positions[asString(r[3])] = max(positions[asString(r[3])], asInt(r[4])+1)
 		}
-		if rows, err = writer.Query(ctx, `SELECT issue_id FROM issue_takeovers`); err != nil {
+		if rows, err = writer.Query(ctx, `SELECT issue_id, host_id FROM issue_takeovers`); err != nil {
 			return err
 		}
 		for _, r := range rows.Values {
-			known[asString(r[0])] = true
+			id := asString(r[0])
+			known[id], theirs[id] = true, live[id] && asString(r[1]) == hostID
 		}
 		var issues []protocol.Issue
-		size := 0
 		for _, iss := range there.Issues {
 			if !strings.HasPrefix(iss.ID, "iss_") || len(iss.ID) > 64 || known[iss.ID] {
 				continue
-			}
-			if size += min(len(iss.Description), maxIssueText); len(issues) == maxIssuesTaken || size > maxIssuesTaking {
-				break
 			}
 			known[iss.ID] = true
 			issues = append(issues, iss)
@@ -108,7 +110,7 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 			if j := slices.IndexFunc(labels, func(l protocol.IssueLabel) bool { return l.Name == name }); j >= 0 {
 				return labels[j].ID
 			}
-			if name == "" || len(labels) >= maxIssueRows {
+			if name == "" || len(labels) >= MaxIssueRows {
 				return ""
 			}
 			l := protocol.IssueLabel{ID: "lbl_" + uuid.NewString(), Name: name, Color: cut(there.Labels[i].Color, 32)}
@@ -120,12 +122,12 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 		fresh := map[string]bool{}
 		for _, iss := range issues {
 			fresh[iss.ID] = true
-			prefix, _, _ := strings.Cut(iss.Code, "-")
+			prefix := iss.Code[:max(strings.LastIndex(iss.Code, "-"), 0)]
 			if !issuePrefix.MatchString(prefix) {
 				prefix = "CAP"
 			}
 			code := fmt.Sprintf("%s-%d", prefix, iss.Number)
-			text := cut(iss.Description, maxIssueText)
+			text := cut(iss.Description, MaxIssueText)
 			if code != iss.Code || iss.Number < 1 || iss.Number > maxIssueNumber || codes[code] {
 				next++
 				iss.Number, code = next, fmt.Sprintf("%s-%d", prefix, next)
@@ -152,17 +154,16 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 			}
 			taken = append(taken, iss.ID)
 		}
-		for _, iss := range issues {
-			for _, r := range firstOf(iss.Relations) {
-				if fresh[r.TargetIssueID] && slices.Contains(relationKinds, r.Kind) {
-					add(`INSERT OR IGNORE INTO issue_relations (id, issue_id, target_issue_id, kind, created_at) VALUES (?, ?, ?, ?, ?)`, "irel_"+uuid.NewString(), iss.ID, r.TargetIssueID, string(r.Kind), timeToInt64(r.CreatedAt))
-				}
+		for _, r := range there.Relations {
+			a, b := r.IssueID, r.TargetIssueID
+			if (fresh[a] || fresh[b]) && (fresh[a] || theirs[a]) && (fresh[b] || theirs[b]) && slices.Contains(relationKinds, r.Kind) {
+				add(`INSERT OR IGNORE INTO issue_relations (id, issue_id, target_issue_id, kind, created_at) VALUES (?, ?, ?, ?, ?)`, "irel_"+uuid.NewString(), a, b, string(r.Kind), timeToInt64(r.CreatedAt))
 			}
 		}
 		count := map[string]int{}
 		for _, c := range there.Comments {
-			if count[c.IssueID]++; fresh[c.IssueID] && count[c.IssueID] <= maxIssueRows {
-				add(`INSERT INTO issue_comments (id, issue_id, author, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, "icm_"+uuid.NewString(), c.IssueID, cut(c.Author, maxIssueName), cut(c.Body, maxIssueText), timeToInt64(c.CreatedAt), timeToInt64(c.UpdatedAt))
+			if count[c.IssueID]++; fresh[c.IssueID] && count[c.IssueID] <= MaxIssueRows {
+				add(`INSERT INTO issue_comments (id, issue_id, author, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, "icm_"+uuid.NewString(), c.IssueID, cut(c.Author, maxIssueName), cut(c.Body, MaxIssueText), timeToInt64(c.CreatedAt), timeToInt64(c.UpdatedAt))
 			}
 		}
 		if len(stmts) == 0 {
@@ -177,11 +178,11 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 	return taken, nil
 }
 
-var issuePrefix = regexp.MustCompile(`^[\p{L}\p{N}_]{1,32}$`)
+var issuePrefix = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,32}$`)
 
 var relationKinds = []protocol.IssueRelationKind{protocol.IssueRelationBlocks, protocol.IssueRelationBlockedBy, protocol.IssueRelationRelated, protocol.IssueRelationDuplicate}
 
-func firstOf[T any](list []T) []T { return list[:min(len(list), maxIssueRows)] }
+func firstOf[T any](list []T) []T { return list[:min(len(list), MaxIssueRows)] }
 
 func cut(s string, n int) string {
 	if len(s) <= n {

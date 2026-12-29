@@ -227,11 +227,23 @@ func TestIssuesOnAVMAreTakenOverOnce(t *testing.T) {
 	if _, err := f.app.IssueDelete(ctx, second.ID); err != nil {
 		t.Fatal(err)
 	}
-	putIssue(t, vm, protocol.IssueCreateParams{Title: "Late"})
+	// They fill more than one page, and one on the last page blocks one from before.
+	for range store.MaxIssuesTaken {
+		putIssue(t, vm, protocol.IssueCreateParams{Title: "Many"})
+	}
+	late := putIssue(t, vm, protocol.IssueCreateParams{Title: "Late", StateID: "state_canceled"})
+	if _, err := vm.AddIssueRelation(ctx, protocol.IssueRelationAddParams{IssueID: first.ID, TargetIssueID: late.ID, Kind: protocol.IssueRelationBlockedBy}); err != nil {
+		t.Fatal(err)
+	}
 	f.reconnect(t, f.kirk.HostID)
 	eventually(t, 10*time.Second, func() bool {
 		res, err := f.app.IssueList(ctx, protocol.IssueListParams{Query: "Late"})
 		return err == nil && len(res.Issues) == 1
 	}, "the later issue never came over")
-	wantTitles(t, "the app", titles(t, f.app, protocol.IssueListParams{}), "Late", "Leak", "The user's")
+	if got := slices.Compact(titles(t, f.app, protocol.IssueListParams{})); !slices.Equal(got, []string{"Late", "Leak", "Many", "The user's"}) {
+		t.Errorf("the hub has %q", got)
+	}
+	if got := must[*protocol.Issue](t, "get")(f.app.IssueGet(ctx, first.ID)); len(got.Relations) != 1 || got.Relations[0].TargetIssueID != late.ID {
+		t.Errorf("the relations are %+v", got.Relations)
+	}
 }

@@ -28,7 +28,6 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	if host.Kind != protocol.HostKindSandbox {
 		return
 	}
-	go s.greetIssuesOf(ctx, host.ID)
 	backoff := poolRelayMinBackoff
 	logged := false
 	for ctx.Err() == nil {
@@ -60,7 +59,11 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 	if err != nil {
 		return err
 	}
-	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, attached)
+	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, func() {
+		s.issueTakeovers.Store(hostID, &issueTakeover{})
+		go s.greetIssuesOf(ctx, hostID)
+		attached()
+	})
 }
 
 // handlePoolRelay accepts the pool owner's relay. Whoever holds it sees and
