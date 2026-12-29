@@ -300,7 +300,7 @@ func TestDataDirByAnotherRevision(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "other")
 	d.git("worktree", "add", "-q", "-b", "other", other)
 	bundle, err := NewSnapshotManager(d.run, d.data).DiffTrees(ctx, other, nil, "HEAD~1", "HEAD", "")
-	if err != nil || len(bundle.Diff.Files) != 0 {
+	if got := diffPaths(bundle.Diff.Files); err != nil || !slices.Equal(got, []string{"odd^{commit}/secret"}) {
 		t.Errorf("diff in another worktree = %q, %v", diffPaths(bundle.Diff.Files), err)
 	}
 }
@@ -475,7 +475,7 @@ func TestDataDirInSubmodule(t *testing.T) {
 	if args, err := d.run.checkoutArgs(ctx, outer.top, "HEAD"); err != nil || !slices.Contains(args, "submodule.recurse=false") {
 		t.Errorf("switching = git %q, %v", args, err)
 	}
-	if args, err := d.run.pushSubmodules(ctx, outer.top); err != nil || !slices.Contains(args, "push.recurseSubmodules=check") {
+	if args, err := d.run.pushSubmodules(Asked(ctx), outer.top); err != nil || !slices.Contains(args, "push.recurseSubmodules=check") {
 		t.Errorf("push = git %q, %v", args, err)
 	}
 	diff, err := d.run.DiffUncommitted(ctx, outer.top, "")
