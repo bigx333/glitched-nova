@@ -140,9 +140,10 @@ func TestThreadSpeedFollowsItsModel(t *testing.T) {
 			be := &queuedHub{refuse: map[int]bool{0: tc.refused}}
 			st := state.NewAppState(be)
 			st.UpsertThread(protocol.Thread{ID: "t", ModelID: "a", Speed: "standard"})
+			composer := protocol.Thread{ModelID: "a", Speed: "standard"}
 			pick := func(p protocol.ThreadUpdateParams) {
 				p.ID = "t"
-				st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+				st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) { edit(&composer) })
 			}
 			model, speed := "b", protocol.ModelSpeed("fast")
 			be.before = []func(){func() {
@@ -154,6 +155,9 @@ func TestThreadSpeedFollowsItsModel(t *testing.T) {
 			pick(protocol.ThreadUpdateParams{ModelID: &model})
 			if th, _ := st.FindThread("t"); th.ModelID != tc.model || string(th.Speed) != tc.speed || len(be.sent) != tc.sent {
 				t.Errorf("%s at %s after %d changes, want %s at %s after %d", th.ModelID, th.Speed, len(be.sent), tc.model, tc.speed, tc.sent)
+			}
+			if composer.ModelID != tc.model || string(composer.Speed) != tc.speed {
+				t.Errorf("the composer has %s at %s, want %s at %s", composer.ModelID, composer.Speed, tc.model, tc.speed)
 			}
 		})
 	}

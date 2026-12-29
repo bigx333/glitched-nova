@@ -131,7 +131,9 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 	pick := settingPick{params: p, view: view}
 	apply := func(t *protocol.Thread) {
 		ApplyThreadSettings(t, p)
-		pick.model = modelOf(t)
+		if pick.model == "" && t.ModelID != "" {
+			pick.model = modelOf(t) // The thread's own goes before the view's, as on screen.
+		}
 	}
 	copies(apply)
 	view(apply)
