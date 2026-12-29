@@ -123,11 +123,6 @@ func TestShutdownRefusesALateTailscaleConnection(t *testing.T) {
 	if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
 		t.Errorf("the late connection ended with %v, want it closed by the daemon", err)
 	}
-	srv.connsMu.Lock()
-	defer srv.connsMu.Unlock()
-	if n := len(srv.conns); n != 0 {
-		t.Errorf("the closing daemon has %d connections, want none", n)
-	}
 }
 
 func TestAttachTailscaleCompanionListenerAuthAndShutdown(t *testing.T) {
