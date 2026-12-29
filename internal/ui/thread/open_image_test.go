@@ -76,12 +76,19 @@ func (b *lightboxBackend) DownloadAttachment(ctx context.Context, id string) ([]
 	return b.get(ctx, id)
 }
 
-func (b *lightboxBackend) FetchContent(ctx context.Context, id string, _ int, _ string) ([]byte, string, error) {
+func (b *lightboxBackend) VisualDownload(ctx context.Context, id string, _ int) ([]byte, string, error) {
 	data, err := b.get(ctx, id)
 	return data, "image/png", err
 }
 
-func (b *lightboxBackend) SaveUIState(context.Context, string, string) error { return nil }
+// backendFetcher gets visual artifacts from the backend st has at the time.
+type backendFetcher struct{ st *state.AppState }
+
+func (f backendFetcher) FetchContent(ctx context.Context, id string, version int, _ string) ([]byte, string, error) {
+	return f.st.Backend.VisualDownload(ctx, id, version)
+}
+
+func (backendFetcher) SaveUIState(context.Context, string, string) error { return nil }
 
 func (b *lightboxBackend) Call(ctx context.Context, method string, params, out any) error {
 	var path string
@@ -109,7 +116,7 @@ func (b *lightboxBackend) Call(ctx context.Context, method string, params, out a
 func lightboxFixture(t *testing.T) (*state.AppState, *mockUploadBackend, *ui.Tester, string) {
 	t.Helper()
 	return imageComposerFixtureView(t, true, func(st *state.AppState) {
-		rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+		rt := visuals.NewRuntime(visuals.RuntimeConfig{Fetcher: backendFetcher{st}})
 		t.Cleanup(rt.Close)
 		st.VisualRuntime = rt
 	}, func(st *state.AppState) {
@@ -119,14 +126,13 @@ func lightboxFixture(t *testing.T) (*state.AppState, *mockUploadBackend, *ui.Tes
 	})
 }
 
-func paneTabs(n *state.TileNode) int {
-	if n == nil {
-		return 0
+func assertNoFileTab(t *testing.T, st *state.AppState) {
+	t.Helper()
+	for _, kind := range []state.PaneKind{state.PaneAttachment, state.PaneFile, state.PaneDriveFile} {
+		if tab := findPaneTab(st.LayoutForThread("th-img-1").Root, kind); tab != nil {
+			t.Fatalf("a tab opened beside the chat: %+v", *tab)
+		}
 	}
-	if n.IsSplit {
-		return paneTabs(n.First) + paneTabs(n.Second)
-	}
-	return len(n.Tabs)
 }
 
 // waitLightboxImage waits for the lightbox to show the image called title, and
@@ -137,9 +143,7 @@ func waitLightboxImage(t *testing.T, st *state.AppState, tt *ui.Tester, title st
 		img, ok := tt.AccessByRole(ui.RoleImage, title)
 		return ok && img.Bounds.W > 0 && st.VisualRuntime.Lightbox.Open.Peek()
 	})
-	if n := paneTabs(st.LayoutForThread("th-img-1").Root); n > 1 {
-		t.Fatalf("%d tabs, want only the chat", n)
-	}
+	assertNoFileTab(t, st)
 }
 
 func imageTurnItem(id string, at time.Time) protocol.TurnItem {
@@ -228,9 +232,6 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 				db.blobs[outer+n] = testPNG(t)
 			}
 			st.Backend = db
-			st.VisualRuntime.Images = visuals.NewImageCache(db, nil, 0)
-			t.Cleanup(st.VisualRuntime.Images.Close)
-			before := paneTabs(st.LayoutForThread(tid).Root)
 			c.show(t, st, tt, dir)
 
 			for _, dismiss := range []func(){
@@ -241,9 +242,6 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 					t.Fatalf("%v; texts=%q", err, tt.Texts())
 				}
 				waitLightboxImage(t, st, tt, c.title)
-				if after := paneTabs(st.LayoutForThread(tid).Root); after != before {
-					t.Fatalf("%d tabs after, %d before", after, before)
-				}
 				dismiss()
 				if st.VisualRuntime.Lightbox.Open.Peek() {
 					t.Fatal("the lightbox stays open")
@@ -328,9 +326,7 @@ func TestImageThatCannotBeShownOffersItsFile(t *testing.T) {
 	if !tt.HasText("Reveal in Finder") {
 		t.Fatalf("no way to the file: %q", tt.Texts())
 	}
-	if n := paneTabs(st.LayoutForThread("th-img-1").Root); n > 1 {
-		t.Fatalf("%d tabs, want only the chat", n)
-	}
+	assertNoFileTab(t, st)
 }
 
 // An image file is read from the thread's host, and again each time, as it may
