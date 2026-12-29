@@ -1,6 +1,9 @@
 package thread
 
 import (
+	"fmt"
+	"os"
+
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -12,6 +15,9 @@ import (
 // ReadAttachment reads the file at path to upload it. It refuses what is too
 // large for an attachment. thumb is nil for a file without a preview.
 func ReadAttachment(path string) (filename, mimeType string, data []byte, thumb *ui.Bitmap, err error) {
+	if info, err := os.Stat(path); err == nil && info.Size() > maxAttachmentBytes {
+		return "", "", nil, nil, fmt.Errorf("it is larger than %d MB", maxAttachmentBytes>>20)
+	}
 	_, filename, mimeType, data, err = readAttachmentFile(nil, nil, "", path)
 	if err != nil {
 		return "", "", nil, nil, err

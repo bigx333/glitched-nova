@@ -141,7 +141,8 @@ func TestPhoneSendsPickedFiles(t *testing.T) {
 			t.Errorf("%s doesn't show in the composer", name)
 		}
 	}
-	if r := findRect(t, tt, "Remove beach.png"); r.W < HitMin || r.H < HitMin || r.X < 0 {
+	tile := findRect(t, tt, "beach.png")
+	if r := findRect(t, tt, "Remove beach.png"); r.X+r.W != tile.X+tile.W || r.Y != tile.Y || r.W < HitMin || r.H < HitMin || r.X < 0 {
 		t.Errorf("Remove is small or clipped: %+v", r)
 	}
 	sh.ComposerEl.Focus()
@@ -236,7 +237,7 @@ func TestPhoneFailedUploadKeepsTheDraft(t *testing.T) {
 		}
 		return tt.Texts()[i]
 	}
-	if got := reason(); !strings.Contains(got, "video.mp4") || !strings.Contains(got, "16 MiB") {
+	if got := reason(); !strings.Contains(got, "video.mp4") || !strings.Contains(got, "larger than 16 MB") {
 		t.Fatalf("the reason is %q", got)
 	}
 	tapByLabel(t, tt, "Send message")

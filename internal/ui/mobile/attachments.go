@@ -373,7 +373,7 @@ func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 			Style(
 				mygostyle.Position(mygostyle.Absolute), mygostyle.Right(0), mygostyle.Top(0),
 				mygostyle.Width(HitMin), mygostyle.Height(HitMin),
-				mygostyle.Align(mygostyle.End), mygostyle.Justify(mygostyle.Start), mygostyle.Padding(4),
+				mygostyle.Align(mygostyle.Start), mygostyle.Justify(mygostyle.End), mygostyle.Padding(4),
 			).
 			Label("Remove " + a.Filename).
 			OnClick(func() {
