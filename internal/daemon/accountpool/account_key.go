@@ -110,11 +110,19 @@ func codexClaimsEmail(claims map[string]any) string {
 	return nestedClaim(claims, chatGPTProfileClaim, "email")
 }
 
+// nameAccount tells the client and this hub that a, which answered with
+// header, is the account behind the session's usage.
+func (h *Hub) nameAccount(header http.Header, a protocol.PoolAccount, affinityID string) {
+	header.Set(accountKeyHeader, pooledAccountKey(a, header))
+	header.Set(accountSessionHeader, affinityID)
+	h.noteServed(a.Provider, header)
+}
+
 // noteServed remembers the account named in the pool's response headers for
 // the conversation they name.
 func (h *Hub) noteServed(provider protocol.PoolProvider, header http.Header) {
 	session := header.Get(accountSessionHeader)
-	if session == "" {
+	if !strings.HasPrefix(session, "session:") {
 		return
 	}
 	h.mu.Lock()

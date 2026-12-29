@@ -280,6 +280,32 @@ func TestRelayNamesTheAccountThatServedASession(t *testing.T) {
 	}
 }
 
+// A session refused on its first turn, or by another account than before, must
+// credit the usage in the pool's limit error to the account it belongs to.
+func TestRelayNamesTheAccountOfALimitError(t *testing.T) {
+	up := newCodexLimits()
+	owner := newFixture(t, up.serve, nil)
+	child := newRelayChild(t)
+	first := owner.addAccounts(protocol.PoolProviderCodex, "first")[0]
+	connectRelay(t, owner, child)
+	child.sendTurn(protocol.PoolProviderCodex, "old", "")
+	if _, err := owner.svc.DisableAccount(owner.ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := owner.addAccounts(protocol.PoolProviderCodex, "second")[0]
+	up.set(up.full, "second", true)
+	for _, session := range []string{"new", "old"} {
+		resp := child.post(protocol.PoolProviderCodex, "{}", map[string]string{"thread-id": session})
+		resp.Body.Close()
+		if resp.StatusCode != 429 || resp.Header.Get("x-codex-primary-used-percent") != "100" {
+			t.Fatalf("status = %d, headers = %v", resp.StatusCode, resp.Header)
+		}
+		if got, want := child.svc.ServedAccountKey("codex", session), pooledAccountKey(second.PoolAccount, nil); got != want {
+			t.Errorf("session %s: account %q, want the refused one %q", session, got, want)
+		}
+	}
+}
+
 func TestClaudeAccountKeys(t *testing.T) {
 	login := ClaudeLoginKey([]byte(`{"oauthAccount":{"accountUuid":"u-1","organizationUuid":"o-1"}}`))
 	a := protocol.PoolAccount{ID: "p-1", Provider: protocol.PoolProviderClaude, Kind: protocol.PoolAccountKindOAuth, AccountUUID: "u-1"}

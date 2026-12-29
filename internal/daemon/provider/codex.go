@@ -226,23 +226,26 @@ func (a *CodexAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error)
 	return info, nil
 }
 
-func (a *CodexAdapter) codexHomeDir() string {
-	if dir := strings.TrimSpace(lookupEnvLayer("CODEX_HOME", a.cfg.Env)); dir != "" {
+// codexHomeDir is Codex's home, in a session with sessionEnv if given.
+func (a *CodexAdapter) codexHomeDir(sessionEnv ...map[string]string) string {
+	layers := append([]map[string]string{a.cfg.Env}, sessionEnv...)
+	if dir := strings.TrimSpace(lookupEnvLayer("CODEX_HOME", layers...)); dir != "" {
 		if strings.HasPrefix(dir, "~/") {
-			if home := a.userHomeDir(); home != "" {
+			if home := a.userHomeDir(sessionEnv...); home != "" {
 				return filepath.Join(home, dir[2:])
 			}
 		}
 		return dir
 	}
-	if home := a.userHomeDir(); home != "" {
+	if home := a.userHomeDir(sessionEnv...); home != "" {
 		return filepath.Join(home, ".codex")
 	}
 	return ""
 }
 
-func (a *CodexAdapter) userHomeDir() string {
-	if h := strings.TrimSpace(lookupEnvLayer("HOME", a.cfg.Env)); h != "" {
+func (a *CodexAdapter) userHomeDir(sessionEnv ...map[string]string) string {
+	layers := append([]map[string]string{a.cfg.Env}, sessionEnv...)
+	if h := strings.TrimSpace(lookupEnvLayer("HOME", layers...)); h != "" {
 		return h
 	}
 	h, _ := os.UserHomeDir()
@@ -3066,13 +3069,13 @@ func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, er
 	}
 	// Codex reads usage with its own login, even in a pooled session.
 	u := parseCodexRateLimitsRead(raw)
-	u.AccountKey = s.adapter.loginAccountKey()
+	u.AccountKey = s.adapter.loginAccountKey(s.req.Env)
 	return u, nil
 }
 
 // loginAccountKey identifies the account the CLI is signed in to.
-func (a *CodexAdapter) loginAccountKey() string {
-	raw, err := os.ReadFile(filepath.Join(a.codexHomeDir(), "auth.json"))
+func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
+	raw, err := os.ReadFile(filepath.Join(a.codexHomeDir(sessionEnv...), "auth.json"))
 	if err != nil {
 		return ""
 	}
@@ -3082,7 +3085,7 @@ func (a *CodexAdapter) loginAccountKey() string {
 // accountKey identifies the account that answers this session's turns.
 func (s *codexSession) accountKey() string {
 	if s.req.Env[accountpool.ParentURLEnv] == "" {
-		return s.adapter.loginAccountKey()
+		return s.adapter.loginAccountKey(s.req.Env)
 	}
 	s.stateMu.Lock()
 	id := s.providerSessionID

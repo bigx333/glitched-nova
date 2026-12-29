@@ -111,6 +111,28 @@ func TestReportingListsEachAccountOnce(t *testing.T) {
 	}
 }
 
+func TestOnePerAccountKeepsWindowsOfOlderReport(t *testing.T) {
+	hub, sandbox := limits("local", "claude", 10, 20), limits("vps-1", "claude", 30, 0)
+	earlier := now.Add(-time.Hour)
+	hub.AccountKey, sandbox.AccountKey, hub.UpdatedAt = "a", "a", &earlier
+	sandbox.Windows = sandbox.Windows[:1] // A Claude turn reports one window.
+	for _, list := range [][]protocol.ProviderRateLimits{{hub, sandbox}, {sandbox, hub}} {
+		got := usage.OnePerAccount(list)
+		if len(got) != 1 || len(got[0].Windows) != 2 || *got[0].Windows[0].UsedPercent != 30 || *got[0].Windows[1].UsedPercent != 20 {
+			t.Fatalf("merged = %+v, want the new session and the known weekly usage", got)
+		}
+	}
+	if len(sandbox.Windows) != 1 {
+		t.Fatal("merging changed the report")
+	}
+
+	reset := now.Add(-30 * time.Minute)
+	hub.Windows[1].ResetsAt = &reset
+	if got := usage.OnePerAccount([]protocol.ProviderRateLimits{hub, sandbox}); len(got[0].Windows) != 1 {
+		t.Fatalf("a window that has reset since must go: %+v", got[0].Windows)
+	}
+}
+
 func TestHighest(t *testing.T) {
 	rejected := func(rl *protocol.ProviderRateLimits) { rl.Windows[0].Status = protocol.RateLimitStatusRejected }
 	unlabelled := func(rl *protocol.ProviderRateLimits) {

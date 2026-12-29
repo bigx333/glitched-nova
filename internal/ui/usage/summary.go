@@ -1,7 +1,9 @@
 package usage
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -113,21 +115,46 @@ func OnePerAccount(list []protocol.ProviderRateLimits) []protocol.ProviderRateLi
 			continue
 		}
 		key := rl.ProviderID + "|" + rl.AccountKey
-		i, seen := at[key]
-		if !seen {
-			at[key] = len(out)
-			out = append(out, rl)
+		if i, seen := at[key]; seen {
+			hostID := out[i].HostID
+			out[i] = latestUsage(out[i], rl)
+			out[i].HostID = hostID
 			continue
 		}
-		if cur := out[i]; rl.UpdatedAt != nil && (cur.UpdatedAt == nil || rl.UpdatedAt.After(*cur.UpdatedAt)) {
-			rl.HostID = cur.HostID
-			if rl.PlanLabel == "" {
-				rl.PlanLabel = cur.PlanLabel
-			}
-			out[i] = rl
-		}
+		at[key] = len(out)
+		out = append(out, rl)
 	}
 	return out
+}
+
+// latestUsage merges two reports of one account. A report can lack windows
+// (a Claude turn names one), so the newer keeps those of the older that had
+// not reset by then.
+func latestUsage(a, b protocol.ProviderRateLimits) protocol.ProviderRateLimits {
+	if b.UpdatedAt == nil {
+		return a
+	}
+	newer, older := b, a
+	if a.UpdatedAt != nil && !b.UpdatedAt.After(*a.UpdatedAt) {
+		newer, older = a, b
+	}
+	if newer.PlanLabel == "" {
+		newer.PlanLabel = older.PlanLabel
+	}
+	windows := slices.Clone(newer.Windows)
+	for _, w := range older.Windows {
+		if _, has := newer.Window(w.ID); !has && w.ResetsAt != nil && w.ResetsAt.After(*newer.UpdatedAt) {
+			windows = append(windows, w)
+		}
+	}
+	if len(windows) > len(newer.Windows) {
+		// Shortest first and a model's own after the shared one, as reported.
+		slices.SortStableFunc(windows, func(x, y protocol.RateLimitWindow) int {
+			return cmp.Or(cmp.Compare(x.WindowDurationMins, y.WindowDurationMins), cmp.Compare(x.Scope, y.Scope))
+		})
+	}
+	newer.Windows = windows
+	return newer
 }
 
 // Highest grades the accounts' account-wide session and weekly windows

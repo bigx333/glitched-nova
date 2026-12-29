@@ -685,6 +685,22 @@ func TestRateLimitsNameTheirAccount(t *testing.T) {
 	}
 }
 
+func TestCodexAccountFollowsTheSessionsHome(t *testing.T) {
+	login := func(id string) string {
+		dir := t.TempDir()
+		claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"dev@example.com"}`))
+		if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"tokens":{"account_id":"`+id+`","id_token":"h.`+claims+`.s"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	a := NewCodexAdapter(CodexConfig{Env: map[string]string{"CODEX_HOME": login("one")}})
+	s := &codexSession{adapter: a, req: SessionRequest{Env: map[string]string{"CODEX_HOME": login("two")}}}
+	if got := s.accountKey(); got == "" || got == a.loginAccountKey() {
+		t.Fatalf("session account %q, want the login in the session's own CODEX_HOME", got)
+	}
+}
+
 func TestRateLimitStoreAccountSwitchDropsOldWindows(t *testing.T) {
 	st := NewRateLimitStore()
 	window := func(id string, used float64) []protocol.RateLimitWindow {
