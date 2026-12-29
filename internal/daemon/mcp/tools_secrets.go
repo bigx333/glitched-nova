@@ -240,6 +240,7 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		EnvFile:     envFile,
 		EnvFields:   envFields,
 		Payload:     payloadRaw,
+		Awaited:     true,
 	}
 
 	var created protocol.RuntimeRequest
@@ -264,6 +265,7 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			s.stopAwaiting(created.ID)
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -273,6 +275,19 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 			return nil, err
 		}
 		latest = updated
+	}
+	if timedOut {
+		s.stopAwaiting(created.ID)
+	} else {
+		got, err := s.client.RequestCollect(ctx, protocol.RequestCollectParams{ID: created.ID})
+		if err != nil {
+			s.stopAwaiting(created.ID) // It may have been collected, but not come back.
+		} else {
+			latest = got.Request
+		}
+		if err != nil || !got.Collected {
+			return credentialsResponse{Status: string(latest.Status), RequestID: latest.ID, Scope: scope, Note: answerComesAsMessage}, nil
+		}
 	}
 
 	effectiveScope := scope
@@ -480,6 +495,6 @@ func credentialsNote(resp credentialsResponse) string {
 	case string(protocol.RequestStatusCanceled):
 		return "The credentials request was canceled before the user responded."
 	default:
-		return "The user did not respond before the timeout. Ask again only if you still need these credentials."
+		return "The user did not respond before the timeout. The card stays open, and the answer will reach you as a message. Don't ask again."
 	}
 }

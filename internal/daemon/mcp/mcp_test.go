@@ -2888,7 +2888,6 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 
 	srv, dataDir := startTestDaemon(t)
 	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentClient := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
 		Name:     "Clarify Async Project",
@@ -2911,7 +2910,7 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 		ThreadID:   capThread.ID,
 		ProjectID:  proj.ID,
 		ThreadKind: protocol.ThreadKindCaptain,
-		Client:     agentClient,
+		Client:     connectAgentClient(t, srv, capThread.ID),
 	})
 
 	// 1. Default blocking: false with top-level single-ask shorthand returns immediately.

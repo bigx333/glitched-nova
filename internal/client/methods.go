@@ -540,6 +540,15 @@ func (c *Client) RequestDismiss(ctx context.Context, id string) (*protocol.Runti
 	return &out, nil
 }
 
+// RequestCollect takes the answer to a card that a tool call waits for.
+func (c *Client) RequestCollect(ctx context.Context, p protocol.RequestCollectParams) (*protocol.RequestCollectResult, error) {
+	var out protocol.RequestCollectResult
+	if err := c.Call(ctx, protocol.MethodRequestCollect, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 7. folder.* ---
 
 func (c *Client) FolderList(ctx context.Context) (*protocol.FolderListResult, error) {
