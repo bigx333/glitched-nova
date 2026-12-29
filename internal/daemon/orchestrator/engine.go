@@ -1017,6 +1017,14 @@ func (e *Engine) wasStopped(threadID, runID string) bool {
 	return runID != "" && e.stoppedRuns[threadID] == runID
 }
 
+// runMayBegin reports whether runID, which has no turn yet, is still what the
+// thread works on: neither stopped nor followed by a newer message. The caller
+// holds the thread's lock.
+func (e *Engine) runMayBegin(ctx context.Context, threadID, runID string) bool {
+	th, err := e.store.GetThread(ctx, threadID)
+	return err == nil && (th.Subagent == nil || !th.Archived) && th.ActiveRunID == runID && !e.wasStopped(threadID, runID)
+}
+
 func (e *Engine) bumpThreadStopEpoch(threadID string) uint64 {
 	e.stopEpochsMu.Lock()
 	defer e.stopEpochsMu.Unlock()
@@ -1146,7 +1154,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		if thread.Subagent != nil && delivery != "interrupt" {
 			delivery = "queue"
 		}
-		if (delivery == "auto" || delivery == "steer") && e.wasStopped(thread.ID, thread.ActiveRunID) {
+		if e.wasStopped(thread.ID, thread.ActiveRunID) {
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
 		}
@@ -2849,7 +2857,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, "", err.Error())
+		e.startFailed(ctx, thread, p, "", err)
 		return nil
 	}
 
@@ -2891,6 +2899,13 @@ func (e *Engine) dispatchTurnToSession(
 	assistantMsgID, turnID string,
 	alreadyRetried bool,
 ) {
+	unlockThread := e.threadLocks.Lock(thread.ID)
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
+		// The session may already be on the message that came after.
+		unlockThread()
+		e.endRefusedRun(ctx, thread, p, assistantMsgID)
+		return
+	}
 	// A follow-up turn this dispatch raced with is superseded: settle it, or
 	// publish the end of the run that was still waiting for one. Neither
 	// drains the queue, which would race this turn.
@@ -2898,6 +2913,7 @@ func (e *Engine) dispatchTurnToSession(
 	superseded := as.activeRunID != "" && as.activeRunID != p.RunID
 	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
+	unlockThread()
 	if fu != nil && fu.finish != nil {
 		fu.finish(false)
 	}
@@ -2915,29 +2931,10 @@ func (e *Engine) dispatchTurnToSession(
 	// Serialize final Stop check with activeRunID/BeginTurn registration under
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
-	unlockThread := e.threadLocks.Lock(thread.ID)
-	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+	unlockThread = e.threadLocks.Lock(thread.ID)
+	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) || !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		unlockThread()
-		e.abortAssistantMessage(ctx, assistantMsgID)
-		return
-	}
-	// A stop, or a message that takes this one's place, may have come while
-	// the turn had no session: the thread's run isn't this one any more.
-	fresh, err := e.store.GetThread(ctx, thread.ID)
-	if err != nil || (thread.Subagent != nil && fresh.Archived) || fresh.ActiveRunID != p.RunID {
-		unlockThread()
-		e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
-		return
-	}
-	if e.wasStopped(thread.ID, p.RunID) {
-		// The stop came as the run moved here from another session.
-		status := protocol.ThreadStatusIdle
-		if fresh.NeedsAttention {
-			status = protocol.ThreadStatusWaiting
-		}
-		_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, status, "", fresh.NeedsAttention)
-		unlockThread()
-		e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
+		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
 
@@ -3053,6 +3050,7 @@ func (e *Engine) dispatchTurnToSession(
 		// exited), try again as the failure asks for instead of failing the run.
 		if resumedFrom != "" && !resumeConfirmed && ctx.Err() == nil && !e.closed.Load() {
 			next := e.nextAttempt(as, err.Error())
+			next.runID = p.RunID
 			as.mu.Lock()
 			as.activeRunID = ""
 			as.activeMessageID = ""
@@ -3068,7 +3066,7 @@ func (e *Engine) dispatchTurnToSession(
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
 				return
 			}
-			e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, startErr.Error())
+			e.startFailed(ctx, thread, p, assistantMsgID, startErr)
 			return
 		}
 		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
@@ -3085,7 +3083,10 @@ type sessionAttempt struct {
 	resume   string // Resume this conversation for the second time.
 	fresh    bool   // Begin a new conversation, whatever the thread had before.
 	replaces string // The conversation the new one takes the place of, if it may still be there.
+	runID    string // The run that tries again: once it may not begin, the thread's session isn't its to touch.
 }
+
+var errRunRefused = errors.New("the run was stopped or replaced")
 
 // nextAttempt says how to go on after as failed to resume, with the agent's
 // own words for it.
@@ -3154,9 +3155,10 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 		e.abortAssistantMessage(ctx, retry.assistantMsgID)
 		return
 	}
+	next.runID = retry.payload.RunID
 	freshAS, err := e.ensureSessionAttempt(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission), next)
 	if err != nil {
-		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, err.Error())
+		e.startFailed(ctx, thread, retry.payload, retry.assistantMsgID, err)
 		return
 	}
 	e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, retry.payload, retry.assistantMsgID, retry.turnID, true)
@@ -3423,6 +3425,15 @@ func (e *Engine) ensureSessionAttempt(
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 
+	// Another message may start its turn while a run tries again.
+	retryID, unlockRetry := attempt.runID, func() {}
+	if retryID != "" {
+		unlockRetry = e.threadLocks.Lock(thread.ID)
+		if !e.runMayBegin(ctx, thread.ID, retryID) {
+			unlockRetry()
+			return nil, errRunRefused
+		}
+	}
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
 	if existing != nil {
@@ -3449,11 +3460,13 @@ func (e *Engine) ensureSessionAttempt(
 		existing.mu.Unlock()
 		if reusable {
 			e.sessionsMu.Unlock()
+			unlockRetry()
 			return existing, nil
 		}
 		delete(e.sessions, thread.ID)
 	}
 	e.sessionsMu.Unlock()
+	unlockRetry()
 
 	var priorSessionID string
 	if existing != nil {
@@ -3586,6 +3599,15 @@ func (e *Engine) ensureSessionAttempt(
 		pumpDone:          make(chan struct{}),
 	}
 
+	if retryID != "" {
+		unlock := e.threadLocks.Lock(thread.ID)
+		defer unlock()
+		if !e.runMayBegin(ctx, thread.ID, retryID) {
+			ctrl.Cancel()
+			_ = sess.Close()
+			return nil, errRunRefused
+		}
+	}
 	e.sessionsMu.Lock()
 	e.sessions[thread.ID] = as
 	e.sessionsMu.Unlock()
@@ -5804,6 +5826,37 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusFailed, errMsg)
 	go e.deliverAnswers(context.Background(), thread.ID, answerSteers)
+}
+
+// startFailed ends a run whose session couldn't start, which is no error if the
+// run was not to begin any more.
+func (e *Engine) startFailed(ctx context.Context, thread protocol.Thread, p turnStartEffectPayload, assistantMsgID string, err error) {
+	unlock := e.threadLocks.Lock(thread.ID)
+	may := e.runMayBegin(ctx, thread.ID, p.RunID)
+	unlock()
+	if may {
+		e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, err.Error())
+		return
+	}
+	e.endRefusedRun(ctx, thread, p, assistantMsgID)
+}
+
+// endRefusedRun ends a run that runMayBegin refused.
+func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p turnStartEffectPayload, assistantMsgID string) {
+	unlock := e.threadLocks.Lock(thread.ID)
+	if p.Notification {
+		e.cancelStoppedPRStart(ctx, thread, p.RunID)
+	}
+	if fresh, err := e.store.GetThread(ctx, thread.ID); err == nil && fresh.ActiveRunID == p.RunID && e.wasStopped(thread.ID, p.RunID) {
+		// The stop came as the run moved here from another session.
+		status := protocol.ThreadStatusIdle
+		if fresh.NeedsAttention {
+			status = protocol.ThreadStatusWaiting
+		}
+		_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, status, "", fresh.NeedsAttention)
+	}
+	unlock()
+	e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
 }
 
 // endUnsentRun ends a run whose turn was never sent, since the thread was

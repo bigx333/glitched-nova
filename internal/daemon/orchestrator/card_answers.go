@@ -181,7 +181,8 @@ func (e *Engine) deliverAnswersLocked(ctx context.Context, threadID string, how 
 		if thread, err = e.store.GetThread(ctx, threadID); err != nil {
 			return sent, err
 		}
-		if e.threadBusy(thread) && how == answerInterrupts {
+		// As with a message, the answer doesn't go into a turn that was stopped.
+		if e.threadBusy(thread) && (how == answerInterrupts || e.wasStopped(threadID, thread.ActiveRunID)) {
 			e.interruptAndAwaitSettleLocked(ctx, threadID)
 			how = answerSteers
 		} else if e.threadBusy(thread) {
