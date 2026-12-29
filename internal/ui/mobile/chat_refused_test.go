@@ -124,4 +124,11 @@ func TestPhoneSubagentPlacementIsFixed(t *testing.T) {
 	if !tt.HasText("they can't be changed here") || !tt.HasExactText("capy-swarm") || tt.HasText("Scratch workspace") || tt.HasExactText("Browse") {
 		t.Errorf("texts=%q", tt.Texts())
 	}
+
+	st.Subagents[0].HostID = "gone"
+	st.MachineDeleted("gone", "blue-box")
+	advanceFrames(tt, 200*time.Millisecond)
+	if !tt.HasExactText("blue-box") || !tt.HasExactText("Host · Machine deleted") {
+		t.Errorf("on a deleted machine: texts=%q", tt.Texts())
+	}
 }

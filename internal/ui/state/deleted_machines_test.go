@@ -108,8 +108,11 @@ func TestDeleteSandboxSaysWhatIsLost(t *testing.T) {
 func TestThreadsOfADeletedMachineAreMarked(t *testing.T) {
 	st := NewAppState(nil)
 	st.Threads = []protocol.Thread{{ID: "kept", HostID: "h"}, {ID: "local"}}
-	st.Hosts = []protocol.Host{{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox}}
+	st.Hosts = []protocol.Host{{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker}}}
 	st.MachineDeleted("h", "blue-box")
+	if place := st.HostPlace("h"); place.Icon != "shippingbox" || place.Description() != "Machine deleted · blue-box" {
+		t.Errorf("place = %+v", place)
+	}
 
 	status := st.ThreadSandboxStatus("kept")
 	if !status.IsDeleted() || status.CanWake || status.CanConnect || !strings.Contains(status.Detail, "blue-box") {
