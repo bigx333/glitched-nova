@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,6 +188,7 @@ type scriptedHub struct {
 	calls  map[string]int
 	params map[string]string // of the last call
 	events func(protocol.RealtimeEvent)
+	end    func() // the event stream, but not the connection
 }
 
 func newScriptedHub(t *testing.T, answer func(method string, n int) (any, *protocol.RPCError)) *scriptedHub {
@@ -217,6 +219,8 @@ func newScriptedHub(t *testing.T, answer func(method string, n int) (any, *proto
 					raw, _ := json.Marshal(ev)
 					send(protocol.Response{ID: req.ID, Item: raw})
 				}
+				h.end = func() { send(protocol.Response{ID: req.ID, Done: true}) }
+				h.calls[req.Method]++
 				h.mu.Unlock()
 				continue
 			}
@@ -340,6 +344,31 @@ func TestChangeDuringTheFirstReadingIsShown(t *testing.T) {
 	}()
 	startSession(t, b, st)
 	ui.eventually(t, "the tag that was made during the first reading", func() bool { return len(st.Tags) == 1 })
+}
+
+// The connection can outlive its event stream. Without the stream nothing new
+// would be shown, though the app says that it is connected.
+func TestEventStreamThatEndsIsOpenedAgain(t *testing.T) {
+	var made atomic.Bool
+	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+		if method == protocol.MethodTagList && made.Load() {
+			return protocol.TagListResult{Tags: []protocol.Tag{{ID: "new"}}}, nil
+		}
+		return nil, nil
+	})
+	b, st, ui := hub.dial(t)
+	startSession(t, b, st)
+	hub.mu.Lock()
+	end := hub.end
+	hub.mu.Unlock()
+	end()
+	ui.eventually(t, "a second event stream", func() bool { return hub.count(protocol.MethodSubscribeEvents) == 2 })
+	made.Store(true)
+	hub.mu.Lock()
+	tell := hub.events
+	hub.mu.Unlock()
+	tell(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{Table: protocol.TableTags, Op: protocol.HintInsert}})
+	ui.eventually(t, "the tag made after that", func() bool { return len(st.Tags) == 1 })
 }
 
 // A list of a thread's requests can be older than what the app has already.

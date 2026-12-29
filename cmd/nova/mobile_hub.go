@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -301,6 +302,8 @@ func (m *MobileHubManager) LoadInitialProfiles() {
 // Start connects to the currently active saved remote hub if one exists.
 // When no remote hub is active yet (fresh phone launch), it stays cleanly
 // disconnected so the mobile onboarding screen renders with any saved hubs.
+//
+// Connections, also later ones, live as long as ctx does.
 func (m *MobileHubManager) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -311,7 +314,10 @@ func (m *MobileHubManager) Start(ctx context.Context) error {
 
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	return m.connectActiveLocked(ctx)
+}
 
+func (m *MobileHubManager) connectActiveLocked(ctx context.Context) error {
 	active, err := m.store.Active()
 	if err != nil {
 		views, activeID := m.snapshotRemoteViewsLocked("")
@@ -744,7 +750,9 @@ func (m *MobileHubManager) resolveConnectAddress(ctx context.Context, raw string
 }
 
 // Reconnect probes or reconnects the active client after app foreground/resume,
-// or starts the active saved remote hub if not currently connected.
+// or connects to the active saved remote hub if not currently connected. ctx
+// limits only the attempt: what it connects lives as long as Start's context.
+// Before Start it does nothing, since Start connects.
 func (m *MobileHubManager) Reconnect(ctx context.Context) error {
 	if m == nil {
 		return nil
@@ -753,12 +761,29 @@ func (m *MobileHubManager) Reconnect(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	m.connMu.Lock()
-	cli := m.activeCli
+	cli, started := m.activeCli, m.parentCtx != nil
 	m.connMu.Unlock()
 	if cli != nil {
 		return cli.ProbeOrReconnect(ctx)
 	}
-	return m.Start(ctx)
+	if !started {
+		return nil
+	}
+
+	// The app becomes active while Start still connects. Wait for that, and
+	// connect only if it failed.
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.connMu.Lock()
+	connected, parent := m.activeCli != nil, m.parentCtx
+	m.connMu.Unlock()
+	if connected {
+		return nil
+	}
+	if err := cmp.Or(parent.Err(), ctx.Err()); err != nil {
+		return err
+	}
+	return m.connectActiveLocked(ctx)
 }
 
 // Close tears down the active connection and background event stream cleanly.
@@ -907,7 +932,8 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	}
 
 	if m.backend != nil && m.state != nil {
-		m.backend.startSession(ctx, connCtx, m.state, target.ID, streamDone)
+		// Not ctx: it may end as soon as the hub is connected.
+		m.backend.startSession(connCtx, connCtx, m.state, target.ID, streamDone)
 	} else {
 		close(streamDone)
 	}
