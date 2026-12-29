@@ -1279,6 +1279,7 @@ type hydrateSnapshot struct {
 	tags                []protocol.Tag
 	hasTags             bool
 	captains            []protocol.Thread
+	unrecorded          []string // of the Captains
 	hasCaptains         bool
 	rosterTargets       []rosterTarget
 	captainsEpoch       uint64
@@ -1459,7 +1460,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			return err
 		}
 		mu.Lock()
-		snap.captains = res.Captains
+		snap.captains, snap.unrecorded = res.Captains, res.Unrecorded
 		// Copied before the list reaches the UI, which edits it in place.
 		snap.rosterTargets = rosterTargets(res.Captains)
 		snap.captainsEpoch = epoch
@@ -1728,7 +1729,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Tags = snap.tags
 		}
 		if snap.hasCaptains {
-			st.Captains = snap.captains
+			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
 		}
 		if snap.hasIssues {
 			st.Issues = snap.issues
@@ -3511,7 +3512,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			captains := caps.Captains
 			r.noteTurnEnds(cli, captains)
 			r.dispatchCDC("captains", func() {
-				r.state.Captains = captains
+				r.state.Captains, r.state.UnrecordedCaptains = captains, caps.Unrecorded
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})

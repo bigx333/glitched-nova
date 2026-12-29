@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,15 @@ import (
 )
 
 const maxReplicatedRemoteMessages = 2000
+
+// replicaMessage is a message in the hub's copy of a chat.
+type replicaMessage struct {
+	protocol.Message
+	// AfterGap says that the copy misses the messages right before this one.
+	AfterGap bool `json:"afterGap,omitempty"`
+}
+
+const replicaGap = `json_extract(payload_json, '$.afterGap') = 1`
 
 // UpsertRemoteThreadReplicaMeta persists a remote/sandbox thread's metadata
 // into the hub's normalized replica table without touching its replicated
@@ -189,7 +199,28 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		return fmt.Errorf("marshal replica reply actions: %w", err)
 	}
 
-	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+6)
+	// A page has no gaps itself. What comes before its first message stays as
+	// known, and is missing if the copy didn't have that message.
+	var first protocol.Message
+	afterGap := false
+	if len(res.Messages) > 0 {
+		first = slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	}
+	if first.ID != "" && res.HasMore {
+		rows, err := s.readQuery(ctx, `SELECT `+replicaGap+` FROM remote_messages_replica WHERE thread_id = ? AND id = ?`, threadID, first.ID)
+		if err != nil {
+			return err
+		}
+		afterGap = len(rows.Values) == 0 || asBool(rows.Values[0][0])
+	}
+	if p.BeforeID != "" {
+		rows, err := s.readQuery(ctx, `SELECT 1 FROM remote_messages_replica WHERE thread_id = ? AND id = ?`, threadID, p.BeforeID)
+		if err != nil || len(rows.Values) == 0 {
+			return err // nothing here that this page goes with
+		}
+	}
+
+	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+8)
 
 	// Upsert metadata row (preserving existing thread_json/title if already recorded).
 	if p.BeforeID == "" {
@@ -202,6 +233,7 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 					remote_has_more = CASE
 						WHEN remote_threads_replica.history_synced_at = 0 THEN excluded.remote_has_more
 						WHEN excluded.remote_has_more = 0 THEN 0
+						WHEN ? THEN 1
 						ELSE remote_threads_replica.remote_has_more
 					END,
 					high_seq = CASE WHEN excluded.high_seq > 0 THEN excluded.high_seq ELSE remote_threads_replica.high_seq END,
@@ -210,7 +242,7 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 					queue_json = excluded.queue_json,
 					reply_actions_json = excluded.reply_actions_json,
 					updated_at = MAX(remote_threads_replica.updated_at, excluded.updated_at)`,
-			Args: []any{threadID, hostID, boolToInt(res.HasMore), res.HighSeq, now, string(reqsJSON), string(queueJSON), string(actionsJSON), now},
+			Args: []any{threadID, hostID, boolToInt(res.HasMore), res.HighSeq, now, string(reqsJSON), string(queueJSON), string(actionsJSON), now, afterGap},
 		})
 	} else {
 		// Older-page load: NEVER advance the latest-page high_seq or history_synced_at,
@@ -236,11 +268,13 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
 		// Partial latest-page refresh: keep older cached messages strictly before
 		// the oldest message in this page, and replace the window from oldestIncoming onward
-		// so edits/deletions within the latest page stay exact.
+		// so edits/deletions within the latest page stay exact. A message of exactly
+		// the same time may come before the page, so it stays, except after a gap,
+		// where it would show on the wrong side.
 		oldest := oldestMessageTime(res.Messages)
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ? AND created_at >= ?`,
-			Args: []any{threadID, timeToInt64(oldest)},
+			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ? AND (created_at > ? OR ? AND created_at = ?)`,
+			Args: []any{threadID, timeToInt64(oldest), afterGap, timeToInt64(oldest)},
 		})
 	}
 
@@ -248,7 +282,7 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		if strings.TrimSpace(m.ID) == "" {
 			continue
 		}
-		payload, merr := json.Marshal(m)
+		payload, merr := json.Marshal(replicaMessage{Message: m, AfterGap: afterGap && m.ID == first.ID})
 		if merr != nil {
 			return fmt.Errorf("marshal replica message %s: %w", m.ID, merr)
 		}
@@ -269,6 +303,21 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 					payload_json = excluded.payload_json
 				WHERE ? = '' OR excluded.updated_at >= remote_messages_replica.updated_at`,
 			Args: []any{threadID, m.ID, hostID, string(m.Role), m.Text, createdAt, updatedAt, string(payload), p.BeforeID},
+		})
+	}
+
+	// An older page also fills the gap before the message that it was asked from.
+	// Newer text of its messages stays, so the marks change on their own.
+	if p.BeforeID != "" {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `UPDATE remote_messages_replica SET payload_json = json_remove(payload_json, '$.afterGap')
+				WHERE thread_id = ? AND ` + replicaGap + ` AND (id = ? OR created_at > ?
+					AND created_at < (SELECT created_at FROM remote_messages_replica WHERE thread_id = ? AND id = ?))`,
+			Args: []any{threadID, p.BeforeID, timeToInt64(first.CreatedAt), threadID, p.BeforeID},
+		}, sqlite.Statement{
+			SQL: `UPDATE remote_threads_replica SET remote_has_more = 1
+				WHERE thread_id = ? AND EXISTS (SELECT 1 FROM remote_messages_replica WHERE thread_id = ? AND ` + replicaGap + `)`,
+			Args: []any{threadID, threadID},
 		})
 	}
 
@@ -357,6 +406,8 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 			hasMore := false
 			if moreRows, merr := reader.Query(ctx, `SELECT 1 FROM remote_messages_replica WHERE thread_id = ? LIMIT 1 OFFSET ?`, threadID, limit); merr == nil && len(moreRows.Values) > 0 {
 				hasMore = true
+			} else if gapRows, gerr := reader.Query(ctx, `SELECT 1 FROM remote_messages_replica WHERE thread_id = ? AND `+replicaGap+` LIMIT 1`, threadID); gerr == nil && len(gapRows.Values) > 0 {
+				hasMore = true
 			}
 			res = protocol.MessageListResult{
 				HasMore:   hasMore,
@@ -405,12 +456,17 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 			rawMsgs = rawMsgs[:limit]
 		}
 		messages := make([]protocol.Message, 0, len(rawMsgs))
-		for i := len(rawMsgs) - 1; i >= 0; i-- {
-			var m protocol.Message
-			if jerr := json.Unmarshal([]byte(asString(rawMsgs[i][0])), &m); jerr == nil {
-				messages = append(messages, m)
+		for _, row := range rawMsgs {
+			var m replicaMessage
+			if jerr := json.Unmarshal([]byte(asString(row[0])), &m); jerr == nil {
+				messages = append(messages, m.Message)
+			}
+			if m.AfterGap {
+				hasMore = true // but not right before this one
+				break
 			}
 		}
+		slices.Reverse(messages)
 
 		itemRows, err := reader.Query(ctx, `SELECT payload_json FROM remote_turn_items_replica
 			WHERE thread_id = ? ORDER BY created_at ASC, id ASC`, threadID)
@@ -508,6 +564,9 @@ type RemoteThreadHistorySyncState struct {
 	RemoteHasMore bool
 	MessageCount  int
 	OldestMsgID   string
+	// GapMsgID is the newest message whose earlier ones are missing while the copy
+	// has some from before them.
+	GapMsgID string
 }
 
 // GetRemoteThreadHistorySyncState returns sync state and oldest replicated message
@@ -536,6 +595,14 @@ func (s *Store) GetRemoteThreadHistorySyncState(ctx context.Context, threadID st
 		if oerr == nil && len(oldRows.Values) > 0 {
 			st.OldestMsgID = strings.TrimSpace(asString(oldRows.Values[0][0]))
 		}
+		if st.RemoteHasMore {
+			gapRows, gerr := reader.Query(ctx, `SELECT id FROM remote_messages_replica WHERE thread_id = ? AND `+replicaGap+` ORDER BY created_at DESC, id DESC LIMIT 1`, threadID)
+			if gerr == nil && len(gapRows.Values) > 0 {
+				if id := strings.TrimSpace(asString(gapRows.Values[0][0])); id != st.OldestMsgID {
+					st.GapMsgID = id
+				}
+			}
+		}
 		return nil
 	})
 	return st
@@ -549,7 +616,10 @@ func (s *Store) ListRemoteThreadHistoryCacheStatus(ctx context.Context, hostID s
 		return nil, nil
 	}
 	rows, err := s.readQuery(ctx, `SELECT rt.thread_id, rt.history_synced_at, rt.remote_has_more,
-			(SELECT COUNT(*) FROM remote_messages_replica rm WHERE rm.thread_id = rt.thread_id)
+			(SELECT COUNT(*) FROM remote_messages_replica rm WHERE rm.thread_id = rt.thread_id),
+			CASE WHEN rt.remote_has_more THEN (SELECT rm.id FROM remote_messages_replica rm WHERE rm.thread_id = rt.thread_id AND `+replicaGap+`
+				AND EXISTS (SELECT 1 FROM remote_messages_replica o WHERE o.thread_id = rm.thread_id AND (o.created_at, o.id) < (rm.created_at, rm.id))
+				ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1) END
 		FROM remote_threads_replica rt
 		WHERE rt.host_id = ? AND rt.history_synced_at > 0`, hostID)
 	if err != nil {
@@ -557,7 +627,7 @@ func (s *Store) ListRemoteThreadHistoryCacheStatus(ctx context.Context, hostID s
 	}
 	out := make(map[string]RemoteThreadHistorySyncState, len(rows.Values))
 	for _, r := range rows.Values {
-		if len(r) < 4 {
+		if len(r) < 5 {
 			continue
 		}
 		tid := strings.TrimSpace(asString(r[0]))
@@ -568,6 +638,7 @@ func (s *Store) ListRemoteThreadHistoryCacheStatus(ctx context.Context, hostID s
 			SyncedAt:      int64ToTime(asInt64(r[1])),
 			RemoteHasMore: asBool(r[2]),
 			MessageCount:  asInt(r[3]),
+			GapMsgID:      asString(r[4]),
 		}
 	}
 	return out, nil

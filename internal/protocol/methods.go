@@ -1060,6 +1060,10 @@ type TagThreadParams struct {
 
 type CaptainListResult struct {
 	Captains []Thread `json:"captains"`
+	// Unrecorded are the IDs of those on the hub's sandboxes that it has no record
+	// of. They can't have crew on other machines until the user makes them Captains.
+	// It is nil from a hub that is too old to put threads on record.
+	Unrecorded []string `json:"unrecorded"`
 }
 
 type CaptainCreateParams struct {
@@ -1088,7 +1092,10 @@ type CaptainUpdateParams struct {
 }
 
 type CaptainPromoteThreadParams struct {
-	ThreadID string      `json:"threadId"`
+	ThreadID string `json:"threadId"`
+	// HostID is the machine that the user saw the thread on. The hub refuses if
+	// it is on another one.
+	HostID string      `json:"hostId,omitempty"`
 	Meta     CaptainMeta `json:"meta"`
 }
 

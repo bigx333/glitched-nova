@@ -35,7 +35,10 @@ const (
 	captainMakeLimit = 10 * time.Minute
 )
 
-const notOnRecord = "The Nova hub has no record of this thread as a Captain, so it can't have crew on other machines. The user can create a new Captain in the Nova app, which can. If this VM ran an older version of Nova when the Captain was made, update the VM first."
+const notOnRecord = "The Nova hub has no record of this thread as a Captain, so it can't have crew on other machines. To put it on record, the user can right-click it in the sidebar of the Nova app and choose Make Captain."
+
+// notOnRecordAnswer is what askForCaptain knows that by, also in an older novad.
+const notOnRecordAnswer = "The Nova hub has no record of this thread as a Captain, so it can't have crew on other machines. The user can create a new Captain in the Nova app, which can. If this VM ran an older version of Nova when the Captain was made, update the VM first."
 
 // errNotOnRecord answers a thread that only its own machine calls a Captain.
 var errNotOnRecord = refuse(protocol.ErrCodeForbidden, notOnRecord)
@@ -135,7 +138,7 @@ func (s *Server) askForCaptain(ctx context.Context, p protocol.CaptainCreatePara
 	res, err := s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: most, Captain: &store.CaptainCard{Thread: own}})
 	var rpcErr *protocol.RPCError
 	switch {
-	case errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && (rpcErr.Message == notOnRecord || rpcErr.Code == protocol.ErrCodeUnsupported)):
+	case errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && (rpcErr.Message == notOnRecordAnswer || rpcErr.Code == protocol.ErrCodeUnsupported)):
 		return "", unknown, nil
 	case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable:
 		return "", "", protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub can't be reached, so no Captain can be created. Try again when it is back.", true)
@@ -363,6 +366,9 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	if errors.Is(err, errNotOnRecord) && call.Method == protocol.MethodCaptainCrewList {
 		return protocol.ThreadListResult{}, nil // Its older crew are on its own machine.
 	}
+	if errors.Is(err, errNotOnRecord) && call.Method == protocol.MethodCaptainCreate {
+		return nil, refuse(protocol.ErrCodeForbidden, notOnRecordAnswer)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +407,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			return nil, err
 		}
 		if call.ThreadID != captainID {
-			return nil, errNotOnRecord // The hub keeps no mode of crew.
+			return nil, refuse(protocol.ErrCodeForbidden, notOnRecordAnswer) // The hub keeps no mode of crew.
 		}
 		if err := s.noCrewOn(ctx, hostID, ""); err != nil {
 			return nil, err
@@ -562,9 +568,9 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 }
 
 // The hub starts crew only for Captains on its record. They get there when the
-// user creates one through the hub, moves one of the hub's own or on record, or when
-// a Captain on the record makes one. What a machine claims puts none there, nor
-// does promoting a thread: only machines say which one has it.
+// user creates one through the hub, moves one of the hub's own or on record, or
+// makes a thread one, and when a Captain on the record makes one. What a machine
+// claims puts none there.
 
 // expectCaptain records a Captain before its machine makes it, so that it isn't
 // lost with that machine's answer. It returns the ID and mode for it.

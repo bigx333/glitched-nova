@@ -190,6 +190,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Folders = nil
 	s.Tags = nil
 	s.Captains = nil
+	s.UnrecordedCaptains = nil
 	s.CaptainRosters = nil
 	s.rosterApplied = nil
 	s.rosterListed = nil
