@@ -1824,7 +1824,7 @@ func TestHiddenLeasedFloatGoesAsLeaseEnds(t *testing.T) {
 	tt, _ := r.chatRig(t)
 	findFloat(t, tt)
 	r.advance(150 * time.Millisecond) // The lease ends now, however long the above took.
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for {
 		tt.Frame()
 		if _, ok := tt.Find("Floating browser"); !ok {
