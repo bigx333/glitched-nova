@@ -939,13 +939,16 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 		tt.Type(text)
 		click(button)
 	}
+	// sent waits for the answers up to message n, each of which shows a toast.
+	answers := 0
 	sent := func(n int) []protocol.MessageSendParams {
 		t.Helper()
 		waitUntil(t, tt, "the sends", func() bool {
 			bk.mu.Lock()
 			defer bk.mu.Unlock()
-			return len(bk.sentMessages) == n && len(st.Toasts) == n
+			return len(bk.sentMessages) == n && len(st.Toasts) == n-answers
 		})
+		st.Toasts, answers = nil, n
 		return bk.sentMessages
 	}
 	comment("First.", "Send")
@@ -965,12 +968,41 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 		t.Errorf("a new comment went out as %+v, the cleared one as %+v", last, first)
 	}
 
-	// The user changes hubs while the first of two messages is out.
+	// Another click while a message is out doesn't send beside it.
+	hold := func(err error) chan struct{} {
+		release := make(chan struct{})
+		bk.mu.Lock()
+		defer bk.mu.Unlock()
+		bk.sendErr, bk.onSend = err, func() { <-release }
+		return release
+	}
 	comment("Third.", "Queue")
-	switched := make(chan struct{})
+	answered := hold(nil)
+	click("Send Review (2)")
+	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
+	comment("Fourth.", "Queue")
+	click("Send Review (2)")
+	time.Sleep(100 * time.Millisecond) // for a send that must not come
+	tt.Frame()
 	bk.mu.Lock()
-	bk.onSend = func() { <-switched }
+	out := len(bk.sentMessages)
 	bk.mu.Unlock()
+	if out != 5 || !tt.HasText("Send Review (2)") {
+		t.Errorf("%d messages were sent before the first was answered; texts=%q", out-4, tt.Texts())
+	}
+	close(answered)
+	if last := sent(6); !strings.Contains(last[4].Text, "First.") || !strings.Contains(last[5].Text, "Third.") || !strings.Contains(last[5].Text, "Fourth.") {
+		t.Errorf("sent %+v", last[4:])
+	}
+
+	// The user changes hubs while the first of two messages is out.
+	bk.mu.Lock()
+	bk.sendErr, bk.onSend = context.DeadlineExceeded, nil
+	bk.mu.Unlock()
+	comment("Fifth.", "Send")
+	sent(7)
+	comment("Sixth.", "Queue")
+	switched := hold(context.DeadlineExceeded)
 	click("Send Review (2)")
 	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
 	st.ResetForHubSwitch()
@@ -978,8 +1010,8 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 	waitUntil(t, tt, "the first message back", func() bool { return tt.HasText("Send Review (2)") })
 	bk.mu.Lock()
 	defer bk.mu.Unlock()
-	if len(bk.sentMessages) != 5 {
-		t.Errorf("sent %+v after the hub changed", bk.sentMessages[5:])
+	if len(bk.sentMessages) != 8 {
+		t.Errorf("sent %+v after the hub changed", bk.sentMessages[8:])
 	}
 }
 

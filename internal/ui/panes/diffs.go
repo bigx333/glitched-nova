@@ -223,6 +223,11 @@ type diffsPaneState struct {
 	bodyWidth      *ui.Signal[float32]
 	commentInput   ui.Element
 	queuedComments []diffCommentItem
+	// outbox has the messages of a review still to send, and sending the hub
+	// epoch of the run that sends them, or nil. Its end never comes when the
+	// user changes hubs.
+	outbox  [][]diffCommentItem
+	sending *uint64
 	postedComments []diffCommentItem
 	commentsRev    *ui.Signal[uint64]
 	nextCommentSeq int
@@ -1262,18 +1267,24 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					if len(ds.queuedComments) == 0 {
 						return
 					}
-					messages := reviewMessages(ds.queuedComments)
 					// One after another, so they arrive in this order. Each stays
 					// queued until its turn, in case that never comes.
+					ds.outbox = reviewMessages(ds.queuedComments)
+					epoch := st.HubEpoch()
+					if ds.sending != nil && *ds.sending == epoch {
+						return // The run that sends them goes on with these.
+					}
+					ds.sending = &epoch
 					var next func()
 					next = func() {
 						var sent []diffCommentItem
 						for len(sent) == 0 {
-							if len(messages) == 0 {
+							if len(ds.outbox) == 0 {
+								ds.sending = nil
 								return
 							}
-							sent = ds.takeQueued(messages[0])
-							messages = messages[1:]
+							sent = ds.takeQueued(ds.outbox[0])
+							ds.outbox = ds.outbox[1:]
 						}
 						ds.sendReview(m, st, threadID, formatBatchReviewComments(sent), sent, func() {
 							toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))

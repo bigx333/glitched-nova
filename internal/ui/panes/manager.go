@@ -713,6 +713,9 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 		}()
 	} else {
 		st.PushToast(state.ToastInfo, "Review comment queued", comment)
+		if done != nil {
+			done()
+		}
 	}
 }
 
