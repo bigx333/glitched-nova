@@ -808,11 +808,20 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 
 	// 9. Workspace FS + Search + SubscribeFS watch roundtrip.
 	wsDir := t.TempDir()
+	fsCtx, fsCancel := context.WithTimeout(ctx, time.Minute) // only a hang guard
+	defer fsCancel()
 	fsStream, err := cli.SubscribeFS(ctx, protocol.SubscribeFSParams{RootPath: wsDir})
 	if err != nil {
 		t.Fatalf("SubscribeFS: %v", err)
 	}
 	defer fsStream.Cancel()
+	// The server doesn't hold back the write for the watch, so wait for it.
+	for srv.WatchedRootCountForTest() == 0 {
+		if err := fsCtx.Err(); err != nil {
+			t.Fatalf("the watch never started: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	if _, err := cli.FSWrite(ctx, protocol.FSWriteParams{
 		RootPath: wsDir,
@@ -823,9 +832,6 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 	}
 
 	var fsEv protocol.RealtimeEvent
-	// Only a hang guard: the write is after the watch, so its event always comes.
-	fsCtx, fsCancel := context.WithTimeout(ctx, time.Minute)
-	defer fsCancel()
 	if ok, err := fsStream.NextContext(fsCtx, &fsEv); err != nil || !ok || fsEv.Delta == nil || fsEv.Delta.Kind != protocol.DeltaFSChange {
 		t.Fatalf("expected DeltaFSChange from SubscribeFS, got ok=%v ev=%+v err=%v", ok, fsEv, err)
 	}
