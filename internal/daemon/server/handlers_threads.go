@@ -2343,6 +2343,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 		}
 		if hostID != "" {
+			fresh := p.SinceSeq == 0
 			p.SinceSeq = s.sinceForWaiting(ctx, p)
 			if p.CacheOnly {
 				cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p)
@@ -2358,9 +2359,15 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			remoteParams.CacheOnly = false
 			var remote protocol.MessageListResult
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
-				if shouldFallbackToRemoteHistoryCache(err) || s.hasWaiting(ctx, p.ThreadID) {
-					if cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p); cerr == nil && ok {
+				waits := s.hasWaiting(ctx, p.ThreadID)
+				if shouldFallbackToRemoteHistoryCache(err) || waits {
+					cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p)
+					if cerr == nil && ok {
 						return cached, nil
+					}
+					if cerr == nil && waits && fresh {
+						// Neither the hub nor the app has the chat, only what waits for it.
+						return protocol.MessageListResult{Messages: []protocol.Message{}, Cached: true}, nil
 					}
 				}
 				return nil, err

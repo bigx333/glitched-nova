@@ -350,6 +350,13 @@ func testOutOfReach(t *testing.T, providerID protocol.SandboxProviderID) {
 			t.Fatalf("waiting: %+v", q)
 		}
 	}
+	// Nor does it take a copy of the chat to see the message.
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.thread); err != nil {
+		t.Fatal(err)
+	}
+	if q := h.list().Queue; len(q) != 1 {
+		t.Fatalf("waiting in a chat without a copy: %+v", q)
+	}
 }
 
 // Messages sent at the same time, without waiting for an answer, keep their order.
