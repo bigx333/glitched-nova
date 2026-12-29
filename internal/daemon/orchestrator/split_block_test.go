@@ -87,7 +87,7 @@ func (b *blockThread) shown() []string {
 		rows = append(rows, row{m.CreatedAt, text})
 	}
 	for _, it := range items {
-		if it.Kind == protocol.TurnItemNotification {
+		if it.Kind == protocol.TurnItemKindNotification {
 			rows = append(rows, row{it.CreatedAt, "(card)"})
 		}
 	}
