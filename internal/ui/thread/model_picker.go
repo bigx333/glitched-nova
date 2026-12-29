@@ -315,13 +315,13 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 
 	persistSelection := func(provID, modID string) {
 		cs.UserPickedModel = true
-		p := protocol.ThreadUpdateParams{ProviderID: &provID, ModelID: &modID}
-		s := ui.Untrack(snapFn)
-		if speed := cs.Speed.Peek(); speed != protocol.ModelSpeedStandard && !slices.Contains(supportedSpeedsForModel(s.groups, provID, modID), speed) {
-			cleared := protocol.ModelSpeedStandard
-			p.Speed = &cleared
+		speed := cs.Speed.Peek()
+		if !slices.Contains(supportedSpeedsForModel(ui.Untrack(snapFn).groups, provID, modID), speed) {
+			speed = protocol.ModelSpeedStandard
 		}
-		cs.changeSettings(st, threadID, p)
+		// The speed always goes along: an earlier model that would have
+		// cleared it can still be refused.
+		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{ProviderID: &provID, ModelID: &modID, Speed: &speed})
 	}
 
 	persistEffort := func(eff protocol.ReasoningEffort) {

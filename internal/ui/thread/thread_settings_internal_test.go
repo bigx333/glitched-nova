@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -115,12 +116,17 @@ func desktopSettings() []desktopSetting {
 				if !ok {
 					t.Fatal("no effort slider")
 				}
-				stop := float32(1)
-				if second {
-					stop = 3
+				if !track.Focused {
+					// A click where the thumb is only takes the focus.
+					at := float32(slices.Index(defaultEffortIDs, cs.Effort.Peek())) / 3
+					b := track.Bounds
+					tt.ClickAt(ui.Point{X: b.X + effortStopInset + (b.W-2*effortStopInset)*at, Y: b.Y + b.H/2})
 				}
-				b := track.Bounds
-				tt.ClickAt(ui.Point{X: b.X + effortStopInset + (b.W-2*effortStopInset)*stop/3, Y: b.Y + b.H/2})
+				key := ui.KeyRight
+				if second {
+					key = ui.KeyEnd
+				}
+				tt.Key(0, key)
 				tt.Frame()
 			},
 			func(th protocol.Thread) string { return string(th.Effort) },
