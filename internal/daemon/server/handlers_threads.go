@@ -1352,7 +1352,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			var remote protocol.Thread
 			if p.Kind == protocol.ThreadKindCaptain {
-				s.askCaptainMode(ctx, targetHost, p.PermissionMode)
+				s.askCaptainMode(targetHost, p.PermissionMode)
 			}
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote); err != nil {
 				return nil, err
@@ -2887,6 +2887,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return s.threadAnywhere(ctx, firstID)
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		if !isAgent && isUnsetMode(p.PermissionMode) {
+			p.PermissionMode = protocol.PermissionFullAccess
+		}
 		if isAgent {
 			ceiling := lowerPermissionMode(protocol.PermissionSupervised, s.agentCeiling(ctx))
 			if strings.TrimSpace(string(p.PermissionMode)) == "" {
@@ -2926,7 +2929,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			rp := p
 			rp.HostID = ""
 			var remote protocol.Thread
-			s.askCaptainMode(ctx, targetHost, p.PermissionMode)
+			s.askCaptainMode(targetHost, p.PermissionMode)
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote); err != nil {
 				return nil, err
 			}

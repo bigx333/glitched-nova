@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -342,20 +341,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if call.Project == nil {
 			p.ProjectID = ""
 		}
-		note := ""
-		known, _ := s.store.RemoteCaptain(ctx, captainID)
-		if _, err := enforceServerPermissionCeiling(captain.PermissionMode, cmp.Or(p.PermissionMode, call.Mode)); err != nil && known.HostID != "" && isUnsetMode(known.PermissionMode) {
-			note = fmt.Sprintf("Nobody has chosen on the hub what this Captain may do, so its crew start with at most %s (%s). The user can give a crew thread more with the access picker in its chat. Crew of a new Captain made in the app get full access.", accessName(captain.PermissionMode), captain.PermissionMode)
-			if !isUnsetMode(p.PermissionMode) {
-				return nil, forbidden("%s", note)
-			}
-		}
-		res, err := s.startCrew(ctx, p, captain, ceiling, call.Project)
-		if started, ok := res.(protocol.CrewStartResult); ok {
-			started.Note = note
-			res = started
-		}
-		return res, err
+		return s.startCrew(ctx, p, captain, ceiling, call.Project)
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, err
@@ -432,17 +418,6 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	return nil, forbidden("%s isn't available to sandboxes", call.Method)
 }
 
-// accessName is what the app calls a permission mode.
-func accessName(mode protocol.PermissionMode) string {
-	switch mode {
-	case protocol.PermissionAutoEdit:
-		return "\"Approve for me\""
-	case protocol.PermissionPlan:
-		return "plan mode"
-	}
-	return "\"Ask for approval\""
-}
-
 func (s *Server) wakeCrewOf(ctx context.Context, threadID string, mayReach func(string) error) (func(), error) {
 	if err := mayReach(threadID); err != nil {
 		return nil, err
@@ -473,18 +448,19 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 }
 
 // unchosenMode is what a Captain on a sandbox has while nobody has chosen that
-// through the hub: "Approve for me". It is less if a Captain was asked for there
-// with less, as this may be that one, before its machine has answered.
+// through the hub: full access, as Captains run on machines of their own. It is
+// less if a Captain was asked for there with less, as this may be that one,
+// before its machine has answered.
 func (s *Server) unchosenMode(hostID string) protocol.PermissionMode {
 	s.remoteIndexMu.RLock()
 	defer s.remoteIndexMu.RUnlock()
-	return lowerPermissionMode(protocol.PermissionAutoEdit, cmp.Or(s.askedCaptainModes[hostID], protocol.PermissionAutoEdit))
+	return cmp.Or(s.askedCaptainModes[hostID], protocol.PermissionFullAccess)
 }
 
 // askCaptainMode notes that a Captain with mode is about to be made on hostID.
-func (s *Server) askCaptainMode(ctx context.Context, hostID string, mode protocol.PermissionMode) {
+func (s *Server) askCaptainMode(hostID string, mode protocol.PermissionMode) {
 	if isUnsetMode(mode) {
-		mode = s.defaultPermissionMode(ctx)
+		return
 	}
 	s.remoteIndexMu.Lock()
 	defer s.remoteIndexMu.Unlock()
@@ -492,12 +468,8 @@ func (s *Server) askCaptainMode(ctx context.Context, hostID string, mode protoco
 }
 
 // keepCaptainMode stores the mode that was chosen through the hub for a thread on
-// another machine, if that is a Captain on a sandbox. None is a choice too: the
-// hub's default.
+// another machine, if that is a Captain on a sandbox.
 func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID string, mode protocol.PermissionMode) error {
-	if isUnsetMode(mode) {
-		mode = s.defaultPermissionMode(ctx)
-	}
 	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain && s.managesSandbox(ctx, hostID) {
 		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode, CaptainCard: store.CaptainCard{Thread: th}}); err != nil {
 			return err
