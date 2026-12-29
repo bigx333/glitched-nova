@@ -152,6 +152,22 @@ func TestRemoteVisualsLoadThroughHub(t *testing.T) {
 	}
 	checkAll("just published", cli)
 
+	// The same picture captured as an artifact finds its host by the thread in
+	// its address.
+	saved, err := newConnectedClient(t, peer, peer.Tokens().Agent, protocol.ScopeAgent).ArtifactSave(ctx, protocol.ArtifactSaveParams{
+		ThreadID: th.ID, FileName: "picture.png", ContentBase64: base64.StdEncoding.EncodeToString(picture),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkArtifact := func(when string, hub *server.Server) {
+		t.Helper()
+		if resp, got := getVisual(t, hub, saved.Artifact.APIURL); resp.StatusCode != http.StatusOK || !bytes.Equal(got, picture) {
+			t.Fatalf("%s: artifact = HTTP %d, %d bytes", when, resp.StatusCode, len(got))
+		}
+	}
+	checkArtifact("just published", hub)
+
 	// The answer has the headers of a local visual, and nothing about the peer.
 	for _, a := range []protocol.VisualArtifact{pages, images} {
 		path := fmt.Sprintf("/api/visuals/%s?v=%d", a.ID, a.Version)
@@ -231,6 +247,7 @@ func TestRemoteVisualsLoadThroughHub(t *testing.T) {
 	}
 	hub, cli = visualHub(t, ctx, dir, nil)
 	checkAll("restarted", cli)
+	checkArtifact("restarted", hub)
 
 	// Without the machine the app is told which one, and it works again later.
 	front.CloseClientConnections()
