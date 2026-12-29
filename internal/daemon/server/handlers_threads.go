@@ -2365,7 +2365,10 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			for _, r := range remote.Requests {
 				s.rememberRemoteRequest(r.ID, hostID)
 			}
-			if !remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0 {
+			if short := p.BeforeID == "" && p.Limit > 0 && p.Limit < remoteHistoryCacheDefaultLimit; short && remote.HasMore {
+				// It would leave a gap in the copy more often than a whole page.
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+			} else if !remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0 {
 				_ = s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, remoteParams, remote)
 			} else {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)

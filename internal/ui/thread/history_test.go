@@ -302,3 +302,79 @@ func TestEarlierMessagesThatComeTooLate(t *testing.T) {
 		t.Error("nothing says that there are earlier messages")
 	}
 }
+
+// sleepingBackend is a chat whose machine sleeps. The hub's copy has its first
+// messages and the latest page, and knows that some are missing in between.
+type sleepingBackend struct {
+	pagedBackend
+	copied int // how many of the first messages the copy has
+	latest protocol.MessageListResult
+}
+
+func (b *sleepingBackend) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	return protocol.MessageListResult{}, false
+}
+
+func (b *sleepingBackend) FetchHubCachedMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	switch p.BeforeID {
+	case "":
+		b.latest, _ = b.pagedBackend.ListMessages(context.Background(), p)
+		res := b.latest
+		res.Cached = true
+		return res, nil
+	case b.latest.Messages[0].ID:
+		return protocol.MessageListResult{Messages: b.msgs[:b.copied], Cached: true}, nil
+	}
+	return protocol.MessageListResult{Cached: true}, nil
+}
+
+// The machine has nothing newer than the copy, so its latest page is the one
+// that the app has.
+func (b *sleepingBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	res, err := b.pagedBackend.ListMessages(ctx, p)
+	res.Unchanged = p.BeforeID == ""
+	return res, err
+}
+
+func TestMessagesMissingWhileTheMachineSleptLoadOnceItWakes(t *testing.T) {
+	b := &sleepingBackend{copied: 3}
+	b.msgs = tocTestMessages("t", time.Now().Add(-time.Hour), 0, 15)
+	h := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
+	st := state.NewAppState(b)
+	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
+	st.UpsertHost(h)
+	st.UpsertThread(protocol.Thread{ID: "t", HostID: h.ID, Status: protocol.ThreadStatusIdle})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "t"})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		thread.ChatView(st, "t")
+	}, 500, 3000)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	const more = "Load earlier messages into the conversation"
+	if err := tt.Click(more); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if n := len(st.ActiveMessages["t"]); n != 7 {
+		t.Fatalf("%d messages while the machine sleeps, want the 7 of the copy", n)
+	}
+
+	awake := h
+	awake.Status, awake.Sandbox = protocol.HostStatusOnline, &protocol.HostSandboxMeta{ProviderID: h.Sandbox.ProviderID, SandboxID: "box", SandboxState: "running"}
+	st.UpsertHost(awake)
+	tt.Frame()
+	tt.Frame()
+	for range 3 {
+		if err := tt.Click(more); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if got := st.ActiveMessages["t"]; !slices.EqualFunc(got, b.msgs, func(a, b protocol.Message) bool { return a.ID == b.ID }) {
+		t.Errorf("%d messages once it is awake, want all %d in order", len(got), len(b.msgs))
+	}
+}
