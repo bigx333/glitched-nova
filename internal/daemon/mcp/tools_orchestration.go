@@ -87,7 +87,7 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Captain Management ---
 	s.registerTool(
 		"captain_create",
-		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads.",
+		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads. New Captains only run in a cloud or Docker sandbox that Nova made: pass host_id, or a project_id of a project on one.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
 			"title":        strSchema("Alias for name."),
@@ -98,7 +98,9 @@ func (s *Server) registerOrchestrationTools() {
 			"color":        strSchema("Optional accent color hex."),
 			"system_note":  strSchema("Optional Captain system note / persona instructions."),
 			"systemNote":   strSchema("Alias for system_note."),
-			"project_id":   strSchema("Project ID (required when not running inside a project). Defaults to the current project."),
+			"host_id":      strSchema("Host ID or name of the sandbox to run on. Defaults to where the project is, which must then be a sandbox."),
+			"hostId":       strSchema("Alias for host_id."),
+			"project_id":   strSchema("ID of a project on that sandbox (required when not running inside a project). Defaults to the current project."),
 			"projectId":    strSchema("Alias for project_id."),
 			"provider_id":  strSchema("Optional provider ID (e.g. 'claude', 'codex')."),
 			"providerId":   strSchema("Alias for provider_id."),
@@ -944,6 +946,8 @@ func (s *Server) handleCaptainCreate(ctx context.Context, raw json.RawMessage) (
 		Color       string `json:"color"`
 		NoteSnake   string `json:"system_note"`
 		NoteCamel   string `json:"systemNote"`
+		HostSnake   string `json:"host_id"`
+		HostCamel   string `json:"hostId"`
 		ProjSnake   string `json:"project_id"`
 		ProjCamel   string `json:"projectId"`
 		ProvSnake   string `json:"provider_id"`
@@ -965,8 +969,20 @@ func (s *Server) handleCaptainCreate(ctx context.Context, raw json.RawMessage) (
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
+	hostID := firstNonEmptyStr(args.HostSnake, args.HostCamel)
+	if hostID != "" {
+		if _, isNew := protocol.ParseCloudProviderHostID(hostID); isNew {
+			return nil, errInvalidArgs("host_id must be an existing sandbox. Make one with sandbox_create first.")
+		}
+		host, err := s.resolveTargetHost(ctx, hostID)
+		if err != nil {
+			return nil, err
+		}
+		hostID = host.ID
+	}
 	return s.client.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:      title,
+		HostID:     hostID,
 		ProjectID:  projectID,
 		ProviderID: firstNonEmptyStr(args.ProvSnake, args.ProvCamel),
 		ModelID:    firstNonEmptyStr(args.ModelSnake, args.ModelCamel),

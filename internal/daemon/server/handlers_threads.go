@@ -1323,6 +1323,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if targetHost == "" && strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.CaptainID) != "" {
 			targetHost = s.resolveThreadHost(ctx, p.CaptainID)
 		}
+		if p.Kind == protocol.ThreadKindCaptain {
+			if err := s.mayStartCaptain(ctx, targetHost, ""); err != nil {
+				return nil, err
+			}
+		}
 		if targetHost != "" {
 			if isAgent && strings.TrimSpace(p.WorktreePath) != "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
@@ -2151,13 +2156,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if s.hosts == nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
-		if s.isRemoteHost(p.TargetHostID) {
-			if s.isRemoteCaptainCached(p.ThreadID) {
-				err = s.noCrewOn(ctx, p.TargetHostID, "")
-			} else if th, terr := s.store.GetThread(ctx, p.ThreadID); terr == nil && th.Kind == protocol.ThreadKindCaptain {
-				err = s.noCrewOn(ctx, p.TargetHostID, "")
-			}
-			if err != nil {
+		if th, err := s.threadAnywhere(ctx, p.ThreadID); err != nil {
+			return nil, err
+		} else if th.Kind == protocol.ThreadKindCaptain {
+			if err := s.mayStartCaptain(ctx, strings.TrimSpace(p.TargetHostID), ""); err != nil {
 				return nil, err
 			}
 		}
@@ -2894,10 +2896,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
+		if err := s.mayStartCaptain(ctx, targetHost, ""); err != nil {
+			return nil, err
+		}
 		if targetHost != "" {
-			if err := s.noCrewOn(ctx, targetHost, ""); err != nil {
-				return nil, err
-			}
 			if isAgent && p.WorktreePath != "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 			}
@@ -3089,8 +3091,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.noCrewOn(ctx, hostID, p.ThreadID); err != nil {
-				return nil, err
+			if !s.isRemoteCaptainCached(p.ThreadID) {
+				if err := s.mayStartCaptain(ctx, hostID, p.ThreadID); err != nil {
+					return nil, err
+				}
 			}
 			if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil {
 				if err := s.leaveCrewElsewhere(ctx, link); err != nil {
@@ -3108,8 +3112,14 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
-		if existing, gerr := s.store.GetThread(ctx, p.ThreadID); gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
+		existing, gerr := s.store.GetThread(ctx, p.ThreadID)
+		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)
+		}
+		if existing.Kind != protocol.ThreadKindCaptain {
+			if err := s.mayStartCaptain(ctx, "", p.ThreadID); err != nil {
+				return nil, err
+			}
 		}
 		c, err := s.store.PromoteThreadToCaptain(ctx, p)
 		if err != nil {
