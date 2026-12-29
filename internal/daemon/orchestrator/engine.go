@@ -183,6 +183,7 @@ type Engine struct {
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
 	stoppedRuns  map[string]string // The run of each thread that was last stopped.
+	turnEpochs   map[string]uint64 // The stop count of each thread as its last turn began.
 
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
@@ -996,6 +997,28 @@ func (e *Engine) threadStopEpoch(threadID string) uint64 {
 	e.stopEpochsMu.Lock()
 	defer e.stopEpochsMu.Unlock()
 	return e.stopEpochs[threadID]
+}
+
+// noteTurnBegins returns the thread's stop count and remembers that a turn
+// began with it.
+func (e *Engine) noteTurnBegins(threadID string) uint64 {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	if e.turnEpochs == nil {
+		e.turnEpochs = make(map[string]uint64)
+	}
+	e.turnEpochs[threadID] = e.stopEpochs[threadID]
+	return e.turnEpochs[threadID]
+}
+
+// stillStopped reports whether the thread was stopped after its stop count was
+// epoch, and has begun no turn since.
+func (e *Engine) stillStopped(threadID string, epoch uint64) bool {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	now := e.stopEpochs[threadID]
+	began, ok := e.turnEpochs[threadID]
+	return now != epoch && !(ok && began == now)
 }
 
 // noteStoppedRun remembers that runID was stopped, so that it neither begins on
@@ -2975,7 +2998,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
-	as.runStopEpoch = e.threadStopEpoch(thread.ID)
+	as.runStopEpoch = e.noteTurnBegins(thread.ID)
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
 	}
@@ -5267,6 +5290,19 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		// Queue the steer only behind what a held run's drain takes, so the
 		// drain cannot send it.
 		<-e.disarmSteer(as, p.SteerID)
+		if errors.Is(err, provider.ErrTurnStopped) {
+			st, ok := ctrl.AckSteer(p.SteerID)
+			if !ok {
+				return nil // The session's end has seen to it.
+			}
+			qerr := e.enqueueUnsupportedSteer(ctx, p, runID)
+			if qerr != nil { // For the session's end.
+				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
+			} else {
+				as.takeLedgerNotification(p.SteerID)
+			}
+			return qerr
+		}
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
@@ -5359,14 +5395,7 @@ func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 // since, that may be over and have left the queue behind.
 func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string, stopEpoch uint64) error {
 	defer e.threadLocks.Lock(threadID)() // Has a stop that is under way finish.
-	now := e.threadStopEpoch(threadID)
-	begun := false
-	if as := e.liveSession(threadID); as != nil {
-		as.mu.Lock()
-		begun = as.runStopEpoch == now
-		as.mu.Unlock()
-	}
-	if now != stopEpoch && !begun {
+	if e.stillStopped(threadID, stopEpoch) {
 		thread, err := e.store.GetThread(ctx, threadID)
 		if err != nil || thread.Archived || thread.ArchivedAt != nil {
 			return err

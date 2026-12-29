@@ -164,7 +164,11 @@ func TestMessageWhileAStoppedTurnEnds(t *testing.T) {
 			as.mu.Unlock()
 		}
 		run("stopped-run")
-		time.AfterFunc(50*time.Millisecond, func() { run("") })
+		stopped := as.ctrl.StopCh()
+		go func() {
+			<-stopped
+			run("")
+		}()
 		runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "two", Delivery: "queue"}, 2)
 	})
 	t.Run("follow-up", func(t *testing.T) {

@@ -46,6 +46,7 @@ var (
 	ErrSessionClosed    = errors.New("provider session closed")
 	ErrTurnInProgress   = errors.New("provider turn already in progress")
 	ErrNoActiveTurn     = errors.New("no active turn")
+	ErrTurnStopped      = errors.New("the turn was stopped")
 	ErrUnknownProvider  = errors.New("unknown provider")
 	ErrRequestNotFound  = errors.New("runtime request not found")
 	ErrCompactDeclined  = errors.New("provider: agent declines idle compaction")

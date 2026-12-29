@@ -1294,7 +1294,10 @@ func (s *claudeSession) closeEvents() {
 func (s *claudeSession) writeJSON(v any) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.writeJSONLocked(v)
+}
 
+func (s *claudeSession) writeJSONLocked(v any) error {
 	s.stateMu.Lock()
 	closed := s.closed
 	s.stateMu.Unlock()
@@ -1532,7 +1535,14 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 			"content": buildClaudeUserContent(TurnInput{Text: text, Attachments: entry.Attachments}),
 		},
 	}
-	if err := s.writeJSON(payload); err != nil {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	// The CLI would begin a turn with a steer that comes after the interrupt,
+	// which is written only once the stop shows here.
+	if s.ctrl.StopRequested() {
+		return ErrTurnStopped
+	}
+	if err := s.writeJSONLocked(payload); err != nil {
 		return fmt.Errorf("claude steer: %w", err)
 	}
 	return nil
