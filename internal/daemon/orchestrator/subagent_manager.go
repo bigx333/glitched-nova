@@ -97,8 +97,12 @@ func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftPara
 			return protocol.SubagentResult{}, fmt.Errorf("%w: cannot move a draft to another host or project", store.ErrInvalidInput)
 		}
 		t.Title = firstNonEmpty(p.Title, t.Title)
-		t.ProviderID = firstNonEmpty(p.ProviderID, t.ProviderID)
-		t.ModelID = firstNonEmpty(p.ModelID, t.ModelID)
+		providerID := firstNonEmpty(p.ProviderID, t.ProviderID)
+		t.ModelID = firstNonEmpty(p.ModelID, inheritedModel(t, providerID))
+		t.ProviderID = providerID
+		if err := e.CheckThreadModel(ctx, t.ProviderID, t.ModelID); err != nil {
+			return protocol.SubagentResult{}, err
+		}
 		if p.Effort != "" {
 			t.Effort = p.Effort
 		}
@@ -121,10 +125,15 @@ func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftPara
 		if !remote && p.ProjectID != "" && p.ProjectID != parent.ProjectID {
 			return protocol.SubagentResult{}, fmt.Errorf("%w: subagent must use its parent's project", store.ErrInvalidInput)
 		}
+		providerID := firstNonEmpty(p.ProviderID, parent.ProviderID)
+		modelID := firstNonEmpty(p.ModelID, inheritedModel(parent, providerID))
+		if err := e.CheckThreadModel(ctx, providerID, modelID); err != nil {
+			return protocol.SubagentResult{}, err
+		}
 		create := protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent,
 			ParentThreadID: parent.ID, HostID: firstNonEmpty(p.HostID, parent.HostID), ProjectID: parent.ProjectID,
 			Title: firstNonEmpty(p.Title, GenerateLocalTitle(p.Prompt)), InitialPrompt: p.Prompt,
-			ProviderID: firstNonEmpty(p.ProviderID, parent.ProviderID), ModelID: firstNonEmpty(p.ModelID, parent.ModelID),
+			ProviderID: providerID, ModelID: modelID,
 			Effort: p.Effort, Speed: parent.Speed, PermissionMode: p.PermissionMode,
 		}
 		if remote {

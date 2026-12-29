@@ -1014,7 +1014,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	// Resolve provider/model/effort/permission overrides cleanly.
 	prefs, _ := e.store.GetPreferences(ctx)
 	providerID := firstNonEmpty(p.ProviderID, thread.ProviderID, prefs.DefaultProviderID, e.defaultProviderID())
-	modelID := firstNonEmpty(p.ModelID, thread.ModelID, prefs.DefaultModelID, e.defaultModelID(ctx, providerID))
+	modelID := firstNonEmpty(p.ModelID, e.modelForThread(ctx, thread, prefs, providerID))
 	effort := p.Effort
 	if effort == "" {
 		effort = thread.Effort
@@ -2553,7 +2553,10 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 		p.ProviderID = captain.ProviderID
 	}
 	if p.ModelID == "" {
-		p.ModelID = captain.ModelID
+		p.ModelID = inheritedModel(captain, p.ProviderID)
+	}
+	if err := e.CheckThreadModel(ctx, p.ProviderID, p.ModelID); err != nil {
+		return protocol.Thread{}, err
 	}
 	if p.WorktreePath == "" {
 		p.WorktreePath = captain.WorktreePath
@@ -5831,6 +5834,44 @@ func (e *Engine) defaultProviderID() string {
 		return drivers[0]
 	}
 	return provider.ClaudeDriverID
+}
+
+// inheritedModel is from's model for a thread on providerID, or "" when that is
+// another provider, which may not have the model.
+func inheritedModel(from protocol.Thread, providerID string) string {
+	if from.ProviderID != providerID {
+		return ""
+	}
+	return from.ModelID
+}
+
+// modelForThread is the model a turn of thread runs with on providerID when
+// none is given: the thread's own, the user's default, or the provider's.
+func (e *Engine) modelForThread(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, providerID string) string {
+	preferred := firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
+	if thread.ModelID != "" && firstNonEmpty(thread.ProviderID, preferred) == providerID {
+		return thread.ModelID
+	}
+	if prefs.DefaultModelID != "" && preferred == providerID {
+		return prefs.DefaultModelID
+	}
+	return e.defaultModelID(ctx, providerID)
+}
+
+// CheckThreadModel refuses a new thread whose model clearly belongs to another
+// provider. An empty providerID is the one the thread would start with.
+func (e *Engine) CheckThreadModel(ctx context.Context, providerID, modelID string) error {
+	if modelID == "" {
+		return nil
+	}
+	if providerID == "" {
+		prefs, _ := e.store.GetPreferences(ctx)
+		providerID = firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
+	}
+	if err := e.registry.CheckModel(ctx, providerID, modelID); err != nil {
+		return fmt.Errorf("%w: %w", store.ErrInvalidInput, err)
+	}
+	return nil
 }
 
 func (e *Engine) defaultModelID(ctx context.Context, providerID string) string {
