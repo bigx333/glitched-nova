@@ -242,13 +242,20 @@ func (s *Store) CreateIssue(ctx context.Context, p protocol.IssueCreateParams) (
 			pos = asInt(posRows.Values[0][0])
 		}
 
+		captainID, remoteCaptainID := p.CaptainID, ""
+		if rows, err := writer.Query(ctx, `SELECT 1 FROM remote_captains WHERE captain_id = ?`, p.CaptainID); err != nil {
+			return err
+		} else if len(rows.Values) > 0 {
+			captainID, remoteCaptainID = "", p.CaptainID
+		}
+
 		stmts := []sqlite.Statement{
 			{
 				SQL: `INSERT INTO issues
-				      (id, code, number, project_id, captain_id, title, description, state_id, priority, assignee, position, due_date, unread, archived_at, created_at, updated_at)
-				      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+				      (id, code, number, project_id, captain_id, remote_captain_id, from_host_id, title, description, state_id, priority, assignee, position, due_date, unread, archived_at, created_at, updated_at)
+				      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
 				Args: []any{
-					id, code, number, nullString(p.ProjectID), nullString(p.CaptainID),
+					id, code, number, nullString(p.ProjectID), nullString(captainID), remoteCaptainID, p.FromHostID,
 					title, p.Description, stateID, int(p.Priority), p.Assignee, pos,
 					nullTime(p.DueDate), nowNS, nowNS,
 				},
@@ -277,8 +284,8 @@ func (s *Store) CreateIssue(ctx context.Context, p protocol.IssueCreateParams) (
 func (s *Store) GetIssue(ctx context.Context, id string) (protocol.Issue, error) {
 	var issue protocol.Issue
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
-		rows, err := reader.Query(ctx, `SELECT id, code, number, project_id, captain_id, title, description, state_id,
-			priority, assignee, position, due_date, unread, archived_at, created_at, updated_at
+		rows, err := reader.Query(ctx, `SELECT id, code, number, project_id, COALESCE(captain_id, remote_captain_id), title, description, state_id,
+			priority, assignee, position, due_date, unread, archived_at, created_at, updated_at, from_host_id
 			FROM issues WHERE id = ?`, id)
 		if err != nil {
 			return err
@@ -313,7 +320,7 @@ func (s *Store) ListIssues(ctx context.Context, p protocol.IssueListParams) (pro
 			args = append(args, p.ProjectID)
 		}
 		if p.CaptainID != "" {
-			where = append(where, "i.captain_id = ?")
+			where = append(where, "COALESCE(i.captain_id, i.remote_captain_id) = ?")
 			args = append(args, p.CaptainID)
 		}
 		if p.StateID != "" {
@@ -337,8 +344,8 @@ func (s *Store) ListIssues(ctx context.Context, p protocol.IssueListParams) (pro
 			where = append(where, "i.archived_at IS NULL")
 		}
 
-		query := `SELECT i.id, i.code, i.number, i.project_id, i.captain_id, i.title, i.description, i.state_id,
-			i.priority, i.assignee, i.position, i.due_date, i.unread, i.archived_at, i.created_at, i.updated_at
+		query := `SELECT i.id, i.code, i.number, i.project_id, COALESCE(i.captain_id, i.remote_captain_id), i.title, i.description, i.state_id,
+			i.priority, i.assignee, i.position, i.due_date, i.unread, i.archived_at, i.created_at, i.updated_at, i.from_host_id
 			FROM issues i
 			LEFT JOIN issue_states s ON s.id = i.state_id`
 		if len(where) > 0 {
@@ -378,8 +385,8 @@ func (s *Store) UpdateIssue(ctx context.Context, p protocol.IssueUpdateParams) (
 	nowNS := timeToInt64(now)
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT id, code, number, project_id, captain_id, title, description, state_id,
-			priority, assignee, position, due_date, unread, archived_at, created_at, updated_at
+		rows, err := writer.Query(ctx, `SELECT id, code, number, project_id, COALESCE(captain_id, remote_captain_id), title, description, state_id,
+			priority, assignee, position, due_date, unread, archived_at, created_at, updated_at, from_host_id
 			FROM issues WHERE id = ?`, p.ID)
 		if err != nil {
 			return err
@@ -731,6 +738,7 @@ func scanIssue(r []any) protocol.Issue {
 		ArchivedAt:  asTimePtr(r[13]),
 		CreatedAt:   asTime(r[14]),
 		UpdatedAt:   asTime(r[15]),
+		FromHostID:  asString(r[16]),
 	}
 }
 
