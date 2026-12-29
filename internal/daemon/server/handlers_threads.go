@@ -2385,6 +2385,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		if !isAgent {
+			defer s.lockUserSend(p.ThreadID)()
+		}
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
 			if th.LastError != "" {
 				return nil, refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
@@ -2439,6 +2442,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		defer s.lockUserSend(p.ThreadID)()
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			p.Delivery = "steer"
 			return s.sendOrKeep(ctx, hostID, req.CommandID, p)

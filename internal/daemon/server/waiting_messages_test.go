@@ -321,7 +321,16 @@ func TestCancelAMessageThatWaits(t *testing.T) {
 
 func TestMessageForAMachineOutOfReach(t *testing.T) {
 	t.Parallel()
-	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(id), func(t *testing.T) {
+			t.Parallel()
+			testOutOfReach(t, id)
+		})
+	}
+}
+
+func testOutOfReach(t *testing.T, providerID protocol.SandboxProviderID) {
+	h := newSleepyHub(t, providerID)
 	if err := h.peer.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -388,6 +397,9 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	res, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "two", CommandID: "c2"})
+	if got := h.arrived(); len(got) != 2 {
+		t.Errorf("before the hub sends it again, the agent got %q", got)
+	}
 	link.hold.Unlock()
 	if err != nil || res.Queued == nil || res.Queued.ID != "c2" {
 		t.Fatalf("answer %+v %v", res, err)

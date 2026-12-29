@@ -41,8 +41,14 @@ type waitingDelivery struct {
 	sending map[string]string // the message on its way to each machine
 }
 
+// lockUserSend has the user's messages to a thread go one after another, so that
+// they arrive in the order sent. Finding the thread's machine can take a while.
+func (s *Server) lockUserSend(threadID string) (unlock func()) {
+	return s.subagentPeerLocks.Lock("send:" + threadID)
+}
+
 // sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
-// is a sandbox that sleeps or can't be reached.
+// is a sandbox that sleeps or can't be reached. The caller holds lockUserSend.
 func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams) (any, error) {
 	p.CommandID = commandID
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil || h.Kind != protocol.HostKindSandbox {
@@ -54,8 +60,6 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 	if strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
 		return nil, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)
 	}
-	// One after another, so that they arrive in the order sent.
-	defer s.subagentPeerLocks.Lock("send:" + p.ThreadID)()
 	waiting, err := s.store.WaitingMessages(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
@@ -69,7 +73,11 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 		sendCtx, cancel = context.WithTimeout(ctx, waitingAnswerTimeout)
 		defer cancel()
 	}
-	if err := s.prepareAwakeHost(sendCtx, hostID); err != nil {
+	err = s.prepareAwakeHost(sendCtx, hostID)
+	if err == nil {
+		_, err = s.hosts.Connect(sendCtx, hostID) // Any failure here is before the send.
+	}
+	if err != nil {
 		var refused *protocol.RPCError
 		if errors.As(err, &refused) || ctx.Err() != nil {
 			return nil, err
