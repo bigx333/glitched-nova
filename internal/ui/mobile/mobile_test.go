@@ -27,6 +27,7 @@ type mockMobileBackend struct {
 
 	mu                sync.Mutex
 	sent              []protocol.MessageSendParams
+	sendRes           *protocol.MessageSendResult
 	created           []protocol.ThreadCreateParams
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
@@ -314,6 +315,9 @@ func (m *mockMobileBackend) SendMessage(_ context.Context, p protocol.MessageSen
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sent = append(m.sent, p)
+	if m.sendRes != nil {
+		return *m.sendRes, nil
+	}
 	return protocol.MessageSendResult{
 		Run: &protocol.Run{ID: "run-1", ThreadID: p.ThreadID, Status: protocol.RunStatusRunning},
 	}, nil
@@ -697,11 +701,13 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 type failedBoatMobileBackend struct {
 	*mockMobileBackend
 	timeout time.Duration
+	waiting func()
 }
 
 func (b *failedBoatMobileBackend) SendMessage(ctx context.Context, _ protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	deadline, _ := ctx.Deadline()
 	b.timeout = time.Until(deadline)
+	b.waiting()
 	return protocol.MessageSendResult{}, errors.New("resume failed")
 }
 
@@ -724,6 +730,17 @@ func TestMobileBoatChatWake(t *testing.T) {
 	sh.DraftText = "Keep this message"
 	sh.Sync()
 	tt.Frame()
+	be.waiting = func() {
+		// Until the machine is up there is no turn to stop or to add to.
+		sh2 := NewShell()
+		sh2.ActiveTab, sh2.ActiveThreadID, sh2.LastThreadID, sh2.DraftText = TabChat, th.ID, th.ID, "A second message"
+		sh2.Sync()
+		tt2 := newPhoneTester(st, sh2)
+		defer tt2.Close()
+		if send, ok := tt2.AccessByRole(ui.RoleButton, "Send message"); !ok || !send.Disabled || tt2.HasText("Stop run") {
+			t.Errorf("while waking: Send found %v, disabled %v; texts %q", ok, send.Disabled, tt2.Texts())
+		}
+	}
 	tapByLabel(t, tt, "Send message")
 	tt.Frame()
 	if be.timeout < 4*time.Minute || sh.DraftText != "Keep this message" || len(st.ActiveMessages[th.ID]) != 0 {

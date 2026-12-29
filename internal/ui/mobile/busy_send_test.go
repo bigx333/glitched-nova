@@ -28,6 +28,19 @@ func busyPhone(t *testing.T, canSteer bool, setting string) (*mockMobileBackend,
 	return be, st, sh, tt
 }
 
+// A steer the hub queues instead moves from the chat to the queue at once.
+func TestPhoneSteerThatMustWait(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	be.sendRes = &protocol.MessageSendResult{Queued: &protocol.QueuedMessage{ID: "q-1", ThreadID: "th-1", Text: "also run the tests"}}
+	sh.DraftText = "also run the tests"
+	sh.Sync()
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	if q := st.QueuedMessages["th-1"]; len(q) != 1 || q[0].ID != "q-1" || len(st.ActiveMessages["th-1"]) != 0 {
+		t.Fatalf("queued %+v, chat %+v", q, st.ActiveMessages["th-1"])
+	}
+}
+
 func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 	const queueLabel, steerLabel = "Queue: send after this turn", "Steer: send into the current turn"
 	for _, tc := range []struct {

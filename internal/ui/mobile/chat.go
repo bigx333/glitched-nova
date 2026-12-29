@@ -2186,11 +2186,6 @@ func renderTouchComposer(
 		}
 		isCaptain = th != nil && th.Kind == protocol.ThreadKindCaptain
 		provID, modelID, effort, speed, perm, hostID, projID = activeComposerConfig(st, s, th)
-		if isCaptain {
-			// Access isn't shown for a Captain, so a message must not change
-			// it: the hub goes by what the Captain has.
-			perm = ""
-		}
 		isPending = st.PendingLaunch(threadID) != nil
 		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 		return provID, modelID, effort, speed, perm, hostID, projID, th, isCaptain, isPending, isWorking
@@ -2203,7 +2198,7 @@ func renderTouchComposer(
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
-		return isWorking && !isPending
+		return isWorking && !isPending && !st.StartingTurn(threadID)
 	}
 	canSteerFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2552,7 +2547,7 @@ func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, wor
 		renderSendCircle(st, "mobile-send-btn", func() bool {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			_ = s.track()
-			return st.PendingLaunch(threadID) == nil && strings.TrimSpace(s.draftTextSig.Get()) != ""
+			return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && strings.TrimSpace(s.draftTextSig.Get()) != ""
 		}, send)
 	})
 }

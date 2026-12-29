@@ -47,6 +47,18 @@ func (s *AppState) BusyDelivery(canSteer bool) string {
 	return "steer"
 }
 
+// StartingTurn reports whether threadID's turn is still to be confirmed by the
+// hub, which can take minutes while a sandbox wakes.
+func (s *AppState) StartingTurn(threadID string) bool {
+	if th, ok := s.FindThread(threadID); !ok || th.ActiveRunID != "" {
+		return false
+	}
+	return slices.ContainsFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool {
+		saved, sending := s.sendingMessages[m.ID]
+		return sending && saved == nil
+	})
+}
+
 // QueuedFollowUps lists the user's messages waiting for threadID's turn to end.
 func (s *AppState) QueuedFollowUps(threadID string) []protocol.QueuedMessage {
 	return slices.DeleteFunc(slices.Clone(s.QueuedMessages[threadID]), func(qm protocol.QueuedMessage) bool {
@@ -138,6 +150,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		return err
 	}, func(err error) {
 		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
+		s.Touch(DomainData) // for StartingTurn
 		if s.HubEpoch() != epoch || err == nil {
 			return
 		}
