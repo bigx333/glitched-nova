@@ -256,7 +256,7 @@ func TestCardAnswer_AndMessageAroundStop(t *testing.T) {
 	}{
 		{"answer, stop, message", "asm", []string{cardAnswer + "\n\n---\n\ngo on"}},
 		{"stop, answer, message", "sam", []string{cardAnswer, "go on"}},
-		{"stop, message, answer", "sma", []string{"go on", cardAnswer}},
+		{"stop, message, answer", "sma", nil}, // One turn or two: the answer may come before the message's turn begins.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCardRig(t, false)
@@ -274,11 +274,14 @@ func TestCardAnswer_AndMessageAroundStop(t *testing.T) {
 			before, after, _ := strings.Cut(tc.steps, "s")
 			stopSlowly(t, r.eng, r.st, r.th, as, func() { do(before) })
 			do(after)
-			if turns := r.waitTurns(1 + len(tc.want)); !slices.Equal(turns[1:], tc.want) {
+			if turns := r.waitTurns(1 + len(tc.want)); tc.want != nil && !slices.Equal(turns[1:], tc.want) {
 				t.Fatalf("turns after the stop = %q, want %q", turns[1:], tc.want)
 			}
 			r.waitState(card.ID, store.AnswerDelivered)
 			r.wantOnce(cardAnswer, 1)
+			if turns, _ := r.received(); strings.Count(strings.Join(turns, "\n"), "go on") != 1 {
+				t.Fatalf("the agent got %q, want the message once", turns)
+			}
 		})
 	}
 }
