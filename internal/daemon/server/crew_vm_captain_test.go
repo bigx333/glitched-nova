@@ -685,6 +685,9 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 	create("approval on the hub", asks, f.project.ID, "", low)
 	_, err := asks.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.project.ID, Title: "Raised", WorktreeMode: "checkout", PermissionMode: full})
 	wantRefusal(t, "more than the agent has", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+	if th, err := asks.ThreadCreate(ctx, protocol.ThreadCreateParams{ID: "thr_mine", Title: "Mine", WorktreeMode: "scratch"}); err != nil || th.ID == "thr_mine" {
+		t.Errorf("an agent chose the ID of %+v, %v", th, err)
+	}
 
 	// The VM says full access all along; the hub knows what the user chose.
 	setHub := func(mode protocol.PermissionMode) {

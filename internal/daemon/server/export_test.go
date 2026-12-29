@@ -95,6 +95,7 @@ func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
 // TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
 var TakeOffSandbox = takeOffSandbox
 
+<<<<<<< HEAD
 // CheckCaptains looks for Captains that are gone from their machines, as the
 // hub does now and then.
 func (s *Server) CheckCaptains(ctx context.Context) { s.checkCaptains(ctx) }
@@ -108,3 +109,6 @@ func (s *Server) RememberThread(th protocol.Thread, hostID string) {
 func (s *Server) MakeCaptain(ctx context.Context, hostID string, create func(id string) (string, error)) error {
 	return s.makeCaptain(ctx, hostID, "Captain", protocol.PermissionFullAccess, create)
 }
+=======
+func (s *Server) RememberRemoteThread(threadID, hostID string) { s.rememberRemoteThread(threadID, hostID) }
+>>>>>>> origin/main
