@@ -2449,11 +2449,7 @@ func TestEngine_LateSuggestionDoesNotOutliveItsConversation(t *testing.T) {
 			caps := mock.Capabilities()
 			caps.PromptSuggestions = false
 			mock.SetCapabilities(caps)
-			eng.predictPromptSuggestionFallback(as, th, res.Run.ID)
-			eng.promptSugMu.Lock()
-			asked := len(eng.promptSugFallbacks)
-			eng.promptSugMu.Unlock()
-			if asked != 0 {
+			if eng.predictPromptSuggestionFallback(as, th, res.Run.ID) {
 				t.Fatal("the daemon still asks for a suggestion")
 			}
 		})

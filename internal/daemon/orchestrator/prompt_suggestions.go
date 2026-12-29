@@ -313,13 +313,15 @@ func (e *Engine) handleProviderPromptSuggestion(ctx context.Context, as *activeS
 	}, as.threadID, matchedRunID, text)
 }
 
-func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread protocol.Thread, runID string) {
+// predictPromptSuggestionFallback has the daemon itself ask for a suggestion, for
+// an agent that makes none. It reports whether it does.
+func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread protocol.Thread, runID string) bool {
 	if e.closed.Load() || !e.promptSuggestionsEnabled.Load() || !isPromptSuggestionEligible(thread) {
-		return
+		return false
 	}
 	adapter, err := e.registry.Get(as.providerID)
 	if err != nil || adapter == nil || adapter.Capabilities().PromptSuggestions {
-		return
+		return false
 	}
 
 	parentCtx := context.Background()
@@ -337,7 +339,7 @@ func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread proto
 	if e.promptSugEpochs[thread.ID] != as.promptSugEpoch {
 		e.promptSugMu.Unlock()
 		cancel()
-		return
+		return false
 	}
 	if e.promptSugFallbacks == nil {
 		e.promptSugFallbacks = make(map[string]*promptSugFallback)
@@ -365,6 +367,7 @@ func (e *Engine) predictPromptSuggestionFallback(as *activeSession, thread proto
 
 		e.runPromptSuggestionFallback(fbCtx, adapter, thread, runID, as.modelID, as.cwd)
 	}()
+	return true
 }
 
 func (e *Engine) runPromptSuggestionFallback(
