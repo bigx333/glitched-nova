@@ -564,7 +564,7 @@ func (s *Server) checkCrewLimit(ctx context.Context, settingUp []string, madeHos
 	if len(running) < limit {
 		return nil
 	}
-	return refuse(protocol.ErrCodeRateLimited, "The hub runs %d crew VMs and may run %d. Running: %s. Archive crew that are done, share a VM with share_with, or raise the limit in Settings.",
+	return refuse(protocol.ErrCodeRateLimited, "The hub runs %d crew VMs and may run %d. Running: %s. A VM stops counting when it goes to sleep after its crew are done. Until then, share one with share_with, or ask the user to raise the limit in Settings.",
 		len(running), limit, strings.Join(running, ", "))
 }
 

@@ -597,3 +597,51 @@ func TestCrewStartSaysWhyTheProviderRefused(t *testing.T) {
 		}
 	}
 }
+
+// A restart in the middle of a start neither loses the crew thread nor tells the
+// Captain twice, and a retry gives it the same ID.
+func TestCrewStartSurvivesHubRestart(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	p := crewParams("Painter")
+	res, err := f.agent(t, f.captain.ID).CaptainCrewStart(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-f.adapter.creating
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	close(f.adapter.gate)
+	f.start(t)
+	f.app = f.client(t)
+	f.waitTold(t, "Painter", "restarted")
+	if err := f.app.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone); l.Thread == nil || l.Thread.ID != res.Thread.ID {
+		t.Fatalf("retried launch = %+v", l)
+	}
+	if n := told(t, f.app, f.captain.ID, "Painter", "restarted"); n != 1 {
+		t.Errorf("the Captain was told of the restart %d times", n)
+	}
+	if left, _ := f.adapter.List(t.Context(), nil); len(left) != 1 {
+		t.Errorf("VMs = %+v, want the one of the retry", left)
+	}
+}
+
+// Without its Captain a crew thread stays, as a thread of the user.
+func TestDeletingCaptainReleasesCrewElsewhere(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	if _, err := f.app.ThreadDelete(t.Context(), f.captain.ID); err != nil {
+		t.Fatal(err)
+	}
+	th, err := f.app.ThreadGet(t.Context(), painter.ID)
+	if err != nil || th.CaptainID != "" || th.ParentThreadID != "" {
+		t.Fatalf("crew thread = %+v, %v", th, err)
+	}
+	if links, err := f.hub.Store().CrewLinks(t.Context()); err != nil || len(links) != 0 {
+		t.Errorf("links = %+v, %v", links, err)
+	}
+}
