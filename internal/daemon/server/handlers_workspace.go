@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -1107,7 +1108,7 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 			return ctx.Err()
 		case ev, ok := <-sub.Events():
 			if !ok {
-				return nil
+				return sub.Err()
 			}
 			if err := emit(ev); err != nil {
 				return err
@@ -1153,7 +1154,7 @@ func (s *Server) streamSubscribeThread(ctx context.Context, req protocol.Request
 			return ctx.Err()
 		case ev, ok := <-sub.Events():
 			if !ok {
-				return nil
+				return sub.Err()
 			}
 			if err := emit(ev); err != nil {
 				return err
@@ -1294,9 +1295,10 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 			}
 			stat := status.DiffStat
 			dirty := fsEv.Paths
-			if len(dirty) == 0 {
-				dirty = append(dirty, status.Modified...)
-				dirty = append(dirty, status.Untracked...)
+			if len(dirty) == 0 || fsEv.Overflow {
+				dirty = slices.Concat(dirty, status.Modified, status.Untracked)
+				slices.Sort(dirty)
+				dirty = slices.Compact(dirty)
 			}
 			delta := protocol.DeltaEvent{
 				Kind:      protocol.DeltaGitChange,
@@ -1319,7 +1321,7 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 
 		case rtEv, ok := <-gitSub.Events():
 			if !ok {
-				return nil
+				return gitSub.Err()
 			}
 			if rtEv.Delta != nil && rtEv.Delta.GitChange != nil && rtEv.Delta.GitChange.WorktreePath == p.WorktreePath {
 				if err := emit(rtEv); err != nil {

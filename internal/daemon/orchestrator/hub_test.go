@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -58,4 +59,36 @@ func TestHubSubscribeAfterCloseNoDoubleClosePanic(t *testing.T) {
 
 	// Allow any erroneously launched coalescer/pump goroutine to run and surface panics.
 	time.Sleep(25 * time.Millisecond)
+}
+
+// A subscriber that falls too far behind gets everything up to the first event
+// it missed, and is then told to reload.
+func TestSubscriberFarBehindIsToldToReload(t *testing.T) {
+	hub := NewEventPubSub(time.Millisecond)
+	defer hub.Close()
+	slow := hub.Subscribe(EventFilter{})
+	defer slow.Close()
+
+	const sent = 4 * defaultSubBuffer
+	for seq := int64(1); seq <= sent; seq++ {
+		hub.PublishHint(protocol.HintEvent{Seq: seq, Table: protocol.TableTags})
+	}
+
+	var last int64
+	for ev := range slow.Events() {
+		if ev.Hint.Seq != last+1 {
+			t.Fatalf("event %d came after %d", ev.Hint.Seq, last)
+		}
+		last = ev.Hint.Seq
+	}
+	if last < defaultSubBuffer || last == sent {
+		t.Fatalf("got %d of %d events", last, sent)
+	}
+	var rpcErr *protocol.RPCError
+	if err := slow.Err(); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeEventsMissed {
+		t.Fatalf("Err() = %v, want %s", err, protocol.ErrCodeEventsMissed)
+	}
+	if n := hub.SubscriberCount(); n != 0 {
+		t.Fatalf("%d subscribers left", n)
+	}
 }

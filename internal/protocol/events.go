@@ -294,6 +294,7 @@ type GitChangeDelta struct {
 }
 
 // FSChangeDelta notifies viewers of debounced workspace filesystem changes.
+// With Overflow, Paths leaves out changes: anything under RootPath may differ.
 type FSChangeDelta struct {
 	RootPath string   `json:"rootPath"`
 	Paths    []string `json:"paths"`
