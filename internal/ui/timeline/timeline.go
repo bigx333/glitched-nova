@@ -1,0 +1,489 @@
+// Package timeline arranges the messages and the work of a thread into the rows
+// of its chat. The desktop and the phone draw the rows their own way.
+package timeline
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/visual"
+)
+
+// Kind says what an Entry shows.
+type Kind uint8
+
+const (
+	KindUserMessage Kind = iota
+	KindCaptainBootstrap
+	KindAgentMessage
+	KindActivityCluster
+	KindNotificationCard
+	KindVisual
+	KindEarlier // the button that loads the messages before the first one here
+	KindImageGallery
+	KindVisualError
+	KindDiffCard
+	KindWaitingMarker
+	KindSummaryCard
+	KindErrorRow
+	KindSetupProgress
+	KindReplyActions
+)
+
+// Entry is one row of a chat.
+type Entry struct {
+	Key        string
+	Kind       Kind
+	MessageIdx int                 // index into st.ActiveMessages[threadID], or -1
+	Items      []protocol.TurnItem // for KindActivityCluster / KindDiffCard / KindWaitingMarker / visuals
+	Visual     state.VisualTurnData
+	Visuals    []state.VisualTurnData
+	DiffPaths  []string
+	Title      string
+	Detail     string
+}
+
+// belongsToLiveWork reports whether an item pointing at an unloaded message or
+// run plausibly belongs to current work rather than paginated-out history.
+func belongsToLiveWork(it protocol.TurnItem, th *protocol.Thread, oldestMsg time.Time) bool {
+	switch {
+	case it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning:
+		return true
+	case th != nil && th.ActiveRunID != "" && it.RunID == th.ActiveRunID:
+		return true
+	default:
+		return !it.CreatedAt.Before(oldestMsg)
+	}
+}
+
+// Build merges messages, turn items (clustered + diff cards + waiting
+// subagents), compaction summaries, and error rows into a deterministic virtual list.
+func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
+	msgs := st.MessagesFor(threadID)
+	items := st.TurnItemsFor(threadID)
+
+	// Index turn items by MessageID and RunID so tool clusters attach next to their turn.
+	byMsg := make(map[string][]protocol.TurnItem)
+	byRun := make(map[string][]protocol.TurnItem)
+	// unlinkedItems carry no MessageID or RunID (e.g. a crew notification
+	// queued while the thread was busy). danglingItems point at a message or
+	// run that isn't loaded: history beyond the loaded page, or a live run
+	// whose assistant message hasn't arrived yet.
+	var unlinkedItems, danglingItems []protocol.TurnItem
+
+	msgIDSet := make(map[string]bool, len(msgs))
+	runLastMsg := make(map[string]string)
+	var oldestMsg time.Time
+	for _, m := range msgs {
+		msgIDSet[m.ID] = true
+		if oldestMsg.IsZero() || m.CreatedAt.Before(oldestMsg) {
+			oldestMsg = m.CreatedAt
+		}
+		if m.Role == protocol.RoleAssistant && m.RunID != "" {
+			runLastMsg[m.RunID] = m.ID
+		}
+	}
+
+	for _, it := range items {
+		switch {
+		case it.MessageID != "" && msgIDSet[it.MessageID]:
+			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
+		case it.Kind == protocol.TurnItemKindNotification && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
+			// A card steered into a run sits where it arrived; the hub starts
+			// a new assistant message for any output after it.
+			unlinkedItems = append(unlinkedItems, it)
+		case it.RunID != "" && runLastMsg[it.RunID] != "":
+			byRun[runLastMsg[it.RunID]] = append(byRun[runLastMsg[it.RunID]], it)
+		case it.MessageID == "" && it.RunID == "":
+			unlinkedItems = append(unlinkedItems, it)
+		case belongsToLiveWork(it, th, oldestMsg):
+			danglingItems = append(danglingItems, it)
+		}
+		// Other dangling items belong to history older than the loaded page;
+		// rendering them at the tail would pin stale cards below the latest message.
+	}
+
+	entries := make([]Entry, 0, len(msgs)+len(items)+2)
+	parsedVisuals, suppressedRetries := analyzeVisualTurnItems(st, items)
+
+	appendItemsEntries := func(keySuffix string, group []protocol.TurnItem) {
+		if len(group) == 0 {
+			return
+		}
+		var clusterBuf []protocol.TurnItem
+		var imageBuf []protocol.TurnItem
+		var imageVisBuf []state.VisualTurnData
+		clusterSeq := 0
+		gallerySeq := 0
+		flushCluster := func() {
+			if len(clusterBuf) == 0 {
+				return
+			}
+			key := "cluster-" + keySuffix
+			if clusterSeq > 0 {
+				key = fmt.Sprintf("cluster-%s-%d", keySuffix, clusterSeq)
+			}
+			if clusterBuf[0].ID != "" {
+				key = "cluster-" + clusterBuf[0].ID
+			}
+			clusterSeq++
+			entries = append(entries, Entry{
+				Key:        key,
+				Kind:       KindActivityCluster,
+				MessageIdx: -1,
+				Items:      clusterBuf,
+			})
+			clusterBuf = nil
+		}
+		flushImages := func() {
+			if len(imageBuf) == 0 {
+				return
+			}
+			key := "gallery-" + keySuffix
+			if gallerySeq > 0 {
+				key = fmt.Sprintf("gallery-%s-%d", keySuffix, gallerySeq)
+			}
+			if imageBuf[0].ID != "" {
+				key = "gallery-" + imageBuf[0].ID
+			}
+			gallerySeq++
+			entries = append(entries, Entry{
+				Key:        key,
+				Kind:       KindImageGallery,
+				MessageIdx: -1,
+				Items:      imageBuf,
+				Visuals:    imageVisBuf,
+			})
+			imageBuf = nil
+			imageVisBuf = nil
+		}
+
+		for idx, it := range group {
+			if it.Kind == protocol.TurnItemKindNotification {
+				flushCluster()
+				flushImages()
+				itemKey := it.ID
+				if itemKey == "" {
+					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
+				}
+				entries = append(entries, Entry{
+					Key:        "notif-" + itemKey,
+					Kind:       KindNotificationCard,
+					MessageIdx: -1,
+					Items:      []protocol.TurnItem{it},
+				})
+				continue
+			}
+			if len(parsedVisuals) > 0 {
+				itemSuppressKey := turnItemSuppressKey(it)
+				if vis, isVisual := parsedVisuals[itemSuppressKey]; isVisual {
+					if suppressedRetries[itemSuppressKey] || isGroupRetrySuppressed(parsedVisuals, group, idx, vis) {
+						continue
+					}
+					if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+						flushImages()
+						clusterBuf = append(clusterBuf, it)
+						continue
+					}
+					itemKey := it.ID
+					if itemKey == "" {
+						itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
+					}
+					if vis.Failed {
+						flushCluster()
+						flushImages()
+						entries = append(entries, Entry{
+							Key:        "viserr-" + itemKey,
+							Kind:       KindVisualError,
+							MessageIdx: -1,
+							Items:      []protocol.TurnItem{it},
+							Visual:     vis,
+						})
+						continue
+					}
+					if vis.VisualKind == visual.KindImage {
+						flushCluster()
+						imageBuf = append(imageBuf, it)
+						imageVisBuf = append(imageVisBuf, vis)
+						continue
+					}
+					flushCluster()
+					flushImages()
+					entries = append(entries, Entry{
+						Key:        "visual-" + itemKey,
+						Kind:       KindVisual,
+						MessageIdx: -1,
+						Items:      []protocol.TurnItem{it},
+						Visual:     vis,
+					})
+					continue
+				}
+			}
+			flushImages()
+			clusterBuf = append(clusterBuf, it)
+		}
+		flushCluster()
+		flushImages()
+
+		// Emit inline DiffCard when any item is a file_edit with touched paths.
+		var diffPaths []string
+		for _, it := range group {
+			if it.Kind == protocol.TurnItemFileEdit {
+				for _, tp := range it.TouchedPaths {
+					if tp != "" && !slices.Contains(diffPaths, tp) {
+						diffPaths = append(diffPaths, tp)
+					}
+				}
+				if len(it.TouchedPaths) == 0 && it.Title != "" {
+					diffPaths = append(diffPaths, it.Title)
+				}
+			}
+		}
+		if len(diffPaths) > 0 {
+			entries = append(entries, Entry{
+				Key:        "diffcard-" + keySuffix,
+				Kind:       KindDiffCard,
+				MessageIdx: -1,
+				DiffPaths:  diffPaths,
+			})
+		}
+		// Emit WaitingMarker for active subagents.
+		for _, it := range group {
+			if it.Kind == protocol.TurnItemSubagent && (it.Phase == protocol.TurnPhaseRunning || it.Phase == protocol.TurnPhaseForming) {
+				title := it.Title
+				if title == "" {
+					title = "Subagent running"
+				}
+				entries = append(entries, Entry{
+					Key:        "wait-" + it.ID,
+					Kind:       KindWaitingMarker,
+					MessageIdx: -1,
+					Items:      []protocol.TurnItem{it},
+					Title:      title,
+					Detail:     it.InputSummary,
+				})
+			}
+		}
+	}
+
+	// Unlinked items go where they happened in time, not after every message,
+	// so they don't pin themselves to the bottom of the chat. Items without a
+	// timestamp keep the old place at the end, as do dangling items: placing
+	// those by time would surface paginated-out history above the loaded chat.
+	slices.SortStableFunc(unlinkedItems, func(a, b protocol.TurnItem) int {
+		switch {
+		case a.CreatedAt.IsZero() && b.CreatedAt.IsZero():
+			return 0
+		case a.CreatedAt.IsZero():
+			return 1
+		case b.CreatedAt.IsZero():
+			return -1
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
+	nextOrphan := 0
+	placeOrphansBefore := func(m protocol.Message) {
+		start := nextOrphan
+		for nextOrphan < len(unlinkedItems) && !unlinkedItems[nextOrphan].CreatedAt.IsZero() && unlinkedItems[nextOrphan].CreatedAt.Before(m.CreatedAt) {
+			nextOrphan++
+		}
+		if nextOrphan > start {
+			appendItemsEntries("orphan-"+m.ID, unlinkedItems[start:nextOrphan])
+		}
+	}
+
+	hasStreamingAssistant := false
+	for i, m := range msgs {
+		if m.Role == protocol.RoleAssistant && m.Status == "streaming" {
+			hasStreamingAssistant = true
+		}
+		placeOrphansBefore(m)
+
+		// Attach tool items belonging to this assistant turn right before the response text.
+		attached := append(slices.Clone(byMsg[m.ID]), byRun[m.ID]...)
+		if len(attached) > 0 {
+			appendItemsEntries(m.ID, attached)
+		}
+
+		switch {
+		case IsError(m):
+			entries = append(entries, Entry{
+				Key:        "err-" + m.ID,
+				Kind:       KindErrorRow,
+				MessageIdx: i,
+				Detail:     ErrorDetail(m),
+			})
+		case isCompactionMessage(m):
+			entries = append(entries, Entry{
+				Key:        "summary-" + m.ID,
+				Kind:       KindSummaryCard,
+				MessageIdx: i,
+				Title:      "Context compacted",
+				Detail:     m.Text,
+			})
+		case state.IsCaptainBootstrapMessage(m):
+			entries = append(entries, Entry{
+				Key:        "bootstrap-" + m.ID,
+				Kind:       KindCaptainBootstrap,
+				MessageIdx: i,
+			})
+		case m.Role == protocol.RoleUser:
+			entries = append(entries, Entry{
+				Key:        "user-" + m.ID,
+				Kind:       KindUserMessage,
+				MessageIdx: i,
+			})
+		default:
+			entries = append(entries, Entry{
+				Key:        "agent-" + m.ID,
+				Kind:       KindAgentMessage,
+				MessageIdx: i,
+			})
+			// Inline DiffCard for explicit diff_ref content parts on assistant messages.
+			var partDiffs []string
+			for _, pt := range m.Parts {
+				if pt.Type == "diff_ref" && pt.Path != "" {
+					partDiffs = append(partDiffs, pt.Path)
+				}
+			}
+			if len(partDiffs) > 0 {
+				entries = append(entries, Entry{
+					Key:        "partdiff-" + m.ID,
+					Kind:       KindDiffCard,
+					MessageIdx: i,
+					DiffPaths:  partDiffs,
+				})
+			}
+		}
+	}
+
+	if tail := slices.Concat(unlinkedItems[nextOrphan:], danglingItems); len(tail) > 0 {
+		appendItemsEntries("orphan", tail)
+	}
+	entries = dedupeVisualEntries(entries)
+
+	// Reply actions whose reply isn't loaded still show, at the end.
+	if st != nil && len(st.UnattachedReplyActionsFor(threadID)) > 0 {
+		entries = append(entries, Entry{
+			Key:        "reply-actions-" + threadID,
+			Kind:       KindReplyActions,
+			MessageIdx: -1,
+		})
+	}
+
+	// Render the live Setup Progress Card right below the initial prompt while
+	// this thread or Captain is still provisioning its environment.
+	if st != nil && st.PendingLaunch(threadID) != nil {
+		entries = append(entries, Entry{
+			Key:        "setup-progress-" + threadID,
+			Kind:       KindSetupProgress,
+			MessageIdx: -1,
+		})
+		return entries
+	}
+
+	// Show Glitched ShimmerText thinking row when thread is actively working without a streaming reply yet.
+	if th != nil && th.Status == protocol.ThreadStatusWorking && !hasStreamingAssistant {
+		entries = append(entries, Entry{
+			Key:        "wait-active-" + threadID,
+			Kind:       KindWaitingMarker,
+			MessageIdx: -1,
+			Title:      "Thinking…",
+		})
+	}
+
+	return entries
+}
+
+func isCompactionMessage(m protocol.Message) bool {
+	if m.Role == protocol.RoleSystem {
+		return true
+	}
+	for _, pt := range m.Parts {
+		if pt.Type == "compact" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsError reports whether m says that its run failed.
+func IsError(m protocol.Message) bool {
+	if m.Status == "error" {
+		return true
+	}
+	for _, pt := range m.Parts {
+		if pt.Type == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrorDetail returns what an error message says.
+func ErrorDetail(m protocol.Message) string {
+	if text := strings.TrimSpace(m.Text); text != "" {
+		return text
+	}
+	for _, pt := range m.Parts {
+		if pt.Type == "error" && strings.TrimSpace(pt.Text) != "" {
+			return strings.TrimSpace(pt.Text)
+		}
+	}
+	for _, pt := range m.Parts {
+		if strings.TrimSpace(pt.Text) != "" {
+			return strings.TrimSpace(pt.Text)
+		}
+	}
+	return ""
+}
+
+// ClusterStats sums up the tool calls of an activity cluster.
+type ClusterStats struct {
+	Total, Running, Failed int
+	Ms                     int64
+}
+
+// Stats sums up items.
+func Stats(items []protocol.TurnItem) ClusterStats {
+	s := ClusterStats{Total: len(items)}
+	for _, it := range items {
+		s.Ms += it.DurationMs
+		switch it.Phase {
+		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
+			s.Running++
+		case protocol.TurnPhaseFailed:
+			s.Failed++
+		}
+	}
+	return s
+}
+
+// Label is the line that stands for a collapsed cluster.
+func (s ClusterStats) Label() string {
+	label := fmt.Sprintf("%d tool action", s.Total)
+	if s.Total != 1 {
+		label += "s"
+	}
+	if s.Running > 0 {
+		label += fmt.Sprintf(" · %d running", s.Running)
+	} else if s.Failed > 0 {
+		label += fmt.Sprintf(" · %d failed", s.Failed)
+	}
+	if s.Ms > 0 {
+		label += " · " + FormatDuration(s.Ms)
+	}
+	return label
+}
+
+// FormatDuration writes ms as a chat shows how long a step took.
+func FormatDuration(ms int64) string {
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+}
