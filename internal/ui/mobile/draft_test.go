@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -63,4 +64,95 @@ func TestPhoneKeepsADraftPerChat(t *testing.T) {
 	wantDraft(t, tt, sh, "back in the new chat", "For a new one")
 	sh.openThread(st, "th-other")
 	wantDraft(t, tt, sh, "back in the other chat", "For the other")
+}
+
+// Two hubs can have a chat with the same ID.
+func TestPhoneKeepsDraftsPerHub(t *testing.T) {
+	be, st, sh, tt, _ := pickPhone(t, "th-1", "beach.png")
+	typeDraft(tt, sh, "For the VPS")
+	pickFrom(t, tt, "Photos")
+	threads, vps := st.Threads, st.ActiveHub
+	other := vps
+	other.ID, other.Name = "hub-2", "Laptop"
+	visit := func(hub state.HubProfileView) {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Threads = hub, threads
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+		sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew = "", "", false
+		sh.Sync()
+		tt.Frame()
+		sh.openThread(st, "th-1")
+	}
+	visit(other)
+	wantDraft(t, tt, sh, "the same chat on another hub", "")
+	typeDraft(tt, sh, "For the laptop")
+	visit(vps)
+	wantDraft(t, tt, sh, "back on the first hub", "For the VPS", "beach.png")
+	if len(be.uploads) != 1 {
+		t.Errorf("uploaded %+v", be.uploads)
+	}
+	visit(other)
+	wantDraft(t, tt, sh, "back on the other hub", "For the laptop")
+}
+
+// The hub's name can come after the user has begun to write, and a chat gets
+// its thread's ID once that has started.
+func TestPhoneDraftFollowsItsChat(t *testing.T) {
+	_, st, sh, tt, _ := pickPhone(t, "th-1", "beach.png")
+	hub := st.ActiveHub
+	st.ActiveHub, sh.DraftChat = state.HubProfileView{}, ""
+	pending := st.NextPendingLaunchID()
+	st.StartPendingLaunch(&state.PendingLaunch{ID: pending, Title: "Paint"})
+	sh.openThread(st, pending)
+	tt.Frame()
+	typeDraft(tt, sh, "Then paint it")
+	pickFrom(t, tt, "Photos")
+	st.ActiveHub = hub
+	st.Touch(state.DomainConnection)
+	wantDraft(t, tt, sh, "once the hub is known", "Then paint it", "beach.png")
+
+	sh.openThread(st, "th-1")
+	wantDraft(t, tt, sh, "another chat meanwhile", "")
+	launched := protocol.Thread{ID: "th-paint", Title: "Paint", Status: protocol.ThreadStatusIdle}
+	sh.MessagesLoaded[launched.ID] = true
+	st.ApplyLaunch(protocol.Launch{ID: pending, Status: protocol.LaunchDone, Thread: &launched})
+	tt.Frame()
+	sh.openThread(st, launched.ID)
+	wantDraft(t, tt, sh, "the thread that it became", "Then paint it", "beach.png")
+}
+
+// A file goes on uploading for its own chat after the user has opened another.
+func TestPhoneUploadStaysWithItsChat(t *testing.T) {
+	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
+	be.during = func(context.Context) {
+		be.during = nil
+		sh.startNewThread(st)
+	}
+	pickFrom(t, tt, "Files")
+	wantDraft(t, tt, sh, "the new chat", "")
+	sh.openThread(st, "th-1")
+	wantDraft(t, tt, sh, "the chat of the file", "", "notes.txt")
+	if f := sh.DraftFiles(); len(f) != 1 || !f[0].uploaded() {
+		t.Errorf("the file is %+v", f)
+	}
+}
+
+func TestPhoneChatShowsThatItLoads(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	sh := NewShell()
+	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
+	sh.messagesStream = map[string]uint64{"th-1": st.ThreadStreamSeq("th-1")}
+	sh.MessagesLoading["th-1"] = 1
+	tt := newPhoneTester(st, sh)
+	if !tt.HasText("Loading messages…") || tt.HasText("What should we build?") {
+		t.Errorf("while it loads: %q", tt.Texts())
+	}
+	delete(sh.MessagesLoading, "th-1")
+	sh.MessagesLoaded["th-1"] = true
+	st.Touch(state.DomainMessages, state.DomainData)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("Loading messages…") || !tt.HasText("What should we build?") {
+		t.Errorf("an empty chat: %q", tt.Texts())
+	}
 }

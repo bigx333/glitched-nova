@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ type DraftFile struct {
 	Attachment protocol.Attachment
 	Path       string // the picker's copy, "" while the user picks; there until the file leaves the draft
 	HubID      string // the hub it is for
+	Chat       string // whose draft has it, as Shell.DraftChat
 	Err        string // why it isn't uploaded
 
 	key       int
@@ -60,7 +62,7 @@ func (s *Shell) files() *ui.Signal[[]DraftFile] {
 	return s.draftFiles
 }
 
-// DraftFiles are the files picked for the next message, to keep while the
+// DraftFiles are the files picked for the next message of each chat, to keep while the
 // system has the app closed.
 func (s *Shell) DraftFiles() []DraftFile { return s.files().Peek() }
 
@@ -70,6 +72,7 @@ func (s *Shell) RestoreDraftFiles(files []DraftFile) {
 	for i := range files {
 		s.draftFileKey++
 		files[i].key = s.draftFileKey
+		files[i].Chat = cmp.Or(files[i].Chat, s.DraftChat)
 		if files[i].waiting() {
 			files[i].Err = "The upload was interrupted."
 		}
@@ -83,7 +86,7 @@ func (s *Shell) clearDraft() {
 	if s.draftTextSig != nil {
 		s.draftTextSig.Set("")
 	}
-	s.keepDraftFiles(func(DraftFile) bool { return false })
+	s.keepDraftFiles(func(f DraftFile) bool { return f.Chat != s.DraftChat })
 }
 
 // keepDraftFiles removes the draft files that keep says no to, with their
@@ -134,7 +137,7 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 	s.draftFileKey++
 	place := DraftFile{
 		Attachment: protocol.Attachment{ThreadID: threadID, Filename: "Preparing…"},
-		HubID:      st.ActiveHub.ID, key: s.draftFileKey,
+		HubID:      st.ActiveHub.ID, Chat: s.DraftChat, key: s.draftFileKey,
 	}
 	s.files().Set(append(slices.Clone(s.files().Peek()), place))
 	pick := func() {
@@ -151,7 +154,7 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 			}
 			var picked []DraftFile
 			for _, path := range paths {
-				f := place
+				f := files[at] // Its chat may have changed.
 				s.draftFileKey++
 				f.key, f.Path, f.Attachment.Filename = s.draftFileKey, path, filepath.Base(path)
 				picked = append(picked, f)
@@ -167,19 +170,11 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 	go pick()
 }
 
-// dropOtherHubsFiles removes the files uploaded to a hub that the user has
-// left, as the current one doesn't have them.
-func (s *Shell) dropOtherHubsFiles(st *state.AppState) {
-	if hubID := st.ActiveHub.ID; hubID != "" {
-		s.keepDraftFiles(func(f DraftFile) bool { return f.HubID == hubID })
-	}
-}
-
-// uploadNext uploads the first file that waits for it. One at a time holds
-// only one file in memory.
+// uploadNext uploads the first file that waits for it and is for this hub. One
+// at a time holds only one file in memory.
 func (s *Shell) uploadNext(st *state.AppState) {
 	files := s.files().Peek()
-	i := slices.IndexFunc(files, func(f DraftFile) bool { return f.waiting() && f.Path != "" })
+	i := slices.IndexFunc(files, func(f DraftFile) bool { return f.waiting() && f.Path != "" && cmp.Or(f.HubID, st.ActiveHub.ID) == st.ActiveHub.ID })
 	if i < 0 || s.cancelUpload != nil {
 		return
 	}
@@ -242,7 +237,7 @@ func (s *Shell) uploadNext(st *state.AppState) {
 // sendBlocked says to the user why the draft's files keep it from being sent
 // now, if they do.
 func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool {
-	files := s.files().Peek()
+	files := s.shownFiles()
 	if i := slices.IndexFunc(files, func(f DraftFile) bool { return f.Err != "" }); i >= 0 {
 		st.PushToast(state.ToastWarning, "Not sent", files[i].Attachment.Filename+" isn't uploaded. Try it again or remove it.")
 		return true
@@ -263,7 +258,7 @@ func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool 
 // draftAttachments are the draft's uploaded files, as a message has them.
 func (s *Shell) draftAttachments() []protocol.Attachment {
 	var atts []protocol.Attachment
-	for _, f := range s.files().Peek() {
+	for _, f := range s.shownFiles() {
 		atts = append(atts, f.Attachment)
 	}
 	return atts
@@ -316,17 +311,17 @@ const draftFileSize float32 = 64
 // why one of them couldn't be uploaded.
 func renderDraftFiles(st *state.AppState, s *Shell) {
 	c := ui.Current()
-	ui.Show(func() bool { return len(s.files().Get()) > 0 }, func() {
+	ui.Show(func() bool { return len(s.shownFiles()) > 0 }, func() {
 		strip := ui.ScrollView().Key("mobile-draft-files").
 			Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true))
 		edgeScroll(strip, 6, 8, func() {
-			ui.For(s.files().Get, func(f DraftFile) int { return f.key }, func(f DraftFile) {
+			ui.For(s.shownFiles, func(f DraftFile) int { return f.key }, func(f DraftFile) {
 				ui.Dynamic(func() { renderDraftFile(c, st, s, f) })
 			})
 		})
 
 		failed := func() (failed []DraftFile) {
-			for _, f := range s.files().Get() {
+			for _, f := range s.shownFiles() {
 				if f.Err != "" {
 					failed = append(failed, f)
 				}
