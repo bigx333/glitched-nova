@@ -19,7 +19,7 @@ type twoHubs struct {
 	got      []string // hub and what it got
 }
 
-func (h *twoHubs) PinHub() Backend { return &twoHubs{pinned: h.active, back: h} }
+func (h *twoHubs) PinHub(shown HubProfileView) Backend { return &twoHubs{pinned: shown.ID, back: h} }
 
 func (h *twoHubs) reach(what string) error {
 	real := h
@@ -72,8 +72,11 @@ func TestMessageGoesToTheHubOfTheTap(t *testing.T) {
 			if len(hubs.got) != 0 {
 				t.Fatalf("another hub got %v", hubs.got)
 			}
+			if len(s.Unsent("th")) != 0 {
+				t.Fatal("the other hub, which may have the same thread, offers to send it")
+			}
 			hubs.moveTo(s, "A")
-			unsent := s.UnsentMessages["th"]
+			unsent := s.Unsent("th")
 			if len(unsent) != 1 || unsent[0].Text != "Ship it" || len(unsent[0].Attachments) != 1 || unsent[0].CommandID == "" || unsent[0].MayHaveArrived {
 				t.Fatalf("back on its hub, unsent = %+v", unsent)
 			}
@@ -131,14 +134,15 @@ func TestLaunchThatItsHubHasIsNotShownAsFailed(t *testing.T) {
 	hubs.moveTo(s, "A")
 	l := protocol.NewLaunch(protocol.LaunchStartParams{ID: id, Title: "Go", Thread: &protocol.ThreadCreateParams{InitialPrompt: "Ship it"}}, time.Now())
 	l.Rev = 1
-	s.ApplyLaunches([]protocol.Launch{l}, time.Now())
+	s.ApplyLaunch(l) // newer than the list, which doesn't have it yet
+	s.ApplyLaunches(nil, time.Now().Add(-time.Second))
 	if pl := s.PendingLaunch(id); pl == nil || pl.Failed {
 		t.Fatalf("launch = %+v", pl)
 	}
 }
 
 func TestPinHubWithoutABackend(t *testing.T) {
-	if _, err := PinHub(nil).SendMessage(t.Context(), protocol.MessageSendParams{}); !errors.Is(err, ErrBackendUnavailable) {
+	if _, err := NewAppState(nil).PinHub().SendMessage(t.Context(), protocol.MessageSendParams{}); !errors.Is(err, ErrBackendUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -97,7 +97,7 @@ func (s *AppState) RetryWaiting(threadID, itemID string) {
 	}
 	s.QueuedMessages[threadID] = queue
 	s.Touch(DomainMessages, DomainData)
-	epoch, backend := s.HubEpoch(), PinHub(s.Backend)
+	epoch, backend := s.HubEpoch(), s.PinHub()
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
 		return backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
 	}, func(err error) {
@@ -136,7 +136,7 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 	})
 	s.Touch(DomainMessages)
 	epoch := s.HubEpoch()
-	backend := PinHub(s.Backend)
+	backend := s.PinHub()
 	var queue protocol.MessageQueueListResult
 	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
@@ -173,7 +173,7 @@ func (s *AppState) CancelQueued(threadID, itemID string) {
 	item := queue[at]
 	s.QueuedMessages[threadID] = slices.Delete(slices.Clone(queue), at, at+1)
 	s.Touch(DomainMessages)
-	epoch, backend := s.HubEpoch(), PinHub(s.Backend)
+	epoch, backend := s.HubEpoch(), s.PinHub()
 	var left protocol.MessageQueueListResult
 	var listErr error
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
@@ -296,7 +296,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		params.PermissionMode = ""
 	}
 
-	epoch, hub := s.HubEpoch(), PinHub(s.Backend)
+	epoch, hub, hubID := s.HubEpoch(), s.PinHub(), s.ActiveHub.ID
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
@@ -308,7 +308,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		s.Touch(DomainData) // for StartingTurn
 		if err != nil && giveBack {
 			s.SaveUnsentMessage(threadID, UnsentMessage{
-				CommandID: params.CommandID, Text: text, Attachments: atts, MayHaveArrived: SendMayHaveArrived(err),
+				CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, MayHaveArrived: SendMayHaveArrived(err),
 			})
 		}
 		if s.HubEpoch() != epoch {

@@ -225,7 +225,7 @@ func newVisualRuntime(
 			if prompt == "" || strings.TrimSpace(threadID) == "" || backend == nil {
 				return
 			}
-			timeout, hub := st.MessageTimeout(threadID, 15*time.Second), state.PinHub(backend)
+			timeout, hub := st.MessageTimeout(threadID, 15*time.Second), st.PinHub()
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()

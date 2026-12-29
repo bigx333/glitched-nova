@@ -1819,7 +1819,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				title := fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title)
 				baseBranch := cur.BaseBranch
 				var created protocol.Thread
-				hub := state.PinHub(st.Backend)
+				hub, epoch := st.PinHub(), st.HubEpoch()
 				ps.sending.run(st, "thread-"+prID, func(ctx context.Context) error {
 					var err error
 					created, err = hub.CreateThread(ctx, protocol.ThreadCreateParams{
@@ -1830,6 +1830,9 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 					})
 					return err
 				}, func(err error) {
+					if epoch != st.HubEpoch() {
+						return
+					}
 					if err != nil {
 						st.PushToast(state.ToastError, "Failed to start thread", err.Error())
 						return

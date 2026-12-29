@@ -71,8 +71,6 @@ type clientBackend struct {
 	// askAgainAfter is the first pause before a busy hub is asked again
 	// (0: a second). It doubles each time.
 	askAgainAfter time.Duration
-	// shownHubKey is the hub in the UI, which a switch reaches a little later.
-	shownHubKey string
 	// pinnedTo, set by PinHub, makes the calls, all to the hub activeHubKey.
 	pinnedTo *clientBackend
 }
@@ -118,19 +116,10 @@ func (b *clientBackend) PinCall() func(context.Context, string, any, any) error 
 	}
 }
 
-// ShowHub tells b, on the UI thread, that the user now sees the hub of hubKey.
-func (b *clientBackend) ShowHub(hubKey string) {
-	b.mu.Lock()
-	b.shownHubKey = strings.TrimSpace(hubKey)
-	b.mu.Unlock()
-}
-
-// PinHub returns a backend for the hub that the user sees, which fails once
+// PinHub returns a backend for the hub that the UI shows, which fails once
 // another one is active. It outlives a reconnection to the same hub.
-func (b *clientBackend) PinHub() state.Backend {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return &clientBackend{pinnedTo: b, activeHubKey: cmp.Or(b.shownHubKey, b.activeHubKey)}
+func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
+	return &clientBackend{pinnedTo: b, activeHubKey: hubCacheKey(shown.ID, shown.Address)}
 }
 
 // markPrefsLoaded records that prefs fetched through cli were applied to the
@@ -638,7 +627,7 @@ func (b *clientBackend) ready() (*client.Client, error) {
 	}
 	if b.pinnedTo != nil {
 		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
-		if hubKey != b.activeHubKey {
+		if hubKey != "" && hubKey != b.activeHubKey {
 			return nil, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
 		}
 		return cli, err
@@ -2566,8 +2555,8 @@ type uiEventBatcher struct {
 	nextGen             uint64
 	appliedGen          uint64
 	coalesce            map[eventCoalesceKey]int
-	evictedCmdItems     map[string]string             // itemID -> threadID to clear stale partial output on next drain
-	invalidatedCmdItems map[string]struct{}           // itemIDs whose live tail was evicted; ignore append-only chunks until replace
+	evictedCmdItems     map[string]string            // itemID -> threadID to clear stale partial output on next drain
+	invalidatedCmdItems map[string]struct{}          // itemIDs whose live tail was evicted; ignore append-only chunks until replace
 	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
 	notFull             chan struct{}
 	scheduled           bool

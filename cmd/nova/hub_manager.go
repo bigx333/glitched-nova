@@ -474,9 +474,6 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 			if resetState {
 				m.state.ResetForHubSwitch()
 			}
-			if m.backend != nil {
-				m.backend.ShowHub(cacheKey)
-			}
 			m.state.ApplyHubProfiles(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
 				m.state.SetProviders(cachedProviders)

@@ -15,6 +15,7 @@ type UnsentMessage struct {
 	CommandID   string // the one it was sent with, for sending it again
 	Text        string
 	Attachments []protocol.Attachment
+	HubID       string // the hub it was for, which has the attachments
 	// MayHaveArrived is set when no answer came.
 	MayHaveArrived bool
 }
@@ -26,6 +27,14 @@ func (m UnsentMessage) AttachmentIDs() []string {
 		ids[i] = a.ID
 	}
 	return ids
+}
+
+// Unsent lists threadID's unsent messages for the active hub. Another hub can
+// have the same thread.
+func (s *AppState) Unsent(threadID string) []UnsentMessage {
+	return slices.DeleteFunc(slices.Clone(s.UnsentMessages[threadID]), func(m UnsentMessage) bool {
+		return m.HubID != "" && m.HubID != s.ActiveHub.ID
+	})
 }
 
 // SaveUnsentMessage keeps a failed message on its thread, wherever the user

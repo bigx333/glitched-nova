@@ -988,7 +988,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		Speed:          speed,
 		PermissionMode: perm,
 	}
-	hub := state.PinHub(st.Backend)
+	hub := st.PinHub()
 	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
 		_, err := hub.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
@@ -2361,7 +2361,7 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(commandID string)) {
 	unsent := func() []state.UnsentMessage {
 		st.TrackThreadMessages(threadID)
-		return slices.Clone(st.UnsentMessages[threadID])
+		return st.Unsent(threadID)
 	}
 	renderWaitingMessages("mobile-unsent", unsent, func() string {
 		msgs := unsent()

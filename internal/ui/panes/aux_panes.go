@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -471,7 +470,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 func (m *Manager) renderNestedUnsent(st *state.AppState, target func() string, key string) {
 	unsent := func() []state.UnsentMessage {
 		_ = st.TrackThreadMessages(target())
-		return slices.Clone(st.UnsentMessages[target()])
+		return st.Unsent(target())
 	}
 	ui.Show(func() bool { return len(unsent()) > 0 }, func() {
 		ui.Column().Key("nested-unsent-"+key).

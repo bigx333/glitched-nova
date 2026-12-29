@@ -51,7 +51,7 @@ func (s *AppState) StartLaunch(p protocol.LaunchStartParams, attachments ...prot
 // deliverLaunch sends pl's request until the hub answers. The hub starts an ID
 // only once, so sending again after a lost connection is safe.
 func (s *AppState) deliverLaunch(pl *PendingLaunch) {
-	backend, epoch, req := PinHub(s.Backend), s.HubEpoch(), *pl.request
+	backend, epoch, req := s.PinHub(), s.HubEpoch(), *pl.request
 	deliverCtx, cancel := context.WithCancel(context.Background())
 	pl.cancelDelivery = cancel
 	background := s.Window() != nil || s.asyncDispatch != nil
@@ -74,7 +74,6 @@ func (s *AppState) deliverLaunch(pl *PendingLaunch) {
 	}, func(err error) {
 		cancel()
 		if s.HubEpoch() != epoch {
-			// It waits for the user to come back, unless its hub has it.
 			if err == nil {
 				s.leftLaunches = slices.DeleteFunc(s.leftLaunches, func(left *PendingLaunch) bool { return left == pl })
 			} else if slices.Contains(s.leftLaunches, pl) {
@@ -125,11 +124,14 @@ func (s *AppState) RetryLaunch(id string) {
 		s.deliverLaunch(pl)
 		return
 	}
-	backend := PinHub(s.Backend)
+	backend, epoch := s.PinHub(), s.HubEpoch()
 	var l protocol.Launch
 	s.runAsync(launchCallTimeout, func(ctx context.Context) error {
 		return backend.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: id}, &l)
 	}, func(err error) {
+		if epoch != s.HubEpoch() {
+			return
+		}
 		if err != nil {
 			s.PushToast(ToastError, "Retry failed", err.Error())
 			return
@@ -237,7 +239,7 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 		if pl.hubID != s.ActiveHub.ID {
 			return false
 		}
-		if !listed[pl.ID] {
+		if s.launchRevs[pl.ID] == 0 { // the hub has said nothing of it
 			s.showPendingLaunch(pl)
 			s.FailPendingLaunch(pl.ID, cmp.Or(pl.Error, "You switched to another hub before this one answered."))
 		}

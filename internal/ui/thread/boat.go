@@ -3,7 +3,6 @@ package thread
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -180,7 +179,7 @@ func renderUnsentMessages(st *state.AppState, threadID string, sendAgain func(co
 	}
 	unsent := func() []state.UnsentMessage {
 		st.TrackThreadMessages(threadID)
-		return slices.Clone(st.UnsentMessages[threadID])
+		return st.Unsent(threadID)
 	}
 	ui.Show(func() bool { return len(unsent()) > 0 }, func() {
 		theme.CardSurface(ui.Column().Key("msg-unsent-"+threadID), theme.Palette{}).

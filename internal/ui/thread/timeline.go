@@ -2037,9 +2037,8 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 	st.Touch(state.DomainMessages)
 
 	msgID := msg.ID
-	hub := state.PinHub(st.Backend)
 	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		return hub.Call(ctx, protocol.MethodMessageEdit, protocol.MessageEditParams{
+		return st.Backend.Call(ctx, protocol.MethodMessageEdit, protocol.MessageEditParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 			Text:      newText,

@@ -62,7 +62,7 @@ func resolveVisualActions(st *state.AppState, c *ui.Context) visuals.HostActions
 			if st == nil || st.Backend == nil || strings.TrimSpace(prompt) == "" {
 				return
 			}
-			hub := state.PinHub(st.Backend)
+			hub := st.PinHub()
 			runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
 				_, err := hub.SendMessage(ctx, protocol.MessageSendParams{
 					ThreadID: threadID,

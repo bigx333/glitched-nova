@@ -1289,7 +1289,7 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 		Effort:     capThread.Effort,
 		Speed:      capThread.Speed,
 	}
-	hub := state.PinHub(st.Backend)
+	hub := st.PinHub()
 	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
 		_, err := hub.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
