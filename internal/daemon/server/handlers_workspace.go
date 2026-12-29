@@ -176,7 +176,26 @@ func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (a
 
 // --- 13. git.* ---
 
+// resolveWorktreePath returns the folder that a git request is about. As for file
+// requests, it can't be a private one of the data folder.
 func (s *Server) resolveWorktreePath(ctx context.Context, explicitPath, threadID string) (string, error) {
+	dir, err := s.findWorktreePath(ctx, explicitPath, threadID)
+	if err != nil {
+		return "", err
+	}
+	return dir, s.checkGitDir(dir)
+}
+
+// checkGitDir refuses a private folder of the data folder: git would look up from
+// there for a repository. Other trouble with dir is for git to tell.
+func (s *Server) checkGitDir(dir string) error {
+	if _, err := s.fs.ResolvePath(dir, "", false); errors.Is(err, workspace.ErrForbiddenPath) {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) findWorktreePath(ctx context.Context, explicitPath, threadID string) (string, error) {
 	if strings.TrimSpace(explicitPath) != "" {
 		return explicitPath, nil
 	}
@@ -1263,6 +1282,9 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeGit, p, true, emit)
 	}
 
+	if err := s.checkGitDir(p.WorktreePath); err != nil {
+		return err
+	}
 	watchSub, err := s.watchHub.Watch(p.WorktreePath)
 	if err != nil {
 		return err

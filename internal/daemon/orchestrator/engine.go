@@ -2627,7 +2627,7 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 		if cp.StorePath != "" {
 			extraEnv["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = cp.StorePath
 		}
-		if _, _, err := e.git.Run(ctx, worktreePath, git.PriorityInteractive, extraEnv, "read-tree", "--reset", "-u", cp.TreeSHA); err != nil {
+		if err := e.git.RestoreTree(ctx, worktreePath, extraEnv, cp.TreeSHA); err != nil {
 			return fmt.Errorf("restore checkpoint tree %s: %w", cp.TreeSHA, err)
 		}
 	}

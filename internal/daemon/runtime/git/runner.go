@@ -95,6 +95,7 @@ type Runner struct {
 	interactiveSem chan struct{}
 	backgroundSem  chan struct{}
 	person         atomic.Pointer[func() Person] // SetPerson
+	dataDir        atomic.Pointer[string]        // SetDataDir
 }
 
 // NewRunner constructs a Runner with 8 interactive and 2 background slots.

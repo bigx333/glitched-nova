@@ -377,6 +377,7 @@ func New(cfg Config) (*Server, error) {
 	if gitRunner == nil {
 		gitRunner = git.NewRunner()
 	}
+	gitRunner.SetDataDir(cfg.DataDir)
 	gitRunner.SetPerson(func() git.Person {
 		prefs, err := st.GetPreferences(context.Background())
 		if err != nil {

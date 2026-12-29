@@ -1,6 +1,7 @@
 package git
 
 import (
+	"path/filepath"
 	"context"
 	"errors"
 	"fmt"
@@ -103,10 +104,26 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("git: commit message is required")
 	}
-	stage := []string{"add", "-A"}
+	stage, paths := []string{"add", "-A"}, []string(nil)
 	if len(o.Paths) > 0 {
-		stage = append([]string{"add", "--"}, o.Paths...)
+		stage, paths = []string{"add"}, append([]string{"--"}, o.Paths...)
 	}
+	if r.dataDir.Load() != nil {
+		top, err := r.topLevel(ctx, dir)
+		if err != nil {
+			return "", err
+		}
+		if err := r.refuseStagedDataDir(ctx, top); err != nil {
+			return "", err
+		}
+		for _, p := range o.Paths {
+			if rel, err := filepath.Rel(top, canonicalPath(resolveRelative(dir, p))); err == nil && r.refuseDataDir(top, rel) != nil {
+				return "", ErrDataDir
+			}
+		}
+		paths = r.WithoutDataDir(top, o.Paths...)
+	}
+	stage = append(stage, paths...)
 	if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, stage...); err != nil {
 		return "", err
 	}

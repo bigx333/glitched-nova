@@ -189,10 +189,11 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 	}
 	topLevel = canonicalPath(resolveRelative(dir, topLevel))
 
-	out, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil,
+	outside := r.WithoutDataDir(topLevel)
+	out, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, append([]string{
 		"-c", "core.quotepath=false",
 		"status", "--porcelain=v2", "--branch", "-z",
-	)
+	}, outside...)...)
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
@@ -277,6 +278,7 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 		} else {
 			diffArgs = append(diffArgs, "--cached")
 		}
+		diffArgs = append(diffArgs, outside...)
 		if numOut, _, diffErr := r.Run(ctx, topLevel, PriorityInteractive, nil, diffArgs...); diffErr == nil {
 			stat := parseNumstatZ(numOut)
 			stat.FilesChanged += len(st.Untracked)
@@ -470,9 +472,12 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 		return protocol.GitDiffResult{}, fmt.Errorf("%w: pathFilter contains NUL byte", ErrInvalidGitArg)
 	}
 	pathFilter = strings.TrimSpace(pathFilter)
+	var paths []string
 	if pathFilter != "" {
-		args = append(args, "--", pathFilter)
+		paths = []string{pathFilter}
 	}
+	only := r.WithoutDataDir(topLevel, paths...)
+	args = append(args, only...)
 	rawPatch, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, args...)
 	if err != nil {
 		return protocol.GitDiffResult{}, err
@@ -490,9 +495,7 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 	}
 
 	lsArgs := []string{"-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"}
-	if pathFilter != "" {
-		lsArgs = append(lsArgs, "--", pathFilter)
-	}
+	lsArgs = append(lsArgs, only...)
 	if untrackedOut, _, lsErr := r.Run(ctx, topLevel, PriorityInteractive, nil, lsArgs...); lsErr == nil && len(untrackedOut) > 0 {
 		for _, rec := range bytes.Split(untrackedOut, []byte{0}) {
 			relPath := string(rec)

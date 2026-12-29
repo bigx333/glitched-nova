@@ -711,6 +711,7 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	} else {
 		diffArgs = append(diffArgs, "--cached")
 	}
+	diffArgs = append(diffArgs, localGit.WithoutDataDir(st.WorktreePath)...)
 	if rawOut, _, rerr := localGit.Run(ctx, worktreePath, git.PriorityInteractive, nil, diffArgs...); rerr == nil {
 		if len(rawOut) <= maxDirtyTransferBytes {
 			snap.RawPatch = string(rawOut)
