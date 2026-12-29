@@ -29,6 +29,7 @@ const (
 
 	defaultCaptainReactorMaxNotifiedRuns = 4096
 	maxCrewSummaryChars                  = 600
+	minEarlierChars                      = 40
 	queuedMessageModeNotification        = protocol.QueuedMessageModeNotification
 	queuedMessageModeSteerRedispatch     = protocol.QueuedMessageModeSteerRedispatch
 )
@@ -913,6 +914,9 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if threadID == "" {
 		return
 	}
+	if _, carried := r.engine.carriedRuns.Load(runID); carried {
+		return // The run that takes over reports for both.
+	}
 
 	r.mu.Lock()
 	if !r.active || r.stopped {
@@ -1022,7 +1026,11 @@ func (r *Engine) buildCrewCompletionSummary(
 	errMsg string,
 ) CrewCompletionSummary {
 	title := firstNonEmpty(strings.TrimSpace(crew.Title), strings.TrimSpace(crew.Code), crew.ID)
-	summaryText := r.latestAssistantSnippet(ctx, crew.ID, runID, maxCrewSummaryChars)
+	left := r.stillRunning(crew.ID)
+	summaryText := r.latestAssistantSnippet(ctx, crew.ID, runID, maxCrewSummaryChars-utf8.RuneCountInString(left))
+	if left != "" {
+		summaryText = strings.TrimSpace(summaryText + "\n" + left)
+	}
 	errSnippet := truncateRunes(strings.TrimSpace(errMsg), maxCrewSummaryChars)
 	if status == protocol.RunStatusFailed && errSnippet == "" && runID != "" {
 		if run, err := r.store.GetRun(ctx, runID); err == nil && strings.TrimSpace(run.Error) != "" {
@@ -1050,7 +1058,9 @@ func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID, runID str
 	if err != nil || len(res.Messages) == 0 {
 		return ""
 	}
-	var fallback string
+	// A run that waited for background work has a message for each turn. The
+	// last one matters most; those before it get the room it leaves.
+	var ofRun, fallback string
 	for i := len(res.Messages) - 1; i >= 0; i-- {
 		m := res.Messages[i]
 		if m.Role != protocol.RoleAssistant {
@@ -1061,11 +1071,18 @@ func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID, runID str
 			continue
 		}
 		if runID != "" && m.RunID == runID {
-			return truncateRunes(txt, maxChars)
+			if ofRun == "" {
+				ofRun = truncateRunes(txt, maxChars)
+			} else if room := maxChars - utf8.RuneCountInString(ofRun) - 1; room >= minEarlierChars {
+				ofRun = truncateRunes(txt, room) + "\n" + ofRun
+			}
 		}
 		if fallback == "" {
 			fallback = txt
 		}
+	}
+	if ofRun != "" {
+		return ofRun
 	}
 	return truncateRunes(fallback, maxChars)
 }

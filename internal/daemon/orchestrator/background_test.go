@@ -275,3 +275,154 @@ func TestBackgroundWorkHoldsTheCompletion(t *testing.T) {
 		})
 	}
 }
+
+func (c *backgroundCrew) awaitStatus(want protocol.ThreadStatus) {
+	c.Helper()
+	waitUntil(c.T, 10*time.Second, func() bool { return c.thread().Status == want }, "the thread did not get "+string(want))
+}
+
+// A message to a waiting thread starts a turn at once, whoever sends it. The
+// work goes on, and the Captain hears of both runs once, at the end.
+func TestBackgroundThreadTakesMessages(t *testing.T) {
+	for _, from := range []string{"user", "agent", "queue"} {
+		t.Run(from, func(t *testing.T) {
+			c := newBackgroundCrew(t, nil)
+			first := c.send("start suite")
+			c.awaitTurnEnd(first)
+			c.awaitStatus(protocol.ThreadStatusBackground)
+			var second string
+			if from == "user" {
+				second = c.send("How is it going?")
+			} else {
+				p := AgentNotificationParams{TargetThreadID: c.id, FromThreadID: c.captain, State: "working", Summary: "How is it going?"}
+				if from == "agent" {
+					p.Delivery = "auto"
+				}
+				res, err := c.eng.DeliverAgentNotification(context.Background(), p)
+				if err != nil || res.Result.Run == nil {
+					t.Fatalf("DeliverAgentNotification = (%+v, %v), want a run at once", res.Result, err)
+				}
+				second = res.Result.Run.ID
+			}
+			c.awaitTurnEnd(second)
+			c.awaitStatus(protocol.ThreadStatusBackground)
+			if a, b := c.run(first).Status, c.run(second).Status; a != protocol.RunStatusCompleted || b != protocol.RunStatusWaiting {
+				t.Errorf("runs are %q and %q, want completed and waiting", a, b)
+			}
+			if got := c.reports(); len(got) > 0 {
+				t.Fatalf("the Captain was told while the suite still runs: %+v", got)
+			}
+			c.cue("finish suite")
+			if got := c.awaitReports(1)[0]; got.RunID != second || !strings.Contains(got.Summary, "The suite is done.") {
+				t.Errorf("report = %+v, want run %s with the end of the suite", got, second)
+			}
+		})
+	}
+}
+
+// What was queued while the turn ran is sent when the turn ends.
+func TestBackgroundWorkDoesNotHoldTheQueue(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	var once sync.Once
+	c.eng.beforeHold = func() {
+		once.Do(func() {
+			_, err := c.eng.store.EnqueueMessage(context.Background(), protocol.QueuedMessage{ThreadID: c.id, Text: "And then?", Mode: "queue"})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	first := c.send("start suite")
+	waitUntil(t, 10*time.Second, func() bool {
+		runs, err := c.eng.store.ListRuns(context.Background(), c.id)
+		return err == nil && len(runs) == 2 && c.run(first).Status == protocol.RunStatusCompleted
+	}, "the queued message waited for the suite")
+}
+
+// After a stop, the command that still runs holds neither that run nor a later
+// one, and doesn't count as activity. A stopped run isn't reported.
+func TestStopWhileBackgroundWorkRuns(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	first := c.send("start suite")
+	c.awaitTurnEnd(first)
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	if n := c.eng.ActiveRunCount(); n != 1 {
+		t.Errorf("%d active runs while the thread waits, want 1", n)
+	}
+	if err := c.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+		t.Fatal(err)
+	}
+	if s, th := c.run(first).Status, c.thread(); s != protocol.RunStatusInterrupted || th.Status != protocol.ThreadStatusIdle {
+		t.Errorf("after the stop, the run is %q and the thread %q, want interrupted and idle", s, th.Status)
+	}
+	if n := c.eng.ActiveRunCount(); n != 0 {
+		t.Errorf("%d active runs after the stop, want 0", n)
+	}
+	second := c.send("hello")
+	c.awaitTurnEnd(second)
+	got := c.awaitReports(1)[0]
+	if got.RunID != second || c.run(second).Status != protocol.RunStatusCompleted || c.eng.ActiveRunCount() != 0 {
+		t.Errorf("report = %+v, run %q, %d active; the old command holds the new run", got, c.run(second).Status, c.eng.ActiveRunCount())
+	}
+	if !strings.Contains(got.Summary, "Still running in the background: full suite") {
+		t.Errorf("summary = %q, want it to name the suite", got.Summary)
+	}
+}
+
+// Work that may never end holds the run up to a limit, and a server not at all.
+func TestBackgroundWorkThatNeverEnds(t *testing.T) {
+	for work, name := range map[string]string{"server": "dev server", "suite": "full suite"} {
+		t.Run(work, func(t *testing.T) {
+			c := newBackgroundCrew(t, func(e *Engine) {
+				if work == "suite" {
+					e.workLimit, e.followUpWindow = 300*time.Millisecond, 10*time.Millisecond
+				}
+			})
+			run := c.send("start " + work)
+			if got := c.awaitReports(1)[0]; got.RunID != run || got.Status != "completed" || !strings.Contains(got.Summary, "Still running in the background: "+name) {
+				t.Errorf("report = %+v, want it completed and to name the %s", got, name)
+			}
+			if n := c.eng.ActiveRunCount(); n != 0 || c.thread().Status != protocol.ThreadStatusIdle {
+				t.Errorf("%d active runs and thread %q afterwards, want 0 and idle", n, c.thread().Status)
+			}
+		})
+	}
+}
+
+// A thread doesn't wait for good for an agent that doesn't come back.
+func TestBackgroundWorkIsLost(t *testing.T) {
+	t.Run("ended without a turn", func(t *testing.T) {
+		c := newBackgroundCrew(t, func(e *Engine) { e.followUpWindow = 50 * time.Millisecond })
+		run := c.send("start helper")
+		c.awaitTurnEnd(run)
+		c.cue("drop helper")
+		if got := c.awaitReports(1)[0]; got.RunID != run || got.Status != "completed" {
+			t.Errorf("report = %+v, want run %s completed", got, run)
+		}
+	})
+	t.Run("the agent's process ended", func(t *testing.T) {
+		c := newBackgroundCrew(t, nil)
+		run := c.send("start helper")
+		c.awaitTurnEnd(run)
+		c.awaitStatus(protocol.ThreadStatusBackground)
+		c.cue("exit")
+		if got := c.awaitReports(1)[0]; got.RunID != run || got.Status != "failed" || !strings.Contains(got.Error, "process ended") {
+			t.Errorf("report = %+v, want run %s failed", got, run)
+		}
+	})
+	t.Run("the daemon started again", func(t *testing.T) {
+		c := newBackgroundCrew(t, nil)
+		run := c.send("start helper")
+		c.awaitTurnEnd(run)
+		c.awaitStatus(protocol.ThreadStatusBackground)
+		if err := c.eng.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.eng.RecoverOnBoot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s, th := c.run(run).Status, c.thread(); s != protocol.RunStatusAborted || th.Status != protocol.ThreadStatusIdle {
+			t.Errorf("the run is %q and the thread %q, want aborted and idle", s, th.Status)
+		}
+	})
+}

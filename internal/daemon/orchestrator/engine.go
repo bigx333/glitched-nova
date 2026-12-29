@@ -166,6 +166,11 @@ type Engine struct {
 	nowFn     func() time.Time
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
+	// workLimit is backgroundWorkLimit, except in tests.
+	workLimit time.Duration
+	beforeHold func() // Tests only.
+	// carriedRuns has the held runs that end because another one begins.
+	carriedRuns sync.Map
 	// turnStartWatch bounds how long a provider turn start may wait for
 	// its first output, see armProviderTurnLocked.
 	turnStartWatch time.Duration
@@ -366,6 +371,13 @@ type activeSession struct {
 	// turnEnded is set once a run of this session has ended, see
 	// armProviderTurnLocked.
 	turnEnded bool
+	// work runs in the background, wakeDue tells that some of it ended and the
+	// agent may not know yet, and waiting is the run held for it, see
+	// background.go. Work from before stoppedAt holds no run.
+	work      []provider.BackgroundWork
+	wakeDue   bool
+	waiting   *waitingRun
+	stoppedAt time.Time
 	// idleSince is when its last run ended, and toolsSince when its first
 	// tool began, see rest.go.
 	idleSince  time.Time
@@ -440,6 +452,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
+		workLimit:          backgroundWorkLimit,
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
@@ -634,14 +647,15 @@ func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunS
 	}
 }
 
-// ActiveRunCount returns the number of threads with an active in-flight run.
+// ActiveRunCount returns the number of threads with an active in-flight run or
+// one held open for work in the background: neither may lose its machine.
 func (e *Engine) ActiveRunCount() int {
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()
 	count := 0
 	for _, s := range e.sessions {
 		s.mu.Lock()
-		if s.activeRunID != "" {
+		if s.activeRunID != "" || s.heldLocked() {
 			count++
 		}
 		s.mu.Unlock()
@@ -661,7 +675,7 @@ func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	count := 0
 	for _, s := range e.sessions {
 		s.mu.Lock()
-		if s.activeRunID != "" && strings.EqualFold(strings.TrimSpace(s.providerID), target) {
+		if (s.activeRunID != "" || s.heldLocked()) && strings.EqualFold(strings.TrimSpace(s.providerID), target) {
 			count++
 		}
 		s.mu.Unlock()
@@ -1673,6 +1687,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
+	e.stopWait(e.session(p.ThreadID))
 	e.finishThreadFollowUp(p.ThreadID)
 
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
@@ -2138,8 +2153,8 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 		// The run may end meanwhile, so this leaves the active run alone.
 		_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{
 			SQL: `UPDATE threads SET needs_attention = 0, updated_at = ?,
-				status = CASE WHEN active_run_id != '' OR ? THEN 'working' ELSE 'idle' END WHERE id = ?`,
-			Args: []any{e.nowFn().UnixNano(), nextStatus == protocol.ThreadStatusWorking && thread.ActiveRunID == "", updated.ThreadID},
+				status = CASE WHEN active_run_id != '' OR ? THEN 'working' ELSE ? END WHERE id = ?`,
+			Args: []any{e.nowFn().UnixNano(), nextStatus == protocol.ThreadStatusWorking && thread.ActiveRunID == "", string(e.RestingStatus(updated.ThreadID)), updated.ThreadID},
 		}})
 		if nextStatus == protocol.ThreadStatusIdle {
 			e.scheduleSubagentWake(ctx, updated.ThreadID)
@@ -2935,6 +2950,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		cwd = e.resolveThreadCwd(ctx, thread)
 	}
 
+	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
 		e.startFailed(ctx, thread, p, "", err)
@@ -3091,6 +3107,7 @@ func (e *Engine) dispatchTurnToSession(
 	if lateFU != nil && lateFU.finish != nil {
 		lateFU.finish(false)
 	}
+	e.carryWait(as)
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
@@ -3860,6 +3877,15 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	} else {
 		e.syncKeepAwake()
 	}
+	as.mu.Lock()
+	var held *waitingRun
+	if !e.closed.Load() { // Or the next start of the daemon ends it.
+		held = takeWaitLocked(as)
+	}
+	as.mu.Unlock()
+	if held != nil {
+		e.endWait(as, held, protocol.RunStatusFailed, "the agent's process ended while its background work was running", false)
+	}
 	// A session that exits between turns emits no turn end, so a run still
 	// waiting for a follow-up ends here. Unanswered steers are re-sent below.
 	e.finishFollowUp(as, false)
@@ -4170,10 +4196,14 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if runID == "" && as.followUp == nil && as.turnEnded && !as.closed {
 			e.armProviderTurnLocked(as, now)
 		}
+		as.wakeDue = false // This turn tells it.
 		as.mu.Unlock()
 		if runID != "" && !isolated {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
 		}
+
+	case provider.EventBackgroundWork:
+		e.backgroundWorkChanged(as, ev.BackgroundWork)
 
 	case provider.EventTurnStarted:
 		if ev.TurnStarted == nil {
@@ -4345,6 +4375,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		if as.toolsSince.IsZero() {
 			as.toolsSince = cmp.Or(ev.Timestamp, now)
+		}
+		if tc.Phase == protocol.TurnPhaseDone {
+			as.wakeDue = false // It is told along with the tool's result.
 		}
 		as.mu.Unlock()
 		if tc.Phase == protocol.TurnPhaseDone || tc.Phase == protocol.TurnPhaseFailed {
@@ -4688,6 +4721,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		// on this turn doesn't start the next one before it.
 		as.settling = true
 		as.mu.Unlock()
+		if fu.wait != nil && outcome == "error" {
+			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, false) }
+		}
 		// An interrupted follow-up turn was stopped for input that starts a
 		// turn of its own: draining the queue would steer into that turn.
 		fu.finish(drain && outcome != "interrupted")
@@ -4759,6 +4795,12 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
 		as.followUp = fu
 	}
+	// Work in the background holds it open too, see background.go.
+	var held *waitingRun
+	if fu == nil && drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (as.wakeDue || e.workLeftLocked(as) > 0) {
+		held = &waitingRun{runID: runID, stopEpoch: runStopEpoch, managedSubagent: managedSubagent, since: time.Now()}
+	}
+	as.wakeDue = false
 	clearPendingSteerLocked(as)
 	runUsage := addTokenUsage(as.reopenBaseUsage, usage)
 	as.reopenBaseUsage = nil
@@ -4911,12 +4953,17 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	// Preserve waiting / needs_attention when persistent runtime requests
 	// (such as non-blocking clarify_questions cards) remain pending.
 	needsAttention := false
+	storedStatus, completedAt := runStatus, &now
+	if held != nil {
+		storedStatus, completedAt = protocol.RunStatusWaiting, nil
+		threadStatus = protocol.ThreadStatusBackground
+	}
 	if pendingReqs, perr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
 		ThreadID: as.threadID,
 		Status:   protocol.RequestStatusPending,
 	}); perr == nil && len(pendingReqs) > 0 {
 		needsAttention = true
-		if threadStatus == protocol.ThreadStatusIdle {
+		if threadStatus != protocol.ThreadStatusError {
 			threadStatus = protocol.ThreadStatusWaiting
 		}
 	}
@@ -4948,7 +4995,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
 		}
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
+	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
 	// 5. Record UsageLedger if token usage was reported.
@@ -5035,7 +5082,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		})
 	}
 
-	if fu != nil {
+	if fu != nil || held != nil {
 		// The run's end waits for the follow-up turn; see finish below.
 		_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 			ThreadID: as.threadID,
@@ -5082,6 +5129,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 	clearSettling()
 
+	if held != nil {
+		held.thread = thread
+		if e.beforeHold != nil {
+			e.beforeHold()
+		}
+		e.holdRun(as, held)
+		return
+	}
 	if fu != nil {
 		finish := func(drain bool) {
 			ctx := context.Background()

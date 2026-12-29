@@ -201,7 +201,7 @@ func (s *Server) registerOrchestrationTools() {
 			"captain_id":        strSchema("Captain thread ID filter."),
 			"captainId":         strSchema("Alias for captain_id."),
 			"kind":              enumSchema("string", "Thread kind filter.", "thread", "captain", "side_thread", "subagent", "automation"),
-			"status":            enumSchema("string", "Thread status filter.", "idle", "working", "waiting", "error"),
+			"status":            enumSchema("string", "Thread status filter. A thread in 'background' has ended its turn until work it started in the background is over.", "idle", "working", "background", "waiting", "error"),
 			"query":             strSchema("Search query over title/code."),
 			"search":            strSchema("Alias for query."),
 			"include_archived":  boolSchema("Include archived threads when true."),
@@ -1098,10 +1098,11 @@ func (s *Server) handleCaptainStatus(ctx context.Context, raw json.RawMessage) (
 	}
 
 	byStatus := map[string]int{
-		string(protocol.ThreadStatusIdle):    0,
-		string(protocol.ThreadStatusWorking): 0,
-		string(protocol.ThreadStatusWaiting): 0,
-		string(protocol.ThreadStatusError):   0,
+		string(protocol.ThreadStatusIdle):       0,
+		string(protocol.ThreadStatusWorking):    0,
+		string(protocol.ThreadStatusBackground): 0,
+		string(protocol.ThreadStatusWaiting):    0,
+		string(protocol.ThreadStatusError):      0,
 	}
 	summaries := []crewThreadSummary{}
 	active := 0

@@ -40,6 +40,8 @@ type followUpTurn struct {
 	// the queue drain) if the follow-up never comes. Nil when the run had
 	// already finished before the steer was written.
 	finish func(drain bool)
+	// wait is the run held for background work that this turn goes on with.
+	wait *waitingRun
 	timer  *time.Timer
 	// opening is set while openFollowUpTurn writes the reopened message: the
 	// follow-up stays armed (the thread stays busy) but can no longer expire.
@@ -179,6 +181,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID
 	}
+	e.followWaitLocked(as, fu)
 	as.runStopEpoch = epoch
 	as.followUp = fu
 	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
@@ -189,6 +192,10 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 		}
 		takeFollowUpLocked(as)
 		as.mu.Unlock()
+		if fu.finish != nil {
+			fu.finish(true)
+			return
+		}
 		e.drainAfterProviderTurn(as, fu.stopEpoch)
 	})
 }
@@ -496,6 +503,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		return
 	}
 	takeFollowUpLocked(as)
+	if as.waiting != nil && as.waiting.runID == runID {
+		takeWaitLocked(as) // It goes on, and is settled again.
+	}
 	if newRunOrdinal > 0 {
 		as.turnOrdinal = newRunOrdinal
 	}
