@@ -354,9 +354,9 @@ func (s *Server) takeOverIssues(hostID string) <-chan struct{} {
 		ctx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
 		defer cancel()
 		err := s.copyIssues(ctx, hostID)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && s.bgCtx.Err() == nil {
 			// One with an older novad has no such call.
-			slog.Info("the issues of a sandbox stay there for now", "name", s.machineName(ctx, hostID), "host", hostID, "err", err)
+			slog.Info("the issues of a sandbox stay there for now", "name", s.machineName(s.bgCtx, hostID), "host", hostID, "err", err)
 		}
 		t.mu.Lock()
 		t.done = err == nil
