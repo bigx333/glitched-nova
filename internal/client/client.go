@@ -35,6 +35,9 @@ const (
 	DefaultPingTimeout = 2 * time.Second
 	// DefaultDialTimeout bounds each WebSocket dial attempt.
 	DefaultDialTimeout = 10 * time.Second
+	// DefaultWriteStallTimeout is long because a slow link may take a while to
+	// free enough of the system's send buffer for the next write.
+	DefaultWriteStallTimeout = time.Minute
 	// DefaultReadLimit allows large snapshots and diff payloads without tripping
 	// coder/websocket's 32 KiB default read limit.
 	DefaultReadLimit int64 = 64 << 20
@@ -94,6 +97,9 @@ type Options struct {
 	PingTimeout time.Duration
 	// DialTimeout bounds individual dial attempts (default 10s).
 	DialTimeout time.Duration
+	// WriteStallTimeout closes a connection on which nothing could be sent for
+	// this long, so that it reconnects (default 1m).
+	WriteStallTimeout time.Duration
 	// ReadLimit sets the max inbound WebSocket message size in bytes (default 64 MiB).
 	ReadLimit int64
 	// ExtraHeaders are sent on every HTTP request and WebSocket dial handshake
@@ -133,15 +139,14 @@ type Client struct {
 
 	patience atomic.Pointer[func(method string, params any) time.Duration]
 
-	// Lock ordering: writeMu -> connMu; pendingMu is always a leaf lock.
-	writeMu sync.Mutex
+	// pendingMu is always a leaf lock.
 
 	connMu      sync.Mutex
 	state       State
 	started     bool
 	closed      bool
 	conn        *websocket.Conn
-	connCtx     context.Context
+	outbox      *outbox // conn's, set with it
 	connCancel  context.CancelFunc
 	bootstrap   protocol.BootstrapConfig
 	connectedCh chan struct{}
@@ -177,6 +182,9 @@ func New(opts Options) (*Client, error) {
 	}
 	if opts.DialTimeout <= 0 {
 		opts.DialTimeout = DefaultDialTimeout
+	}
+	if opts.WriteStallTimeout <= 0 {
+		opts.WriteStallTimeout = DefaultWriteStallTimeout
 	}
 	if opts.ReadLimit <= 0 {
 		opts.ReadLimit = DefaultReadLimit
@@ -390,8 +398,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 		Params:    rawParams,
 		CommandID: commandID,
 	}
-	if err := c.sendFrame(req); err != nil {
-		c.removePending(id)
+	if err := c.sendRequest(ctx, req); err != nil {
 		return err
 	}
 
@@ -411,7 +418,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 		return nil
 	case <-ctx.Done():
 		c.removePending(id)
-		_ = c.sendFrame(protocol.NewCancel(id))
+		_ = c.post(protocol.NewCancel(id))
 		return ctx.Err()
 	case <-c.closeCh:
 		c.removePending(id)
@@ -459,8 +466,7 @@ func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Str
 		Method: method,
 		Params: rawParams,
 	}
-	if err := c.sendFrame(req); err != nil {
-		c.removePending(id)
+	if err := c.sendRequest(ctx, req); err != nil {
 		return nil, err
 	}
 
@@ -509,7 +515,8 @@ func (s *Stream) NextContext(ctx context.Context, out any) (bool, error) {
 	}
 }
 
-// Ack sends a credit-window acknowledgement frame for this stream.
+// Ack sends a credit-window acknowledgement frame for this stream. It does not
+// wait until the frame is out.
 func (s *Stream) Ack(credits int) error {
 	if credits <= 0 {
 		return nil
@@ -517,18 +524,18 @@ func (s *Stream) Ack(credits int) error {
 	if s.canceled.Load() {
 		return nil
 	}
-	return s.client.sendFrame(protocol.NewAck(s.id, credits))
+	return s.client.post(protocol.NewAck(s.id, credits))
 }
 
 // Cancel terminates this stream locally and sends a cancel frame to the daemon.
-// It is safe to call Cancel multiple times.
+// It does not wait until the frame is out. It is safe to call Cancel multiple times.
 func (s *Stream) Cancel() error {
 	var sendErr error
 	s.cancelOnce.Do(func() {
 		s.canceled.Store(true)
 		s.client.removePending(s.id)
 		close(s.op.cancelCh)
-		sendErr = s.client.sendFrame(protocol.NewCancel(s.id))
+		sendErr = s.client.post(protocol.NewCancel(s.id))
 		if errors.Is(sendErr, ErrNotConnected) || errors.Is(sendErr, ErrClientClosed) {
 			sendErr = nil
 		}
@@ -845,7 +852,7 @@ func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig)
 		return errCh
 	}
 	c.conn = conn
-	c.connCtx = connCtx
+	c.outbox = &outbox{conn: conn, ctx: connCtx, stall: c.opts.WriteStallTimeout}
 	c.connCancel = connCancel
 	c.bootstrap = cfg
 	oldCh := c.connectedCh
@@ -1038,35 +1045,47 @@ func (c *Client) teardownCurrentConn() {
 	}
 }
 
-func (c *Client) sendFrame(v any) error {
+// sendRequest sends the request of a pending call or stream, for as long as ctx
+// allows. On an error the call is no longer pending.
+func (c *Client) sendRequest(ctx context.Context, req protocol.Request) error {
+	out, m, err := c.enqueue(req)
+	if err == nil {
+		select {
+		case err = <-m.sent:
+		case <-ctx.Done():
+			err = ctx.Err()
+			if !out.drop(m) {
+				// It still goes out whole, so the daemon must be told.
+				_ = c.post(protocol.NewCancel(req.ID))
+			}
+		}
+	}
+	if err != nil {
+		c.removePending(req.ID)
+	}
+	return err
+}
+
+// post sends v without waiting until it is out.
+func (c *Client) post(v any) error {
+	_, _, err := c.enqueue(v)
+	return err
+}
+
+func (c *Client) enqueue(v any) (*outbox, *outMessage, error) {
 	payload, err := json.Marshal(v)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	payload = append(payload, '\n')
-
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
 	c.connMu.Lock()
+	defer c.connMu.Unlock()
 	if c.closed {
-		c.connMu.Unlock()
-		return ErrClientClosed
+		return nil, nil, ErrClientClosed
 	}
-	conn := c.conn
-	connCtx := c.connCtx
-	c.connMu.Unlock()
-
-	if conn == nil || connCtx == nil {
-		return ErrNotConnected
+	if c.conn == nil {
+		return nil, nil, ErrNotConnected
 	}
-
-	// Write against connCtx (not caller ctx) so one canceled caller never tears
-	// down the shared WebSocket connection.
-	if err := conn.Write(connCtx, websocket.MessageText, payload); err != nil {
-		return fmt.Errorf("%w: %v", ErrConnectionLost, err)
-	}
-	return nil
+	return c.outbox, c.outbox.post(append(payload, '\n')), nil
 }
 
 func (c *Client) removePending(id uint64) {
