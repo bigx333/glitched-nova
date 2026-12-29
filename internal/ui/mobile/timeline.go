@@ -217,7 +217,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
-			renderEarlierMessages(st, s.ChatScroll, threadID, list.AtEnd, list.Visible)
+			renderEarlierMessages(st, threadID, list.Visible)
 		})
 	}, func() {
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
@@ -236,8 +236,7 @@ const earlierFrom = 3
 
 // renderEarlierMessages loads the earlier messages of a chat as the user nears
 // its start, and says over its top that they load, or why they can't.
-func renderEarlierMessages(st *state.AppState, scroll *ui.ScrollState, threadID string, atEnd func() bool, visible func() (first, last int)) {
-	c := ui.Current()
+func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) {
 	loading, failed := ui.NewSignal(false), ui.NewSignal("")
 	load := func() {
 		if loading.Peek() || !st.HasEarlierMessages(threadID) {
@@ -250,14 +249,9 @@ func renderEarlierMessages(st *state.AppState, scroll *ui.ScrollState, threadID 
 			}
 		})
 	}
-	ui.Effect(func() {
-		st.TrackThreadMessages(threadID)
-		_, _, _ = scroll.Y(), scroll.MaxY(), atEnd() // visible tells no change itself
-		if loading.Get() || failed.Get() != "" || !st.HasEarlierMessages(threadID) {
-			return
-		}
-		if first, last := visible(); last > 0 && first <= earlierFrom {
-			c.Post(load)
+	ui.AfterFrame(func() {
+		if first, last := visible(); last > 0 && first <= earlierFrom && failed.Peek() == "" {
+			load()
 		}
 	})
 	// What failed may work once the hub or the thread's machine is back.

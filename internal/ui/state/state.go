@@ -2568,9 +2568,10 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 		}
 		s.afterCopy[threadID] = loaded[0].ID
 	}
+	from := s.earlierThan[threadID]
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
-	if page.HasMore && len(page.Messages) > 0 {
+	if msgs := s.ActiveMessages[threadID]; page.HasMore && len(msgs) > 0 && msgs[0].ID != from {
 		s.NoteEarlierMessages(threadID)
 	}
 }
