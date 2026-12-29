@@ -36,7 +36,7 @@ func eventKeyOf(ev protocol.RealtimeEvent) eventKey {
 type seenEvents struct {
 	mu   sync.Mutex
 	keys map[eventKey]bool // true for events of this hub itself
-	ring []eventKey // the oldest is at next once it is full
+	ring []eventKey        // the oldest is at next once it is full
 	next int
 }
 
