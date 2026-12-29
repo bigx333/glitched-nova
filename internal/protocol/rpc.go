@@ -88,9 +88,20 @@ type Request struct {
 	CommandID string          `json:"commandId,omitempty"`
 	Cancel    bool            `json:"cancel,omitempty"`
 	Ack       int             `json:"ack,omitempty"`
-	// Via holds the host IDs of the hubs that the request, or the one it was
-	// made for, passed. Hubs can be connected in circles.
+	// Via holds the host IDs of the hubs that the request passed. Hubs can be
+	// connected in circles.
 	Via []string `json:"via,omitempty"`
+}
+
+// SearchesHosts says whether a hub that gets a request of method asks its hosts
+// too, for what it doesn't have itself.
+func SearchesHosts(method string) bool {
+	switch method {
+	case MethodThreadGet, MethodProjectGet, MethodRequestGet, MethodArtifactGet,
+		MethodDriveVolumeList, MethodTerminalList, MethodWorktreeList:
+		return true
+	}
+	return false
 }
 
 // Cancel is a typed helper representing a stream cancellation frame:

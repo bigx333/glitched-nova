@@ -357,17 +357,33 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	return c.CallWithCommandID(ctx, method, "", params, result)
 }
 
-type viaContextKey struct{}
+type routeContextKey struct{}
 
-// WithVia has calls made with the context say which hubs they passed.
-func WithVia(ctx context.Context, via []string) context.Context {
-	return context.WithValue(ctx, viaContextKey{}, via)
+// Route is how a request came to a hub that makes calls for it.
+type Route struct {
+	Passed []string // the hubs it passed, ending with that hub
+	Search bool     // it looks for something itself, see protocol.SearchesHosts
 }
 
-// Via returns what WithVia set.
-func Via(ctx context.Context) []string {
-	via, _ := ctx.Value(viaContextKey{}).([]string)
-	return via
+// WithRoute has calls made with the context say which hubs they passed.
+func WithRoute(ctx context.Context, r Route) context.Context {
+	return context.WithValue(ctx, routeContextKey{}, r)
+}
+
+// RouteOf returns what WithRoute set.
+func RouteOf(ctx context.Context) Route {
+	r, _ := ctx.Value(routeContextKey{}).(Route)
+	return r
+}
+
+// via returns the hubs that a call of method passed. A search that a request
+// needs starts at this hub: the hubs before it were asked for something else.
+func via(ctx context.Context, method string) []string {
+	r := RouteOf(ctx)
+	if !r.Search && len(r.Passed) > 0 && protocol.SearchesHosts(method) {
+		return r.Passed[len(r.Passed)-1:]
+	}
+	return r.Passed
 }
 
 // CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
@@ -402,7 +418,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 		Method:    method,
 		Params:    rawParams,
 		CommandID: commandID,
-		Via:       Via(ctx),
+		Via:       via(ctx, method),
 	}
 	if err := c.sendFrame(req); err != nil {
 		c.removePending(id)
@@ -472,7 +488,7 @@ func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Str
 		ID:     id,
 		Method: method,
 		Params: rawParams,
-		Via:    Via(ctx),
+		Via:    via(ctx, method),
 	}
 	if err := c.sendFrame(req); err != nil {
 		c.removePending(id)

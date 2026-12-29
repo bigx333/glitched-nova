@@ -51,6 +51,12 @@ func TestLookupsEndHoweverHubsAreConnected(t *testing.T) {
 				"thread":  func(ctx context.Context) error { _, err := cli.ThreadGet(ctx, "none"); return err },
 				"project": func(ctx context.Context) error { _, err := cli.ProjectGet(ctx, "none"); return err },
 				"request": func(ctx context.Context) error { _, err := cli.RequestGet(ctx, "none"); return err },
+				"terminal": func(ctx context.Context) error {
+					return cli.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: "none"}, nil)
+				},
+				"worktree": func(ctx context.Context) error {
+					return cli.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: "none"}, nil)
+				},
 				"artifact": func(ctx context.Context) error {
 					return cli.Call(ctx, protocol.MethodArtifactGet, protocol.ArtifactGetParams{ID: "none"}, nil)
 				},
@@ -93,6 +99,25 @@ func TestRoutesInACircleAreMended(t *testing.T) {
 	defer stop()
 	if got, err := cli.ThreadGet(soon, th.ID); err != nil || got.Title != "There" {
 		t.Errorf("%+v, %v", got, err)
+	}
+}
+
+// A hub that is asked by another one can need something that this one has.
+func TestCrewIsAddedThroughItsOwnHub(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	hubs := connectedHubs(t, ctx, 2, [][2]int{{0, 1}, {1, 0}}, (*server.Server).WSURL)
+	cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
+	captain, err := newConnectedClient(t, hubs[1], hubs[1].Tokens().Full, protocol.ScopeFull).CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Crew", ProviderID: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: th.ID}); err != nil {
+		t.Error(err)
 	}
 }
 
