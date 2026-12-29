@@ -2568,8 +2568,8 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		// Of the agents, only the one that asked may take the answer. It runs on the machine
-		// that has the card.
+		// Of the agents, only the one that asked may take the answer. It runs
+		// on the machine that has the card.
 		card, err := s.store.GetRuntimeRequest(ctx, p.ID)
 		if err != nil {
 			return nil, err

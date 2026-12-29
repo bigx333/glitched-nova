@@ -453,6 +453,11 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	// A question with a secret as its answer, buttons, and a queued message, all
 	// on the thread while it works. The steer comes last: the hub copies a chat
 	// when a message changes, not when only one of the others does.
+	must[*protocol.MessageSendResult](t, "MessageSend")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Now paint it", ProviderID: "busy", ModelID: "mock-sonnet"}))
+	eventually(t, vmPatience, func() bool {
+		r, err := vm.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 100})
+		return err == nil && slices.ContainsFunc(r.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, "Still at it.") })
+	}, "the second turn did not start")
 	ask := must[*protocol.RuntimeRequest](t, "RequestCreate")(vm.RequestCreate(ctx, protocol.RequestCreateParams{
 		ThreadID: th.ID, Kind: protocol.RequestKindEnvRequest, Title: "Launch code", EnvFields: []protocol.EnvRequestField{{Key: "LAUNCH_CODE", Secret: true, Required: true}},
 	}))
@@ -466,11 +471,6 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	checks["secrets"] = func(_ context.Context, at place) error {
 		return findInFiles(filepath.Join(at.dataDir, "secrets"), "four-eight-fifteen")
 	}
-	must[*protocol.MessageSendResult](t, "MessageSend")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Now paint it", ProviderID: "busy", ModelID: "mock-sonnet"}))
-	eventually(t, vmPatience, func() bool {
-		r, err := vm.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 100})
-		return err == nil && slices.ContainsFunc(r.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, "Still at it.") })
-	}, "the second turn did not start")
 	must[*protocol.ReplyActionCreateResult](t, "ReplyActionCreate")(vm.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 		ThreadID: th.ID, Actions: []protocol.ReplyActionInput{{Label: "Launch", Prompt: "Launch it", Target: protocol.ReplyActionTargetThread}},
 	}))
