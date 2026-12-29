@@ -2,7 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"time"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 // SetSandboxWaitPollIntervalForTest overrides sandboxWaitPollInterval for tests
@@ -44,3 +48,12 @@ func (s *Server) WatchedRootCountForTest() int { return s.watchHub.WatchedRootCo
 
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
+
+// ClaimThread asks the hub for the crew of threadID, as a machine that lies
+// about which thread asks.
+func (s *Server) ClaimThread(ctx context.Context, threadID string) error {
+	raw, _ := json.Marshal(protocol.IDParams{ID: threadID})
+	_, err := s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCrewList, Params: raw, ThreadID: threadID, Mode: protocol.PermissionFullAccess,
+		Captain: &store.CaptainCard{Thread: protocol.Thread{ID: threadID, Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess}}})
+	return err
+}

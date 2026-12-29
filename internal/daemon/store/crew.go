@@ -212,6 +212,79 @@ func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]Cre
 	return out, nil
 }
 
+// RemoteCaptain is what the hub knows of a Captain on one of its sandboxes. A
+// crew thread can be started and steered with it while that sandbox sleeps.
+type RemoteCaptain struct {
+	HostID string
+	// PermissionMode is what the user last chose through the hub. The Captain's
+	// machine can't raise it.
+	PermissionMode protocol.PermissionMode
+	CaptainCard
+}
+
+// CaptainCard is what a Captain's own machine says about it.
+type CaptainCard struct {
+	Thread protocol.Thread `json:"thread"`
+	Rules  string          `json:"rules,omitempty"` // CREW.md of its Drive
+}
+
+// SaveRemoteCaptain stores what is new about a Captain, but not its permission
+// mode if the hub has one.
+func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
+	if c.Thread.ID == "" || c.HostID == "" {
+		return ErrInvalidInput
+	}
+	card, err := json.Marshal(c.CaptainCard)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO remote_captains (captain_id, host_id, permission_mode, card_json) VALUES (?, ?, ?, ?)
+			ON CONFLICT(captain_id) DO UPDATE SET host_id = excluded.host_id, card_json = excluded.card_json,
+			permission_mode = COALESCE(NULLIF(permission_mode, ''), excluded.permission_mode)`,
+		Args: []any{c.Thread.ID, c.HostID, string(c.PermissionMode), string(card)},
+	}})
+	return err
+}
+
+// SetRemoteCaptainMode stores the user's choice for a Captain that is known.
+func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
+	return err
+}
+
+func (s *Store) RemoteCaptain(ctx context.Context, captainID string) (RemoteCaptain, error) {
+	var c RemoteCaptain
+	rows, err := s.readQuery(ctx, `SELECT host_id, permission_mode, card_json FROM remote_captains WHERE captain_id = ?`, captainID)
+	if err != nil {
+		return c, err
+	}
+	if len(rows.Values) == 0 {
+		return c, ErrNotFound
+	}
+	r := rows.Values[0]
+	if err := json.Unmarshal([]byte(asString(r[2])), &c.CaptainCard); err != nil {
+		return c, err
+	}
+	c.HostID, c.PermissionMode = asString(r[0]), protocol.PermissionMode(asString(r[1]))
+	return c, nil
+}
+
+// RemoteCaptainsOn returns the IDs of the Captains that the hub knows on a machine.
+func (s *Store) RemoteCaptainsOn(ctx context.Context, hostID string) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT captain_id FROM remote_captains WHERE host_id = ?`, hostID)
+	var out []string
+	for _, r := range rows.Values {
+		out = append(out, asString(r[0]))
+	}
+	return out, err
+}
+
+func (s *Store) DeleteRemoteCaptain(ctx context.Context, captainID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM remote_captains WHERE captain_id = ?`, Args: []any{captainID}}})
+	return err
+}
+
 // --- On the crew's machine ---
 
 // CreateCrewThread creates the thread id for a Captain on another machine.

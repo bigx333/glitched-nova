@@ -86,5 +86,6 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
+	go s.greetHub(ctx)
 	_ = s.pool.AttachRelay(ctx, accountpool.RelayConn(ctx, ws))
 }

@@ -3156,6 +3156,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		return
 	}
 	_ = s.store.DeleteCrewLinksOn(context.Background(), hostID)
+	s.forgetCaptainsOn(context.Background(), hostID)
 	s.remoteIndexMu.Lock()
 	for id, hid := range s.remoteThreads {
 		if hid == hostID {

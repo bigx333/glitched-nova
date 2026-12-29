@@ -68,6 +68,13 @@ func (p CrewPlace) String() string {
 	return fmt.Sprintf("VM %s, its own", p.Machine)
 }
 
+// LaunchProject is a project of another machine than the hub.
+type LaunchProject struct {
+	Name         string `json:"name"`
+	CloneURL     string `json:"cloneUrl,omitempty"`
+	RepoIdentity string `json:"repoIdentity,omitempty"`
+}
+
 // LaunchCrew makes a launch one of a crew thread on another machine.
 type LaunchCrew struct {
 	ThreadID       string `json:"threadId"` // the ID the thread will have
@@ -75,5 +82,8 @@ type LaunchCrew struct {
 	ParentThreadID string `json:"parentThreadId,omitempty"`
 	ShareWith      string `json:"shareWith,omitempty"`
 	OwnProject     bool   `json:"ownProject,omitempty"` // the project was named, so not simply that of ShareWith
-	Stopped        bool   `json:"stopped,omitempty"`    // its start was stopped, so the thread must not run
+	// Project is set when the Captain's machine isn't the hub, which may not
+	// have the project.
+	Project *LaunchProject `json:"project,omitempty"`
+	Stopped bool           `json:"stopped,omitempty"` // its start was stopped, so the thread must not run
 }

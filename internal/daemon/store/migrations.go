@@ -1153,6 +1153,19 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 22,
+		Name:    "captains_on_vms",
+		Statements: []string{
+			// On the hub: Captains on its sandboxes that have crew elsewhere.
+			`CREATE TABLE remote_captains (
+				captain_id TEXT PRIMARY KEY,
+				host_id TEXT NOT NULL,
+				permission_mode TEXT NOT NULL DEFAULT '',
+				card_json TEXT NOT NULL DEFAULT '{}'
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

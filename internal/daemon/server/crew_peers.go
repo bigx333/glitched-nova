@@ -32,6 +32,7 @@ type peerCrewRequest struct {
 	Join    *peerCrewMember    `json:"join,omitempty"`    // give a thread there a Captain
 	Leave   *peerCrewMember    `json:"leave,omitempty"`   // take it away again
 	Captain *store.CrewCaptain `json:"captain,omitempty"` // what is true of it now
+	Deliver []store.CrewReport `json:"deliver,omitempty"` // to threads there
 }
 
 type peerCrewCreate struct {
@@ -105,6 +106,8 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 		changed, err = p.Leave.ThreadID, s.store.RemoveCaptainCrew(ctx, p.Leave.Captain.CaptainID, p.Leave.ThreadID)
 	case p.Captain != nil:
 		err = s.store.UpdateCrewCaptain(ctx, *p.Captain)
+	case p.Deliver != nil:
+		err = s.store.ReceiveCrewReports(ctx, p.Deliver)
 	default:
 		err = store.ErrInvalidInput
 	}
@@ -205,7 +208,12 @@ func (s *Server) notifyElsewhere(ctx context.Context, p protocol.ThreadNotifyPar
 // --- On the hub ---
 
 func (s *Server) crewCaptain(ctx context.Context, captain protocol.Thread, parentID string) store.CrewCaptain {
-	c := store.CrewCaptain{CaptainID: captain.ID, ParentThreadID: parentID, Title: captain.Title, Rules: s.engine.CrewRules(ctx, captain)}
+	c := store.CrewCaptain{CaptainID: captain.ID, ParentThreadID: parentID, Title: captain.Title}
+	if there, err := s.store.RemoteCaptain(ctx, captain.ID); err == nil {
+		c.Rules = there.Rules
+	} else {
+		c.Rules = s.engine.CrewRules(ctx, captain)
+	}
 	if captain.CaptainMeta != nil {
 		c.Alias = captain.CaptainMeta.Alias
 	}
@@ -219,7 +227,7 @@ func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
 	if err != nil {
 		return
 	}
-	captain, err := s.store.GetThread(ctx, link.CaptainID)
+	captain, err := s.captain(ctx, link.CaptainID)
 	if err != nil {
 		return
 	}
@@ -231,7 +239,7 @@ func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
 
 // joinCrewElsewhere makes a thread on another machine crew of a Captain here.
 func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string) error {
-	captain, err := s.store.GetThread(ctx, captainID)
+	captain, err := s.captain(ctx, captainID)
 	if err != nil {
 		return err
 	}
@@ -398,7 +406,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		case known && l.Leaving, !known && !captains[t.CaptainID]:
 			s.tellCrewToLeave(ctx, hostID, t)
 		case known && l.CaptainID != t.CaptainID:
-			if captain, err := s.store.GetThread(ctx, l.CaptainID); err == nil {
+			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
 				_ = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}}, nil)
 			}
 		case known:
@@ -457,6 +465,10 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 		byTarget[r.TargetID] = append(byTarget[r.TargetID], r)
 	}
 	for _, target := range order {
+		if hostID := s.resolveThreadHost(ctx, target); hostID != "" {
+			s.deliverElsewhere(target, hostID, byTarget[target])
+			continue
+		}
 		done := s.engine.DeliverCrewReports(ctx, target, byTarget[target])
 		if err := s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), done); err != nil {
 			log.Printf("crew reports to %s: %v", target, err)

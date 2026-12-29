@@ -543,6 +543,9 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		}
 		cloneURL = protocol.ProjectCloneURL(project)
 	}
+	if p.Crew != nil && p.Crew.Project != nil && projectID == "" {
+		project.Name, cloneURL = p.Crew.Project.Name, p.Crew.Project.CloneURL
+	}
 	if p.Captain != nil && cloneURL == "" {
 		return protocol.Thread{}, errors.New("selected project has no Git remote URL to clone into the sandbox")
 	}
