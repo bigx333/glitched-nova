@@ -403,6 +403,7 @@ type AppState struct {
 	CLIUpdateOutput         map[string]string
 	CLIUpdateError          map[string]string
 	Hosts                   []protocol.Host
+	DeletedMachines         []protocol.DeletedMachine
 	SandboxProviders        []protocol.SandboxProviderInfo
 	Sandboxes               []protocol.SandboxInstance
 	sandboxGitHub           sandboxGitHub
@@ -841,6 +842,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 			}
 		}
 		return "Local Mac"
+	}
+	if m, gone := s.DeletedMachine(trimmed); gone && m.Name != "" {
+		return m.Name
 	}
 	if s != nil {
 		if h, ok := s.HostByID(trimmed); ok {

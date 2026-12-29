@@ -176,3 +176,21 @@ func TestMobileChatTabRendersInlineReplyActionForLastThread(t *testing.T) {
 		t.Fatalf("inline reply action missing on mobile Chat tab with ActiveThreadID empty; texts=%q", tt.Texts())
 	}
 }
+
+func TestMobileInlineReplyActionOnDeletedMachineIsText(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.UpsertThread(protocol.Thread{ID: "kept", Title: "Kept", HostID: "gone", Status: protocol.ThreadStatusIdle})
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "blue-box"}}
+	st.ActiveMessages["kept"] = []protocol.Message{
+		{ID: "m", ThreadID: "kept", Role: protocol.RoleAssistant, Status: "complete", Text: "- Idea. [Try it](action:a)\n"},
+	}
+	st.ApplyReplyActionDelta(protocol.ReplyAction{ID: "a", ThreadID: "kept", MessageID: "m", Label: "Try it", State: protocol.ReplyActionStateReady})
+	sh := NewShell()
+	sh.MessagesLoaded["kept"] = true
+	sh.MachinesFetched, sh.HubsFetched = true, true
+	sh.ActiveThreadID = "kept"
+	tt := newPhoneTester(st, sh)
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Try it"); ok || !tt.HasText("Try it") {
+		t.Fatalf("button = %v; texts=%q", ok, tt.Texts())
+	}
+}

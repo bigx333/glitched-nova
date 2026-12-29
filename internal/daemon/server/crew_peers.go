@@ -260,7 +260,9 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	// A collection between the two would find crew that the hub doesn't know.
 	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
 	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
-	if err := s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
+	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s.proxyTypedRPC(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
 		return err
 	}
 	if err := s.store.SaveCrewLink(ctx, store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived}); err != nil {
@@ -273,7 +275,7 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 // leaveCrewElsewhere undoes the link. Its machine is told now, or by the next
 // collection there.
 func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) error {
-	if err := s.store.LeaveCrewLink(ctx, link.ThreadID); err != nil {
+	if err := s.store.LeaveCrewLink(ctx, link.ThreadID, link.CaptainID); err != nil {
 		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, link.CaptainID, protocol.HintScopes{ThreadID: link.CaptainID})
@@ -328,20 +330,72 @@ func (s *Server) watchCrew(ctx context.Context) {
 }
 
 func (s *Server) collectCrew(ctx context.Context, hostID string) {
-	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
+	unlock, ok := s.subagentPeerLocks.TryLock("crew:" + hostID)
+	if !ok {
+		return // A thread is joining there. The other machines don't wait for it.
+	}
+	defer unlock()
+	_, _, _ = s.collectCrewLocked(ctx, hostID) // The next one tries again.
+}
+
+// collectLastNews collects all that crew on a machine have to tell, because the
+// machine is about to be deleted. An error means that some of it is still there.
+func (s *Server) collectLastNews(ctx context.Context, hostID string) error {
+	links, err := s.crewLinksByThread(ctx, hostID)
+	if err != nil || len(links) == 0 {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for {
+		unlock, ok := s.subagentPeerLocks.TryLock("crew:" + hostID)
+		if ok {
+			defer unlock()
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("the machine is busy")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for stuck := 0; stuck < 3; {
+		found, settled, err := s.collectCrewLocked(ctx, hostID)
+		if err != nil || found == 0 {
+			return err
+		}
+		if settled > 0 {
+			stuck = 0
+		} else {
+			stuck++
+		}
+	}
+	return errors.New("it is unclear whose crew some of them are from")
+}
+
+// collectCrewLocked asks a machine once, without waking it. It returns how many
+// reports the machine had, and how many of those it needn't keep any longer.
+func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, settled int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	before, err := s.crewLinksByThread(ctx, hostID)
 	if err != nil {
-		return
+		return 0, 0, err
+	}
+	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cli == nil {
+		return 0, 0, hosts.ErrLocalHost
 	}
 	var res crewCollectResponse
-	if err := s.proxyTypedRPC(ctx, hostID, methodCrewCollect, crewCollectRequest{}, &res); err != nil {
-		return
+	if err := cli.Call(ctx, methodCrewCollect, crewCollectRequest{}, &res); err != nil {
+		return 0, 0, err
 	}
 	links, err := s.syncCrewLinks(ctx, hostID, res, before)
 	if err != nil || len(res.Reports) == 0 {
-		return
+		return 0, 0, err
 	}
 	// A machine speaks only for the crew that the hub has there, and only to
 	// those they work for. Those that leave may finish what they had to say.
@@ -365,9 +419,10 @@ func (s *Server) collectCrew(ctx context.Context, hostID string) {
 		}
 		ids = append(ids, id)
 	}
-	if s.store.ReceiveCrewReports(ctx, allowed) == nil {
-		_ = s.proxyTypedRPC(ctx, hostID, methodCrewCollect, crewCollectRequest{Confirm: ids}, nil)
+	if err := s.store.ReceiveCrewReports(ctx, allowed); err != nil {
+		return len(res.Reports), 0, err
 	}
+	return len(res.Reports), len(ids), cli.Call(ctx, methodCrewCollect, crewCollectRequest{Confirm: ids}, nil)
 }
 
 func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {

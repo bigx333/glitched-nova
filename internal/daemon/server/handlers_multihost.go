@@ -184,7 +184,21 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		return protocol.HostListResult{Hosts: list}, nil
+		deleted, err := s.store.ListDeletedMachines(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.HostListResult{Hosts: list, Deleted: deleted}, nil
+
+	case protocol.MethodHostForgetDeleted:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.forgetDeletedMachine(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodHostGet:
 		p, err := decodeParams[protocol.HostGetParams](req.Params)
@@ -222,27 +236,23 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		var sbMeta *protocol.HostSandboxMeta
 		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
 			if existing.Kind == protocol.HostKindSandbox {
-				if caps := s.activeCaptainsOnHost(ctx, existing.ID); len(caps) > 0 {
+				if caps := s.activeCaptainsOnHost(ctx, existing.ID); len(caps) > 0 && !s.checkSandboxGone(ctx, existing) {
 					return nil, sandboxLinkedCaptainsConflictError(caps)
 				}
 			}
-			if p.DeleteSandbox && existing.Sandbox != nil {
-				cp := *existing.Sandbox
-				sbMeta = &cp
+			if p.DeleteSandbox && existing.Sandbox != nil && existing.Sandbox.SandboxID != "" {
+				if err := s.deleteSandboxKeepingChats(ctx, existing, p.Confirm, p.AllowHistoryLoss); err != nil {
+					return nil, err
+				}
+				return protocol.OKResult{OK: true}, nil
 			}
 		}
 		if err := s.hosts.RemoveHost(ctx, p.ID); err != nil {
 			return nil, err
 		}
 		s.forgetRemoteHost(p.ID)
-		if sbMeta != nil && s.sandboxes != nil && sbMeta.SandboxID != "" {
-			_ = s.sandboxes.Delete(ctx, sbMeta.ProviderID, sbMeta.SandboxID)
-			_ = s.store.DeleteSandbox(ctx, sbMeta.SandboxID)
-			s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sbMeta.SandboxID, protocol.HintScopes{HostID: p.ID})
-		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
@@ -515,6 +525,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						if inst.Name == "" {
 							inst.Name = prev.Name
 						}
+						if inst.LastError == "" && inst.State == prev.State {
+							inst.LastError = prev.LastError
+						}
 					}
 					if inst.HostID == "" {
 						inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
@@ -526,9 +539,14 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				// Providers can omit deleted machines from the list. Confirm each
 				// absence explicitly before treating the machine as deleted.
 				for _, sb := range byID {
-					if sb.ProviderID == protocol.SandboxProviderBoat && sb.HostID != "" && sb.State != sandbox.StateDeleted {
-						if h, err := s.store.GetHost(ctx, sb.HostID); err == nil && h.Sandbox != nil {
+					if sb.HostID == "" || sb.State == sandbox.StateDeleted {
+						continue
+					}
+					if h, err := s.store.GetHost(ctx, sb.HostID); err == nil && h.Sandbox != nil {
+						if sb.ProviderID == protocol.SandboxProviderBoat {
 							s.reconcileBoatState(ctx, h, nil)
+						} else {
+							s.checkSandboxGone(ctx, h)
 						}
 					}
 				}
@@ -597,6 +615,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			s.launches.claimHost(p.LaunchID, savedSB.HostID)
 			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
+			if p.Ephemeral {
+				s.freshSandboxes.Store(savedSB.HostID, true)
+			}
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
 				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
@@ -605,28 +626,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		cleanupEphemeral := func(sb protocol.SandboxInstance) {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			providerID := sb.ProviderID
-			if providerID == "" {
-				providerID = inst.ProviderID
-			}
-			sandboxID := sb.ID
-			if sandboxID == "" {
-				sandboxID = inst.ID
-			}
-			hostID := sb.HostID
-			if hostID == "" {
-				hostID = inst.HostID
-			}
-			if providerID != "" && sandboxID != "" {
-				if derr := s.sandboxes.Delete(cleanCtx, providerID, sandboxID); derr != nil && !errors.Is(derr, sandbox.ErrSandboxNotFound) {
-					_ = derr
-				}
-			}
-			if s.hostSecrets != nil && hostID != "" {
-				_ = s.hostSecrets.Delete(hostID)
-			}
+			sb.ProviderID = protocol.SandboxProviderID(firstString(string(sb.ProviderID), string(inst.ProviderID)))
+			sb.ID = firstString(sb.ID, inst.ID)
+			sb.HostID = firstString(sb.HostID, inst.HostID)
+			sb.Name = firstString(sb.Name, inst.Name)
+			_ = s.destroyFailedSetup(ctx, failedSetupHost(sb, true, autoStopIdleMs)) // Listed with the error.
 		}
 
 		handleCreateFailure := func(sb protocol.SandboxInstance, cause error, rpcMsg string) (any, error) {
@@ -958,8 +962,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return protocol.OKResult{OK: true}, nil
 
-	case protocol.MethodSandboxDelete:
-		p, err := decodeParams[protocol.SandboxActionParams](req.Params)
+	case protocol.MethodSandboxDelete, protocol.MethodSandboxDeletePreview:
+		p, err := decodeParams[protocol.SandboxDeleteParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -971,12 +975,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if hostID == "" && providerID != "" && sandboxID != "" {
 			hostID = sandboxHostID(providerID, sandboxID)
 		}
-		if hostID != "" {
-			if caps := s.activeCaptainsOnHost(ctx, hostID); len(caps) > 0 {
+		host := s.sandboxHost(ctx, providerID, sandboxID, hostID, existing.Name)
+		if _, gone := s.deletedMachine(hostID); hostID != "" && !gone {
+			if caps := s.activeCaptainsOnHost(ctx, hostID); len(caps) > 0 && !s.checkSandboxGone(ctx, host) {
 				return nil, sandboxLinkedCaptainsConflictError(caps)
 			}
 		}
-		if err := s.deleteSandbox(ctx, providerID, sandboxID, hostID); err != nil {
+		if req.Method == protocol.MethodSandboxDeletePreview {
+			return s.copySandboxChats(ctx, host, nil), nil
+		}
+		if err := s.deleteSandboxKeepingChats(ctx, host, p.Confirm, p.AllowHistoryLoss); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil
@@ -1005,9 +1013,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		deleteFailedFork := func() {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-			_ = s.sandboxes.Delete(cleanCtx, inst.ProviderID, inst.ID)
-			cancel()
+			_ = s.destroyFailedSetup(ctx, failedSetupHost(inst, false, 0)) // Listed with the error.
 		}
 
 		// Wait until the forked sandbox reaches running state; delete it on boot
@@ -1303,10 +1309,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
+		s.freshSandboxes.Delete(firstString(existing.HostID, p.HostID))
 		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
@@ -1744,6 +1751,10 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
+	if isSandboxNotFound(err) {
+		s.noteSandboxGone(ctx, host)
+		return protocol.Host{}, s.errIfMachineDeleted(host.ID)
+	}
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -1853,26 +1864,6 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 
 func isEphemeralSandboxHost(h protocol.Host) bool {
 	return h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Ephemeral
-}
-
-// deleteSandbox deletes a sandbox and everything the hub knows about its host.
-func (s *Server) deleteSandbox(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) error {
-	if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
-		return err
-	}
-	_ = s.store.DeleteSandbox(ctx, sandboxID)
-	if hostID != "" {
-		if s.hosts != nil {
-			_ = s.hosts.RemoveHost(ctx, hostID)
-			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
-		}
-		if s.hostSecrets != nil {
-			_ = s.hostSecrets.Delete(hostID)
-		}
-		s.forgetRemoteHost(hostID)
-	}
-	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
-	return nil
 }
 
 func sandboxLinkedCaptainsConflictError(caps []protocol.Thread) error {
@@ -2023,112 +2014,28 @@ func goesWithParent(th protocol.Thread) bool {
 	return th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == ""
 }
 
-func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) int {
+func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) (int, error) {
 	var list protocol.ThreadListResult
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: true,
 		IncludeSubagent: true,
 	}, &list)
-	if err == nil {
-		count := 0
-		for _, th := range list.Threads {
-			if goesWithParent(th) {
-				continue
-			}
-			if th.ID != "" && th.ID != deletedThreadID {
-				count++
-			}
-		}
-		return count
+	if err != nil {
+		return 0, err
 	}
-	return s.countRemoteThreadsForHost(hostID)
-}
-
-func (s *Server) remainingIndependentThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) int {
-	var list protocol.ThreadListResult
-	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
-		HostID:          hosts.LocalHostIDAlias,
-		IncludeArchived: false,
-		IncludeSubagent: true,
-	}, &list)
-	if err == nil {
-		count := 0
-		for _, th := range list.Threads {
-			if goesWithParent(th) {
-				continue
-			}
-			if th.ID == "" || th.ID == deletedThreadID || th.Archived {
-				continue
-			}
-			if th.CaptainID == deletedThreadID || th.ParentThreadID == deletedThreadID {
-				continue
-			}
+	count := 0
+	for _, th := range list.Threads {
+		if th.ID != "" && th.ID != deletedThreadID {
 			count++
 		}
-		return count
 	}
-	return s.countCachedIndependentThreadsForHost(hostID, deletedThreadID)
+	return count, nil
 }
 
-func (s *Server) teardownEphemeralSandboxHost(ctx context.Context, host protocol.Host) {
-	if !isEphemeralSandboxHost(host) {
-		return
-	}
-	s.teardownSandboxHost(ctx, host)
-}
-
-func (s *Server) teardownSandboxHost(ctx context.Context, host protocol.Host) {
-	if host.Kind != protocol.HostKindSandbox || host.Sandbox == nil {
-		return
-	}
-	hostID := host.ID
-	if hostID != "" {
-		s.ephemeralTeardownMu.Lock()
-		if done, exists := s.ephemeralTeardowns[hostID]; exists {
-			s.ephemeralTeardownMu.Unlock()
-			if done != nil {
-				select {
-				case <-done:
-				case <-ctx.Done():
-				}
-			}
-			return
-		}
-		done := make(chan struct{})
-		s.ephemeralTeardowns[hostID] = done
-		s.ephemeralTeardownMu.Unlock()
-		defer close(done)
-	}
-
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-
-	providerID := host.Sandbox.ProviderID
-	sandboxID := host.Sandbox.SandboxID
-
-	if hostID != "" && s.hosts != nil {
-		_ = s.hosts.RemoveHost(cleanCtx, hostID)
-	}
-	if s.sandboxes != nil && providerID != "" && sandboxID != "" {
-		_ = s.sandboxes.Delete(cleanCtx, providerID, sandboxID)
-	}
-	if s.store != nil && sandboxID != "" {
-		_ = s.store.DeleteSandbox(cleanCtx, sandboxID)
-	}
-	if s.hostSecrets != nil && hostID != "" {
-		_ = s.hostSecrets.Delete(hostID)
-	}
-	s.forgetRemoteHost(hostID)
-
-	if sandboxID != "" {
-		s.engine.EmitHint(cleanCtx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
-	}
-	if hostID != "" {
-		s.engine.EmitHint(cleanCtx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
-	}
-}
-
+// maybeTeardownEmptyEphemeralSandbox cleans up after a launch: its Captain never
+// started, so the sandbox made for it holds no work. A sandbox that becomes
+// empty in any other way is left to the user, who may still want its files.
 func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID string) {
 	if hostID == "" || s.shutting.Load() || s.hosts == nil {
 		return
@@ -2140,8 +2047,14 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	if err != nil || !isEphemeralSandboxHost(host) {
 		return
 	}
-	if s.remainingThreadsOnHost(ctx, hostID, deletedThreadID) == 0 && !s.otherCrewOn(ctx, hostID, deletedThreadID, true) {
-		s.teardownEphemeralSandboxHost(ctx, host)
+	// The sandbox is asked once, right before the delete. What the hub has heard
+	// of since then counts too.
+	left, err := s.remainingThreadsOnHost(ctx, hostID, deletedThreadID)
+	if _, fresh := s.freshSandboxes.Load(hostID); err != nil || left > 0 || !fresh || s.knowsOtherThreads(ctx, hostID, deletedThreadID) || s.otherCrewOn(ctx, hostID, deletedThreadID, true) {
+		return
+	}
+	if err := s.destroySandbox(ctx, host, nil); err != nil { // Listed with the error.
+		slog.Warn("delete a sandbox whose Captain did not start", "sandbox", host.Sandbox.SandboxID, "err", err)
 	}
 }
 
@@ -2381,6 +2294,12 @@ func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 func (s *Server) touchSandboxActivityForMethod(hostID, method string) {
 	if hosts.IsPassiveRemoteMethod(method) {
 		return
+	}
+	switch method {
+	case protocol.MethodProjectClone, protocol.MethodProjectCreate, protocol.MethodThreadCreate, protocol.MethodCaptainCreate:
+	default:
+		// More than its setup happened there, so it may hold work.
+		s.freshSandboxes.Delete(hostID)
 	}
 	s.touchSandboxActivity(hostID, time.Now().UTC())
 }
@@ -2732,6 +2651,8 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 				continue
 			}
 			boatProbedIdle = true
+		} else if h.Status != protocol.HostStatusOnline && h.Status != protocol.HostStatusProvisioning && s.checkSandboxGone(ctx, h) {
+			continue
 		} else if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || h.Status == protocol.HostStatusProvisioning || h.Status == protocol.HostStatusStopped {
 			continue
 		}
@@ -2765,6 +2686,9 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 					s.touchSandboxBusy(h.ID, now)
 					continue
 				}
+			} else if s.checkSandboxGone(ctx, h) {
+				probeCancel()
+				continue
 			} else if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
 				probeCancel()
 				s.touchSandboxBusy(h.ID, now)
@@ -2939,6 +2863,8 @@ func (s *Server) rehydrateCachedSandboxThreads(ctx context.Context) {
 	}
 }
 
+// cachedThreadsForStoppedSandboxes lists the threads of sandboxes that can't be
+// asked now: those asleep, and those that no longer exist.
 func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protocol.Thread {
 	if s.hosts == nil {
 		return nil
@@ -2950,6 +2876,9 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 	var out []protocol.Thread
 	for _, h := range all {
 		if h.IsLocal || !h.Enabled || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
+			continue
+		}
+		if _, gone := s.deletedMachine(h.ID); gone {
 			continue
 		}
 		isStopped := h.Status == protocol.HostStatusStopped ||
@@ -2972,7 +2901,7 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 			out = append(out, th)
 		}
 	}
-	return out
+	return append(out, s.keptThreads(ctx)...)
 }
 
 func (s *Server) isHostStoppedSandbox(ctx context.Context, hostID string) bool {
@@ -3076,81 +3005,8 @@ func (s *Server) forgetRemoteThread(threadID string) {
 	}
 }
 
-func (s *Server) forgetRemoteCaptainChildren(hostID, captainID string) []string {
-	if captainID == "" {
-		return nil
-	}
-	s.remoteIndexMu.Lock()
-	removedSet := map[string]struct{}{captainID: {}}
-	var removed []string
-	changed := true
-	for changed {
-		changed = false
-		for id, meta := range s.remoteThreadMeta {
-			if hostID != "" && meta.HostID != hostID {
-				continue
-			}
-			if _, already := removedSet[id]; already {
-				continue
-			}
-			_, capMatch := removedSet[meta.CaptainID]
-			_, parentMatch := removedSet[meta.ParentThreadID]
-			if capMatch || parentMatch {
-				removedSet[id] = struct{}{}
-				removed = append(removed, id)
-				delete(s.remoteThreadMeta, id)
-				delete(s.remoteThreads, id)
-				changed = true
-			}
-		}
-	}
-	s.remoteIndexMu.Unlock()
-	if s.store != nil && len(removed) > 0 {
-		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		for _, id := range removed {
-			_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, id)
-		}
-		cancel()
-	}
-	return removed
-}
-
-func (s *Server) countRemoteThreadsForHost(hostID string) int {
-	if hostID == "" {
-		return 0
-	}
-	s.remoteIndexMu.RLock()
-	defer s.remoteIndexMu.RUnlock()
-	count := 0
-	for _, hid := range s.remoteThreads {
-		if hid == hostID {
-			count++
-		}
-	}
-	return count
-}
-
-func (s *Server) countCachedIndependentThreadsForHost(hostID, excludedThreadID string) int {
-	if hostID == "" {
-		return 0
-	}
-	s.remoteIndexMu.RLock()
-	defer s.remoteIndexMu.RUnlock()
-	count := 0
-	for id, hid := range s.remoteThreads {
-		if hid != hostID || id == excludedThreadID {
-			continue
-		}
-		if meta, ok := s.remoteThreadMeta[id]; ok {
-			if meta.Archived || meta.CaptainID == excludedThreadID || meta.ParentThreadID == excludedThreadID {
-				continue
-			}
-		}
-		count++
-	}
-	return count
-}
-
+// forgetRemoteHost drops what the hub knows of a host. The chats of a deleted
+// sandbox stay; those of a machine that was only removed are still on it.
 func (s *Server) forgetRemoteHost(hostID string) {
 	if hostID == "" {
 		return
@@ -3195,7 +3051,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 	}
 	s.remoteIndexMu.Unlock()
 	s.forgetSandboxActivity(hostID)
-	if s.store != nil {
+	if _, gone := s.deletedMachine(hostID); s.store != nil && !gone {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = s.store.DeleteRemoteThreadHistoryCacheForHost(delCtx, hostID)
 		cancel()
@@ -3317,6 +3173,9 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	}
 	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
 		return link.HostID
+	}
+	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
+		return hostID
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
 		cli, err := s.hosts.PeerClient(ctx, h.ID)
@@ -3572,6 +3431,10 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)
 			if deletedThreadID != "" {
+				s.store.CloseReplicas(deletedHostID, deletedThreadID)
+				if !cp.NeverStarted {
+					s.freshSandboxes.Delete(deletedHostID)
+				}
 				s.forgetRemoteThread(deletedThreadID)
 			}
 		} else {
@@ -3600,10 +3463,12 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		}
 	}
 	s.engine.PublishRealtime(ev)
-	if deletedHostID != "" && s.isRemoteHost(deletedHostID) {
-		s.goCleanup(func() {
-			s.maybeTeardownEmptyEphemeralSandbox(deletedHostID, deletedThreadID)
-		})
+	if deletedHostID != "" && ev.Hint.NeverStarted && s.isRemoteHost(deletedHostID) {
+		if _, fresh := s.freshSandboxes.Load(deletedHostID); fresh {
+			s.goCleanup(func() {
+				s.maybeTeardownEmptyEphemeralSandbox(deletedHostID, deletedThreadID)
+			})
+		}
 	}
 }
 

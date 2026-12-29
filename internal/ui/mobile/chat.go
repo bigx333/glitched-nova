@@ -146,7 +146,7 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 		if res.Suggestion == nil || strings.TrimSpace(res.Suggestion.Text) == "" {
 			return
 		}
-		if curTh, ok := st.FindThread(threadID); !ok || curTh.Archived || curTh.Status == protocol.ThreadStatusWorking || curTh.ActiveRunID != "" {
+		if curTh, ok := chatThread(st, threadID); !ok || curTh.Archived || curTh.Status == protocol.ThreadStatusWorking || curTh.ActiveRunID != "" {
 			return
 		}
 		if curSug, exists := st.PromptSuggestions[threadID]; exists && strings.TrimSpace(curSug.Text) != "" {
@@ -155,6 +155,22 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 		st.SetPromptSuggestion(threadID, res.Suggestion)
 		st.Touch(state.DomainData)
 	})
+}
+
+// chatThread returns the thread with id for its chat, from the cache or else
+// from the crew rosters, which hold crew that never reach the cache.
+func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
+	if th, ok := st.FindThread(id); ok {
+		return th, true
+	}
+	for _, roster := range st.CaptainRosters {
+		for i := range roster {
+			if roster[i].ID == id {
+				return &roster[i], true
+			}
+		}
+	}
+	return nil, false
 }
 
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
@@ -192,7 +208,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		th, ok := st.FindThread(threadID)
+		th, ok := chatThread(st, threadID)
 		return historyState{working: ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), deferred: st.ThreadBoatStatus(threadID).DeferReads}
 	}, func(cur, _ historyState) {
 		if threadID == "" {
@@ -204,7 +220,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		}
 		if st.PendingLaunch(threadID) == nil {
 			var th *protocol.Thread
-			if found, ok := st.FindThread(threadID); ok {
+			if found, ok := chatThread(st, threadID); ok {
 				th = found
 			}
 			ensurePromptSuggestion(st, s, threadID, th, cur.working)
@@ -231,7 +247,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		pl := st.PendingLaunch(threadID)
 		msgs := st.MessagesFor(threadID)
 		items := st.TurnItemsFor(threadID)
-		th, ok := st.FindThread(threadID)
+		th, ok := chatThread(st, threadID)
 		isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 		return pl != nil || len(msgs) > 0 || len(items) > 0 || isWorking
 	}
@@ -290,7 +306,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 							ui.Show(func() bool {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								pl := st.PendingLaunch(threadID)
-								th, ok := st.FindThread(threadID)
+								th, ok := chatThread(st, threadID)
 								isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 								return isWorking && pl == nil
 							}, func() {
@@ -308,7 +324,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if threadID == "" || st.PendingLaunch(threadID) != nil {
 					return
 				}
-				if th, ok := st.FindThread(threadID); ok && th.Status == protocol.ThreadStatusError {
+				if th, ok := chatThread(st, threadID); ok && th.Status == protocol.ThreadStatusError {
 					renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
 				}
 			})
@@ -670,7 +686,7 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 		hostID := s.DraftHostID
 		projID := s.DraftProjectID
 		if threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
+			if th, ok := chatThread(st, threadID); ok {
 				if th.HostID != "" {
 					hostID = th.HostID
 				}
@@ -1028,48 +1044,45 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	if th != nil {
 		title = th.Title
 	}
-	isPending := state.IsPendingLaunchID(threadID)
-	if isPending {
-		st.DismissPendingLaunch(threadID)
-	} else {
+	gone := func() {
 		st.RemoveThread(threadID)
+		if s != nil {
+			if s.LastThreadID == threadID {
+				s.LastThreadID = ""
+			}
+			if s.ActiveThreadID == threadID {
+				s.ActiveThreadID = ""
+				s.ComposingNew = false
+				tab := TabInbox
+				if isCaptain {
+					tab = TabAgents
+				}
+				s.ActiveTab = tab
+				s.activeTabSig.Set(tab)
+			}
+			s.touch()
+		}
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
-	if s != nil {
-		if s.ActiveThreadID == threadID {
-			s.ActiveThreadID = ""
-		}
-		if s.LastThreadID == threadID {
-			s.LastThreadID = ""
-		}
-		s.ComposingNew = false
-		if isCaptain {
-			s.ActiveTab = TabAgents
-			s.activeTabSig.Set(TabAgents)
-		} else {
-			s.ActiveTab = TabInbox
-			s.activeTabSig.Set(TabInbox)
-		}
-		s.touch()
-	}
-	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
-	if isPending {
+	if state.IsPendingLaunchID(threadID) {
+		st.DismissPendingLaunch(threadID)
+		gone()
 		return
 	}
 	toastTitle := "Thread deleted"
 	if isCaptain {
 		toastTitle = "Captain deleted"
 	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
-	runBackend(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, threadID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, threadID, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
+			return
 		}
+		gone()
+		st.PushToast(state.ToastInfo, toastTitle, title)
 	})
 }
 
@@ -2186,7 +2199,7 @@ func renderTouchComposer(
 		isCaptain, isPending, isWorking bool,
 	) {
 		if threadID != "" {
-			if found, ok := st.FindThread(threadID); ok {
+			if found, ok := chatThread(st, threadID); ok {
 				th = found
 			}
 		}
@@ -2429,6 +2442,9 @@ func renderComposerChips(
 	// desktop, the chip itself carries the speed: an electric border and a
 	// bolt for Fast and Superfast, the effort border otherwise.
 	name := shortModelLabel(st, hostID, modelID)
+	if modelID == "" && provID != "" {
+		name = strings.TrimSpace(theme.LabName(provID) + " Default")
+	}
 	label := name
 	if effort != "" {
 		label += " · " + effortShortLabel(effort)
@@ -2694,7 +2710,7 @@ func sendMobileMessage(
 		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}))
 		return
 	}
-	th, ok := st.FindThread(threadID)
+	th, ok := chatThread(st, threadID)
 	st.PostMessage(protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
@@ -2718,7 +2734,7 @@ func stopMobileThread(st *state.AppState, threadID string) {
 			st.PushToast(state.ToastError, "Stop failed", err.Error())
 			return
 		}
-		if th, ok := st.FindThread(threadID); ok {
+		if th, ok := chatThread(st, threadID); ok {
 			th.Status = protocol.ThreadStatusIdle
 			th.ActiveRunID = ""
 		}
@@ -2737,7 +2753,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 		configOf := func() (curProv, curModel string, curEffort protocol.ReasoningEffort, curSpeed protocol.ModelSpeed, hostID string, th *protocol.Thread) {
 			threadID := s.currentChatThreadID(st)
 			if threadID != "" {
-				if found, ok := st.FindThread(threadID); ok {
+				if found, ok := chatThread(st, threadID); ok {
 					th = found
 				}
 			}
@@ -2963,7 +2979,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					threadID := s.currentChatThreadID(st)
 					var th *protocol.Thread
 					if threadID != "" {
-						if found, ok := st.FindThread(threadID); ok {
+						if found, ok := chatThread(st, threadID); ok {
 							th = found
 						}
 					}
@@ -3072,7 +3088,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		configOf := func() (curHostID, curProjID string, th *protocol.Thread) {
 			threadID := s.currentChatThreadID(st)
 			if threadID != "" {
-				if found, ok := st.FindThread(threadID); ok {
+				if found, ok := chatThread(st, threadID); ok {
 					th = found
 				}
 			}
@@ -3144,7 +3160,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 			}, func(k projectTabKey) {
 				var th *protocol.Thread
 				if k.threadID != "" {
-					if found, ok := st.FindThread(k.threadID); ok {
+					if found, ok := chatThread(st, k.threadID); ok {
 						th = found
 					}
 				}
@@ -3842,19 +3858,7 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 		s.DraftHostID = hostID
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			found := false
-			for _, m := range models {
-				if m.ID == s.DraftModelID && (s.DraftProviderID == "" || m.ProviderID == s.DraftProviderID) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				s.DraftProviderID = models[0].ProviderID
-				s.DraftModelID = models[0].ID
-			}
-		}
+		s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
 		s.touch()
 	})
 }
@@ -4663,7 +4667,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 
 	if th != nil {
 		if th.ProviderID != "" {
-			provID = th.ProviderID
+			provID, modelID = th.ProviderID, ""
 		}
 		if th.ModelID != "" {
 			modelID = th.ModelID
@@ -4687,33 +4691,15 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		provID = st.Preferences.DefaultProviderID
 	}
-	if modelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+	if modelID == "" && st != nil && provID == st.Preferences.DefaultProviderID {
 		modelID = st.Preferences.DefaultModelID
 	}
-	if th == nil && st != nil && st.IsCloudProviderHost(hostID) {
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			found := false
-			for _, m := range models {
-				if m.ID == modelID && (provID == "" || m.ProviderID == provID) {
-					if provID == "" {
-						provID = m.ProviderID
-					}
-					found = true
-					break
-				}
-			}
-			if !found {
-				provID = models[0].ProviderID
-				modelID = models[0].ID
-			}
-		}
-	}
-	if modelID == "" {
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			modelID = models[0].ID
-			if provID == "" {
-				provID = models[0].ProviderID
-			}
+	// A model that is not listed is kept, unless it is clearly another
+	// provider's or a new thread gets a new sandbox.
+	if modelID == "" || protocol.IsOtherProvidersModel(provID, modelID) || (th == nil && st.IsCloudProviderHost(hostID)) {
+		provID, modelID = listedMobileModel(st, hostID, provID, modelID)
+		if th != nil && th.ProviderID != "" && (provID != th.ProviderID || len(st.ModelsForHost(hostID)) == 0) {
+			provID, modelID = th.ProviderID, "" // A thread keeps its provider.
 		}
 	}
 	if provID == "" {
@@ -4745,10 +4731,44 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 	}
 }
 
+// listedMobileModel is the pair to run on hostID: the given one when it is
+// listed, else the provider's default, else the first model of any provider.
+// A provider that is signed in without a model list keeps a model of its own,
+// and else has none.
+func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (string, string) {
+	models := availableModels(st, hostID, "") // Never empty.
+	own := -1
+	for i, m := range models {
+		if provID != "" && m.ProviderID != provID {
+			continue
+		}
+		if m.ID == modelID && (modelID != "" || provID != "") {
+			return m.ProviderID, m.ID
+		}
+		if provID != "" && (own < 0 || isDefaultMobileModel(st, hostID, m)) {
+			own = i
+		}
+	}
+	if own < 0 {
+		own = 0
+	} else if models[own].ID == "" && protocol.ModelOwner(modelID) == provID {
+		return provID, modelID
+	}
+	return models[own].ProviderID, models[own].ID
+}
+
+// availableModels lists the models to choose from. A provider that is signed
+// in without a model list, as with accounts from the pool, has one entry
+// without an ID, which runs the provider's own default.
 func availableModels(st *state.AppState, hostID, providerFilter string) []protocol.ModelInfo {
 	var list []protocol.ModelInfo
 	if st != nil {
 		list = st.ModelsForHost(hostID)
+		for _, pr := range st.ProvidersForHost(hostID) {
+			if pr.Available && pr.Authenticated && !slices.ContainsFunc(list, func(m protocol.ModelInfo) bool { return m.ProviderID == pr.ID }) {
+				list = append(list, protocol.ModelInfo{ProviderID: pr.ID, Name: theme.LabName(pr.ID) + " Default", Enabled: true})
+			}
+		}
 	}
 	if len(list) == 0 {
 		list = []protocol.ModelInfo{
@@ -4778,7 +4798,7 @@ func findMobileModelInfo(st *state.AppState, hostID, provID, modelID string) (pr
 		}
 	}
 	for _, m := range models {
-		if m.ID == modelID {
+		if m.ID == modelID && modelID != "" {
 			return m, true
 		}
 	}

@@ -732,7 +732,7 @@ func (s *Server) dropStoppedCrew(threadID string) {
 	s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
-		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil); err != nil {
+		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: threadID, DeleteSandbox: true, AllowHistoryLoss: true}, nil); err != nil {
 			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
 		}
 	})

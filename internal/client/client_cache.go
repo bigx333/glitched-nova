@@ -78,6 +78,7 @@ type ClientWorkspaceCache struct {
 	Tags             []protocol.Tag                 `json:"tags,omitempty"`
 	Captains         []protocol.Thread              `json:"captains,omitempty"`
 	Hosts            []protocol.Host                `json:"hosts,omitempty"`
+	DeletedMachines  []protocol.DeletedMachine      `json:"deletedMachines,omitempty"`
 	Sandboxes        []protocol.SandboxInstance     `json:"sandboxes,omitempty"`
 	SandboxProviders []protocol.SandboxProviderInfo `json:"sandboxProviders,omitempty"`
 }

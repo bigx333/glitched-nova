@@ -75,9 +75,11 @@ func (s *Store) HasSentAnswers(ctx context.Context, via string) (bool, error) {
 	return len(rows.Values) > 0, err
 }
 
-// HoldOwedAnswers has the thread's owed answers wait for its next turn.
+// HoldOwedAnswers has the thread's owed answers wait for its next turn, and
+// those that a tool call hasn't collected, as the call ends with its turn.
 func (s *Store) HoldOwedAnswers(ctx context.Context, threadID string) error {
-	_, err := s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = 'carry' WHERE thread_id = ? AND answer_state = 'owed'`, threadID)
+	_, err := s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = 'carry' WHERE thread_id = ?
+		AND (answer_state = 'owed' OR answer_state = 'awaited' AND status != 'pending')`, threadID)
 	return err
 }
 

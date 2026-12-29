@@ -236,7 +236,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.CLIUpdateNeedsIdle = make(map[string]bool)
 	s.CLIUpdateOutput = make(map[string]string)
 	s.CLIUpdateError = make(map[string]string)
-	s.Hosts = nil
+	s.Hosts, s.DeletedMachines = nil, nil
 	s.SandboxProviders = nil
 	s.Sandboxes = nil
 	s.sandboxGitHub = sandboxGitHub{}

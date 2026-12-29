@@ -180,6 +180,7 @@ type Shell struct {
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
+	crewList        state.CrewList
 	MachinesScroll  *ui.ScrollState
 	MachinesFetched bool
 	MachinesLoading bool
@@ -300,6 +301,7 @@ func NewShell() *Shell {
 		ProjectBrowseScroll:     ui.NewScrollState(),
 		InboxScroll:             ui.NewScrollState(),
 		AgentsScroll:            ui.NewScrollState(),
+		crewList:                state.NewCrewList(),
 		MachinesScroll:          ui.NewScrollState(),
 		Refreshing:              ui.NewSignal(false),
 		ClarifySelected:         make(map[string]map[string]bool),
@@ -417,6 +419,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.AgentsScroll == nil {
 		s.AgentsScroll = ui.NewScrollState()
+	}
+	if s.crewList.Filter == nil {
+		s.crewList = state.NewCrewList()
 	}
 	if s.MachinesScroll == nil {
 		s.MachinesScroll = ui.NewScrollState()
@@ -985,7 +990,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 		_ = s.track()
 		_ = st.Track(state.DomainThreads)
 		if s.ActiveThreadID != "" {
-			if th, ok := st.FindThread(s.ActiveThreadID); ok {
+			if th, ok := chatThread(st, s.ActiveThreadID); ok {
 				return threadDisplayTitle(*th)
 			}
 		}
@@ -1004,7 +1009,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 			hostName := st.HostDisplayName(s.DraftHostID)
 			working := false
 			if s.ActiveThreadID != "" {
-				if th, ok := st.FindThread(s.ActiveThreadID); ok {
+				if th, ok := chatThread(st, s.ActiveThreadID); ok {
 					hostName = st.HostDisplayName(th.HostID)
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
@@ -1043,7 +1048,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads)
 			if tid := s.chatTabThreadID(st); tid != "" {
-				if th, ok := st.FindThread(tid); ok {
+				if th, ok := chatThread(st, tid); ok {
 					return threadDisplayTitle(*th)
 				}
 			}
@@ -2066,9 +2071,9 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
-	if th, ok := st.FindThread(threadID); ok {
+	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
-			s.DraftProviderID = th.ProviderID
+			s.DraftProviderID, s.DraftModelID = th.ProviderID, ""
 		}
 		if th.ModelID != "" {
 			s.DraftModelID = th.ModelID
@@ -2104,7 +2109,7 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		s.DraftProviderID = st.Preferences.DefaultProviderID
 	}
-	if s.DraftModelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+	if s.DraftModelID == "" && st != nil && s.DraftProviderID == st.Preferences.DefaultProviderID {
 		s.DraftModelID = st.Preferences.DefaultModelID
 	}
 	s.touch()
@@ -2112,7 +2117,7 @@ func (s *Shell) startNewThread(st *state.AppState) {
 
 func (s *Shell) chatTabThreadID(st *state.AppState) string {
 	if s.LastThreadID != "" {
-		if _, ok := st.FindThread(s.LastThreadID); ok {
+		if _, ok := chatThread(st, s.LastThreadID); ok {
 			return s.LastThreadID
 		}
 	}
@@ -2185,7 +2190,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SetProviders(provRes.Providers)
 		}
 		if gotHosts {
-			st.Hosts = hostsRes.Hosts
+			st.SetHosts(hostsRes)
 		}
 		if gotSBProv {
 			st.SandboxProviders = sbProvRes.Providers

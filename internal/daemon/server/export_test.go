@@ -57,3 +57,31 @@ func (s *Server) ClaimThread(ctx context.Context, threadID string) error {
 		Captain: &store.CaptainCard{Thread: protocol.Thread{ID: threadID, Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess}}})
 	return err
 }
+
+// AnyLeft reports whether threads keep a sandbox in use without those leaving.
+var AnyLeft = anyLeft
+
+// CollectLastNews collects all from a machine, as before its deletion.
+func (s *Server) CollectLastNews(ctx context.Context, hostID string) error {
+	return s.collectLastNews(ctx, hostID)
+}
+
+// LockCrewOn holds up collections from a machine, as a joining thread does.
+func (s *Server) LockCrewOn(hostID string) (unlock func()) {
+	return s.subagentPeerLocks.Lock("crew:" + hostID)
+}
+
+// SandboxIsFresh reports whether a sandbox still counts as used by its launch only.
+func (s *Server) SandboxIsFresh(hostID string) bool {
+	_, fresh := s.freshSandboxes.Load(hostID)
+	return fresh
+}
+
+// CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new
+// sandbox could not start.
+func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
+	s.maybeTeardownEmptyEphemeralSandbox(hostID, captainID)
+}
+
+// TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
+var TakeOffSandbox = takeOffSandbox

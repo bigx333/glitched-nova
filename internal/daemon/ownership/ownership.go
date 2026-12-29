@@ -123,6 +123,7 @@ var Tables = []Entry{
 
 	note(Machine, "hosts", "the machines this daemon is connected to"),
 	note(Machine, "sandbox_instances", "the sandboxes this daemon has started"),
+	note(Machine, "deleted_machines", "the sandboxes that are gone; their chats are in the hub's copies"),
 	note(Machine, "launches", "progress of the hub starting a thread on another host"),
 	note(Machine, "subagent_peers", "how this daemon reaches a subagent on another host"),
 	note(Machine, "remote_tokens", "pairing"),

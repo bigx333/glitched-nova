@@ -47,7 +47,7 @@ type Backend interface {
 	GetThread(ctx context.Context, id string) (protocol.Thread, error)
 	CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error)
 	UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error)
-	DeleteThread(ctx context.Context, id string) error
+	DeleteThread(ctx context.Context, p protocol.ThreadDeleteParams) error
 	ArchiveThread(ctx context.Context, id string, archive bool) error
 	PinThread(ctx context.Context, id string, pinned bool) error
 	SettleThread(ctx context.Context, id string, settled bool) error
@@ -131,7 +131,9 @@ func (BaseBackend) CreateThread(context.Context, protocol.ThreadCreateParams) (p
 func (BaseBackend) UpdateThread(context.Context, protocol.ThreadUpdateParams) (protocol.Thread, error) {
 	return protocol.Thread{}, ErrBackendUnavailable
 }
-func (BaseBackend) DeleteThread(context.Context, string) error         { return ErrBackendUnavailable }
+func (BaseBackend) DeleteThread(context.Context, protocol.ThreadDeleteParams) error {
+	return ErrBackendUnavailable
+}
 func (BaseBackend) ArchiveThread(context.Context, string, bool) error  { return ErrBackendUnavailable }
 func (BaseBackend) PinThread(context.Context, string, bool) error      { return ErrBackendUnavailable }
 func (BaseBackend) SettleThread(context.Context, string, bool) error   { return ErrBackendUnavailable }

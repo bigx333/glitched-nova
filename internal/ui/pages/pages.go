@@ -185,6 +185,12 @@ func runRPC(st *state.AppState, call func(ctx context.Context) error, onDone fun
 	runRPCWithTimeout(st, 15*time.Second, call, onDone)
 }
 
+func runCall(st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runRPCWithTimeout(st, timeout, work, done)
+	}
+}
+
 // runRPCWithTimeout executes an RPC call with an explicit timeout (defaulting
 // to 15s when timeout <= 0) off the UI thread when attached to a live MyGo
 // window, or synchronously when running headless.

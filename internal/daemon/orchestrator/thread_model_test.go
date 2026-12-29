@@ -46,6 +46,7 @@ func TestTurnWithoutAModelUsesTheProvidersOwn(t *testing.T) {
 		{"the user's default", protocol.ThreadCreateParams{ProviderID: "claude"}, "", "claude", "claude-fable-5-2"},
 		{"no provider either", protocol.ThreadCreateParams{}, "", "claude", "claude-fable-5-2"},
 		{"the thread's own", protocol.ThreadCreateParams{ProviderID: "claude", ModelID: "claude-opus-5-6"}, "", "claude", "claude-opus-5-6"},
+		{"another provider's, from before that was refused", protocol.ThreadCreateParams{ProviderID: "codex", ModelID: "claude-opus-5-6"}, "", "codex", "gpt-6.2-sol"},
 		{"moved to another provider", protocol.ThreadCreateParams{ProviderID: "claude", ModelID: "claude-opus-5-6"}, "codex", "codex", "gpt-6.2-sol"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

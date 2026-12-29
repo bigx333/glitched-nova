@@ -16,6 +16,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/visuals"
@@ -251,7 +252,7 @@ func newVisualRuntime(
 				return
 			}
 			st.Dispatch(func() {
-				st.OpenWorkspaceFile(threadID, path, line)
+				panes.OpenFileFromChat(st, threadID, path, line)
 			})
 		},
 		OpenURL: func(rawURL string) {

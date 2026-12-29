@@ -3,14 +3,22 @@ package visuals
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"strings"
 	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -19,7 +27,14 @@ const (
 	singleImageMaxWidth         = 720
 	singleImageMaxHeight        = 440
 	galleryRowHeight            = 200
+	// imageLoadTimeout bounds an ImageItem.Load: the file can be as large as
+	// protocol.MaxAttachmentBytes and come from a remote hub.
+	imageLoadTimeout = 2 * time.Minute
 )
+
+// imageLoad is one fetch in flight. What it brings is dropped if the cache no
+// longer waits for it.
+type imageLoad struct{ cancel context.CancelFunc }
 
 // ImageItem describes one inline image artifact rendered individually or inside
 // a multi-image gallery group.
@@ -32,6 +47,23 @@ type ImageItem struct {
 	Height       int
 	ContentType  string
 	FallbackPath string
+
+	// Load, when set, loads the image instead of the cache's fetcher, for one
+	// that isn't a visual artifact. It runs on the UI thread, and the function
+	// it returns off it. The error is shown to the user as it is.
+	Load func() ImageLoader
+	// Reloads offers to load the image again, for a file that may change.
+	Reloads bool
+}
+
+// ImageLoader reads an image file.
+type ImageLoader func(ctx context.Context) (LoadedImage, error)
+
+// LoadedImage is an image file as an ImageLoader read it.
+type LoadedImage struct {
+	Data []byte
+	// LocalPath is where the file is on this computer, "" if it isn't.
+	LocalPath string
 }
 
 // CachedImage holds a decoded image source (bitmap or SVG) and its intrinsic size.
@@ -41,6 +73,8 @@ type CachedImage struct {
 	Width  int
 	Height int
 	Err    string
+	// LocalPath is LoadedImage.LocalPath, also of an image that did not decode.
+	LocalPath string
 
 	failedAt time.Time // of a load that may work another time
 }
@@ -67,7 +101,7 @@ type ImageCache struct {
 	fetcher  ArtifactFetcher
 	onUI     func(func())
 	lru      *lruCache[CachedImage]
-	loading  map[string]bool
+	loading  map[string]*imageLoad
 	rev      *ui.Signal[uint64]
 	closed   bool
 	bgCtx    context.Context
@@ -85,7 +119,7 @@ func NewImageCache(fetcher ArtifactFetcher, onUI func(func()), maxEntries int) *
 		fetcher:  fetcher,
 		onUI:     onUI,
 		lru:      newLRUCache[CachedImage](maxEntries),
-		loading:  make(map[string]bool),
+		loading:  make(map[string]*imageLoad),
 		rev:      ui.NewSignal(uint64(0)),
 		bgCtx:    bgCtx,
 		bgCancel: bgCancel,
@@ -150,18 +184,35 @@ func (c *ImageCache) Lookup(item ImageItem) (CachedImage, bool) {
 		c.mu.Unlock()
 		return entry, true
 	}
-	if c.closed || c.fetcher == nil || c.loading[key] {
+	if c.closed || (c.fetcher == nil && item.Load == nil) || c.loading[key] != nil {
 		c.mu.Unlock()
 		return CachedImage{}, false
 	}
-	c.loading[key] = true
+	timeout := 10 * time.Second
+	if item.Load != nil {
+		timeout = imageLoadTimeout
+	}
+	ctx, cancel := context.WithTimeout(c.bgCtx, timeout)
+	load := &imageLoad{cancel: cancel}
+	c.loading[key] = load
 	fetcher := c.fetcher
 	c.bgWG.Add(1)
 	c.mu.Unlock()
+	var loader ImageLoader
+	if item.Load != nil {
+		loader = item.Load()
+	}
 
 	go func() {
 		defer c.bgWG.Done()
-		c.fetchAndDecode(key, item, version, fetcher)
+		defer cancel()
+		var res CachedImage
+		if loader != nil {
+			res = loadImage(ctx, loader)
+		} else {
+			res = fetchImage(ctx, item, version, fetcher)
+		}
+		c.finish(key, load, res)
 	}()
 	return CachedImage{}, false
 }
@@ -186,10 +237,36 @@ func (c *ImageCache) Retry(item ImageItem) bool {
 	return failed
 }
 
-func (c *ImageCache) fetchAndDecode(key string, item ImageItem, version int, fetcher ArtifactFetcher) {
-	ctx, cancel := context.WithTimeout(c.bgCtx, 10*time.Second)
-	defer cancel()
+// loadImage reads an image with load and decodes it, unless it has more pixels
+// than Nova shows.
+func loadImage(ctx context.Context, load ImageLoader) CachedImage {
+	file, err := load(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = errors.New("It took too long to load.")
+	}
+	if err != nil {
+		return CachedImage{Err: err.Error(), LocalPath: file.LocalPath, failedAt: time.Now()}
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(file.Data))
+	if err == nil && int64(cfg.Width)*int64(cfg.Height) > protocol.MaxPreviewImagePixels {
+		return CachedImage{Err: fmt.Sprintf("It is too large to show here: %d × %d pixels.", cfg.Width, cfg.Height), LocalPath: file.LocalPath}
+	}
+	img, err := ui.DecodeImage(file.Data)
+	if err != nil {
+		return CachedImage{Err: "The file is damaged, or of a type Nova can’t show.", LocalPath: file.LocalPath}
+	}
+	w, h := ui.ImageSize(img)
+	res := CachedImage{Width: int(w), Height: int(h), LocalPath: file.LocalPath}
+	switch img := img.(type) {
+	case *ui.Bitmap:
+		res.Bitmap = img
+	case *ui.SVG:
+		res.SVG = img
+	}
+	return res
+}
 
+func fetchImage(ctx context.Context, item ImageItem, version int, fetcher ArtifactFetcher) CachedImage {
 	data, contentType, err := fetcher.FetchContent(ctx, item.ID, version, item.FallbackPath)
 	var res CachedImage
 	if err != nil {
@@ -217,18 +294,38 @@ func (c *ImageCache) fetchAndDecode(key string, item ImageItem, version int, fet
 			}
 		}
 	}
+	return res
+}
 
+func (c *ImageCache) finish(key string, load *imageLoad, res CachedImage) {
 	c.mu.Lock()
-	delete(c.loading, key)
-	if !c.closed {
+	wanted := !c.closed && c.loading[key] == load
+	if wanted {
+		delete(c.loading, key)
 		c.lru.put(key, res)
 	}
-	closed := c.closed
 	c.mu.Unlock()
-
-	if !closed {
+	if wanted {
 		c.bump()
 	}
+}
+
+// Forget drops item's image, and stops loading it.
+func (c *ImageCache) Forget(item ImageItem) {
+	key := visualVersionKey(item.ID, max(item.Version, 1))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lru.remove(key)
+	if load := c.loading[key]; load != nil {
+		load.cancel()
+		delete(c.loading, key)
+	}
+}
+
+// Reload loads item's image again, also one that shows.
+func (c *ImageCache) Reload(item ImageItem) {
+	c.Forget(item)
+	c.bump()
 }
 
 // SetOnUI updates the UI dispatcher used to notify image decode completion.
