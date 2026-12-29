@@ -514,8 +514,15 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			return fmt.Errorf("%w: only commits can be pushed where it is in the repository, and a tag isn't one", ErrDataDir)
 		}
 	}
+	// Git LFS sends its files on its own, whatever the remote has. It goes by the
+	// history that git shows, and a push by the one that is stored.
+	for _, env := range []map[string]string{nil, storedHistory} {
+		if err := r.refuseLFS(ctx, dir, env, rel, src); err != nil {
+			return err
+		}
+	}
 	list := func(has string) (string, error) {
-		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, nil, strings.NewReader(has),
+		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, storedHistory, strings.NewReader(has),
 			"rev-list", "--full-history", "--max-count=1", "--ignore-missing", "--stdin", src, "--", onlyDataDir(rel))
 		return strings.TrimSpace(string(out)), err
 	}
@@ -547,30 +554,39 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			return refused
 		}
 	}
-	// A place that has the commits may lack what Git LFS keeps elsewhere, and
-	// the push would send that.
-	if lfs, err := r.lfsInDataDir(ctx, dir, rel, src); err != nil {
-		return err
-	} else if lfs {
-		return fmt.Errorf("%w: commit %.10s has files in it that are stored with Git LFS, so nothing was pushed", ErrDataDir, out)
-	}
 	return nil
 }
 
-// lfsInDataDir reports whether the history of src has files of the data folder
-// that Git LFS stores. In git, such a file is a small text with its hash.
-func (r *Runner) lfsInDataDir(ctx context.Context, dir, rel, src string) (bool, error) {
+// storedHistory has git ignore replacements and grafts, which let it show
+// another history than the one it sends.
+var storedHistory = map[string]string{"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.DevNull}
+
+// refuseLFS refuses a push of src if a file of the data folder in its history
+// is stored with Git LFS. In git, such a file is a small text with its hash.
+func (r *Runner) refuseLFS(ctx context.Context, dir string, env map[string]string, rel, src string) error {
 	run := func(stdin string, args ...string) (string, error) {
-		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, nil, strings.NewReader(stdin), args...)
+		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, env, strings.NewReader(stdin), args...)
 		return string(out), err
 	}
-	objects, err := run("", "rev-list", "--full-history", "--objects", "--no-object-names", src, "--", onlyDataDir(rel))
-	if err != nil {
-		return false, err
+	commits, err := run("", "rev-list", "--full-history", src, "--", onlyDataDir(rel))
+	if err != nil || commits == "" {
+		return err
 	}
-	infos, err := run(objects, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)")
+	// What each commit changed. A list of the objects would leave out a folder
+	// that is also in another place.
+	changes, err := run(commits, "diff-tree", "--stdin", "--root", "-r", "-m", "--no-commit-id", "--", onlyDataDir(rel))
 	if err != nil {
-		return false, err
+		return err
+	}
+	var blobs strings.Builder
+	for _, line := range strings.Split(changes, "\n") {
+		if f := strings.Fields(line); len(f) > 4 {
+			blobs.WriteString(f[3] + "\n")
+		}
+	}
+	infos, err := run(blobs.String(), "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)")
+	if err != nil {
+		return err
 	}
 	var small strings.Builder
 	for _, line := range strings.Split(infos, "\n") {
@@ -582,11 +598,14 @@ func (r *Runner) lfsInDataDir(ctx context.Context, dir, rel, src string) (bool, 
 			small.WriteString(f[2] + "\n")
 		}
 	}
-	if small.Len() == 0 {
-		return false, nil
-	}
 	texts, err := run(small.String(), "cat-file", "--batch")
-	return strings.Contains(texts, "oid sha256:"), err
+	if err != nil {
+		return err
+	}
+	if strings.Contains(texts, "oid sha256:") {
+		return fmt.Errorf("%w: its history has files in it that are stored with Git LFS, so nothing was pushed", ErrDataDir)
+	}
+	return nil
 }
 
 // ClientRevs returns a check for revisions that a client names to see what they

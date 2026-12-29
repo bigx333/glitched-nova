@@ -512,7 +512,120 @@ func TestDataDirIsNotPushedByLFS(t *testing.T) {
 	d.wantRefused("before PushLFS", d.run.RefusePush(ctx, d.top, "origin", "HEAD"))
 }
 
-// The same with Git LFS itself, which has the files in a folder of the remote.
+// The data folder is found wherever it is in the history.
+func TestDataDirIsNotPushedFromOddHistory(t *testing.T) {
+	const file = "nova/data/secrets/env"
+	for _, c := range []struct {
+		name string
+		// make adds commits to main. put puts the file into the index.
+		make func(d *dataDirRepo, put func(path string))
+		// shown is for a file that only the history that git shows has.
+		shown bool
+	}{
+		{name: "its parent becomes the top level", make: func(d *dataDirRepo, put func(string)) {
+			put(file)
+			d.commit()
+			d.git("update-ref", "HEAD", d.git("commit-tree", "-p", "HEAD", "-m", "moved", "HEAD:nova"))
+			d.drop()
+			d.commit()
+		}},
+		{name: "only in a merge", make: func(d *dataDirRepo, put func(string)) {
+			side := d.git("commit-tree", "-p", "HEAD", "-m", "side", "HEAD^{tree}")
+			put(file)
+			d.git("update-ref", "HEAD", d.git("commit-tree", "-p", "HEAD", "-p", side, "-m", "merge", d.git("write-tree")))
+			d.drop()
+			d.commit()
+		}},
+		{name: "in a branch merged without it", make: func(d *dataDirRepo, put func(string)) {
+			put(file)
+			side := d.git("commit-tree", "-p", "HEAD", "-m", "side", d.git("write-tree"))
+			d.drop()
+			d.git("update-ref", "HEAD", d.git("commit-tree", "-p", "HEAD", "-p", side, "-m", "merge", "HEAD^{tree}"))
+		}},
+		{name: "renamed", make: func(d *dataDirRepo, put func(string)) {
+			put("old/secrets/env")
+			d.commit()
+			d.git("rm", "-r", "-q", "--cached", "old")
+			put(file)
+			d.commit()
+			d.drop()
+			d.commit()
+		}},
+		{name: "copied", make: func(d *dataDirRepo, put func(string)) {
+			put("old/secrets/env")
+			d.commit()
+			put(file)
+			d.commit()
+			d.drop()
+			d.commit()
+		}},
+		{name: "hidden by a replacement", make: func(d *dataDirRepo, put func(string)) {
+			put(file)
+			d.commit()
+			d.drop()
+			d.commit()
+			d.git("replace", "HEAD~1", "HEAD~2")
+		}},
+		{name: "hidden by a graft", make: func(d *dataDirRepo, put func(string)) {
+			put(file)
+			d.commit()
+			d.drop()
+			d.commit()
+			d.write(".git/info/grafts", d.git("rev-parse", "HEAD")+"\n")
+		}},
+		{name: "shown by a replacement", shown: true, make: func(d *dataDirRepo, put func(string)) {
+			d.commit()
+			put(file)
+			other := d.git("commit-tree", "-p", "HEAD~1", "-m", "other", d.git("write-tree"))
+			d.drop()
+			d.commit()
+			d.git("replace", "HEAD~1", other)
+		}},
+	} {
+		for _, lfs := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, lfs %v", c.name, lfs), func(t *testing.T) {
+				ctx := context.Background()
+				d := newDataDirRepo(t)
+				remote := t.TempDir()
+				d.git("init", "-q", "--bare", remote)
+				d.git("remote", "add", "origin", remote)
+				text := "KEY=" + secretText + "\n"
+				if lfs {
+					text = "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 11\n"
+				}
+				d.write("text", text)
+				blob := d.git("hash-object", "-w", "text")
+				c.make(d, func(path string) { d.git("update-index", "--add", "--cacheinfo", "100644,"+blob+","+path) })
+
+				if !c.shown {
+					d.wantRefused("push to a remote without it", d.run.RefusePush(ctx, d.top, "origin", "main"))
+				}
+				// With a graft, git can't push all by itself.
+				if _, _, err := NewRunner().Run(ctx, d.top, PriorityInteractive, storedHistory, "push", "-q", "origin", "main"); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.run.RefusePush(ctx, d.top, "origin", "main"); lfs {
+					d.wantRefused("push to a remote that has it", err)
+				} else if err != nil {
+					t.Errorf("push to a remote that has it: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func (d *dataDirRepo) commit() {
+	d.t.Helper()
+	d.git("commit", "-q", "--allow-empty", "-m", "next")
+}
+
+// drop takes the data folder out of the index.
+func (d *dataDirRepo) drop() {
+	d.t.Helper()
+	d.git("rm", "-r", "-f", "-q", "--cached", "nova/data")
+}
+
+// Git LFS itself, which has the files in a folder of the remote.
 func TestDataDirIsNotSentToLFS(t *testing.T) {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("needs git-lfs")
