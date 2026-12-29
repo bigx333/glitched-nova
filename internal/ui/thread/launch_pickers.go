@@ -27,6 +27,7 @@ type LaunchConfig struct {
 	PermissionMode       protocol.PermissionMode
 	HidePermissionPicker bool
 	RequireProject       bool
+	Captain              bool // offer only what a new Captain can run on
 }
 
 // RenderLaunchPickers renders the exact reusable New Thread launch pickers:
@@ -118,8 +119,12 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		}
 	}, func(_, _ launchSyncKey) {
 		resolveComposerDefaults(cs, st, "")
-		if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {
+		if hid := cs.HostID.Peek(); cs.launchHost(st, hid) != hid {
+			pid := cs.ProjectID.Peek()
 			selectHomeHost(st, cs, hid)
+			if slices.ContainsFunc(st.ProjectsForHost(cs.HostID.Peek()), func(pr protocol.Project) bool { return pr.ID == pid }) {
+				cs.ProjectID.Set(pid)
+			}
 		}
 		hostProjects := st.ProjectsForHost(cs.HostID.Peek())
 		if pid := cs.ProjectID.Peek(); pid != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == pid }) {
@@ -185,6 +190,18 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 	})
 }
 
+// launchHost returns the host to select for hostID, which may be gone.
+func launchHost(st *state.AppState, hostID string, captain bool) string {
+	if captain {
+		return st.CaptainHost(hostID)
+	}
+	return st.NormalizeLaunchHostID(hostID)
+}
+
+func (cs *composerState) launchHost(st *state.AppState, hostID string) string {
+	return launchHost(st, hostID, cs.Captain)
+}
+
 func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm protocol.PermissionMode, requireProject, hidePerm bool) *composerState {
 	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, "")
 	userPickedPerm := snap.UserPickedPerm
@@ -199,7 +216,7 @@ func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm p
 	}
 	if cfg != nil {
 		if hid := strings.TrimSpace(cfg.HostID); hid != "" {
-			snap.HostID = st.NormalizeLaunchHostID(hid)
+			snap.HostID = hid
 		}
 		if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
 			snap.ProjectID = pid
@@ -236,9 +253,8 @@ func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm p
 		}
 	}
 
-	if snap.HostID != "" {
-		snap.HostID = st.NormalizeLaunchHostID(snap.HostID)
-	}
+	captain := cfg != nil && cfg.Captain
+	snap.HostID = launchHost(st, snap.HostID, captain)
 	hostProjects := st.ProjectsForHost(snap.HostID)
 	if snap.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == snap.ProjectID }) {
 		snap.ProjectID = ""
@@ -306,6 +322,7 @@ func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm p
 		Branch:                 ui.NewSignal(snap.Branch),
 		SkipProjectSetup:       ui.NewSignal(skipProjectSetup),
 		RequireProject:         ui.NewSignal(requireProject),
+		Captain:                captain,
 	}
 	cs.initSignals()
 	return cs

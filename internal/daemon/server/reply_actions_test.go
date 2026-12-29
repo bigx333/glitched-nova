@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
@@ -441,14 +442,7 @@ func TestReplyAction_CrewSubagentWakesCrewNotCaptain(t *testing.T) {
 	f := newReplyActionFixture(t)
 	f.srv.Engine().CaptainReactor().SetCoalesceWindow(15 * time.Millisecond)
 
-	capThread, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{
-		Title:     "Captain",
-		Kind:      protocol.ThreadKindCaptain,
-		ProjectID: f.project.ID,
-	})
-	if err != nil {
-		t.Fatalf("create captain: %v", err)
-	}
+	capThread := captaintest.OnHub(t, f.srv.Store(), protocol.CaptainCreateParams{Title: "Captain", ProjectID: f.project.ID})
 	crew, err := f.full.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		Title:          "Crew worker",
 		Kind:           protocol.ThreadKindThread,

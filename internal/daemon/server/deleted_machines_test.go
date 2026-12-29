@@ -50,7 +50,7 @@ func newSandboxHub(t *testing.T, providerID protocol.SandboxProviderID, ephemera
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
-	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestServer(t)}
+	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t)}
 	h.adapter = newMockSandboxAdapter(providerID, h.peer)
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
 	if providerID == protocol.SandboxProviderBoat {
