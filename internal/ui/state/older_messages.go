@@ -20,14 +20,14 @@ var (
 // them. While the thread's machine sleeps or the hub is away it reads the
 // copies there are. loading tells when a read begins and ends. done gets the
 // page that was added, or nil and the error, or nil twice if the page is of no use
-// any more, as the chat has moved on or its machine woke meanwhile.
+// any more, as the chat has moved on or its machine is back meanwhile.
 func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done func(page *protocol.MessageListResult, err error)) {
 	msgs := s.ActiveMessages[threadID]
 	if len(msgs) == 0 || s.Backend == nil {
 		return
 	}
 	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, Limit: olderMessagesPage}
-	epoch := s.HubEpoch()
+	epoch, stream := s.HubEpoch(), s.ThreadStreamSeq(threadID)
 	copyOnly := func() bool {
 		return s.Connection != ConnConnected || s.ThreadBoatStatus(threadID).DeferReads
 	}
@@ -39,8 +39,8 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 		switch {
 		case s.HubEpoch() != epoch || len(now) == 0 || now[0].ID != params.BeforeID:
 			done(nil, nil) // The chat has caught up, and no longer goes back that far.
-		case params.CacheOnly && !copyOnly():
-			done(nil, nil) // The machine woke meanwhile, and has all of the chat.
+		case page.Cached && !copyOnly() && (params.CacheOnly || s.ThreadStreamSeq(threadID) != stream):
+			done(nil, nil) // The machine is back meanwhile, and has all of the chat.
 		case err != nil:
 			done(nil, err)
 		default:

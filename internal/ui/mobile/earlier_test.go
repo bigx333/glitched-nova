@@ -27,6 +27,7 @@ type longChatBackend struct {
 	copied  int
 	asked   chan context.Context // set to hold a read of earlier messages until release
 	release chan struct{}
+	away    bool // the hub answers with its copy, as it can't reach the machine
 }
 
 func newLongChat(n int) *longChatBackend {
@@ -50,6 +51,9 @@ func (b *longChatBackend) ListMessages(ctx context.Context, p protocol.MessageLi
 		if b.asked != nil {
 			b.asked <- ctx
 			<-b.release
+		}
+		if b.away {
+			return protocol.MessageListResult{Messages: b.msgs[:b.copied], Cached: true}, nil
 		}
 		if b.fail != nil {
 			return protocol.MessageListResult{}, b.fail
@@ -228,34 +232,45 @@ func TestPhoneCopyWithoutEarlierMessages(t *testing.T) {
 	}
 }
 
-// A page of the copy that comes once the machine is awake would hide what the
+// A page of the copy that comes once the machine is back would hide what the
 // copy misses.
 func TestPhoneCopyThatComesTooLate(t *testing.T) {
-	b := newLongChat(40)
-	b.copied = 5
-	box := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
-		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
-	st, tt := openLongChat(t, b, &box)
-	b.asked, b.release = make(chan context.Context, 1), make(chan struct{})
-	st.AttachWindow(&mygo.Window{}) // load in the background
-	toTop(tt)
-	var load context.Context
-	select {
-	case load = <-b.asked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("nothing loads")
+	box := func(status protocol.HostStatus, sandbox string) *protocol.Host {
+		return &protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: status,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: sandbox}}
 	}
-	st.AttachWindow(nil) // from here on, results apply at once
-	changeChat(st, tt, func() {
-		box.Status, box.Sandbox = protocol.HostStatusOnline, &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "running"}
-		st.UpsertHost(box)
-	})
-	close(b.release)
-	<-load.Done() // canceled once the result is handled
-	b.asked = nil
-	settle(tt)
-	if got := st.MessagesFor(toolsThread); len(got) != 24 || got[0].ID != b.msgs[16].ID {
-		t.Errorf("%d messages from %s, want the machine's page before the latest one", len(got), got[0].ID)
+	awake := box(protocol.HostStatusOnline, "running")
+	for name, tc := range map[string]struct {
+		host *protocol.Host // as the read begins
+		back func(st *state.AppState)
+	}{
+		"machine wakes":            {box(protocol.HostStatusStopped, "stopped"), func(st *state.AppState) { st.UpsertHost(*awake) }},
+		"machine was away shortly": {awake, func(st *state.AppState) { st.NoteEventStreamStarted() }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newLongChat(40)
+			b.copied = 5
+			st, tt := openLongChat(t, b, tc.host)
+			b.asked, b.release = make(chan context.Context, 1), make(chan struct{})
+			b.away = tc.host == awake
+			st.AttachWindow(&mygo.Window{}) // load in the background
+			toTop(tt)
+			var load context.Context
+			select {
+			case load = <-b.asked:
+			case <-time.After(10 * time.Second):
+				t.Fatal("nothing loads")
+			}
+			st.AttachWindow(nil) // from here on, results apply at once
+			changeChat(st, tt, func() { tc.back(st) })
+			close(b.release)
+			<-load.Done() // canceled once the result is handled
+			b.asked, b.away = nil, false
+			settle(tt)
+			if got := st.MessagesFor(toolsThread); len(got) != 24 || got[0].ID != b.msgs[16].ID {
+				t.Errorf("%d messages from %s, want the machine's page before the latest one", len(got), got[0].ID)
+			}
+		})
 	}
 }
 
