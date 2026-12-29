@@ -551,6 +551,11 @@ func BuildTrayMenu(
 				item.BadgeShape = mygo.BadgeShapePill
 				item.BadgeColor = "#F59E0B"
 				item.BadgeTextColor = "#FFFFFF"
+			case th.Status == protocol.ThreadStatusBackground:
+				item.Badge = state.BackgroundLabel
+				item.BadgeShape = mygo.BadgeShapePill
+				item.BadgeColor = "#2563EB"
+				item.BadgeTextColor = "#FFFFFF"
 			case threadHasActiveRun(th):
 				item.Badge = "Active"
 				item.BadgeShape = mygo.BadgeShapePill
