@@ -1201,7 +1201,12 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 		p.HostID = ""
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeFS, p, true, emit)
 	}
-	watchSub, err := s.watchHub.Watch(p.RootPath)
+	// The names of changed files are held to the same guard as the files.
+	root, err := s.fs.ResolvePath(p.RootPath, "", false)
+	if err != nil {
+		return err
+	}
+	watchSub, err := s.watchHub.Watch(root)
 	if err != nil {
 		return err
 	}
