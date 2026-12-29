@@ -79,8 +79,12 @@ func (g *sandboxGate) blockedLocked(hostID, launchID string) *sandboxBlock {
 func (g *sandboxGate) settingUp(hostID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	b := g.blockedLocked(hostID, "")
-	return b != nil && b.launchID != ""
+	for b := range g.blocks {
+		if b.hostID == hostID && b.launchID != "" && time.Now().Before(b.until) {
+			return true
+		}
+	}
+	return false
 }
 
 // enterSandbox lets work into a host, or says why it can't start there now. The

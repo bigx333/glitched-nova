@@ -292,6 +292,8 @@ func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host,
 	return s.destroySandbox(ctx, h, nil, nil)
 }
 
+var errSetupInterrupted = errors.New("its setup or cleanup was interrupted or took too long, so others may work on it by now")
+
 // destroySandbox deletes a sandbox at its provider and keeps the hub's copy of
 // its chats, except for the threads in leaving, which the user deleted. If the
 // user didn't ask for it, mayDelete is the renew of the caller's own block.
@@ -306,9 +308,8 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 		slog.Warn("collect the last reports from a sandbox", "sandbox", sandboxID, "err", err)
 	}
 	if mayDelete != nil && !mayDelete() {
-		err := errors.New("its setup or cleanup was interrupted or took too long, so others may work on it by now")
-		s.noteDeleteFailed(ctx, h, err)
-		return err
+		s.noteDeleteFailed(ctx, h, errSetupInterrupted)
+		return errSetupInterrupted
 	}
 	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

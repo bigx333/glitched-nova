@@ -1333,6 +1333,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if _, err := s.store.GetSandbox(ctx, sandboxID); err != nil {
+			// Not an ID that the hub knows. It may be another name for a sandbox
+			// that is closed: Docker takes a container's name too.
+			inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
+			if err != nil {
+				return nil, err
+			}
+			if sandboxID = strings.TrimSpace(inst.ID); sandboxID == "" {
+				return nil, sandbox.ErrSandboxNotFound
+			}
+		}
 		hostID := sandboxHostID(providerID, sandboxID) // Of the sandbox that runs it, whatever p.HostID is.
 		if err := s.enterSandbox(ctx, hostID, req.Method); err != nil {
 			return nil, err

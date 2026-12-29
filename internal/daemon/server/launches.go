@@ -383,7 +383,7 @@ func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 		// If it runs there after all, the next collection finds it.
 		_ = m.s.store.CrewLinkStarted(ctx, threadID)
 		if host, err := m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
-			_ = m.s.destroyFailedSetup(ctx, host, nil) // Listed with the error.
+			m.s.noteDeleteFailed(ctx, host, errSetupInterrupted)
 		}
 	})
 }

@@ -147,8 +147,38 @@ func TestSandboxIsClosedDuringItsSetup(t *testing.T) {
 			}
 			wantClosed(t, cli, gateSettingUp)
 
+			// A provider may take other names for the sandbox than its ID.
+			f.adapter.mu.Lock()
+			f.adapter.sandboxes["its-name"] = f.adapter.sandboxes["sbx-1"]
+			f.adapter.mu.Unlock()
+			execs := f.adapter.execCalls.Load()
+			for name, why := range map[string]string{"its-name": gateSettingUp, "no-such-name": "not found"} {
+				err := cli.Call(t.Context(), protocol.MethodSandboxExec, protocol.SandboxExecParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: name, Command: "make"}, nil)
+				if err == nil || !strings.Contains(err.Error(), why) {
+					t.Errorf("command on %s: %v, want %q", name, err, why)
+				}
+			}
+			if n := f.adapter.execCalls.Load() - execs; n != 0 {
+				t.Errorf("%d commands reached the provider", n)
+			}
+
 			f.adapter.failDelete.Store(true)
 			var tried atomic.Bool
+			// The first turn of its Captain can fail before the launch is over.
+			f.adapter.onDelete = func() {
+				tried.Store(true)
+				for range 20 {
+					if !listedAsSettingUp(t, cli) {
+						t.Error("host.list doesn't say that it is being set up during a cleanup")
+						return
+					}
+				}
+			}
+			f.hub.CleanUpAfterFailedCaptain(gateBox, "thr_none")
+			if !tried.Swap(false) {
+				t.Error("the cleanup didn't run")
+			}
+
 			f.adapter.onDelete = func() { wantClosed(t, cli, gateSettingUp); tried.Store(true) }
 			end(t, cli, release)
 			eventually(t, 20*time.Second, func() bool { return tried.Load() && !listedAsSettingUp(t, cli) }, "the launch never ended")
